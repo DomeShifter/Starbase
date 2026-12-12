@@ -21,6 +21,50 @@ fn newer_file(path: &Path) {
     c.close().map_err(|e| e.1).unwrap();
 }
 
+/// Files as a newer build killed mid-run leaves them (main file + `-wal`, no `-shm`), made in
+/// `dst`: with `main_version` in the main file and `NEWER` only in the log (`wal_only`), or in both.
+fn killed_newer_build(dst: &Path, wal_only: bool) {
+    let src = dst.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let from = src.join("index.sqlite");
+    let c = rusqlite::Connection::open(&from).unwrap();
+    c.pragma_update(None, "journal_mode", "WAL").unwrap();
+    c.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    c.execute_batch("CREATE TABLE people(id INTEGER PRIMARY KEY, name TEXT, created INTEGER); PRAGMA user_version = 15;").unwrap();
+    if !wal_only {
+        c.execute_batch(&format!("PRAGMA user_version = {NEWER};")).unwrap();
+    }
+    c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+    c.execute_batch(&format!("INSERT INTO people VALUES (7, 'Mae', 1); PRAGMA user_version = {NEWER};")).unwrap();
+    let to = dst.join("index.sqlite");
+    std::fs::copy(&from, &to).unwrap();
+    let mut wal = from.as_os_str().to_owned();
+    wal.push("-wal");
+    let mut wal_to = to.as_os_str().to_owned();
+    wal_to.push("-wal");
+    std::fs::copy(std::path::PathBuf::from(wal), std::path::PathBuf::from(wal_to)).unwrap();
+    drop(c);
+    let _ = std::fs::remove_dir_all(src);
+}
+
+fn bytes_of(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    names_in(dir).into_iter().map(|n| (n.clone(), std::fs::read(dir.join(n)).unwrap())).collect()
+}
+
+#[test]
+fn a_newer_index_in_its_wal_is_left_byte_identical_main_and_wal() {
+    for wal_only in [true, false] {
+        let d = tmp(if wal_only { "newer-wal-only" } else { "newer-wal-both" });
+        killed_newer_build(&d, wal_only);
+        assert!(d.join("index.sqlite-wal").metadata().unwrap().len() > 0, "the test needs a live -wal");
+        let before = bytes_of(&d);
+        let e = Index::open_or_rebuild(&d.join("index.sqlite"), &[]).err().expect("must refuse");
+        assert!(index::is_newer(&e), "wal_only={wal_only}: {e}");
+        assert!(bytes_of(&d) == before, "wal_only={wal_only}: the main file or its -wal changed");
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
 fn names_in(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     v.sort();
