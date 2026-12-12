@@ -1440,6 +1440,20 @@ impl Store {
         self.load_full(path).map
     }
 
+    /// [`Self::load_json`] from memory while the file is unchanged (card 334: the account list
+    /// was read and parsed up to 4-5 times per request). The copy is trusted only while the file
+    /// has the size and time it had when read AND this server has written nothing to it since
+    /// (every whole write and journal line moves the stamp, snap.rs), so an account, role or
+    /// sign-up change, by Starbase or by hand, is read on the very next call. A read that failed
+    /// or was refused is never kept.
+    pub(crate) fn load_json_kept(&self, path: &Path) -> std::sync::Arc<Map<String, Value>> {
+        snap::DOCS.get_if(path, || {
+            let loaded = self.load_full(path);
+            let keep = !loaded.refused;
+            (loaded.map, keep)
+        })
+    }
+
     /// [`Self::load_json`] for a read-change-write: a read that fails (anything but "missing") or a
     /// file refused as damaged with journals beside it is an error, never an empty map, so the
     /// caller writes nothing over it (card 142 slice 0 review).

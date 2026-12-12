@@ -57,9 +57,12 @@ fn sessions_path(store: &Store) -> std::path::PathBuf {
     store.meta().join("sessions.json")
 }
 
+/// The accounts, from memory while users.json is unchanged (card 334: every request looked the
+/// person up several times, each a read and parse of the file). The copy is checked against the
+/// file's stamp on every call (snap.rs), so any change counts at once.
 pub(crate) fn load(store: &Store) -> Vec<Map<String, Value>> {
     store
-        .load_json(&users_path(store))
+        .load_json_kept(&users_path(store))
         .get("users")
         .and_then(Value::as_array)
         .cloned()
@@ -85,7 +88,7 @@ pub struct Signup {
 }
 
 pub fn signup(store: &Store) -> Signup {
-    let all = store.load_json(&users_path(store));
+    let all = store.load_json_kept(&users_path(store));
     let s = all.get("signup");
     Signup {
         on: s.and_then(|s| s.get("on")).and_then(Value::as_bool).unwrap_or(false),
@@ -103,7 +106,7 @@ pub fn set_signup(store: &Store, on: bool, code: &str) -> Result<Signup, String>
 
 /// Whether link cards may show a page preview (linkpreview.rs): off unless the owner turned it on.
 pub fn link_preview(store: &Store) -> bool {
-    let all = store.load_json(&users_path(store));
+    let all = store.load_json_kept(&users_path(store));
     all.get("link_preview").and_then(|s| s.get("on")).and_then(Value::as_bool).unwrap_or(false)
 }
 
