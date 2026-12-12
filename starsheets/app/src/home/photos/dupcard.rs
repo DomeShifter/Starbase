@@ -633,16 +633,19 @@ impl PhotoMode {
             house::target(&ctx, &format!("{pre}:version:{gi}:{pi}"), r);
         }
         y += LINE;
+        let chose = super::lookalike_v3::chose_line(p);
+        if let Some(c) = chose {
+            // v3: the person's own choice replaces the rule's words (accent colour).
+            let r = line(ui, painter, id("chose"), egui::pos2(at.x, y), c, theme::look().accent, None);
+            house::target(&ctx, &format!("{pre}:chose:{gi}:{pi}"), r);
+            y += LINE;
+        }
         if let Some(m) = super::lookalike_v3::moves_line(p) {
             // Card 319 S6b: after "Make this the best copy", where this copy's details now go.
             let r = line(ui, painter, id("moves"), egui::pos2(at.x, y), &m, theme::text_dim(), None);
             house::target(&ctx, &format!("{pre}:moves:{gi}:{pi}"), r);
-        } else if let Some(c) = super::lookalike_v3::chose_line(p) {
-            // v3: the person's own choice replaces the rule's words (accent colour).
-            let r = line(ui, painter, id("chose"), egui::pos2(at.x, y), c, theme::look().accent, None);
-            house::target(&ctx, &format!("{pre}:chose:{gi}:{pi}"), r);
-        } else if super::lookalike_v3::stale_why(p) {
-            // Its best changed: the server's reason no longer holds.
+        } else if chose.is_some() || super::lookalike_v3::stale_why(p) {
+            // Its own choice (or a changed best) replaces the rule's reason.
         } else if let Some((words, hover)) = la::reason_line(p) {
             let r = line(
                 ui,
