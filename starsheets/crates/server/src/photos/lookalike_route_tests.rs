@@ -79,16 +79,16 @@ fn identical_copies_are_one_group_best_on_top() {
 #[test]
 fn ticks_and_labels() {
     assert_eq!(why_not(true, false, false, None, false, None), None);
-    assert_eq!(why_not(false, false, false, None, false, None).as_deref(), Some("Stays: shared with you"));
+    assert_eq!(why_not(false, false, false, None, false, None).as_deref(), Some("Shared with you, so it is kept"));
     assert!(why_not(true, true, false, None, false, None).unwrap().contains("album"));
-    assert!(why_not(true, false, true, None, false, None).unwrap().contains("starred"));
+    assert!(why_not(true, false, true, None, false, None).unwrap().contains("Starred"));
     assert_eq!(
         why_not(true, false, false, Some(super::dups_keep::RATED), false, None).as_deref(),
-        Some("Left: has a rating"),
+        Some("Has a rating, so it is kept"),
         "rated copies stay (data review 5)"
     );
-    assert!(why_not(true, false, false, None, true, None).unwrap().contains("edited"));
-    assert!(why_not(true, false, false, None, false, Some("belongs to ann")).unwrap().contains("belongs to ann"));
+    assert!(why_not(true, false, false, None, true, None).unwrap().contains("Edited"));
+    assert_eq!(why_not(true, false, false, None, false, Some("belongs to ann")).as_deref(), Some("ann's file, so it is kept"));
     assert_eq!(
         why_not(true, false, false, Some(super::dups_keep::UNCHECKED), false, None).as_deref(),
         Some("Couldn't check its edits, so it's kept"),
@@ -312,7 +312,7 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
     assert_eq!(b["name"], "b.jpg", "{}", g.json);
     assert_eq!(b["can_bin"], false, "the owner sees Ann's copy but may not bin it: {}", g.json);
     assert_eq!(b["ticked"], false, "{}", g.json);
-    assert!(b["why_not"].as_str().unwrap().contains("belongs to ann"), "{}", g.json);
+    assert!(b["why_not"].as_str().unwrap().contains("ann's file"), "{}", g.json);
     assert_eq!(b["copies"].as_array().unwrap().len(), 1, "only Boss's own identical copy is offered, not Ann's b2: {}", g.json);
     assert_eq!(b["copies_size"], small.len(), "{}", g.json);
     assert_eq!(groups[0]["bin_n"], 0, "nothing of Ann's is counted as freed: {}", g.json);
@@ -415,7 +415,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
     let grp = group_with(&g.json, &ids["ann/Trip/r.jpg"]);
     let r = grp["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(ids["ann/Trip/r.jpg"])).unwrap().clone();
     assert_eq!((r["best"].clone(), r["ticked"].clone()), (json!(false), json!(false)), "{grp}");
-    assert_eq!(r["why_not"], "Left: has a rating", "{grp}");
+    assert_eq!(r["why_not"], "Has a rating, so it is kept", "{grp}");
 }
 
 /// Card 319 follow-up (data reviews 2b-a1/2b-a2): the page's stamp says b may go, then b is

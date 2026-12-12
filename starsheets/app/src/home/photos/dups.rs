@@ -780,7 +780,7 @@ pub(super) mod tests {
 
     const LINE: &str = "groups across your Photos folders · binning the ticked copies frees";
 
-    fn exact_page(n: usize, folders: &[&str]) -> Json {
+    pub(super) fn exact_page(n: usize, folders: &[&str]) -> Json {
         let groups: Vec<Json> = (0..n)
             .map(|g| {
                 let photos: Vec<Json> = folders
@@ -988,8 +988,8 @@ pub(super) mod tests {
 
     #[test]
     fn kittest_a_starred_copy_is_kept_and_says_so() {
-        let h = run(page_with(three(Some("Left: starred")), serde_json::json!([])));
-        assert!(h.query_by_label("Left: starred").is_some(), "the starred copy says why it stays");
+        let h = run(page_with(three(Some("Starred, so it is kept")), serde_json::json!([])));
+        assert!(h.query_by_label("Starred, so it is kept").is_some(), "the starred copy says why it is kept");
         assert!(h.query_by_label("Keep best, bin 1").is_some(), "only the plain copy is binned");
         assert_eq!(h.state().dups.exact[0].bin_ids(), vec!["p2".to_string()]);
     }
@@ -1060,7 +1060,7 @@ pub(super) mod tests {
     fn kittest_header_total_is_only_the_ticked_copies_and_follows_the_boxes() {
         // The group's server "wasted" is 2000 (every non-best copy); the starred copy is kept and
         // not ticked, so only IMG_3 (1000 B) is going to the bin (James 8 Dec).
-        let mut h = run(page_with(three(Some("Left: starred")), serde_json::json!([])));
+        let mut h = run(page_with(three(Some("Starred, so it is kept")), serde_json::json!([])));
         assert!(
             h.query_by_label("1 group across your Photos folders · binning the ticked copies frees 1000 B").is_some(),
             "header counts only the ticked copy"
@@ -1093,3 +1093,6 @@ mod tile_tests;
 #[cfg(test)]
 #[path = "lookalike_v3_tests.rs"]
 mod v3_tests;
+#[cfg(test)]
+#[path = "lookalike_words_tests.rs"]
+mod words_tests;
