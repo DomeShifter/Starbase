@@ -226,7 +226,7 @@ pub fn run(
     a: &App,
     me: Option<&auth::User>,
     g: &GroupSnap,
-    ids: &mut Vec<(super::super::lookalike_keep::FileSnap, bool)>,
+    ids: &mut [(super::super::lookalike_keep::FileSnap, bool)],
     protect: &super::super::dups_keep::Protect,
 ) -> Result<Moved, Response<Body>> {
     let who = super::super::dups_keep::album_key(me).to_string();
