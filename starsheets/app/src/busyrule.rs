@@ -4,7 +4,6 @@
 //!
 //! Answers are classified by the REQUEST that caused them: a reply type that both a read and a
 //! write can produce must be split into two (as `TagSettings` / `TagSettingsSaved`).
-#![allow(dead_code)]
 
 /// Every answer a Settings or Copy to request can come back with (`Reply::answer()` in account.rs
 /// is an exhaustive match onto this, so a new reply must be classified here).
@@ -61,10 +60,10 @@ pub fn is_background(a: Answer) -> bool {
     use Answer::*;
     match a {
         PathChecked | MeFresh | Info | Check | LinkPreview | Signup | Backup | FaceSettings | TagSettings | LibraryRoots | PathFolders
-        | BackupList | BackupListFailed | BackupPeopleFailed | BackupPeople | BackupFrees | Devices | Files | TagSettingsSaved => true,
-        ServerFolders | Conflict | Reload | SignedIn | SignedOut | Saved | People | Go | Error | Done | Storage | SetUp | Restarting | Paths
-        | FaceSettingsChanged | FaceModels | Forgot | BackupEnabled | SettingsSaved | BackupKey | BackupDone | DeviceGone | TwoStepState
-        | TwoStepSetup | TwoStepCodes => false,
+        | BackupList | BackupListFailed | BackupPeopleFailed | BackupPeople | BackupFrees | Devices | Files => true,
+        ServerFolders | Conflict | Reload | SignedIn | SignedOut | Saved | People | Go | Error | Done | Storage | SetUp | Restarting
+        | TagSettingsSaved | Paths | FaceSettingsChanged | FaceModels | Forgot | BackupEnabled | SettingsSaved | BackupKey | BackupDone
+        | DeviceGone | TwoStepState | TwoStepSetup | TwoStepCodes => false,
     }
 }
 
@@ -184,7 +183,6 @@ mod tests {
                 "Backup",
                 "FaceSettings",
                 "TagSettings",
-                "TagSettingsSaved",
                 "LibraryRoots",
                 "PathFolders",
                 "BackupList",

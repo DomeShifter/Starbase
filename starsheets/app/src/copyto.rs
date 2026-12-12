@@ -91,7 +91,14 @@ impl CopyTo {
     pub fn logic(&mut self, app: &SheetApp, ctx: &egui::Context, files: &crate::files::Files) {
         for r in std::mem::take(&mut *self.inbox.borrow_mut()) {
             // The list of spreadsheets arriving meanwhile must not let a second Copy through.
-            self.busy = crate::busyrule::after_reply(self.busy, matches!(r, Reply::Files(_)));
+            self.busy = crate::busyrule::after_reply(
+                self.busy,
+                crate::busyrule::is_background(match r {
+                    Reply::Files(_) => crate::busyrule::Answer::Files,
+                    Reply::Done(..) => crate::busyrule::Answer::Done,
+                    Reply::Error(_) => crate::busyrule::Answer::Error,
+                }),
+            );
             match r {
                 Reply::Files(f) => {
                     self.files = f;
