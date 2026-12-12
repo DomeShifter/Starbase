@@ -435,6 +435,7 @@ async fn r887c_m1_undo_restores_the_other_title() {
 #[tokio::test]
 async fn r887c_edit_the_index_has_not_seen_is_not_binned_unchosen() {
     let (app, _th, ids) = four("lk-v3-r887c-lag", &["ada"], "ada/T").await;
+    super::hold_index_lag(&app.store.root);
     let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
     edits_side(&app, "ada/T/b.jpg", -40);
     let (g, p) = group(&app, "ada", "a.jpg").await;
@@ -453,6 +454,7 @@ async fn r887c_edit_the_index_has_not_seen_is_not_binned_unchosen() {
 #[tokio::test]
 async fn r887c_same_size_same_mtime_edit_is_caught() {
     let (app, _th, ids) = four("lk-v3-r887c-tick", &["ada"], "ada/T").await;
+    super::hold_index_lag(&app.store.root);
     let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
     edits_side(&app, "ada/T/b.jpg", -40);
     let (g, p) = group(&app, "ada", "a.jpg").await;
@@ -543,6 +545,7 @@ async fn r887d_p3_keep_time_read_error_refuses() {
 #[tokio::test]
 async fn r887d_p4_index_lag_refuses_with_changed() {
     let (app, _th, ids) = four("lk-v3-r887d-p4", &["ada"], "ada/T").await;
+    super::hold_index_lag(&app.store.root);
     let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
     edits_side(&app, "ada/T/b.jpg", -40);
     let (g, p) = group(&app, "ada", "a.jpg").await;
@@ -557,6 +560,7 @@ async fn r887d_p4_index_lag_refuses_with_changed() {
 #[tokio::test]
 async fn r887d_p5_picture_rewritten_index_lagging_is_not_binned_unchosen() {
     let (app, _th, ids) = four("lk-v3-r887d-p5", &["ada"], "ada/T").await;
+    super::hold_index_lag(&app.store.root);
     let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
     let (g, p) = group(&app, "ada", "a.jpg").await;
     eprintln!("r887d p5 b default = {}", p["b.jpg"]["v3"]["default"]);

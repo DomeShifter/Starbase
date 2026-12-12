@@ -9,6 +9,20 @@ use super::decode::{self, LIMITS, Meta};
 use super::index::State;
 use super::*;
 
+static LAGGING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+
+/// Tests that need the index to lag behind the disk (another app wrote a file, the scanner has not
+/// read it yet): from now on the scanner leaves what the file watcher saw under `root` unread.
+/// Without it the watcher caught the edit within ~2 s and, when test runs shared the machine,
+/// before the test's next request (r887c/r887d p4 flaked on main too, 12 Dec).
+pub(super) fn hold_index_lag(root: &Path) {
+    LAGGING.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
+}
+
+pub(super) fn lagging(root: &Path) -> bool {
+    LAGGING.lock().unwrap_or_else(|e| e.into_inner()).contains(root)
+}
+
 pub(super) fn tmp(what: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("starbase-photos-{what}-{}", crate::store::random_hex(6)));
     std::fs::create_dir_all(&d).unwrap();
@@ -652,6 +666,8 @@ mod keep_merge_tests;
 mod library_tests;
 #[path = "locked_tests.rs"]
 mod locked_tests;
+#[path = "lookalike_cache_tests.rs"]
+mod lookalike_cache_tests;
 #[path = "lookalike_keep_moves_tests.rs"]
 mod lookalike_keep_moves_tests;
 #[path = "lookalike_keep_r906_tests.rs"]
