@@ -904,7 +904,8 @@ impl Home {
         let owner = (!library && self.access_of(&current) == foldertree::Access::CanView).then(|| self.folder_owner(&current));
         let who = owner.as_ref().map_or(foldertree::Who::Me, |o| foldertree::Who::Owner(o.as_deref()));
         let subfolders = counts.is_none_or(|c| c.keys().any(|k| k != &current && under(k, &current)));
-        let shown = self.photos.pics.len();
+        // Card 312 P3: by months, the tiles shown are every month's rows (most not here yet).
+        let shown = if self.photos.months.on { self.photos.months.list.iter().map(|m| m.1).sum::<u64>() as usize } else { self.photos.pics.len() };
         let count = if self.photos.shell.filtering() {
             // A search or a Type filter: the pictures it found, the tiles on screen (card 181 row 1).
             Some(library_count(shown as u64))

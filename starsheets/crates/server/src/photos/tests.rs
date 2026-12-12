@@ -684,6 +684,8 @@ mod lookalike_keepall_tests;
 mod lookalike_route_tests;
 #[path = "lookalike_v3_tests.rs"]
 mod lookalike_v3_tests;
+#[path = "months_tests.rs"]
+mod months_tests;
 #[path = "newer_index_tests.rs"]
 mod newer_index_tests;
 #[path = "open_lock_tests.rs"]

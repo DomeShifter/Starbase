@@ -33,7 +33,10 @@ pub(super) fn keep_added_note(details_added: &serde_json::Value, field: &str) ->
 mod lookalike_v3;
 mod lookalikes;
 mod map;
+mod months;
 pub(super) use map::mini_map_shown;
+#[cfg(test)]
+mod months_tests;
 mod people;
 mod pick;
 pub(crate) mod scan;
@@ -308,6 +311,10 @@ pub(super) fn stars_on(ids: &[String], photos: &[Pic], drive: impl Fn(&str) -> O
 #[allow(clippy::large_enum_variant)] // a Card grew by the people count (card 111); answers are few
 pub(super) enum Got {
     Listed(u64, Result<Json, String>),
+    /// Card 312 P3: the library's months (for this listing request), one month's pictures, the side menu's numbers.
+    Months(u64, Result<Json, String>),
+    Month(u64, String, Option<Json>),
+    MonthCounts(Json),
     /// How many pictures the subfolders of an empty folder hold.
     Below(String, usize),
     Switched,
@@ -531,6 +538,8 @@ pub(super) struct PhotoMode {
     list_request: u64,
     /// The change stamp of the whole-library list on screen (card 312), and a stamp poll in flight.
     list_gen: Option<String>,
+    /// Card 312 P3: All photos by months.
+    pub(in crate::home) months: months::Months,
     poll_out: bool,
     inbox: Arc<Mutex<Vec<Got>>>,
     /// Responses for the current Photos library; replaced when its root changes.
@@ -666,6 +675,7 @@ impl Default for PhotoMode {
             listed_at: -1e9,
             list_request: 0,
             list_gen: None,
+            months: Default::default(),
             poll_out: false,
             up: Default::default(),
             shell: Default::default(),
@@ -836,6 +846,8 @@ impl PhotoMode {
 
     pub(super) fn reset_folder(&mut self) {
         self.list_gen = None;
+        // Opened again: every month here is asked again and may bring back what was restored meanwhile.
+        self.months.fresh = true;
         self.folder = None;
         self.below = empty::Below::default();
         self.list_request += 1;
@@ -914,6 +926,15 @@ impl PhotoMode {
         self.listed_at = ctx.input(|i| i.time);
         self.loading = true;
         self.list_request += 1;
+        // Card 312 P3: the library's own timeline asks its months first, each month as it comes into view.
+        if self.by_months() {
+            self.list_months(ctx, store, self.list_request);
+            return;
+        }
+        if self.months.on {
+            self.months =
+                months::Months { select_all_when_listed: self.months.select_all_when_listed, version: self.months.version + 1, ..Default::default() };
+        }
         let order = if self.newest_first { "&desc=1" } else { "" };
         let url = if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
             format!("api/photos?all=1&sort=taken{order}")
@@ -1035,11 +1056,15 @@ impl PhotoMode {
             self.shared_counts = shared_folder_counts(v);
         }
         let pics = Self::parse_pics(v);
+        let select_all = std::mem::take(&mut self.months.select_all_when_listed);
         // The whole library (same test as `list`): the side menu's Favourites count comes from it.
         if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
             self.alb.take_library(pics.clone(), self.newest_first);
         }
         self.set_pics(pics);
+        if select_all {
+            self.select_all();
+        }
     }
 
     /// The tree switch's side (Include subfolders until changed; remembered per app).
@@ -1293,6 +1318,29 @@ impl PhotoMode {
                         }
                     }
                 }
+                Got::Months(request, result) => {
+                    if request == self.list_request && self.alb.tab.folder_grid() {
+                        match result {
+                            Ok(v) => self.take_months(ctx, store, &v),
+                            Err(e) => {
+                                self.loading = false;
+                                self.error = Some(e);
+                            }
+                        }
+                    }
+                }
+                Got::Month(request, m, v) => {
+                    self.take_month(request, m, v);
+                }
+                Got::MonthCounts(v) => {
+                    if self.months.on {
+                        // Folders shared with me are in `folders` too; kept apart as the whole list keeps them (All photos never counts them).
+                        self.shared_counts = shared_folder_counts(&v);
+                        let own = v["folders"].as_object().into_iter().flatten().filter(|(f, _)| !self.shared_counts.contains_key(*f));
+                        self.counts = Some(own.map(|(f, n)| (f.clone(), n.as_u64().unwrap_or(0))).collect());
+                        self.alb.fav_hint = v["favourites"].as_u64();
+                    }
+                }
                 Got::Polled(v) => {
                     self.poll_out = false;
                     // Something moved (a picture prepared, added, removed) or the work ended: list again.
@@ -1368,6 +1416,17 @@ impl PhotoMode {
             } else {
                 self.list(ctx, store, f);
             }
+        }
+        // Card 312 P3: a search, a Type filter or Select all needs every picture: the whole list.
+        if self.months.on
+            && !self.loading
+            && !self.by_months()
+            && let Some(f) = self.folder.clone()
+        {
+            self.list(ctx, store, &f);
+        }
+        if self.viewer.is_some() {
+            self.months_near_viewer(ctx, store);
         }
         // Favourites: a picture un-starred (and no picture open) leaves the grid.
         if self.shell.starred_only && self.viewer.is_none() && self.pics.iter().any(|p| !p.starred) {
@@ -1808,7 +1867,8 @@ impl PhotoMode {
         self.upload_ui(ui);
         ui.add_space(house::S);
         self.search_chips_ui(ui, store);
-        if self.pics.is_empty() {
+        // Card 312 P3: by months the grid shows before any month is here (it asks them as they come into view).
+        if self.pics.is_empty() && !self.months_laid() {
             if self.loading {
                 self.skeleton_ui(ui);
             } else if self.shell.starred_only && !self.shell.filtering() {
@@ -2170,6 +2230,8 @@ impl PhotoMode {
         use serde_json::json;
         let has = |id: &str, s: u32| self.tex.has(&(id.to_string(), s));
         let count_lines: Vec<String> = [self.header_count.clone(), self.bar_count.clone()].into_iter().flatten().collect();
+        // Card 312 P3: the months laid out, how many are here, the pictures they hold, the last ids (the bottom of the timeline).
+        let months_state = json!({"on": self.months.on, "laid": self.months.list.len(), "here": self.months.rows.len(), "asked": self.months.asked.len(), "total": self.months.list.iter().map(|m| m.1).sum::<u64>(), "tail_ids": self.pics.iter().rev().take(50).map(|p| p.id.as_str()).collect::<Vec<_>>()});
         let mut s = json!({
             "on": self.on,
             "bgMenuOpen": self.bg_open,
@@ -2257,6 +2319,7 @@ impl PhotoMode {
                 })
             }),
         });
+        s["months"] = months_state;
         // Kept outside the json! above: one more key there passes the macro's recursion limit.
         s["all_photos_count"] = json!(shell::library_total(self.counts.as_ref()));
         // Card 142 slice 6a: the order in use (follows the account).
@@ -2515,10 +2578,15 @@ mod tests {
             self.urls.borrow_mut().push(url.to_string());
             let (g, w) = (format!("1.0.{}", self.stamp.get()), self.waiting.get());
             let n = self.stamp.get();
-            let body = if url.starts_with("api/photos?all=1") {
-                let pics: Vec<_> = (0..n)
-                    .map(|i| serde_json::json!({"id": format!("ada/p{i}.jpg"), "name": format!("p{i}.jpg"), "folder": "ada", "state": "ready"}))
-                    .collect();
+            // Card 312 P3: All photos asks its months, then the month in view.
+            let pics: Vec<_> = (0..n)
+                .map(|i| serde_json::json!({"id": format!("ada/p{i}.jpg"), "name": format!("p{i}.jpg"), "folder": "ada", "state": "ready", "taken": format!("2026-01-0{}T10:00:00", i + 1)}))
+                .collect();
+            let body = if url.starts_with("api/photos?all=1&months=1") {
+                serde_json::json!({"all": true, "gen": g, "months": [{"m": "2026-01", "n": n}], "total": n, "waiting": w})
+            } else if url.starts_with("api/photos?all=1&month=") {
+                serde_json::json!({"all": true, "gen": g, "month": "2026-01", "photos": pics})
+            } else if url.starts_with("api/photos?all=1") {
                 serde_json::json!({"enabled": true, "role": "owner", "photos": pics, "waiting": w, "gen": g, "full": true})
             } else {
                 serde_json::json!({"folders": {}, "favourites": 0, "total": n, "gen": g, "waiting": w})
@@ -2555,10 +2623,20 @@ mod tests {
         let mut pm = PhotoMode::default();
         pm.on = true;
         let mut frame = |pm: &mut PhotoMode, t: f64| {
-            let input = egui::RawInput { time: Some(t), ..Default::default() };
-            ctx.run_ui(input, |ui| pm.logic(ui.ctx(), &store, Some("ada".into()))).textures_delta.clear();
+            let input = egui::RawInput {
+                time: Some(t),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                pm.logic(ui.ctx(), &store, Some("ada".into()));
+                pm.grid(ui, &store);
+            })
+            .textures_delta
+            .clear();
         };
-        let lists = || srv.urls.borrow().iter().filter(|u| u.starts_with("api/photos?all=1")).count();
+        // The library listings: the whole list or (card 312 P3) its months; a month's own pictures are not a listing.
+        let lists = || srv.urls.borrow().iter().filter(|u| u.starts_with("api/photos?all=1") && !u.contains("&month=")).count();
         for t in 0..90 {
             let t = f64::from(t);
             if t == 30.0 {
