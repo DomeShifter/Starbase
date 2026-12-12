@@ -1227,6 +1227,7 @@ pub type PlanRow = (i64, Option<i64>, Option<i64>, Option<i64>);
 /// its best person (at [`Thresholds::auto`]) unless it is in a group of two or more that, on
 /// average, isn't like that person: then the group stays a new, unnamed group and the person is
 /// only offered. Pure (no index lock held).
+#[cfg(test)]
 pub fn plan(s: &Snapshot, t: Thresholds) -> Plan {
     plan_with(s, t, Tuning::default())
 }
@@ -1241,6 +1242,7 @@ pub struct Tuning {
 }
 
 /// [`plan`] with the measured changes of `tuning`.
+#[cfg(test)]
 pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
     plan_full(s, t, tuning).0
 }
