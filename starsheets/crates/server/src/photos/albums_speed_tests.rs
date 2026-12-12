@@ -117,7 +117,8 @@ fn seeded(n: usize) -> (Index, std::path::PathBuf) {
         let mut r = Lcg(n as u64);
         for i in 0..n {
             let folder = format!("ann/Camera/{}", i % 60);
-            let taken = (r.next() % 9 != 0).then(|| format!("20{:02}:{:02}:{:02} 10:00:00", r.next() % 25, 1 + r.next() % 12, 1 + r.next() % 28));
+            let taken =
+                (!r.next().is_multiple_of(9)).then(|| format!("20{:02}:{:02}:{:02} 10:00:00", r.next() % 25, 1 + r.next() % 12, 1 + r.next() % 28));
             s.execute(rusqlite::params![format!("{folder}/img{i}.jpg"), folder, format!("img{i}.jpg"), taken, format!("{i:x}")]).unwrap();
         }
     }
@@ -147,7 +148,7 @@ fn album_list_reads_the_index_once_with_the_same_cards() {
                 (0..k)
                     .map(|_| {
                         let i = r.next() as usize % (n + n / 50);
-                        (format!("id{i}"), format!("ann/Camera/{}/img{i}.jpg", i % 60), i % 3 == 0)
+                        (format!("id{i}"), format!("ann/Camera/{}/img{i}.jpg", i % 60), i.is_multiple_of(3))
                     })
                     .collect()
             })
