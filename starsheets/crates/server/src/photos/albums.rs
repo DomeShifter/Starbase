@@ -211,6 +211,31 @@ pub(super) fn rows_from(by_path: &HashMap<String, Row>, seen: Vec<Seen>) -> Vec<
     out
 }
 
+/// Appends the `ids` not yet in `files` (each once, in order) while `files` holds fewer than
+/// `cap`, those `ok` accepts; returns the ones appended. Card 341: one set instead of a scan of
+/// the album per id (20k ids were ~2e8 compares under the lock).
+pub(super) fn add_new<'a>(
+    files: &mut Vec<String>,
+    ids: impl IntoIterator<Item = &'a str>,
+    cap: usize,
+    mut ok: impl FnMut(&str) -> bool,
+) -> Vec<String> {
+    let mut have: HashSet<String> = files.iter().cloned().collect();
+    let mut added = Vec::new();
+    for f in ids {
+        if files.len() >= cap {
+            break;
+        }
+        if have.contains(f) || !ok(f) {
+            continue;
+        }
+        have.insert(f.to_string());
+        files.push(f.to_string());
+        added.push(f.to_string());
+    }
+    added
+}
+
 pub(super) fn cover(rows: &[(String, Row, bool)]) -> Value {
     rows.iter()
         .find_map(|(id, r, g)| photo_json(r, id, *g).get("v").filter(|v| v.is_string()).map(|v| json!({"id": id, "v": v})))
@@ -278,9 +303,12 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let app = app.clone();
     let (out, by_me, shared) = crate::lockstat::spawn_blocking(move || {
         let (mine, shared) = got;
+        // Card 341: the index is read ONCE for every album on the page (it was read per album:
+        // 30 albums at 100k photos meant 30 whole-index reads per page open).
+        let by_path = service(&app.store).map(|svc| index_of(&svc)).unwrap_or_default();
         let (mut out, mut by_me) = (Vec::new(), Vec::new());
         for (id, name, vis, files, people, hidden) in mine {
-            let (rows, _) = rows_of(&app, vis);
+            let rows = rows_from(&by_path, vis);
             let card =
                 json!({"id": id, "name": name, "count": rows.len(), "cover": cover(&rows), "files": files, "shared": people > 0, "people": people});
             if hidden { by_me.push(card) } else { out.push(card) }
@@ -289,7 +317,7 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         let shared = shared
             .into_iter()
             .map(|(mut card, vis)| {
-                let (rows, _) = rows_of(&app, vis);
+                let rows = rows_from(&by_path, vis);
                 card["count"] = json!(rows.len());
                 card["cover"] = cover(&rows);
                 card
@@ -308,11 +336,8 @@ async fn create(app: &Shared, me: Option<auth::User>, b: Value) -> Response<Body
         let name = clean_name(&b)?;
         // Optionally with pictures to start with (the ones I may see).
         let mut files: Vec<String> = Vec::new();
-        for f in b["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            if files.len() < MAX_FILES && !files.iter().any(|x| x == f) && addable(a, &acc, f) {
-                files.push(f.to_string());
-            }
-        }
+        let ids = b["files"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        add_new(&mut files, ids, MAX_FILES, |f| addable(a, &acc, f));
         let mut all = load(a, &me);
         if all.len() >= MAX_ALBUMS {
             return Err(error(400, "That's the most albums one person can have."));
@@ -378,15 +403,9 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
             "rename" => all[at]["name"] = Value::String(clean_name(&b)?),
             "add" => {
                 let mut files = files_of(&all[at]);
-                let have: HashSet<String> = files.iter().cloned().collect();
-                for f in ids.iter().filter(|f| !have.contains(*f)) {
-                    // Only pictures I may see (no hint about files I may not).
-                    if addable(a, &acc, f) && files.len() < MAX_FILES && !files[files.len().saturating_sub(added)..].contains(f) {
-                        files.push(f.clone());
-                        changed.push(f.clone());
-                        added += 1;
-                    }
-                }
+                // Only pictures I may see (no hint about files I may not).
+                changed = add_new(&mut files, ids.iter().map(String::as_str), MAX_FILES, |f| addable(a, &acc, f));
+                added = changed.len();
                 all[at]["files"] = json!(files);
             }
             _ => {
