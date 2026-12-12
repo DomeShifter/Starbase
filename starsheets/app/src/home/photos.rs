@@ -2204,6 +2204,8 @@ impl PhotoMode {
         });
         // Kept outside the json! above: one more key there passes the macro's recursion limit.
         s["all_photos_count"] = json!(shell::library_total(self.counts.as_ref()));
+        // Card 142 slice 6a: the order in use (follows the account).
+        s["newestFirst"] = json!(self.newest_first);
         s["shared"] = self.shared_state();
         s
     }
