@@ -314,6 +314,8 @@ pub(super) enum Got {
     Background(Json),
     /// The whole-library listing, asked only for the tree's per-folder counts.
     Counted(Json),
+    /// The cheap stamp poll's answer while pictures are prepared (card 312).
+    Polled(Json),
     Image(Key, Option<egui::ColorImage>),
     /// The server is still making it: ask again later.
     NotYet(Key),
@@ -524,6 +526,9 @@ pub(super) struct PhotoMode {
     pub relist_until: f64,
     listed_at: f64,
     list_request: u64,
+    /// The change stamp of the whole-library list on screen (card 312), and a stamp poll in flight.
+    list_gen: Option<String>,
+    poll_out: bool,
     inbox: Arc<Mutex<Vec<Got>>>,
     /// Responses for the current Photos library; replaced when its root changes.
     library_inbox: Arc<Mutex<Vec<Got>>>,
@@ -657,6 +662,8 @@ impl Default for PhotoMode {
             relist_until: 0.0,
             listed_at: -1e9,
             list_request: 0,
+            list_gen: None,
+            poll_out: false,
             up: Default::default(),
             shell: Default::default(),
             inbox: Arc::default(),
@@ -825,6 +832,7 @@ impl PhotoMode {
     }
 
     pub(super) fn reset_folder(&mut self) {
+        self.list_gen = None;
         self.folder = None;
         self.below = empty::Below::default();
         self.list_request += 1;
@@ -869,6 +877,33 @@ impl PhotoMode {
 
     pub(super) fn in_library(&self) -> bool {
         !self.drive_viewer
+    }
+
+    /// Whether the open listing is the whole library with a change stamp: then "still preparing"
+    /// asks only for the stamp (card 312), not the whole library every few seconds.
+    fn polls_instead(&self, _folder: &str) -> bool {
+        self.list_gen.is_some() && self.shell.scope == shell::Scope::All && self.alb.tab != albums::Tab::Favourites
+    }
+
+    /// The cheap question: the library's change stamp and the preparing number (a few bytes).
+    fn poll(&mut self, ctx: &egui::Context, store: &Backend, now: f64) {
+        self.listed_at = now;
+        if self.poll_out {
+            return;
+        }
+        self.poll_out = true;
+        let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
+        store.call(
+            ctx,
+            Method::Get,
+            "api/photos?counts=1",
+            None,
+            Box::new(move |a| match a {
+                Ok((200, b)) => Self::push(&inbox, &ctx2, Got::Polled(serde_json::from_slice(&b).unwrap_or_default())),
+                // Unanswered: ask again next time, and list in full if the stamp can't be read.
+                _ => Self::push(&inbox, &ctx2, Got::Polled(Json::Null)),
+            }),
+        );
     }
 
     /// Asks for the listing of `folder`.
@@ -990,6 +1025,7 @@ impl PhotoMode {
         self.can_disable = v["can_disable"].as_bool().unwrap_or(false);
         self.can_add = v["role"].as_str().is_none_or(|r| starbase_design::Role::parse(r).is_some_and(|x| x.can_edit()));
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
+        self.list_gen = v["gen"].as_str().map(str::to_string);
         self.repaired = v["repaired"].as_str().map(str::to_string);
         if self.shell.scope == shell::Scope::All && self.alb.tab == albums::Tab::Photos {
             self.counts = Some(folder_counts(v));
@@ -1253,6 +1289,17 @@ impl PhotoMode {
                         }
                     }
                 }
+                Got::Polled(v) => {
+                    self.poll_out = false;
+                    // Something moved (a picture prepared, added, removed) or the work ended: list again.
+                    let moved = v["gen"].as_str().map(str::to_string) != self.list_gen || v["waiting"].as_u64().unwrap_or(0) != self.waiting;
+                    if moved
+                        && !self.loading
+                        && let Some(f) = self.folder.clone()
+                    {
+                        self.list(ctx, store, &f);
+                    }
+                }
                 Got::Counted(v) => {
                     self.counts = Some(folder_counts(&v));
                     self.shared_counts = shared_folder_counts(&v);
@@ -1312,7 +1359,11 @@ impl PhotoMode {
             && wants_relist(self.waiting, now, self.relist_until, self.pics.iter().any(|p| p.state == "pending"))
             && now - self.listed_at > RELIST
         {
-            self.list(ctx, store, f);
+            if self.polls_instead(f) {
+                self.poll(ctx, store, now);
+            } else {
+                self.list(ctx, store, f);
+            }
         }
         // Favourites: a picture un-starred (and no picture open) leaves the grid.
         if self.shell.starred_only && self.viewer.is_none() && self.pics.iter().any(|p| !p.starred) {
