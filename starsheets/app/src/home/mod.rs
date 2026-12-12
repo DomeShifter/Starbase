@@ -1294,16 +1294,16 @@ impl Home {
             let name = self.label_of(&items[0]);
             return self.download(ctx, id, &name);
         }
-        let url = Self::zip_url(items);
         #[cfg(target_arch = "wasm32")]
         {
             // The browser saves it as it arrives; the server names it.
-            if let Some(w) = web_sys::window() {
-                let _ = w.location().set_href(&url);
-            }
+            let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
+            let folders: Vec<String> = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.clone()) } else { None }).collect();
+            post_download(&files, &folders);
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let url = Self::zip_url(items);
             let name = match items {
                 [Item::Folder(p)] => format!("{}.zip", name_of(p)),
                 _ => "Starbase.zip".to_string(),
@@ -3330,6 +3330,48 @@ mod dark_picture_tests {
         assert_eq!(img.pixels[1], before.pixels[1], "yellow stays yellow");
         assert_eq!(img.pixels[2], before.pixels[2], "green stays green");
     }
+}
+
+/// Card 331 B10: asks the server for ONE zip of `files` (ids) and `folders` (paths) with a form
+/// POST to `api/zip` into a hidden frame. The browser saves the answer as a download while it
+/// arrives (streamed to disk, never held whole in the page, which a fetch + blob would do), and a
+/// long list is no longer cut off by the length of an address. Only works in the browser.
+pub(crate) fn post_download(files: &[String], folders: &[String]) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+        let Some(body) = doc.body() else { return };
+        let frame = "sb-download-frame";
+        if doc.get_element_by_id(frame).is_none()
+            && let Ok(f) = doc.create_element("iframe")
+        {
+            let _ = f.set_attribute("id", frame);
+            let _ = f.set_attribute("name", frame);
+            let _ = f.set_attribute("style", "display:none");
+            let _ = body.append_child(&f);
+        }
+        let Ok(form) = doc.create_element("form") else { return };
+        let _ = form.set_attribute("method", "post");
+        let _ = form.set_attribute("action", "api/zip");
+        let _ = form.set_attribute("target", frame);
+        let _ = form.set_attribute("style", "display:none");
+        for (name, value) in [("files", files.join(",")), ("folders", folders.join("\n"))] {
+            if let Ok(i) = doc.create_element("input") {
+                let _ = i.set_attribute("type", "hidden");
+                let _ = i.set_attribute("name", name);
+                let _ = i.set_attribute("value", &value);
+                let _ = form.append_child(&i);
+            }
+        }
+        let _ = body.append_child(&form);
+        if let Ok(f) = form.clone().dyn_into::<web_sys::HtmlFormElement>() {
+            let _ = f.submit();
+        }
+        form.remove();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (files, folders);
 }
 
 #[cfg(test)]

@@ -984,7 +984,7 @@ impl PhotoMode {
                         }
                         More::DownloadAll => {
                             if house::menu_row(ui, Some("download"), "Download all", "", true) {
-                                self.download_album(&ctx);
+                                self.download_album(&ctx, store);
                             }
                         }
                         More::Delete => {
@@ -1019,12 +1019,12 @@ impl PhotoMode {
     }
 
     /// Download all (the album's ⋮): every picture in it, stacked RAW twins too, as one .zip.
-    fn download_album(&mut self, ctx: &egui::Context) {
+    fn download_album(&mut self, ctx: &egui::Context, store: &Backend) {
         let ids: Vec<String> = self.pics.iter().flat_map(|p| p.with_stack()).collect();
         if ids.is_empty() {
             return;
         }
-        super::pick::download_all(&ids);
+        super::pick::download_all(ctx, store, &self.library_inbox, &ids);
         let n = self.pics.len();
         self.say(ctx, if n == 1 { "Downloading 1 picture".into() } else { format!("Downloading {n} pictures") }, None);
     }
