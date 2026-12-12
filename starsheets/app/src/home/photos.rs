@@ -356,6 +356,9 @@ pub(super) enum Got {
     /// Keep's reply (the kept copy's id first) and Undo's reply.
     DupKept(String, Json),
     DupUndone(Json),
+    /// Look-alikes "Keep all" (card 319 S6b) and its Undo: group key, `on`, HTTP status (0 = no
+    /// answer) and the reply.
+    LookKeepAll(String, bool, u16, Json),
     /// Clear many's reply (card 302 B2).
     DupsKeptMany(Json),
     Opened(albums::Tab, String, Json),
@@ -1225,6 +1228,7 @@ impl PhotoMode {
                 Got::ShareNew(v) => self.share_new(ctx, store, &v),
                 Got::Dups(f, v) => self.dups.take(&f, &v),
                 Got::Looks(f, v) => self.dups.look.take(&f, &v),
+                Got::LookKeepAll(key, on, status, v) => self.dups.look.keep_all_done(&key, on, status, &v, now),
                 Got::ListFailed(tab, e) => self.dups.failed_to_load(tab, e),
                 Got::DupPreview(k, sig, v) => self.dups.take_preview(&k, &sig, &v),
                 Got::DupKept(keep, v) => self.dup_kept(ctx, store, keep, v),
