@@ -4,7 +4,7 @@
 //! person's kept answer never shows another person's own pictures.
 
 use super::http::{get, send};
-use super::lookalike_cache::{computes, set_wait};
+use super::lookalike_cache::{computes, hold_next, set_wait};
 use super::lookalike_keep::owner;
 use super::lookalike_v3_tests::{app_with, pairs};
 use super::*;
@@ -142,4 +142,49 @@ async fn review_unshare_never_serves_the_old_answer() {
     let j = get(&app, LOOKS, Some("cy"), &[]).await.json;
     eprintln!("REVIEW after unshare refreshing={} names={:?}", j["refreshing"], names(&j, true));
     assert!(bens(&j).is_empty(), "cy still sees Ben's pictures after the unshare: {j}");
+}
+
+/// REVIEW r895 round 3 (stale-read race): a working-out that read Ben's library BEFORE his "Not
+/// duplicates" mark is held between its read and its keep; his request made AFTER the mark is
+/// never answered while it is held (only an answer from before the mark exists then), even past
+/// the server's own wait (500 ms), and gets an answer showing the mark once it is let go. The
+/// hold is a channel hook in the working-out, not a sleep: any answer given while it is held is
+/// from before the mark.
+#[tokio::test]
+async fn review_r3_an_answer_from_before_a_change_is_never_served_after_it() {
+    let (app, th) = two("lk-cache-race").await;
+    let root = app.store.root.clone();
+    set_wait(&root, Duration::from_millis(500));
+    let first = get(&app, LOOKS, Some("ben"), &[]).await.json;
+    assert_eq!(names(&first, false), ["a.jpg", "b.jpg"], "{first}");
+    // A change that dates the kept answer (a star), then a request whose working-out is held.
+    let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let star = send(&app, "POST", &format!("/api/files/{}/star", ids["ben/T/a.jpg"]), Some("ben"), &[], r#"{"on":true}"#).await;
+    assert_eq!(star.status, 200, "{}", star.json);
+    let (reached, go) = hold_next(&root);
+    let a2 = app.clone();
+    let early = tokio::spawn(async move { get(&a2, LOOKS, Some("ben"), &[]).await });
+    let got = tokio::task::spawn_blocking(move || reached.recv_timeout(Duration::from_secs(30))).await.unwrap();
+    assert!(got.is_ok(), "the working-out never reached the hold");
+    // The mark lands while that working-out (which read the library before it) is held.
+    let (ta, tb) = (th["ben/T/a.jpg"].clone(), th["ben/T/b.jpg"].clone());
+    let m = send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ben"), &[], &json!({"pairs": [[ta, tb]]}).to_string()).await;
+    assert_eq!(m.status, 200, "{}", m.json);
+    let a3 = app.clone();
+    let mut late = tokio::spawn(async move { get(&a3, LOOKS, Some("ben"), &[]).await });
+    let during = tokio::time::timeout(Duration::from_secs(2), &mut late).await;
+    if let Ok(r) = &during {
+        let j = r.as_ref().map(|g| g.json.clone()).unwrap_or_default();
+        panic!("answered while only an answer from before the mark existed: {j}");
+    }
+    let _ = go.send(());
+    let late = late.await.unwrap();
+    assert_eq!(late.status, 200, "{}", late.json);
+    assert_eq!(late.json["refreshing"], json!(false), "{}", late.json);
+    assert!(names(&late.json, false).is_empty(), "the mark shows: {}", late.json);
+    assert_eq!(names(&late.json, true), ["a.jpg", "b.jpg"], "{}", late.json);
+    assert_eq!(early.await.unwrap().status, 200);
+    // The held (older) working-out never replaces the newer answer: the next one is the same.
+    let again = get(&app, LOOKS, Some("ben"), &[]).await.json;
+    assert!(names(&again, false).is_empty(), "an older answer came back: {again}");
 }

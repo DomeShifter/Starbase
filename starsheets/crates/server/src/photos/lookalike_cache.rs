@@ -243,6 +243,8 @@ fn start(app: &Shared, me: Option<auth::User>, owner: String, generation: Gen) -
         let ms = t.elapsed().as_millis();
         match got {
             Ok(Some(b)) => {
+                #[cfg(test)]
+                held(&app.store.root);
                 eprintln!("lookalikes built groups={} bytes={} ms={ms}", b.groups.len(), b.bytes());
                 let b = Arc::new(b);
                 keep(&owner, &app.store.root, generation, b.clone());
@@ -256,6 +258,31 @@ fn start(app: &Shared, me: Option<auth::User>, owner: String, generation: Gen) -
             }
         }
     })
+}
+
+/// Tests (review r895 round 3): the next working-out on server folder `root` stops after it has
+/// read the library and before its answer is kept: it says so on the first channel and goes on
+/// when the second is sent to (or dropped). Lets a test put a change exactly in between.
+#[cfg(test)]
+type Hold = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+#[cfg(test)]
+static HOLDS: LazyLock<Mutex<HashMap<PathBuf, Hold>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub fn hold_next(root: &Path) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel();
+    HOLDS.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf(), (reached_tx, go_rx));
+    (reached_rx, go_tx)
+}
+
+#[cfg(test)]
+fn held(root: &Path) {
+    let hold = HOLDS.lock().unwrap_or_else(|e| e.into_inner()).remove(root);
+    if let Some((reached, go)) = hold {
+        let _ = reached.send(());
+        let _ = go.recv();
+    }
 }
 
 type Seen = (Arc<crate::sharing::Access>, Arc<HashSet<String>>);
@@ -388,6 +415,22 @@ mod unit {
 
     fn one() -> Arc<Built> {
         Arc::new(Built::new(&json!({"enabled": true}), &[]))
+    }
+
+    /// Review r895 round 3: an answer worked out from an older library, kept late, never replaces
+    /// a newer one (compare-and-set on the generation).
+    #[test]
+    fn a_late_older_answer_never_replaces_a_newer_one() {
+        let r = Path::new("/r");
+        let mut all = HashMap::new();
+        let t0 = Instant::now();
+        let newer = Arc::new(Built::new(&json!({"enabled": true, "n": 2}), &[]));
+        keep_in(&mut all, "a", r, Gen([SCHEMA, 1, 5, 1, 3]), newer.clone(), t0);
+        keep_in(&mut all, "a", r, Gen([SCHEMA, 1, 4, 1, 3]), one(), t0);
+        let (g, b) = all["a"].kept.clone().unwrap();
+        assert_eq!(g, Gen([SCHEMA, 1, 5, 1, 3]));
+        assert!(Arc::ptr_eq(&b, &newer), "the newer answer stays");
+        assert!(!all["a"].running);
     }
 
     /// A who-may-see-what change drops every older answer on that server folder (not another
