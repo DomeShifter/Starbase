@@ -18,6 +18,13 @@ pub const MAX_AREA_BYTES: usize = 16 * 1024;
 pub const MAX_POST_BYTES: usize = 8 * 1024;
 /// Most bytes one setting's value may take (written as JSON).
 pub const MAX_VALUE_BYTES: usize = 1024;
+/// Docs' default styles (`docs.my_styles`, nine paragraph styles) may take more, still well
+/// inside one save request ([`MAX_POST_BYTES`]) and the area ([`MAX_AREA_BYTES`]).
+pub const MAX_STYLES_BYTES: usize = 6 * 1024;
+/// Docs' own paragraph styles, by WordCraft's style ids (Docs' `mystyles::DOCS_STYLES`).
+pub const DOCS_STYLES: &[&str] = &["Normal", "Title", "Subtitle", "Heading1", "Heading2", "Heading3", "Heading4", "Heading5", "Heading6"];
+/// Docs' View switches kept in `docs.flags`, in the order they are written (Docs' `Flags`).
+pub const DOCS_FLAGS: &[&str] = &["words", "pages1", "pages2", "commentsHide", "commentsMinimise", "commentsSideBar"];
 /// Longest setting name.
 pub const MAX_NAME_LEN: usize = 40;
 
@@ -57,6 +64,23 @@ pub const NAMES: &[(&str, Rule)] = &[
     ("sheets.custom_colours", |v| v.as_array().is_some_and(|a| a.len() <= 32 && a.iter().all(hex_colour))),
     ("clipboard.explain_off", Value::is_boolean),
     ("docs.synonyms_off", Value::is_boolean),
+    // Docs (card 142 slice 7b): my default styles for NEW documents (Format › Paragraph styles ›
+    // Options), the styles as Docs writes them: Docs' own ids only, each once. And the View
+    // switches: details bar, pages side by side (one choice), comments (one choice), as words.
+    ("docs.my_styles", |v| {
+        v.as_array().is_some_and(|a| {
+            !a.is_empty()
+                && a.iter().all(|s| s.as_object().is_some_and(|o| o.get("id").and_then(Value::as_str).is_some_and(|id| DOCS_STYLES.contains(&id))))
+                && a.iter().enumerate().all(|(i, s)| !a[..i].iter().any(|p| p["id"] == s["id"]))
+        })
+    }),
+    ("docs.flags", |v| {
+        v.as_str().is_some_and(|s| {
+            let w: Vec<&str> = s.split(',').filter(|w| !w.is_empty()).collect();
+            let one = |p: &str| w.iter().filter(|x| x.starts_with(p)).count() <= 1;
+            w.iter().all(|x| DOCS_FLAGS.contains(x)) && one("pages") && one("comments") && one("words")
+        })
+    }),
     // The name shown on comments and changes.
     // Invisible characters (direction marks, zero-width) are taken out on save (`tidy`) and
     // refused here, so a stored name can never show differently from how it reads.
@@ -113,7 +137,7 @@ pub fn check(name: &str, v: &Value) -> Result<(), String> {
     if v.is_null() {
         return Ok(());
     }
-    if v.to_string().len() > MAX_VALUE_BYTES {
+    if v.to_string().len() > if name == "docs.my_styles" { MAX_STYLES_BYTES } else { MAX_VALUE_BYTES } {
         return Err(format!("The value for '{name}' is too long."));
     }
     if !ok(v) {

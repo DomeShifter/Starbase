@@ -83,7 +83,50 @@ pub const ROWS: &[Row] = &[
     Row { name: "compact", label: "Compact mode", default: || Value::Bool(false), words: compact_words },
     // Slice 6a: Photos' order (old key in `settings_view::KEYS` too).
     Row { name: "photos.order", label: "Photos: order", default: || Value::from("new"), words: photos_order_words },
+    // Slice 7b: Docs' default styles for new documents, Synonyms on double-click and the View
+    // switches (old keys in `settings_view::KEYS`).
+    Row { name: "docs.my_styles", label: "Docs: my default styles", default: || Value::Array(Vec::new()), words: styles_words },
+    Row { name: "docs.synonyms_off", label: "Docs: synonyms on double-click", default: || Value::Bool(false), words: synonyms_words },
+    Row { name: "docs.flags", label: "Docs: details bar, pages and comments", default: || Value::from("words"), words: docs_flags_words },
 ];
+
+/// My default styles in words: their Normal text's font and size, so two saves can be told apart.
+fn styles_words(v: &Value) -> String {
+    let Some(a) = v.as_array().filter(|a| !a.is_empty()) else { return "None saved".into() };
+    let normal = a.iter().find(|s| s["id"] == "Normal").map(|s| &s["chr"]);
+    let font = normal.and_then(|c| c["font"].as_str()).map(str::to_string);
+    let size = normal.and_then(|c| c["size"].as_f64()).map(|s| format!("{s} pt"));
+    match [font, size].into_iter().flatten().collect::<Vec<_>>().join(" ") {
+        n if n.is_empty() => format!("Saved ({} styles)", a.len()),
+        n => format!("Saved: normal text {n}"),
+    }
+}
+
+fn synonyms_words(v: &Value) -> String {
+    if v.as_bool() == Some(true) { "Off" } else { "On" }.into()
+}
+
+fn docs_flags_words(v: &Value) -> String {
+    let s = v.as_str().unwrap_or("words");
+    let has = |w: &str| s.split(',').any(|x| x == w);
+    let pages = if has("pages1") {
+        "1 page"
+    } else if has("pages2") {
+        "2 pages"
+    } else {
+        "pages as many as fit"
+    };
+    let comments = if has("commentsHide") {
+        "comments hidden"
+    } else if has("commentsMinimise") {
+        "comments minimised"
+    } else if has("commentsSideBar") {
+        "comments in the side-bar"
+    } else {
+        "comments expanded"
+    };
+    format!("Details bar {}, {pages}, {comments}", if has("words") { "shown" } else { "hidden" })
+}
 
 fn photos_order_words(v: &Value) -> String {
     if v.as_str() == Some("old") { "Oldest first" } else { "Newest first" }.into()

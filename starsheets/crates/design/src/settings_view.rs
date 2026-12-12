@@ -139,7 +139,31 @@ pub const KEYS: &[(&str, &str)] = &[
     // stays in this browser: it is written by every switch between Drive and Photos, so it is
     // where this tab last was, not a choice (following it would move other computers' open tabs).
     ("starsheets_home_photos_order", "photos.order"),
+    // Slice 7b: Docs' default styles (for NEW documents only: Docs reads them only when it makes
+    // one, or at Use my default styles; an open document never changes), Synonyms on
+    // double-click ("on"/"off") and the View switches (`stardocs.flags` words).
+    (DOCS_STYLES_KEY, "docs.my_styles"),
+    ("stardocs.synonyms", "docs.synonyms_off"),
+    (DOCS_FLAGS_KEY, "docs.flags"),
 ];
+
+/// Docs' browser key of my default styles (JSON, `mystyles.rs`).
+pub const DOCS_STYLES_KEY: &str = "stardocs.myStyles";
+/// Docs' browser key of its View switches (`shell.rs` `FLAGS_KEY`).
+pub const DOCS_FLAGS_KEY: &str = "stardocs.flags";
+
+/// Docs' View switches in their stored words, as Docs reads them (`Flags::sync`): the details bar
+/// when "words" is there, the first pages and comments choice found; other words (the old
+/// "compact", now its own setting) are dropped. Written in one order, defaults left out.
+pub fn docs_flags_words(word: &str) -> String {
+    let parts: Vec<&str> = word.split(',').collect();
+    let words = word.contains("words").then_some("words");
+    let pages = ["pages1", "pages2"].into_iter().find(|p| word.contains(p));
+    // In Docs' `Comments::ALL` order; Expanded (the default) is written as nothing.
+    let comments = ["commentsHide", "commentsMinimise", "commentsExpand", "commentsSideBar"].into_iter().find(|c| parts.contains(c));
+    let comments = comments.filter(|c| *c != "commentsExpand");
+    [words, pages, comments].into_iter().flatten().collect::<Vec<_>>().join(",")
+}
 
 /// The list's columns in order (Drive's `viewopts::COLS`).
 const COLS: [&str; 4] = ["owner", "modified", "type", "size"];
@@ -171,6 +195,13 @@ pub fn to_account(key: &str, word: &str) -> Option<Value> {
             }
             Value::Array(hidden)
         }
+        DOCS_STYLES_KEY => serde_json::from_str(word).ok()?,
+        "stardocs.synonyms" => Value::Bool(match word {
+            "off" => true,
+            "on" => false,
+            _ => return None,
+        }),
+        DOCS_FLAGS_KEY => Value::from(docs_flags_words(word)),
         _ => Value::from(word),
     };
     crate::settings::check(name, &v).ok().map(|()| v)
@@ -198,6 +229,8 @@ pub fn to_word(key: &str, account: Option<&Value>, local: Option<&str>) -> Optio
             (!parts.is_empty()).then(|| parts.join(","))
         }
         "starsheets_home_list" => account?.as_str().map(|v| if v == "list" { "1" } else { "0" }.to_string()),
+        DOCS_STYLES_KEY => account.map(Value::to_string),
+        "stardocs.synonyms" => account?.as_bool().map(|off| if off { "off" } else { "on" }.to_string()),
         _ => account?.as_str().map(str::to_string),
     }
 }
@@ -342,3 +375,7 @@ fn now() -> u64 {
 #[cfg(test)]
 #[path = "settings_view_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "settings_view_docs_tests.rs"]
+mod docs_tests;
