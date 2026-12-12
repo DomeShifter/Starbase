@@ -81,7 +81,13 @@ pub const ROWS: &[Row] = &[
     Row { name: "drive.grid", label: "Drive: grid cards", default: || Value::from("111"), words: cards_words },
     Row { name: "drive.tree_scope", label: "Drive: folder tree", default: || Value::from("this"), words: tree_words },
     Row { name: "compact", label: "Compact mode", default: || Value::Bool(false), words: compact_words },
+    // Slice 6a: Photos' order (old key in `settings_view::KEYS` too).
+    Row { name: "photos.order", label: "Photos: order", default: || Value::from("new"), words: photos_order_words },
 ];
+
+fn photos_order_words(v: &Value) -> String {
+    if v.as_str() == Some("old") { "Oldest first" } else { "Newest first" }.into()
+}
 
 /// The browser key that remembers `who` has been asked (or had nothing to be asked) here.
 pub fn asked_key(who: &str) -> String {

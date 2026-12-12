@@ -1967,6 +1967,7 @@ impl Home {
                 self.view_stamp = stamp;
                 if self.booted {
                     self.load_view();
+                    self.photos.reread(ctx, &self.store);
                     ctx.request_repaint();
                 }
             }

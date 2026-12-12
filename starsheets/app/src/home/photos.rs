@@ -749,6 +749,23 @@ impl PhotoMode {
         }
     }
 
+    /// Reads the order again after the account's changed (signed in, another computer's choice,
+    /// Reset, Undo; card 142 slice 6a) and lists the open folder again in it. Photo mode itself
+    /// (`starsheets_home_photos`) stays this tab's: it is where the tab is, not a choice.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn reread(&mut self, ctx: &egui::Context, store: &Backend) {
+        if !self.booted {
+            return;
+        }
+        let newest = store.setting("starsheets_home_photos_order") != Some("old".into());
+        if newest != self.newest_first {
+            self.newest_first = newest;
+            if let Some(f) = self.folder.clone() {
+                self.list(ctx, store, &f);
+            }
+        }
+    }
+
     /// "Got it" on the Locked folder note: never shown again for this person.
     pub fn dismiss_locked_hint(&mut self, store: &Backend) {
         self.hint_dismissed = true;
