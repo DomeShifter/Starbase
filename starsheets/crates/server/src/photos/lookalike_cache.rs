@@ -233,7 +233,7 @@ fn keep_in(all: &mut HashMap<String, Slot>, owner: &str, root: &Path, generation
 /// store lock (the build takes it only for its own short library read, as before). The handle
 /// gives the answer straight to the request that started it, so a keep that drops it at once
 /// (over the limits) can't leave that request without one.
-fn start(app: &Shared, me: Option<auth::User>, owner: String, generation: Gen) -> tokio::task::JoinHandle<Option<Arc<Built>>> {
+fn start(app: &Shared, me: Option<auth::User>, owner: String, generation: Gen) -> tokio::task::JoinHandle<Result<Arc<Built>, u16>> {
     let (app, rt) = (app.clone(), tokio::runtime::Handle::current());
     tokio::task::spawn_blocking(move || {
         let t = Instant::now();
@@ -241,19 +241,23 @@ fn start(app: &Shared, me: Option<auth::User>, owner: String, generation: Gen) -
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt.block_on(super::lookalike_route::build(&app, me))));
         let ms = t.elapsed().as_millis();
         match got {
-            Ok(Some(b)) => {
+            Ok(Ok(b)) => {
                 #[cfg(test)]
                 held(&app.store.root);
                 eprintln!("lookalikes built groups={} bytes={} ms={ms}", b.groups.len(), b.bytes());
                 let b = Arc::new(b);
                 keep(&owner, &app.store.root, generation, b.clone());
-                Some(b)
+                Ok(b)
             }
-            _ => {
+            other => {
                 if let Some(s) = slots().get_mut(&owner) {
                     s.running = false;
                 }
-                None
+                // Card 331 B11: a database error is a 503 ("try again"), never an empty answer.
+                Err(match other {
+                    Ok(Err(code)) => code,
+                    _ => 500,
+                })
             }
         }
     })
@@ -316,7 +320,7 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let owner = super::lookalike_keep::owner(&app.store.root, &user);
     // This request's own working-out (at most one).
-    let mut ours: Option<tokio::task::JoinHandle<Option<Arc<Built>>>> = None;
+    let mut ours: Option<tokio::task::JoinHandle<Result<Arc<Built>, u16>>> = None;
     let found = loop {
         let Some(now) = gen_now(app) else { return crate::error(503, super::not_set_up()) };
         if ours.as_ref().is_some_and(|h| h.is_finished())
@@ -325,7 +329,7 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
             // Worked out from the library as it was after this request came (as before card 312,
             // a change made while it was worked out shows in the next one). A failure is a 500,
             // as before: never an older answer (review r895 round 3).
-            break h.await.ok().flatten();
+            break h.await.unwrap_or(Err(500));
         }
         {
             let mut all = slots();
@@ -334,7 +338,7 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
                 if *g == now {
                     let b = b.clone();
                     s.used = Some(Instant::now());
-                    break Some(b);
+                    break Ok(b);
                 }
                 if !g.same_access(&now) {
                     // Made before a change to who may see what: dropped at once (review r895).
@@ -351,7 +355,11 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let Some(built) = found else { return crate::error(500, "server error") };
+    let built = match found {
+        Ok(b) => b,
+        Err(503) => return crate::error(503, "Couldn't read the look-alikes. Try again."),
+        Err(code) => return crate::error(code, "server error"),
+    };
     let Some(ok) = allowed(app, me, owner).await else { return crate::error(500, "server error") };
     // `refreshing` stays in the answer's shape; an older answer is never served (round 3).
     built.page(offset, false, &ok)

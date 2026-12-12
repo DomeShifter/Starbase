@@ -507,11 +507,10 @@ impl Home {
         self.photos.open_locked(&self.store);
     }
 
+    /// A folder's subfolders, sorted by name: from the listing's index (card 337: a scan of
+    /// every folder, for each folder in the tree, every frame).
     pub(super) fn folder_children(&self, path: &str) -> Vec<String> {
-        let mut c: Vec<String> =
-            self.folders.iter().filter(|f| parent_of(&f.path) == path && f.path != path && !f.path.is_empty()).map(|f| f.path.clone()).collect();
-        c.sort_by_key(|p| name_of(p).to_lowercase());
-        c
+        self.index().children.get(path).cloned().unwrap_or_default()
     }
 }
 

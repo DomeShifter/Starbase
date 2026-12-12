@@ -9,10 +9,10 @@ use std::collections::HashSet;
 use egui::{Color32, Rect, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use super::albums::{Card, Tab, get, post};
+use super::albums::{Card, Inbox, Tab, get, post};
 use super::{Got, PhotoMode, Pic, SMALL};
 use crate::house;
-use crate::store::{Backend, Method};
+use crate::store::{Backend, Method, enc};
 use crate::theme;
 
 /// How long the note at the bottom stays (s).
@@ -350,7 +350,7 @@ impl PhotoMode {
                 // A stacked picture downloads with its RAW twin.
                 let ids: Vec<String> =
                     ids.iter().flat_map(|id| self.pics.iter().find(|p| &p.id == id).map_or_else(|| vec![id.clone()], |p| p.with_stack())).collect();
-                download_all(&ids);
+                download_all(ctx, store, &self.library_inbox, &ids);
                 let n = ids.len();
                 self.say(ctx, if n == 1 { "Downloading 1 picture".into() } else { format!("Downloading {n} pictures") }, None);
             }
@@ -957,14 +957,50 @@ pub(super) fn box_rect(rect: Rect) -> Rect {
 
 /// Downloads the pictures: one picture as the plain original, several as ONE .zip (the server's
 /// `api/zip`, as in Drive).
-pub(super) fn download_all(ids: &[String]) {
-    download(&download_url(ids));
+pub(super) fn download_all(ctx: &egui::Context, store: &Backend, inbox: &Inbox, ids: &[String]) {
+    match download_how(ids) {
+        Download::Link(href) => download(&href),
+        // Card 331 B10: the ids go in a POST body, never in the address (thousands don't fit).
+        // The zip is saved from a hidden frame, which can't show an error page, so the server is
+        // asked first (`check=1`, same checks, no zip made): an error is said in the page, and
+        // only a yes submits the form that streams the zip to disk.
+        Download::Post(files) => {
+            let body = format!("files={}&check=1", enc(&files.join(",")));
+            let (inbox, ctx2) = (inbox.clone(), ctx.clone());
+            store.call(
+                ctx,
+                Method::Post,
+                "api/zip",
+                Some(body.into_bytes()),
+                Box::new(move |a| match a {
+                    Ok((200, _)) => crate::home::post_download(&files, &[]),
+                    Ok((s, b)) => {
+                        let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                        let said = if s == 401 {
+                            "Your sign-in has expired. Sign in again, then download.".to_string()
+                        } else {
+                            super::said_in(&v, s, "Couldn't make the download. Try again")
+                        };
+                        PhotoMode::push(&inbox, &ctx2, Got::Error(said));
+                    }
+                    Err(e) => PhotoMode::push(&inbox, &ctx2, Got::Error(e)),
+                }),
+            );
+        }
+    }
 }
 
-fn download_url(ids: &[String]) -> String {
+/// How a download goes out: one picture as a plain link, several as a form POST to `api/zip`.
+#[derive(Debug, PartialEq)]
+enum Download {
+    Link(String),
+    Post(Vec<String>),
+}
+
+fn download_how(ids: &[String]) -> Download {
     match ids {
-        [one] => format!("api/files/{one}"),
-        _ => format!("api/zip?files={}&folders=", ids.join(",")),
+        [one] => Download::Link(format!("api/files/{one}")),
+        _ => Download::Post(ids.to_vec()),
     }
 }
 
@@ -1056,8 +1092,10 @@ mod tests {
     /// Every kind of click, from a given selection and anchor: what it does and what's left selected.
     #[test]
     fn several_pictures_download_as_one_zip() {
-        assert_eq!(download_url(&ids(1)), "api/files/p0");
-        assert_eq!(download_url(&ids(3)), "api/zip?files=p0,p1,p2&folders=");
+        assert_eq!(download_how(&ids(1)), Download::Link("api/files/p0".into()));
+        assert_eq!(download_how(&ids(3)), Download::Post(vec!["p0".into(), "p1".into(), "p2".into()]));
+        // 5,000 pictures: all of them go, none in an address.
+        assert!(matches!(download_how(&ids(5000)), Download::Post(v) if v.len() == 5000));
     }
 
     #[test]

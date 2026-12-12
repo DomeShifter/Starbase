@@ -2043,3 +2043,39 @@ fn bench_toolbar_reading() {
     println!("{line}");
     assert!(new * 2.0 < old, "{line}");
 }
+
+/// Card 142 slice 7b (James: default styles apply to NEW documents only): an open document's words
+/// and styles never change, and it is not marked unsaved, when my default styles arrive from the
+/// account or change there. `mystyles::saved` reads them only when a document is made or at Use my
+/// default styles (natively the stored key stands in for the account's answer, the same read).
+/// The next new document gets them.
+#[test]
+fn s7b_my_default_styles_arriving_never_change_the_open_document() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "Chapter");
+    run(&mut h, "para.style", json!({"style": "Heading 1"}));
+    h.state_mut().app.session.dirty = false;
+    let styles = |h: &Harness<'static, Win>| serde_json::to_string(&h.state().app.session.doc.styles.styles).unwrap();
+    let (before, text) = (styles(&h), body_text(&mut h));
+    let heading1 = |h: &Harness<'static, Win>| h.state().app.session.doc.styles.get("Heading1").map(|s| (s.chr.italic, s.chr.size));
+    let was = heading1(&h);
+    for (italic, size) in [(Some(true), None), (None, Some(30.0))] {
+        let mut mine = wordcraft_engine::blank_document(&Default::default());
+        crate::shell::docs_look(&mut mine);
+        let h1 = std::sync::Arc::make_mut(&mut mine.styles).get_mut("Heading1").unwrap();
+        h1.chr.italic = italic.or(h1.chr.italic);
+        h1.chr.size = size.or(h1.chr.size);
+        let ours: Vec<_> = mine.styles.styles.iter().filter(|s| starbase_design::settings::DOCS_STYLES.contains(&s.id.as_str())).collect();
+        let json = serde_json::to_string(&ours).unwrap();
+        assert!(starbase_design::settings_view::to_account("stardocs.myStyles", &json).is_some(), "Docs' styles fit the account");
+        crate::shell::store::set("stardocs.myStyles", &json);
+        steps(&mut h, 5);
+        assert_eq!(styles(&h), before, "the open document's styles never change");
+        assert_eq!(heading1(&h), was);
+        assert_eq!(body_text(&mut h), text, "nor its words");
+        assert!(!h.state().app.session.dirty, "and it is not marked unsaved");
+    }
+    menu(&mut h, &["File", "New document"]);
+    assert_eq!(heading1(&h).and_then(|(_, s)| s), Some(30.0), "the next new document starts with them");
+    assert_eq!(body_text(&mut h).trim(), "", "a new document");
+}

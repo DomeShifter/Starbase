@@ -13,9 +13,10 @@ use wordcraft_ui_egui::WordApp;
 use crate::shell::store;
 
 /// Where my default styles are kept (the browser's `localStorage`), as JSON.
-const KEY: &str = "stardocs.myStyles";
-/// Docs' paragraph styles, by WordCraft's style ids.
-const DOCS_STYLES: &[&str] = &["Normal", "Title", "Subtitle", "Heading1", "Heading2", "Heading3", "Heading4", "Heading5", "Heading6"];
+/// Since card 142 slice 7b they follow the account (engine name `docs.my_styles`).
+const KEY: &str = starbase_design::settings_view::DOCS_STYLES_KEY;
+/// Docs' paragraph styles, by WordCraft's style ids (the account takes only these).
+const DOCS_STYLES: &[&str] = starbase_design::settings::DOCS_STYLES;
 /// The most stored text read back.
 const MAX_STORED: usize = 256 << 10;
 
@@ -24,9 +25,11 @@ fn docs_styles(doc: &Document) -> Vec<Style> {
     DOCS_STYLES.iter().filter_map(|id| doc.styles.get(id).cloned()).collect()
 }
 
-/// My default styles, if saved.
+/// My default styles, if saved: the account's once it answers (card 142 slice 7b), else this
+/// browser's. Read only when a new document is made or at Use my default styles, so a document
+/// already open never changes when they arrive or change (James: new documents only).
 fn saved() -> Option<Vec<Style>> {
-    let text = store::get(KEY).filter(|t| t.len() <= MAX_STORED)?;
+    let text = starbase_design::settings_view::read(KEY).unwrap_or_else(|| store::get(KEY)).filter(|t| t.len() <= MAX_STORED)?;
     serde_json::from_str::<Vec<Style>>(&text).ok().filter(|v| !v.is_empty())
 }
 
@@ -57,8 +60,17 @@ pub fn have_saved() -> bool {
 /// default styles.
 pub fn save(app: &mut WordApp) {
     match serde_json::to_string(&docs_styles(&app.session.doc)) {
+        // Signed in but too big for the account: kept nowhere (this browser's copy would be
+        // hidden by the account's answer), and it says so.
+        Ok(json) if starbase_design::settings_sync::owner().is_some() && starbase_design::settings_view::to_account(KEY, &json).is_none() => {
+            app.status("Couldn't save your default styles: they are too big to keep with your account")
+        }
         Ok(json) => {
-            store::set(KEY, &json);
+            // To the account when it answers, else this browser (and for the account as soon
+            // as it answers, card 142 slice 7b).
+            if !starbase_design::settings_view::write(KEY, &json) {
+                store::set(KEY, &json);
+            }
             app.status("Saved as your default styles");
         }
         Err(e) => app.status(format!("Couldn't save your default styles: {e}")),

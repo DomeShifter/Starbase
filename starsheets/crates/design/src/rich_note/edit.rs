@@ -389,7 +389,7 @@ struct Hist {
 }
 
 /// Undo / redo for one open card: whole-note snapshots (card notes are small), typing grouped.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct History {
     undo: Vec<Hist>,
     redo: Vec<Hist>,
@@ -398,6 +398,20 @@ pub struct History {
 }
 
 const UNDO_MAX: usize = 200;
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: how many times a History was copied (the editor must not copy it per frame).
+    static HISTORY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Clone for History {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        HISTORY_CLONES.with(|c| c.set(c.get() + 1));
+        History { undo: self.undo.clone(), redo: self.redo.clone(), typing: self.typing }
+    }
+}
 
 impl History {
     /// Call before a change. `typing` groups consecutive typed text into one step.
@@ -659,13 +673,20 @@ fn in_list(note: &Note, p: Pos) -> bool {
     matches!(note.blocks().get(p.block).map(|b| &b.kind), Some(Kind::Bullet { .. } | Kind::Numbered { .. } | Kind::Tick { .. }))
 }
 
+/// The editor state of one open note, shared by handle: cloning the handle copies nothing.
+type Slot = std::sync::Arc<std::sync::Mutex<Option<State>>>;
+
+fn d_insert(ctx: &egui::Context, id: Id, s: &Slot) {
+    ctx.data_mut(|d| d.insert_temp(id, s.clone()));
+}
+
 fn state_id(salt: &str) -> Id {
     Id::unique(("rich_note_edit", salt))
 }
 
 /// Forget the editor's caret and undo steps (call when the card closes: another card starts clean).
 pub fn forget(ctx: &egui::Context, salt: &str) {
-    ctx.data_mut(|d| d.remove::<State>(state_id(salt)));
+    ctx.data_mut(|d| d.remove::<Slot>(state_id(salt)));
     INFO.with(|m| m.borrow_mut().remove(salt));
 }
 
@@ -748,7 +769,14 @@ fn selection_rects(layout: &Layout, note: &Note, rect: Rect, a: Pos, b: Pos) -> 
 /// `min_height` makes the whole box clickable; `hint` shows while the note is empty.
 pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hint: &str, min_height: f32) -> EditInfo {
     let id = state_id(salt);
-    let mut st = ui.ctx().data_mut(|d| d.get_temp::<State>(id)).filter(|s| s.src == *src).unwrap_or_else(|| State::new(src));
+    // The state lives in a shared slot: taking it out and putting it back moves it, where a plain
+    // get_temp/insert_temp pair copied the whole state (up to 200 undo snapshots) every frame.
+    let slot: Slot = ui.ctx().data_mut(|d| d.get_temp::<Slot>(id)).unwrap_or_else(|| {
+        let s = Slot::default();
+        d_insert(ui.ctx(), id, &s);
+        s
+    });
+    let mut st = slot.lock().ok().and_then(|mut g| g.take()).filter(|s| s.src == *src).unwrap_or_else(|| State::new(src));
     let width = ui.available_width().max(60.0);
     let bold_ready = crate::header::bold(ui.ctx(), BODY).family != egui::FontFamily::Proportional;
     let key = Id::unique((st.rev, width.to_bits(), look.text, look.accent, bold_ready)).value();
@@ -1107,7 +1135,9 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
             .collect(),
     };
     st.layout = Some((Id::unique((st.rev, width.to_bits(), look.text, look.accent, bold_ready)).value(), layout));
-    ui.ctx().data_mut(|d| d.insert_temp(id, st));
+    if let Ok(mut g) = slot.lock() {
+        *g = Some(st);
+    }
     INFO.with(|m| m.borrow_mut().insert(salt.to_string(), info.clone()));
     info
 }

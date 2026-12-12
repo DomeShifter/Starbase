@@ -423,6 +423,8 @@ impl LGroup {
 pub(in crate::home) struct Looks {
     pub asked: Option<String>,
     pub loaded: bool,
+    /// The first page could not be loaded (card 331 B11).
+    pub failed: bool,
     pub enabled: bool,
     pub ai_on: bool,
     /// Sketched pictures, all pictures, pairs waiting for the close check.
@@ -629,7 +631,11 @@ impl PhotoMode {
         let dim = |t: &str| RichText::new(t.to_string()).size(house::BODY).color(theme::text_dim());
         let l = &self.dups.look;
         if !l.loaded {
-            ui.label(dim("Looking for look-alikes…"));
+            if l.failed {
+                Self::load_failed(ui, &ctx, "look-alikes", 1, &mut self.dups);
+            } else {
+                ui.label(dim("Looking for look-alikes…"));
+            }
             return;
         }
         if !l.enabled {

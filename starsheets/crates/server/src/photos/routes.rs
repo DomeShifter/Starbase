@@ -445,14 +445,14 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     };
     let a = app.clone();
     let me_name = user.clone();
-    let Some((rows, kept)) = off(move || {
+    let Some(read) = off(move || {
         service(&a.store).map(|svc| {
             let rows = library_rows(&svc);
             let kept = svc.with_db(|ix| {
                 // Keep-all rows whose group no longer has any file in the index are swept.
                 let have: HashSet<&str> = rows.iter().filter_map(|r| r.hash.as_deref()).map(tag).collect();
                 let _ = super::dups_keep::sweep(ix, &user, &have);
-                super::dups_keep::kept_all(ix, &user).unwrap_or_default()
+                super::dups_keep::kept_all(ix, &user)
             });
             (rows, kept)
         })
@@ -460,6 +460,14 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     .await
     .flatten() else {
         return error(503, super::not_set_up());
+    };
+    // Card 331 B11: a database error is a 503, never an empty "kept" list that shows every group.
+    let (rows, kept) = match read {
+        (rows, Ok(kept)) => (rows, kept),
+        (_, Err(e)) => {
+            eprintln!("duplicates: database read failed: {e}");
+            return error(503, "Couldn't read the duplicates. Try again.");
+        }
     };
     let enabled = lib.has_root || rows.iter().any(|r| lib.ids.contains_key(&r.path));
     let mut by: HashMap<String, Vec<&super::index::Row>> = HashMap::new();

@@ -4,9 +4,101 @@
 // Only the browser build has the Kanban page that calls these; the desktop build tests them.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+
 use starbase_design::ui::SaveNote;
 
 use super::kanban_model::{self, Board, Card, same_card};
+
+/// Card 331 B12: where finished requests leave their answers for the screen. A queue, so a
+/// later answer never overwrites one nobody has read yet (a save's answer was lost that way).
+pub(super) struct Inbox<T>(Rc<RefCell<VecDeque<T>>>);
+
+impl<T> Clone for Inbox<T> {
+    fn clone(&self) -> Self {
+        Inbox(self.0.clone())
+    }
+}
+
+impl<T> Default for Inbox<T> {
+    fn default() -> Self {
+        Inbox(Rc::default())
+    }
+}
+
+impl<T> Inbox<T> {
+    pub(super) fn push(&self, answer: T) {
+        self.0.borrow_mut().push_back(answer);
+    }
+
+    /// Every answer waiting, oldest first.
+    pub(super) fn take_all(&self) -> Vec<T> {
+        self.0.borrow_mut().drain(..).collect()
+    }
+}
+
+/// Why a request did not go through, so the screen can say the right thing. Built on the shared
+/// `starbase_design::save::classify` (the same answers as Docs, Slides and Notes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Failure {
+    /// No answer at all (offline, timed out, or a proxy's 502-504 while the server restarts):
+    /// the change is kept and sent again by itself.
+    Offline,
+    /// The sign-in has ended (401).
+    SignedOut,
+    /// Not allowed (403): trying again can't help.
+    NotAllowed,
+    /// The server answered with an error (500, 413...).
+    Server,
+}
+
+impl Failure {
+    /// Sorts an HTTP status (`Ok`) or a network error (`Err`) with the shared rules. `reason` is
+    /// the server's own short words (already made plain), empty when it sent none. A 409 is the
+    /// caller's own case (merge), so it never gets here.
+    pub(super) fn of(answer: Result<u16, String>, reason: &str) -> (Failure, String) {
+        use starbase_design::save::{Reply, classify};
+        let status = answer.as_ref().ok().copied();
+        match classify(answer, reason) {
+            Reply::Offline(_) => (Failure::Offline, Failure::Offline.words(None, None)),
+            Reply::SignedOut => (Failure::SignedOut, Failure::SignedOut.words(None, None)),
+            Reply::NotAllowed(r) => (Failure::NotAllowed, Failure::NotAllowed.words((!r.is_empty()).then_some(r.as_str()), status)),
+            Reply::Failed(r) => (Failure::Server, Failure::Server.words((!r.is_empty()).then_some(r.as_str()), status)),
+            // Saved / Changed are not failures; say the generic thing if ever asked.
+            Reply::Saved | Reply::Changed => (Failure::Server, Failure::Server.words(None, status)),
+        }
+    }
+
+    /// Plain words for the screen; `said` is the server's own message when it sent one.
+    pub(super) fn words(&self, said: Option<&str>, status: Option<u16>) -> String {
+        match (self, said, status) {
+            (Failure::Offline, ..) => "You're offline. Your changes are kept and sent when the connection is back.".into(),
+            (Failure::SignedOut, ..) => "You've been signed out. Sign in again; your changes are kept here.".into(),
+            (Failure::NotAllowed, Some(said), _) => said.into(),
+            (Failure::NotAllowed, None, _) => "You're not allowed to change this board.".into(),
+            (Failure::Server, Some(said), _) => said.into(),
+            (Failure::Server, None, Some(code)) => {
+                format!("The server had a problem (error {code}). Your changes are kept; click the save icon to try again.")
+            }
+            (Failure::Server, None, None) => "The server had a problem. Your changes are kept; click the save icon to try again.".into(),
+        }
+    }
+
+    /// Goes away by itself once the server answers fine again.
+    pub(super) fn recovers(&self) -> bool {
+        matches!(self, Failure::SignedOut | Failure::Server)
+    }
+}
+
+/// Counts requests in a row that got no answer. Any answer from the server (even an error one)
+/// proves the connection is back, so "Offline" ends; only silence adds to it.
+pub(super) fn heard(retries: &mut u32, answered: bool) {
+    if answered {
+        *retries = 0;
+    } else {
+        *retries += 1;
+    }
+}
 
 /// An open card window: (column it came from, its index there or `None` for a new card,
 /// column it goes to, the working copy).
@@ -352,5 +444,67 @@ mod tests {
         mine.columns[0].cards[0].title = "Mine".into();
         keep_gone_card_out(&mut mine, &base, &base.clone(), Some(&editor));
         assert_eq!(mine.columns[0].cards[0].title, "Mine");
+    }
+
+    /// Card 331 B12: two answers that arrive before the next frame are both handled, in order
+    /// (a save's answer used to be overwritten by the one after it).
+    #[test]
+    fn two_replies_before_a_frame_are_both_handled() {
+        let inbox: Inbox<&str> = Inbox::default();
+        let writer = inbox.clone();
+        writer.push("saved v2");
+        writer.push("theirs v3");
+        assert_eq!(inbox.take_all(), ["saved v2", "theirs v3"]);
+        assert!(inbox.take_all().is_empty(), "taken once");
+    }
+
+    /// An error followed by a success clears "Offline"; only silence adds to it.
+    #[test]
+    fn an_error_then_a_success_clears_offline() {
+        let mut retries = 0;
+        heard(&mut retries, false);
+        heard(&mut retries, false);
+        let offline = SaveState { retries, writable: true, busy: true, ..SaveState::default() };
+        assert_eq!(offline.note(), Some(SaveNote::Offline));
+        heard(&mut retries, true);
+        let back = SaveState { retries, writable: true, ..SaveState::default() };
+        assert_eq!(back.note(), Some(SaveNote::Saved), "any answer ends Offline");
+        assert!(!back.done_keeps_open());
+    }
+
+    /// Each kind of failure says its own plain thing, from the shared rules: 502-504 (a proxy
+    /// while the server restarts) are offline, 403 can't be retried, 401 is signed out.
+    #[test]
+    fn failures_have_their_own_kinds_and_words() {
+        let kind = |status: u16, reason: &str| Failure::of(Ok(status), reason);
+        assert_eq!(Failure::of(Err("network".into()), "").0, Failure::Offline);
+        assert_eq!(kind(401, "").0, Failure::SignedOut);
+        assert!(kind(401, "").1.contains("signed out"));
+        let (k, words) = kind(403, "");
+        assert_eq!(k, Failure::NotAllowed);
+        assert!(words.contains("not allowed") && !words.contains("try again"), "{words}");
+        assert_eq!(kind(403, "Only the owner can do that").1, "Only the owner can do that");
+        for status in [502, 503, 504] {
+            let (k, words) = kind(status, "");
+            assert_eq!(k, Failure::Offline, "{status}");
+            assert!(words.contains("offline"), "{status}: {words}");
+        }
+        let (k, words) = kind(500, "");
+        assert_eq!(k, Failure::Server);
+        assert!(words.contains("error 500"), "{words}");
+        assert_eq!(kind(413, "Too big").1, "Too big");
+        assert!(Failure::SignedOut.recovers() && Failure::Server.recovers());
+        assert!(!Failure::Offline.recovers() && !Failure::NotAllowed.recovers());
+    }
+
+    /// Two real answers (a save's, then the newer board) both reach the screen in order.
+    #[test]
+    fn queued_answers_keep_their_order_and_none_is_lost() {
+        let inbox: Inbox<(u32, &str)> = Inbox::default();
+        inbox.push((1, "saved"));
+        inbox.push((2, "failed 403"));
+        inbox.push((3, "theirs"));
+        let all = inbox.take_all();
+        assert_eq!(all.iter().map(|a| a.0).collect::<Vec<_>>(), [1, 2, 3]);
     }
 }

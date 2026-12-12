@@ -151,3 +151,23 @@ async fn permission_changes_count_on_the_very_next_request() {
     assert!(access_gen(&app.store.root) > gen0, "the mount key was saved without moving the permission count");
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
+
+/// Review 926 (lower point): a damaged person's file is set aside, which drops any mount or
+/// library keys it held. A view-only change saved straight after must still move `access_gen`,
+/// or the kept views would not learn that those keys are gone. Fail-first: the save went through
+/// `save_json_unrelated`, so the count stayed where it was.
+#[tokio::test]
+async fn damaged_person_file_set_aside_moves_the_count() {
+    let (app, ip, boss) = owned().await;
+    let _ann = account(&app, &ip, &boss, "ann").await;
+    let people = app.store.meta().join("people");
+    std::fs::create_dir_all(&people).unwrap();
+    std::fs::write(people.join("ann.json"), b"{ not json at all").unwrap();
+    let gen0 = access_gen(&app.store.root);
+    crate::spaces::update_prefs(&app.store, "ann", |p| {
+        p.insert("starred".into(), json!({"x": true}));
+    })
+    .unwrap();
+    assert!(access_gen(&app.store.root) > gen0, "the damaged file was set aside without moving the permission count");
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}

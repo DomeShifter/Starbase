@@ -378,6 +378,19 @@ pub(super) fn cards(v: &Json, key: &str) -> Vec<Card> {
 pub(super) type Inbox = Arc<Mutex<Vec<Got>>>;
 
 pub(super) fn get(ctx: &egui::Context, store: &Backend, inbox: &Inbox, url: &str, wrap: impl FnOnce(Json) -> Got + 'static) {
+    get_or(ctx, store, inbox, url, wrap, Got::Error);
+}
+
+/// [`get`] with its own answer for a failure (card 331 B11: Look-alikes and Duplicates say
+/// "Couldn't load" instead of waiting for ever).
+pub(super) fn get_or(
+    ctx: &egui::Context,
+    store: &Backend,
+    inbox: &Inbox,
+    url: &str,
+    wrap: impl FnOnce(Json) -> Got + 'static,
+    fail: impl FnOnce(String) -> Got + 'static,
+) {
     let (inbox, ctx2) = (inbox.clone(), ctx.clone());
     store.call(
         ctx,
@@ -389,9 +402,9 @@ pub(super) fn get(ctx: &egui::Context, store: &Backend, inbox: &Inbox, url: &str
                 Ok((200, b)) => wrap(serde_json::from_slice(&b).unwrap_or_default()),
                 Ok((s, b)) => {
                     let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                    Got::Error(crate::home::photos::said(&v, s))
+                    fail(crate::home::photos::said(&v, s))
                 }
-                Err(e) => Got::Error(e),
+                Err(e) => fail(e),
             };
             PhotoMode::push(&inbox, &ctx2, g);
         }),
@@ -971,7 +984,7 @@ impl PhotoMode {
                         }
                         More::DownloadAll => {
                             if house::menu_row(ui, Some("download"), "Download all", "", true) {
-                                self.download_album(&ctx);
+                                self.download_album(&ctx, store);
                             }
                         }
                         More::Delete => {
@@ -1006,12 +1019,12 @@ impl PhotoMode {
     }
 
     /// Download all (the album's ⋮): every picture in it, stacked RAW twins too, as one .zip.
-    fn download_album(&mut self, ctx: &egui::Context) {
+    fn download_album(&mut self, ctx: &egui::Context, store: &Backend) {
         let ids: Vec<String> = self.pics.iter().flat_map(|p| p.with_stack()).collect();
         if ids.is_empty() {
             return;
         }
-        super::pick::download_all(&ids);
+        super::pick::download_all(ctx, store, &self.library_inbox, &ids);
         let n = self.pics.len();
         self.say(ctx, if n == 1 { "Downloading 1 picture".into() } else { format!("Downloading {n} pictures") }, None);
     }

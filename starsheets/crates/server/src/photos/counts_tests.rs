@@ -67,3 +67,81 @@ async fn counts_count_a_raw_stacked_on_its_jpeg_once() {
     service(&app.store).unwrap().stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// One poll of `counts=1` and one full list at the same stamp (retried while pictures still land):
+/// the tree's numbers must equal the list's rows in every state.
+async fn assert_counts_match_list(app: &Shared, what: &str) {
+    for _ in 0..200 {
+        let c = get(app, "/api/photos?counts=1", Some("ann"), &[]).await;
+        let full = get(app, "/api/photos?all=1", Some("ann"), &[]).await;
+        if c.json["gen"] != full.json["gen"] {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        }
+        let mut by_folder: HashMap<String, u64> = HashMap::new();
+        for p in full.json["photos"].as_array().unwrap() {
+            *by_folder.entry(p["folder"].as_str().unwrap().to_string()).or_default() += 1;
+        }
+        let fav = full.json["photos"].as_array().unwrap().iter().filter(|p| p["starred"] == true).count();
+        assert_eq!(c.json["folders"], json!(by_folder), "{what}: folders {}", c.json);
+        assert_eq!(c.json["total"], ids(&full).len(), "{what}: total {}", c.json);
+        assert_eq!(c.json["favourites"], fav, "{what}: favourites {}", c.json);
+        return;
+    }
+    panic!("{what}: counts and list never shared a stamp");
+}
+
+#[tokio::test]
+async fn a_counts_poll_does_not_build_the_list() {
+    let (app, root) = app_with_pictures("counts-nolist").await;
+    // Preparing: pictures are still being read.
+    assert_counts_match_list(&app, "preparing").await;
+    let t = Instant::now();
+    loop {
+        let g = get(&app, "/api/photos?all=1", Some("ann"), &[]).await;
+        let rows = g.json["photos"].as_array().cloned().unwrap_or_default();
+        if ids(&g).len() == 4 && g.json["waiting"] == 0 && rows.iter().all(|p| p["state"] != "pending") {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never read: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_counts_match_list(&app, "done").await;
+    let svc = service(&app.store).unwrap();
+    let before = super::library::lists_written(&svc, "ann");
+    assert!(before > 0, "the full list was asked for above");
+    for _ in 0..5 {
+        let c = get(&app, "/api/photos?counts=1", Some("ann"), &[]).await;
+        assert_eq!(c.status, 200, "{}", c.json);
+        assert_eq!(c.json["total"], 4, "{}", c.json);
+    }
+    assert_eq!(super::library::lists_written(&svc, "ann"), before, "counts=1 wrote the list out as JSON");
+    // After an add and after a delete the numbers follow (and the stamp moves, so the kept tally is not stale).
+    let put = |p: &str, b: &[u8]| std::fs::write(app.store.full(p), b).unwrap();
+    put("ann/Other/o2.jpg", &jpeg(&halves(90, 20)));
+    app.store.synced_index().unwrap();
+    let t = Instant::now();
+    loop {
+        let c = get(&app, "/api/photos?counts=1", Some("ann"), &[]).await;
+        if c.json["total"] == 5 && c.json["waiting"] == 0 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "add never counted: {}", c.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_counts_match_list(&app, "after add").await;
+    std::fs::remove_file(app.store.full("ann/Trip/p1.jpg")).unwrap();
+    app.store.synced_index().unwrap();
+    let t = Instant::now();
+    loop {
+        let c = get(&app, "/api/photos?counts=1", Some("ann"), &[]).await;
+        if c.json["total"] == 4 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "delete never counted: {}", c.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_counts_match_list(&app, "after delete").await;
+    service(&app.store).unwrap().stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

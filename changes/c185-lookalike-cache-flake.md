@@ -1,0 +1,1 @@
+- Tests: the Look-alikes cache tests wait until the close check has judged every pair in the index, including pairs with pictures the person can't see (card 185: flaky second_lookalikes_request_is_served_without_recomputing).

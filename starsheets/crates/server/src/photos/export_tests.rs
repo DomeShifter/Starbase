@@ -210,10 +210,11 @@ async fn second_export_gets_429_quickly() {
     assert!(export::take_slot(&SEM, std::time::Duration::from_millis(50)).await.is_some());
 }
 
-/// A photo shared with someone, or by link, goes without its location (exiftool is the oracle);
-/// the owner's own download keeps it; the file on disk is untouched; the owner can allow it.
+/// A photo shared with someone, or by link, is served byte for byte as stored, GPS and all (James,
+/// 12 Dec 2026: nothing is ever stripped). Old link records that still carry the retired
+/// `keep_location` field, either way round, are read and ignored.
 #[tokio::test]
-async fn shared_downloads_leave_the_location_out() {
+async fn shared_downloads_are_served_exactly_as_stored() {
     let root = tmp("shared-dl");
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
@@ -242,46 +243,38 @@ async fn shared_downloads_leave_the_location_out() {
         oidc: None,
     });
     let folder = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Trip").unwrap().0;
-    let share = |keep: bool| {
-        sharing::set(
-            &app.store,
-            sharing::Item::Folder(&folder),
-            &sharing::Share { people: vec![], link: sharing::Role::View, keep_location: keep, ..Default::default() },
-        )
-        .unwrap()
-    };
     let (a, b) = (&ids["ann/Trip/a.jpg"], &ids["ann/Trip/b.png"]);
-    let gps = |bytes: &[u8]| {
-        let dir = root.join("x");
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("t.jpg");
-        std::fs::write(&f, bytes).unwrap();
-        let o =
-            std::process::Command::new("exiftool").args(["-j", "-a", "-G1", "-n"]).arg(&f).output().expect("exiftool is installed (CI installs it)");
-        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-        v[0].as_object().unwrap().keys().filter(|k| k.to_ascii_lowercase().contains("gps")).cloned().collect::<Vec<_>>()
-    };
-    share(false);
-    let own = ask(&app, "GET", &format!("/api/files/{a}"), Some("ann"), &[]).await;
-    assert_eq!(own.bytes, pic, "the owner's download is the original");
-    assert!(!gps(&own.bytes).is_empty());
-    for url in [format!("/api/files/{a}"), format!("/api/files/{a}/raw")] {
-        let got = ask(&app, "GET", &url, Some("bob"), &[]).await;
-        assert_eq!(got.status, 200, "{url}");
-        assert!(gps(&got.bytes).is_empty(), "{url}: location left in: {:?}", gps(&got.bytes));
-        assert_eq!(decode::exif_meta(&got.bytes).orientation, 6, "orientation as stored");
-        assert_eq!(decode::exif_meta(&got.bytes).make.as_deref(), Some("Canon"));
-        assert!(image::load_from_memory(&got.bytes).is_ok());
+    assert!(decode::exif_meta(&pic).lat.is_some(), "the fixture has a GPS position");
+    // Shared with a link (new record), then two old records that still hold the retired field.
+    let records = [
+        None,
+        Some(json!({"people": [], "link": "view", "keep_location": false})),
+        Some(json!({"people": [], "link": "view", "keep_location": true})),
+    ];
+    for old in records {
+        match old {
+            None => sharing::set(
+                &app.store,
+                sharing::Item::Folder(&folder),
+                &sharing::Share { people: vec![], link: sharing::Role::View, ..Default::default() },
+            )
+            .unwrap(),
+            Some(rec) => {
+                let all = json!({ "folders": { folder.clone(): rec } });
+                app.store.save_json(&app.store.meta().join("sharing.json"), &all).unwrap();
+                crate::listcache::changed();
+            }
+        }
+        for who in ["ann", "bob"] {
+            for url in [format!("/api/files/{a}"), format!("/api/files/{a}/raw")] {
+                let got = ask(&app, "GET", &url, Some(who), &[]).await;
+                assert_eq!(got.status, 200, "{who} {url}");
+                assert_eq!(got.bytes, pic, "{who} {url}: served as stored");
+            }
+            let p = ask(&app, "GET", &format!("/api/files/{b}"), Some(who), &[]).await;
+            assert_eq!((p.status, p.bytes), (200, png.clone()), "{who}: the PNG as stored");
+        }
     }
-    let p = ask(&app, "GET", &format!("/api/files/{b}"), Some("bob"), &[]).await;
-    assert!(
-        p.status == 200 && p.bytes.starts_with(b"\x89PNG") && !p.bytes.windows(3).any(|w| w == b"GPS") && p.bytes.windows(4).any(|w| w == b"IEND"),
-        "{}",
-        p.status
-    );
-    // The owner may let it through for this share.
-    share(true);
-    assert!(!gps(&ask(&app, "GET", &format!("/api/files/{a}"), Some("bob"), &[]).await.bytes).is_empty());
     assert_eq!(std::fs::read(app.store.full("ann/Trip/a.jpg")).unwrap(), pic, "the source file is unchanged");
     let _ = std::fs::remove_dir_all(&root);
 }

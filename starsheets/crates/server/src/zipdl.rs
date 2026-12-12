@@ -1,4 +1,4 @@
-//! `GET /api/zip?files=ID,ID&folders=PATH` (paths separated by a newline): several files and
+//! `GET /api/zip?files=ID,ID&folders=PATH` (or the same two fields in a POST form body) (paths separated by a newline): several files and
 //! folders as ONE .zip, as Google Drive does. Folders go in with everything below them; a single
 //! folder alone is named after itself, anything else `Starbase-<date>.zip`.
 //!
@@ -10,7 +10,6 @@
 //! as one stream of the person's ([`crate::preview::Ticket`]).
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
 
 use axum::body::{Body, Bytes};
 use axum::http::{Response, header};
@@ -29,8 +28,6 @@ struct Entry {
     name: String,
     /// Path in the store.
     path: String,
-    /// A picture of someone else's: its location is taken out first (as for a single download).
-    strip: bool,
     size: u64,
 }
 
@@ -42,12 +39,6 @@ struct Plan {
 }
 
 /// A name not yet in `taken`: `a.txt`, `a (2).txt`, `a (3).txt`…
-/// A picture whose location is taken out when it is someone else's (as for a single download).
-fn photo(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    [".jpg", ".jpeg", ".png"].iter().any(|e| lower.ends_with(e))
-}
-
 fn unique(taken: &mut HashSet<String>, name: &str) -> String {
     let mut n = name.to_string();
     let (stem, ext) = store::split_existing(name);
@@ -65,11 +56,10 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
     let by_path: HashMap<&String, &String> = acc.file_paths.iter().map(|(k, v)| (v, k)).collect();
     let mut taken = HashSet::new();
     let (mut entries, mut dirs) = (Vec::new(), Vec::new());
-    let strip_for = |id: &str, path: &str, role: sharing::Role| photo(path) && role < sharing::Role::Owner && !acc.keeps_location(id);
-    let add = |name: String, path: &str, strip: bool, entries: &mut Vec<Entry>| -> Result<(), Response<Body>> {
+    let add = |name: String, path: &str, entries: &mut Vec<Entry>| -> Result<(), Response<Body>> {
         let full = app.store.safe_file(path).ok_or_else(|| error(404, "no such file"))?;
         let meta = std::fs::metadata(full).map_err(|_| error(404, "no such file"))?;
-        entries.push(Entry { name, path: path.to_string(), strip, size: meta.len() });
+        entries.push(Entry { name, path: path.to_string(), size: meta.len() });
         Ok(())
     };
     for id in ids {
@@ -81,7 +71,7 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
         }
         let path = acc.file_paths.get(id).ok_or_else(|| error(404, "no such file"))?;
         let name = unique(&mut taken, &store::base_of(path));
-        add(name, path, strip_for(id, path, role), &mut entries)?;
+        add(name, path, &mut entries)?;
     }
     for f in folders {
         let f = store::rel(Some(f)).map_err(|b| error(b.code, &b.msg))?;
@@ -110,7 +100,7 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
                 continue;
             }
             any = true;
-            add(format!("{top}/{}", &path[prefix.len()..]), path, strip_for(id, path, role), &mut entries)?;
+            add(format!("{top}/{}", &path[prefix.len()..]), path, &mut entries)?;
             if entries.len() > MAX_ENTRIES {
                 return Err(error(413, "That is too many files for one zip. Download fewer at a time."));
             }
@@ -168,12 +158,7 @@ fn extra_folder(
             continue;
         }
         let Ok(meta) = std::fs::metadata(app.store.full(path)) else { continue };
-        entries.push(Entry {
-            name: format!("{top}/{}", &path[prefix.len()..]),
-            path: path.clone(),
-            strip: !own && photo(path) && !by_path.get(path).is_some_and(|id| acc.keeps_location(id)),
-            size: meta.len(),
-        });
+        entries.push(Entry { name: format!("{top}/{}", &path[prefix.len()..]), path: path.clone(), size: meta.len() });
     }
     dirs.extend(folders.iter().map(|d| format!("{top}/{}/", &d[prefix.len()..])));
     if files.is_empty() {
@@ -200,23 +185,8 @@ fn write_zip(app: &crate::App, plan: Plan) -> Result<std::fs::File, String> {
     }
     for e in &plan.entries {
         let Some(mut f) = app.store.open_safe(&e.path) else { continue };
-        let mut bytes = Vec::new();
-        if e.strip {
-            // Not a picture we can clean: left out rather than sent with its location.
-            if e.size > crate::photos::strip::MAX || f.read_to_end(&mut bytes).is_err() {
-                continue;
-            }
-            match crate::photos::strip::without_location(&bytes) {
-                Some(clean) => bytes = clean,
-                None => continue,
-            }
-        }
         z.start_file(e.name.as_str(), base).map_err(|e| e.to_string())?;
-        if e.strip {
-            z.write_all(&bytes).map_err(|e| e.to_string())?;
-        } else {
-            std::io::copy(&mut f, &mut z).map_err(|e| e.to_string())?;
-        }
+        std::io::copy(&mut f, &mut z).map_err(|e| e.to_string())?;
     }
     let mut file = z.finish().map_err(|e| e.to_string())?;
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
@@ -224,9 +194,26 @@ fn write_zip(app: &crate::App, plan: Plan) -> Result<std::fs::File, String> {
 }
 
 pub async fn zip(app: &Shared, me: Option<auth::User>, q: &HashMap<String, String>) -> Response<Body> {
+    zip_of(app, me, q, MAX_ITEMS, false).await
+}
+
+/// `POST /api/zip` (card 331 B10): the same two fields (`files`, `folders`) as a form body, so
+/// "Select all + Download" of thousands of pictures is not cut off by the length of an address.
+/// The browser sends it as a form into a hidden frame and saves the zip as it arrives. Every id
+/// goes through the same checks as the GET; only the item cap is higher (the entry cap still holds).
+pub async fn zip_post(app: &Shared, me: Option<auth::User>, body: &[u8]) -> Response<Body> {
+    let q: HashMap<String, String> = form_urlencoded::parse(body).into_owned().collect();
+    let check = q.get("check").is_some_and(|c| c == "1");
+    zip_of(app, me, &q, MAX_ENTRIES, check).await
+}
+
+/// With `check` (a form field of the POST) the request is only planned: the same checks, answered
+/// as plain JSON (`{"ok":true}`, or `{"error":..}` with its status), and no zip is made. The page
+/// asks this first because an error page can't be shown in the hidden frame the zip is saved from.
+async fn zip_of(app: &Shared, me: Option<auth::User>, q: &HashMap<String, String>, max_items: usize, check: bool) -> Response<Body> {
     let ids: Vec<String> = q.get("files").map(|s| s.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default();
     let folders: Vec<String> = q.get("folders").map(|s| s.split('\n').filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default();
-    if ids.len() + folders.len() > MAX_ITEMS {
+    if ids.len() + folders.len() > max_items {
         return error(413, "That is too many items for one zip.");
     }
     if ids.is_empty() && folders.is_empty() {
@@ -242,6 +229,9 @@ pub async fn zip(app: &Shared, me: Option<auth::User>, q: &HashMap<String, Strin
         Some(Err(r)) => return r,
         None => return error(500, "server error"),
     };
+    if check {
+        return crate::send_json(&serde_json::json!({ "ok": true }), 200);
+    }
     let name = plan.name.clone();
     let app2 = app.clone();
     let made = crate::lockstat::spawn_blocking(move || write_zip(&app2, plan)).await;

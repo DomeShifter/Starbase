@@ -49,6 +49,8 @@ mod kanban_bin;
 mod kanban_model;
 mod kanban_save;
 mod kanban_spell;
+#[cfg(test)]
+mod listing_index_tests;
 mod musicbar;
 mod newfile;
 mod notes;
@@ -608,7 +610,36 @@ struct Memo {
     /// How many times a search really went through the listing (test hook: an idle frame adds none).
     search_runs: usize,
     /// `contents()` for the folder shown: (search key, scope_all, mixed) → folders, files.
-    shown: Option<(ShownKey, Vec<FolderRow>, Vec<FileRow>)>,
+    /// Shared (Rc), so a frame borrows the rows instead of copying them (card 337).
+    shown: Option<(ShownKey, ShownRows)>,
+    /// Lookups into the listing (card 337), built once per listing change.
+    index: Option<(ListingKey, Rc<ListingIndex>)>,
+    /// How many times the index was built (test hook: an idle frame builds none).
+    index_builds: usize,
+}
+
+/// What `contents()` gives: the folders and files shown, shared with the memo (card 337: they
+/// were copied out of it on every call, several times a frame).
+type ShownRows = (Rc<[FolderRow]>, Rc<[FileRow]>);
+
+/// Card 337 (code review R6): where each folder and file sits in the listing, each folder's
+/// subfolders and the counts the tree and the header read, worked out in one pass when the
+/// listing changes. Each was a scan of the whole listing per folder or file looked up, many
+/// times a frame (the tree did one per folder: 10,000 files and 200 folders made frames slow).
+#[derive(Default)]
+struct ListingIndex {
+    /// Folder path → its row (the first, as the scans found it).
+    by_path: HashMap<String, usize>,
+    /// File id → its row (the first).
+    by_id: HashMap<String, usize>,
+    /// Folder path → its subfolders' paths, sorted by name (ignoring case).
+    children: HashMap<String, Vec<String>>,
+    /// `subtree_counts` (card 170): every file and subfolder below each folder, Drive's only.
+    subtree: Rc<HashMap<String, u64>>,
+    /// Folder path → Drive files right in it.
+    drive_files_in: HashMap<String, u64>,
+    /// Folder path → Drive subfolders right in it.
+    drive_kids: HashMap<String, u64>,
 }
 
 /// At most this many folders and this many files are shown for a search (card 184: typing one
@@ -1115,11 +1146,63 @@ impl Home {
     }
 
     fn folder(&self, path: &str) -> Option<&FolderRow> {
-        self.folders.iter().find(|f| f.path == path)
+        let i = self.index().by_path.get(path).copied();
+        // The row must still be the one indexed (a listing changed without a new generation is
+        // read the slow way rather than wrongly).
+        match i.and_then(|i| self.folders.get(i)) {
+            Some(f) if f.path == path => Some(f),
+            Some(_) => self.folders.iter().find(|f| f.path == path),
+            None => None,
+        }
     }
 
     fn file(&self, id: &str) -> Option<&FileRow> {
-        self.files.iter().find(|f| f.id == id)
+        let i = self.index().by_id.get(id).copied();
+        match i.and_then(|i| self.files.get(i)) {
+            Some(f) if f.id == id => Some(f),
+            Some(_) => self.files.iter().find(|f| f.id == id),
+            None => None,
+        }
+    }
+
+    /// The listing's lookups (card 337), built again only when the listing changed.
+    fn index(&self) -> Rc<ListingIndex> {
+        let key = self.listing_key();
+        if let Some((k, ix)) = self.memo.borrow().index.as_ref()
+            && *k == key
+        {
+            return ix.clone();
+        }
+        let ix = Rc::new(self.build_index());
+        let mut memo = self.memo.borrow_mut();
+        memo.index_builds += 1;
+        memo.index = Some((key, ix.clone()));
+        ix
+    }
+
+    fn build_index(&self) -> ListingIndex {
+        let mut ix = ListingIndex::default();
+        for (i, f) in self.folders.iter().enumerate() {
+            ix.by_path.entry(f.path.clone()).or_insert(i);
+            let parent = parent_of(&f.path);
+            if !f.path.is_empty() && parent != f.path {
+                ix.children.entry(parent.to_string()).or_default().push(f.path.clone());
+                if self.drive_path(&f.path) {
+                    *ix.drive_kids.entry(parent.to_string()).or_default() += 1;
+                }
+            }
+        }
+        for kids in ix.children.values_mut() {
+            kids.sort_by_key(|p| name_of(p).to_lowercase());
+        }
+        for (i, f) in self.files.iter().enumerate() {
+            ix.by_id.entry(f.id.clone()).or_insert(i);
+            if self.drive_path(&f.folder) {
+                *ix.drive_files_in.entry(f.folder.clone()).or_default() += 1;
+            }
+        }
+        ix.subtree = Rc::new(self.subtree_counts_now());
+        ix
     }
 
     /// The address of file `id`'s preview page (crates/server/src/preview.rs), relative to the page.
@@ -1131,7 +1214,7 @@ impl Home {
     /// The files the preview's arrows go through: those of the view shown that don't open in an
     /// editor, in the order shown.
     fn previewable(&self) -> Vec<String> {
-        self.contents().1.into_iter().filter(|f| items::opens_as(&f.name) != items::Opens::Editor).map(|f| f.id).collect()
+        self.contents().1.iter().filter(|f| items::opens_as(&f.name) != items::Opens::Editor).map(|f| f.id.clone()).collect()
     }
 
     /// Plays sound file `id` in the music bar; the folder's other sound files become its queue.
@@ -1213,9 +1296,9 @@ impl Home {
             let mut pictures: Vec<photos::Pic> = self
                 .contents()
                 .1
-                .into_iter()
+                .iter()
                 .filter(|row| items::photo_preview(&row.name))
-                .map(|row| pic(row.id, row.name, row.modified, row.starred, row.size))
+                .map(|row| pic(row.id.clone(), row.name.clone(), row.modified, row.starred, row.size))
                 .collect();
             let index = match pictures.iter().position(|p| p.id == id) {
                 Some(i) => i,
@@ -1294,16 +1377,16 @@ impl Home {
             let name = self.label_of(&items[0]);
             return self.download(ctx, id, &name);
         }
-        let url = Self::zip_url(items);
         #[cfg(target_arch = "wasm32")]
         {
             // The browser saves it as it arrives; the server names it.
-            if let Some(w) = web_sys::window() {
-                let _ = w.location().set_href(&url);
-            }
+            let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
+            let folders: Vec<String> = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.clone()) } else { None }).collect();
+            post_download(&files, &folders);
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let url = Self::zip_url(items);
             let name = match items {
                 [Item::Folder(p)] => format!("{}.zip", name_of(p)),
                 _ => "Starbase.zip".to_string(),
@@ -1552,21 +1635,27 @@ impl Home {
     }
 
     pub(super) fn has_subfolders(&self, p: &str) -> bool {
-        self.folders.iter().any(|f| f.path != p && parent_of(&f.path) == p && self.drive_path(&f.path))
+        self.index().drive_kids.get(p).is_some_and(|n| *n > 0)
     }
 
     pub(super) fn scope_counts(&self, p: &str) -> (u64, u64) {
-        let here = self.files.iter().filter(|f| f.folder == p && self.drive_path(&f.folder)).count() as u64;
-        let kids = self.folders.iter().filter(|f| f.path != p && parent_of(&f.path) == p && self.drive_path(&f.path)).count() as u64;
-        let all = self.subtree_counts().get(p).copied().unwrap_or(0);
+        let ix = self.index();
+        let here = ix.drive_files_in.get(p).copied().unwrap_or(0);
+        let kids = ix.drive_kids.get(p).copied().unwrap_or(0);
+        let all = ix.subtree.get(p).copied().unwrap_or(0);
         (here + kids, all)
     }
 
     /// Card 170 (one counter, E5): what a folder holds with its subfolders, for every folder at
     /// once: each file and each subfolder below it, once. The tree's numbers and the header's
     /// "N with subfolders" both read this, so they can never disagree (they did: 64 against 65,
-    /// the tree counted files only).
-    pub(super) fn subtree_counts(&self) -> HashMap<String, u64> {
+    /// the tree counted files only). Kept in the listing's index (card 337: it was a pass over
+    /// every file on every frame).
+    pub(super) fn subtree_counts(&self) -> Rc<HashMap<String, u64>> {
+        self.index().subtree.clone()
+    }
+
+    fn subtree_counts_now(&self) -> HashMap<String, u64> {
         let mut counts: HashMap<String, u64> = HashMap::new();
         let mut bump = |path: &str, include_self: bool| {
             let mut at = path;
@@ -1626,7 +1715,8 @@ impl Home {
     /// The folders and files of the current place (or the search results).
     /// What the folder shown holds (or the search found), sorted. Kept until the listing, view,
     /// sort or search changes (card 191: a folder of 5,000 files was filtered and sorted every frame).
-    fn contents(&self) -> (Vec<FolderRow>, Vec<FileRow>) {
+    /// Shared with the memo (card 337): callers borrow the rows, nothing is copied per frame.
+    fn contents(&self) -> ShownRows {
         let key = (
             SearchKey {
                 listing: self.listing_key(),
@@ -1639,14 +1729,15 @@ impl Home {
             self.scope_all,
             self.mixed,
         );
-        if let Some((k, folders, files)) = self.memo.borrow().shown.as_ref()
+        if let Some((k, rows)) = self.memo.borrow().shown.as_ref()
             && *k == key
         {
-            return (folders.clone(), files.clone());
+            return rows.clone();
         }
         let (folders, files) = self.contents_now();
-        self.memo.borrow_mut().shown = Some((key, folders.clone(), files.clone()));
-        (folders, files)
+        let rows: ShownRows = (folders.into(), files.into());
+        self.memo.borrow_mut().shown = Some((key, rows.clone()));
+        rows
     }
 
     fn contents_now(&self) -> (Vec<FolderRow>, Vec<FileRow>) {
@@ -3185,7 +3276,7 @@ mod kanban_home_tests {
         let mut home = Home::with_store(Backend(Rc::new(Silent)));
         home.files = vec![f("b1", "Old.kanban", 1), f("s1", "Plan.xlsx", 2), f("b2", "New.kanban", 3)];
         home.view = Some(View::Kind("board"));
-        let names: Vec<String> = home.contents().1.into_iter().map(|r| r.name).collect();
+        let names: Vec<String> = home.contents().1.iter().map(|r| r.name.clone()).collect();
         assert_eq!(names, ["New.kanban", "Old.kanban"], "boards only, newest first");
         assert_eq!(home.title()[0].0, "Kanban boards");
         assert_eq!(items::kind_icon("New.kanban"), "starkanban");
@@ -3330,6 +3421,48 @@ mod dark_picture_tests {
         assert_eq!(img.pixels[1], before.pixels[1], "yellow stays yellow");
         assert_eq!(img.pixels[2], before.pixels[2], "green stays green");
     }
+}
+
+/// Card 331 B10: asks the server for ONE zip of `files` (ids) and `folders` (paths) with a form
+/// POST to `api/zip` into a hidden frame. The browser saves the answer as a download while it
+/// arrives (streamed to disk, never held whole in the page, which a fetch + blob would do), and a
+/// long list is no longer cut off by the length of an address. Only works in the browser.
+pub(crate) fn post_download(files: &[String], folders: &[String]) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsCast;
+        let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+        let Some(body) = doc.body() else { return };
+        let frame = "sb-download-frame";
+        if doc.get_element_by_id(frame).is_none()
+            && let Ok(f) = doc.create_element("iframe")
+        {
+            let _ = f.set_attribute("id", frame);
+            let _ = f.set_attribute("name", frame);
+            let _ = f.set_attribute("style", "display:none");
+            let _ = body.append_child(&f);
+        }
+        let Ok(form) = doc.create_element("form") else { return };
+        let _ = form.set_attribute("method", "post");
+        let _ = form.set_attribute("action", "api/zip");
+        let _ = form.set_attribute("target", frame);
+        let _ = form.set_attribute("style", "display:none");
+        for (name, value) in [("files", files.join(",")), ("folders", folders.join("\n"))] {
+            if let Ok(i) = doc.create_element("input") {
+                let _ = i.set_attribute("type", "hidden");
+                let _ = i.set_attribute("name", name);
+                let _ = i.set_attribute("value", &value);
+                let _ = form.append_child(&i);
+            }
+        }
+        let _ = body.append_child(&form);
+        if let Ok(f) = form.clone().dyn_into::<web_sys::HtmlFormElement>() {
+            let _ = f.submit();
+        }
+        form.remove();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (files, folders);
 }
 
 #[cfg(test)]

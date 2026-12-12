@@ -433,6 +433,8 @@ enum Reply {
     FaceSettings(Json),
     /// AI tag settings, download and progress (GET/POST /api/photos/tags).
     TagSettings(Json),
+    /// The answer to a WRITE to the AI tags (card 331 B8): same data as `TagSettings`, but it ends "busy".
+    TagSettingsSaved(Json),
     LibraryRoots(Json),
     Paths(Json, Option<String>),
     PathFolders(String, String, Vec<String>),
@@ -465,6 +467,58 @@ enum Reply {
     TwoStepSetup(Json),
     /// Turned on: the backup codes, shown once.
     TwoStepCodes(Vec<String>),
+}
+
+impl Reply {
+    /// Which answer this is, for the busy rule (`busyrule`): a match with no `_`, so a new Reply must be classified.
+    fn answer(&self) -> crate::busyrule::Answer {
+        use crate::busyrule::Answer as A;
+        match self {
+            Reply::ServerFolders(..) => A::ServerFolders,
+            Reply::PathChecked(..) => A::PathChecked,
+            Reply::Conflict(..) => A::Conflict,
+            Reply::MeFresh(..) => A::MeFresh,
+            Reply::Info { .. } => A::Info,
+            Reply::Check { .. } => A::Check,
+            Reply::LinkPreview(..) => A::LinkPreview,
+            Reply::Signup { .. } => A::Signup,
+            Reply::Reload => A::Reload,
+            Reply::SignedIn => A::SignedIn,
+            Reply::SignedOut(..) => A::SignedOut,
+            Reply::Saved(..) => A::Saved,
+            Reply::People(..) => A::People,
+            Reply::Go(..) => A::Go,
+            Reply::Error(..) => A::Error,
+            Reply::Done(..) => A::Done,
+            Reply::Storage(..) => A::Storage,
+            Reply::SetUp => A::SetUp,
+            Reply::Restarting => A::Restarting,
+            Reply::Backup(..) => A::Backup,
+            Reply::FaceSettings(..) => A::FaceSettings,
+            Reply::TagSettings(..) => A::TagSettings,
+            Reply::TagSettingsSaved(..) => A::TagSettingsSaved,
+            Reply::LibraryRoots(..) => A::LibraryRoots,
+            Reply::Paths(..) => A::Paths,
+            Reply::PathFolders(..) => A::PathFolders,
+            Reply::FaceSettingsChanged(..) => A::FaceSettingsChanged,
+            Reply::FaceModels => A::FaceModels,
+            Reply::Forgot(..) => A::Forgot,
+            Reply::BackupEnabled(..) => A::BackupEnabled,
+            Reply::SettingsSaved(..) => A::SettingsSaved,
+            Reply::BackupList(..) => A::BackupList,
+            Reply::BackupListFailed(..) => A::BackupListFailed,
+            Reply::BackupPeopleFailed(..) => A::BackupPeopleFailed,
+            Reply::BackupPeople(..) => A::BackupPeople,
+            Reply::BackupKey(..) => A::BackupKey,
+            Reply::BackupFrees(..) => A::BackupFrees,
+            Reply::BackupDone(..) => A::BackupDone,
+            Reply::Devices(..) => A::Devices,
+            Reply::DeviceGone(..) => A::DeviceGone,
+            Reply::TwoStepState(..) => A::TwoStepState,
+            Reply::TwoStepSetup(..) => A::TwoStepSetup,
+            Reply::TwoStepCodes(..) => A::TwoStepCodes,
+        }
+    }
 }
 
 /// What the server says about single sign-on (GET /api/info `sso`).
@@ -1206,7 +1260,7 @@ impl Account {
         self.was_focused = focused;
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
-            self.busy = false;
+            self.busy = crate::busyrule::after_reply(self.busy, crate::busyrule::is_background(r.answer()));
             match r {
                 Reply::Conflict(v) => {
                     SYNC_STATE.with(|s| s.borrow_mut().conflicts += 1);
@@ -1381,7 +1435,7 @@ impl Account {
                     }
                 }
                 Reply::FaceSettings(v) => self.face_settings = Some(v),
-                Reply::TagSettings(v) => self.tag_settings = Some(v),
+                Reply::TagSettings(v) | Reply::TagSettingsSaved(v) => self.tag_settings = Some(v),
                 Reply::Forgot(kind) => {
                     self.busy = false;
                     let said = if kind == "faces" { "Face data deleted" } else { "AI tags deleted" };
@@ -2114,7 +2168,7 @@ impl Account {
             call(&self.inbox, ctx, Method::Post, "api/photos/faces", Some(json!({"on": on})), Reply::FaceSettingsChanged);
         }
         for (k, v) in d.tags {
-            call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({ k: v })), Reply::TagSettings);
+            call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({ k: v })), Reply::TagSettingsSaved);
         }
         if d.signup.is_some() {
             let body = json!({ "on": self.signup_on, "code": self.signup_secret.trim() });
@@ -3024,7 +3078,7 @@ impl Account {
             Some(crate::aitags::Ask::Download) => {
                 self.busy = true;
                 self.error = None;
-                call(&self.inbox, ctx, Method::Post, "api/photos/tags/models", Some(json!({})), Reply::TagSettings);
+                call(&self.inbox, ctx, Method::Post, "api/photos/tags/models", Some(json!({})), Reply::TagSettingsSaved);
             }
             None => {}
         }
