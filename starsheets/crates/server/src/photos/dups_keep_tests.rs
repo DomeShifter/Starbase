@@ -146,8 +146,8 @@ async fn best_copy_keep_all_and_clear_many() {
         group(&seen, g["photos"][0]["name"].as_str().unwrap())["photos"].as_array().unwrap().iter().find(|p| p["where"] == w).cloned().unwrap()
     };
     let (s, al_c) = (copy(a, "ann/B"), copy(b, "ann/C"));
-    assert_eq!((s["why_not"].as_str(), s["ticked"].as_bool()), (Some("Left: starred"), Some(false)), "{s}");
-    assert_eq!((al_c["why_not"].as_str(), al_c["ticked"].as_bool()), (Some("Left: in an album"), Some(false)), "{al_c}");
+    assert_eq!((s["why_not"].as_str(), s["ticked"].as_bool()), (Some("Starred, so it is kept"), Some(false)), "{s}");
+    assert_eq!((al_c["why_not"].as_str(), al_c["ticked"].as_bool()), (Some("In an album, so it is kept"), Some(false)), "{al_c}");
     let mixed = json!({"keep": b["photos"][0]["id"], "others": [id_at(a, "ann/A Inbox")], "files": {}});
     let body = json!({"groups": [mixed, many_of(a), many_of(b)]}).to_string();
     let r = send(&app, "POST", "/api/photos/duplicates/keepmany", Some("ann"), &[], &body).await;

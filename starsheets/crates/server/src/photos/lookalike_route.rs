@@ -220,7 +220,7 @@ pub fn label(reason: &str, crop_pct: i64) -> String {
 /// A separate photo taken a moment after the other (card 320): its label and the group's kind.
 pub const MOMENT: &str = "Taken a moment apart";
 /// Why such a photo is never ticked for the Bin (James, 10 Dec).
-pub const MOMENT_STAYS: &str = "Left: a separate photo, taken a moment apart";
+pub const MOMENT_STAYS: &str = "Kept unless you tick it";
 /// Keep's moment check could not run (DB error, no photo service): nothing is binned.
 pub const CHECK_FAILED: &str = "Couldn't check these photos just now; nothing was binned.";
 
@@ -232,11 +232,11 @@ pub fn edited(reason: &str) -> bool {
 /// An edit against its camera original is never binned (owner, 10 Dec, Q1).
 pub const EDIT_STAYS: &str = "Your edit, kept";
 /// The checks went round in a circle and it is better on one: it stays (owner, Q2).
-pub const CLOSE_CALL: &str = "Left: close call, it is better on one check";
+pub const CLOSE_CALL: &str = "Close call, so it is kept";
 /// A cropped, recoloured, turned or much smaller copy: never ticked (James, 10 Dec).
-pub const CHANGED_STAYS: &str = "Left: a changed copy, not just saved again";
+pub const CHANGED_STAYS: &str = "A changed copy, so it is kept";
 /// Its details are not read yet: never ticked until they are (card 319 S1b).
-pub const READING: &str = "Left: still reading its details";
+pub const READING: &str = "Still reading its details";
 
 /// The key of [`why_not`]'s answer (spec §2 `stay`), same order.
 pub fn stay_key(can_bin: bool, in_album: bool, starred: bool, held: Option<&str>, edits: bool, theirs: bool) -> Option<&'static str> {
@@ -263,21 +263,24 @@ pub fn stay_key(can_bin: bool, in_album: bool, starred: bool, held: Option<&str>
 pub fn why_not(can_bin: bool, in_album: bool, starred: bool, held: Option<&str>, edits: bool, theirs: Option<&str>) -> Option<String> {
     // `theirs`: "belongs to <name>" when the copy isn't in my own space (card 302).
     if let Some(t) = theirs {
-        Some(format!("Stays: {t}"))
+        Some(match t.strip_prefix("belongs to ") {
+            Some(name) => format!("{name}'s file, so it is kept"),
+            None => format!("{t}, so it is kept"),
+        })
     } else if !can_bin {
-        Some("Stays: shared with you".into())
+        Some("Shared with you, so it is kept".into())
     } else if in_album {
-        Some("Left: in an album".into())
+        Some("In an album, so it is kept".into())
     } else if starred {
-        Some("Left: starred".into())
+        Some("Starred, so it is kept".into())
     } else if edits {
-        Some("Left: edited in Starbase".into())
+        Some("Edited in Starbase, so it is kept".into())
     } else if held == Some(super::dups_keep::UNCHECKED) {
         // Its sidecar or folder can't be read: say so, never "edited" or "rated" (review 7, N1).
         Some("Couldn't check its edits, so it's kept".into())
     } else if held.is_some() {
         // Its sidecar (and the rating) would go to the Bin with it (data review 5, a).
-        Some("Left: has a rating".into())
+        Some("Has a rating, so it is kept".into())
     } else {
         None
     }
@@ -837,6 +840,8 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                     Bucket::Stay => stay_n += 1,
                 }
                 let shown = lib.shown.get(&f.folder).cloned().unwrap_or_default();
+                // Whose it is, for "1 file is Ben's, so it is kept" (the page already shows this name).
+                let owner = super::dups_keep::theirs(&who, &f.path).map(|t| t.strip_prefix("belongs to ").unwrap_or(&t).to_string());
                 let e = folders.entry(shown.clone()).or_default();
                 e[0] += 1;
                 e[1] += f.size;
@@ -856,7 +861,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                     why: wn.clone(),
                 });
                 if files.len() < 200 {
-                    files.push(json!({"id": fid, "name": f.name, "folder": shown, "size": f.size, "saved": bc::iso(f.mtime_ns.div_euclid(1_000_000_000)), "bucket": fb.id(), "stay": fstay}));
+                    files.push(json!({"id": fid, "name": f.name, "folder": shown, "size": f.size, "saved": bc::iso(f.mtime_ns.div_euclid(1_000_000_000)), "bucket": fb.id(), "stay": fstay, "owner": owner}));
                 }
             }
             let mut j = photo_json(r, id, *can_bin);

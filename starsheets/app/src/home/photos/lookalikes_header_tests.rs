@@ -116,7 +116,7 @@ fn scene_a_header_shows_versions_files_tally_and_reasons() {
     assert!(h.query_by_label("Keep best, bin 5 files").is_some(), "Keep says how many files");
     assert!(h.query_by_label("Keep 1 file").is_some() && h.query_by_label("Bin 5 files").is_some() && h.query_by_label("= 6 files").is_some());
     assert!(h.query_by_label("Goes to the Bin. You can restore it.").is_some());
-    assert!(h.query_by_label("Why the others lost:").is_some());
+    assert!(h.query_by_label("Why binned:").is_some());
     assert!(h.query_by_label("No difference · 1 version").is_some(), "real reason: the identical re-save");
     assert!(h.query_by_label("Smaller picture · 1 version").is_some(), "real reason: the smaller copies");
 }
