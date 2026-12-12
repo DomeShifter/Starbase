@@ -242,7 +242,6 @@ struct Entry {
     used: Instant,
     bytes: usize,
     /// Card 312: the folder tree's numbers, kept with the stamp they were counted at (the stamp moves on every write).
-    #[allow(dead_code)]
     tally: Option<(String, Tally)>,
     /// How many times this list was written out as JSON (a test reads it: a counts poll must not).
     listed: std::sync::atomic::AtomicU64,
@@ -250,7 +249,6 @@ struct Entry {
 
 /// The folder tree's numbers: rows per folder (a stacked RAW is not a row), favourites, rows in all.
 #[derive(Clone)]
-#[allow(dead_code)]
 struct Tally {
     folders: HashMap<String, u64>,
     fav: u64,
@@ -748,19 +746,27 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let a = app.clone();
     let got = crate::lockstat::spawn_blocking(move || {
         let svc = service(&a.store)?;
-        let _ = answer(&a, &svc, me.as_ref(), stars, "taken", false, None);
+        // Card 312: answered from the kept list's counts (kept per stamp), never by writing the list out.
+        let ((tally, stamp), _, _) = with_current(&a, &svc, me.as_ref(), stars, |e| {
+            let stamp = gen_of(e);
+            if !e.tally.as_ref().is_some_and(|(g, _)| *g == stamp) {
+                let mut folders: HashMap<String, u64> = HashMap::new();
+                let mut fav = 0u64;
+                // The numbers are the list's rows: a RAW stacked on its JPEG is not counted twice.
+                let all: Vec<&Pic> = e.pics.values().collect();
+                let (_, hidden) = stacked(&all);
+                for p in all.iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, p)| p) {
+                    *folders.entry(p.folder.to_string()).or_default() += 1;
+                    fav += u64::from(p.starred);
+                }
+                let total = (all.len() - hidden.len()) as u64;
+                e.tally = Some((stamp.clone(), Tally { folders, fav, total }));
+            }
+            (e.tally.as_ref().map(|(_, t)| t.clone()).expect("just set"), stamp)
+        });
+        // Counted outside the kept list's lock (it takes the store lock itself).
         let shared = shared_counts(&a, &svc, me.as_ref());
-        let slot = kept().get(&key_of(&svc, me.as_ref())).cloned()?;
-        let e = slot.lock().unwrap_or_else(|e| e.into_inner());
-        let mut folders: HashMap<String, u64> = HashMap::new();
-        let mut fav = 0u64;
-        let all: Vec<&Pic> = e.pics.values().collect();
-        let (_, hidden) = stacked(&all);
-        for p in all.iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, p)| p) {
-            *folders.entry(p.folder.to_string()).or_default() += 1;
-            fav += u64::from(p.starred);
-        }
-        let (stamp, total) = (gen_of(&e), (all.len() - hidden.len()) as u64);
+        let Tally { mut folders, fav, total } = tally;
         // Folders shared with me: their own rows count them, the total (All photos) does not.
         for (f, n) in shared {
             *folders.entry(f).or_default() += n;
