@@ -2162,10 +2162,12 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
         return send_json(&json!({ "ok": true, "restarting": false }), 200);
     }
     let app2 = app.clone();
-    let r = blocking(app, move |_| -> Result<Vec<String>, String> {
+    let r = blocking(app, move |_| -> Result<(), String> {
         if app2.rooms.open_count() > 0 {
             return Err("A spreadsheet is open right now (in some tab, maybe someone else's). Close it and try again in a minute.".into());
         }
+        // Review round 2: no switch of any kind while a move is not finished (storemove.rs).
+        storemove::busy(&app2.base)?;
         let old = app2.store.root.clone();
         let new = if to.is_empty() { app2.base.clone() } else { app2.base.join(&to) };
         std::fs::create_dir_all(&new).map_err(|e| e.to_string())?;
@@ -2184,21 +2186,20 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
                         return Err("That folder belongs to Starbase itself. Pick another one.".into());
                     }
                 }
-                // Card 331 B4: copy everything, check the copy, switch, then remove the old copy
-                // (storemove.rs); a failure or a stop leaves the old folder whole and in use.
+                // Card 331 B4: copy everything, check the copy, switch; the next start checks it
+                // again and removes the old copy (storemove.rs). A failure or a stop leaves the old
+                // folder whole and in use.
                 let n = std::sync::atomic::AtomicUsize::new(0);
                 let base = app2.base.clone();
-                let moved = storemove::move_store(&app2.base, &old, &new, &to, &|s: &storemove::Stage| storemove::injected(&base, s, &n))?;
-                return Ok(moved.left_behind);
+                return storemove::move_store(&app2.base, &old, &new, &to, &|s: &storemove::Stage| storemove::injected(&base, s, &n));
             }
         }
-        storemove::write_root(&app2.base, &to).map_err(|e| e.to_string())?;
-        Ok(Vec::new())
+        storemove::write_root(&app2.base, &to).map_err(|e| e.to_string())
     })
     .await
     .unwrap_or_else(|| Err("server error".into()));
     match r {
-        Ok(left_behind) => {
+        Ok(()) => {
             log::note(
                 &app.store,
                 &format!(
@@ -2206,9 +2207,6 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
                     if json["folder"].as_str().unwrap_or("").is_empty() { "the top folder" } else { json["folder"].as_str().unwrap_or("") }
                 ),
             );
-            if !left_behind.is_empty() {
-                log::note(&app.store, &format!("the old copy of {} could not be removed; it is not in use", left_behind.join(", ")));
-            }
             tokio::spawn(async {
                 tokio::time::sleep(Duration::from_millis(600)).await;
                 std::process::exit(0);

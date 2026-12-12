@@ -7,8 +7,11 @@
 //!    flushed to disk with its modified time kept; links stay links);
 //! 4. the copy is checked against the old one: kind, size and bytes (unless the very same file),
 //!    link targets, and nothing missing;
-//! 5. `.starsheets-root` is switched (written to a side file, then renamed over: never half-written);
-//! 6. the old copy of each listed entry is removed, then the journal.
+//! 5. `.starsheets-root` is switched (written to a side file, then renamed over: never half-written)
+//!    and the server restarts;
+//! 6. at that start, `recover` checks the copy again and only then removes the old copy of each
+//!    listed entry, then the journal (a copy that no longer matches: the old folder stays in use).
+//!    While the journal is there, no other change of storage folder ("use" too) is allowed.
 //!
 //! A failure before 5 removes only the listed entries from the new folder (the clash check proved
 //! none of them was there before), keeps the old folder in use, and says so. A stop (crash, power)
@@ -40,12 +43,6 @@ pub(crate) enum Fault {
     Crash,
 }
 
-#[derive(Debug)]
-pub(crate) struct Moved {
-    /// Old entries that could not be removed after the switch (not in use, only taking space).
-    pub(crate) left_behind: Vec<String>,
-}
-
 /// Names in the base folder that belong to the base folder itself, never moved.
 fn stays(name: &std::ffi::OsStr) -> bool {
     let n = name.to_string_lossy();
@@ -71,6 +68,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Refuses any change of storage folder while a move note is there (a move not finished yet:
+/// switching now could make the next start treat a half-made copy as the one in use).
+pub(crate) fn busy(base: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(base.join(JOURNAL)).is_ok() {
+        return Err("An earlier move of the storage folder didn't finish. Restart Starbase, then try again.".into());
+    }
+    Ok(())
+}
+
 /// Chooses `to` (inside the base folder) as the storage folder; never leaves the file half-written.
 pub(crate) fn write_root(base: &Path, to: &str) -> std::io::Result<()> {
     write_atomic(&base.join(".starsheets-root"), format!("{to}\n").as_bytes())
@@ -85,13 +91,17 @@ fn plain(e: &Fault) -> String {
 
 /// Moves everything in `old` (the folder in use) into `new`, then chooses `to` (= `new` inside
 /// `base`). On any failure the old folder stays whole and in use; the error says so plainly.
-pub(crate) fn move_store(base: &Path, old: &Path, new: &Path, to: &str, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> Result<Moved, String> {
-    if std::fs::symlink_metadata(base.join(JOURNAL)).is_ok() {
-        return Err("An earlier move of the storage folder didn't finish. Restart Starbase, then try again.".into());
-    }
+pub(crate) fn move_store(base: &Path, old: &Path, new: &Path, to: &str, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> Result<(), String> {
+    busy(base)?;
     let (Some(from_rel), Some(_)) = (rel_of(base, old), rel_of(base, new)) else {
         return Err("That folder isn't inside the storage area.".into());
     };
+    // A folder that is a link into (or holding) the other one: the copy would run into itself.
+    if let (Ok(co), Ok(cn)) = (old.canonicalize(), new.canonicalize())
+        && (cn.starts_with(&co) != new.starts_with(old) || co.starts_with(&cn) != old.starts_with(new))
+    {
+        return Err("That folder is a link into the folder in use. Pick another one.".into());
+    }
     // Every entry, or no move at all: an unreadable entry is never silently skipped.
     let mut names: Vec<OsString> = Vec::new();
     for e in std::fs::read_dir(old).map_err(|e| format!("The folder in use couldn't be read ({e}). Nothing was moved."))? {
@@ -144,13 +154,13 @@ pub(crate) fn move_store(base: &Path, old: &Path, new: &Path, to: &str, hook: &d
             "Couldn't switch to the new folder ({e}). Nothing was moved: your files are all still in the old folder, and Starbase keeps using it."
         ));
     }
-    // Past the switch a Fail changes nothing: the old copy is removed either way.
+    // The old copy is NOT removed here: the server still serves from it until it restarts, so a
+    // save in that moment lands there. The note stays; `recover` at the next start checks the copy
+    // again and only then removes the old one (or, if they differ, keeps the old folder in use).
     if let Err(Fault::Crash) = hook(&Stage::Switched) {
         return Err("stopped".into());
     }
-    let left_behind = remove_old(old, new, &names);
-    let _ = std::fs::remove_file(base.join(JOURNAL));
-    Ok(Moved { left_behind })
+    Ok(())
 }
 
 /// Steps 3 and 4: every listed entry copied, then the whole copy checked against the old one.
@@ -191,13 +201,21 @@ fn copy(from: &Path, to: &Path, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> R
         }
     } else if kind.is_file() {
         hook(&Stage::File)?;
-        if std::fs::hard_link(from, to).is_err() {
-            std::fs::copy(from, to).map_err(|e| fail("copying", e))?;
-            let f = std::fs::File::open(to).map_err(|e| fail("copying", e))?;
-            if let Ok(t) = meta.modified() {
-                f.set_modified(t).map_err(|e| fail("copying", e))?;
+        match std::fs::hard_link(from, to) {
+            Ok(()) => {}
+            // Something is there already: never written over.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(fail("copying", e)),
+            // Another disk (or no links there): a real copy into a file made new here.
+            Err(_) => {
+                let mut src = std::fs::File::open(from).map_err(|e| fail("copying", e))?;
+                let mut dst = std::fs::File::options().write(true).create_new(true).open(to).map_err(|e| fail("copying", e))?;
+                std::io::copy(&mut src, &mut dst).map_err(|e| fail("copying", e))?;
+                dst.set_permissions(meta.permissions()).map_err(|e| fail("copying", e))?;
+                if let Ok(t) = meta.modified() {
+                    dst.set_modified(t).map_err(|e| fail("copying", e))?;
+                }
+                dst.sync_all().map_err(|e| fail("copying", e))?;
             }
-            f.sync_all().map_err(|e| fail("copying", e))?;
         }
     } else {
         return Err(Fault::Fail(format!("{} isn't a file or a folder", from.file_name().unwrap_or_default().to_string_lossy())));
@@ -308,20 +326,54 @@ pub(crate) fn recover(base: &Path) -> Option<String> {
     let (Ok(from), Ok(to)) = (crate::store::rel(j["from"].as_str()), crate::store::rel(j["to"].as_str())) else {
         return Some(format!("A storage-folder move note ({JOURNAL}) couldn't be read; nothing was changed."));
     };
-    let names: Vec<OsString> = j["names"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|n| serde_json::from_value::<Vec<u8>>(n.clone()).ok()).map(OsString::from_vec).collect())
-        .unwrap_or_default();
+    let Some(list) = j["names"].as_array().filter(|_| from != to) else {
+        return Some(format!("A storage-folder move note ({JOURNAL}) couldn't be read; nothing was changed."));
+    };
+    let names: Vec<OsString> = list.iter().filter_map(|n| serde_json::from_value::<Vec<u8>>(n.clone()).ok()).map(OsString::from_vec).collect();
     let at = |r: &str| -> PathBuf { if r.is_empty() { base.to_path_buf() } else { base.join(r) } };
     let (old, new) = (at(&from), at(&to));
     let switched = crate::chosen_root(base).unwrap_or_default() == to;
-    let stuck = if switched { remove_old(&old, &new, &names) } else { remove_partial(&old, &new, &names) };
+    if !switched {
+        let stuck = remove_partial(&old, &new, &names);
+        let _ = std::fs::remove_file(base.join(JOURNAL));
+        let what = "A storage-folder move was cut short before the switch: the old folder stays in use and the half-made copy was removed";
+        return Some(if stuck.is_empty() { format!("{what}.") } else { format!("{what}, except {} (remove by hand).", stuck.join(", ")) });
+    }
+    // Switched: the old copy goes only if the new one is checked again, entry by entry, now. An
+    // old entry already gone was removed after an earlier check (removal only follows one).
+    let mut gone = false;
+    let mut differ = Vec::new();
+    for n in &names {
+        let o = old.join(n);
+        if std::fs::symlink_metadata(&o).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            gone = true;
+        } else if same(&o, &new.join(n)).is_err() {
+            differ.push(n.to_string_lossy().into_owned());
+        }
+    }
+    if differ.is_empty() {
+        let stuck = remove_old(&old, &new, &names);
+        let _ = std::fs::remove_file(base.join(JOURNAL));
+        let what = "A storage-folder move finished: the checked old copy was removed";
+        return Some(if stuck.is_empty() { format!("{what}.") } else { format!("{what}, except {} (remove by hand).", stuck.join(", ")) });
+    }
+    if gone {
+        // Part of the old copy is already gone (checked then): switching back would hide it.
+        // Nothing more is removed; both copies of the rest stay for a person to compare.
+        let _ = std::fs::remove_file(base.join(JOURNAL));
+        return Some(format!(
+            "A storage-folder move: the new copy of {} doesn't match the old one, so both copies were kept (in {from:?} and {to:?}).",
+            differ.join(", ")
+        ));
+    }
+    // Nothing removed yet and the copy is incomplete: the old folder is chosen again, whole, and
+    // then the half-made copy goes. If switching back fails, nothing is removed and the note stays.
+    if write_root(base, &from).is_err() {
+        return Some("A storage-folder move: the new copy is incomplete and switching back failed; nothing was removed.".into());
+    }
+    let stuck = remove_partial(&old, &new, &names);
     let _ = std::fs::remove_file(base.join(JOURNAL));
-    let what = if switched {
-        "A storage-folder move was cut short after the switch: the old copy was removed"
-    } else {
-        "A storage-folder move was cut short before the switch: the old folder stays in use and the half-made copy was removed"
-    };
+    let what = "A storage-folder move: the new copy was incomplete, so the old folder is in use again and the half-made copy was removed";
     Some(if stuck.is_empty() { format!("{what}.") } else { format!("{what}, except {} (remove by hand).", stuck.join(", ")) })
 }
 
