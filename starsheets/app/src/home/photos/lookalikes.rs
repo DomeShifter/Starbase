@@ -431,6 +431,10 @@ impl LGroup {
         if i >= self.pics.len() {
             return;
         }
+        // v3 (card 319 S6b, rule 12): inside the column's own version only.
+        if self.is_v3() {
+            return self.make_best_v3(i);
+        }
         let mut old = None;
         for (k, p) in self.pics.iter_mut().enumerate() {
             if k == i {
@@ -481,6 +485,18 @@ pub(in crate::home) struct Looks {
     /// The words last painted per group (browser test state only): "show:G" button, "others:G" line, "shown:G" tile count.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub painted: std::collections::BTreeMap<String, String>,
+    /// The last "Keep all N files" (card 319 S6b): the hidden group, where it was, the body sent
+    /// and when the Undo bar goes.
+    pub keep_all: Option<KeptAll>,
+}
+
+/// A group hidden by "Keep all", for its Undo bar.
+#[derive(Clone)]
+pub(in crate::home) struct KeptAll {
+    pub group: LGroup,
+    pub at: usize,
+    pub sent: Json,
+    pub until: f64,
 }
 
 fn parse(g: &Json) -> LGroup {
@@ -539,7 +555,7 @@ fn parse(g: &Json) -> LGroup {
                         bucket: f["bucket"].as_str().unwrap_or("").into(),
                     })
                     .collect(),
-                v3: super::lookalike_v3::parse(&j["v3"]),
+                v3: super::lookalike_v3::parse(&j["v3"], j["id"].as_str().unwrap_or(""), j["best"].as_bool().unwrap_or(false)),
             })
             .collect(),
     }
@@ -613,6 +629,29 @@ impl Looks {
         Some(ids)
     }
 
+    /// "Keep all N files" on group `g` (rule 10): the group hides; returns the body for the
+    /// Keep-all route (group key + stamp, never file ids to bin).
+    pub fn keep_all(&mut self, g: usize, now: f64) -> Option<Json> {
+        let body = self.groups.get(g)?.keep_all_body()?;
+        let group = std::rc::Rc::make_mut(&mut self.groups).remove(g);
+        self.page.total = self.page.total.saturating_sub(1);
+        self.page.sent = self.page.sent.saturating_sub(1);
+        let until = starbase_design::ui::Message::new(now, "photos-look-keepall", "", Some("Undo")).until;
+        self.keep_all = Some(KeptAll { group, at: g, sent: body.clone(), until });
+        Some(body)
+    }
+
+    /// Undo of "Keep all": the group shows again where it was; returns the route's Undo body.
+    pub fn unkeep_all(&mut self) -> Option<Json> {
+        let k = self.keep_all.take()?;
+        let body = json!({"key": k.group.key, "on": false});
+        let groups = std::rc::Rc::make_mut(&mut self.groups);
+        groups.insert(k.at.min(groups.len()), k.group);
+        self.page.total += 1;
+        self.page.sent += 1;
+        Some(body)
+    }
+
     /// "Not duplicates": the group moves to the hidden list; returns its pairs.
     pub fn dismiss(&mut self, g: usize) -> Option<Json> {
         if g >= self.groups.len() {
@@ -651,7 +690,7 @@ impl Looks {
         };
         json!({"loaded": self.loaded, "all_shown": self.all_shown, "painted": self.painted, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
             "checking": [self.checking.0, self.checking.1, self.checking.2], "total": self.page.total, "sent": self.page.sent, "more": self.page.more(), "show_hidden": self.show_hidden, "undo": self.undo.is_some(),
-            "compare": self.compare.as_ref().map(|c| json!({"group": c.0, "choose": c.1})), "kept": self.kept.as_ref().map(|k| json!({"text": k.0, "undo": k.1.is_some()})),
+            "compare": self.compare.as_ref().map(|c| json!({"group": c.0, "choose": c.1})), "kept": self.kept.as_ref().map(|k| json!({"text": k.0, "undo": k.1.is_some()})), "keep_all": self.keep_all.as_ref().map(|k| k.sent.clone()),
             "groups": self.groups.iter().map(g).collect::<Vec<_>>(), "hidden": self.hidden.iter().map(g).collect::<Vec<_>>()})
     }
 }
@@ -726,13 +765,22 @@ impl PhotoMode {
             self.dups.look.show_hidden = !show_hidden;
         }
         let now = ctx.input(|i| i.time);
-        if let Some(super::dupcard::Act::Secondary(g)) = act.and_then(|a| self.dup_act(&ctx, store, false, a))
-            && let Some(pairs) = self.dups.look.dismiss(g)
-        {
-            // "Not duplicates": the group moves to the hidden list, with Undo.
-            post(&ctx, store, &self.library_inbox, "api/photos/lookalikes/dismiss", json!({ "pairs": pairs }));
-            let until = starbase_design::ui::Message::new(now, "photos-looks", "", Some("Undo")).until;
-            self.dups.look.undo = Some((pairs, until));
+        match act.and_then(|a| self.dup_act(&ctx, store, false, a)) {
+            Some(super::dupcard::Act::Secondary(g)) => {
+                if let Some(pairs) = self.dups.look.dismiss(g) {
+                    // "Not duplicates": the group moves to the hidden list, with Undo.
+                    post(&ctx, store, &self.library_inbox, "api/photos/lookalikes/dismiss", json!({ "pairs": pairs }));
+                    let until = starbase_design::ui::Message::new(now, "photos-looks", "", Some("Undo")).until;
+                    self.dups.look.undo = Some((pairs, until));
+                }
+            }
+            Some(super::dupcard::Act::Keep(g)) => {
+                // "Keep all N files" (card 319 S6b): marked reviewed on the server, nothing binned.
+                if let Some(body) = self.dups.look.keep_all(g, now) {
+                    post(&ctx, store, &self.library_inbox, "api/photos/lookalikes/keepall", body);
+                }
+            }
+            _ => {}
         }
         if let Some(pairs) = again.and_then(|h| hidden.get(h)).map(|g| g.pairs.clone())
             && self.dups.look.show_again(&pairs)
@@ -743,8 +791,32 @@ impl PhotoMode {
             self.ask_dups(&ctx, store, 1, self.dups.look.page.sent);
         }
         self.looks_note(&ctx, store);
+        self.keep_all_look_note(&ctx, store);
         self.compare_ui(&ctx);
         self.kept_note(&ctx, store);
+    }
+
+    /// The bar after "Keep all N files": "Marked as reviewed. ... · Undo" (spec table B).
+    fn keep_all_look_note(&mut self, ctx: &egui::Context, store: &Backend) {
+        let Some(until) = self.dups.look.keep_all.as_ref().map(|k| k.until) else { return };
+        let mut msg = Some(starbase_design::ui::Message {
+            second: None,
+            text: "Marked as reviewed. It shows again if a new copy appears.".into(),
+            action: Some("Undo".into()),
+            owner: "photos-look-keepall".into(),
+            until,
+        });
+        let out = starbase_design::ui::message_bar(ctx, theme::look(), &mut msg);
+        house::name_message_targets(ctx, &out);
+        if out.action_clicked {
+            if let Some(body) = self.dups.look.unkeep_all() {
+                post(ctx, store, &self.library_inbox, "api/photos/lookalikes/keepall", body);
+            }
+        } else if out.closed || msg.is_none() {
+            self.dups.look.keep_all = None;
+        } else if let (Some(k), Some(m)) = (self.dups.look.keep_all.as_mut(), msg) {
+            k.until = m.until;
+        }
     }
 
     /// The shared message bar after "Not duplicates": "Marked as not duplicates · Undo".

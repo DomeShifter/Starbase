@@ -260,8 +260,10 @@ impl PhotoMode {
                 let mut act = None;
                 let inner = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let bn = g.bin_ids().len();
-                    // v3 with nothing ticked: "Keep all 7 files" (its own call comes with S6b).
-                    let r = if bn == 0 {
+                    // v3 with nothing ticked: "Keep all 7 files", a real button (card 319 S6b, rule 10).
+                    let r = if g.keep_all_body().is_some() {
+                        ui.add(house::primary(&g.v3_button()))
+                    } else if bn == 0 {
                         ui.add_enabled(false, house::primary_off(&if g.is_v3() { g.v3_button() } else { "Nothing to bin".into() }))
                     } else {
                         ui.add(house::primary(&keep_label(g, bn)))
@@ -452,7 +454,8 @@ impl PhotoMode {
         if resp.clicked() {
             act = Some(Act::Open(gi, pi));
         }
-        if p.best {
+        // v3: on each version's best (card 319 S6b, rule 12).
+        if super::lookalike_v3::shows_best(p) {
             let at = egui::Rect::from_min_size(rect.min + vec2(house::S, house::S), vec2(84.0, 22.0));
             // A child Ui, not ui.put: put moves the row's cursor back and the next tile overlapped.
             let r = ui.new_child(egui::UiBuilder::new().max_rect(at)).add(starbase_design::ui::chip(look, "Best copy", true));
@@ -575,8 +578,8 @@ impl PhotoMode {
             ui.interact(at, id("note"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, w));
             painter.galley(at.min, galley, theme::text_dim());
         }
-        if p.best {
-            return act; // v3: the best copy's box, no "Make this the best copy"
+        if super::lookalike_v3::shows_best(p) {
+            return act; // v3: a version's best has its box, no "Make this the best copy" (rule 12)
         }
         let ui = &mut ui.new_child(left(link_row));
         let r = ui.add(house::link(super::lookalikes::BEST_LINK)).on_hover_text("To keep both, untick \"Bin this copy\" instead.");
@@ -618,7 +621,13 @@ impl PhotoMode {
             line(ui, painter, id("kind"), egui::pos2(at.x, y), &kind, theme::text_dim(), None);
         }
         y += LINE;
-        if let Some((label, s)) = la::why_sentence(p) {
+        if let Some(m) = super::lookalike_v3::moves_line(p) {
+            // Card 319 S6b: after "Make this the best copy", where this copy's details now go.
+            let r = line(ui, painter, id("moves"), egui::pos2(at.x, y), &m, theme::text_dim(), None);
+            house::target(&ctx, &format!("{pre}:moves:{gi}:{pi}"), r);
+        } else if super::lookalike_v3::stale_why(p) {
+            // Its best changed: the server's Why kept / Why binned no longer holds.
+        } else if let Some((label, s)) = la::why_sentence(p) {
             let mut job = egui::text::LayoutJob::default();
             let f = egui::FontId::proportional(house::NOTE);
             job.append(&format!("{label} "), 0.0, egui::TextFormat { font_id: f.clone(), color: theme::text(), ..Default::default() });
@@ -664,6 +673,10 @@ impl PhotoMode {
                 // One Keep call (card 260): details go into the kept copy, then the ticked copies go to
                 // the Drive's bin (never deleted); the toast offers Undo.
                 let grp = list.get(g)?;
+                // v3 with nothing ticked: "Keep all N files" is the tab's own call (lookalikes.rs).
+                if !exact && grp.keep_all_body().is_some() {
+                    return Some(act);
+                }
                 // v3: `{lookalike, bin, chosen}`; the toast needs the group's file count.
                 if let (true, Some(body), Some(keep)) = (grp.is_v3(), grp.v3_keep_body(), grp.best_id()) {
                     let files = grp.v3_files();
