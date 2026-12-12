@@ -61,6 +61,13 @@ impl SaveQueue {
 mod tests {
     use super::*;
 
+    impl SaveQueue {
+        // Stub until the fix: ignores `blocked`.
+        fn take_due_unless(&mut self, now: f64, wait: f64, _blocked: bool) -> Option<Vec<u8>> {
+            self.take_due(now, wait)
+        }
+    }
+
     const WAIT: f64 = 15_000.0;
 
     /// Card 329: A is on its way, B waits, A fails, B is sent and saved. Fifteen seconds later
@@ -98,5 +105,23 @@ mod tests {
         assert_eq!(q.answered(Err(b"A".to_vec()), 1_000.0), Some(b"B".to_vec()));
         assert_eq!(q.answered(Err(b"B".to_vec()), 2_000.0), None);
         assert_eq!(q.take_due(2_000.0 + WAIT, WAIT), Some(b"B".to_vec()));
+    }
+
+    /// Review M1: an edit, a failed save, then a preview or folder move while the retry is due.
+    /// The retry must stay queued (still unsaved) and go out once the preview closes or the move ends.
+    #[test]
+    fn due_retry_is_kept_while_preview_or_move_and_saved_after() {
+        let mut q = SaveQueue::default();
+        assert_eq!(q.queue(b"NEWEST".to_vec()), Some(b"NEWEST".to_vec()));
+        assert_eq!(q.answered(Err(b"NEWEST".to_vec()), 1_000.0), None);
+        let due = 1_000.0 + WAIT;
+        assert_eq!(q.take_due_unless(due, WAIT, true), None, "blocked: not sent");
+        assert!(q.unsaved() && q.retrying(), "the newest edits are still kept");
+        assert_eq!(q.take_due_unless(due + 5_000.0, WAIT, true), None, "still blocked");
+        assert_eq!(
+            q.take_due_unless(due + 6_000.0, WAIT, false),
+            Some(b"NEWEST".to_vec()),
+            "preview closed or move ended: the newest content is saved"
+        );
     }
 }
