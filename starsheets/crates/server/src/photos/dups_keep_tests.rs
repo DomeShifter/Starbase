@@ -848,3 +848,21 @@ async fn rv665_exact_keep_leaves_a_copy_with_an_unreadable_sidecar() {
     assert!(root.join("ann/B/f.jpg").exists(), "Clear many: unreadable sidecar, the copy stays: {}", r.json);
     assert!(!root.join("ann/D/f.jpg").exists(), "Clear many: the plain copy is binned");
 }
+
+/// Card 331 B5: a sidecar nested past the guard is unreadable, so a copy with it counts as rated
+/// (kept), the same as for any other unreadable sidecar; no crash.
+#[test]
+fn deeply_nested_sidecar_counts_as_unreadable_not_a_crash() {
+    let mut s = String::from("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">");
+    for _ in 0..200 {
+        s.push_str("<a>");
+    }
+    s.push_str("<xmp:Rating>0</xmp:Rating>");
+    for _ in 0..200 {
+        s.push_str("</a>");
+    }
+    s.push_str("</x:xmpmeta>");
+    assert!(super::dups_keep::rated(s.as_bytes()), "deep nesting must be refused (unreadable = kept)");
+    let ok = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"><xmp:Rating>0</xmp:Rating></x:xmpmeta>";
+    assert!(!super::dups_keep::rated(ok.as_bytes()));
+}

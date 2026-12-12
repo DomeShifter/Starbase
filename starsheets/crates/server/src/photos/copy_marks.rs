@@ -226,8 +226,7 @@ pub fn xmp_people(text: &str) -> (Option<Vec<String>>, Option<i32>) {
         }
     };
     for part in xml_docs(text) {
-        let opts = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: 100_000 };
-        let Ok(doc) = roxmltree::Document::parse_with_options(part, opts) else { continue };
+        let Ok(doc) = super::sidecar::parse_untrusted(part) else { continue };
         any = true;
         for n in doc.descendants().filter(roxmltree::Node::is_element) {
             let tag = (n.tag_name().namespace(), n.tag_name().name());
