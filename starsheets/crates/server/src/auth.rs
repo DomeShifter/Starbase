@@ -174,10 +174,25 @@ pub fn any_users(store: &Store) -> bool {
 
 // ---------------------------------------------------------------- passwords
 
+/// The password hasher: Argon2's default (slow on purpose) cost in the server.
+#[cfg(not(test))]
+fn hasher() -> Argon2<'static> {
+    Argon2::default()
+}
+
+/// Card 185, tests only: the cheapest cost Argon2 allows (8 KiB, one pass), so making a test
+/// account does not cost 19 MiB and tens of milliseconds. Checking a password reads the cost
+/// from the stored hash, so hashes made either way are checked the same way.
+#[cfg(test)]
+fn hasher() -> Argon2<'static> {
+    let cheap = argon2::Params::new(8, 1, 1, None).expect("valid Argon2 cost");
+    Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, cheap)
+}
+
 pub fn hash(password: &str) -> Result<String, String> {
     let mut salt = [0u8; 16];
     rand::fill(&mut salt[..]);
-    let h: PasswordHash = Argon2::default().hash_password_with_salt(password.as_bytes(), &salt).map_err(|e| e.to_string())?;
+    let h: PasswordHash = hasher().hash_password_with_salt(password.as_bytes(), &salt).map_err(|e| e.to_string())?;
     Ok(h.to_string())
 }
 

@@ -565,12 +565,28 @@ pub(crate) fn give_mount_ids(store: &Store) {
     }
 }
 
+/// Card 185, tests only: store roots whose Photos runs without a file watcher (testapp.rs: a test
+/// server does no background work it did not ask for).
+#[cfg(test)]
+static NO_WATCHER: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn no_watcher_for(root: &Path) {
+    NO_WATCHER.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
+}
+
 pub fn service(store: &Store) -> Option<Arc<Photos>> {
     let mut all = SERVICES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = all.get(&store.root) {
         return Some(p.clone());
     }
-    match Photos::start(store, Config::from_env()) {
+    #[allow(unused_mut)]
+    let mut cfg = Config::from_env();
+    #[cfg(test)]
+    if NO_WATCHER.lock().unwrap_or_else(|e| e.into_inner()).contains(&store.root) {
+        cfg.watch = false;
+    }
+    match Photos::start(store, cfg) {
         Ok(p) => {
             all.insert(store.root.clone(), p.clone());
             Some(p)
