@@ -318,7 +318,7 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
     // This request's own working-out (at most one).
     let mut ours: Option<tokio::task::JoinHandle<Option<Arc<Built>>>> = None;
     let found = loop {
-        let Some(now) = gen_now(app) else { return crate::error(503, super::NOT_SET_UP) };
+        let Some(now) = gen_now(app) else { return crate::error(503, super::not_set_up()) };
         if ours.as_ref().is_some_and(|h| h.is_finished())
             && let Some(h) = ours.take()
         {

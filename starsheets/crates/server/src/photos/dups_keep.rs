@@ -186,7 +186,7 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
                 Some(Ok(n)) => send_json(&json!({ "changed": n }), 200),
                 Some(Err(rusqlite::Error::InvalidParameterName(m))) if m == TOO_MANY => error(409, TOO_MANY),
                 Some(Err(_)) => error(500, "server error"),
-                None => error(503, super::NOT_SET_UP),
+                None => error(503, super::not_set_up()),
             }
         }
         "keepmany" | "undomany" => {
