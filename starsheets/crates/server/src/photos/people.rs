@@ -426,11 +426,15 @@ pub(super) fn in_photo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
         .with_db(|ix| Ok::<_, rusqlite::Error>((faces::thumb_paths(ix)?, faces::faces(ix, &model)?, faces::people(ix, user(&me))?)))
         .map_err(|_| error(500, "couldn't read the faces"))?;
     let thumbs: BTreeSet<String> = paths.into_iter().filter(|(_, p)| *p == v.1).map(|(t, _)| t).collect();
-    let vis: Vis = thumbs.iter().map(|t| (t.clone(), vec![v.clone()])).collect();
+    // Card 331 B13: only what People itself shows (not a share-only picture, not one outside the
+    // Photos folders): the same `visible()` rule, so the Info panel never lists a face People hides.
+    let shown = visible(a, &s, &me);
+    let vis: Vis =
+        thumbs.iter().filter(|t| shown.get(*t).is_some_and(|x| x.iter().any(|e| e.0 == v.0))).map(|t| (t.clone(), vec![v.clone()])).collect();
     let mut people: Vec<Value> = Vec::new();
     let mut unnamed = 0;
     let mut done = BTreeSet::new();
-    for f in all.iter().filter(|f| thumbs.contains(&f.thumb)) {
+    for f in all.iter().filter(|f| vis.contains_key(&f.thumb)) {
         let named = f.person.and_then(|p| names.get(&p).map(|n| (p, n)));
         match (named, face_json(f, &vis)) {
             (Some((p, n)), Some(mut j)) => {

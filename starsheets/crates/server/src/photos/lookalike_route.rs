@@ -443,7 +443,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
 
 /// The whole Look-alikes answer for `me`, every group (card 312 P2: lookalike_cache.rs keeps it
 /// and pages it). `None`: the server failed (500).
-pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Option<super::lookalike_cache::Built> {
+pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super::lookalike_cache::Built, u16> {
     let me2 = me.clone();
     // The whole library (card 218): the open folder no longer limits it.
     let (lib, albums) = blocking(app, move |a| {
@@ -453,7 +453,8 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Option<super:
         let albums: HashSet<String> = super::albums::load_for(a, &who).iter().flat_map(super::albums::files_of).collect();
         (super::routes::library(a, &acc), albums)
     })
-    .await?;
+    .await
+    .ok_or(500u16)?;
     let (ids, bin) = (&lib.ids, &lib.bin);
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let who = user.clone();
@@ -461,18 +462,16 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Option<super:
     let store = app.clone();
     let a = app.clone();
     type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool, HashMap<String, bc::ShotMarks>);
-    let got: Option<Got> = off(move || {
+    // Card 331 B11: `Some(Err(_))` = the database could not be read (a 503, never "nothing to show").
+    let got: Option<Result<Got, rusqlite::Error>> = off(move || {
         let svc = service(&a.store)?;
         let rows = super::routes::library_rows(&svc);
-        let (pairs, gone, checked, ai, marks) = svc.with_db(|ix| {
-            (
-                confirmed(ix).unwrap_or_default(),
-                dismissed(ix, &user).unwrap_or_default(),
-                checked(ix).unwrap_or_default(),
-                super::tags::on(ix),
-                bc::load_marks(ix).unwrap_or_default(),
-            )
-        });
+        let read = svc
+            .with_db(|ix| Ok::<_, rusqlite::Error>((confirmed(ix)?, dismissed(ix, &user)?, checked(ix)?, super::tags::on(ix), bc::load_marks(ix)?)));
+        let (pairs, gone, checked, ai, marks) = match read {
+            Ok(t) => t,
+            Err(e) => return Some(Err(e)),
+        };
         // Card 319 v3 S5a: people names a Keep moved onto a copy live in its sidecar's Keep record;
         // the "No people tags" check reads them together with the file's own (paired copies only).
         let mut marks = marks;
@@ -487,17 +486,23 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Option<super:
                 }
             }
         }
-        Some((rows, pairs, gone, checked, ai, marks))
+        Some(Ok((rows, pairs, gone, checked, ai, marks)))
     })
     .await
     .flatten();
-    let (rows, pairs, gone, (hashed, waiting), ai, marks) = got?;
+    let (rows, pairs, gone, (hashed, waiting), ai, marks) = match got.ok_or(500u16)? {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("lookalikes: database read failed: {e}");
+            return Err(503);
+        }
+    };
     // Each final pair by its two thumbnails, for the tick: only a pair "saved" again DIRECTLY
     // with the best copy proves a copy may be ticked, never a link through a third picture
     // (card 319 review round 2: Keep re-checks the same way, so the page never ticks what Keep refuses).
     let direct: HashMap<(String, String), (String, i64)> = pairs.iter().map(|(a, b, r, c, _)| (sorted(a, b), (r.clone(), *c))).collect();
     if !lib.has_root && !rows.iter().any(|r| ids.contains_key(&r.path)) {
-        return Some(super::lookalike_cache::Built::new(&json!({ "enabled": false, "hidden": [], "total": 0 }), &[]));
+        return Ok(super::lookalike_cache::Built::new(&json!({ "enabled": false, "hidden": [], "total": 0 }), &[]));
     }
     let stars_on = stars_of(app, me.as_ref()).await;
 
@@ -946,5 +951,5 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Option<super:
         "checking": { "done": done, "total": mine.len(), "waiting": waiting },
         "free": free, "total": total, "hidden": hidden, "rule": bc::rule_json(),
     });
-    Some(super::lookalike_cache::Built::new(&head, &groups))
+    Ok(super::lookalike_cache::Built::new(&head, &groups))
 }
