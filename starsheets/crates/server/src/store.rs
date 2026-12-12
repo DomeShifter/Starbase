@@ -657,9 +657,6 @@ mod binroles;
 pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
-pub(crate) mod identity;
-#[cfg(test)]
-mod identity_tests;
 #[cfg(test)]
 mod list_unlocked_tests;
 pub(crate) mod purge;
