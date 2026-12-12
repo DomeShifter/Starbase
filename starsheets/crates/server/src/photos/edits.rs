@@ -77,10 +77,41 @@ pub(super) fn look(a: &App, me: Option<&auth::User>, id: &str) -> Result<Look, R
     let side_name = sidecar::name_for(&name);
     let dir = Folder::open(&a.store, &folder).ok_or_else(|| error(404, "no such file"))?;
     let disk = dir.read(&side_name);
-    let read_only = dir.read_only();
+    let read_only = read_only_of(&dir, &folder);
     let file = a.store.open_safe(&path);
     Ok(Look { path, may_edit: role >= sharing::Role::Edit, supported, side_name, dir, disk, read_only, file })
 }
+
+/// Why nothing can be written in `folder` (opened as `dir`), if so: what every edit and Keep
+/// (`look`) and the Look-alikes page (`receivable`) read, so they never disagree.
+fn read_only_of(dir: &Folder, folder: &str) -> Option<&'static str> {
+    #[cfg(test)]
+    if READ_ONLY.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|f| f == folder) {
+        return Some("This folder is on read-only storage, so edits can't be saved here.");
+    }
+    #[cfg(not(test))]
+    let _ = folder;
+    dir.read_only()
+}
+
+/// Review r906 M3: the file at `path` can take details (`lookalike_arrive::Can::writable`): its
+/// folder opens and takes a write, and its sidecar can be read. The same facts Keep's `look`
+/// reads (`read_only` None and `disk` Ok), so the page never promises a receiver Keep refuses.
+pub(super) fn receivable(st: &store::Store, path: &str) -> bool {
+    let (folder, name) = (store::parent_of(path), store::base_of(path));
+    let Some(dir) = Folder::open(st, &folder) else { return false };
+    read_only_of(&dir, &folder).is_none() && dir.read(&sidecar::name_for(&name)).is_ok()
+}
+
+/// Tests only: this folder (a store path) acts as read-only storage. Tests may run as root, where
+/// a permission bit never stops a write.
+#[cfg(test)]
+pub(super) fn set_read_only(folder: &str) {
+    READ_ONLY.lock().unwrap_or_else(|e| e.into_inner()).push(folder.to_string());
+}
+
+#[cfg(test)]
+static READ_ONLY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// The bytes read from the start of a picture for its size and EXIF orientation.
 const HEAD: u64 = 1024 * 1024;
