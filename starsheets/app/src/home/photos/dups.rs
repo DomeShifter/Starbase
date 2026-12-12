@@ -1090,3 +1090,6 @@ mod header_tests;
 #[cfg(test)]
 #[path = "lookalikes_tile_tests.rs"]
 mod tile_tests;
+#[cfg(test)]
+#[path = "lookalike_v3_tests.rs"]
+mod v3_tests;
