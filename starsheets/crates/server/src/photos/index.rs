@@ -161,6 +161,14 @@ pub fn split(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
+/// Stub (tests first, card 331 B3).
+#[allow(dead_code)]
+pub const NEWER_INDEX: &str = "This Photos index was made by a newer Starbase; update Starbase to use it.";
+#[allow(dead_code)]
+pub fn is_newer(_e: &rusqlite::Error) -> bool {
+    false
+}
+
 /// Steps the schema up to [`SCHEMA`]. A newer schema than this server knows (a downgrade) is
 /// started afresh: the index is only a cache.
 fn migrate(conn: &Connection) -> rusqlite::Result<()> {
