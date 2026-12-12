@@ -2447,6 +2447,86 @@ mod tests {
         }
     }
 
+    /// A server that answers at once: the full library list and the cheap counts poll, both
+    /// carrying the current change stamp and the "preparing" number. Records every URL asked.
+    struct Preparing {
+        urls: std::cell::RefCell<Vec<String>>,
+        stamp: std::cell::Cell<u32>,
+        waiting: std::cell::Cell<u64>,
+    }
+
+    impl crate::store::Store for Preparing {
+        fn call(&self, _: &egui::Context, _: crate::store::Method, url: &str, _: Option<Vec<u8>>, done: crate::store::Done) {
+            self.urls.borrow_mut().push(url.to_string());
+            let (g, w) = (format!("1.0.{}", self.stamp.get()), self.waiting.get());
+            let n = self.stamp.get();
+            let body = if url.starts_with("api/photos?all=1") {
+                let pics: Vec<_> = (0..n)
+                    .map(|i| serde_json::json!({"id": format!("ada/p{i}.jpg"), "name": format!("p{i}.jpg"), "folder": "ada", "state": "ready"}))
+                    .collect();
+                serde_json::json!({"enabled": true, "role": "owner", "photos": pics, "waiting": w, "gen": g, "full": true})
+            } else {
+                serde_json::json!({"folders": {}, "favourites": 0, "total": n, "gen": g, "waiting": w})
+            };
+            done(Ok((200, serde_json::to_vec(&body).unwrap())));
+        }
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_files(&self, _: crate::store::GotFile) {}
+        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_setting(&self, _: &str, _: &str) {}
+        fn has_photos(&self) -> bool {
+            true
+        }
+    }
+
+    /// Card 312: while the server prepares pictures, the page asks something small, not the whole
+    /// library every 3 s; it lists again when the stamp moves (new pictures appear) and when the
+    /// preparing ends. Counted over 90 simulated seconds.
+    #[test]
+    fn preparing_polls_cheaply_and_lists_only_on_change() {
+        let ctx = egui::Context::default();
+        let srv = std::rc::Rc::new(Preparing { urls: Default::default(), stamp: std::cell::Cell::new(1), waiting: std::cell::Cell::new(50) });
+        let store = Backend(srv.clone());
+        let mut pm = PhotoMode::default();
+        pm.on = true;
+        let mut frame = |pm: &mut PhotoMode, t: f64| {
+            let input = egui::RawInput { time: Some(t), ..Default::default() };
+            ctx.run_ui(input, |ui| pm.logic(ui.ctx(), &store, Some("ada".into()))).textures_delta.clear();
+        };
+        let lists = || srv.urls.borrow().iter().filter(|u| u.starts_with("api/photos?all=1")).count();
+        for t in 0..90 {
+            let t = f64::from(t);
+            if t == 30.0 {
+                srv.stamp.set(2); // a picture was prepared
+            }
+            if t == 60.0 {
+                srv.stamp.set(3);
+                srv.waiting.set(0); // done
+            }
+            frame(&mut pm, t);
+            if t == 29.0 {
+                assert_eq!(pm.pics.len(), 1);
+                assert!(lists() <= 2, "unchanged for 28 s: {} full lists", lists());
+            }
+            if t == 40.0 {
+                assert_eq!(pm.pics.len(), 2, "the new picture appears within seconds");
+            }
+        }
+        assert_eq!(pm.pics.len(), 3, "and the last one when preparing ends");
+        let n = lists();
+        assert!(n <= 4, "{n} full library lists in 90 s: {:?}", srv.urls.borrow());
+    }
+
     /// Card 181: a fresh Photos (any width) lists the whole Library, not the top folder alone
     /// (which held no pictures of its own, so it said "No photos yet" until "Show all photos").
     #[test]
