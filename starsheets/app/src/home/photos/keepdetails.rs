@@ -83,9 +83,11 @@ fn copies_of(v: &Json) -> Vec<Copy> {
 }
 
 impl Preview {
-    /// The copy `id` as the answer read it, for its tile's date/place/camera lines.
+    /// The copy `id` as the answer read it, for its tile's date/place/camera lines: the kept and
+    /// ticked copies are in `copies`, an unticked column (a stack that stays) only in `all`
+    /// (card 319 live bug, 11 Dec: such a stack read "No date / No place / No camera").
     pub fn copy(&self, id: &str) -> Option<&Copy> {
-        self.copies.iter().find(|c| c.id == id)
+        self.copies.iter().chain(&self.all).find(|c| c.id == id)
     }
     pub fn parse(v: &Json) -> Preview {
         Preview {

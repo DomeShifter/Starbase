@@ -798,7 +798,7 @@ pub fn why_id(w: rule::Why) -> String {
         rule::Why::Lesser => "lesser".into(),
         rule::Why::Moves(d) => {
             let f: Vec<&str> = [(d.date, "date"), (d.place, "place"), (d.camera, "camera")].iter().filter(|x| x.0).map(|x| x.1).collect();
-            format!("adds:{}", f.join("+"))
+            format!("moves:{}", f.join("+"))
         }
     }
 }

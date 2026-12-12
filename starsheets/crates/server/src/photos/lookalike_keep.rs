@@ -89,10 +89,12 @@ pub fn side_print(edited: bool, bytes: Option<&[u8]>) -> String {
 /// The stamp (v3): sha256 over the user, the best version, each file's id, size, mtime, sidecar, bucket,
 /// moment flag and deciding check, and each column's v3 answer (its files, version, version best,
 /// default, reason and Hard reason: a late date read changes a default, so it changes the stamp);
-/// first 16 hex characters.
+/// first 16 hex characters. S5b ("v3b", rule 4 of 11 Dec): also where its details move, what
+/// arrives on it and from which column, and what it has, so a page made under the old rule 4
+/// (or showing other arrivals) never matches and its Keep gets 409.
 pub fn stamp(user: &str, g: &GroupSnap) -> String {
     let mut h = Sha256::new();
-    h.update(b"v3\0");
+    h.update(b"v3b\0");
     h.update(user.as_bytes());
     h.update([0]);
     h.update(g.best.as_bytes());
@@ -101,6 +103,9 @@ pub fn stamp(user: &str, g: &GroupSnap) -> String {
     }
     for c in &g.v3 {
         h.update(format!("\x01{}\0{:?}\0{}\0{}\0{}\0{}\0{:?}", c.id, c.files, c.version, c.version_best, c.default, c.reason, c.hard).as_bytes());
+        h.update(
+            format!("\x02{:?}\0{:?}\0{}{}{}", c.moves_to, c.arriving, u8::from(c.has.date), u8::from(c.has.place), u8::from(c.has.camera)).as_bytes(),
+        );
     }
     hex::encode(h.finalize())[..16].to_string()
 }

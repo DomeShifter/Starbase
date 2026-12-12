@@ -59,22 +59,50 @@ pub struct Arrival {
 /// best if kept and mine; else the highest-ranked kept column of mine in that version; else the
 /// group's highest-ranked kept column of mine. None: nothing of mine is kept (rule 7 refuses).
 pub fn target(cols: &[Col], c: usize, bin: &[bool]) -> Option<usize> {
-    let _ = (cols, c, bin);
-    None
+    // A column missing from `bin` counts as binned: never a target the page did not tick as kept.
+    let kept = |k: usize| cols[k].mine && !bin.get(k).copied().unwrap_or(true);
+    let col = cols.get(c)?;
+    if col.version_best < cols.len() && kept(col.version_best) {
+        return Some(col.version_best);
+    }
+    (0..cols.len()).find(|&k| cols[k].version == col.version && kept(k)).or_else(|| (0..cols.len()).find(|&k| kept(k)))
 }
 
 /// For every column, the details that would arrive on it from the binned columns (rule 8: only
 /// what it has not recorded, each from the highest-ranked binned column that has it), in field
 /// order. A binned column receives nothing.
 pub fn arriving(cols: &[Col], bin: &[bool]) -> Vec<Vec<Arrival>> {
-    let _ = bin;
-    vec![Vec::new(); cols.len()]
+    let mut out: Vec<Vec<Arrival>> = vec![Vec::new(); cols.len()];
+    // Best-ranked binned column first, so the first that has a field gives it.
+    for c in (0..cols.len()).filter(|&c| bin.get(c).copied().unwrap_or(false)) {
+        let Some(t) = target(cols, c, bin) else { continue };
+        for f in Field::ALL {
+            if f.of(cols[c].details) && !f.of(cols[t].details) && !out[t].iter().any(|a| a.field == f) {
+                out[t].push(Arrival { field: f, from: c });
+            }
+        }
+    }
+    for a in &mut out {
+        a.sort_by_key(|x| x.field);
+    }
+    out
 }
 
 /// What of column `c` arrives somewhere (its reason "its date moves to <kept>"), and where.
 pub fn moves_from(arr: &[Vec<Arrival>], c: usize) -> (Details, Option<usize>) {
-    let _ = (arr, c);
-    (Details::default(), None)
+    let mut d = Details::default();
+    let mut to = None;
+    for (t, list) in arr.iter().enumerate() {
+        for a in list.iter().filter(|a| a.from == c) {
+            match a.field {
+                Field::Date => d.date = true,
+                Field::Place => d.place = true,
+                Field::Camera => d.camera = true,
+            }
+            to = Some(t);
+        }
+    }
+    (d, to)
 }
 
 #[cfg(test)]
