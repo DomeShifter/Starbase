@@ -203,9 +203,21 @@ pub(super) fn settle_marks(app: &Shared) {
 }
 
 /// Records final pairs (as the worker does, at the current check version), over any the worker
-/// wrote itself.
+/// wrote itself. A test holding the index (tests::hold_index_lag) first finishes the look-alike
+/// work here, so every pair the worker would find is decided before the test's are written and
+/// none is decided after (card 185: on a busy machine the worker was still checking, and its
+/// late verdicts merged r906 m2's three groups into one).
 pub(super) fn pairs(app: &Shared, thumbs: &HashMap<String, String>, list: &[(&str, &str, &str)]) {
-    service(&app.store).unwrap().with_db(|ix| {
+    let svc = service(&app.store).unwrap();
+    // Once pinned, checks no longer decide anything (the loop would never end): drive it once.
+    if super::tests::lagging(&app.store.root) && !super::tests::pairs_pinned(&app.store.root) {
+        let t = Instant::now();
+        while svc.lookalike_step() {
+            assert!(t.elapsed() < Duration::from_secs(60), "look-alike work never finished");
+        }
+        super::tests::pin_pairs(&app.store.root);
+    }
+    svc.with_db(|ix| {
         for (x, y, why) in list {
             let (ta, tb) = (thumbs[*x].clone(), thumbs[*y].clone());
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };

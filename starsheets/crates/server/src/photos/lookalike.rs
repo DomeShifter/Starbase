@@ -1062,7 +1062,16 @@ impl Photos {
         };
         // Separate photos taken a moment apart stay look-alikes, never "saved again" (card 320).
         let reason = if g == Gate::Moment && decided.0 == SAME { "moment" } else { decided.1 };
-        let _ = self.with_db(|ix| decide(ix, &p.a, &p.b, decided.0, reason, decided.2, decided.3));
+        let _ = self.with_db(|ix| {
+            // A test that set its own pairs (tests::pin_pairs): a check started before it did
+            // must not write over them (card 185). Under the index lock, so it lands before the
+            // test's write (and is overwritten) or is skipped.
+            #[cfg(test)]
+            if super::tests::pairs_pinned(&self.store.root) {
+                return Ok(());
+            }
+            decide(ix, &p.a, &p.b, decided.0, reason, decided.2, decided.3)
+        });
         true
     }
 

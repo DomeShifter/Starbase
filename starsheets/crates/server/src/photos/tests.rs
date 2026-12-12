@@ -23,6 +23,19 @@ pub(super) fn lagging(root: &Path) -> bool {
     LAGGING.lock().unwrap_or_else(|e| e.into_inner()).contains(root)
 }
 
+static PINNED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+
+/// From now on the look-alike worker's checks leave the pairs under `root` alone: the test set
+/// its own (card 185: on a busy machine a check finished after `lookalike_v3_tests::pairs` and
+/// wrote the real verdict over the test's, merging r906 m2's three groups into one).
+pub(super) fn pin_pairs(root: &Path) {
+    PINNED.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
+}
+
+pub(super) fn pairs_pinned(root: &Path) -> bool {
+    PINNED.lock().unwrap_or_else(|e| e.into_inner()).contains(root)
+}
+
 pub(super) fn tmp(what: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("starbase-photos-{what}-{}", crate::store::random_hex(6)));
     std::fs::create_dir_all(&d).unwrap();
