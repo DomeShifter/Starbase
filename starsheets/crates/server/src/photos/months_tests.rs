@@ -192,9 +192,11 @@ async fn quiet(app: &Shared, who: &str, q: &str) -> Got {
 /// stamp between requests: a round whose replies don't all carry the full list's stamp is asked again.
 async fn months_equal_the_scan(app: &Shared, why: &str) -> usize {
     let mut compared = 0;
-    for who in ["ann", "bob", "ada"] {
-        for (sort, desc) in [("taken", 1), ("name", 0)] {
-            for tz in [0, 3600, -3600] {
+    // People innermost: each person asks right after another with the same zone and order (and
+    // usually the same stamp), so an answer kept for one person and handed to the next would show.
+    for (sort, desc) in [("taken", 1), ("name", 0)] {
+        for tz in [0, 3600, -3600] {
+            for who in ["ann", "bob", "ada"] {
                 let t = Instant::now();
                 loop {
                     let full = quiet(app, who, &format!("sort={sort}&desc={desc}")).await;
@@ -280,10 +282,11 @@ async fn kept_months_equal_the_scan_for_every_person_through_random_edits() {
         let t = times[rnd(4) as usize];
         let what = match (kind, pick(rnd(100))) {
             (0, _) | (_, None) => {
-                let f = if rnd(2) == 0 { "Trip" } else { "Other" };
-                put(s, &format!("ann/{f}/n{step}.jpg"), &jpeg(&halves(60 + step as u32, 20)), t);
+                // Ann's or Bob's own (private) folder, so both have private pictures in the same months.
+                let f = *["ann/Trip", "ann/Other", "bob/B"].get(rnd(3) as usize).unwrap_or(&"bob/B");
+                put(s, &format!("{f}/n{step}.jpg"), &jpeg(&halves(60 + step as u32, 20)), t);
                 if rnd(2) == 0 {
-                    put(s, &format!("ann/{f}/n{step}.cr2"), b"raw", t);
+                    put(s, &format!("{f}/n{step}.cr2"), b"raw", t);
                 }
                 s.synced_index().unwrap();
                 "add"
@@ -353,4 +356,55 @@ async fn kept_months_equal_the_scan_for_every_person_through_random_edits() {
     assert!(kinds.len() >= 7, "most edit kinds ran: {kinds:?}");
     service(&app.store).unwrap().stop();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Card 312 P3.2 round 2: the month buckets belong to one person. Ann and Bob each have private
+/// pictures in March 2024 and their lists carry the same stamp; whoever asks first, each gets
+/// only their own month (Bob's All photos never holds Ann's pictures, shared or not).
+async fn each_person_gets_only_their_own_month(first: &str, second: &str, what: &str) {
+    let (app, root) = app_with_pictures(what).await;
+    let trip = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Trip").unwrap().0;
+    sharing::set(
+        &app.store,
+        sharing::Item::Folder(&trip),
+        &sharing::Share { people: vec![("bob".into(), sharing::Role::View)], link: sharing::Role::None, ..Default::default() },
+    )
+    .unwrap();
+    let ann = settled(&app, "ann", 4).await;
+    let bob = settled(&app, "bob", 1).await;
+    let names = |g: &Got| -> Vec<String> {
+        let mut v: Vec<String> = g.json["photos"].as_array().map_or(vec![], |a| a.iter().map(|p| p["name"].as_str().unwrap().to_string()).collect());
+        v.sort();
+        v
+    };
+    let want = |who: &str| -> Vec<String> { if who == "ann" { vec!["late.jpg".into(), "p2.jpg".into()] } else { vec!["b1.jpg".into()] } };
+    let (ann_ids, bob_ids) = (ids(&ann), ids(&bob));
+    let full = |who: &str| if who == "ann" { ann_ids.clone() } else { bob_ids.clone() };
+    for round in 0..2 {
+        let mut stamps = Vec::new();
+        for who in [first, second] {
+            let g = get(&app, "/api/photos?all=1&month=2024-03&tz=0&sort=taken&desc=1", Some(who), &[]).await;
+            assert_eq!(g.status, 200, "{}", g.json);
+            assert_eq!(names(&g), want(who), "round {round}, {first} asked first: {who}'s March is only theirs: {}", g.json);
+            let theirs: Vec<String> = full(who);
+            assert!(ids(&g).iter().all(|id| theirs.contains(id)), "{who}: a picture not in their own full list");
+            let (m, _) = months(&app, who, 0).await;
+            assert_eq!(m.iter().find(|x| x.0 == "2024-03").map(|x| x.1), Some(want(who).len() as u64), "{who}: March's count is theirs: {m:?}");
+            stamps.push(g.json["gen"].clone());
+        }
+        // Same stamp for both: only the person tells the two answers apart.
+        assert_eq!(stamps[0], stamps[1], "both lists carry the same stamp (else this test proves nothing)");
+    }
+    service(&app.store).unwrap().stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn month_buckets_are_per_person_when_bob_asks_first() {
+    each_person_gets_only_their_own_month("bob", "ann", "months-own-bob").await;
+}
+
+#[tokio::test]
+async fn month_buckets_are_per_person_when_ann_asks_first() {
+    each_person_gets_only_their_own_month("ann", "bob", "months-own-ann").await;
 }
