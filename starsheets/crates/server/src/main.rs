@@ -14,6 +14,8 @@
 #![allow(clippy::result_large_err)]
 
 mod activity;
+#[cfg(test)]
+mod activity_tests;
 mod audiotags;
 mod auth;
 mod avatar;
