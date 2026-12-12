@@ -144,6 +144,15 @@ fn text_of(bytes: &[u8]) -> Result<(&str, &str), String> {
     })
 }
 
+/// The one way to parse XMP/XML that came from a picture or sidecar file: the prescan (nesting,
+/// attributes, namespaces) first, then roxmltree with no DTD and a node limit. Deep nesting
+/// aborted the server (roxmltree recurses per level), so every embedded-XMP parse goes through
+/// here (card 331 B5). A crash guard only: the caller treats an `Err` as "no readable XMP" and
+/// never strips or drops the picture's other details.
+pub fn parse_untrusted(text: &str) -> Result<Document<'_>, String> {
+    parse(text)
+}
+
 fn parse(text: &str) -> Result<Document<'_>, String> {
     if let Some(why) = prescan(text.as_bytes()) {
         return Err(why.into());

@@ -372,8 +372,7 @@ pub(super) fn rated(side: &[u8]) -> bool {
     if !text.contains("Rating") {
         return false;
     }
-    let opts = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: 100_000 };
-    let Ok(doc) = roxmltree::Document::parse_with_options(text, opts) else { return true };
+    let Ok(doc) = super::sidecar::parse_untrusted(text) else { return true };
     let set = |v: &str| !matches!(v.trim(), "" | "0");
     doc.descendants().filter(roxmltree::Node::is_element).any(|n| {
         n.attributes().any(|a| a.namespace() == Some(XMP) && a.name() == "Rating" && set(a.value()))

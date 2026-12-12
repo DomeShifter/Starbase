@@ -14,6 +14,8 @@
 #![allow(clippy::result_large_err)]
 
 mod activity;
+#[cfg(test)]
+mod activity_tests;
 mod audiotags;
 mod auth;
 mod avatar;
@@ -76,7 +78,12 @@ mod publiclink;
 mod sharing;
 mod spaces;
 mod store;
+mod storemove;
+#[cfg(test)]
+mod storemove_tests;
 mod summary;
+#[cfg(test)]
+mod testapp;
 mod thumbs;
 mod twostep;
 #[cfg(test)]
@@ -2163,6 +2170,8 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
         if app2.rooms.open_count() > 0 {
             return Err("A spreadsheet is open right now (in some tab, maybe someone else's). Close it and try again in a minute.".into());
         }
+        // Review round 2: no switch of any kind while a move is not finished (storemove.rs).
+        storemove::busy(&app2.base)?;
         let old = app2.store.root.clone();
         let new = if to.is_empty() { app2.base.clone() } else { app2.base.join(&to) };
         std::fs::create_dir_all(&new).map_err(|e| e.to_string())?;
@@ -2181,35 +2190,15 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
                         return Err("That folder belongs to Starbase itself. Pick another one.".into());
                     }
                 }
-                // Everything moves, or nothing: check for clashes first.
-                let entries: Vec<std::fs::DirEntry> =
-                    std::fs::read_dir(&old).map_err(|e| e.to_string())?.flatten().filter(|e| e.file_name() != ".starsheets-root").collect();
-                let clash: Vec<String> = entries
-                    .iter()
-                    .map(|e| e.file_name())
-                    .filter(|n| new.join(n).exists() && old.join(n) != new)
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .collect();
-                if !clash.is_empty() {
-                    return Err(format!("That folder already has {} in it. Choose an empty folder, or tidy it first.", clash.join(", ")));
-                }
-                for e in entries {
-                    if e.path() == new || new.starts_with(e.path()) {
-                        continue;
-                    }
-                    let to_path = new.join(e.file_name());
-                    if std::fs::rename(e.path(), &to_path).is_err() {
-                        // Another file system: copy, then remove.
-                        let status = std::process::Command::new("cp").arg("-a").arg(e.path()).arg(&to_path).status().map_err(|e| e.to_string())?;
-                        if !status.success() {
-                            return Err("Copying to the new folder failed; nothing was removed.".into());
-                        }
-                        let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
-                    }
-                }
+                // Card 331 B4: copy everything, check the copy, switch; the next start checks it
+                // again and removes the old copy (storemove.rs). A failure or a stop leaves the old
+                // folder whole and in use.
+                let n = std::sync::atomic::AtomicUsize::new(0);
+                let base = app2.base.clone();
+                return storemove::move_store(&app2.base, &old, &new, &to, &|s: &storemove::Stage| storemove::injected(&base, s, &n));
             }
         }
-        std::fs::write(app2.base.join(".starsheets-root"), format!("{to}\n")).map_err(|e| e.to_string())
+        storemove::write_root(&app2.base, &to).map_err(|e| e.to_string())
     })
     .await
     .unwrap_or_else(|| Err("server error".into()));
@@ -3801,6 +3790,11 @@ async fn serve() {
         healthcheck();
     }
     let base = PathBuf::from(env("STORE", "/data"));
+    // Card 331 B4: finishes or rolls back a storage-folder move from its journal phase (the
+    // state table at the top of storemove.rs).
+    if let Some(said) = storemove::recover(&base) {
+        println!("{said}");
+    }
     let root = match chosen_root(&base) {
         Some(sub) if !sub.is_empty() => base.join(sub),
         _ => base.clone(),
@@ -4089,21 +4083,7 @@ mod tests {
 
     /// pub(crate) for place_tests.rs (card 310: the sign-in-off route).
     pub(crate) fn app(auth: bool) -> Shared {
-        let dir = std::env::temp_dir().join(format!("starsheets-main-{}", store::random_hex(6)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = Store { root: dir.clone(), keep: 3, spaces: auth };
-        std::fs::create_dir_all(store.meta()).unwrap();
-        Arc::new(App {
-            store,
-            base: dir,
-            lock: &store::LOCK,
-            location: "here".into(),
-            auth,
-            site: None,
-            rooms: live::Rooms::default(),
-            imports: Default::default(),
-            oidc: None,
-        })
+        crate::testapp::TestApp::new().named("main").auth(auth).build()
     }
 
     /// A made-up address per call site, so the try limits of one test don't touch another's.
