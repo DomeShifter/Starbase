@@ -240,6 +240,8 @@ pub(super) async fn only_pairs(app: &Shared, thumbs: &HashMap<String, String>, l
         assert!(t.elapsed() < Duration::from_secs(60), "the look-alike worker never finished");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    // The worker's own pairs go: only `list` decides the groups.
+    service(&app.store).unwrap().with_db(|ix| ix.conn().execute("DELETE FROM lookalike_pair", []).unwrap());
     pairs(app, thumbs, list);
 }
 
