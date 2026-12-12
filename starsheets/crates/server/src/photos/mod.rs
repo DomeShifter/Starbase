@@ -260,9 +260,15 @@ pub fn pick_cache(
 }
 
 const NEEDS_LOCAL: &str = "Photos needs a local disk for its index; the store is on a network share. Set STARBASE_PHOTOS_CACHE or mount /cache.";
-pub(crate) const NOT_SET_UP: &str = "Photos isn't set up on this server yet \u{2014} ask the person who runs it.";
+const NOT_SET_UP_MSG: &str = "Photos isn't set up on this server yet \u{2014} ask the person who runs it.";
+/// Set while Photos can't start because its index is from a newer Starbase.
+static INDEX_NEWER: AtomicBool = AtomicBool::new(false);
+/// What to tell people when Photos isn't running.
+pub(crate) fn not_set_up() -> &'static str {
+    if INDEX_NEWER.load(Ordering::Relaxed) { index::NEWER_INDEX } else { NOT_SET_UP_MSG }
+}
 pub(crate) fn admin_unavailable_message() -> &'static str {
-    NEEDS_LOCAL
+    if INDEX_NEWER.load(Ordering::Relaxed) { index::NEWER_INDEX } else { NEEDS_LOCAL }
 }
 
 /// File systems where other computers change files without inotify hearing of it.
@@ -572,8 +578,14 @@ pub fn service(store: &Store) -> Option<Arc<Photos>> {
     }
     match Photos::start(store, Config::from_env()) {
         Ok(p) => {
+            INDEX_NEWER.store(false, Ordering::Relaxed);
             all.insert(store.root.clone(), p.clone());
             Some(p)
+        }
+        Err(e) if e == index::NEWER_INDEX => {
+            INDEX_NEWER.store(true, Ordering::Relaxed);
+            eprintln!("Photos: {e} The file is left as it is.");
+            None
         }
         Err(e) => {
             eprintln!("Photos: can't open the index: {e}{}", if on_network(&store.root) { format!(". {NEEDS_LOCAL}") } else { String::new() });
