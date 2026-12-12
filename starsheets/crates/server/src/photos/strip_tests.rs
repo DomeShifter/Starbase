@@ -46,7 +46,7 @@ fn assert_clean(c: &[u8]) {
     assert!(c.ends_with(&[0xFF, 0xD9]), "copy must end at the end of the picture");
     let ex = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(c));
     if let Ok(ex) = ex {
-        assert!(ex.fields().all(|f| !format!("{:?}", f.tag).contains("GPS")), "GPS field left");
+        assert!(ex.fields().all(|f| f.tag.context() != exif::Context::Gps && !f.tag.to_string().contains("GPS")), "GPS field left");
     }
 }
 
