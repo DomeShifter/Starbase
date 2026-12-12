@@ -704,6 +704,8 @@ mod shared_page_tests;
 mod shared_view_tests;
 #[path = "sidecar_meta_tests.rs"]
 mod sidecar_meta_tests;
+#[path = "strip_tests.rs"]
+mod strip_tests;
 #[path = "tags_api_tests.rs"]
 mod tags_api_tests;
 #[path = "vis_cache_tests.rs"]
