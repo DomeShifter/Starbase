@@ -267,3 +267,29 @@ fn capped_header_without_picture_data_is_read_whole() {
     assert_eq!(*wholes.lock().unwrap(), 2, "a capped header with no picture data must be read whole");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Card 331 B5: XMP nested deeper than the sidecar guard allows is treated as no XMP (crash
+/// guard only: the picture's other details are untouched).
+fn deep_xmp(levels: usize) -> String {
+    let mut s = String::from(r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#);
+    for _ in 0..levels {
+        s.push_str("<a>");
+    }
+    for _ in 0..levels {
+        s.push_str("</a>");
+    }
+    s.push_str("</x:xmpmeta>");
+    s
+}
+
+#[test]
+fn deeply_nested_xmp_is_treated_as_no_xmp() {
+    let deep = deep_xmp(200);
+    assert_eq!(xmp_people(&deep), (None, None), "xmp_people must refuse deep nesting");
+    let m = copy_marks(&with_app1(&plain(80), XMP, deep.as_bytes()));
+    assert_eq!(m.people, None);
+    assert_eq!(m.rating, None);
+    assert!(m.quality.is_some(), "the picture's other details are still read");
+    // A normal packet still reads.
+    assert_eq!(xmp_people(&deep_xmp(3)), (Some(vec![]), None));
+}
