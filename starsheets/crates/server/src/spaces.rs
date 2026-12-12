@@ -347,7 +347,8 @@ pub(crate) fn try_update_prefs<R>(store: &Store, username: &str, change: impl Fn
     if empty_read(&bytes) {
         return Err(io::Error::other(format!("Couldn't read {username}'s settings just now; nothing changed. Try again.")));
     }
-    if damaged(&bytes) {
+    let set_aside = damaged(&bytes);
+    if set_aside {
         // Damaged (by hand or a disk fault; a save never leaves it so): kept aside, never lost.
         // Each damaged copy gets its own name, so an earlier one is never overwritten.
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
@@ -366,7 +367,8 @@ pub(crate) fn try_update_prefs<R>(store: &Store, username: &str, change: impl Fn
     let out = change(&mut p)?;
     if p != before {
         fs::create_dir_all(store.meta().join("people"))?;
-        if only_view_keys_changed(&before, &p) {
+        // A damaged file set aside may have held mount/library keys: that save always counts.
+        if !set_aside && only_view_keys_changed(&before, &p) {
             // Card 334: opening a file, a star, a colour... decide nobody's view, so every
             // person's kept permission view stays (before, each one was thrown away).
             store.save_json_unrelated(&path, &Value::Object(p))?;
