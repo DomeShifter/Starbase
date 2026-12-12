@@ -148,6 +148,11 @@ fn find(user: &str, stamp: &str) -> Option<GroupSnap> {
     s.get(user)?.iter().rev().find_map(|a| a.get(stamp).cloned())
 }
 
+/// Card 319 S5c: the group a recent answer showed `user` under `stamp` (Keep all marks its files).
+pub fn group_of(user: &str, stamp: &str) -> Option<GroupSnap> {
+    find(user, stamp)
+}
+
 /// The stamp the person's NEWEST answer gives group `key` (None: that answer has no such group).
 fn current(user: &str, key: &str) -> Option<String> {
     let s = snaps().lock().unwrap_or_else(|e| e.into_inner());

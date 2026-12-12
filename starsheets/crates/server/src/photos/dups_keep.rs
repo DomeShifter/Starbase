@@ -114,7 +114,6 @@ pub fn rank_group(v: &mut [&Row], me: &str) -> Vec<String> {
 /// Which Keep-all a mark belongs to: Exact copies (`x:<group key>`) or Look-alikes (card 319
 /// S5c, rule 10: `r:<group key>`). Both live in the "Not duplicates" store, one row per file id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // tests-first commit only: the Look-alikes route comes in the next commit
 pub enum KeptBy {
     Exact,
     Lookalike,
