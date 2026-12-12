@@ -38,8 +38,6 @@ mod drives_tests;
 mod filepreview;
 mod filters;
 mod folder_upload;
-#[cfg(test)]
-mod listing_index_tests;
 mod folderwatch;
 mod header;
 mod history;
@@ -51,6 +49,8 @@ mod kanban_bin;
 mod kanban_model;
 mod kanban_save;
 mod kanban_spell;
+#[cfg(test)]
+mod listing_index_tests;
 mod musicbar;
 mod newfile;
 mod notes;

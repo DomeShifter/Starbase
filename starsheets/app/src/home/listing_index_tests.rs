@@ -4,7 +4,6 @@
 
 use std::time::Instant;
 
-
 use super::*;
 use serde_json::json;
 
@@ -105,7 +104,8 @@ fn odd_listing() -> Home {
     h
 }
 
-const PATHS: [&str; 12] = ["", "ada", "ada/Beta", "ada/beta", "ada/alpha", "ada/Beta/deep", "ada/gamma", "~f9/Trip", "~f9", "bob", "bob/x", "nowhere"];
+const PATHS: [&str; 12] =
+    ["", "ada", "ada/Beta", "ada/beta", "ada/alpha", "ada/Beta/deep", "ada/gamma", "~f9/Trip", "~f9", "bob", "bob/x", "nowhere"];
 
 /// Card 337 Done when: the lookups answer exactly as the scans did (same row, same order).
 #[test]
@@ -113,13 +113,24 @@ fn index337_lookups_answer_as_the_scans_did() {
     let h = odd_listing();
     for p in PATHS {
         let scan = h.folders.iter().find(|f| f.path == p);
-        assert!(std::ptr::eq(h.folder(p).map_or(std::ptr::null(), |f| f as *const _), scan.map_or(std::ptr::null(), |f| f as *const _)), "folder({p:?})");
+        assert!(
+            std::ptr::eq(h.folder(p).map_or(std::ptr::null(), |f| f as *const _), scan.map_or(std::ptr::null(), |f| f as *const _)),
+            "folder({p:?})"
+        );
         assert_eq!(h.folder_children(p), scan_children(&h, p), "children of {p:?}");
         assert_eq!(h.scope_counts(p), scan_scope_counts(&h, p), "counts of {p:?}");
-        assert_eq!(h.has_subfolders(p), scan_scope_counts(&h, p).0 > h.files.iter().filter(|f| f.folder == p && h.drive_path(&f.folder)).count() as u64, "has_subfolders({p:?})");
+        assert_eq!(
+            h.has_subfolders(p),
+            scan_scope_counts(&h, p).0 > h.files.iter().filter(|f| f.folder == p && h.drive_path(&f.folder)).count() as u64,
+            "has_subfolders({p:?})"
+        );
     }
     assert_eq!(*h.subtree_counts(), h.subtree_counts_now(), "subtree counts");
-    assert_eq!(h.folder_children("ada"), ["ada/alpha", "ada/Beta", "ada/Beta", "ada/gamma"], "sorted ignoring case, a twice-listed folder twice as before");
+    assert_eq!(
+        h.folder_children("ada"),
+        ["ada/alpha", "ada/Beta", "ada/Beta", "ada/gamma"],
+        "sorted ignoring case, a twice-listed folder twice as before"
+    );
     for id in ["a1", "a2", "a3", "s1", "b1", "zz"] {
         let scan = h.files.iter().find(|f| f.id == id);
         assert_eq!(h.file(id).map(|f| (&f.name, &f.folder)), scan.map(|f| (&f.name, &f.folder)), "file({id})");
@@ -132,14 +143,17 @@ fn index337_lookups_answer_as_the_scans_did() {
 /// once and is shown; a rename in place and the search filter still read the live listing.
 #[test]
 fn kittest_index337_idle_frames_build_nothing_and_a_new_listing_shows() {
-    use egui_kittest::kittest::Queryable;
+    // File cards carry no label of their own (only a moving one does): what the page lists is
+    // read from contents(), the rows the grid draws; folders from the drawn tree.
+    let ids = |h: &egui_kittest::Harness<'_, Home>| h.state().contents().1.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
     let mut h = harness(big_drive(2_000));
     h.run_steps(4);
     let built = h.state().memo.borrow().index_builds;
     assert!(built >= 1, "the first frames build the index");
     h.run_steps(6);
     assert_eq!(h.state().memo.borrow().index_builds, built, "idle frames build no index");
-    assert!(h.query_by_label_contains("f00000.txt").is_some(), "the folder's files are drawn");
+    assert_eq!(ids(&h).len(), 2_000, "the folder's files are listed");
+    assert!(h.state().ftree.node("m:ada/d03").is_some(), "the tree is drawn from the index");
     // A listing from the server (live update): a file goes, one comes, a folder is renamed.
     let mut v = json!({ "space": "ada", "admin": true, "files": [], "folders": ["ada", "ada/big", "ada/Renamed"] });
     v["files"] = json!([
@@ -149,8 +163,8 @@ fn kittest_index337_idle_frames_build_nothing_and_a_new_listing_shows() {
     h.state_mut().take_list(v);
     h.run_steps(3);
     assert_eq!(h.state().memo.borrow().index_builds, built + 1, "a new listing builds the index once");
-    assert!(h.query_by_label_contains("aaa-new.txt").is_some(), "the new file shows");
-    assert!(h.query_by_label_contains("f00000.txt").is_none(), "the gone file is gone");
+    assert_eq!(ids(&h), ["new1", "id1"], "the new listing shows, sorted by name; the gone files are gone");
+    assert!(h.state().ftree.node("m:ada/Renamed").is_some() && h.state().ftree.node("m:ada/d03").is_none(), "the tree follows the new listing");
     let st = h.state();
     assert!(st.file("id0").is_none() && st.file("new1").is_some(), "file() reads the new listing");
     assert!(st.folder("ada/d00").is_none() && st.folder("ada/Renamed").is_some(), "folder() reads the new listing");
