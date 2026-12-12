@@ -3,7 +3,12 @@
 //! the runner ran out ("Too many open files", then "rescans only (inotify: ...)").
 
 use crate::photos;
-use crate::tests::app;
+use crate::testapp::TestApp;
+
+/// These tests are about the watcher, so they ask for the background work a test App leaves off.
+fn app(auth: bool) -> crate::Shared {
+    TestApp::new().named("main").auth(auth).background(true).build()
+}
 
 /// How many inotify instances this process holds right now.
 fn inotify_fds() -> usize {

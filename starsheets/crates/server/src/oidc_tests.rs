@@ -20,7 +20,7 @@ use serde_json::json;
 use tower::ServiceExt;
 
 use super::*;
-use crate::{App, Shared};
+use crate::Shared;
 
 const CLIENT: &str = "starsheets";
 const SECRET: &str = "a-client-secret-for-tests";
@@ -149,10 +149,14 @@ async fn userinfo(State(f): State<F>, headers: HeaderMap) -> axum::response::Res
 
 /// Starts the pretend provider: (it, its issuer address).
 async fn provider() -> F {
-    use rsa::pkcs1::EncodeRsaPrivateKey;
-    let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
-    let pem = key.to_pkcs1_pem(rsa::pkcs1::LineEnding::LF).unwrap();
-    let key = CoreRsaPrivateSigningKey::from_pem(&pem, Some(JsonWebKeyId::new("test-key".into()))).unwrap();
+    // Card 185: one 2048-bit key for every pretend provider in the run (making one can take a
+    // second or more); each provider still has its own address, codes and tokens.
+    static PEM: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        use rsa::pkcs1::EncodeRsaPrivateKey;
+        let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        key.to_pkcs1_pem(rsa::pkcs1::LineEnding::LF).unwrap().to_string()
+    });
+    let key = CoreRsaPrivateSigningKey::from_pem(&PEM, Some(JsonWebKeyId::new("test-key".into()))).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let f = Arc::new(Fake {
@@ -193,21 +197,7 @@ fn config(issuer: &str) -> Config {
 }
 
 fn server(cfg: Config) -> Shared {
-    let dir = std::env::temp_dir().join(format!("starsheets-oidc-{}", random_hex(6)));
-    std::fs::create_dir_all(&dir).unwrap();
-    let store = Store { root: dir.clone(), keep: 3, spaces: true };
-    std::fs::create_dir_all(store.meta()).unwrap();
-    Arc::new(App {
-        store,
-        base: dir,
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: Some(Arc::new(Oidc::new(cfg))),
-    })
+    crate::testapp::TestApp::new().named("oidc").oidc(cfg).build()
 }
 
 /// A made-up address per sign-in, so the try limits don't get in the way.

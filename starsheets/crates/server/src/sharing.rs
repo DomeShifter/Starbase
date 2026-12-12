@@ -1435,3 +1435,7 @@ mod owner_shares_tests;
 #[cfg(test)]
 #[path = "access_cache_tests.rs"]
 mod access_cache_tests;
+
+#[cfg(test)]
+#[path = "perm_cache_tests.rs"]
+mod perm_cache_tests;

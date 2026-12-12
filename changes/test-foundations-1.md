@@ -1,0 +1,1 @@
+Server tests (card 185, test foundations slice 1): one test-server builder (TestApp) with Photos' file watcher off unless a test asks, cheap Argon2 cost and one shared RSA key in tests only. No change to the shipped server.
