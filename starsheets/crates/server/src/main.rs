@@ -87,6 +87,8 @@ mod testapp;
 mod thumbs;
 mod twostep;
 #[cfg(test)]
+mod user_once_tests;
+#[cfg(test)]
 mod watcher_leak_tests;
 mod words;
 mod zipdl;
@@ -252,11 +254,40 @@ fn current_user(app: &App, headers: &HeaderMap) -> Option<auth::User> {
     if !app.auth {
         return None;
     }
+    #[cfg(test)]
+    resolves::bump(headers);
     if let Some(token) = guard::device_token(headers) {
         let username = devices::user_of(&app.store, &token)?;
         return auth::users(&app.store).into_iter().find(|u| u.username == username);
     }
     cookie_token(headers).and_then(|t| auth::session_user(&app.store, &t))
+}
+
+/// Test-only count of how often `current_user` ran, per session cookie or device token (each
+/// test signs in its own people, so parallel tests never share a key).
+#[cfg(test)]
+pub(crate) mod resolves {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+
+    use axum::http::{HeaderMap, header};
+
+    static COUNT: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Default::default);
+
+    fn key(headers: &HeaderMap) -> String {
+        let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
+        let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("");
+        format!("{auth}|{cookie}")
+    }
+
+    pub(crate) fn bump(headers: &HeaderMap) {
+        *COUNT.lock().unwrap_or_else(|e| e.into_inner()).entry(key(headers)).or_default() += 1;
+    }
+
+    /// How often a request carrying this cookie (and no Authorization header) was resolved.
+    pub(crate) fn of_cookie(cookie: &str) -> usize {
+        COUNT.lock().unwrap_or_else(|e| e.into_inner()).get(&format!("|{cookie}")).copied().unwrap_or(0)
+    }
 }
 
 /// Who is asking through a browser session only (never a device token): approving a new device
