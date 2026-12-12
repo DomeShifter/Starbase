@@ -380,10 +380,14 @@ async fn each_person_gets_only_their_own_month(first: &str, second: &str, what: 
     let want = |who: &str| -> Vec<String> { if who == "ann" { vec!["late.jpg".into(), "p2.jpg".into()] } else { vec!["b1.jpg".into()] } };
     let (ann_ids, bob_ids) = (ids(&ann), ids(&bob));
     let full = |who: &str| if who == "ann" { ann_ids.clone() } else { bob_ids.clone() };
-    for round in 0..2 {
-        let mut stamps = Vec::new();
+    for round in 0..5 {
+        // The two month asks go back to back (nothing between them), then the checks.
+        let mut answers = Vec::new();
         for who in [first, second] {
-            let g = get(&app, "/api/photos?all=1&month=2024-03&tz=0&sort=taken&desc=1", Some(who), &[]).await;
+            answers.push((who, get(&app, "/api/photos?all=1&month=2024-03&tz=0&sort=taken&desc=1", Some(who), &[]).await));
+        }
+        let mut stamps = Vec::new();
+        for (who, g) in answers {
             assert_eq!(g.status, 200, "{}", g.json);
             assert_eq!(names(&g), want(who), "round {round}, {first} asked first: {who}'s March is only theirs: {}", g.json);
             let theirs: Vec<String> = full(who);
