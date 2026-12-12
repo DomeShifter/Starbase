@@ -16,6 +16,7 @@ repository = "https://github.com/DomeShifter/Starbase"
 gridcraft-engine = { path = "upstream/gridcraft/crates/engine" }
 gridcraft-ui-egui = { path = "upstream/gridcraft/crates/ui-egui" }
 gridcraft-chart = { path = "upstream/gridcraft/crates/chart" }
+gridcraft-xlsx = { path = "upstream/gridcraft/crates/xlsx" }
 egui = "0.37"
 eframe = { version = "0.37", default-features = false }
 log = "0.4"
