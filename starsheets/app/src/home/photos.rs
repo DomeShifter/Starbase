@@ -314,6 +314,8 @@ pub(super) enum Got {
     Background(Json),
     /// The whole-library listing, asked only for the tree's per-folder counts.
     Counted(Json),
+    /// The cheap stamp poll's answer while pictures are prepared (card 312).
+    Polled(Json),
     Image(Key, Option<egui::ColorImage>),
     /// The server is still making it: ask again later.
     NotYet(Key),
@@ -524,6 +526,9 @@ pub(super) struct PhotoMode {
     pub relist_until: f64,
     listed_at: f64,
     list_request: u64,
+    /// The change stamp of the whole-library list on screen (card 312), and a stamp poll in flight.
+    list_gen: Option<String>,
+    poll_out: bool,
     inbox: Arc<Mutex<Vec<Got>>>,
     /// Responses for the current Photos library; replaced when its root changes.
     library_inbox: Arc<Mutex<Vec<Got>>>,
@@ -657,6 +662,8 @@ impl Default for PhotoMode {
             relist_until: 0.0,
             listed_at: -1e9,
             list_request: 0,
+            list_gen: None,
+            poll_out: false,
             up: Default::default(),
             shell: Default::default(),
             inbox: Arc::default(),
@@ -825,6 +832,7 @@ impl PhotoMode {
     }
 
     pub(super) fn reset_folder(&mut self) {
+        self.list_gen = None;
         self.folder = None;
         self.below = empty::Below::default();
         self.list_request += 1;
@@ -869,6 +877,33 @@ impl PhotoMode {
 
     pub(super) fn in_library(&self) -> bool {
         !self.drive_viewer
+    }
+
+    /// Whether the open listing is the whole library with a change stamp: then "still preparing"
+    /// asks only for the stamp (card 312), not the whole library every few seconds.
+    fn polls_instead(&self, _folder: &str) -> bool {
+        self.list_gen.is_some() && self.shell.scope == shell::Scope::All && self.alb.tab != albums::Tab::Favourites
+    }
+
+    /// The cheap question: the library's change stamp and the preparing number (a few bytes).
+    fn poll(&mut self, ctx: &egui::Context, store: &Backend, now: f64) {
+        self.listed_at = now;
+        if self.poll_out {
+            return;
+        }
+        self.poll_out = true;
+        let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
+        store.call(
+            ctx,
+            Method::Get,
+            "api/photos?counts=1",
+            None,
+            Box::new(move |a| match a {
+                Ok((200, b)) => Self::push(&inbox, &ctx2, Got::Polled(serde_json::from_slice(&b).unwrap_or_default())),
+                // Unanswered: ask again next time, and list in full if the stamp can't be read.
+                _ => Self::push(&inbox, &ctx2, Got::Polled(Json::Null)),
+            }),
+        );
     }
 
     /// Asks for the listing of `folder`.
@@ -990,6 +1025,7 @@ impl PhotoMode {
         self.can_disable = v["can_disable"].as_bool().unwrap_or(false);
         self.can_add = v["role"].as_str().is_none_or(|r| starbase_design::Role::parse(r).is_some_and(|x| x.can_edit()));
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
+        self.list_gen = v["gen"].as_str().map(str::to_string);
         self.repaired = v["repaired"].as_str().map(str::to_string);
         if self.shell.scope == shell::Scope::All && self.alb.tab == albums::Tab::Photos {
             self.counts = Some(folder_counts(v));
@@ -1253,6 +1289,17 @@ impl PhotoMode {
                         }
                     }
                 }
+                Got::Polled(v) => {
+                    self.poll_out = false;
+                    // Something moved (a picture prepared, added, removed) or the work ended: list again.
+                    let moved = v["gen"].as_str().map(str::to_string) != self.list_gen || v["waiting"].as_u64().unwrap_or(0) != self.waiting;
+                    if moved
+                        && !self.loading
+                        && let Some(f) = self.folder.clone()
+                    {
+                        self.list(ctx, store, &f);
+                    }
+                }
                 Got::Counted(v) => {
                     self.counts = Some(folder_counts(&v));
                     self.shared_counts = shared_folder_counts(&v);
@@ -1312,7 +1359,11 @@ impl PhotoMode {
             && wants_relist(self.waiting, now, self.relist_until, self.pics.iter().any(|p| p.state == "pending"))
             && now - self.listed_at > RELIST
         {
-            self.list(ctx, store, f);
+            if self.polls_instead(f) {
+                self.poll(ctx, store, now);
+            } else {
+                self.list(ctx, store, f);
+            }
         }
         // Favourites: a picture un-starred (and no picture open) leaves the grid.
         if self.shell.starred_only && self.viewer.is_none() && self.pics.iter().any(|p| !p.starred) {
@@ -2445,6 +2496,86 @@ mod tests {
         fn has_photos(&self) -> bool {
             true
         }
+    }
+
+    /// A server that answers at once: the full library list and the cheap counts poll, both
+    /// carrying the current change stamp and the "preparing" number. Records every URL asked.
+    struct Preparing {
+        urls: std::cell::RefCell<Vec<String>>,
+        stamp: std::cell::Cell<u32>,
+        waiting: std::cell::Cell<u64>,
+    }
+
+    impl crate::store::Store for Preparing {
+        fn call(&self, _: &egui::Context, _: crate::store::Method, url: &str, _: Option<Vec<u8>>, done: crate::store::Done) {
+            self.urls.borrow_mut().push(url.to_string());
+            let (g, w) = (format!("1.0.{}", self.stamp.get()), self.waiting.get());
+            let n = self.stamp.get();
+            let body = if url.starts_with("api/photos?all=1") {
+                let pics: Vec<_> = (0..n)
+                    .map(|i| serde_json::json!({"id": format!("ada/p{i}.jpg"), "name": format!("p{i}.jpg"), "folder": "ada", "state": "ready"}))
+                    .collect();
+                serde_json::json!({"enabled": true, "role": "owner", "photos": pics, "waiting": w, "gen": g, "full": true})
+            } else {
+                serde_json::json!({"folders": {}, "favourites": 0, "total": n, "gen": g, "waiting": w})
+            };
+            done(Ok((200, serde_json::to_vec(&body).unwrap())));
+        }
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_files(&self, _: crate::store::GotFile) {}
+        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_setting(&self, _: &str, _: &str) {}
+        fn has_photos(&self) -> bool {
+            true
+        }
+    }
+
+    /// Card 312: while the server prepares pictures, the page asks something small, not the whole
+    /// library every 3 s; it lists again when the stamp moves (new pictures appear) and when the
+    /// preparing ends. Counted over 90 simulated seconds.
+    #[test]
+    fn preparing_polls_cheaply_and_lists_only_on_change() {
+        let ctx = egui::Context::default();
+        let srv = std::rc::Rc::new(Preparing { urls: Default::default(), stamp: std::cell::Cell::new(1), waiting: std::cell::Cell::new(50) });
+        let store = Backend(srv.clone());
+        let mut pm = PhotoMode::default();
+        pm.on = true;
+        let mut frame = |pm: &mut PhotoMode, t: f64| {
+            let input = egui::RawInput { time: Some(t), ..Default::default() };
+            ctx.run_ui(input, |ui| pm.logic(ui.ctx(), &store, Some("ada".into()))).textures_delta.clear();
+        };
+        let lists = || srv.urls.borrow().iter().filter(|u| u.starts_with("api/photos?all=1")).count();
+        for t in 0..90 {
+            let t = f64::from(t);
+            if t == 30.0 {
+                srv.stamp.set(2); // a picture was prepared
+            }
+            if t == 60.0 {
+                srv.stamp.set(3);
+                srv.waiting.set(0); // done
+            }
+            frame(&mut pm, t);
+            if t == 29.0 {
+                assert_eq!(pm.pics.len(), 1);
+                assert!(lists() <= 2, "unchanged for 28 s: {} full lists", lists());
+            }
+            if t == 40.0 {
+                assert_eq!(pm.pics.len(), 2, "the new picture appears within seconds");
+            }
+        }
+        assert_eq!(pm.pics.len(), 3, "and the last one when preparing ends");
+        let n = lists();
+        assert!(n <= 4, "{n} full library lists in 90 s: {:?}", srv.urls.borrow());
     }
 
     /// Card 181: a fresh Photos (any width) lists the whole Library, not the top folder alone
