@@ -73,7 +73,7 @@ pub(super) async fn route(app: &Shared, me: Option<auth::User>, body: &[u8]) -> 
     })
     .await
     .flatten() else {
-        return error(503, super::NOT_SET_UP);
+        return error(503, super::not_set_up());
     };
     send_json(&json!({ "have": found }), 200)
 }
