@@ -349,7 +349,6 @@ struct V3Ctx<'a> {
 struct Recv {
     id: Option<String>,
     row: Option<usize>,
-    place_private: bool,
 }
 
 /// The route's per-column facts: id, whose, can bin, reason, crop, moment, why it stays.
@@ -422,7 +421,6 @@ fn v3_of(c: &V3Ctx) -> bc::V3All {
                     // L2: what the receiver file itself has (Keep reads exactly that file).
                     mine: rv.row.is_some(),
                     has: rv.row.and_then(|i| rows.get(i)).map(of).unwrap_or_default(),
-                    place_private: rv.place_private,
                     // L5 (lead 2026-12-12): only the moment photo itself moves nothing: a column
                     // with a moment link and no other link in the group (a pair with any moment
                     // row counts as a moment link, as card 320 reads it).
@@ -448,12 +446,12 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
 pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Option<super::lookalike_cache::Built> {
     let me2 = me.clone();
     // The whole library (card 218): the open folder no longer limits it.
-    let (lib, albums, acc) = blocking(app, move |a| {
+    let (lib, albums) = blocking(app, move |a| {
         super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me2.as_ref());
         let who = me2.as_ref().map(|u| u.username.clone()).unwrap_or_default();
         let albums: HashSet<String> = super::albums::load_for(a, &who).iter().flat_map(super::albums::files_of).collect();
-        (super::routes::library(a, &acc), albums, acc)
+        (super::routes::library(a, &acc), albums)
     })
     .await?;
     let (ids, bin) = (&lib.ids, &lib.bin);
@@ -676,7 +674,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Option<super:
                 starbase_design::lookalike_arrive::Can { own, may_edit, writable }
             }));
             recv.push(match at.map(|k| shown[k]) {
-                Some((row, f)) => Recv { id: Some(ids[&f.path].clone()), row: Some(row), place_private: acc.folder_people(&f.folder) > 0 },
+                Some((row, f)) => Recv { id: Some(ids[&f.path].clone()), row: Some(row) },
                 None => Recv::default(),
             });
             let r = &units[u].rows[0];
@@ -868,7 +866,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Option<super:
                 "arriving": arriving.iter().map(|(f, from)| json!({"field": f, "from": from})).collect::<Vec<_>>(),
                 "has": {"date": has.date, "place": has.place, "camera": has.camera},
                 "gives": {"date": v3.cols[k].details.date, "place": v3.cols[k].details.place, "camera": v3.cols[k].details.camera},
-                "receiver": recv[k].id, "place_private": recv[k].place_private, "moment": v3.cols[k].moment,
+                "receiver": recv[k].id, "moment": v3.cols[k].moment,
             });
             snap_cols.push(super::lookalike_keep::ColSnap {
                 id: id.clone(),
@@ -883,7 +881,6 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Option<super:
                 has,
                 gives: v3.cols[k].details,
                 receiver: recv[k].id.clone(),
-                place_private: recv[k].place_private,
                 moment: v3.cols[k].moment,
             });
             pics.push(j);
