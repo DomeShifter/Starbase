@@ -56,8 +56,6 @@ pub struct ColSnap {
     /// Review r906 L1/L3: its receiver, the first file that is mine AND I may edit (None: not
     /// mine). Keep works it out again and refuses (409) when it differs.
     pub receiver: Option<String>,
-    /// Review r906 M1/L3: the receiver's folder is shared with others. Keep re-checks it.
-    pub place_private: bool,
     /// Review r906 M2: a moment photo (moves nothing, receives nothing).
     pub moment: bool,
 }
@@ -116,7 +114,7 @@ pub fn stamp(user: &str, g: &GroupSnap) -> String {
         h.update(
             format!("\x02{:?}\0{:?}\0{}{}{}", c.moves_to, c.arriving, u8::from(c.has.date), u8::from(c.has.place), u8::from(c.has.camera)).as_bytes(),
         );
-        h.update(format!("\x03{:?}\0{:?}\0{:?}\0{}\0{}", c.gives, c.receiver, c.place_private, c.moment, c.files.len()).as_bytes());
+        h.update(format!("\x03{:?}\0{:?}\0{}\0{}", c.gives, c.receiver, c.moment, c.files.len()).as_bytes());
     }
     hex::encode(h.finalize())[..16].to_string()
 }

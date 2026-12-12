@@ -37,7 +37,7 @@ fn missing_details_are_filled_from_the_other_copies() {
         },
     );
     let b = copy("b", "ann/Phone", Details { lat: Some(51.5), lon: Some(-0.12), labels: vec!["sun".into(), "pier".into()], ..Details::default() });
-    let p = plan(&kept, &[a, b], &none(), 0);
+    let p = plan(&kept, &[a, b], &none());
     assert_eq!(fields(&p), [Field::Date, Field::Place, Field::Camera, Field::Caption, Field::Labels]);
     assert_eq!(p.new.title, "Beach", "a value the kept copy has stays");
     assert_eq!(p.new.taken.as_deref(), Some("2019-06-01T10:00:00"));
@@ -76,7 +76,7 @@ fn when_copies_differ_the_oldest_or_most_complete_value_is_picked() {
             ..Details::default()
         },
     );
-    let p = plan(&kept, &[a], &none(), 0);
+    let p = plan(&kept, &[a], &none());
     assert_eq!(fields(&p), [Field::Date, Field::Camera, Field::Title], "places 50 m apart or less are the same place");
     assert!(p.added.iter().all(|a| a.replaced));
     assert_eq!(p.new.taken.as_deref(), Some("2020-05-05T09:00:00"), "earliest real taken date");
@@ -84,23 +84,23 @@ fn when_copies_differ_the_oldest_or_most_complete_value_is_picked() {
     assert_eq!(p.new.title, "Hello there", "longest title");
     // A place far away and more precise (altitude) replaces the kept copy's.
     let far = copy("c", "h", Details { lat: Some(51.5), lon: Some(-0.1), alt: Some(10.0), ..Details::default() });
-    let p = plan(&kept, &[far], &none(), 0);
+    let p = plan(&kept, &[far], &none());
     assert_eq!((fields(&p), p.new.alt), (vec![Field::Place], Some(10.0)));
     // A less precise place far away doesn't.
     let rough = copy("d", "h", Details { lat: Some(51.0), lon: Some(-1.0), ..Details::default() });
-    assert!(plan(&kept, &[rough], &none(), 0).added.is_empty());
+    assert!(plan(&kept, &[rough], &none()).added.is_empty());
 }
 
 #[test]
 fn the_same_moment_is_not_a_difference_but_its_zone_is_added() {
     let kept = copy("k", "f", Details { taken: Some("2021-01-01T12:00:00".into()), ..Details::default() });
     let a = copy("a", "g", Details { taken: Some("2021-01-01T12:00:00+01:00".into()), ..Details::default() });
-    let p = plan(&kept, &[a], &none(), 0);
+    let p = plan(&kept, &[a], &none());
     assert_eq!(p.new.taken.as_deref(), Some("2021-01-01T12:00:00+01:00"));
     // Equal instants in other zones: nothing to do.
     let kept = copy("k", "f", Details { taken: Some("2021-01-01T12:00:00+00:00".into()), ..Details::default() });
     let b = copy("b", "g", Details { taken: Some("2021-01-01T13:00:00+01:00".into()), ..Details::default() });
-    assert!(plan(&kept, &[b], &none(), 0).added.is_empty());
+    assert!(plan(&kept, &[b], &none()).added.is_empty());
     assert!(keep_merge::same_moment("2021-01-01T12:00:00+00:00", "2021-01-01T13:00:00+01:00"));
     assert!(!keep_merge::same_moment("2021-01-01T12:00:00+00:00", "2021-01-01T12:00:00+01:00"));
 }
@@ -110,25 +110,24 @@ fn ties_go_to_the_best_ranked_copy_and_a_choice_wins() {
     let kept = copy("k", "f", Details::default());
     let a = copy("a", "first", Details { caption: "abc".into(), make: Some("A".into()), model: Some("1".into()), ..Details::default() });
     let b = copy("b", "second", Details { caption: "xyz".into(), make: Some("B".into()), model: Some("2".into()), ..Details::default() });
-    let p = plan(&kept, &[a.clone(), b.clone()], &none(), 0);
+    let p = plan(&kept, &[a.clone(), b.clone()], &none());
     assert_eq!((p.new.caption.as_str(), p.new.make.as_deref()), ("abc", Some("A")));
     let choose = HashMap::from([(Field::Caption, "b".to_string()), (Field::Camera, "b".to_string())]);
-    let p = plan(&kept, &[a, b], &choose, 0);
+    let p = plan(&kept, &[a, b], &choose);
     assert_eq!((p.new.caption.as_str(), p.new.make.as_deref()), ("xyz", Some("B")));
     // Choosing the kept copy's own value keeps it.
     let kept = copy("k", "f", Details { taken: Some("2022-01-01T00:00:00".into()), ..Details::default() });
     let old = copy("o", "g", Details { taken: Some("2001-01-01T00:00:00".into()), ..Details::default() });
-    assert!(plan(&kept, &[old], &HashMap::from([(Field::Date, "k".to_string())]), 0).added.is_empty());
+    assert!(plan(&kept, &[old], &HashMap::from([(Field::Date, "k".to_string())])).added.is_empty());
 }
 
 #[test]
-fn no_place_is_added_to_a_folder_shared_with_others_unless_chosen() {
+fn a_missing_place_is_always_added_unchosen() {
+    // James 2026-12-12: "Copy the location." No privacy exception for shared folders.
     let kept = copy("k", "ann/Shared", Details::default());
     let a = copy("a", "ann/Old", Details { lat: Some(51.5), lon: Some(-0.12), caption: "c".into(), ..Details::default() });
-    let p = plan(&kept, std::slice::from_ref(&a), &none(), 2);
-    assert_eq!((fields(&p), p.place_withheld), (vec![Field::Caption], 2));
-    let p = plan(&kept, &[a], &HashMap::from([(Field::Place, "a".to_string())]), 2);
-    assert_eq!((fields(&p), p.place_withheld), (vec![Field::Place, Field::Caption], 0));
+    let p = plan(&kept, std::slice::from_ref(&a), &none());
+    assert_eq!(fields(&p), vec![Field::Place, Field::Caption]);
 }
 
 const OTHER: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4" exif:DateTimeOriginal="2023-03-03T03:03:03"/></rdf:RDF></x:xmpmeta>"#;
@@ -151,7 +150,7 @@ fn the_sidecar_is_merged_and_undo_puts_back_what_was_there() {
             ..Details::default()
         },
     );
-    let p = plan(&kept, &[a], &none(), 0);
+    let p = plan(&kept, &[a], &none());
     let out = keep_merge::keep_bytes(Some(OTHER.as_bytes()), &p, "k1").unwrap().unwrap();
     let text = String::from_utf8(out.clone()).unwrap();
     assert!(text.contains(r#"xmp:Rating="4""#), "others' fields kept: {text}");
@@ -183,7 +182,7 @@ fn the_sidecar_is_merged_and_undo_puts_back_what_was_there() {
 fn undo_leaves_a_detail_someone_changed_since() {
     let kept = copy("k", "f", Details::default());
     let a = copy("a", "g", Details { title: "Ours".into(), make: Some("Nikon".into()), ..Details::default() });
-    let p = plan(&kept, &[a], &none(), 0);
+    let p = plan(&kept, &[a], &none());
     let out = keep_merge::keep_bytes(None, &p, "k2").unwrap().unwrap();
     let mut info = sidecar::read_info(&out);
     info.title = "Theirs".into();

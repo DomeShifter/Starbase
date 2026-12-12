@@ -12,18 +12,7 @@ use starbase_design::lookalike_versions::Pair;
 
 fn col(key: &str, pos: usize, hard: Option<Hard>) -> V3In {
     let mine = !matches!(hard, Some(Hard::NotMine | Hard::Shared));
-    V3In {
-        key: key.into(),
-        pos,
-        moment: false,
-        alone: false,
-        hard,
-        details: Details::default(),
-        mine,
-        has: Details::default(),
-        place_private: false,
-        moment_photo: false,
-    }
+    V3In { key: key.into(), pos, moment: false, alone: false, hard, details: Details::default(), mine, has: Details::default(), moment_photo: false }
 }
 
 /// S2 data review (must): another person's copy ranked first never becomes the version best
@@ -60,7 +49,6 @@ fn the_stamp_covers_the_v3_defaults() {
         has: Details::default(),
         gives: Details::default(),
         receiver: Some("d".into()),
-        place_private: false,
         moment: false,
     };
     let g = |v3: Vec<ColSnap>| GroupSnap { key: "k".into(), best: "a".into(), versions: vec![], files: vec![], v3, marks: vec![] };
@@ -77,9 +65,8 @@ fn the_stamp_covers_the_v3_defaults() {
     assert_ne!(with(&|x| x.moves_to = Some("c".into())), base, "moves_to");
     assert_ne!(with(&|x| x.arriving = vec![("date", "e".into())]), base, "arriving");
     assert_ne!(with(&|x| x.has.date = true), base, "has");
-    // Review r906 L3: the receiver, its folder's sharing, what it gives and the moment flag.
+    // Review r906 L3: the receiver, what it gives and the moment flag.
     assert_ne!(with(&|x| x.receiver = None), base, "receiver");
-    assert_ne!(with(&|x| x.place_private = true), base, "place_private");
     assert_ne!(with(&|x| x.gives.place = true), base, "gives");
     assert_ne!(with(&|x| x.moment = true), base, "moment");
     assert_ne!(with(&|x| x.arriving = vec![("place", "e".into())]), with(&|x| x.arriving = vec![("date", "e".into())]), "which field");

@@ -7,9 +7,8 @@
 //! the page's default, its `arriving` list and what Keep moves cannot differ:
 //! - a column receives on its *receiver*, its first file that is mine (own space AND may edit,
 //!   [`receiver`]); `has` is that file's own details, never another row of the stack;
-//! - a place never moves onto a receiver whose folder is shared with others (the PLACE_SHARED
-//!   privacy guard): the copy holding it stays ([`stays`]), by default too (lead decision
-//!   2026-12-12: binning it would lose the place);
+//! - the place moves like the date and camera, also onto a receiver in a folder shared with other
+//!   people (James 2026-12-12: "Copy the location.");
 //! - a moment photo (a different picture) never gives and never receives (rule 8).
 
 use crate::lookalike_rule::Details;
@@ -57,17 +56,12 @@ pub struct Col {
     pub details: Details,
     /// What its receiver file itself has recorded (what it lacks when kept).
     pub has: Details,
-    /// Its receiver's folder is shared with other people: a place never moves onto it.
-    pub place_private: bool,
     /// The moment photo itself: a different picture, it moves nothing and receives nothing (rule
     /// 8). Review r906 L5 (lead 2026-12-12): only the photo whose every link in the group is a
     /// moment link; two copies linked as the same picture still move details between them even
     /// when one of them also has a moment link.
     pub moment: bool,
 }
-
-/// The reason a copy stays by default because of the place privacy guard.
-pub const PLACE_PRIVATE: &str = "its place can't move to a shared folder";
 
 /// One file as [`receiver`] reads it (review r906 L1 + M3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,44 +104,13 @@ pub fn target(cols: &[Col], c: usize, bin: &[bool]) -> Option<usize> {
     (0..cols.len()).find(|&k| cols[k].version == col.version && kept(k)).or_else(|| (0..cols.len()).find(|&k| kept(k)))
 }
 
-/// The privacy guard (M1): binned column `c` stays because it has a place, and its target's
-/// receiver has none and is in a folder shared with others. It then gives nothing at all.
-pub fn stays(cols: &[Col], c: usize, bin: &[bool]) -> bool {
-    let Some(col) = cols.get(c) else { return false };
-    if col.moment || !bin.get(c).copied().unwrap_or(false) || !col.details.place {
-        return false;
-    }
-    target(cols, c, bin).is_some_and(|t| cols[t].place_private && !cols[t].has.place)
-}
-
-/// The page's default ticks with the privacy guard applied: every column that would stay is
-/// unticked (kept), again until none would (unticking one can change another's target). Returns
-/// the columns it unticked; `bin` is left as the ticks Keep will get.
-pub fn settle(cols: &[Col], bin: &mut [bool]) -> Vec<usize> {
-    let mut kept = Vec::new();
-    loop {
-        let now: Vec<usize> = (0..cols.len()).filter(|&c| stays(cols, c, bin)).collect();
-        if now.is_empty() {
-            return kept;
-        }
-        for c in now {
-            bin[c] = false;
-            kept.push(c);
-        }
-    }
-}
-
 /// For every column, the details that would arrive on it from the binned columns (rule 8: only
 /// what its receiver has not recorded, each from the highest-ranked binned column that has it),
-/// in field order. A binned column receives nothing; a moment column and one that [`stays`]
-/// give nothing.
+/// in field order. A binned column receives nothing; a moment column gives nothing.
 pub fn arriving(cols: &[Col], bin: &[bool]) -> Vec<Vec<Arrival>> {
     let mut out: Vec<Vec<Arrival>> = vec![Vec::new(); cols.len()];
     // Best-ranked binned column first, so the first that has a field gives it.
     for c in (0..cols.len()).filter(|&c| bin.get(c).copied().unwrap_or(false)) {
-        if stays(cols, c, bin) {
-            continue;
-        }
         let Some(t) = target(cols, c, bin) else { continue };
         for f in Field::ALL {
             if f.of(cols[c].details) && !f.of(cols[t].has) && !out[t].iter().any(|a| a.field == f) {
@@ -229,25 +192,19 @@ mod tests {
         assert_eq!(moves_from(&arr, 1), (Details::default(), None), "a kept column moves nothing");
     }
 
-    /// Review r906 M1: a place never moves onto a receiver in a shared folder; the copy holding
-    /// it stays and gives nothing (not even its date); with it kept by default (settle), the next
-    /// binned copy gives the date, and `arriving` names it.
+    /// James 2026-12-12 ("Copy the location."): a place arrives on the kept copy like any other
+    /// detail; where the kept copy's folder is shared plays no part (the page has no such input).
     #[test]
-    fn lookalike_arrive_a_place_stays_out_of_a_shared_folder() {
-        let shared = Col { place_private: true, ..col(0, 0, true, d(false, false, false)) };
-        let cols = [shared, col(0, 0, true, d(true, true, false)), col(0, 0, true, d(true, false, true))];
-        let mut bin = vec![false, true, true];
-        assert!(stays(&cols, 1, &bin) && !stays(&cols, 2, &bin));
-        let arr = arriving(&cols, &bin);
-        assert_eq!(arr[0], vec![Arrival { field: Field::Date, from: 2 }, Arrival { field: Field::Camera, from: 2 }], "{arr:?}");
-        assert_eq!(settle(&cols, &mut bin), vec![1]);
-        assert_eq!(bin, vec![false, false, true]);
-        assert_eq!(arriving(&cols, &bin), arr, "the same arrivals with the place copy kept");
-        // Not shared, or the receiver has a place already: it moves as usual.
-        let open = [col(0, 0, true, d(false, false, false)), cols[1]];
-        assert!(!stays(&open, 1, &[false, true]));
-        let placed = [Col { place_private: true, ..col(0, 0, true, d(false, true, false)) }, cols[1]];
-        assert!(!stays(&placed, 1, &[false, true]));
+    fn lookalike_arrive_a_place_moves_like_any_detail() {
+        let cols = [col(0, 0, true, d(false, false, false)), col(0, 0, true, d(true, true, false)), col(0, 0, true, d(true, false, true))];
+        let arr = arriving(&cols, &[false, true, true]);
+        assert_eq!(
+            arr[0],
+            vec![Arrival { field: Field::Date, from: 1 }, Arrival { field: Field::Place, from: 1 }, Arrival { field: Field::Camera, from: 2 }],
+            "{arr:?}"
+        );
+        // The receiver has a place already: only the date arrives.
+        let placed = [col(0, 0, true, d(false, true, false)), cols[1]];
         assert_eq!(arriving(&placed, &[false, true])[0], vec![Arrival { field: Field::Date, from: 1 }]);
     }
 

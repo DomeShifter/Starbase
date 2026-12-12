@@ -23,12 +23,10 @@ use super::super::service;
 use super::Details;
 use super::sidecar::{MAX_LABEL, MAX_LABELS};
 use super::{Added, Done, Dup, Field, Plan, TEXTS, copy_of, has, keep_bytes, take, text, unbin_one, undo_bytes, write};
-use crate::{App, auth, send_json, sharing, store};
+use crate::{App, auth, send_json, sharing};
 use starbase_design::lookalike_arrive as arrive;
 
 pub const MOVE_FAIL: &str = "Couldn't add the details to the kept copy. Nothing was binned.";
-/// Review r906 M1: the same words as the page's default (`lookalike_arrive::PLACE_PRIVATE`).
-pub const PLACE_SHARED: &str = "its place can't move to a shared folder, so it's kept";
 const UNDO_LEFT: &str = "The copies are back. A kept copy changed since, so some details added to it were left.";
 /// Review r887 L3: a copy that didn't come back keeps the details on the kept copy.
 const UNDO_NOT_ALL: &str = "Some copies couldn't come back, so the details added to the kept copy were left.";
@@ -73,7 +71,6 @@ fn live(
     going: &HashSet<&str>,
     dups: &[(String, Dup)],
     protect: &super::super::dups_keep::Protect,
-    acc: &sharing::Access,
 ) -> Result<Live, Response<Body>> {
     let det = |d: &Details| arrive_details(d);
     let mut out = Live { cols: Vec::new(), bin: Vec::new(), recv: Vec::new() };
@@ -95,12 +92,8 @@ fn live(
                 break;
             }
         }
-        let place_private = recv.as_ref().is_some_and(|(_, l, _)| acc.folder_people(&store::parent_of(&l.path)) > 0);
         if recv.as_ref().map(|r| &r.0) != c.receiver.as_ref() {
             return Err(changed(&format!("receiver of {}: {:?} now, {:?} on the page", c.id, recv.as_ref().map(|r| &r.0), c.receiver)));
-        }
-        if place_private != c.place_private {
-            return Err(changed(&format!("sharing of {}'s folder", c.id)));
         }
         let mut gives = starbase_design::lookalike_rule::Details::default();
         for (_, d) in dups.iter().filter(|(id, _)| c.files.contains(id)) {
@@ -117,7 +110,6 @@ fn live(
             mine: recv.is_some(),
             details: gives,
             has: recv.as_ref().map(|r| det(&r.2.d)).unwrap_or_default(),
-            place_private,
             moment: c.moment,
         });
         out.bin.push(c.files.iter().any(|f| going.contains(f.as_str())));
@@ -228,21 +220,19 @@ pub struct Moved {
     pub say: String,
 }
 
-/// Rule 8 + rule 9 (iii)-(vi) for the files about to be binned (`ids`, `(file, rated)`). A binned
-/// copy whose place would reach a shared kept copy stays (moved to `skipped`). Err: nothing binned.
+/// Rule 8 + rule 9 (iii)-(vi) for the files about to be binned (`ids`, `(file, rated)`). Err:
+/// nothing binned.
 pub fn run(
     a: &App,
     me: Option<&auth::User>,
     g: &GroupSnap,
     ids: &mut Vec<(super::super::lookalike_keep::FileSnap, bool)>,
-    skipped: &mut Vec<Value>,
     protect: &super::super::dups_keep::Protect,
 ) -> Result<Moved, Response<Body>> {
     let who = super::super::dups_keep::album_key(me).to_string();
     let rank = |id: &str| g.v3.iter().position(|c| c.files.iter().any(|x| x == id)).unwrap_or(usize::MAX);
     ids.sort_by_key(|(f, _)| rank(&f.id));
     let going: HashSet<&str> = ids.iter().map(|(f, _)| f.id.as_str()).collect();
-    let acc = sharing::Access::new(&a.store, a.auth, me);
     // Every binned copy as read now (its look and details), best-ranked first.
     let mut read: Vec<(String, Look, Dup)> = Vec::new();
     for (f, _) in ids.iter() {
@@ -251,21 +241,16 @@ pub fn run(
         read.push((f.id.clone(), o, d));
     }
     let dups: Vec<(String, Dup)> = read.iter().map(|(id, _, d)| (id.clone(), d.clone())).collect();
-    // Review r906: the page's own functions decide the target, the privacy stay and what
-    // arrives (M1, L1, L2), on the columns as they are now; a moment photo moves nothing (M2).
-    let lv = live(a, me, g, &going, &dups, protect, &acc)?;
+    // Review r906: the page's own functions decide the target and what arrives (L1, L2), on the
+    // columns as they are now; a moment photo moves nothing (M2). The place moves into a shared
+    // folder too (James 2026-12-12: "Copy the location.").
+    let lv = live(a, me, g, &going, &dups, protect)?;
     let col_of = |id: &str| g.v3.iter().position(|c| c.files.iter().any(|x| x == id));
     let arr = arrive::arriving(&lv.cols, &lv.bin);
     let mut targets: Vec<(usize, Target)> = Vec::new();
-    let mut stay: HashSet<String> = HashSet::new();
     for (id, _, _) in &read {
         let k = col_of(id).ok_or_else(fail)?;
         if lv.cols[k].moment {
-            continue;
-        }
-        if arrive::stays(&lv.cols, k, &lv.bin) {
-            skipped.push(json!({"id": id, "why": PLACE_SHARED}));
-            stay.insert(id.clone());
             continue;
         }
         // No target: only moment photos of mine stay (rule 7 already refused "none of mine"); a
@@ -358,11 +343,6 @@ pub fn run(
             p.added.push(Added { field: Field::Rating, from: d, replaced: false, count: 1 });
         }
         plans.push((t.id.clone(), look(a, me, &t.id).map_err(|_| fail())?, p));
-    }
-    ids.retain(|(f, _)| !stay.contains(&f.id));
-    if ids.is_empty() {
-        let left = super::super::dups_keep::left_say(skipped);
-        return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));
     }
     let binned: HashSet<String> = ids.iter().map(|(f, _)| f.id.clone()).collect();
     let target_for = |id: &str| targets.iter().find(|t| t.1.from.iter().any(|x| x == id)).map(|t| t.1.id.clone());

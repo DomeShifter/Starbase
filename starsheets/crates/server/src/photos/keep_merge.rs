@@ -14,8 +14,8 @@
 //! (never a saved date), the most precise place (has altitude, then most decimals; within 50 m
 //! is the same place), make + model over make only, the longest title/caption; labels are
 //! joined. Ties go to the best-ranked copy (the kept copy first, then `others` in order). A
-//! per-field choice from the client wins. Privacy: a kept copy without a place in a folder shared
-//! with other people doesn't get one unless the client chose it.
+//! per-field choice from the client wins. The place moves like any other detail, also into a
+//! folder shared with other people (James 2026-12-12).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -142,8 +142,6 @@ pub struct Plan {
     /// The kept copy's details after Keep.
     pub new: Details,
     pub added: Vec<Added>,
-    /// The place wasn't added because the kept copy's folder is shared with this many people.
-    pub place_withheld: usize,
     /// Card 319 v3 S5a: people names to add (Field::People) and the rating to set (Field::Rating).
     pub people: Vec<String>,
     pub rating: Option<i32>,
@@ -272,8 +270,8 @@ fn take(field: Field, into: &mut Details, from: &Details) {
 }
 
 /// What Keep does to the kept copy. `others` best-ranked first; `choose`: field → the copy id
-/// whose value the person picked; `shared_with`: how many other people see the kept copy's folder.
-pub fn plan(kept: &Dup, others: &[Dup], choose: &HashMap<Field, String>, shared_with: usize) -> Plan {
+/// whose value the person picked.
+pub fn plan(kept: &Dup, others: &[Dup], choose: &HashMap<Field, String>) -> Plan {
     let mut p = Plan { new: kept.d.clone(), ..Plan::default() };
     let all: Vec<&Dup> = std::iter::once(kept).chain(others.iter()).collect();
     for field in [Field::Date, Field::Place, Field::Camera, Field::Title, Field::Caption] {
@@ -296,10 +294,6 @@ pub fn plan(kept: &Dup, others: &[Dup], choose: &HashMap<Field, String>, shared_
                 take(field, &mut p.new, &pick.d);
                 p.added.push(Added { field, from: pick.folder.clone(), replaced: true, count: 1 });
             }
-            continue;
-        }
-        if field == Field::Place && !had && shared_with > 0 && chosen.is_none() {
-            p.place_withheld = shared_with;
             continue;
         }
         take(field, &mut p.new, &pick.d);
@@ -797,11 +791,10 @@ fn preview_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Resul
     }
     let choose: HashMap<Field, String> =
         v["choose"].as_object().into_iter().flatten().filter_map(|(k, id)| Some((Field::parse(k)?, id.as_str()?.to_string()))).collect();
-    let shared = sharing::Access::new(&a.store, a.auth, me).folder_people(&kept.folder);
-    let p = if why.is_none() && !others.is_empty() { plan(&kept, &others, &choose, shared) } else { Plan { new: kept.d.clone(), ..Plan::default() } };
+    let p = if why.is_none() && !others.is_empty() { plan(&kept, &others, &choose) } else { Plan { new: kept.d.clone(), ..Plan::default() } };
     let added: Vec<Value> = p.added.iter().map(|x| json!({"field": x.field, "from": x.from, "replaced": x.replaced, "count": x.count})).collect();
     Ok(json!({"copies": copies, "all": all, "unread": unread, "new": details_json(&p.new), "added": added, "say": say(&p.added),
-        "place_withheld": p.place_withheld, "etag": l.etag(), "writable": why.is_none(), "reason": why}))
+        "etag": l.etag(), "writable": why.is_none(), "reason": why}))
 }
 
 /// Writes `out` as the kept copy's sidecar (checked against the stat it was read with).
@@ -1114,15 +1107,14 @@ fn keep_checked(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect
     }
     let choose: HashMap<Field, String> =
         v["choose"].as_object().into_iter().flatten().filter_map(|(k, id)| Some((Field::parse(k)?, id.as_str()?.to_string()))).collect();
-    let shared = sharing::Access::new(&a.store, a.auth, me).folder_people(&kept.folder);
-    let mut p = plan(&kept, &others, &choose, shared);
+    let mut p = plan(&kept, &others, &choose);
     // Never write details into someone else's copy (data review 7 Dec); with copies to bin it was refused above.
     let keep_id = new_keep_id();
     if theirs.is_some() {
         p.added.clear();
     }
     let added: Vec<Value> = p.added.iter().map(|x| json!({"field": x.field, "from": x.from, "replaced": x.replaced, "count": x.count})).collect();
-    let mut reply = json!({"added": added, "say": say(&p.added), "place_withheld": p.place_withheld, "etag": l.etag()});
+    let mut reply = json!({"added": added, "say": say(&p.added), "etag": l.etag()});
     let out = if theirs.is_some() {
         reply["say"] = json!(format!("No details were added to the kept copy: it {}.", theirs.as_deref().unwrap_or_default()));
         reply["details_skipped"] = json!(theirs);
@@ -1285,7 +1277,7 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
     // Card 319 v3 S5a + S5b (rules 8 and 9): move what the binned copies have onto the kept
     // copies first, all or nothing; only then bin. A bin that fails later leaves its moves
     // (harmless duplicates on the kept copy).
-    let moved = moves::run(a, me, &g, &mut ids, &mut skipped, &protect)?;
+    let moved = moves::run(a, me, &g, &mut ids, &protect)?;
     let left = super::dups_keep::left_say(&skipped);
     let (mut binned, mut not_binned) = (Vec::new(), Vec::new());
     for (f, _) in &ids {
