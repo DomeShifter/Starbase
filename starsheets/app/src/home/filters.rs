@@ -94,7 +94,7 @@ mod tests {
         home.view = Some(View::Kind("sheet"));
         home.sort_by = 1;
         home.descending = true;
-        let names: Vec<String> = home.contents().1.into_iter().map(|r| r.name).collect();
+        let names: Vec<String> = home.contents().1.iter().map(|r| r.name.clone()).collect();
         assert_eq!(names, ["c.xlsx", "a.xlsx"]);
         home.view = Some(View::Kind("slides"));
         assert_eq!(home.contents().1.len(), 1);
