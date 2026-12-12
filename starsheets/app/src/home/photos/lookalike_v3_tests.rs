@@ -185,3 +185,149 @@ fn kittest_v3_make_best_never_ticks_my_last_kept_copy() {
     assert!(!sent(&h).0.contains(&A.to_string()), "A is never sent");
     assert!(h.get_by_label("Bin this copy (1 file): best.jpg in A").accesskit_node().is_disabled(), "and its box is greyed");
 }
+
+// ---- Card 319 S6b: "Make this the best copy" inside its version (rule 12) + "Keep all" (rule 10).
+
+/// Scene A with each version's best named (A for version 1, C for version 2) and what each copy
+/// has recorded: C has a place that D lacks, so making D the best moves C's place onto D.
+fn scene6b(g: &mut Json) {
+    scene(g);
+    let photos = g["photos"].as_array_mut().unwrap();
+    for (k, best) in [(0, A), (1, A), (2, C), (3, C)] {
+        photos[k]["v3"]["version_best"] = best.into();
+    }
+    for (k, place) in [(0, false), (1, false), (2, true), (3, false)] {
+        photos[k]["v3"]["has"] = json!({"date": false, "place": place, "camera": false});
+    }
+}
+
+/// A server that records every request (method, url, body) and answers 200 `{}`.
+#[derive(Default)]
+struct Rec {
+    calls: std::cell::RefCell<Vec<(String, Json)>>,
+}
+
+impl crate::store::Store for Rec {
+    fn call(&self, _: &egui::Context, _: crate::store::Method, url: &str, body: Option<Vec<u8>>, done: crate::store::Done) {
+        let b = body.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Json::Null);
+        self.calls.borrow_mut().push((url.to_string(), b));
+        done(Ok((200, b"{}".to_vec())));
+    }
+    fn open(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn pick_files(&self, _: crate::store::GotFile) {}
+    fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+    fn setting(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn set_setting(&self, _: &str, _: &str) {}
+}
+
+/// `page`, but every request goes to `rec` (dups::tests::harness with another store).
+fn page_rec(r: &Json, rec: std::rc::Rc<Rec>) -> egui_kittest::Harness<'static, super::super::PhotoMode> {
+    let mut p = super::tests::base(1);
+    p.dups.look.take(super::ALL, r);
+    let store = crate::store::Backend(rec);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .with_accessibility_check(false)
+        .build_ui_state(move |ui, p: &mut super::super::PhotoMode| p.dups_ui(ui, &store, ""), p);
+    crate::fonts::install();
+    h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+    crate::theme::install(&h.ctx);
+    h.run_steps(3);
+    h
+}
+
+/// Rule 12: D becomes version 2's best. The badge, the Keep and the Bin move inside version 2
+/// only (C, the old best, is binned: "You chose another copy"); C's place now moves to D (the
+/// reasons are worked out again); version 1 (A kept, B binned) is exactly as it was.
+#[test]
+fn kittest_v3_s6b_make_best_stays_inside_its_version() {
+    let mut h = page(&reply(scene6b));
+    assert!(h.query_by_label_contains("Make this the best copy: c.jpg").is_none(), "not offered on a version's best");
+    assert!(h.query_by_label_contains("Make this the best copy: best.jpg").is_none());
+    assert!(h.query_by_label_contains("Make this the best copy: same.jpg").is_some());
+    let before: Vec<(bool, bool)> = h.state().dups.look.groups[0].pics[..2].iter().map(|p| (p.ticked, p.best)).collect();
+    h.get_by_label_contains("Make this the best copy: small.jpg").click();
+    h.run_steps(3);
+    let (bin, chosen) = sent(&h);
+    assert_eq!(bin, ids(&[B[0], B[1], C]), "C, version 2's old best, is binned; D is kept");
+    assert_eq!(chosen, ids(&[C, D[0], D[1], D[2]]), "both moved away from their defaults");
+    assert!(h.query_by_label("Keep 4 files, bin 3").is_some(), "A (1) + D (3) kept");
+    assert!(h.query_by_label("You chose another copy").is_some() && h.query_by_label("You chose another copy · 1 file").is_some());
+    assert!(h.query_by_label("Its place moves to small.jpg").is_some(), "C's place now moves to the new best");
+    assert!(h.query_by_label_contains("Make this the best copy: small.jpg").is_none(), "D is now its version's best");
+    assert!(h.query_by_label_contains("Make this the best copy: c.jpg").is_some(), "and C may be made best again");
+    let after: Vec<(bool, bool)> = h.state().dups.look.groups[0].pics[..2].iter().map(|p| (p.ticked, p.best)).collect();
+    assert_eq!(before, after, "version 1 never changes");
+    assert!(h.query_by_label_contains("Make this the best copy: best.jpg").is_none(), "A is still version 1's best");
+}
+
+/// Rule 12 "allowed even if the old best was the last kept column" and rule 7 still holds: with
+/// version 2 binned, A (version 1's best) is my last kept copy; making B the best keeps B, so A
+/// may go. Making Ben's D version 2's best never bins C when C is my last kept copy.
+#[test]
+fn kittest_v3_s6b_last_kept_guard_still_holds() {
+    let mut h = page(&reply(scene6b));
+    tick(&mut h, "Bin this copy (1 file): c.jpg in G");
+    assert!(h.get_by_label("Bin this copy (1 file): best.jpg in A").accesskit_node().is_disabled(), "A is the last kept column");
+    h.get_by_label_contains("Make this the best copy: same.jpg").click();
+    h.run_steps(3);
+    let (bin, _) = sent(&h);
+    assert!(bin.contains(&A.to_string()) && !bin.contains(&B[0].to_string()), "B kept, so A may go: {bin:?}");
+    // Ben's D: C is the only copy of mine left unticked when version 1 is all binned.
+    let mut h = page(&reply(|g| {
+        scene6b(g);
+        let p = &mut g["photos"][3];
+        p["can_bin"] = false.into();
+        p["copies"] = json!([]);
+        p["v3"]["mine"] = false.into();
+    }));
+    {
+        let grp = &mut std::rc::Rc::make_mut(&mut h.state_mut().dups.look.groups)[0];
+        grp.pics[0].ticked = true;
+        grp.pics[1].ticked = true;
+    }
+    h.run_steps(3);
+    h.get_by_label_contains("Make this the best copy: small.jpg").click();
+    h.run_steps(3);
+    assert!(!h.state().dups.look.groups[0].pics[2].ticked, "C, my last kept copy, stays unticked");
+    assert!(!sent(&h).0.contains(&C.to_string()), "C is never sent");
+}
+
+/// Rule 10: nothing ticked -> "Keep all 7 files" calls the Keep-all route with the group and its
+/// stamp only (NO bin ids), the group hides; Undo sends `on: false` and shows it again.
+#[test]
+fn kittest_v3_s6b_keep_all_sends_no_bin_ids_hides_and_undo_shows() {
+    let rec = std::rc::Rc::new(Rec::default());
+    let mut h = page_rec(&reply(scene6b), rec.clone());
+    tick(&mut h, "Bin this copy (2 files)");
+    tick(&mut h, "Bin this copy (3 files)");
+    let key = h.state().dups.look.groups[0].key.clone();
+    let stamp = h.state().dups.look.groups[0].stamp.clone();
+    assert!(!stamp.is_empty());
+    assert!(!h.get_by_label("Keep all 7 files").accesskit_node().is_disabled(), "Keep all is a real button");
+    h.get_by_label("Keep all 7 files").click();
+    h.run_steps(3);
+    let calls = rec.calls.borrow().clone();
+    let keep: Vec<&(String, Json)> = calls.iter().filter(|(u, _)| u.contains("photos/duplicates/keep") || u.contains("keepall")).collect();
+    assert_eq!(keep.len(), 1, "one call: {calls:?}");
+    assert_eq!(keep[0].0, "api/photos/lookalikes/keepall");
+    assert_eq!(keep[0].1, json!({"key": key, "stamp": stamp, "on": true}), "no bin ids, no chosen");
+    assert!(h.state().dups.look.groups.is_empty(), "the group hides");
+    assert!(h.query_by_label("Keep all 7 files").is_none());
+    assert!(h.query_by_label_contains("Marked as reviewed. It shows again if a new copy appears.").is_some());
+    h.get_by_label("Undo").click();
+    h.run_steps(3);
+    let calls = rec.calls.borrow().clone();
+    assert_eq!(calls.last().unwrap(), &("api/photos/lookalikes/keepall".to_string(), json!({"key": key, "on": false})), "Undo: {calls:?}");
+    assert_eq!(h.state().dups.look.groups.len(), 1, "Undo shows it again");
+    assert!(h.query_by_label("Keep all 7 files").is_some());
+}
