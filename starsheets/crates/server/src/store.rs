@@ -959,6 +959,17 @@ thread_local! {
     static FAIL_READ: std::cell::RefCell<Option<(PathBuf, usize, bool)>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Tests (card 334): how many times each map file was read and parsed ([`Store::load_full`]),
+/// across threads (a request runs its reads on blocking threads).
+#[cfg(test)]
+static PARSES: std::sync::Mutex<BTreeMap<PathBuf, u64>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Tests: how many times `path` was read and parsed so far.
+#[cfg(test)]
+pub(crate) fn parses_of(path: &Path) -> u64 {
+    PARSES.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied().unwrap_or(0)
+}
+
 /// A read of `path` failed since the last whole write: its map is not kept in memory (snap.rs).
 fn read_failed(path: &Path) -> bool {
     READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
@@ -1454,6 +1465,10 @@ impl Store {
     /// is read from its flushed `.tmp`; failing that, with journals beside it, it is refused
     /// (logged, and no whole write may go over it), never read as an empty map.
     fn load_full(&self, path: &Path) -> Loaded {
+        #[cfg(test)]
+        {
+            *PARSES.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_insert(0) += 1;
+        }
         let parse = |b: &[u8]| match serde_json::from_slice::<Value>(b) {
             Ok(Value::Object(m)) => Some(m),
             _ => None,
