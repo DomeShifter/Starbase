@@ -52,6 +52,19 @@ pub const NAMES: &[(&str, Rule)] = &[
             })
         })
     }),
+    // Sheets' default formats for new sheets (card 142 slice 7a, Settings > This spreadsheet):
+    // {"locale", "separators": table indexes; "date", "time", "number": format codes; "toolbar":
+    // null or 0xRRGGBB}. The app clamps an index past its table, as it always has.
+    ("sheets.formats", |v| {
+        v.as_object().is_some_and(|o| {
+            o.iter().all(|(k, x)| match k.as_str() {
+                "locale" | "separators" => x.as_u64().is_some_and(|n| n < 64),
+                "date" | "time" | "number" => x.as_str().is_some_and(|s| s.chars().count() <= 40 && !s.chars().any(|c| c.is_control() || invisible(c))),
+                "toolbar" => x.is_null() || x.as_u64().is_some_and(|n| n <= 0xFF_FFFF),
+                _ => false,
+            })
+        })
+    }),
     // Small "off" switches and the custom colours picked in Sheets.
     ("sheets.smart_suggestions_off", Value::is_boolean),
     ("sheets.custom_colours", |v| v.as_array().is_some_and(|a| a.len() <= 32 && a.iter().all(hex_colour))),

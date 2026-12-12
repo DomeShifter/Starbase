@@ -1,7 +1,7 @@
 //! File › Settings, after Google Sheets' "Settings for this spreadsheet": the locale (how typed
 //! dates are read, e.g. 05/08/2026 as 5 August in the UK), the default date, time and number
-//! formats new entries get, and how numbers are written (1,234.56 or 1.234,56). Kept in the
-//! browser, and handed to GridCraft's input reader and number display (patches 0026, 0033).
+//! formats new entries get, and how numbers are written (1,234.56 or 1.234,56). They follow the
+//! account (card 142 slice 7a; James: for NEW sheets only, [`Follow`]), and are handed to GridCraft's input reader and number display (patches 0026, 0033).
 //! The Style tab holds look-and-feel choices (to-do 3 row 6): for now the toolbar background.
 
 use gridcraft_engine::core::Value;
@@ -27,7 +27,6 @@ fn account_tabs() -> &'static [&'static str] {
         &[]
     }
 }
-const STORE_KEY: &str = "starsheets_settings";
 
 /// How numbers are written: label, decimal mark, thousands separator.
 const SEPARATORS: &[(&str, char, char)] = &[("1,234.56", '.', ','), ("1.234,56", ',', '.'), ("1 234,56", ',', '\u{202f}'), ("1'234.56", '.', '\'')];
@@ -92,23 +91,32 @@ impl Default for Prefs {
 }
 
 impl Prefs {
+    /// The formats a spreadsheet opens with: the account's once it answers (card 142 slice 7a),
+    /// else this browser's.
     pub fn load() -> Prefs {
         #[cfg(target_arch = "wasm32")]
-        if let Some(p) = web_sys::window()
-            .and_then(|w| w.local_storage().ok().flatten())
-            .and_then(|s| s.get_item(STORE_KEY).ok().flatten())
-            .and_then(|t| serde_json::from_str::<Prefs>(&t).ok())
-        {
-            return p;
+        if let Some(t) = starbase_design::settings_view::formats_text() {
+            return Prefs::from_json(&t);
         }
-        let _ = STORE_KEY;
         Prefs::default()
     }
 
+    /// Stored words back to a choice (anything unreadable = the defaults, as before).
+    pub fn from_json(t: &str) -> Prefs {
+        serde_json::from_str(t).unwrap_or_default()
+    }
+
+    /// The account's formats once the engine answers (`None` = not answered); `account` = what
+    /// `settings_view::formats_read` gave (`Some(None)` = never chosen or reset: the defaults).
+    pub fn from_account(account: Option<Option<String>>) -> Option<Prefs> {
+        account.map(|t| t.as_deref().map(Prefs::from_json).unwrap_or_default())
+    }
+
+    /// To the account when it answers, else this browser (card 142 slice 7a).
     fn save(&self) {
         #[cfg(target_arch = "wasm32")]
-        if let (Some(s), Ok(t)) = (web_sys::window().and_then(|w| w.local_storage().ok().flatten()), serde_json::to_string(self)) {
-            let _ = s.set_item(STORE_KEY, &t);
+        if let Ok(t) = serde_json::to_string(self) {
+            starbase_design::settings_view::formats_save(&t);
         }
     }
 
@@ -129,7 +137,44 @@ impl Prefs {
         let _ = app;
         self.apply_style();
         DEFAULTS.with(|d| *d.borrow_mut() = (self.date.clone(), self.time.clone()));
+        FOLLOW.with(|f| f.borrow_mut().applied = Some(self.clone()));
     }
+}
+
+/// Card 142 slice 7a: when the account's formats are taken. James (10 Dec): they apply to NEW
+/// sheets only, so the formats in use change only while no spreadsheet is open (Drive shows,
+/// ready for the next one) or once, when the account first answers as the page opens; a
+/// spreadsheet already open keeps the formats it opened with (another computer's choice, Reset
+/// and Undo reach it at its next opening). Its own Settings Save applies at once, as before.
+#[derive(Default)]
+pub struct Follow {
+    /// The formats in use (set by [`Prefs::apply`]).
+    applied: Option<Prefs>,
+    /// The account has answered on this page already.
+    answered: bool,
+}
+
+impl Follow {
+    /// The formats to apply now, if any: `account` = `settings_view::formats_read()`,
+    /// `between_sheets` = no spreadsheet is open (Drive shows).
+    pub fn next(&mut self, account: Option<Option<String>>, between_sheets: bool) -> Option<Prefs> {
+        let p = Prefs::from_account(account)?;
+        if self.answered && !between_sheets {
+            return None;
+        }
+        self.answered = true;
+        (self.applied.as_ref() != Some(&p)).then_some(p)
+    }
+}
+
+/// Takes the account's formats when [`Follow::next`] says so. Once a frame.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn follow_account(app: &mut SheetApp, between_sheets: bool) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(p) = FOLLOW.with(|f| f.borrow_mut().next(starbase_design::settings_view::formats_read(), between_sheets)) {
+        p.apply(app);
+    }
+    let _ = (app, between_sheets);
 }
 
 impl Prefs {
@@ -144,6 +189,7 @@ fn rgb(c: u32) -> egui::Color32 {
 }
 
 thread_local! {
+    static FOLLOW: std::cell::RefCell<Follow> = std::cell::RefCell::default();
     /// The default date and time formats, for Format › Number › Date / Time / Date time.
     static DEFAULTS: std::cell::RefCell<(String, String)> = std::cell::RefCell::new(("dd/mm/yyyy".into(), "hh:mm:ss".into()));
 }
@@ -468,5 +514,41 @@ mod tests {
         assert_eq!(localize_number_text("1,234.50"), "1.234,50");
         set_number_separators('.', ',');
         assert_eq!(localize_number_text("1,234.50"), "1,234.50");
+    }
+
+    /// Card 142 slice 7a: the defaults the account means by "never chosen" are exactly what this
+    /// app writes for its defaults, so a browser holding them is never asked about them.
+    #[test]
+    fn s7a_the_account_default_is_this_apps_default() {
+        use super::Prefs;
+        let mine = serde_json::to_value(Prefs::default()).unwrap();
+        assert_eq!(mine, starbase_design::settings_view::formats_default());
+        assert_eq!(starbase_design::settings::check("sheets.formats", &mine), Ok(()));
+        let us = Prefs { locale: 1, date: "m/d/yyyy".into(), time: "h:mm:ss AM/PM".into(), number: "#,##0.00".into(), separators: 0, toolbar: Some(0x12_34_56) };
+        let t = serde_json::to_string(&us).unwrap();
+        assert_eq!(starbase_design::settings::check("sheets.formats", &serde_json::from_str(&t).unwrap()), Ok(()));
+        assert!(Prefs::from_account(Some(Some(t))) == Some(us), "the account's words read back");
+        assert!(Prefs::from_account(Some(None)) == Some(Prefs::default()), "never chosen or reset: the defaults");
+        assert!(Prefs::from_account(None).is_none(), "not answered: keep what is in use");
+    }
+
+    /// Card 142 slice 7a (James, 10 Dec: new sheets only): a spreadsheet already open keeps the
+    /// formats it opened with; the account's are taken when the page opens and while Drive shows.
+    #[test]
+    fn s7a_formats_change_only_between_sheets() {
+        use super::{Follow, Prefs};
+        let us = Prefs { locale: 1, date: "m/d/yyyy".into(), ..Prefs::default() };
+        let de = Prefs { locale: 5, date: "dd.mm.yyyy".into(), separators: 1, ..Prefs::default() };
+        let words = |p: &Prefs| Some(Some(serde_json::to_string(p).unwrap()));
+        let mut f = Follow { applied: Some(Prefs::default()), answered: false };
+        assert!(f.next(None, false).is_none(), "not answered: nothing changes");
+        assert!(f.next(words(&us), false) == Some(us.clone()), "the first answer, as the sheet opens");
+        f.applied = Some(us.clone());
+        assert!(f.next(words(&de), false).is_none(), "another computer's choice: the open sheet keeps its formats");
+        assert!(f.next(Some(None), false).is_none(), "a Reset elsewhere: the open sheet keeps its formats");
+        assert!(f.next(words(&de), true) == Some(de.clone()), "back in Drive: the next sheet gets the account's");
+        f.applied = Some(de.clone());
+        assert!(f.next(words(&de), true).is_none(), "nothing new: nothing applied again");
+        assert!(f.next(Some(None), true) == Some(Prefs::default()), "Reset reaches the next sheet");
     }
 }
