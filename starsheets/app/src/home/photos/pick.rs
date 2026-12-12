@@ -9,10 +9,10 @@ use std::collections::HashSet;
 use egui::{Color32, Rect, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use super::albums::{Card, Tab, get, post};
+use super::albums::{Card, Inbox, Tab, get, post};
 use super::{Got, PhotoMode, Pic, SMALL};
 use crate::house;
-use crate::store::{Backend, Method};
+use crate::store::{Backend, Method, enc};
 use crate::theme;
 
 /// How long the note at the bottom stays (s).
@@ -350,7 +350,7 @@ impl PhotoMode {
                 // A stacked picture downloads with its RAW twin.
                 let ids: Vec<String> =
                     ids.iter().flat_map(|id| self.pics.iter().find(|p| &p.id == id).map_or_else(|| vec![id.clone()], |p| p.with_stack())).collect();
-                download_all(&ids);
+                download_all(ctx, store, &self.library_inbox, &ids);
                 let n = ids.len();
                 self.say(ctx, if n == 1 { "Downloading 1 picture".into() } else { format!("Downloading {n} pictures") }, None);
             }
@@ -957,11 +957,36 @@ pub(super) fn box_rect(rect: Rect) -> Rect {
 
 /// Downloads the pictures: one picture as the plain original, several as ONE .zip (the server's
 /// `api/zip`, as in Drive).
-pub(super) fn download_all(ids: &[String]) {
+pub(super) fn download_all(ctx: &egui::Context, store: &Backend, inbox: &Inbox, ids: &[String]) {
     match download_how(ids) {
         Download::Link(href) => download(&href),
         // Card 331 B10: the ids go in a POST body, never in the address (thousands don't fit).
-        Download::Post(files) => crate::home::post_download(&files, &[]),
+        // The zip is saved from a hidden frame, which can't show an error page, so the server is
+        // asked first (`check=1`, same checks, no zip made): an error is said in the page, and
+        // only a yes submits the form that streams the zip to disk.
+        Download::Post(files) => {
+            let body = format!("files={}&check=1", enc(&files.join(",")));
+            let (inbox, ctx2) = (inbox.clone(), ctx.clone());
+            store.call(
+                ctx,
+                Method::Post,
+                "api/zip",
+                Some(body.into_bytes()),
+                Box::new(move |a| match a {
+                    Ok((200, _)) => crate::home::post_download(&files, &[]),
+                    Ok((s, b)) => {
+                        let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                        let said = if s == 401 {
+                            "Your sign-in has expired. Sign in again, then download.".to_string()
+                        } else {
+                            super::said_in(&v, s, "Couldn't make the download. Try again")
+                        };
+                        PhotoMode::push(&inbox, &ctx2, Got::Error(said));
+                    }
+                    Err(e) => PhotoMode::push(&inbox, &ctx2, Got::Error(e)),
+                }),
+            );
+        }
     }
 }
 
