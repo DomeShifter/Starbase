@@ -181,6 +181,103 @@ fn r2_a_partial_copy_with_a_marker_keeps_the_old_files() {
     let _ = std::fs::remove_dir_all(&b);
 }
 
+/// Crashes the move (or a recovery) at its `at`-th step: the hook stops it as if killed there.
+struct Crasher {
+    n: std::cell::Cell<usize>,
+    at: usize,
+    fired: std::cell::Cell<bool>,
+}
+
+impl Crasher {
+    fn new(at: usize) -> Self {
+        Crasher { n: std::cell::Cell::new(0), at, fired: std::cell::Cell::new(false) }
+    }
+    fn hook(&self, _: &Stage) -> Result<(), Fault> {
+        let k = self.n.get() + 1;
+        self.n.set(k);
+        if k == self.at {
+            self.fired.set(true);
+            return Err(Fault::Crash);
+        }
+        Ok(())
+    }
+}
+
+/// A base folder with James's files in Old (chosen) and an empty New.
+fn old_and_new() -> (PathBuf, PathBuf, PathBuf) {
+    let b = base();
+    seed(&b.join("Old"));
+    std::fs::write(b.join(".starsheets-root"), "Old\n").unwrap();
+    std::fs::create_dir_all(b.join("New")).unwrap();
+    (b.clone(), b.join("Old"), b.join("New"))
+}
+
+/// After a clean restart: exactly one complete copy, the one in use, nothing lost, no note left,
+/// and another restart changes nothing.
+fn assert_one_complete_copy(b: &Path, old: &Path, new: &Path, case: &str) {
+    storemove::recover(b);
+    let active = match crate::chosen_root(b).as_deref() {
+        Some("Old") => old.to_path_buf(),
+        Some("New") => new.to_path_buf(),
+        other => panic!("{case}: no known folder in use: {other:?}"),
+    };
+    let other = if active == old { new } else { old };
+    assert_eq!(files(&active), seeded_files(), "{case}: no file of James's is lost (the folder in use is complete)");
+    assert!(files(other).is_empty(), "{case}: exactly one copy is left: {:?}", files(other));
+    assert!(!b.join(storemove::JOURNAL).exists(), "{case}: the move note is gone");
+    let snap = (files(old), files(new), crate::chosen_root(b));
+    assert_eq!(storemove::recover(b), None, "{case}: a second recovery does nothing");
+    assert_eq!((files(old), files(new), crate::chosen_root(b)), snap, "{case}: a second recovery changes nothing");
+}
+
+/// Review round 3: a crash after EVERY step of a move and of the recovery after it (and a crash
+/// of that recovery itself, at each of its steps): a restart always ends with exactly one
+/// complete copy, in use, with every file. Round 2's hole was a crash partway through removing
+/// the old copy, after which recovery removed the complete new copy.
+#[test]
+fn r3_every_crash_point_keeps_one_complete_copy() {
+    // The steps of an uninterrupted move plus the restart that finishes it.
+    let (b, old, new) = old_and_new();
+    let c = Crasher::new(usize::MAX);
+    assert!(storemove::move_store(&b, &old, &new, "New", &|s: &Stage| c.hook(s)).is_ok());
+    let in_move = c.n.get();
+    storemove::recover_with(&b, &|s: &Stage| c.hook(s));
+    let total = c.n.get();
+    assert!(in_move >= 7 && total > in_move + 5, "the hook sees every step: {in_move} in the move, {total} in all");
+    assert_one_complete_copy(&b, &old, &new, "no crash");
+    let _ = std::fs::remove_dir_all(&b);
+
+    let mut cases = 0;
+    for k in 1..=total {
+        // j = 0: the first restart runs to the end; j >= 1: it is cut short at its j-th step too.
+        for j in 0.. {
+            let (b, old, new) = old_and_new();
+            let c = Crasher::new(k);
+            let _ = storemove::move_store(&b, &old, &new, "New", &|s: &Stage| c.hook(s));
+            if !c.fired.get() {
+                storemove::recover_with(&b, &|s: &Stage| c.hook(s));
+            }
+            assert!(c.fired.get(), "crash point {k} was reached");
+            let mut again = false;
+            if j > 0 {
+                let r = Crasher::new(j);
+                storemove::recover_with(&b, &|s: &Stage| r.hook(s));
+                again = r.fired.get();
+            }
+            if j == 0 || again {
+                assert_one_complete_copy(&b, &old, &new, &format!("crash at step {k}, then the restart crashed at step {j}"));
+                cases += 1;
+            }
+            let _ = std::fs::remove_dir_all(&b);
+            if j > 0 && !again {
+                break;
+            }
+        }
+    }
+    eprintln!("r3: {cases} crash points tested ({total} steps)");
+    assert!(cases > total, "{cases}");
+}
+
 /// Review round 2: switching to a folder ("use") is refused while a move note is there.
 #[tokio::test]
 async fn r2_use_is_refused_during_a_move() {

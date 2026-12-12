@@ -33,6 +33,8 @@ pub(crate) enum Stage {
     Copied,
     /// Switched, the old copy not yet removed.
     Switched,
+    /// Any other step just done (a journal phase written, one entry removed...): tests crash here.
+    Step,
 }
 
 pub(crate) enum Fault {
@@ -303,22 +305,56 @@ fn remove_partial(old: &Path, new: &Path, names: &[OsString]) -> Vec<String> {
     stuck
 }
 
+/// Removes `p` one entry at a time (links as links), calling the hook after each removal.
+fn remove_tree(p: &Path, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> Result<(), Fault> {
+    let m = match std::fs::symlink_metadata(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Fault::Fail(e.to_string())),
+        Ok(m) => m,
+    };
+    if m.file_type().is_dir() {
+        let mut kids = Vec::new();
+        for e in std::fs::read_dir(p).map_err(|e| Fault::Fail(e.to_string()))? {
+            kids.push(e.map_err(|e| Fault::Fail(e.to_string()))?.file_name());
+        }
+        kids.sort();
+        for k in kids {
+            remove_tree(&p.join(k), hook)?;
+        }
+        std::fs::remove_dir(p).map_err(|e| Fault::Fail(e.to_string()))?;
+    } else {
+        std::fs::remove_file(p).map_err(|e| Fault::Fail(e.to_string()))?;
+    }
+    hook(&Stage::Step)
+}
+
 /// After the switch: the old copy of each listed entry, never the new folder or anything holding it.
-fn remove_old(old: &Path, new: &Path, names: &[OsString]) -> Vec<String> {
+fn remove_old(old: &Path, new: &Path, names: &[OsString], hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> Result<Vec<String>, ()> {
     let mut stuck = Vec::new();
     for n in names {
         let p = old.join(n);
-        if p == new || new.starts_with(&p) || remove_any(&p).is_err() {
+        if p == new || new.starts_with(&p) {
             stuck.push(n.to_string_lossy().into_owned());
+            continue;
+        }
+        match remove_tree(&p, hook) {
+            Ok(()) => {}
+            Err(Fault::Crash) => return Err(()),
+            Err(Fault::Fail(_)) => stuck.push(n.to_string_lossy().into_owned()),
         }
     }
-    stuck
+    Ok(stuck)
 }
 
 /// At start-up, before the storage folder is read: a move a stop cut short is rolled back (not
 /// switched yet: the half-made copy goes, the old folder stays in use) or finished (switched:
 /// the old copy goes). Returns a line for the log.
 pub(crate) fn recover(base: &Path) -> Option<String> {
+    recover_with(base, &|_: &Stage| Ok(()))
+}
+
+/// `recover` with a hook after each step (tests crash it there).
+pub(crate) fn recover_with(base: &Path, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> Option<String> {
     let text = std::fs::read_to_string(base.join(JOURNAL)).ok()?;
     let Ok(j) = serde_json::from_str::<Value>(&text) else {
         return Some(format!("A storage-folder move note ({JOURNAL}) couldn't be read; nothing was changed. Remove it once the files are checked."));
@@ -352,7 +388,7 @@ pub(crate) fn recover(base: &Path) -> Option<String> {
         }
     }
     if differ.is_empty() {
-        let stuck = remove_old(&old, &new, &names);
+        let Ok(stuck) = remove_old(&old, &new, &names, hook) else { return Some("stopped".into()) };
         let _ = std::fs::remove_file(base.join(JOURNAL));
         let what = "A storage-folder move finished: the checked old copy was removed";
         return Some(if stuck.is_empty() { format!("{what}.") } else { format!("{what}, except {} (remove by hand).", stuck.join(", ")) });
