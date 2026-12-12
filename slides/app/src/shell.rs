@@ -391,10 +391,42 @@ pub const MENUS: &[(&str, &[Item])] = &[
     ("Help", &[Cmd("Search the menus", "app.palette", NO, "Alt+/"), Cmd("About the slide engine (DeckCraft)", "app.about", NO, "")]),
 ];
 
+/// What `format.state` reads: which presentation, its revision (every edit, undo and redo bumps it) and the selection.
+#[derive(PartialEq)]
+struct FormatKey {
+    uid: u64,
+    revision: u64,
+    selection: deckcraft_engine::Selection,
+}
+
+/// The toolbars' reading of the selection's formatting (card 342: it was a JSON round trip per toolbar per frame).
+#[derive(Default)]
+pub(crate) struct FormatCache {
+    key: Option<FormatKey>,
+    state: serde_json::Value,
+    /// How many times it was read from the engine (tests read it).
+    pub(crate) builds: u32,
+}
+
+impl FormatCache {
+    pub(crate) fn state(&mut self, app: &mut SlideApp) -> serde_json::Value {
+        let key = app.session.active().map(|d| FormatKey { uid: d.uid, revision: d.revision, selection: d.selection.clone() });
+        if key.is_none() || self.key != key {
+            self.state = app.session.execute("format.state", &json!({})).unwrap_or_default();
+            self.builds += 1;
+            // Read again after the call: a read that bumped the revision would be repeated every frame.
+            self.key = app.session.active().map(|d| FormatKey { uid: d.uid, revision: d.revision, selection: d.selection.clone() });
+        }
+        self.state.clone()
+    }
+}
+
 /// Our window's own state.
 #[derive(Default)]
 pub struct Shell {
     pub mode: Mode,
+    /// `format.state` for the toolbars, read again only when the document or its selection changed (card 342).
+    pub(crate) fmt: FormatCache,
     /// The account's light/dark choice as the browser holds it; when set, `mode` follows it every
     /// frame, so flipping Settings › Appearance › Dark restyles an open presentation (card 117).
     pub appearance: Option<Rc<Cell<bool>>>,
@@ -911,7 +943,7 @@ impl Shell {
 
     /// Font family, font size with - and +, as in Docs (DeckCraft's own font list and sizes).
     fn tools_font(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        let f = app.session.execute("format.state", &json!({})).unwrap_or_default();
+        let f = self.fmt.state(app);
         let family = f.get("font").and_then(Value::as_str).unwrap_or("").to_string();
         let config = || egui::containers::menu::MenuConfig::new().style(menu_style(*pal));
         let label = if family.is_empty() { "Font".to_string() } else { family };
@@ -993,7 +1025,7 @@ impl Shell {
 
     /// Bold, Italic, Underline (lit while on), alignment, lists, indents, Clear formatting.
     fn tools_text(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        let f = app.session.execute("format.state", &json!({})).unwrap_or_default();
+        let f = self.fmt.state(app);
         let on = |k: &str| f.get(k).and_then(Value::as_bool).unwrap_or(false);
         let tools = [
             ("format_bold", "Bold (Ctrl+B)", "format.bold", on("bold")),
