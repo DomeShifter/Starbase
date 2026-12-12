@@ -642,6 +642,8 @@ fn inotify_sees_a_new_picture() {
 
 // ---------------------------------------------------------------- through the router
 
+#[path = "albums_speed_tests.rs"]
+mod albums_speed_tests;
 #[path = "albums_tests.rs"]
 mod albums_tests;
 #[path = "counts_tests.rs"]
