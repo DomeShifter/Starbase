@@ -493,6 +493,7 @@ pub(crate) async fn wrong(code: u16, why: &str) -> Response<Body> {
 /// /api/info, /api/setup, /api/signup, /api/login, /api/logout, /api/me and /api/users; `None` for other paths.
 /// Password hashes are made and checked outside the store lock (slow()); sign-in, sign-up and
 /// setup tries are limited per address and per username (guard.rs).
+#[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
 async fn accounts(
     app: &Shared,
     me: Option<auth::User>,
