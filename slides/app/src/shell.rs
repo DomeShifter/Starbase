@@ -498,6 +498,10 @@ impl Shell {
             // F11 = View > Full screen (once; nothing off the browser).
             starbase_design::browser::install_f11();
         }
+        // Card 142 slice 5b: compact mode follows the account once it is known (one for all apps).
+        if let Some(on) = starbase_design::settings_view::compact_read() {
+            self.compact = on;
+        }
         // Ctrl+Shift+F hides or shows the menus, as in Docs and Google Slides.
         let flip = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F);
         if ctx.input_mut(|i| i.consume_shortcut(&flip)) {

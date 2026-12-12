@@ -79,14 +79,18 @@ async fn scan_now_queues_only_my_folders_and_waits_between_asks() {
     assert_eq!(get(&app, "/api/photos/scan", Some("ada"), &[]).await.json["faces_new"], 1, "Ada's new face");
     let first = get(&app, "/api/photos/scan", Some("ada"), &[]).await.json;
     assert_eq!(first["photos_new"], 2, "first time: what entered in the last 10 minutes (a and c)");
-    // A picture the watcher indexes BEFORE the next click still counts as new.
+    // A picture indexed BEFORE the next click (by the watcher or any rescan) still counts as new.
+    // Indexed here by a rescan request the test waits on, not by waiting for inotify: the test
+    // binary's many Photos services (each with its own watcher, kept for the whole run) can use up
+    // the CI runner's inotify instances, and this service then has none ("rescans only (inotify:
+    // Too many open files)", CI run 48896355677). inotify_sees_a_new_picture covers the watcher.
     tokio::time::sleep(Duration::from_millis(1200)).await;
     std::fs::write(app.store.full("ada/Pics/d.jpg"), jpeg(&halves(50, 30))).unwrap();
-    let t = Instant::now();
-    while !ph.rows("ada/Pics", true).iter().any(|r| r.path == "ada/Pics/d.jpg") {
-        assert!(t.elapsed() < Duration::from_secs(60), "the watcher never indexed d.jpg");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let ticket = ph.request_scan("ada/Pics", false, true);
+    let waiter = ph.clone();
+    let done = tokio::task::spawn_blocking(move || waiter.wait_scan(ticket, Duration::from_secs(60))).await.unwrap();
+    assert!(done, "the rescan never finished: {}", ph.status());
+    assert!(ph.rows("ada/Pics", true).iter().any(|r| r.path == "ada/Pics/d.jpg"), "d.jpg is indexed before the click: {}", ph.status());
     crate::photos::scan_now::backdate(&ph, "ada");
     assert_eq!(send(&app, "POST", "/api/photos/scan", Some("ada"), &[], "").await.status, 200);
     let t = Instant::now();

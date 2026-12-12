@@ -142,6 +142,7 @@ pub fn chip_words(info: &SaveInfo, since_saved: f64) -> (&'static str, String) {
         SaveKind::Offline => ("plug", "Offline".into()),
         SaveKind::Problem => ("warning", "Can't save".into()),
         SaveKind::ViewOnly => ("eye", "View only".into()),
+        SaveKind::Opening => ("clock", "Opening…".into()),
     }
 }
 
@@ -956,6 +957,7 @@ mod tests {
             (SaveKind::Offline, "plug", "Offline"),
             (SaveKind::Problem, "warning", "Can't save"),
             (SaveKind::ViewOnly, "eye", "View only"),
+            (SaveKind::Opening, "clock", "Opening…"),
         ];
         for (kind, icon, words) in cases {
             let info = SaveInfo { kind, ..Default::default() };

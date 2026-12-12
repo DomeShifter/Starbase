@@ -79,6 +79,8 @@ mod store;
 mod summary;
 mod thumbs;
 mod twostep;
+#[cfg(test)]
+mod watcher_leak_tests;
 mod words;
 mod zipdl;
 
@@ -137,6 +139,13 @@ struct App {
     imports: imports::ImportIndex,
     /// Single sign-on through the owner's identity provider (STARBASE_OIDC_ISSUER set).
     oidc: Option<Arc<oidc::Oidc>>,
+}
+
+/// Card 185: an App that goes away takes its Photos service (threads, file watcher) with it.
+impl Drop for App {
+    fn drop(&mut self) {
+        photos::release(&self.store.root);
+    }
 }
 
 type Shared = Arc<App>;

@@ -385,10 +385,17 @@ impl Store for ServerStore {
     }
 
     fn setting(&self, key: &str) -> Option<String> {
+        // Drive's view choices follow the signed-in person's account (card 142 slice 5).
+        if let Some(v) = starbase_design::settings_view::read(key) {
+            return v;
+        }
         web_sys::window()?.local_storage().ok()??.get_item(key).ok()?
     }
 
     fn set_setting(&self, key: &str, value: &str) {
+        if starbase_design::settings_view::write(key, value) {
+            return;
+        }
         if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
             let _ = s.set_item(key, value);
         }

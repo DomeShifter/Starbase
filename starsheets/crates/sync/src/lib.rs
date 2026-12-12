@@ -1118,14 +1118,58 @@ pub fn from_host(wb: &mut Workbook) -> bool {
 
 /// [`from_host`] on the session's open workbook, recalculating when imports came back (a file
 /// just opened was calculated without them, so its IMPORTRANGE cells and their dependents say
-/// `#REF!`).
+/// `#REF!`). Only those cells and what reads them are recalculated: the file was calculated in
+/// full on reading, and a second full pass cost a big sheet 1.6 s of its open.
 pub fn from_host_recalc(s: &mut Session) {
     if let Some(d) = s.active_mut()
         && from_host(Arc::make_mut(&mut d.wb))
     {
         let (wb, calc) = (&mut d.wb, &mut d.calc);
-        calc.recalc_all(Arc::make_mut(wb));
+        // The partial pass is only an optimisation and must end exactly where a full pass
+        // would; whenever that is not certain, the full pass runs (as before this change).
+        // Manual mode: cells_changed evaluates only the cells named, so the imports'
+        // dependents would keep their #REF! until F9. Iterative calculation: a full pass
+        // iterates every loop again, the partial one only loops that read an import.
+        if wb.calc.mode == gridcraft_engine::model::CalcMode::Manual || wb.calc.iterative {
+            calc.recalc_all(Arc::make_mut(wb));
+            return;
+        }
+        let before: Vec<_> = wb.sheets.iter().map(|s| s.spill_ranges.clone()).collect();
+        let cells = import_cells(wb);
+        calc.cells_changed(Arc::make_mut(wb), &cells);
+        // Spills: which of two overlapping spill areas wins (#SPILL!) depends on the order of
+        // the full pass. Any change to a spill area, or any #SPILL! at all, and the full pass
+        // decides.
+        let spills_moved = wb.sheets.iter().zip(&before).any(|(s, b)| s.spill_ranges != *b);
+        if spills_moved || any_spill_error(wb) {
+            calc.recalc_all(Arc::make_mut(wb));
+        }
     }
+}
+
+/// True when any cell shows `#SPILL!`.
+fn any_spill_error(wb: &Workbook) -> bool {
+    use gridcraft_engine::core::{CellError, Value};
+    wb.sheets.iter().any(|s| s.cells.iter().any(|(_, c)| c.formula.is_some() && c.value == Value::Error(CellError::Spill)))
+}
+
+/// Every cell whose formula calls IMPORTRANGE (the engine's own list is private to it).
+fn import_cells(wb: &Workbook) -> Vec<(usize, gridcraft_engine::core::CellRef)> {
+    use gridcraft_engine::formula::Expr;
+    let calls = |e: &Expr| {
+        let mut found = false;
+        e.walk(&mut |x| found |= matches!(x, Expr::Call(n, _) if n.eq_ignore_ascii_case("IMPORTRANGE")));
+        found
+    };
+    let mut out = Vec::new();
+    for (si, sheet) in wb.sheets.iter().enumerate() {
+        for (c, cell) in sheet.cells.iter() {
+            if cell.formula.as_ref().and_then(|f| f.with_expr(calls)) == Some(true) {
+                out.push((si, c));
+            }
+        }
+    }
+    out
 }
 
 /// Cells as few ranges as simply found: runs along each row, then runs of equal row runs.

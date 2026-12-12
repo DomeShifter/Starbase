@@ -249,7 +249,7 @@ fn person() -> Option<String> {
     None
 }
 
-fn unstore(key: &str) {
+pub(crate) fn unstore(key: &str) {
     #[cfg(target_arch = "wasm32")]
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
         let _ = s.remove_item(key);
@@ -419,7 +419,7 @@ pub const RESET_BAR: &str = "settings-reset";
 /// Shows the reset's message with its Undo (see [`RESET_BAR`]).
 #[cfg(all(feature = "settings", feature = "egui"))]
 pub fn say_reset(ctx: &egui::Context, text: &str) {
-    crate::ui::message_bar::say(ctx, RESET_BAR, text, Some("Undo"));
+    crate::ui::message_bar::say_firm(ctx, RESET_BAR, text, Some("Undo"));
 }
 
 /// Once a frame, before the Settings tabs: the record to undo now when the reset's Undo was

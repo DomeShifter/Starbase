@@ -846,13 +846,22 @@ pub(crate) fn initial_compact(shared: Option<bool>, old: Option<&str>) -> bool {
 impl Flags {
     /// Fills in the stored settings the first time; afterwards writes them back when they change.
     fn sync(&mut self, before: Flags) {
+        // Card 142 slice 5b: compact mode follows the account once it is known (one for all
+        // apps); a change made this frame is kept and sent below.
+        if self.loaded
+            && self.compact == before.compact
+            && let Some(on) = starbase_design::settings_view::compact_read()
+        {
+            self.compact = on;
+        }
         if !self.loaded {
             self.loaded = true;
             let old = store::get(FLAGS_KEY);
             self.compact = initial_compact(starbase_design::browser::load_compact(COMPACT_APP), old.as_deref());
             if old.as_deref().is_some_and(|v| v.contains("compact")) {
-                // Move the old stored word to the shared key (it is no longer written to FLAGS_KEY).
-                starbase_design::browser::save_compact(COMPACT_APP, self.compact);
+                // Move the old stored word to the shared key (it is no longer written to FLAGS_KEY):
+                // this browser's only, never sent to the account unasked (card 142 slice 5b).
+                starbase_design::browser::keep_compact_here(COMPACT_APP, self.compact);
             }
             // Details bar (card #238): on unless the old word count was stored off. Never stored = on.
             self.words = true;
