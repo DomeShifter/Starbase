@@ -678,6 +678,8 @@ mod lookalike_keep_v3_tests;
 mod lookalike_route_tests;
 #[path = "lookalike_v3_tests.rs"]
 mod lookalike_v3_tests;
+#[path = "newer_index_tests.rs"]
+mod newer_index_tests;
 #[path = "open_lock_tests.rs"]
 mod open_lock_tests;
 #[path = "people_merge_tests.rs"]

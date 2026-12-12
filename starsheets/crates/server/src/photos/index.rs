@@ -161,13 +161,74 @@ pub fn split(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
+/// What Photos tells people when the index was made by a newer Starbase (after a rollback).
+pub const NEWER_INDEX: &str = "This Photos index was made by a newer Starbase; update Starbase to use it.";
+
+/// The error for an index made by a newer Starbase. The file is never changed: it holds People's
+/// names, merges, "not duplicates" marks and Keep marks that no older build can rebuild.
+#[derive(Debug)]
+pub struct NewerIndex;
+
+impl std::fmt::Display for NewerIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(NEWER_INDEX)
+    }
+}
+
+impl std::error::Error for NewerIndex {}
+
+fn newer_error() -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(NewerIndex))
+}
+
+/// Whether `e` is [`NewerIndex`].
+pub fn is_newer(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::ToSqlConversionFailure(b) if b.downcast_ref::<NewerIndex>().is_some())
+}
+
+/// The schema version stored in the file's header (bytes 60..64), read without opening it as a
+/// database, so that looking never writes. When a write-ahead log sits beside it, the newest
+/// page-1 frame of that log (made with the log's own salt) says what the version really is: a
+/// newer build that was killed before its last checkpoint leaves its version only there.
+/// None: no file, or not a database header.
+fn file_version(path: &Path) -> Option<i32> {
+    use std::io::Read;
+    let mut head = [0u8; 100];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    if &head[..16] != b"SQLite format 3\0" {
+        return None;
+    }
+    let mut v = i32::from_be_bytes([head[60], head[61], head[62], head[63]]);
+    let page = match u16::from_be_bytes([head[16], head[17]]) {
+        1 => 65536usize,
+        n => n as usize,
+    };
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    if let Ok(mut f) = std::fs::File::open(std::path::PathBuf::from(wal)) {
+        let mut all = Vec::new();
+        if f.read_to_end(&mut all).is_ok() && all.len() >= 32 && page >= 512 {
+            let salt = all[16..24].to_vec();
+            let mut at = 32;
+            while at + 24 + page <= all.len() {
+                let fh = &all[at..at + 24];
+                if fh[8..16] == salt[..] && fh[0..4] == [0, 0, 0, 1] {
+                    let d = &all[at + 24..at + 24 + page];
+                    v = i32::from_be_bytes([d[60], d[61], d[62], d[63]]);
+                }
+                at += 24 + page;
+            }
+        }
+    }
+    Some(v)
+}
+
 /// Steps the schema up to [`SCHEMA`]. A newer schema than this server knows (a downgrade) is
-/// started afresh: the index is only a cache.
+/// refused and left exactly as it is ([`NewerIndex`]).
 fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    let mut v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if v > SCHEMA {
-        conn.execute_batch("DROP TABLE IF EXISTS photos; PRAGMA user_version = 0;")?;
-        v = 0;
+        return Err(newer_error());
     }
     if v < 1 {
         conn.execute_batch(
@@ -332,6 +393,10 @@ impl Index {
     /// for itself (`locking_mode=EXCLUSIVE`): then the write-ahead log needs no shared-memory
     /// file, which network file systems (a store on a NAS share) don't do reliably.
     pub fn open(path: &Path) -> rusqlite::Result<Index> {
+        // Before any pragma: those can rewrite the header of a file this build must not touch.
+        if file_version(path).is_some_and(|v| v > SCHEMA) {
+            return Err(newer_error());
+        }
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -354,6 +419,7 @@ impl Index {
     pub fn open_or_rebuild(path: &Path, copies: &[std::path::PathBuf]) -> rusqlite::Result<(Index, Opened)> {
         match Index::open(path) {
             Ok(ix) => Ok((ix, Opened::default())),
+            Err(e) if is_newer(&e) => Err(e),
             Err(e) => {
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let aside = path.with_extension(format!("sqlite.broken-{stamp}"));
@@ -371,10 +437,18 @@ impl Index {
                 super::index_copy::prune_broken(path);
                 for c in copies.iter().filter(|c| c.is_file()) {
                     let age = std::fs::metadata(c).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
-                    if std::fs::copy(c, path).is_ok()
-                        && let Ok(ix) = Index::open(path)
-                    {
-                        return Ok((ix, Opened { aside: Some(aside), restored: Some((c.clone(), age)) }));
+                    if std::fs::copy(c, path).is_ok() {
+                        match Index::open(path) {
+                            Ok(ix) => return Ok((ix, Opened { aside: Some(aside), restored: Some((c.clone(), age)) })),
+                            Err(e) if is_newer(&e) => {
+                                // A copy from a newer Starbase: keep it where it is, put the file back, refuse.
+                                let _ = std::fs::remove_file(path);
+                                sides();
+                                let _ = std::fs::rename(&aside, path);
+                                return Err(e);
+                            }
+                            Err(_) => {}
+                        }
                     }
                     let _ = std::fs::remove_file(path);
                     sides();
