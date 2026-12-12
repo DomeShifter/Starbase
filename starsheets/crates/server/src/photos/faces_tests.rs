@@ -1089,7 +1089,7 @@ fn faces_auto_match_keeps_its_person_unless_clearly_worse() {
     assert_eq!(join(&snap(just_under, None)), None, "a new face needs the line itself");
     assert_eq!(join(&snap(unit(t.auto - 2.0 * faces::KEEP_MARGIN, 0), Some(1))), None, "let go well under the line");
     // Alike to both: person 2 only a little more alike than person 1 → stays with 1.
-    let mut both = vec![0f32; 8];
+    let mut both = [0f32; 8];
     both[0] = 0.70;
     both[1] = 0.71;
     let n = both.iter().map(|x| x * x).sum::<f32>().sqrt();
@@ -1138,7 +1138,8 @@ fn faces_real_run_counts() {
             })
             .collect()
     };
-    let fixed = |lock: &std::sync::Mutex<Index>| -> (Vec<(i64, i64)>, Vec<(i64, i64)>, i64) {
+    type Fixed = (Vec<(i64, i64)>, Vec<(i64, i64)>, i64);
+    let fixed = |lock: &std::sync::Mutex<Index>| -> Fixed {
         let ix = lock.lock().unwrap();
         let c = ix.conn();
         let mut st = c.prepare("SELECT id, person FROM faces WHERE person IS NOT NULL AND auto = 0 ORDER BY id").unwrap();
