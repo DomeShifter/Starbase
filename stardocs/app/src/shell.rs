@@ -622,6 +622,8 @@ pub struct Shell {
     fonts: Option<Vec<String>>,
     /// Fonts the document uses that this app maps to stand-ins, with the revision they were read at (card 283).
     pub(crate) used_fonts: Option<(u64, Vec<String>)>,
+    /// What the toolbar shows about the selection, rebuilt only when its inputs change (card 342).
+    pub(crate) fmt: FormatCache,
     /// The title being typed over (server documents: the file's name).
     renaming: Option<String>,
     /// The top bar's save state and its word, for the test hook (card #51).
@@ -1231,8 +1233,8 @@ pub fn run(app: &mut WordApp, id: &str, p: Value) {
 }
 
 /// What the toolbar shows about the selection.
-#[derive(Default)]
-struct Current {
+#[derive(Default, Clone)]
+pub(crate) struct Current {
     /// The selection's font as the document names it; blank when it mixes fonts.
     font: String,
     /// The face it is drawn in when that font isn't available.
@@ -1253,9 +1255,51 @@ fn style_label(name: &str) -> String {
     STYLES.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)).map_or(name, |(label, _)| label).to_string()
 }
 
-fn current(app: &mut WordApp) -> Current {
+/// Everything `format.state` reads: the document, its revision, the selection, formatting picked at
+/// a collapsed caret, and the fonts installed (a font arriving changes the face a font is shown in).
+#[derive(PartialEq)]
+struct FormatKey {
+    document: u64,
+    rev: u64,
+    sel: wordcraft_engine::Selection,
+    pending: Option<String>,
+    fonts: u64,
+}
+
+/// The toolbar's reading of the selection (card 342: it used to run `format.state` and `view.state`,
+/// two JSON round trips, every frame), kept until one of [`FormatKey`]'s inputs changes.
+#[derive(Default)]
+pub(crate) struct FormatCache {
+    key: Option<FormatKey>,
+    cur: Current,
+    /// How many times it was rebuilt (tests read it).
+    pub(crate) builds: u32,
+}
+
+impl FormatCache {
+    pub(crate) fn current(&mut self, app: &mut WordApp) -> Current {
+        let s = &app.session;
+        let key = FormatKey {
+            document: s.document_id(),
+            rev: s.rev(),
+            sel: s.sel.clone(),
+            pending: s.pending.as_ref().map(|p| format!("{p:?}")),
+            fonts: crate::bundled_fonts::epoch(),
+        };
+        if self.key.as_ref() != Some(&key) {
+            self.cur = read_current(app);
+            self.builds += 1;
+            // Read again after the call: a read that bumped the revision would be rebuilt every frame.
+            let s = &app.session;
+            self.key = Some(FormatKey { rev: s.rev(), ..key });
+        }
+        // The zoom is read as it is (a plain field), so a zoom change shows at once.
+        Current { zoom: f64::from(app.session.view.zoom), ..self.cur.clone() }
+    }
+}
+
+pub(crate) fn read_current(app: &mut WordApp) -> Current {
     let f = app.run("format.state", json!({})).unwrap_or_default();
-    let v = app.run("view.state", json!({})).unwrap_or_default();
     let on = |k: &str| f.get(k).and_then(Value::as_bool).unwrap_or(false);
     Current {
         // `format.state` gives null for a font or size the selection mixes.
@@ -1270,7 +1314,7 @@ fn current(app: &mut WordApp) -> Current {
         bold: on("bold"),
         italic: on("italic"),
         underline: f.get("underline").is_some_and(|u| u.as_bool().unwrap_or(!u.is_null() && u != "none")),
-        zoom: v.get("zoom").and_then(Value::as_f64).unwrap_or(1.0),
+        zoom: 1.0,
     }
 }
 
@@ -1327,7 +1371,7 @@ impl Shell {
 
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the test hook's, browser and tests only"))]
     pub fn test_state(&mut self, app: &mut WordApp, link: Option<&Link>) -> Value {
-        let cur = current(app);
+        let cur = self.fmt.current(app);
         let saved = link.map(|l| match l.saved() {
             Saved::Nothing => "nothing".to_string(),
             Saved::Saving => "saving".to_string(),
@@ -1823,7 +1867,7 @@ impl Shell {
 
     fn toolbar(&mut self, app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
         let editable = may_edit && Mode::of(app) != Mode::Viewing;
-        let cur = current(app);
+        let cur = self.fmt.current(app);
         let fonts = self.fonts.get_or_insert_with(|| font_names(app)).clone();
         let flags = &mut self.flags;
         // A selected picture: Docs swaps the text tools for the picture's (crop, replace, wrapping).

@@ -284,6 +284,13 @@ impl PhotoMode {
     pub(super) fn dup_kept(&mut self, ctx: &egui::Context, store: &Backend, keep: String, v: Json) {
         let now = ctx.input(|i| i.time);
         let until = starbase_design::ui::Message::new(now, "photos-keep", "", Some("Undo")).until;
+        // Card 319 v3 S6a: a v3 Keep's toast names what moved; its Undo goes by `keep_id`.
+        if let Some(files) = v["v3_files"].as_u64() {
+            let (text, undo) = super::lookalike_v3::kept(&v, files, &keep);
+            self.dups.look.kept = Some((text, Some(undo), until));
+            self.ask_dups(ctx, store, self.dups.tab, 0);
+            return;
+        }
         let undo = json!({"keep": keep, "etag": v["etag"], "keep_id": v["keep_id"], "binned": v["binned"]});
         self.dups.look.kept = Some((kd::toast(&v), Some(undo), until));
         self.ask_dups(ctx, store, self.dups.tab, 0);

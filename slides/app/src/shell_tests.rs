@@ -693,3 +693,104 @@ fn slideshow_button_and_shared_size_box() {
     let size = h.get_by_label("Font size");
     assert_eq!(size.value().as_deref(), Some("18"), "the default size shows with nothing selected");
 }
+
+// Card 342: the toolbars read `format.state` through a cache, rebuilt only when the presentation, its
+// revision or its selection changed. Each check compares the cache with a fresh engine read, so a cache
+// that is never refreshed fails.
+
+/// Adds a text box holding `text`, in edit mode with all of it selected; returns its id.
+fn text_box(app: &mut deckcraft_ui_egui::SlideApp, rect: [u32; 4], text: &str) -> u64 {
+    let id = app.run("insert.textBox", json!({"rect": rect})).unwrap()["id"].as_u64().unwrap();
+    app.run("text.edit", json!({"id": id})).unwrap();
+    app.run("text.insert", json!({"text": text})).unwrap();
+    app.run("text.move", json!({"to": "start", "extend": true})).unwrap();
+    id
+}
+
+/// The cached reading and the engine's own, side by side.
+fn cached_and_fresh(h: &mut Harness<'static, State>) -> (serde_json::Value, serde_json::Value) {
+    let s = h.state_mut();
+    let cached = s.shell.fmt.state(&mut s.app);
+    (cached, s.app.session.execute("format.state", &json!({})).unwrap())
+}
+
+#[test]
+fn format_cache_follows_bold_undo_and_redo() {
+    let mut h = harness();
+    text_box(&mut h.state_mut().app, [100, 50, 400, 40], "Hello");
+    h.run_steps(3);
+    let (c, f) = cached_and_fresh(&mut h);
+    assert_eq!(c["bold"], f["bold"]);
+    let was = f["bold"].as_bool().unwrap_or(false);
+    for (step, id, bold) in [("bold", "format.bold", !was), ("undo", "edit.undo", was), ("redo", "edit.redo", !was)] {
+        h.state_mut().app.run(id, json!({})).unwrap();
+        h.run_steps(3);
+        let (c, f) = cached_and_fresh(&mut h);
+        assert_eq!(f["bold"].as_bool().unwrap_or(false), bold, "{step}: the engine");
+        assert_eq!(c["bold"], f["bold"], "{step}: the cache is stale: {c} vs {f}");
+    }
+}
+
+#[test]
+fn format_cache_follows_a_selection_change() {
+    let mut h = harness();
+    text_box(&mut h.state_mut().app, [100, 50, 400, 40], "Hello");
+    h.run_steps(3);
+    h.get_by_label("Increase font size").click();
+    h.run_steps(3);
+    let (c1, f1) = cached_and_fresh(&mut h);
+    assert_eq!(c1["size"], f1["size"], "after the bigger text");
+    // A second box (its own, smaller text) takes the selection: no revision of the first changes.
+    let app = &mut h.state_mut().app;
+    app.run("text.move", json!({"to": "end"})).unwrap();
+    text_box(app, [100, 200, 400, 40], "Other");
+    h.run_steps(3);
+    let (c2, f2) = cached_and_fresh(&mut h);
+    assert_ne!(f1["size"], f2["size"], "the two boxes differ in size, so the test can tell");
+    assert_eq!(c2["size"], f2["size"], "the cache followed the selection: {c2} vs {f2}");
+}
+
+#[test]
+fn format_cache_is_not_rebuilt_while_nothing_changes() {
+    let mut h = harness();
+    text_box(&mut h.state_mut().app, [100, 50, 400, 40], "Steady");
+    h.run_steps(4);
+    let before = h.state().shell.fmt.builds;
+    h.run_steps(30);
+    assert_eq!(h.state().shell.fmt.builds, before, "30 idle frames read format.state again");
+    h.state_mut().app.run("format.bold", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().shell.fmt.builds > before, "an edit is read again");
+}
+
+/// Card 342's numbers: `format.state` read every frame by both toolbars (old) against the cache (new), on a 300-slide deck.
+/// It also fails if the cache stops being cheaper than reading the engine.
+#[test]
+fn bench_format_reading() {
+    let mut h = harness();
+    for i in 0..300 {
+        let app = &mut h.state_mut().app;
+        app.run("slide.new", json!({})).unwrap();
+        text_box(app, [100, 50, 400, 40], &format!("Slide {i} has some words in it"));
+    }
+    h.run_steps(3);
+    let n = 200;
+    let s = h.state_mut();
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        for _ in 0..2 {
+            let _ = s.app.session.execute("format.state", &json!({})).unwrap_or_default();
+        }
+    }
+    let old = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        for _ in 0..2 {
+            let _ = s.shell.fmt.state(&mut s.app);
+        }
+    }
+    let new = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+    let line = format!("BENCH slides toolbars, 300 slides: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}", s.shell.fmt.builds);
+    println!("{line}");
+    assert!(new * 2.0 < old, "{line}");
+}

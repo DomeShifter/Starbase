@@ -10,6 +10,11 @@
 //!   (same file content) shows once, its exact copies ride along as `copies`.
 //! - `POST /api/photos/lookalikes/dismiss` / `undismiss` `{"pairs": [[a, b], ...]}`: "Not
 //!   duplicates" and its Undo, per person, keyed by thumbnail key (survives moves and renames).
+//! - `POST /api/photos/lookalikes/keepall` `{"key", "stamp", "on"}` (card 319 S5c, rule 10):
+//!   "Keep all N files" bins nothing and marks the group reviewed: one `r:<group key>` row per file
+//!   id of the group as the page showed it (the server's own copy, found by `stamp`; never ids the
+//!   app sends). The group stays hidden while every file id in it is marked, so a new copy or a
+//!   new best (a new key) shows it again. `"on": false` (Undo) removes the group's rows.
 
 use std::collections::{HashMap, HashSet};
 
@@ -150,8 +155,9 @@ pub fn dismiss(ix: &Index, user: &str, pairs: &[(String, String)], on: bool) -> 
 /// unused-thumbnail sweep).
 pub fn sweep(ix: &Index) -> rusqlite::Result<()> {
     ix.conn().execute_batch(
-        // Exact copies' "Keep all" rows (`x:<group key>`, file id) aren't thumbnail pairs.
-        "DELETE FROM lookalike_dismissed WHERE a NOT LIKE 'x:%' AND (a NOT IN (SELECT thumb FROM lookalike_hash) OR b NOT IN (SELECT thumb FROM lookalike_hash));",
+        // "Keep all" rows (`x:` Exact copies, `r:` Look-alikes: group key, file id) aren't
+        // thumbnail pairs; their own sweep drops them (`dups_keep::sweep_by`).
+        "DELETE FROM lookalike_dismissed WHERE a NOT LIKE 'x:%' AND a NOT LIKE 'r:%' AND (a NOT IN (SELECT thumb FROM lookalike_hash) OR b NOT IN (SELECT thumb FROM lookalike_hash));",
     )
 }
 
@@ -282,6 +288,7 @@ pub(super) async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<Strin
     match (m, p.len(), p.get(2).map(String::as_str)) {
         ("GET", 2, _) => lookalikes(app, q, me).await,
         ("POST", 3, Some(w @ ("dismiss" | "undismiss"))) => mark(app, me, body, w == "dismiss").await,
+        ("POST", 3, Some("keepall")) => keep_all(app, me, body).await,
         (_, 2, _) => error(405, "use GET"),
         _ => error(404, "not found"),
     }
@@ -311,6 +318,39 @@ async fn mark(app: &Shared, me: Option<auth::User>, body: &[u8], on: bool) -> Re
         None => error(503, super::not_set_up()),
     }
 }
+
+/// Card 319 S5c: "Keep all" (rule 10) and its Undo. See the module notes.
+async fn keep_all(app: &Shared, me: Option<auth::User>, body: &[u8]) -> Response<Body> {
+    use super::dups_keep::{KeptBy, TOO_MANY, write_kept};
+    if app.auth && me.is_none() {
+        return error(401, "sign in first");
+    }
+    let who = me.map(|u| u.username).unwrap_or_default();
+    let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let on = v["on"].as_bool().unwrap_or(true);
+    let Some(key) = v["key"].as_str().map(str::to_string).filter(|k| !k.is_empty() && k.len() <= 64) else {
+        return error(400, "Say which group.");
+    };
+    let ids: Vec<String> = if on {
+        let owner = super::lookalike_keep::owner(&app.store.root, &who);
+        match v["stamp"].as_str().and_then(|st| super::lookalike_keep::group_of(&owner, st)) {
+            Some(g) if g.key == key => g.files.iter().map(|f| f.id.clone()).collect(),
+            _ => return send_json(&json!({"error": super::lookalike_keep::RELOAD, "reload": true}), 409),
+        }
+    } else {
+        Vec::new()
+    };
+    let a = app.clone();
+    match off(move || service(&a.store).map(|svc| svc.with_db(|ix| write_kept(ix, &who, KeptBy::Lookalike, &key, &ids, on)))).await.flatten() {
+        Some(Ok(n)) => send_json(&json!({ "changed": n, "binned": 0 }), 200),
+        Some(Err(rusqlite::Error::InvalidParameterName(m))) if m == TOO_MANY => error(409, TOO_MANY),
+        Some(Err(_)) => error(500, "server error"),
+        None => error(503, super::not_set_up()),
+    }
+}
+
+/// "Keep all" marks: group key -> the file ids marked.
+type Kept = HashMap<String, HashSet<String>>;
 
 /// Thumbnails sketched at the current version, and the pairs still waiting for the close check.
 type Checked = (HashSet<String>, Vec<(String, String)>);
@@ -461,14 +501,19 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     let snap_owner = super::lookalike_keep::owner(&app.store.root, &user);
     let store = app.clone();
     let a = app.clone();
-    type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool, HashMap<String, bc::ShotMarks>);
+    type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool, HashMap<String, bc::ShotMarks>, Kept);
     // Card 331 B11: `Some(Err(_))` = the database could not be read (a 503, never "nothing to show").
     let got: Option<Result<Got, rusqlite::Error>> = off(move || {
         let svc = service(&a.store)?;
         let rows = super::routes::library_rows(&svc);
-        let read = svc
-            .with_db(|ix| Ok::<_, rusqlite::Error>((confirmed(ix)?, dismissed(ix, &user)?, checked(ix)?, super::tags::on(ix), bc::load_marks(ix)?)));
-        let (pairs, gone, checked, ai, marks) = match read {
+        // Card 319 S5c: "Keep all" marks of groups whose key no picture has any more are swept.
+        let have: HashSet<&str> = rows.iter().filter_map(|r| r.hash.as_deref()).map(tag).collect();
+        let read = svc.with_db(|ix| {
+            let _ = super::dups_keep::sweep_by(ix, &user, super::dups_keep::KeptBy::Lookalike, &have);
+            let kept = super::dups_keep::kept_by(ix, &user, super::dups_keep::KeptBy::Lookalike)?;
+            Ok::<_, rusqlite::Error>((confirmed(ix)?, dismissed(ix, &user)?, checked(ix)?, super::tags::on(ix), bc::load_marks(ix)?, kept))
+        });
+        let (pairs, gone, checked, ai, marks, kept) = match read {
             Ok(t) => t,
             Err(e) => return Some(Err(e)),
         };
@@ -486,11 +531,11 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 }
             }
         }
-        Some(Ok((rows, pairs, gone, checked, ai, marks)))
+        Some(Ok((rows, pairs, gone, checked, ai, marks, kept)))
     })
     .await
     .flatten();
-    let (rows, pairs, gone, (hashed, waiting), ai, marks) = match got.ok_or(500u16)? {
+    let (rows, pairs, gone, (hashed, waiting), ai, marks, kept) = match got.ok_or(500u16)? {
         Ok(t) => t,
         Err(e) => {
             eprintln!("lookalikes: database read failed: {e}");
@@ -937,6 +982,12 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     let all_shown: Vec<(usize, usize)> = shown.iter().chain(&shown_same).copied().collect();
     let all_hidden: Vec<(usize, usize)> = hidden.iter().chain(&hidden_same).copied().collect();
     let mut groups: Vec<Value> = stars_with_sets(&ranks, &shown, &shown_same).iter().map(|(b, m)| group(*b, m, &all_shown)).collect();
+    // Card 319 S5c (rule 10): a group kept on purpose stays hidden while every file id in it is marked.
+    groups.retain(|g| {
+        let Some(snap) = g["stamp"].as_str().and_then(|st| snaps.borrow().get(st).cloned()) else { return true };
+        let ids: Vec<&str> = snap.files.iter().map(|f| f.id.as_str()).collect();
+        !super::dups_keep::is_hidden(&kept, &snap.key, &ids)
+    });
     groups.sort_by(|a, b| b["free"].as_u64().cmp(&a["free"].as_u64()).then(a["key"].as_str().cmp(&b["key"].as_str())));
     let hidden: Vec<Value> = stars_with_sets(&ranks, &hidden, &hidden_same).iter().map(|(b, m)| group(*b, m, &all_hidden)).collect();
     super::lookalike_keep::remember(&snap_owner, snaps.take());

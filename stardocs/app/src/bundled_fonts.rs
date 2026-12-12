@@ -50,8 +50,16 @@ const OFFICE_BYTES: [&[u8]; 8] = [
     include_bytes!("../fonts/office/Caladea-BoldItalic.ttf"),
 ];
 
+static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts font additions: anything cached from what fonts are installed is read again when it changes (card 342).
+pub fn epoch() -> u64 {
+    EPOCH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Adds `files` (bytes, family) to the font database; `what` names them in a warning.
 fn add_files(files: Vec<(Vec<u8>, String)>, what: &str) {
+    EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let n = files.len();
     if wordcraft_fonts::FontDb::global().add_document_fonts(files) != n {
         log::warn!("{what} didn't load fully");
