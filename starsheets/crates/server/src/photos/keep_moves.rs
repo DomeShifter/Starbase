@@ -84,9 +84,11 @@ fn live(
             if protect.not_mine(&f.path).is_some() {
                 continue;
             }
-            // `lookalike_arrive::receiver`: own space (checked above) AND may edit.
+            // `lookalike_arrive::receiver`: own space (checked above), may edit, and (M3) its
+            // folder takes a write and its sidecar reads: what `mine_ok` needs to write it, and
+            // what the page's `edits::receivable` reads.
             if let Ok(l) = look(a, me, fid)
-                && l.may_edit
+                && arrive::receiver([arrive::Can { own: true, may_edit: l.may_edit, writable: l.read_only.is_none() && l.disk.is_ok() }]) == Some(0)
             {
                 let d = copy_of(&l, fid);
                 recv = Some((fid.clone(), l, d));

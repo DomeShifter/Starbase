@@ -94,6 +94,15 @@ fn read_only_of(dir: &Folder, folder: &str) -> Option<&'static str> {
     dir.read_only()
 }
 
+/// Review r906 M3: the file at `path` can take details (`lookalike_arrive::Can::writable`): its
+/// folder opens and takes a write, and its sidecar can be read. The same facts Keep's `look`
+/// reads (`read_only` None and `disk` Ok), so the page never promises a receiver Keep refuses.
+pub(super) fn receivable(st: &store::Store, path: &str) -> bool {
+    let (folder, name) = (store::parent_of(path), store::base_of(path));
+    let Some(dir) = Folder::open(st, &folder) else { return false };
+    read_only_of(&dir, &folder).is_none() && dir.read(&sidecar::name_for(&name)).is_ok()
+}
+
 /// Tests only: this folder (a store path) acts as read-only storage. Tests may run as root, where
 /// a permission bit never stops a write.
 #[cfg(test)]

@@ -695,12 +695,16 @@ pub struct V3In {
     pub hard: Option<rule::Hard>,
     /// What any of its files has recorded (what it gives when binned).
     pub details: rule::Details,
-    /// Review r906 L1: it has a receiver (`lookalike_arrive::receiver`: a file that is mine AND
-    /// I may edit); L2: what that file itself has recorded.
+    /// Review r906 L1 + M3: it has a receiver (`lookalike_arrive::receiver`: a file that is mine,
+    /// I may edit, whose folder takes a write and whose sidecar reads); L2: what that file itself
+    /// has recorded.
     pub mine: bool,
     pub has: rule::Details,
     /// Review r906 M1: the receiver's folder is shared with other people.
     pub place_private: bool,
+    /// Review r906 L5: the moment photo itself (`lookalike_arrive::Col::moment`): a moment link
+    /// and no other link in the group. `moment` (card 320, never ticked) is wider: any moment link.
+    pub moment_photo: bool,
 }
 
 /// One column's v3 answer: its version (index, in order of the versions' bests), the version
@@ -741,7 +745,7 @@ pub fn v3_answer(cols: &[V3In], edges: &[(usize, usize, lv::Pair)]) -> V3All {
             details: c.details,
             has: c.has,
             place_private: c.place_private,
-            moment: c.moment,
+            moment: c.moment_photo,
         })
         .collect();
     let mut bin: Vec<bool> = out.iter().map(|o| o.bucket == rule::Bucket::Bin).collect();

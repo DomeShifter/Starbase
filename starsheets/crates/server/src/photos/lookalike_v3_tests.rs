@@ -12,7 +12,18 @@ use starbase_design::lookalike_versions::Pair;
 
 fn col(key: &str, pos: usize, hard: Option<Hard>) -> V3In {
     let mine = !matches!(hard, Some(Hard::NotMine | Hard::Shared));
-    V3In { key: key.into(), pos, moment: false, alone: false, hard, details: Details::default(), mine, has: Details::default(), place_private: false }
+    V3In {
+        key: key.into(),
+        pos,
+        moment: false,
+        alone: false,
+        hard,
+        details: Details::default(),
+        mine,
+        has: Details::default(),
+        place_private: false,
+        moment_photo: false,
+    }
 }
 
 /// S2 data review (must): another person's copy ranked first never becomes the version best

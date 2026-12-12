@@ -59,17 +59,34 @@ pub struct Col {
     pub has: Details,
     /// Its receiver's folder is shared with other people: a place never moves onto it.
     pub place_private: bool,
-    /// A photo taken a moment apart: a different picture, it moves nothing (rule 8).
+    /// The moment photo itself: a different picture, it moves nothing and receives nothing (rule
+    /// 8). Review r906 L5 (lead 2026-12-12): only the photo whose every link in the group is a
+    /// moment link; two copies linked as the same picture still move details between them even
+    /// when one of them also has a moment link.
     pub moment: bool,
 }
 
 /// The reason a copy stays by default because of the place privacy guard.
 pub const PLACE_PRIVATE: &str = "its place can't move to a shared folder";
 
-/// The one definition of `mine` for a file (review r906 L1): in my own space AND I may edit it.
-/// A column's receiver is its first such file, in the column's file order.
-pub fn receiver(files: impl IntoIterator<Item = (bool, bool)>) -> Option<usize> {
-    files.into_iter().position(|(own, may_edit)| own && may_edit)
+/// One file as [`receiver`] reads it (review r906 L1 + M3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Can {
+    /// In my own space.
+    pub own: bool,
+    /// I may edit it.
+    pub may_edit: bool,
+    /// Its folder takes a write (not read-only storage, the server may write there) and its
+    /// sidecar can be read: Keep can really add details to it.
+    pub writable: bool,
+}
+
+/// The one definition of a receiver (review r906 L1 + M3), used by the page and by Keep: a file
+/// in my own space that I may edit, whose folder takes a write and whose sidecar reads. A
+/// column's receiver is its first such file, in the column's file order; a column without one
+/// never receives, so the next eligible kept column does (rule 8 order, [`target`]).
+pub fn receiver(files: impl IntoIterator<Item = Can>) -> Option<usize> {
+    files.into_iter().position(|c| c.own && c.may_edit && c.writable)
 }
 
 /// One detail arriving on a kept column, and the binned column it comes from.
@@ -252,8 +269,13 @@ mod tests {
     /// that file's own details, so a stack whose other row has a date still receives one.
     #[test]
     fn lookalike_arrive_receiver_and_its_own_details() {
-        assert_eq!(receiver([(true, false), (false, true), (true, true), (true, true)]), Some(2));
-        assert_eq!(receiver([(true, false), (false, true)]), None, "view-only own, or another person's editable");
+        let can = |own, may_edit, writable| Can { own, may_edit, writable };
+        assert_eq!(receiver([can(true, false, true), can(false, true, true), can(true, true, true), can(true, true, true)]), Some(2));
+        assert_eq!(receiver([can(true, false, true), can(false, true, true)]), None, "view-only own, or another person's editable");
+        // M3: an editable file of mine whose folder can't be written (read-only storage) or whose
+        // sidecar can't be read is never the receiver: the next file that can is.
+        assert_eq!(receiver([can(true, true, false), can(true, true, true)]), Some(1));
+        assert_eq!(receiver([can(true, true, false)]), None);
         // Column 0's stack has a date on another row (details), not on its receiver (has).
         let stack = Col { has: d(false, false, false), ..col(0, 0, true, d(true, false, false)) };
         let arr = arriving(&[stack, col(0, 0, true, d(true, false, false))], &[false, true]);

@@ -370,6 +370,7 @@ fn v3_of(c: &V3Ctx) -> bc::V3All {
             }
         }
     }
+    let moment_pair = |a: usize, b: usize| edges.iter().any(|e| (e.0, e.1) == (a, b) && e.2 == lv::Pair::Moment);
     let mut pos = vec![n; n];
     for (i, &k) in c.rk.order.iter().enumerate() {
         if let Some(p) = pos.get_mut(k) {
@@ -422,6 +423,10 @@ fn v3_of(c: &V3Ctx) -> bc::V3All {
                     mine: rv.row.is_some(),
                     has: rv.row.and_then(|i| rows.get(i)).map(of).unwrap_or_default(),
                     place_private: rv.place_private,
+                    // L5 (lead 2026-12-12): only the moment photo itself moves nothing: a column
+                    // with a moment link and no other link in the group (a pair with any moment
+                    // row counts as a moment link, as card 320 reads it).
+                    moment_photo: (c.moment)(u) && !edges.iter().any(|e| (e.0 == k || e.1 == k) && !moment_pair(e.0, e.1)),
                 }
             })
             .collect();
@@ -659,11 +664,15 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         let mut unchecked = Vec::with_capacity(us.len());
         let mut recv = Vec::with_capacity(us.len());
         for &u in &us {
-            // Review r906 L1: the column's receiver, over the files the page shows (ColSnap.files order).
+            // Review r906 L1 + M3: the column's receiver, over the files the page shows (ColSnap.files
+            // order): mine, editable, and its folder writable with its sidecar readable (the
+            // folder is opened only for a file that is mine and editable).
             let shown: Vec<(usize, &Row)> = units[u].rows.iter().enumerate().filter(|(_, f)| ids.contains_key(&f.path)).collect();
-            let at = starbase_design::lookalike_arrive::receiver(
-                shown.iter().map(|(_, f)| (super::dups_keep::theirs(&who, &f.path).is_none(), bin.contains(&ids[&f.path]))),
-            );
+            let at = starbase_design::lookalike_arrive::receiver(shown.iter().map(|(_, f)| {
+                let (own, may_edit) = (super::dups_keep::theirs(&who, &f.path).is_none(), bin.contains(&ids[&f.path]));
+                let writable = own && may_edit && super::edits::receivable(&store.store, &f.path);
+                starbase_design::lookalike_arrive::Can { own, may_edit, writable }
+            }));
             recv.push(match at.map(|k| shown[k]) {
                 Some((row, f)) => Recv { id: Some(ids[&f.path].clone()), row: Some(row), place_private: acc.folder_people(&f.folder) > 0 },
                 None => Recv::default(),
