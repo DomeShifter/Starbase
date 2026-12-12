@@ -1928,6 +1928,122 @@ fn t30_docs_a_blocked_new_tab_shows_the_made_bar() {
     assert_eq!(said.action.as_deref(), Some("Open"));
 }
 
+// Card 342: the toolbar reads the selection's formatting from a cache, rebuilt only when what it
+// reads changed. Each test checks the toolbar against a fresh `format.state` after the change, so a
+// cache that is never refreshed shows a stale toolbar and fails.
+
+/// The toolbar's state as the window reports it.
+fn toolbar(h: &mut Harness<'static, Win>) -> Value {
+    steps(h, 2);
+    h.state_mut().state()["toolbar"].clone()
+}
+
+/// Fails unless the toolbar shows what the engine says now (`what` names the step).
+fn toolbar_is_current(h: &mut Harness<'static, Win>, what: &str) {
+    let t = toolbar(h);
+    let f = h.state_mut().app.run("format.state", json!({})).unwrap();
+    let zoom = h.state_mut().view("zoom").as_f64().unwrap();
+    assert_eq!(t["bold"], f["bold"], "{what}: bold, toolbar {t} engine {f}");
+    assert_eq!(t["italic"], f["italic"], "{what}: italic");
+    assert_eq!(t["size"].as_f64(), f["size"].as_f64().or(Some(0.0)), "{what}: size");
+    assert_eq!(t["font"].as_str().unwrap_or(""), f["font"].as_str().unwrap_or(""), "{what}: font");
+    assert_eq!(t["zoom"].as_f64(), Some(zoom), "{what}: zoom");
+}
+
+#[test]
+fn toolbar_follows_the_caret_when_the_selection_changes() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "plain ");
+    run(&mut h, "format.bold", json!({}));
+    type_text(&mut h, "strong");
+    assert_eq!(toolbar(&mut h)["bold"], true, "caret at the end of bold text");
+    toolbar_is_current(&mut h, "after typing");
+    run(&mut h, "caret.docStart", json!({}));
+    assert_eq!(toolbar(&mut h)["bold"], false, "caret moved to the plain start: the Bold button lets go");
+    toolbar_is_current(&mut h, "caret at the start");
+    run(&mut h, "caret.docEnd", json!({}));
+    assert_eq!(toolbar(&mut h)["bold"], true, "caret back at the end");
+    toolbar_is_current(&mut h, "caret back at the end");
+}
+
+#[test]
+fn toolbar_follows_style_change_undo_and_redo() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "some words");
+    run(&mut h, "select.all", json!({}));
+    run(&mut h, "format.bold", json!({}));
+    assert_eq!(toolbar(&mut h)["bold"], true);
+    toolbar_is_current(&mut h, "bold on");
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(toolbar(&mut h)["bold"], false, "undo turns Bold off");
+    toolbar_is_current(&mut h, "undone");
+    run(&mut h, "edit.redo", json!({}));
+    assert_eq!(toolbar(&mut h)["bold"], true, "redo turns it on again");
+    toolbar_is_current(&mut h, "redone");
+    run(&mut h, "para.style", json!({"style": "Heading 1"}));
+    let t = toolbar(&mut h);
+    assert!(t["style"].as_str().is_some_and(|s| s.to_lowercase().contains("heading 1")), "style box after Heading 1: {t}");
+    toolbar_is_current(&mut h, "heading style");
+    run(&mut h, "view.zoom", json!({"value": 150}));
+    toolbar_is_current(&mut h, "zoom changed");
+}
+
+#[test]
+fn toolbar_follows_a_switch_to_another_document() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "first");
+    run(&mut h, "select.all", json!({}));
+    run(&mut h, "format.bold", json!({}));
+    assert_eq!(toolbar(&mut h)["bold"], true);
+    let before = h.state().app.session.document_id();
+    run(&mut h, "file.new", json!({"template": "blank"}));
+    assert_ne!(h.state().app.session.document_id(), before, "a different document is open");
+    assert_eq!(toolbar(&mut h)["bold"], false, "the new document's caret is not bold");
+    toolbar_is_current(&mut h, "new document");
+}
+
+#[test]
+fn toolbar_is_not_rebuilt_while_nothing_changes() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "steady");
+    steps(&mut h, 4);
+    let before = h.state().shell.fmt.builds;
+    steps(&mut h, 30);
+    assert_eq!(h.state().shell.fmt.builds, before, "30 idle frames read format.state again");
+    run(&mut h, "select.all", json!({}));
+    assert!(h.state().shell.fmt.builds > before, "a new selection is read again");
+}
+
+/// Card 342's numbers: the toolbar's per-frame cost on a large document with everything selected, read the old way
+/// (two JSON round trips) and through the cache. Run: cargo test bench_toolbar_reading
+#[test]
+fn bench_toolbar_reading() {
+    let mut h = window(1400.0);
+    for _ in 0..200 {
+        type_text(&mut h, &"The quick brown fox jumps over the lazy dog. ".repeat(20));
+        keys(&mut h, Modifiers::NONE, Key::Enter);
+    }
+    run(&mut h, "select.all", json!({}));
+    let n = 200;
+    let app = &mut h.state_mut().app;
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        let _ = crate::shell::read_current(app);
+        let _ = app.run("view.state", json!({}));
+    }
+    let old = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+    let mut cache = crate::shell::FormatCache::default();
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        let _ = cache.current(app);
+    }
+    let new = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+    let chars = app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).len();
+    let line = format!("BENCH docs toolbar, {chars} chars selected: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}", cache.builds);
+    println!("{line}");
+    assert!(new * 2.0 < old, "{line}");
+}
+
 /// Card 142 slice 7b (James: default styles apply to NEW documents only): an open document's words
 /// and styles never change, and it is not marked unsaved, when my default styles arrive from the
 /// account or change there. `mystyles::saved` reads them only when a document is made or at Use my
