@@ -495,6 +495,8 @@ pub(in crate::home) struct Looks {
 pub(in crate::home) struct KeptAll {
     pub group: LGroup,
     pub at: usize,
+    /// Read by the wasm test hook (the browser kit) only.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub sent: Json,
     pub until: f64,
 }
