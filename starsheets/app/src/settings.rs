@@ -106,7 +106,14 @@ impl Prefs {
     /// last entry: the account's value may come from anywhere (card 142 slice 7a review).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn from_json(t: &str) -> Prefs {
-        serde_json::from_str(t).unwrap_or_default()
+        let mut p: Prefs = serde_json::from_str(t).unwrap_or_default();
+        if p.locale >= LOCALES.len() {
+            p.locale = 0;
+        }
+        if p.separators >= SEPARATORS.len() {
+            p.separators = 0;
+        }
+        p
     }
 
     /// The account's formats once the engine answers (`None` = not answered); `account` = what
