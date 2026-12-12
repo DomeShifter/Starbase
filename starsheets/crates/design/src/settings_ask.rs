@@ -83,9 +83,18 @@ pub const ROWS: &[Row] = &[
     Row { name: "compact", label: "Compact mode", default: || Value::Bool(false), words: compact_words },
     // Slice 6a: Photos' order (old key in `settings_view::KEYS` too).
     Row { name: "photos.order", label: "Photos: order", default: || Value::from("new"), words: photos_order_words },
+    // Slice 7a: Sheets' formats for new sheets (old key `settings_view::FORMATS_KEY`).
+    Row { name: "sheets.formats", label: "Sheets: number and date formats", default: crate::settings_view::formats_default, words: formats_words },
     // Slice 6b: spelling in Sheets, Docs and Slides (old key `settings_view::SPELL_KEY`).
     Row { name: "spell", label: "Spelling", default: crate::settings_view::spell_default, words: spell_words },
 ];
+
+fn formats_words(v: &Value) -> String {
+    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    let number = Some(s("number")).filter(|n| !n.is_empty()).unwrap_or_else(|| "Automatic".into());
+    let sep = ["1,234.56", "1.234,56", "1 234,56", "1'234.56"].get(v["separators"].as_u64().unwrap_or(0) as usize).copied().unwrap_or("1,234.56");
+    format!("Dates {}, times {}, numbers {number}, written {sep}", s("date"), s("time"))
+}
 
 fn photos_order_words(v: &Value) -> String {
     if v.as_str() == Some("old") { "Oldest first" } else { "Newest first" }.into()
