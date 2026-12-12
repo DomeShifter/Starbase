@@ -6,7 +6,7 @@
 use super::http::{get, send};
 use super::lookalike_cache::{computes, hold_next};
 use super::lookalike_keep::owner;
-use super::lookalike_v3_tests::{app_with, pairs};
+use super::lookalike_v3_tests::{app_with, pairs, settle_marks};
 use super::*;
 use crate::Shared;
 use serde_json::{Value, json};
@@ -23,15 +23,27 @@ async fn two(what: &str) -> (Shared, HashMap<String, String>) {
     (app, th)
 }
 
-/// Waits until the close check is done: until then, its own writes are changes too.
+/// Waits until the close check is done: until then, its own writes are changes too. Done means
+/// in the WHOLE index, not only Ben's "checking" count (which leaves out pairs with pictures he
+/// can't see, yet such a pair still waiting keeps his picture its own version: card 185, CI 12
+/// Dec). The test runs the worker's own step until it has nothing left, so it never waits on the
+/// worker's nap (30 s with nothing to do).
 async fn settled(app: &Shared) {
+    let svc = service(&app.store).unwrap();
+    let left = |sql: &str| svc.with_db(|ix| ix.conn().query_row(sql, rusqlite::params![], |r| r.get::<_, i64>(0))).unwrap_or(-1);
+    let waiting = format!("SELECT COUNT(*) FROM lookalike_pair WHERE {}", super::lookalike::not_final_sql());
+    let unsearched = format!("SELECT COUNT(*) FROM lookalike_hash WHERE searched = 0 OR version <> {}", super::lookalike::HASH_VERSION);
     let t = Instant::now();
     loop {
+        settle_marks(app);
+        while svc.lookalike_step() {}
+        let (w, u) = (left(&waiting), left(&unsearched));
         let j = get(app, LOOKS, Some("ben"), &[]).await.json;
-        if j["checking"]["done"] == j["checking"]["total"] && j["checking"]["waiting"] == 0 && j["refreshing"] != json!(true) {
+        let ben_done = j["checking"]["done"] == j["checking"]["total"] && j["checking"]["waiting"] == 0 && j["refreshing"] != json!(true);
+        if ben_done && w == 0 && u == 0 {
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(30), "close check never finished: {j}");
+        assert!(t.elapsed() < Duration::from_secs(30), "close check never finished ({w} pairs waiting, {u} unsearched): {j}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
