@@ -79,8 +79,6 @@ pub enum OwnerOnly {
     Owner,
     /// The public internet link: on/off, password, expiry, downloads.
     PublicLink,
-    /// "Remove location when sharing".
-    KeepLocation,
     /// Deleting the item (albums: delete the album for everyone).
     Delete,
 }
@@ -90,7 +88,6 @@ impl OwnerOnly {
         match self {
             OwnerOnly::Owner => "Nobody can change or remove the owner.",
             OwnerOnly::PublicLink => "Only the owner can change the public link.",
-            OwnerOnly::KeepLocation => "Only the owner can change whether photo locations are shared.",
             OwnerOnly::Delete => "Only the owner can delete this.",
         }
     }

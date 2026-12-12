@@ -1,6 +1,6 @@
 //! The Share window for Sheets and Drive (and Notes, Kanban: the same Drive item path), card 159
 //! step B: the shared window from the design crate (`ui::share_dialog`, the one Docs uses), with
-//! the owner-only Public link and "Remove location when sharing" (`ui::share_public`). This file
+//! the owner-only Public link (`ui::share_public`). This file
 //! only fetches, saves and copies; the window itself is shared.
 
 use std::cell::{Cell, RefCell};
@@ -49,7 +49,6 @@ struct Loaded {
     people: Vec<SharePerson>,
     link: Option<Role>,
     you: Role,
-    keep_location: bool,
     public: Option<PublicLink>,
 }
 
@@ -68,8 +67,6 @@ pub struct Share {
     url: String,
     page: String,
     kind: Option<Kind>,
-    /// A Drive item whose photos may carry a location (folders and images).
-    location: bool,
     dialog: Option<ShareDialog>,
     users: Option<Vec<SharePerson>>,
     loaded: Option<Loaded>,
@@ -129,7 +126,6 @@ fn loaded(v: Json, me: &str, folder: bool) -> Reply {
         people: v["people"].as_array().into_iter().flatten().map(|x| person(x, me)).collect(),
         link: v["link"].as_str().and_then(Role::parse),
         you: Role::or_viewer(v["you"].as_str()),
-        keep_location: v["keep_location"].as_bool().unwrap_or(false),
         public: (!folder).then(|| PublicLink {
             on: p["on"].as_bool().unwrap_or(false),
             expires: p["expires"].as_str().unwrap_or("").into(),
@@ -141,7 +137,7 @@ fn loaded(v: Json, me: &str, folder: bool) -> Reply {
 }
 
 /// The POST body: only what changed (the server keeps the rest, card 159 step A0).
-fn body(e: &ShareEvent, public: Option<PublicSave>, keep_location: Option<bool>) -> Option<Json> {
+fn body(e: &ShareEvent, public: Option<PublicSave>) -> Option<Json> {
     let ShareEvent::Save { people, link } = e else { return None };
     let mut map = Map::new();
     for (u, w) in people {
@@ -151,9 +147,6 @@ fn body(e: &ShareEvent, public: Option<PublicSave>, keep_location: Option<bool>)
     if let Some(l) = link {
         b["link"] = json!(l);
     }
-    if let Some(k) = keep_location {
-        b["keep_location"] = json!(k);
-    }
     if let Some(p) = public {
         let mut o = json!({ "on": p.on, "expires": p.expires, "no_download": p.no_download });
         if let Some(pw) = p.password {
@@ -162,11 +155,6 @@ fn body(e: &ShareEvent, public: Option<PublicSave>, keep_location: Option<bool>)
         b["public"] = o;
     }
     Some(b)
-}
-
-fn is_image(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    [".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff", ".gif", ".avif"].iter().any(|e| n.ends_with(e))
 }
 
 impl Share {
@@ -192,22 +180,20 @@ impl Share {
             (Some((url, page, name)), _) => {
                 let folder = url.contains("/folders/");
                 let kind = if folder { Kind::Folder } else { Kind::File };
-                Some((url, page, name.clone(), kind, folder || is_image(&name)))
+                Some((url, page, name.clone(), kind))
             }
             (None, Some((_, id))) if asked => Some((
                 format!("api/files/{id}/sharing"),
                 format!("?file={id}"),
                 app.session.active().map(|d| d.title.clone()).unwrap_or_default(),
                 Kind::Sheet,
-                false,
             )),
             _ => None,
         };
-        if let Some((url, page, name, kind, location)) = target {
+        if let Some((url, page, name, kind)) = target {
             self.url = url;
             self.page = page;
             self.kind = Some(kind);
-            self.location = location;
             let mut d = ShareDialog::new(kind, &name);
             d.link_url = self.link_url();
             self.dialog = Some(d);
@@ -221,9 +207,9 @@ impl Share {
                 Reply::Saved => {
                     ctx.data_mut(|m| m.insert_temp(egui::Id::unique(SAVED), true));
                     if let Some(mut d) = self.dialog.take() {
-                        let (public, keep) = d.extras_undo();
+                        let public = d.extras_undo();
                         let (words, undo) = d.saved();
-                        self.undo = body(&undo, public, keep);
+                        self.undo = body(&undo, public);
                         self.undo_url = self.url.clone();
                         let words = if words.is_empty() { "Sharing saved".to_string() } else { words };
                         starbase_design::ui::message_bar::say(ctx, BAR, &words, Some("Undo"));
@@ -246,7 +232,7 @@ impl Share {
             && let (Some(users), Some(l)) = (self.users.clone(), self.loaded.take())
         {
             d.load(l.people, users, l.link, l.you);
-            d.load_extras(l.public, self.location.then_some(l.keep_location));
+            d.load_extras(l.public);
         }
     }
 
@@ -282,7 +268,6 @@ impl Share {
             "kind": format!("{:?}", d.kind), "you": d.you.word(), "summary": d.summary(),
             "general": starbase_design::ui::share_dialog::link_word(d.link),
             "public": d.public.as_ref().map(|p| json!({"on": p.now.on, "expires": p.now.expires, "no_download": p.now.no_download, "has_password": p.start.has_password, "url": p.now.url})),
-            "removeLocation": d.location.map(|(_, now)| now),
             "rows": self.out.rows.iter().map(|(u, _, _)| json!({"user": u, "ticked": d.ticked(u), "role": starbase_design::ui::share_dialog::role_word(d.shown_role(u))})).collect::<Vec<_>>(),
         })
     }
@@ -318,7 +303,6 @@ impl Share {
             ("public:remove_password", x.remove_password),
             ("public:view_only", x.view_only),
             ("Copy public link", x.copy_public),
-            ("share: location", x.location),
         ] {
             if let Some(r) = rect {
                 house::target(ctx, name, r);
@@ -346,7 +330,7 @@ impl Share {
                 d.copied(true, ctx.input(|i| i.time));
             }
             Some(save @ ShareEvent::Save { .. }) => {
-                if let Some(b) = body(&save, d.public_change(), d.keep_location_change()) {
+                if let Some(b) = body(&save, d.public_change()) {
                     call(&self.inbox, ctx, Method::Post, self.url.clone(), Some(b), |_| Reply::Saved);
                 }
             }
