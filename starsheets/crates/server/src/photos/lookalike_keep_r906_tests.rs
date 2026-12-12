@@ -82,6 +82,7 @@ async fn keep_matches_arriving(app: &Shared, user: &str, name: &str) -> (HashMap
 #[tokio::test]
 async fn r906_m1_a_place_stays_out_of_a_shared_folder_by_default_and_keep_agrees() {
     let (app, _th, ids) = four("lk-r906-m1", &["ada", "ben"], "ada/T").await;
+    super::hold_index_lag(&app.store.root);
     let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
     set_side(
         &app,
@@ -119,6 +120,7 @@ async fn r906_m2_a_moment_photo_moves_nothing_and_receives_nothing() {
         ("ada/P/c3.jpg", (84, 63)),
     ];
     let (app, th) = app_with("lk-r906-m2", &["ada"], &f).await;
+    super::hold_index_lag(&app.store.root);
     pairs(
         &app,
         &th,
@@ -187,6 +189,7 @@ async fn r906_m3_a_read_only_receiver_passes_to_the_next_kept_copy() {
     let (a, b, c, d) = (format!("{ro}/a.jpg"), "ada/T/b.jpg".to_string(), "ada/T/c.jpg".to_string(), "ada/T/d.jpg".to_string());
     let f = [(a.as_str(), (80, 60)), (b.as_str(), (72, 54)), (c.as_str(), (64, 48)), (d.as_str(), (56, 42))];
     let (app, th) = app_with("lk-r906-m3", &["ada"], &f).await;
+    super::hold_index_lag(&app.store.root);
     pairs(
         &app,
         &th,
@@ -221,6 +224,7 @@ async fn r906_m4_a_tie_keep_moves_what_the_page_lists() {
     let f = [("ada/TI/a.jpg", super::tests::jpeg(&super::tests::halves(w, h))), ("ada/TI/b.jpg", super::tests::jpeg(&mirror))];
     let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     let (app, th) = super::lookalike_v3_tests::app_with_bytes("lk-r906-tie", &["ada"], &f, Some(when)).await;
+    super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[("ada/TI/a.jpg", "ada/TI/b.jpg", "saved")]);
     let ids = ids_of(&app);
     let (g, _) = group(&app, "ada", "a.jpg").await;
@@ -239,6 +243,7 @@ async fn r906_m4_a_tie_keep_moves_what_the_page_lists() {
 #[tokio::test]
 async fn r906_m4_sharing_the_receivers_folder_after_the_page_refuses_keep() {
     let (app, _th, _ids) = four("lk-r906-share", &["ada", "ben"], "ada/T").await;
+    super::hold_index_lag(&app.store.root);
     set_side(&app, "ada/T/b.jpg", &[(TIFF, "tiff", "Make", "Canon")]);
     meta(&app, "ada/T/b.jpg", None, None, Some("Canon"));
     let (g, p) = group(&app, "ada", "a.jpg").await;
@@ -269,6 +274,7 @@ async fn r906_m4_sharing_the_receivers_folder_after_the_page_refuses_keep() {
 async fn r906_l2_a_stack_receives_on_its_own_receiver_file() {
     let f = [("ada/S/a.jpg", (80, 60)), ("ada/U/a.jpg", (80, 60)), ("ada/S/b.jpg", (72, 54))];
     let (app, th) = app_with("lk-r906-l2", &["ada"], &f).await;
+    super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[("ada/S/a.jpg", "ada/S/b.jpg", "saved"), ("ada/U/a.jpg", "ada/S/b.jpg", "saved")]);
     let ids = ids_of(&app);
     let paths: HashMap<String, String> = ids.iter().map(|(p, i)| (i.clone(), p.clone())).collect();
@@ -290,6 +296,7 @@ async fn r906_l2_a_stack_receives_on_its_own_receiver_file() {
 #[tokio::test]
 async fn keep_moves_exactly_what_the_page_lists_arriving_two_versions() {
     let (app, _th, ids) = four("lk-r906-diff", &["ada"], "ada/T").await;
+    super::hold_index_lag(&app.store.root);
     set_side(&app, "ada/T/b.jpg", &[(TIFF, "tiff", "Make", "Canon")]);
     meta(&app, "ada/T/b.jpg", None, None, Some("Canon"));
     give_date(&app, "ada/T/d.jpg", DATE);
