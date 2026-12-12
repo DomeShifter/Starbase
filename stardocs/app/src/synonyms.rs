@@ -42,12 +42,17 @@ pub struct Synonyms {
 }
 
 /// Synonyms on double-click is on (the default) for this user.
+/// The account's choice once it answers (card 142 slice 7b), else this browser's.
 pub fn is_on() -> bool {
-    crate::shell::store::get(KEY).as_deref() != Some("off")
+    starbase_design::settings_view::read(KEY).unwrap_or_else(|| crate::shell::store::get(KEY)).as_deref() != Some("off")
 }
 
+/// To the account when it answers, else this browser (and the account as soon as it answers).
 pub fn set_on(on: bool) {
-    crate::shell::store::set(KEY, if on { "on" } else { "off" });
+    let word = if on { "on" } else { "off" };
+    if !starbase_design::settings_view::write(KEY, word) {
+        crate::shell::store::set(KEY, word);
+    }
 }
 
 pub(crate) struct Open {
