@@ -958,13 +958,24 @@ pub(super) fn box_rect(rect: Rect) -> Rect {
 /// Downloads the pictures: one picture as the plain original, several as ONE .zip (the server's
 /// `api/zip`, as in Drive).
 pub(super) fn download_all(ids: &[String]) {
-    download(&download_url(ids));
+    match download_how(ids) {
+        Download::Link(href) => download(&href),
+        // Card 331 B10: the ids go in a POST body, never in the address (thousands don't fit).
+        Download::Post(files) => crate::home::post_download(&files, &[]),
+    }
 }
 
-fn download_url(ids: &[String]) -> String {
+/// How a download goes out: one picture as a plain link, several as a form POST to `api/zip`.
+#[derive(Debug, PartialEq)]
+enum Download {
+    Link(String),
+    Post(Vec<String>),
+}
+
+fn download_how(ids: &[String]) -> Download {
     match ids {
-        [one] => format!("api/files/{one}"),
-        _ => format!("api/zip?files={}&folders=", ids.join(",")),
+        [one] => Download::Link(format!("api/files/{one}")),
+        _ => Download::Post(ids.to_vec()),
     }
 }
 
@@ -1056,8 +1067,10 @@ mod tests {
     /// Every kind of click, from a given selection and anchor: what it does and what's left selected.
     #[test]
     fn several_pictures_download_as_one_zip() {
-        assert_eq!(download_url(&ids(1)), "api/files/p0");
-        assert_eq!(download_url(&ids(3)), "api/zip?files=p0,p1,p2&folders=");
+        assert_eq!(download_how(&ids(1)), Download::Link("api/files/p0".into()));
+        assert_eq!(download_how(&ids(3)), Download::Post(vec!["p0".into(), "p1".into(), "p2".into()]));
+        // 5,000 pictures: all of them go, none in an address.
+        assert!(matches!(download_how(&ids(5000)), Download::Post(v) if v.len() == 5000));
     }
 
     #[test]

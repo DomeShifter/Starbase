@@ -3484,6 +3484,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     if m == "GET" && p.len() == 1 && p[0] == "zip" {
         return zipdl::zip(&app, me, &q).await;
     }
+    if m == "POST" && p.len() == 1 && p[0] == "zip" {
+        return zipdl::zip_post(&app, me, &body).await;
+    }
     if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "raw" {
         return preview::raw(&app, me, p[1].clone(), &headers).await;
     }
