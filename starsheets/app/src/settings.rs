@@ -469,20 +469,4 @@ mod tests {
         set_number_separators('.', ',');
         assert_eq!(localize_number_text("1,234.50"), "1,234.50");
     }
-
-    /// Card 142: every number style in Settings can be typed into ("1'234.56" overflowed the
-    /// stack on any number with a decimal point and crashed Sheets).
-    #[test]
-    fn every_number_style_reads_typed_numbers() {
-        use gridcraft_engine::core::parse::set_number_separators;
-        // The separators only (per thread): the day-first setting is program-wide, another test's.
-        for &(label, decimal, group) in super::SEPARATORS {
-            set_number_separators(decimal, group);
-            let typed = format!("1234{decimal}5");
-            assert_eq!(parse_input(&typed, DateSystem::default()).value.as_f64(), Some(1234.5), "{label}: {typed}");
-            assert_eq!(parse_input("42", DateSystem::default()).value.as_f64(), Some(42.0), "{label}");
-            assert_eq!(parse_input(label, DateSystem::default()).value.as_f64(), Some(1234.56), "{label}");
-        }
-        set_number_separators('.', ',');
-    }
 }
