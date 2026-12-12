@@ -12,6 +12,7 @@ use super::kanban_model::{self, Board, Card, same_card};
 
 /// Card 331 B12: where finished requests leave their answers for the screen. A queue, so a
 /// later answer never overwrites one nobody has read yet (a save's answer was lost that way).
+#[allow(dead_code)] // stub commit only (tests first)
 pub(super) struct Inbox<T>(Rc<RefCell<VecDeque<T>>>);
 
 impl<T> Clone for Inbox<T> {
@@ -26,6 +27,7 @@ impl<T> Default for Inbox<T> {
     }
 }
 
+#[allow(dead_code)] // stub commit only (tests first)
 impl<T> Inbox<T> {
     pub(super) fn push(&self, answer: T) {
         let mut q = self.0.borrow_mut();
