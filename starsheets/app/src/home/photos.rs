@@ -539,7 +539,7 @@ pub(super) struct PhotoMode {
     /// The change stamp of the whole-library list on screen (card 312), and a stamp poll in flight.
     list_gen: Option<String>,
     /// Card 312 P3: All photos by months.
-    months: months::Months,
+    pub(in crate::home) months: months::Months,
     poll_out: bool,
     inbox: Arc<Mutex<Vec<Got>>>,
     /// Responses for the current Photos library; replaced when its root changes.
@@ -846,6 +846,8 @@ impl PhotoMode {
 
     pub(super) fn reset_folder(&mut self) {
         self.list_gen = None;
+        // Opened again: every month here is asked again and may bring back what was restored meanwhile.
+        self.months.fresh = true;
         self.folder = None;
         self.below = empty::Below::default();
         self.list_request += 1;
@@ -1328,11 +1330,7 @@ impl PhotoMode {
                     }
                 }
                 Got::Month(request, m, v) => {
-                    if request == self.list_request && self.months.on {
-                        self.take_month(m, v);
-                    } else {
-                        self.months.asked.remove(&m);
-                    }
+                    self.take_month(request, m, v);
                 }
                 Got::MonthCounts(v) => {
                     if self.months.on {

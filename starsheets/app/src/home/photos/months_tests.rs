@@ -16,6 +16,8 @@ struct Lib {
     pics: RefCell<Vec<(String, String)>>,
     stamp: Cell<u32>,
     urls: RefCell<Vec<String>>,
+    hold: Cell<bool>,
+    held: RefCell<Vec<(Done, Vec<u8>)>>,
 }
 
 impl Lib {
@@ -78,6 +80,10 @@ impl Store for Lib {
         } else {
             serde_json::json!({"folders": {"ada": all.len()}, "favourites": 0, "total": all.len(), "gen": g, "waiting": 0, "shared_folders": {}})
         };
+        if self.hold.get() && url.contains("&month=") {
+            self.held.borrow_mut().push((done, serde_json::to_vec(&body).unwrap()));
+            return;
+        }
         done(Ok((200, serde_json::to_vec(&body).unwrap())));
     }
     fn open(&self, _: &str, _: &str) -> Result<(), String> {
@@ -263,4 +269,112 @@ fn kittest_months_view_stays_put_when_a_month_above_arrives() {
     let after = timeline::build_months(groups(&both), &ratios(12), 1000.0, GAP, &months(true), true);
     assert_ne!(june_top(&before), june_top(&after), "December's real height differs from its block");
     assert_eq!(timeline::anchored(&before, &after), Some(june_top(&after) + 40.0), "same place in June");
+}
+
+/// REVIEW PROBE (r958): a month re-ask still in flight when a second change re-lists.
+#[test]
+fn kittest_months_probe_two_quick_changes_keep_the_month_current() {
+    let mut r = Rig::new();
+    r.frames(8);
+    assert!(r.ids().contains(&"p20231200".to_string()));
+    r.lib.hold.set(true);
+    r.lib.pics.borrow_mut().push(("new-dec1".into(), "2023-12-20T08:00:00".into()));
+    r.lib.stamp.set(2);
+    r.pm.relist_until = r.t + 1000.0;
+    r.t += 10.0;
+    r.frames(3);
+    r.lib.pics.borrow_mut().push(("new-dec2".into(), "2023-12-21T08:00:00".into()));
+    r.lib.stamp.set(3);
+    r.t += 10.0;
+    r.frames(3);
+    r.lib.hold.set(false);
+    let held: Vec<_> = r.lib.held.borrow_mut().drain(..).collect();
+    let nheld = held.len();
+    for (d, b) in held {
+        d(Ok((200, b)));
+    }
+    for _ in 0..5 {
+        r.t += 10.0;
+        r.frames(5);
+    }
+    assert!(
+        r.ids().contains(&"new-dec2".to_string()) && r.ids().contains(&"new-dec1".to_string()),
+        "PROBE: December is stale: {} pictures here",
+        r.ids().len()
+    );
+}
+
+/// REVIEW PROBE (r958): a picture moved to the Locked folder, then another month arrives.
+#[test]
+fn kittest_months_probe_locked_move_stays_gone() {
+    let mut r = Rig::new();
+    r.frames(8);
+    assert!(r.ids().contains(&"p20231200".to_string()));
+    r.lib.pics.borrow_mut().retain(|x| x.0 != "p20231200");
+    let (ctx, store) = (r.ctx.clone(), Backend(r.lib.clone()));
+    r.pm.moved(&ctx, &store, &["p20231200".to_string()], true);
+    assert!(!r.ids().contains(&"p20231200".to_string()), "gone at once");
+    let seg = r.pm.dated.segs.iter().find(|s| s.year == 2022 && s.month == Some(3)).map(|s| s.l0).unwrap();
+    r.scroll_to(seg);
+    assert!(r.ids().iter().any(|id| id.starts_with("p202203")), "March 2022 arrived");
+    assert!(!r.ids().contains(&"p20231200".to_string()), "PROBE: the picture moved to Locked is back in All photos");
+}
+
+/// Review round 2: a picture binned on the timeline while its month's re-ask is on its way (the
+/// server has not done the delete yet, so the answer still holds it) stays gone, also after the
+/// server does it and the months are asked again; other months arriving don't bring it back.
+#[test]
+fn kittest_months_binned_picture_never_comes_back_from_a_month_answer() {
+    let mut r = Rig::new();
+    r.frames(8);
+    assert!(r.ids().contains(&"p20231201".to_string()));
+    r.lib.hold.set(true);
+    r.lib.stamp.set(2);
+    r.pm.relist_until = r.t + 1000.0;
+    r.t += 10.0;
+    r.frames(3);
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    r.pm.act(&ctx, &store, Act::Delete, vec!["p20231201".to_string()], None);
+    assert!(!r.ids().contains(&"p20231201".to_string()), "gone at once");
+    let dec = r.pm.months.list.iter().find(|m| m.0 == "2023-12").map(|m| m.1);
+    assert_eq!(dec, Some(30), "December's count drops with it");
+    r.lib.hold.set(false);
+    let held: Vec<_> = r.lib.held.borrow_mut().drain(..).collect();
+    assert!(!held.is_empty(), "December was asked again and is on its way");
+    for (d, b) in held {
+        d(Ok((200, b)));
+    }
+    r.frames(3);
+    assert!(!r.ids().contains(&"p20231201".to_string()), "the answer asked before the delete doesn't bring it back");
+    let seg = r.pm.dated.segs.iter().find(|s| s.year == 2022 && s.month == Some(3)).map(|s| s.l0).unwrap();
+    r.scroll_to(seg);
+    assert!(r.ids().iter().any(|id| id.starts_with("p202203")), "March 2022 arrived");
+    assert!(!r.ids().contains(&"p20231201".to_string()), "another month arriving doesn't bring it back");
+    // The server does the delete: the stamp moves, the months are asked again.
+    r.lib.pics.borrow_mut().retain(|x| x.0 != "p20231201");
+    r.lib.stamp.set(3);
+    r.t += 10.0;
+    r.frames(6);
+    assert!(!r.ids().contains(&"p20231201".to_string()));
+    assert!(r.ids().contains(&"p20231200".to_string()), "the rest of December is still here");
+}
+
+/// Review round 2: Undo (or a finished bin job) lists again with `fresh`: a picture the months
+/// kept out comes back when the server has it again, even though its stamp never moved.
+#[test]
+fn kittest_months_undo_brings_a_kept_out_picture_back() {
+    let mut r = Rig::new();
+    r.frames(8);
+    r.lib.pics.borrow_mut().retain(|x| x.0 != "p20231200");
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    r.pm.moved(&ctx, &store, &["p20231200".to_string()], true);
+    assert!(!r.ids().contains(&"p20231200".to_string()));
+    // Undo: the server has it back (same stamp, as a move in and out can leave it), as undo.rs lists again.
+    r.lib.pics.borrow_mut().push(("p20231200".into(), "2023-12-15T12:00:00".into()));
+    r.pm.months.fresh = true;
+    r.pm.list(&ctx, &store, "ada");
+    r.frames(6);
+    assert!(r.ids().contains(&"p20231200".to_string()), "the undone picture is back in December");
+    assert_eq!(r.ids().iter().filter(|id| *id == "p20231200").count(), 1, "once");
+    assert!(r.pm.months.gone.is_empty());
 }

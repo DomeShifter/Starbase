@@ -391,6 +391,7 @@ impl PhotoMode {
                 let n = self.pics.iter().filter(|p| ids.contains(&p.id)).count().max(1);
                 self.pics.retain(|p| !ids.contains(&p.id));
                 self.shell.full.retain(|p| !ids.contains(&p.id));
+                self.months.forget(&ids);
                 if let Some(v) = &mut self.viewer {
                     v.fit_list(self.pics.len());
                 }
@@ -405,6 +406,8 @@ impl PhotoMode {
                 post(ctx, store, &self.library_inbox, &format!("{}/remove", c.api()), json!({ "files": ids }));
                 let n = ids.len();
                 self.pics.retain(|p| !ids.contains(&p.id));
+                self.shell.full.retain(|p| !ids.contains(&p.id));
+                self.months.forget(&ids);
                 self.clear_selection();
                 self.out.push(Out::Did(format!("Removed from {}", c.name), vec![crate::home::undo::Step::AlbumRemove { album: c.key(), ids }]));
                 self.say_undo(ctx, format!("Removed {n} from {}", c.name));

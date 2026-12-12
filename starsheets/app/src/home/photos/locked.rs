@@ -147,6 +147,9 @@ impl PhotoMode {
     /// The server moved pictures: they leave this list, and the note says so.
     pub(super) fn moved(&mut self, ctx: &egui::Context, store: &Backend, ids: &[String], into: bool) {
         self.pics.retain(|p| !ids.contains(&p.id));
+        // And from every copy a later frame rebuilds the grid from (the whole list, the months).
+        self.shell.full.retain(|p| !ids.contains(&p.id));
+        self.months.forget(ids);
         if let Some(v) = &mut self.viewer {
             v.fit_list(self.pics.len());
         }

@@ -6,7 +6,7 @@
 //! showed. Anything that needs every picture (search, the Type filter, Favourites, Select all)
 //! asks for the whole list as before.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use egui::Context;
 use serde_json::Value as Json;
@@ -45,8 +45,15 @@ pub(in crate::home) struct Months {
     pub list: Vec<(String, u64)>,
     /// Each month here: its pictures.
     pub rows: BTreeMap<String, Vec<Pic>>,
-    /// Months asked for and not answered yet.
-    pub asked: HashSet<String>,
+    /// Months asked for and not answered yet, with the listing (request) each was asked under: a
+    /// newer listing asks again even while an older ask is on its way (its answer is thrown away).
+    pub asked: HashMap<String, u64>,
+    /// Pictures this client took out (deleted, moved to Locked): a month answer never brings them
+    /// back. Forgotten on `fresh` and whenever the months start over (another view, reopening).
+    pub gone: HashSet<String>,
+    /// The next months answer asks every month here again even if the server's stamp did not move
+    /// (an Undo put pictures back).
+    pub fresh: bool,
     /// Moves whenever `list` or `rows` change (the timeline's layout is kept until it does).
     pub version: u64,
     /// The whole list was asked for to select every picture (Select all in months).
@@ -72,6 +79,26 @@ impl Months {
     /// Every picture here, months together.
     pub fn pics(&self) -> Vec<Pic> {
         self.rows.values().flatten().cloned().collect()
+    }
+
+    /// Pictures taken out of the timeline here (deleted, moved to Locked, ...): they leave the
+    /// months they were in (whose counts drop) and no later month answer brings them back.
+    pub fn forget(&mut self, ids: &[String]) {
+        if !self.on {
+            return;
+        }
+        for (m, rows) in &mut self.rows {
+            let before = rows.len();
+            rows.retain(|p| !ids.contains(&p.id));
+            let left = (before - rows.len()) as u64;
+            if left > 0
+                && let Some(c) = self.list.iter_mut().find(|(k, _)| k == m)
+            {
+                c.1 = c.1.saturating_sub(left);
+            }
+        }
+        self.gone.extend(ids.iter().cloned());
+        self.version += 1;
     }
 }
 
@@ -144,20 +171,27 @@ impl PhotoMode {
         // and a month that left goes.
         let keep: HashSet<&String> = list.iter().map(|(m, _)| m).collect();
         self.months.rows.retain(|m, _| keep.contains(m));
-        if moved && !first {
+        // `gone` stays through a stamp change: the server may not have done the delete yet when
+        // an import moves the stamp, and nothing would list again after it does. Only a listing
+        // asked once the server is known to be done (Undo, a finished bin job) lets them back.
+        if self.months.fresh {
+            self.months.gone.clear();
+        }
+        if (moved || self.months.fresh) && !first {
             let here: Vec<String> = self.months.rows.keys().cloned().collect();
             for m in here {
                 self.ask_month(ctx, store, &m);
             }
         }
+        self.months.fresh = false;
         self.months.list = list;
         self.months.version += 1;
         self.set_pics(self.months.pics());
     }
 
-    /// Asks for month `m`'s pictures (once at a time).
+    /// Asks for month `m`'s pictures (once at a time per listing).
     pub(super) fn ask_month(&mut self, ctx: &Context, store: &Backend, m: &str) {
-        if !self.months.asked.insert(m.to_string()) {
+        if self.months.asked.insert(m.to_string(), self.list_request) == Some(self.list_request) {
             return;
         }
         let order = if self.newest_first { "&desc=1" } else { "" };
@@ -178,10 +212,17 @@ impl PhotoMode {
     }
 
     /// Month `m`'s pictures arrived: they join the timeline, the view stays where it was.
-    pub(super) fn take_month(&mut self, m: String, v: Option<Json>) {
-        self.months.asked.remove(&m);
+    pub(super) fn take_month(&mut self, request: u64, m: String, v: Option<Json>) {
+        // Only the latest ask of this month is done; an older one's answer is out of date.
+        if self.months.asked.get(&m) == Some(&request) {
+            self.months.asked.remove(&m);
+        }
+        if request != self.list_request || !self.months.on {
+            return;
+        }
         let Some(v) = v else { return };
-        let pics = Self::parse_pics(&v);
+        let mut pics = Self::parse_pics(&v);
+        pics.retain(|p| !self.months.gone.contains(&p.id));
         if !self.months.list.iter().any(|(k, _)| *k == m) {
             return;
         }
