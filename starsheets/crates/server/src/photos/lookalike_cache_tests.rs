@@ -19,17 +19,52 @@ async fn two(what: &str) -> (Shared, HashMap<String, String>) {
     // Ada owns the server (and sees every account): the two people are not her.
     let (app, th) = app_with(what, &["ada", "ben", "cy"], &f).await;
     pairs(&app, &th, &[("ben/T/a.jpg", "ben/T/b.jpg", "saved"), ("cy/Q/c.jpg", "cy/Q/d.jpg", "saved")]);
-    // Until the close check has looked at every picture, its own writes are changes too.
+    settled(&app).await;
+    (app, th)
+}
+
+/// Waits until the close check is done: until then, its own writes are changes too.
+async fn settled(app: &Shared) {
     let t = Instant::now();
     loop {
-        let j = get(&app, LOOKS, Some("ben"), &[]).await.json;
+        let j = get(app, LOOKS, Some("ben"), &[]).await.json;
         if j["checking"]["done"] == j["checking"]["total"] && j["checking"]["waiting"] == 0 && j["refreshing"] != json!(true) {
             break;
         }
         assert!(t.elapsed() < Duration::from_secs(30), "close check never finished: {j}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    (app, th)
+}
+
+/// Ben's picture `name` in the answer's first group: its version and its default.
+fn v3_of(j: &Value, name: &str) -> (Value, Value) {
+    let ps = j["groups"][0]["photos"].as_array().cloned().unwrap_or_default();
+    let p = ps.into_iter().find(|p| p["name"] == name).unwrap_or_default();
+    (p["v3"]["version"].clone(), p["v3"]["default"].clone())
+}
+
+/// Card 185 (CI flake of 12 Dec, run 48975263452): a pair Ben can't see (his b.jpg with Cy's
+/// c.jpg) still waiting for the close check keeps b.jpg its own version (`lookalike_route`
+/// `unfinal`), but Ben's "checking" count leaves it out. The wait before a test's first answer
+/// must wait for it too, or the answer it compares with is dated by the close check's verdict.
+#[tokio::test]
+async fn the_wait_covers_pairs_with_pictures_the_person_cannot_see() {
+    let (app, th) = two("lk-cache-unseen").await;
+    let (tb, tc) = (th["ben/T/b.jpg"].clone(), th["cy/Q/c.jpg"].clone());
+    let (x, y) = if tb <= tc { (tb, tc) } else { (tc, tb) };
+    // As if the close check had not reached this pair yet (under load it is still busy).
+    service(&app.store).unwrap().with_db(|ix| {
+        ix.conn()
+            .execute(
+                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict) VALUES (?1, ?2, 0, 1, ?3, ?4)",
+                rusqlite::params![x, y, super::lookalike::CHECK_VERSION, super::lookalike::WAITING],
+            )
+            .unwrap();
+    });
+    settled(&app).await;
+    let j = get(&app, LOOKS, Some("ben"), &[]).await.json;
+    assert_eq!(names(&j, false), ["a.jpg", "b.jpg"], "{j}");
+    assert_eq!(v3_of(&j, "b.jpg"), (json!(0), json!("bin")), "b.jpg is a's lesser copy once every pair is judged: {j}");
 }
 
 /// Every picture name in the answer's groups (and, with `hidden`, its "Not duplicates" groups).
