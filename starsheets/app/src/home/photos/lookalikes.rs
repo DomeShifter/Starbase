@@ -431,6 +431,7 @@ impl LGroup {
         if i >= self.pics.len() {
             return;
         }
+        let mut old = None;
         for (k, p) in self.pics.iter_mut().enumerate() {
             if k == i {
                 p.best = true;
@@ -438,7 +439,14 @@ impl LGroup {
             } else if p.best {
                 p.best = false;
                 p.ticked = binnable(p) && p.why_not.is_none();
+                old = Some(k);
             }
+        }
+        // v3 rule 7 (PR #955 review L1): the old best is ticked only while a file of mine still
+        // stays (the greyed box's guard), so Keep never sends a list the server refuses (409).
+        if let Some(k) = old.filter(|&k| self.is_v3() && self.pics[k].ticked) {
+            self.pics[k].ticked = false;
+            self.pics[k].ticked = !self.last_kept(k);
         }
     }
 }
