@@ -2013,3 +2013,35 @@ fn toolbar_is_not_rebuilt_while_nothing_changes() {
     run(&mut h, "select.all", json!({}));
     assert!(h.state().shell.fmt.builds > before, "a new selection is read again");
 }
+
+/// Card 342's numbers: the toolbar's per-frame cost on a large document with everything selected, read the old way
+/// (two JSON round trips) and through the cache. Run: cargo test bench_toolbar_reading -- --ignored --nocapture
+#[test]
+#[ignore = "a measurement, not a check"]
+fn bench_toolbar_reading() {
+    let mut h = window(1400.0);
+    for _ in 0..200 {
+        type_text(&mut h, &"The quick brown fox jumps over the lazy dog. ".repeat(20));
+        keys(&mut h, Modifiers::NONE, Key::Enter);
+    }
+    run(&mut h, "select.all", json!({}));
+    let n = 200;
+    let app = &mut h.state_mut().app;
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        let _ = crate::shell::read_current(app);
+        let _ = app.run("view.state", json!({}));
+    }
+    let old = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+    let mut cache = crate::shell::FormatCache::default();
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        let _ = cache.current(app);
+    }
+    let new = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+    println!(
+        "BENCH docs toolbar, {} chars selected: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}",
+        app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).len(),
+        cache.builds
+    );
+}

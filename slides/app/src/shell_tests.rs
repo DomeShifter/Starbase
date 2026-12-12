@@ -762,3 +762,34 @@ fn format_cache_is_not_rebuilt_while_nothing_changes() {
     h.run_steps(3);
     assert!(h.state().shell.fmt.builds > before, "an edit is read again");
 }
+
+/// Card 342's numbers: `format.state` read every frame by both toolbars (old) against the cache (new), on a 300-slide deck.
+/// Run: cargo test bench_format_reading -- --ignored --nocapture
+#[test]
+#[ignore = "a measurement, not a check"]
+fn bench_format_reading() {
+    let mut h = harness();
+    for i in 0..300 {
+        let app = &mut h.state_mut().app;
+        app.run("slide.new", json!({})).unwrap();
+        text_box(app, [100, 50, 400, 40], &format!("Slide {i} has some words in it"));
+    }
+    h.run_steps(3);
+    let n = 200;
+    let s = h.state_mut();
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        for _ in 0..2 {
+            let _ = s.app.session.execute("format.state", &json!({})).unwrap_or_default();
+        }
+    }
+    let old = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        for _ in 0..2 {
+            let _ = s.shell.fmt.state(&mut s.app);
+        }
+    }
+    let new = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+    println!("BENCH slides toolbars, 300 slides: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}", s.shell.fmt.builds);
+}

@@ -1265,7 +1265,7 @@ impl FormatCache {
     }
 }
 
-fn read_current(app: &mut WordApp) -> Current {
+pub(crate) fn read_current(app: &mut WordApp) -> Current {
     let f = app.run("format.state", json!({})).unwrap_or_default();
     let on = |k: &str| f.get(k).and_then(Value::as_bool).unwrap_or(false);
     Current {
