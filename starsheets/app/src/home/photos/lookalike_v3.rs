@@ -15,22 +15,90 @@ pub(in crate::home) const LAST_HOVER: &str = "A group always keeps at least one 
 /// One column's v3 answer.
 #[derive(Clone, Debug, Default)]
 pub(in crate::home) struct V3 {
-    /// keep | bin | moment | hard (any other word: never binned). `version` and `default_reason`
-    /// are read by S6b/S7 (version labels, reason words).
+    /// keep | bin | moment | hard (any other word: never binned).
     pub default: String,
     pub hard: Option<String>,
     pub mine: bool,
+    /// S6b (rule 12): its version, whether it is that version's best NOW (the badge, no "Make
+    /// this the best copy") and whether the server's answer made it the best.
+    pub version: i64,
+    pub best_now: bool,
+    pub server_best: bool,
+    /// The rule-4 reason (`default_reason`: best | lesser | moves:date+place | ...), worked out
+    /// again after "Make this the best copy"; `moves_to` = the new best's name then.
+    pub reason: String,
+    pub moves_to: Option<String>,
+    /// What this copy has recorded (`has`), and a moment photo (never moves details).
+    pub has: rule::Details,
+    pub moment: bool,
+    /// The person chose another best copy in this column's version (its reasons were reworked).
+    pub reworked: bool,
 }
 
-pub(in crate::home) fn parse(j: &Json) -> Option<V3> {
+/// `v3` is the column's `v3` part; `id` its picture and `best` the old group-wide best flag (the
+/// version's best when the server named none).
+pub(in crate::home) fn parse(j: &Json, id: &str, best: bool) -> Option<V3> {
     let d = j["default"].as_str()?;
-    Some(V3 { default: d.into(), hard: j["hard"].as_str().map(str::to_string), mine: j["mine"].as_bool().unwrap_or(false) })
+    let vb = j["version_best"].as_str().filter(|s| !s.is_empty());
+    let best_now = vb.map_or(best, |b| b == id);
+    let has = |k: &str| j["has"][k].as_bool().unwrap_or(false);
+    Some(V3 {
+        default: d.into(),
+        hard: j["hard"].as_str().map(str::to_string),
+        mine: j["mine"].as_bool().unwrap_or(false),
+        version: j["version"].as_i64().unwrap_or(0),
+        best_now,
+        server_best: best_now,
+        reason: j["default_reason"].as_str().unwrap_or("").into(),
+        moves_to: None,
+        has: rule::Details { date: has("date"), place: has("place"), camera: has("camera") },
+        moment: j["moment"].as_bool().unwrap_or(false),
+        reworked: false,
+    })
+}
+
+/// The badge and the missing "Make this the best copy": v3 = its version's best now.
+pub(in crate::home) fn shows_best(p: &LPic) -> bool {
+    p.v3.as_ref().map_or(p.best, |v| v.best_now)
+}
+
+/// The rule-4 reason word the server sends (`best_copy::why_id`).
+fn why_id(w: rule::Why) -> String {
+    match w {
+        rule::Why::Hard(_) => "hard".into(),
+        rule::Why::Moment => "moment".into(),
+        rule::Why::Best => "best".into(),
+        rule::Why::Lesser => "lesser".into(),
+        rule::Why::Moves(d) => {
+            let f: Vec<&str> = [(d.date, "date"), (d.place, "place"), (d.camera, "camera")].iter().filter(|x| x.0).map(|x| x.1).collect();
+            format!("moves:{}", f.join("+"))
+        }
+    }
+}
+
+/// After "Make this the best copy" in its version: "Its place moves to c.jpg", "Its date, place
+/// and camera move to c.jpg" (the binned tile's words of James's 11 Dec rule 4).
+pub(in crate::home) fn moves_line(p: &LPic) -> Option<String> {
+    let v = p.v3.as_ref().filter(|v| v.reworked)?;
+    let to = v.moves_to.as_ref()?;
+    let f: Vec<&str> = v.reason.strip_prefix("moves:")?.split('+').filter(|f| !f.is_empty()).collect();
+    let list = match f.as_slice() {
+        [] => return None,
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    Some(format!("Its {list} {} to {to}", if f.len() == 1 { "moves" } else { "move" }))
+}
+
+/// The old "Why kept / Why binned" sentence no longer holds for a column whose best changed.
+pub(in crate::home) fn stale_why(p: &LPic) -> bool {
+    p.v3.as_ref().is_some_and(|v| v.reworked && v.best_now != v.server_best)
 }
 
 /// The first tick: the server's v3 default when it sent one, else its old `ticked`.
 pub(in crate::home) fn first_tick(j: &Json) -> bool {
-    match parse(&j["v3"]) {
-        Some(v) => v.default == "bin",
+    match j["v3"]["default"].as_str() {
+        Some(d) => d == "bin",
         None => j["ticked"].as_bool().unwrap_or(false),
     }
 }
@@ -50,9 +118,15 @@ pub(in crate::home) fn overridden(p: &LPic) -> bool {
     p.v3.as_ref().is_some_and(|v| p.ticked != (v.default == "bin")) && !ids(p).is_empty()
 }
 
-/// "You chose Bin" / "You chose Keep" for an overridden column.
+/// "You chose Bin" / "You chose Keep" for an overridden column; "You chose another copy" on a
+/// version's old best binned by "Make this the best copy" (rule 12).
 pub(in crate::home) fn chose_line(p: &LPic) -> Option<&'static str> {
-    overridden(p).then_some(if p.ticked { "You chose Bin" } else { "You chose Keep" })
+    let moved = p.v3.as_ref().is_some_and(|v| v.server_best && !v.best_now);
+    overridden(p).then_some(match (p.ticked, moved) {
+        (true, true) => "You chose another copy",
+        (true, false) => "You chose Bin",
+        _ => "You chose Keep",
+    })
 }
 
 /// The tick's words: "Bin this copy (2 files)", "(2 of 3 files)" when some files are not mine.
@@ -140,6 +214,45 @@ impl LGroup {
     pub fn v3_free(&self) -> u64 {
         let pics = self.pics.iter().filter(|p| p.ticked && !ids(p).is_empty());
         pics.map(|p| if p.can_bin { p.all_size } else { p.all_size.saturating_sub(p.pic.size) }).sum()
+    }
+    /// Rule 12: column `i` becomes its version's best. Inside that version only: the badge moves,
+    /// `i` is kept, the old best is binned (unless it is my last kept copy, rule 7) and every
+    /// column's rule-4 reason is worked out again against the new best. Other versions: untouched.
+    pub fn make_best_v3(&mut self, i: usize) {
+        let Some(v) = self.pics.get(i).and_then(|p| p.v3.clone()) else { return };
+        if v.best_now {
+            return;
+        }
+        let same = |p: &LPic| p.v3.as_ref().is_some_and(|w| w.version == v.version);
+        let old = self.pics.iter().position(|p| same(p) && p.v3.as_ref().is_some_and(|w| w.best_now));
+        let (name, best_has) = (self.pics[i].pic.name.clone(), v.has);
+        for (k, p) in self.pics.iter_mut().enumerate().filter(|(_, p)| same(p)) {
+            let w = p.v3.as_mut().expect("same version");
+            w.best_now = k == i;
+            w.reworked = true;
+            if w.hard.is_some() || w.moment {
+                continue;
+            }
+            let f = rule::Facts { hard: None, moment: false, version_best: k == i, own: w.has, best: best_has };
+            let why = rule::default_bucket(f).1;
+            w.reason = why_id(why);
+            w.moves_to = matches!(why, rule::Why::Moves(_)).then(|| name.clone());
+        }
+        self.pics[i].ticked = false;
+        if let Some(o) = old {
+            // The group-wide flag (best_id: Keep's fallback Undo) follows when the old best held it.
+            if self.pics[o].best {
+                self.pics[o].best = false;
+                self.pics[i].best = true;
+            }
+            self.pics[o].ticked = false;
+            self.pics[o].ticked = !ids(&self.pics[o]).is_empty() && !self.last_kept(o);
+        }
+    }
+    /// Rule 10: "Keep all N files" (nothing ticked) asks the Keep-all route with the group and the
+    /// page's stamp only: never a bin list. `None` when something is ticked or without a stamp.
+    pub fn keep_all_body(&self) -> Option<Json> {
+        (self.is_v3() && self.v3_bin().is_empty() && !self.stamp.is_empty()).then(|| json!({"key": self.key, "stamp": self.stamp, "on": true}))
     }
     /// The Keep button: "Keep 2 files, bin 5", or "Keep all 7 files" when nothing is ticked.
     pub fn v3_button(&self) -> String {
