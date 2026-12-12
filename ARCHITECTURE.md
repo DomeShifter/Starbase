@@ -67,7 +67,7 @@ Everything is under `starsheets/crates/server/src/main.rs` (axum). In order:
    the rest of Photos (`photos/routes.rs`), backup, thumbnails and pictures.
 5. **The store**: whatever is left goes to `Store::route` in `store.rs`, called with the global lock
    held. `store.rs` (and `store/`: `batch.rs`, `transfer.rs`, `uploads.rs`, `purge.rs`, `binroles.rs`,
-   `identity.rs`, `claims.rs`) reads and writes ordinary files under the storage root.
+   `claims.rs`) reads and writes ordinary files under the storage root.
 
 **Who may do what** is decided by `sharing::Access` (`sharing.rs`), built once per request from the
 person, their own folder, the owner's rights and every share that names them. Roles live in
