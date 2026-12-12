@@ -97,8 +97,18 @@ fn kittest_v3_scene_c_ticking_c_greys_a_with_the_hover() {
     let (bin, chosen) = sent(&h);
     assert_eq!(bin, ids(&[B[0], B[1], C, D[0], D[1], D[2]]));
     assert_eq!(chosen, ids(&[C]), "C was a default Keep: named in chosen");
+    // egui shows a tooltip only after `tooltip_delay` with a still pointer; the harness clock
+    // moves by step_dt per step, so drop the delay instead of guessing a step count.
+    h.ctx.style_mut(|s| {
+        s.interaction.tooltip_delay = 0.0;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
+    let at = h.get_by_label("Bin this copy (1 file): best.jpg in A").accesskit_node().bounding_box();
     h.get_by_label("Bin this copy (1 file): best.jpg in A").hover();
-    h.run_steps(3);
+    h.run_steps(6);
+    if h.query_by_label_contains("A group always keeps at least one copy").is_none() {
+        eprintln!("DIAG hover box at {at:?} in a 900x700 window");
+    }
     assert!(h.query_by_label_contains("A group always keeps at least one copy").is_some(), "the hover says why");
     assert!(!sent(&h).0.contains(&A.to_string()), "A is never sent");
 }
