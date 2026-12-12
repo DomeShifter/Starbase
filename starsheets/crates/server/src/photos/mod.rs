@@ -1782,6 +1782,10 @@ impl Photos {
 
     /// What inotify reported since last time, as scan scopes.
     fn settle(&self) {
+        #[cfg(test)]
+        if tests::lagging(&self.store.root) {
+            return;
+        }
         let dirty: Vec<PathBuf> = std::mem::take(&mut *self.dirty.lock().unwrap_or_else(|e| e.into_inner())).into_iter().collect();
         if dirty.is_empty() {
             return;

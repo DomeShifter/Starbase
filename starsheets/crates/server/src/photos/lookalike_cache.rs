@@ -8,12 +8,15 @@
 //!   hook, so no writer can forget it), the permission count (`sharing::access_gen`), and a count
 //!   of finished non-GET API requests ([`changed`]: stars, albums, Keep, moves, uploads...).
 //! - A request whose generation matches is answered from the kept answer. Otherwise one
-//!   working-out starts (never two at once per person) and the request waits for it up to
-//!   [`WAIT`]; past that it gets the kept answer with `"refreshing": true`.
-//! - Review r895: an older answer is served that way only while who-may-see-what is unchanged
-//!   (same schema, same server start, same `access_gen`). A share, ownership, Locked, account,
-//!   drive or id-map change (every one moves `access_gen`) drops the answers kept before it, so
-//!   the next request waits for a new one.
+//!   working-out starts (never two at once per person) and the request waits for an answer
+//!   worked out after it came, as before card 312 (review r895 round 3: an answer from before
+//!   the person's last change is never served, not even marked `refreshing`, because the app
+//!   doesn't ask again). A working-out already under way when the request came is waited for
+//!   first; if it was started before the change, the request then starts its own.
+//! - A kept answer is never replaced by one worked out from an older library ([`Gen::newer`]:
+//!   compare-and-set on the generation), whatever order the working-outs finish in.
+//! - Review r895: a share, ownership, Locked, account, drive or id-map change (every one moves
+//!   `access_gen`) drops the answers kept before it at once (memory, and defence in depth).
 //! - And whatever is served, current or not, first loses every group (shown or "Not
 //!   duplicates") holding a file the person can't open now ([`allowed`]: their library under
 //!   card 187's kept Access view), so a kept answer can never show a picture they lost.
@@ -38,12 +41,6 @@ use crate::{Shared, auth};
 
 /// Bump when the answer's shape changes, so no older answer is served.
 const SCHEMA: u64 = 2;
-/// How long a request whose kept answer is out of date waits for the new one.
-#[cfg(not(test))]
-const WAIT: Duration = Duration::from_millis(500);
-/// Tests wait for the new answer (as before card 312), unless a test sets its own ([`set_wait`]).
-#[cfg(test)]
-const WAIT: Duration = Duration::from_secs(60);
 const MAX_ENTRIES: usize = 8;
 const CAP_BYTES: usize = 96 << 20;
 /// An answer used this recently is never pushed out for someone else's (see the module notes).
@@ -124,10 +121,15 @@ impl Built {
 struct Gen([u64; 5]);
 
 impl Gen {
-    /// Who-may-see-what is the same as at `now` (an answer that differs only in this may still
-    /// be served while its replacement is worked out).
+    /// Who-may-see-what is the same as at `now`.
     fn same_access(&self, now: &Gen) -> bool {
         self.0[0] == now.0[0] && self.0[1] == now.0[1] && self.0[3] == now.0[3]
+    }
+
+    /// Worked out from a later library than `other` (same schema and server start; every count
+    /// only grows, so at least as far on each and not the same).
+    fn newer(&self, other: &Gen) -> bool {
+        self.0[..2] == other.0[..2] && self != other && (2..5).all(|i| self.0[i] >= other.0[i])
     }
 }
 
@@ -159,7 +161,6 @@ struct Slot {
 }
 
 static SLOTS: LazyLock<Mutex<HashMap<String, Slot>>> = LazyLock::new(Default::default);
-static WAITS: LazyLock<Mutex<HashMap<PathBuf, Duration>>> = LazyLock::new(Default::default);
 
 fn slots() -> std::sync::MutexGuard<'static, HashMap<String, Slot>> {
     SLOTS.lock().unwrap_or_else(|e| e.into_inner())
@@ -171,17 +172,7 @@ pub fn computes(owner: &str) -> u64 {
     slots().get(owner).map_or(0, |s| s.computes)
 }
 
-/// Tests: how long requests on server folder `root` wait for a new answer.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn set_wait(root: &Path, wait: Duration) {
-    WAITS.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf(), wait);
-}
-
-fn wait_for(root: &Path) -> Duration {
-    WAITS.lock().unwrap_or_else(|e| e.into_inner()).get(root).copied().unwrap_or(WAIT)
-}
-
-/// Keeps `built` for `owner` (builds for one person never overlap, so the last is the newest),
+/// Keeps `built` for `owner` unless a newer answer is kept already,
 /// drops every answer on the same server folder made before a later who-may-see-what change,
 /// then the least recently used other answers past the limits (see the module notes). Never
 /// takes the store lock.
@@ -191,6 +182,14 @@ fn keep(owner: &str, root: &Path, generation: Gen, built: Arc<Built>) {
 }
 
 fn keep_in(all: &mut HashMap<String, Slot>, owner: &str, root: &Path, generation: Gen, built: Arc<Built>, at: Instant) {
+    // Compare-and-set (review r895 round 3): an answer from an older library, kept late, never
+    // replaces a newer one.
+    if let Some(s) = all.get_mut(owner)
+        && s.kept.as_ref().is_some_and(|(g, _)| g.newer(&generation))
+    {
+        s.running = false;
+        return;
+    }
     for s in all.values_mut().filter(|s| s.root == root) {
         if s.kept.as_ref().is_some_and(|(g, _)| g.0[3] < generation.0[3]) {
             s.kept = None;
@@ -316,23 +315,17 @@ async fn allowed(app: &Shared, me: Option<auth::User>, owner: String) -> Option<
 pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Response<Body> {
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let owner = super::lookalike_keep::owner(&app.store.root, &user);
-    let until = Instant::now() + wait_for(&app.store.root);
-    // This request's own working-out (at most one): the generation it was started under.
-    let mut ours: Option<(Gen, tokio::task::JoinHandle<Option<Arc<Built>>>)> = None;
+    // This request's own working-out (at most one).
+    let mut ours: Option<tokio::task::JoinHandle<Option<Arc<Built>>>> = None;
     let found = loop {
         let Some(now) = gen_now(app) else { return crate::error(503, super::NOT_SET_UP) };
-        if ours.as_ref().is_some_and(|(_, h)| h.is_finished())
-            && let Some((g, h)) = ours.take()
+        if ours.as_ref().is_some_and(|h| h.is_finished())
+            && let Some(h) = ours.take()
         {
-            // Worked out after this request came, so it is served even if something moved since
-            // (marked refreshing); its who-may-see-what was read after the request came too.
-            if let Ok(Some(b)) = h.await {
-                break Some((b, g != now));
-            }
-            // It failed: the kept answer if it may still be served, else 500 (as before).
-            let all = slots();
-            let fit = all.get(&owner).and_then(|s| s.kept.as_ref().filter(|(g, _)| g.same_access(&now)).map(|(_, b)| b.clone()));
-            break fit.map(|b| (b, true));
+            // Worked out from the library as it was after this request came (as before card 312,
+            // a change made while it was worked out shows in the next one). A failure is a 500,
+            // as before: never an older answer (review r895 round 3).
+            break h.await.ok().flatten();
         }
         {
             let mut all = slots();
@@ -341,29 +334,27 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
                 if *g == now {
                     let b = b.clone();
                     s.used = Some(Instant::now());
-                    break Some((b, false));
+                    break Some(b);
                 }
                 if !g.same_access(&now) {
-                    // Made before a change to who may see what: never served again (review r895).
+                    // Made before a change to who may see what: dropped at once (review r895).
                     (s.kept, s.over) = (None, false);
                 }
             }
+            // Someone else's working-out under way: wait for it (it may be current); once it is
+            // kept and still older than now, this request starts its own.
             if !s.running && ours.is_none() {
                 s.running = true;
                 s.computes += 1;
-                ours = Some((now, start(app, me.clone(), owner.clone(), now)));
-            }
-            if Instant::now() >= until
-                && let Some((_, b)) = &s.kept
-            {
-                break Some((b.clone(), true));
+                ours = Some(start(app, me.clone(), owner.clone(), now));
             }
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let Some((built, refreshing)) = found else { return crate::error(500, "server error") };
+    let Some(built) = found else { return crate::error(500, "server error") };
     let Some(ok) = allowed(app, me, owner).await else { return crate::error(500, "server error") };
-    built.page(offset, refreshing, &ok)
+    // `refreshing` stays in the answer's shape; an older answer is never served (round 3).
+    built.page(offset, false, &ok)
 }
 
 #[cfg(test)]

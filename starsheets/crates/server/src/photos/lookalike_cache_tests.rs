@@ -1,10 +1,10 @@
 //! Card 312 P2: the Look-alikes answer is worked out once and kept per person; a change (here a
-//! "Not duplicates" mark) makes the next answer the kept one, marked `refreshing`, and starts one
-//! new working-out; a Keep from a page older than the newest answer still gets 409; and one
-//! person's kept answer never shows another person's own pictures.
+//! "Not duplicates" mark) makes the next answer a new one (one working-out; the kept one is never
+//! served after a change, review r895 round 3); a Keep from a page older than the newest answer
+//! still gets 409; and one person's kept answer never shows another person's own pictures.
 
 use super::http::{get, send};
-use super::lookalike_cache::{computes, hold_next, set_wait};
+use super::lookalike_cache::{computes, hold_next};
 use super::lookalike_keep::owner;
 use super::lookalike_v3_tests::{app_with, pairs};
 use super::*;
@@ -59,14 +59,16 @@ async fn second_lookalikes_request_is_served_without_recomputing() {
     let ms = t.elapsed().as_millis();
     eprintln!("lookalikes second request: {ms} ms");
     assert_eq!(computes(&me), n, "the second request worked the answer out again ({ms} ms)");
-    assert!(ms < 50, "the second request took {ms} ms");
+    // Not worked out again is the proof (the count above); the time only guards against waiting
+    // on something (it took 50+ ms when 4 test runs shared the machine, so the bound is loose).
+    assert!(ms < 1000, "the second request took {ms} ms");
     assert_eq!(second.json["groups"], first.json["groups"]);
     assert_eq!(second.json["refreshing"], json!(false), "{}", second.json);
 }
 
-/// After a "Not duplicates" mark the next answer is the kept one (`refreshing`), one new
-/// working-out follows, and the answer after it shows the mark; a Keep from the page before
-/// the mark is refused with 409 and bins nothing.
+/// After a "Not duplicates" mark the next answer is a new one showing the mark (never the kept
+/// one, review r895 round 3), from exactly one new working-out; a Keep from the page before the
+/// mark is refused with 409 and bins nothing.
 #[tokio::test]
 async fn a_mark_makes_one_recompute_and_a_stale_keep_gets_409() {
     let (app, th) = two("lk-cache-stale").await;
@@ -74,22 +76,12 @@ async fn a_mark_makes_one_recompute_and_a_stale_keep_gets_409() {
     let page = get(&app, LOOKS, Some("ben"), &[]).await.json;
     let old = page["groups"][0].clone();
     assert_eq!(names(&page, false), ["a.jpg", "b.jpg"], "{page}");
-    set_wait(&app.store.root, Duration::ZERO);
     let n = computes(&me);
     let (ta, tb) = (th["ben/T/a.jpg"].clone(), th["ben/T/b.jpg"].clone());
     let m = send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ben"), &[], &json!({"pairs": [[ta, tb]]}).to_string()).await;
     assert_eq!(m.status, 200, "{}", m.json);
-    let stale = get(&app, LOOKS, Some("ben"), &[]).await.json;
-    assert_eq!(stale["refreshing"], json!(true), "a changed answer is served kept, marked refreshing: {stale}");
-    let t = Instant::now();
-    let fresh = loop {
-        let j = get(&app, LOOKS, Some("ben"), &[]).await.json;
-        if j["refreshing"] == json!(false) {
-            break j;
-        }
-        assert!(t.elapsed() < Duration::from_secs(30), "never refreshed: {j}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let fresh = get(&app, LOOKS, Some("ben"), &[]).await.json;
+    assert_eq!(fresh["refreshing"], json!(false), "{fresh}");
     assert_eq!(computes(&me), n + 1, "exactly one working-out after the mark");
     assert!(names(&fresh, false).is_empty(), "the mark shows: {fresh}");
     assert_eq!(names(&fresh, true), ["a.jpg", "b.jpg"], "{fresh}");
@@ -137,7 +129,6 @@ async fn review_unshare_never_serves_the_old_answer() {
         assert!(t.elapsed() < Duration::from_secs(30), "shared pictures never showed for cy: {j}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    set_wait(&app.store.root, Duration::ZERO);
     ok(send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"cy": "remove"}}).to_string()).await);
     let j = get(&app, LOOKS, Some("cy"), &[]).await.json;
     eprintln!("REVIEW after unshare refreshing={} names={:?}", j["refreshing"], names(&j, true));
@@ -146,15 +137,14 @@ async fn review_unshare_never_serves_the_old_answer() {
 
 /// REVIEW r895 round 3 (stale-read race): a working-out that read Ben's library BEFORE his "Not
 /// duplicates" mark is held between its read and its keep; his request made AFTER the mark is
-/// never answered while it is held (only an answer from before the mark exists then), even past
-/// the server's own wait (500 ms), and gets an answer showing the mark once it is let go. The
+/// never answered while it is held (only an answer from before the mark exists then; the server
+/// used to give it after 500 ms), and gets an answer showing the mark once it is let go. The
 /// hold is a channel hook in the working-out, not a sleep: any answer given while it is held is
 /// from before the mark.
 #[tokio::test]
 async fn review_r3_an_answer_from_before_a_change_is_never_served_after_it() {
     let (app, th) = two("lk-cache-race").await;
     let root = app.store.root.clone();
-    set_wait(&root, Duration::from_millis(500));
     let first = get(&app, LOOKS, Some("ben"), &[]).await.json;
     assert_eq!(names(&first, false), ["a.jpg", "b.jpg"], "{first}");
     // A change that dates the kept answer (a star), then a request whose working-out is held.
