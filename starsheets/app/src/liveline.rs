@@ -28,11 +28,11 @@ mod tests {
 
     // Real replies from a test server (GET api/files/<id>/sharing for a sheet in the drive "Team b303s8c",
     // and GET api/drives as the Viewer), copied as they came.
-    const VIEWER: &str = r##"{"folder":false,"link":"none","link_since":null,"people":[{"colour":"#5F6368","name":"+8fc88d35","role":"owner","username":"+8fc88d35"}],"public":{"on":false},"you":"view"}"##;
-    const EDITOR: &str = r##"{"folder":false,"link":"none","link_since":null,"people":[{"colour":"#5F6368","name":"+8fc88d35","role":"owner","username":"+8fc88d35"}],"public":{"on":false},"you":"edit"}"##;
-    const MANAGER: &str = r##"{"folder":false,"link":"none","link_since":null,"people":[{"colour":"#5F6368","name":"+8fc88d35","role":"owner","username":"+8fc88d35"}],"public":{"on":false},"you":"owner"}"##;
+    const VIEWER: &str = r##"{"folder":false,"keep_location":false,"link":"none","link_since":null,"people":[{"colour":"#5F6368","name":"+8fc88d35","role":"owner","username":"+8fc88d35"}],"public":{"on":false},"you":"view"}"##;
+    const EDITOR: &str = r##"{"folder":false,"keep_location":false,"link":"none","link_since":null,"people":[{"colour":"#5F6368","name":"+8fc88d35","role":"owner","username":"+8fc88d35"}],"public":{"on":false},"you":"edit"}"##;
+    const MANAGER: &str = r##"{"folder":false,"keep_location":false,"link":"none","link_since":null,"people":[{"colour":"#5F6368","name":"+8fc88d35","role":"owner","username":"+8fc88d35"}],"public":{"on":false},"you":"owner"}"##;
     const DRIVES: &str = r##"{"drives":[{"changed":1796954622,"id":"8fc88d35","members":2,"name":"Team b303s8c","role":"viewer"}],"notices":[{"at":1796954622401,"by":"ada","drive":"8fc88d35","kind":"added","name":"Team b303s8c"}]}"##;
-    const OWN_FILE: &str = r##"{"folder":false,"link":"none","link_since":null,"people":[{"colour":"#5F6368","name":"Ada","role":"owner","username":"ada"}],"public":{"on":false},"you":"owner"}"##;
+    const OWN_FILE: &str = r##"{"folder":false,"keep_location":false,"link":"none","link_since":null,"people":[{"colour":"#5F6368","name":"Ada","role":"owner","username":"ada"}],"public":{"on":false},"you":"owner"}"##;
 
     fn j(s: &str) -> Value {
         serde_json::from_str(s).unwrap()
