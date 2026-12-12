@@ -13,7 +13,14 @@ use crate::tests::{cookie_of, owned, post, send};
 /// The hot routes this slice switched: Drive list, Photos list / counts / timeline (months),
 /// a Drive thumbnail.
 fn routes(file: &str) -> Vec<String> {
-    vec!["/api/files".into(), "/api/photos".into(), "/api/photos?counts=1".into(), "/api/photos?all=1".into(), format!("/api/files/{file}/thumb")]
+    vec![
+        "/api/files".into(),
+        "/api/photos".into(),
+        "/api/photos?counts=1".into(),
+        "/api/photos?all=1".into(),
+        "/api/photos?all=1&months=1&tz=0".into(),
+        format!("/api/files/{file}/thumb"),
+    ]
 }
 
 async fn account(app: &crate::Shared, ip: &str, boss: &str, name: &str) -> String {
@@ -120,7 +127,7 @@ async fn one_person_never_gets_anothers_files() {
         assert_eq!((ga.status, gb.status), (200, 200));
         assert!(names(&ga.json).contains("AnnSecretPlan") && !names(&ga.json).contains("BobSecretPlan"), "ann's list: {}", ga.json);
         assert!(names(&gb.json).contains("BobSecretPlan") && !names(&gb.json).contains("AnnSecretPlan"), "bob's list: {}", gb.json);
-        for route in ["/api/photos", "/api/photos?counts=1", "/api/photos?all=1"] {
+        for route in ["/api/photos", "/api/photos?counts=1", "/api/photos?all=1", "/api/photos?all=1&months=1&tz=0"] {
             let g = send(&app, &ip, "GET", route, &bob, &[], vec![]).await;
             assert!(!names(&g.json).contains("AnnSecretPlan") && !names(&g.json).contains(&a), "{route}: bob sees ann's: {}", g.json);
         }
