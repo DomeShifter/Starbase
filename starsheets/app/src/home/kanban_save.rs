@@ -89,6 +89,7 @@ impl Failure {
 
 /// Counts requests in a row that got no answer. Any answer from the server (even an error one)
 /// proves the connection is back, so "Offline" ends; only silence adds to it.
+#[allow(dead_code)] // stub commit only (tests first)
 pub(super) fn heard(retries: &mut u32, answered: bool) {
     let _ = answered; // stub
     *retries += 1;
