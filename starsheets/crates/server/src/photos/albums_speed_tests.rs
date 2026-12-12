@@ -104,7 +104,8 @@ fn add_new_matches_the_old_create_and_add() {
 fn seeded(n: usize) -> (Index, std::path::PathBuf) {
     let dir = tmp(&format!("albums-speed-{n}"));
     let path = dir.join("photos.db");
-    let idx = Index::open(&path).unwrap();
+    // Made by the real code, then closed: it holds the file in EXCLUSIVE mode while open.
+    drop(Index::open(&path).unwrap());
     let mut c = rusqlite::Connection::open(&path).unwrap();
     let tx = c.transaction().unwrap();
     {
@@ -121,7 +122,8 @@ fn seeded(n: usize) -> (Index, std::path::PathBuf) {
         }
     }
     tx.commit().unwrap();
-    (idx, dir)
+    drop(c);
+    (Index::open(&path).unwrap(), dir)
 }
 
 fn map_of(idx: &Index) -> HashMap<String, Row> {
