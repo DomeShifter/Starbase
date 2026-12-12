@@ -803,7 +803,7 @@ async fn lookalike_keep_leaves_rated_copies() {
     assert_eq!(r.status, 200, "{}", r.json);
     assert!(root.join("ann/B/g.jpg").exists() && root.join("ann/B/g.jpg.xmp").exists(), "the rated copy stays: {}", r.json);
     assert!(!root.join("ann/C/g.jpg").exists(), "the plain copy is binned: {}", r.json);
-    assert!(r.json["left_say"].as_str().unwrap().contains("has a rating"), "{}", r.json);
+    assert!(r.json["left_say"].as_str().unwrap().contains("Has a rating"), "{}", r.json);
 }
 
 /// A rated sidecar padded past the 256 KB read cap: it can't be read, so its copy must count as
