@@ -338,9 +338,10 @@ fn kittest_v3_s6b_keep_all_sends_no_bin_ids_hides_and_undo_shows() {
 /// The app's own inbox step for the Keep-all answers (what `PhotoMode::logic` does each frame).
 fn drain(h: &mut egui_kittest::Harness<'static, super::super::PhotoMode>) {
     let got = std::mem::take(&mut *h.state().library_inbox.lock().unwrap());
+    let now = h.ctx.input(|i| i.time);
     for g in got {
         if let super::super::Got::LookKeepAll(key, on, st, v) = g {
-            h.state_mut().dups.look.keep_all_done(&key, on, st, &v, 0.0);
+            h.state_mut().dups.look.keep_all_done(&key, on, st, &v, now);
         }
     }
     h.run_steps(3);
