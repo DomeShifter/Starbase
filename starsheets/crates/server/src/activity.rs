@@ -4,7 +4,8 @@
 //! Saves that follow each other from the same person within ten minutes count as one "edited".
 
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -28,6 +29,14 @@ fn read(store: &Store, file: &str) -> Vec<Value> {
 /// Notes that `who` did `kind` (created, edited, renamed, moved, shared, unshared, link,
 /// commented, restored, trashed) to `file`, with a short `detail` ("Trip", "ann (can edit)").
 pub fn note(store: &Store, file: &str, who: &str, kind: &str, detail: &str) {
+    note_with(store, file, who, kind, detail, &Store::write_file);
+}
+
+/// How a log is written.
+pub(crate) type Writer = dyn Fn(&Store, &Path, &[u8]) -> io::Result<()>;
+
+/// [`note`] with the writer given (a test makes it fail).
+pub(crate) fn note_with(store: &Store, file: &str, who: &str, kind: &str, detail: &str, write: &Writer) {
     let now = crate::store::now() as i64;
     let p = path(store, file);
     let _ = fs::create_dir_all(p.parent().unwrap_or(&p));
@@ -46,7 +55,9 @@ pub fn note(store: &Store, file: &str, who: &str, kind: &str, detail: &str) {
         all.drain(..all.len() - KEEP);
     }
     let text: String = all.iter().map(|e| format!("{e}\n")).collect();
-    let _ = fs::write(&p, text);
+    // Whole-file replace through the temp-file-and-rename helper: a crash leaves the old log or
+    // the new one, never a cut one. A failure is logged, and the old log stays (card 331 B14).
+    let _ = (&write, fs::write(&p, text));
 }
 
 /// [`note`] for many files at once (a batch job's chunk, card 189): the same entry each file
