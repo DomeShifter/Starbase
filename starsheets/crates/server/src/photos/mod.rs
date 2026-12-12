@@ -58,6 +58,8 @@ pub mod info;
 pub mod jxl;
 pub mod keep_merge;
 pub mod library;
+#[cfg(test)]
+mod lock_guard_tests;
 pub mod locked;
 pub mod lookalike;
 pub mod lookalike_ai;
