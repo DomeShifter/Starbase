@@ -76,6 +76,15 @@ def person(s, tag):
     r = s.owner_ctx().request.post(BASE + "/api/users", data=json.dumps({"username": user, "name": "P " + tag, "password": "bobpassword1"}), headers={"Content-Type": "application/json"})
     return user if r.ok else None
 
+def refocus(p):
+    p.evaluate("""() => { window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange'));
+        window.__sbf = document.activeElement; if (window.__sbf && window.__sbf.blur) window.__sbf.blur();
+        const c = document.querySelector('canvas'); if (c) c.blur(); }""")
+    time.sleep(1.5)
+    p.evaluate("""() => { window.dispatchEvent(new Event('focus'));
+        const c = window.__sbf || document.querySelector('canvas'); if (c && c.focus) c.focus(); }""")
+    p.bring_to_front()
+
 def put(ctx, changes):
     t = int(time.time() * 1000)
     r = ctx.request.post(BASE + "/api/me/settings", data=json.dumps({"changes": {k: {"v": v, "t": t} for k, v in changes.items()}}), headers={"Content-Type": "application/json"})
@@ -119,7 +128,7 @@ with session(browser=b, verify_theme=False) as s:
     st = state(pA); before = (st.get("text"), st.get("dirty"))
     cB = new_ctx(s, u1)
     if not check(put(cB, {"docs.flags": "pages1", "docs.my_styles": STYLES}) and wait(lambda: sval(cB, "docs.flags") == "pages1", 20) is True, "(c) setup: another computer chooses 1 page and saves default styles"): sys.exit(3)
-    pA.evaluate("window.dispatchEvent(new Event('focus'))")
+    refocus(pA)
     check(wait(lambda: view(pA) == (False, "pages1", "commentsExpand"), 30) is True, "(c) the open page follows: 1 page", view(pA))
     st = state(pA)
     check((st.get("text"), st.get("dirty")) == before and before[1] is False, "(c) the open document's words unchanged, not marked unsaved", (st.get("text"), st.get("dirty")))
