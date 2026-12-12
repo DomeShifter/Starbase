@@ -188,33 +188,47 @@ async fn quiet(app: &Shared, who: &str, q: &str) -> Got {
 
 /// Through the router, for each person and zone: every month's answer is exactly the full list's
 /// rows of that month (the old scan's answer), in order, stacks included; counts match. Returns
-/// how many month answers were compared.
+/// how many month answers were compared. Work after an edit (a bin job, reading) can move the
+/// stamp between requests: a round whose replies don't all carry the full list's stamp is asked again.
 async fn months_equal_the_scan(app: &Shared, why: &str) -> usize {
     let mut compared = 0;
     for who in ["ann", "bob", "ada"] {
         for (sort, desc) in [("taken", 1), ("name", 0)] {
-            let full = quiet(app, who, &format!("sort={sort}&desc={desc}")).await;
-            let rows = full.json["photos"].as_array().cloned().unwrap_or_default();
             for tz in [0, 3600, -3600] {
-                let (m, v) = months(app, who, tz).await;
-                assert_eq!(v["gen"], full.json["gen"], "{why} {who}: same stamp as the full list");
-                let month = |p: &Value| crate::photos::library::month_of(p["taken"].as_str(), p["modified"].as_i64().unwrap_or(0), tz);
-                let mut want: Vec<(String, u64)> = Vec::new();
-                for p in &rows {
-                    let k = month(p);
-                    match want.iter_mut().find(|(w, _)| *w == k) {
-                        Some(w) => w.1 += 1,
-                        None => want.push((k, 1)),
+                let t = Instant::now();
+                loop {
+                    let full = quiet(app, who, &format!("sort={sort}&desc={desc}")).await;
+                    let stamp = full.json["gen"].clone();
+                    let rows = full.json["photos"].as_array().cloned().unwrap_or_default();
+                    let (m, v) = months(app, who, tz).await;
+                    let month = |p: &Value| crate::photos::library::month_of(p["taken"].as_str(), p["modified"].as_i64().unwrap_or(0), tz);
+                    let mut answers = Vec::new();
+                    for k in m.iter().map(|x| x.0.clone()).chain([String::new(), "1999-01".to_string()]) {
+                        let g = get(app, &format!("/api/photos?all=1&month={k}&tz={tz}&sort={sort}&desc={desc}"), Some(who), &[]).await;
+                        assert_eq!(g.status, 200, "{}", g.json);
+                        answers.push((k, g.json));
                     }
-                }
-                want.sort_by(|a, b| a.0.is_empty().cmp(&b.0.is_empty()).then_with(|| b.0.cmp(&a.0)));
-                assert_eq!(m, want, "{why} {who} tz {tz}: month counts are the full list's");
-                for k in m.iter().map(|x| x.0.clone()).chain([String::new(), "1999-01".to_string()]) {
-                    let g = get(app, &format!("/api/photos?all=1&month={k}&tz={tz}&sort={sort}&desc={desc}"), Some(who), &[]).await;
-                    assert_eq!(g.status, 200, "{}", g.json);
-                    let scan: Vec<Value> = rows.iter().filter(|p| month(p) == k).cloned().collect();
-                    assert_eq!(g.json["photos"], Value::Array(scan), "{why} {who} tz {tz} {sort}/{desc}: month {k:?} is the scan's answer");
-                    compared += 1;
+                    if v["gen"] != stamp || answers.iter().any(|(_, g)| g["gen"] != stamp) {
+                        assert!(t.elapsed() < Duration::from_secs(60), "{why} {who}: the stamp never settled");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                    let mut want: Vec<(String, u64)> = Vec::new();
+                    for p in &rows {
+                        let k = month(p);
+                        match want.iter_mut().find(|(w, _)| *w == k) {
+                            Some(w) => w.1 += 1,
+                            None => want.push((k, 1)),
+                        }
+                    }
+                    want.sort_by(|a, b| a.0.is_empty().cmp(&b.0.is_empty()).then_with(|| b.0.cmp(&a.0)));
+                    assert_eq!(m, want, "{why} {who} tz {tz}: month counts are the full list's");
+                    for (k, g) in answers {
+                        let scan: Vec<Value> = rows.iter().filter(|p| month(p) == k).cloned().collect();
+                        assert_eq!(g["photos"], Value::Array(scan), "{why} {who} tz {tz} {sort}/{desc}: month {k:?} is the scan's answer");
+                        compared += 1;
+                    }
+                    break;
                 }
             }
         }
