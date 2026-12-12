@@ -177,10 +177,10 @@ pub fn overlap(a: [f32; 4], b: [f32; 4]) -> f32 {
 /// Boxes at least this alike ([`overlap`]) are the same face when a picture is looked at again.
 pub const SAME_BOX: f32 = 0.5;
 
-/// The most unnamed faces grouped in one pass (average linkage needs n² memory: 3,000 faces
-/// is 36 MB). With more, passes take turns ([`window`]): the newest first, then older ones, and
-/// a face outside a pass keeps its group (card 330: only the newest 3,000 were ever grouped, and
-/// older faces' groups were dissolved).
+/// The most faces clustered at once (average linkage needs n² memory: 3,000 faces is 36 MB).
+/// With more, [`group_labels`] clusters the newest first and the older ones in turns of this
+/// many, after each older face had the chance to join a group already made (card 330: only the
+/// newest 3,000 were ever grouped).
 pub const MAX_GROUP: usize = 3000;
 /// The most faces of one person compared with a new face.
 const PROTOTYPES: usize = 64;
@@ -1115,48 +1115,7 @@ pub struct Snapshot {
     /// Person → pictures someone confirmed them in: another face of such a picture is never put
     /// with, or offered, that person.
     pub person_pics: HashMap<i64, HashSet<String>>,
-    /// Loose face → the group it is in now (kept for faces outside this pass's [`window`]).
-    pub grp: HashMap<i64, i64>,
-    /// Where this pass's [`window`] starts: the oldest face of the previous pass (None: newest).
-    pub from: Option<i64>,
-    /// Loose face → the person it was put with automatically (kept unless clearly worse,
-    /// [`KEEP_MARGIN`]).
-    pub auto: HashMap<i64, i64>,
 }
-
-/// Setting (per model, `group_from:<model>`) holding [`Snapshot::from`] while a round of
-/// [`window`] passes is under way; removed once the oldest faces have had their turn.
-pub const GROUP_FROM: &str = "group_from";
-
-fn group_from_key(model: &str) -> String {
-    format!("{GROUP_FROM}:{model}")
-}
-
-/// Of the faces still without a group (`left`, indices into `s.loose`, newest first), the ones
-/// this pass clusters, and where the next pass starts (None when this pass reached the oldest
-/// face, or took every face). At most [`MAX_GROUP`]: newest first, then each pass the next older
-/// ones, the last pass ending at the oldest face. Faces already in a group are never in it, so
-/// a turn only ever adds groups (card 330 round 2: reclustering grouped faces reshuffled them).
-pub fn window(s: &Snapshot, left: &[usize]) -> (Vec<usize>, Option<i64>) {
-    if left.len() <= MAX_GROUP {
-        return (left.to_vec(), None);
-    }
-    // `loose` is newest first: start at the first face older than the previous window.
-    let start = match s.from {
-        None => 0,
-        Some(from) => left.iter().position(|&i| s.loose[i].0 < from).unwrap_or(left.len()),
-    };
-    if start + MAX_GROUP >= left.len() {
-        (left[left.len() - MAX_GROUP..].to_vec(), None)
-    } else {
-        (left[start..start + MAX_GROUP].to_vec(), Some(s.loose[left[start + MAX_GROUP - 1]].0))
-    }
-}
-
-/// How much better a person must be before a face matched automatically changes person, or
-/// how far below [`Thresholds::auto`] it may fall before it is let go: without it, a face near
-/// the line flips between passes (card 330 round 2).
-pub const KEEP_MARGIN: f32 = 0.03;
 
 /// The most automatically matched faces looked at again in one pass (newest first).
 pub const RECHECK: usize = 1000;
@@ -1165,29 +1124,22 @@ pub(super) fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<Strin
     let c = conn(ix);
     let allowed = |thumb: &str| active.is_none_or(|thumbs| thumbs.contains(thumb));
     let mut st = c.prepare(
-        "SELECT id, emb, score, px, hidden, thumb, grp, person FROM faces WHERE model = ?1 AND person IS NULL AND hidden IN (0, 2)
-         UNION ALL SELECT * FROM (SELECT id, emb, score, px, hidden, thumb, grp, person FROM faces
+        "SELECT id, emb, score, px, hidden, thumb FROM faces WHERE model = ?1 AND person IS NULL AND hidden IN (0, 2)
+         UNION ALL SELECT * FROM (SELECT id, emb, score, px, hidden, thumb FROM faces
            WHERE model = ?1 AND person IS NOT NULL AND auto = 1 AND hidden IN (0, 2) ORDER BY id DESC LIMIT ?2)
          ORDER BY id DESC",
     )?;
-    let (mut loose, mut weak, mut pic, mut grp, mut auto) = (Vec::new(), HashSet::new(), HashMap::new(), HashMap::new(), HashMap::new());
+    let (mut loose, mut weak, mut pic) = (Vec::new(), HashSet::new(), HashMap::new());
     for row in st.query_map(params![model, RECHECK as i64], |r| {
         let (score, px, hidden): (f32, f32, i64) = (r.get(2)?, r.get(3)?, r.get(4)?);
         Ok((
             r.get::<_, String>(5)?,
-            (r.get::<_, Option<i64>>(6)?, r.get::<_, Option<i64>>(7)?),
             hidden == 0 && !good(score, px),
             (r.get(0)?, blob_to_emb(&r.get::<_, Vec<u8>>(1)?), hidden == 0 && good(score, px)),
         ))
     })? {
-        let (thumb, (g, person), is_weak, entry) = row?;
+        let (thumb, is_weak, entry) = row?;
         if allowed(&thumb) {
-            if let Some(g) = g {
-                grp.insert(entry.0, g);
-            }
-            if let Some(p) = person {
-                auto.insert(entry.0, p);
-            }
             if is_weak {
                 weak.insert(entry.0);
             }
@@ -1215,8 +1167,7 @@ pub(super) fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<Strin
         let (f, p) = r?;
         not.entry(f).or_default().insert(p);
     }
-    let from = setting(ix, &group_from_key(model)).and_then(|v| v.parse().ok());
-    Ok(Snapshot { loose, people, not, weak, pic, person_pics, grp, from, auto })
+    Ok(Snapshot { loose, people, not, weak, pic, person_pics })
 }
 
 /// What a regroup decided for each loose face: (face, person it joins, person offered, group).
@@ -1227,7 +1178,6 @@ pub type PlanRow = (i64, Option<i64>, Option<i64>, Option<i64>);
 /// its best person (at [`Thresholds::auto`]) unless it is in a group of two or more that, on
 /// average, isn't like that person: then the group stays a new, unnamed group and the person is
 /// only offered. Pure (no index lock held).
-#[cfg(test)]
 pub fn plan(s: &Snapshot, t: Thresholds) -> Plan {
     plan_with(s, t, Tuning::default())
 }
@@ -1242,18 +1192,7 @@ pub struct Tuning {
 }
 
 /// [`plan`] with the measured changes of `tuning`.
-#[cfg(test)]
 pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
-    plan_full(s, t, tuning).0
-}
-
-/// [`plan_with`], and where the next pass's [`window`] starts (None: no turn under way).
-///
-/// Stable from pass to pass (card 330 round 2): a face put with a person automatically stays
-/// with them unless clearly worse ([`KEEP_MARGIN`]); a face in a group of two or more stays in
-/// it; only faces without a group join one (the most alike kept group) or are clustered (one
-/// [`window`] of them). Nothing already grouped is clustered again.
-pub fn plan_full(s: &Snapshot, t: Thresholds, tuning: Tuning) -> (Plan, Option<i64>) {
     let n = s.loose.len();
     let pic = |i: usize| s.pic.get(&s.loose[i].0).map(String::as_str);
     // People a face can't be: taken away from them, or already confirmed in the same picture.
@@ -1268,6 +1207,7 @@ pub fn plan_full(s: &Snapshot, t: Thresholds, tuning: Tuning) -> (Plan, Option<i
         .collect();
     let not = |i: usize| &nots[i];
     let mut best: Vec<Option<(i64, f32)>> = (0..n).map(|i| best_person(&s.loose[i].1, &s.people, not(i))).collect();
+    let (label_of, members) = group_labels(s, t.group_cut);
     // How like person `p` face `i` is (its best face of `p`; nothing when taken away from `p`).
     let like = |i: usize, p: i64| -> f32 {
         match s.people.get(&p) {
@@ -1275,83 +1215,13 @@ pub fn plan_full(s: &Snapshot, t: Thresholds, tuning: Tuning) -> (Plan, Option<i
             _ => 0.0,
         }
     };
-    // (1) A face put with person `p` automatically stays with `p` unless it falls clearly under
-    // the line, or another person is clearly more alike.
-    let mut held: Vec<Option<i64>> = vec![None; n];
-    for i in 0..n {
-        let Some(&p) = s.auto.get(&s.loose[i].0) else { continue };
-        let cur = like(i, p);
-        held[i] = match best[i] {
-            Some((q, sim)) if q != p && sim >= t.auto && sim >= cur + KEEP_MARGIN => Some(q),
-            _ if cur >= t.auto - KEEP_MARGIN => Some(p),
-            _ => None,
-        };
-        if let Some(h) = held[i] {
-            best[i] = Some((h, like(i, h)));
-        }
-    }
-    // (2) Groups kept from earlier passes: their faces stay in them (labels 0..).
-    let cand: Vec<usize> = (0..n).filter(|&i| s.loose[i].2 && held[i].is_none()).collect();
-    let mut by_grp: HashMap<i64, Vec<usize>> = HashMap::new();
-    for &i in &cand {
-        if let Some(&g) = s.grp.get(&s.loose[i].0) {
-            by_grp.entry(g).or_default().push(i);
-        }
-    }
-    by_grp.retain(|_, m| m.len() >= 2);
-    let mut gids: Vec<i64> = by_grp.keys().copied().collect();
-    gids.sort_unstable();
-    let mut label_of: Vec<Option<usize>> = vec![None; n];
-    let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
-    let mut kept: HashMap<usize, i64> = HashMap::new();
-    for (l, g) in gids.iter().enumerate() {
-        kept.insert(l, *g);
-        for &i in &by_grp[g] {
-            label_of[i] = Some(l);
-        }
-        members.insert(l, by_grp[g].clone());
-    }
-    // (3) Faces without a group join the kept group most alike on average, when within the cut.
-    let mut rest: Vec<usize> = cand.iter().copied().filter(|&i| label_of[i].is_none()).collect();
-    for (i, l) in attach(s, &rest, &members, t.group_cut) {
-        label_of[i] = Some(l);
-        members.entry(l).or_default().push(i);
-    }
-    rest.retain(|&i| label_of[i].is_none());
-    // (4) The faces still left are clustered, one window of them (labels from `base` on).
-    let (win, next) = window(s, &rest);
-    let embs: Vec<Vec<f32>> = win.iter().map(|&i| s.loose[i].1.clone()).collect();
-    let pics: Vec<Option<&str>> = win.iter().map(|&i| pic(i)).collect();
-    let labels = average_linkage_apart(&embs, &pics, t.group_cut);
-    let base = gids.len();
-    for (k, &i) in win.iter().enumerate() {
-        label_of[i] = Some(base + labels[k]);
-        members.entry(base + labels[k]).or_default().push(i);
-    }
-    // (5) A face kept with its person joins the group (or lone face) it is most like, after the
-    // grouping above, so it never changes what the others are grouped with: a new person's
-    // first face, matched while alone, is taken back once its own group is unlike the person.
-    let kept_faces: Vec<usize> = (0..n).filter(|&i| s.loose[i].2 && held[i].is_some()).collect();
-    // Not added to `members`: whether the group's own faces join a person never depends on them.
-    for (i, l) in attach(s, &kept_faces, &members, t.group_cut) {
-        label_of[i] = Some(l);
-    }
     let mut mean: HashMap<(usize, i64), f32> = HashMap::new();
     let mut joins: Vec<Option<i64>> = vec![None; n];
     for i in 0..n {
-        // A face kept with its person stays unless its group is clearly unlike them.
-        let (p, line) = match held[i] {
-            Some(p) => (p, t.auto - KEEP_MARGIN),
-            None => match best[i].filter(|(_, sim)| *sim >= t.auto) {
-                Some((p, _)) => (p, t.auto),
-                None => continue,
-            },
-        };
+        let Some((p, _)) = best[i].filter(|(_, sim)| *sim >= t.auto) else { continue };
         let ok = match label_of[i].and_then(|l| members.get(&l).map(|m| (l, m))) {
-            // A kept face is measured with the group it joined (it is not one of `m`).
-            Some((_, m)) if held[i].is_some() => (m.iter().map(|&j| like(j, p)).sum::<f32>() + like(i, p)) / (m.len() + 1) as f32 >= line,
             Some((l, m)) if m.len() >= 2 => {
-                *mean.entry((l, p)).or_insert_with(|| m.iter().map(|&j| like(j, p)).sum::<f32>() / m.len() as f32) >= line
+                *mean.entry((l, p)).or_insert_with(|| m.iter().map(|&j| like(j, p)).sum::<f32>() / m.len() as f32) >= t.auto
             }
             _ => true,
         };
@@ -1407,29 +1277,15 @@ pub fn plan_full(s: &Snapshot, t: Thresholds, tuning: Tuning) -> (Plan, Option<i
             }
         }
     }
-    // Groups of two or more: a kept group keeps its id; a new one is named by its smallest face
-    // id that no group already uses. Groups of one stay loose.
-    let mut taken: HashSet<i64> = s.grp.values().copied().collect();
-    let mut order: Vec<usize> = left.keys().copied().collect();
-    order.sort_unstable();
-    for l in order {
-        let ids = &left[&l];
-        if ids.len() < 2 {
-            continue;
-        }
-        let g = match kept.get(&l) {
-            Some(&g) => g,
-            None => {
-                let g = ids.iter().filter(|id| !taken.contains(id)).min().or_else(|| ids.iter().min()).copied().unwrap_or(0);
-                taken.insert(g);
-                g
+    for ids in left.values() {
+        if ids.len() >= 2 {
+            let g = *ids.iter().min().unwrap_or(&0);
+            for id in ids {
+                grp_of.insert(*id, g);
             }
-        };
-        for id in ids {
-            grp_of.insert(*id, g);
         }
     }
-    let plan = (0..n)
+    (0..n)
         .map(|i| {
             let id = s.loose[i].0;
             match joins[i] {
@@ -1441,14 +1297,48 @@ pub fn plan_full(s: &Snapshot, t: Thresholds, tuning: Tuning) -> (Plan, Option<i
                 }
             }
         })
-        .collect();
-    (plan, next)
+        .collect()
 }
 
-/// Faces without a group (`faces`, indices into `s.loose`) that join a group kept from earlier
-/// passes (`groups`: label → its faces): the one most alike on average (the rule average linkage
-/// uses), when within `cut` and no picture has a face in both. Each group is taken as it was at
-/// the start of the pass, so a face's turn doesn't change what the next face is compared with.
+/// Every groupable face's group label, and each label's faces (card 330). The newest
+/// [`MAX_GROUP`] are clustered at once (as before); then, a turn at a time, each older face joins
+/// the group made so far that it is most like on average ([`attach`]), and the older faces left
+/// are clustered, [`MAX_GROUP`] at a time. A pure function of the faces, with no state kept
+/// between passes: the same faces always give the same groups, so a pass with nothing new
+/// changes nothing (round 1 kept a turn between passes, and groups reshuffled every pass).
+fn group_labels(s: &Snapshot, cut: f32) -> (Vec<Option<usize>>, HashMap<usize, Vec<usize>>) {
+    let n = s.loose.len();
+    let pic = |i: usize| s.pic.get(&s.loose[i].0).map(String::as_str);
+    let mut label_of: Vec<Option<usize>> = vec![None; n];
+    let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut pending: Vec<usize> = (0..n).filter(|&i| s.loose[i].2).collect();
+    let mut base = 0;
+    while !pending.is_empty() {
+        if base > 0 {
+            let groups: HashMap<usize, Vec<usize>> = members.iter().filter(|(_, m)| m.len() >= 2).map(|(l, m)| (*l, m.clone())).collect();
+            for (i, l) in attach(s, &pending, &groups, cut) {
+                label_of[i] = Some(l);
+                members.entry(l).or_default().push(i);
+            }
+            pending.retain(|&i| label_of[i].is_none());
+        }
+        let win: Vec<usize> = pending.drain(..pending.len().min(MAX_GROUP)).collect();
+        let embs: Vec<Vec<f32>> = win.iter().map(|&i| s.loose[i].1.clone()).collect();
+        let pics: Vec<Option<&str>> = win.iter().map(|&i| pic(i)).collect();
+        let labels = average_linkage_apart(&embs, &pics, cut);
+        for (k, &i) in win.iter().enumerate() {
+            label_of[i] = Some(base + labels[k]);
+            members.entry(base + labels[k]).or_default().push(i);
+        }
+        base += labels.iter().max().map_or(0, |m| m + 1);
+    }
+    (label_of, members)
+}
+
+/// Faces without a group (`faces`, indices into `s.loose`) that join a group already made
+/// (`groups`: label → its faces): the one most alike on average (the rule average linkage uses),
+/// when within `cut` and no picture has a face in both. Each group is taken as it was before
+/// this turn, so a face's turn doesn't change what the next face is compared with.
 fn attach(s: &Snapshot, faces: &[usize], groups: &HashMap<usize, Vec<usize>>, cut: f32) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     if groups.is_empty() || faces.is_empty() {
@@ -1619,14 +1509,7 @@ pub fn regroup_unfinished(ix: &Index) -> bool {
     setting(ix, REGROUP_UNFINISHED).is_some()
 }
 
-/// Is a round of [`window`] passes under way for `model`? Then the face worker runs the next
-/// pass, until the oldest faces have had their turn (each pass starts older, so it ends).
-pub fn regroup_more(ix: &Index, model: &str) -> bool {
-    setting(ix, &group_from_key(model)).is_some()
-}
-
-/// Groups the loose faces of `model` again (holding `lock` only to read and to write): one
-/// [`window`] of them; with more than [`MAX_GROUP`], [`regroup_more`] says another pass is due.
+/// Groups all loose faces of `model` again (holding `lock` only to read and to write).
 pub fn regroup(lock: &std::sync::Mutex<Index>, model: &str) -> rusqlite::Result<usize> {
     regroup_in(lock, model, None)
 }
@@ -1636,14 +1519,7 @@ pub fn regroup_in(lock: &std::sync::Mutex<Index>, model: &str, active: Option<&H
         let ix = lock.lock().unwrap_or_else(|e| e.into_inner());
         snapshot_in(&ix, model, active)?
     };
-    let (p, next) = plan_full(&snap, thresholds(model), Tuning::default());
+    let p = plan(&snap, thresholds(model));
     apply(lock, &p)?;
-    let ix = lock.lock().unwrap_or_else(|e| e.into_inner());
-    match next {
-        Some(next) => set_setting(&ix, &group_from_key(model), &next.to_string())?,
-        None => {
-            conn(&ix).execute("DELETE FROM settings WHERE k = ?1", [group_from_key(model)])?;
-        }
-    }
     Ok(p.len())
 }

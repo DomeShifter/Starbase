@@ -443,13 +443,8 @@ impl Photos {
         super::low_priority();
         let model = self.face_model().to_string();
         let mut engine: Option<Box<dyn Engine>> = None;
-        // A regroup cut short by a crash or stop is finished first (faces::REGROUP_UNFINISHED),
-        // and a round of grouping passes over more than faces::MAX_GROUP faces goes on (card 330).
-        let pending = {
-            let ix = self.db_lock().lock().unwrap_or_else(|e| e.into_inner());
-            faces::regroup_unfinished(&ix) || faces::regroup_more(&ix, &model)
-        };
-        if pending {
+        // A regroup cut short by a crash or stop is finished first (faces::REGROUP_UNFINISHED).
+        if faces::regroup_unfinished(&self.db_lock().lock().unwrap_or_else(|e| e.into_inner())) {
             self.ml.dirty.store(true, Ordering::Relaxed);
         }
         loop {
@@ -473,20 +468,12 @@ impl Photos {
             }
             let active = self.active_face_libraries(&model);
             if self.ml.dirty.swap(false, Ordering::Relaxed) {
-                // More faces without a group than one pass clusters: the next pass takes the
-                // older ones (card 330). Only after a pass that worked, and only for the models
-                // just grouped: a failed pass or another model's turn never loops.
-                let more = |m: &str| faces::regroup_more(&self.db_lock().lock().unwrap_or_else(|e| e.into_inner()), m);
-                let mut again = false;
                 if let Some(active) = &active {
                     for (model, thumbs) in active {
-                        again |= faces::regroup_in(self.db_lock(), model, Some(thumbs)).is_ok() && more(model);
+                        let _ = faces::regroup_in(self.db_lock(), model, Some(thumbs));
                     }
                 } else {
-                    again = faces::regroup(self.db_lock(), &model).is_ok() && more(&model);
-                }
-                if again {
-                    self.ml.dirty.store(true, Ordering::Relaxed);
+                    let _ = faces::regroup(self.db_lock(), &model);
                 }
             }
             if engine.is_none() {
@@ -574,16 +561,9 @@ impl Photos {
                 self.ml.bg.finished(super::progress::Kind::Faces);
                 changed.insert(scoped_model);
             }
-            let mut again = false;
             for model in changed {
                 let thumbs = active.as_ref().and_then(|active| active.get(&model));
-                again |= faces::regroup_in(self.db_lock(), &model, thumbs).is_ok()
-                    && faces::regroup_more(&self.db_lock().lock().unwrap_or_else(|e| e.into_inner()), &model);
-            }
-            // A turn under way goes on with the next batch's pass; once nothing is waiting, the
-            // worker finishes it (card 330: no second pass after every batch).
-            if again && self.queued() == (0, 0) {
-                self.ml.dirty.store(true, Ordering::Relaxed);
+                let _ = faces::regroup_in(self.db_lock(), &model, thumbs);
             }
         }
     }

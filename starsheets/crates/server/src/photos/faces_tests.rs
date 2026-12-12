@@ -857,11 +857,9 @@ fn faces_window_old_faces_get_grouped() {
         faces::keep(&ix, "old-b", "auraface", &[found(on_axis(0, 1, 64))]).unwrap();
     }
     add_strangers(&lock, faces::MAX_GROUP + 1, 64);
-    // 3,003 groupable faces: one pass takes 3,000, so the two oldest wait; within two passes
-    // every face has had its turn and the two alike old faces are a group.
-    for _ in 0..(faces::MAX_GROUP + 3).div_ceil(faces::MAX_GROUP) {
-        faces::regroup(&lock, "auraface").unwrap();
-    }
+    // 3,003 groupable faces: 3,000 are clustered at once; the two oldest get their turn in the
+    // same pass, and the two alike old faces are a group.
+    faces::regroup(&lock, "auraface").unwrap();
     let (a, b) = (face_of(&lock, "old-a"), face_of(&lock, "old-b"));
     assert!(a.grp.is_some() && a.grp == b.grp, "old faces past the window never grouped: {a:?} {b:?}");
 }
@@ -1059,58 +1057,6 @@ fn faces_stable_grouping_across_passes() {
     assert!(all_rows(&lock) == before, "a settled grouping changed");
     let grouped = all_rows(&lock).iter().filter(|r| r.1.is_none() && r.3.is_some()).count();
     eprintln!("STABLE settled at pass {settled:?}, {grouped} faces grouped");
-}
-
-#[test]
-fn faces_auto_match_keeps_its_person_unless_clearly_worse() {
-    // Card 330 round 2: a face matched automatically stays with its person while within
-    // KEEP_MARGIN under the auto line, and moves only to a person clearly more alike.
-    let t = thresholds("auraface");
-    let unit = |cos: f32, axis: usize| -> Vec<f32> {
-        let mut v = vec![0f32; 8];
-        v[axis] = cos;
-        v[7] = (1.0 - cos * cos).sqrt();
-        v
-    };
-    let mut e1 = vec![0f32; 8];
-    e1[0] = 1.0;
-    let mut e2 = vec![0f32; 8];
-    e2[1] = 1.0;
-    let people = HashMap::from([(1, vec![e1]), (2, vec![e2])]);
-    let snap = |emb: Vec<f32>, auto: Option<i64>| Snapshot {
-        loose: vec![(10, emb, true)],
-        people: people.clone(),
-        auto: auto.map(|p| HashMap::from([(10, p)])).unwrap_or_default(),
-        ..Snapshot::default()
-    };
-    let join = |s: &Snapshot| plan(s, t)[0].1;
-    let just_under = unit(t.auto - faces::KEEP_MARGIN / 2.0, 0);
-    assert_eq!(join(&snap(just_under.clone(), Some(1))), Some(1), "kept just under the line");
-    assert_eq!(join(&snap(just_under, None)), None, "a new face needs the line itself");
-    assert_eq!(join(&snap(unit(t.auto - 2.0 * faces::KEEP_MARGIN, 0), Some(1))), None, "let go well under the line");
-    // Alike to both: person 2 only a little more alike than person 1 → stays with 1.
-    let mut both = [0f32; 8];
-    both[0] = 0.70;
-    both[1] = 0.71;
-    let n = both.iter().map(|x| x * x).sum::<f32>().sqrt();
-    let both: Vec<f32> = both.iter().map(|x| x / n).collect();
-    assert_eq!(join(&snap(both, Some(1))), Some(1), "no flip for a small difference");
-}
-
-#[test]
-fn faces_turn_key_is_per_model_and_ends() {
-    // Card 330 round 2: the turn under way is kept per model and ends at the oldest face, so a
-    // key of another model, or a finished round, never makes the worker loop.
-    let lock = index();
-    add_strangers(&lock, faces::MAX_GROUP + 5, 64);
-    faces::regroup(&lock, "auraface").unwrap();
-    {
-        let ix = lock.lock().unwrap();
-        assert!(faces::regroup_more(&ix, "auraface"), "a turn is under way");
-        assert!(!faces::regroup_more(&ix, "sface"), "another model's turn is not this one's");
-    }
-    faces::regroup(&lock, "auraface").unwrap();
-    assert!(!faces::regroup_more(&lock.lock().unwrap(), "auraface"), "the round ended at the oldest face");
 }
 
 /// Measures grouping passes on a COPY of a real index (counts only, never names): set
