@@ -542,7 +542,7 @@ fn s6b_reset_only_here_and_the_stamp_cover_spelling() {
     assert_ne!(stamp_with(Some(&l), false), before, "the apps read spelling again after Reset");
     assert_eq!(read_with(&l, false, SPELL_KEY, Some("{}")), Some(None), "Reset: the default");
     l.undo_reset("ann", &undo, 11).unwrap();
-    assert_eq!(spell_parts(read_with(&l, false, SPELL_KEY, None).flatten().as_deref()).0, false, "Undo puts it back");
+    assert!(!spell_parts(read_with(&l, false, SPELL_KEY, None).flatten().as_deref()).0, "Undo puts it back");
     // "Only on this computer" keeps the colour scheme only: spelling still follows.
     scheme::sign_in(Some("ann"));
     scheme::store(&scheme::here_key("ann"), "dark");
