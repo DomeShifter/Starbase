@@ -698,6 +698,10 @@ struct Flags {
     name_version: bool,
     /// How many pages sit side by side in Print layout (View › Pages side by side).
     pages: Pages,
+    /// The View switches as `sync` last left them: a change is a difference from THIS, not from
+    /// the frame's start (`sync` runs twice a frame; the first frame's defaults and the account's
+    /// follow must not be sent back as a choice, card 142 slice 7b).
+    seen: (bool, Pages, Comments),
     /// How comments show (View › Comments options).
     comments: Comments,
     /// Read from storage yet.
@@ -847,6 +851,11 @@ pub(crate) fn initial_compact(shared: Option<bool>, old: Option<&str>) -> bool {
 impl Flags {
     /// Fills in the stored settings the first time; afterwards writes them back when they change.
     fn sync(&mut self, before: Flags) {
+        self.sync_inner(before);
+        self.seen = self.view();
+    }
+
+    fn sync_inner(&mut self, before: Flags) {
         // Card 142 slice 5b: compact mode follows the account once it is known (one for all
         // apps); a change made this frame is kept and sent below.
         if self.loaded
@@ -858,7 +867,7 @@ impl Flags {
         // Card 142 slice 7b: so do the details bar, pages side by side and comments (view only:
         // the document is never touched); a change made this frame is kept and sent below.
         if self.loaded
-            && self.view() == before.view()
+            && self.view() == self.seen
             && let Some(word) = starbase_design::settings_view::read(FLAGS_KEY)
         {
             self.take_words(word.as_deref());
@@ -879,7 +888,7 @@ impl Flags {
             if self.compact != before.compact {
                 starbase_design::browser::save_compact(COMPACT_APP, self.compact);
             }
-            if self.view() != before.view() {
+            if self.view() != self.seen {
                 let comments = (self.comments != Comments::Expanded).then_some(self.comments.word());
                 let pages = (self.pages != Pages::Auto).then_some(self.pages.word());
                 let v =
@@ -3175,5 +3184,29 @@ mod shared_menu_tests {
         for id in ["stardocs.bin", "stardocs.settings"] {
             assert!(super::is_own(id), "{id} is not handled by Docs");
         }
+    }
+}
+
+#[cfg(test)]
+mod s7b_flags_tests {
+    use super::*;
+
+    /// The first frames (sync runs twice a frame, the second time with the frame's start as
+    /// `before`) must not send the defaults back as the person's choice: it would beat the
+    /// account's switches on a computer with nothing stored (found by the browser check).
+    #[test]
+    fn s7b_first_frames_never_write_the_default_view_switches() {
+        let mut f = Flags::default();
+        for _ in 0..3 {
+            let before = f;
+            f.sync(before);
+            f.sync(before);
+        }
+        assert!(f.loaded);
+        assert_eq!(store::get(FLAGS_KEY), None, "nothing written by Docs itself");
+        let before = f;
+        f.pages = Pages::Two;
+        f.sync(before);
+        assert_eq!(store::get(FLAGS_KEY).as_deref(), Some("words,pages2"), "a real change is written");
     }
 }
