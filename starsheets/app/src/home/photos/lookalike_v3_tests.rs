@@ -99,7 +99,7 @@ fn kittest_v3_scene_c_ticking_c_greys_a_with_the_hover() {
     assert_eq!(chosen, ids(&[C]), "C was a default Keep: named in chosen");
     // egui shows a tooltip only after `tooltip_delay` with a still pointer; the harness clock
     // moves by step_dt per step, so drop the delay instead of guessing a step count.
-    h.ctx.style_mut(|s| {
+    h.ctx.all_styles_mut(|s| {
         s.interaction.tooltip_delay = 0.0;
         s.interaction.show_tooltips_only_when_still = false;
     });
