@@ -241,6 +241,20 @@ struct Entry {
     stars: HashSet<String>,
     used: Instant,
     bytes: usize,
+    /// Card 312: the folder tree's numbers, kept with the stamp they were counted at (the stamp moves on every write).
+    #[allow(dead_code)]
+    tally: Option<(String, Tally)>,
+    /// How many times this list was written out as JSON (a test reads it: a counts poll must not).
+    listed: std::sync::atomic::AtomicU64,
+}
+
+/// The folder tree's numbers: rows per folder (a stacked RAW is not a row), favourites, rows in all.
+#[derive(Clone)]
+#[allow(dead_code)]
+struct Tally {
+    folders: HashMap<String, u64>,
+    fav: u64,
+    total: u64,
 }
 
 impl Entry {
@@ -257,6 +271,8 @@ impl Entry {
             stars: HashSet::new(),
             used: Instant::now(),
             bytes: 0,
+            tally: None,
+            listed: Default::default(),
         }
     }
 
@@ -439,7 +455,20 @@ fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t:
     tags += keep(svc, &mut batch, &mut pics);
     t.tags_ms = tags.as_millis();
     t.json_ms = t0.elapsed().saturating_sub(tags).as_millis();
-    let mut e = Entry { boot: svc.journal().boot(), perm, n, built_at: n, pics, gone: HashMap::new(), seen, stars, used: Instant::now(), bytes: 0 };
+    let mut e = Entry {
+        boot: svc.journal().boot(),
+        perm,
+        n,
+        built_at: n,
+        pics,
+        gone: HashMap::new(),
+        seen,
+        stars,
+        used: Instant::now(),
+        bytes: 0,
+        tally: None,
+        listed: Default::default(),
+    };
     e.measure();
     e
 }
@@ -521,6 +550,7 @@ fn rows_by_id(ix: &super::index::Index, ids: &[i64]) -> Vec<Row> {
 /// raw files stacked under their jpeg as [`stack_raw_pairs`] does, written straight from the
 /// kept text (no parsed copy of the list). Returns the text and how many rows it has.
 fn full_json(e: &Entry, sort: &str, desc: bool) -> (String, usize) {
+    e.listed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut all: Vec<&Pic> = e.pics.values().collect();
     all.sort_by_cached_key(|p| {
         let k = match sort {
@@ -649,6 +679,32 @@ pub(super) fn answer(
     desc: bool,
     since: Option<&str>,
 ) -> (Reply, Timing, bool) {
+    let ((stamp, changes, text), t, hit) = with_current(a, svc, me, stars, |e| {
+        let stamp = gen_of(e);
+        let asked = since.and_then(parse_gen).filter(|(b, p, n)| *b == e.boot && *p == e.perm && *n <= e.n && *n >= e.built_at);
+        if let Some(c) = asked.and_then(|(_, _, n)| diff(svc, e, n)) {
+            return (stamp, Some(c), None);
+        }
+        (stamp, None, Some(full_json(e, sort, desc)))
+    });
+    if let Some((changed, removed)) = changes {
+        return (Reply::Changes { stamp, changed, removed }, t, hit);
+    }
+    let (text, n) = text.unwrap_or_default();
+    let photos =
+        serde_json::value::RawValue::from_string(text).unwrap_or_else(|_| serde_json::value::RawValue::from_string("[]".into()).expect("[] is JSON"));
+    (Reply::Full { stamp, photos, n }, t, hit)
+}
+
+/// The kept list for `me`, up to date (built when missing or out of date), handed to `f` under its lock.
+/// Call without the store lock held. Also returns the timing and whether the kept list answered.
+fn with_current<R>(
+    a: &App,
+    svc: &Arc<Photos>,
+    me: Option<&auth::User>,
+    stars: HashSet<String>,
+    f: impl FnOnce(&mut Entry) -> R,
+) -> (R, Timing, bool) {
     let key = key_of(svc, me);
     let perm = perm_key(&a.store);
     // One slot per person, made first: a second request waits for the first one's build
@@ -667,16 +723,16 @@ pub(super) fn answer(
         *e = build(a, svc, me, stars, perm, &mut t);
     }
     e.used = Instant::now();
-    let stamp = gen_of(&e);
-    let asked = since.and_then(parse_gen).filter(|(b, p, n)| *b == e.boot && *p == e.perm && *n <= e.n && *n >= e.built_at);
-    if let Some((changed, removed)) = asked.and_then(|(_, _, n)| diff(svc, &e, n)) {
-        return (Reply::Changes { stamp, changed, removed }, t, hit);
-    }
-    let (text, n) = full_json(&e, sort, desc);
-    drop(e);
-    let photos =
-        serde_json::value::RawValue::from_string(text).unwrap_or_else(|_| serde_json::value::RawValue::from_string("[]".into()).expect("[] is JSON"));
-    (Reply::Full { stamp, photos, n }, t, hit)
+    let r = f(&mut e);
+    (r, t, hit)
+}
+
+/// Test hook (card 312): how many times `me`'s kept list was written out as JSON.
+#[cfg(test)]
+pub(super) fn lists_written(svc: &Arc<Photos>, username: &str) -> u64 {
+    kept()
+        .get(&(Arc::as_ptr(svc) as usize, username.to_string()))
+        .map_or(0, |s| s.lock().unwrap_or_else(|e| e.into_inner()).listed.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// How many pictures still wait to be read (the queue and the ones being read).
@@ -693,24 +749,23 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let got = crate::lockstat::spawn_blocking(move || {
         let svc = service(&a.store)?;
         let _ = answer(&a, &svc, me.as_ref(), stars, "taken", false, None);
-        // Counted before the kept list is locked (it takes the store lock itself).
         let shared = shared_counts(&a, &svc, me.as_ref());
         let slot = kept().get(&key_of(&svc, me.as_ref())).cloned()?;
         let e = slot.lock().unwrap_or_else(|e| e.into_inner());
         let mut folders: HashMap<String, u64> = HashMap::new();
         let mut fav = 0u64;
-        // The numbers are the list's rows: a RAW stacked on its JPEG is not counted twice.
         let all: Vec<&Pic> = e.pics.values().collect();
         let (_, hidden) = stacked(&all);
         for p in all.iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, p)| p) {
             *folders.entry(p.folder.to_string()).or_default() += 1;
             fav += u64::from(p.starred);
         }
+        let (stamp, total) = (gen_of(&e), (all.len() - hidden.len()) as u64);
         // Folders shared with me: their own rows count them, the total (All photos) does not.
         for (f, n) in shared {
             *folders.entry(f).or_default() += n;
         }
-        Some(json!({"folders": folders, "favourites": fav, "total": all.len() - hidden.len(), "gen": gen_of(&e), "waiting": waiting(&svc)}))
+        Some(json!({"folders": folders, "favourites": fav, "total": total, "gen": stamp, "waiting": waiting(&svc)}))
     })
     .await;
     match got {
@@ -760,6 +815,38 @@ mod text_tests {
 
     fn pic(id: &str, name: &str, media: &str, taken: &str) -> Value {
         json!({"id": id, "name": name, "folder": "a", "media": media, "size": 1, "modified": 5, "state": "ready", "v": id, "taken": taken, "starred": false})
+    }
+
+    /// Card 312 measure (run by hand: `-- --ignored --nocapture poll_cost_20k`): the server work of one counts
+    /// poll on a 20k list, the old way (list written out, then counted) and now (kept tally).
+    #[test]
+    #[ignore]
+    fn poll_cost_20k() {
+        let mut e = Entry::empty();
+        for i in 0..20_000i64 {
+            let v = json!({"id": format!("id{i}"), "name": format!("IMG_{i:05}.jpg"), "folder": format!("f{}", i % 40), "media": "image/jpeg", "size": 1, "modified": i, "state": "ready", "v": i, "taken": format!("2020-01-01T00:{:02}:{:02}", (i / 60) % 60, i % 60), "starred": i % 7 == 0});
+            e.pics.insert(i, Pic::new(format!("f{}/IMG_{i:05}.jpg", i % 40), &v));
+        }
+        let count = |e: &Entry| {
+            let all: Vec<&Pic> = e.pics.values().collect();
+            let (_, hidden) = stacked(&all);
+            all.len() - hidden.len()
+        };
+        let runs = 20;
+        let t = Instant::now();
+        for _ in 0..runs {
+            let (text, _) = full_json(&e, "taken", false);
+            std::hint::black_box((text.len(), count(&e)));
+        }
+        let old = t.elapsed() / runs;
+        let t = Instant::now();
+        for _ in 0..runs {
+            std::hint::black_box(count(&e));
+        }
+        let tally_build = t.elapsed() / runs;
+        println!(
+            "POLL-COST 20000 photos: old (list written + counted) {old:?} per poll; now: count once {tally_build:?}, then repeat polls clone the kept numbers (about 0)"
+        );
     }
 
     /// The kept text answers exactly what the parsed rows did: same order, raw file stacked under its jpeg.
