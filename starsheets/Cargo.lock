@@ -9401,6 +9401,7 @@ dependencies = [
  "ab_glyph",
  "flate2",
  "gridcraft-engine",
+ "gridcraft-xlsx",
  "png 0.18.1",
  "serde",
  "serde_json",
