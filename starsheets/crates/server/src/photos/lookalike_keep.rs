@@ -170,7 +170,7 @@ pub fn keep_lock(user: &str) -> std::sync::Arc<Mutex<()>> {
 /// The `others` that may go and the ones dropped, or a 409 that bins nothing.
 pub type Verified = Result<(Vec<String>, Vec<Value>), Response<Body>>;
 
-pub const CHANGED: &str = "This group changed; it was looked at again.";
+pub const CHANGED: &str = "This group changed. Reload to see it again. Nothing was binned.";
 
 /// A Keep with no stamp that is not an Exact-copies group (card 319 2b-a2): a page from before
 /// the stamp; it bins nothing and reloads.
@@ -204,7 +204,7 @@ pub fn verify_keep(user: &str, v: &Value, now: &dyn Fn(&str) -> Option<(u64, i64
             Ok(()) => ok.push(id.to_string()),
             Err(rule::Left::Moment) => skipped.push(json!({"id": id, "why": super::lookalike_route::MOMENT_STAYS})),
             Err(rule::Left::Stay | rule::Left::KeptByPage) => {
-                skipped.push(json!({"id": id, "why": f.why.clone().unwrap_or_else(|| "Left: kept by the page's choice".into())}))
+                skipped.push(json!({"id": id, "why": f.why.clone().unwrap_or_else(|| "You chose Keep".into())}))
             }
         }
     }

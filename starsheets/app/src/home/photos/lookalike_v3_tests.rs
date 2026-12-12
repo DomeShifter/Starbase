@@ -7,10 +7,10 @@ use super::header_tests::{counts, page, reply};
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value as Json, json};
 
-const A: &str = "701649ace2b33c52";
-const B: [&str; 2] = ["489230a41723f9d5", "9bb372045fe9958e"];
-const C: &str = "c0";
-const D: [&str; 3] = ["534a8c15db4b8f5e", "c76fe15b71a0f90f", "6e2df35e95e65202"];
+pub(super) const A: &str = "701649ace2b33c52";
+pub(super) const B: [&str; 2] = ["489230a41723f9d5", "9bb372045fe9958e"];
+pub(super) const C: &str = "c0";
+pub(super) const D: [&str; 3] = ["534a8c15db4b8f5e", "c76fe15b71a0f90f", "6e2df35e95e65202"];
 
 /// The server's v3 part (lookalike_route.rs); the version number is in the name (A/B 1, C/D 2).
 fn v3(p: &mut Json, default: &str, reason: &str) {
@@ -19,7 +19,7 @@ fn v3(p: &mut Json, default: &str, reason: &str) {
 }
 
 /// Design v3 scene A (default): A keep, B bin, C keep, D bin = Keep 2 + Bin 5 = 7 files.
-fn scene(g: &mut Json) {
+pub(super) fn scene(g: &mut Json) {
     let mut c = g["photos"][0].clone();
     c["id"] = C.into();
     c["name"] = "c.jpg".into();
@@ -352,7 +352,7 @@ fn drain(h: &mut egui_kittest::Harness<'static, super::super::PhotoMode>) {
 #[test]
 fn kittest_v3_s6b_refused_keep_all_shows_the_group_again() {
     for (st, v, text) in [
-        (409, json!({"error": "This group changed.", "reload": true}), "These photos changed. Reload to see them."),
+        (409, json!({"error": "This group changed.", "reload": true}), "This group changed. Reload to see it again. Nothing was binned."),
         (500, json!({"error": "server error"}), "Couldn't mark this group as reviewed. Nothing changed."),
     ] {
         let rec = std::rc::Rc::new(Rec::default());

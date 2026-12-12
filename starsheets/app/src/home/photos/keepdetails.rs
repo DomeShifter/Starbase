@@ -228,6 +228,12 @@ pub fn short(folder: &str) -> String {
 pub const SAME_TEXT: &str = "Same date, place and camera on every copy.";
 
 pub fn summary(p: &Preview) -> Vec<String> {
+    summary_v(p, &|_| None)
+}
+
+/// [`summary`] with the page's versions: `version` gives a copy's version number (0-based) when
+/// the page has versions (card 319 S7a: "Date and camera: version 1 only.").
+pub fn summary_v(p: &Preview, version: &dyn Fn(&str) -> Option<i64>) -> Vec<String> {
     if !p.writable {
         let why = p.reason.clone().unwrap_or_else(|| "the best copy is in a view-only folder".into());
         return vec![format!("Can't add details: {why}. Keeping still works.")];
@@ -269,7 +275,7 @@ pub fn summary(p: &Preview) -> Vec<String> {
         }
     }
     if lines.is_empty() {
-        lines.push(coverage(p).unwrap_or_else(|| SAME_TEXT.into()));
+        lines.push(coverage_v(p, version).unwrap_or_else(|| SAME_TEXT.into()));
     }
     lines
 }
@@ -278,7 +284,34 @@ pub fn summary(p: &Preview) -> Vec<String> {
 /// camera. None when every copy has all three and they agree (only then may the page say "Same ...
 /// on every copy"); otherwise a short plain line: "Date and camera: on 1 of 4 copies only. Place:
 /// not recorded in any file."
+#[cfg(test)]
 pub fn coverage(p: &Preview) -> Option<String> {
+    coverage_v(p, &|_| None)
+}
+
+/// "version 1 only" / "versions 1 and 3 only": which versions hold a value, when the page has
+/// versions and every holder is in one; else `None` (the count wording is used).
+fn versions_only(holders: &[&Copy], all: &[Copy], version: &dyn Fn(&str) -> Option<i64>) -> Option<String> {
+    let of = |c: &Copy| version(&c.id);
+    let mut have: Vec<i64> = holders.iter().map(|c| of(c)).collect::<Option<_>>()?;
+    let mut every: Vec<i64> = all.iter().map(of).collect::<Option<_>>()?;
+    have.sort_unstable();
+    have.dedup();
+    every.sort_unstable();
+    every.dedup();
+    if have.len() >= every.len() {
+        return None; // every version has it: only some copies lack it, say the counts
+    }
+    let n: Vec<String> = have.iter().map(|v| (v + 1).to_string()).collect();
+    Some(match n.as_slice() {
+        [one] => format!("version {one} only"),
+        [rest @ .., last] => format!("versions {} and {last} only", rest.join(", ")),
+        [] => return None,
+    })
+}
+
+/// [`coverage`] worded in versions when `version` knows the copies' versions.
+pub fn coverage_v(p: &Preview, version: &dyn Fn(&str) -> Option<i64>) -> Option<String> {
     let all = if p.all.is_empty() { &p.copies } else { &p.all };
     let n = all.len() + p.unread;
     let mut groups: Vec<(String, Vec<&str>)> = Vec::new();
@@ -288,7 +321,16 @@ pub fn coverage(p: &Preview) -> Option<String> {
             "not recorded in any file".to_string()
         } else if vals.len() < n {
             let k = vals.len();
-            if k == 1 { format!("on 1 of {n} copies only") } else { format!("on {k} of {n} copies only") }
+            let holders: Vec<&Copy> = all.iter().filter(|c| value(f, &c.d).is_some()).collect();
+            if p.unread == 0
+                && let Some(v) = versions_only(&holders, all, version)
+            {
+                v
+            } else if k == 1 {
+                format!("on 1 of {n} copies only")
+            } else {
+                format!("on {k} of {n} copies only")
+            }
         } else if vals.iter().any(|v| *v != vals[0]) {
             "differs between copies".to_string()
         } else {
