@@ -1291,9 +1291,7 @@ pub fn plan_full(s: &Snapshot, t: Thresholds, tuning: Tuning) -> (Plan, Option<i
         }
     }
     // (2) Groups kept from earlier passes: their faces stay in them (labels 0..).
-    // Faces put with a person automatically are grouped too (never kept in a group): a group of
-    // new faces unlike that person takes such a face back (a new person's first face).
-    let cand: Vec<usize> = (0..n).filter(|&i| s.loose[i].2).collect();
+    let cand: Vec<usize> = (0..n).filter(|&i| s.loose[i].2 && held[i].is_none()).collect();
     let mut by_grp: HashMap<i64, Vec<usize>> = HashMap::new();
     for &i in &cand {
         if let Some(&g) = s.grp.get(&s.loose[i].0) {
@@ -1329,6 +1327,14 @@ pub fn plan_full(s: &Snapshot, t: Thresholds, tuning: Tuning) -> (Plan, Option<i
     for (k, &i) in win.iter().enumerate() {
         label_of[i] = Some(base + labels[k]);
         members.entry(base + labels[k]).or_default().push(i);
+    }
+    // (5) A face kept with its person joins the group (or lone face) it is most like, after the
+    // grouping above, so it never changes what the others are grouped with: a new person's
+    // first face, matched while alone, is taken back once its own group is unlike the person.
+    let kept_faces: Vec<usize> = (0..n).filter(|&i| s.loose[i].2 && held[i].is_some()).collect();
+    for (i, l) in attach(s, &kept_faces, &members, t.group_cut) {
+        label_of[i] = Some(l);
+        members.entry(l).or_default().push(i);
     }
     let mut mean: HashMap<(usize, i64), f32> = HashMap::new();
     let mut joins: Vec<Option<i64>> = vec![None; n];
