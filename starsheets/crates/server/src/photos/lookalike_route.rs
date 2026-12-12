@@ -340,6 +340,16 @@ struct V3Ctx<'a> {
     moment: &'a dyn Fn(usize) -> bool,
     unchecked: &'a [bool],
     facts: &'a [ColFact],
+    recv: &'a [Recv],
+}
+
+/// Review r906 L1/M1: a column's receiver (its first file that is mine AND I may edit, the same
+/// `lookalike_arrive::receiver` Keep uses): its id, its row, and its folder shared with others.
+#[derive(Clone, Debug, Default)]
+struct Recv {
+    id: Option<String>,
+    row: Option<usize>,
+    place_private: bool,
 }
 
 /// The route's per-column facts: id, whose, can bin, reason, crop, moment, why it stays.
@@ -377,6 +387,12 @@ fn v3_of(c: &V3Ctx) -> bc::V3All {
             .enumerate()
             .map(|(k, &u)| {
                 let rows = &c.units[u].rows;
+                let rv = &c.recv[k];
+                let of = |r: &Row| rule::Details {
+                    date: r.meta.taken.is_some(),
+                    place: r.meta.lat.is_some() && r.meta.lon.is_some(),
+                    camera: r.meta.make.is_some() || r.meta.model.is_some(),
+                };
                 // `can_bin`: the first file is mine and I may bin it (the route's own check).
                 let (theirs, can_bin) = (&c.facts[k].1, c.facts[k].2);
                 let compared = n < 2 || edges.iter().any(|e| e.0 == k || e.1 == k);
@@ -402,6 +418,10 @@ fn v3_of(c: &V3Ctx) -> bc::V3All {
                         place: rows.iter().any(|r| r.meta.lat.is_some() && r.meta.lon.is_some()),
                         camera: rows.iter().any(|r| r.meta.make.is_some() || r.meta.model.is_some()),
                     },
+                    // L2: what the receiver file itself has (Keep reads exactly that file).
+                    mine: rv.row.is_some(),
+                    has: rv.row.and_then(|i| rows.get(i)).map(of).unwrap_or_default(),
+                    place_private: rv.place_private,
                 }
             })
             .collect();
@@ -418,12 +438,12 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     let offset = super::routes::page_of(q);
     let me2 = me.clone();
     // The whole library (card 218): the open folder no longer limits it.
-    let Some((lib, albums)) = blocking(app, move |a| {
+    let Some((lib, albums, acc)) = blocking(app, move |a| {
         super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me2.as_ref());
         let who = me2.as_ref().map(|u| u.username.clone()).unwrap_or_default();
         let albums: HashSet<String> = super::albums::load_for(a, &who).iter().flat_map(super::albums::files_of).collect();
-        (super::routes::library(a, &acc), albums)
+        (super::routes::library(a, &acc), albums, acc)
     })
     .await
     else {
@@ -637,7 +657,17 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         let mut guards = Vec::with_capacity(us.len());
         let mut facts = Vec::with_capacity(us.len());
         let mut unchecked = Vec::with_capacity(us.len());
+        let mut recv = Vec::with_capacity(us.len());
         for &u in &us {
+            // Review r906 L1: the column's receiver, over the files the page shows (ColSnap.files order).
+            let shown: Vec<(usize, &Row)> = units[u].rows.iter().enumerate().filter(|(_, f)| ids.contains_key(&f.path)).collect();
+            let at = starbase_design::lookalike_arrive::receiver(
+                shown.iter().map(|(_, f)| (super::dups_keep::theirs(&who, &f.path).is_none(), bin.contains(&ids[&f.path]))),
+            );
+            recv.push(match at.map(|k| shown[k]) {
+                Some((row, f)) => Recv { id: Some(ids[&f.path].clone()), row: Some(row), place_private: acc.folder_people(&f.folder) > 0 },
+                None => Recv::default(),
+            });
             let r = &units[u].rows[0];
             let id = ids[&r.path].clone();
             // Only my own copies are binned: my own space (data review 7 Dec + 4).
@@ -686,6 +716,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             moment: &moment,
             unchecked: &unchecked,
             facts: &facts,
+            recv: &recv,
         });
         let (mut free, mut bin_n, mut keep_n, mut stay_n, mut files_n) = (0u64, 0usize, 0usize, 0usize, 0usize);
         let (mut copies_n, mut moments_n) = (0usize, 0usize);
@@ -825,6 +856,8 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 "default_reason": bc::why_id(o.why), "hard": hard, "moves_to": moves_to, "mine": v3.cols[k].mine,
                 "arriving": arriving.iter().map(|(f, from)| json!({"field": f, "from": from})).collect::<Vec<_>>(),
                 "has": {"date": has.date, "place": has.place, "camera": has.camera},
+                "gives": {"date": v3.cols[k].details.date, "place": v3.cols[k].details.place, "camera": v3.cols[k].details.camera},
+                "receiver": recv[k].id, "place_private": recv[k].place_private, "moment": v3.cols[k].moment,
             });
             snap_cols.push(super::lookalike_keep::ColSnap {
                 id: id.clone(),
@@ -837,6 +870,10 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 moves_to,
                 arriving,
                 has,
+                gives: v3.cols[k].details,
+                receiver: recv[k].id.clone(),
+                place_private: recv[k].place_private,
+                moment: v3.cols[k].moment,
             });
             pics.push(j);
         }

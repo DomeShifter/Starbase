@@ -11,7 +11,8 @@ use starbase_design::lookalike_rule::{Bucket, Details, Hard, Why};
 use starbase_design::lookalike_versions::Pair;
 
 fn col(key: &str, pos: usize, hard: Option<Hard>) -> V3In {
-    V3In { key: key.into(), pos, moment: false, alone: false, hard, details: Details::default() }
+    let mine = !matches!(hard, Some(Hard::NotMine | Hard::Shared));
+    V3In { key: key.into(), pos, moment: false, alone: false, hard, details: Details::default(), mine, has: Details::default(), place_private: false }
 }
 
 /// S2 data review (must): another person's copy ranked first never becomes the version best
@@ -46,6 +47,10 @@ fn the_stamp_covers_the_v3_defaults() {
         moves_to: None,
         arriving: vec![],
         has: Details::default(),
+        gives: Details::default(),
+        receiver: Some("d".into()),
+        place_private: false,
+        moment: false,
     };
     let g = |v3: Vec<ColSnap>| GroupSnap { key: "k".into(), best: "a".into(), versions: vec![], files: vec![], v3, marks: vec![] };
     assert_ne!(stamp("u", &g(vec![c("bin", "lesser")])), stamp("u", &g(vec![c("keep", "moves:date")])));
@@ -61,11 +66,16 @@ fn the_stamp_covers_the_v3_defaults() {
     assert_ne!(with(&|x| x.moves_to = Some("c".into())), base, "moves_to");
     assert_ne!(with(&|x| x.arriving = vec![("date", "e".into())]), base, "arriving");
     assert_ne!(with(&|x| x.has.date = true), base, "has");
+    // Review r906 L3: the receiver, its folder's sharing, what it gives and the moment flag.
+    assert_ne!(with(&|x| x.receiver = None), base, "receiver");
+    assert_ne!(with(&|x| x.place_private = true), base, "place_private");
+    assert_ne!(with(&|x| x.gives.place = true), base, "gives");
+    assert_ne!(with(&|x| x.moment = true), base, "moment");
     assert_ne!(with(&|x| x.arriving = vec![("place", "e".into())]), with(&|x| x.arriving = vec![("date", "e".into())]), "which field");
 }
 
 fn with_details(key: &str, pos: usize, date: bool, place: bool, camera: bool) -> V3In {
-    V3In { details: Details { date, place, camera }, ..col(key, pos, None) }
+    V3In { details: Details { date, place, camera }, has: Details { date, place, camera }, ..col(key, pos, None) }
 }
 
 /// S5b rule 4 (James 2026-12-11 21:21) table: a lesser copy whose date/place/camera the kept copy

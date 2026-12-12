@@ -128,6 +128,9 @@ pub enum Why {
     Moves(Details),
     /// A lesser copy that adds nothing: binned by default.
     Lesser,
+    /// A lesser copy whose place can't move to the kept copy, in a folder shared with others
+    /// (review r906 M1, lead decision 2026-12-12): kept by default, so its place is not lost.
+    PlaceStays,
 }
 
 /// What `default_bucket` needs to know about one column.

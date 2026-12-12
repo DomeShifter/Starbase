@@ -2,6 +2,15 @@
 //! server's answer and the app's ticks work it out with the same code. Rule 4 (James 2026-12-11
 //! 21:21) bins a lesser copy whose date, place or camera the kept copy lacks; those details
 //! move onto the copy kept instead, and the page shows them arriving ("from <name>").
+//!
+//! Review r906 (M1, M2, L1, L2): Keep (`keep_moves::run`) decides with these same functions, so
+//! the page's default, its `arriving` list and what Keep moves cannot differ:
+//! - a column receives on its *receiver*, its first file that is mine (own space AND may edit,
+//!   [`receiver`]); `has` is that file's own details, never another row of the stack;
+//! - a place never moves onto a receiver whose folder is shared with others (the PLACE_SHARED
+//!   privacy guard): the copy holding it stays ([`stays`]), by default too (lead decision
+//!   2026-12-12: binning it would lose the place);
+//! - a moment photo (a different picture) never gives and never receives (rule 8).
 
 use crate::lookalike_rule::Details;
 
@@ -42,10 +51,25 @@ pub struct Col {
     pub version: usize,
     /// The column index of its version's best copy.
     pub version_best: usize,
-    /// It may receive details: in the caller's own space (not another person's, not shared).
+    /// It may receive details: it has a receiver (see [`receiver`]).
     pub mine: bool,
-    /// What it has recorded.
+    /// What it gives when binned: recorded on any of its files.
     pub details: Details,
+    /// What its receiver file itself has recorded (what it lacks when kept).
+    pub has: Details,
+    /// Its receiver's folder is shared with other people: a place never moves onto it.
+    pub place_private: bool,
+    /// A photo taken a moment apart: a different picture, it moves nothing (rule 8).
+    pub moment: bool,
+}
+
+/// The reason a copy stays by default because of the place privacy guard.
+pub const PLACE_PRIVATE: &str = "its place can't move to a shared folder";
+
+/// The one definition of `mine` for a file (review r906 L1): in my own space AND I may edit it.
+/// A column's receiver is its first such file, in the column's file order.
+pub fn receiver(files: impl IntoIterator<Item = (bool, bool)>) -> Option<usize> {
+    files.into_iter().position(|(own, may_edit)| own && may_edit)
 }
 
 /// One detail arriving on a kept column, and the binned column it comes from.
@@ -60,24 +84,56 @@ pub struct Arrival {
 /// group's highest-ranked kept column of mine. None: nothing of mine is kept (rule 7 refuses).
 pub fn target(cols: &[Col], c: usize, bin: &[bool]) -> Option<usize> {
     // A column missing from `bin` counts as binned: never a target the page did not tick as kept.
-    let kept = |k: usize| cols[k].mine && !bin.get(k).copied().unwrap_or(true);
-    let col = cols.get(c)?;
+    // A moment column is never a target, and never has one (it moves nothing).
+    let kept = |k: usize| cols[k].mine && !cols[k].moment && !bin.get(k).copied().unwrap_or(true);
+    let col = cols.get(c).filter(|c| !c.moment)?;
     if col.version_best < cols.len() && kept(col.version_best) {
         return Some(col.version_best);
     }
     (0..cols.len()).find(|&k| cols[k].version == col.version && kept(k)).or_else(|| (0..cols.len()).find(|&k| kept(k)))
 }
 
+/// The privacy guard (M1): binned column `c` stays because it has a place, and its target's
+/// receiver has none and is in a folder shared with others. It then gives nothing at all.
+pub fn stays(cols: &[Col], c: usize, bin: &[bool]) -> bool {
+    let Some(col) = cols.get(c) else { return false };
+    if col.moment || !bin.get(c).copied().unwrap_or(false) || !col.details.place {
+        return false;
+    }
+    target(cols, c, bin).is_some_and(|t| cols[t].place_private && !cols[t].has.place)
+}
+
+/// The page's default ticks with the privacy guard applied: every column that would stay is
+/// unticked (kept), again until none would (unticking one can change another's target). Returns
+/// the columns it unticked; `bin` is left as the ticks Keep will get.
+pub fn settle(cols: &[Col], bin: &mut [bool]) -> Vec<usize> {
+    let mut kept = Vec::new();
+    loop {
+        let now: Vec<usize> = (0..cols.len()).filter(|&c| stays(cols, c, bin)).collect();
+        if now.is_empty() {
+            return kept;
+        }
+        for c in now {
+            bin[c] = false;
+            kept.push(c);
+        }
+    }
+}
+
 /// For every column, the details that would arrive on it from the binned columns (rule 8: only
-/// what it has not recorded, each from the highest-ranked binned column that has it), in field
-/// order. A binned column receives nothing.
+/// what its receiver has not recorded, each from the highest-ranked binned column that has it),
+/// in field order. A binned column receives nothing; a moment column and one that [`stays`]
+/// give nothing.
 pub fn arriving(cols: &[Col], bin: &[bool]) -> Vec<Vec<Arrival>> {
     let mut out: Vec<Vec<Arrival>> = vec![Vec::new(); cols.len()];
     // Best-ranked binned column first, so the first that has a field gives it.
     for c in (0..cols.len()).filter(|&c| bin.get(c).copied().unwrap_or(false)) {
+        if stays(cols, c, bin) {
+            continue;
+        }
         let Some(t) = target(cols, c, bin) else { continue };
         for f in Field::ALL {
-            if f.of(cols[c].details) && !f.of(cols[t].details) && !out[t].iter().any(|a| a.field == f) {
+            if f.of(cols[c].details) && !f.of(cols[t].has) && !out[t].iter().any(|a| a.field == f) {
                 out[t].push(Arrival { field: f, from: c });
             }
         }
@@ -113,7 +169,7 @@ mod tests {
         Details { date, place, camera }
     }
     fn col(version: usize, version_best: usize, mine: bool, details: Details) -> Col {
-        Col { version, version_best, mine, details }
+        Col { version, version_best, mine, details, has: details, ..Col::default() }
     }
 
     /// Rule 8 target order: version best if kept and mine; else the version's first kept of
@@ -154,5 +210,53 @@ mod tests {
         assert_eq!(arr[1], vec![Arrival { field: Field::Place, from: 2 }, Arrival { field: Field::Camera, from: 0 }]);
         assert_eq!(moves_from(&arr, 0), (d(false, false, true), Some(1)));
         assert_eq!(moves_from(&arr, 1), (Details::default(), None), "a kept column moves nothing");
+    }
+
+    /// Review r906 M1: a place never moves onto a receiver in a shared folder; the copy holding
+    /// it stays and gives nothing (not even its date); with it kept by default (settle), the next
+    /// binned copy gives the date, and `arriving` names it.
+    #[test]
+    fn lookalike_arrive_a_place_stays_out_of_a_shared_folder() {
+        let shared = Col { place_private: true, ..col(0, 0, true, d(false, false, false)) };
+        let cols = [shared, col(0, 0, true, d(true, true, false)), col(0, 0, true, d(true, false, true))];
+        let mut bin = vec![false, true, true];
+        assert!(stays(&cols, 1, &bin) && !stays(&cols, 2, &bin));
+        let arr = arriving(&cols, &bin);
+        assert_eq!(arr[0], vec![Arrival { field: Field::Date, from: 2 }, Arrival { field: Field::Camera, from: 2 }], "{arr:?}");
+        assert_eq!(settle(&cols, &mut bin), vec![1]);
+        assert_eq!(bin, vec![false, false, true]);
+        assert_eq!(arriving(&cols, &bin), arr, "the same arrivals with the place copy kept");
+        // Not shared, or the receiver has a place already: it moves as usual.
+        let open = [col(0, 0, true, d(false, false, false)), cols[1]];
+        assert!(!stays(&open, 1, &[false, true]));
+        let placed = [Col { place_private: true, ..col(0, 0, true, d(false, true, false)) }, cols[1]];
+        assert!(!stays(&placed, 1, &[false, true]));
+        assert_eq!(arriving(&placed, &[false, true])[0], vec![Arrival { field: Field::Date, from: 1 }]);
+    }
+
+    /// Review r906 M2: a moment column gives nothing and is never a target, even ranked first.
+    #[test]
+    fn lookalike_arrive_a_moment_photo_moves_nothing() {
+        let moment = Col { moment: true, ..col(0, 0, true, d(true, true, true)) };
+        let cols = [moment, col(1, 1, true, d(false, false, false)), col(1, 1, true, d(true, false, false))];
+        // The moment photo ticked: nothing arrives anywhere.
+        assert!(arriving(&cols, &[true, false, false]).iter().all(Vec::is_empty));
+        assert_eq!(target(&cols, 0, &[true, false, false]), None);
+        // Its whole version binned: the moment photo (ranked first, kept) is not a target.
+        assert_eq!(target(&cols, 2, &[false, true, true]), None);
+        assert!(arriving(&cols, &[false, true, true]).iter().all(Vec::is_empty));
+        assert_eq!(target(&cols, 2, &[false, false, true]), Some(1));
+    }
+
+    /// Review r906 L1 + L2: the receiver is the first file that is mine AND editable; `has` is
+    /// that file's own details, so a stack whose other row has a date still receives one.
+    #[test]
+    fn lookalike_arrive_receiver_and_its_own_details() {
+        assert_eq!(receiver([(true, false), (false, true), (true, true), (true, true)]), Some(2));
+        assert_eq!(receiver([(true, false), (false, true)]), None, "view-only own, or another person's editable");
+        // Column 0's stack has a date on another row (details), not on its receiver (has).
+        let stack = Col { has: d(false, false, false), ..col(0, 0, true, d(true, false, false)) };
+        let arr = arriving(&[stack, col(0, 0, true, d(true, false, false))], &[false, true]);
+        assert_eq!(arr[0], vec![Arrival { field: Field::Date, from: 1 }]);
     }
 }

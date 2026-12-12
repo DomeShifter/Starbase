@@ -693,7 +693,14 @@ pub struct V3In {
     /// A Starbase edit, or a pair still waiting: its own version (kept).
     pub alone: bool,
     pub hard: Option<rule::Hard>,
+    /// What any of its files has recorded (what it gives when binned).
     pub details: rule::Details,
+    /// Review r906 L1: it has a receiver (`lookalike_arrive::receiver`: a file that is mine AND
+    /// I may edit); L2: what that file itself has recorded.
+    pub mine: bool,
+    pub has: rule::Details,
+    /// Review r906 M1: the receiver's folder is shared with other people.
+    pub place_private: bool,
 }
 
 /// One column's v3 answer: its version (index, in order of the versions' bests), the version
@@ -730,11 +737,19 @@ pub fn v3_answer(cols: &[V3In], edges: &[(usize, usize, lv::Pair)]) -> V3All {
         .map(|(c, o)| arrive::Col {
             version: o.version,
             version_best: o.best,
-            mine: !matches!(c.hard, Some(rule::Hard::NotMine | rule::Hard::Shared)),
+            mine: c.mine,
             details: c.details,
+            has: c.has,
+            place_private: c.place_private,
+            moment: c.moment,
         })
         .collect();
-    let bin: Vec<bool> = out.iter().map(|o| o.bucket == rule::Bucket::Bin).collect();
+    let mut bin: Vec<bool> = out.iter().map(|o| o.bucket == rule::Bucket::Bin).collect();
+    // Review r906 M1: a copy whose place can't reach a kept copy in a shared folder is kept by
+    // default (the same `stays` Keep uses, so Keep would leave it anyway).
+    for k in arrive::settle(&acols, &mut bin) {
+        (out[k].bucket, out[k].why) = (rule::Bucket::Keep, rule::Why::PlaceStays);
+    }
     let arriving = arrive::arriving(&acols, &bin);
     for (k, o) in out.iter_mut().enumerate() {
         if o.bucket != rule::Bucket::Bin {
@@ -787,7 +802,8 @@ pub fn hard_id(h: rule::Hard) -> &'static str {
     }
 }
 
-/// The answer's words for a default reason: "best", "lesser", "moment", "hard", or "moves:" and
+/// The answer's words for a default reason: "best", "lesser", "moment", "hard", "place_private"
+/// (kept: its place can't move to a shared folder, `lookalike_arrive::PLACE_PRIVATE`), or "moves:" and
 /// the fields that move from it to the kept copy ("moves:date+place"; the answer's `moves_to`
 /// names that copy).
 pub fn why_id(w: rule::Why) -> String {
@@ -796,6 +812,7 @@ pub fn why_id(w: rule::Why) -> String {
         rule::Why::Moment => "moment".into(),
         rule::Why::Best => "best".into(),
         rule::Why::Lesser => "lesser".into(),
+        rule::Why::PlaceStays => "place_private".into(),
         rule::Why::Moves(d) => {
             let f: Vec<&str> = [(d.date, "date"), (d.place, "place"), (d.camera, "camera")].iter().filter(|x| x.0).map(|x| x.1).collect();
             format!("moves:{}", f.join("+"))
