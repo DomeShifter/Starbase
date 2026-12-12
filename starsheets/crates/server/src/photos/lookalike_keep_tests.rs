@@ -4,7 +4,17 @@ use super::lookalike_keep::{FileSnap, GroupSnap, remember, stamp, verify_keep};
 use serde_json::json;
 
 fn f(id: &str, bucket: &'static str, moment: bool) -> FileSnap {
-    FileSnap { id: id.into(), path: format!("u/{id}.jpg"), size: 10, mtime_ns: 5, bucket, moment, check: None, why: Some(format!("why {id}")) }
+    FileSnap {
+        id: id.into(),
+        path: format!("u/{id}.jpg"),
+        size: 10,
+        mtime_ns: 5,
+        side: None,
+        bucket,
+        moment,
+        check: None,
+        why: Some(format!("why {id}")),
+    }
 }
 
 #[test]

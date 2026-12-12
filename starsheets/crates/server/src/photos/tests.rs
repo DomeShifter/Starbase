@@ -652,6 +652,8 @@ mod keep_merge_tests;
 mod library_tests;
 #[path = "locked_tests.rs"]
 mod locked_tests;
+#[path = "lookalike_keep_moves_tests.rs"]
+mod lookalike_keep_moves_tests;
 #[path = "lookalike_keep_v3_tests.rs"]
 mod lookalike_keep_v3_tests;
 #[path = "lookalike_route_tests.rs"]

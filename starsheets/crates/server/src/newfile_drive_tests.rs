@@ -111,6 +111,10 @@ async fn a_kept_view_takes_in_new_drive_files_like_a_fresh_build() {
         assert!(names.contains(&n), "{n} is an account: {names:?}");
     }
     let root = app.store.root.clone();
+    // The settings-file stamp is held here: the new files' index.json write would otherwise
+    // rebuild every view at the next 1 s stat round, which a slow full-suite run reaches before
+    // the check below (mounts::hold_files_stamp). This test is about the new-id path only.
+    crate::mounts::hold_files_stamp(&app.store, true);
     let gen0 = access_gen(&root);
     let warm: Vec<u64> = users.iter().map(|u| Access::cached(&app.store, true, Some(u), false).build_no).collect();
     let made = [new_in(&app, &ip, &boss, "sheet", &drive, "drive-k1").await, new_in(&app, &ip, &bob, "doc", &drive, "drive-k2").await];
@@ -127,5 +131,6 @@ async fn a_kept_view_takes_in_new_drive_files_like_a_fresh_build() {
         }
         assert!(kept.same_files(&fresh), "{name}: the kept view differs from a fresh build");
     }
+    crate::mounts::hold_files_stamp(&app.store, false);
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
