@@ -4220,6 +4220,16 @@ mod tests {
         assert_eq!(get(String::new()).await.status / 100, 4, "signed out refused");
         assert_eq!(post(&app, &ip, "/api/me/settings", "", json!({"changes": {"compact": {"v": true}}})).await.status / 100, 4);
         assert_eq!(post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"bank": {"v": "x"}}})).await.status, 400);
+        // Sheets' formats: only a real locale and number style (card 142 7a review: 4 crashed typing).
+        for (k, ok, bad) in [("locale", 11, 12), ("separators", 3, 4)] {
+            let r = post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"sheets.formats": {"v": {k: ok}}}})).await;
+            assert_eq!(r.status, 200, "{k} {ok}: {:?}", r.json);
+            for b in [bad, 63, 1 << 40] {
+                let r = post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"sheets.formats": {"v": {k: b}}}})).await;
+                assert_eq!(r.status, 400, "{k} {b} refused");
+            }
+            assert_eq!(get(ann.clone()).await.json["settings"]["sheets.formats"]["v"][k], ok, "{k}: the stored value kept");
+        }
         assert_eq!(post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"scheme": {"v": "purple"}}})).await.status, 400);
         assert_eq!(post(&app, &ip, "/api/me/settings", &ann, json!({"scheme": "dark"})).await.status, 400, "no changes object");
         let big = json!({"changes": {"author_name": {"v": "x".repeat(9000)}}});

@@ -101,7 +101,9 @@ impl Prefs {
         Prefs::default()
     }
 
-    /// Stored words back to a choice (anything unreadable = the defaults, as before).
+    /// Stored words back to a choice (anything unreadable = the defaults, as before). A locale or
+    /// number style past the lists (an old or hand-edited value) is the default one, never the
+    /// last entry: the account's value may come from anywhere (card 142 slice 7a review).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn from_json(t: &str) -> Prefs {
         serde_json::from_str(t).unwrap_or_default()
@@ -124,8 +126,8 @@ impl Prefs {
 
     /// Hands the locale to GridCraft's input reader and number display.
     pub fn apply(&self, app: &mut SheetApp) {
-        let (_, day_first, ..) = LOCALES[self.locale.min(LOCALES.len() - 1)];
-        let (_, decimal, group) = SEPARATORS[self.separators.min(SEPARATORS.len() - 1)];
+        let (_, day_first, ..) = LOCALES.get(self.locale).copied().unwrap_or(LOCALES[0]);
+        let (_, decimal, group) = SEPARATORS.get(self.separators).copied().unwrap_or(SEPARATORS[0]);
         // Through the sync crate, which remembers it: live editing sends it with each change.
         starsheets_sync::InputLocale {
             day_first,
@@ -503,8 +505,12 @@ mod tests {
     use gridcraft_engine::core::date::DateSystem;
     use gridcraft_engine::core::parse::{parse_input, set_input_locale};
 
+    /// GridCraft's input locale is one for the whole program: tests that set it take turns.
+    static INPUT_LOCALE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_day_first_locale_reads_dates_day_first() {
+        let _turn = INPUT_LOCALE.lock().unwrap_or_else(|e| e.into_inner());
         set_input_locale(true, Some("dd/mm/yyyy"), Some("hh:mm:ss"), Some("dd/mm/yyyy hh:mm:ss"), None);
         let p = parse_input("05/08/1930", DateSystem::default());
         // 5 August 1930 is serial 11175 (8 May would be 11086).
@@ -569,5 +575,74 @@ mod tests {
         f.applied = Some(de.clone());
         assert!(f.next(words(&de), true).is_none(), "nothing new: nothing applied again");
         assert!(f.next(Some(None), true) == Some(Prefs::default()), "Reset reaches the next sheet");
+    }
+
+    /// Card 142 slice 7a review: the server keeps only indexes the app offers.
+    #[test]
+    fn s7a_the_server_limits_are_the_apps_lists() {
+        use starbase_design::settings::{FORMATS_LOCALES, FORMATS_SEPARATORS};
+        assert_eq!(super::LOCALES.len() as u64, FORMATS_LOCALES);
+        assert_eq!(super::SEPARATORS.len() as u64, FORMATS_SEPARATORS);
+        assert_eq!(super::LOCALE_SEPARATORS.len(), super::LOCALES.len());
+    }
+
+    /// Card 142 slice 7a review: a stored locale or number style past the lists (old or
+    /// hand-edited) reads as the default, never the last entry.
+    #[test]
+    fn s7a_an_unknown_stored_index_is_the_default() {
+        use super::Prefs;
+        for (k, n) in [("locale", 12), ("locale", 63), ("separators", 4), ("separators", 63), ("separators", 1 << 40)] {
+            let p = Prefs::from_json(&serde_json::json!({"locale": 0, "date": "dd/mm/yyyy", "time": "hh:mm:ss", "number": "", k: n}).to_string());
+            assert_eq!((p.locale, p.separators), (0, 0), "{k} {n}");
+        }
+        let p = Prefs::from_json(r#"{"locale":11,"date":"d","time":"t","number":"","separators":3}"#);
+        assert_eq!((p.locale, p.separators), (11, 3), "the last real entries are kept");
+    }
+
+    /// Card 142 slice 7a review: every locale and number style Settings offers, and unknown
+    /// stored values, can be chosen and then typed into in a sheet ("1'234.56" crashed typing).
+    #[test]
+    fn s7a_every_format_choice_can_be_typed_into() {
+        use super::{LOCALES, Prefs, SEPARATORS};
+        use egui::vec2;
+        use egui_kittest::Harness;
+        use gridcraft_engine::Session;
+        use gridcraft_engine::core::CellRef;
+        use gridcraft_ui_egui::{Services, SheetApp};
+        let mut stored: Vec<(usize, usize)> = (0..LOCALES.len()).flat_map(|l| (0..SEPARATORS.len()).map(move |s| (l, s))).collect();
+        stored.extend([(12, 0), (63, 0), (0, 4), (0, 63)]);
+        let _turn = INPUT_LOCALE.lock().unwrap_or_else(|e| e.into_inner());
+        for (l, s) in stored {
+            let p = Prefs::from_json(
+                &serde_json::json!({"locale": l, "date": "dd/mm/yyyy", "time": "hh:mm:ss", "number": "", "separators": s}).to_string(),
+            );
+            let mut session = Session::new();
+            session.new_workbook();
+            session.execute("selection.set", serde_json::json!({"cell": "A1"})).unwrap();
+            let mut app = SheetApp::new(session, Services::default());
+            p.apply(&mut app);
+            let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_accessibility_check(false).build_ui_state(
+                |ui, app: &mut SheetApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(4);
+            h.state_mut().begin_edit(Some(String::new()), false);
+            h.run_steps(2);
+            let decimal = SEPARATORS[p.separators].1;
+            for ch in format!("1234{decimal}5").chars() {
+                h.input_mut().events.push(egui::Event::Text(ch.to_string()));
+                h.run_steps(1);
+            }
+            h.key_press(egui::Key::Enter);
+            h.run_steps(4);
+            let v = h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::parse("A1").unwrap());
+            assert_eq!(v.as_f64(), Some(1234.5), "stored locale {l}, separators {s}: {v:?}");
+        }
+        Prefs::default().apply_style();
+        starsheets_sync::InputLocale { decimal: Some('.'), group: Some(','), ..Default::default() }.apply();
+        set_input_locale(false, None, None, None, None);
     }
 }
