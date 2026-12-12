@@ -488,6 +488,8 @@ pub(in crate::home) struct Looks {
     /// The last "Keep all N files" (card 319 S6b): the hidden group, where it was, the body sent
     /// and when the Undo bar goes.
     pub keep_all: Option<KeptAll>,
+    /// A refused "Keep all" or Undo (PR #960 review M1/S1): the one-line message and when it goes.
+    pub refused: Option<(String, f64)>,
 }
 
 /// A group hidden by "Keep all", for its Undo bar.
@@ -654,6 +656,34 @@ impl Looks {
         Some(body)
     }
 
+    /// The server's answer to "Keep all" (`on`) or its Undo. Refused (any non-200): a refused Keep
+    /// all shows the group again at once (never left hidden); a refused Undo hides it again (the
+    /// server still hides it). Either way a plain one-line message says so.
+    pub fn keep_all_done(&mut self, key: &str, on: bool, status: u16, v: &Json, now: f64) {
+        if status == 200 {
+            return;
+        }
+        let text = if on {
+            if self.keep_all.as_ref().is_some_and(|k| k.group.key == key) {
+                let _ = self.unkeep_all(); // back on screen; nothing is sent (the server kept nothing)
+            }
+            if status == 409 && v["reload"] == true {
+                "These photos changed. Reload to see them."
+            } else {
+                "Couldn't mark this group as reviewed. Nothing changed."
+            }
+        } else {
+            if let Some(i) = self.groups.iter().position(|g| g.key == key) {
+                std::rc::Rc::make_mut(&mut self.groups).remove(i);
+                self.page.total = self.page.total.saturating_sub(1);
+                self.page.sent = self.page.sent.saturating_sub(1);
+            }
+            "Couldn't show this group again. It stays hidden."
+        };
+        let until = starbase_design::ui::Message::new(now, "photos-look-refused", "", None).until;
+        self.refused = Some((text.into(), until));
+    }
+
     /// "Not duplicates": the group moves to the hidden list; returns its pairs.
     pub fn dismiss(&mut self, g: usize) -> Option<Json> {
         if g >= self.groups.len() {
@@ -695,6 +725,26 @@ impl Looks {
             "compare": self.compare.as_ref().map(|c| json!({"group": c.0, "choose": c.1})), "kept": self.kept.as_ref().map(|k| json!({"text": k.0, "undo": k.1.is_some()})), "keep_all": self.keep_all.as_ref().map(|k| k.sent.clone()),
             "groups": self.groups.iter().map(g).collect::<Vec<_>>(), "hidden": self.hidden.iter().map(g).collect::<Vec<_>>()})
     }
+}
+
+/// "Keep all" / its Undo to the server; the answer (any status) comes back as `Got::LookKeepAll`.
+fn post_keep_all(ctx: &egui::Context, store: &Backend, inbox: &super::albums::Inbox, body: Json) {
+    let key = body["key"].as_str().unwrap_or("").to_string();
+    let on = body["on"].as_bool().unwrap_or(true);
+    let (inbox, ctx2) = (inbox.clone(), ctx.clone());
+    store.call(
+        ctx,
+        crate::store::Method::Post,
+        "api/photos/lookalikes/keepall",
+        Some(body.to_string().into_bytes()),
+        Box::new(move |a| {
+            let (status, v) = match a {
+                Ok((s, b)) => (s, serde_json::from_slice(&b).unwrap_or_default()),
+                Err(e) => (0, json!({ "error": e })),
+            };
+            PhotoMode::push(&inbox, &ctx2, super::Got::LookKeepAll(key, on, status, v));
+        }),
+    );
 }
 
 impl PhotoMode {
@@ -779,7 +829,7 @@ impl PhotoMode {
             Some(super::dupcard::Act::Keep(g)) => {
                 // "Keep all N files" (card 319 S6b): marked reviewed on the server, nothing binned.
                 if let Some(body) = self.dups.look.keep_all(g, now) {
-                    post(&ctx, store, &self.library_inbox, "api/photos/lookalikes/keepall", body);
+                    post_keep_all(&ctx, store, &self.library_inbox, body);
                 }
             }
             _ => {}
@@ -794,8 +844,22 @@ impl PhotoMode {
         }
         self.looks_note(&ctx, store);
         self.keep_all_look_note(&ctx, store);
+        self.refused_note(&ctx);
         self.compare_ui(&ctx);
         self.kept_note(&ctx, store);
+    }
+
+    /// The one-line message after a refused "Keep all" or Undo (no action).
+    fn refused_note(&mut self, ctx: &egui::Context) {
+        let Some((text, until)) = self.dups.look.refused.clone() else { return };
+        let mut msg = Some(starbase_design::ui::Message { second: None, text, action: None, owner: "photos-look-refused".into(), until });
+        let out = starbase_design::ui::message_bar(ctx, theme::look(), &mut msg);
+        house::name_message_targets(ctx, &out);
+        if out.closed || msg.is_none() {
+            self.dups.look.refused = None;
+        } else if let (Some(r), Some(m)) = (self.dups.look.refused.as_mut(), msg) {
+            r.1 = m.until;
+        }
     }
 
     /// The bar after "Keep all N files": "Marked as reviewed. ... · Undo" (spec table B).
@@ -812,7 +876,7 @@ impl PhotoMode {
         house::name_message_targets(ctx, &out);
         if out.action_clicked {
             if let Some(body) = self.dups.look.unkeep_all() {
-                post(ctx, store, &self.library_inbox, "api/photos/lookalikes/keepall", body);
+                post_keep_all(ctx, store, &self.library_inbox, body);
             }
         } else if out.closed || msg.is_none() {
             self.dups.look.keep_all = None;

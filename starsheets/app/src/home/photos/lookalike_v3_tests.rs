@@ -205,13 +205,16 @@ fn scene6b(g: &mut Json) {
 #[derive(Default)]
 struct Rec {
     calls: std::cell::RefCell<Vec<(String, Json)>>,
+    /// The answers to the next Keep-all calls (front first); none = 200 `{}`.
+    keepall: std::cell::RefCell<std::collections::VecDeque<(u16, Json)>>,
 }
 
 impl crate::store::Store for Rec {
     fn call(&self, _: &egui::Context, _: crate::store::Method, url: &str, body: Option<Vec<u8>>, done: crate::store::Done) {
         let b = body.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Json::Null);
         self.calls.borrow_mut().push((url.to_string(), b));
-        done(Ok((200, b"{}".to_vec())));
+        let (st, v) = if url.ends_with("keepall") { self.keepall.borrow_mut().pop_front() } else { None }.unwrap_or((200, json!({})));
+        done(Ok((st, v.to_string().into_bytes())));
     }
     fn open(&self, _: &str, _: &str) -> Result<(), String> {
         Ok(())
@@ -330,4 +333,72 @@ fn kittest_v3_s6b_keep_all_sends_no_bin_ids_hides_and_undo_shows() {
     assert_eq!(calls.last().unwrap(), &("api/photos/lookalikes/keepall".to_string(), json!({"key": key, "on": false})), "Undo: {calls:?}");
     assert_eq!(h.state().dups.look.groups.len(), 1, "Undo shows it again");
     assert!(h.query_by_label("Keep all 7 files").is_some());
+}
+
+/// The app's own inbox step for the Keep-all answers (what `PhotoMode::logic` does each frame).
+fn drain(h: &mut egui_kittest::Harness<'static, super::super::PhotoMode>) {
+    let got = std::mem::take(&mut *h.state().library_inbox.lock().unwrap());
+    for g in got {
+        if let super::super::Got::LookKeepAll(key, on, st, v) = g {
+            h.state_mut().dups.look.keep_all_done(&key, on, st, &v, 0.0);
+        }
+    }
+    h.run_steps(3);
+}
+
+/// PR #960 review M1: the server refuses "Keep all" (409, stale stamp): the group shows again at
+/// once with a plain message, and no "Marked as reviewed" bar is left.
+#[test]
+fn kittest_v3_s6b_refused_keep_all_shows_the_group_again() {
+    for (st, v, text) in [
+        (409, json!({"error": "This group changed.", "reload": true}), "These photos changed. Reload to see them."),
+        (500, json!({"error": "server error"}), "Couldn't mark this group as reviewed. Nothing changed."),
+    ] {
+        let rec = std::rc::Rc::new(Rec::default());
+        rec.keepall.borrow_mut().push_back((st, v));
+        let mut h = page_rec(&reply(scene6b), rec.clone());
+        tick(&mut h, "Bin this copy (2 files)");
+        tick(&mut h, "Bin this copy (3 files)");
+        h.get_by_label("Keep all 7 files").click();
+        h.run_steps(3);
+        drain(&mut h);
+        assert_eq!(h.state().dups.look.groups.len(), 1, "a refused Keep all shows the group again ({st})");
+        assert!(h.query_by_label("Keep all 7 files").is_some());
+        assert!(h.query_by_label_contains(text).is_some(), "the message says why ({st})");
+        assert!(h.query_by_label_contains("Marked as reviewed").is_none() && h.state().dups.look.keep_all.is_none(), "no Undo bar left");
+    }
+}
+
+/// PR #960 review S1: the server refuses the Undo of "Keep all": the group stays hidden (the
+/// server still hides it) and the message says so.
+#[test]
+fn kittest_v3_s6b_refused_undo_keeps_the_group_hidden() {
+    let rec = std::rc::Rc::new(Rec::default());
+    let mut h = page_rec(&reply(scene6b), rec.clone());
+    tick(&mut h, "Bin this copy (2 files)");
+    tick(&mut h, "Bin this copy (3 files)");
+    h.get_by_label("Keep all 7 files").click();
+    h.run_steps(3);
+    drain(&mut h);
+    assert!(h.state().dups.look.groups.is_empty());
+    rec.keepall.borrow_mut().push_back((500, json!({"error": "server error"})));
+    h.get_by_label("Undo").click();
+    h.run_steps(3);
+    drain(&mut h);
+    assert!(h.state().dups.look.groups.is_empty(), "a refused Undo leaves the group hidden");
+    assert!(h.query_by_label("Keep all 7 files").is_none());
+    assert!(h.query_by_label_contains("Couldn't show this group again. It stays hidden.").is_some());
+}
+
+/// PR #960 review S2: with a copy ticked the button is Keep (bin ids sent), never Keep all.
+#[test]
+fn kittest_v3_s6b_keep_with_a_tick_never_calls_keep_all() {
+    let rec = std::rc::Rc::new(Rec::default());
+    let mut h = page_rec(&reply(scene6b), rec.clone());
+    h.get_by_label("Keep 2 files, bin 5").click();
+    h.run_steps(3);
+    let calls = rec.calls.borrow().clone();
+    assert!(calls.iter().all(|(u, _)| !u.ends_with("keepall")), "{calls:?}");
+    let keep = calls.iter().find(|(u, _)| u == "api/photos/duplicates/keep").expect("the Keep call");
+    assert_eq!(keep.1["bin"].as_array().map(Vec::len), Some(5), "the bin ids: {}", keep.1);
 }
