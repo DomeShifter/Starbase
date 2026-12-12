@@ -36,6 +36,7 @@ pub(crate) enum Fault {
     /// An error: the move rolls back as it would for a real one.
     Fail(String),
     /// The process stops right here (tests): nothing more happens until `recover`.
+    #[cfg_attr(not(test), allow(dead_code))]
     Crash,
 }
 
@@ -143,10 +144,9 @@ pub(crate) fn move_store(base: &Path, old: &Path, new: &Path, to: &str, hook: &d
             "Couldn't switch to the new folder ({e}). Nothing was moved: your files are all still in the old folder, and Starbase keeps using it."
         ));
     }
-    if let Err(f) = hook(&Stage::Switched) {
-        if matches!(f, Fault::Crash) {
-            return Err("stopped".into());
-        }
+    // Past the switch a Fail changes nothing: the old copy is removed either way.
+    if let Err(Fault::Crash) = hook(&Stage::Switched) {
+        return Err("stopped".into());
     }
     let left_behind = remove_old(old, new, &names);
     let _ = std::fs::remove_file(base.join(JOURNAL));
