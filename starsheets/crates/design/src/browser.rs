@@ -218,8 +218,13 @@ pub fn install_f11() {
     web::install_f11();
 }
 
-/// The remembered compact flag of `app` in this browser, if one was stored.
+/// The remembered compact flag of `app`: the account's once it is known (card 142 slice 5b, one
+/// value for every app), else this browser's, if one was stored.
 pub fn load_compact(app: &str) -> Option<bool> {
+    #[cfg(feature = "settings")]
+    if let Some(on) = crate::settings_view::compact_read() {
+        return Some(on);
+    }
     #[cfg(target_arch = "wasm32")]
     return parse_compact(web::get(&compact_key(app)).as_deref());
     #[cfg(not(target_arch = "wasm32"))]
@@ -229,8 +234,19 @@ pub fn load_compact(app: &str) -> Option<bool> {
     }
 }
 
-/// Remembers `app`'s compact flag in this browser.
+/// Remembers `app`'s compact flag: on the account once it is known (card 142 slice 5b), else in
+/// this browser.
 pub fn save_compact(app: &str, on: bool) {
+    #[cfg(feature = "settings")]
+    if crate::settings_view::compact_write(on) {
+        return;
+    }
+    keep_compact_here(app, on);
+}
+
+/// Remembers `app`'s compact flag in this browser only (moving an old stored word, never a choice
+/// made now: that is [`save_compact`]).
+pub fn keep_compact_here(app: &str, on: bool) {
     #[cfg(target_arch = "wasm32")]
     web::set(&compact_key(app), compact_word(on));
     #[cfg(not(target_arch = "wasm32"))]

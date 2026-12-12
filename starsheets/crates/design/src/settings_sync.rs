@@ -258,6 +258,7 @@ impl Local {
 
 /// Signing out: forget this browser's copy, so the next person never sees it.
 pub fn forget() {
+    crate::settings_view::forget_early();
     #[cfg(target_arch = "wasm32")]
     web::forget();
 }
