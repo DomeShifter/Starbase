@@ -173,7 +173,6 @@ pub fn docs_flags_words(word: &str) -> String {
     [words, pages, comments].into_iter().flatten().collect::<Vec<_>>().join(",")
 }
 
-
 /// The browser key of Sheets' formats (`settings::Prefs` in the Sheets app).
 pub const FORMATS_KEY: &str = "starsheets_settings";
 
