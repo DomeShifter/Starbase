@@ -67,10 +67,11 @@ async fn a_failure_mid_copy_leaves_the_old_folder_whole_and_in_use() {
     assert!(g.json.get("ok").is_none(), "{:?}", g.json);
     assert!(said.contains("still in the old folder") && !said.contains("nothing was removed"), "{said}");
     assert_eq!(crate::chosen_root(&app.base), None, "the old folder stays in use");
-    let mut after = files(&app.base);
-    after.retain(|(p, _)| !p.starts_with("Elsewhere/"));
-    let mut want = before.clone();
-    want.retain(|(p, _)| !p.starts_with("Elsewhere/"));
+    // The server's own notes (.starsheets/*) may change during a request; James's files may not.
+    let keep = |(p, _): &(String, Vec<u8>)| !p.starts_with("Elsewhere/") && (!p.starts_with(".starsheets/") || p == ".starsheets/users.json");
+    let after: Vec<_> = files(&app.base).into_iter().filter(keep).collect();
+    let want: Vec<_> = before.into_iter().filter(keep).collect();
+    assert!(want.len() >= 5, "{want:?}");
     assert_eq!(after, want, "every old file is still where it was, same bytes");
     assert_eq!(files(&app.base.join("Elsewhere")), vec![("theirs.txt".to_string(), b"already here".to_vec())], "only the half-made copies went");
     assert!(!app.base.join(storemove::JOURNAL).exists());
