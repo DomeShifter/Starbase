@@ -125,7 +125,7 @@ fn not_signed_in_or_the_question_waiting_reads_this_browser_as_before() {
     assert_eq!(read_with(&l, true, "starsheets_home_list", Some("1")), None, "held while the question waits");
     assert_eq!(write_with(&mut l, true, "starsheets_home_list", "1", 1), None);
     assert_ne!(stamp_with(Some(&l), true), stamp_with(Some(&l), false), "answering the question reads again");
-    assert_eq!(read_with(&l, false, "starsheets_home_photos", Some("1")), None, "a key that stays in the browser");
+    assert_eq!(read_with(&l, false, "starsheets_home_photos_hint_locked", Some("1")), None, "a key that stays in the browser");
     // Junk never reaches the account.
     assert_eq!(write_with(&mut l, false, "starsheets_home_sort", "x1", 2), None);
     assert!(l.pending().is_empty());
@@ -491,6 +491,172 @@ fn s5b_view_clicks_while_loading_and_while_the_question_waits_survive_by_label()
     }
 }
 
+// ---- Card 142 slice 6a: Photos' order (newest or oldest first) follows the account. Photo mode
+// itself (`starsheets_home_photos`) is where the tab is and stays in the browser.
+
+const PHOTOS_ON: &str = "starsheets_home_photos";
+const PHOTOS_ORDER: &str = "starsheets_home_photos_order";
+
+/// The marker slice 5b wrote for everyone it settled: every row it had, Photos not yet.
+fn slice5b_marker() -> String {
+    json!(["scheme", "drive.view", "drive.sort", "drive.hidden_columns", "drive.grid", "drive.tree_scope", "compact"]).to_string()
+}
+
+#[test]
+fn s6a_photos_order_follows_the_account_across_two_computers() {
+    let mut a = read("ann", json!({"drive.view": {"v": "list", "t": 5}}));
+    assert_eq!(read_with(&a, false, PHOTOS_ORDER, Some("old")), Some(None), "never chosen: newest first, whatever this browser held");
+    assert_eq!(write_with(&mut a, false, PHOTOS_ORDER, "old", 10), Some(None), "goes to the account, nothing kept here");
+    let mut b = read("ann", sent(&mut a));
+    assert_eq!(read_with(&b, false, PHOTOS_ORDER, None), Some(Some("old".into())), "oldest first on B");
+    write_with(&mut b, false, PHOTOS_ORDER, "new", 20).unwrap();
+    let a = read("ann", sent(&mut b));
+    assert_eq!(read_with(&a, false, PHOTOS_ORDER, None), Some(Some("new".into())), "newest first back on A");
+    // Junk never reaches the account; held or not read yet: this browser as before.
+    let mut c = read("ann", json!({}));
+    assert_eq!(write_with(&mut c, false, PHOTOS_ORDER, "sideways", 30), None);
+    assert!(c.pending().is_empty());
+    assert_eq!(read_with(&c, true, PHOTOS_ORDER, Some("old")), None, "held while the question waits");
+    assert_eq!(read_with(&Local::new("ann"), false, PHOTOS_ORDER, Some("old")), None, "not read yet");
+    // Photo mode (where the tab is) never follows.
+    assert_eq!(read_with(&a, false, PHOTOS_ON, Some("1")), None, "photo mode stays this tab's");
+    assert_eq!(write_with(&mut c, false, PHOTOS_ON, "1", 31), None);
+}
+
+#[test]
+fn s6a_reset_only_here_and_the_stamp_cover_the_photos_order() {
+    use crate::scheme;
+    let mut l = read("ann", json!({"photos.order": {"v": "old", "t": 5}}));
+    let before = stamp_with(Some(&l), false);
+    let undo = l.reset(10).unwrap();
+    assert_ne!(stamp_with(Some(&l), false), before, "Photos reads again after Reset");
+    assert_eq!(read_with(&l, false, PHOTOS_ORDER, Some("old")), Some(None), "Reset: newest first");
+    l.undo_reset("ann", &undo, 11).unwrap();
+    assert_eq!(read_with(&l, false, PHOTOS_ORDER, None), Some(Some("old".into())), "Undo puts it back");
+    // "Only on this computer" keeps the colour scheme only: the order still follows.
+    scheme::sign_in(Some("ann"));
+    scheme::store(&scheme::here_key("ann"), "dark");
+    write_with(&mut l, false, PHOTOS_ORDER, "new", 12).unwrap();
+    assert_eq!(read_with(&l, false, PHOTOS_ORDER, Some("old")), Some(Some("new".into())), "follows with the switch on");
+    assert!(scheme::only_here_for("ann"), "an order choice never turns the switch off");
+    scheme::sign_in(None);
+}
+
+#[test]
+fn s6a_the_marker_from_every_older_format_asks_only_about_the_order_and_only_when_it_differs() {
+    let ann = read("ann", json!({"drive.view": {"v": "list", "t": 5}, "compact": {"v": true, "t": 5}}));
+    for m in [STEP4_MARKER.to_string(), slice5_marker(), slice5b_marker()] {
+        let asked = asked_rows(Some(&m));
+        assert!(!asked.is_empty() && !asked.iter().any(|a| a.starts_with("photos.")), "{m}: read, never covered Photos");
+        // This computer: oldest first (account: never chosen = newest), plus rows it answered
+        // already with other values (never asked again, whatever is stored).
+        let mut here = Map::new();
+        for (n, v) in [("drive.view", json!("grid")), ("compact", json!(false))] {
+            if asked.iter().any(|a| a == n) {
+                here.insert(n.into(), v);
+            }
+        }
+        here.insert("photos.order".into(), json!("old"));
+        let Step::Ask(d) = plan_rows(&ann, &asked, &here) else { panic!("{m}: the order differs: asked") };
+        assert_eq!(d.iter().map(|d| d.name).collect::<Vec<_>>(), vec!["photos.order"], "{m}: only the Photos row");
+        assert_eq!((d[0].here_words(), d[0].account_words()), ("Oldest first".to_string(), "Newest first".to_string()));
+        // The same as the account: nothing asked. Nothing stored here: never asked.
+        here.insert("photos.order".into(), json!("new"));
+        assert_eq!(plan_rows(&ann, &asked, &here), Step::Settled, "{m}: no difference");
+        assert_eq!(plan_rows(&ann, &asked, &Map::new()), Step::Settled, "{m}: nothing stored");
+        // Answered: the marker covers the order and everything it covered before; never again.
+        let after = asked_rows(Some(&asked_value(&asked)));
+        assert!(asked.iter().all(|n| after.contains(n)), "{m}: old rows still covered");
+        here.insert("photos.order".into(), json!("old"));
+        assert_eq!(plan_rows(&ann, &after, &here), Step::Settled, "{m}: asked once");
+    }
+    // An empty account: the order goes to the default here, nothing asked or sent.
+    let mut bob = read("bob", json!({}));
+    let mut here = Map::new();
+    here.insert("photos.order".into(), json!("old"));
+    let Step::Defaults(d) = plan_rows(&bob, &asked_rows(Some(&slice5b_marker())), &here) else { panic!("never asked") };
+    assert_eq!(d.get("photos.order"), Some(&json!("new")));
+    assert!(bob.save_due(u64::MAX / 2, true).is_none(), "nothing sent for Bob");
+}
+
+#[test]
+fn s6a_the_old_order_key_is_offered_once_then_cleared_only_once_asked() {
+    use crate::scheme;
+    scheme::store(PHOTOS_ON, "1");
+    scheme::store(PHOTOS_ORDER, "old");
+    let here = here_with(scheme::stored);
+    assert_eq!(here.get("photos.order"), Some(&json!("old")), "offered to the question");
+    assert!(!here.contains_key("photos.on"), "photo mode is never offered");
+    clear_here(&asked_rows(Some(&slice5b_marker())));
+    assert_eq!(scheme::stored(PHOTOS_ORDER).as_deref(), Some("old"), "not asked about yet: kept");
+    clear_here(&asked_rows(Some(&asked_value(&[]))));
+    assert_eq!(scheme::stored(PHOTOS_ORDER), None, "asked: cleared");
+    assert_eq!(scheme::stored(PHOTOS_ON).as_deref(), Some("1"), "photo mode stays");
+}
+
+#[test]
+fn s6a_an_order_click_while_the_settings_load_survives() {
+    let mut l = Local::new("ann");
+    assert_eq!(write_with(&mut l, false, PHOTOS_ORDER, "old", 10), None, "not answered yet: kept here");
+    let mut early = Early::default();
+    early.note("photos.order", choice(PHOTOS_ORDER, "old").unwrap(), "");
+    l.fetched(&json!({"photos.order": {"v": "new", "t": 5}, "scheme": {"v": "dark", "t": 5}})).unwrap();
+    // Never asked about: the early click is chosen anyway.
+    let mut here = Map::new();
+    here.insert("photos.order".into(), json!("old"));
+    early.keep_out(&mut here);
+    assert!(here.is_empty(), "the early click is not asked about");
+    assert!(early.flush(&mut l, false, 20), "chosen once the account answers");
+    assert_eq!(read_with(&l, false, PHOTOS_ORDER, None), Some(Some("old".into())), "never overwritten by the account's");
+    assert_eq!(sent(&mut l)["photos.order"]["v"], json!("old"), "and sent");
+}
+
+/// Slice 6a, by label on two egui contexts (two computers): the order clicked on A shows on B
+/// after B's read, and back. The glue is `WebStore::setting`/`set_setting` → `read`/`write`
+/// (their engine copy lives only in the browser build).
+#[cfg(feature = "egui")]
+#[test]
+fn s6a_photos_order_follows_the_account_across_two_contexts_by_label() {
+    use egui_kittest::kittest::Queryable;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    fn computer(l: Rc<RefCell<Local>>) -> egui_kittest::Harness<'static> {
+        egui_kittest::Harness::builder().with_size(egui::vec2(600.0, 300.0)).with_accessibility_check(false).build_ui(move |ui| {
+            let mut l = l.borrow_mut();
+            let old = read_with(&l, false, PHOTOS_ORDER, None).flatten().as_deref() == Some("old");
+            ui.label(format!("Order: {}", if old { "oldest first" } else { "newest first" }));
+            if ui.button("Oldest first").clicked() {
+                write_with(&mut l, false, PHOTOS_ORDER, "old", 10).unwrap();
+            }
+            if ui.button("Newest first").clicked() {
+                write_with(&mut l, false, PHOTOS_ORDER, "new", 20).unwrap();
+            }
+        })
+    }
+    let a = Rc::new(RefCell::new(read("ann", json!({"scheme": {"v": "dark", "t": 5}}))));
+    let b = Rc::new(RefCell::new(read("ann", json!({"scheme": {"v": "dark", "t": 5}}))));
+    let mut ha = computer(a.clone());
+    let mut hb = computer(b.clone());
+    ha.run();
+    hb.run();
+    hb.get_by_label("Order: newest first");
+    ha.get_by_label("Oldest first").click();
+    ha.run();
+    ha.get_by_label("Order: oldest first");
+    // B reads the account (focus catch-up) and shows A's choice without a click of its own.
+    let account = sent(&mut a.borrow_mut());
+    *b.borrow_mut() = read("ann", account);
+    hb.run();
+    hb.get_by_label("Order: oldest first");
+    // Newest first chosen on B: A follows after its read.
+    hb.get_by_label("Newest first").click();
+    hb.run();
+    let account = sent(&mut b.borrow_mut());
+    *a.borrow_mut() = read("ann", account);
+    ha.run();
+    ha.get_by_label("Order: newest first");
+}
+
 // ---- Card 142 slice 6b: spelling (on/off, UK or US English, Docs' grammar) follows the account,
 // one choice for Sheets, Docs and Slides (old key `starsheets.spell`).
 
@@ -502,11 +668,6 @@ fn spell_json(on: bool, lang: &str, grammar: bool) -> String {
 /// Slice 6a's marker (every row up to Photos' order, spelling not yet).
 const SLICE6A_MARKER: &str =
     r#"["scheme","drive.view","drive.sort","drive.hidden_columns","drive.grid","drive.tree_scope","compact","photos.order"]"#;
-
-/// Slice 5b's marker (seven rows).
-fn slice5b_rows_marker() -> String {
-    json!(["scheme", "drive.view", "drive.sort", "drive.hidden_columns", "drive.grid", "drive.tree_scope", "compact"]).to_string()
-}
 
 #[test]
 fn s6b_spelling_follows_the_account_across_two_computers() {
@@ -555,7 +716,7 @@ fn s6b_reset_only_here_and_the_stamp_cover_spelling() {
 #[test]
 fn s6b_the_marker_from_every_older_format_asks_only_about_spelling_and_only_when_it_differs() {
     let ann = read("ann", json!({"drive.view": {"v": "list", "t": 5}, "compact": {"v": true, "t": 5}}));
-    for m in [STEP4_MARKER.to_string(), slice5_marker(), slice5b_rows_marker(), SLICE6A_MARKER.to_string()] {
+    for m in [STEP4_MARKER.to_string(), slice5_marker(), slice5b_marker(), SLICE6A_MARKER.to_string()] {
         let asked = asked_rows(Some(&m));
         assert!(!asked.is_empty() && !asked.iter().any(|a| a == "spell"), "{m}: read, never covered spelling");
         // This computer: off, US English (account: never chosen = the default), plus rows it

@@ -1,6 +1,7 @@
 //! Drive's view choices follow the account (card 142 slice 5): list or grid, sort, the list's
-//! hidden columns, the grid's cards and the folder tree's "how much to show"; slice 6b adds
-//! spelling (on/off, UK or US English, grammar) for Sheets, Docs and Slides. Drive keeps asking
+//! hidden columns, the grid's cards and the folder tree's "how much to show"; slice 6a adds
+//! Photos' order (newest or oldest first); slice 6b adds spelling (on/off, UK or US English,
+//! grammar) for Sheets, Docs and Slides. Drive keeps asking
 //! for its old browser keys (`starsheets_home_*`, `tree_scope_drive`); this module answers them
 //! from the settings engine while a person is signed in, and sends their changes there.
 //!
@@ -138,6 +139,10 @@ pub const KEYS: &[(&str, &str)] = &[
     // Slice 6b: spelling on/off, UK or US English and Docs' grammar switch, one for Sheets, Docs
     // and Slides (the JSON Sheets' Spelling tab has always written).
     (SPELL_KEY, "spell"),
+    // Slice 6a: Photos newest or oldest first. `starsheets_home_photos` (engine name `photos.on`)
+    // stays in this browser: it is written by every switch between Drive and Photos, so it is
+    // where this tab last was, not a choice (following it would move other computers' open tabs).
+    ("starsheets_home_photos_order", "photos.order"),
 ];
 
 /// The browser key of the spelling choice (`{"on", "lang", "grammar"}`, spellprefs.rs).
