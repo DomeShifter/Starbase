@@ -81,7 +81,15 @@ pub const ROWS: &[Row] = &[
     Row { name: "drive.grid", label: "Drive: grid cards", default: || Value::from("111"), words: cards_words },
     Row { name: "drive.tree_scope", label: "Drive: folder tree", default: || Value::from("this"), words: tree_words },
     Row { name: "compact", label: "Compact mode", default: || Value::Bool(false), words: compact_words },
+    // Slice 6b: spelling in Sheets, Docs and Slides (old key `settings_view::SPELL_KEY`).
+    Row { name: "spell", label: "Spelling", default: crate::settings_view::spell_default, words: spell_words },
 ];
+
+fn spell_words(v: &Value) -> String {
+    let (on, lang, grammar) = crate::settings_view::spell_parts(Some(&v.to_string()));
+    let lang = if lang == "en-US" { "US English" } else { "British English" };
+    format!("{}, {lang}{}", if on { "On" } else { "Off" }, if grammar { "" } else { ", grammar off" })
+}
 
 /// The browser key that remembers `who` has been asked (or had nothing to be asked) here.
 pub fn asked_key(who: &str) -> String {

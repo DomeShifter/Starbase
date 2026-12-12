@@ -10,8 +10,32 @@
 use deckcraft_engine::spell::{self, Dictionary};
 use starbase_spell::Language;
 
-/// The key Sheets' Settings tab writes the choice under (`starsheets/app/src/spellprefs.rs`).
-const PREFS_KEY: &str = "starsheets.spell";
+/// Card 142 slice 6b: the choice follows the account. A page waits this long (seconds) for the
+/// account to answer before starting from this browser's own choice.
+pub const WAIT_FOR_ACCOUNT: f64 = 4.0;
+
+/// What to start the checker with now, if anything: `started` = what it last started with,
+/// `account` = `settings_view::spell_read()` (`None` = not answered), `waited` = the wait is
+/// over, `here` = this browser's own stored choice. The account's answer wins as soon as it
+/// comes; a change to it starts again with the new language. Off after on can't unload the
+/// dictionary in an open deck (the engine has no unload): it applies from the next opening.
+pub fn to_start(
+    started: Option<(bool, Language)>,
+    account: Option<Option<String>>,
+    waited: bool,
+    here: impl FnOnce() -> Option<String>,
+) -> Option<(bool, Language)> {
+    let want = match (account, started) {
+        (Some(a), _) => read_prefs(a.as_deref()),
+        (None, None) if waited => read_prefs(here().as_deref()),
+        _ => return None,
+    };
+    match started {
+        None => Some(want),
+        Some(s) if s != want && want.0 && (!s.0 || s.1 != want.1) => Some(want),
+        _ => None,
+    }
+}
 
 /// English tags a deck can carry (lower case: the engine's lookup ignores case). The chosen
 /// language answers for all of them, so UK or US is the account's choice, not each deck's.
@@ -31,7 +55,7 @@ pub fn install_english(aff: &[u8], dic: &[u8]) {
 /// What the test hook reports: the choice, whether a dictionary is installed and the user's words.
 pub fn state() -> serde_json::Value {
     #[cfg(target_arch = "wasm32")]
-    let text = web_sys::window().and_then(|w| w.local_storage().ok().flatten()).and_then(|s| s.get_item(PREFS_KEY).ok().flatten());
+    let text = starbase_design::settings_view::spell_text();
     #[cfg(not(target_arch = "wasm32"))]
     let text: Option<String> = None;
     let (on, lang) = read_prefs(text.as_deref());
@@ -39,17 +63,35 @@ pub fn state() -> serde_json::Value {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::start;
+pub use web::follow;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{PREFS_KEY, install_english, read_prefs, spell};
+    use super::{Language, WAIT_FOR_ACCOUNT, install_english, spell, to_start};
+    use std::cell::Cell;
 
-    /// Reads the choice, then (when on) loads the dictionary and the account's words. Fire and
-    /// forget: until it lands nothing is underlined; if it fails nothing is, and the log says why.
-    pub fn start(ctx: egui::Context) {
-        let text = web_sys::window().and_then(|w| w.local_storage().ok().flatten()).and_then(|s| s.get_item(PREFS_KEY).ok().flatten());
-        let (on, lang) = read_prefs(text.as_deref());
+    thread_local! {
+        /// What the checker was last started with on this page.
+        static STARTED: Cell<Option<(bool, Language)>> = const { Cell::new(None) };
+    }
+
+    /// Once a frame (card 142 slice 6b): starts the checker with the account's choice once it
+    /// answers (or this browser's after [`WAIT_FOR_ACCOUNT`]), and again when it changes.
+    pub fn follow(ctx: &egui::Context) {
+        let started = STARTED.get();
+        let waited = ctx.input(|i| i.time) >= WAIT_FOR_ACCOUNT;
+        let here = || starbase_design::scheme::stored(starbase_design::settings_view::SPELL_KEY);
+        if let Some(p) = to_start(started, starbase_design::settings_view::spell_read(), waited, here) {
+            STARTED.set(Some(p));
+            start(ctx.clone(), p);
+        } else if started.is_none() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// Loads the dictionary and the account's words when `on`. Fire and forget: until it lands
+    /// nothing is underlined; if it fails nothing is, and the log says why.
+    fn start(ctx: egui::Context, (on, lang): (bool, Language)) {
         if !on {
             return;
         }
@@ -86,6 +128,26 @@ mod tests {
     const GB_DIC: &[u8] = include_bytes!("../../../starsheets/crates/spell/data/en-gb/spelling.dic");
     const US_AFF: &[u8] = include_bytes!("../../../starsheets/crates/spell/data/en-us/spelling.aff");
     const US_DIC: &[u8] = include_bytes!("../../../starsheets/crates/spell/data/en-us/spelling.dic");
+
+    #[test]
+    fn s6b_starts_with_the_account_choice_once_it_answers() {
+        let off_us = Some(Some(r#"{"on":false,"lang":"en-US","grammar":true}"#.to_string()));
+        let us = Some(Some(r#"{"on":true,"lang":"en-US"}"#.to_string()));
+        let never = || -> Option<String> { panic!("this browser's choice is read only after the wait") };
+        // Not answered, still waiting: nothing yet. Answered: the account's (default when never chosen).
+        assert_eq!(to_start(None, None, false, never), None);
+        assert_eq!(to_start(None, Some(None), false, never), Some((true, Language::EnGb)));
+        assert_eq!(to_start(None, off_us.clone(), false, never), Some((false, Language::EnUs)));
+        // The wait is over with no answer (signed out): this browser's own choice.
+        assert_eq!(to_start(None, None, true, || Some(r#"{"on":true,"lang":"en-US"}"#.into())), Some((true, Language::EnUs)));
+        // Started: a new language or on again starts again; the same, or off, does nothing.
+        let gb = Some((true, Language::EnGb));
+        assert_eq!(to_start(gb, us.clone(), false, never), Some((true, Language::EnUs)));
+        assert_eq!(to_start(Some((false, Language::EnUs)), us, false, never), Some((true, Language::EnUs)));
+        assert_eq!(to_start(gb, Some(None), false, never), None);
+        assert_eq!(to_start(gb, off_us, false, never), None);
+        assert_eq!(to_start(gb, None, true, never), None);
+    }
 
     #[test]
     fn prefs_default_and_read() {
