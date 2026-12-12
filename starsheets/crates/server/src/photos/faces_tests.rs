@@ -1035,12 +1035,7 @@ fn faces_stable_grouping_across_passes() {
         let after = all_rows(&lock);
         assert_eq!(named(&after), named0, "named faces changed in pass {pass}");
         // A face in a group stays in it (it may only leave for a person).
-        let moved: Vec<i64> = before
-            .iter()
-            .zip(&after)
-            .filter(|(b, a)| b.3.is_some() && a.1.is_none() && a.3 != b.3)
-            .map(|(b, _)| b.0)
-            .collect();
+        let moved: Vec<i64> = before.iter().zip(&after).filter(|(b, a)| b.3.is_some() && a.1.is_none() && a.3 != b.3).map(|(b, _)| b.0).collect();
         assert!(moved.is_empty(), "pass {pass}: {} faces left or changed their group", moved.len());
         for (b, a) in before.iter().zip(&after) {
             let auto = |r: &(i64, Option<i64>, i64, Option<i64>)| if r.2 == 1 { r.1 } else { None };
@@ -1066,6 +1061,58 @@ fn faces_stable_grouping_across_passes() {
     eprintln!("STABLE settled at pass {settled:?}, {grouped} faces grouped");
 }
 
+#[test]
+fn faces_auto_match_keeps_its_person_unless_clearly_worse() {
+    // Card 330 round 2: a face matched automatically stays with its person while within
+    // KEEP_MARGIN under the auto line, and moves only to a person clearly more alike.
+    let t = thresholds("auraface");
+    let unit = |cos: f32, axis: usize| -> Vec<f32> {
+        let mut v = vec![0f32; 8];
+        v[axis] = cos;
+        v[7] = (1.0 - cos * cos).sqrt();
+        v
+    };
+    let mut e1 = vec![0f32; 8];
+    e1[0] = 1.0;
+    let mut e2 = vec![0f32; 8];
+    e2[1] = 1.0;
+    let people = HashMap::from([(1, vec![e1]), (2, vec![e2])]);
+    let snap = |emb: Vec<f32>, auto: Option<i64>| Snapshot {
+        loose: vec![(10, emb, true)],
+        people: people.clone(),
+        auto: auto.map(|p| HashMap::from([(10, p)])).unwrap_or_default(),
+        ..Snapshot::default()
+    };
+    let join = |s: &Snapshot| plan(s, t)[0].1;
+    let just_under = unit(t.auto - faces::KEEP_MARGIN / 2.0, 0);
+    assert_eq!(join(&snap(just_under.clone(), Some(1))), Some(1), "kept just under the line");
+    assert_eq!(join(&snap(just_under, None)), None, "a new face needs the line itself");
+    assert_eq!(join(&snap(unit(t.auto - 2.0 * faces::KEEP_MARGIN, 0), Some(1))), None, "let go well under the line");
+    // Alike to both: person 2 only a little more alike than person 1 → stays with 1.
+    let mut both = vec![0f32; 8];
+    both[0] = 0.70;
+    both[1] = 0.71;
+    let n = both.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let both: Vec<f32> = both.iter().map(|x| x / n).collect();
+    assert_eq!(join(&snap(both, Some(1))), Some(1), "no flip for a small difference");
+}
+
+#[test]
+fn faces_turn_key_is_per_model_and_ends() {
+    // Card 330 round 2: the turn under way is kept per model and ends at the oldest face, so a
+    // key of another model, or a finished round, never makes the worker loop.
+    let lock = index();
+    add_strangers(&lock, faces::MAX_GROUP + 5, 64);
+    faces::regroup(&lock, "auraface").unwrap();
+    {
+        let ix = lock.lock().unwrap();
+        assert!(faces::regroup_more(&ix, "auraface"), "a turn is under way");
+        assert!(!faces::regroup_more(&ix, "sface"), "another model's turn is not this one's");
+    }
+    faces::regroup(&lock, "auraface").unwrap();
+    assert!(!faces::regroup_more(&lock.lock().unwrap(), "auraface"), "the round ended at the oldest face");
+}
+
 /// Measures grouping passes on a COPY of a real index (counts only, never names): set
 /// `S330_DB` to the copy's path and run with `--ignored --nocapture`. Card 330 round 2.
 #[test]
@@ -1083,7 +1130,13 @@ fn faces_real_run_counts() {
     let rows = |lock: &std::sync::Mutex<Index>| -> HashMap<i64, Row> {
         let ix = lock.lock().unwrap();
         let mut st = ix.conn().prepare("SELECT id, person, auto, grp FROM faces").unwrap();
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(|r| { let r: Row = r.unwrap(); (r.0, r) }).collect()
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| {
+                let r: Row = r.unwrap();
+                (r.0, r)
+            })
+            .collect()
     };
     let fixed = |lock: &std::sync::Mutex<Index>| -> (Vec<(i64, i64)>, Vec<(i64, i64)>, i64) {
         let ix = lock.lock().unwrap();
