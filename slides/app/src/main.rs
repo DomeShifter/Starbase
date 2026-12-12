@@ -41,12 +41,12 @@ mod history_web;
 mod host;
 #[cfg(target_arch = "wasm32")]
 mod presenter;
+#[cfg(any(target_arch = "wasm32", test))]
+mod savequeue;
 #[cfg(target_arch = "wasm32")]
 mod server;
 #[cfg(target_arch = "wasm32")]
 mod share;
-#[cfg(any(target_arch = "wasm32", test))]
-mod savequeue;
 #[cfg(any(target_arch = "wasm32", test))]
 mod share_wire;
 #[cfg(any(target_arch = "wasm32", test))]

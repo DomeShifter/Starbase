@@ -1,6 +1,5 @@
 //! The server save queue, without the browser: one save on its way, the newest one waiting, and
 //! one that failed, to try again. Plain data so it is tested on the desktop (card 329).
-#![allow(dead_code)] // tests-first commit only: the fix commit wires it in and removes this
 
 /// One presentation's saves. `retry` holds a failed save and the time (ms) it failed.
 #[derive(Default)]
@@ -35,6 +34,8 @@ impl SaveQueue {
             self.retry = Some((bytes, now));
         }
         if let Some(next) = self.waiting.take() {
+            // Newer bytes go now: a failed older save must never be sent after them.
+            self.retry = None;
             return Some(next);
         }
         self.busy = false;

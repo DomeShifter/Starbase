@@ -21,6 +21,7 @@
 //! title row shows "Saving…" / "Saved to Starbase". A failed save is tried again every
 //! [`RETRY_MS`]; leaving the page asks first while anything is not yet on the server.
 
+use crate::savequeue::SaveQueue;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -51,7 +52,7 @@ pub fn flush_thumb() {
     let Some(state) = state else { return };
     let id = {
         let s = state.borrow();
-        let saved = !(s.busy || s.waiting.is_some() || s.retry.is_some() || s.dirty);
+        let saved = !(s.saves.unsaved() || s.dirty);
         if s.view_only || !saved || !s.thumb_hold.as_ref().is_some_and(|h| h.0 == s.version) {
             return;
         }
@@ -100,7 +101,7 @@ pub fn unsaved() -> bool {
     CURRENT.with(|c| {
         c.borrow().as_ref().is_some_and(|s| {
             let s = s.borrow();
-            s.busy || s.waiting.is_some() || s.retry.is_some() || s.dirty
+            s.saves.unsaved() || s.dirty
         })
     })
 }
@@ -118,8 +119,8 @@ struct State {
     version: String,
     /// The file's name on the server.
     name: String,
-    busy: bool,
-    waiting: Option<Vec<u8>>,
+    /// The saves: on its way, the newest waiting, one failed (card 329: [`SaveQueue`]).
+    saves: SaveQueue,
     saved: Saved,
     /// Messages for the status line, and the newest one for the title row.
     news: Vec<String>,
@@ -128,7 +129,6 @@ struct State {
     dirty_since: Option<f64>,
     /// The presentation has unsaved changes (for the leave-page guard).
     dirty: bool,
-    retry: Option<(Vec<u8>, f64)>,
     /// The signed-in person's name, until the page signs comments with it.
     author: Option<String>,
     /// Who is signed in: name, username, avatar colour (for the account button).
@@ -290,7 +290,7 @@ impl Link {
             if !s.thumb.pending() || s.view_only {
                 return;
             }
-            if s.busy || s.waiting.is_some() || s.retry.is_some() || s.dirty {
+            if s.saves.unsaved() || s.dirty {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
                 return;
             }
@@ -458,14 +458,11 @@ impl Link {
         }
         let again = {
             let mut s = self.state.borrow_mut();
-            match &s.retry {
-                Some((_, at)) if !s.busy && t - at >= RETRY_MS => s.retry.take().map(|(bytes, _)| bytes),
-                Some(_) => {
-                    ctx.request_repaint_after(std::time::Duration::from_secs(1));
-                    None
-                }
-                None => None,
+            let due = s.saves.take_due(t, RETRY_MS);
+            if due.is_none() && s.saves.retrying() {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
             }
+            due
         };
         if let Some(bytes) = again {
             self.save(bytes);
@@ -516,27 +513,22 @@ impl Link {
             self.news("You can view this presentation but not change it, so nothing is saved.".to_string());
             return;
         }
-        {
+        let bytes = {
             let mut s = self.state.borrow_mut();
             s.saved = Saved::Saving;
-            s.retry = None;
-            if s.busy {
-                s.waiting = Some(bytes);
-                return;
+            match s.saves.queue(bytes) {
+                Some(b) => b,
+                None => return,
             }
-            s.busy = true;
-        }
+        };
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let mut next = Some(bytes);
             while let Some(bytes) = next.take() {
-                if let Err(bytes) = link.send(bytes).await {
-                    link.state.borrow_mut().retry = Some((bytes, now()));
-                }
-                next = link.state.borrow_mut().waiting.take();
+                let r = link.send(bytes).await;
+                next = link.state.borrow_mut().saves.answered(r, now());
             }
             let mut s = link.state.borrow_mut();
-            s.busy = false;
             if s.saved == Saved::Saving {
                 s.saved = Saved::Done;
             }
