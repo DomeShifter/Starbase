@@ -831,6 +831,7 @@ impl Home {
             );
             o.insert("selection_log".into(), serde_json::json!(self.sel_log));
         }
+        crate::hookgate::built();
         self.head_shown = snap;
     }
 

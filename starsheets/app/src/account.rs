@@ -2500,6 +2500,7 @@ impl Account {
         }
         state["undo"] =
             json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "change": u.id.is_some(), "removed": u.removed.len()})));
+        crate::hookgate::built();
         FOLDERS_STATE.with(|s| *s.borrow_mut() = state);
     }
 
