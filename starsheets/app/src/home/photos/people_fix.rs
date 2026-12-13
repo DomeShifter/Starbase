@@ -177,7 +177,7 @@ impl PhotoMode {
             self.fix_post(ctx, store, &url, remove_body("photos", json!(part), name), Some("take them out"));
         }
         self.alb.ppl.fix.last = json!({"act": "remove", "photos": pics, "name": name.trim()});
-        self.alb.selected.clear();
+        self.clear_selection();
         let who = who_label(&c.name);
         let words = if name.trim().is_empty() {
             format!("Took {who} out of {}.", plural(pics.len() as u64, "picture", "pictures"))
@@ -272,7 +272,7 @@ impl PhotoMode {
             self.alb.ppl.fix.name.clear();
             self.alb.ppl.fix.photos = Some(pics);
         } else if b[1].clicked() {
-            self.alb.selected.clear();
+            self.clear_selection();
         }
         ui.add_space(house::S);
     }
