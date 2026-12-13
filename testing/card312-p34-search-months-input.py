@@ -129,7 +129,7 @@ def run(browser):
             raise U.SetupError("too few selection samples")
         if max(samples) > 6:
             wrong.append(f"{browser}: Ctrl+A in the typing pause selected {max(samples)} at some point, wider than the search's six")
-        if in_pause and (samples[-1] != 6 or m.get("total") != 6):
+        if samples[-1] != 6 or m.get("total") != 6:
             wrong.append(f"{browser}: Ctrl+A in the typing pause ended with {samples[-1]} selected (months total {m.get('total')}), not the six")
         # 3. Favourites (the search is cleared first)
         s.scroll_to("photo-search"); s.click_text("photo-search")
