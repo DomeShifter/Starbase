@@ -94,7 +94,10 @@ fn an_older_server_reads_and_writes_a_file_that_has_the_index() {
     assert_eq!(ok, "ok", "the index stays in step with the table");
 }
 
+/// Measure by hand (`-- --ignored --nocapture timing_at_100k`): seeds 100k rows and asserts timing,
+/// so it stays out of every CI run (the plan tests above are the always-on check).
 #[test]
+#[ignore]
 fn timing_at_100k_before_and_after() {
     let (ix, _) = seeded(100_000);
     let keys: Vec<String> = (0..200usize).map(|i| if i % 3 == 0 { format!("t{:x}", i * 499 / 3 * 3) } else { format!("h{:x}", i * 499) }).collect();
