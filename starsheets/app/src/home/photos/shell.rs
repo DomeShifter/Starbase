@@ -692,10 +692,6 @@ impl Home {
     fn photo_tree_stale(&self, root: &str) -> bool {
         let memo = self.memo.borrow();
         let Some(k) = memo.photo_tree.as_ref() else { return true };
-        // Tests-first stub (card 337): the tree is rebuilt every frame, as before.
-        if root.len() < usize::MAX {
-            return true;
-        }
         !(k.listing == self.listing_key()
             && k.root == root
             && k.lib.as_deref() == self.photos_root()
