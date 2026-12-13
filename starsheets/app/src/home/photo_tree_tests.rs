@@ -145,6 +145,58 @@ fn kittest_tree337_added_folder_and_share_role_show_next_frame() {
     assert_eq!(h.state().photos.ftree.node("s:sam/Trip").map(|n| n.access), Some(Access::CanEdit), "the new role is drawn");
 }
 
+/// Card 337 round 2: a shared drive added, renamed or given another role (the drive list is
+/// replaced, same count) shows on the next frame.
+#[test]
+fn kittest_tree337_shared_drive_change_shows_next_frame() {
+    use super::drives::DriveInfo;
+    let drive = |name: &str, role: &str| DriveInfo { id: "d1".into(), name: name.into(), role: role.into(), members: 2, changed: 0 };
+    let mut h = menu(photos_account(10, 2));
+    h.state_mut().drives = Some(vec![drive("Team", "owner")]);
+    h.run_steps(2);
+    assert_eq!(h.state().photos.ftree.node("d:+d1").map(|n| n.name.clone()), Some("Team".into()), "an added drive is drawn");
+    h.state_mut().drives = Some(vec![drive("Crew", "owner")]);
+    h.run_steps(2);
+    assert_eq!(h.state().photos.ftree.node("d:+d1").map(|n| n.name.clone()), Some("Crew".into()), "a renamed drive is drawn");
+    h.state_mut().drives = Some(vec![drive("Crew", "view")]);
+    h.run_steps(2);
+    assert_eq!(h.state().photos.ftree.node("d:+d1").and_then(|n| n.owner.clone()), Some("Viewer".into()), "a new role is drawn");
+}
+
+/// Card 337 round 2: the list of folders shared with me alone changes (same count, no role).
+#[test]
+fn kittest_tree337_shared_folder_list_alone_shows_next_frame() {
+    let mut h = menu(photos_account(10, 2));
+    h.state_mut().photos.shared_counts.extend([("sam/Trip".to_string(), 1), ("sam/Trip2".to_string(), 1)]);
+    h.state_mut().shared_folders = vec!["sam/Trip".into()];
+    h.run_steps(2);
+    assert!(h.state().photos.ftree.node("s:sam/Trip").is_some());
+    h.state_mut().shared_folders = vec!["sam/Trip2".into()];
+    h.run_steps(2);
+    let t = &h.state().photos.ftree;
+    assert!(t.node("s:sam/Trip").is_none() && t.node("s:sam/Trip2").is_some(), "the new list is drawn");
+}
+
+/// Card 337 round 2: the owner flag and the library folder, changed alone, show next frame.
+#[test]
+fn kittest_tree337_admin_and_library_show_next_frame() {
+    use crate::foldertree::Kind;
+    let mut home = photos_account(10, 2);
+    home.folders.push(FolderRow { path: "sam".into(), role: "viewer".into(), ..Default::default() });
+    home.folders.push(FolderRow { path: "sam/Pics".into(), role: "viewer".into(), ..Default::default() });
+    home.photos.counts.as_mut().expect("counts").insert("sam/Pics".into(), 1);
+    let mut h = menu(home);
+    let everyone = |h: &egui_kittest::Harness<'_, Home>| h.state().photos.ftree.nodes.iter().any(|n| n.kind == Kind::Everyone);
+    assert!(!everyone(&h));
+    h.state_mut().admin = true;
+    h.run_steps(2);
+    assert!(everyone(&h), "the owner's Everyone rows appear");
+    assert!(h.state().photos.ftree.node("ada/g02/f0002").is_some());
+    h.state_mut().photo_library = Some(Some("ada/g01".into()));
+    h.run_steps(2);
+    assert!(h.state().photos.ftree.node("ada/g02/f0002").is_none(), "only the library folder's tree shows");
+}
+
 /// Per-frame time of Photos' left column with 100,000 pictures counted in 2,000 folders. Prints
 /// the numbers for the PR body; run with `cargo test -p starsheets bench337 -- --ignored --nocapture`.
 #[test]
