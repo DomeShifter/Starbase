@@ -50,7 +50,9 @@ pub fn find_step_row(
         let b = b.frame_when_inactive(false).corner_radius(CornerRadius::same(style.radius)).min_size(style.button);
         let r = ui.add_enabled(can_step, b).on_hover_text(tip);
         // The name a test (or a screen reader) finds the arrow by.
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_step, tip));
+        // (Enabled as the button really is, not as asked: a row that ignored `can_step` shows as enabled.)
+        let on = r.enabled();
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, tip));
         r
     };
     let prev = arrow(ui, up, "Previous match");
