@@ -185,8 +185,9 @@ pub(crate) trait Store {
 #[derive(Clone)]
 pub(crate) struct Backend(pub Rc<dyn Store>);
 
-impl Default for Backend {
-    fn default() -> Backend {
+impl Backend {
+    /// The real store: the server over HTTP in the browser, the local folder on the desktop.
+    pub(crate) fn disk() -> Backend {
         #[cfg(target_arch = "wasm32")]
         {
             Backend(Rc::new(crate::retrying::Retrying::new(Rc::new(ServerStore))))
@@ -196,6 +197,46 @@ impl Default for Backend {
             Backend(Rc::new(crate::localstore::LocalStore::new(crate::localstore::default_root())))
         }
     }
+}
+
+#[cfg(not(test))]
+impl Default for Backend {
+    fn default() -> Backend {
+        Backend::disk()
+    }
+}
+
+/// Test builds: the default store never answers. The real one reads the disk on a thread of its
+/// own and asks for a repaint at a random frame, which made kittests flaky on a loaded box (card
+/// 342). A test that needs the disk asks for it with `Backend::disk()`.
+#[cfg(test)]
+impl Default for Backend {
+    fn default() -> Backend {
+        Backend(Rc::new(Silent))
+    }
+}
+
+/// A store that never answers (the default in test builds; see above).
+#[cfg(test)]
+pub(crate) struct Silent;
+
+#[cfg(test)]
+impl Store for Silent {
+    fn call(&self, _: &egui::Context, _: Method, _: &str, _: Option<Vec<u8>>, _: Done) {}
+    fn open(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn pick_files(&self, _: GotFile) {}
+    fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+    fn setting(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn set_setting(&self, _: &str, _: &str) {}
 }
 
 impl std::ops::Deref for Backend {
