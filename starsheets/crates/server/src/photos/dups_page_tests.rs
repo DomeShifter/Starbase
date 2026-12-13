@@ -13,6 +13,8 @@ use super::index::{Index, Row};
 use super::routes::{PAGE, tag};
 use super::tmp;
 
+type Flat = Vec<(u64, String, Vec<String>, Vec<String>)>;
+
 struct Lcg(u64);
 impl Lcg {
     fn next(&mut self) -> u64 {
@@ -34,7 +36,7 @@ fn old_list(
     kept: &HashMap<String, HashSet<String>>,
     me: &str,
     (offset, h_off): (usize, usize),
-) -> (u64, usize, Vec<(u64, String, Vec<String>, Vec<String>)>, usize, Vec<(u64, String, Vec<String>, Vec<String>)>) {
+) -> (u64, usize, Flat, usize, Flat) {
     let mut on: HashMap<String, bool> = HashMap::new();
     let rows: Vec<Row> = rows.into_iter().filter(|r| *on.entry(r.folder.clone()).or_insert_with(|| visible(r))).collect();
     let mut by: HashMap<String, Vec<&Row>> = HashMap::new();
@@ -61,7 +63,7 @@ fn old_list(
     (wasted, total, page, htotal, hidden.into_iter().skip(h_off).take(PAGE).map(flat).collect())
 }
 
-fn flat(g: &[Group]) -> Vec<(u64, String, Vec<String>, Vec<String>)> {
+fn flat(g: &[Group]) -> Flat {
     g.iter().map(|g| (g.wasted, g.hash.clone(), g.rows.iter().map(|r| r.path.clone()).collect(), g.why.clone())).collect()
 }
 
@@ -86,9 +88,10 @@ fn seeded(name: &str, groups: usize, singles: usize) -> Index {
         let mut put = |g: usize, copy: usize, hash: Option<String>, size: u64, state: i64, r: &mut Lcg| {
             n += 1;
             let folder = DIRS[(g + copy * 3 + r.next() as usize % 2) % DIRS.len()];
-            let (taken, make) = ((r.next() % 3 == 0).then(|| "2020:01:01 10:00:00".to_string()), (r.next() % 4 == 0).then(|| "Cam".to_string()));
+            let (taken, make) =
+                ((r.next().is_multiple_of(3)).then(|| "2020:01:01 10:00:00".to_string()), (r.next().is_multiple_of(4)).then(|| "Cam".to_string()));
             // Some copies with no thumb key (never made one yet).
-            let thumb = (r.next() % 5 != 0).then(|| hash.clone()).flatten();
+            let thumb = (!r.next().is_multiple_of(5)).then(|| hash.clone()).flatten();
             s.execute(rusqlite::params![
                 format!("{folder}/p{n}_{g}.jpg"),
                 folder,
@@ -107,7 +110,7 @@ fn seeded(name: &str, groups: usize, singles: usize) -> Index {
             let copies = 2 + (r.next() % 3) as usize;
             let size = 1000 + (g as u64 % 400) * 10; // many groups tie on waste: order must break ties by hash
             for c in 0..copies {
-                let state = if r.next() % 11 == 0 { 0 } else { 1 };
+                let state = if r.next().is_multiple_of(11) { 0 } else { 1 };
                 // Group 3 has copies of different size (a damaged index): ranked for real.
                 let sz = if g == 3 { size + c as u64 * 5 } else { size };
                 put(g, c, Some(hash_of(g)), sz, state, &mut r);
