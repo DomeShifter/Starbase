@@ -13,7 +13,9 @@ use super::{Got, Pic};
 use crate::house;
 use crate::store::Backend;
 
-pub(in crate::home) use starbase_design::photo_search::{DateQ, MONTHS, month_of, parse_date, text_part, year_of};
+pub(in crate::home) use starbase_design::photo_search::{DateQ, parse_date, text_part};
+#[cfg(test)]
+use starbase_design::photo_search::{MONTHS, month_of, year_of};
 
 /// When a picture was taken (or, without a camera date, last changed): (year, month).
 pub(in crate::home) fn year_month(p: &Pic) -> Option<(i32, u32)> {
