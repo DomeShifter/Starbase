@@ -147,6 +147,7 @@ impl TestHook {
             log::warn!("test hook: cannot install window.starsheets: {e:?}");
             return None;
         }
+        crate::hookgate::attach();
         log::info!("test hook: window.starsheets is on");
         Some(Self { queue, results, object })
     }

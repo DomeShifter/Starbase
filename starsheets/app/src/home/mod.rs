@@ -41,6 +41,8 @@ mod folder_upload;
 mod folderwatch;
 mod header;
 mod history;
+#[cfg(test)]
+mod hookgate_tests;
 mod input;
 mod items;
 #[cfg(target_arch = "wasm32")]
