@@ -277,8 +277,20 @@ impl LGroup {
     }
     /// The Keep body (v3). `None` without a stamp.
     pub fn v3_keep_body(&self) -> Option<Json> {
-        (!self.stamp.is_empty())
-            .then(|| json!({"lookalike": {"key": self.key, "stamp": self.stamp}, "bin": self.v3_bin(), "chosen": self.v3_chosen()}))
+        if self.stamp.is_empty() {
+            return None;
+        }
+        // Card 319 S10: an Exact copies group names its group by the server's key and the list page
+        // (offset, hidden_offset) its stamp was made for; the bin list is the ticked columns' files.
+        let group = if self.kind == "exact" {
+            json!({"exact": {"key": self.exact_key, "stamp": self.stamp, "offset": self.page.0, "hidden_offset": self.page.1}})
+        } else {
+            json!({"lookalike": {"key": self.key, "stamp": self.stamp}})
+        };
+        let mut body = group;
+        body["bin"] = json!(self.v3_bin());
+        body["chosen"] = json!(self.v3_chosen());
+        Some(body)
     }
     /// Every file of the group (the server's count when sent).
     pub fn v3_files(&self) -> u64 {
@@ -310,7 +322,10 @@ impl LGroup {
             if n == 0 {
                 continue;
             }
-            let w = chose_line(p).unwrap_or_else(|| lost_words(&p.why)).to_string();
+            // Exact copies have no version `why`: the server's own words ("Same file") stand.
+            let w = chose_line(p)
+                .map(str::to_string)
+                .unwrap_or_else(|| if p.why.is_empty() && !p.reason.is_empty() { p.reason.clone() } else { lost_words(&p.why).to_string() });
             match out.iter_mut().find(|(k, _)| *k == w) {
                 Some(e) => e.1 += n,
                 None => out.push((w, n)),
@@ -360,7 +375,8 @@ impl LGroup {
     /// Rule 10: "Keep all N files" (nothing ticked) asks the Keep-all route with the group and the
     /// page's stamp only: never a bin list. `None` when something is ticked or without a stamp.
     pub fn keep_all_body(&self) -> Option<Json> {
-        (self.is_v3() && self.v3_bin().is_empty() && !self.stamp.is_empty()).then(|| json!({"key": self.key, "stamp": self.stamp, "on": true}))
+        (self.is_v3() && self.kind != "exact" && self.v3_bin().is_empty() && !self.stamp.is_empty())
+            .then(|| json!({"key": self.key, "stamp": self.stamp, "on": true}))
     }
     /// The Keep button: "Keep 2 files, bin 5", or "Keep all 7 files" when nothing is ticked.
     pub fn v3_button(&self) -> String {
