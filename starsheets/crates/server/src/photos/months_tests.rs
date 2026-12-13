@@ -6,7 +6,9 @@
 
 use super::http::{Got, get, send};
 use super::*;
-use crate::{Shared, auth};
+use std::collections::HashSet;
+
+use crate::{Shared, auth, sharing};
 
 fn ids(g: &Got) -> Vec<String> {
     g.json["photos"].as_array().map_or(vec![], |a| a.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect())
@@ -168,4 +170,245 @@ async fn an_add_and_a_delete_move_the_right_month() {
     assert_eq!(m, vec![("2024-03".to_string(), 2), ("2023-12".to_string(), 2)], "the delete empties April");
     service(&app.store).unwrap().stop();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Card 312 P3.2: waits until nothing is being read for `who` and returns the full list.
+async fn quiet(app: &Shared, who: &str, q: &str) -> Got {
+    let t = Instant::now();
+    loop {
+        let g = get(app, &format!("/api/photos?all=1&{q}"), Some(who), &[]).await;
+        let rows = g.json["photos"].as_array().cloned().unwrap_or_default();
+        if g.status == 200 && g.json["waiting"] == 0 && rows.iter().all(|p| p["state"] != "pending") {
+            return g;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never read: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Through the router, for each person and zone: every month's answer is exactly the full list's
+/// rows of that month (the old scan's answer), in order, stacks included; counts match. Returns
+/// how many month answers were compared. Work after an edit (a bin job, reading) can move the
+/// stamp between requests: a round whose replies don't all carry the full list's stamp is asked again.
+async fn months_equal_the_scan(app: &Shared, why: &str) -> usize {
+    let mut compared = 0;
+    // People innermost: each person asks right after another with the same zone and order (and
+    // usually the same stamp), so an answer kept for one person and handed to the next would show.
+    for (sort, desc) in [("taken", 1), ("name", 0)] {
+        for tz in [0, 3600, -3600] {
+            for who in ["ann", "bob", "ada"] {
+                let t = Instant::now();
+                loop {
+                    let full = quiet(app, who, &format!("sort={sort}&desc={desc}")).await;
+                    let stamp = full.json["gen"].clone();
+                    let rows = full.json["photos"].as_array().cloned().unwrap_or_default();
+                    let (m, v) = months(app, who, tz).await;
+                    let month = |p: &Value| crate::photos::library::month_of(p["taken"].as_str(), p["modified"].as_i64().unwrap_or(0), tz);
+                    let mut answers = Vec::new();
+                    for k in m.iter().map(|x| x.0.clone()).chain([String::new(), "1999-01".to_string()]) {
+                        let g = get(app, &format!("/api/photos?all=1&month={k}&tz={tz}&sort={sort}&desc={desc}"), Some(who), &[]).await;
+                        assert_eq!(g.status, 200, "{}", g.json);
+                        answers.push((k, g.json));
+                    }
+                    if v["gen"] != stamp || answers.iter().any(|(_, g)| g["gen"] != stamp) {
+                        assert!(t.elapsed() < Duration::from_secs(60), "{why} {who}: the stamp never settled");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                    let mut want: Vec<(String, u64)> = Vec::new();
+                    for p in &rows {
+                        let k = month(p);
+                        match want.iter_mut().find(|(w, _)| *w == k) {
+                            Some(w) => w.1 += 1,
+                            None => want.push((k, 1)),
+                        }
+                    }
+                    want.sort_by(|a, b| a.0.is_empty().cmp(&b.0.is_empty()).then_with(|| b.0.cmp(&a.0)));
+                    assert_eq!(m, want, "{why} {who} tz {tz}: month counts are the full list's");
+                    for (k, g) in answers {
+                        let scan: Vec<Value> = rows.iter().filter(|p| month(p) == k).cloned().collect();
+                        assert_eq!(g["photos"], Value::Array(scan), "{why} {who} tz {tz} {sort}/{desc}: month {k:?} is the scan's answer");
+                        compared += 1;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    compared
+}
+
+/// Card 312 P3.2 property through the real server: a random run of adds, bins, restores, moves,
+/// date edits and Locked moves (ann's pictures, her Trip shared with bob, ada owns the server);
+/// after each, every person's every month equals the scan.
+#[tokio::test]
+async fn kept_months_equal_the_scan_for_every_person_through_random_edits() {
+    let (app, root) = app_with_pictures("months-prop").await;
+    let s = &app.store;
+    put(s, "ann/Other/o1.jpg", &jpeg(&halves(50, 20)), MID_DEC);
+    s.synced_index().unwrap();
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Other", Some("ann"), &[], "").await.status, 200);
+    let trip = s.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Trip").unwrap().0;
+    sharing::set(
+        s,
+        sharing::Item::Folder(&trip),
+        &sharing::Share { people: vec![("bob".into(), sharing::Role::View)], link: sharing::Role::None, ..Default::default() },
+    )
+    .unwrap();
+    settled(&app, "ann", 5).await;
+    let mut seed: u64 = 0x5EED_0312;
+    let mut rnd = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n.max(1)
+    };
+    let times = [LAST_SEC_OF_MARCH, FIRST_SEC_OF_APRIL, MID_DEC, MID_MARCH];
+    let mut locked: Vec<String> = Vec::new();
+    let mut compared = months_equal_the_scan(&app, "start").await;
+    let mut kinds = HashSet::new();
+    for step in 0..14u64 {
+        let anns = quiet(&app, "ann", "sort=name&desc=0").await;
+        let rows: Vec<Value> = anns.json["photos"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p["folder"].as_str().is_some_and(|f| f.starts_with("ann/")))
+            .collect();
+        let pick = |i: u64| rows.get(i as usize % rows.len().max(1)).cloned();
+        // Every kind once in the first eight steps, then at random.
+        let kind = if step < 8 { step } else { rnd(8) };
+        let t = times[rnd(4) as usize];
+        let what = match (kind, pick(rnd(100))) {
+            (0, _) | (_, None) => {
+                // Ann's or Bob's own (private) folder, so both have private pictures in the same months.
+                let f = *["ann/Trip", "ann/Other", "bob/B"].get(rnd(3) as usize).unwrap_or(&"bob/B");
+                put(s, &format!("{f}/n{step}.jpg"), &jpeg(&halves(60 + step as u32, 20)), t);
+                if rnd(2) == 0 {
+                    put(s, &format!("{f}/n{step}.cr2"), b"raw", t);
+                }
+                s.synced_index().unwrap();
+                "add"
+            }
+            (1, Some(p)) => {
+                assert_eq!(send(&app, "DELETE", &format!("/api/files/{}", p["id"].as_str().unwrap()), Some("ann"), &[], "").await.status, 200);
+                "bin"
+            }
+            (2, Some(p)) => {
+                let bin = get(&app, "/api/bin", Some("ann"), &[]).await;
+                match bin.json.as_array().and_then(|b| b.first()).and_then(|b| b["name"].as_str()).map(str::to_string) {
+                    Some(name) => {
+                        let g = send(&app, "POST", &format!("/api/bin/restore?space=ann&name={name}"), Some("ann"), &[], "").await;
+                        assert_eq!(g.status, 200, "restore {name}: {}", g.json);
+                        "restore"
+                    }
+                    None => {
+                        assert_eq!(
+                            send(&app, "DELETE", &format!("/api/files/{}", p["id"].as_str().unwrap()), Some("ann"), &[], "").await.status,
+                            200
+                        );
+                        "bin"
+                    }
+                }
+            }
+            (3, Some(p)) => {
+                let to = if p["folder"] == "ann/Trip" { "ann%2FOther" } else { "ann%2FTrip" };
+                let g = send(&app, "POST", &format!("/api/files/{}/move?folder={to}", p["id"].as_str().unwrap()), Some("ann"), &[], "").await;
+                assert_eq!(g.status, 200, "move: {}", g.json);
+                "move"
+            }
+            (4, Some(p)) => {
+                let path = format!("{}/{}", p["folder"].as_str().unwrap(), p["name"].as_str().unwrap());
+                let mt = std::time::UNIX_EPOCH + Duration::from_secs(t as u64);
+                std::fs::File::options().write(true).open(s.full(&path)).unwrap().set_modified(mt).unwrap();
+                s.synced_index().unwrap();
+                "date edit"
+            }
+            (5, Some(p)) => {
+                let id = p["id"].as_str().unwrap().to_string();
+                let g = send(&app, "POST", "/api/photos/locked/add", Some("ann"), &[], &json!({"files": [id]}).to_string()).await;
+                assert_eq!(g.status, 200, "lock: {}", g.json);
+                locked.push(id);
+                "lock"
+            }
+            (6, _) if !locked.is_empty() => {
+                let id = locked.remove(0);
+                assert_eq!(
+                    send(&app, "POST", "/api/photos/locked/unlock", Some("ann"), &[], &json!({"password": "annpassword"}).to_string()).await.status,
+                    200
+                );
+                let g = send(&app, "POST", "/api/photos/locked/remove", Some("ann"), &[], &json!({"files": [id]}).to_string()).await;
+                assert_eq!(g.status, 200, "unlock: {}", g.json);
+                "unlock"
+            }
+            (_, Some(p)) => {
+                // Moved out of the library (into ann's own space) and so out of All photos.
+                let g = send(&app, "POST", &format!("/api/files/{}/move?folder=ann", p["id"].as_str().unwrap()), Some("ann"), &[], "").await;
+                assert_eq!(g.status, 200, "move out: {}", g.json);
+                "move out"
+            }
+        };
+        kinds.insert(what);
+        compared += months_equal_the_scan(&app, &format!("step {step} ({what})")).await;
+    }
+    println!("MONTH-INDEX-HTTP compared {compared} month answers; edits: {kinds:?}");
+    assert!(kinds.len() >= 7, "most edit kinds ran: {kinds:?}");
+    service(&app.store).unwrap().stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Card 312 P3.2 round 2: the month buckets belong to one person. Ann and Bob each have private
+/// pictures in March 2024 and their lists carry the same stamp; whoever asks first, each gets
+/// only their own month (Bob's All photos never holds Ann's pictures, shared or not).
+async fn each_person_gets_only_their_own_month(first: &str, second: &str, what: &str) {
+    let (app, root) = app_with_pictures(what).await;
+    let trip = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Trip").unwrap().0;
+    sharing::set(
+        &app.store,
+        sharing::Item::Folder(&trip),
+        &sharing::Share { people: vec![("bob".into(), sharing::Role::View)], link: sharing::Role::None, ..Default::default() },
+    )
+    .unwrap();
+    let ann = settled(&app, "ann", 4).await;
+    let bob = settled(&app, "bob", 1).await;
+    let names = |g: &Got| -> Vec<String> {
+        let mut v: Vec<String> = g.json["photos"].as_array().map_or(vec![], |a| a.iter().map(|p| p["name"].as_str().unwrap().to_string()).collect());
+        v.sort();
+        v
+    };
+    let want = |who: &str| -> Vec<String> { if who == "ann" { vec!["late.jpg".into(), "p2.jpg".into()] } else { vec!["b1.jpg".into()] } };
+    let (ann_ids, bob_ids) = (ids(&ann), ids(&bob));
+    let full = |who: &str| if who == "ann" { ann_ids.clone() } else { bob_ids.clone() };
+    for round in 0..5 {
+        // The two month asks go back to back (nothing between them), then the checks.
+        let mut answers = Vec::new();
+        for who in [first, second] {
+            answers.push((who, get(&app, "/api/photos?all=1&month=2024-03&tz=0&sort=taken&desc=1", Some(who), &[]).await));
+        }
+        let mut stamps = Vec::new();
+        for (who, g) in answers {
+            assert_eq!(g.status, 200, "{}", g.json);
+            assert_eq!(names(&g), want(who), "round {round}, {first} asked first: {who}'s March is only theirs: {}", g.json);
+            let theirs: Vec<String> = full(who);
+            assert!(ids(&g).iter().all(|id| theirs.contains(id)), "{who}: a picture not in their own full list");
+            let (m, _) = months(&app, who, 0).await;
+            assert_eq!(m.iter().find(|x| x.0 == "2024-03").map(|x| x.1), Some(want(who).len() as u64), "{who}: March's count is theirs: {m:?}");
+            stamps.push(g.json["gen"].clone());
+        }
+        // Same stamp for both: only the person tells the two answers apart.
+        assert_eq!(stamps[0], stamps[1], "both lists carry the same stamp (else this test proves nothing)");
+    }
+    service(&app.store).unwrap().stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn month_buckets_are_per_person_when_bob_asks_first() {
+    each_person_gets_only_their_own_month("bob", "ann", "months-own-bob").await;
+}
+
+#[tokio::test]
+async fn month_buckets_are_per_person_when_ann_asks_first() {
+    each_person_gets_only_their_own_month("ann", "bob", "months-own-ann").await;
 }

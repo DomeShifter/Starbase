@@ -168,7 +168,7 @@ impl Home {
             } else {
                 self.empty_kind = None;
             }
-            let order = self.shown(&folders, &files);
+            let order = self.shown_order();
             // Shared with me (card 316): always FOLDERS then FILES, whatever the list/card choice.
             let sections = self.view == Some(View::Shared(None)) && !searching;
             if sections {
@@ -184,7 +184,7 @@ impl Home {
                 }
                 if !files.is_empty() {
                     house::section_caps(ui, "FILES");
-                    let typing = self.typing_at(&files.iter().map(|f| Item::File(f.id.clone())).collect::<Vec<_>>());
+                    let typing = self.typing_in_files(&files);
                     self.tile_grid(ui, fit, files.len(), typing, |h, ui, i| h.file_card(ui, &ctx, &files[i], &mut clicked_item));
                 }
             } else if (self.list || self.view == Some(View::Storage)) && !order.is_empty() {
@@ -221,7 +221,7 @@ impl Home {
                 if !files.is_empty() {
                     house::label(ui, "Files", "");
                     ui.add_space(house::S);
-                    let typing = self.typing_at(&files.iter().map(|f| Item::File(f.id.clone())).collect::<Vec<_>>());
+                    let typing = self.typing_in_files(&files);
                     self.tile_grid(ui, fit, files.len(), typing, |h, ui, i| h.file_card(ui, &ctx, &files[i], &mut clicked_item));
                 }
             }
@@ -299,9 +299,8 @@ impl Home {
         }
     }
 
-    pub(super) fn order(&self) -> Vec<Item> {
-        let (folders, files) = self.contents();
-        self.shown(&folders, &files)
+    pub(super) fn order(&self) -> Rc<[Item]> {
+        self.shown_order()
     }
 
     /// Common handling of a folder or file shown anywhere: select, open, drag, menu, drop.
@@ -871,6 +870,12 @@ impl Home {
             return None;
         }
         self.found.get(id).map(String::as_str).filter(|s| !s.is_empty())
+    }
+
+    /// `typing_at` for a list of files only, without building a key per file (card 337).
+    fn typing_in_files(&self, files: &[FileRow]) -> Option<usize> {
+        let Item::File(id) = &self.renaming.as_ref().filter(|r| r.2)?.0 else { return None };
+        files.iter().position(|f| f.id == *id)
     }
 
     /// Where in `order` a name is waiting to be typed (a new folder): it is always drawn.
