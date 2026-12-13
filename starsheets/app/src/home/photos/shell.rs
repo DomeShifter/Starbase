@@ -511,6 +511,7 @@ impl Home {
             }
         } else {
             self.photos.ftree.nodes.clear();
+            self.memo.borrow_mut().photo_tree = None;
         }
         let views = view_rows();
         let counts = self.photo_view_counts();
@@ -657,6 +658,57 @@ impl Home {
     /// folders added to Photos, only those holding pictures once the library's
     /// counts are known.
     fn fill_photo_tree(&mut self, root: &str) {
+        // Card 337 step 3: the rows are a function of the listing and the few inputs in the key;
+        // they are worked out again only when one of those changed, never on an idle frame.
+        if !self.photo_tree_stale(root) {
+            self.photo_tree_selection();
+            return;
+        }
+        let key = self.photo_tree_key(root);
+        self.build_photo_tree(root);
+        let mut memo = self.memo.borrow_mut();
+        memo.photo_tree_builds += 1;
+        memo.photo_tree = Some(key);
+        drop(memo);
+        self.photo_tree_selection();
+    }
+
+    /// What the tree rows were last built from (compared with the live values, not copied, each frame).
+    fn photo_tree_key(&self, root: &str) -> crate::home::PhotoTreeKey {
+        crate::home::PhotoTreeKey {
+            listing: self.listing_key(),
+            root: root.to_string(),
+            lib: self.photos_root().map(str::to_string),
+            admin: self.admin,
+            extras: self.photo_extras.clone(),
+            shared_folders: self.shared_folders.clone(),
+            shared_roles: self.shared_roles.clone(),
+            drives: self.drives.clone(),
+            counts: self.photos.counts.clone(),
+            shared_counts: self.photos.shared_counts.clone(),
+        }
+    }
+
+    fn photo_tree_stale(&self, root: &str) -> bool {
+        let memo = self.memo.borrow();
+        let Some(k) = memo.photo_tree.as_ref() else { return true };
+        // Tests-first stub (card 337): the tree is rebuilt every frame, as before.
+        if root.len() < usize::MAX {
+            return true;
+        }
+        !(k.listing == self.listing_key()
+            && k.root == root
+            && k.lib.as_deref() == self.photos_root()
+            && k.admin == self.admin
+            && k.extras == self.photo_extras
+            && k.shared_folders == self.shared_folders
+            && k.shared_roles == self.shared_roles
+            && k.drives == self.drives
+            && k.counts == self.photos.counts
+            && k.shared_counts == self.photos.shared_counts)
+    }
+
+    fn build_photo_tree(&mut self, root: &str) {
         let extras = self.photo_extras.clone();
         // "My files" first, its folders under it (card 170 D1, D3); pictures only in some
         // folders: those folders under My files.
@@ -685,15 +737,21 @@ impl Home {
         // Counts on every row, My files too (mockup A); the note "Counts include subfolders" follows.
         let counts = self.photos.counts.as_ref();
         self.photos.ftree.nodes = picture_nodes(&folders, counts);
-        for n in &mut self.photos.ftree.nodes {
-            n.colour = self.folders.iter().find(|f| f.path == n.id).and_then(|f| f.colour);
+        let mut nodes = std::mem::take(&mut self.photos.ftree.nodes);
+        for n in &mut nodes {
+            n.colour = self.folder(&n.id).and_then(|f| f.colour);
         }
+        self.photos.ftree.nodes = nodes;
         let others = self.photo_other_nodes();
         self.photos.ftree.nodes.extend(others);
         if let Some(top) = self.photos.ftree.nodes.iter_mut().find(|n| n.id == root_owned) {
             top.name = "My files".to_string();
         }
         self.photos.ftree.apply_defaults();
+    }
+
+    /// Which row is open: follows the page and the open folder, so it is read every frame (cheap).
+    fn photo_tree_selection(&mut self) {
         let on_page = self.photos.alb.tab == Tab::Shared;
         let selected = if on_page {
             Some(foldertree::sources::HEAD_SHARED.to_string())
