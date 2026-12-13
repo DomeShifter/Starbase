@@ -217,7 +217,7 @@ async fn poll_cost_100k_files() {
     }
     let stars = t.elapsed() / runs;
     println!(
-        "POLL-COST 100000 files: shared folders counted per poll, old {old:?}; now {new:?}; whole counts route now {whole:?} (of which the settings read for stars {stars:?})"
+        "POLL-COST 100000 files: shared folders counted per poll, old {old:?}; now {new:?}; whole counts route now {whole:?} (of which the settings read for stars {stars:?}); an empty route through the same harness {harness:?}"
     );
     assert!(new * 20 < old, "kept answer is over 20x cheaper: {new:?} vs {old:?}");
 }
