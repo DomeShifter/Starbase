@@ -90,7 +90,7 @@ fn check(e: &mut Entry, r: &mut Rng, why: &str) -> usize {
         }
         for m in months {
             let scan = rows_json(e, sort, desc, |p| month_of(p.taken.as_deref(), p.modified, tz) == m);
-            let kept = month_json(e, sort, desc, &m, tz);
+            let kept = month_json(e, sort, desc, &m, tz, &Filter::default());
             assert_eq!(kept, scan, "{why}: month {m:?} tz {tz} sort {sort} desc {desc}");
             compared += 1;
         }
@@ -172,12 +172,12 @@ fn a_kept_month_never_answers_from_an_older_stamp() {
     };
     e.pics.insert(1, mk("2024-03-10T12:00:00", 1));
     e.n = 1;
-    assert_eq!(month_json(&mut e, "taken", true, "2024-03", 0).1, 1);
+    assert_eq!(month_json(&mut e, "taken", true, "2024-03", 0, &Filter::default()).1, 1);
     // Date edit moves p1 to April; the stamp moves with it.
     e.pics.insert(1, mk("2024-04-10T12:00:00", 1));
     e.n = 2;
-    assert_eq!(month_json(&mut e, "taken", true, "2024-03", 0).1, 0, "March is empty after the date edit");
-    assert_eq!(month_json(&mut e, "taken", true, "2024-04", 0).1, 1, "April has it");
+    assert_eq!(month_json(&mut e, "taken", true, "2024-03", 0, &Filter::default()).1, 0, "March is empty after the date edit");
+    assert_eq!(month_json(&mut e, "taken", true, "2024-04", 0, &Filter::default()).1, 1, "April has it");
     assert_eq!(month_counts_kept(&mut e, 0), vec![("2024-04".to_string(), 1)]);
 }
 
@@ -203,12 +203,12 @@ fn one_month_costs_its_own_rows_not_the_whole_list_100k() {
     }
     let before = t.elapsed() / ask.len() as u32;
     let t = Instant::now();
-    let first = month_json(&mut e, "taken", true, ask[0], 0);
+    let first = month_json(&mut e, "taken", true, ask[0], 0, &Filter::default());
     let build = t.elapsed();
     let t = Instant::now();
     let mut kept_rows = first.1;
     for m in &ask[1..] {
-        kept_rows += month_json(&mut e, "taken", true, m, 0).1;
+        kept_rows += month_json(&mut e, "taken", true, m, 0, &Filter::default()).1;
     }
     let after = t.elapsed() / (ask.len() - 1) as u32;
     assert_eq!(kept_rows, scan_rows, "same rows both ways");
