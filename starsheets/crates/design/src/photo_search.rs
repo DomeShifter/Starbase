@@ -2,6 +2,9 @@
 //! it filters by before it sends a month): one place, so a search finds the same pictures in both
 //! (card 312 P3.4). A year ("2023"), a month ("October", "oct") or both ("Oct 2025") is a date.
 
+pub const MONTHS: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
 /// A date the search understood.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DateQ {
