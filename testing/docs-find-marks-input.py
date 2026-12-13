@@ -13,7 +13,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session, ship_and_run, press_key  # noqa: E402
 
 BROWSERS = ["chromium", "firefox"]
-CHUNK = " ".join(["the cat and the dog sat on the mat while a bird sang"] * 24)  # ~ 264 words, 96 matches of "the"
+CHUNK = " ".join(["the cat and the dog sat on the mat while a bird sang"] * 24)  # ~ 264 words, 72 matches of "the"
 
 
 def run(base, testn, pages):
@@ -54,7 +54,7 @@ def run(base, testn, pages):
                 st = f()
                 print(f"  [{tag}] after typing 'the': {st}", flush=True)
                 res["marks-painted"] = st.get("query") == "the" and st.get("painted", 0) > 0
-                res["count-is-the-matches"] = st.get("count", 0) >= 96 * int(pages * 2.1) * 0.99
+                res["count-is-the-matches"] = st.get("count", 0) == 72 * int(pages * 2.1)
                 res["live-on"] = bool(st.get("live"))
                 s.shot(f"{tag}-marked")
                 for _ in range(3): s.key("BackSpace", settle=0.3)
