@@ -1389,6 +1389,8 @@ impl Shell {
             "current": app.session.find.current,
             "painted": app.canvas.find_painted,
             "searches": app.session.find.searches,
+            "painted_current": app.canvas.find_painted_current,
+            "rects": app.canvas.find_rects.iter().map(|(k, r)| json!({"kind": k, "rect": r})).collect::<Vec<_>>(),
         });
         let mut state = json!({
             "title": link.map(Link::name),
