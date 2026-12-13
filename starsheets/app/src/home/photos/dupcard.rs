@@ -107,7 +107,7 @@ fn keep_label(g: &LGroup, bn: usize) -> String {
 
 /// Card 319 header rows under the title: "Keep 1 file + Bin 5 files = 6 files" (and "Goes to the
 /// Bin. You can restore it." at the right), then "Why binned:" with one chip per reason.
-fn tally_rows(ui: &mut Ui, ctx: &egui::Context, gi: usize, g: &LGroup) {
+fn tally_rows(ui: &mut Ui, ctx: &egui::Context, pre: &str, gi: usize, g: &LGroup) {
     let (Some(c), Some((keep, bin, stay))) = (g.counts.as_ref(), g.tally()) else { return };
     let dark = ui.visuals().dark_mode;
     let dim = |t: &str| RichText::new(t.to_string()).size(house::NOTE).color(theme::text_dim());
@@ -122,15 +122,16 @@ fn tally_rows(ui: &mut Ui, ctx: &egui::Context, gi: usize, g: &LGroup) {
         for t in parts {
             rect = rect.union(ui.label(t).rect);
         }
-        house::target(ctx, &format!("look:tally:{gi}"), rect);
+        house::target(ctx, &format!("{pre}:tally:{gi}"), rect);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let r = ui.label(dim("Goes to the Bin. You can restore it."));
-            house::target(ctx, &format!("look:bin-note:{gi}"), r.rect);
+            house::target(ctx, &format!("{pre}:bin-note:{gi}"), r.rect);
         });
     });
-    if g.is_v3() {
+    // Not on Exact copies: its one version has no "each version" to explain.
+    if g.is_v3() && g.kind != "exact" {
         let r = ui.label(dim(super::lookalike_v3::RULE_LINE));
-        house::target(ctx, &format!("look:rule:{gi}"), r.rect);
+        house::target(ctx, &format!("{pre}:rule:{gi}"), r.rect);
     }
     // Why binned: the server's reasons while its best copy stands; after "Make this the
     // best copy" those reasons no longer hold, so the line says what changed instead.
@@ -146,7 +147,7 @@ fn tally_rows(ui: &mut Ui, ctx: &egui::Context, gi: usize, g: &LGroup) {
             ui.label(dim("Why binned:"));
             for (i, (w, n)) in chips.iter().enumerate() {
                 let r = ui.add(starbase_design::ui::tone_chip(&format!("{w} · {}", fw(*n)), starbase_design::ui::warning_colour(dark)));
-                house::target(ctx, &format!("look:lost:{gi}:{i}"), r.rect);
+                house::target(ctx, &format!("{pre}:lost:{gi}:{i}"), r.rect);
             }
         });
         return;
@@ -279,7 +280,7 @@ impl PhotoMode {
                     let r = if g.keep_all_body().is_some() {
                         ui.add(house::primary(&g.v3_button()))
                     } else if bn == 0 {
-                        ui.add_enabled(false, house::primary_off(&if g.is_v3() { g.v3_button() } else { "Nothing to bin".into() }))
+                        ui.add_enabled(false, house::primary_off(&if g.is_v3() && !exact { g.v3_button() } else { "Nothing to bin".into() }))
                     } else {
                         ui.add(house::primary(&keep_label(g, bn)))
                     };
@@ -334,8 +335,9 @@ impl PhotoMode {
                     ui.data_mut(|d| d.insert_temp(wid, w));
                 });
             }
-            if !exact {
-                tally_rows(ui, &ctx, gi, g);
+            // Card 319 S10: Exact copies on the v3 answer show the same live tally; an older server's don't.
+            if !exact || g.is_v3() {
+                tally_rows(ui, &ctx, pre, gi, g);
             }
             // The box only when Keep adds something or the copies differ. Nothing to say: Exact
             // copies show nothing (the files are the same); Look-alikes one dim line, as the
@@ -584,7 +586,8 @@ impl PhotoMode {
             let mut on = p.ticked;
             // Always the same words (card 259); a copy left unticked on purpose says why under the box.
             // Card 319 (design v2 B12): the tick says how many files it bins.
-            let moment = !exact && self.dups.look.groups.get(gi).and_then(|g| g.counts.as_ref()).is_some_and(|c| c.kind == "moment");
+            let list: &[LGroup] = if exact { &self.dups.exact } else { &self.dups.look.groups };
+            let moment = !exact && list.get(gi).and_then(|g| g.counts.as_ref()).is_some_and(|c| c.kind == "moment");
             let word = if moment { "photo" } else { "copy" };
             let label = if p.v3.is_some() {
                 super::lookalike_v3::tick_label(p, moment)
@@ -594,7 +597,7 @@ impl PhotoMode {
                 "Bin this copy".into()
             };
             // v3 rule 7: the last column that keeps a file of mine is greyed, with the hover.
-            let last = !exact && self.dups.look.groups.get(gi).is_some_and(|g| g.is_v3() && g.last_kept(pi));
+            let last = list.get(gi).is_some_and(|g| g.is_v3() && g.last_kept(pi));
             let boxed = egui::Checkbox::new(&mut on, RichText::new(label.clone()).size(house::NOTE));
             let r = ui.add_enabled(!last, boxed).on_disabled_hover_text(super::lookalike_v3::LAST_HOVER);
             let now = on;

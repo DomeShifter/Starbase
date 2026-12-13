@@ -27,6 +27,12 @@ pub(in crate::home) struct Group {
     /// Per copy, from the server: its reason line and why it stays unticked (starred, in an album,
     /// edited, rated, its edits couldn't be checked, someone else's).
     pub info: Vec<(String, Option<String>)>,
+    /// Card 319 S10: each copy's `v3` part from the server (null from an older server), the group's
+    /// stamp and the list page (offset, hidden_offset) the answer came with: Keep sends all three
+    /// back so the server checks the page the person saw.
+    pub v3: Vec<Json>,
+    pub stamp: String,
+    pub page: (usize, usize),
 }
 
 impl Group {
@@ -170,6 +176,9 @@ impl Dups {
                 .flatten()
                 .map(|j| (j["reason"].as_str().unwrap_or("").to_string(), j["why_not"].as_str().map(str::to_string)))
                 .collect(),
+            v3: g["photos"].as_array().into_iter().flatten().map(|j| j["v3"].clone()).collect(),
+            stamp: g["stamp"].as_str().unwrap_or("").to_string(),
+            page: (0, 0),
         }
     }
 
@@ -180,12 +189,15 @@ impl Dups {
         (self.loaded, self.failed) = (true, false);
         self.enabled = v["enabled"].as_bool().unwrap_or(false);
         self.wasted = v["wasted"].as_u64().unwrap_or(0);
-        let page: Vec<Group> = v["groups"].as_array().into_iter().flatten().map(Self::group_of).collect();
+        // Card 319 S10: the list page this answer is for (the server remembers its stamps per page).
+        let at = (v["offset"].as_u64().unwrap_or(0) as usize, v["hidden_offset"].as_u64().unwrap_or(0) as usize);
+        let of = |g: &Json| Group { page: at, ..Self::group_of(g) };
+        let page: Vec<Group> = v["groups"].as_array().into_iter().flatten().map(of).collect();
         if v["offset"].as_u64().unwrap_or(0) == 0
             && let Some(h) = v["hidden"].as_array()
         {
             // The groups kept on purpose ("Keep all"), for the "Show again" list.
-            self.hidden = h.iter().map(Self::group_of).collect();
+            self.hidden = h.iter().map(of).collect();
             self.hidden_total = v["hidden_total"].as_u64().unwrap_or(h.len() as u64) as usize;
         }
         let n = page.len();
@@ -247,6 +259,15 @@ impl Dups {
     pub fn many(&self) -> Option<(Json, usize, u64)> {
         let (mut groups, mut n, mut bytes) = (Vec::new(), 0, 0);
         for g in self.exact.iter().take(MANY) {
+            // Card 319 S10: a group on the v3 answer goes by its ticks (`exact{..}`, `bin`, `chosen`).
+            if g.is_v3() {
+                let bin = g.v3_bin();
+                let Some(body) = g.v3_keep_body().filter(|_| !bin.is_empty()) else { continue };
+                n += bin.len();
+                bytes += g.v3_free();
+                groups.push(body);
+                continue;
+            }
             let (Some(body), Some(_)) = (g.keep_body(g.preview.as_ref().map_or("", |p| p.etag.as_str())), g.best_id()) else { continue };
             n += g.bin_ids().len();
             bytes += g.pics.iter().filter(|p| p.ticked && !p.best && p.can_bin).map(|p| p.pic.size).sum::<u64>();
@@ -271,9 +292,26 @@ impl Dups {
     /// Clear many's reply: the groups done leave the list; returns the toast and the one Undo body.
     pub fn take_many(&mut self, v: &Json) -> (String, Option<Json>) {
         let done = v["done"].as_array().cloned().unwrap_or_default();
-        let kept: Vec<&str> = done.iter().filter_map(|d| d["keep"].as_str()).collect();
-        let gone: Vec<usize> =
-            self.exact.iter().enumerate().filter(|(_, g)| g.best_id().is_some_and(|k| kept.contains(&k.as_str()))).map(|(i, _)| i).collect();
+        // A v3 group answers by the server's group key, an older one by the copy it kept.
+        let gone: Vec<usize> = self
+            .exact
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| {
+                done.iter().any(|d| match d["keep"].as_str() {
+                    Some(k) => g.best_id().is_some_and(|b| b == k),
+                    None => !g.exact_key.is_empty() && d["key"].as_str() == Some(g.exact_key.as_str()),
+                })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        // v3 (rule 16): what stayed, in files, from each finished group's own count.
+        let v3_done: Vec<&Json> = done.iter().filter(|d| d["keep"].is_null()).collect();
+        let mut kept_files = 0u64;
+        for d in &v3_done {
+            let files = self.exact.iter().find(|g| d["key"].as_str() == Some(g.exact_key.as_str())).map_or(0, |g| g.v3_files());
+            kept_files += files.saturating_sub(d["reply"]["binned"].as_array().map_or(0, Vec::len) as u64);
+        }
         for &i in gone.iter().rev() {
             Rc::make_mut(&mut self.exact).remove(i);
             let g = Rc::make_mut(&mut self.groups).remove(i);
@@ -285,9 +323,14 @@ impl Dups {
         let left: usize = done.iter().map(|d| d["reply"]["skipped"].as_array().map_or(0, Vec::len)).sum();
         let refused = v["refused"].as_array().map_or(0, Vec::len);
         let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-        let mut t =
-            format!("Kept the best copy in {}, moved {} to the bin.", plural(done.len(), "group", "groups"), plural(binned, "copy", "copies"));
-        if left > 0 {
+        let words = super::lookalikes::files_word;
+        let mut t = if v3_done.is_empty() {
+            format!("Kept the best copy in {}, moved {} to the bin.", plural(done.len(), "group", "groups"), plural(binned, "copy", "copies"))
+        } else {
+            // Exact copies' toast (card 319 S10): the same words as one group's Keep.
+            format!("Kept {}. Moved {} to the Bin.", words(kept_files), words(binned as u64))
+        };
+        if left > 0 && v3_done.is_empty() {
             t.push_str(&format!(" {} kept: starred, in an album, edited, or not yours.", plural(left, "copy", "copies")));
         }
         if refused > 0 {
@@ -295,7 +338,11 @@ impl Dups {
         }
         let undo: Vec<Json> = done
             .iter()
-            .map(|d| serde_json::json!({"keep": d["keep"], "etag": d["reply"]["etag"], "keep_id": d["reply"]["keep_id"], "binned": d["reply"]["binned"]}))
+            .map(|d| match d["keep"].is_null() {
+                // v3: the server's own record of that Keep, by its id.
+                true => serde_json::json!({"keep_id": d["reply"]["keep_id"], "binned": d["reply"]["binned"]}),
+                false => serde_json::json!({"keep": d["keep"], "etag": d["reply"]["etag"], "keep_id": d["reply"]["keep_id"], "binned": d["reply"]["binned"]}),
+            })
             .collect();
         (t, (!undo.is_empty()).then(|| serde_json::json!({ "groups": undo })))
     }
@@ -326,6 +373,12 @@ impl Dups {
         serde_json::json!({
             "loaded": self.loaded, "enabled": self.enabled, "wasted": self.wasted, "tab": self.tab, "look": self.look.test_state(),
             "total": self.page.total, "sent": self.page.sent, "more": self.page.more(), "viewer_saved": self.saved_pics.is_some(),
+            // Card 319 S10: the Exact groups as the page draws them (ticks, tally, the v3 Keep body).
+            "exact": self.exact.iter().map(|g| serde_json::json!({
+                "key": g.exact_key, "button": g.is_v3().then(|| g.v3_button()), "tally": g.tally(), "keep_v3": g.is_v3().then(|| g.v3_keep_body()),
+                "photos": g.pics.iter().map(|p| serde_json::json!({"id": p.pic.id, "name": p.pic.name, "ticked": p.ticked, "best": p.best,
+                    "verdict": super::lookalikes::verdict(p).map(|v| v.1)})).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
             "groups": self.groups.iter().map(|g| serde_json::json!({
                 "keep_note": (0..g.pics.len()).map(|i| g.view_only_other(i)).collect::<Vec<_>>(),
                 "photos": g.pics.iter().map(|(p, f, b)| serde_json::json!({"id": p.id, "name": p.name, "folder": f, "size": p.size, "can_bin": b})).collect::<Vec<_>>(),
@@ -535,11 +588,21 @@ impl PhotoMode {
             return;
         };
         let groups = body["groups"].as_array().map_or(0, Vec::len);
-        let line = format!(
-            "Keep the best copy in {groups} groups and move {n} {} to the bin, freeing {}. Starred copies and copies in an album are kept. You can undo this.",
-            if n == 1 { "copy" } else { "copies" },
-            human(bytes)
-        );
+        let v3 = body["groups"].as_array().is_some_and(|g| g.iter().any(|x| x["exact"].is_object()));
+        let line = if v3 {
+            // Card 319 S10: the ticks decide, a star or album moves to the kept copy, one copy always stays.
+            format!(
+                "Move {} to the Bin in {groups} groups, freeing {}. Every group keeps at least one copy, and stars and albums move to it. You can undo this.",
+                super::lookalikes::files_word(n as u64),
+                human(bytes)
+            )
+        } else {
+            format!(
+                "Keep the best copy in {groups} groups and move {n} {} to the bin, freeing {}. Starred copies and copies in an album are kept. You can undo this.",
+                if n == 1 { "copy" } else { "copies" },
+                human(bytes)
+            )
+        };
         let (answer, rects) = starbase_design::ui::confirm_dialog_at(ctx, theme::look(), "dups-many", "Clear many groups", &line, "Keep best");
         if let (Some(c), Some(k)) = (rects.first(), rects.get(1)) {
             house::target(ctx, "dups:many:cancel", *c);
@@ -616,6 +679,10 @@ impl PhotoMode {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dups_exact_tests.rs"]
+mod exact_tests;
 
 #[cfg(test)]
 pub(super) mod tests {
