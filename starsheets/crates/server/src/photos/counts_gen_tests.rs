@@ -204,6 +204,12 @@ async fn poll_cost_100k_files() {
         counts(&app, "bob").await;
     }
     let whole = t.elapsed() / runs;
+    // A route that does nothing, through the same test harness (sign-in, router): the harness's own cost.
+    let t = Instant::now();
+    for _ in 0..runs {
+        get(&app, "/api/no-such-route", Some("bob"), &[]).await;
+    }
+    let harness = t.elapsed() / runs;
     let bob = me.clone();
     let t = Instant::now();
     for _ in 0..runs {
