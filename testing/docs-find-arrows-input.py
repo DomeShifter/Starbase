@@ -110,7 +110,8 @@ def main():
     res = {}
     try:
         for theme in ("light", "dark"):
-            docs(br, base, theme, res)
+            if "--only-sheets" not in sys.argv:  # a before-picture of the Sheets bar from a build without this change
+                docs(br, base, theme, res)
             sheets(br, base, theme, res)
     except Exception as e:
         res["error"] = False; print(f"  [{br}] {type(e).__name__}: {str(e)[:300]}", flush=True)
