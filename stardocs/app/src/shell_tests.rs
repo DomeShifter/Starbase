@@ -2161,3 +2161,140 @@ fn marks_never_reach_the_saved_file_or_the_pdf() {
     assert_eq!(pdf(&mut h), printed, "the PDF is the same");
     assert_eq!(h.state().app.session.rev(), rev, "and the search is not an edit of the document");
 }
+
+/// What the Results header says ("2 of 4", "No results").
+fn find_count_text(h: &Harness<'static, Win>) -> String {
+    let find = h.state().app.session.find.clone();
+    let n = find.results.len();
+    let text = if n == 0 { "No results".to_string() } else { format!("{} of {n}", find.current + 1) };
+    // The same words must be on the screen, not only in the state.
+    assert!(h.query_by_label(&text).is_some(), "the Results header shows {text:?}");
+    text
+}
+
+fn current(h: &Harness<'static, Win>) -> usize {
+    h.state().app.session.find.current
+}
+
+/// Card 353 B: the first match at or after where the cursor was is the current one when the search
+/// starts, marked in the strong colour on the page; the header says which one of how many.
+#[test]
+fn the_first_match_after_the_cursor_is_current_when_the_search_starts() {
+    let mut h = find_window();
+    // The cursor is at the end of the table cell: nothing after it, so the search wraps to the first.
+    type_text(&mut h, "the");
+    steps(&mut h, 3);
+    assert_eq!(current(&h), 0);
+    assert_eq!(find_count_text(&h), "1 of 4");
+    assert_eq!(h.state().app.canvas.find_painted_current, 1, "one mark is the strong one");
+    assert_eq!(painted(&h), 4, "the others stay soft");
+    // Cursor between the 2nd and 3rd match: the 3rd is current, "3 of 4" before any pick.
+    let mut h = find_window();
+    run(&mut h, "caret.docStart", json!({}));
+    for _ in 0..12 {
+        run(&mut h, "caret.right", json!({}));
+    }
+    keys(&mut h, Modifiers::COMMAND, Key::F);
+    steps(&mut h, 3);
+    type_text(&mut h, "the");
+    steps(&mut h, 3);
+    assert_eq!(current(&h), 1, "the 2nd 'the' (offset 12) is the first at or after the cursor");
+    assert_eq!(find_count_text(&h), "2 of 4");
+    // More letters do not walk it forward with the selection.
+    type_text(&mut h, " ");
+    keys(&mut h, Modifiers::NONE, Key::Backspace);
+    steps(&mut h, 3);
+    assert_eq!(current(&h), 1);
+}
+
+/// Card 353 B: the arrows and Enter / Shift+Enter in the box step through the matches and wrap.
+#[test]
+fn the_arrows_and_enter_step_through_the_matches_and_wrap() {
+    let mut h = find_window();
+    type_text(&mut h, "the");
+    steps(&mut h, 3);
+    assert_eq!(find_count_text(&h), "1 of 4");
+    click(&mut h, "Previous match");
+    assert_eq!((current(&h), find_count_text(&h).as_str()), (3, "4 of 4"), "up on the first wraps to the last");
+    click(&mut h, "Next match");
+    assert_eq!((current(&h), find_count_text(&h).as_str()), (0, "1 of 4"), "down on the last wraps to the first");
+    click(&mut h, "Next match");
+    assert_eq!(find_count_text(&h), "2 of 4");
+    assert_eq!(h.state().app.canvas.find_painted_current, 1);
+    // Enter and Shift+Enter in the box do what the arrows do, and the box keeps the cursor.
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(find_count_text(&h), "3 of 4");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(find_count_text(&h), "1 of 4", "Enter wraps too");
+    keys(&mut h, Modifiers::SHIFT, Key::Enter);
+    assert_eq!(find_count_text(&h), "4 of 4", "Shift+Enter wraps backwards");
+    type_text(&mut h, "x");
+    assert_eq!(find_count_text(&h), "No results", "the box still has the keyboard");
+    // The stepped-to match is the selection.
+    keys(&mut h, Modifiers::NONE, Key::Backspace);
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    let sel = h.state().app.session.sel.clone();
+    assert_eq!(Some((sel.anchor, sel.focus)), h.state().app.session.find.results.get(current(&h)).cloned());
+}
+
+/// Card 353 B: nothing to step through: "No results", the arrows greyed, Enter does nothing.
+#[test]
+fn no_matches_greys_the_arrows_and_enter_does_nothing() {
+    let mut h = find_window();
+    type_text(&mut h, "zzz");
+    steps(&mut h, 3);
+    assert_eq!(find_count_text(&h), "No results");
+    assert!(h.get(By::new().label("Previous match")).accesskit_node().is_disabled());
+    assert!(h.get(By::new().label("Next match")).accesskit_node().is_disabled());
+    let before = h.state().app.session.sel.clone();
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    keys(&mut h, Modifiers::SHIFT, Key::Enter);
+    assert_eq!(h.state().app.session.sel, before, "nothing moved");
+    assert_eq!(h.state().app.canvas.find_painted_current, 0);
+}
+
+/// Card 353 B: clicking a row makes that match the current one (strong mark, selected, header
+/// updated) and nothing else changes colour.
+#[test]
+fn clicking_a_row_makes_that_match_current() {
+    let mut h = find_window();
+    type_text(&mut h, "the");
+    steps(&mut h, 3);
+    assert_eq!(current(&h), 0);
+    let rows: Vec<_> = h.query_all(By::new().label_contains("the cat and")).collect();
+    assert_eq!(rows.len(), 3, "the three matches in the first paragraph have a row each");
+    rows[2].click();
+    steps(&mut h, 3);
+    assert_eq!(current(&h), 2, "the third row is the third match");
+    assert_eq!(find_count_text(&h), "3 of 4");
+    assert_eq!(h.state().app.canvas.find_painted_current, 1, "one strong mark on the page");
+    assert_eq!(painted(&h), 4);
+    let sel = h.state().app.session.sel.clone();
+    assert_eq!(Some((sel.anchor, sel.focus)), h.state().app.session.find.results.get(2).cloned(), "the match is selected");
+}
+
+/// Card 353 B: on a long document the page scrolls to the clicked or stepped-to match.
+#[test]
+fn the_page_scrolls_to_the_chosen_match() {
+    let mut h = window(1280.0);
+    let filler: String = (0..120).map(|i| format!("Line {i} of plain filler text.\n")).collect();
+    run(&mut h, "text.insert", json!({"text": format!("needle at the top\n{filler}needle at the bottom")}));
+    run(&mut h, "caret.docStart", json!({}));
+    keys(&mut h, Modifiers::COMMAND, Key::F);
+    steps(&mut h, 3);
+    type_text(&mut h, "needle");
+    steps(&mut h, 6);
+    assert!(h.state().app.session.layout().pages.len() >= 2, "the document is several pages long");
+    assert_eq!(current(&h), 0);
+    let top = h.state().app.canvas.scroll_offset.y;
+    click(&mut h, "Next match");
+    steps(&mut h, 6);
+    assert_eq!(current(&h), 1);
+    assert!(h.state().app.canvas.scroll_offset.y > top + 500.0, "stepping to the match at the bottom scrolled the page down");
+    let down = h.state().app.canvas.scroll_offset.y;
+    h.query_all(By::new().label_contains("needle at the top")).next().expect("a row for the first match").click();
+    steps(&mut h, 6);
+    assert_eq!(current(&h), 0);
+    assert!(h.state().app.canvas.scroll_offset.y < down - 500.0, "clicking its row scrolled back up");
+}
