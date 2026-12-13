@@ -2222,7 +2222,11 @@ fn the_arrows_and_enter_step_through_the_matches_and_wrap() {
     assert_eq!(find_count_text(&h), "4 of 4");
     keys(&mut h, Modifiers::NONE, Key::Enter);
     assert_eq!(find_count_text(&h), "1 of 4", "Enter on the last wraps to the first");
+    // Shift is held as in a browser: in the key event and in the input state.
+    h.input_mut().modifiers = Modifiers::SHIFT;
     keys(&mut h, Modifiers::SHIFT, Key::Enter);
+    h.input_mut().modifiers = Modifiers::NONE;
+    steps(&mut h, 1);
     assert_eq!(find_count_text(&h), "4 of 4", "Shift+Enter on the first wraps to the last");
     assert_eq!(h.state().app.canvas.find_painted_current, 1);
     type_text(&mut h, "x");
@@ -2259,7 +2263,10 @@ fn no_matches_greys_the_arrows_and_enter_does_nothing() {
     assert!(h.get(By::new().label("Next match")).accesskit_node().is_disabled());
     let before = h.state().app.session.sel.clone();
     keys(&mut h, Modifiers::NONE, Key::Enter);
+    h.input_mut().modifiers = Modifiers::SHIFT;
     keys(&mut h, Modifiers::SHIFT, Key::Enter);
+    h.input_mut().modifiers = Modifiers::NONE;
+    steps(&mut h, 1);
     assert_eq!(h.state().app.session.sel, before, "nothing moved");
     assert_eq!(h.state().app.canvas.find_painted_current, 0);
 }
