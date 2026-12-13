@@ -599,6 +599,7 @@ fn kittest_months_search_asks_its_own_months_never_the_whole_list() {
     let mut r = Rig::new();
     r.frames(8);
     let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    r.lib.urls.borrow_mut().clear(); // only what the search asks for
     r.pm.shell_query(&ctx, &store, "p2022");
     r.frames(10);
     let urls = r.lib.urls.borrow().clone();
