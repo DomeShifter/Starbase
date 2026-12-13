@@ -23,7 +23,7 @@ def run(base, testn, pages):
         try:
             with Session(br, testn=testn, base=base, outdir="shots", theme="light") as s:
                 tag = f"{br}-light"
-                s.open("docs", path="/docs/?new=1&test"); time.sleep(3)
+                s.sign_in(); s.open("docs"); time.sleep(3)
                 for _ in range(int(pages * 2.1)):  # about 2 chunks of 264 words per page
                     s.hook("text.insert", text=CHUNK); s.hook("text.newParagraph")
                 time.sleep(4)
