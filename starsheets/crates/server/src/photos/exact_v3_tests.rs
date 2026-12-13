@@ -205,3 +205,48 @@ async fn s9_two_people_keep_only_their_own_copies() {
     assert!(there(&app, "ben/A/p.jpg") || there(&app, "ben/B/p.jpg"), "ben's copy is never binned by ada");
     assert_eq!(ids_of(&app).len(), 2, "only ada's lesser copy and ben's own choice went");
 }
+
+/// The picture with an XMP packet in its own header (rating 4, Ann tagged), as a phone or an editor writes it.
+fn jpeg_with_xmp() -> Vec<u8> {
+    let xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+      <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" xmp:Rating="4">
+        <Iptc4xmpExt:PersonInImage><rdf:Bag><rdf:li>Ann</rdf:li></rdf:Bag></Iptc4xmpExt:PersonInImage>
+      </rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let (prefix, base) = (b"http://ns.adobe.com/xap/1.0/\0".as_slice(), jpeg(&halves(60, 40)));
+    let mut out = base[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&((2 + prefix.len() + xml.len()) as u16).to_be_bytes());
+    out.extend_from_slice(prefix);
+    out.extend_from_slice(xml.as_bytes());
+    out.extend_from_slice(&base[2..]);
+    out
+}
+
+/// S9 reviewer S1 (#988): Exact copies have no marks row (the marks reader keeps rows only for
+/// pictures in a look-alike pair), so Keep reads the marks from the file itself. The kept copy's
+/// file says rating 4, so the binned copy's sidecar rating 5 does NOT move onto it (a rating moves
+/// only when the kept copy has none). A reader that ignored the file would call the kept copy
+/// "unrated" and write the 5 into its sidecar.
+#[tokio::test]
+async fn s10_marks_are_read_from_a_file_with_no_marks_row() {
+    let pic = jpeg_with_xmp();
+    let files: Vec<(&str, Vec<u8>)> = ["ada/A/p.jpg", "ada/B/p.jpg"].iter().map(|p| (*p, pic.clone())).collect();
+    let (app, _) = app_with_bytes("s10-exact-marks", &["ada"], &files, None).await;
+    let rows =
+        service(&app.store).unwrap().with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM lookalike_shot", [], |r| r.get::<_, i64>(0)).unwrap());
+    assert_eq!(rows, 0, "no marks row exists for these copies");
+    let ids = ids_of(&app);
+    let path_of = |id: &str| ids.iter().find(|(_, v)| v.as_str() == id).map(|(p, _)| p.clone()).unwrap();
+    let g = exact(&app, "ada", &ids["ada/A/p.jpg"]).await;
+    let (best, other) = (g["photos"][0]["id"].as_str().unwrap().to_string(), g["photos"][1]["id"].as_str().unwrap().to_string());
+    // The binned copy's sidecar says 5 stars (sidecar first), its picture says 4.
+    set_side(&app, &path_of(&other), &[(super::lookalike_keep_moves_tests::XMP, "xmp", "Rating", "5")]);
+    let g = exact(&app, "ada", &best).await;
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&other], &[]).to_string()).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![other.clone()]), "marks read from the file, not refused: {}", r.json);
+    assert_eq!(
+        prop(&app, &path_of(&best), super::lookalike_keep_moves_tests::XMP, "Rating"),
+        None,
+        "the kept copy's own rating (4, read from its file) stands: nothing moved onto it"
+    );
+}
