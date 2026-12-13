@@ -69,12 +69,13 @@ def run(base, testn, pages):
                 print(f"  [{tag}] after closing the pane: {st}", flush=True)
                 res["closed-no-marks"] = st.get("painted", -1) == 0 and not st.get("live")
                 # smoke: click into the page, type, wheel-scroll
-                def _py():
-                    pg0 = (s.snapshot("pages") or [None])[0] or {}
-                    return pg0.get("y") if isinstance(pg0, dict) else None
-                pgs = (s.snapshot("pages") or [None])[0] or {}
-                r = pgs.get("rect", pgs) if isinstance(pgs, dict) else pgs
-                if isinstance(r, dict): r = [r.get("x", r.get("left")), r.get("y", r.get("top")), r.get("w", r.get("width")), r.get("h", r.get("height"))]
+                def _rect():
+                    rs = s.snapshot("shell.pageRects") or []
+                    return rs[0] if rs else None
+                def _py():  # the first page's top edge on screen: moves when the view scrolls
+                    r0 = _rect()
+                    return r0[1] if r0 else None
+                r = _rect()
                 s.click_xy(r[0] + min(r[2] / 2, 200), r[1] + 120); time.sleep(0.6)
                 subprocess.run(["xdotool", "type", "--delay", "60", " zzz "]); time.sleep(1.5)
                 txt = s.snapshot("text") or ""
@@ -100,4 +101,4 @@ if __name__ == "__main__":
     if "--remote" not in a:
         out = os.environ.get("SHOTS", os.path.expanduser("~/.cache/starbase-shots/b353a"))
         sys.exit(ship_and_run(os.path.abspath(__file__), a, "/tmp/docsfindmarks", pyname="docs_find_marks_input.py", shots_to=out))
-    sys.exit(1 if run(arg("--base"), testn, int(arg("--pages", 120))) else 0)
+    sys.exit(1 if run(arg("--base"), testn, int(arg("--pages", 170))) else 0)
