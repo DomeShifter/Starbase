@@ -2285,7 +2285,7 @@ fn the_page_scrolls_to_the_chosen_match() {
     steps(&mut h, 3);
     type_text(&mut h, "needle");
     steps(&mut h, 6);
-    assert!(h.state().app.session.layout().pages.len() >= 2, "the document is several pages long");
+    assert!(h.state_mut().app.session.layout().pages.len() >= 2, "the document is several pages long");
     assert_eq!(current(&h), 0);
     let top = h.state().app.canvas.scroll_offset.y;
     click(&mut h, "Next match");
