@@ -74,6 +74,20 @@ async fn new_way(app: &Shared, who: &str, fav: bool, q: &str) -> (BTreeSet<Strin
     (by_list, by_month, by_ids, total)
 }
 
+/// The full list once nothing is being read (never waits for a number of rows: a wrong list fails at the caller's assert).
+async fn read_all(app: &Shared, who: &str) -> Got {
+    let t = Instant::now();
+    loop {
+        let g = get(app, "/api/photos?all=1&sort=taken&desc=1", Some(who), &[]).await;
+        let rows = g.json["photos"].as_array().cloned().unwrap_or_default();
+        if g.json["waiting"] == 0 && rows.iter().all(|p| p["state"] != "pending") && !rows.is_empty() {
+            return g;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never read: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test]
 async fn search_favourites_and_select_all_equal_the_old_way_and_never_leak() {
     let (app, root) = app_with_pictures("search-months").await;
@@ -89,14 +103,16 @@ async fn search_favourites_and_select_all_equal_the_old_way_and_never_leak() {
         assert_eq!(send(&app, "POST", &format!("/api/files/{id}/star"), Some("ann"), &[], r#"{"on":true}"#).await.status, 200);
     }
     // Bob stars his own; Ann never sees it.
-    let bobs = ids(&settled(&app, "bob", 1).await);
+    let bobs = ids(&read_all(&app, "bob").await);
+    assert_eq!(bobs.len(), 1, "bob has one picture: {bobs:?}");
+    assert!(!ids(&full).iter().any(|i| bobs.contains(i)), "bob's picture is not in ann's list");
     assert_eq!(send(&app, "POST", &format!("/api/files/{}/star", bobs[0]), Some("bob"), &[], r#"{"on":true}"#).await.status, 200);
     // dec.jpg goes to Locked; late.jpg is deleted from disk.
     let g = send(&app, "POST", "/api/photos/locked/add", Some("ann"), &[], &json!({"files": [dec]}).to_string()).await;
     assert_eq!(g.status, 200, "lock: {}", g.json);
     std::fs::remove_file(app.store.full("ann/Trip/late.jpg")).unwrap();
     app.store.synced_index().unwrap();
-    let full = settled(&app, "ann", 4).await;
+    let full = read_all(&app, "ann").await;
     let kept: BTreeSet<String> = ids(&full).into_iter().collect();
     assert!(!kept.contains(&dec) && !kept.contains(&late), "the old list already leaves Locked and deleted out");
     let mut compared = 0;
