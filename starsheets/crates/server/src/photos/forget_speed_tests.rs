@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::forget::drop_crops_in;
+use crate::photos::forget::drop_crops_in;
 use super::tmp;
 
 struct Lcg(u64);
