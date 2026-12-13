@@ -22,7 +22,7 @@ pub(super) async fn list_all(app: &Shared, q: (&str, bool, Option<String>), filt
     let got = crate::lockstat::spawn_blocking(move || {
         let svc = super::service(&a.store)?;
         let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
-        let (reply, t, hit) = library::answer(&a, &svc, me.as_ref(), stars, &sort, desc, since.as_deref(), &filt);
+        let (reply, t, hit) = library::answer(&a, &svc, me.as_ref(), stars, (&sort, desc), since.as_deref(), &filt);
         // Folders shared with me aren't in this list (card 292), but the side menu counts its
         // rows from it: their counts come beside it.
         let shared = library::shared_counts(&a, &svc, me.as_ref());

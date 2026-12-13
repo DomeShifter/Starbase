@@ -887,8 +887,7 @@ pub(super) fn answer(
     svc: &Arc<Photos>,
     me: Option<&auth::User>,
     stars: HashSet<String>,
-    sort: &str,
-    desc: bool,
+    (sort, desc): (&str, bool),
     since: Option<&str>,
     filt: &Filter,
 ) -> (Reply, Timing, bool) {
