@@ -203,3 +203,72 @@ fn index337_sort_search_and_in_place_rename_read_the_live_listing() {
     let b = h.contents();
     assert!(Rc::ptr_eq(&a.1, &b.1), "contents() hands out the kept rows");
 }
+
+/// Card 337 step 2 Done when: an idle frame copies no rows' keys (the order shown is kept with
+/// the rows), a new listing rebuilds it once, and the order matches a fresh one.
+#[test]
+fn kittest_index337_idle_frames_build_no_order() {
+    let mut h = harness(big_drive(2_000));
+    for _ in 0..3 {
+        h.step();
+    }
+    let built = h.state().memo.borrow().order_builds;
+    assert!(built > 0, "the page built its order once");
+    for _ in 0..10 {
+        h.step();
+    }
+    assert_eq!(h.state().memo.borrow().order_builds, built, "idle frames build no order");
+    let (a, b) = (h.state().order(), h.state().order());
+    assert!(Rc::ptr_eq(&a, &b), "two calls share one order");
+    let fresh = {
+        let (fo, fi) = h.state().contents_now();
+        h.state().shown(&fo, &fi)
+    };
+    assert_eq!(a.to_vec(), fresh, "same order as a fresh one");
+    h.state_mut().descending = !h.state().descending;
+    h.step();
+    assert_eq!(h.state().memo.borrow().order_builds, built + 1, "a new sort builds it once");
+    let (fo, fi) = h.state().contents_now();
+    assert_eq!(h.state().order().to_vec(), h.state().shown(&fo, &fi));
+}
+
+fn lazy_reply(names: &[(&str, &str)]) -> serde_json::Value {
+    let files: Vec<_> = names.iter().map(|(id, n)| json!({"id": id, "name": n, "folder": "ada/big", "owner": "ada", "role": "owner"})).collect();
+    json!({"lazy": "ada/big", "files": files, "folders": []})
+}
+
+/// Card 337 round 2: rows replaced with the SAME count (a rename inside a lazily loaded folder)
+/// must show on the next frame: only the generation tells the kept rows (and order) they changed.
+#[test]
+fn kittest_index337_same_count_lazy_rename_shows_next_frame() {
+    let mut home = Home { accounts: true, space: "ada".into(), view: Some(View::Mine("ada/big".into())), ..Default::default() };
+    home.folders.push(FolderRow { path: "ada/big".into(), role: "owner".into(), ..Default::default() });
+    home.take_lazy(lazy_reply(&[("a", "alpha.txt"), ("b", "beta.txt"), ("c", "gamma.txt")]));
+    let mut h = harness(home);
+    h.step();
+    let names = |h: &egui_kittest::Harness<'_, Home>| h.state().contents().1.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&h), ["alpha.txt", "beta.txt", "gamma.txt"]);
+    let order = h.state().order();
+    // Same count, one renamed (a live update of the folder).
+    h.state_mut().take_lazy(lazy_reply(&[("a", "alpha.txt"), ("b", "zeta-renamed.txt"), ("c", "gamma.txt")]));
+    h.step();
+    assert_eq!(names(&h), ["alpha.txt", "gamma.txt", "zeta-renamed.txt"], "the renamed file shows by its new name");
+    assert!(!Rc::ptr_eq(&order, &h.state().order()), "and the order was rebuilt");
+    assert!(h.state().file("b").is_some_and(|f| f.name == "zeta-renamed.txt"), "file() reads the new row");
+}
+
+/// Same for search hits replaced by the same number of others (a live update of the text search).
+#[test]
+fn index337_same_count_search_hits_replace_rows() {
+    let mut home = big_drive(20);
+    home.search = "zz".into();
+    let ctx = egui::Context::default();
+    let ids = |h: &Home| h.contents().1.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
+    for (hit, want) in [("id3", "id3"), ("id7", "id7")] {
+        // Not "time to list again" (that would ask the store, whatever the uptime): only the reply.
+        home.listed_at = gridcraft_ui_egui::monotonic_ms();
+        home.inbox.borrow_mut().push(Reply::Found("zz".into(), vec![(hit.into(), "hit".into())]));
+        home.logic(&ctx);
+        assert_eq!(ids(&home), [want], "one hit swapped for another keeps the count but shows the new row");
+    }
+}
