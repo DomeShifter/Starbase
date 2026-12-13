@@ -111,6 +111,10 @@ async fn hashes_fill_in_when_the_preview_is_next_made_not_at_a_rescan() {
     let (app, root) = app_with_pictures("th-fill").await;
     listed_with_hashes(&app).await;
     let svc = service(&app.store).unwrap();
+    // A row turns "ready" with its hash while the worker may still hold the picture (a second pass,
+    // or the scan the enable started): wait until nothing is queued or working, or it writes the
+    // hash back after the UPDATE below (the flake at the first assert, 1 run in ~16).
+    settle(&svc);
     assert_eq!(svc.db().conn().execute("UPDATE photos SET th = NULL", []).unwrap(), 2);
     rescan(&svc);
     settle(&svc);
