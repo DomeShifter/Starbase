@@ -5,12 +5,12 @@ Ctrl+F opens the Navigation pane; typing "the" marks matches (find.painted > 0, 
 Reading Highlight; clearing the box removes the marks; closing the pane removes them; smoke (click into the
 page, type, wheel-scroll). Timing: per key press, block_ms (time the page takes to answer the next hook call: works
 on any build, so before/after can be compared) and mark_ms (key press to marks painted; new build only).
-Run: docs-find-marks-input.py --testn 50 [--browsers chromium,firefox] [--pages 120]
+Run through the browser kit (SBK_BASE/SBK_BROWSER), one browser per run; --pages N (default 170, about 112 pages).
 Seeding uses only hook commands (text.insert, text.newParagraph, view.navigationPane) that the real test server runs."""
 import os, subprocess, sys, time
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
-from starbase_ui import Session, ship_and_run, press_key  # noqa: E402
+from starbase_ui import Session, press_key  # noqa: E402
 
 BROWSERS = ["chromium", "firefox"]
 CHUNK = " ".join(["the cat and the dog sat on the mat while a bird sang"] * 24)  # ~ 264 words, 72 matches of "the"
@@ -93,12 +93,14 @@ def run(base, testn, pages):
     return fails
 
 
+def main():
+    # Kit form (as the other *-input.py): the kit sets SBK_BASE and SBK_BROWSER, one browser per run.
+    base = os.environ.get("SBK_BASE")
+    pos = [x for x in sys.argv[1:] if not x.startswith("--")]
+    BROWSERS[:] = [pos[0] if pos else os.environ.get("SBK_BROWSER", "chromium")]
+    pages = int(sys.argv[sys.argv.index("--pages") + 1]) if "--pages" in sys.argv else 170
+    sys.exit(1 if run(base, None, pages) else 0)
+
+
 if __name__ == "__main__":
-    a = sys.argv[1:]
-    arg = lambda k, d=None: a[a.index(k) + 1] if k in a else d  # noqa: E731
-    testn = int(arg("--testn", 0)) or None
-    if arg("--browsers"): BROWSERS[:] = arg("--browsers").split(",")
-    if "--remote" not in a:
-        out = os.environ.get("SHOTS", os.path.expanduser("~/.cache/starbase-shots/b353a"))
-        sys.exit(ship_and_run(os.path.abspath(__file__), a, "/tmp/docsfindmarks", pyname="docs_find_marks_input.py", shots_to=out))
-    sys.exit(1 if run(arg("--base"), testn, int(arg("--pages", 170))) else 0)
+    main()
