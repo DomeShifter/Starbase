@@ -16,6 +16,9 @@ use crate::photos::tags::TAGS_VERSION;
 
 type Allow = Box<dyn Fn(&str) -> bool>;
 
+/// No test library needs more batches than this (100k pictures at 16 a batch is 6,250).
+const MAX_BATCHES: usize = 20_000;
+
 const MODEL: &str = "siglip2-light";
 
 struct Lcg(u64);
@@ -82,6 +85,9 @@ fn drain_old(ix: &Index, n: usize, allow: &dyn Fn(&str) -> bool, limit: usize) -
 fn drain_old_timed(ix: &Index, n: usize, allow: &dyn Fn(&str) -> bool, limit: usize) -> (Vec<Vec<String>>, u128) {
     let (mut out, mut ms) = (Vec::new(), 0);
     while out.len() < limit {
+        // Card 341 follow-up (#990): a worker that keeps handing back pictures it never marks
+        // done would loop for ever; fail within seconds instead.
+        assert!(out.len() < MAX_BATCHES, "the worker did not run dry after {MAX_BATCHES} batches");
         let t = Instant::now();
         let b = old_todo(ix, MODEL, n, allow);
         ms += t.elapsed().as_micros();
@@ -101,6 +107,9 @@ fn drain_new(ix: &Index, n: usize, allow: &dyn Fn(&str) -> bool, limit: usize) -
 fn drain_new_timed(ix: &Index, n: usize, allow: &dyn Fn(&str) -> bool, limit: usize) -> (Vec<Vec<String>>, u128) {
     let (mut out, mut cur, mut ms) = (Vec::new(), None::<After>, 0);
     while out.len() < limit {
+        // Card 341 follow-up (#990): a worker that keeps handing back pictures it never marks
+        // done would loop for ever; fail within seconds instead.
+        assert!(out.len() < MAX_BATCHES, "the worker did not run dry after {MAX_BATCHES} batches");
         let t = Instant::now();
         let b = todo_next(ix, MODEL, n, allow, &mut cur).unwrap();
         ms += t.elapsed().as_micros();
