@@ -77,6 +77,9 @@ def run(browser):
         colour = s.wait_for(lambda: ours("Colour"), secs=60, every=0.1)
         lk = looks()
         if not lk:
+            s.shot(f"c312p3c-{browser}-no-looks")
+            ph = s.snapshot("home.photos") or {}
+            print(f"DIAG {browser} keys={sorted(ph)[:80]} textures={ph.get('textures')} items={len(ph.get('items') or [])} looks={ph.get('looks')!r}", flush=True)
             raise U.SetupError("could not read home.photos.looks")
         before = {i: (lk.get(i) or {}).get("rect") for i in ids}
         shot = s.shot(f"c312p3c-{browser}-held")

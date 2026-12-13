@@ -565,6 +565,8 @@ pub(super) struct PhotoMode {
     /// Card 312 P3.2: colour tiles (ThumbHash textures) and what each tile drawn this frame showed.
     hashtiles: hashtile::HashTiles,
     looks: HashMap<String, (hashtile::Look, Rect)>,
+    /// The last whole frame's `looks` (the browser hook may read between `logic` and the grid).
+    looks_shown: HashMap<String, (hashtile::Look, Rect)>,
     /// When each picture was last asked for (the upload queue drops pictures nobody wants).
     last_wanted: HashMap<Key, f64>,
     uploads_per_frame: usize,
@@ -703,6 +705,7 @@ impl Default for PhotoMode {
             drawn_prev: HashSet::new(),
             hashtiles: Default::default(),
             looks: HashMap::new(),
+            looks_shown: HashMap::new(),
             last_wanted: HashMap::new(),
             uploads_per_frame: stats::UPLOADS_PER_FRAME,
             retry_at: HashMap::new(),
@@ -1201,7 +1204,7 @@ impl PhotoMode {
         }
         self.drawn_prev = std::mem::take(&mut self.drawn_now);
         self.hashtiles.begin();
-        self.looks.clear();
+        self.looks_shown = std::mem::take(&mut self.looks);
         for g in got {
             let g = match g {
                 Got::PeopleRead(sent, _) if self.alb.ppl.instant.is_stale(sent) => continue,
@@ -2362,10 +2365,12 @@ impl PhotoMode {
         // Card 142 slice 6a: the order in use (follows the account).
         s["newestFirst"] = json!(self.newest_first);
         s["shared"] = self.shared_state();
-        // Card 312 P3.2: what each grid tile drawn last frame showed (Grey/Colour/Preview) and its rect.
+        // Card 312 P3.2: what each grid tile drawn showed (Grey/Colour/Preview) and its rect: the last
+        // whole frame, overlaid by this frame's tiles drawn so far.
         s["looks"] = self
-            .looks
+            .looks_shown
             .iter()
+            .chain(&self.looks)
             .map(|(id, (l, r))| (id.clone(), json!({ "look": format!("{l:?}"), "rect": [r.min.x, r.min.y, r.width(), r.height()] })))
             .collect::<serde_json::Map<_, _>>()
             .into();
