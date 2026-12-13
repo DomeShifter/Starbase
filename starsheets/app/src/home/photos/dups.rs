@@ -681,6 +681,10 @@ impl PhotoMode {
 }
 
 #[cfg(test)]
+#[path = "dups_exact_tests.rs"]
+mod exact_tests;
+
+#[cfg(test)]
 pub(super) mod tests {
     use super::*;
     use egui::vec2;
@@ -1147,9 +1151,6 @@ pub(super) mod tests {
     }
 }
 
-#[cfg(test)]
-#[path = "dups_exact_tests.rs"]
-mod exact_tests;
 #[cfg(test)]
 #[path = "lookalikes_header_tests.rs"]
 mod header_tests;
