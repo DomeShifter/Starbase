@@ -159,6 +159,8 @@ def run(browser):
             closed = mine(s, tag)[1]
             check(painted(s).get(f"show:{gi}") == "Show all 2 versions" and closed["tally"] == before["tally"], "closed again, tally unchanged")
         s.pg.set_viewport_size({"width": 1280, "height": 900}); time.sleep(2)
+        # The fold left the list scrolled (Keep sat at y -139 in Firefox): back to the top first.
+        s.pg.mouse.move(640, 450); s.pg.mouse.wheel(0, -4000); time.sleep(1)
         s.click_text(f"look:tick:{gi}:{stack}"); time.sleep(1)
         _, g = mine(s, tag)
         body = g.get("keep_v3") or {}
@@ -172,8 +174,13 @@ def run(browser):
         check(not g["photos"][best]["ticked"] and g["tally"] == [1, 2, 0], f"greyed last box: a click changes nothing (tally {g['tally']})")
         check(sorted(body.get("bin") or []) == stack_ids and body.get("chosen") == [], f"Keep will bin exactly the stack {body.get('bin')}")
         s.shot(f"c319s6a-{browser}-greyed")
+        print("keep target", tg(s).get(f"look:keep:{gi}"), flush=True)
         s.click_text(f"look:keep:{gi}")
-        check(bool(s.wait_for(lambda: mine(s, tag)[0] is None, secs=20)), "the group leaves after Keep")
+        ok = s.wait_for(lambda: mine(s, tag)[0] is None, secs=20)
+        if not ok:
+            s.shot(f"c319s7b-{browser}-keep-stuck")
+            print("after Keep: targets", sorted(k for k in tg(s) if "keep" in k or "confirm" in k or "dialog" in k), flush=True)
+        check(bool(ok), "the group leaves after Keep")
         st, j = api(s, "GET", "/api/bin")
         in_bin = sorted(n for n in names.values() if n in json.dumps(j))
         check(in_bin == sorted([names["small"], names["again"]]), f"the Bin holds exactly the stack {in_bin}")
