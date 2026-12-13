@@ -5,6 +5,7 @@
 //! are next made; nothing is worked out at start-up.
 
 use super::http::{Got, get, send};
+use super::testkit::settle;
 use super::*;
 use base64::Engine;
 
