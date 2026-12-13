@@ -2147,11 +2147,28 @@ fn marks_follow_an_edit() {
 
 /// Card 353 A: the marks are on the screen only: the saved file and the PDF export are the same
 /// bytes with the search open and marking as with no search at all.
+/// Blanks the export-time fields of a PDF (Info/XMP dates, document ID) so two exports can be compared byte for byte.
+fn without_pdf_clock(pdf: &[u8]) -> Vec<u8> {
+    let mut s = String::from_utf8_lossy(pdf).into_owned();
+    for (open, close) in [("(D:", ")"), ("Date>", "<"), ("InstanceID>", "<"), ("/ID[", "]")] {
+        let mut at = 0;
+        while let Some(i) = s[at..].find(open) {
+            let a = at + i + open.len();
+            let Some(j) = s[a..].find(close) else { break };
+            s.replace_range(a..a + j, "");
+            at = a;
+        }
+    }
+    s.into_bytes()
+}
+
 #[test]
 fn marks_never_reach_the_saved_file_or_the_pdf() {
     let mut h = find_window();
     let save = |h: &Harness<'static, Win>| wordcraft_engine::io::save_bytes("a.docx", &h.state().app.session.doc).unwrap();
-    let pdf = |h: &mut Harness<'static, Win>| h.state_mut().app.session.print_pdf(&json!({})).unwrap().0;
+    // The PDF carries its creation time (Info dates, XMP dates) and an ID made from it: blank those so two exports
+    // a second apart still compare equal (13 Dec: this flaked across a second boundary). Every other byte must match.
+    let pdf = |h: &mut Harness<'static, Win>| without_pdf_clock(&h.state_mut().app.session.print_pdf(&json!({})).unwrap().0);
     let (saved, printed, rev) = (save(&h), pdf(&mut h), h.state().app.session.rev());
     type_text(&mut h, "the");
     steps(&mut h, 3);
