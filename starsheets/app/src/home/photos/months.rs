@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use egui::Context;
 use serde_json::Value as Json;
 
-use super::{Got, PhotoMode, Pic, albums, shell, timeline};
+use super::{Got, PhotoMode, Pic, SMALL, albums, shell, timeline};
 use crate::store::{Backend, Method};
 
 /// A month's key: "YYYY-MM"; "" = No date.
@@ -58,6 +58,25 @@ pub(in crate::home) struct Months {
     pub version: u64,
     /// The whole list was asked for to select every picture (Select all in months).
     pub select_all_when_listed: bool,
+    /// Card 312 P3.3: the scroll offset last seen and the time (s) it last moved: idle = unmoved for `IDLE_FOR`.
+    pub still: (f32, f64),
+    /// Card 312 P3.3: far months whose textures were dropped (until they come near again).
+    pub cleaned: HashSet<String>,
+    /// Test hook (the memory measure's "before"): never drop far months' textures.
+    pub keep_far: bool,
+}
+
+/// How long the view must stand still before the next month's previews are fetched (s).
+pub(super) const IDLE_FOR: f64 = 0.35;
+/// Months kept (textures) either side of the months in view; further ones are dropped.
+pub(super) const NEAR_MONTHS: usize = 2;
+/// Prefetch: previews of the next month asked for at once (queued + in flight), and per month.
+pub(super) const PREFETCH_ROOM: usize = 4;
+pub(super) const PREFETCH_PICS: usize = 120;
+
+/// The key of a rail month ("YYYY-MM", "" = No date).
+pub(super) fn seg_key(sg: &super::scrub::Seg) -> String {
+    sg.month.map_or(String::new(), |m| format!("{:04}-{m:02}", sg.year))
 }
 
 impl Months {
@@ -260,6 +279,67 @@ impl PhotoMode {
                     let k = k.clone();
                     self.ask_month(ctx, store, &k);
                 }
+            }
+        }
+    }
+
+    /// Card 312 P3.3, every frame the timeline is drawn: (1) the textures of months far from the view go
+    /// (the months stay, their pictures are asked for again when scrolled back); (2) once the view has stood
+    /// still for `IDLE_FOR`, the next month's first previews are asked for, a few at a time, never while
+    /// the viewer is open or the user scrolls.
+    pub(super) fn months_idle(&mut self, ctx: &Context, store: &Backend, d: &timeline::Dated, top: f32, bottom: f32) {
+        let now = ctx.input(|i| i.time);
+        if (d.offset - self.months.still.0).abs() > 0.5 {
+            self.months.still = (d.offset, now);
+        }
+        let at = |y: f32| d.segs.iter().rposition(|sg| sg.l0 <= y).unwrap_or(0);
+        let (a, b) = (at(top), at(bottom));
+        let (lo, hi) = (a.saturating_sub(NEAR_MONTHS), b + NEAR_MONTHS);
+        for (i, sg) in d.segs.iter().enumerate() {
+            let k = seg_key(sg);
+            if (lo..=hi).contains(&i) {
+                self.months.cleaned.remove(&k);
+            } else if !self.months.keep_far
+                && !self.months.cleaned.contains(&k)
+                && let Some(rows) = self.months.rows.get(&k)
+            {
+                let ids: HashSet<String> = rows.iter().map(|p| p.id.clone()).collect();
+                self.tex.forget_many(&ids);
+                self.months.cleaned.insert(k);
+            }
+        }
+        if self.viewer.is_some() {
+            return;
+        }
+        if self.months.still.1 == 0.0 {
+            self.months.still.1 = now; // just opened: idle counts from here
+        }
+        if now - self.months.still.1 < IDLE_FOR {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(IDLE_FOR));
+            return;
+        }
+        let Some(next) = d.segs.get(b + 1) else { return };
+        let mut room = PREFETCH_ROOM.saturating_sub(self.disp.queued() + self.disp.inflight());
+        let first = d.items.partition_point(|it| it.y < next.l0);
+        let mut wanted = Vec::new();
+        for it in &d.items[first..] {
+            if it.y >= next.l1 || wanted.len() >= PREFETCH_PICS {
+                break;
+            }
+            if let timeline::Kind::Row(r) = &it.kind {
+                wanted.extend(r.start..r.end.min(self.pics.len()));
+            }
+        }
+        wanted.truncate(PREFETCH_PICS);
+        for i in wanted {
+            let id = self.pics[i].id.clone();
+            let need = !self.tex.has(&(id.clone(), SMALL)) && !self.asking.contains(&(id, SMALL));
+            if need && room == 0 {
+                break;
+            }
+            self.want(ctx, store, i, SMALL);
+            if need {
+                room -= 1;
             }
         }
     }

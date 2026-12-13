@@ -386,7 +386,7 @@ impl super::PhotoMode {
             sa = sa.vertical_scroll_offset(o);
         }
         let (mut hit, mut tick, mut shown, mut ahead) = (None, None, Vec::new(), 0..0);
-        let (mut want_months, mut view_bottom): (Vec<String>, f32) = (Vec::new(), 0.0);
+        let (mut want_months, mut view_bottom, mut view_top): (Vec<String>, f32, f32) = (Vec::new(), 0.0, 0.0);
         let any = !self.alb.selected.is_empty();
         let out = sa.show_viewport(ui, |ui, view| {
             let (_, area) = ui.allocate_space(vec2(width, d.total.max(1.0)));
@@ -453,6 +453,7 @@ impl super::PhotoMode {
                 }
             }
             view_bottom = view.max.y;
+            view_top = view.min.y;
             view.min.y
         });
         d.offset = out.inner;
@@ -468,6 +469,8 @@ impl super::PhotoMode {
             for m in want_months.into_iter().chain(next) {
                 self.ask_month(ctx, store, &m);
             }
+            // Card 312 P3.3: at idle the next month's previews come too; far months' textures go.
+            self.months_idle(ctx, store, &d, view_top, view_bottom);
         }
         // A screen ahead, after everything on screen was asked for.
         for it in &d.items[ahead] {
