@@ -143,11 +143,17 @@ pub fn dismiss(ix: &Index, user: &str, pairs: &[(String, String)], on: bool) -> 
     } else {
         "DELETE FROM lookalike_dismissed WHERE user = ?1 AND a = ?2 AND b = ?3"
     };
+    // One transaction: a page of marks is one disk write, not one per pair; all or none.
+    let tx = ix.conn().unchecked_transaction()?;
     let mut n = 0;
-    for (a, b) in pairs {
-        let (a, b) = sorted(a, b);
-        n += ix.conn().execute(sql, params![user, a, b])?;
+    {
+        let mut st = tx.prepare_cached(sql)?;
+        for (a, b) in pairs {
+            let (a, b) = sorted(a, b);
+            n += st.execute(params![user, a, b])?;
+        }
     }
+    tx.commit()?;
     Ok(n)
 }
 
