@@ -75,7 +75,7 @@ fn drop_crops_matches_the_old_loop_for_a_chosen_subset_and_for_all() {
         let (ka, kb) = (make(&a, n, true), make(&b, n, true));
         assert_eq!(ka, kb);
         // A key that is a prefix of another must not catch it: "<k>-" has to follow.
-        let pick: Vec<String> = ka.iter().filter(|_| r.next() % 3 == 0).cloned().chain(["ab".to_string(), format!("{}x", ka[0])]).collect();
+        let pick: Vec<String> = ka.iter().filter(|_| r.next().is_multiple_of(3)).cloned().chain(["ab".to_string(), format!("{}x", ka[0])]).collect();
         let t: Option<&[String]> = subset.then_some(&pick[..]);
         old_drop_crops(&a, t);
         drop_crops_in(&b, t);
