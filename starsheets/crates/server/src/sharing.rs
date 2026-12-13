@@ -1182,9 +1182,12 @@ impl Access {
     }
 }
 
-/// What `user` may do with `file` (one-off check, e.g. joining a live file).
+/// What `user` may do with `file` (one-off check, e.g. joining a live file). Card 334 R1: on
+/// the kept view ([`Access::cached`], keyed on [`access_gen`] and the mount/settings stamp), so
+/// opening a file, a Drive thumbnail or picture no longer builds a whole view per request; a
+/// share, Locked, account or folder change saved before the call is already in it.
 pub fn file_role(store: &Store, auth: bool, user: Option<&User>, file: &str) -> Role {
-    Access::new(store, auth, user).file_role(file)
+    Access::cached(store, auth, user, false).file_role(file)
 }
 
 /// The sharing settings as the Share dialog shows them; `relpath` says whose it is.

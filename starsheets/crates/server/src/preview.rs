@@ -165,7 +165,8 @@ struct Found {
 /// Finds file `id` for `me` (who must be able to view it). Err = the reply to send.
 async fn find(app: &Shared, me: Option<auth::User>, id: String, opened: bool) -> Result<Found, Response<Body>> {
     blocking(app, move |a| {
-        let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
+        // Card 334 R1: the kept view (`Access::cached`), not a new build per request.
+        let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         let role = acc.file_role(&id);
         if role < sharing::Role::View {
             return Err(error(403, "You don't have access to that."));

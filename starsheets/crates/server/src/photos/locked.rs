@@ -66,7 +66,11 @@ fn kept(store: &Store) -> Arc<HashMap<String, String>> {
     type Kept = HashMap<std::path::PathBuf, (Arc<serde_json::Map<String, Value>>, Arc<HashMap<String, String>>)>;
     static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
     let path = file(store);
-    let doc = Arc::new(store.load_json(&path));
+    let doc = store.load_json_kept(&path);
+    // Nothing was ever locked (no file, so the store keeps no copy to compare): nothing to parse.
+    if doc.is_empty() {
+        return Arc::default();
+    }
     if let Some((d, m)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&path)
         && Arc::ptr_eq(d, &doc)
     {

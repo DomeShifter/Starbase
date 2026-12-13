@@ -2786,7 +2786,8 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
     if !(p.len() == 1 && p[0] == "files" && m == "GET") {
         return Ok(Reply::Json(v, code));
     }
-    let a = sharing::Access::new(&app.store, true, Some(me));
+    // Card 334 R1: the kept view (`Access::cached`), not a walk of every id per Drive list.
+    let a = sharing::Access::cached(&app.store, true, Some(me), false);
     let starred = spaces::starred(&app.store, me);
     let opened = spaces::opened(&app.store, me);
     let colours = spaces::colours(&app.store, me);

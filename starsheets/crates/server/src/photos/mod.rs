@@ -1356,7 +1356,6 @@ impl Photos {
         let key = (crate::sharing::access_gen(&self.store.root), crate::mounts::table_stamp(&self.store));
         if let Some((k, at, kept)) = self.libraries.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
             && *k == key
-            && false
             && at.elapsed() < LIBRARIES_KEEP
         {
             return kept.clone();

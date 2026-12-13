@@ -245,7 +245,8 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     // Who may see the folder, and the store's ids of the files in it (under the store lock).
     let checked = blocking(app, move |a| -> Result<Checked, Response<Body>> {
         super::give_mount_ids(&a.store);
-        let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
+        // Card 334 R1: the kept view (`Access::cached`), not a new build per folder listing.
+        let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         let (folder, role, named) = folder_of(a, &acc, &q2)?;
         let inside = |p: &str| {
             let parent = store::parent_of(p);
@@ -443,7 +444,8 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let Some((lib, protect)) = blocking(app, move |a| {
         super::give_mount_ids(&a.store);
-        let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
+        // Card 334 R1: the kept view, as the library list (`library.rs`) uses.
+        let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         // Starred and album copies stay on every Keep (lead decision until card 267): the list says so.
         (library(a, &acc), super::dups_keep::Protect::load(a, me.as_ref()))
     })

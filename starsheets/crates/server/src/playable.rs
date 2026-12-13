@@ -546,7 +546,8 @@ pub fn is_video_name(name: &str) -> bool {
 /// The file `id` for `me` (who must be able to view it): (path, version, name).
 async fn find(app: &Shared, me: Option<auth::User>, id: String) -> Result<(String, String, String), Response<Body>> {
     blocking(app, move |a| {
-        let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
+        // Card 334 R1: the kept view (`Access::cached`), not a new build per request.
+        let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         if acc.file_role(&id) < sharing::Role::View {
             return Err(error(403, "You don't have access to that."));
         }
