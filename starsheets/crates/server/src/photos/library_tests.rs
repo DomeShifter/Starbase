@@ -176,7 +176,13 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
 
     // A freed rowid taken by another picture between polls: the old one is under `removed`.
     std::fs::write(app.store.full("ada/Pics/z.jpg"), jpeg(&halves(10, 20))).unwrap();
-    app.store.synced_index().unwrap();
+    // Under the store lock like every other writer of the index: the scanner and the photo worker
+    // rewrite it too, and an unlocked call lost the race for its temp file ("No such file or
+    // directory", 2 runs in 50 under load).
+    {
+        let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        app.store.synced_index().unwrap();
+    }
     let t = Instant::now();
     loop {
         let g = get(&app, "/api/photos?all=1", Some("ada"), &[]).await;
