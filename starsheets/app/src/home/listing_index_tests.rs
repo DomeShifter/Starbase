@@ -265,6 +265,8 @@ fn index337_same_count_search_hits_replace_rows() {
     let ctx = egui::Context::default();
     let ids = |h: &Home| h.contents().1.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
     for (hit, want) in [("id3", "id3"), ("id7", "id7")] {
+        // Not "time to list again" (that would ask the store, whatever the uptime): only the reply.
+        home.listed_at = gridcraft_ui_egui::monotonic_ms();
         home.inbox.borrow_mut().push(Reply::Found("zz".into(), vec![(hit.into(), "hit".into())]));
         home.logic(&ctx);
         assert_eq!(ids(&home), [want], "one hit swapped for another keeps the count but shows the new row");
