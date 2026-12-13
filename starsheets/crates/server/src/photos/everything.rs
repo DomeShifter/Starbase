@@ -13,7 +13,8 @@ use super::library::{self, Reply};
 use super::routes::stars_of;
 use crate::{Shared, auth, error, send_json};
 
-pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option<String>, me: Option<auth::User>) -> Response<Body> {
+pub(super) async fn list_all(app: &Shared, q: (&str, bool, Option<String>), filt: library::Filter, me: Option<auth::User>) -> Response<Body> {
+    let (sort, desc, since) = q;
     let t0 = Instant::now();
     let stars = stars_of(app, me.as_ref()).await;
     let a = app.clone();
@@ -21,7 +22,7 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
     let got = crate::lockstat::spawn_blocking(move || {
         let svc = super::service(&a.store)?;
         let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
-        let (reply, t, hit) = library::answer(&a, &svc, me.as_ref(), stars, &sort, desc, since.as_deref());
+        let (reply, t, hit) = library::answer(&a, &svc, me.as_ref(), stars, (&sort, desc), since.as_deref(), &filt);
         // Folders shared with me aren't in this list (card 292), but the side menu counts its
         // rows from it: their counts come beside it.
         let shared = library::shared_counts(&a, &svc, me.as_ref());
@@ -105,12 +106,12 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
 /// each holds (same rows as the full list: same pictures, a stacked RAW not counted), newest
 /// first, "" (No date) last. The app lays the timeline out from this and asks each month as it
 /// comes into view.
-pub(super) async fn months_all(app: &Shared, tz: i64, me: Option<auth::User>) -> Response<Body> {
+pub(super) async fn months_all(app: &Shared, tz: i64, filt: library::Filter, me: Option<auth::User>) -> Response<Body> {
     let stars = stars_of(app, me.as_ref()).await;
     let a = app.clone();
     let got = crate::lockstat::spawn_blocking(move || {
         let svc = super::service(&a.store)?;
-        let (stamp, months) = library::months(&a, &svc, me.as_ref(), stars, tz);
+        let (stamp, months) = library::months(&a, &svc, me.as_ref(), stars, tz, &filt);
         Some((stamp, months, library::waiting(&svc)))
     })
     .await;
@@ -127,12 +128,13 @@ pub(super) async fn months_all(app: &Shared, tz: i64, me: Option<auth::User>) ->
 
 /// Card 312 P3 `?all=1&month=YYYY-MM&tz=` (`month=` empty: No date): one month's rows, in the
 /// order and shape of the full list.
-pub(super) async fn month_all(app: &Shared, sort: &str, desc: bool, month: String, tz: i64, me: Option<auth::User>) -> Response<Body> {
+pub(super) async fn month_all(app: &Shared, q: (&str, bool, String, i64), filt: library::Filter, me: Option<auth::User>) -> Response<Body> {
+    let (sort, desc, month, tz) = q;
     let stars = stars_of(app, me.as_ref()).await;
     let (a, sort, asked) = (app.clone(), sort.to_string(), month.clone());
     let got = crate::lockstat::spawn_blocking(move || {
         let svc = super::service(&a.store)?;
-        Some(library::month_rows(&a, &svc, me.as_ref(), stars, (&sort, desc, &month, tz)))
+        Some(library::month_rows(&a, &svc, me.as_ref(), stars, (&sort, desc, &month, tz), &filt))
     })
     .await;
     #[derive(serde::Serialize)]
@@ -148,6 +150,22 @@ pub(super) async fn month_all(app: &Shared, sort: &str, desc: bool, month: Strin
             crate::send_json_bytes(serde_json::to_vec(&Month { all: true, stamp, month: asked, photos }).unwrap_or_default(), 200)
         }
         Ok(None) => send_json(&json!({"all": true, "photos": []}), 200),
+        Err(_) => error(500, "server error"),
+    }
+}
+
+/// Card 312 P3.4 `?all=1&ids=1&fav=&q=`: the ids of every row that passes the filter, for Select all (no rows).
+pub(super) async fn ids_all(app: &Shared, filt: library::Filter, me: Option<auth::User>) -> Response<Body> {
+    let stars = stars_of(app, me.as_ref()).await;
+    let a = app.clone();
+    let got = crate::lockstat::spawn_blocking(move || {
+        let svc = super::service(&a.store)?;
+        Some(library::row_ids(&a, &svc, me.as_ref(), stars, &filt))
+    })
+    .await;
+    match got {
+        Ok(Some((stamp, ids))) => send_json(&json!({"all": true, "gen": stamp, "ids": ids, "total": ids.len()}), 200),
+        Ok(None) => send_json(&json!({"all": true, "ids": [], "total": 0}), 200),
         Err(_) => error(500, "server error"),
     }
 }

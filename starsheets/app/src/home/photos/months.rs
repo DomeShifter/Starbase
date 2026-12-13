@@ -56,8 +56,14 @@ pub(in crate::home) struct Months {
     pub fresh: bool,
     /// Moves whenever `list` or `rows` change (the timeline's layout is kept until it does).
     pub version: u64,
-    /// The whole list was asked for to select every picture (Select all in months).
-    pub select_all_when_listed: bool,
+    /// The typed search the months were counted for (card 312 P3.4): "" = none. A new search starts the months over.
+    pub q: String,
+    /// The search words last seen and the time (s) they changed: a new search is asked for after `SEARCH_DEBOUNCE`.
+    pub q_seen: (String, f64),
+    /// Select all was clicked: the ids of every picture in the months are asked for (never the rows).
+    pub ids_wanted: bool,
+    /// The ids request is on its way (listing number it was asked under).
+    pub ids_asked: Option<u64>,
     /// Card 312 P3.3: the scroll offset last seen and the time (s) it last moved: idle = unmoved for `IDLE_FOR`.
     pub still: (f32, f64),
     /// Card 312 P3.3: far months whose textures were dropped (until they come near again).
@@ -65,6 +71,9 @@ pub(in crate::home) struct Months {
     /// Test hook (the memory measure's "before"): never drop far months' textures.
     pub keep_far: bool,
 }
+
+/// Typing waits this long (s) after the last key before the months are asked for the new words.
+pub(super) const SEARCH_DEBOUNCE: f64 = 0.25;
 
 /// How long the view must stand still before the next month's previews are fetched (s).
 pub(super) const IDLE_FOR: f64 = 0.35;
@@ -128,8 +137,10 @@ impl PhotoMode {
             && self.alb.tab == albums::Tab::Photos
             && self.in_library()
             && !self.shell.starred_only
-            && !self.shell.filtering()
-            && !self.months.select_all_when_listed
+            // Card 312 P3.4: typed words narrow the months on the server; the Type filter, chips and
+            // descriptive search still need the whole list.
+            && !self.shell.types.iter().any(|t| *t)
+            && self.shell.chips.is_empty()
             // A selection made in the whole list stays whole (months would drop what isn't here).
             && (self.months.on || self.alb.selected.is_empty() || self.shell.full.is_empty())
     }
@@ -139,15 +150,29 @@ impl PhotoMode {
         self.months.on && self.months.list.iter().any(|m| m.1 > 0)
     }
 
+    /// The typed search as the months ask for it: `&q=<words>` or nothing (Favourites asks `&fav=1` in its own list).
+    pub(super) fn months_q(&self) -> String {
+        let q = self.shell.query.trim();
+        if q.is_empty() { String::new() } else { format!("&q={}", crate::store::enc(q)) }
+    }
+
     /// Asks for the months (and the side menu's numbers, which the whole list used to give).
     pub(super) fn list_months(&mut self, ctx: &Context, store: &Backend, request: u64) {
         let (tz, _) = timeline::here_now();
+        let q = self.months_q();
+        if self.months.q != q {
+            // Another search: the months and the selection start over (rows of the old one are not this one's).
+            // A Select all pressed in the typing pause (not asked yet) is kept: it asks with these words once the months are here.
+            let ids_wanted = self.months.ids_wanted;
+            self.months = Months { version: self.months.version + 1, q: q.clone(), ids_wanted, ..Default::default() };
+            self.alb.selected.clear();
+        }
         self.months.tz = tz;
         let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
         store.call(
             ctx,
             Method::Get,
-            &format!("api/photos?all=1&months=1&tz={tz}"),
+            &format!("api/photos?all=1&months=1&tz={tz}{q}"),
             None,
             Box::new(move |a| {
                 let r = match a {
@@ -210,6 +235,10 @@ impl PhotoMode {
 
     /// Asks for month `m`'s pictures (once at a time per listing).
     pub(super) fn ask_month(&mut self, ctx: &Context, store: &Backend, m: &str) {
+        // The words changed and the new months are not asked yet (typing pause): an answer for the old words would be thrown away.
+        if self.months.q != self.months_q() {
+            return;
+        }
         if self.months.asked.insert(m.to_string(), self.list_request) == Some(self.list_request) {
             return;
         }
@@ -218,7 +247,7 @@ impl PhotoMode {
         store.call(
             ctx,
             Method::Get,
-            &format!("api/photos?all=1&month={m}&tz={}&sort=taken{order}", self.months.tz),
+            &format!("api/photos?all=1&month={m}&tz={}&sort=taken{order}{}", self.months.tz, self.months.q),
             None,
             Box::new(move |a| {
                 let v = match a {
@@ -342,5 +371,73 @@ impl PhotoMode {
                 room -= 1;
             }
         }
+    }
+}
+
+impl PhotoMode {
+    /// Select all in months (card 312 P3.4): asks the server for the ids of every picture the timeline
+    /// holds under this search (no rows); the reply selects them, pictures not here yet too.
+    pub(super) fn ask_select_ids(&mut self, ctx: &Context, store: &Backend) {
+        // r1012: the words in the box, never the months' older ones. While a search waits (typing pause, or
+        // its months not here yet) the ask waits too: `ids_wanted` stays until the months are for these words.
+        let q = self.months_q();
+        if !self.months.ids_wanted || !self.months.on || self.loading || self.months.q != q {
+            return;
+        }
+        self.months.ids_wanted = false;
+        let request = self.list_request;
+        self.months.ids_asked = Some(request);
+        let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
+        store.call(
+            ctx,
+            Method::Get,
+            &format!("api/photos?all=1&ids=1&tz={}{q}", self.months.tz),
+            None,
+            Box::new(move |a| {
+                let v = match a {
+                    Ok((200, b)) => Some(serde_json::from_slice(&b).unwrap_or_default()),
+                    _ => None,
+                };
+                Self::push(&inbox, &ctx2, Got::SelectIds(request, q, v));
+            }),
+        );
+    }
+
+    /// The ids arrived: select them (not pictures this client took out meanwhile). A reply for other words
+    /// than both the months' and the box's (the user typed meanwhile) is thrown away.
+    pub(super) fn take_select_ids(&mut self, request: u64, q: String, v: Option<Json>) {
+        self.months.ids_asked = None;
+        if request != self.list_request || !self.months.on || q != self.months.q || q != self.months_q() {
+            return;
+        }
+        let Some(v) = v else { return };
+        self.alb.selected = v["ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i.as_str())
+            .filter(|i| !self.months.gone.contains(*i))
+            .map(str::to_string)
+            .collect();
+    }
+}
+
+impl PhotoMode {
+    /// Whether the typed words differ from the months' and have stood still for `SEARCH_DEBOUNCE` (one
+    /// request per pause in typing, not one per key press).
+    pub(super) fn search_settled(&mut self, ctx: &Context, now: f64) -> bool {
+        let want = self.months_q();
+        if self.months.q == want {
+            return false;
+        }
+        if self.months.q_seen.0 != want {
+            self.months.q_seen = (want, now);
+        }
+        let wait = SEARCH_DEBOUNCE - (now - self.months.q_seen.1);
+        if wait > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            return false;
+        }
+        true
     }
 }

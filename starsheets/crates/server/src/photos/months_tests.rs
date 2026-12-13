@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use crate::{Shared, auth, sharing};
 
-fn ids(g: &Got) -> Vec<String> {
+pub(super) fn ids(g: &Got) -> Vec<String> {
     g.json["photos"].as_array().map_or(vec![], |a| a.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect())
 }
 
@@ -20,7 +20,7 @@ const FIRST_SEC_OF_APRIL: i64 = 1_711_929_630; // 2024-04-01 00:00:30 UTC
 const MID_DEC: i64 = 1_702_641_600; // 2023-12-15 12:00 UTC
 const MID_MARCH: i64 = 1_710_072_000; // 2024-03-10 12:00 UTC
 
-fn put(s: &Store, p: &str, b: &[u8], mtime: i64) {
+pub(super) fn put(s: &Store, p: &str, b: &[u8], mtime: i64) {
     std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
     std::fs::write(s.full(p), b).unwrap();
     let t = std::time::UNIX_EPOCH + Duration::from_secs(mtime as u64);
@@ -29,7 +29,7 @@ fn put(s: &Store, p: &str, b: &[u8], mtime: i64) {
 
 /// Ann's Trip: late.jpg (last minute of March, UTC), early.jpg (first minute of April, UTC),
 /// p2.jpg + p2.cr2 (stacked, mid March), dec.jpg (December). Bob's own: b1.jpg (mid March).
-async fn app_with_pictures(what: &str) -> (Shared, PathBuf) {
+pub(super) async fn app_with_pictures(what: &str) -> (Shared, PathBuf) {
     let root = tmp(what);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     // The first account owns the server (and sees every account): ann and bob are plain accounts.
@@ -61,7 +61,7 @@ async fn app_with_pictures(what: &str) -> (Shared, PathBuf) {
 }
 
 /// Waits until `who`'s full list has `n` rows and nothing is still being read.
-async fn settled(app: &Shared, who: &str, n: usize) -> Got {
+pub(super) async fn settled(app: &Shared, who: &str, n: usize) -> Got {
     let t = Instant::now();
     loop {
         let g = get(app, "/api/photos?all=1&sort=taken&desc=1", Some(who), &[]).await;
@@ -75,7 +75,7 @@ async fn settled(app: &Shared, who: &str, n: usize) -> Got {
 }
 
 /// The months reply as (month, rows), in the order sent.
-async fn months(app: &Shared, who: &str, tz: i64) -> (Vec<(String, u64)>, Value) {
+pub(super) async fn months(app: &Shared, who: &str, tz: i64) -> (Vec<(String, u64)>, Value) {
     let g = get(app, &format!("/api/photos?all=1&months=1&tz={tz}"), Some(who), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);
     assert!(g.json["months"].is_array(), "no months in the reply: {}", g.json);
