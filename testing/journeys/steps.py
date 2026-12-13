@@ -86,21 +86,30 @@ def pick_files(s, paths, tries=3):
     raise CheckError("file picker never opened after %d tries" % tries)
 
 
+NEW_FILE_N = [0]
+
+
 def new_file(s, kind, base):
     """Make a new file the way a person does since card 293 (steps 7-8): Drive's New popup (`?new=<kind>`, the page an old
     `?new=1` editor link redirects to), a typed unique name, Create. Returns the new file's id; the caller opens it with
     `?file=<id>&test`. kind: "sheet" or "doc"."""
     ext = {"sheet": ".xlsx", "doc": ".docx"}[kind]
-    name = s.unique(base)
+    # Card 141: s.unique(base) is the same string for every call in one run.py process, so the 2nd Session of a process
+    # (e.g. Firefox after Chromium) "created" a file with the 1st one's name and made() below returned the FIRST session's
+    # file, whose A1 was already bold: its Ctrl+B correctly toggled bold OFF and J08 reported a "lost first key" (6 of 6).
+    # Every call gets its own name (browser + counter) and only a file that did not exist before the Create counts.
+    NEW_FILE_N[0] += 1
+    name = s.unique(f"{base}-{getattr(s, 'br', 'x')}{NEW_FILE_N[0]}")
+    before = {f.get("id") for f in files(s)}
     s.open("drive", path=f"/?new={kind}&test")
     tg = lambda: s.snapshot("targets") or {}
     check(s.wait_for(lambda: "new:create" in tg(), secs=20), f"Drive's New popup opened for a {kind}", sorted(tg())[:20])
     s.click_text("new:name"); s.key("Control+a"); s.pg.keyboard.type(name); time.sleep(0.8)
     s.click_text("new:create")
-    made = lambda: next((f for f in files(s) if f.get("name") == name + ext), None)
+    made = lambda: next((f for f in files(s) if f.get("name") == name + ext and f.get("id") not in before), None)
     check(s.wait_for(made, secs=30), f"Create made {name}{ext} on the server")
     time.sleep(2)
     for pg in list(s.ctx.pages):  # Create opens the new file in a new tab: the journey reopens it in its own page
         if pg is not s.pg: pg.close()
-    s.pg.bring_to_front()  # unverified guess: J08 Firefox Ctrl+B failed 2 of 3 after the extra tab closed
+    s.pg.bring_to_front()  # (the J08 Ctrl+B failure was not this: see the card 141 note above)
     return made()["id"]
