@@ -9,9 +9,9 @@
 //!
 //! No timing assertions; the route test waits with `testkit::settle_async`.
 
-use crate::photos::albums::seen_in;
 use super::http::{get, send};
 use super::*;
+use crate::photos::albums::seen_in;
 use crate::sharing::{self, Access, Item, Role};
 use crate::{Shared, auth};
 use serde_json::{Value, json};
@@ -61,17 +61,10 @@ fn world(what: &str) -> World {
     for (u, n) in [("boss", "Boss"), ("ada", "Ada"), ("bob", "Bob"), ("carol", "Carol"), ("dave", "Dave")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();
     }
-    for (i, p) in [
-        "ada/Named/a.jpg",
-        "ada/ForCarol/b.jpg",
-        "ada/LinkOnly/c.jpg",
-        "ada/Unshared/d.jpg",
-        "ada/Named.jpg",
-        "ada/ForCarol.jpg",
-        "ada/LinkOnly.jpg",
-    ]
-    .iter()
-    .enumerate()
+    for (i, p) in
+        ["ada/Named/a.jpg", "ada/ForCarol/b.jpg", "ada/LinkOnly/c.jpg", "ada/Unshared/d.jpg", "ada/Named.jpg", "ada/ForCarol.jpg", "ada/LinkOnly.jpg"]
+            .iter()
+            .enumerate()
     {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), jpeg(&halves(30 + i as u32 * 4, 40))).unwrap();
