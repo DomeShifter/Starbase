@@ -33,6 +33,7 @@ async fn settled(app: &Shared) {
     let left = |sql: &str| svc.with_db(|ix| ix.conn().query_row(sql, rusqlite::params![], |r| r.get::<_, i64>(0))).unwrap_or(-1);
     let waiting = format!("SELECT COUNT(*) FROM lookalike_pair WHERE {}", super::lookalike::not_final_sql());
     let unsearched = format!("SELECT COUNT(*) FROM lookalike_hash WHERE searched = 0 OR version <> {}", super::lookalike::HASH_VERSION);
+    super::testkit::settle_async(&svc).await;
     let t = Instant::now();
     loop {
         settle_marks(app);
