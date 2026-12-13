@@ -358,10 +358,11 @@ pub async fn ws(State(app): State<Shared>, headers: HeaderMap, upgrade: WebSocke
     // Listening for removed devices before the sign-in is checked: a device removed in between
     // is caught either way (refused here, or seen as a change at once).
     let revoked = crate::devices::REVOKED.subscribe();
-    if !crate::signed_in(&app, &headers) {
+    // Card 334 slice 3: who is asking, worked out once (was twice: the check, then the person).
+    let user = crate::current_user(&app, &headers);
+    if app.auth && user.is_none() {
         return crate::please_sign_in(&app, &headers).into_response();
     }
-    let user = crate::current_user(&app, &headers);
     // A desktop app signed in with a device token (devices.rs): its connection ends as soon as
     // that device is removed.
     let device = crate::guard::device_token(&headers).filter(|_| app.auth).map(|t| crate::devices::hash(&t));
