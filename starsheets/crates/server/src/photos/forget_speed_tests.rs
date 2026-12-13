@@ -119,3 +119,83 @@ fn drop_crops_timing_at_20k_and_100k() {
         assert!(listing(&b).iter().all(|f| !f.contains("-face")));
     }
 }
+
+/// Hand-built odd names: case-distinct keys, a dash inside a key, a key that prefixes another,
+/// a key's crop in another key's folder, an empty key and a folder named like a crop. The exact
+/// set of files left must equal the old loop's AND the written expectation (so a lowercasing or
+/// key-dropping change fails here).
+#[test]
+fn drop_crops_odd_names_match_the_old_loop_and_the_exact_set() {
+    let files = [
+        "Ab/Ab12-face0.jpg",
+        "Ab/Ab12-480.jpg",
+        "Ab/AB12-face0.jpg",
+        "ab/ab12-face0.jpg",
+        "ab/ab12x-face0.jpg",
+        "ab/ab1-2-face0.jpg",
+        "ab/ab-face0.jpg",
+        "ab/Ab12-face9.jpg",
+        "cd/cd34-face0.jpg",
+        "cd/cd34-face1.jpg",
+        "cd/cd3-face0.jpg",
+        "cd/cd34/",
+    ];
+    let build = |root: &Path| {
+        for f in files {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            if f.ends_with('/') {
+                // a folder whose name looks like a crop: removing it fails, the loop carries on
+                std::fs::create_dir_all(root.join("cd/cd34-face7.jpg")).unwrap();
+            } else {
+                std::fs::write(p, b"x").unwrap();
+            }
+        }
+    };
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let cases: Vec<(Option<Vec<String>>, Vec<&str>)> = vec![
+        (
+            Some(s(&["Ab12", "ab1-2", "cd34", ""])),
+            vec![
+                "Ab/AB12-face0.jpg",
+                "Ab/Ab12-480.jpg",
+                "ab/ab-face0.jpg",
+                "ab/ab12-face0.jpg",
+                "ab/ab12x-face0.jpg",
+                "cd/cd3-face0.jpg",
+                "cd/cd34",
+                "cd/cd34-face7.jpg",
+            ],
+        ),
+        (
+            Some(s(&["ab12"])),
+            vec![
+                "Ab/AB12-face0.jpg",
+                "Ab/Ab12-480.jpg",
+                "Ab/Ab12-face0.jpg",
+                "ab/Ab12-face9.jpg",
+                "ab/ab-face0.jpg",
+                "ab/ab12x-face0.jpg",
+                "ab/ab1-2-face0.jpg",
+                "cd/cd3-face0.jpg",
+                "cd/cd34",
+                "cd/cd34-face0.jpg",
+                "cd/cd34-face1.jpg",
+                "cd/cd34-face7.jpg",
+            ],
+        ),
+        (Some(vec![]), files.iter().filter(|f| !f.ends_with('/')).copied().chain(["cd/cd34-face7.jpg"]).collect()),
+        (None, vec!["Ab/Ab12-480.jpg", "cd/cd34-face7.jpg"]),
+    ];
+    for (keys, mut want) in cases {
+        let (a, b) = (tmp("fsp-odd-old"), tmp("fsp-odd-new"));
+        build(&a);
+        build(&b);
+        old_drop_crops(&a, keys.as_deref());
+        drop_crops_in(&b, keys.as_deref());
+        let (la, lb) = (listing(&a), listing(&b));
+        assert_eq!(la, lb, "old and new differ for {keys:?}");
+        want.sort();
+        assert_eq!(lb, want, "exact files left for {keys:?}");
+    }
+}
