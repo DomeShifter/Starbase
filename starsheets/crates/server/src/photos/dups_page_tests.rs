@@ -4,7 +4,7 @@
 //! totals and hidden list. Timings print with `--nocapture`.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::dups_keep::{is_hidden, rank_group};
 use super::dups_page::{Group, list};
@@ -240,4 +240,70 @@ async fn reading_the_list_changes_nothing_and_the_scan_sweeps() {
     let after = dump();
     assert_eq!(after.0.len(), 2, "{after:?}");
     assert!(after.0.iter().all(|m| m.1 == format!("x:{}", tag(&live))), "{after:?}");
+}
+
+/// Two identical pictures, indexed, and a keep-all mark on their group.
+async fn marked_pair(name: &str) -> (crate::Shared, std::sync::Arc<super::Photos>, String, [&'static str; 2]) {
+    let root = tmp(name);
+    let s = crate::store::Store { root: root.clone(), keep: 3, spaces: true };
+    crate::auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    let same = super::jpeg(&super::halves(60, 40));
+    let files = ["ann/A/a.jpg", "ann/B/a.jpg"];
+    for p in files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), &same).unwrap();
+    }
+    let _ = s.synced_index().unwrap();
+    let app = super::dups_tests::app_of(root, s);
+    assert_eq!(super::http::send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
+    super::dups_keep_tests::indexed(&app, &files).await;
+    let svc = super::service(&app.store).unwrap();
+    let hash = svc.with_db(|ix| ix.get(files[0]).unwrap().unwrap().hash.unwrap());
+    svc.with_db(|ix| super::dups_keep::keep_all(ix, "ann", tag(&hash), &["id-1".to_string(), "id-2".to_string()], true)).unwrap();
+    (app, svc, hash, files)
+}
+
+fn marks(svc: &super::Photos) -> i64 {
+    svc.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM lookalike_dismissed", [], |r| r.get::<_, i64>(0))).unwrap()
+}
+
+/// Review round 1 blocker: a restore/rsync/remount gives every copy a new modified time with the
+/// same content. The scan blanks their hashes until they are read again; the sweep right after the
+/// scan must not take the group's mark for "no file has this content".
+#[tokio::test]
+async fn touching_every_copy_keeps_the_mark_through_a_full_scan() {
+    let (app, svc, _hash, files) = marked_pair("dups-touch").await;
+    let later = std::time::SystemTime::now() + Duration::from_secs(7200);
+    for p in files {
+        std::fs::File::options().write(true).open(app.store.full(p)).unwrap().set_modified(later).unwrap();
+    }
+    svc.full_scan();
+    eprintln!("DBG {:?}", svc.with_db(|ix| ix.in_folder("", true).unwrap().iter().map(|r| (r.state as i64, r.hash.clone())).collect::<Vec<_>>()));
+    assert_eq!(marks(&svc), 1, "the scan's sweep took the mark while the copies waited to be read");
+    super::dups_keep_tests::indexed(&app, &files).await;
+    svc.full_scan();
+    assert_eq!(marks(&svc), 1, "the mark is lost once the copies are read again");
+    let g = get(&app, "/api/photos/duplicates", Some("ann"), &[]).await;
+    assert_eq!(g.json["total"], 0, "{}", g.json);
+    assert_eq!(g.json["hidden_total"], 1, "{}", g.json);
+}
+
+/// While any picture waits to be read, no mark is swept, whatever the cause (the guard itself).
+#[tokio::test]
+async fn nothing_is_swept_while_a_picture_waits_to_be_read() {
+    let (_app, svc, _hash, files) = marked_pair("dups-wait").await;
+    svc.with_db(|ix| super::dups_keep::keep_all(ix, "ann", "ffffffffffffffff", &["x".to_string(), "y".to_string()], true)).unwrap();
+    svc.with_db(|ix| ix.conn().execute("UPDATE photos SET state = 0, hash = NULL WHERE path = ?1", [files[0]])).unwrap();
+    assert_eq!(svc.with_db(super::dups_keep::sweep_gone).unwrap(), 0);
+    assert_eq!(marks(&svc), 4);
+}
+
+/// The scan's own clean-up (not the list) removes a stale mark; removing the call fails this.
+#[tokio::test]
+async fn a_full_scan_sweeps_a_mark_of_a_group_no_file_has() {
+    let (_app, svc, _hash, _files) = marked_pair("dups-scan-sweep").await;
+    svc.with_db(|ix| super::dups_keep::keep_all(ix, "ann", "ffffffffffffffff", &["x".to_string(), "y".to_string()], true)).unwrap();
+    assert_eq!(marks(&svc), 4);
+    svc.full_scan();
+    assert_eq!(marks(&svc), 2, "the stale mark stayed after a full scan");
 }

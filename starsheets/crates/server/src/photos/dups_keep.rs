@@ -328,7 +328,9 @@ pub fn sweep_by(ix: &Index, user: &str, by: KeptBy, have: &HashSet<&str>) -> rus
 /// index any more. Runs with the unused-thumbnail sweep after a scan, never when the list is read.
 pub fn sweep_gone(ix: &Index) -> rusqlite::Result<usize> {
     ix.conn().execute(
-        "DELETE FROM lookalike_dismissed WHERE substr(a, 1, 2) = ?1 AND substr(a, 3) NOT IN (SELECT DISTINCT substr(hash, 1, 16) FROM photos WHERE hash IS NOT NULL)",
+        // Fail closed: while any picture waits to be read again (a scan just saw a new modified
+        // time, so its hash is blank for now) nothing is swept; a later scan's sweep does it.
+        "DELETE FROM lookalike_dismissed WHERE substr(a, 1, 2) = ?1 AND NOT EXISTS (SELECT 1 FROM photos WHERE state = 0) AND substr(a, 3) NOT IN (SELECT DISTINCT substr(hash, 1, 16) FROM photos WHERE hash IS NOT NULL)",
         params![KeptBy::Exact.prefix()],
     )
 }
