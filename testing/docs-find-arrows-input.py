@@ -54,9 +54,10 @@ def docs(br, base, theme, res):
         res[f"{tag}-docs-up-steps"] = f().get("current") == c0
         s.key("Enter", settle=1.0)  # the 2nd match current: the shot shows a row selected
         s.shot(f"{tag}-docs-found")
+        s.key("ctrl+f", settle=0.8)  # back into the box (the arrow clicks took the focus), its text selected
         for ch in "qqq":
             press_key(ch); time.sleep(0.12)
-        ok = wait(lambda st: st.get("count") == 0 and st.get("query", "").endswith("qqq"))
+        ok = wait(lambda st: st.get("count") == 0 and st.get("query") == "qqq")
         res[f"{tag}-docs-no-matches-counted"] = ok
         before = f()
         click_find("next"); click_find("prev")
