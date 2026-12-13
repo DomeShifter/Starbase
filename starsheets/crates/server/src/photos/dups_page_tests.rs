@@ -92,12 +92,15 @@ fn seeded(name: &str, groups: usize, singles: usize) -> Index {
                 ((r.next().is_multiple_of(3)).then(|| "2020:01:01 10:00:00".to_string()), (r.next().is_multiple_of(4)).then(|| "Cam".to_string()));
             // Some copies with no thumb key (never made one yet).
             let thumb = (!r.next().is_multiple_of(5)).then(|| hash.clone()).flatten();
+            // Every 50th group: no details, the LAST copy is the oldest, so the best copy is not the first row.
+            let odd = g % 50 == 3 && hash.is_some() && size > 1000;
+            let (taken, make, mtime) = if odd { (None, None, 5000 - copy as i64 * 100) } else { (taken, make, (r.next() % 1000) as i64) };
             s.execute(rusqlite::params![
                 format!("{folder}/p{n}_{g}.jpg"),
                 folder,
                 format!("p{n}_{g}.jpg"),
                 size as i64,
-                (r.next() % 1000) as i64,
+                mtime,
                 state,
                 taken,
                 make,
@@ -111,8 +114,8 @@ fn seeded(name: &str, groups: usize, singles: usize) -> Index {
             let size = 1000 + (g as u64 % 400) * 10; // many groups tie on waste: order must break ties by hash
             for c in 0..copies {
                 let state = if r.next().is_multiple_of(11) { 0 } else { 1 };
-                // Group 3 has copies of different size (a damaged index): ranked for real.
-                let sz = if g == 3 { size + c as u64 * 5 } else { size };
+                // Every 50th group has copies of different size (a damaged index): ranked for real.
+                let sz = if g % 50 == 3 { size + c as u64 * 500 } else { size };
                 put(g, c, Some(hash_of(g)), sz, state, &mut r);
             }
         }
@@ -147,7 +150,7 @@ fn same_groups_order_totals_and_hidden_as_the_old_route() {
     // a mark for a group nobody has (never matters to the list).
     let all = ix.in_folder("", true).unwrap();
     let mut kept: HashMap<String, HashSet<String>> = HashMap::new();
-    for g in [5usize, 8, 11, 12, 13, 14] {
+    for g in (7usize..60).filter(|g| *g != 53) {
         let h = hash_of(g);
         let mine: HashSet<String> = all.iter().filter(|r| r.hash.as_deref() == Some(&h)).filter_map(|r| ids.get(&r.path).cloned()).collect();
         kept.insert(tag(&h).to_string(), mine);
@@ -171,6 +174,7 @@ fn same_groups_order_totals_and_hidden_as_the_old_route() {
     assert!(l.total > 150 && l.groups.len() == PAGE && l.hidden_total >= 3, "seed too small to prove paging: {} {}", l.total, l.hidden_total);
     // Odd cases really are in the data: a copy with no thumb, a group over several folders.
     assert!(l.groups.iter().any(|g| g.rows.iter().any(|r| r.thumb.is_none())));
+    assert!(l.groups.iter().any(|g| g.rows.iter().any(|r| r.size != g.rows[0].size)), "no mixed-size group on the page");
     assert!(l.groups.iter().any(|g| g.rows.iter().map(|r| &r.folder).collect::<HashSet<_>>().len() > 1));
 }
 
