@@ -104,7 +104,7 @@ async fn world() -> World {
         let svc = service(&app.store).unwrap();
         assert!(!svc.shows()("cy/Off/C1.jpg"), "setup: cy's folder is not shown in Photos");
         svc.db().found("cy/Off/C1.jpg", 1234, 1, "image/jpeg", true).unwrap();
-        let own = index::Meta { width: 7, height: 9, ..Default::default() };
+        let own = decode::Meta { width: 7, height: 9, ..Default::default() };
         svc.db().done("cy/Off/C1.jpg", 1234, 1, "hashcy", &own, "r1", &index::Side::default()).unwrap();
         assert!(svc.row("cy/Off/C1.jpg").is_some(), "setup: the index holds the row");
     }
