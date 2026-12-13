@@ -122,7 +122,9 @@ def run(base, testn, pages):
                 print(f"  [{tag}] STEP-MS at {st.get('count')} matches (Enter to current changed, polled): {steps}", flush=True)
                 res["every-enter-reached-its-match"] = all(x is not None for x in steps)
                 done = sorted(x for x in steps if x is not None)
-                res["step-median-under-100ms"] = bool(done) and done[len(done) // 2] <= 100
+                # 13 Dec: the times are POLLED (~50 ms granularity), so the bound allows one poll on top of the ~100 ms target.
+                # Before the visible-rows fix a step took >2000 ms and some never arrived.
+                res["step-median-under-150ms-polled"] = bool(done) and done[len(done) // 2] <= 150
                 res["step-max-under-300ms"] = bool(done) and done[-1] <= 300
                 s.key("ctrl+f", settle=0.5)
                 for ch in "qqq":
