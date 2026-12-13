@@ -637,10 +637,14 @@ mod key_index_tests;
 mod albums_tests;
 #[path = "b11_b13_tests.rs"]
 mod b11_b13_tests;
+#[path = "counts_gen_tests.rs"]
+mod counts_gen_tests;
 #[path = "counts_tests.rs"]
 mod counts_tests;
 #[path = "dups_keep_tests.rs"]
 mod dups_keep_tests;
+#[path = "dups_page_tests.rs"]
+mod dups_page_tests;
 #[path = "dups_tests.rs"]
 mod dups_tests;
 #[path = "edits_tests.rs"]

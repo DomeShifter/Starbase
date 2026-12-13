@@ -929,7 +929,7 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
             (e.tally.as_ref().map(|(_, t)| t.clone()).expect("just set"), stamp)
         });
         // Counted outside the kept list's lock (it takes the store lock itself).
-        let shared = shared_counts(&a, &svc, me.as_ref());
+        let shared = shared_counts_kept(&a, &svc, me.as_ref());
         let Tally { mut folders, fav, total } = tally;
         // Folders shared with me: their own rows count them, the total (All photos) does not.
         // Also sent apart (card 312 P3: the timeline by months takes the side menu's numbers from here).
@@ -945,6 +945,43 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         Ok(None) => send_json(&json!({"folders": {}, "favourites": 0, "total": 0, "waiting": 0}), 200),
         Err(_) => error(500, "server error"),
     }
+}
+
+/// Card 312 P3.3: what [`shared_counts`] answered, kept per person with the generation it was counted at
+/// (access number, the journal's boot and its number). The counts poll asks the journal's number first: while
+/// nothing changed it answers from here and takes no store lock at all.
+type SharedKept = ((u64, u64, u64), HashMap<String, u64>);
+static SHARED_KEPT: LazyLock<Mutex<HashMap<Key, SharedKept>>> = LazyLock::new(Default::default);
+/// Test hook: how many times each person's shared folders were really counted.
+#[cfg(test)]
+static SHARED_RECOUNTS: LazyLock<Mutex<HashMap<Key, u64>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(super) fn shared_recounts(svc: &Arc<Photos>, username: &str) -> u64 {
+    SHARED_RECOUNTS.lock().unwrap_or_else(|e| e.into_inner()).get(&(Arc::as_ptr(svc) as usize, username.to_string())).copied().unwrap_or(0)
+}
+
+/// [`shared_counts`], recounted only when the generation moved. The generation is read BEFORE counting, so
+/// a change that lands meanwhile makes the kept answer older than the journal and the next poll recounts.
+pub(super) fn shared_counts_kept(a: &App, svc: &Arc<Photos>, me: Option<&auth::User>) -> HashMap<String, u64> {
+    let key = key_of(svc, me);
+    let gen_now = (perm_key(&a.store), svc.journal().boot(), svc.journal().now());
+    if let Some((g, v)) = SHARED_KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+        && *g == gen_now
+    {
+        return v.clone();
+    }
+    #[cfg(test)]
+    {
+        *SHARED_RECOUNTS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default() += 1;
+    }
+    let v = shared_counts(a, svc, me);
+    let mut all = SHARED_KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() > 256 {
+        all.clear();
+    }
+    all.insert(key, (gen_now, v.clone()));
+    v
 }
 
 /// How many pictures each folder shared with me by name holds (card 292): not in my library,
