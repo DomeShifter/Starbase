@@ -122,6 +122,18 @@ async fn a_counts_poll_after_a_change_returns_the_new_counts_same_count_change_t
     assert_ne!(c["gen"], stamp);
     stamp = c["gen"].clone();
 
+    // A second share given (no picture row changes, only who may see what): bob's numbers count it at once.
+    let own = app.store.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Own").unwrap().0.clone();
+    sharing::set(
+        &app.store,
+        sharing::Item::Folder(&own),
+        &sharing::Share { people: vec![("bob".into(), sharing::Role::View)], link: sharing::Role::None, ..Default::default() },
+    )
+    .unwrap();
+    let c = until(&app, "bob", "the second share shows", |c| shared_n(c) == 3).await;
+    assert_ne!(c["gen"], stamp);
+    stamp = c["gen"].clone();
+
     // The share taken away: bob's shared numbers go at once (the access number moved).
     let id = app.store.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Shared").unwrap().0.clone();
     sharing::set(&app.store, sharing::Item::Folder(&id), &sharing::Share { people: vec![], link: sharing::Role::None, ..Default::default() })
@@ -179,6 +191,14 @@ async fn poll_cost_100k_files() {
         counts(&app, "bob").await;
     }
     let whole = t.elapsed() / runs;
-    println!("POLL-COST 100000 files: shared folders counted per poll, old {old:?}; now {new:?}; whole counts route now {whole:?}");
+    let bob = me.clone();
+    let t = Instant::now();
+    for _ in 0..runs {
+        std::hint::black_box(routes::stars_of(&app, bob.as_ref()).await);
+    }
+    let stars = t.elapsed() / runs;
+    println!(
+        "POLL-COST 100000 files: shared folders counted per poll, old {old:?}; now {new:?}; whole counts route now {whole:?} (of which the settings read for stars {stars:?})"
+    );
     assert!(new * 20 < old, "kept answer is over 20x cheaper: {new:?} vs {old:?}");
 }

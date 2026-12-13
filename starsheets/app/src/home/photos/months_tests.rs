@@ -483,10 +483,11 @@ fn kittest_months_no_prefetch_while_scrolling() {
         r.pm.dated.scroll_to = Some(100.0 * i as f32);
         r.frame();
         std::thread::sleep(std::time::Duration::from_millis(3));
+        // At every frame: nothing asked below what the grid draws (plus one step of lag).
+        let reach = drawn_reach(&r) + 100.0;
+        let far: Vec<_> = r.asked_at().into_iter().filter(|(_, y)| *y > reach).collect();
+        assert!(far.is_empty(), "frame {i}: fetched ahead of the grid while scrolling: {}", far.len());
     }
-    let reach = drawn_reach(&r);
-    let far: Vec<_> = r.asked_at().into_iter().filter(|(_, y)| *y > reach + 100.0 * 60.0).collect();
-    assert!(far.is_empty(), "nothing fetched ahead of the grid while scrolling: {far:?}");
     let requested = r.lib.thumbs.borrow().len();
     r.settle(2.0, 30);
     assert!(r.lib.thumbs.borrow().len() > requested, "then, at idle, more come");
@@ -518,6 +519,13 @@ fn kittest_months_prefetch_never_asks_for_locked_or_removed_pictures() {
     let (ctx, store) = (r.ctx.clone(), r.store.clone());
     r.pm.moved(&ctx, &store, &ids[..3].to_vec(), true);
     r.pm.act(&ctx, &store, Act::Delete, ids[3..6].to_vec(), None);
+    // The server has not done either yet: the months are asked again and still hold them.
+    r.lib.stamp.set(2);
+    r.pm.relist_until = r.t + 1000.0;
+    r.settle(0.0, 3);
+    r.t += 10.0;
+    r.frames(3);
+    assert!(r.pm.months.rows.get(&next).is_some_and(|rows| !rows.iter().any(|p| ids[..6].contains(&p.id))), "the month answer was filtered");
     r.settle(2.0, 40);
     let asked: HashSet<String> = r.lib.thumbs.borrow().iter().map(|t| t.0.clone()).collect();
     for id in &ids[..6] {
