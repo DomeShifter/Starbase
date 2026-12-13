@@ -71,9 +71,23 @@ fn shared_n(c: &Value) -> u64 {
 #[tokio::test]
 async fn a_counts_poll_after_a_change_returns_the_new_counts_same_count_change_too() {
     let (app, svc) = library().await;
-    let first = until(&app, "bob", "bob sees the shared folder's 2 pictures", |c| shared_n(c) == 2).await;
+    until(&app, "bob", "bob sees the shared folder's 2 pictures", |c| shared_n(c) == 2).await;
+    // Settle first: Photos' workers read the new pictures in the background and each read moves the
+    // generation (and so legitimately recounts). Quiet = nothing waiting, the same stamp 8 polls in a row.
+    let (mut quiet, mut last) = (0, json!(null));
+    let t = Instant::now();
+    let first = loop {
+        let c = counts(&app, "bob").await;
+        quiet = if c["waiting"] == 0 && c["gen"] == last { quiet + 1 } else { 0 };
+        last = c["gen"].clone();
+        if quiet >= 8 {
+            break c;
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "the library never went quiet: {c}");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    };
     let after_first = library::shared_recounts(&svc, "bob");
-    assert_eq!(after_first, 1, "the first poll counts once");
+    assert!(after_first >= 1, "the shared folders were counted");
     for _ in 0..20 {
         let c = counts(&app, "bob").await;
         assert_eq!((c["gen"].clone(), shared_n(&c)), (first["gen"].clone(), 2), "nothing changed: the same answer");
