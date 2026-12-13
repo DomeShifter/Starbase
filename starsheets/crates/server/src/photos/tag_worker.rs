@@ -220,25 +220,87 @@ pub fn look(eng: &mut dyn Tagger, bytes: &[u8]) -> Result<Vec<f32>, String> {
     eng.fingerprint(&img)
 }
 
+/// Where [`todo_after`] stopped: the last picture it looked at, in the order newest first
+/// (`taken` descending, pictures with no date last, then `id` descending).
+#[derive(Clone, Debug, PartialEq)]
+pub struct After {
+    taken: Option<String>,
+    id: i64,
+}
+
 /// The next thumbnails to tag for `model`: ready pictures not done at this [`TAGS_VERSION`],
 /// newest first, whose path `allow` lets through.
 pub fn todo(ix: &Index, model: &str, n: usize, allow: &dyn Fn(&str) -> bool) -> rusqlite::Result<Vec<String>> {
-    let mut st = ix.conn().prepare_cached(
-        "SELECT COALESCE(p.thumb, p.hash), p.path FROM photos p
-         WHERE p.state = 1 AND COALESCE(p.thumb, p.hash) IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM ai_tags_done d WHERE d.thumb = COALESCE(p.thumb, p.hash) AND d.model = ?1 AND d.version >= ?2)
-         ORDER BY p.taken DESC",
-    )?;
-    let mut rows = st.query(params![model, TAGS_VERSION])?;
-    let (mut seen, mut out) = (HashSet::new(), Vec::new());
-    while out.len() < n {
-        let Some(r) = rows.next()? else { break };
-        let (thumb, path): (String, String) = (r.get(0)?, r.get(1)?);
-        if allow(&path) && seen.insert(thumb.clone()) {
-            out.push(thumb);
+    Ok(todo_after(ix, model, n, allow, None)?.0)
+}
+
+/// The next batch, continuing from `cursor`; when that runs dry, one look from the top catches
+/// pictures added or let through since. Moves `cursor` on.
+pub fn todo_next(ix: &Index, model: &str, n: usize, allow: &dyn Fn(&str) -> bool, cursor: &mut Option<After>) -> rusqlite::Result<Vec<String>> {
+    let (mut got, mut at) = todo_after(ix, model, n, allow, cursor.as_ref())?;
+    if got.is_empty() && cursor.is_some() {
+        (got, at) = todo_after(ix, model, n, allow, None)?;
+    }
+    *cursor = at;
+    Ok(got)
+}
+
+/// [`todo`] starting after `after` (the cursor an earlier call returned), plus the cursor to
+/// pass to the next call. Seeks in the `photos_taken` index instead of sorting the whole table,
+/// so a long run costs the library once, not once per batch of [`BATCH`].
+pub fn todo_after(
+    ix: &Index,
+    model: &str,
+    n: usize,
+    allow: &dyn Fn(&str) -> bool,
+    after: Option<&After>,
+) -> rusqlite::Result<(Vec<String>, Option<After>)> {
+    use rusqlite::types::Value;
+    let sql = |cond: &str, order: &str| {
+        format!(
+            "SELECT COALESCE(p.thumb, p.hash), p.path, p.taken, p.id FROM photos p
+             WHERE p.state = 1 AND COALESCE(p.thumb, p.hash) IS NOT NULL {cond}
+               AND NOT EXISTS (SELECT 1 FROM ai_tags_done d WHERE d.thumb = COALESCE(p.thumb, p.hash) AND d.model = ?1 AND d.version >= ?2)
+             ORDER BY {order}"
+        )
+    };
+    let (mut seen, mut out, mut last) = (HashSet::new(), Vec::new(), after.cloned());
+    // Dated pictures first (newest first), then the undated ones.
+    let dated = after.is_none_or(|a| a.taken.is_some());
+    let phases: [(String, Vec<Value>); 2] = [
+        match after.filter(|_| dated) {
+            Some(a) => (
+                sql("AND p.taken IS NOT NULL AND (p.taken, p.id) < (?3, ?4)", "p.taken DESC, p.id DESC"),
+                vec![Value::Text(a.taken.clone().unwrap_or_default()), Value::Integer(a.id)],
+            ),
+            None => (sql("AND p.taken IS NOT NULL", "p.taken DESC, p.id DESC"), vec![]),
+        },
+        match after.filter(|a| a.taken.is_none()) {
+            Some(a) => (sql("AND p.taken IS NULL AND p.id < ?3", "p.id DESC"), vec![Value::Integer(a.id)]),
+            None => (sql("AND p.taken IS NULL", "p.id DESC"), vec![]),
+        },
+    ];
+    for (i, (q, extra)) in phases.iter().enumerate() {
+        if i == 0 && !dated {
+            continue;
+        }
+        let mut st = ix.conn().prepare_cached(q)?;
+        let mut args = vec![Value::Text(model.to_string()), Value::Integer(TAGS_VERSION)];
+        args.extend(extra.iter().cloned());
+        let mut rows = st.query(rusqlite::params_from_iter(args))?;
+        while out.len() < n {
+            let Some(r) = rows.next()? else { break };
+            let (thumb, path, taken, id): (String, String, Option<String>, i64) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+            last = Some(After { taken, id });
+            if allow(&path) && seen.insert(thumb.clone()) {
+                out.push(thumb);
+            }
+        }
+        if out.len() >= n {
+            break;
         }
     }
-    Ok(out)
+    Ok((out, last))
 }
 
 /// Whether tagging `thumb` needs the model (no fingerprint of it is stored yet).
@@ -426,7 +488,9 @@ impl Photos {
         }
         let model = self.tags_model();
         let allow = self.tags_allow();
-        let next = || self.with_db(|ix| todo(ix, model, BATCH, &allow)).unwrap_or_default();
+        // Each batch continues where the last stopped (see `todo_next`).
+        let cursor = std::cell::RefCell::new(None::<After>);
+        let next = || self.with_db(|ix| todo_next(ix, model, BATCH, &allow, &mut cursor.borrow_mut())).unwrap_or_default();
         let mut batch = next();
         if batch.is_empty() {
             t.say("Up to date.");
