@@ -986,6 +986,10 @@ pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> H
 mod month_index_tests;
 
 #[cfg(test)]
+#[path = "tilehash_size_tests.rs"]
+mod tilehash_size_tests;
+
+#[cfg(test)]
 mod text_tests {
     use super::*;
 

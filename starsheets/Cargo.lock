@@ -9306,6 +9306,7 @@ dependencies = [
 name = "starsheets"
 version = "0.4.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "eframe",
  "egui",
@@ -9333,6 +9334,7 @@ dependencies = [
  "starbase-spell",
  "starbase-templates",
  "starsheets-sync",
+ "thumbhash",
  "trash",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -9385,6 +9387,7 @@ dependencies = [
  "starbase-templates",
  "starsheets-sync",
  "subtle",
+ "thumbhash",
  "tiny-skia",
  "tokenizers",
  "tokio",
@@ -9664,6 +9667,12 @@ dependencies = [
  "quote",
  "syn 3.0.6",
 ]
+
+[[package]]
+name = "thumbhash"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b7726e0245a7331bd0c9a1fb4fd99fd695bcd478ca569f0eda2ff2cb14e7a00"
 
 [[package]]
 name = "tiff"
