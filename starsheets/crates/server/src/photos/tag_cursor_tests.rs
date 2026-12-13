@@ -73,29 +73,42 @@ fn add(ix: &Index, path: &str, thumb: Option<&str>, hash: Option<&str>, taken: O
 
 /// What the worker does: a batch, mark each done, the next batch, until none.
 fn drain_old(ix: &Index, n: usize, allow: &dyn Fn(&str) -> bool, limit: usize) -> Vec<Vec<String>> {
-    let mut out = Vec::new();
+    drain_old_timed(ix, n, allow, limit).0
+}
+
+/// Also the time spent in `todo` alone (marking pictures done is the same cost either way).
+fn drain_old_timed(ix: &Index, n: usize, allow: &dyn Fn(&str) -> bool, limit: usize) -> (Vec<Vec<String>>, u128) {
+    let (mut out, mut ms) = (Vec::new(), 0);
     while out.len() < limit {
+        let t = Instant::now();
         let b = old_todo(ix, MODEL, n, allow);
+        ms += t.elapsed().as_micros();
         if b.is_empty() {
             break;
         }
         b.iter().for_each(|t| mark_done(ix, t));
         out.push(b);
     }
-    out
+    (out, ms)
 }
 
 fn drain_new(ix: &Index, n: usize, allow: &dyn Fn(&str) -> bool, limit: usize) -> Vec<Vec<String>> {
-    let (mut out, mut cur) = (Vec::new(), None::<After>);
+    drain_new_timed(ix, n, allow, limit).0
+}
+
+fn drain_new_timed(ix: &Index, n: usize, allow: &dyn Fn(&str) -> bool, limit: usize) -> (Vec<Vec<String>>, u128) {
+    let (mut out, mut cur, mut ms) = (Vec::new(), None::<After>, 0);
     while out.len() < limit {
+        let t = Instant::now();
         let b = todo_next(ix, MODEL, n, allow, &mut cur).unwrap();
+        ms += t.elapsed().as_micros();
         if b.is_empty() {
             break;
         }
         b.iter().for_each(|t| mark_done(ix, t));
         out.push(b);
     }
-    out
+    (out, ms)
 }
 
 /// A random library: two users' folders, case-distinct names and thumbs, two paths for one
@@ -214,29 +227,30 @@ fn bench_library(n: usize) -> Index {
         add(&ix, &format!("ada/p{i}.jpg"), Some(&format!("{i:016x}")), None, Some(&taken));
     }
     ix.conn().execute_batch("COMMIT").unwrap();
+    // Marks of the run are written in one go, as a quick stand-in for the worker's writes.
+    ix.conn().execute_batch("PRAGMA synchronous = OFF").unwrap();
     ix
 }
 
+/// Only the time inside `todo` is counted. At 100k the old query takes minutes for the whole
+/// run, so it runs the first 300 batches and the NEW code is timed on those same 300 and then on
+/// the whole run; the old figure for the whole run is not extrapolated.
 #[test]
 fn todo_timing_at_20k_and_100k() {
-    for (n, old_batches) in [(20_000usize, usize::MAX), (100_000, 250)] {
+    for (n, old_batches) in [(20_000usize, usize::MAX), (100_000, 300)] {
         let a = bench_library(n);
-        let t = Instant::now();
-        let old = drain_old(&a, 16, &|_| true, old_batches);
-        let old_ms = t.elapsed().as_millis();
+        let (old, old_us) = drain_old_timed(&a, 16, &|_| true, old_batches);
         let b = bench_library(n);
-        let t = Instant::now();
-        let new_part = drain_new(&b, 16, &|_| true, old.len());
-        let new_part_ms = t.elapsed().as_millis();
-        let t = Instant::now();
-        let rest = drain_new(&b, 16, &|_| true, usize::MAX);
-        let new_rest_ms = t.elapsed().as_millis();
+        let (new_part, part_us) = drain_new_timed(&b, 16, &|_| true, old.len());
+        let (rest, rest_us) = drain_new_timed(&b, 16, &|_| true, usize::MAX);
         println!(
-            "todo {n} photos: old {} batches {old_ms} ms; new the same {} batches {new_part_ms} ms; new whole run ({} more batches) {} ms",
+            "todo {n} photos: old, first {} batches: {} ms; new, the same {} batches: {} ms; new, whole run ({} batches): {} ms",
             old.len(),
+            old_us / 1000,
             new_part.len(),
-            rest.len(),
-            new_part_ms + new_rest_ms
+            part_us / 1000,
+            new_part.len() + rest.len(),
+            (part_us + rest_us) / 1000
         );
         assert_eq!(old, new_part);
         assert_eq!(new_part.len() + rest.len(), n / 16);
