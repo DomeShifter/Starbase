@@ -259,20 +259,14 @@ fn kittest_index337_same_count_lazy_rename_shows_next_frame() {
 
 /// Same for search hits replaced by the same number of others (a live update of the text search).
 #[test]
-fn kittest_index337_same_count_search_hits_replace_rows() {
+fn index337_same_count_search_hits_replace_rows() {
     let mut home = big_drive(20);
     home.search = "zz".into();
-    let mut h = harness(home);
-    let push = |h: &egui_kittest::Harness<'_, Home>, id: &str| {
-        h.state().inbox.borrow_mut().push(Reply::Found("zz".into(), vec![(id.into(), "hit".into())]));
-    };
-    push(&h, "id3");
-    h.step();
-    h.step();
-    let ids = |h: &egui_kittest::Harness<'_, Home>| h.state().contents().1.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
-    assert_eq!(ids(&h), ["id3"]);
-    push(&h, "id7");
-    h.step();
-    h.step();
-    assert_eq!(ids(&h), ["id7"], "one hit swapped for another keeps the count but shows the new row");
+    let ctx = egui::Context::default();
+    let ids = |h: &Home| h.contents().1.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
+    for (hit, want) in [("id3", "id3"), ("id7", "id7")] {
+        home.inbox.borrow_mut().push(Reply::Found("zz".into(), vec![(hit.into(), "hit".into())]));
+        home.logic(&ctx);
+        assert_eq!(ids(&home), [want], "one hit swapped for another keeps the count but shows the new row");
+    }
 }

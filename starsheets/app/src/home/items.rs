@@ -872,13 +872,13 @@ impl Home {
         self.found.get(id).map(String::as_str).filter(|s| !s.is_empty())
     }
 
-    /// Where in `order` a name is waiting to be typed (a new folder): it is always drawn.
     /// `typing_at` for a list of files only, without building a key per file (card 337).
     fn typing_in_files(&self, files: &[FileRow]) -> Option<usize> {
         let Item::File(id) = &self.renaming.as_ref().filter(|r| r.2)?.0 else { return None };
         files.iter().position(|f| f.id == *id)
     }
 
+    /// Where in `order` a name is waiting to be typed (a new folder): it is always drawn.
     fn typing_at(&self, order: &[Item]) -> Option<usize> {
         self.renaming.as_ref().filter(|r| r.2).and_then(|r| order.iter().position(|x| *x == r.0))
     }
