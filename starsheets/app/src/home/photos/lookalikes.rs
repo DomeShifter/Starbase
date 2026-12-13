@@ -327,6 +327,10 @@ pub(in crate::home) struct LGroup {
     /// Card 319: the server's tally and the stamp Keep must send back (`lookalike: {key, stamp}`).
     pub counts: Option<Counts>,
     pub stamp: String,
+    /// Card 319 S10 (Exact copies only): the server's own group key and the list page
+    /// (offset, hidden_offset) its stamp belongs to; `key` is the page's "x:<first id>".
+    pub exact_key: String,
+    pub page: (usize, usize),
 }
 
 impl LGroup {
@@ -368,7 +372,14 @@ impl LGroup {
     /// bin is ticked (card 288: both tabs use the Keep details screens in keepui.rs).
     pub fn from_exact(g: &super::dups::Group) -> LGroup {
         let key = format!("x:{}", g.pics.first().map(|(p, _, _)| p.id.as_str()).unwrap_or(""));
-        let pics = g
+        // Card 319 S10: every copy has the server's v3 part -> the v3 rules (ticks per column, Keep sends
+        // `bin` + `chosen`); an older server (no v3) keeps the old Exact copies behaviour.
+        let v3_of = |i: usize| {
+            let id = g.pics.get(i).map_or("", |p| p.0.id.as_str());
+            g.v3.get(i).and_then(|j| super::lookalike_v3::parse(j, id, i == 0))
+        };
+        let is_v3 = !g.pics.is_empty() && !g.stamp.is_empty() && (0..g.pics.len()).all(|i| v3_of(i).is_some());
+        let pics: Vec<LPic> = g
             .pics
             .iter()
             .enumerate()
@@ -379,16 +390,48 @@ impl LGroup {
                 // such a copy is not ticked, so Keep best and Clear many leave it (card 302 B2).
                 reason: g.info.get(i).map(|x| x.0.clone()).unwrap_or_default(),
                 why_not: g.info.get(i).and_then(|x| x.1.clone()),
-                ticked: i > 0 && *can_bin && g.info.get(i).is_none_or(|x| x.1.is_none()),
+                ticked: if is_v3 {
+                    g.v3.get(i).is_some_and(|j| j["default"] == "bin")
+                } else {
+                    i > 0 && *can_bin && g.info.get(i).is_none_or(|x| x.1.is_none())
+                },
                 can_bin: *can_bin,
                 folder: folder.clone(),
                 all_size: p.size,
                 w: g.px.get(i).map_or(0, |x| x.0),
                 h: g.px.get(i).map_or(0, |x| x.1),
+                files_total: u64::from(is_v3),
+                v3: if is_v3 { v3_of(i) } else { None },
                 ..LPic::default()
             })
             .collect();
-        LGroup { key, kind: "exact".into(), pics, ..LGroup::default() }
+        let n = pics.len() as u64;
+        let bin = pics.iter().filter(|p| p.ticked).count() as u64;
+        let folders = g.pics.iter().map(|(_, f, _)| f.as_str()).collect::<std::collections::BTreeSet<_>>().len() as u64;
+        // The tally header (rule 16) needs the group's file count; each column is one file here.
+        let counts = is_v3.then(|| Counts { versions: 1, files: n, keep: n - bin, bin, stay: 0, folders, lost: Vec::new(), kind: "copies".into() });
+        let pics = pics
+            .into_iter()
+            .map(|mut p| {
+                if let Some(v) = p.v3.as_ref() {
+                    // One version: its best copy is the group's best (the badge, Keep's `best_id`).
+                    p.best = v.best_now;
+                    p.server_ticked = p.ticked;
+                    p.server_best = p.best;
+                }
+                p
+            })
+            .collect();
+        LGroup {
+            key,
+            kind: "exact".into(),
+            pics,
+            counts,
+            stamp: if is_v3 { g.stamp.clone() } else { String::new() },
+            exact_key: g.key.clone(),
+            page: g.page,
+            ..LGroup::default()
+        }
     }
     pub fn best_id(&self) -> Option<String> {
         self.pics.iter().find(|p| p.best).map(|p| p.pic.id.clone())
@@ -554,6 +597,8 @@ fn parse(g: &Json) -> LGroup {
         choose: Default::default(),
         counts: parse_counts(g),
         stamp: g["stamp"].as_str().unwrap_or("").into(),
+        exact_key: String::new(),
+        page: (0, 0),
         pics: pics
             .into_iter()
             .zip(raw)
