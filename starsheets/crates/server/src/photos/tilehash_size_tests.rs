@@ -36,8 +36,8 @@ fn thumbhash_bytes_at_100k() {
     let months: Vec<String> = month_counts(&without, 0).into_iter().map(|(m, _)| m).collect();
     let (mut m0, mut m1, mut rows) = (0usize, 0usize, 0usize);
     for m in &months {
-        let a = month_json(&mut without, "taken", true, m, 0);
-        let b = month_json(&mut with, "taken", true, m, 0);
+        let a = month_json(&mut without, "taken", true, m, 0, &Filter::default());
+        let b = month_json(&mut with, "taken", true, m, 0, &Filter::default());
         assert_eq!(a.1, b.1);
         m0 += a.0.len();
         m1 += b.0.len();
