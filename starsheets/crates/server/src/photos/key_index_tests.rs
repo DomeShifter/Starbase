@@ -44,12 +44,17 @@ fn plan(ix: &Index, sql: &str) -> String {
     st.query_map(params![Option::<String>::None], |r| r.get::<_, String>(3)).unwrap().map(|r| r.unwrap()).collect::<Vec<_>>().join(" | ")
 }
 
+/// A table scan in the plan (the one-row `SCAN CONSTANT ROW` of a bare SELECT is not one).
+fn scans(plan: &str) -> bool {
+    plan.replace("SCAN CONSTANT ROW", "").contains("SCAN")
+}
+
 #[test]
 fn every_lookup_by_the_key_seeks_the_expression_index() {
     let (ix, _) = seeded(500);
     for (what, sql) in BY_KEY {
         let p = plan(&ix, sql);
-        assert!(p.contains(KEY_INDEX) && !p.contains("SCAN photos"), "{what}: {p}");
+        assert!(p.contains(KEY_INDEX) && !scans(&p), "{what}: {p}");
     }
 }
 
@@ -60,7 +65,7 @@ fn without_the_index_the_lookups_scan() {
     ix.conn().execute_batch(&format!("DROP INDEX {KEY_INDEX}")).unwrap();
     for (what, sql) in BY_KEY {
         let p = plan(&ix, sql);
-        assert!(p.contains("SCAN photos"), "{what}: {p}");
+        assert!(scans(&p), "{what}: {p}");
     }
 }
 
