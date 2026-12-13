@@ -2214,28 +2214,38 @@ fn the_arrows_and_enter_step_through_the_matches_and_wrap() {
     type_text(&mut h, "the");
     steps(&mut h, 3);
     assert_eq!(find_count_text(&h), "1 of 4");
-    click(&mut h, "Previous match");
-    assert_eq!((current(&h), find_count_text(&h).as_str()), (3, "4 of 4"), "up on the first wraps to the last");
-    click(&mut h, "Next match");
-    assert_eq!((current(&h), find_count_text(&h).as_str()), (0, "1 of 4"), "down on the last wraps to the first");
-    click(&mut h, "Next match");
+    // Enter and Shift+Enter in the box, and the box keeps the cursor.
+    keys(&mut h, Modifiers::NONE, Key::Enter);
     assert_eq!(find_count_text(&h), "2 of 4");
-    assert_eq!(h.state().app.canvas.find_painted_current, 1);
-    // Enter and Shift+Enter in the box do what the arrows do, and the box keeps the cursor.
-    keys(&mut h, Modifiers::NONE, Key::Enter);
-    assert_eq!(find_count_text(&h), "3 of 4");
     keys(&mut h, Modifiers::NONE, Key::Enter);
     keys(&mut h, Modifiers::NONE, Key::Enter);
-    assert_eq!(find_count_text(&h), "1 of 4", "Enter wraps too");
+    assert_eq!(find_count_text(&h), "4 of 4");
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(find_count_text(&h), "1 of 4", "Enter on the last wraps to the first");
     keys(&mut h, Modifiers::SHIFT, Key::Enter);
-    assert_eq!(find_count_text(&h), "4 of 4", "Shift+Enter wraps backwards");
+    assert_eq!(find_count_text(&h), "4 of 4", "Shift+Enter on the first wraps to the last");
+    assert_eq!(h.state().app.canvas.find_painted_current, 1);
     type_text(&mut h, "x");
     assert_eq!(find_count_text(&h), "No results", "the box still has the keyboard");
-    // The stepped-to match is the selection.
     keys(&mut h, Modifiers::NONE, Key::Backspace);
-    keys(&mut h, Modifiers::NONE, Key::Enter);
+    steps(&mut h, 3);
+    // The stepped-to match is the selection.
     let sel = h.state().app.session.sel.clone();
     assert_eq!(Some((sel.anchor, sel.focus)), h.state().app.session.find.results.get(current(&h)).cloned());
+    // The arrows do the same.
+    let at = current(&h);
+    click(&mut h, "Next match");
+    assert_eq!(current(&h), (at + 1) % 4, "down is the next match");
+    while current(&h) != 3 {
+        click(&mut h, "Next match");
+    }
+    click(&mut h, "Next match");
+    assert_eq!((current(&h), find_count_text(&h).as_str()), (0, "1 of 4"), "down on the last wraps to the first");
+    click(&mut h, "Previous match");
+    assert_eq!((current(&h), find_count_text(&h).as_str()), (3, "4 of 4"), "up on the first wraps to the last");
+    click(&mut h, "Previous match");
+    assert_eq!(find_count_text(&h), "3 of 4");
+    assert_eq!(h.state().app.canvas.find_painted_current, 1);
 }
 
 /// Card 353 B: nothing to step through: "No results", the arrows greyed, Enter does nothing.
