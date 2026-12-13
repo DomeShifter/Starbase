@@ -6,12 +6,19 @@
 
 use super::http::{get, send};
 use super::lookalike_keep_moves_tests::{EXIF, binned, ids_of, prop, set_side};
-use super::lookalike_v3_tests::{app_with_bytes, meta};
+use super::lookalike_v3_tests::{meta, settle_marks};
 use super::*;
 use crate::Shared;
 use serde_json::{Value, json};
 
 const KEEP: &str = "/api/photos/duplicates/keep";
+
+/// The files indexed and their marks (people, rating) read: Keep refuses while they are unknown.
+async fn app_with_bytes(what: &str, users: &[&str], files: &[(&str, Vec<u8>)], at: Option<std::time::SystemTime>) -> (Shared, ()) {
+    let (app, _) = super::lookalike_v3_tests::app_with_bytes(what, users, files, at).await;
+    settle_marks(&app);
+    (app, ())
+}
 
 /// The Exact copies group holding file `id`, as `user` sees it (first list page).
 async fn exact(app: &Shared, user: &str, id: &str) -> Value {
