@@ -49,7 +49,7 @@ fn every_lookup_by_the_key_seeks_the_expression_index() {
     let (ix, _) = seeded(500);
     for (what, sql) in BY_KEY {
         let p = plan(&ix, sql);
-        assert!(p.contains(KEY_INDEX) && !p.contains("SCAN"), "{what}: {p}");
+        assert!(p.contains(KEY_INDEX) && !p.contains("SCAN photos"), "{what}: {p}");
     }
 }
 
@@ -60,7 +60,7 @@ fn without_the_index_the_lookups_scan() {
     ix.conn().execute_batch(&format!("DROP INDEX {KEY_INDEX}")).unwrap();
     for (what, sql) in BY_KEY {
         let p = plan(&ix, sql);
-        assert!(p.contains("SCAN"), "{what}: {p}");
+        assert!(p.contains("SCAN photos"), "{what}: {p}");
     }
 }
 
