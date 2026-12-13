@@ -335,7 +335,7 @@ async fn keep_refuses_to_bin_mine_for_someone_elses_copy() {
 
 /// Waits until Photos has read every file in `files` (hash known) and has nothing left to read
 /// or scan.
-async fn indexed(app: &crate::Shared, files: &[&str]) {
+pub(super) async fn indexed(app: &crate::Shared, files: &[&str]) {
     let t = Instant::now();
     let svc = service(&app.store).unwrap();
     // Idle too, as `lookalike_v3_tests::app_with` (card 312 P2): a read still under way (a second

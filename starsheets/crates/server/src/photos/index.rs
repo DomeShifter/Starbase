@@ -580,6 +580,43 @@ impl Index {
         s.query_map(params![hash], row)?.collect()
     }
 
+    /// Card 341 (P2-4): the light columns (path, folder, hash, size) of every picture whose hash is
+    /// shared with another row, for the Duplicates list. A library with few copies reads few rows:
+    /// the `photos_hash` index finds the shared hashes, no full row is built.
+    pub fn dup_candidates(&self) -> rusqlite::Result<Vec<(String, String, String, u64)>> {
+        let mut s = self.conn.prepare_cached(
+            "SELECT path, folder, hash, size FROM photos WHERE hash IN (SELECT hash FROM photos WHERE hash IS NOT NULL GROUP BY hash HAVING COUNT(*) > 1)",
+        )?;
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? as u64)))?.collect()
+    }
+
+    /// Card 341 (P2-4): whether any picture passes `by_path` and `by_folder` (stops at the first).
+    pub fn any_row(&self, by_path: impl Fn(&str) -> bool, mut by_folder: impl FnMut(&str, &str) -> bool) -> rusqlite::Result<bool> {
+        let mut s = self.conn.prepare_cached("SELECT path, folder FROM photos")?;
+        let mut rows = s.query([])?;
+        let mut on: std::collections::HashMap<String, bool> = Default::default();
+        while let Some(r) = rows.next()? {
+            let (path, folder): (String, String) = (r.get(0)?, r.get(1)?);
+            if by_path(&path) && *on.entry(folder.clone()).or_insert_with(|| by_folder(&folder, &path)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Card 341 (P2-4): the full rows (any state) of these content hashes, in a few queries.
+    pub fn rows_of_hashes(&self, hashes: &[&str]) -> rusqlite::Result<Vec<Row>> {
+        let mut out = Vec::new();
+        for chunk in hashes.chunks(200) {
+            let marks = vec!["?"; chunk.len()].join(",");
+            let mut s = self.conn.prepare(&format!("SELECT {COLUMNS} FROM photos WHERE hash IN ({marks})"))?;
+            for r in s.query_map(rusqlite::params_from_iter(chunk.iter()), row)? {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
     /// The pictures in `folder` ("" = the top), and in every folder inside it with `deep`.
     pub fn in_folder(&self, folder: &str, deep: bool) -> rusqlite::Result<Vec<Row>> {
         if !deep {

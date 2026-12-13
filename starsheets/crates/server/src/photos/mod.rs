@@ -41,6 +41,7 @@ pub mod describe;
 #[cfg(test)]
 mod describe_tests;
 pub mod dups_keep;
+mod dups_page;
 pub mod edits;
 mod events;
 mod everything;
@@ -1948,6 +1949,7 @@ impl Photos {
         // Look-alike sketches and pairs of contents no picture has now.
         let _ = lookalike::sweep(&self.db());
         let _ = lookalike_route::sweep(&self.db());
+        let _ = dups_keep::sweep_gone(&self.db());
     }
 
     /// [`Self::clear_unused`] for one folder of the cache, kept under `cap`: its size after.
