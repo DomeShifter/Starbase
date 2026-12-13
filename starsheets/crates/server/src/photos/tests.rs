@@ -657,6 +657,8 @@ mod counts_gen_tests;
 mod counts_tests;
 #[path = "dups_keep_tests.rs"]
 mod dups_keep_tests;
+#[path = "dups_page_tests.rs"]
+mod dups_page_tests;
 #[path = "dups_tests.rs"]
 mod dups_tests;
 #[path = "edits_tests.rs"]
