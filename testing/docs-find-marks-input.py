@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Card 353 slice A real input: Docs Ctrl+F marks every match on the page as you type.
+Chromium + Firefox (light), a 100+ page document. Checks (hook snapshot shell.find, missing data FAILS):
+Ctrl+F opens the Navigation pane; typing "the" marks matches (find.painted > 0, find.count == matches) with no
+Reading Highlight; clearing the box removes the marks; closing the pane removes them; smoke (click into the
+page, type, wheel-scroll). Timing: per key press, block_ms (time the page takes to answer the next hook call: works
+on any build, so before/after can be compared) and mark_ms (key press to marks painted; new build only).
+Run through the browser kit (SBK_BASE/SBK_BROWSER), one browser per run; --pages N (default 170, about 112 pages).
+Seeding uses only hook commands (text.insert, text.newParagraph, view.navigationPane) that the real test server runs."""
+import os, subprocess, sys, time
+
+sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
+from starbase_ui import Session, press_key  # noqa: E402
+
+BROWSERS = ["chromium", "firefox"]
+CHUNK = " ".join(["the cat and the dog sat on the mat while a bird sang"] * 24)  # ~ 264 words, 72 matches of "the"
+
+
+def run(base, testn, pages):
+    fails = 0
+    for br in BROWSERS:
+        res = {}
+        try:
+            with Session(br, testn=testn, base=base, outdir="shots", theme="light") as s:
+                tag = f"{br}-light"
+                s.sign_in(); s.open("docs"); time.sleep(3)
+                for _ in range(int(pages * 2.1)):  # about 2 chunks of 264 words per page
+                    s.hook("text.insert", text=CHUNK); s.hook("text.newParagraph")
+                time.sleep(4)
+                n_pages = len(s.snapshot("pages") or [])
+                print(f"  [{tag}] pages in the document: {n_pages}", flush=True)
+                res["document-has-100-pages"] = n_pages >= 100
+                s.hook("caret.docStart")
+                f = lambda: s.snapshot("shell.find") or {}  # noqa: E731
+                print(f"  [{tag}] before Ctrl+F find={f()}", flush=True)
+                s.key("ctrl+f", settle=1.0)
+                times = []
+                typed = ""
+                for ch in "the":
+                    typed += ch
+                    before = f().get("searches", 0)
+                    t0 = time.time(); press_key(ch)
+                    s.snapshot("words")
+                    block = (time.time() - t0) * 1000
+                    mark = None
+                    while time.time() - t0 < 10:
+                        st = f()
+                        if st.get("query") == typed and st.get("live") and st.get("searches", 0) > before and st.get("painted", 0) > 0:
+                            mark = (time.time() - t0) * 1000; break
+                        time.sleep(0.03)
+                    times.append((ch, round(block), None if mark is None else round(mark)))
+                    time.sleep(0.4)
+                print(f"  [{tag}] TIMING per key press (key, block_ms, mark_ms): {times}", flush=True)
+                st = f()
+                print(f"  [{tag}] after typing 'the': {st}", flush=True)
+                res["marks-painted"] = st.get("query") == "the" and st.get("painted", 0) > 0
+                res["count-is-the-matches"] = st.get("count", 0) == 72 * int(pages * 2.1)
+                res["live-on"] = bool(st.get("live"))
+                s.shot(f"{tag}-marked")
+                for _ in range(3): s.key("BackSpace", settle=0.3)
+                time.sleep(0.8)
+                st = f()
+                print(f"  [{tag}] after clearing: {st}", flush=True)
+                res["cleared-no-marks"] = st.get("painted", -1) == 0 and not st.get("live")
+                subprocess.run(["xdotool", "type", "--delay", "60", "the"]); time.sleep(1.2)
+                res["marks-again"] = f().get("painted", 0) > 0
+                s.hook("view.navigationPane", value=False); time.sleep(1.0)
+                st = f()
+                print(f"  [{tag}] after closing the pane: {st}", flush=True)
+                res["closed-no-marks"] = st.get("painted", -1) == 0 and not st.get("live")
+                # smoke: click into the page, type, wheel-scroll
+                def _rect():
+                    rs = s.snapshot("shell.pageRects") or []
+                    return rs[0] if rs else None
+                def _py():  # the first page's top edge on screen: moves when the view scrolls
+                    r0 = _rect()
+                    return r0[1] if r0 else None
+                r = _rect()
+                s.click_xy(r[0] + min(r[2] / 2, 200), r[1] + 120); time.sleep(0.6)
+                subprocess.run(["xdotool", "type", "--delay", "60", " zzz "]); time.sleep(1.5)
+                txt = s.snapshot("text") or ""
+                res["smoke-click-type"] = "zzz" in txt
+                y0 = _py()
+                s._at(640, 450); subprocess.run(["xdotool", "click", "--repeat", "5", "5"]); time.sleep(1.2)
+                y1 = _py()
+                print(f"  [{tag}] wheel page y {y0} -> {y1}", flush=True)
+                res["smoke-wheel"] = y0 is not None and y1 is not None and y1 < y0
+        except Exception as e:
+            res["error"] = False; print(f"  [{br}] {type(e).__name__}: {str(e)[:300]}", flush=True)
+        ok = bool(res) and all(res.values())
+        print(f"{'PASS' if ok else 'FAIL'} [{br}] {res}", flush=True)
+        fails += not ok
+    return fails
+
+
+def main():
+    # Kit form (as the other *-input.py): the kit sets SBK_BASE and SBK_BROWSER, one browser per run.
+    base = os.environ.get("SBK_BASE")
+    pos = [x for x in sys.argv[1:] if not x.startswith("--")]
+    BROWSERS[:] = [pos[0] if pos else os.environ.get("SBK_BROWSER", "chromium")]
+    pages = int(sys.argv[sys.argv.index("--pages") + 1]) if "--pages" in sys.argv else 170
+    sys.exit(1 if run(base, None, pages) else 0)
+
+
+if __name__ == "__main__":
+    main()

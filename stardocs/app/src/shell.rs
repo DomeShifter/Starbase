@@ -1379,7 +1379,18 @@ impl Shell {
             Saved::Offline => "offline".to_string(),
             Saved::Failed(why) => format!("failed: {why}"),
         });
-        json!({
+        // Card 353: the Navigation pane's search marks (live), how many matches, how many marks the
+        // last frame painted, and how many searches it has run. Its own json! (the big one below is
+        // at the macro recursion limit).
+        let find = json!({
+            "live": app.session.find.live,
+            "query": app.session.find.query,
+            "count": app.session.find.results.len(),
+            "current": app.session.find.current,
+            "painted": app.canvas.find_painted,
+            "searches": app.session.find.searches,
+        });
+        let mut state = json!({
             "title": link.map(Link::name),
             "saved": saved,
             "notice": link.and_then(Link::notice),
@@ -1451,7 +1462,9 @@ impl Shell {
                 "error": self.history.error,
                 "previewing": link.is_some_and(Link::previewing),
             },
-        })
+        });
+        state["find"] = find;
+        state
     }
 
     /// Draws the title row, menus and toolbar above the page. Call before `WordApp::ui`.
