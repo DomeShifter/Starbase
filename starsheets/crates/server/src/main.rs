@@ -87,6 +87,8 @@ mod testapp;
 mod thumbs;
 mod twostep;
 #[cfg(test)]
+mod user_once_socket_tests;
+#[cfg(test)]
 mod user_once_tests;
 #[cfg(test)]
 mod watcher_leak_tests;
@@ -5641,11 +5643,11 @@ mod tests {
 
     // ------------------------------------------------------------ desktop apps (devices.rs)
 
-    const SAME: (&str, &str) = ("origin", "http://192.168.1.5:8080");
+    pub(crate) const SAME: (&str, &str) = ("origin", "http://192.168.1.5:8080");
     const EVIL: (&str, &str) = ("origin", "https://evil.example");
 
     /// A desktop app asking to connect: (device_code, user_code).
-    async fn start_device(app: &Shared, ip: &str, name: &str) -> (String, String) {
+    pub(crate) async fn start_device(app: &Shared, ip: &str, name: &str) -> (String, String) {
         let g = post(app, ip, "/api/devices/start", "", json!({ "name": name })).await;
         assert_eq!(g.status, 200, "{:?}", g.json);
         let uc = g.json["user_code"].as_str().unwrap().to_string();
@@ -5653,11 +5655,11 @@ mod tests {
         (g.json["device_code"].as_str().unwrap().to_string(), uc)
     }
 
-    async fn approve(app: &Shared, ip: &str, cookie: &str, extra: &[(&str, &str)], code: &str, allow: bool) -> Got {
+    pub(crate) async fn approve(app: &Shared, ip: &str, cookie: &str, extra: &[(&str, &str)], code: &str, allow: bool) -> Got {
         send(app, ip, "POST", "/api/devices/approve", cookie, extra, serde_json::to_vec(&json!({ "code": code, "allow": allow })).unwrap()).await
     }
 
-    async fn poll_device(app: &Shared, ip: &str, dc: &str) -> Got {
+    pub(crate) async fn poll_device(app: &Shared, ip: &str, dc: &str) -> Got {
         post(app, ip, "/api/devices/poll", "", json!({ "device_code": dc })).await
     }
 
@@ -5674,7 +5676,7 @@ mod tests {
         format!("Bearer {t}")
     }
 
-    fn body_of(v: Value) -> Vec<u8> {
+    pub(crate) fn body_of(v: Value) -> Vec<u8> {
         serde_json::to_vec(&v).unwrap()
     }
 
@@ -5790,7 +5792,7 @@ mod tests {
     }
 
     /// Reads one WebSocket frame from the server: (opcode, payload).
-    async fn read_frame(s: &mut tokio::net::TcpStream) -> Option<(u8, Vec<u8>)> {
+    pub(crate) async fn read_frame(s: &mut tokio::net::TcpStream) -> Option<(u8, Vec<u8>)> {
         use tokio::io::AsyncReadExt;
         let mut h = [0u8; 2];
         s.read_exact(&mut h).await.ok()?;
@@ -5846,7 +5848,7 @@ mod tests {
     }
 
     /// The next text message within `wait`, if any.
-    async fn next_text(s: &mut tokio::net::TcpStream, wait: Duration) -> Option<Value> {
+    pub(crate) async fn next_text(s: &mut tokio::net::TcpStream, wait: Duration) -> Option<Value> {
         loop {
             let (op, b) = tokio::time::timeout(wait, read_frame(s)).await.ok()??;
             if op == 1 {
