@@ -644,6 +644,8 @@ fn inotify_sees_a_new_picture() {
 
 #[path = "albums_speed_tests.rs"]
 mod albums_speed_tests;
+#[path = "key_index_tests.rs"]
+mod key_index_tests;
 
 #[path = "albums_tests.rs"]
 mod albums_tests;
