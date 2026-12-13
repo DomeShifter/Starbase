@@ -233,6 +233,10 @@ impl PhotoMode {
 
     /// Asks for month `m`'s pictures (once at a time per listing).
     pub(super) fn ask_month(&mut self, ctx: &Context, store: &Backend, m: &str) {
+        // The words changed and the new months are not asked yet (typing pause): an answer for the old words would be thrown away.
+        if self.months.q != self.months_q() {
+            return;
+        }
         if self.months.asked.insert(m.to_string(), self.list_request) == Some(self.list_request) {
             return;
         }
