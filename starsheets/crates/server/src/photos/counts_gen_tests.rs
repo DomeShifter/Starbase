@@ -139,7 +139,7 @@ async fn a_counts_poll_after_a_change_returns_the_new_counts_same_count_change_t
     sharing::set(&app.store, sharing::Item::Folder(&id), &sharing::Share { people: vec![], link: sharing::Role::None, ..Default::default() })
         .unwrap();
     let c = counts(&app, "bob").await;
-    assert_eq!(shared_n(&c), 0, "share taken away: {c}");
+    assert_eq!(shared_n(&c), 1, "the first share taken away, the second one stays: {c}");
     assert_ne!(c["gen"], stamp);
 }
 
@@ -173,6 +173,19 @@ async fn poll_cost_100k_files() {
         }
     }
     app.store.synced_index().unwrap();
+    // Let Photos' own scanner finish with the 100,000 files: then the polls are quiet ones.
+    let mut quiet = 0;
+    let mut last = counts(&app, "bob").await["gen"].clone();
+    for _ in 0..120 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let g = counts(&app, "bob").await["gen"].clone();
+        quiet = if g == last { quiet + 1 } else { 0 };
+        last = g;
+        if quiet >= 4 {
+            break;
+        }
+    }
+    println!("POLL-COST quiet polls in a row: {quiet}");
     let me = auth::users(&app.store).into_iter().find(|u| u.username == "bob");
     let runs = 20;
     let t = Instant::now();
