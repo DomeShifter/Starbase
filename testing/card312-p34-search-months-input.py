@@ -79,6 +79,11 @@ def run(browser):
         if not any(u.startswith("photos?all=1&months=1") for u in asked):
             wrong.append(f"{browser}: the search did not ask the months with its words: {asked[:3]}")
         # 2. Select all
+        # The search box still has the keyboard (Ctrl+A would select its text): Escape hands it back to the grid.
+        s.key("Escape", settle=0.8)
+        q_after = (s.snapshot("home.photos.months") or {}).get("q")
+        if q_after != m.get("q"):
+            raise U.SetupError(f"Escape changed the search ({m.get('q')!r} -> {q_after!r}); cannot reach the grid with the keyboard")
         s.pg.mouse.move(400, 400)
         s.key("Control+a", settle=1.5)
         sel = (s.snapshot("home.photos.library") or {}).get("selected")
