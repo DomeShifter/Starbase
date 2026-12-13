@@ -14,6 +14,9 @@ use super::decode::Meta;
 
 /// The schema version this server writes.
 pub const SCHEMA: i32 = 17;
+
+/// The expression index on a picture's thumbnail key (card 341); see [`migrate`].
+pub const KEY_INDEX: &str = "photos_thumb_key";
 /// The error a picture gets when its file couldn't be read (tried again at the next start).
 pub const UNREADABLE: &str = "couldn't read the file";
 
@@ -382,6 +385,12 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         let add = if has { "" } else { "ALTER TABLE photos ADD COLUMN th BLOB;" };
         conn.execute_batch(&format!("BEGIN; {add} PRAGMA user_version = 17; COMMIT;"))?;
     }
+    // Card 341 (R14): the thumbnail key (`COALESCE(thumb, hash)`) is looked up by a dozen
+    // statements; with no index on that very expression each was a scan of the whole table.
+    // NOT a schema step: an index changes no table, an older server ignores it (SQLite keeps it
+    // up to date on its writes) and opens the file as before, so a rollback needs no rescan.
+    // Idempotent, so it runs on every open (a no-op once there; one pass over the rows once).
+    conn.execute_batch(&format!("CREATE INDEX IF NOT EXISTS {KEY_INDEX} ON photos(COALESCE(thumb, hash));"))?;
     Ok(())
 }
 

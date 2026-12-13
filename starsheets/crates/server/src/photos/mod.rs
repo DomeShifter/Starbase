@@ -57,6 +57,8 @@ pub mod index_copy;
 pub mod info;
 pub mod jxl;
 pub mod keep_merge;
+#[cfg(test)]
+mod key_index_tests;
 pub mod library;
 #[cfg(test)]
 mod lock_guard_tests;
