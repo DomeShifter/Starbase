@@ -1096,3 +1096,6 @@ mod v3_tests;
 #[cfg(test)]
 #[path = "lookalike_words_tests.rs"]
 mod words_tests;
+#[cfg(test)]
+#[path = "lookalike_wrap_tests.rs"]
+mod wrap_tests;

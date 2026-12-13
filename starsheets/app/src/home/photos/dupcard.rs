@@ -33,8 +33,8 @@ const HEAD_ROWS: f32 = 3.0;
 /// Card 319: the verdict, kind line, up to WHY_LONG lines of Why kept / Why binned and the
 /// "N files in N folders" line, in place of the WHY_ROWS reason lines.
 const WHY_LONG: usize = 5;
-/// Verdict, version label, reason, folders + the why lines.
-const VERDICT_ROWS: usize = 4 + WHY_LONG;
+/// Verdict, stays line, version label + the why lines (the stack line is under the name since S7b).
+const VERDICT_ROWS: usize = 3 + WHY_LONG;
 use starbase_design::ui::photo_stack::PAD;
 
 /// A tile's height with `rows` date / place / camera lines (only the rows some copy has, kd::rows);
@@ -261,7 +261,14 @@ impl PhotoMode {
         let look = theme::look();
         let mut act = None;
         let frame = house::card_outlined_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            // Card 319 S7b (FEEDBACK 3): the card is never wider than what is on screen. The width comes
+            // from the visible clip rect, capped by the room the card was given (its max_rect), so a
+            // long title row or many columns can never push tiles off the right edge.
+            let room = ui.max_rect();
+            let seen = (ui.clip_rect().right() - room.left()).max(TILE_W);
+            let w = ui.available_width().min(room.width()).min(seen);
+            ui.set_width(w);
+            ui.set_max_width(w);
             // The actions sit at the right of the title row while they fit; on a narrow window they
             // move to their own row (right-aligned) instead of running over the chips (verify 2026-12-02).
             let actions = |ui: &mut Ui| -> (Option<Act>, f32) {
@@ -296,7 +303,7 @@ impl PhotoMode {
             let wid = ui.scope_id().with(("dup-actions-w", exact, gi));
             let need = ui.data(|d| d.get_temp::<f32>(wid)).unwrap_or(280.0);
             let mut below = false;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(title(g, exact)).size(house::BODY).strong().color(theme::text()));
                 // Card 319: versions and files are counted apart ("3 versions", "6 files").
                 match g.counts.as_ref().filter(|_| !exact) {
@@ -368,8 +375,13 @@ impl PhotoMode {
             let (per_row, _) = starbase_design::ui::card_row(ui.available_width(), gap, TILE_W, g.pics.len());
             // Look-alikes: one row of tiles that fit, then "Show all N versions" (card 319 scene E).
             let all = exact || g.counts.is_none() || self.dups.look.all_shown.contains(&g.key);
-            let order = g.shown(per_row, all);
-            let labels = if exact { Vec::new() } else { g.version_labels(&order) };
+            let mut order = g.shown(per_row, all);
+            // Columns run in version order (stable: the server's order inside a version), so a
+            // version is one run; a run that wraps onto the next row repeats its label "(continued)".
+            if g.is_v3() {
+                order.sort_by_key(|&i| g.pics[i].v3.as_ref().map_or(0, |v| v.version));
+            }
+            let labels = if exact { Vec::new() } else { g.version_labels_wrapped(&order, per_row) };
             #[cfg(target_arch = "wasm32")]
             if !exact {
                 let l = &mut self.dups.look.painted;
@@ -394,9 +406,9 @@ impl PhotoMode {
             }
             if !exact && g.counts.is_some() && g.pics.len() > per_row {
                 ui.add_space(house::S);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let label = if all { "Show fewer versions".to_string() } else { format!("Show all {} versions", g.pics.len()) };
-                    let r = ui.add(starbase_design::ui::secondary_button(look, &label));
+                    let r = ui.add(starbase_design::ui::fold_button(look, &label));
                     house::target(&ctx, &format!("{pre}:show-all:{gi}"), r.rect);
                     #[cfg(target_arch = "wasm32")]
                     self.dups.look.painted.insert(format!("show:{gi}"), label.clone());
@@ -479,8 +491,20 @@ impl PhotoMode {
         let r = line(ui, &painter, id("name"), egui::pos2(x, y0), &name_line(&name), theme::text(), Some(&name));
         house::target(&ctx, &format!("{pre}:name:{gi}:{pi}"), r);
         // The END of the folder path (the part that differs between copies); full path on hover.
-        let r = line(ui, &painter, id("where"), egui::pos2(x, y0 + LINE), &where_line(&p.folder), theme::text_dim(), Some(&p.folder));
-        house::target(&ctx, &format!("{pre}:where:{gi}:{pi}"), r);
+        // Card 319 S7b (James FEEDBACK 2): a stack has no single location, so "3 files in 3 folders"
+        // (every folder on hover) stands here, under the name; a single file keeps its folder.
+        match rich.then(|| super::lookalikes::files_in_folders(p)).flatten() {
+            Some(t) => {
+                let mut folders: Vec<&str> = p.files.iter().map(|f| f.folder.as_str()).collect();
+                folders.dedup();
+                let r = line(ui, &painter, id("folders"), egui::pos2(x, y0 + LINE), &t, theme::look().accent, Some(&folders.join("\n")));
+                house::target(&ctx, &format!("{pre}:folders:{gi}:{pi}"), r);
+            }
+            None => {
+                let r = line(ui, &painter, id("where"), egui::pos2(x, y0 + LINE), &where_line(&p.folder), theme::text_dim(), Some(&p.folder));
+                house::target(&ctx, &format!("{pre}:where:{gi}:{pi}"), r);
+            }
+        }
         // Pixels and size only: the date has its own row below (it was shown twice on Exact copies).
         // Card 319: a value this version lost at (picture size, check 2; file size, check 9) in amber.
         let amber = starbase_design::ui::warning_colour(true);
@@ -660,14 +684,6 @@ impl PhotoMode {
                 Some(&hover).filter(|h| !h.is_empty()).map(|h| h.as_str()),
             );
             house::target(&ctx, &format!("{pre}:why:{gi}:{pi}"), r);
-        }
-        y += WHY_LONG as f32 * LINE;
-        if let Some(t) = la::files_in_folders(p) {
-            let mut folders: Vec<&str> = p.files.iter().map(|f| f.folder.as_str()).collect();
-            folders.dedup();
-            let hover = folders.join("\n");
-            let r = line(ui, painter, id("folders"), egui::pos2(at.x, y), &t, theme::look().accent, Some(&hover));
-            house::target(&ctx, &format!("{pre}:folders:{gi}:{pi}"), r);
         }
     }
 

@@ -319,6 +319,91 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
     assert_eq!(groups[0]["free"], 0, "{}", g.json);
 }
 
+/// Card 319 S7b (#966 follow-up): the `owner` name on a file's row ("1 file is Ann's") is sent only
+/// for a file the viewer may already see (the server owner sees every account) and never for
+/// someone else's private file: a third person, who cannot see Ann's folder, gets no Ann at all.
+#[tokio::test]
+async fn lookalike_owner_is_only_sent_for_files_the_viewer_may_see() {
+    let root = tmp("lookalikes-owner");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("cy", "Cy")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    let (big, small) = (jpeg(&halves(80, 60)), jpeg(&halves(60, 40)));
+    let files = [("boss/Mine/a.jpg", &big), ("ann/Trip/b.jpg", &small), ("cy/Own/a.jpg", &big), ("cy/Own/c.jpg", &small)];
+    for (p, b) in files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    for u in ["boss", "ann", "cy"] {
+        assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await.status, 200);
+    }
+    let t = Instant::now();
+    let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
+        let _ = get(&app, "/api/photos/lookalikes", Some("boss"), &[]).await;
+        let svc = service(&app.store).unwrap();
+        let m: HashMap<String, String> = svc.rows("", true).iter().filter_map(|r| Some((r.path.clone(), r.thumb_key()?.to_string()))).collect();
+        if m.len() == 4 {
+            break m;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let svc = service(&app.store).unwrap();
+    svc.with_db(|ix| {
+        for (x, y) in [("boss/Mine/a.jpg", "ann/Trip/b.jpg"), ("cy/Own/a.jpg", "cy/Own/c.jpg")] {
+            let (ta, tb) = (thumbs[x].clone(), thumbs[y].clone());
+            let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+            ix.conn()
+                .execute(
+                    &format!("INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, {}, 1, 'cropped', 30)", super::lookalike::CHECK_VERSION),
+                    rusqlite::params![ta, tb],
+                )
+                .unwrap();
+        }
+    });
+    read_marks(&app);
+    // Every file row of every group of one reply: (name, folder, owner).
+    let rows = |j: &serde_json::Value| -> Vec<(String, serde_json::Value)> {
+        let mut out = Vec::new();
+        for g in j["groups"].as_array().unwrap() {
+            for p in g["photos"].as_array().unwrap() {
+                for f in p["version"]["files"].as_array().unwrap() {
+                    out.push((f["name"].as_str().unwrap().to_string(), f["owner"].clone()));
+                }
+            }
+        }
+        out
+    };
+    // The server owner sees Ann's file, with Ann's name on it; his own file carries none.
+    let g = get(&app, "/api/photos/lookalikes", Some("boss"), &[]).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let seen = rows(&g.json);
+    assert!(seen.iter().any(|(n, o)| n == "b.jpg" && o == "ann"), "boss sees Ann's file named as hers: {seen:?}");
+    assert!(seen.iter().any(|(n, o)| n == "a.jpg" && o.is_null()), "his own file has no owner: {seen:?}");
+    assert!(seen.iter().all(|(_, o)| o != "boss"), "never his own name: {seen:?}");
+    // Cy cannot see Ann's private folder: nothing of Ann's, not her file and not her name, in his reply.
+    let c = get(&app, "/api/photos/lookalikes", Some("cy"), &[]).await;
+    assert_eq!(c.status, 200, "{}", c.json);
+    let mine = rows(&c.json);
+    assert!(!mine.is_empty(), "cy has his own group: {}", c.json);
+    assert!(mine.iter().all(|(_, o)| o.is_null()), "only his own files, none with an owner: {mine:?}");
+    let all = c.json.to_string();
+    assert!(!all.contains("ann/") && !all.contains("\"ann\"") && !all.contains("Trip"), "nothing of Ann's private folder reaches Cy: {all}");
+}
+
 /// Card 302 data review 5 (blocker + a): Look-alikes rank the caller's own copy first, for the
 /// server owner and for a Can-edit recipient, so another person's copy is never best over mine;
 /// and a rated copy is never ticked.
