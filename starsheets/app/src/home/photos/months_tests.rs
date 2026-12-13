@@ -18,6 +18,11 @@ struct Lib {
     urls: RefCell<Vec<String>>,
     hold: Cell<bool>,
     held: RefCell<Vec<(Done, Vec<u8>)>>,
+    /// Card 312 P3.3: every preview asked for (picture id, size), in order; answered with a small PNG
+    /// unless `hold_thumbs`, when the answer never comes.
+    thumbs: RefCell<Vec<(String, u32)>>,
+    hold_thumbs: Cell<bool>,
+    png: RefCell<Vec<u8>>,
 }
 
 impl Lib {
@@ -35,6 +40,21 @@ impl Lib {
         pics.push(("edge-dec".into(), "2023-12-31T23:59:59".into()));
         pics.push(("edge-jan".into(), "2024-01-01T00:00:00".into()));
         Lib { pics: RefCell::new(pics), stamp: Cell::new(1), ..Default::default() }
+    }
+    /// Card 312 P3.3: `months` months of `per` pictures each (2024-01 backwards), newest first.
+    fn dense(months: u32, per: u32) -> Lib {
+        let mut pics = Vec::new();
+        for k in 0..months {
+            let (y, m) = (2023 - (k / 12) as i32, 12 - (k % 12));
+            for i in 0..per {
+                pics.push((format!("d{y}{m:02}{i:04}"), format!("{y}-{m:02}-15T{:02}:{:02}:{:02}", i / 3600, (i / 60) % 60, i % 60)));
+            }
+        }
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(256, 170, image::Rgba([90, 120, 200, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        Lib { pics: RefCell::new(pics), stamp: Cell::new(1), png: RefCell::new(png), ..Default::default() }
     }
     fn row(id: &str, taken: &str) -> serde_json::Value {
         serde_json::json!({"id": id, "name": format!("{id}.jpg"), "folder": "ada", "state": "ready", "taken": taken, "width": 300, "height": 200, "media": "image/jpeg"})
@@ -54,6 +74,15 @@ impl Lib {
 
 impl Store for Lib {
     fn call(&self, _: &egui::Context, _: Method, url: &str, _: Option<Vec<u8>>, done: Done) {
+        if let Some(r) = url.strip_prefix("api/photos/thumb/") {
+            let (id, size) = r.split_once('/').unwrap();
+            self.thumbs.borrow_mut().push((id.to_string(), size.split('?').next().unwrap().parse().unwrap_or(0)));
+            let png = self.png.borrow().clone();
+            if !self.hold_thumbs.get() && !png.is_empty() {
+                done(Ok((200, png)));
+            }
+            return;
+        }
         if !url.starts_with("api/photos?") {
             return; // pictures, albums, settings: not asked about here
         }
@@ -116,8 +145,12 @@ struct Rig {
 impl Rig {
     /// All photos, newest first, opened on ada's library.
     fn new() -> Rig {
-        let lib = Rc::new(Lib::new());
-        let mut pm = PhotoMode { on: true, newest_first: true, ..Default::default() };
+        Rig::with(Lib::new())
+    }
+
+    fn with(lib: Lib) -> Rig {
+        let lib = Rc::new(lib);
+        let pm = PhotoMode { on: true, newest_first: true, ..Default::default() };
         Rig { ctx: egui::Context::default(), store: Backend(lib.clone()), lib, pm, t: 10.0 }
     }
 
@@ -147,6 +180,34 @@ impl Rig {
     fn scroll_to(&mut self, y: f32) {
         self.pm.dated.scroll_to = Some(y);
         self.frames(6);
+    }
+
+    /// Frames that let the decode threads deliver (a few ms between them), `secs` of quiet first.
+    fn settle(&mut self, secs: f64, n: usize) {
+        self.t += secs;
+        for _ in 0..n {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            self.frame();
+        }
+    }
+
+    /// Where the view stands (layout y of its top) and the scroll area's height.
+    fn view(&self) -> (f32, f32) {
+        (self.pm.dated.offset, 800.0)
+    }
+
+    /// The month (key) each picture asked for as a preview belongs to, and its layout y.
+    fn asked_at(&self) -> Vec<(String, f32)> {
+        let pos: HashMap<&str, usize> = self.pm.pics.iter().enumerate().map(|(i, p)| (p.id.as_str(), i)).collect();
+        self.lib.thumbs.borrow().iter().filter_map(|(id, _)| pos.get(id.as_str()).map(|i| (id.clone(), self.pm.dated.pic_y[*i]))).collect()
+    }
+
+    /// The pictures of the rows at the very top of the timeline.
+    fn top_ids(&self, n: usize) -> Vec<String> {
+        let d = &self.pm.dated;
+        let rows =
+            d.items.iter().filter(|it| it.y < 700.0).filter_map(|it| if let timeline::Kind::Row(r) = &it.kind { Some(r.start..r.end) } else { None });
+        rows.flatten().take(n).map(|i| self.pm.pics[i].id.clone()).collect()
     }
 
     fn ids(&self) -> Vec<String> {
@@ -377,4 +438,148 @@ fn kittest_months_undo_brings_a_kept_out_picture_back() {
     assert!(r.ids().contains(&"p20231200".to_string()), "the undone picture is back in December");
     assert_eq!(r.ids().iter().filter(|id| *id == "p20231200").count(), 1, "once");
     assert!(r.pm.months.gone.is_empty());
+}
+
+// ---------------------------------------------------------------- card 312 P3.3: idle prefetch, far months' textures
+
+/// Everything the grid itself asks for stays within this many screens below the view (the rows
+/// drawn plus the screen "ahead"); a preview asked for further down can only be the prefetch.
+fn drawn_reach(r: &Rig) -> f32 {
+    let (top, h) = r.view();
+    top + 3.0 * h + 300.0
+}
+
+/// At idle the next month's previews are fetched (the ones below what the grid asks for), a bounded
+/// number of them, for the month after the one at the bottom of the view.
+#[test]
+fn kittest_months_idle_prefetches_the_next_months_previews() {
+    let mut r = Rig::with(Lib::dense(6, 300));
+    r.frames(10);
+    r.settle(2.0, 40);
+    let reach = drawn_reach(&r);
+    let far: Vec<_> = r.asked_at().into_iter().filter(|(_, y)| *y > reach).collect();
+    assert!(
+        far.len() >= 20,
+        "previews below the screens the grid asks for were fetched at idle: {} of {} asked",
+        far.len(),
+        r.lib.thumbs.borrow().len()
+    );
+    assert!(far.len() <= PREFETCH_PICS_FOR_TEST, "bounded per month: {}", far.len());
+    let bottom = r.pm.dated.segs.iter().rposition(|s| s.l0 <= r.view().0 + r.view().1).unwrap();
+    let next = months::seg_key(&r.pm.dated.segs[bottom + 1]);
+    assert!(far.iter().all(|(id, _)| id.starts_with(&format!("d{}", next.replace('-', "")))), "all from the next month {next}: {far:?}");
+    for (id, _) in &far {
+        assert!(r.pm.tex.has(&(id.clone(), SMALL)), "{id} has its texture");
+    }
+}
+const PREFETCH_PICS_FOR_TEST: usize = months::PREFETCH_PICS;
+
+/// Never while the user scrolls: a view that moves every frame fetches only what the grid draws.
+#[test]
+fn kittest_months_no_prefetch_while_scrolling() {
+    let mut r = Rig::with(Lib::dense(6, 300));
+    r.frames(10);
+    for i in 0..60 {
+        r.pm.dated.scroll_to = Some(100.0 * i as f32);
+        r.frame();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        // At every frame: nothing asked below what the grid draws (plus one step of lag).
+        let reach = drawn_reach(&r) + 100.0;
+        let far: Vec<_> = r.asked_at().into_iter().filter(|(_, y)| *y > reach).collect();
+        assert!(far.is_empty(), "frame {i}: fetched ahead of the grid while scrolling: {}", far.len());
+    }
+    let requested = r.lib.thumbs.borrow().len();
+    r.settle(2.0, 30);
+    assert!(r.lib.thumbs.borrow().len() > requested, "then, at idle, more come");
+}
+
+/// Prefetch is bounded by the dispatcher's room: with the grid's own requests unanswered (the box is
+/// busy), no extra request is queued for the next month.
+#[test]
+fn kittest_months_prefetch_waits_for_room() {
+    let mut r = Rig::with(Lib::dense(6, 300));
+    r.lib.hold_thumbs.set(true);
+    r.frames(10);
+    r.settle(2.0, 20);
+    let reach = drawn_reach(&r);
+    let far: Vec<_> = r.asked_at().into_iter().filter(|(_, y)| *y > reach).collect();
+    assert!(far.is_empty(), "no prefetch while the box is busy: {}", far.len());
+    assert!(r.pm.disp.inflight() + r.pm.disp.queued() <= AT_ONCE + QUEUE_MAX, "bounded");
+}
+
+/// A picture moved to Locked or deleted is never fetched by the prefetch, even when its month is here.
+#[test]
+fn kittest_months_prefetch_never_asks_for_locked_or_removed_pictures() {
+    let mut r = Rig::with(Lib::dense(6, 300));
+    r.frames(10);
+    let bottom = r.pm.dated.segs.iter().rposition(|s| s.l0 <= r.view().0 + r.view().1).unwrap();
+    let next = months::seg_key(&r.pm.dated.segs[bottom + 1]);
+    assert!(r.pm.months.rows.contains_key(&next), "the next month's rows are here before idle");
+    let ids: Vec<String> = r.pm.months.rows[&next].iter().map(|p| p.id.clone()).collect();
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    r.pm.moved(&ctx, &store, &ids[..3].to_vec(), true);
+    r.pm.act(&ctx, &store, Act::Delete, ids[3..6].to_vec(), None);
+    // The server has not done either yet: the months are asked again and still hold them.
+    r.lib.stamp.set(2);
+    r.pm.relist_until = r.t + 1000.0;
+    r.settle(0.0, 3);
+    r.t += 10.0;
+    r.frames(3);
+    assert!(r.pm.months.rows.get(&next).is_some_and(|rows| !rows.iter().any(|p| ids[..6].contains(&p.id))), "the month answer was filtered");
+    r.settle(2.0, 40);
+    let asked: HashSet<String> = r.lib.thumbs.borrow().iter().map(|t| t.0.clone()).collect();
+    for id in &ids[..6] {
+        assert!(!asked.contains(id), "{id} was fetched after it left the timeline");
+    }
+    assert!(asked.contains(&ids[6]) || asked.contains(&ids[7]), "the rest of the month is prefetched: {}", asked.len());
+}
+
+/// Far months' textures go; scrolled back, the pictures are fetched again and drawn.
+#[test]
+fn kittest_months_a_dropped_month_reloads_when_scrolled_back() {
+    let mut r = Rig::with(Lib::dense(6, 300));
+    r.frames(10);
+    r.settle(1.0, 30);
+    let top_ids: Vec<String> = r.top_ids(30);
+    assert!(top_ids.iter().all(|id| r.pm.tex.has(&(id.clone(), SMALL))), "the newest pictures have textures");
+    let last = r.pm.dated.segs.last().unwrap().l0;
+    r.pm.dated.scroll_to = Some(last);
+    r.settle(1.0, 40);
+    assert!(top_ids.iter().all(|id| !r.pm.tex.has(&(id.clone(), SMALL))), "months far from the view lost their textures");
+    let asked_before = r.lib.thumbs.borrow().iter().filter(|t| top_ids.contains(&t.0)).count();
+    r.pm.dated.scroll_to = Some(0.0);
+    r.settle(1.0, 60);
+    assert!(top_ids.iter().all(|id| r.pm.tex.has(&(id.clone(), SMALL))), "scrolled back: every picture is drawn again");
+    assert!(r.lib.thumbs.borrow().iter().filter(|t| top_ids.contains(&t.0)).count() > asked_before, "fetched again");
+    let tile = r.pm.tile_look(&top_ids[0]);
+    assert!(tile.is_some_and(|(look, _)| look == hashtile::Look::Preview), "drawn as the picture: {tile:?}");
+}
+
+/// Card 312 P3.3 measure (by hand: `-- --ignored --nocapture kittest_months_peak_texture_memory`): the
+/// peak texture memory while scrolling a whole 100,000-picture timeline top to bottom, far months kept
+/// (before) and dropped (now). Prints `TEX-PEAK`.
+#[test]
+#[ignore]
+fn kittest_months_peak_texture_memory_100k() {
+    let mut peaks = Vec::new();
+    for keep_far in [true, false] {
+        let mut r = Rig::with(Lib::dense(120, 833));
+        r.pm.months.keep_far = keep_far;
+        r.frames(10);
+        let (mut peak, mut y) = (0usize, 0.0f32);
+        while y < r.pm.dated.total {
+            r.pm.dated.scroll_to = Some(y);
+            r.settle(0.0, 2);
+            peak = peak.max(r.pm.tex.total);
+            y += 1500.0;
+        }
+        peaks.push((peak, r.pm.tex.len(), r.pm.dated.total));
+    }
+    println!(
+        "TEX-PEAK 100000 pictures over 120 months, whole timeline scrolled: before (all months kept, budget {} MB) {:.1} MB; now {:.1} MB",
+        BUDGET / 1_048_576,
+        peaks[0].0 as f64 / 1_048_576.0,
+        peaks[1].0 as f64 / 1_048_576.0
+    );
+    assert!(peaks[1].0 * 2 < peaks[0].0, "far months dropped: {peaks:?}");
 }
