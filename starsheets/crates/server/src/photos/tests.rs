@@ -711,6 +711,8 @@ mod shared_albums_tests;
 mod shared_page_paging_tests;
 #[path = "shared_page_tests.rs"]
 mod shared_page_tests;
+#[path = "shared_privacy_tests.rs"]
+mod shared_privacy_tests;
 #[path = "shared_view_tests.rs"]
 mod shared_view_tests;
 #[path = "sidecar_meta_tests.rs"]
