@@ -105,8 +105,7 @@ pub(super) fn gather(a: &crate::App, me: Option<auth::User>, after: usize) -> Ga
         .map(|path| {
             let owner = store::space_of(&path).to_string();
             let inside = format!("{path}/");
-            let seen =
-                acc.file_paths.iter().filter(|(_, p)| p.starts_with(&inside)).filter_map(|(id, _)| seen_in(a, &acc, id, &mut dirs)).collect();
+            let seen = acc.file_paths.iter().filter(|(_, p)| p.starts_with(&inside)).filter_map(|(id, _)| seen_in(a, &acc, id, &mut dirs)).collect();
             Folder { owner_name: name_of(&owner), role: acc.given_folder_role(&path), since: acc.given_since(true, &path), owner, seen, path }
         })
         .filter(|f| f.role >= sharing::Role::View)
