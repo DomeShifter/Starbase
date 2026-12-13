@@ -1416,6 +1416,16 @@ impl Shell {
                 "width": self.comments_side.1,
                 "pushed": self.comments_side.2,
             },
+            // Card 353: the Navigation pane's search marks (live), how many matches, how many marks the
+            // last frame painted, and how many searches it has run.
+            "find": {
+                "live": app.session.find.live,
+                "query": app.session.find.query,
+                "count": app.session.find.results.len(),
+                "current": app.session.find.current,
+                "painted": app.canvas.find_painted,
+                "searches": app.session.find.searches,
+            },
             "pageCols": app.canvas.cols,
             "canvasRect": app.canvas.canvas_rect.map(|r| [r.min.x, r.min.y, r.width(), r.height()]),
             "pageRects": app.canvas.page_rects.iter().map(|r| [r.min.x, r.min.y, r.width(), r.height()]).collect::<Vec<_>>(),
