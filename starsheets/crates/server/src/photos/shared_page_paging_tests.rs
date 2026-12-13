@@ -149,7 +149,15 @@ async fn every_page_is_the_same_as_the_whole_index_read_and_hides_what_it_must()
                 assert_eq!(old, new, "{who} limit {limit} after {after}");
                 let h = get(&w.app, &format!("/api/photos/shared?limit={limit}&after={after}"), Some(who), &[]).await;
                 assert_eq!(h.status, 200, "{}", h.json);
-                assert_eq!(h.json, new, "{who} limit {limit} after {after}: route vs reference");
+                // The route swaps a folder's path for a stand-in (card 252); the rest is the same.
+                let plain = |j: &Value| {
+                    let mut j = j.clone();
+                    for f in j["folders"].as_array_mut().into_iter().flatten() {
+                        f["folder"] = json!(null);
+                    }
+                    j
+                };
+                assert_eq!(plain(&h.json), plain(&new), "{who} limit {limit} after {after}: route vs reference");
                 assert!(ids(&new).len() <= limit, "page size: {new}");
                 if after > 0 {
                     assert_eq!(new["folders"], json!([]), "folders on the first page only");
@@ -226,9 +234,10 @@ async fn reading_the_shared_page_writes_nothing() {
                 if m.is_dir() {
                     todo.push(e.path());
                 } else {
-                    // The index database and its journal are Photos' own files; the rows are compared above.
+                    // The index files change when Photos reads; the rows are compared above too.
                     let p = e.path().to_string_lossy().to_string();
-                    if !p.contains("photos-index") && !p.contains(".starbase") {
+                    // (sign-in sessions are the test's own requests, not the page's.)
+                    if !p.ends_with("sessions.json") {
                         v.push((p, m.len(), m.modified().unwrap()));
                     }
                 }
