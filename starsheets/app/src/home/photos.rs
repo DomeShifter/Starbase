@@ -22,6 +22,9 @@ mod dispatch;
 mod dupcard;
 mod dups;
 mod empty;
+mod hashtile;
+#[cfg(test)]
+mod hashtile_tests;
 mod justify;
 mod keepdetails;
 mod keepui;
@@ -203,6 +206,9 @@ pub(super) struct Pic {
     pub labels: Vec<String>,
     /// Its AI tags, best first: only while AI tags are on, never a removed one (the listing's `ai`).
     pub ai: Vec<String>,
+    /// Card 312 P3.2: its ThumbHash (the listing's `th`, base64), drawn as a colour tile until the
+    /// preview arrives; None: the grey tile (not made since the server learnt it).
+    pub th: Option<String>,
 }
 
 /// A JSON list of words (`labels`, `ai`), blanks dropped.
@@ -556,6 +562,9 @@ pub(super) struct PhotoMode {
     /// Grid tiles drawn this frame / last frame (the ones on screen upload first).
     drawn_now: HashSet<Key>,
     drawn_prev: HashSet<Key>,
+    /// Card 312 P3.2: colour tiles (ThumbHash textures) and what each tile drawn this frame showed.
+    hashtiles: hashtile::HashTiles,
+    looks: HashMap<String, (hashtile::Look, Rect)>,
     /// When each picture was last asked for (the upload queue drops pictures nobody wants).
     last_wanted: HashMap<Key, f64>,
     uploads_per_frame: usize,
@@ -692,6 +701,8 @@ impl Default for PhotoMode {
             ready: Default::default(),
             drawn_now: HashSet::new(),
             drawn_prev: HashSet::new(),
+            hashtiles: Default::default(),
+            looks: HashMap::new(),
             last_wanted: HashMap::new(),
             uploads_per_frame: stats::UPLOADS_PER_FRAME,
             retry_at: HashMap::new(),
@@ -1116,6 +1127,7 @@ impl PhotoMode {
                     .collect(),
                 labels: words(&p["labels"]),
                 ai: words(&p["ai"]),
+                th: p["th"].as_str().map(str::to_string),
             })
             .collect()
     }
@@ -1188,6 +1200,8 @@ impl PhotoMode {
             self.asking.remove(&k);
         }
         self.drawn_prev = std::mem::take(&mut self.drawn_now);
+        self.hashtiles.begin();
+        self.looks.clear();
         for g in got {
             let g = match g {
                 Got::PeopleRead(sent, _) if self.alb.ppl.instant.is_stale(sent) => continue,
@@ -1818,6 +1832,13 @@ impl PhotoMode {
         }
     }
 
+    /// Card 312 P3.2 (test hook): what picture `id`'s grid tile showed this frame and where,
+    /// None: not drawn.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(in crate::home) fn tile_look(&self, id: &str) -> Option<(hashtile::Look, Rect)> {
+        self.looks.get(id).copied()
+    }
+
     /// Whether the grey loading tiles are up (test hook "skeleton").
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     fn skeleton_shown(&self) -> bool {
@@ -2072,7 +2093,15 @@ impl PhotoMode {
         let (name, date, state) = (p.name.clone(), date_label(p.taken.as_deref(), p.modified), p.state.clone());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, crate::theme::rgb(starbase_design::current::photos::LOADING));
-        if let Some((t, _)) = self.best(i, SMALL) {
+        let mut look = hashtile::Look::Grey;
+        // Card 312 P3.2: its colours (ThumbHash) until the preview arrives, in the same rect.
+        let best = self.best(i, SMALL);
+        let colour = match self.pics[i].th.clone() {
+            Some(th) if best.is_none() && state != "failed" && state != "unsupported" => self.hashtiles.get(ctx, &th),
+            _ => None,
+        };
+        if let Some((t, _)) = best {
+            look = hashtile::Look::Preview;
             let [w, h] = t.size();
             painter.image(t.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             if self.tex.has(&(self.pics[i].id.clone(), SMALL)) {
@@ -2086,6 +2115,9 @@ impl PhotoMode {
                 self.ratios.insert(id, real);
                 self.ratios_gen += 1;
             }
+        } else if let Some(tex) = colour {
+            look = hashtile::Look::Colour;
+            painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         } else if self.pics[i].is_video() {
             painter.rect_filled(rect, 0, crate::theme::rgb(starbase_design::current::photos::VIDEO_BOX));
         } else if state == "failed" || state == "unsupported" {
@@ -2101,6 +2133,7 @@ impl PhotoMode {
                 theme::text_dim(),
             );
         }
+        self.looks.insert(self.pics[i].id.clone(), (look, rect));
         if self.pics[i].is_video() {
             video_badge(&painter, rect, self.pics[i].duration);
         }

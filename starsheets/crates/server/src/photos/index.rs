@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::decode::Meta;
 
 /// The schema version this server writes.
-pub const SCHEMA: i32 = 16;
+pub const SCHEMA: i32 = 17;
 /// The error a picture gets when its file couldn't be read (tried again at the next start).
 pub const UNREADABLE: &str = "couldn't read the file";
 
@@ -73,6 +73,10 @@ pub struct Row {
     /// A video's length and shoot date, once read from its header (None: not read yet, or not a
     /// video). Kept here so a restart doesn't read every video on the NAS again.
     pub video: Option<VideoInfo>,
+    /// Card 312 P3.2: the ThumbHash of its thumbnail (about 25 bytes, `thumbhash` crate), drawn
+    /// as a blurred colour tile until the preview arrives. Kept for the current thumbnail key
+    /// only; None until its thumbnail is next made (an index from before has none).
+    pub th: Option<Vec<u8>>,
 }
 
 /// What a video's header said: its length in seconds and shoot date (`YYYY-MM-DDTHH:MM:SS`),
@@ -111,7 +115,7 @@ pub struct Index {
     journal: std::sync::Arc<super::library::Journal>,
 }
 
-pub(super) const COLUMNS: &str = "id, path, folder, name, size, mtime_ns, media, hash, state, error, width, height, orientation, taken, make, model, lat, lon, alt, edits, side, thumb, labels, duration, created, video_read";
+pub(super) const COLUMNS: &str = "id, path, folder, name, size, mtime_ns, media, hash, state, error, width, height, orientation, taken, make, model, lat, lon, alt, edits, side, thumb, labels, duration, created, video_read, th";
 
 pub(super) fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -141,6 +145,7 @@ pub(super) fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         thumb: r.get(21)?,
         labels: r.get(22)?,
         video: if r.get::<_, i64>(25)? != 0 { Some(VideoInfo { duration: r.get(23)?, created: r.get(24)? }) } else { None },
+        th: r.get(26)?,
     })
 }
 
@@ -369,6 +374,14 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         // Card 319: the best-copy ranking's marks (lookalike.rs `schema_v16`, which may run again).
         super::lookalike::schema_v16(conn)?;
     }
+    if v < 17 {
+        // Card 312 P3.2: each picture's ThumbHash (`th`). Pictures read before have none: their
+        // grey tile stays until the thumbnail is next made (nothing is worked out at start-up).
+        // A column already there (stepped down by hand) is kept, so the step can run again.
+        let has: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('photos') WHERE name = 'th'", [], |r| r.get::<_, i64>(0))? > 0;
+        let add = if has { "" } else { "ALTER TABLE photos ADD COLUMN th BLOB;" };
+        conn.execute_batch(&format!("BEGIN; {add} PRAGMA user_version = 17; COMMIT;"))?;
+    }
     Ok(())
 }
 
@@ -520,6 +533,17 @@ impl Index {
         s.query_map([], |r| r.get(0))?.collect()
     }
 
+    /// Card 312 P3.2: whether a ready picture with thumbnail key `key` still lacks its ThumbHash.
+    pub fn thumbhash_missing(&self, key: &str) -> rusqlite::Result<bool> {
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE thumb = ?1 AND state = 1 AND th IS NULL)", params![key], |r| r.get(0))
+    }
+
+    /// Card 312 P3.2: the ThumbHash of thumbnail key `key`, for every picture with that key (copies
+    /// share it). Only rows that change are written (each is a change the open lists pick up).
+    pub fn put_thumbhash(&self, key: &str, th: &[u8]) -> rusqlite::Result<usize> {
+        self.conn.execute("UPDATE photos SET th = ?2 WHERE thumb = ?1 AND state = 1 AND th IS NOT ?2", params![key, th])
+    }
+
     /// Whether any picture still has thumbnails under this key (they are still wanted).
     pub fn thumb_used(&self, key: &str) -> rusqlite::Result<bool> {
         self.conn.query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE thumb = ?1)", params![key], |r| r.get(0))
@@ -586,7 +610,7 @@ impl Index {
                 self.conn.execute(
                     "UPDATE photos SET size = ?2, mtime_ns = ?3, media = ?4, state = ?5, hash = NULL, error = NULL, render = NULL, edits = NULL, side = NULL, thumb = NULL, labels = NULL,
                      width = NULL, height = NULL, orientation = NULL, taken = NULL, make = NULL, model = NULL, lat = NULL, lon = NULL, alt = NULL,
-                     duration = NULL, created = NULL, video_read = 0
+                     duration = NULL, created = NULL, video_read = 0, th = NULL
                      WHERE path = ?1",
                     params![path, size as i64, mtime_ns, media, want],
                 )?;
@@ -614,7 +638,8 @@ impl Index {
         let own_json = serde_json::to_string(own).ok();
         let n = self.conn.execute(
             "UPDATE photos SET state = 1, hash = ?4, error = NULL, render = ?5, width = ?6, height = ?7, orientation = ?8, taken = ?9,
-             make = ?10, model = ?11, lat = ?12, lon = ?13, alt = ?14, edits = ?15, side = ?16, thumb = ?17, labels = ?18, own = ?19, indexed_at = strftime('%s','now')
+             make = ?10, model = ?11, lat = ?12, lon = ?13, alt = ?14, edits = ?15, side = ?16, thumb = ?17, labels = ?18, own = ?19, indexed_at = strftime('%s','now'),
+             th = CASE WHEN thumb IS ?17 THEN th ELSE (SELECT o.th FROM photos o WHERE o.thumb = ?17 AND o.th IS NOT NULL LIMIT 1) END
              WHERE path = ?1 AND size = ?2 AND mtime_ns = ?3",
             params![
                 path,
@@ -643,7 +668,7 @@ impl Index {
 
     pub fn failed(&self, path: &str, size: u64, mtime_ns: i64, hash: Option<&str>, why: &str, render: &str) -> rusqlite::Result<()> {
         self.conn.execute(
-            "UPDATE photos SET state = 2, hash = ?4, error = ?5, render = ?6, thumb = NULL, indexed_at = strftime('%s','now') WHERE path = ?1 AND size = ?2 AND mtime_ns = ?3",
+            "UPDATE photos SET state = 2, hash = ?4, error = ?5, render = ?6, thumb = NULL, th = NULL, indexed_at = strftime('%s','now') WHERE path = ?1 AND size = ?2 AND mtime_ns = ?3",
             params![path, size as i64, mtime_ns, hash, why, render],
         )?;
         Ok(())
@@ -654,7 +679,7 @@ impl Index {
     pub fn meta_of_hash(&self, hash: &str) -> rusqlite::Result<Option<Meta>> {
         self.conn
             .query_row(&format!("SELECT {COLUMNS}, own FROM photos WHERE hash = ?1 AND state = 1 LIMIT 1"), params![hash], |r| {
-                let own: Option<String> = r.get(26)?;
+                let own: Option<String> = r.get(27)?;
                 let effective = row(r)?.meta;
                 // The file's own values, not another copy's sidecar (rows read before card 260
                 // have none kept: no sidecar was applied to them then).
@@ -670,7 +695,9 @@ impl Index {
         let Some(hash) = r.hash.filter(|_| r.state == State::Ready) else { return Ok(None) };
         let key = super::sidecar::thumb_key(&hash, side.edits.as_deref());
         self.conn.execute(
-            "UPDATE photos SET edits = ?2, side = ?3, thumb = ?4, labels = ?5 WHERE path = ?1",
+            "UPDATE photos SET edits = ?2, side = ?3, thumb = ?4, labels = ?5,
+             th = CASE WHEN thumb IS ?4 THEN th ELSE (SELECT o.th FROM photos o WHERE o.thumb = ?4 AND o.th IS NOT NULL LIMIT 1) END
+             WHERE path = ?1",
             params![path, side.edits, side.stat, key, side.labels],
         )?;
         self.sidecar_meta(path, &side.over)?;

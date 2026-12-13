@@ -71,6 +71,9 @@ kamadak-exif = "0.6"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "ico", "tiff"] }
 jpeg-decoder = { version = "0.3.2", default-features = false }
 fast_image_resize = "6.2"
+# Card 312 P3.2: each picture's ThumbHash (~25 bytes), drawn as a colour tile until its preview
+# arrives (MIT; the format's reference implementation, no dependencies).
+thumbhash = "0.1"
 # Drive tiles: a picture of the first page of a PDF (pure Rust, no system libraries; arm64 too).
 hayro = "0.9"
 notify = "9.0"

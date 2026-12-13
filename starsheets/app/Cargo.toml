@@ -38,6 +38,10 @@ starbase-clipboard = { path = "../crates/clipboard" }
 image = { version = "0.25", default-features = false }
 # Drive previews of Markdown files (home/textpreview.rs): parsing only, no HTML output.
 pulldown-cmark = { version = "0.13", default-features = false }
+# Photos (card 312 P3.2): each listed picture's ThumbHash (base64 in the row), drawn as a blurred
+# colour tile until its preview arrives. MIT, no dependencies.
+thumbhash = "0.1"
+base64 = "0.22"
 
 # The desktop app (native.rs): GridCraft's own native window setup, local mode over a folder on
 # disk (localstore.rs), the system's file dialogs and Trash; persistence remembers each

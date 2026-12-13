@@ -567,7 +567,7 @@ pub(super) fn photo_json(r: &super::index::Row, id: &str, places: bool) -> Value
     let modified = r.mtime_ns.div_euclid(1_000_000_000);
     let ready = r.state == State::Ready;
     let camera = [r.meta.make.as_deref(), r.meta.model.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
-    json!({
+    let mut j = json!({
         "id": id,
         "pid": r.id,
         "name": r.name,
@@ -587,7 +587,14 @@ pub(super) fn photo_json(r: &super::index::Row, id: &str, places: bool) -> Value
         "duration": r.video.as_ref().and_then(|v| v.duration),
         "labels": r.labels.as_deref().map(|l| l.lines().collect::<Vec<_>>()).unwrap_or_default(),
         "gps": r.meta.lat.zip(r.meta.lon).filter(|_| places).map(|(lat, lon)| json!({"lat": lat, "lon": lon, "alt": r.meta.alt, "place": super::albums::place_name_cached(lat, lon)})),
-    })
+    });
+    // Card 312 P3.2: its ThumbHash (base64), only when it has one: the grid draws it as a colour
+    // tile until the preview arrives. Left out (not null) otherwise, so rows without cost nothing.
+    if ready && let Some(th) = &r.th {
+        use base64::Engine;
+        j["th"] = json!(base64::engine::general_purpose::STANDARD_NO_PAD.encode(th));
+    }
+    j
 }
 
 /// Seconds since 1970 as `YYYY-MM-DDTHH:MM:SS` (UTC), to sort pictures without an EXIF date.
