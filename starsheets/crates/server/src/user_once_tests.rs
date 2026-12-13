@@ -136,6 +136,167 @@ async fn one_person_never_gets_anothers_files() {
     }
 }
 
+// ------------------------------------------------------------------ slice 3
+
+/// A request whose body arrives in two parts: the first part now, the rest only when the
+/// returned sender is used (dropping it ends the body). Through the real router.
+fn streaming(
+    app: &crate::Shared,
+    ip: &str,
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    length: usize,
+    first: Vec<u8>,
+) -> (tokio::sync::mpsc::UnboundedSender<Vec<u8>>, tokio::task::JoinHandle<(u16, Value)>) {
+    use tower::ServiceExt;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    tx.send(first).unwrap();
+    let chunks =
+        futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|c| (Ok::<_, std::io::Error>(axum::body::Bytes::from(c)), rx)) });
+    let mut req = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(axum::http::header::HOST, "192.168.1.5:8080")
+        .header(axum::http::header::COOKIE, cookie)
+        .header(axum::http::header::CONTENT_LENGTH, length)
+        .body(axum::body::Body::from_stream(chunks))
+        .unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(ip.parse().unwrap(), 50000)));
+    let router = crate::router(app.clone());
+    let task = tokio::spawn(async move {
+        let resp = router.oneshot(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    });
+    (tx, task)
+}
+
+/// Waits until the server has worked out who sent the streaming request (its `Me` is fixed).
+async fn until_resolved(cookie: &str, before: usize) {
+    for _ in 0..500 {
+        if resolves::of_cookie(cookie) > before {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the server never worked out who sent the request");
+}
+
+fn png() -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(200, 200, image::Rgba([0, 160, 0, 255]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+/// Fail-first (review of #963): a user deleted while their avatar upload body streams gets
+/// refused, and no picture is written.
+#[tokio::test]
+async fn a_user_deleted_while_the_upload_body_streams_gets_refused_and_nothing_is_written() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let pic = png();
+    let kept = app.store.meta().join("people").join("ann.avatar.jpg");
+    let half = pic.len() / 2;
+    let before = resolves::of_cookie(&ann);
+    let (tx, task) = streaming(&app, &ip, "POST", "/api/avatar", &ann, pic.len(), pic[..half].to_vec());
+    until_resolved(&ann, before).await;
+    assert_eq!(send(&app, &ip, "DELETE", "/api/users?username=ann", &boss, &[], vec![]).await.status, 200, "remove ann");
+    tx.send(pic[half..].to_vec()).unwrap();
+    drop(tx);
+    let (status, json) = task.await.unwrap();
+    assert_eq!(status, 401, "a removed account's avatar upload: {json}");
+    assert!(!kept.exists(), "no picture is written for a removed account");
+}
+
+/// The same for a Drive upload (re-judged after the body since before this card; kept so).
+#[tokio::test]
+async fn a_user_deleted_while_a_file_upload_streams_gets_refused_and_nothing_is_written() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let data = vec![b'x'; 64 * 1024];
+    let before = resolves::of_cookie(&ann);
+    let (tx, task) = streaming(&app, &ip, "POST", "/api/files?name=Late.txt", &ann, data.len(), data[..1024].to_vec());
+    until_resolved(&ann, before).await;
+    assert_eq!(send(&app, &ip, "DELETE", "/api/users?username=ann", &boss, &[], vec![]).await.status, 200, "remove ann");
+    tx.send(data[1024..].to_vec()).unwrap();
+    drop(tx);
+    let (status, json) = task.await.unwrap();
+    assert_eq!(status, 401, "a removed account's upload: {json}");
+    assert!(!app.store.root.join("ann").join("Late.txt").exists(), "no file is written for a removed account");
+}
+
+/// Fail-first (review of #963): a small write (a new note) whose session ends while its body
+/// arrives is refused, and no note is written.
+#[tokio::test]
+async fn a_session_ended_while_a_small_write_streams_gets_refused_and_nothing_is_written() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let notes = app.store.root.join("ann").join(crate::notes::DIR);
+    assert!(!notes.exists(), "no notes yet");
+    let body = serde_json::to_vec(&json!({"name": "Late", "request": "r-late"})).unwrap();
+    let before = resolves::of_cookie(&ann);
+    let (tx, task) = streaming(&app, &ip, "POST", "/api/notes", &ann, body.len(), body[..5].to_vec());
+    until_resolved(&ann, before).await;
+    // Ann signs out in another tab while the note is still arriving.
+    assert_eq!(post(&app, &ip, "/api/logout", &ann, Value::Null).await.status, 200);
+    tx.send(body[5..].to_vec()).unwrap();
+    drop(tx);
+    let (status, json) = task.await.unwrap();
+    assert_eq!(status, 401, "a signed-out session's note: {json}");
+    assert!(!notes.exists(), "no note is written for an ended session");
+}
+
+/// Fail-first: the device and single sign-on routes now use the request's person, worked out
+/// once (on main: twice, `handle` and the route itself).
+#[tokio::test]
+async fn device_and_sso_routes_work_out_who_is_asking_once() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    for route in ["/api/devices", "/api/devices/code?code=ABCD-EFGH", "/api/oidc/login"] {
+        let before = resolves::of_cookie(&ann);
+        let g = send(&app, &ip, "GET", route, &ann, &[], vec![]).await;
+        assert_ne!(g.status, 401, "{route}: signed in: {}", g.json);
+        let n = resolves::of_cookie(&ann) - before;
+        assert_eq!(n, 1, "{route}: who is asking was worked out {n} times for one request");
+    }
+}
+
+/// The switched device routes keep their sign-in rules: no, made-up, ended or removed sessions
+/// get 401; a desktop app's own token may list devices but never reach the browser-only
+/// connect-page routes; each person lists only their own devices.
+#[tokio::test]
+async fn device_routes_keep_their_sign_in_rules() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let bob = account(&app, &ip, &boss, "bob").await;
+    crate::devices::new_token(&app.store, "ann", "AnnLaptop", false).unwrap();
+    let bob_token = crate::devices::new_token(&app.store, "bob", "BobLaptop", false).unwrap();
+    let bearer = format!("Bearer {bob_token}");
+    let by_token = [("authorization", bearer.as_str())];
+    // Each person sees only their own.
+    let a = send(&app, &ip, "GET", "/api/devices", &ann, &[], vec![]).await;
+    assert_eq!(a.status, 200, "{}", a.json);
+    assert!(names(&a.json).contains("AnnLaptop") && !names(&a.json).contains("BobLaptop"), "ann's devices: {}", a.json);
+    assert_eq!(send(&app, &ip, "GET", "/api/devices?username=ann", &bob, &[], vec![]).await.status, 403, "bob asks for ann's");
+    // A device token lists its person's devices but can't use the connect page's routes.
+    let t = send(&app, &ip, "GET", "/api/devices", "", &by_token, vec![]).await;
+    assert_eq!(t.status, 200, "{}", t.json);
+    assert!(names(&t.json).contains("BobLaptop") && !names(&t.json).contains("AnnLaptop"), "bob's devices: {}", t.json);
+    assert_eq!(send(&app, &ip, "GET", "/api/devices/code?code=ABCD-EFGH", "", &by_token, vec![]).await.status, 401);
+    // No cookie, a made-up one, an ended session, a removed account.
+    for who in ["", "starsheets_session=0123456789abcdef"] {
+        assert_eq!(send(&app, &ip, "GET", "/api/devices", who, &[], vec![]).await.status, 401, "cookie {who:?}");
+    }
+    assert_eq!(post(&app, &ip, "/api/logout", &ann, Value::Null).await.status, 200);
+    assert_eq!(send(&app, &ip, "GET", "/api/devices", &ann, &[], vec![]).await.status, 401, "signed out");
+    assert_eq!(send(&app, &ip, "DELETE", "/api/users?username=bob", &boss, &[], vec![]).await.status, 200, "remove bob");
+    assert_eq!(send(&app, &ip, "GET", "/api/devices", &bob, &[], vec![]).await.status, 401, "removed account");
+    assert_eq!(send(&app, &ip, "GET", "/api/devices", "", &by_token, vec![]).await.status, 401, "removed account's device");
+}
+
 /// Card 334 measure: Drive list latency, 300 files, one person, 200 requests (printed; the
 /// counter test above is the pass/fail line).
 #[tokio::test]

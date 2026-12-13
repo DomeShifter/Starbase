@@ -306,14 +306,10 @@ pub(crate) mod resolves {
     }
 }
 
-/// Who is asking through a browser session only (never a device token): approving a new device
-/// needs the person themselves, in their browser.
-fn session_user(app: &App, headers: &HeaderMap) -> Option<auth::User> {
-    if guard::device_token(headers).is_some() { None } else { current_user(app, headers) }
-}
-
-fn signed_in(app: &App, headers: &HeaderMap) -> bool {
-    !app.auth || current_user(app, headers).is_some()
+/// The request's person (`me`, worked out once) only when they asked through a browser session,
+/// never a device token: approving a new device needs the person themselves, in their browser.
+fn browser_only(me: Option<auth::User>, headers: &HeaderMap) -> Option<auth::User> {
+    if guard::device_token(headers).is_some() { None } else { me }
 }
 
 /// The answer to a request that needs sign-in. `renew`: the session was made through single
@@ -1082,8 +1078,8 @@ async fn accounts(
                 None => error(500, "server error"),
             }
         }
-        (["oidc", ..], _) => sso(app, &path, m, q, headers, &json, ask).await,
-        (["devices", ..], _) => device_api(app, &path, m, q, headers, &json, ask).await,
+        (["oidc", ..], _) => sso(app, me, &path, m, q, headers, &json, ask).await,
+        (["devices", ..], _) => device_api(app, me, &path, m, q, headers, &json, ask).await,
         // Settings that follow the account (card 142 slice 1). Only the signed-in person's own:
         // no route names anyone else, and the server owner has no way to read others'.
         (["me", "settings"], "GET") => {
@@ -1329,9 +1325,19 @@ async fn accounts(
 /// /api/oidc/login, /api/oidc/link, /api/oidc/callback and /api/oidc/unlink (oidc.rs). The
 /// browser comes to login and callback itself (links and redirects), so problems are shown by
 /// sending it back to StarSheets with `?sso=<what happened>`, which the sign-in box explains.
-async fn sso(app: &Shared, path: &[&str], m: &str, q: &HashMap<String, String>, headers: &HeaderMap, json: &Value, ask: Ask) -> Response<Body> {
+/// `me`: the request's person, worked out once (card 334 slice 3).
+#[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
+async fn sso(
+    app: &Shared,
+    me: Option<auth::User>,
+    path: &[&str],
+    m: &str,
+    q: &HashMap<String, String>,
+    headers: &HeaderMap,
+    json: &Value,
+    ask: Ask,
+) -> Response<Body> {
     use guard::{LIMITS, ip_key};
-    let me = current_user(app, headers);
     let Some(o) = app.oidc.clone().filter(|_| app.auth) else { return error(404, "Single sign-on isn't set up on this server.") };
     let secure = ask.secure || o.cfg.https();
     let who = |next: String| oidc::Start {
@@ -1514,9 +1520,12 @@ fn connect_url(headers: &HeaderMap, ask: Ask) -> String {
 }
 
 /// /api/devices…: desktop sign-in (start, poll; the connect page's code and approve) and the
-/// list of connected desktop apps (GET, DELETE).
+/// list of connected desktop apps (GET, DELETE). `me`: the request's person, worked out once
+/// (card 334 slice 3).
+#[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
 async fn device_api(
     app: &Shared,
+    me: Option<auth::User>,
     path: &[&str],
     m: &str,
     q: &HashMap<String, String>,
@@ -1575,7 +1584,7 @@ async fn device_api(
         }
         // The connect page: what is asking (a signed-in browser session only).
         (["devices", "code"], "GET") => {
-            let Some(me) = session_user(app, headers) else { return please_sign_in(app, headers) };
+            let Some(me) = browser_only(me, headers) else { return please_sign_in(app, headers) };
             let key = format!("device-code:{}", me.username);
             if !LIMITS.can(&key, guard::DEVICE_CODE_USER) {
                 return too_many();
@@ -1607,7 +1616,7 @@ async fn device_api(
         // Allowing (or not) a desktop app: a browser session, from this server's own page (the
         // Origin header must be there; guard.rs checks it is this site's).
         (["devices", "approve"], "POST") => {
-            let Some(me) = session_user(app, headers) else { return please_sign_in(app, headers) };
+            let Some(me) = browser_only(me, headers) else { return please_sign_in(app, headers) };
             if !headers.contains_key(header::ORIGIN) {
                 return error(403, "Allow the app from the connect page in your browser.");
             }
@@ -1635,7 +1644,7 @@ async fn device_api(
         }
         // Connected desktop apps: your own, or (the owner) someone else's (?username=).
         (["devices"], "GET" | "DELETE") => {
-            let Some(me) = current_user(app, headers) else { return please_sign_in(app, headers) };
+            let Some(me) = me else { return please_sign_in(app, headers) };
             let who = q.get("username").cloned().filter(|u| !u.is_empty()).unwrap_or_else(|| me.username.clone());
             if who != me.username && !me.owner {
                 return error(403, "Only the owner can do that.");
@@ -3365,10 +3374,17 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         } else {
             SMALL_BYTES
         };
-        match read_body(body, &headers, limit, if avatar { BIG_WAIT } else { SMALL_WAIT }).await {
+        let b = match read_body(body, &headers, limit, if avatar { BIG_WAIT } else { SMALL_WAIT }).await {
             Ok(b) => b,
             Err(resp) => return resp,
+        };
+        // Card 334 slice 3 (review of #963): any write is judged again once its body has arrived
+        // (an avatar can take minutes, a small body up to SMALL_WAIT), so a person signed out or
+        // removed meanwhile is refused before anything is written. Reads keep the one lookup.
+        if m != "GET" && m != "HEAD" {
+            me = current_user(&app, &headers);
         }
+        b
     };
     // New from a template: made exactly like an upload of the template's file, so the folder
     // checks, naming ("CV (copy).docx", then "(2)") and reply are the Drive's own.
