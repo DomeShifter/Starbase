@@ -1142,6 +1142,9 @@ pub(super) mod tests {
 }
 
 #[cfg(test)]
+#[path = "dups_exact_tests.rs"]
+mod exact_tests;
+#[cfg(test)]
 #[path = "lookalikes_header_tests.rs"]
 mod header_tests;
 #[cfg(test)]
@@ -1156,6 +1159,3 @@ mod words_tests;
 #[cfg(test)]
 #[path = "lookalike_wrap_tests.rs"]
 mod wrap_tests;
-#[cfg(test)]
-#[path = "dups_exact_tests.rs"]
-mod exact_tests;

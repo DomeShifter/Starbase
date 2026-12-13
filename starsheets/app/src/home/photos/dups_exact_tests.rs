@@ -148,7 +148,9 @@ fn kittest_v3_exact_a_stack_says_files_in_folders_under_its_name() {
     assert!(h.query_by_label_contains("files in ").is_none(), "single files show their folder");
     {
         let g = &mut std::rc::Rc::make_mut(&mut h.state_mut().dups.exact)[0];
-        let files = |ids: &[(&str, &str)]| ids.iter().map(|(i, f)| super::super::lookalikes::LFile { id: i.to_string(), folder: f.to_string(), ..Default::default() }).collect();
+        let files = |ids: &[(&str, &str)]| {
+            ids.iter().map(|(i, f)| super::super::lookalikes::LFile { id: i.to_string(), folder: f.to_string(), ..Default::default() }).collect()
+        };
         g.pics[1].files_total = 3;
         g.pics[1].files = files(&[("s1", "FB"), ("s2", "FX"), ("s3", "FY")]);
     }
