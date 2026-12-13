@@ -43,7 +43,12 @@ fn key(i: usize) -> String {
 /// n keys, each with a thumb and two face crops (`full`), or one face crop.
 fn make(root: &Path, n: usize, full: bool) -> Vec<String> {
     let keys: Vec<String> = (0..n).map(key).collect();
-    for k in &keys {
+    make_files(root, &keys, full);
+    keys
+}
+
+fn make_files(root: &Path, keys: &[String], full: bool) {
+    for k in keys {
         let d = root.join(&k[..2]);
         std::fs::create_dir_all(&d).unwrap();
         let names =
@@ -52,7 +57,6 @@ fn make(root: &Path, n: usize, full: bool) -> Vec<String> {
             std::fs::write(d.join(f), b"x").unwrap();
         }
     }
-    keys
 }
 
 fn listing(root: &Path) -> Vec<String> {
@@ -102,8 +106,12 @@ fn drop_crops_timing_at_20k_and_100k() {
         let new_ms = t.elapsed().as_millis();
         // The old loop is quadratic: at 100k it runs on a fiftieth of the files and the key list
         // stays whole, so its time here is one fiftieth of the real figure (printed x50).
-        let sample = make(&a, old_n, false);
-        let all_old: Vec<String> = if old_n == n { sample.clone() } else { keys.clone() };
+        // Files for every (n / old_n)-th key only, spread over the whole key list, so the old
+        // loop's search for a matching key is as long as on a full library.
+        let stride = n / old_n;
+        let some: Vec<String> = keys.iter().step_by(stride).cloned().collect();
+        make_files(&a, &some, false);
+        let all_old = keys.clone();
         let t = Instant::now();
         old_drop_crops(&a, Some(&all_old));
         let old_ms = t.elapsed().as_millis() * (n / old_n) as u128;
