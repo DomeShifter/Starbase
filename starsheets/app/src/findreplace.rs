@@ -511,4 +511,47 @@ mod tests {
         assert_eq!(h.state().1.bar_at, Some(0));
         assert!(h.query_by_label("1 of 1").is_some());
     }
+
+    /// Card 353 D: after a click on an arrow the keyboard is still in the find box (the same
+    /// shared row as Docs, where a click on an arrow gave the page the keyboard and the next Enter
+    /// replaced the match): Enter steps again, and a greyed arrow moves nothing and takes nothing.
+    #[test]
+    fn an_arrow_click_keeps_the_keyboard_in_the_find_box() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let box_has_keyboard = |h: &egui_kittest::Harness<'static, (SheetApp, FindReplace)>| {
+            h.get_by_role(egui::accesskit::Role::TextInput).accesskit_node().is_focused()
+        };
+        let mut h = bar("cat", 2);
+        h.state_mut().0.session.execute("range.setValues", serde_json::json!({"range": "A2", "values": [["cat"]]})).unwrap();
+        h.get_by_role(egui::accesskit::Role::TextInput).click();
+        h.run_steps(3);
+        assert!(box_has_keyboard(&h), "the box starts with the keyboard");
+        h.get_by_label("Next match").click();
+        h.run_steps(4);
+        assert_eq!(h.state().1.bar_at, Some(0));
+        assert!(box_has_keyboard(&h), "after the arrow the box still has the keyboard");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(h.state().1.bar_at, Some(1), "Enter steps on from the arrow");
+        h.get_by_label("Previous match").click();
+        h.run_steps(4);
+        assert_eq!(h.state().1.bar_at, Some(0));
+        assert!(box_has_keyboard(&h));
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(h.state().1.bar_at, Some(1), "Shift+Enter steps back (wraps) from the arrow");
+    }
+
+    /// Card 353 D: a click on a greyed arrow moves nothing: the cell chosen stays as it was.
+    #[test]
+    fn a_greyed_arrow_click_changes_nothing() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = bar("zzz", 0);
+        let before = h.state().0.session.active().map(|d| d.selection.active);
+        h.get_by_label("Previous match").click();
+        h.get_by_label("Next match").click();
+        h.run_steps(4);
+        assert_eq!(h.state().1.bar_at, None);
+        assert_eq!(h.state().0.session.active().map(|d| d.selection.active), before, "the selected cell did not move");
+    }
 }

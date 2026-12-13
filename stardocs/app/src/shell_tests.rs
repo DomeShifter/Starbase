@@ -2307,6 +2307,49 @@ fn clicking_a_row_makes_that_match_current() {
     assert_eq!(Some((sel.anchor, sel.focus)), h.state().app.session.find.results.get(2).cloned(), "the match is selected");
 }
 
+/// Card 353 D: after a click on an arrow, a result row or the count, the keyboard is still in the
+/// search box, so Enter steps again and never replaces the selected (matched) text on the page.
+/// (The reviewer of #1020 found a click on an arrow gave the page the keyboard: the next Enter
+/// replaced the match with a new paragraph.)
+#[test]
+fn clicking_the_arrows_rows_or_count_keeps_the_keyboard_in_the_search_box() {
+    let mut h = find_window();
+    type_text(&mut h, "the");
+    steps(&mut h, 3);
+    let text = body_text(&mut h);
+    h.state_mut().app.session.dirty = false;
+    let mut at = current(&h);
+    for how in ["Next match", "Previous match", "row", "count"] {
+        match how {
+            "row" => {
+                let rows: Vec<_> = h.query_all(By::new().label_contains("the cat and")).collect();
+                rows[2].click();
+                steps(&mut h, 3);
+                at = 2;
+            }
+            "count" => {
+                let count = find_count_text(&h);
+                h.get(By::new().label(count.as_str())).click();
+                steps(&mut h, 3);
+            }
+            arrow => {
+                click(&mut h, arrow);
+                at = (at + if arrow == "Next match" { 1 } else { 3 }) % 4;
+            }
+        }
+        assert_eq!(current(&h), at, "{how}: the click chose match {at}");
+        keys(&mut h, Modifiers::NONE, Key::Enter);
+        assert_eq!(body_text(&mut h), text, "{how}: Enter did not touch the document");
+        at = (at + 1) % 4;
+        assert_eq!(current(&h), at, "{how}: Enter stepped to the next match");
+        keys(&mut h, Modifiers::SHIFT, Key::Enter);
+        assert_eq!(body_text(&mut h), text, "{how}: Shift+Enter did not touch the document");
+        at = (at + 3) % 4;
+        assert_eq!(current(&h), at, "{how}: Shift+Enter stepped back");
+        assert!(!h.state().app.session.dirty, "{how}: the document is not marked changed");
+    }
+}
+
 /// Card 353 B: on a long document the page scrolls to the clicked or stepped-to match.
 #[test]
 fn the_page_scrolls_to_the_chosen_match() {
