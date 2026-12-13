@@ -10,7 +10,7 @@ use starbase_design::photo_search as ps;
 use std::collections::BTreeSet;
 
 fn enc(q: &str) -> String {
-    crate::store::enc(q)
+    q.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// The app's rule over a row of the unfiltered list (the old way: filter on the client).
