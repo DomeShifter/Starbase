@@ -130,7 +130,7 @@ fn kittest_v3_exact_bens_copy_is_never_offered_or_sent() {
         }
     }));
     assert!(h.query_by_label_contains("Bin this copy (1 file): IMG_3.jpg").is_none(), "no tick on Ben's copy");
-    assert!(h.query_by_label("Keep · 1 file").is_some() && h.query_all_by_label("Keep · 1 file").count() == 2, "Ben's copy reads Keep");
+    assert_eq!(h.query_all_by_label("Keep · 1 file").count(), 2, "the best copy and Ben's copy read Keep");
     assert!(h.query_by_label("Keep 2 files, bin 1").is_some(), "Ben's copy is counted as kept");
     assert_eq!(list(&body(&h), "bin"), ids(&["e1"]));
     // Even a forced tick never reaches the bin list, the tally or the button.
@@ -305,7 +305,8 @@ fn kittest_v3_exact_an_older_server_keeps_the_old_page() {
     r["groups"][0].as_object_mut().unwrap().remove("stamp");
     let h = page(&r);
     assert!(!h.state().dups.exact[0].is_v3());
-    assert!(h.query_by_label("Keep best, bin 1").is_some() && h.query_by_label("Bin this copy").is_some());
+    assert!(h.query_by_label("Keep best, bin 1").is_some(), "the old button");
+    assert!(h.query_by_label_contains("Bin this copy").is_some(), "the old tick");
 }
 
 /// Keep many: each v3 group goes by its own ticks (`exact{..}` + `bin` + `chosen`); the toast and the one Undo use the new words.

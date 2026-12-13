@@ -373,6 +373,12 @@ impl Dups {
         serde_json::json!({
             "loaded": self.loaded, "enabled": self.enabled, "wasted": self.wasted, "tab": self.tab, "look": self.look.test_state(),
             "total": self.page.total, "sent": self.page.sent, "more": self.page.more(), "viewer_saved": self.saved_pics.is_some(),
+            // Card 319 S10: the Exact groups as the page draws them (ticks, tally, the v3 Keep body).
+            "exact": self.exact.iter().map(|g| serde_json::json!({
+                "key": g.exact_key, "button": g.is_v3().then(|| g.v3_button()), "tally": g.tally(), "keep_v3": g.is_v3().then(|| g.v3_keep_body()),
+                "photos": g.pics.iter().map(|p| serde_json::json!({"id": p.pic.id, "name": p.pic.name, "ticked": p.ticked, "best": p.best,
+                    "verdict": super::lookalikes::verdict(p).map(|v| v.1)})).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
             "groups": self.groups.iter().map(|g| serde_json::json!({
                 "keep_note": (0..g.pics.len()).map(|i| g.view_only_other(i)).collect::<Vec<_>>(),
                 "photos": g.pics.iter().map(|(p, f, b)| serde_json::json!({"id": p.id, "name": p.name, "folder": f, "size": p.size, "can_bin": b})).collect::<Vec<_>>(),
