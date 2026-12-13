@@ -447,6 +447,16 @@ impl Textures {
             }
         }
     }
+    /// Forgets every size of every picture in `ids` (one pass over the textures).
+    pub fn forget_many(&mut self, ids: &HashSet<String>) -> usize {
+        let gone: Vec<Key> = self.map.keys().filter(|k| ids.contains(&k.0)).cloned().collect();
+        for k in &gone {
+            if let Some(v) = self.map.remove(k) {
+                self.total -= v.1;
+            }
+        }
+        gone.len()
+    }
     pub fn insert(&mut self, k: Key, t: egui::TextureHandle, frame: u64) {
         let bytes = t.size()[0] * t.size()[1] * 4;
         if let Some(old) = self.map.insert(k, (t, bytes, frame)) {
