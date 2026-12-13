@@ -97,7 +97,7 @@ mod tests {
         h.get_by_label("Next match").click();
         h.run();
         assert_eq!(*h.state(), None, "a disabled arrow steps nothing");
-        assert!(h.get_by_label("Previous match").is_disabled() && h.get_by_label("Next match").is_disabled());
+        assert!(h.get_by_label("Previous match").accesskit_node().is_disabled() && h.get_by_label("Next match").accesskit_node().is_disabled());
     }
 
     /// With matches the arrows answer -1 (up) and 1 (down).

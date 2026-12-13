@@ -499,13 +499,13 @@ mod tests {
     fn the_find_bar_arrows_are_disabled_with_no_matches() {
         use egui_kittest::kittest::Queryable;
         let mut h = bar("zzz", 0);
-        assert!(h.get_by_label("Previous match").is_disabled() && h.get_by_label("Next match").is_disabled());
+        assert!(h.get_by_label("Previous match").accesskit_node().is_disabled() && h.get_by_label("Next match").accesskit_node().is_disabled());
         assert!(h.query_by_label("0 of 0").is_some());
         h.get_by_label("Next match").click();
         h.run();
         assert_eq!(h.state().1.bar_at, None, "a greyed arrow steps nothing");
         let mut h = bar("cat", 1);
-        assert!(!h.get_by_label("Next match").is_disabled());
+        assert!(!h.get_by_label("Next match").accesskit_node().is_disabled());
         h.get_by_label("Next match").click();
         h.run_steps(3);
         assert_eq!(h.state().1.bar_at, Some(0));
