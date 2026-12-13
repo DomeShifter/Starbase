@@ -1920,7 +1920,7 @@ impl Home {
     /// Kept per set of rows from `contents()` (card 337 step 2): a frame shares it, copying no keys.
     fn shown_order(&self) -> Rc<[Item]> {
         let rows = self.contents();
-        if let Some((r, order)) = self.memo.borrow().order.as_ref().filter(|_| false)
+        if let Some((r, order)) = self.memo.borrow().order.as_ref()
             && Rc::ptr_eq(&r.0, &rows.0)
             && Rc::ptr_eq(&r.1, &rows.1)
         {
