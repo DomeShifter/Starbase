@@ -322,7 +322,7 @@ pub(super) enum Got {
     Month(u64, String, Option<Json>),
     MonthCounts(Json),
     /// Select all in months: the ids of every picture (listing number, reply).
-    SelectIds(u64, Option<Json>),
+    SelectIds(u64, String, Option<Json>),
     /// How many pictures the subfolders of an empty folder hold.
     Below(String, usize),
     Switched,
@@ -1376,7 +1376,7 @@ impl PhotoMode {
                         self.take_counts(&v);
                     }
                 }
-                Got::SelectIds(request, v) => self.take_select_ids(request, v),
+                Got::SelectIds(request, q, v) => self.take_select_ids(request, q, v),
                 Got::Polled(v) => {
                     self.poll_out = false;
                     // Something moved (a picture prepared, added, removed) or the work ended: list again.

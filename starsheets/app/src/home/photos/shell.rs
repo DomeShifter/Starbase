@@ -257,6 +257,12 @@ impl PhotoMode {
     pub(in crate::home) fn shell_query(&mut self, ctx: &egui::Context, store: &crate::store::Backend, q: &str) {
         if self.shell.query != q {
             self.shell.query = q.to_string();
+            // r1012: by months a selection belongs to the words it was made under; once they change it goes at
+            // once (not after the typing pause), so no bulk action in the pause acts on the old search's pictures.
+            if self.months.on && self.months.q != self.months_q() {
+                self.alb.selected.clear();
+                self.months.ids_asked = None;
+            }
             self.search_scope(ctx, store);
             self.refilter();
         }
