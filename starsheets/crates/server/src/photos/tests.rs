@@ -721,6 +721,8 @@ mod shared_view_tests;
 mod sidecar_meta_tests;
 #[path = "tags_api_tests.rs"]
 mod tags_api_tests;
+#[path = "tilehash_tests.rs"]
+mod tilehash_tests;
 #[path = "vis_cache_tests.rs"]
 mod vis_cache_tests;
 

@@ -92,6 +92,7 @@ pub mod tags;
 pub mod tags_api;
 #[cfg(test)]
 mod tags_tests;
+pub mod tilehash;
 pub mod tiles;
 pub mod video;
 mod vis_cache;
@@ -1261,6 +1262,8 @@ impl Photos {
         let known = if have_all { self.db().meta_of_hash(&hash).ok().flatten() } else { None };
         if let Some(meta) = known {
             let _ = self.db().done(path, size, mtime, &hash, &meta, render, &side);
+            // Card 312 P3.2: a copy takes its twin's ThumbHash in `done`; else from the kept thumbnail.
+            self.fill_thumbhash(&key, None);
             return;
         }
         // The same file again, from the start, for the decoder.
@@ -1289,6 +1292,10 @@ impl Photos {
                     return;
                 }
                 let _ = self.db().done(path, size, mtime, &hash, &made.meta, render, &side);
+                // Card 312 P3.2: its ThumbHash, from the 256-pixel thumbnail just made (decoded
+                // here, with the index let go).
+                let small = made.thumbs.iter().find(|t| t.size == decode::SIZES[0]).map(|t| t.bytes.as_slice());
+                self.fill_thumbhash(&key, small);
                 self.made.fetch_add(1, Ordering::Relaxed);
                 // Its look-alike sketch, from the 256-pixel thumbnail just kept (videos have none).
                 if media.starts_with("image/") {
