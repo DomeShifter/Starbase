@@ -56,6 +56,23 @@ fn kittest_v3_words_a_split_version_repeats_its_label_with_continued() {
 }
 
 #[test]
+fn kittest_v3_wrap_a_version_that_wraps_onto_the_next_row_says_continued() {
+    // Columns A, B (version 1) then C, D (version 2), one to a row: B and D start a row inside the
+    // version the row above ended with, so each repeats its version's label with "(continued)".
+    let mut h = page(&reply(versions));
+    let g = &h.state().dups.look.groups[0];
+    let l = g.version_labels_wrapped(&[0, 1, 2, 3], 1);
+    assert_eq!(l[0].as_deref(), Some("Version 1 \u{b7} Original colours"));
+    assert_eq!(l[1].as_deref(), Some("Version 1 \u{b7} Original colours (continued)"));
+    assert_eq!(l[2].as_deref(), Some("Version 2 \u{b7} Cropped"));
+    assert_eq!(l[3].as_deref(), Some("Version 2 \u{b7} Cropped (continued)"));
+    // Two to a row: each version fills its own row, nothing is continued.
+    let l = g.version_labels_wrapped(&[0, 1, 2, 3], 2);
+    assert!(l[1].is_none() && l[3].is_none(), "{l:?}");
+    h.run_steps(1);
+}
+
+#[test]
 fn kittest_v3_words_kept_binned_and_override_reasons() {
     let mut h = page(&reply(|g| {
         versions(g);

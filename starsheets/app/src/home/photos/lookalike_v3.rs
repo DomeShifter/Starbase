@@ -230,6 +230,27 @@ impl LGroup {
         }
         out
     }
+    /// [`Self::version_labels`] for columns wrapped `per_row` to a row: the first column of a row
+    /// whose version is the one the row above ended with has no label of its own, so it gets that
+    /// version's label with "(continued)".
+    pub fn version_labels_wrapped(&self, order: &[usize], per_row: usize) -> Vec<Option<String>> {
+        let mut out = self.version_labels(order);
+        let ver = |i: usize| self.pics[i].v3.as_ref().map(|v| v.version);
+        let mut label_of: std::collections::HashMap<Option<i64>, String> = Default::default();
+        for &i in order {
+            if let Some(l) = &out[i] {
+                label_of.insert(ver(i), l.trim_end_matches(" (continued)").to_string());
+            }
+        }
+        if self.is_v3() {
+            for (k, &i) in order.iter().enumerate() {
+                if per_row > 0 && k > 0 && k % per_row == 0 && out[i].is_none() && ver(order[k - 1]) == ver(i) {
+                    out[i] = label_of.get(&ver(i)).map(|l| format!("{l} (continued)"));
+                }
+            }
+        }
+        out
+    }
     /// Every file id (a column's picture and its exact copies) -> its version (0-based). Empty
     /// unless the page has versions.
     pub fn version_of_ids(&self) -> std::collections::HashMap<String, i64> {

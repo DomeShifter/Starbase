@@ -62,6 +62,21 @@ pub fn fold_row(ui: &mut Ui, look: &Look, title: &str, note: &str, open: &mut bo
     r
 }
 
+/// The fill and text colours of a [`fold_button`]: the accent over the card (about one fifth), the
+/// accent itself for the words, so the button reads as a button on the card, not as grey text.
+pub fn fold_button_colours(look: &Look) -> (egui::Color32, egui::Color32) {
+    let mix = |a: u8, b: u8| (f32::from(a) * 0.8 + f32::from(b) * 0.2).round() as u8;
+    let (c, a) = (look.card, look.accent);
+    (egui::Color32::from_rgb(mix(c.r(), a.r()), mix(c.g(), a.g()), mix(c.b(), a.b())), a)
+}
+
+/// The button that opens or closes a list's fold ("Show all 12 versions", card 319 S7b): a
+/// coloured pill (accent outline and words on a tint of the accent) so nobody misses it.
+pub fn fold_button(look: &Look, label: &str) -> super::Pill {
+    let (fill, text) = fold_button_colours(look);
+    super::Pill { fill, text, stroke: Stroke::new(1.5, look.accent), ..super::secondary_button(look, label) }
+}
+
 /// The tinted, rounded card that holds one question in a list ("Is this Sam?" with Yes / No).
 pub fn question_card(look: &Look) -> Frame {
     Frame::new().fill(look.hover).corner_radius(CornerRadius::same(14)).inner_margin(Margin::symmetric(QUESTION_PAD_X as i8, space::M as i8))
