@@ -36,7 +36,7 @@ const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 /// Starbase's own Keep record.
 pub const KEEP: &str = "https://github.com/DomeShifter/Starbase/ns/keep/1.0/";
 const CLASH: &str = "The details were changed somewhere else since you opened them.";
-const NOT_ADDED: &str = "Couldn't add the details, so nothing was binned. Try again.";
+const NOT_ADDED: &str = "Couldn't add the details to the kept copy. Nothing was binned.";
 /// The most copies one Keep reads.
 pub(super) const MAX_COPIES: usize = 50;
 /// How much of each copy is read for its EXIF.
@@ -1007,9 +1007,9 @@ fn changed_kept(ix: &super::index::Index, kept: &str, paths: &[String], chosen: 
 }
 
 /// Why a copy Keep would bin stays instead (James 10 Dec: only a proven re-save goes).
-pub const NOT_COMPARED: &str = "Left: not compared directly with the copy you keep";
-pub const STILL_COMPARING: &str = "Left: still being compared with the copy you keep";
-pub const NOT_READ: &str = "Left: not read yet, so it can't be compared";
+pub const NOT_COMPARED: &str = "Not compared yet";
+pub const STILL_COMPARING: &str = "Not compared yet";
+pub const NOT_READ: &str = "Still reading its details";
 
 /// Keep's own re-check of James's 10 Dec answer, so a page drawn before it (or one that sends
 /// such a file anyway) can't bin a changed copy. A failed check keeps every picture.

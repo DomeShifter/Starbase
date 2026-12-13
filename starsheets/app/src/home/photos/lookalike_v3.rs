@@ -12,6 +12,12 @@ use super::lookalikes::{LGroup, LPic, files_word, lost_words};
 /// The hover on the last kept column's greyed box (spec table B).
 pub(in crate::home) const LAST_HOVER: &str = "A group always keeps at least one copy. To bin this one, untick another copy first.";
 
+/// The rule in one line, under the tally (spec table B "Rule line").
+pub(in crate::home) const RULE_LINE: &str = "Each version keeps its best copy. A copy that adds a date, place or camera is kept too.";
+
+/// The hover on "Make this the best copy" (spec table B).
+pub(in crate::home) const BEST_HOVER: &str = "Keep this copy as its version's best. To keep both, untick \"Bin this copy\" instead.";
+
 /// One column's v3 answer.
 #[derive(Clone, Debug, Default)]
 pub(in crate::home) struct V3 {
@@ -147,14 +153,95 @@ pub(in crate::home) fn verdict(p: &LPic) -> (&'static str, String) {
     }
 }
 
-/// Under a partly binned column: the files Keep leaves ("1 file is not yours, so it is kept").
+/// Under a partly binned column: the files Keep leaves ("1 file is Ben's, so it is kept", "1 file
+/// is shared with you, so it is kept"; "not yours" when the page was not told whose).
 pub(in crate::home) fn partial_line(p: &LPic) -> Option<String> {
     let n = p.files_total.saturating_sub(ids(p).len() as u64);
-    (p.ticked && n > 0 && !ids(p).is_empty())
-        .then(|| if n == 1 { "1 file is not yours, so it is kept".into() } else { format!("{n} files are not yours, so they are kept") })
+    (p.ticked && n > 0 && !ids(p).is_empty()).then(|| kept_line(p, n))
+}
+
+/// The words for `n` files Keep leaves in a binned column, by whose they are.
+pub(in crate::home) fn kept_line(p: &LPic, n: u64) -> String {
+    let left: Vec<&super::lookalikes::LFile> = p.files.iter().filter(|f| f.stay.is_some()).collect();
+    let all = left.len() as u64 == n;
+    let owner = left.first().and_then(|f| f.owner.as_deref()).filter(|o| left.iter().all(|f| f.owner.as_deref() == Some(*o)));
+    let whose = match (all, owner) {
+        (true, Some(o)) => format!("{o}'s"),
+        (true, None) if left.iter().all(|f| f.stay.as_deref() == Some("shared")) => "shared with you".into(),
+        _ => "not yours".into(),
+    };
+    if n == 1 { format!("1 file is {whose}, so it is kept") } else { format!("{n} files are {whose}, so they are kept") }
+}
+
+/// A Hard column's one line (spec table B "Hard keeps"), from the server's hard id.
+pub(in crate::home) fn hard_note(p: &LPic) -> Option<String> {
+    let v = p.v3.as_ref()?;
+    Some(match v.hard.as_deref()? {
+        "reading" => "Still reading its details".into(),
+        "not_compared" => "Not compared yet".into(),
+        "shared" => "Shared with you, so it is kept".into(),
+        "unchecked" => "Couldn't check its edits, so it's kept".into(),
+        "second_name" => "The kept file under a second name, so it is kept".into(),
+        _ => p.why_not.clone().unwrap_or_else(|| "Not yours, so it is kept".into()),
+    })
+}
+
+/// What a version's best copy looks like next to the group's best: "Original colours", "Colours
+/// changed", "Cropped", "Turned", "Your edit" (from the server's `change` / `stay`, never from
+/// its sentences).
+fn version_kind(rep: &LPic, is_first: bool) -> &'static str {
+    if is_first {
+        return "Original colours";
+    }
+    if rep.stay.as_deref() == Some("stay.edit") {
+        return "Your edit";
+    }
+    match rep.change.as_deref() {
+        Some(c) if c.starts_with("cropped") => "Cropped",
+        Some("turned") => "Turned",
+        Some(c) if c.starts_with("colours") => "Colours changed",
+        _ if rep.kind == "saved_again" || rep.kind == "same_picture" => "Original colours",
+        _ => "Changed copy",
+    }
 }
 
 impl LGroup {
+    /// "Version 1 · Original colours" over the first column of each version in the order shown
+    /// (`order` = indexes into `pics`); a version split by another repeats its label with
+    /// "(continued)". Indexed like `pics`; empty for a page without versions.
+    pub fn version_labels(&self, order: &[usize]) -> Vec<Option<String>> {
+        let mut out = vec![None; self.pics.len()];
+        if !self.is_v3() {
+            return out;
+        }
+        let ver = |i: usize| self.pics[i].v3.as_ref().map_or(0, |v| v.version);
+        let top = self.pics.iter().filter_map(|p| p.v3.as_ref()).map(|v| v.version).min().unwrap_or(0);
+        let mut seen: Vec<i64> = Vec::new();
+        let mut prev: Option<i64> = None;
+        for &i in order {
+            let v = ver(i);
+            if prev != Some(v) {
+                let rep = self.pics.iter().find(|p| p.v3.as_ref().is_some_and(|w| w.version == v && w.best_now)).unwrap_or(&self.pics[i]);
+                let more = if seen.contains(&v) { " (continued)" } else { "" };
+                out[i] = Some(format!("Version {} \u{b7} {}{more}", v + 1, version_kind(rep, v == top)));
+                seen.push(v);
+            }
+            prev = Some(v);
+        }
+        out
+    }
+    /// Every file id (a column's picture and its exact copies) -> its version (0-based). Empty
+    /// unless the page has versions.
+    pub fn version_of_ids(&self) -> std::collections::HashMap<String, i64> {
+        let mut m = std::collections::HashMap::new();
+        if self.is_v3() {
+            for p in &self.pics {
+                let v = p.v3.as_ref().map_or(0, |v| v.version);
+                m.extend(std::iter::once(p.pic.id.clone()).chain(p.copies.iter().cloned()).map(|id| (id, v)));
+            }
+        }
+        m
+    }
     /// Every column has a v3 answer: the page follows the v3 rules.
     pub fn is_v3(&self) -> bool {
         !self.pics.is_empty() && self.pics.iter().all(|p| p.v3.is_some())

@@ -63,6 +63,9 @@ pub(in crate::home) struct LFile {
     pub folder: String,
     pub size: u64,
     pub bucket: String,
+    /// `stay` (theirs | shared | ...) and `owner` of a file Keep leaves: "1 file is Ben's".
+    pub stay: Option<String>,
+    pub owner: Option<String>,
 }
 
 /// Card 319: the server's own tally for a group, `None` from a server that does not send it.
@@ -158,30 +161,20 @@ pub(in crate::home) fn verdict(p: &LPic) -> Option<(&'static str, String)> {
     } else if binnable(p) && p.ticked {
         ("bin", format!("Bin · {}", files_word(bin_files(p))))
     } else if p.stay.is_some() || !binnable(p) {
-        ("stay", format!("Stays · {all}"))
+        ("stay", format!("Keep · {all}"))
     } else {
         ("keep", format!("Keep · {all}"))
     })
 }
 
-/// The line under a "Bin" verdict for the files the server keeps anyway: "Stays · 1 file (not yours)".
+/// The line under a "Bin" verdict for the files the server keeps anyway: "1 file is Ben's, so it
+/// is kept" (card 319 S7a, spec table B).
 pub(in crate::home) fn stays_line(p: &LPic) -> Option<String> {
     if p.v3.is_some() {
         return super::lookalike_v3::partial_line(p);
     }
     let n = stays_anyway(p);
-    (n > 0 && matches!(verdict(p), Some(("bin", _)))).then(|| format!("Stays · {} (not yours)", files_word(n)))
-}
-
-/// The dim line under the verdict: what this version is ("Same picture", "Saved again").
-pub(in crate::home) fn kind_line(p: &LPic, versions: usize) -> String {
-    match p.kind.as_str() {
-        _ if p.best => format!("Best of {versions} versions"),
-        "same_picture" => "Same picture".into(),
-        "saved_again" => "Saved again".into(),
-        "changed" => p.change.as_ref().map_or("Changed".into(), |c| format!("Changed: {c}")),
-        _ => String::new(),
-    }
+    (n > 0 && matches!(verdict(p), Some(("bin", _)))).then(|| super::lookalike_v3::kept_line(p, n))
 }
 
 fn won_words(check: u64) -> Option<&'static str> {
@@ -218,44 +211,90 @@ fn lost_detail(p: &LPic) -> Option<String> {
     })
 }
 
-/// "Why kept: …" / "Why binned: …" / why it stays, as (label, sentence). Only while the tile is
-/// as the server decided it: after an untick it says so; anything the server did not explain
-/// (unknown key, missing sizes) shows the server's own reason line or nothing, never a guess.
-pub(in crate::home) fn why_sentence(p: &LPic) -> Option<(&'static str, String)> {
+/// The reason under a tile (spec table B), as (words, hover): "Biggest picture · people tags",
+/// "Adds the date", "No people tags". The hover is the longer sentence. Only while the tile is as
+/// the server decided it: after an untick it says "You chose Keep"; anything the server did not
+/// explain (unknown key, missing sizes) shows the server's own reason line or nothing.
+pub(in crate::home) fn reason_line(p: &LPic) -> Option<(String, String)> {
     let (bucket, _) = verdict(p)?;
     if super::lookalike_v3::overridden(p) {
         return None; // v3: "You chose Keep/Bin" takes the line (dupcard.rs)
     }
     if p.best != p.server_best {
-        return None; // "Make this the best copy": the new words come with slice 2b-b2
+        return None; // "Make this the best copy": its own words (lookalike_v3::moves_line)
     }
     if !p.best && p.ticked != p.server_ticked {
-        return (!p.ticked).then(|| ("Why kept:", "you unticked Bin this copy.".to_string()));
+        return (!p.ticked).then(|| ("You chose Keep".to_string(), String::new()));
     }
     match bucket {
-        "keep" if p.why == "kept.no_difference" => Some(("Why kept:", "nothing tells the copies apart, so the one found first is kept.".into())),
         "keep" => {
-            let w: Vec<&str> = p.why_checks.iter().filter_map(|c| won_words(*c)).collect();
-            let s = match w.as_slice() {
+            if let Some(adds) = p.v3.as_ref().and_then(|v| adds_words(&v.reason)) {
+                return Some((adds, "A copy that adds a date, place or camera is kept too.".into()));
+            }
+            let short: Vec<&str> = p.why_checks.iter().filter_map(|c| won_short(*c)).collect();
+            let words = match short.as_slice() {
+                [] if p.best || p.why == "kept.no_difference" => "Biggest of this version".to_string(),
                 [] => return None,
-                [one] => (*one).to_string(),
-                [first @ .., last] => format!("{}, and {last}", first.join(", ")),
+                [first, rest @ ..] => {
+                    std::iter::once(first.to_string()).chain(rest.iter().map(|w| w.to_lowercase())).collect::<Vec<_>>().join(" \u{b7} ")
+                }
             };
-            Some(("Why kept:", format!("{s}.")))
+            let w: Vec<&str> = p.why_checks.iter().filter_map(|c| won_words(*c)).collect();
+            let hover = match w.as_slice() {
+                _ if p.why == "kept.no_difference" => "Nothing tells the copies apart, so the one found first is kept.".to_string(),
+                [] => String::new(),
+                [one] => format!("{}.", cap_first(one)),
+                [first @ .., last] => format!("{}, and {last}.", cap_first(&first.join(", "))),
+            };
+            Some((words, hover))
         }
         "bin" => {
-            let mut s = match lost_detail(p) {
-                Some(d) if p.why.starts_with("lost.") => format!("{}. {d}", lost_words(&p.why)),
-                _ if !p.reason.is_empty() => p.reason.clone(),
+            let (words, mut hover) = match lost_detail(p) {
+                Some(d) if p.why.starts_with("lost.") => (lost_words(&p.why).to_string(), d),
+                _ if !p.reason.is_empty() => (p.reason.clone(), String::new()),
                 _ => return None,
             };
             if p.kind == "same_picture" {
-                s.push_str(" Same picture, only the details saved in the file differ. Nothing in the picture is lost.");
+                hover = format!("{hover} {SAME_PICTURE_HOVER}").trim().to_string();
             }
-            Some(("Why binned:", s))
+            Some((words, hover))
         }
-        _ => p.why_not.clone().map(|w| ("Why it stays:", w)),
+        _ => None, // a copy the server keeps: its own note under the box (hard_note / why_not)
     }
+}
+
+fn cap_first(t: &str) -> String {
+    let mut c = t.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// Spec table B, "Same-picture hover".
+pub(in crate::home) const SAME_PICTURE_HOVER: &str = "Only the details saved in the file differ. Nothing in the picture is lost.";
+
+/// "Adds the date" / "Adds date and place" from a `moves:date+place` reason (a kept lesser copy).
+fn adds_words(reason: &str) -> Option<String> {
+    let f: Vec<&str> = reason.strip_prefix("moves:")?.split('+').filter(|f| !f.is_empty()).collect();
+    Some(match f.as_slice() {
+        [] => return None,
+        [one] => format!("Adds the {one}"),
+        [rest @ .., last] => format!("Adds {} and {last}", rest.join(", ")),
+    })
+}
+
+fn won_short(check: u64) -> Option<&'static str> {
+    Some(match check {
+        1 => "Your own copy",
+        2 => "Biggest picture",
+        3 => "Higher-quality save",
+        4 => "Camera original",
+        5 => "People tags",
+        6 => "Place",
+        7 => "Camera notes",
+        8 => "Sorted folder",
+        9 => "Bigger file",
+        10 => "Oldest file",
+        _ => return None,
+    })
 }
 
 /// "3 files in 3 folders", from the files the server listed; `None` for a single file, and the
@@ -557,6 +596,8 @@ fn parse(g: &Json) -> LGroup {
                         folder: f["folder"].as_str().unwrap_or("").into(),
                         size: f["size"].as_u64().unwrap_or(0),
                         bucket: f["bucket"].as_str().unwrap_or("").into(),
+                        stay: f["stay"].as_str().map(str::to_string),
+                        owner: f["owner"].as_str().map(str::to_string),
                     })
                     .collect(),
                 v3: super::lookalike_v3::parse(&j["v3"], j["id"].as_str().unwrap_or(""), j["best"].as_bool().unwrap_or(false)),
@@ -668,7 +709,7 @@ impl Looks {
                 let _ = self.unkeep_all(); // back on screen; nothing is sent (the server kept nothing)
             }
             if status == 409 && v["reload"] == true {
-                "These photos changed. Reload to see them."
+                "This group changed. Reload to see it again. Nothing was binned."
             } else {
                 "Couldn't mark this group as reviewed. Nothing changed."
             }
