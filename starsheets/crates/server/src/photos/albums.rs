@@ -194,6 +194,14 @@ pub(super) fn index_of(svc: &super::Photos) -> HashMap<String, Row> {
     svc.all_rows().into_iter().filter(|r| shows(&r.path)).map(|r| (r.path.clone(), r)).collect()
 }
 
+/// [`index_of`] for only these paths (card 341, P2-24): the same rows with the same "shown in
+/// Photos" filter, but the cost follows the paths asked for, not the library.
+pub(super) fn index_for<'a>(svc: &super::Photos, paths: impl IntoIterator<Item = &'a str>) -> HashMap<String, Row> {
+    let shows = svc.shows();
+    let want: Vec<&str> = paths.into_iter().collect::<HashSet<_>>().into_iter().collect();
+    svc.rows_of_paths(&want).into_iter().filter(|r| shows(&r.path)).map(|r| (r.path.clone(), r)).collect()
+}
+
 /// `seen` pictures found in `by_path`, newest first, each path at most once.
 pub(super) fn rows_from(by_path: &HashMap<String, Row>, seen: Vec<Seen>) -> Vec<(String, Row, bool)> {
     let mut taken = HashSet::new();

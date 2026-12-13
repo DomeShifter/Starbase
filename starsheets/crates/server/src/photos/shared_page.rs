@@ -25,7 +25,7 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use super::albums::{Seen, cover, index_of, rows_from, seen_in};
+use super::albums::{Seen, cover, index_for, rows_from, seen_in};
 use super::{media_of, service};
 use crate::{Shared, auth, blocking, error, send_json, sharing, store};
 
@@ -71,114 +71,148 @@ pub async fn route(app: &Shared, q: &HashMap<String, String>, me: Option<auth::U
             Err(_) => return error(400, "bad cursor"),
         },
     };
-    let got = blocking(app, move |a| {
-        let Some(me) = me.as_ref().filter(|_| a.auth) else { return (Vec::new(), Vec::new(), Vec::new(), None) };
-        super::give_mount_ids(&a.store);
-        let acc = sharing::Access::new(&a.store, a.auth, Some(me));
-        let names: HashMap<String, String> = auth::users(&a.store).into_iter().map(|u| (u.username, u.name)).collect();
-        let name_of = |u: &str| names.get(u).cloned().unwrap_or_else(|| u.to_string());
-        let (roots, files) = acc.shared_roots();
-        let mut dirs = HashMap::new();
-        let mut folders: Vec<Folder> = roots
-            .into_iter()
-            .map(|path| {
-                let owner = store::space_of(&path).to_string();
-                let inside = format!("{path}/");
-                let seen =
-                    acc.file_paths.iter().filter(|(_, p)| p.starts_with(&inside)).filter_map(|(id, _)| seen_in(a, &acc, id, &mut dirs)).collect();
-                Folder { owner_name: name_of(&owner), role: acc.given_folder_role(&path), since: acc.given_since(true, &path), owner, seen, path }
-            })
-            .filter(|f| f.role >= sharing::Role::View)
-            .collect();
-        by_since(&mut folders, |f| (f.since, f.path.clone()));
-        let mut singles: Vec<Single> = files
-            .into_iter()
-            .filter_map(|id| {
-                let path = acc.file_paths.get(&id)?.clone();
-                let (media, _) = media_of(&path)?;
-                let role = acc.given_file_role(&id);
-                if role < sharing::Role::View || a.store.safe_file(&path).is_none() {
-                    return None;
-                }
-                let owner = store::space_of(&path).to_string();
-                Some(Single { owner_name: name_of(&owner), since: acc.given_since(false, &id), owner, role, media, path, id })
-            })
-            .collect();
-        by_since(&mut singles, |s| (s.since, s.id.clone()));
-        let albums = if after == 0 { super::shared_albums::shared_with_me(a, &Some(me.clone())) } else { Vec::new() };
-        (folders, albums, singles, Some(me.clone()))
-    })
-    .await;
-    let Some((folders, albums, singles, me)) = got else { return error(500, "server error") };
+    let got = blocking(app, move |a| gather(a, me, after)).await;
+    let Some(g) = got else { return error(500, "server error") };
     let app = app.clone();
-    let out = crate::lockstat::spawn_blocking(move || {
-        let svc = service(&app.store);
-        let first = after == 0;
-        // How many pictures each shared folder holds, as the side menu counts them (card 292);
-        // it takes the store lock itself, so it runs here, outside `blocking`.
-        let counts = match (&svc, first && !folders.is_empty()) {
-            (Some(svc), true) => super::library::shared_counts(&app, svc, me.as_ref()),
-            _ => HashMap::new(),
-        };
-        // The Photos index, read once for every folder, album and photo on this page.
-        let by_path = svc.as_deref().map(index_of).unwrap_or_default();
-        let shows = svc.as_ref().map(|s| s.shows());
-        let read = |p: &str| shows.as_ref().is_some_and(|f| f(p));
-        let folders: Vec<Value> = if first {
-            folders
-                .into_iter()
-                .map(|f| {
-                    let (count, cover) = if read(&f.path) {
-                        let inside = format!("{}/", f.path);
-                        let n: u64 = counts.iter().filter(|(k, _)| **k == f.path || k.starts_with(&inside)).map(|(_, n)| n).sum();
-                        let rows = rows_from(&by_path, f.seen);
-                        (json!(n), cover(&rows))
-                    } else {
-                        (Value::Null, Value::Null)
-                    };
-                    let name = f.path.rsplit('/').next().unwrap_or_default().to_string();
-                    json!({"folder": f.path, "name": name, "owner": f.owner, "owner_name": f.owner_name, "role": f.role.name(), "count": count, "cover": cover})
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let albums: Vec<Value> = albums
-            .into_iter()
-            .map(|(mut card, vis)| {
-                let rows = rows_from(&by_path, vis);
-                card["count"] = json!(rows.len());
-                card["cover"] = cover(&rows);
-                card
-            })
-            .collect();
-        let total = singles.len();
-        let page: Vec<Single> = singles.into_iter().skip(after).take(limit).collect();
-        let next = (after + page.len() < total).then(|| (after + page.len()).to_string());
-        // Index rows only for what is already read; nothing is indexed for this page.
-        let seen: Vec<Seen> = page.iter().map(|s| (s.id.clone(), s.path.clone(), false)).collect();
-        let rows: HashMap<String, Value> = rows_from(&by_path, seen)
-            .into_iter()
-            .map(|(id, r, _)| {
-                let v = super::routes::photo_json(&r, &id, false);
-                (id, v)
-            })
-            .collect();
-        let photos: Vec<Value> = page
-            .into_iter()
-            .map(|s| {
-                let r = rows.get(&s.id);
-                let field = |k: &str| r.map_or(Value::Null, |v| v[k].clone());
-                let name = s.path.rsplit('/').next().unwrap_or_default().to_string();
-                json!({"id": s.id, "name": name, "owner": s.owner, "owner_name": s.owner_name, "role": s.role.name(), "type": s.media,
-                    "w": field("width"), "h": field("height"), "v": field("v")})
-            })
-            .collect();
-        json!({"folders": folders, "albums": albums, "photos": photos, "next": next})
-    })
-    .await;
+    let out = crate::lockstat::spawn_blocking(move || build(&app, g, after, limit, |svc, paths| index_for(svc, paths))).await;
     match out {
         Ok(v) => send_json(&v, 200),
         Err(_) => error(500, "server error"),
     }
+}
+
+/// What the access snapshot says is shared with me, before the Photos index is read.
+#[derive(Default)]
+pub(super) struct Gathered {
+    folders: Vec<Folder>,
+    albums: Vec<(Value, Vec<Seen>)>,
+    singles: Vec<Single>,
+    me: Option<auth::User>,
+}
+
+pub(super) fn gather(a: &crate::App, me: Option<auth::User>, after: usize) -> Gathered {
+    let Some(me) = me.as_ref().filter(|_| a.auth) else { return Gathered::default() };
+    super::give_mount_ids(&a.store);
+    let acc = sharing::Access::new(&a.store, a.auth, Some(me));
+    let names: HashMap<String, String> = auth::users(&a.store).into_iter().map(|u| (u.username, u.name)).collect();
+    let name_of = |u: &str| names.get(u).cloned().unwrap_or_else(|| u.to_string());
+    let (roots, files) = acc.shared_roots();
+    let mut dirs = HashMap::new();
+    // Folder cards come on the first page only: later pages skip reading every folder's pictures.
+    let roots = if after == 0 { roots } else { Vec::new() };
+    let mut folders: Vec<Folder> = roots
+        .into_iter()
+        .map(|path| {
+            let owner = store::space_of(&path).to_string();
+            let inside = format!("{path}/");
+            let seen =
+                acc.file_paths.iter().filter(|(_, p)| p.starts_with(&inside)).filter_map(|(id, _)| seen_in(a, &acc, id, &mut dirs)).collect();
+            Folder { owner_name: name_of(&owner), role: acc.given_folder_role(&path), since: acc.given_since(true, &path), owner, seen, path }
+        })
+        .filter(|f| f.role >= sharing::Role::View)
+        .collect();
+    by_since(&mut folders, |f| (f.since, f.path.clone()));
+    let mut singles: Vec<Single> = files
+        .into_iter()
+        .filter_map(|id| {
+            let path = acc.file_paths.get(&id)?.clone();
+            let (media, _) = media_of(&path)?;
+            let role = acc.given_file_role(&id);
+            if role < sharing::Role::View || a.store.safe_file(&path).is_none() {
+                return None;
+            }
+            let owner = store::space_of(&path).to_string();
+            Some(Single { owner_name: name_of(&owner), since: acc.given_since(false, &id), owner, role, media, path, id })
+        })
+        .collect();
+    by_since(&mut singles, |s| (s.since, s.id.clone()));
+    let albums = if after == 0 { super::shared_albums::shared_with_me(a, &Some(me.clone())) } else { Vec::new() };
+    Gathered { folders, albums, singles, me: Some(me.clone()) }
+}
+
+/// Reads the index rows `pick` gives for the paths a page needs and builds the answer. `pick` is
+/// [`index_for`] (card 341, P2-24: a page reads only its own paths); the tests pass the old
+/// whole-library read as the reference.
+pub(super) fn build(
+    app: &crate::App,
+    g: Gathered,
+    after: usize,
+    limit: usize,
+    pick: impl Fn(&super::Photos, Vec<&str>) -> HashMap<String, super::index::Row>,
+) -> Value {
+    let Gathered { folders, albums, singles, me } = g;
+    let svc = service(&app.store);
+    let first = after == 0;
+    // How many pictures each shared folder holds, as the side menu counts them (card 292);
+    // it takes the store lock itself, so it runs here, outside `blocking`.
+    let counts = match (&svc, first && !folders.is_empty()) {
+        (Some(svc), true) => super::library::shared_counts(app, svc, me.as_ref()),
+        _ => HashMap::new(),
+    };
+    let total = singles.len();
+    let page: Vec<Single> = singles.into_iter().skip(after).take(limit).collect();
+    let next = (after + page.len() < total).then(|| (after + page.len()).to_string());
+    // The index rows this answer shows, and no others: the page's pictures, and (first page only)
+    // the pictures inside each folder and album card, for its cover and count.
+    let by_path = svc
+        .as_deref()
+        .map(|svc| {
+            let mut need: Vec<&str> = page.iter().map(|s| s.path.as_str()).collect();
+            if first {
+                need.extend(folders.iter().flat_map(|f| f.seen.iter()).map(|(_, p, _)| p.as_str()));
+                need.extend(albums.iter().flat_map(|(_, v)| v.iter()).map(|(_, p, _)| p.as_str()));
+            }
+            pick(svc, need)
+        })
+        .unwrap_or_default();
+    let shows = svc.as_ref().map(|s| s.shows());
+    let read = |p: &str| shows.as_ref().is_some_and(|f| f(p));
+    let folders: Vec<Value> = if first {
+        folders
+            .into_iter()
+            .map(|f| {
+                let (count, cover) = if read(&f.path) {
+                    let inside = format!("{}/", f.path);
+                    let n: u64 = counts.iter().filter(|(k, _)| **k == f.path || k.starts_with(&inside)).map(|(_, n)| n).sum();
+                    let rows = rows_from(&by_path, f.seen);
+                    (json!(n), cover(&rows))
+                } else {
+                    (Value::Null, Value::Null)
+                };
+                let name = f.path.rsplit('/').next().unwrap_or_default().to_string();
+                json!({"folder": f.path, "name": name, "owner": f.owner, "owner_name": f.owner_name, "role": f.role.name(), "count": count, "cover": cover})
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let albums: Vec<Value> = albums
+        .into_iter()
+        .map(|(mut card, vis)| {
+            let rows = rows_from(&by_path, vis);
+            card["count"] = json!(rows.len());
+            card["cover"] = cover(&rows);
+            card
+        })
+        .collect();
+    // Index rows only for what is already read; nothing is indexed for this page.
+    let seen: Vec<Seen> = page.iter().map(|s| (s.id.clone(), s.path.clone(), false)).collect();
+    let rows: HashMap<String, Value> = rows_from(&by_path, seen)
+        .into_iter()
+        .map(|(id, r, _)| {
+            let v = super::routes::photo_json(&r, &id, false);
+            (id, v)
+        })
+        .collect();
+    let photos: Vec<Value> = page
+        .into_iter()
+        .map(|s| {
+            let r = rows.get(&s.id);
+            let field = |k: &str| r.map_or(Value::Null, |v| v[k].clone());
+            let name = s.path.rsplit('/').next().unwrap_or_default().to_string();
+            json!({"id": s.id, "name": name, "owner": s.owner, "owner_name": s.owner_name, "role": s.role.name(), "type": s.media,
+                "w": field("width"), "h": field("height"), "v": field("v")})
+        })
+        .collect();
+    json!({"folders": folders, "albums": albums, "photos": photos, "next": next})
 }

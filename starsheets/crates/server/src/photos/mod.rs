@@ -1714,6 +1714,11 @@ impl Photos {
         self.db().in_folder("", true).unwrap_or_default()
     }
 
+    /// The rows of just these paths (card 341, P2-24); a read error gives none, like [`Self::all_rows`].
+    pub fn rows_of_paths(&self, paths: &[&str]) -> Vec<index::Row> {
+        self.db().rows_of_paths(paths).unwrap_or_default()
+    }
+
     pub fn row(&self, path: &str) -> Option<index::Row> {
         self.db().get(path).ok().flatten()
     }
