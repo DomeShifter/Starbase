@@ -321,6 +321,8 @@ pub(super) enum Got {
     Months(u64, Result<Json, String>),
     Month(u64, String, Option<Json>),
     MonthCounts(Json),
+    /// Select all in months: the ids of every picture (listing number, reply).
+    SelectIds(u64, String, Option<Json>),
     /// How many pictures the subfolders of an empty folder hold.
     Below(String, usize),
     Switched,
@@ -959,12 +961,13 @@ impl PhotoMode {
             return;
         }
         if self.months.on {
-            self.months =
-                months::Months { select_all_when_listed: self.months.select_all_when_listed, version: self.months.version + 1, ..Default::default() };
+            self.months = months::Months { version: self.months.version + 1, ..Default::default() };
         }
         let order = if self.newest_first { "&desc=1" } else { "" };
+        // Card 312 P3.4: the Favourites tab asks the server for the pictures I starred, not the whole library.
+        let fav = if self.alb.tab == albums::Tab::Favourites { "&fav=1" } else { "" };
         let url = if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
-            format!("api/photos?all=1&sort=taken{order}")
+            format!("api/photos?all=1&sort=taken{order}{fav}")
         } else {
             format!("api/photos?folder={}&sort=taken{order}{}", enc(folder), if self.sub { "&sub=1" } else { "" })
         };
@@ -975,7 +978,7 @@ impl PhotoMode {
             store.call(
                 ctx,
                 Method::Get,
-                "api/photos?all=1&sort=taken",
+                "api/photos?counts=1",
                 None,
                 Box::new(move |a| {
                     if let Ok((200, b)) = a {
@@ -1083,15 +1086,20 @@ impl PhotoMode {
             self.shared_counts = shared_folder_counts(v);
         }
         let pics = Self::parse_pics(v);
-        let select_all = std::mem::take(&mut self.months.select_all_when_listed);
         // The whole library (same test as `list`): the side menu's Favourites count comes from it.
         if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
             self.alb.take_library(pics.clone(), self.newest_first);
         }
         self.set_pics(pics);
-        if select_all {
-            self.select_all();
-        }
+    }
+
+    /// The side menu's numbers from `api/photos?counts=1`: folders (shared ones kept apart: All photos never
+    /// counts them) and the Favourites count.
+    fn take_counts(&mut self, v: &Json) {
+        self.shared_counts = shared_folder_counts(v);
+        let own = v["folders"].as_object().into_iter().flatten().filter(|(f, _)| !self.shared_counts.contains_key(*f));
+        self.counts = Some(own.map(|(f, n)| (f.clone(), n.as_u64().unwrap_or(0))).collect());
+        self.alb.fav_hint = v["favourites"].as_u64();
     }
 
     /// The tree switch's side (Include subfolders until changed; remembered per app).
@@ -1365,13 +1373,10 @@ impl PhotoMode {
                 }
                 Got::MonthCounts(v) => {
                     if self.months.on {
-                        // Folders shared with me are in `folders` too; kept apart as the whole list keeps them (All photos never counts them).
-                        self.shared_counts = shared_folder_counts(&v);
-                        let own = v["folders"].as_object().into_iter().flatten().filter(|(f, _)| !self.shared_counts.contains_key(*f));
-                        self.counts = Some(own.map(|(f, n)| (f.clone(), n.as_u64().unwrap_or(0))).collect());
-                        self.alb.fav_hint = v["favourites"].as_u64();
+                        self.take_counts(&v);
                     }
                 }
+                Got::SelectIds(request, q, v) => self.take_select_ids(request, q, v),
                 Got::Polled(v) => {
                     self.poll_out = false;
                     // Something moved (a picture prepared, added, removed) or the work ended: list again.
@@ -1383,12 +1388,8 @@ impl PhotoMode {
                         self.list(ctx, store, &f);
                     }
                 }
-                Got::Counted(v) => {
-                    self.counts = Some(folder_counts(&v));
-                    self.shared_counts = shared_folder_counts(&v);
-                    // Asked oldest first (`list`): also the side menu's Favourites count.
-                    self.alb.take_library(Self::parse_pics(&v), false);
-                }
+                // Card 312 P3.4: the folder numbers and the Favourites count, without the whole list.
+                Got::Counted(v) => self.take_counts(&v),
                 Got::Below(f, n) => self.take_below(&f, n),
                 Got::Switched => {
                     self.counts = None;
@@ -1448,14 +1449,15 @@ impl PhotoMode {
                 self.list(ctx, store, f);
             }
         }
-        // Card 312 P3: a search, a Type filter or Select all needs every picture: the whole list.
+        // Card 312 P3: the Type filter or a chip needs every picture (the whole list); a typed search asks its own months.
         if self.months.on
             && !self.loading
-            && !self.by_months()
+            && (!self.by_months() || self.search_settled(ctx, now))
             && let Some(f) = self.folder.clone()
         {
             self.list(ctx, store, &f);
         }
+        self.ask_select_ids(ctx, store);
         if self.viewer.is_some() {
             self.months_near_viewer(ctx, store);
         }
@@ -2281,7 +2283,7 @@ impl PhotoMode {
         let has = |id: &str, s: u32| self.tex.has(&(id.to_string(), s));
         let count_lines: Vec<String> = [self.header_count.clone(), self.bar_count.clone()].into_iter().flatten().collect();
         // Card 312 P3: the months laid out, how many are here, the pictures they hold, the last ids (the bottom of the timeline).
-        let months_state = json!({"on": self.months.on, "laid": self.months.list.len(), "here": self.months.rows.len(), "asked": self.months.asked.len(), "total": self.months.list.iter().map(|m| m.1).sum::<u64>(), "tail_ids": self.pics.iter().rev().take(50).map(|p| p.id.as_str()).collect::<Vec<_>>()});
+        let months_state = json!({"on": self.months.on, "laid": self.months.list.len(), "here": self.months.rows.len(), "asked": self.months.asked.len(), "q": self.months.q, "total": self.months.list.iter().map(|m| m.1).sum::<u64>(), "tail_ids": self.pics.iter().rev().take(50).map(|p| p.id.as_str()).collect::<Vec<_>>()});
         let mut s = json!({
             "on": self.on,
             "bgMenuOpen": self.bg_open,

@@ -226,6 +226,57 @@ impl Pic {
 /// Pictures made and tagged at a time while a list is built: the parsed rows never all exist at once.
 const BATCH: usize = 1000;
 
+/// Card 312 P3.4: what a request narrows the kept list to (Favourites, a typed search), applied over the
+/// same visible, stacked rows as the unfiltered list: nothing it keeps was not already in `all=1`.
+#[derive(Clone, Default)]
+pub(super) struct Filter {
+    /// Only the pictures this person starred.
+    pub fav: bool,
+    /// The search box's words (the app's rule, `starbase_design::photo_search`); empty = no search.
+    pub q: String,
+}
+
+impl Filter {
+    pub(super) fn none(&self) -> bool {
+        !self.fav && self.q.trim().is_empty()
+    }
+
+    /// Whether row `p` passes (the app's `Shell::rank`, text part: date, then own words, then AI tags).
+    fn keeps(&self, p: &Pic) -> bool {
+        use starbase_design::photo_search as ps;
+        if self.fav && !p.starred {
+            return false;
+        }
+        if self.q.trim().is_empty() {
+            return true;
+        }
+        if let Some(d) = ps::parse_date(&self.q) {
+            return ps::year_month(p.taken.as_deref(), p.modified).is_some_and(|ym| d.holds(ym));
+        }
+        let v = p.value();
+        let words = |k: &Value| -> Vec<String> { k.as_array().into_iter().flatten().filter_map(|w| w.as_str().map(str::to_string)).collect() };
+        let taken = p.taken.as_deref().unwrap_or("");
+        // The day as the grid words it ("12 October 2025"); a picture without a camera date has no day here.
+        let day = match (taken.get(0..4), taken.get(5..7), taken.get(8..10)) {
+            (Some(y), Some(m), Some(d)) => m
+                .parse::<usize>()
+                .ok()
+                .filter(|m| (1..=12).contains(m))
+                .map_or(String::new(), |m| format!("{} {} {y}", d.parse::<u32>().unwrap_or(0), ps::MONTHS[m - 1])),
+            _ => String::new(),
+        };
+        let own = format!(
+            "{} {} {} {taken} {day} {}",
+            p.name,
+            v["gps"]["place"].as_str().unwrap_or(""),
+            v["camera"].as_str().unwrap_or(""),
+            words(&v["labels"]).join(" ")
+        )
+        .to_lowercase();
+        ps::rank(&own, &words(&v["ai"]), &self.q).is_some()
+    }
+}
+
 /// Card 312 P3.2: month counts and the (stamp, zone) they were counted for.
 type KeptCounts = (String, i64, Vec<(String, u64)>);
 
@@ -680,21 +731,14 @@ impl MonthIx {
 
 /// One month's rows as JSON text, from the month buckets (made first if missing or out of date):
 /// the same text [`rows_json`] writes with a month filter.
-fn month_json(e: &mut Entry, sort: &str, desc: bool, month: &str, tz: i64) -> (String, usize) {
-    let key = (gen_of(e), tz, sort.to_string(), desc);
-    if !e.months.as_ref().is_some_and(|m| m.key == key) {
-        e.months = None;
-        let ix = MonthIx::make(e, key);
-        e.measure();
-        e.bytes += ix.bytes();
-        e.months = Some(ix);
-    }
+fn month_json(e: &mut Entry, sort: &str, desc: bool, month: &str, tz: i64, filt: &Filter) -> (String, usize) {
+    make_month_ix(e, sort, desc, tz);
     let Some(ix) = e.months.as_ref() else { return ("[]".into(), 0) };
     let rows = ix.rows.get(month).map_or(&[][..], Vec::as_slice);
     let mut out = String::from("[");
     let mut n = 0;
     for (rowid, raws) in rows {
-        let Some(p) = e.pics.get(rowid) else { continue };
+        let Some(p) = e.pics.get(rowid).filter(|p| filt.keeps(p)) else { continue };
         if n > 0 {
             out.push(',');
         }
@@ -712,6 +756,32 @@ fn month_json(e: &mut Entry, sort: &str, desc: bool, month: &str, tz: i64) -> (S
     }
     out.push(']');
     (out, n)
+}
+
+/// The month buckets for (stamp, zone, order), made first if missing or out of date.
+fn make_month_ix(e: &mut Entry, sort: &str, desc: bool, tz: i64) {
+    let key = (gen_of(e), tz, sort.to_string(), desc);
+    if !e.months.as_ref().is_some_and(|m| m.key == key) {
+        e.months = None;
+        let ix = MonthIx::make(e, key);
+        e.measure();
+        e.bytes += ix.bytes();
+        e.months = Some(ix);
+    }
+}
+
+/// Card 312 P3.4: the month counts of the rows that pass `filt` (months with none are left out), newest first, "" last.
+fn month_counts_filtered(e: &mut Entry, tz: i64, filt: &Filter) -> Vec<(String, u64)> {
+    make_month_ix(e, "taken", false, tz);
+    let Some(ix) = e.months.as_ref() else { return Vec::new() };
+    let mut out: Vec<(String, u64)> = ix
+        .rows
+        .iter()
+        .map(|(m, rows)| (m.clone(), rows.iter().filter(|(id, _)| e.pics.get(id).is_some_and(|p| filt.keeps(p))).count() as u64))
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    out.sort_by(|a, b| a.0.is_empty().cmp(&b.0.is_empty()).then_with(|| b.0.cmp(&a.0)));
+    out
 }
 
 /// The month counts, kept per (stamp, zone).
@@ -817,17 +887,19 @@ pub(super) fn answer(
     svc: &Arc<Photos>,
     me: Option<&auth::User>,
     stars: HashSet<String>,
-    sort: &str,
-    desc: bool,
+    (sort, desc): (&str, bool),
     since: Option<&str>,
+    filt: &Filter,
 ) -> (Reply, Timing, bool) {
     let ((stamp, changes, text), t, hit) = with_current(a, svc, me, stars, |e| {
         let stamp = gen_of(e);
+        // A narrowed list is always sent whole (the app's `since` follows the unfiltered list).
+        let since = since.filter(|_| filt.none());
         let asked = since.and_then(parse_gen).filter(|(b, p, n)| *b == e.boot && *p == e.perm && *n <= e.n && *n >= e.built_at);
         if let Some(c) = asked.and_then(|(_, _, n)| diff(svc, e, n)) {
             return (stamp, Some(c), None);
         }
-        (stamp, None, Some(full_json(e, sort, desc)))
+        (stamp, None, Some(if filt.none() { full_json(e, sort, desc) } else { rows_json(e, sort, desc, |p| filt.keeps(p)) }))
     });
     if let Some((changed, removed)) = changes {
         return (Reply::Changes { stamp, changed, removed }, t, hit);
@@ -839,8 +911,27 @@ pub(super) fn answer(
 }
 
 /// Card 312 P3 `api/photos?all=1&months=1&tz=`: the stamp and the rows per timeline month.
-pub(super) fn months(a: &App, svc: &Arc<Photos>, me: Option<&auth::User>, stars: HashSet<String>, tz: i64) -> (String, Vec<(String, u64)>) {
-    with_current(a, svc, me, stars, |e| (gen_of(e), month_counts_kept(e, tz))).0
+pub(super) fn months(
+    a: &App,
+    svc: &Arc<Photos>,
+    me: Option<&auth::User>,
+    stars: HashSet<String>,
+    tz: i64,
+    filt: &Filter,
+) -> (String, Vec<(String, u64)>) {
+    with_current(a, svc, me, stars, |e| (gen_of(e), if filt.none() { month_counts_kept(e, tz) } else { month_counts_filtered(e, tz, filt) })).0
+}
+
+/// Card 312 P3.4 `api/photos?all=1&ids=1&tz=&fav=&q=`: the ids of every row that passes (Select all), in list order, with the stamp.
+pub(super) fn row_ids(a: &App, svc: &Arc<Photos>, me: Option<&auth::User>, stars: HashSet<String>, filt: &Filter) -> (String, Vec<String>) {
+    with_current(a, svc, me, stars, |e| {
+        let all = sorted(e, "taken", true);
+        let pics: Vec<&Pic> = all.iter().map(|(_, p)| *p).collect();
+        let (_, hidden) = stack_ix(&pics);
+        let ids = pics.iter().enumerate().filter(|(i, p)| !hidden.contains(i) && filt.keeps(p)).map(|(_, p)| p.id.to_string()).collect();
+        (gen_of(e), ids)
+    })
+    .0
 }
 
 /// Card 312 P3 `api/photos?all=1&month=YYYY-MM&tz=`: the stamp and one month's rows ("" = No date), as JSON text.
@@ -850,9 +941,10 @@ pub(super) fn month_rows(
     me: Option<&auth::User>,
     stars: HashSet<String>,
     q: (&str, bool, &str, i64),
+    filt: &Filter,
 ) -> (String, Box<serde_json::value::RawValue>, usize) {
     let (sort, desc, month, tz) = q;
-    let (stamp, (text, n)) = with_current(a, svc, me, stars, |e| (gen_of(e), month_json(e, sort, desc, month, tz))).0;
+    let (stamp, (text, n)) = with_current(a, svc, me, stars, |e| (gen_of(e), month_json(e, sort, desc, month, tz, filt))).0;
     let raw =
         serde_json::value::RawValue::from_string(text).unwrap_or_else(|_| serde_json::value::RawValue::from_string("[]".into()).expect("[] is JSON"));
     (stamp, raw, n)
@@ -1120,3 +1212,6 @@ mod text_tests {
         assert!(e.bytes < 4 * 1000, "kept text is small: {}", e.bytes);
     }
 }
+#[cfg(test)]
+#[path = "search_size_tests.rs"]
+mod search_size_tests;
