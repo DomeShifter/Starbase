@@ -111,6 +111,141 @@ pub fn rank_group(v: &mut [&Row], me: &str) -> Vec<String> {
     (0..v.len()).map(|i| if i == 0 { exact_reason(&ranks[0], ranks.get(1)) } else { "Same file".into() }).collect()
 }
 
+/// Card 319 S9 (rule 15): where `owner`'s Exact copies answers are remembered (one list page:
+/// `offset` + `hidden_offset`), apart from the Look-alikes answers so loading one list never
+/// turns the other's stamps stale. `owner` is `lookalike_keep::owner` (library + person).
+pub fn exact_owner(owner: &str, offset: usize, hidden_offset: usize) -> String {
+    format!("{owner}\nexact\n{offset}\n{hidden_offset}")
+}
+
+/// One copy of an Exact group as [`exact_v3`] reads it (all from the server's own index).
+pub(super) struct ExactCol<'r> {
+    pub row: &'r Row,
+    pub id: String,
+    /// Mine (my own space) and I may bin it.
+    pub can_bin: bool,
+    pub theirs: bool,
+}
+
+/// Card 319 S9 (rule 15): an Exact group as ONE version, each copy its own column (best first,
+/// `cols` in [`rank_group`] order). Defaults are the shared rules 3, 4 (11 Dec: a lesser copy
+/// with details the best lacks is binned and they move), 6 and 8 (`best_copy::v3_answer`, the
+/// same code Look-alikes uses); a copy with a Starbase edit shows a different picture, so it is
+/// its own version (rule 2) and kept. Returns each copy's `v3` part and the group's snapshot.
+pub(super) fn exact_v3(store: &crate::store::Store, key: &str, cols: &[ExactCol]) -> (Vec<Value>, super::lookalike_keep::GroupSnap) {
+    use super::best_copy as bc;
+    use super::lookalike_keep::{ColSnap, FileSnap, GroupSnap};
+    use starbase_design::lookalike_rule as rule;
+    use starbase_design::lookalike_versions::Pair;
+    let of = |r: &Row| rule::Details {
+        date: r.meta.taken.is_some(),
+        place: r.meta.lat.is_some() && r.meta.lon.is_some(),
+        camera: r.meta.make.is_some() || r.meta.model.is_some(),
+    };
+    let mut ins = Vec::with_capacity(cols.len());
+    let mut recv = Vec::with_capacity(cols.len());
+    for (k, c) in cols.iter().enumerate() {
+        let r = c.row;
+        // The receiver is the copy itself: mine, binnable (may edit) and its folder takes a write.
+        let writable = c.can_bin && super::edits::receivable(store, &r.path);
+        let hard = if c.theirs {
+            Some(rule::Hard::NotMine)
+        } else if !c.can_bin {
+            Some(rule::Hard::Shared)
+        } else if r.state != super::index::State::Ready {
+            Some(rule::Hard::Reading)
+        } else if sidecar_hold(store, &r.path) == Some(UNCHECKED) {
+            Some(rule::Hard::Unchecked)
+        } else {
+            None
+        };
+        recv.push(writable.then(|| c.id.clone()));
+        ins.push(bc::V3In {
+            key: r.path.clone(),
+            pos: k,
+            moment: false,
+            alone: r.edits.is_some(),
+            hard,
+            details: of(r),
+            mine: writable,
+            has: if writable { of(r) } else { rule::Details::default() },
+            moment_photo: false,
+        });
+    }
+    // Every copy has the same bytes: the identical tier. Edges from the first copy I can act on
+    // and from the first Hard copy reach every version best `versions` can pick (no N^2 list).
+    let mut anchors: Vec<usize> = Vec::new();
+    for hard in [false, true] {
+        if let Some(k) = ins.iter().position(|c| c.hard.is_some() == hard && !c.alone) {
+            anchors.push(k);
+        }
+    }
+    let mut edges = Vec::new();
+    for &a in &anchors {
+        for k in (0..ins.len()).filter(|&k| k != a) {
+            if !edges.iter().any(|&(x, y, _)| (x, y) == (a.min(k), a.max(k))) {
+                edges.push((a.min(k), a.max(k), Pair::Identical));
+            }
+        }
+    }
+    let v3 = bc::v3_answer(&ins, &edges);
+    let (mut out, mut snap_cols, mut files) = (Vec::new(), Vec::new(), Vec::new());
+    for (k, c) in cols.iter().enumerate() {
+        let o = v3.out[k];
+        let hard = match o.why {
+            rule::Why::Hard(h) => Some(bc::hard_id(h)),
+            _ => None,
+        };
+        let moves_to = o.moves_to.map(|t| cols[t].id.clone());
+        let arriving: Vec<(&'static str, String)> = v3.arriving[k].iter().map(|a| (a.field.id(), cols[a.from].id.clone())).collect();
+        let (has, gives) = (v3.cols[k].has, ins[k].details);
+        out.push(json!({
+            "version": o.version, "version_best": cols[o.best].id, "default": o.bucket.as_str(),
+            "default_reason": bc::why_id(o.why), "hard": hard, "moves_to": moves_to, "mine": ins[k].mine,
+            "arriving": arriving.iter().map(|(f, from)| json!({"field": f, "from": from})).collect::<Vec<_>>(),
+            "has": {"date": has.date, "place": has.place, "camera": has.camera},
+            "gives": {"date": gives.date, "place": gives.place, "camera": gives.camera},
+            "receiver": recv[k], "moment": false,
+        }));
+        snap_cols.push(ColSnap {
+            id: c.id.clone(),
+            files: vec![c.id.clone()],
+            version: o.version,
+            version_best: cols[o.best].id.clone(),
+            default: o.bucket.as_str(),
+            reason: bc::why_id(o.why),
+            hard,
+            moves_to,
+            arriving,
+            has,
+            gives,
+            receiver: recv[k].clone(),
+            moment: false,
+        });
+        let r = c.row;
+        files.push(FileSnap {
+            id: c.id.clone(),
+            path: r.path.clone(),
+            size: r.size,
+            mtime_ns: r.mtime_ns,
+            side: super::lookalike_keep::read_side(store, &r.path)
+                .map(|d| super::lookalike_keep::side_print(r.edits.is_some(), d.as_ref().map(|d| d.bytes.as_slice()))),
+            bucket: o.bucket.as_str(),
+            moment: false,
+            check: None,
+            why: None,
+        });
+    }
+    let mut versions: Vec<String> = Vec::new();
+    for o in &v3.out {
+        if !versions.contains(&cols[o.best].id) {
+            versions.push(cols[o.best].id.clone());
+        }
+    }
+    let best = cols.first().map(|c| c.id.clone()).unwrap_or_default();
+    (out, GroupSnap { key: key.to_string(), best, versions, files, v3: snap_cols, marks: Vec::new() })
+}
+
 /// Which Keep-all a mark belongs to: Exact copies (`x:<group key>`) or Look-alikes (card 319
 /// S5c, rule 10: `r:<group key>`). Both live in the "Not duplicates" store, one row per file id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -446,6 +581,45 @@ fn prove(a: &App, me: Option<&auth::User>, id: &str) -> Result<Proven, String> {
     }
 }
 
+/// Card 319 S9: the byte proof on a v3 Exact copies Keep (as Clear many's). The kept side is the
+/// first copy of mine that stays, proven now (an index row up to date with the disk) with the
+/// group's own content hash; each copy to bin goes only when it is proven with that same hash,
+/// else it stays (`skipped`). No kept copy proven: 409, nothing binned.
+pub(super) fn prove_exact(
+    a: &App,
+    me: Option<&auth::User>,
+    g: &super::lookalike_keep::GroupSnap,
+    bin: &mut Vec<super::lookalike_keep::FileSnap>,
+    skipped: &mut Vec<Value>,
+) -> Result<(), Response<Body>> {
+    let who = me.map(|u| u.username.clone()).unwrap_or_default();
+    let gone: HashSet<String> = bin.iter().map(|f| f.id.clone()).collect();
+    let (mut kept, mut why) = (None, "none of your copies stays".to_string());
+    for f in g.files.iter().filter(|f| !gone.contains(&f.id) && theirs(&who, &f.path).is_none()) {
+        match prove(a, me, &f.id) {
+            Ok(p) if super::routes::tag(&p.hash) == g.key => {
+                kept = Some(p);
+                break;
+            }
+            Ok(_) => why = "it is not the same file any more".into(),
+            Err(w) => why = w,
+        }
+    }
+    let Some(kept) = kept else {
+        return Err(send_json(&refused_group(format!("The copy to keep was left as it was: {why}. Nothing was binned."), skipped), 409));
+    };
+    bin.retain(|f| {
+        let why = match prove(a, me, &f.id) {
+            Ok(p) if p.hash == kept.hash => return true,
+            Ok(_) => "not the same file as the kept copy".to_string(),
+            Err(w) => w,
+        };
+        skipped.push(json!({"id": f.id, "why": why}));
+        false
+    });
+    Ok(())
+}
+
 /// Clear many, one group: the kept copy must be proven; each other copy is binned only when it is
 /// proven byte-identical to it (same hash), is not the kept file under a second name (same
 /// dev+inode), is mine (not another person's) and is not starred or in an album. Copies that fail are left and reported.
@@ -503,7 +677,29 @@ fn many(a: &App, me: Option<&auth::User>, groups: &[Value], undo: bool) -> (Valu
     let (mut done, mut refused, mut saved) = (Vec::new(), Vec::new(), Vec::new());
     let protect = Protect::load(a, me);
     for g in groups {
+        // Card 319 S9 (rule 15): a v3 group (`exact{key, stamp}` + `bin` + `chosen`; Undo by
+        // `keep_id`) gets the same Keep as one group, rule 7 per group; a refused group bins
+        // nothing and the others still go.
+        if !undo && g["bin"].is_array() && g["exact"].is_object() {
+            match super::keep_merge::keep_v3(a, me, g) {
+                Ok(reply) => done.push(json!({"key": g["exact"]["key"], "reply": reply})),
+                Err(r) => {
+                    let status = r.status().as_u16();
+                    refused.push(json!({"key": g["exact"]["key"], "status": status, "error": refusal(r)}));
+                }
+            }
+            continue;
+        }
         let Some(keep) = g["keep"].as_str() else {
+            // Card 319 S9: Undo of a v3 group (no `keep`): its `binned` and the Keep's `keep_id`
+            // (None when nothing moved), as the single Undo takes them.
+            if undo && g["binned"].is_array() {
+                match super::keep_merge::undo_v3(a, me, g) {
+                    Ok(reply) => done.push(json!({"keep_id": g["keep_id"], "reply": reply})),
+                    Err(r) => refused.push(json!({"keep_id": g["keep_id"], "error": refusal(r)})),
+                }
+                continue;
+            }
             refused.push(json!({"keep": null, "error": "Say which copy to keep."}));
             continue;
         };

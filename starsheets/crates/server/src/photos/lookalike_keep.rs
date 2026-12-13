@@ -254,7 +254,9 @@ pub struct V3Ok {
 /// or none of the caller's own files would stay (rule 7). Each ticked file goes only as
 /// `may_bin_v3` says; another person's file always stays (rule 6).
 pub fn verify_v3(user: &str, v: &Value, e: &V3Env) -> Result<V3Ok, Response<Body>> {
-    let l = &v["lookalike"];
+    // Card 319 S9: an Exact copies Keep names its group as `exact` (the caller picks `user`, the
+    // answers of that list page).
+    let l = if v["exact"].is_object() { &v["exact"] } else { &v["lookalike"] };
     let (Some(key), Some(st)) = (l["key"].as_str(), l["stamp"].as_str()) else { return Err(changed()) };
     let Some(g) = find(user, st).filter(|g| g.key == key && stamp(user, g) == st) else { return Err(changed()) };
     if current(user, key).as_deref() != Some(st) {
