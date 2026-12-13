@@ -497,7 +497,7 @@ mod tests {
     /// Card 353 C: with no match both arrows are greyed and do nothing; with a match they step.
     #[test]
     fn the_find_bar_arrows_are_disabled_with_no_matches() {
-        use egui_kittest::kittest::Queryable;
+        use egui_kittest::kittest::{NodeT, Queryable};
         let mut h = bar("zzz", 0);
         assert!(h.get_by_label("Previous match").accesskit_node().is_disabled() && h.get_by_label("Next match").accesskit_node().is_disabled());
         assert!(h.query_by_label("0 of 0").is_some());
