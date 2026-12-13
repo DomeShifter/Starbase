@@ -14,6 +14,8 @@ use crate::photos::lookalike_route::{dismiss, dismissed};
 use crate::photos::tag_worker::{After, todo, todo_next};
 use crate::photos::tags::TAGS_VERSION;
 
+type Allow = Box<dyn Fn(&str) -> bool>;
+
 const MODEL: &str = "siglip2-light";
 
 struct Lcg(u64);
@@ -147,7 +149,7 @@ fn library(ix: &Index, n: usize, seed: u64) {
 
 #[test]
 fn todo_cursor_gives_the_old_batches_for_each_user_and_batch_size() {
-    let allows: [(&str, Box<dyn Fn(&str) -> bool>); 4] = [
+    let allows: [(&str, Allow); 4] = [
         ("all", Box::new(|_| true)),
         ("ada", Box::new(|p| p.starts_with("ada/"))),
         ("bob", Box::new(|p| p.starts_with("bob/"))),
