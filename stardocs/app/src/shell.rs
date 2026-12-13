@@ -1550,6 +1550,8 @@ impl Shell {
             app.set_menu_look(Some(MENU_LOOK));
             // Menu Paste by the Paste standard (pasting.rs, crate starbase-clipboard).
             app.set_menu_paste(Some(crate::pasting::menu_paste));
+            // The Find pane's "n of N" and arrows are the row Sheets' find bar draws (card 353 C).
+            app.set_find_stepper(Some(crate::find_row::find_row));
             // Word count as Google Docs counts it: no footnotes or text boxes (card #238, James 2026-12-04).
             // The Word count window's tick box can still turn them on for this visit.
             app.session.prefs.count_notes = false;
