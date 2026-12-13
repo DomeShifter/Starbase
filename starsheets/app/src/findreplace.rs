@@ -124,7 +124,7 @@ impl FindReplace {
             .anchor(egui::Align2::RIGHT_TOP, vec2(-24.0, 136.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                house::card_frame().show(ui, |ui| {
+                let card = house::card_frame().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let r = ui
                             .allocate_ui(vec2(200.0, house::FIELD_HEIGHT), |ui| {
@@ -178,6 +178,12 @@ impl FindReplace {
                         }
                     });
                 });
+                // A click on the arrows or the count is not a click away from the box: the keyboard
+                // stays in it, so Enter and Shift+Enter keep stepping (card 353 D; in Docs the page
+                // got the keyboard and the next Enter replaced the match).
+                if ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| card.response.rect.contains(p))) {
+                    self.bar_focus = true;
+                }
             });
         if let Some(step) = go {
             let all = self.bar_matches(app);
