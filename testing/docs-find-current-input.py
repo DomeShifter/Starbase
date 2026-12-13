@@ -97,6 +97,37 @@ def run(base, testn, pages):
                 s.shot(f"{tag}-row-clicked")
                 click_find("row", 0); y = py()
                 res["row-click-back"] = f().get("current") == 0 and y is not None and y > -300
+                # step time at about 25.7k matches ("the" is 3 of every 12 words of the seed text): each Enter must reach its match
+                s.key("ctrl+a", settle=0.3)
+                for ch in "the":
+                    press_key(ch); time.sleep(0.12)
+                ok = wait(lambda st: st.get("query") == "the" and st.get("live") and st.get("count", 0) >= 20000, secs=40)
+                time.sleep(2.0)
+                st = f(); c0 = st.get("current")
+                print(f"  [{tag}] 'the': count {st.get('count')} current {c0}", flush=True)
+                res["many-matches-found"] = ok and c0 is not None
+                steps = []
+                prev = c0
+                for k in range(10):
+                    t0 = time.time(); press_key("Enter")
+                    reached = False
+                    while time.time() - t0 < 5.0:
+                        cur = f().get("current")
+                        if cur == (prev + 1) % st["count"]:
+                            reached = True; break
+                        time.sleep(0.005)
+                    steps.append(round((time.time() - t0) * 1000) if reached else None)
+                    prev = cur if reached else prev
+                    time.sleep(0.3)
+                print(f"  [{tag}] STEP-MS at {st.get('count')} matches (Enter to current changed, polled): {steps}", flush=True)
+                res["every-enter-reached-its-match"] = all(x is not None for x in steps)
+                done = sorted(x for x in steps if x is not None)
+                res["step-median-under-100ms"] = bool(done) and done[len(done) // 2] <= 100
+                res["step-max-under-300ms"] = bool(done) and done[-1] <= 300
+                s.key("ctrl+a", settle=0.3)
+                for ch in "qqq":
+                    press_key(ch); time.sleep(0.1)
+                time.sleep(1.0)
                 # smoke: click into the page, type, wheel-scroll
                 rs = s.snapshot("shell.pageRects") or []
                 r = rs[0] if rs else None
