@@ -1390,7 +1390,7 @@ impl Shell {
             "painted": app.canvas.find_painted,
             "searches": app.session.find.searches,
         });
-        json!({
+        let mut state = json!({
             "title": link.map(Link::name),
             "saved": saved,
             "notice": link.and_then(Link::notice),
@@ -1427,7 +1427,6 @@ impl Shell {
                 "width": self.comments_side.1,
                 "pushed": self.comments_side.2,
             },
-            "find": find,
             "pageCols": app.canvas.cols,
             "canvasRect": app.canvas.canvas_rect.map(|r| [r.min.x, r.min.y, r.width(), r.height()]),
             "pageRects": app.canvas.page_rects.iter().map(|r| [r.min.x, r.min.y, r.width(), r.height()]).collect::<Vec<_>>(),
@@ -1463,7 +1462,9 @@ impl Shell {
                 "error": self.history.error,
                 "previewing": link.is_some_and(Link::previewing),
             },
-        })
+        });
+        state["find"] = find;
+        state
     }
 
     /// Draws the title row, menus and toolbar above the page. Call before `WordApp::ui`.
