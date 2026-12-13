@@ -496,12 +496,28 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     groups.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     hidden.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let (wasted, total): (u64, usize) = (groups.iter().map(|g| g.0).sum(), groups.len());
+    let h_off = q.get("hidden_offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    // Card 319 S9 (rule 15): each group's v3 answer and stamp, remembered per list page.
+    let snaps = std::cell::RefCell::new(HashMap::new());
+    let snap_owner = super::dups_keep::exact_owner(&super::lookalike_keep::owner(&app.store.root, &me_name), offset, h_off);
     let json_of = |(w, h, v, why): G| {
+        let cols: Vec<super::dups_keep::ExactCol> = v
+            .iter()
+            .map(|r| {
+                let theirs = super::dups_keep::theirs(&me_name, &r.path).is_some();
+                let id = lib.ids[&r.path].clone();
+                super::dups_keep::ExactCol { row: r, can_bin: lib.bin.contains(&id) && !theirs, id, theirs }
+            })
+            .collect();
+        let (v3, snap) = super::dups_keep::exact_v3(&app.store, tag(&h), &cols);
+        let stamp = super::lookalike_keep::stamp(&snap_owner, &snap);
+        snaps.borrow_mut().insert(stamp.clone(), snap);
         let photos: Vec<Value> = v
             .into_iter()
             .zip(why)
+            .zip(v3)
             .enumerate()
-            .map(|(i, (r, why))| {
+            .map(|(i, ((r, why), v3))| {
                 let id = &lib.ids[&r.path];
                 let can_bin = lib.bin.contains(id);
                 let mut j = photo_json(r, id, can_bin);
@@ -527,16 +543,17 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 j["ticked"] = json!(i > 0 && can_bin && mine && j["why_not"].is_null());
                 // Width and height for the tile's size line (card 302: the same tile as Look-alikes).
                 j["pixels"] = json!([r.meta.width, r.meta.height]);
+                j["v3"] = v3;
                 j
             })
             .collect();
-        json!({ "key": tag(&h), "wasted": w, "photos": photos })
+        json!({ "key": tag(&h), "wasted": w, "photos": photos, "stamp": stamp })
     };
     let page: Vec<Value> = groups.into_iter().skip(offset).take(PAGE).map(json_of).collect();
     // The groups kept on purpose page like the list (`hidden_offset`), with their own total.
     let hidden_total = hidden.len();
-    let h_off = q.get("hidden_offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
     let hidden: Vec<Value> = hidden.into_iter().skip(h_off).take(PAGE).map(json_of).collect();
+    super::lookalike_keep::remember(&snap_owner, snaps.take());
     send_json(
         &json!({ "enabled": enabled, "wasted": wasted, "total": total, "offset": offset, "groups": page, "hidden": hidden,
             "hidden_total": hidden_total, "hidden_offset": h_off }),
