@@ -117,7 +117,7 @@ impl Store for Lib {
         } else {
             serde_json::json!({"folders": {"ada": all.len()}, "favourites": 0, "total": all.len(), "gen": g, "waiting": 0, "shared_folders": {}})
         };
-        if self.hold.get() && url.contains("&month=") {
+        if self.hold.get() && (url.contains("&month=") || url.contains("&ids=1")) {
             self.held.borrow_mut().push((done, serde_json::to_vec(&body).unwrap()));
             return;
         }
@@ -148,6 +148,8 @@ struct Rig {
     lib: Rc<Lib>,
     pm: PhotoMode,
     t: f64,
+    /// Input events (keys) the next frame gets.
+    events: Vec<egui::Event>,
 }
 
 impl Rig {
@@ -159,7 +161,7 @@ impl Rig {
     fn with(lib: Lib) -> Rig {
         let lib = Rc::new(lib);
         let pm = PhotoMode { on: true, newest_first: true, ..Default::default() };
-        Rig { ctx: egui::Context::default(), store: Backend(lib.clone()), lib, pm, t: 10.0 }
+        Rig { ctx: egui::Context::default(), store: Backend(lib.clone()), lib, pm, t: 10.0, events: Vec::new() }
     }
 
     fn frame(&mut self) {
@@ -167,6 +169,7 @@ impl Rig {
         let input = egui::RawInput {
             time: Some(self.t),
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
+            events: std::mem::take(&mut self.events),
             ..Default::default()
         };
         let (pm, store) = (&mut self.pm, &self.store);
@@ -658,4 +661,119 @@ fn kittest_months_typing_asks_once_after_the_pause() {
     let counts: Vec<String> = r.lib.urls.borrow().iter().filter(|u| u.contains("months=1")).cloned().collect();
     assert_eq!(counts.len(), 1, "{counts:?}");
     assert!(counts[0].ends_with("&q=p2022"), "{counts:?}");
+}
+
+/// REVIEW PROBE (r1012 e1): month rows of an older search that arrive after a newer search never show.
+#[test]
+fn kittest_r1012_stale_search_months_never_show() {
+    let mut r = Rig::new();
+    r.frames(8);
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    r.lib.hold.set(true);
+    r.pm.shell_query(&ctx, &store, "p2022");
+    r.frames(40);
+    let old: Vec<_> = r.lib.held.borrow_mut().drain(..).collect();
+    assert!(!old.is_empty(), "old search asked months");
+    r.pm.shell_query(&ctx, &store, "p20220");
+    r.frames(40);
+    r.lib.hold.set(false);
+    let new: Vec<_> = r.lib.held.borrow_mut().drain(..).collect();
+    assert!(!new.is_empty(), "new search asked months");
+    for (d, b) in new {
+        d(Ok((200, b)));
+    }
+    r.frames(4);
+    for (d, b) in old {
+        d(Ok((200, b)));
+    }
+    r.frames(20);
+    let ids = r.ids();
+    assert!(
+        !ids.is_empty() && ids.iter().all(|i| i.starts_with("p20220")),
+        "stale rows shown: {:?}",
+        ids.iter().filter(|i| !i.starts_with("p20220")).take(5).collect::<Vec<_>>()
+    );
+    assert!(r.pm.months.list.iter().all(|m| m.0.starts_with("2022-0")), "{:?}", r.pm.months.list);
+}
+
+/// REVIEW PROBE (r1012 e2): Select all ids of an older search, arriving after a newer search, select nothing.
+#[test]
+fn kittest_r1012_stale_select_ids_dropped() {
+    let mut r = Rig::new();
+    r.frames(8);
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    r.pm.shell_query(&ctx, &store, "p2022");
+    r.frames(40);
+    r.lib.hold.set(true);
+    r.pm.select_all();
+    r.frames(4);
+    let held: Vec<_> = r.lib.held.borrow_mut().drain(..).collect();
+    assert_eq!(held.len(), 1, "ids asked once");
+    r.lib.hold.set(false);
+    r.pm.shell_query(&ctx, &store, "p2023");
+    r.frames(40);
+    for (d, b) in held {
+        d(Ok((200, b)));
+    }
+    r.frames(6);
+    let sel = &r.pm.alb.selected;
+    assert!(sel.iter().all(|i| i.starts_with("p2023")), "stale ids selected: {}", sel.len());
+}
+
+/// REVIEW PROBE (r1012 f): Ctrl+A inside the typing pause selects the OLD search's (here: the whole library's) ids.
+#[test]
+fn kittest_r1012_select_all_inside_typing_pause() {
+    let mut r = Rig::new();
+    r.frames(8);
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    r.pm.shell_query(&ctx, &store, "p2022");
+    r.frames(1);
+    r.pm.select_all();
+    r.frames(2);
+    let during = r.pm.alb.selected.len();
+    let bulk = r.pm.selection().len();
+    r.frames(40);
+    let after = r.pm.alb.selected.len();
+    println!("R1012F during_pause={during} bulk_ids={bulk} after_pause={after} months_total={}", r.pm.months.list.iter().map(|m| m.1).sum::<u64>());
+    assert!(during <= 360, "inside the pause Select all holds {during} ids (bulk action would get {bulk}), search finds 360");
+    assert_eq!(after, 360, "after the pause");
+}
+
+/// r1012 (card 312 P3.4 round 2): typing, then Ctrl+A within the 250 ms pause selects the NEW search's pictures:
+/// the ids are asked with the words in the box, the selection is never wider than what the search finds
+/// (frame by frame, so no bulk action in the pause gets the old words' pictures), and it ends equal to them.
+#[test]
+fn kittest_months_ctrl_a_inside_typing_pause_selects_the_new_search() {
+    let mut r = Rig::new();
+    r.frames(8);
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    // An earlier Select all under other words: it must not leak into the new search either.
+    r.pm.shell_query(&ctx, &store, "p2023");
+    r.frames(40);
+    r.pm.select_all();
+    r.frames(6);
+    assert_eq!(r.pm.alb.selected.len(), 360, "p2023 found 12 months of 30");
+    r.lib.urls.borrow_mut().clear();
+    r.pm.shell_query(&ctx, &store, "p2022");
+    r.frames(2); // ~32 ms: well inside the pause
+    r.events.push(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+    let mut widest = 0;
+    for _ in 0..40 {
+        r.frame();
+        let sel = r.pm.selection();
+        assert!(
+            sel.iter().all(|i| i.starts_with("p2022")),
+            "a picture outside the search is selected: {:?}",
+            sel.iter().find(|i| !i.starts_with("p2022"))
+        );
+        widest = widest.max(sel.len());
+    }
+    let asked: Vec<String> = r.lib.urls.borrow().iter().filter(|u| u.contains("&ids=1")).cloned().collect();
+    assert!(!asked.is_empty() && asked.iter().all(|u| u.ends_with("&q=p2022")), "ids asked with the old words: {asked:?}");
+    let want: std::collections::BTreeSet<String> = r.lib.found("&q=p2022").into_iter().map(|p| p.0).collect();
+    let got: std::collections::BTreeSet<String> = r.pm.alb.selected.iter().cloned().collect();
+    assert_eq!(want.len(), 360);
+    assert!(widest <= 360, "the selection grew to {widest}");
+    assert_eq!(got, want, "Select all = the new search's pictures");
+    assert_eq!(r.pm.selection().len(), 360, "the bulk actions get exactly them");
 }

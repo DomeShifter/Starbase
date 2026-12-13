@@ -159,3 +159,87 @@ async fn search_favourites_and_select_all_equal_the_old_way_and_never_leak() {
     service(&app.store).unwrap().stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// REVIEW PROBE (r1012 a): a viewer of Ann's Trip (bob, "Can view") and the server owner (ada) search, star and
+/// Select all: Ann's Locked picture never shows in any filtered answer; bob never gets Ann's pictures at all.
+#[tokio::test]
+async fn r1012_viewer_and_owner_never_get_locked_or_private_by_search() {
+    use crate::sharing;
+    let (app, root) = app_with_pictures("r1012-viewer").await;
+    let s = &app.store;
+    let full = settled(&app, "ann", 4).await;
+    let pic = |name: &str| full.json["photos"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["id"].as_str().unwrap().to_string();
+    let (dec, early) = (pic("dec.jpg"), pic("early.jpg"));
+    let anns: Vec<String> = ids(&full);
+    let trip = s.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Trip").unwrap().0;
+    sharing::set(
+        s,
+        sharing::Item::Folder(&trip),
+        &sharing::Share { people: vec![("bob".into(), sharing::Role::View)], link: sharing::Role::None, ..Default::default() },
+    )
+    .unwrap();
+    // Bob may view Trip: he stars two of Ann's pictures (one about to be Locked).
+    for id in [&dec, &early] {
+        let g = send(&app, "POST", &format!("/api/files/{id}/star"), Some("bob"), &[], r#"{"on":true}"#).await;
+        assert_eq!(g.status, 200, "bob stars a picture he can view: {}", g.json);
+    }
+    for id in [&dec, &early] {
+        assert_eq!(send(&app, "POST", &format!("/api/files/{id}/star"), Some("ada"), &[], r#"{"on":true}"#).await.status, 200);
+    }
+    let g = send(&app, "POST", "/api/photos/locked/add", Some("ann"), &[], &json!({"files": [dec]}).to_string()).await;
+    assert_eq!(g.status, 200, "lock: {}", g.json);
+    s.synced_index().unwrap();
+    let mut checked = 0;
+    for who in ["bob", "ada"] {
+        let _ = read_all(&app, "bob").await;
+        let plain: BTreeSet<String> = ids(&get(&app, "/api/photos?all=1&sort=taken&desc=1", Some(who), &[]).await).into_iter().collect();
+        for (fav, q) in
+            [(false, ""), (true, ""), (false, "jpg"), (false, "dec"), (false, "december 2023"), (false, "2023"), (true, "jpg"), (false, "trip")]
+        {
+            let (a, b, c, _) = new_way(&app, who, fav, q).await;
+            for set in [&a, &b, &c] {
+                assert!(!set.contains(&dec), "{who} fav={fav} q={q:?}: the Locked picture shows: {set:?}");
+                assert!(set.is_subset(&plain), "{who} fav={fav} q={q:?}: more than the plain list: {set:?} vs {plain:?}");
+                if who == "bob" {
+                    assert!(!set.iter().any(|i| anns.contains(i)), "bob fav={fav} q={q:?}: Ann's picture in bob's library: {set:?}");
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 48, "{checked}");
+    service(&app.store).unwrap().stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// REVIEW PROBE (r1012 c): a search's months and each month's rows keep the plain timeline's order.
+#[tokio::test]
+async fn r1012_search_keeps_timeline_order() {
+    let (app, root) = app_with_pictures("r1012-order").await;
+    settled(&app, "ann", 4).await;
+    super::months_tests::put(&app.store, "ann/Trip/other.jpg", &jpeg(&halves(47, 20)), 1_710_072_000 + 86_400);
+    super::months_tests::put(&app.store, "ann/Trip/spare.jpg", &jpeg(&halves(48, 20)), 1_702_641_600 + 86_400);
+    app.store.synced_index().unwrap();
+    settled(&app, "ann", 6).await;
+    let plain = get(&app, "/api/photos?all=1&months=1&tz=0", Some("ann"), &[]).await;
+    let pm: Vec<String> = plain.json["months"].as_array().unwrap().iter().map(|m| m["m"].as_str().unwrap().to_string()).collect();
+    let mut compared = 0;
+    for q in ["jpg", "e", "r", "2024", "p2"] {
+        let f = get(&app, &format!("/api/photos?all=1&months=1&tz=0&q={}", enc(q)), Some("ann"), &[]).await;
+        let fm: Vec<String> = f.json["months"].as_array().unwrap().iter().map(|m| m["m"].as_str().unwrap().to_string()).collect();
+        let want: Vec<String> = pm.iter().filter(|m| fm.contains(m)).cloned().collect();
+        assert_eq!(fm, want, "q={q}: month order");
+        for m in &fm {
+            for desc in ["&desc=1", ""] {
+                let a = ids(&get(&app, &format!("/api/photos?all=1&month={m}&tz=0&sort=taken{desc}"), Some("ann"), &[]).await);
+                let b = ids(&get(&app, &format!("/api/photos?all=1&month={m}&tz=0&sort=taken{desc}&q={}", enc(q)), Some("ann"), &[]).await);
+                let want: Vec<String> = a.iter().filter(|i| b.contains(i)).cloned().collect();
+                assert_eq!(b, want, "q={q} month {m}{desc}: row order");
+                compared += b.len();
+            }
+        }
+    }
+    assert!(compared >= 10, "{compared}");
+    service(&app.store).unwrap().stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

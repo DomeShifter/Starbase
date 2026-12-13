@@ -5,6 +5,8 @@ Real input (typing in the search box, Ctrl+A, the Favourites tab), Chromium then
 its own six pictures (two of them starred), then reads the browser's own network log:
   1. typing the run's name in the search box asks `all=1&months=1&...&q=` and the six pictures show;
   2. Ctrl+A selects all six (ids from the server, `all=1&ids=1`);
+  2b. (r1012) typing again and pressing Ctrl+A on the grid inside the 250 ms pause: the selection is never
+      wider than the six (sampled for 5 s) and ends at the six;
   3. the Favourites tab asks `all=1&...&fav=1` and shows the starred pictures (at least the run's two);
   4. a request for the whole list (`photos?all=1&sort=` without fav) is never made while doing 1-3.
 A read error = INVALID, never a pass.
@@ -92,6 +94,39 @@ def run(browser):
             wrong.append(f"{browser}: Select all selected {sel}, not the six")
         if not any("ids=1" in u for u in seen):
             wrong.append(f"{browser}: Select all did not ask for ids")
+        # 2b. (r1012) Ctrl+A straight after typing, inside the 250 ms pause: the grid gets the keys by a click
+        # (no Escape). Select all must take the NEW words' pictures and never, in any sample, be wider.
+        vw = s.pg.viewport_size or {"width": 1280, "height": 800}
+        blank = (int(vw["width"] * 0.6), int(vw["height"] - 60))
+        s.scroll_to("photo-search"); s.click_text("photo-search")
+        s.key("Control+a"); s.key("BackSpace", settle=0.3)
+        if not s.wait_for(lambda: (s.snapshot("home.photos.months") or {}).get("q") == "", secs=30, every=0.2):
+            raise U.SetupError("the search never cleared before the fast Ctrl+A case")
+        s.pg.mouse.click(*blank); s.key("Escape", settle=0.8)
+        if (s.snapshot("home.photos.library") or {}).get("selected"):
+            raise U.SetupError("a selection was left before the fast Ctrl+A case")
+        s.scroll_to("photo-search"); s.click_text("photo-search")
+        s.pg.keyboard.type(tag, delay=5)
+        t_key = time.monotonic()
+        s.pg.mouse.click(*blank)
+        s.pg.keyboard.press("Control+a")
+        gap = time.monotonic() - t_key
+        if gap > 0.25:
+            raise U.SetupError(f"Ctrl+A came {gap:.3f} s after the last key, not inside the 250 ms pause")
+        samples = []
+        t = time.time()
+        while time.time() - t < 5:
+            samples.append((s.snapshot("home.photos.library") or {}).get("selected") or 0)
+            time.sleep(0.05)
+        m = s.snapshot("home.photos.months") or {}
+        s.shot(f"c312p34-{browser}-fast-ctrl-a")
+        print(f"MEASURE {browser} fast_ctrl_a gap={gap:.3f}s samples={len(samples)} widest={max(samples)} final={samples[-1]} months_total={m.get('total')} q={m.get('q')}", flush=True)
+        if len(samples) < 5:
+            raise U.SetupError("too few selection samples")
+        if max(samples) > 6:
+            wrong.append(f"{browser}: Ctrl+A in the typing pause selected {max(samples)} at some point, wider than the search's six")
+        if samples[-1] != 6 or m.get("total") != 6:
+            wrong.append(f"{browser}: Ctrl+A in the typing pause ended with {samples[-1]} selected (months total {m.get('total')}), not the six")
         # 3. Favourites (the search is cleared first)
         s.scroll_to("photo-search"); s.click_text("photo-search")
         s.key("Control+a")
