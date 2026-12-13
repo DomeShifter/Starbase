@@ -406,7 +406,10 @@ impl PhotoMode {
     /// The ids arrived: select them (not pictures this client took out meanwhile). A reply for other words
     /// than both the months' and the box's (the user typed meanwhile) is thrown away.
     pub(super) fn take_select_ids(&mut self, request: u64, q: String, v: Option<Json>) {
-        self.months.ids_asked = None;
+        // Nobody is waiting (cleared meanwhile, or another search took over): the reply is thrown away.
+        if self.months.ids_asked.take() != Some(request) {
+            return;
+        }
         if request != self.list_request || !self.months.on || q != self.months.q || q != self.months_q() {
             return;
         }

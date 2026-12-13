@@ -290,6 +290,14 @@ impl PhotoMode {
     pub(super) fn clear_selection(&mut self) {
         self.alb.selected.clear();
         self.pick.anchor = None;
+        self.cancel_select_all();
+    }
+
+    /// r1012 r2: clearing the selection cancels a Select all that is still waiting (typing pause, months not
+    /// here yet) and drops the ids reply that is on its way.
+    pub(super) fn cancel_select_all(&mut self) {
+        self.months.ids_wanted = false;
+        self.months.ids_asked = None;
     }
 
     /// The selected pictures in grid order.

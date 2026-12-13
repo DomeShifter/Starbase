@@ -247,6 +247,7 @@ impl PhotoMode {
         self.alb.selected.retain(|id| ids.contains(id.as_str()) || (by_months && !gone.contains(id)));
         if let Some(id) = self.reveal.take_if(|id| ids.contains(id.as_str())) {
             self.alb.selected = std::iter::once(id).collect();
+            self.cancel_select_all();
         }
         if let Some(vw) = &mut self.viewer {
             vw.fit_list(self.pics.len());

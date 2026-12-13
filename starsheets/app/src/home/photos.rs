@@ -2065,7 +2065,8 @@ impl PhotoMode {
         // does not hold the keys: Ctrl+Z after "Move to the Bin" was lost to it (card 181 row 12).
         let free = self.viewer.is_none() && !self.alb.share.is_open() && self.pick.dialog.is_none() && self.pick.picker.is_none() && !typing(&ctx);
         self.keys_free = free;
-        if free && !self.alb.selected.is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        let pending = self.months.ids_wanted || self.months.ids_asked.is_some();
+        if free && (!self.alb.selected.is_empty() || pending) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.clear_selection();
         }
         if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
