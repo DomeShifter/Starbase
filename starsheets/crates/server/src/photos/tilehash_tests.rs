@@ -73,7 +73,10 @@ async fn the_server_stores_and_sends_a_hash_after_a_preview_is_made() {
     for (name, ratio) in [("wide.jpg", 2.0f32), ("tall.jpg", 0.5)] {
         let p = row_named(&r, name);
         let th = B64.decode(p["th"].as_str().unwrap()).unwrap();
-        assert!((20..=30).contains(&th.len()), "{name}: about 25 bytes, got {}", th.len());
+        // A ThumbHash's length follows from its shape (no alpha: 5 header bytes + 4 bits per
+        // colour term): 2:1 or 1:2 keeps a 7x4 brightness grid, 18 + 5 + 5 terms = 14 bytes, so
+        // 19 in all (a square one is 24).
+        assert_eq!(th.len(), 19, "{name}: a 2:1 or 1:2 ThumbHash is 19 bytes");
         let got = thumbhash::thumb_hash_to_approximate_aspect_ratio(&th).unwrap();
         assert!((got / ratio - 1.0).abs() < 0.2, "{name}: shape {got} vs {ratio}");
         let (w, h, rgba) = thumbhash::thumb_hash_to_rgba(&th).unwrap();
