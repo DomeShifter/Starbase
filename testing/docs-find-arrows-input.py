@@ -91,7 +91,7 @@ def sheets(br, base, theme, res):
         s.click_text("findbar:next"); time.sleep(0.8)
         s.shot(f"{tag}-sheets-found")
         res[f"{tag}-sheets-down-moved-to-a-match"] = s.snapshot("active") in ("A1", "A3")
-        s.key("ctrl+a", settle=0.3)
+        s.click_text("findbar:text"); s.key("ctrl+a", settle=0.3)  # the arrow click took the focus: back into the bar's box
         for ch in "qqq":
             press_key(ch); time.sleep(0.12)
         time.sleep(1.0)
