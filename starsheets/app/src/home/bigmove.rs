@@ -317,8 +317,37 @@ mod tests {
         }
     }
 
+    /// A store that never answers. `Home::default()` reads the real disk on a thread of its own and
+    /// asks for a repaint when that finishes, at a random frame, so `run` could outlast its 4
+    /// steps on a loaded box. The tests feed the server's answers in by hand (`server_says`).
+    struct Silent;
+
+    impl crate::store::Store for Silent {
+        fn call(&self, _: &egui::Context, _: Method, _: &str, _: Option<Vec<u8>>, _: crate::store::Done) {}
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_files(&self, _: crate::store::GotFile) {}
+        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_setting(&self, _: &str, _: &str) {}
+    }
+
     fn drive_with(jobs: Vec<BigJob>) -> egui_kittest::Harness<'static, Home> {
-        let mut home = Home { view: Some(View::Mine("ada".into())), big_checked: true, big: jobs, ..Default::default() };
+        let mut home = Home {
+            store: crate::store::Backend(std::rc::Rc::new(Silent)),
+            view: Some(View::Mine("ada".into())),
+            big_checked: true,
+            big: jobs,
+            ..Default::default()
+        };
         home.vo.size = 0;
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
