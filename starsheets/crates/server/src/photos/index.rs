@@ -617,6 +617,20 @@ impl Index {
         Ok(out)
     }
 
+    /// Card 341 (P2-24): the full rows (any state) of these paths, in a few queries (the path
+    /// index finds each one; the rest of the library is never read).
+    pub fn rows_of_paths(&self, paths: &[&str]) -> rusqlite::Result<Vec<Row>> {
+        let mut out = Vec::new();
+        for chunk in paths.chunks(200) {
+            let marks = vec!["?"; chunk.len()].join(",");
+            let mut s = self.conn.prepare(&format!("SELECT {COLUMNS} FROM photos WHERE path IN ({marks})"))?;
+            for r in s.query_map(rusqlite::params_from_iter(chunk.iter()), row)? {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
     /// The pictures in `folder` ("" = the top), and in every folder inside it with `deep`.
     pub fn in_folder(&self, folder: &str, deep: bool) -> rusqlite::Result<Vec<Row>> {
         if !deep {
