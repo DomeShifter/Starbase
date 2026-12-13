@@ -118,7 +118,7 @@ fn library(ix: &Index, n: usize, seed: u64) {
     let mut r = Lcg(seed);
     ix.conn().execute_batch("BEGIN").unwrap();
     for i in 0..n {
-        let user = if r.next() % 2 == 0 { "ada" } else { "bob" };
+        let user = if r.next().is_multiple_of(2) { "ada" } else { "bob" };
         let name = match r.next() % 4 {
             0 => format!("{user}/IMG_{i}.JPG"),
             1 => format!("{user}/img_{i}.jpg"),
@@ -126,7 +126,7 @@ fn library(ix: &Index, n: usize, seed: u64) {
         };
         let key = format!("{:x}", r.next() % (n as u64 / 2 + 1));
         // Keys that differ only in case are different pictures.
-        let key = if r.next() % 5 == 0 { key.to_uppercase() + "k" } else { key + "k" };
+        let key = if r.next().is_multiple_of(5) { key.to_uppercase() + "k" } else { key + "k" };
         let taken = match r.next() % 6 {
             0 => None,
             1 => Some("2024-01-01T00:00:00".to_string()),
@@ -138,7 +138,7 @@ fn library(ix: &Index, n: usize, seed: u64) {
             2 => add(ix, &name, None, None, taken.as_deref()),
             _ => add(ix, &name, Some(&key), None, taken.as_deref()),
         }
-        if r.next() % 10 == 0 {
+        if r.next().is_multiple_of(10) {
             mark_done(ix, &key);
         }
     }
@@ -283,9 +283,9 @@ fn dismiss_in_one_transaction_leaves_the_old_marks_and_counts() {
     let mut r = Lcg(21);
     let (a, b) = (open(), open());
     // Keys that differ only in case, pairs in both orders, repeats, same key twice.
-    let keys: Vec<String> = (0..30)
+    let keys: Vec<String> = (0..30u32)
         .map(|i| {
-            if i % 3 == 0 {
+            if i.is_multiple_of(3) {
                 format!("Ab{i}")
             } else if i % 3 == 1 {
                 format!("ab{i}")
@@ -294,8 +294,8 @@ fn dismiss_in_one_transaction_leaves_the_old_marks_and_counts() {
             }
         })
         .collect();
-    for round in 0..6 {
-        let user = if round % 2 == 0 { "ada" } else { "Ada" };
+    for round in 0..6u32 {
+        let user = if round.is_multiple_of(2) { "ada" } else { "Ada" };
         let on = round < 4;
         let pairs: Vec<(String, String)> =
             (0..80).map(|_| (keys[(r.next() % 30) as usize].clone(), keys[(r.next() % 30) as usize].clone())).collect();

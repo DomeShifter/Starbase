@@ -24,8 +24,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use rusqlite::params;
-
 use super::Photos;
 use super::index::Index;
 use super::ml::{self, Purpose};
