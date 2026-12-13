@@ -105,7 +105,7 @@ async fn world() -> World {
     {
         let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::remove_file(app.store.full("ada/Removed1.jpg")).unwrap();
-        app.store.synced_index().unwrap();
+        // The id list is not refreshed: the page itself must leave out a file that is gone.
     }
     crate::listcache::changed();
     World { app, hidden }
