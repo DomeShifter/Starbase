@@ -125,19 +125,46 @@ fn arrive_details(d: &Details) -> starbase_design::lookalike_rule::Details {
 
 /// A file's people names and rating as the marks reader stored them (None: unknown).
 fn marks_of(a: &App, path: &str) -> Option<(Vec<String>, i32)> {
-    service(&a.store)?.with_db(|ix| {
+    let got = service(&a.store)?.with_db(|ix| {
         let thumb: String = ix.conn().query_row("SELECT COALESCE(thumb, hash) FROM photos WHERE path = ?1", [path], |r| r.get(0)).ok()?;
-        // Tri-state (card 177): no row, never read, or a DB error = unknown, never "no tags".
+        // Tri-state (card 177): never read, or a DB error = unknown, never "no tags".
         let q = "SELECT people, rating, marks_version FROM lookalike_shot WHERE thumb = ?1";
-        let (people, rating, version): (Option<String>, Option<i32>, Option<i64>) =
-            ix.conn().query_row(q, [&thumb], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
-        version?;
-        let names: Vec<String> = match people {
-            Some(p) => serde_json::from_str(&p).ok()?,
-            None => Vec::new(),
-        };
-        Some((names, rating.unwrap_or(0)))
-    })
+        match ix.conn().query_row(q, [&thumb], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i32>>(1)?, r.get::<_, Option<i64>>(2)?))) {
+            Ok(row) => Some(Some(row)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Some(None),
+            Err(_) => None,
+        }
+    })?;
+    // Card 319 S9: the reader keeps marks only for pictures in a look-alike pair; an Exact copy
+    // (one picture, no pair) has no row, so its marks are read from the file now, by the same reader.
+    let Some((people, rating, version)) = got else { return marks_now(a, path) };
+    version?;
+    let names: Vec<String> = match people {
+        Some(p) => serde_json::from_str(&p).ok()?,
+        None => Vec::new(),
+    };
+    Some((names, rating.unwrap_or(0)))
+}
+
+/// [`marks_of`] read from the picture itself (the back-fill's own reading: the header, or the
+/// whole file when the header was cut before its EXIF/XMP). None: it can't be read.
+fn marks_now(a: &App, path: &str) -> Option<(Vec<String>, i32)> {
+    use super::super::copy_marks as cm;
+    let read = |cap: u64| -> Option<Vec<u8>> {
+        let f = a.store.open_safe(path)?;
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(f, cap), &mut buf).ok()?;
+        Some(buf)
+    };
+    let mut buf = read(cm::HEADER_CAP)?;
+    if buf.len() as u64 >= cm::HEADER_CAP && !cm::header_complete(&buf) {
+        buf = read(super::super::MAX_FILE)?;
+    }
+    if buf.is_empty() {
+        return None;
+    }
+    let m = cm::copy_marks(&buf);
+    Some((m.people.unwrap_or_default(), m.rating.unwrap_or(0)))
 }
 
 /// A copy's names (its file's and those Keep moved onto it) and its rating (sidecar first).

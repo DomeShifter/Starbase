@@ -690,14 +690,16 @@ fn many(a: &App, me: Option<&auth::User>, groups: &[Value], undo: bool) -> (Valu
             }
             continue;
         }
-        if undo && g["keep_id"].is_string() {
-            match super::keep_merge::undo_v3(a, me, g) {
-                Ok(reply) => done.push(json!({"keep_id": g["keep_id"], "reply": reply})),
-                Err(r) => refused.push(json!({"keep_id": g["keep_id"], "error": refusal(r)})),
-            }
-            continue;
-        }
         let Some(keep) = g["keep"].as_str() else {
+            // Card 319 S9: Undo of a v3 group (no `keep`): its `binned` and the Keep's `keep_id`
+            // (None when nothing moved), as the single Undo takes them.
+            if undo && g["binned"].is_array() {
+                match super::keep_merge::undo_v3(a, me, g) {
+                    Ok(reply) => done.push(json!({"keep_id": g["keep_id"], "reply": reply})),
+                    Err(r) => refused.push(json!({"keep_id": g["keep_id"], "error": refusal(r)})),
+                }
+                continue;
+            }
             refused.push(json!({"keep": null, "error": "Say which copy to keep."}));
             continue;
         };

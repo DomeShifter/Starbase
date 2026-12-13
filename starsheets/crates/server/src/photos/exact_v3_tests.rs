@@ -6,19 +6,12 @@
 
 use super::http::{get, send};
 use super::lookalike_keep_moves_tests::{EXIF, binned, ids_of, prop, set_side};
-use super::lookalike_v3_tests::{meta, settle_marks};
+use super::lookalike_v3_tests::{app_with_bytes, meta};
 use super::*;
 use crate::Shared;
 use serde_json::{Value, json};
 
 const KEEP: &str = "/api/photos/duplicates/keep";
-
-/// The files indexed and their marks (people, rating) read: Keep refuses while they are unknown.
-async fn app_with_bytes(what: &str, users: &[&str], files: &[(&str, Vec<u8>)], at: Option<std::time::SystemTime>) -> (Shared, ()) {
-    let (app, _) = super::lookalike_v3_tests::app_with_bytes(what, users, files, at).await;
-    settle_marks(&app);
-    (app, ())
-}
 
 /// The Exact copies group holding file `id`, as `user` sees it (first list page).
 async fn exact(app: &Shared, user: &str, id: &str) -> Value {
@@ -86,7 +79,15 @@ async fn s9_exact_group_is_one_version_and_its_moves_undo() {
     assert_eq!(prop(&app, "ada/A/p.jpg", EXIF, "DateTimeOriginal").as_deref(), Some("2024-05-01T10:00:00"), "the date moved");
 
     // Undo (RS): the same files and ids; only what this Keep added is taken out.
-    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ada"), &[], &json!({"keep_id": r.json["keep_id"]}).to_string()).await;
+    let u = send(
+        &app,
+        "POST",
+        "/api/photos/duplicates/undo",
+        Some("ada"),
+        &[],
+        &json!({"keep_id": r.json["keep_id"], "binned": r.json["binned"]}).to_string(),
+    )
+    .await;
     assert_eq!(u.status, 200, "{}", u.json);
     assert_eq!(ids_of(&app), ids, "Undo gives the same files and ids");
     assert!(!starred(&app, "ada").contains(&format!("f:{}", id("A"))), "our star taken out");
@@ -132,7 +133,7 @@ async fn s9_keep_many_refuses_only_the_group_binning_every_copy() {
     assert_eq!(done.len(), 1, "{}", r.json);
     assert_eq!(binned(&done[0]["reply"]), vec![oq.clone()], "{}", r.json);
     assert_eq!(ids_of(&app).len(), 3, "the other group was done");
-    let undo = json!({"groups": [{"keep_id": done[0]["reply"]["keep_id"]}]});
+    let undo = json!({"groups": [{"keep_id": done[0]["reply"]["keep_id"], "binned": done[0]["reply"]["binned"]}]});
     let u = send(&app, "POST", "/api/photos/duplicates/undomany", Some("ada"), &[], &undo.to_string()).await;
     assert_eq!(u.status, 200, "{}", u.json);
     assert!(u.json["refused"].as_array().is_some_and(Vec::is_empty), "{}", u.json);

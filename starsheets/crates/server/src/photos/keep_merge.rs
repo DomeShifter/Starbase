@@ -615,7 +615,8 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
         // Card 319 v3 S5a: Undo of a v3 Keep (no `keep`; the server's own record by `keep_id`).
         // Decided from the one `keep` read above, so the body-id census stays honest
         // (`drives_sweep_tests::every_body_id_read_is_counted`); undo reads ids only from its record, via look().
-        if what == "undo" && v["keep_id"].is_string() {
+        // Card 319 S9: also with no `keep_id` (a Keep that moved nothing): its `binned` come back.
+        if what == "undo" && (v["keep_id"].is_string() || v["binned"].is_array()) {
             let done = blocking(app, move |a| moves::undo(a, me.as_ref(), &v)).await.unwrap_or_else(|| Err(error(500, "server error")));
             return done.map_or_else(|r| r, |(reply, _)| send_json(&reply, 200));
         }
