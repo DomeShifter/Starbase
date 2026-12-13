@@ -231,3 +231,48 @@ fn kittest_index337_idle_frames_build_no_order() {
     let (fo, fi) = h.state().contents_now();
     assert_eq!(h.state().order().to_vec(), h.state().shown(&fo, &fi));
 }
+
+fn lazy_reply(names: &[(&str, &str)]) -> serde_json::Value {
+    let files: Vec<_> = names.iter().map(|(id, n)| json!({"id": id, "name": n, "folder": "ada/big", "owner": "ada", "role": "owner"})).collect();
+    json!({"lazy": "ada/big", "files": files, "folders": []})
+}
+
+/// Card 337 round 2: rows replaced with the SAME count (a rename inside a lazily loaded folder)
+/// must show on the next frame: only the generation tells the kept rows (and order) they changed.
+#[test]
+fn kittest_index337_same_count_lazy_rename_shows_next_frame() {
+    let mut home = Home { accounts: true, space: "ada".into(), view: Some(View::Mine("ada/big".into())), ..Default::default() };
+    home.folders.push(FolderRow { path: "ada/big".into(), role: "owner".into(), ..Default::default() });
+    home.take_lazy(lazy_reply(&[("a", "alpha.txt"), ("b", "beta.txt"), ("c", "gamma.txt")]));
+    let mut h = harness(home);
+    h.step();
+    let names = |h: &egui_kittest::Harness<'_, Home>| h.state().contents().1.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&h), ["alpha.txt", "beta.txt", "gamma.txt"]);
+    let order = h.state().order();
+    // Same count, one renamed (a live update of the folder).
+    h.state_mut().take_lazy(lazy_reply(&[("a", "alpha.txt"), ("b", "zeta-renamed.txt"), ("c", "gamma.txt")]));
+    h.step();
+    assert_eq!(names(&h), ["alpha.txt", "gamma.txt", "zeta-renamed.txt"], "the renamed file shows by its new name");
+    assert!(!Rc::ptr_eq(&order, &h.state().order()), "and the order was rebuilt");
+    assert!(h.state().file("b").is_some_and(|f| f.name == "zeta-renamed.txt"), "file() reads the new row");
+}
+
+/// Same for search hits replaced by the same number of others (a live update of the text search).
+#[test]
+fn kittest_index337_same_count_search_hits_replace_rows() {
+    let mut home = big_drive(20);
+    home.search = "zz".into();
+    let mut h = harness(home);
+    let push = |h: &egui_kittest::Harness<'_, Home>, id: &str| {
+        h.state().inbox.borrow_mut().push(Reply::Found("zz".into(), vec![(id.into(), "hit".into())]));
+    };
+    push(&h, "id3");
+    h.step();
+    h.step();
+    let ids = |h: &egui_kittest::Harness<'_, Home>| h.state().contents().1.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&h), ["id3"]);
+    push(&h, "id7");
+    h.step();
+    h.step();
+    assert_eq!(ids(&h), ["id7"], "one hit swapped for another keeps the count but shows the new row");
+}
