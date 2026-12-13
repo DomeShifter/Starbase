@@ -20,7 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -54,8 +54,49 @@ fn save(store: &Store, m: &HashMap<String, String>) -> std::io::Result<()> {
     store.save_json(&file(store), &json!({ "files": m }))
 }
 
+/// Locked file id -> its owner, kept in memory while locked.json is unchanged (card 334 R1: a
+/// public link checked every id against a fresh read and parse of the file, and every
+/// permission view built read it again). Built on [`Store::load_json_kept`], whose copy is
+/// trusted only while the file has the stamp it was read at AND this server wrote nothing to it
+/// since (every whole write moves the stamp after its rename, snap.rs): a picture moved into
+/// or out of Locked counts on the very next call, and a half-written file is never kept (the
+/// store reads the whole old file or the whole new one). The parsed map is reused only while
+/// the store hands back that very same copy, so it can never outlive the copy it came from.
+fn kept(store: &Store) -> Arc<HashMap<String, String>> {
+    type Kept = HashMap<std::path::PathBuf, (Arc<serde_json::Map<String, Value>>, Arc<HashMap<String, String>>)>;
+    static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+    let path = file(store);
+    let doc = Arc::new(store.load_json(&path));
+    if let Some((d, m)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&path)
+        && Arc::ptr_eq(d, &doc)
+    {
+        return m.clone();
+    }
+    #[cfg(test)]
+    {
+        *PARSES.lock().unwrap_or_else(|e| e.into_inner()).entry(store.root.clone()).or_insert(0) += 1;
+    }
+    let m: Arc<HashMap<String, String>> = Arc::new(
+        doc.get("files")
+            .and_then(Value::as_object)
+            .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
+            .unwrap_or_default(),
+    );
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(path, (doc, m.clone()));
+    m
+}
+
+/// Tests (card 334 R1): how many times each server folder's locked.json was parsed into a map.
+#[cfg(test)]
+static PARSES: LazyLock<Mutex<HashMap<std::path::PathBuf, u64>>> = LazyLock::new(Mutex::default);
+
+#[cfg(test)]
+pub(crate) fn parses(store: &Store) -> u64 {
+    PARSES.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root).copied().unwrap_or(0)
+}
+
 pub fn is_locked(store: &Store, id: &str) -> bool {
-    all(store).contains_key(id)
+    kept(store).contains_key(id)
 }
 
 /// Whether `user` has Locked open right now; `touch` restarts the idle time.
@@ -88,7 +129,7 @@ fn set_open(user: &str, on: bool) {
 /// The locked ids that stay out of `user`'s view: all of them, except the user's own while Locked is open.
 pub fn hidden_for(store: &Store, user: Option<&str>, with_mine: bool) -> HashSet<String> {
     let open = with_mine && user.is_some_and(|u| is_open(u, true));
-    all(store).into_iter().filter(|(_, owner)| !(open && Some(owner.as_str()) == user)).map(|(id, _)| id).collect()
+    kept(store).iter().filter(|(_, owner)| !(open && Some(owner.as_str()) == user)).map(|(id, _)| id.clone()).collect()
 }
 
 fn ids_of(b: &Value) -> Vec<String> {

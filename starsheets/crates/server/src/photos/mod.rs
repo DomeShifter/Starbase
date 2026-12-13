@@ -114,6 +114,22 @@ use index::{Index, State};
 pub const MAX_FILE: u64 = 200 * 1024 * 1024;
 /// Index changes made under one hold of its lock.
 const BATCH: usize = 500;
+
+/// [`Photos::libraries`] as kept: ((access count, mount/settings stamp), when built, the map).
+type KeptLibraries = ((u64, u64), Instant, Arc<HashMap<String, Vec<crate::mounts::Root>>>);
+/// The longest a kept [`Photos::libraries`] stands (only a hand edit of one person's settings
+/// file waits for it; every change Starbase saves counts at once).
+const LIBRARIES_KEEP: Duration = Duration::from_secs(60);
+
+/// Tests (card 334 R1): how many times each server folder's libraries were read from the settings.
+#[cfg(test)]
+static LIBRARY_READS: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn library_reads(root: &Path) -> u64 {
+    LIBRARY_READS.lock().unwrap_or_else(|e| e.into_inner()).get(root).copied().unwrap_or(0)
+}
+
 /// Longest store-lock hold (µs) while a scan applied one batch of index changes, since start (card 275/273).
 pub(crate) static LONGEST_SCAN_HOLD_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -360,6 +376,9 @@ pub struct Photos {
     /// The folders shared by name, with the sharing counter they were read at (card 292: read
     /// once per sharing change, not once per picture read).
     shared_dirs: Mutex<Option<(u64, Vec<String>)>>,
+    /// Every account's Photos library ([`Photos::libraries`]), with what it was built at (card
+    /// 334 R1: it read every account's settings once per picture the workers read).
+    libraries: Mutex<Option<KeptLibraries>>,
     /// One share change handled at a time (each reads the share as stored now).
     share_sync: Mutex<()>,
     scans: Mutex<Scans>,
@@ -657,6 +676,7 @@ impl Photos {
             cfg,
             enabled: Mutex::new(enabled),
             shared_dirs: Mutex::default(),
+            libraries: Mutex::default(),
             share_sync: Mutex::default(),
             scans: Mutex::default(),
             scans_wake: Condvar::new(),
@@ -1320,9 +1340,39 @@ impl Photos {
 
     /// Every account's Photos library now (account → its folders), plus the folders shared by
     /// name; empty without spaces.
-    fn libraries(&self) -> HashMap<String, Vec<crate::mounts::Root>> {
+    ///
+    /// Card 334 R1: kept in memory, not read again (every account's settings file and the
+    /// mount table) for each picture. The key is the same one the kept permission views use
+    /// (`sharing::Access::cached`): [`crate::sharing::access_gen`], which every saved library,
+    /// account, share and folder change moves (a removed library folder, a deleted account),
+    /// and `mounts::table_stamp` (what is mounted, and a hand edit of a settings file). The
+    /// count is read BEFORE the build and the result kept only if it has not moved since, so a
+    /// change racing the build is never kept; a copy is also never older than [`LIBRARIES_KEEP`]
+    /// (a hand edit of one person's settings moves neither).
+    fn libraries(&self) -> Arc<HashMap<String, Vec<crate::mounts::Root>>> {
         if !self.store.spaces {
-            return HashMap::new();
+            return Arc::default();
+        }
+        let key = (crate::sharing::access_gen(&self.store.root), crate::mounts::table_stamp(&self.store));
+        if let Some((k, at, kept)) = self.libraries.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            && *k == key
+            && false
+            && at.elapsed() < LIBRARIES_KEEP
+        {
+            return kept.clone();
+        }
+        let built = Arc::new(self.read_libraries());
+        if crate::sharing::access_gen(&self.store.root) == key.0 {
+            *self.libraries.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Instant::now(), built.clone()));
+        }
+        built
+    }
+
+    /// [`Self::libraries`] read from the settings now.
+    fn read_libraries(&self) -> HashMap<String, Vec<crate::mounts::Root>> {
+        #[cfg(test)]
+        {
+            *LIBRARY_READS.lock().unwrap_or_else(|e| e.into_inner()).entry(self.store.root.clone()).or_insert(0) += 1;
         }
         let mut out: HashMap<String, Vec<crate::mounts::Root>> = crate::auth::users(&self.store)
             .into_iter()

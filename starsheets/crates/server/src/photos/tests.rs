@@ -604,6 +604,7 @@ fn clone_for_test(p: &Photos) -> Photos {
         meta: p.meta.clone(),
         repaired: p.repaired,
         shared_dirs: Mutex::default(),
+        libraries: Mutex::default(),
         share_sync: Mutex::default(),
     }
 }
@@ -671,6 +672,8 @@ mod info_tests;
 mod keep_merge_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
+#[path = "locked_cache_tests.rs"]
+mod locked_cache_tests;
 #[path = "locked_tests.rs"]
 mod locked_tests;
 #[path = "lookalike_cache_tests.rs"]
