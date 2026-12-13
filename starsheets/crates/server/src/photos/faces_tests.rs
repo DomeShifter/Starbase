@@ -699,7 +699,7 @@ fn names_survive_moves_on_disk() {
     svc.enable("ann/Trip", "ann").unwrap();
     std::fs::create_dir_all(store.full("ann/Trip/Moved")).unwrap();
     super::tests::rescan(&svc);
-    super::tests::settle(&svc);
+    super::testkit::settle(&svc);
     let key = |p: &str| svc.row(p).and_then(|r| r.thumb_key().map(str::to_string));
     // (a) unedited, moved.
     let beach = key("ann/Trip/beach.jpg").unwrap();
@@ -710,7 +710,7 @@ fn names_survive_moves_on_disk() {
         write_edit(&store, &format!("ann/Trip/{n}"));
     }
     super::tests::rescan(&svc);
-    super::tests::settle(&svc);
+    super::testkit::settle(&svc);
     assert_eq!(key("ann/Trip/Moved/beach.jpg"), Some(beach.clone()), "(a) same key after the move");
     assert!(faces_of(&svc, &beach).iter().any(|f| f.person == Some(p)), "(a) the name is still there");
     let (sunset, map) = (key("ann/Trip/sunset.JPG").unwrap(), key("ann/Trip/map.png").unwrap());
@@ -725,7 +725,7 @@ fn names_survive_moves_on_disk() {
     std::fs::rename(store.full("ann/Trip/map.png.xmp"), store.full("ann/Trip/Moved/map.png.xmp")).unwrap();
     for _ in 0..3 {
         super::tests::rescan(&svc);
-        super::tests::settle(&svc);
+        super::testkit::settle(&svc);
     }
     let (sunset2, map2) = (key("ann/Trip/Moved/sunset.JPG").unwrap(), key("ann/Trip/Moved/map.png").unwrap());
     eprintln!("REPRO (b) key {sunset} -> {sunset2}; faces under old key {}, new {}", faces_of(&svc, &sunset).len(), faces_of(&svc, &sunset2).len());
@@ -745,11 +745,11 @@ fn a_changed_key_gives_each_orphan_to_one_new_face() {
     let (store, svc) = super::tests::with_pictures();
     svc.enable("ann/Trip", "ann").unwrap();
     super::tests::rescan(&svc);
-    super::tests::settle(&svc);
+    super::testkit::settle(&svc);
     let key = |p: &str| svc.row(p).and_then(|r| r.thumb_key().map(str::to_string)).unwrap();
     write_edit(&store, "ann/Trip/sunset.JPG");
     super::tests::rescan(&svc);
-    super::tests::settle(&svc);
+    super::testkit::settle(&svc);
     let old = key("ann/Trip/sunset.JPG");
     let model = svc.face_model().to_string();
     let set = vec![
@@ -773,7 +773,7 @@ fn a_changed_key_gives_each_orphan_to_one_new_face() {
     svc.with_db(|ix| faces::mark(ix, &[fs[4].id], faces::IGNORED)).unwrap();
     std::fs::remove_file(store.full("ann/Trip/sunset.JPG.xmp")).unwrap();
     super::tests::rescan(&svc);
-    super::tests::settle(&svc);
+    super::testkit::settle(&svc);
     let new = key("ann/Trip/sunset.JPG");
     assert_ne!(new, old);
     let mut again = set.clone();

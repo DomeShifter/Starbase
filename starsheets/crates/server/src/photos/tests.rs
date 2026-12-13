@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::decode::{self, LIMITS, Meta};
 use super::index::State;
+use super::testkit::settle;
 use super::*;
 
 static LAGGING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
@@ -285,14 +286,6 @@ pub(super) fn with_pictures() -> (Store, Arc<Photos>) {
     (s, svc)
 }
 
-pub(super) fn settle(svc: &Photos) {
-    let t = Instant::now();
-    while svc.queued() != (0, 0) || svc.db().counts().unwrap()[0] > 0 {
-        assert!(t.elapsed() < Duration::from_secs(60), "still working: {:?}", svc.status());
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 #[test]
 fn scanner_reconciles_an_enabled_parent_with_the_selected_library() {
     let (store, svc) = with_pictures();
@@ -318,21 +311,14 @@ fn pictures_outside_the_library_are_hidden_not_stuck_and_read_when_back() {
     library("Trip");
     svc.enable("ann", "ann").unwrap();
     rescan(&svc);
-    let idle = |svc: &Photos| {
-        let t = Instant::now();
-        while svc.queued() != (0, 0) {
-            assert!(t.elapsed() < Duration::from_secs(60), "still working: {:?}", svc.status());
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    idle(&svc);
+    settle(&svc);
     let path = "ann/Later/late.jpg";
     std::fs::create_dir_all(store.full("ann/Later")).unwrap();
     std::fs::write(store.full(path), jpeg(&halves(40, 30))).unwrap();
     let m = std::fs::metadata(store.full(path)).unwrap();
     assert!(svc.db().found(path, m.len(), mtime_ns(&m), "image/jpeg", true).unwrap());
     svc.enqueue(vec![path.to_string()], false);
-    idle(&svc);
+    settle(&svc);
     assert_eq!(svc.row(path).unwrap().state, State::Pending, "outside the library: not read");
     let st = svc.status();
     assert_eq!(st["pictures"]["pending"], 0, "{st}");

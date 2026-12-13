@@ -443,6 +443,18 @@ impl Photos {
         move |path: &str| libraries.is_empty() || Self::library_allows(path, libraries.get(crate::store::space_of(path)).map(Vec::as_slice))
     }
 
+    /// Test hook (card 342, `testkit::settle`): the tag worker has pictures it will tag (tags on,
+    /// model file present, something due). False with no model, where the worker never starts.
+    #[cfg(test)]
+    pub(super) fn tags_waiting(&self) -> bool {
+        if !self.tags_on() || !self.missing_models(Purpose::Tags).is_empty() {
+            return false;
+        }
+        let model = self.tags_model();
+        let allow = self.tags_allow();
+        self.with_db(|ix| todo(ix, model, 1, &allow)).is_ok_and(|v| !v.is_empty())
+    }
+
     /// AI tags are on, a model is picked (card 110) and its file isn't in the models folder: the
     /// owner's go-ahead to download it (the worker below, and at once on the switch, card 203).
     pub(super) fn tag_model_wanted(&self) -> bool {
