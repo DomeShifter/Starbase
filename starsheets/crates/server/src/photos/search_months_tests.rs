@@ -77,7 +77,12 @@ async fn new_way(app: &Shared, who: &str, fav: bool, q: &str) -> (BTreeSet<Strin
 #[tokio::test]
 async fn search_favourites_and_select_all_equal_the_old_way_and_never_leak() {
     let (app, root) = app_with_pictures("search-months").await;
-    let full = settled(&app, "ann", 4).await;
+    settled(&app, "ann", 4).await;
+    // A second picture in March and one in December, so a month holds hits and non-hits.
+    super::months_tests::put(&app.store, "ann/Trip/other.jpg", &jpeg(&halves(47, 20)), 1_710_072_000 + 86_400);
+    super::months_tests::put(&app.store, "ann/Trip/spare.jpg", &jpeg(&halves(48, 20)), 1_702_641_600 + 86_400);
+    app.store.synced_index().unwrap();
+    let full = settled(&app, "ann", 6).await;
     let pic = |name: &str| full.json["photos"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["id"].as_str().unwrap().to_string();
     let (early, dec, late) = (pic("early.jpg"), pic("dec.jpg"), pic("late.jpg"));
     for id in [&early, &dec] {
@@ -91,7 +96,7 @@ async fn search_favourites_and_select_all_equal_the_old_way_and_never_leak() {
     assert_eq!(g.status, 200, "lock: {}", g.json);
     std::fs::remove_file(app.store.full("ann/Trip/late.jpg")).unwrap();
     app.store.synced_index().unwrap();
-    let full = settled(&app, "ann", 2).await;
+    let full = settled(&app, "ann", 4).await;
     let kept: BTreeSet<String> = ids(&full).into_iter().collect();
     assert!(!kept.contains(&dec) && !kept.contains(&late), "the old list already leaves Locked and deleted out");
     let mut compared = 0;
@@ -106,6 +111,9 @@ async fn search_favourites_and_select_all_equal_the_old_way_and_never_leak() {
         (false, "2023"),
         (false, "p2 early"),
         (false, "zzz"),
+        (false, "other"),
+        (false, "spare"),
+        (false, "march"),
         (true, "jpg"),
     ] {
         let (a, b, c, total) = new_way(&app, "ann", fav, q).await;
@@ -128,7 +136,7 @@ async fn search_favourites_and_select_all_equal_the_old_way_and_never_leak() {
     assert!(a.contains(&bobs[0]));
     // The stacked RAW rides on its JPEG and is not a row of its own; the month counts of a search sum to its rows.
     let (m, v) = (months(&app, "ann", 0).await, get(&app, &format!("/api/photos?all=1&months=1&tz=0&q={}", enc("p2")), Some("ann"), &[]).await);
-    assert_eq!(m.0.iter().map(|x| x.1).sum::<u64>(), 2);
+    assert_eq!(m.0.iter().map(|x| x.1).sum::<u64>(), 4);
     assert_eq!(v.json["months"], json!([{"m": "2024-03", "n": 1}]), "{}", v.json);
     let cr2 = get(&app, &format!("/api/photos?all=1&ids=1&q={}", enc("cr2")), Some("ann"), &[]).await;
     assert_eq!(cr2.json["total"], 0, "a stacked RAW is no row: {}", cr2.json);

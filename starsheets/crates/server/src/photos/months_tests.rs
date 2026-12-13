@@ -20,7 +20,7 @@ const FIRST_SEC_OF_APRIL: i64 = 1_711_929_630; // 2024-04-01 00:00:30 UTC
 const MID_DEC: i64 = 1_702_641_600; // 2023-12-15 12:00 UTC
 const MID_MARCH: i64 = 1_710_072_000; // 2024-03-10 12:00 UTC
 
-fn put(s: &Store, p: &str, b: &[u8], mtime: i64) {
+pub(super) fn put(s: &Store, p: &str, b: &[u8], mtime: i64) {
     std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
     std::fs::write(s.full(p), b).unwrap();
     let t = std::time::UNIX_EPOCH + Duration::from_secs(mtime as u64);
