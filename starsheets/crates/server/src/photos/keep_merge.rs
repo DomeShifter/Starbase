@@ -602,7 +602,12 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
     }
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     // Card 319 v3 S4: the v3 Look-alikes body (`bin` + `chosen`, no `keep`); the old body below is unchanged.
-    if what == "keep" && v["bin"].is_array() && v["lookalike"].is_object() {
+    // Card 319 S9: the same body for an Exact copies group (`exact{key, stamp, offset,
+    // hidden_offset}` instead of `lookalike`); every copy it bins also gets the byte proof.
+    if what == "keep" && v["bin"].is_array() && (v["lookalike"].is_object() || v["exact"].is_object()) {
+        if v["lookalike"].is_object() && v["exact"].is_object() {
+            return error(400, "Say which group.");
+        }
         let done = blocking(app, move |a| keep_v3(a, me.as_ref(), &v)).await.unwrap_or_else(|| Err(error(500, "server error")));
         return done.map_or_else(|r| r, |reply| send_json(&reply, 200));
     }
@@ -1188,10 +1193,15 @@ fn refresh_stale(svc: Option<&super::Photos>, stale: &std::cell::RefCell<Vec<Str
 /// Keep by default), and one edited since the page loaded refuses the group (r887b M2), so edits
 /// are binned only on a copy ticked with them showing; they go to the Bin in its sidecar and come
 /// back on Undo. A bin that fails leaves that file (`not_binned`).
-fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Response<Body>> {
+pub(super) fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Response<Body>> {
     use super::lookalike_keep as lk;
     let who = me.map(|u| u.username.clone()).unwrap_or_default();
     let user = lk::owner(&a.store.root, &who);
+    // Card 319 S9: an Exact copies group, from that list page's own answers (same person).
+    let ex = &v["exact"];
+    let exact = ex.is_object();
+    let page = |k: &str| ex[k].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+    let answers = if exact { super::dups_keep::exact_owner(&user, page("offset"), page("hidden_offset")) } else { user.clone() };
     let lock = lk::keep_lock(&user);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     // Review r885 M1 (card 177 tri-state): stars and albums from the strict readers; a list that
@@ -1216,6 +1226,10 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
         }) == Some(json!(true))
     };
     let marks = |paths: &[&str]| -> Option<Vec<(String, String)>> {
+        // Exact copies take no "Not duplicates" marks (its snapshot holds none).
+        if exact {
+            return Some(Vec::new());
+        }
         let r = db(&|ix| {
             let thumbs: HashSet<String> = paths.iter().filter_map(|p| thumb_at(ix, p)).collect();
             let mut m: Vec<(String, String)> =
@@ -1233,9 +1247,12 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
         Some(lk::side_print(bytes.is_some_and(|b| s.edited_in(p, b)), bytes))
     };
     let env = lk::V3Env { now: &now, side: &side, mine: &mine, moment_pair: &moment_pair, marks: &marks };
-    let checked = lk::verify_v3(&user, v, &env);
+    let checked = lk::verify_v3(&answers, v, &env);
     refresh_stale(svc.as_deref(), &stale);
-    let lk::V3Ok { group: g, bin, mut skipped } = checked?;
+    let lk::V3Ok { group: g, mut bin, mut skipped } = checked?;
+    if exact {
+        super::dups_keep::prove_exact(a, me, &g, &mut bin, &mut skipped)?;
+    }
     let gone: HashSet<&str> = bin.iter().map(|f| f.id.as_str()).collect();
     let kept_files: HashSet<(u64, u64)> = {
         use std::os::unix::fs::MetadataExt;
@@ -1287,6 +1304,11 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
         }
     }
     Ok(json!({"binned": binned, "not_binned": not_binned, "skipped": skipped, "left_say": left, "keep_id": moved.keep_id, "say": moved.say}))
+}
+
+/// Card 319 S9: Undo of one v3 Keep by its `keep_id` (Keep many's Undo, per group).
+pub(super) fn undo_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Response<Body>> {
+    moves::undo(a, me, v).map(|(reply, _)| reply)
 }
 
 /// The file's dev+inode (None: it couldn't be opened).

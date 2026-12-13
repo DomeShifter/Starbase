@@ -657,6 +657,8 @@ mod dups_keep_tests;
 mod dups_tests;
 #[path = "edits_tests.rs"]
 mod edits_tests;
+#[path = "exact_v3_tests.rs"]
+mod exact_v3_tests;
 #[path = "export_tests.rs"]
 mod export_tests;
 #[path = "forget_speed_tests.rs"]
