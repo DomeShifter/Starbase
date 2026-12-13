@@ -226,6 +226,9 @@ impl Pic {
 /// Pictures made and tagged at a time while a list is built: the parsed rows never all exist at once.
 const BATCH: usize = 1000;
 
+/// Card 312 P3.2: month counts and the (stamp, zone) they were counted for.
+type KeptCounts = (String, i64, Vec<(String, u64)>);
+
 /// One person's kept list.
 struct Entry {
     boot: u64,
@@ -243,6 +246,11 @@ struct Entry {
     bytes: usize,
     /// Card 312: the folder tree's numbers, kept with the stamp they were counted at (the stamp moves on every write).
     tally: Option<(String, Tally)>,
+    /// Card 312 P3.2: the rows bucketed by timeline month, kept with the stamp, zone and order they
+    /// were made for, so one month is answered in O(its rows) (the stamp moves on every write).
+    months: Option<MonthIx>,
+    /// Card 312 P3.2: the month counts, kept with the (stamp, zone) they were counted for.
+    month_counts: Option<KeptCounts>,
     /// How many times this list was written out as JSON (a test reads it: a counts poll must not).
     listed: std::sync::atomic::AtomicU64,
 }
@@ -270,8 +278,16 @@ impl Entry {
             used: Instant::now(),
             bytes: 0,
             tally: None,
+            months: None,
+            month_counts: None,
             listed: Default::default(),
         }
+    }
+
+    /// Drops the month buckets and counts (also dropped by the stamp moving; this is belt and braces).
+    fn forget_months(&mut self) {
+        self.months = None;
+        self.month_counts = None;
     }
 
     /// What the list holds, near enough, for [`CAP_BYTES`].
@@ -465,6 +481,8 @@ fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t:
         used: Instant::now(),
         bytes: 0,
         tally: None,
+        months: None,
+        month_counts: None,
         listed: Default::default(),
     };
     e.measure();
@@ -482,12 +500,15 @@ fn refresh(svc: &Photos, e: &mut Entry, stars: HashSet<String>) -> bool {
             }
         }
         e.stars = stars;
+        e.forget_months();
     }
     for _ in 0..3 {
         let Some(c) = j.since(e.n) else { return false };
         if c.rows.is_empty() && !c.tags {
             return true;
         }
+        // Rows are about to change: the month buckets are made again on the next month asked.
+        e.forget_months();
         let got = svc.with_db(|ix| {
             let c = j.since(e.n)?;
             Some((rows_by_id(ix, &c.rows), c))
@@ -583,18 +604,7 @@ fn month_counts(e: &Entry, tz: i64) -> Vec<(String, u64)> {
 /// The rows `keep` lets through, in list order, as JSON text (stacks worked out over the whole list,
 /// so a RAW rides on its JPEG whatever month it was taken in).
 fn rows_json(e: &Entry, sort: &str, desc: bool, keep: impl Fn(&Pic) -> bool) -> (String, usize) {
-    let mut all: Vec<&Pic> = e.pics.values().collect();
-    all.sort_by_cached_key(|p| {
-        let k = match sort {
-            "name" => p.name.to_lowercase(),
-            "modified" => format!("{:020}", p.modified),
-            _ => p.taken.as_deref().map(|t| t.chars().take(19).collect()).unwrap_or_else(|| iso(p.modified)),
-        };
-        (k, p.path.clone())
-    });
-    if desc {
-        all.reverse();
-    }
+    let all: Vec<&Pic> = sorted(e, sort, desc).into_iter().map(|(_, p)| p).collect();
     let (stacks, hidden) = stacked(&all);
     let mut out = String::with_capacity(e.pics.values().map(|p| p.json.len() + 1).sum::<usize>() + 2);
     out.push('[');
@@ -622,21 +632,121 @@ fn rows_json(e: &Entry, sort: &str, desc: bool, keep: impl Fn(&Pic) -> bool) -> 
     (out, n)
 }
 
+/// The list's pictures (with their rowids) in list order: the folder listing's (key, path) sort.
+fn sorted<'a>(e: &'a Entry, sort: &str, desc: bool) -> Vec<(i64, &'a Pic)> {
+    let mut all: Vec<(i64, &Pic)> = e.pics.iter().map(|(k, p)| (*k, p)).collect();
+    all.sort_by_cached_key(|(_, p)| {
+        let k = match sort {
+            "name" => p.name.to_lowercase(),
+            "modified" => format!("{:020}", p.modified),
+            _ => p.taken.as_deref().map(|t| t.chars().take(19).collect()).unwrap_or_else(|| iso(p.modified)),
+        };
+        (k, p.path.clone())
+    });
+    if desc {
+        all.reverse();
+    }
+    all
+}
+
+/// Card 312 P3.2: one list's rows bucketed by timeline month, made once per (stamp, zone, order)
+/// by one pass of the scan's own rules ([`sorted`], [`stacked`], [`month_of`]); a month is then
+/// written out in O(its rows). Each row: its rowid and its stacked RAW files' rowids, in list order.
+struct MonthIx {
+    key: (String, i64, String, bool),
+    rows: HashMap<String, Vec<(i64, Vec<i64>)>>,
+}
+
+impl MonthIx {
+    fn make(e: &Entry, key: (String, i64, String, bool)) -> MonthIx {
+        let all = sorted(e, &key.2, key.3);
+        let pics: Vec<&Pic> = all.iter().map(|(_, p)| *p).collect();
+        let (stacks, hidden) = stack_ix(&pics);
+        let mut raws: HashMap<usize, Vec<i64>> = stacks.into_iter().map(|(j, r)| (j, r.into_iter().map(|i| all[i].0).collect())).collect();
+        let mut rows: HashMap<String, Vec<(i64, Vec<i64>)>> = HashMap::new();
+        for (i, (rowid, p)) in all.iter().enumerate() {
+            if hidden.contains(&i) {
+                continue;
+            }
+            rows.entry(month_of(p.taken.as_deref(), p.modified, key.1)).or_default().push((*rowid, raws.remove(&i).unwrap_or_default()));
+        }
+        MonthIx { key, rows }
+    }
+
+    fn bytes(&self) -> usize {
+        self.rows.iter().map(|(m, r)| 64 + m.len() + r.iter().map(|(_, s)| 40 + 8 * s.len()).sum::<usize>()).sum()
+    }
+}
+
+/// One month's rows as JSON text, from the month buckets (made first if missing or out of date):
+/// the same text [`rows_json`] writes with a month filter.
+fn month_json(e: &mut Entry, sort: &str, desc: bool, month: &str, tz: i64) -> (String, usize) {
+    let key = (gen_of(e), tz, sort.to_string(), desc);
+    if !e.months.as_ref().is_some_and(|m| m.key == key) {
+        e.months = None;
+        let ix = MonthIx::make(e, key);
+        e.measure();
+        e.bytes += ix.bytes();
+        e.months = Some(ix);
+    }
+    let Some(ix) = e.months.as_ref() else { return ("[]".into(), 0) };
+    let rows = ix.rows.get(month).map_or(&[][..], Vec::as_slice);
+    let mut out = String::from("[");
+    let mut n = 0;
+    for (rowid, raws) in rows {
+        let Some(p) = e.pics.get(rowid) else { continue };
+        if n > 0 {
+            out.push(',');
+        }
+        n += 1;
+        let stack: Vec<&str> = raws.iter().filter_map(|r| e.pics.get(r).and_then(|r| r.stack_file.as_deref())).collect();
+        if !stack.is_empty() && p.json.ends_with('}') {
+            // A row is an object: its closing brace makes way for the stack.
+            out.push_str(&p.json[..p.json.len() - 1]);
+            out.push_str(",\"stack\":[");
+            out.push_str(&stack.join(","));
+            out.push_str("]}");
+        } else {
+            out.push_str(&p.json);
+        }
+    }
+    out.push(']');
+    (out, n)
+}
+
+/// The month counts, kept per (stamp, zone).
+fn month_counts_kept(e: &mut Entry, tz: i64) -> Vec<(String, u64)> {
+    let stamp = gen_of(e);
+    if !e.month_counts.as_ref().is_some_and(|(g, z, _)| *g == stamp && *z == tz) {
+        e.month_counts = Some((stamp, tz, month_counts(e, tz)));
+    }
+    e.month_counts.as_ref().map(|(_, _, c)| c.clone()).unwrap_or_default()
+}
+
 /// Which pictures ride on a JPEG as a stack: (JPEG's index -> its RAW files' text, the RAW files'
 /// indexes, which leave the list).
 fn stacked<'a>(all: &[&'a Pic]) -> (HashMap<usize, Vec<&'a str>>, HashSet<usize>) {
+    let (stacks, hidden) = stack_ix(all);
+    let stacks = stacks.into_iter().map(|(j, r)| (j, r.into_iter().filter_map(|i| all[i].stack_file.as_deref()).collect())).collect();
+    (stacks, hidden)
+}
+
+/// [`stacked`] by position: (JPEG's index -> its RAW files' indexes in list order, the RAW files' indexes).
+fn stack_ix(all: &[&Pic]) -> (HashMap<usize, Vec<usize>>, HashSet<usize>) {
     let mut jpegs: HashMap<(String, String), usize> = HashMap::new();
     for (i, p) in all.iter().enumerate() {
         if &*p.media == "image/jpeg" {
             jpegs.entry(p.stem()).or_insert(i);
         }
     }
-    let mut stacks: HashMap<usize, Vec<&str>> = HashMap::new();
+    let mut stacks: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut hidden = HashSet::new();
     for (i, p) in all.iter().enumerate() {
-        let Some(f) = p.stack_file.as_deref() else { continue };
+        if p.stack_file.is_none() {
+            continue;
+        }
         if let Some(&j) = jpegs.get(&p.stem()) {
-            stacks.entry(j).or_default().push(f);
+            stacks.entry(j).or_default().push(i);
             hidden.insert(i);
         }
     }
@@ -730,7 +840,7 @@ pub(super) fn answer(
 
 /// Card 312 P3 `api/photos?all=1&months=1&tz=`: the stamp and the rows per timeline month.
 pub(super) fn months(a: &App, svc: &Arc<Photos>, me: Option<&auth::User>, stars: HashSet<String>, tz: i64) -> (String, Vec<(String, u64)>) {
-    with_current(a, svc, me, stars, |e| (gen_of(e), month_counts(e, tz))).0
+    with_current(a, svc, me, stars, |e| (gen_of(e), month_counts_kept(e, tz))).0
 }
 
 /// Card 312 P3 `api/photos?all=1&month=YYYY-MM&tz=`: the stamp and one month's rows ("" = No date), as JSON text.
@@ -742,8 +852,7 @@ pub(super) fn month_rows(
     q: (&str, bool, &str, i64),
 ) -> (String, Box<serde_json::value::RawValue>, usize) {
     let (sort, desc, month, tz) = q;
-    let (stamp, (text, n)) =
-        with_current(a, svc, me, stars, |e| (gen_of(e), rows_json(e, sort, desc, |p| month_of(p.taken.as_deref(), p.modified, tz) == month))).0;
+    let (stamp, (text, n)) = with_current(a, svc, me, stars, |e| (gen_of(e), month_json(e, sort, desc, month, tz))).0;
     let raw =
         serde_json::value::RawValue::from_string(text).unwrap_or_else(|_| serde_json::value::RawValue::from_string("[]".into()).expect("[] is JSON"));
     (stamp, raw, n)
@@ -871,6 +980,10 @@ pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> H
     }
     out
 }
+
+#[cfg(test)]
+#[path = "month_index_tests.rs"]
+mod month_index_tests;
 
 #[cfg(test)]
 mod text_tests {
