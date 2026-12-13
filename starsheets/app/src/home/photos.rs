@@ -2345,10 +2345,8 @@ impl PhotoMode {
             "requests": { "total": self.image_requests, "gap_ms_max": self.stats.gap_max(), "gap_ms_p95": self.stats.gap_p95(), "underfilled_frames": self.stats.underfilled_frames },
             "items": self.pics.iter().take(60).map(|p| json!({
                 "id": p.id, "name": p.name, "starred": p.starred, "taken": p.taken, "place": p.place, "state": p.state, "v": p.v, "media": p.media, "width": p.width, "height": p.height, "duration": p.duration, "stack": p.stack.iter().map(|f| &f.name).collect::<Vec<_>>(),
-                "thumb": has(&p.id, SMALL), "large": has(&p.id, LARGE), "screen": has(&p.id, SCREEN), "original": has(&p.id, ORIGINAL), "th": p.th.is_some(),
+                "thumb": has(&p.id, SMALL), "large": has(&p.id, LARGE), "screen": has(&p.id, SCREEN), "original": has(&p.id, ORIGINAL),
             })).collect::<Vec<_>>(),
-            // Card 312 P3.2: what each grid tile drawn last frame showed (Grey/Colour/Preview) and its rect.
-            "looks": self.looks.iter().map(|(id, (l, r))| (id.clone(), json!({ "look": format!("{l:?}"), "rect": [r.min.x, r.min.y, r.width(), r.height()] }))).collect::<serde_json::Map<_, _>>(),
             "photo_edit": self.editor.as_ref().map_or_else(|| json!({ "open": false }), |e| e.test_state()),
             "viewer": self.viewer.as_ref().map(|v| {
                 let p = self.pics.get(v.index());
@@ -2364,6 +2362,13 @@ impl PhotoMode {
         // Card 142 slice 6a: the order in use (follows the account).
         s["newestFirst"] = json!(self.newest_first);
         s["shared"] = self.shared_state();
+        // Card 312 P3.2: what each grid tile drawn last frame showed (Grey/Colour/Preview) and its rect.
+        s["looks"] = self
+            .looks
+            .iter()
+            .map(|(id, (l, r))| (id.clone(), json!({ "look": format!("{l:?}"), "rect": [r.min.x, r.min.y, r.width(), r.height()] })))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
         s
     }
 }
