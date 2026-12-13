@@ -92,8 +92,9 @@ async fn world() -> World {
         assert!(t.elapsed() < Duration::from_secs(60), "never read: {}", st.json);
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // An album of ada's for bob: a shared picture, a Locked one, an unshared one.
-    let pics = [id("ada/Holiday/h1.jpg"), id("ada/S1.jpg"), locked.clone(), id("ada/Unshared/u1.jpg")];
+    // An album of ada's for bob: two shared pictures and one that is Locked afterwards. (A picture
+    // put in an album is shown to its members by the album's own rule, so no unshared one here.)
+    let pics = [id("ada/Holiday/h1.jpg"), id("ada/S1.jpg"), locked.clone()];
     let g = send(&app, "POST", "/api/photos/albums", Some("ada"), &[], &json!({"name": "Mixed", "files": pics}).to_string()).await;
     assert_eq!(g.status, 200, "{}", g.json);
     let al = g.json["id"].as_str().unwrap().to_string();
@@ -200,7 +201,7 @@ async fn every_page_is_the_same_as_the_whole_index_read_and_hides_what_it_must()
             "bob" => {
                 assert_eq!(whole.len(), 5, "bob: ada's five shared singles, no Locked, no removed: {first}");
                 assert_eq!(first["folders"].as_array().unwrap().len(), 1, "{first}");
-                assert_eq!(first["albums"][0]["count"], json!(2), "album: the shared two, not Locked, not unshared: {first}");
+                assert_eq!(first["albums"][0]["count"], json!(2), "album: the two, not the Locked one: {first}");
                 seen_photos += whole.len();
             }
             "ada" => {
@@ -257,4 +258,35 @@ async fn reading_the_shared_page_writes_nothing() {
     }
     assert_eq!(state(&svc), rows, "the index changed under a GET");
     assert_eq!(tree(&w.app), files, "a file changed under a GET");
+}
+
+/// Card 341 timing, run by hand: `cargo test ... shared_page_cost -- --ignored --nocapture`.
+/// One page of 200 pictures out of 100,000 rows: the old whole-index read against the paged read
+/// (both with the same hash-map build the page does).
+#[test]
+#[ignore]
+fn shared_page_cost_at_100k_rows() {
+    let dir = tmp("shared-cost-341");
+    let mut ix = index::Index::open(&dir.join("i.sqlite")).unwrap();
+    ix.batch(|ix| {
+        for i in 0..100_000u32 {
+            ix.found(&format!("ada/f{}/p{i}.jpg", i % 500), 1000 + i as u64, i as i64, "image/jpeg", true)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let want: Vec<String> = (0..200u32).map(|i| format!("ada/f{}/p{}.jpg", (i * 7) % 500, (i * 7) as u32)).collect();
+    let want: Vec<&str> = want.iter().map(String::as_str).collect();
+    let t = Instant::now();
+    let old: HashMap<String, index::Row> =
+        ix.in_folder("", true).unwrap().into_iter().filter(|r| !r.path.is_empty()).map(|r| (r.path.clone(), r)).collect();
+    let t_old = t.elapsed();
+    let t = Instant::now();
+    let new: HashMap<String, index::Row> =
+        ix.rows_of_paths(&want).unwrap().into_iter().filter(|r| !r.path.is_empty()).map(|r| (r.path.clone(), r)).collect();
+    let t_new = t.elapsed();
+    assert_eq!(old.len(), 100_000);
+    assert_eq!(new.len(), 200, "the paged read finds every page path");
+    assert!(want.iter().all(|p| new[*p].size == old[*p].size));
+    eprintln!("SHARED PAGE COST 100k rows: old whole-index read {t_old:?}, paged read (200 rows) {t_new:?}");
 }
