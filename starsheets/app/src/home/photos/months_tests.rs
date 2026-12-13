@@ -601,7 +601,7 @@ fn kittest_months_search_asks_its_own_months_never_the_whole_list() {
     let (ctx, store) = (r.ctx.clone(), r.store.clone());
     r.lib.urls.borrow_mut().clear(); // only what the search asks for
     r.pm.shell_query(&ctx, &store, "p2022");
-    r.frames(10);
+    r.frames(40);
     let urls = r.lib.urls.borrow().clone();
     assert!(urls.iter().any(|u| u.starts_with("api/photos?all=1&months=1") && u.ends_with("&q=p2022")), "{urls:?}");
     assert_eq!(r.lib.full_lists(), 0, "the whole list was asked for: {urls:?}");
@@ -611,7 +611,7 @@ fn kittest_months_search_asks_its_own_months_never_the_whole_list() {
     let asked = r.lib.months_asked();
     assert!(!asked.is_empty() && asked.iter().all(|m| m.starts_with("2022")), "{asked:?}");
     r.pm.shell_query(&ctx, &store, "");
-    r.frames(10);
+    r.frames(40);
     assert_eq!(r.pm.months.list.iter().map(|m| m.1).sum::<u64>(), 722, "the plain months are back");
     assert_eq!(r.lib.full_lists(), 0);
 }
@@ -635,9 +635,27 @@ fn kittest_months_select_all_takes_ids_not_rows() {
     // Under a search it selects what the search found.
     let (ctx, store) = (r.ctx.clone(), r.store.clone());
     r.pm.shell_query(&ctx, &store, "p2023");
-    r.frames(10);
+    r.frames(40);
     r.pm.select_all();
     r.frames(6);
     assert_eq!(r.pm.alb.selected.len(), 360, "12 months of 30");
     assert_eq!(r.lib.full_lists(), 0);
+}
+
+/// Card 312 P3.4: typing "p2022" key by key asks the server once, after the pause (debounce 250 ms).
+#[test]
+fn kittest_months_typing_asks_once_after_the_pause() {
+    let mut r = Rig::new();
+    r.frames(8);
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    r.lib.urls.borrow_mut().clear();
+    for q in ["p", "p2", "p20", "p202", "p2022"] {
+        r.pm.shell_query(&ctx, &store, q);
+        r.frames(3);
+    }
+    assert!(r.lib.urls.borrow().iter().all(|u| !u.contains("months=1")), "nothing asked while typing: {:?}", r.lib.urls.borrow());
+    r.frames(40);
+    let counts: Vec<String> = r.lib.urls.borrow().iter().filter(|u| u.contains("months=1")).cloned().collect();
+    assert_eq!(counts.len(), 1, "{counts:?}");
+    assert!(counts[0].ends_with("&q=p2022"), "{counts:?}");
 }

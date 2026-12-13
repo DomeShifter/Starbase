@@ -67,7 +67,7 @@ def run(browser):
         if not s.wait_for(lambda: ((s.snapshot("home.photos.months") or {}).get("on")), secs=60, every=0.2):
             raise U.SetupError("All photos never went by months")
         # 1. search
-        s.click_text("drive:search")
+        s.scroll_to("photo-search"); s.click_text("photo-search")
         s.pg.keyboard.type(tag, delay=40)
         got = s.wait_for(lambda: (s.snapshot("home.photos.months") or {}).get("total") == 6, secs=60, every=0.3)
         m = s.snapshot("home.photos.months") or {}
@@ -88,7 +88,7 @@ def run(browser):
         if not any("ids=1" in u for u in seen):
             wrong.append(f"{browser}: Select all did not ask for ids")
         # 3. Favourites (the search is cleared first)
-        s.click_text("drive:search")
+        s.scroll_to("photo-search"); s.click_text("photo-search")
         s.key("Control+a")
         s.key("BackSpace", settle=1.0)
         s.hook("home:photos:tab", tab="favourites")

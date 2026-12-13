@@ -58,6 +58,8 @@ pub(in crate::home) struct Months {
     pub version: u64,
     /// The typed search the months were counted for (card 312 P3.4): "" = none. A new search starts the months over.
     pub q: String,
+    /// The search words last seen and the time (s) they changed: a new search is asked for after `SEARCH_DEBOUNCE`.
+    pub q_seen: (String, f64),
     /// Select all was clicked: the ids of every picture in the months are asked for (never the rows).
     pub ids_wanted: bool,
     /// The ids request is on its way (listing number it was asked under).
@@ -69,6 +71,9 @@ pub(in crate::home) struct Months {
     /// Test hook (the memory measure's "before"): never drop far months' textures.
     pub keep_far: bool,
 }
+
+/// Typing waits this long (s) after the last key before the months are asked for the new words.
+pub(super) const SEARCH_DEBOUNCE: f64 = 0.25;
 
 /// How long the view must stand still before the next month's previews are fetched (s).
 pub(super) const IDLE_FOR: f64 = 0.35;
@@ -403,5 +408,25 @@ impl PhotoMode {
             .filter(|i| !self.months.gone.contains(*i))
             .map(str::to_string)
             .collect();
+    }
+}
+
+impl PhotoMode {
+    /// Whether the typed words differ from the months' and have stood still for `SEARCH_DEBOUNCE` (one
+    /// request per pause in typing, not one per key press).
+    pub(super) fn search_settled(&mut self, ctx: &Context, now: f64) -> bool {
+        let want = self.months_q();
+        if self.months.q == want {
+            return false;
+        }
+        if self.months.q_seen.0 != want {
+            self.months.q_seen = (want, now);
+        }
+        let wait = SEARCH_DEBOUNCE - (now - self.months.q_seen.1);
+        if wait > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            return false;
+        }
+        true
     }
 }

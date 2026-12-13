@@ -1452,7 +1452,7 @@ impl PhotoMode {
         // Card 312 P3: the Type filter or a chip needs every picture (the whole list); a typed search asks its own months.
         if self.months.on
             && !self.loading
-            && (!self.by_months() || self.months.q != self.months_q())
+            && (!self.by_months() || self.search_settled(ctx, now))
             && let Some(f) = self.folder.clone()
         {
             self.list(ctx, store, &f);
