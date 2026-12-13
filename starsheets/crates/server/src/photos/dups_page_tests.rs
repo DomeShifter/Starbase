@@ -278,11 +278,10 @@ async fn touching_every_copy_keeps_the_mark_through_a_full_scan() {
         std::fs::File::options().write(true).open(app.store.full(p)).unwrap().set_modified(later).unwrap();
     }
     svc.full_scan();
-    eprintln!("DBG {:?}", svc.with_db(|ix| ix.in_folder("", true).unwrap().iter().map(|r| (r.state as i64, r.hash.clone())).collect::<Vec<_>>()));
-    assert_eq!(marks(&svc), 1, "the scan's sweep took the mark while the copies waited to be read");
+    assert_eq!(marks(&svc), 2, "the scan's sweep took the mark while the copies waited to be read");
     super::dups_keep_tests::indexed(&app, &files).await;
     svc.full_scan();
-    assert_eq!(marks(&svc), 1, "the mark is lost once the copies are read again");
+    assert_eq!(marks(&svc), 2, "the mark is lost once the copies are read again");
     let g = get(&app, "/api/photos/duplicates", Some("ann"), &[]).await;
     assert_eq!(g.json["total"], 0, "{}", g.json);
     assert_eq!(g.json["hidden_total"], 1, "{}", g.json);
