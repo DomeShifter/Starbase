@@ -232,7 +232,7 @@ async fn reading_the_list_changes_nothing_and_the_scan_sweeps() {
     // The sweep (after a scan) is where the stale mark goes; a live group's marks stay.
     let live = svc.with_db(|ix| ix.in_folder("", true).unwrap()[0].hash.clone().unwrap());
     svc.with_db(|ix| keep_all(ix, "ann", tag(&live), &["id-1".to_string(), "id-2".to_string()], true)).unwrap();
-    assert_eq!(svc.with_db(|ix| sweep_gone(ix)).unwrap(), 2);
+    assert_eq!(svc.with_db(sweep_gone).unwrap(), 2);
     let after = dump();
     assert_eq!(after.0.len(), 2, "{after:?}");
     assert!(after.0.iter().all(|m| m.1 == format!("x:{}", tag(&live))), "{after:?}");
