@@ -2283,7 +2283,7 @@ impl PhotoMode {
         let has = |id: &str, s: u32| self.tex.has(&(id.to_string(), s));
         let count_lines: Vec<String> = [self.header_count.clone(), self.bar_count.clone()].into_iter().flatten().collect();
         // Card 312 P3: the months laid out, how many are here, the pictures they hold, the last ids (the bottom of the timeline).
-        let months_state = json!({"on": self.months.on, "laid": self.months.list.len(), "here": self.months.rows.len(), "asked": self.months.asked.len(), "total": self.months.list.iter().map(|m| m.1).sum::<u64>(), "tail_ids": self.pics.iter().rev().take(50).map(|p| p.id.as_str()).collect::<Vec<_>>()});
+        let months_state = json!({"on": self.months.on, "laid": self.months.list.len(), "here": self.months.rows.len(), "asked": self.months.asked.len(), "q": self.months.q, "total": self.months.list.iter().map(|m| m.1).sum::<u64>(), "tail_ids": self.pics.iter().rev().take(50).map(|p| p.id.as_str()).collect::<Vec<_>>()});
         let mut s = json!({
             "on": self.on,
             "bgMenuOpen": self.bg_open,

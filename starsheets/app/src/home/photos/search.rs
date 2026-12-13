@@ -13,9 +13,6 @@ use super::{Got, Pic};
 use crate::house;
 use crate::store::Backend;
 
-pub(in crate::home) const MONTHS: [&str; 12] =
-    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
 pub(in crate::home) use starbase_design::photo_search::{DateQ, MONTHS, month_of, parse_date, text_part, year_of};
 
 /// When a picture was taken (or, without a camera date, last changed): (year, month).
