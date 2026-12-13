@@ -85,10 +85,11 @@ pub fn matches(app: &crate::App, user: Option<&auth::User>, watches: &[(u64, Str
 
 pub async fn ws(State(app): State<Shared>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
     let revoked = crate::devices::REVOKED.subscribe();
-    if !crate::signed_in(&app, &headers) {
+    // Card 334 slice 3: who is asking, worked out once (was twice: the check, then the person).
+    let user = crate::current_user(&app, &headers);
+    if app.auth && user.is_none() {
         return crate::please_sign_in(&app, &headers).into_response();
     }
-    let user = crate::current_user(&app, &headers);
     let device = crate::guard::device_token(&headers).filter(|_| app.auth).map(|t| crate::devices::hash(&t));
     upgrade.max_message_size(256 * 1024).on_upgrade(move |socket| connection(app, socket, user, device, revoked))
 }

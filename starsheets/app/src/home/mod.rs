@@ -618,6 +618,11 @@ struct Memo {
     index: Option<(ListingKey, Rc<ListingIndex>)>,
     /// How many times the index was built (test hook: an idle frame builds none).
     index_builds: usize,
+    /// The order shown (`shown()`), kept with the rows it was made from (card 337 step 2): the
+    /// same rows give the same order, so a frame does not rebuild a key per row.
+    order: Option<(ShownRows, Rc<[Item]>)>,
+    /// How many times that order was really built (test hook: an idle frame builds none).
+    order_builds: usize,
 }
 
 /// What `contents()` gives: the folders and files shown, shared with the memo (card 337: they
@@ -1914,6 +1919,22 @@ impl Home {
     }
 
     /// Everything shown, in the order shown: folders first (the default) or mixed in by the sort.
+    /// Kept per set of rows from `contents()` (card 337 step 2): a frame shares it, copying no keys.
+    fn shown_order(&self) -> Rc<[Item]> {
+        let rows = self.contents();
+        if let Some((r, order)) = self.memo.borrow().order.as_ref()
+            && Rc::ptr_eq(&r.0, &rows.0)
+            && Rc::ptr_eq(&r.1, &rows.1)
+        {
+            return order.clone();
+        }
+        let order: Rc<[Item]> = self.shown(&rows.0, &rows.1).into();
+        let mut m = self.memo.borrow_mut();
+        m.order_builds += 1;
+        m.order = Some((rows, order.clone()));
+        order
+    }
+
     fn shown(&self, folders: &[FolderRow], files: &[FileRow]) -> Vec<Item> {
         let mut items: Vec<Item> =
             folders.iter().map(|f| Item::Folder(f.path.clone())).chain(files.iter().map(|f| Item::File(f.id.clone()))).collect();
