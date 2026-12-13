@@ -33,7 +33,7 @@ fn pic(i: usize, th: Option<&str>) -> Pic {
 
 fn harness(pics: Vec<Pic>) -> egui_kittest::Harness<'static, PhotoMode> {
     let store = Backend::default();
-    let pm = PhotoMode { drive_viewer: true, pics, ..Default::default() };
+    let pm = PhotoMode { drive_viewer: true, pics: pics.into(), ..Default::default() };
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 900.0)).with_accessibility_check(false).build_ui_state(
         move |ui, p: &mut PhotoMode| {
             p.logic(&ui.ctx().clone(), &store, None);
