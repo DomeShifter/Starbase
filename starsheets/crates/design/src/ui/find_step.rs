@@ -42,7 +42,7 @@ pub fn find_step_row(
 ) -> FindStepOut {
     ui.label(RichText::new(text).size(style.text_size).color(look.dim));
     let [up, down] = icons;
-    let mut arrow = |ui: &mut Ui, icon: Option<egui::Image<'static>>, tip: &str| {
+    let arrow = |ui: &mut Ui, icon: Option<egui::Image<'static>>, tip: &str| {
         let b = match icon {
             Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(style.icon, style.icon))),
             None => egui::Button::new(RichText::new(tip).size(style.text_size)),
