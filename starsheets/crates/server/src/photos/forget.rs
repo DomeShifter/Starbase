@@ -128,19 +128,30 @@ pub fn delete_tags(ix: &Index, scope: &Scope, model: &str) -> rusqlite::Result<u
     out
 }
 
+/// Whether `name` starts with `<key>-` for some key in `keys` (one set lookup per dash in the
+/// name; it was a scan of every key per file, card 341).
+pub(super) fn names_key(name: &str, keys: &HashSet<&str>) -> bool {
+    name.match_indices('-').any(|(i, _)| keys.contains(&name[..i]))
+}
+
 /// Removes cached face crops (`thumbs/xx/<key>-…-face<id>-….jpg`) for `thumbs`, or all of them.
 fn drop_crops(s: &Photos, thumbs: Option<&[String]>) {
-    let base = s.cache.join("thumbs");
+    drop_crops_in(&s.cache.join("thumbs"), thumbs);
+}
+
+/// Deletes the face crops under `base` (all of them, or those of `thumbs`).
+pub(super) fn drop_crops_in(base: &std::path::Path, thumbs: Option<&[String]>) {
     let dirs: Vec<std::path::PathBuf> = match thumbs {
         Some(t) => {
             t.iter().filter(|k| k.len() > 2 && k.is_char_boundary(2)).map(|k| base.join(&k[..2])).collect::<HashSet<_>>().into_iter().collect()
         }
-        None => std::fs::read_dir(&base).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default(),
+        None => std::fs::read_dir(base).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default(),
     };
+    let keys: Option<HashSet<&str>> = thumbs.map(|t| t.iter().map(String::as_str).collect());
     for dir in dirs {
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            let ours = thumbs.is_none_or(|t| t.iter().any(|k| name.starts_with(&format!("{k}-"))));
+            let ours = keys.as_ref().is_none_or(|k| names_key(&name, k));
             if ours && name.contains("-face") {
                 let _ = std::fs::remove_file(e.path());
             }

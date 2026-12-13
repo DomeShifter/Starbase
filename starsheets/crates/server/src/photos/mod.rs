@@ -51,6 +51,8 @@ mod faces_regroup_tests;
 #[cfg(test)]
 mod faces_tests;
 pub mod forget;
+#[cfg(test)]
+mod forget_speed_tests;
 mod have;
 pub mod index;
 pub mod index_copy;
