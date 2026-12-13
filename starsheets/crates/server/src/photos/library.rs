@@ -732,7 +732,8 @@ impl MonthIx {
 /// One month's rows as JSON text, from the month buckets (made first if missing or out of date):
 /// the same text [`rows_json`] writes with a month filter.
 fn month_json(e: &mut Entry, sort: &str, desc: bool, month: &str, tz: i64, filt: &Filter) -> (String, usize) {
-    let Some(ix) = month_ix(e, sort, desc, tz) else { return ("[]".into(), 0) };
+    make_month_ix(e, sort, desc, tz);
+    let Some(ix) = e.months.as_ref() else { return ("[]".into(), 0) };
     let rows = ix.rows.get(month).map_or(&[][..], Vec::as_slice);
     let mut out = String::from("[");
     let mut n = 0;
@@ -758,7 +759,7 @@ fn month_json(e: &mut Entry, sort: &str, desc: bool, month: &str, tz: i64, filt:
 }
 
 /// The month buckets for (stamp, zone, order), made first if missing or out of date.
-fn month_ix<'a>(e: &'a mut Entry, sort: &str, desc: bool, tz: i64) -> Option<&'a MonthIx> {
+fn make_month_ix(e: &mut Entry, sort: &str, desc: bool, tz: i64) {
     let key = (gen_of(e), tz, sort.to_string(), desc);
     if !e.months.as_ref().is_some_and(|m| m.key == key) {
         e.months = None;
@@ -767,12 +768,12 @@ fn month_ix<'a>(e: &'a mut Entry, sort: &str, desc: bool, tz: i64) -> Option<&'a
         e.bytes += ix.bytes();
         e.months = Some(ix);
     }
-    e.months.as_ref()
 }
 
 /// Card 312 P3.4: the month counts of the rows that pass `filt` (months with none are left out), newest first, "" last.
 fn month_counts_filtered(e: &mut Entry, tz: i64, filt: &Filter) -> Vec<(String, u64)> {
-    let Some(ix) = month_ix(e, "taken", false, tz) else { return Vec::new() };
+    make_month_ix(e, "taken", false, tz);
+    let Some(ix) = e.months.as_ref() else { return Vec::new() };
     let mut out: Vec<(String, u64)> = ix
         .rows
         .iter()
