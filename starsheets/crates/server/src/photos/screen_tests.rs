@@ -4,7 +4,8 @@
 use std::time::{Duration, Instant};
 
 use super::decode::{self, LIMITS, ScreenForm};
-use super::tests::{encoded, exif_block, halves, jpeg, rescan, settle, with_exif, with_pictures};
+use super::testkit::settle;
+use super::tests::{encoded, exif_block, halves, jpeg, rescan, with_exif, with_pictures};
 use super::*;
 
 fn dims(bytes: &[u8]) -> (u32, u32) {

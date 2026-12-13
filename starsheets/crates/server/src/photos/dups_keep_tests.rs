@@ -342,11 +342,11 @@ async fn indexed(app: &crate::Shared, files: &[&str]) {
     // queueing by the first full scan) could change a row after its hash showed, between the
     // test's Look-alikes answer and its Keep, and the Keep got a 409 "This group changed"
     // (lookalike_keep_leaves_rated_copies, CI 12 Dec; 1 run in 30 on main before card 312 P2 too).
-    let idle = || svc.queued() == (0, 0) && !svc.scanning.load(std::sync::atomic::Ordering::SeqCst);
-    while !(files.iter().all(|p| svc.read_now(p) || svc.with_db(|ix| ix.get(p).ok().flatten()).is_some_and(|r| r.hash.is_some())) && idle()) {
+    while !files.iter().all(|p| svc.read_now(p) || svc.with_db(|ix| ix.get(p).ok().flatten()).is_some_and(|r| r.hash.is_some())) {
         assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    super::testkit::settle_async(&svc).await;
 }
 
 /// Card 319 round 2: a Look-alikes Keep bins a copy only when Photos has read it and it has the

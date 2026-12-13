@@ -189,11 +189,7 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     // The background reader fills z.jpg's size/date after the row is listed: let it finish
     // (and the queue go quiet) so the base list is the settled one, not a half-read row.
     assert!(svc.wait_for("ada/Pics/z.jpg", Duration::from_secs(20)), "z.jpg read");
-    let t = Instant::now();
-    while svc.queued() != (0, 0) {
-        assert!(t.elapsed() < Duration::from_secs(20), "the reader never went idle");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    super::testkit::settle_async(&svc).await;
     let base = get(&app, "/api/photos?all=1", Some("ada"), &[]).await;
     let mut have = by_id(&base.json["photos"]);
     let stamp = base.json["gen"].as_str().unwrap().to_string();

@@ -275,7 +275,8 @@ mod tests {
     /// from the index) has them without reading the file; a replaced file is read again.
     #[test]
     fn length_and_date_are_kept_in_the_index_until_the_file_changes() {
-        use super::super::tests::{rescan, settle, with_pictures};
+        use super::super::testkit::settle;
+        use super::super::tests::{rescan, with_pictures};
         let (s, svc) = with_pictures();
         std::fs::write(s.full("ann/Trip/clip.mp4"), tiny((EPOCH_1904 + 1_700_000_000) as u32)).unwrap();
         svc.enable("ann/Trip", "ann").unwrap();
@@ -309,7 +310,8 @@ mod tests {
     /// the background, without anyone listing them; ones already read aren't read again.
     #[test]
     fn background_fill_reads_unread_videos_once() {
-        use super::super::tests::{rescan, settle, with_pictures};
+        use super::super::testkit::settle;
+        use super::super::tests::{rescan, with_pictures};
         let (s, svc) = with_pictures();
         std::fs::write(s.full("ann/Trip/clip.mp4"), tiny((EPOCH_1904 + 1_700_000_000) as u32)).unwrap();
         std::fs::write(s.full("ann/Trip/other.mp4"), tiny((EPOCH_1904 + 1_600_000_000) as u32)).unwrap();

@@ -2089,4 +2089,6 @@ mod lock_guard {
 #[cfg(test)]
 mod screen_tests;
 #[cfg(test)]
+mod testkit;
+#[cfg(test)]
 mod tests;
