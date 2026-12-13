@@ -57,6 +57,8 @@ mod musicbar;
 mod newfile;
 mod notes;
 mod photo_edit;
+#[cfg(test)]
+mod photo_tree_tests;
 mod photos;
 #[cfg(test)]
 mod sharedpage_tests;
@@ -623,6 +625,25 @@ struct Memo {
     order: Option<(ShownRows, Rc<[Item]>)>,
     /// How many times that order was really built (test hook: an idle frame builds none).
     order_builds: usize,
+    /// What Photos' folder tree rows were built from (card 337 step 3), and how often they were
+    /// built (test hook: an idle frame builds none).
+    photo_tree: Option<PhotoTreeKey>,
+    photo_tree_builds: usize,
+}
+
+/// The inputs of Photos' tree rows besides the open page: the listing, the roots, shares,
+/// drives and the picture counts.
+struct PhotoTreeKey {
+    listing: ListingKey,
+    root: String,
+    lib: Option<String>,
+    admin: bool,
+    extras: Vec<String>,
+    shared_folders: Vec<String>,
+    shared_roles: HashMap<String, String>,
+    drives: Option<Vec<drives::DriveInfo>>,
+    counts: Option<std::collections::BTreeMap<String, u64>>,
+    shared_counts: std::collections::BTreeMap<String, u64>,
 }
 
 /// What `contents()` gives: the folders and files shown, shared with the memo (card 337: they
