@@ -275,7 +275,7 @@ fn shared_page_cost_at_100k_rows() {
         Ok(())
     })
     .unwrap();
-    let want: Vec<String> = (0..200u32).map(|i| format!("ada/f{}/p{}.jpg", (i * 7) % 500, (i * 7) as u32)).collect();
+    let want: Vec<String> = (0..200u32).map(|i| format!("ada/f{}/p{}.jpg", (i * 7) % 500, i * 7)).collect();
     let want: Vec<&str> = want.iter().map(String::as_str).collect();
     let t = Instant::now();
     let old: HashMap<String, index::Row> =
