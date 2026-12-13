@@ -11,13 +11,14 @@ import os, subprocess, sys, time
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 from starbase_ui import Session, press_key  # noqa: E402
 
+TESTN = None
 WORD = "zebra"
 LINE = "the cat sat on the mat while a bird sang"
 
 
 def docs(br, base, theme, res):
     tag = f"{br}-{theme}"
-    with Session(br, testn=None, base=base, outdir="shots", theme=theme) as s:
+    with Session(br, testn=TESTN, base=base, outdir="shots", theme=theme) as s:
         s.sign_in(); s.open("docs"); time.sleep(3)
         for i in range(6):
             s.hook("text.insert", text=f"{LINE} {WORD} {i}"); s.hook("text.newParagraph")
@@ -77,7 +78,7 @@ def docs(br, base, theme, res):
 
 def sheets(br, base, theme, res):
     tag = f"{br}-{theme}"
-    with Session(br, testn=None, base=base, outdir="shots", theme=theme) as s:
+    with Session(br, testn=TESTN, base=base, outdir="shots", theme=theme) as s:
         s.sign_in(); s.open("sheets"); time.sleep(3)
         s.hook("range.setValues", range="A1", values=[["cat"], ["dog"], ["cat"]]); time.sleep(1)
         tg = lambda: s.snapshot().get("targets") or {}  # noqa: E731
@@ -100,7 +101,10 @@ def sheets(br, base, theme, res):
 
 
 def main():
+    global TESTN
     base = os.environ.get("SBK_BASE")
+    if "--testn" in sys.argv and not base:  # by hand against a running test server (sb-run-script)
+        TESTN = int(sys.argv[sys.argv.index("--testn") + 1])
     br = os.environ.get("SBK_BROWSER", "chromium")
     res = {}
     try:
