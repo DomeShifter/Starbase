@@ -6,6 +6,7 @@
 use super::http::{Got, get, send};
 use super::months_tests::{app_with_pictures, ids, months, settled};
 use super::*;
+use crate::Shared;
 use starbase_design::photo_search as ps;
 use std::collections::BTreeSet;
 
