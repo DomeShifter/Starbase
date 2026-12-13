@@ -30,6 +30,7 @@ mod chartpanel;
 mod colourpicker;
 #[cfg(test)]
 mod dark_colours_tests;
+mod hookgate;
 #[cfg(test)]
 mod house_targets_tests;
 #[cfg(test)]

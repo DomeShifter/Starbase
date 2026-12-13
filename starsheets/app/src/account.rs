@@ -2480,27 +2480,34 @@ impl Account {
                 self.undo_path(ctx);
             }
         }
-        state["server"] = self.server_folders.as_ref().map_or(Json::Null, |v| v["folders"].clone());
-        state["notes"] = json!(self.shared_notes);
-        state["server_undo"] = json!(self.server_undo.as_ref().and_then(|c| c.first()).map(|c| &c.path));
-        state["server_undo_from"] = json!(self.server_undo.as_ref().map(|c| c.iter().map(|c| &c.who).collect::<Vec<_>>()));
-        state["server_rows"] = json!(self.server_folders.as_ref().map_or(0, |v| crate::server_folders::rows(v).len()));
-        state["picker"] = self.server_picker.as_ref().map_or(Json::Null, |(path, p)| {
-            let order: Vec<&str> = p.order().iter().map(|&i| p.people[i].username.as_str()).collect();
-            json!({"path": path, "count": p.count_line(), "search": p.search, "order": order,
-                   "chosen": p.chosen.iter().map(|(u, a)| (u.clone(), a.word())).collect::<std::collections::BTreeMap<_, _>>()})
-        });
-        self.picker_ui(ctx, &username);
-        if let Some(e) = &self.path_editor {
-            let mut editor = e.pick.snapshot();
-            editor["kind"] = json!(e.kind);
-            editor["editing"] = json!(e.id.is_some());
-            editor["root"] = editor["place"].clone();
-            state["editor"] = editor;
+        // Card 339: the folders snapshot is built only while a test or kit is attached.
+        let snapping = crate::hookgate::on();
+        if snapping {
+            state["server"] = self.server_folders.as_ref().map_or(Json::Null, |v| v["folders"].clone());
+            state["notes"] = json!(self.shared_notes);
+            state["server_undo"] = json!(self.server_undo.as_ref().and_then(|c| c.first()).map(|c| &c.path));
+            state["server_undo_from"] = json!(self.server_undo.as_ref().map(|c| c.iter().map(|c| &c.who).collect::<Vec<_>>()));
+            state["server_rows"] = json!(self.server_folders.as_ref().map_or(0, |v| crate::server_folders::rows(v).len()));
+            state["picker"] = self.server_picker.as_ref().map_or(Json::Null, |(path, p)| {
+                let order: Vec<&str> = p.order().iter().map(|&i| p.people[i].username.as_str()).collect();
+                json!({"path": path, "count": p.count_line(), "search": p.search, "order": order,
+                       "chosen": p.chosen.iter().map(|(u, a)| (u.clone(), a.word())).collect::<std::collections::BTreeMap<_, _>>()})
+            });
         }
-        state["undo"] =
-            json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "change": u.id.is_some(), "removed": u.removed.len()})));
-        FOLDERS_STATE.with(|s| *s.borrow_mut() = state);
+        self.picker_ui(ctx, &username);
+        if snapping {
+            if let Some(e) = &self.path_editor {
+                let mut editor = e.pick.snapshot();
+                editor["kind"] = json!(e.kind);
+                editor["editing"] = json!(e.id.is_some());
+                editor["root"] = editor["place"].clone();
+                state["editor"] = editor;
+            }
+            state["undo"] =
+                json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "change": u.id.is_some(), "removed": u.removed.len()})));
+            crate::hookgate::built();
+            FOLDERS_STATE.with(|s| *s.borrow_mut() = state);
+        }
     }
 
     /// One Settings list of folders (Drive folders, Photos' "only these" and "Other folders"):
