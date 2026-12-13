@@ -63,9 +63,10 @@ def tg(s):
 
 
 def rect(r):
-    """A target as (x, y, w, h), whichever form the hook gives."""
+    """A target as (x, y, w, h); the hook gives a centre point (x, y) for some, so w and h are 0 then."""
     if isinstance(r, dict):
         return (r["x"], r["y"], r.get("w", r.get("width", 0)), r.get("h", r.get("height", 0)))
+    r = list(r) + [0, 0]
     return tuple(r[:4])
 
 
@@ -139,7 +140,7 @@ def run(browser):
         btn = t.get(f"look:show-all:{gi}")
         if check(btn is not None, "360 px: the 'Show all 2 versions' button is there"):
             x, y, w, h = rect(btn)
-            check(x >= 0 and x + w <= 360, f"360 px: the fold button is inside the window (x {x:.0f}, right {x + w:.0f})")
+            check(x >= 0 and x + w <= 360, f"360 px: the fold button is inside the window (x {x:.0f}, right {x + w:.0f}; a centre point when w is 0)")
             check(painted(s).get(f"show:{gi}") == "Show all 2 versions" and painted(s).get(f"shown:{gi}") == "1", f"folded: {painted(s).get(f'show:{gi}')!r}, {painted(s).get(f'shown:{gi}')!r} column")
             before = mine(s, tag)[1]
             s.shot(f"c319s7b-{browser}-fold-closed")
