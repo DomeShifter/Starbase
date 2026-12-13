@@ -187,13 +187,14 @@ def run(browser):
         check(body.get("chosen") == [off], f"the unticked column is in chosen: {body.get('chosen')}")
         s.shot(f"c319s10-{browser}-unticked")
         click_visible(s, f"dups:keep:{gi}")
-        ok = s.wait_for(lambda: mine(s, tag)[0] is None, secs=30)
-        check(bool(ok), "the group leaves after Keep")
+        # The 2 kept copies are still the same picture twice, so the group stays, now with 2 columns.
+        ok = s.wait_for(lambda: len((mine(s, tag)[1] or {}).get("photos") or []) == 2, secs=30)
+        check(bool(ok), "after Keep the group holds exactly the 2 kept copies")
+        kept = (s.snapshot("home.photos.dups.look") or {}).get("kept") or {}
         st, j = api(s, "GET", "/api/bin")
         txt = json.dumps(j)
         in_bin = sorted(n for i, n in names.items() if n in txt)
         check(in_bin == sorted(names[i] for i in want), f"the Bin holds exactly the 7 ticked files ({len(in_bin)})")
-        kept = (s.snapshot("home.photos.dups.look") or {}).get("kept") or {}
         check(str(kept.get("text", "")).startswith("Kept 2 files. Moved 7 files to the Bin."), f"toast {kept.get('text')!r}")
         undo = s.wait_for(lambda: tg(s).get("message:undo") or tg(s).get("message-bar:action"), secs=10)
         if check(bool(undo), "Undo offered"):
