@@ -792,3 +792,56 @@ fn kittest_months_ctrl_a_inside_typing_pause_selects_the_new_search() {
     assert_eq!(got, want, "Select all = the new search's pictures");
     assert_eq!(r.pm.selection().len(), 360, "the bulk actions get exactly them");
 }
+
+fn key_event(key: egui::Key) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+}
+
+/// r1012 round 2 (card 312 P3.4): Ctrl+A then Escape inside the typing pause: the pending Select all is cancelled,
+/// so once the pause ends nothing is selected and no ids were asked for.
+#[test]
+fn kittest_months_escape_in_typing_pause_cancels_select_all() {
+    let mut r = Rig::new();
+    r.frames(8);
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    r.pm.shell_query(&ctx, &store, "p2022");
+    r.frames(2); // well inside the 250 ms pause
+    r.events.push(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+    r.frames(1);
+    assert!(r.pm.months.ids_wanted, "Ctrl+A in the pause is waiting for the months");
+    r.lib.urls.borrow_mut().clear();
+    r.events.push(key_event(egui::Key::Escape));
+    r.frames(1);
+    assert!(!r.pm.months.ids_wanted, "Escape cancelled the pending Select all");
+    r.frames(40); // the pause ends, the months come in
+    assert_eq!(r.pm.alb.selected.len(), 0, "after the pause nothing is selected");
+    let asked = r.lib.urls.borrow().iter().filter(|u| u.contains("&ids=1")).count();
+    assert_eq!(asked, 0, "no ids were asked for");
+}
+
+/// Every other way of clearing the selection cancels a pending Select all too, and an ids reply that is
+/// already on its way is thrown away.
+#[test]
+fn kittest_months_clearing_the_selection_cancels_select_all() {
+    let mut r = Rig::new();
+    r.frames(8);
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    r.pm.shell_query(&ctx, &store, "p2022");
+    r.frames(40);
+    // Clicking the empty background / any clear_selection call, before the ask goes out.
+    r.pm.months.ids_wanted = true;
+    r.pm.clear_selection();
+    assert!(!r.pm.months.ids_wanted);
+    // A reply already asked for: Select all, then cleared before the answer is taken.
+    r.pm.select_all();
+    r.frames(1);
+    assert!(r.pm.months.ids_asked.is_some(), "the ids were asked for");
+    r.pm.clear_selection();
+    r.frames(10);
+    assert_eq!(r.pm.alb.selected.len(), 0, "the late reply is dropped");
+    // The reply handler on its own: an unasked reply selects nothing.
+    let q = r.pm.months.q.clone();
+    let req = r.pm.list_request;
+    r.pm.take_select_ids(req, q, Some(serde_json::json!({"ids": ["p2022-1"]})));
+    assert_eq!(r.pm.alb.selected.len(), 0, "a reply nobody is waiting for selects nothing");
+}
