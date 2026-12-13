@@ -2087,9 +2087,9 @@ fn find_window() -> Harness<'static, Win> {
     run(&mut h, "text.insert", json!({"text": "the cat and the dog and the bird"}));
     run(&mut h, "insert.table", json!({"rows": 1, "cols": 2}));
     run(&mut h, "text.insert", json!({"text": "in the cell"}));
-    run(&mut h, "edit.find", json!({}));
-    h.state_mut().app.nav_search_focus = true;
+    keys(&mut h, Modifiers::COMMAND, Key::F);
     steps(&mut h, 3);
+    assert!(h.state().app.session.view.nav_pane, "Ctrl+F opens the Navigation pane");
     h
 }
 
