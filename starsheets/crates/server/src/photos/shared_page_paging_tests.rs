@@ -29,12 +29,14 @@ struct World {
     /// Names that must never show up for bob, whoever asks: ada's Locked, her removed picture and
     /// everything she never shared.
     hidden: Vec<String>,
+    /// A shared picture whose index row is not shown in Photos.
+    off: String,
 }
 
 async fn world() -> World {
     let root = tmp("shared-paging-341");
     let s = Store { root: root.clone(), keep: 3, spaces: true };
-    for (u, n) in [("boss", "Boss"), ("ada", "Ada"), ("bob", "Bob")] {
+    for (u, n) in [("boss", "Boss"), ("ada", "Ada"), ("bob", "Bob"), ("cy", "Cy")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();
     }
     let files: Vec<(String, u32)> = [
@@ -54,6 +56,7 @@ async fn world() -> World {
         "bob/BobShared/b2.jpg",
         "bob/BobSingle.jpg",
         "bob/BobPrivate.jpg",
+        "cy/Off/C1.jpg",
     ]
     .iter()
     .enumerate()
@@ -76,6 +79,8 @@ async fn world() -> World {
     // What bob shares: a folder and a single picture, with ada.
     sharing::update(&s, Item::Folder(&fid("bob/BobShared")), "bob/BobShared", &to("ada"), Role::Owner).unwrap();
     sharing::update(&s, Item::File(&id("bob/BobSingle.jpg")), "bob/BobSingle.jpg", &to("ada"), Role::Owner).unwrap();
+    sharing::update(&s, Item::File(&id("cy/Off/C1.jpg")), "cy/Off/C1.jpg", &to("bob"), Role::Owner).unwrap();
+    let off = id("cy/Off/C1.jpg");
     let (locked, removed) = (id("ada/Locked1.jpg"), id("ada/Removed1.jpg"));
     let hidden = vec![locked.clone(), removed.clone(), id("ada/Unshared/u1.jpg"), id("ada/Unshared2.jpg"), id("bob/BobPrivate.jpg")];
     let app = app_of(s, root);
@@ -86,11 +91,20 @@ async fn world() -> World {
     let t = Instant::now();
     loop {
         let st = get(&app, "/api/photos/status", Some("boss"), &[]).await;
-        if st.json["pictures"]["ready"].as_u64().unwrap_or(0) >= files.len() as u64 && st.json["pictures"]["pending"].as_u64() == Some(0) {
+        if st.json["pictures"]["ready"].as_u64().unwrap_or(0) >= files.len() as u64 - 1 && st.json["pictures"]["pending"].as_u64() == Some(0) {
             break;
         }
         assert!(t.elapsed() < Duration::from_secs(60), "never read: {}", st.json);
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // A row in the index for a picture outside every folder Photos is switched on for (cy never
+    // switched it on): the "shown in Photos" filter must keep it out of the page's rows, so it is
+    // listed with no size and no version, never with a row's.
+    {
+        let svc = service(&app.store).unwrap();
+        assert!(!svc.shows()("cy/Off/C1.jpg"), "setup: cy's folder is not shown in Photos");
+        svc.db().found("cy/Off/C1.jpg", 1234, 1, "image/jpeg", true).unwrap();
+        assert!(svc.row("cy/Off/C1.jpg").is_some(), "setup: the index holds the row");
     }
     // An album of ada's for bob: two shared pictures and one that is Locked afterwards. (A picture
     // put in an album is shown to its members by the album's own rule, so no unshared one here.)
@@ -108,7 +122,7 @@ async fn world() -> World {
         // The id list is not refreshed: the page itself must leave out a file that is gone.
     }
     crate::listcache::changed();
-    World { app, hidden }
+    World { app, hidden, off }
 }
 
 fn me_of(app: &Shared, who: &str) -> Option<auth::User> {
@@ -199,7 +213,14 @@ async fn every_page_is_the_same_as_the_whole_index_read_and_hides_what_it_must()
         }
         match who {
             "bob" => {
-                assert_eq!(whole.len(), 5, "bob: ada's five shared singles, no Locked, no removed: {first}");
+                assert_eq!(whole.len(), 6, "bob: ada's five shared singles and cy's, no Locked, no removed: {first}");
+                let c =
+                    first["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(w.off)).unwrap_or_else(|| panic!("cy's picture: {first}"));
+                assert_eq!(
+                    (&c["w"], &c["h"], &c["v"]),
+                    (&json!(null), &json!(null), &json!(null)),
+                    "a row not shown in Photos must not be used: {c}"
+                );
                 assert_eq!(first["folders"].as_array().unwrap().len(), 1, "{first}");
                 assert_eq!(first["albums"][0]["count"], json!(2), "album: the two, not the Locked one: {first}");
                 seen_photos += whole.len();
@@ -214,7 +235,7 @@ async fn every_page_is_the_same_as_the_whole_index_read_and_hides_what_it_must()
             }
         }
     }
-    assert_eq!(seen_photos, 6);
+    assert_eq!(seen_photos, 7);
 }
 
 #[tokio::test]
