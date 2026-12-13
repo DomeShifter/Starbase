@@ -164,7 +164,7 @@ impl FindReplace {
                         let out = starbase_design::ui::find_step_row(ui, crate::theme::look(), style, &shown, self.bar_count > 0, icons);
                         house::target(ui.ctx(), "findbar:prev", out.prev.rect);
                         house::target(ui.ctx(), "findbar:next", out.next.rect);
-                        go = out.step.or(go);
+                        go = out.step.map(|d| d as i32).or(go);
                         let icon = |ui: &mut egui::Ui, name: &str, tag: &str, tip: &str| {
                             let r = house::icon_button(ui, name, tip, false);
                             house::target(ui.ctx(), tag, r.rect);
