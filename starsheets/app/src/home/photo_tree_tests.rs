@@ -175,6 +175,11 @@ fn kittest_tree337_shared_folder_list_alone_shows_next_frame() {
     h.run_steps(2);
     let t = &h.state().photos.ftree;
     assert!(t.node("s:sam/Trip").is_none() && t.node("s:sam/Trip2").is_some(), "the new list is drawn");
+    // Only the shared folders' picture counts change (a live update).
+    assert_eq!(t.node("s:sam/Trip2").and_then(|n| n.count), Some(1));
+    h.state_mut().photos.shared_counts.insert("sam/Trip2".into(), 7);
+    h.run_steps(2);
+    assert_eq!(h.state().photos.ftree.node("s:sam/Trip2").and_then(|n| n.count), Some(7), "the new shared count is drawn");
 }
 
 /// Card 337 round 2: the owner flag and the library folder, changed alone, show next frame.
