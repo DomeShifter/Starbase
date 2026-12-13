@@ -649,6 +649,8 @@ mod albums_speed_tests;
 mod albums_tests;
 #[path = "b11_b13_tests.rs"]
 mod b11_b13_tests;
+#[path = "counts_gen_tests.rs"]
+mod counts_gen_tests;
 #[path = "counts_tests.rs"]
 mod counts_tests;
 #[path = "dups_keep_tests.rs"]
