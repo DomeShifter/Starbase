@@ -468,7 +468,8 @@ fn kittest_months_idle_prefetches_the_next_months_previews() {
     r.frames(10);
     r.settle_until(2.0, |r| {
         let reach = drawn_reach(r);
-        r.asked_at().iter().filter(|(_, y)| *y > reach).count() >= 20
+        let far: Vec<_> = r.asked_at().into_iter().filter(|(_, y)| *y > reach).collect();
+        far.len() >= 20 && far.iter().all(|(id, _)| r.pm.tex.has(&(id.clone(), SMALL)))
     });
     let reach = drawn_reach(&r);
     let far: Vec<_> = r.asked_at().into_iter().filter(|(_, y)| *y > reach).collect();
