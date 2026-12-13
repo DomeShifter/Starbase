@@ -1,0 +1,136 @@
+//! Card 312 P3.4: Favourites and a typed search narrow the kept list on the server (`fav=1`, `q=`), by
+//! months (`months=1` / `month=`), as the whole narrowed list, and as ids (`ids=1`, Select all). Old
+//! against new: every answer equals the unfiltered `all=1` list narrowed by the app's own rule
+//! (`starbase_design::photo_search`); a Locked, deleted or another person's picture never shows up.
+
+use super::http::{Got, get, send};
+use super::months_tests::{app_with_pictures, ids, months, settled};
+use super::*;
+use starbase_design::photo_search as ps;
+use std::collections::BTreeSet;
+
+fn enc(q: &str) -> String {
+    crate::store::enc(q)
+}
+
+/// The app's rule over a row of the unfiltered list (the old way: filter on the client).
+fn old_way(row: &Value, fav: bool, q: &str) -> bool {
+    if fav && row["starred"] != true {
+        return false;
+    }
+    if q.trim().is_empty() {
+        return true;
+    }
+    let taken = row["taken"].as_str();
+    let modified = row["modified"].as_i64().unwrap_or(0);
+    if let Some(d) = ps::parse_date(q) {
+        return ps::year_month(taken, modified).is_some_and(|ym| d.holds(ym));
+    }
+    let words = |k: &Value| -> Vec<String> { k.as_array().into_iter().flatten().filter_map(|w| w.as_str().map(str::to_string)).collect() };
+    let own = format!(
+        "{} {} {} {} {}",
+        row["name"].as_str().unwrap_or(""),
+        row["gps"]["place"].as_str().unwrap_or(""),
+        row["camera"].as_str().unwrap_or(""),
+        taken.unwrap_or(""),
+        words(&row["labels"]).join(" ")
+    )
+    .to_lowercase();
+    ps::rank(&own, &words(&row["ai"]), q).is_some()
+}
+
+fn want(full: &Got, fav: bool, q: &str) -> BTreeSet<String> {
+    full.json["photos"].as_array().unwrap().iter().filter(|p| old_way(p, fav, q)).map(|p| p["id"].as_str().unwrap().to_string()).collect()
+}
+
+fn suffix(fav: bool, q: &str) -> String {
+    format!("{}{}", if fav { "&fav=1" } else { "" }, if q.is_empty() { String::new() } else { format!("&q={}", enc(q)) })
+}
+
+/// Everything the three new answers say for one filter, as sets of ids (plus the month numbers).
+async fn new_way(app: &Shared, who: &str, fav: bool, q: &str) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>, u64) {
+    let f = suffix(fav, q);
+    let listed = get(app, &format!("/api/photos?all=1&sort=taken&desc=1{f}"), Some(who), &[]).await;
+    assert_eq!(listed.status, 200, "{}", listed.json);
+    let by_list: BTreeSet<String> = ids(&listed).into_iter().collect();
+    let g = get(app, &format!("/api/photos?all=1&months=1&tz=0{f}"), Some(who), &[]).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let mut by_month = BTreeSet::new();
+    let mut total = 0;
+    for m in g.json["months"].as_array().unwrap() {
+        let (k, n) = (m["m"].as_str().unwrap(), m["n"].as_u64().unwrap());
+        assert!(n > 0, "an empty month is left out: {}", g.json);
+        let r = get(app, &format!("/api/photos?all=1&month={k}&tz=0&sort=taken&desc=1{f}"), Some(who), &[]).await;
+        assert_eq!(ids(&r).len() as u64, n, "month {k} sends its count");
+        total += n;
+        by_month.extend(ids(&r));
+    }
+    assert_eq!(g.json["total"], total, "{}", g.json);
+    let i = get(app, &format!("/api/photos?all=1&ids=1&tz=0{f}"), Some(who), &[]).await;
+    assert_eq!(i.status, 200, "{}", i.json);
+    let by_ids: BTreeSet<String> = i.json["ids"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
+    assert_eq!(i.json["total"], by_ids.len(), "{}", i.json);
+    (by_list, by_month, by_ids, total)
+}
+
+#[tokio::test]
+async fn search_favourites_and_select_all_equal_the_old_way_and_never_leak() {
+    let (app, root) = app_with_pictures("search-months").await;
+    let full = settled(&app, "ann", 4).await;
+    let pic = |name: &str| full.json["photos"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["id"].as_str().unwrap().to_string();
+    let (early, dec, late) = (pic("early.jpg"), pic("dec.jpg"), pic("late.jpg"));
+    for id in [&early, &dec] {
+        assert_eq!(send(&app, "POST", &format!("/api/files/{id}/star"), Some("ann"), &[], r#"{"on":true}"#).await.status, 200);
+    }
+    // Bob stars his own; Ann never sees it.
+    let bobs = ids(&settled(&app, "bob", 1).await);
+    assert_eq!(send(&app, "POST", &format!("/api/files/{}/star", bobs[0]), Some("bob"), &[], r#"{"on":true}"#).await.status, 200);
+    // dec.jpg goes to Locked; late.jpg is deleted from disk.
+    let g = send(&app, "POST", "/api/photos/locked/add", Some("ann"), &[], &json!({"files": [dec]}).to_string()).await;
+    assert_eq!(g.status, 200, "lock: {}", g.json);
+    std::fs::remove_file(app.store.full("ann/Trip/late.jpg")).unwrap();
+    app.store.synced_index().unwrap();
+    let full = settled(&app, "ann", 2).await;
+    let kept: BTreeSet<String> = ids(&full).into_iter().collect();
+    assert!(!kept.contains(&dec) && !kept.contains(&late), "the old list already leaves Locked and deleted out");
+    let mut compared = 0;
+    for (fav, q) in [
+        (false, ""),
+        (true, ""),
+        (false, "jpg"),
+        (false, "EARLY"),
+        (true, "p2"),
+        (false, "2024"),
+        (false, "march 2024"),
+        (false, "2023"),
+        (false, "p2 early"),
+        (false, "zzz"),
+        (true, "jpg"),
+    ] {
+        let (a, b, c, total) = new_way(&app, "ann", fav, q).await;
+        let w = want(&full, fav, q);
+        assert_eq!((&a, &b, &c), (&w, &w, &w), "fav={fav} q={q:?}");
+        assert_eq!(total as usize, w.len(), "fav={fav} q={q:?}");
+        compared += w.len();
+    }
+    assert!(compared >= 8, "{compared} rows compared");
+    // Never: Locked, deleted, Bob's.
+    for (fav, q) in [(false, "dec"), (false, "late"), (false, "b1"), (true, ""), (false, "")] {
+        let (a, b, c, _) = new_way(&app, "ann", fav, q).await;
+        for s in [a, b, c] {
+            assert!(!s.contains(&dec) && !s.contains(&late) && !bobs.iter().any(|b| s.contains(b)), "fav={fav} q={q:?}: {s:?}");
+        }
+    }
+    // Bob's own favourite is his only.
+    let (a, _, c, _) = new_way(&app, "bob", true, "").await;
+    assert_eq!((a.len(), c.len()), (1, 1));
+    assert!(a.contains(&bobs[0]));
+    // The stacked RAW rides on its JPEG and is not a row of its own; the month counts of a search sum to its rows.
+    let (m, v) = (months(&app, "ann", 0).await, get(&app, &format!("/api/photos?all=1&months=1&tz=0&q={}", enc("p2")), Some("ann"), &[]).await);
+    assert_eq!(m.0.iter().map(|x| x.1).sum::<u64>(), 2);
+    assert_eq!(v.json["months"], json!([{"m": "2024-03", "n": 1}]), "{}", v.json);
+    let cr2 = get(&app, &format!("/api/photos?all=1&ids=1&q={}", enc("cr2")), Some("ann"), &[]).await;
+    assert_eq!(cr2.json["total"], 0, "a stacked RAW is no row: {}", cr2.json);
+    service(&app.store).unwrap().stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -228,14 +228,19 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     if q.get("all").is_some_and(|v| v == "1" || v == "true") {
         // Card 312 P3: the timeline asks its months first, then each month as it scrolls into view.
         let tz = q.get("tz").and_then(|t| t.parse::<i64>().ok()).unwrap_or(0).clamp(-14 * 3600, 14 * 3600);
+        // Card 312 P3.4: Favourites and a typed search narrow the same kept list on the server.
+        let filt = super::library::Filter { fav: q.get("fav").is_some_and(|v| v == "1" || v == "true"), q: q.get("q").cloned().unwrap_or_default() };
         if q.get("months").is_some_and(|v| v == "1" || v == "true") {
-            return super::everything::months_all(app, tz, me).await;
+            return super::everything::months_all(app, tz, filt, me).await;
+        }
+        if q.get("ids").is_some_and(|v| v == "1" || v == "true") {
+            return super::everything::ids_all(app, filt, me).await;
         }
         if let Some(m) = q.get("month") {
-            return super::everything::month_all(app, &sort, desc, m.clone(), tz, me).await;
+            return super::everything::month_all(app, (&sort, desc, m.clone(), tz), filt, me).await;
         }
         let since = q.get("since").cloned();
-        return super::everything::list_all(app, &sort, desc, since, me).await;
+        return super::everything::list_all(app, (&sort, desc, since), filt, me).await;
     }
     if q.get("counts").is_some_and(|v| v == "1" || v == "true") {
         return super::library::counts(app, me).await;

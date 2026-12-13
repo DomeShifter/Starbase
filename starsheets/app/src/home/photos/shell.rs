@@ -216,8 +216,7 @@ impl Shell {
 /// words starts with it ("boat" and "boa" find "boat", "oat" does not). The list's `ai` holds
 /// only tags that are on and not removed, so removed tags and AI tags turned off find nothing.
 pub(in crate::home) fn search_rank(p: &Pic, query: &str) -> Option<u8> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
+    if query.trim().is_empty() {
         return Some(0);
     }
     let own = format!(
@@ -230,19 +229,7 @@ pub(in crate::home) fn search_rank(p: &Pic, query: &str) -> Option<u8> {
         p.labels.join(" ")
     )
     .to_lowercase();
-    let ai: Vec<String> = p.ai.iter().map(|t| t.to_lowercase()).collect();
-    let in_ai = |w: &str| ai.iter().any(|t| t.split(|c: char| !c.is_alphanumeric()).any(|part| part.starts_with(w)));
-    let mut rank = 0;
-    for w in q.split_whitespace() {
-        if own.contains(w) {
-            continue;
-        }
-        if !in_ai(w) {
-            return None;
-        }
-        rank = 1;
-    }
-    Some(rank)
+    starbase_design::photo_search::rank(&own, &p.ai, query)
 }
 
 impl PhotoMode {
@@ -255,7 +242,9 @@ impl PhotoMode {
         }
         self.pics = self.shell.filtered().into();
         let ids: std::collections::HashSet<&str> = self.pics.iter().map(|p| p.id.as_str()).collect();
-        self.alb.selected.retain(|id| ids.contains(id.as_str()));
+        // By months a selection may hold pictures whose month isn't here yet (Select all): only the ones taken out go.
+        let (by_months, gone) = (self.months.on, &self.months.gone);
+        self.alb.selected.retain(|id| ids.contains(id.as_str()) || (by_months && !gone.contains(id)));
         if let Some(id) = self.reveal.take_if(|id| ids.contains(id.as_str())) {
             self.alb.selected = std::iter::once(id).collect();
         }

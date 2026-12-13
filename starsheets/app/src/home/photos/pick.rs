@@ -279,9 +279,9 @@ impl PhotoMode {
     }
 
     pub(super) fn select_all(&mut self) {
-        // Card 312 P3: by months most pictures aren't here yet: the whole list first, then all of it.
+        // Card 312 P3.4: by months most pictures aren't here yet: the server sends the ids (no rows).
         if self.months.on {
-            self.months.select_all_when_listed = true;
+            self.months.ids_wanted = true;
             return;
         }
         self.alb.selected = self.pics.iter().map(|p| p.id.clone()).collect();
@@ -294,7 +294,15 @@ impl PhotoMode {
 
     /// The selected pictures in grid order.
     pub(super) fn selection(&self) -> Vec<String> {
-        self.pics.iter().filter(|p| self.alb.selected.contains(&p.id)).map(|p| p.id.clone()).collect()
+        let mut ids: Vec<String> = self.pics.iter().filter(|p| self.alb.selected.contains(&p.id)).map(|p| p.id.clone()).collect();
+        if self.months.on && ids.len() < self.alb.selected.len() {
+            // Select all by months: the pictures whose month isn't here follow, in a steady order.
+            let here: std::collections::HashSet<&String> = ids.iter().collect();
+            let mut rest: Vec<String> = self.alb.selected.iter().filter(|i| !here.contains(i)).cloned().collect();
+            rest.sort();
+            ids.extend(rest);
+        }
+        ids
     }
 
     pub(in crate::home) fn say(&mut self, ctx: &egui::Context, text: String, album: Option<Card>) {

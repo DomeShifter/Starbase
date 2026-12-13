@@ -67,6 +67,11 @@ impl Lib {
     fn months_asked(&self) -> Vec<String> {
         self.urls.borrow().iter().filter_map(|u| u.strip_prefix("api/photos?all=1&month=")).map(|r| r[..7].to_string()).collect()
     }
+    /// Card 312 P3.4: the pictures whose id holds the url's `&q=` words (the server's search, in short).
+    fn found(&self, url: &str) -> Vec<(String, String)> {
+        let q = url.split("&q=").nth(1).map(|q| q.split('&').next().unwrap_or("").to_lowercase()).unwrap_or_default();
+        self.sorted().into_iter().filter(|(id, _)| id.to_lowercase().contains(&q)).collect()
+    }
     fn full_lists(&self) -> usize {
         self.urls.borrow().iter().filter(|u| u.starts_with("api/photos?all=1&sort")).count()
     }
@@ -88,8 +93,11 @@ impl Store for Lib {
         }
         self.urls.borrow_mut().push(url.to_string());
         let g = format!("1.0.{}", self.stamp.get());
-        let all = self.sorted();
-        let body = if url.starts_with("api/photos?all=1&months=1") {
+        let all = self.found(url);
+        let body = if url.starts_with("api/photos?all=1&ids=1") {
+            let ids: Vec<_> = all.iter().map(|(id, _)| id.clone()).collect();
+            serde_json::json!({"all": true, "gen": g, "ids": ids, "total": ids.len()})
+        } else if url.starts_with("api/photos?all=1&months=1") {
             let mut months: Vec<(String, u64)> = Vec::new();
             for (_, t) in &all {
                 match months.last_mut() {
@@ -582,4 +590,53 @@ fn kittest_months_peak_texture_memory_100k() {
         peaks[1].0 as f64 / 1_048_576.0
     );
     assert!(peaks[1].0 * 2 < peaks[0].0, "far months dropped: {peaks:?}");
+}
+
+/// Card 312 P3.4: typing in the search box asks the months again with the words (never the whole list),
+/// and clearing it asks the plain months.
+#[test]
+fn kittest_months_search_asks_its_own_months_never_the_whole_list() {
+    let mut r = Rig::new();
+    r.frames(8);
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    r.pm.shell_query(&ctx, &store, "p2022");
+    r.frames(10);
+    let urls = r.lib.urls.borrow().clone();
+    assert!(urls.iter().any(|u| u.starts_with("api/photos?all=1&months=1") && u.ends_with("&q=p2022")), "{urls:?}");
+    assert_eq!(r.lib.full_lists(), 0, "the whole list was asked for: {urls:?}");
+    assert!(r.pm.months.on && r.pm.months.list.iter().all(|m| m.0.starts_with("2022")), "{:?}", r.pm.months.list);
+    assert_eq!(r.pm.months.list.iter().map(|m| m.1).sum::<u64>(), 360, "12 months of 30");
+    assert!(r.ids().iter().all(|id| id.starts_with("p2022")) && !r.ids().is_empty(), "{:?}", r.ids());
+    let asked = r.lib.months_asked();
+    assert!(!asked.is_empty() && asked.iter().all(|m| m.starts_with("2022")), "{asked:?}");
+    r.pm.shell_query(&ctx, &store, "");
+    r.frames(10);
+    assert_eq!(r.pm.months.list.iter().map(|m| m.1).sum::<u64>(), 722, "the plain months are back");
+    assert_eq!(r.lib.full_lists(), 0);
+}
+
+/// Card 312 P3.4: Select all asks for ids (no rows); every picture is selected, those whose month isn't here
+/// included, and the bulk actions get all of them.
+#[test]
+fn kittest_months_select_all_takes_ids_not_rows() {
+    let mut r = Rig::new();
+    r.frames(8);
+    let here = r.ids().len();
+    assert!(here < 722, "only the first months are here: {here}");
+    r.pm.select_all();
+    r.frames(6);
+    let urls = r.lib.urls.borrow().clone();
+    assert!(urls.iter().any(|u| u.starts_with("api/photos?all=1&ids=1")), "{urls:?}");
+    assert_eq!(r.lib.full_lists(), 0, "{urls:?}");
+    assert_eq!(r.pm.alb.selected.len(), 722);
+    assert_eq!(r.pm.selection().len(), 722, "the action gets every id, loaded or not");
+    assert_eq!(r.ids().len(), here, "no rows came with it");
+    // Under a search it selects what the search found.
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    r.pm.shell_query(&ctx, &store, "p2023");
+    r.frames(10);
+    r.pm.select_all();
+    r.frames(6);
+    assert_eq!(r.pm.alb.selected.len(), 362, "12 months of 30 and the two edge pictures");
+    assert_eq!(r.lib.full_lists(), 0);
 }

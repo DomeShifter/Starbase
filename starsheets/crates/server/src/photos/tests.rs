@@ -715,6 +715,7 @@ mod preview_lock_tests;
 mod progress_route_tests;
 #[path = "scan_now_tests.rs"]
 mod scan_now_tests;
+mod search_months_tests;
 #[path = "shared_albums_tests.rs"]
 mod shared_albums_tests;
 #[path = "shared_page_tests.rs"]
