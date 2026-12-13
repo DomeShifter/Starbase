@@ -1212,3 +1212,5 @@ mod text_tests {
         assert!(e.bytes < 4 * 1000, "kept text is small: {}", e.bytes);
     }
 }
+#[path = "search_size_tests.rs"]
+mod search_size_tests;
