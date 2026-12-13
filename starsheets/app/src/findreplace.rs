@@ -67,8 +67,13 @@ impl FindReplace {
     /// Ctrl+F and Ctrl+H (before the grid or the cell editor sees them, editing or not): the find
     /// bar and Find and replace. egui's text box would read Ctrl+H as Backspace, so the app takes it.
     /// Ctrl+W (delete the word before) is dropped too: no app uses it and a browser closes the tab.
-    pub fn keys(&mut self, _app: &SheetApp, ctx: &egui::Context) {
+    pub fn keys(&mut self, app: &SheetApp, ctx: &egui::Context) {
+        let was = self.bar;
         self.take_keys(ctx);
+        if self.bar && !was {
+            // A bar opened on its old text counts again, so the arrows are not greyed by a stale 0.
+            self.bar_count = self.bar_matches(app).len();
+        }
     }
 
     fn take_keys(&mut self, ctx: &egui::Context) {
@@ -148,18 +153,23 @@ impl FindReplace {
                             (Some(i), n) => format!("{} of {n}", i + 1),
                             (None, n) => format!("{n} found"),
                         };
-                        ui.label(RichText::new(shown).size(house::BODY).color(crate::theme::text_dim()));
+                        // The count and the arrows are the shared find row (also Docs' Find pane).
+                        let style = starbase_design::ui::FindStepLook {
+                            button: vec2(house::BUTTON_HEIGHT, house::BUTTON_HEIGHT),
+                            icon: house::ICON,
+                            radius: house::BUTTON_RADIUS,
+                            text_size: house::BODY,
+                        };
+                        let icons = [crate::icons::icon("keyboard_arrow_up"), crate::icons::icon("keyboard_arrow_down")];
+                        let out = starbase_design::ui::find_step_row(ui, crate::theme::look(), style, &shown, self.bar_count > 0, icons);
+                        house::target(ui.ctx(), "findbar:prev", out.prev.rect);
+                        house::target(ui.ctx(), "findbar:next", out.next.rect);
+                        go = out.step.or(go);
                         let icon = |ui: &mut egui::Ui, name: &str, tag: &str, tip: &str| {
                             let r = house::icon_button(ui, name, tip, false);
                             house::target(ui.ctx(), tag, r.rect);
                             r.clicked()
                         };
-                        if icon(ui, "keyboard_arrow_up", "findbar:prev", "Previous (Shift+Enter)") {
-                            go = Some(-1);
-                        }
-                        if icon(ui, "keyboard_arrow_down", "findbar:next", "Next (Enter)") {
-                            go = Some(1);
-                        }
                         if icon(ui, "more_vert", "findbar:more", "Find and replace (Ctrl+H)") {
                             full = true;
                         }
@@ -466,5 +476,39 @@ mod tests {
         f.regex = false;
         f.find = "x".into();
         assert_eq!(f.replaced(&Matcher::new(&f).unwrap(), "xx"), "[$0][$0]", "without regex $ is literal");
+    }
+
+    /// A Ctrl+F bar over a sheet whose A1 says "cat", with `text` typed and `count` already counted.
+    fn bar(text: &str, count: usize) -> egui_kittest::Harness<'static, (SheetApp, FindReplace)> {
+        use gridcraft_engine::Session;
+        use gridcraft_ui_egui::Services;
+        let mut app = SheetApp::new(Session::new(), Services::default());
+        app.session.execute("file.new", serde_json::json!({})).unwrap();
+        app.session.execute("range.setValues", serde_json::json!({"range": "A1", "values": [["cat"]]})).unwrap();
+        let f = FindReplace { bar: true, bar_text: text.into(), bar_count: count, ..Default::default() };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 500.0))
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, (app, f): &mut (SheetApp, FindReplace)| f.bar_ui(app, ui.ctx()), (app, f));
+        h.run();
+        h
+    }
+
+    /// Card 353 C: with no match both arrows are greyed and do nothing; with a match they step.
+    #[test]
+    fn the_find_bar_arrows_are_disabled_with_no_matches() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = bar("zzz", 0);
+        assert!(h.get_by_label("Previous match").is_disabled() && h.get_by_label("Next match").is_disabled());
+        assert!(h.query_by_label("0 of 0").is_some());
+        h.get_by_label("Next match").click();
+        h.run();
+        assert_eq!(h.state().1.bar_at, None, "a greyed arrow steps nothing");
+        let mut h = bar("cat", 1);
+        assert!(!h.get_by_label("Next match").is_disabled());
+        h.get_by_label("Next match").click();
+        h.run_steps(3);
+        assert_eq!(h.state().1.bar_at, Some(0));
+        assert!(h.query_by_label("1 of 1").is_some());
     }
 }
