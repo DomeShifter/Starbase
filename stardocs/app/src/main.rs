@@ -33,6 +33,7 @@ mod emacs_keys;
 mod comment_ids;
 mod download;
 mod emoji;
+mod find_row;
 mod icons;
 mod looks;
 mod mystyles;

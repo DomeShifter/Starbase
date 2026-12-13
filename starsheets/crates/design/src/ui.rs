@@ -28,6 +28,8 @@ pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod fold_row;
 pub use fold_row::*;
+pub mod find_step;
+pub use find_step::{FindStepLook, FindStepOut, find_step_row};
 mod selection_bar;
 pub use selection_bar::*;
 mod view_bar;

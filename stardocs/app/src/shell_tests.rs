@@ -2279,6 +2279,12 @@ fn no_matches_greys_the_arrows_and_enter_does_nothing() {
     keys(&mut h, Modifiers::SHIFT, Key::Enter);
     assert_eq!(h.state().app.session.sel, before, "nothing moved");
     assert_eq!(h.state().app.canvas.find_painted_current, 0);
+    // Card 353 C: a click on a greyed arrow (the shared row, as in Sheets) moves nothing either.
+    h.get(By::new().label("Next match")).click();
+    h.get(By::new().label("Previous match")).click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().app.session.sel, before, "a greyed arrow steps nothing");
+    assert_eq!(find_count_text(&h), "No results");
 }
 
 /// Card 353 B: clicking a row makes that match the current one (strong mark, selected, header
