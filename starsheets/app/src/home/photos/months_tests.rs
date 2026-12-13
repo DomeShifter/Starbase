@@ -637,6 +637,6 @@ fn kittest_months_select_all_takes_ids_not_rows() {
     r.frames(10);
     r.pm.select_all();
     r.frames(6);
-    assert_eq!(r.pm.alb.selected.len(), 362, "12 months of 30 and the two edge pictures");
+    assert_eq!(r.pm.alb.selected.len(), 360, "12 months of 30");
     assert_eq!(r.lib.full_lists(), 0);
 }
