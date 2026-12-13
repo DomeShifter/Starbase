@@ -203,3 +203,31 @@ fn index337_sort_search_and_in_place_rename_read_the_live_listing() {
     let b = h.contents();
     assert!(Rc::ptr_eq(&a.1, &b.1), "contents() hands out the kept rows");
 }
+
+/// Card 337 step 2 Done when: an idle frame copies no rows' keys (the order shown is kept with
+/// the rows), a new listing rebuilds it once, and the order matches a fresh one.
+#[test]
+fn kittest_index337_idle_frames_build_no_order() {
+    let mut h = harness(big_drive(2_000));
+    for _ in 0..3 {
+        h.step();
+    }
+    let built = h.state().memo.borrow().order_builds;
+    assert!(built > 0, "the page built its order once");
+    for _ in 0..10 {
+        h.step();
+    }
+    assert_eq!(h.state().memo.borrow().order_builds, built, "idle frames build no order");
+    let (a, b) = (h.state().order(), h.state().order());
+    assert!(Rc::ptr_eq(&a, &b), "two calls share one order");
+    let fresh = {
+        let (fo, fi) = h.state().contents_now();
+        h.state().shown(&fo, &fi)
+    };
+    assert_eq!(a.to_vec(), fresh, "same order as a fresh one");
+    h.state_mut().descending = !h.state().descending;
+    h.step();
+    assert_eq!(h.state().memo.borrow().order_builds, built + 1, "a new sort builds it once");
+    let (fo, fi) = h.state().contents_now();
+    assert_eq!(h.state().order().to_vec(), h.state().shown(&fo, &fi));
+}

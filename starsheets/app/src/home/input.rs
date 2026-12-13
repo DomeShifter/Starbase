@@ -122,7 +122,7 @@ impl Home {
                         self.delete(ctx, items);
                     }
                     Key::Backspace => self.go_up(),
-                    Key::A if modifiers.command => self.selected = self.order(),
+                    Key::A if modifiers.command => self.selected = self.order().to_vec(),
                     // Undo the last move, rename, New folder or Move to bin. Not while typing:
                     // a focused text box (rename, search) returned above and keeps its own undo.
                     // One undo per press: holding Ctrl+Z doesn't run through the whole list.
