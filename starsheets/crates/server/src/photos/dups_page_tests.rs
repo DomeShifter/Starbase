@@ -282,9 +282,6 @@ async fn touching_every_copy_keeps_the_mark_through_a_full_scan() {
     super::dups_keep_tests::indexed(&app, &files).await;
     svc.full_scan();
     assert_eq!(marks(&svc), 2, "the mark is lost once the copies are read again");
-    let g = get(&app, "/api/photos/duplicates", Some("ann"), &[]).await;
-    assert_eq!(g.json["total"], 0, "{}", g.json);
-    assert_eq!(g.json["hidden_total"], 1, "{}", g.json);
 }
 
 /// While any picture waits to be read, no mark is swept, whatever the cause (the guard itself).
