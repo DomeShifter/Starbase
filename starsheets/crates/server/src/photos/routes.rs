@@ -458,16 +458,20 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     };
     let a = app.clone();
     let me_name = user.clone();
+    let h_off = q.get("hidden_offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let (ids, who) = (lib.ids.clone(), me_name.clone());
+    // Card 341 (P2-4): a page costs the page. Light columns pick and order the groups; only the
+    // groups shown build full rows. Reading never writes: stale keep-all marks are swept after a
+    // scan (`dups_keep::sweep_gone`), not when someone looks.
     let Some(read) = off(move || {
         service(&a.store).map(|svc| {
-            let rows = library_rows(&svc);
-            let kept = svc.with_db(|ix| {
-                // Keep-all rows whose group no longer has any file in the index are swept.
-                let have: HashSet<&str> = rows.iter().filter_map(|r| r.hash.as_deref()).map(tag).collect();
-                let _ = super::dups_keep::sweep(ix, &user, &have);
-                super::dups_keep::kept_all(ix, &user)
-            });
-            (rows, kept)
+            let share_only = svc.share_only();
+            svc.with_db(|ix| {
+                let kept = super::dups_keep::kept_all(ix, &user)?;
+                let l = super::dups_page::list(ix, |folder, path| svc.covers(folder) && !share_only(path), &ids, &kept, &who, (offset, h_off))?;
+                let any = ix.any_row(|path| ids.contains_key(path), |folder, path| svc.covers(folder) && !share_only(path))?;
+                Ok::<_, rusqlite::Error>((l, any))
+            })
         })
     })
     .await
@@ -475,37 +479,20 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         return error(503, super::not_set_up());
     };
     // Card 331 B11: a database error is a 503, never an empty "kept" list that shows every group.
-    let (rows, kept) = match read {
-        (rows, Ok(kept)) => (rows, kept),
-        (_, Err(e)) => {
+    let (listing, any) = match read {
+        Ok(x) => x,
+        Err(e) => {
             eprintln!("duplicates: database read failed: {e}");
             return error(503, "Couldn't read the duplicates. Try again.");
         }
     };
-    let enabled = lib.has_root || rows.iter().any(|r| lib.ids.contains_key(&r.path));
-    let mut by: HashMap<String, Vec<&super::index::Row>> = HashMap::new();
-    for r in &rows {
-        if let (true, Some(h)) = (lib.ids.contains_key(&r.path), r.hash.as_ref()) {
-            by.entry(h.clone()).or_default().push(r);
-        }
-    }
-    // Best copy first by the Exact copies keep rule (card 302), each with its reason line.
-    type G<'r> = (u64, String, Vec<&'r super::index::Row>, Vec<String>);
-    let (mut groups, mut hidden): (Vec<G>, Vec<G>) = (Vec::new(), Vec::new());
-    for (h, mut v) in by.into_iter().filter(|(_, v)| v.len() > 1) {
-        let why = super::dups_keep::rank_group(&mut v, &me_name);
-        let ids: Vec<&str> = v.iter().map(|r| lib.ids[&r.path].as_str()).collect();
-        let g = (v[0].size * (v.len() as u64 - 1), h, v, why);
-        if super::dups_keep::is_hidden(&kept, tag(&g.1), &ids) { hidden.push(g) } else { groups.push(g) }
-    }
-    groups.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    hidden.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    let (wasted, total): (u64, usize) = (groups.iter().map(|g| g.0).sum(), groups.len());
-    let h_off = q.get("hidden_offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let enabled = lib.has_root || any;
+    let (wasted, total) = (listing.wasted, listing.total);
     // Card 319 S9 (rule 15): each group's v3 answer and stamp, remembered per list page.
     let snaps = std::cell::RefCell::new(HashMap::new());
     let snap_owner = super::dups_keep::exact_owner(&super::lookalike_keep::owner(&app.store.root, &me_name), offset, h_off);
-    let json_of = |(w, h, v, why): G| {
+    let json_of = |g: &super::dups_page::Group| {
+        let (w, h, v, why) = (g.wasted, g.hash.clone(), g.rows.iter().collect::<Vec<&super::index::Row>>(), g.why.clone());
         let cols: Vec<super::dups_keep::ExactCol> = v
             .iter()
             .map(|r| {
@@ -554,10 +541,10 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             .collect();
         json!({ "key": tag(&h), "wasted": w, "photos": photos, "stamp": stamp })
     };
-    let page: Vec<Value> = groups.into_iter().skip(offset).take(PAGE).map(json_of).collect();
+    let page: Vec<Value> = listing.groups.iter().map(&json_of).collect();
     // The groups kept on purpose page like the list (`hidden_offset`), with their own total.
-    let hidden_total = hidden.len();
-    let hidden: Vec<Value> = hidden.into_iter().skip(h_off).take(PAGE).map(json_of).collect();
+    let hidden_total = listing.hidden_total;
+    let hidden: Vec<Value> = listing.hidden.iter().map(&json_of).collect();
     super::lookalike_keep::remember(&snap_owner, snaps.take());
     send_json(
         &json!({ "enabled": enabled, "wasted": wasted, "total": total, "offset": offset, "groups": page, "hidden": hidden,

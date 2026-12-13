@@ -314,12 +314,7 @@ pub fn write_kept(ix: &Index, user: &str, by: KeptBy, key: &str, ids: &[String],
 pub const MAX_KEPT_ROWS: usize = 20_000;
 pub const TOO_MANY: &str = "Too many groups are kept on purpose already. Show some again first.";
 
-/// Drops `user`'s Keep-all rows whose group key no longer matches any picture in the index.
-pub fn sweep(ix: &Index, user: &str, have: &HashSet<&str>) -> rusqlite::Result<usize> {
-    sweep_by(ix, user, KeptBy::Exact, have)
-}
-
-/// [`sweep`] for one kind of group.
+/// Drops `user`'s Keep-all rows of one kind whose group key is not in `have`.
 pub fn sweep_by(ix: &Index, user: &str, by: KeptBy, have: &HashSet<&str>) -> rusqlite::Result<usize> {
     let kept = kept_by(ix, user, by)?;
     let mut n = 0;
@@ -327,6 +322,17 @@ pub fn sweep_by(ix: &Index, user: &str, by: KeptBy, have: &HashSet<&str>) -> rus
         n += write_kept(ix, user, by, key, &[], false)?;
     }
     Ok(n)
+}
+
+/// Card 341 (P2-4): forgets Exact keep-all marks (every person's) whose group has no file in the
+/// index any more. Runs with the unused-thumbnail sweep after a scan, never when the list is read.
+pub fn sweep_gone(ix: &Index) -> rusqlite::Result<usize> {
+    ix.conn().execute(
+        // Fail closed: while any picture waits to be read again (a scan just saw a new modified
+        // time, so its hash is blank for now) nothing is swept; a later scan's sweep does it.
+        "DELETE FROM lookalike_dismissed WHERE substr(a, 1, 2) = ?1 AND NOT EXISTS (SELECT 1 FROM photos WHERE state = 0) AND substr(a, 3) NOT IN (SELECT DISTINCT substr(hash, 1, 16) FROM photos WHERE hash IS NOT NULL)",
+        params![KeptBy::Exact.prefix()],
+    )
 }
 
 /// Hidden while every copy is marked: a new copy (a new file id) brings the group back.
