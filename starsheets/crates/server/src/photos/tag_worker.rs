@@ -258,7 +258,7 @@ pub fn todo_after(
     use rusqlite::types::Value;
     let sql = |cond: &str, order: &str| {
         format!(
-            "SELECT COALESCE(p.thumb, p.hash), p.path, p.taken, p.id FROM photos p
+            "SELECT COALESCE(p.thumb, p.hash), p.path, p.taken, p.id FROM photos p INDEXED BY photos_taken
              WHERE p.state = 1 AND COALESCE(p.thumb, p.hash) IS NOT NULL {cond}
                AND NOT EXISTS (SELECT 1 FROM ai_tags_done d WHERE d.thumb = COALESCE(p.thumb, p.hash) AND d.model = ?1 AND d.version >= ?2)
              ORDER BY {order}"

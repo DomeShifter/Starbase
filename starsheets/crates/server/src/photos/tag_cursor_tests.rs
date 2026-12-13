@@ -188,6 +188,23 @@ fn todo_plain_call_is_the_first_batch() {
     assert_eq!(todo(&ix, MODEL, 16, &|_| true).unwrap(), old_todo(&ix, MODEL, 16, &|_| true));
 }
 
+/// The seek must be a range on the date index, with no sort step.
+#[test]
+fn todo_cursor_query_seeks_the_date_index_without_sorting() {
+    let ix = open();
+    library(&ix, 50, 2);
+    for sql in [
+        "SELECT p.id FROM photos p INDEXED BY photos_taken WHERE p.state = 1 AND p.taken IS NOT NULL AND (p.taken, p.id) < ('2020', 5) ORDER BY p.taken DESC, p.id DESC",
+        "SELECT p.id FROM photos p INDEXED BY photos_taken WHERE p.state = 1 AND p.taken IS NULL AND p.id < 5 ORDER BY p.id DESC",
+    ] {
+        let mut st = ix.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = st.query_map([], |r| r.get::<_, String>(3)).unwrap().map(|x| x.unwrap()).collect();
+        println!("plan: {plan:?}");
+        assert!(plan.iter().any(|l| l.contains("photos_taken")), "{plan:?}");
+        assert!(!plan.iter().any(|l| l.contains("TEMP B-TREE")), "{plan:?}");
+    }
+}
+
 fn bench_library(n: usize) -> Index {
     let ix = open();
     let mut r = Lcg(1);
