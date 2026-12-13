@@ -213,6 +213,8 @@ async fn reading_the_list_changes_nothing_and_the_scan_sweeps() {
     assert_eq!(super::http::send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
     super::dups_keep_tests::indexed(&app, &files).await;
     let svc = super::service(&app.store).unwrap();
+    // Idle first: a background scan's sweep running during the reads below would change the marks.
+    super::tests::settle(&svc);
     // A mark for a group no file has any more (what the old read swept).
     let stale = ["id-x".to_string(), "id-y".to_string()];
     svc.with_db(|ix| keep_all(ix, "ann", "ffffffffffffffff", &stale, true)).unwrap();

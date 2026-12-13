@@ -191,6 +191,17 @@ impl Rig {
         }
     }
 
+    /// Like `settle`, but waits for the actual result: frames (a few ms apart) until `done` holds,
+    /// at most 20 s (a loaded box needs more than a fixed number of frames; a real miss still fails).
+    fn settle_until(&mut self, secs: f64, done: impl Fn(&Rig) -> bool) {
+        self.t += secs;
+        let t0 = std::time::Instant::now();
+        while !done(self) && t0.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            self.frame();
+        }
+    }
+
     /// Where the view stands (layout y of its top) and the scroll area's height.
     fn view(&self) -> (f32, f32) {
         (self.pm.dated.offset, 800.0)
@@ -455,7 +466,10 @@ fn drawn_reach(r: &Rig) -> f32 {
 fn kittest_months_idle_prefetches_the_next_months_previews() {
     let mut r = Rig::with(Lib::dense(6, 300));
     r.frames(10);
-    r.settle(2.0, 40);
+    r.settle_until(2.0, |r| {
+        let reach = drawn_reach(r);
+        r.asked_at().iter().filter(|(_, y)| *y > reach).count() >= 20
+    });
     let reach = drawn_reach(&r);
     let far: Vec<_> = r.asked_at().into_iter().filter(|(_, y)| *y > reach).collect();
     assert!(
@@ -539,16 +553,16 @@ fn kittest_months_prefetch_never_asks_for_locked_or_removed_pictures() {
 fn kittest_months_a_dropped_month_reloads_when_scrolled_back() {
     let mut r = Rig::with(Lib::dense(6, 300));
     r.frames(10);
-    r.settle(1.0, 30);
+    r.settle_until(1.0, |r| r.top_ids(30).iter().all(|id| r.pm.tex.has(&(id.clone(), SMALL))));
     let top_ids: Vec<String> = r.top_ids(30);
     assert!(top_ids.iter().all(|id| r.pm.tex.has(&(id.clone(), SMALL))), "the newest pictures have textures");
     let last = r.pm.dated.segs.last().unwrap().l0;
     r.pm.dated.scroll_to = Some(last);
-    r.settle(1.0, 40);
+    r.settle_until(1.0, |r| top_ids.iter().all(|id| !r.pm.tex.has(&(id.clone(), SMALL))));
     assert!(top_ids.iter().all(|id| !r.pm.tex.has(&(id.clone(), SMALL))), "months far from the view lost their textures");
     let asked_before = r.lib.thumbs.borrow().iter().filter(|t| top_ids.contains(&t.0)).count();
     r.pm.dated.scroll_to = Some(0.0);
-    r.settle(1.0, 60);
+    r.settle_until(1.0, |r| top_ids.iter().all(|id| r.pm.tex.has(&(id.clone(), SMALL))));
     assert!(top_ids.iter().all(|id| r.pm.tex.has(&(id.clone(), SMALL))), "scrolled back: every picture is drawn again");
     assert!(r.lib.thumbs.borrow().iter().filter(|t| top_ids.contains(&t.0)).count() > asked_before, "fetched again");
     let tile = r.pm.tile_look(&top_ids[0]);

@@ -107,6 +107,9 @@ async fn a_clock_jump_purges_no_notes_and_a_future_stamp_starts_again_from_now()
     book["notes"][1]["state"] = json!("binned");
     book["notes"][1]["binned"] = json!(iso_at(store::now() as i64 + 365 * DAY));
     std::fs::write(&f, serde_json::to_vec(&book).unwrap()).unwrap();
+    // The lower bound is taken before the jump: the restamp happens in the list call just below
+    // (a slow box ticks the second over before the later look).
+    let before = iso_at(store::now() as i64 + 40 * DAY);
     // The clock jumps 40 days: the notes list's own purge deletes nothing this time.
     shift(&app, "ann", 40 * DAY);
     let g = list(&app, &ip, &ann).await;
@@ -114,7 +117,6 @@ async fn a_clock_jump_purges_no_notes_and_a_future_stamp_starts_again_from_now()
     let bin = send(&app, &ip, "GET", "/api/notes/bin", &ann, &[], vec![]).await;
     assert_eq!(bin.status, 200);
     // The next look (not a jump) clears note a; b's future stamp became the server's now.
-    let before = iso_at(store::now() as i64 + 40 * DAY);
     list(&app, &ip, &ann).await;
     assert_eq!(ids_in(&f), ["b"]);
     let b = stamp_in(&f, "b");

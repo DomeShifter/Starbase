@@ -92,7 +92,7 @@ fn names(j: &Value, hidden: bool) -> Vec<String> {
     v
 }
 
-/// The second request is answered from the kept answer: nothing worked out again, under 50 ms.
+/// The second request is answered from the kept answer: nothing worked out again (counted, not timed).
 #[tokio::test]
 async fn second_lookalikes_request_is_served_without_recomputing() {
     let (app, _) = two("lk-cache-second").await;
@@ -120,9 +120,7 @@ async fn second_lookalikes_request_is_served_without_recomputing() {
     let second = second.unwrap_or_default();
     eprintln!("lookalikes second request: {ms} ms");
     assert!(hit, "every second request worked the answer out again ({ms} ms)");
-    // Not worked out again is the proof (the count above); the time only guards against waiting
-    // on something (it took 50+ ms when 4 test runs shared the machine, so the bound is loose).
-    assert!(ms < 1000, "the second request took {ms} ms");
+    // Not worked out again is the proof (the count above); no timing assertion (it is load-dependent).
     assert_eq!(second["groups"], first.json["groups"]);
     assert_eq!(second["refreshing"], json!(false), "{second}");
 }
