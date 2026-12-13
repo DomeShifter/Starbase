@@ -548,6 +548,8 @@ impl Home {
             _ => None,
         };
         let mut left = Vec::new();
+        // Card 339: the test snapshot is built only while a test or kit is attached.
+        let snapping = crate::hookgate::on();
         let mut snap = serde_json::json!({});
         let (mut note, mut reason, mut share_top) = (None, None, None);
         // A shared drive is not a personal folder: no owner line and no Share (card 303).
@@ -582,12 +584,14 @@ impl Home {
                     let who = who.unwrap_or_default();
                     (format!("{f}{who}"), format!("{s}{who}"), format!("{l}{who}"))
                 };
-                snap = serde_json::json!({
-                    "chip": access.chip_word(),
-                    "count": full,
-                    "switch": {"on": on, "enabled": subfolders, "subfolders": subfolders},
-                    "share": (self.accounts && !in_drive).then_some(why.is_none()),
-                });
+                if snapping {
+                    snap = serde_json::json!({
+                        "chip": access.chip_word(),
+                        "count": full,
+                        "switch": {"on": on, "enabled": subfolders, "subfolders": subfolders},
+                        "share": (self.accounts && !in_drive).then_some(why.is_none()),
+                    });
+                }
                 left.push(HeadItem::Count { full, short, longest });
                 note = owner.as_ref().map(|o| crate::foldertree::view_note(o.as_deref()));
                 // No Share on a drive page, so no "why Share is off" line either.
@@ -603,16 +607,22 @@ impl Home {
             }
             let (fo, fi) = self.contents();
             let (full, short) = starbase_design::ui::section_head::count_words((fo.len() + fi.len()) as u64, None, kind_noun(kind));
-            snap = serde_json::json!({ "count": full, "new": label });
+            if snapping {
+                snap = serde_json::json!({ "count": full, "new": label });
+            }
             left.push(HeadItem::Count { longest: full.clone(), full, short });
         } else if self.bin_view() && !searching {
             // Bin's own page items (card 250): its count line and Empty bin.
             let meta = house::bin_meta(self.bin.len());
-            snap = serde_json::json!({ "count": meta });
+            if snapping {
+                snap = serde_json::json!({ "count": meta });
+            }
             left.push(HeadItem::Count { full: meta.clone(), short: meta.clone(), longest: meta });
             let may = self.bin_purge_allowed();
             let tip = (!may).then(|| drives::DRIVE_BIN_MANAGER_ONLY.to_string());
-            snap["action_reason"] = serde_json::json!(tip);
+            if snapping {
+                snap["action_reason"] = serde_json::json!(tip);
+            }
             left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin.is_empty() && may, tip });
         } else if !matches!(self.view, Some(View::Kind(_) | View::Bin | View::DriveBin(_) | View::Drives | View::Sharing | View::Storage)) {
             // Starred, Recent, Shared with me, search results: the count of what the page lists.
@@ -624,7 +634,9 @@ impl Home {
                 _ => ("item", "items"),
             };
             let (full, short) = starbase_design::ui::section_head::count_words(n, None, noun);
-            snap = serde_json::json!({ "count": full });
+            if snapping {
+                snap = serde_json::json!({ "count": full });
+            }
             left.push(HeadItem::Count { longest: full.clone(), full, short });
         }
         let sort = ["Name", "Date modified", "Size"].get(self.sort_by as usize).unwrap_or(&"Name").to_string();
@@ -809,7 +821,7 @@ impl Home {
             let r = ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
             house::target(&ctx, "drive:share:why", r.rect);
         }
-        if let Some(o) = snap.as_object_mut() {
+        if snapping && let Some(o) = snap.as_object_mut() {
             o.insert("title".into(), serde_json::json!(path.last()));
             o.insert("path".into(), serde_json::json!(path));
             o.insert("nav".into(), serde_json::json!(nav));
@@ -831,8 +843,10 @@ impl Home {
             );
             o.insert("selection_log".into(), serde_json::json!(self.sel_log));
         }
-        crate::hookgate::built();
-        self.head_shown = snap;
+        if snapping {
+            crate::hookgate::built();
+            self.head_shown = snap;
+        }
     }
 
     /// With "Include subfolders" on, a file from a subfolder says where it is: "In Raw › 2024".
