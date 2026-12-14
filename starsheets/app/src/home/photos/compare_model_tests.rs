@@ -260,6 +260,8 @@ fn each_cell_says_best_lost_here_or_not_recorded() {
     assert_eq!(marks(2), vec![Mark::Best, Mark::Best, Mark::Best, Mark::LostHere]);
     // People: only B lost (its version's best has Ann).
     assert_eq!(marks(5), vec![Mark::Best, Mark::LostHere, Mark::NotRecorded, Mark::NotRecorded]);
+    // ... and B's outlined cell still says the file does not record it.
+    assert_eq!(cell(&m, 5, 1).rec, Rec::NotRecorded);
     // A check the file cannot answer.
     assert_eq!(marks(6), vec![Mark::NotRecorded; 4]);
     // A check that does not count for the pair is plain, not a tick.

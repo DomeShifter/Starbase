@@ -194,6 +194,8 @@ pub(in crate::home) enum Mark {
 #[derive(Clone, Debug)]
 pub(in crate::home) struct Cell {
     pub mark: Mark,
+    /// What the file recorded (a LostHere cell may still be "Not recorded in this file").
+    pub rec: Rec,
     pub value: Json,
     /// This column beats its version's best here (the green "moves to the kept copy" cell).
     pub better: bool,
@@ -365,15 +367,16 @@ fn key(c: &CellData) -> (Rec, Json) {
 }
 
 fn mark(c: &CellData, col: &Column) -> Mark {
-    match c.rec {
-        Rec::NotRecorded => Mark::NotRecorded,
-        Rec::Reading => Mark::Reading,
+    // A deciding cell is outlined even when the file does not record the value ("Not recorded"
+    // is then said inside it: `Cell::rec`); a word the app does not know says nothing.
+    match (c.rec, c.out) {
+        (Rec::Unknown, _) => Mark::Plain,
+        (_, Out::Lost) if col.binned && !col.moment => Mark::LostHere,
+        (Rec::NotRecorded, _) => Mark::NotRecorded,
+        (Rec::Reading, _) => Mark::Reading,
         _ if col.moment => Mark::Plain,
-        _ => match c.out {
-            Out::Best | Out::Same | Out::Better => Mark::Best,
-            Out::Lost if col.binned => Mark::LostHere,
-            _ => Mark::Plain,
-        },
+        (_, Out::Best | Out::Same | Out::Better) => Mark::Best,
+        _ => Mark::Plain,
     }
 }
 
@@ -429,6 +432,7 @@ impl Model {
                 .zip(&columns)
                 .map(|(c, col)| Cell {
                     mark: mark(c, col),
+                    rec: c.rec,
                     value: c.value.clone(),
                     better: c.out == Out::Better && !col.moment,
                     counts: c.out != Out::Na,
