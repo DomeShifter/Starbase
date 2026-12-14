@@ -3,7 +3,10 @@
 //! shape. A best.jpg (version best, Keep, 1 file), B same.jpg (Bin, 2 files, lost at people),
 //! C c.jpg (best of the other version, Keep), D small.jpg (Bin, 3 files, lost at picture size).
 use super::super::PhotoMode;
-use super::super::compare_model::{Model, tests::{scene, scene_412, scene_copies, scene_nothing_moves, scene_own_date}};
+use super::super::compare_model::{
+    Model,
+    tests::{scene, scene_412, scene_copies, scene_nothing_moves, scene_own_date},
+};
 use super::super::lookalikes::LGroup;
 use crate::store::{Backend, Done, Method, Store};
 use egui::vec2;
