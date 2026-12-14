@@ -381,8 +381,11 @@ fn every_body_id_read_is_counted() {
         ("photos/people_merge.rs", 3),
         ("photos/routes.rs", 2),
         ("photos/shared_albums.rs", 7),
-        // 6: file_ids_with_link reads the link store's own "file" field (card 303 S6), not a request body.
-        ("publiclink.rs", 6),
+        // 5: the link store's own "file" field, never a request body: lookup by file, the card 303 S6
+        // lists, and `live_path` (card 355 S3a folded the two copies in serve_for/the unlock check into
+        // it, 6 -> 5). It only finds the path after the token lookup; no byte is read before the expiry,
+        // password and View-only checks, which run on every request.
+        ("publiclink.rs", 5),
         ("store.rs", 1),
         ("store/batch.rs", 2),
         ("store/batch_move.rs", 3),
@@ -538,7 +541,9 @@ fn raw_path_of_only_where_allowed() {
     // live.rs 9 (card 303 8a): `live_role` resolves the file's place now itself, before the access
     // view, and judges a drive file by the member role there (no access for a non-member). A
     // recheck finds the place once per room (`recheck_place`, no `.path_of`) and passes it in.
-    let allowed: Vec<(String, usize)> = [("imports.rs", 1), ("live.rs", 9), ("preview.rs", 1), ("publiclink.rs", 2), ("sharing.rs", 1)]
+    // publiclink.rs 1 (card 355 S3a, was 2): `live_path` alone, with the id saved in the link entry the
+    // token found; nothing in the request names it (publicview_a_token_reaches_only_its_own_file).
+    let allowed: Vec<(String, usize)> = [("imports.rs", 1), ("live.rs", 9), ("preview.rs", 1), ("publiclink.rs", 1), ("sharing.rs", 1)]
         .iter()
         .map(|(f, n)| (f.to_string(), *n))
         .collect();
