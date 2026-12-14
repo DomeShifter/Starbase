@@ -320,7 +320,8 @@ pub(super) enum Got {
     /// Card 312 P3: the library's months (for this listing request), one month's pictures, the side menu's numbers.
     Months(u64, Result<Json, String>),
     Month(u64, String, Option<Json>),
-    MonthCounts(Json),
+    /// The request it was asked under, and the answer: a reply of an older request is dropped.
+    MonthCounts(u64, Json),
     /// Select all in months: the ids of every picture (listing number, reply).
     SelectIds(u64, String, Option<Json>),
     /// How many pictures the subfolders of an empty folder hold.
@@ -1371,8 +1372,8 @@ impl PhotoMode {
                 Got::Month(request, m, v) => {
                     self.take_month(request, m, v);
                 }
-                Got::MonthCounts(v) => {
-                    if self.months.on {
+                Got::MonthCounts(request, v) => {
+                    if self.months.on && request == self.list_request {
                         self.take_counts(&v);
                     }
                 }
