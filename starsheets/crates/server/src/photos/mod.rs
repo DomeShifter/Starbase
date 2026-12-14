@@ -525,6 +525,7 @@ pub(crate) static SCAN_BEFORE_APPLY: Mutex<Option<(PathBuf, std::thread::ThreadI
 
 #[cfg(test)]
 fn scan_before_apply(root: &Path) {
+    tests::wait_while_paused(root);
     let me = std::thread::current().id();
     let mut h = SCAN_BEFORE_APPLY.lock().unwrap_or_else(|e| e.into_inner());
     let hook = if h.as_ref().is_some_and(|(r, t, _)| r == root && *t == me) { h.take() } else { None };

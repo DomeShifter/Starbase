@@ -20,6 +20,28 @@ pub(super) fn hold_index_lag(root: &Path) {
     LAGGING.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
 }
 
+/// Roots whose scans stand still between their walk and applying it (card 335), so a test can look
+/// at a scan that is provably running. A scan waits at most `PAUSE_MAX` for it: a test that forgets
+/// to let go makes a slow test, never a hang.
+static PAUSED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+const PAUSE_MAX: Duration = Duration::from_secs(10);
+
+pub(super) fn pause_scans(root: &Path) {
+    PAUSED.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
+}
+
+pub(super) fn resume_scans(root: &Path) {
+    PAUSED.lock().unwrap_or_else(|e| e.into_inner()).remove(root);
+}
+
+/// Called by every scan (any thread) before it applies its changes.
+pub(super) fn wait_while_paused(root: &Path) {
+    let t = Instant::now();
+    while PAUSED.lock().unwrap_or_else(|e| e.into_inner()).contains(root) && t.elapsed() < PAUSE_MAX {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 pub(super) fn lagging(root: &Path) -> bool {
     LAGGING.lock().unwrap_or_else(|e| e.into_inner()).contains(root)
 }
