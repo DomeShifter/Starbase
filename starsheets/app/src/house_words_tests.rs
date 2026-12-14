@@ -250,7 +250,11 @@ fn problems(files: &[(String, String)], has_glyph: &mut dyn FnMut(char) -> bool)
 
 fn real_font_check() -> impl FnMut(char) -> bool {
     let ctx = egui::Context::default();
-    crate::home::driver::real_fonts(&ctx);
+    // the app's real fonts, as web.rs/native.rs install them before the first frame
+    crate::fonts::install();
+    let mut defs = gridcraft_ui_egui::theme::font_definitions();
+    starbase_design::fonts::add_shared_faces(&mut defs);
+    ctx.set_fonts(defs);
     // fonts are installed at the start of the next pass
     for _ in 0..2 {
         ctx.begin_pass(egui::RawInput::default());
