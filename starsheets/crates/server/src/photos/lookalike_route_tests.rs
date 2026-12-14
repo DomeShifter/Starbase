@@ -673,6 +673,8 @@ async fn moment_apart_is_never_ticked_or_binned() {
     let ph = g0["photos"].as_array().unwrap().clone();
     let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
     assert_eq!(pic("c.jpg")["version"]["kind"], "moment", "{g0}");
+    // Card 319 S11 (review r1031 L3): a moment photo never "lost" to anything in v3 either.
+    assert_eq!(pic("c.jpg")["v3"]["decided_by"], json!(null), "{g0}");
     let body = serde_json::json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("c.jpg")["id"]],
         "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}})
     .to_string();
@@ -1227,6 +1229,10 @@ async fn s11_compare_cells_are_against_the_columns_own_version_best() {
     let size = |n: &str| p[n]["size"].as_u64().unwrap();
     let gap = size("d.jpg").abs_diff(size("c.jpg")) * 1000 / size("c.jpg");
     assert_eq!(cell("d.jpg", 9)["value"]["gap_pct_x10"], json!(gap), "{g}");
+    // Review r1031 L4: per-cell outcomes after the deciding check: D's smaller file is "worse"
+    // than C's (bigger wins).
+    assert!(size("d.jpg") < size("c.jpg"), "setup: {g}");
+    assert_eq!(cell("d.jpg", 9)["outcome"], json!("worse"), "{g}");
     // A check this file does not record: "none" (the app's "Not recorded in this file").
     assert_eq!((cell("d.jpg", 6)["recorded"].clone(), cell("d.jpg", 6)["value"].clone()), (json!("none"), json!(null)), "{g}");
     // The old fields stay against the GROUP's best (A): D's old deciding value is A's.
@@ -1295,6 +1301,9 @@ async fn s11_compare_cells_follow_photos_access_per_role_and_locked() {
         assert_eq!(fs, vec![p["a.jpg"]["where"].clone()], "v3 folders name only the folder the page shows");
     };
     shown_as(&p);
+    // Review r1031 L2: Ben's file always stays (hard) whatever the tick; Ada's own b.jpg does not.
+    assert_eq!(p["a.jpg"]["v3"]["folders"][0]["hard"], json!(1), "{g}");
+    assert_eq!(p["b.jpg"]["v3"]["folders"][0]["hard"], json!(0), "{g}");
     // Cy (View on Ben's folder): names and place shown, as everywhere in Photos.
     for read in ["first", "cached"] {
         let (g, p) = wait("cy", "x.jpg", &["a.jpg", "x.jpg"]).await;
@@ -1398,4 +1407,137 @@ async fn s11_kept_copy_details_the_answer_predicts_are_what_keep_writes() {
     assert_eq!((r.status, binned(&r.json)), (200, vec![id("b.jpg")]), "{}", r.json);
     assert_eq!(prop(&app, "ada/T/a.jpg", EXIF, "DateTimeOriginal").map(serde_json::Value::from), Some(want_date));
     assert_eq!(prop(&app, "ada/T/a.jpg", TIFF, "Make").map(serde_json::Value::from), Some(want_camera));
+}
+
+// ---- Card 319 S11: the r1031 data review's tests (round 1 findings B1, M1, L1) ----
+
+fn r1031_row(app: &Shared, path: &str) -> serde_json::Value {
+    service(&app.store).unwrap().with_db(|ix| {
+        ix.conn()
+            .query_row("SELECT taken, make, model, lat, lon FROM photos WHERE path = ?1", [path], |r| {
+                Ok(json!({"taken": r.get::<_, Option<String>>(0)?, "make": r.get::<_, Option<String>>(1)?, "model": r.get::<_, Option<String>>(2)?, "lat": r.get::<_, Option<f64>>(3)?, "lon": r.get::<_, Option<f64>>(4)?}))
+            })
+            .unwrap()
+    })
+}
+
+fn r1031_index_side(app: &Shared, path: &str) {
+    let side = std::fs::read(app.store.full(&format!("{path}.xmp"))).unwrap();
+    let over = super::sidecar_meta::read(&side);
+    service(&app.store).unwrap().with_db(|ix| ix.sidecar_meta(path, &over).unwrap());
+}
+
+/// Review: details read the index as the indexer fills it from a sidecar (not set by hand):
+/// date + make + model + GPS place; an actual Keep; then a's index row read back.
+#[tokio::test]
+async fn r1031_details_equal_what_a_real_keep_writes_read_back() {
+    use super::lookalike_keep_moves_tests::{EXIF, KEEP, TIFF, binned, body, four, set_side};
+    use super::lookalike_v3_tests::group;
+    let (app, _th, ids) = four("r1031-kept", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    set_side(
+        &app,
+        "ada/T/b.jpg",
+        &[
+            (EXIF, "exif", "DateTimeOriginal", "2024:05:01 10:00:00"),
+            (TIFF, "tiff", "Make", "Canon"),
+            (TIFF, "tiff", "Model", "EOS 5D"),
+            (EXIF, "exif", "GPSLatitude", "51,30.06N"),
+            (EXIF, "exif", "GPSLongitude", "0,8.52W"),
+        ],
+    );
+    r1031_index_side(&app, "ada/T/b.jpg");
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    let det = p["b.jpg"]["v3"]["details"].clone();
+    eprintln!("R1031 details b = {det}; arriving a = {}", p["a.jpg"]["v3"]["arriving"]);
+    assert_eq!(det["camera"], json!("Canon EOS 5D"), "{det}");
+    assert!(det["date"].is_string() && det["place"]["lat"].is_number(), "{det}");
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![id("b.jpg")]), "{}", r.json);
+    let a = r1031_row(&app, "ada/T/a.jpg");
+    eprintln!("R1031 a after keep = {a}");
+    assert_eq!(a["taken"], det["date"], "date");
+    let cam = format!("{} {}", a["make"].as_str().unwrap_or(""), a["model"].as_str().unwrap_or(""));
+    assert_eq!(json!(cam.trim()), det["camera"], "camera");
+    assert!((a["lat"].as_f64().unwrap_or(0.0) - det["place"]["lat"].as_f64().unwrap()).abs() < 1e-9, "lat");
+    assert!((a["lon"].as_f64().unwrap_or(0.0) - det["place"]["lon"].as_f64().unwrap()).abs() < 1e-9, "lon");
+}
+
+/// Review: one column = two identical files of mine with DIFFERENT sidecar dates. The column's
+/// `v3.details.date` must be the date Keep then writes onto the kept copy.
+#[tokio::test]
+async fn r1031_details_date_in_a_two_file_column_is_the_one_keep_writes() {
+    use super::lookalike_keep_moves_tests::{EXIF, KEEP, binned, body, ids_of, set_side};
+    use super::lookalike_v3_tests::{app_with, group, only_pairs};
+    let f = [("ada/T/a.jpg", (80, 60)), ("ada/T/b.jpg", (72, 54)), ("ada/T/e.jpg", (72, 54))];
+    let (app, th) = app_with("r1031-twofile", &["ada"], &f).await;
+    only_pairs(&app, &th, &[("ada/T/a.jpg", "ada/T/b.jpg", "saved")]).await;
+    let ids = ids_of(&app);
+    set_side(&app, "ada/T/b.jpg", &[(EXIF, "exif", "DateTimeOriginal", "2021:01:01 01:01:01")]);
+    set_side(&app, "ada/T/e.jpg", &[(EXIF, "exif", "DateTimeOriginal", "2022:02:02 02:02:02")]);
+    r1031_index_side(&app, "ada/T/b.jpg");
+    r1031_index_side(&app, "ada/T/e.jpg");
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    let col = p.values().find(|x| x["name"] != "a.jpg").cloned().unwrap();
+    let det = col["v3"]["details"]["date"].clone();
+    let (b, e) = (ids["ada/T/b.jpg"].clone(), ids["ada/T/e.jpg"].clone());
+    eprintln!("R1031 two-file: id b={b} e={e} details.date={det}");
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&e, &b], &[])).await;
+    let mut want = vec![b.clone(), e.clone()];
+    want.sort();
+    assert_eq!((r.status, binned(&r.json)), (200, want), "{}", r.json);
+    let a = r1031_row(&app, "ada/T/a.jpg");
+    eprintln!("R1031 two-file: a after keep = {a}");
+    assert_eq!(a["taken"], det, "the pop-up promised {det}, Keep wrote {}", a["taken"]);
+}
+
+/// Review: names a Keep moved into BEN's sidecar must not reach Dan, who only has his own
+/// byte-identical copy of the same picture (no share).
+#[tokio::test]
+async fn r1031_ben_keep_names_never_reach_a_stranger_with_an_identical_copy() {
+    use super::lookalike_keep_moves_tests::{KEEP, binned, body, ids_of, side_of};
+    use super::lookalike_v3_tests::{app_with, group, only_pairs};
+    let f = [("ben/T/a.jpg", (80, 60)), ("ben/T/b.jpg", (72, 54)), ("dan/D/a.jpg", (80, 60)), ("dan/D/c.jpg", (64, 48))];
+    let (app, th) = app_with("r1031-leak", &["ada", "ben", "dan"], &f).await;
+    assert_eq!(th["ben/T/a.jpg"], th["dan/D/a.jpg"], "setup: identical pictures share a thumbnail key");
+    only_pairs(&app, &th, &[("ben/T/a.jpg", "ben/T/b.jpg", "saved"), ("dan/D/a.jpg", "dan/D/c.jpg", "colours")]).await;
+    service(&app.store).unwrap().with_db(|ix| {
+        let q = "UPDATE lookalike_shot SET people = ?2 WHERE thumb = ?1";
+        assert_eq!(ix.conn().execute(q, rusqlite::params![th["ben/T/b.jpg"], json!(["Grandma Rose"]).to_string()]).unwrap(), 1);
+    });
+    let ids = ids_of(&app);
+    let (g, _) = group(&app, "ben", "a.jpg").await;
+    let r = send(&app, "POST", KEEP, Some("ben"), &[], &body(&g, &[&ids["ben/T/b.jpg"]], &[])).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![ids["ben/T/b.jpg"].clone()]), "{}", r.json);
+    let moved = super::keep_merge::keep_people(side_of(&app, "ben/T/a.jpg").as_deref());
+    assert_eq!(moved, vec!["Grandma Rose".to_string()], "setup: Ben's Keep moved the names into his sidecar");
+    let t = std::time::Instant::now();
+    let d = loop {
+        let r = get(&app, "/api/photos/lookalikes", Some("dan"), &[]).await;
+        if r.json["refreshing"] != json!(true) && r.json.to_string().contains("c.jpg") {
+            break r.json;
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(30), "dan never fresh: {}", r.json);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    let s = d.to_string();
+    eprintln!(
+        "R1031 leak: dan sees Grandma in version.cells={} v3.cells={}",
+        s.contains("Grandma") && d.to_string().contains("\"version\""),
+        s.contains("Grandma")
+    );
+    assert!(!s.contains("Grandma"), "Ben's Keep-moved names reached Dan: {s}");
+    // Roles: with View on Ben's folder Dan may open Ben's copy, so its names show (James 14 Dec).
+    let _ = app.store.synced_folders();
+    let ok = send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"dan": "view"}}).to_string()).await;
+    assert_eq!(ok.status, 200, "{}", ok.json);
+    let t = std::time::Instant::now();
+    loop {
+        let r = get(&app, "/api/photos/lookalikes", Some("dan"), &[]).await;
+        if r.json["refreshing"] != json!(true) && r.json.to_string().contains("Grandma") {
+            break;
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(30), "a View share never showed Ben's names: {}", r.json);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }

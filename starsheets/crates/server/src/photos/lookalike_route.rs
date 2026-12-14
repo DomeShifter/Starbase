@@ -517,6 +517,10 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     let a = app.clone();
     type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool, HashMap<String, bc::ShotMarks>, Kept);
     // Card 331 B11: `Some(Err(_))` = the database could not be read (a 503, never "nothing to show").
+    // Review r1031 B1: the files I may open (a View share included). Keep-record names are read
+    // only from these: identical pictures share one marks entry, so a sidecar of a file I can't
+    // open would otherwise put its names on my own copy.
+    let may_open: HashSet<String> = ids.keys().cloned().collect();
     let got: Option<Result<Got, rusqlite::Error>> = off(move || {
         let svc = service(&a.store)?;
         let rows = super::routes::library_rows(&svc);
@@ -535,7 +539,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
         // the "No people tags" check reads them together with the file's own (paired copies only).
         let mut marks = marks;
         let paired: HashSet<&str> = pairs.iter().flat_map(|p| [p.0.as_str(), p.1.as_str()]).collect();
-        for r in rows.iter().filter(|r| r.side.is_some()) {
+        for r in rows.iter().filter(|r| r.side.is_some() && may_open.contains(&r.path)) {
             let Some(m) = r.thumb_key().filter(|t| paired.contains(t)).and_then(|t| marks.get_mut(t)) else { continue };
             let side = super::sidecar::Folder::open(&a.store, &r.folder).and_then(|d| d.read(&super::sidecar::name_for(&r.name)).ok().flatten());
             for n in super::keep_merge::keep_people(side.as_ref().map(|d| d.bytes.as_slice())) {
@@ -960,15 +964,27 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 .map(|(f, (n, bytes, hard, rows))| json!({"folder": f, "files": n, "bytes": bytes, "hard": hard, "rows": rows}))
                 .collect();
             // Card 319 S11 (James 14 Dec, read-only "Details for the copy you keep"): this column's
-            // date, place and camera VALUES, each from its first file (page order) that records
-            // it, read from the index. Which column's value the kept copy ends up with is
-            // `arriving` (`lookalike_arrive::arriving`, the same function Keep runs).
-            let first =
-                |f: &dyn Fn(&Row) -> Option<Value>| units[u].rows.iter().filter(|r| ids.contains_key(&r.path)).find_map(f).unwrap_or(Value::Null);
+            // date, place and camera VALUES, from the index. Which file gives each is
+            // `keep_moves::mover` over the files Keep reads (mine, ones I may bin): the same choice
+            // Keep makes. A column with none of those (another person's) shows its first visible
+            // file's values for reading only; `arriving` never names such a column. Which column's
+            // value the kept copy ends up with is `arriving` (the same function Keep runs).
+            let shown_rows: Vec<(&String, &Row)> = units[u].rows.iter().filter_map(|r| ids.get(&r.path).map(|i| (i, r))).collect();
+            let keep_reads: Vec<(&String, &Row)> =
+                shown_rows.iter().copied().filter(|(i, r)| bin.contains(*i) && super::dups_keep::theirs(&who, &r.path).is_none()).collect();
+            let pick = |val: &dyn Fn(&Row) -> Option<Value>| -> Value {
+                let from = if keep_reads.is_empty() { &shown_rows } else { &keep_reads };
+                let got = if keep_reads.is_empty() {
+                    from.iter().find_map(|(_, r)| val(r))
+                } else {
+                    super::keep_moves::mover(from.iter().map(|(i, r)| (i.as_str(), *r)), |r| val(r).is_some()).and_then(val)
+                };
+                got.unwrap_or(Value::Null)
+            };
             let v3_details = json!({
-                "date": first(&|r: &Row| r.meta.taken.clone().map(Value::from)),
-                "place": first(&|r: &Row| r.meta.lat.zip(r.meta.lon).map(|(lat, lon)| json!({"lat": lat, "lon": lon, "name": super::albums::place_name_cached(lat, lon)}))),
-                "camera": first(&|r: &Row| {
+                "date": pick(&|r: &Row| r.meta.taken.clone().map(Value::from)),
+                "place": pick(&|r: &Row| r.meta.lat.zip(r.meta.lon).map(|(lat, lon)| json!({"lat": lat, "lon": lon, "name": super::albums::place_name_cached(lat, lon)}))),
+                "camera": pick(&|r: &Row| {
                     let c = [r.meta.make.as_deref(), r.meta.model.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
                     (!c.is_empty()).then(|| Value::from(c))
                 }),
