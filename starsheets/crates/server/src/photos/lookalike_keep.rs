@@ -167,55 +167,14 @@ pub fn keep_lock(user: &str) -> std::sync::Arc<Mutex<()>> {
     m.entry(user.to_string()).or_default().clone()
 }
 
-/// The `others` that may go and the ones dropped, or a 409 that bins nothing.
-pub type Verified = Result<(Vec<String>, Vec<Value>), Response<Body>>;
-
 pub const CHANGED: &str = "This group changed. Reload to see it again. Nothing was binned.";
 
-/// A Keep with no stamp that is not an Exact-copies group (card 319 2b-a2): a page from before
-/// the stamp; it bins nothing and reloads.
+/// A Keep in the old body (no v3 `bin`) that is not an Exact-copies group (card 319 S8): a page from
+/// before v3; it bins nothing and reloads.
 pub const RELOAD: &str = "This list changed. Reload Look-alikes and try again.";
 
 fn changed() -> Response<Body> {
     send_json(&json!({"error": CHANGED, "reload": true}), 409)
-}
-
-/// Keep-time check (spec §4). `None`: the body has no `lookalike` stamp (the old app). Else the
-/// `others` that may go and the ones dropped (`skipped`), or a 409 that bins nothing. `now(path)`
-/// = the file's current (size, mtime_ns) from the index.
-/// Which copy may go is `starbase_design::lookalike_rule::may_bin`, the one rule the app's tick
-/// boxes (`lookalikes::binnable`) also ask, so the two cannot drift (card 319).
-pub fn verify_keep(user: &str, v: &Value, now: &dyn Fn(&str) -> Option<(u64, i64)>) -> Option<Verified> {
-    let l = v.get("lookalike")?;
-    let (Some(key), Some(st)) = (l["key"].as_str(), l["stamp"].as_str()) else { return Some(Err(changed())) };
-    let Some(g) = find(user, st).filter(|g| g.key == key && stamp(user, g) == st) else { return Some(Err(changed())) };
-    let keep = v["keep"].as_str().unwrap_or_default();
-    if !g.versions.iter().any(|k| k == keep) {
-        return Some(Err(changed()));
-    }
-    let by_id: HashMap<&str, &FileSnap> = g.files.iter().map(|f| (f.id.as_str(), f)).collect();
-    let chosen: HashSet<&str> = v["chosen"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let new_best = keep != g.best;
-    let (mut ok, mut skipped) = (Vec::new(), Vec::new());
-    for id in v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep) {
-        let Some(f) = by_id.get(id) else { return Some(Err(changed())) };
-        let copy = rule::Copy { bucket: f.bucket, moment: f.moment, chosen: chosen.contains(id), new_best };
-        match rule::may_bin(copy) {
-            Ok(()) => ok.push(id.to_string()),
-            Err(rule::Left::Moment) => skipped.push(json!({"id": id, "why": super::lookalike_route::MOMENT_STAYS})),
-            Err(rule::Left::Stay | rule::Left::KeptByPage) => {
-                skipped.push(json!({"id": id, "why": f.why.clone().unwrap_or_else(|| "You chose Keep".into())}))
-            }
-        }
-    }
-    // Every file that is kept or binned must still be the one the page showed.
-    for id in ok.iter().map(String::as_str).chain(std::iter::once(keep)) {
-        let Some(f) = by_id.get(id) else { return Some(Err(changed())) };
-        if now(&f.path) != Some((f.size, f.mtime_ns)) {
-            return Some(Err(changed()));
-        }
-    }
-    Some(Ok((ok, skipped)))
 }
 
 pub const LAST_COPY: &str = "A group always keeps at least one copy. Nothing was binned.";

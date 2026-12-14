@@ -191,7 +191,7 @@ impl PhotoMode {
             None,
             Box::new(move |a| {
                 if let Ok((200, b)) = a {
-                    Self::push(&inbox, &ctx3, Got::MonthCounts(serde_json::from_slice(&b).unwrap_or_default()));
+                    Self::push(&inbox, &ctx3, Got::MonthCounts(request, serde_json::from_slice(&b).unwrap_or_default()));
                 }
             }),
         );
