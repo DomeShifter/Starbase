@@ -1605,16 +1605,16 @@ mod tests {
         let mut text = String::new();
         let mut h = Harness::builder().with_size(egui::vec2(500.0, 300.0)).build_ui(|ui| {
             super::text_box(ui, "Format code", &mut text, "e.g. #,##0.00");
-            if let Some(i) = super::actions_gated(ui, &["Cancel", "Apply"], !text.is_empty()) {
+            if let Some(i) = super::actions_gated(ui, &["Cancel", "Save"], !text.is_empty()) {
                 hit.set(Some(i));
             }
         });
         h.run();
         let t = super::targets(&h.ctx);
-        let (cancel, apply) = (t["Cancel"].as_array().unwrap()[0].as_f64().unwrap(), t["Apply"].as_array().unwrap()[0].as_f64().unwrap());
-        assert!(cancel < apply, "Cancel must sit left of Apply");
+        let (cancel, apply) = (t["Cancel"].as_array().unwrap()[0].as_f64().unwrap(), t["Save"].as_array().unwrap()[0].as_f64().unwrap());
+        assert!(cancel < apply, "Cancel must sit left of Save");
         assert!(t.get("Format code").is_some(), "the text box is a named target");
-        h.get_by_label("Apply").click();
+        h.get_by_label("Save").click();
         h.run();
         assert_eq!(hit.get(), None, "a greyed main button does nothing");
         h.get_by_label("Cancel").click();

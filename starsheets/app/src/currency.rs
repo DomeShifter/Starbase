@@ -1,6 +1,6 @@
 //! Format › Number › Custom currency, after Google Sheets: a search box, the list of currencies
 //! with an example of each, and a choice of how the amount is written (symbol first or last,
-//! with or without pence). Apply sets the selection's number format.
+//! with or without pence). Save sets the selection's number format.
 
 use egui::{RichText, Stroke, vec2};
 use gridcraft_ui_egui::SheetApp;
@@ -117,7 +117,7 @@ impl CustomCurrency {
             let labels: Vec<&str> = samples.iter().map(String::as_str).collect();
             house::label(ui, "Format", "");
             house::select(ui, "starsheets_currency_style", WIDTH, &mut self.style, &labels, &[]);
-            match house::actions(ui, &["Cancel", "Apply"]) {
+            match house::actions(ui, &["Cancel", "Save"]) {
                 Some(0) => quit = true,
                 Some(_) => apply = true,
                 None => {}
