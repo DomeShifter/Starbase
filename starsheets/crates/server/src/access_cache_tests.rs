@@ -264,10 +264,22 @@ async fn stat_error_rebuilds_the_view_every_refresh() {
 fn disk_stamps(app: &crate::Shared) -> Vec<(String, String)> {
     use std::os::unix::fs::MetadataExt as _;
     let meta = app.store.meta();
-    let mut out: Vec<(String, String)> = ["mounts.json", "mount-access.json", "sharing.json", "users.json", "locked.json", "retired.json", "missing.json", "index.json", "folders.json"]
-        .iter()
-        .map(|n| (n.to_string(), std::fs::metadata(meta.join(n)).map_or("-".into(), |m| format!("{} {} {} {}", m.len(), m.mtime(), m.mtime_nsec(), m.ino()))))
-        .collect();
+    let mut out: Vec<(String, String)> = [
+        "mounts.json",
+        "mount-access.json",
+        "sharing.json",
+        "users.json",
+        "locked.json",
+        "retired.json",
+        "missing.json",
+        "index.json",
+        "folders.json",
+    ]
+    .iter()
+    .map(|n| {
+        (n.to_string(), std::fs::metadata(meta.join(n)).map_or("-".into(), |m| format!("{} {} {} {}", m.len(), m.mtime(), m.mtime_nsec(), m.ino())))
+    })
+    .collect();
     out.push(("<root>".into(), std::fs::metadata(&app.store.root).map_or("-".into(), |m| format!("{} {} {}", m.mtime(), m.mtime_nsec(), m.ino()))));
     out
 }
