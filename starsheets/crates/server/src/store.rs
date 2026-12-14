@@ -6375,6 +6375,21 @@ pub const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30)
 #[cfg(test)]
 pub const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// The limit in force: [`LIST_TIMEOUT`], or in tests what `LIST_TIMEOUT_MS` says (0 = the default),
+/// so a test that must act while a share hangs can ask for a wide margin on a loaded box.
+#[cfg(test)]
+pub(crate) static LIST_TIMEOUT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn list_timeout() -> std::time::Duration {
+    #[cfg(test)]
+    {
+        let ms = LIST_TIMEOUT_MS.load(std::sync::atomic::Ordering::SeqCst);
+        if ms > 0 {
+            return std::time::Duration::from_millis(ms);
+        }
+    }
+    LIST_TIMEOUT
+}
+
 /// What listing a space's bins found ([`Store::list_space_bins`]).
 #[derive(Debug, Default)]
 pub(crate) struct BinListing {
@@ -6430,7 +6445,7 @@ fn timed<T: Send + 'static>(key: &Path, f: impl FnOnce() -> T + Send + 'static) 
         drop(hung);
         let _ = tx.send(r);
     });
-    match rx.recv_timeout(LIST_TIMEOUT) {
+    match rx.recv_timeout(list_timeout()) {
         Ok(r) => Some(r),
         Err(_) => {
             let mut hung = HUNG.lock().unwrap_or_else(|e| e.into_inner());
