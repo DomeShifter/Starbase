@@ -146,14 +146,13 @@ impl Share {
         for (name, rect) in [
             ("share: dialog", o.dialog),
             ("share: search", o.search),
-            ("share: selected", o.selected_chip),
             ("share: general", o.general),
             ("share: link settings", o.link_settings),
             ("share: copy link", o.copy),
-            ("share: footer note", o.note),
+            ("share: shared note", o.note),
             ("share: cancel", o.buttons.first().copied().filter(|_| o.buttons.len() == 2)),
             ("share: close", o.buttons.first().copied().filter(|_| !d.loaded)),
-            ("share: done", o.buttons.get(1).copied().filter(|_| d.loaded)),
+            ("share: save", o.buttons.get(1).copied().filter(|_| d.loaded)),
             ("share: keep editing", o.discard.first().copied()),
             ("share: discard", o.discard.get(1).copied()),
         ] {
@@ -162,7 +161,7 @@ impl Share {
             }
         }
         for (u, tick, menu) in &o.rows {
-            crate::shell::target(ctx, &format!("share: tick {u}"), *tick);
+            crate::shell::target(ctx, &format!("share: add {u}"), *tick);
             crate::shell::target(ctx, &format!("share: role {u}"), *menu);
         }
         let mut retry = false;

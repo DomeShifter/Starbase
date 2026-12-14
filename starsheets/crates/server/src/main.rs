@@ -75,6 +75,7 @@ mod playable;
 mod preview;
 mod publicdeck;
 mod publiclink;
+mod sharenotices;
 mod sharing;
 mod spaces;
 mod store;
@@ -1948,7 +1949,7 @@ async fn gate(
                         if let Err(b) = store.not_busy(&path) {
                             return Err(error(409, &place::worded_for(&a, b).msg));
                         }
-                        return Err(match sharing::update(store, Item::File(id), &path, &json, role) {
+                        return Err(match sharenotices::update_and_tell(store, Item::File(id), &path, &json, role, &me.username) {
                             Ok(skipped) => send_json(&sharing::saved(store, Item::File(id), &path, role, skipped), 200),
                             Err((code, why)) => error(code, &why),
                         });
@@ -2053,7 +2054,7 @@ async fn gate(
                                 if let Err(b) = store.not_busy(&path) {
                                     return Err(error(409, &place::worded_for(&a, b).msg));
                                 }
-                                match sharing::update(store, Item::Folder(&id), &path, &json, role) {
+                                match sharenotices::update_and_tell(store, Item::Folder(&id), &path, &json, role, &me.username) {
                                     Ok(skipped) => {
                                         // Card 292: people with Photos on see the newly shared folder's pictures now,
                                         // and an un-share takes back what only the share switched on. On its own
@@ -3477,6 +3478,18 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
         let a = blocking(&app, move |a| notes::route(&a.store, &space, &m, &p, &q, if_match.as_deref(), &body)).await;
         return notes_reply(a);
+    }
+    // Card 355 S2: "Ada shared Budget.xlsx with you" notices, the signed-in person's own only.
+    if p.len() == 1 && p[0] == "share-notices" {
+        let who = match (&me, app.auth) {
+            (Some(u), true) => u.clone(),
+            (None, true) => return please_sign_in(&app, &headers),
+            _ => return error(404, "There are no share notices without accounts."),
+        };
+        let (m, body) = (m.clone(), body.clone());
+        return blocking(&app, move |a| sharenotices::route(&a.store, &who, &m, &body))
+            .await
+            .unwrap_or_else(|| error(500, "Something went wrong. Please try again."));
     }
     // Shared drives (card 303): their own records; one "not available" answer for missing and not mine.
     if p.first().map(String::as_str) == Some("drives") {

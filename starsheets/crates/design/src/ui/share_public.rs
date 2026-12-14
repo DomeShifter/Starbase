@@ -54,12 +54,40 @@ pub struct ExtrasOut {
 }
 
 pub const PUBLIC_ON: &str = "On: anyone on the internet with the link can open it";
-pub const PUBLIC_OFF: &str = "Off: only people above, signed in here";
+pub const PUBLIC_OFF: &str = "Off: nobody outside this server can open it";
+
+impl PublicLink {
+    /// Reads the server's `public` object (`GET …/sharing`); `origin` is the page's own address
+    /// ("https://host"), put before `/api/public/<token>`. One reader for every app (card 355).
+    pub fn from_reply(p: &serde_json::Value, origin: &str) -> PublicLink {
+        let token = p["token"].as_str().unwrap_or("");
+        PublicLink {
+            on: p["on"].as_bool().unwrap_or(false),
+            expires: p["expires"].as_str().unwrap_or("").into(),
+            no_download: p["no_download"].as_bool().unwrap_or(false),
+            has_password: p["has_password"].as_bool().unwrap_or(false),
+            url: if token.is_empty() { String::new() } else { format!("{origin}/api/public/{token}") },
+        }
+    }
+}
+
+impl PublicSave {
+    /// The `public` object of the POST body: password only when it is being set or removed.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut o = serde_json::json!({ "on": self.on, "expires": self.expires, "no_download": self.no_download });
+        if let Some(pw) = &self.password {
+            o["password"] = serde_json::json!(pw);
+        }
+        o
+    }
+}
 
 impl ShareDialog {
     /// The owner-only extras from the server: the public link (`None` = this item has none, e.g. a
     /// folder).
     pub fn load_extras(&mut self, public: Option<PublicLink>) {
+        // Folders have no public link (James 14 Dec): whatever the app sends, the row is never drawn.
+        let public = public.filter(|_| self.kind.has_public_link());
         self.public = public.map(|p| PublicDraft { start: p.clone(), now: p, ..PublicDraft::default() });
     }
 
@@ -131,14 +159,14 @@ impl ShareDialog {
             return;
         }
         if p.now.url.is_empty() {
-            ui.label(RichText::new("Press Done to create the link.").size(text::NOTE).color(look.dim));
+            ui.label(RichText::new("Press Save to create the link.").size(text::NOTE).color(look.dim));
         } else {
             ui.horizontal(|ui| {
                 let mut url = p.now.url.clone();
-                let w = (ui.available_width() - 72.0 - space::S).max(80.0);
+                let w = (ui.available_width() - 150.0 - space::S).max(80.0);
                 let field = ui.add_sized(vec2(w, 28.0), egui::TextEdit::singleline(&mut url));
                 ui.ctx().accesskit_node_builder(field.id, |node| node.set_label("Public link address"));
-                let c = ui.add(secondary_button(look, "Copy"));
+                let c = ui.add(secondary_button(look, "Copy public link").painted_icon(super::link_icon));
                 out.copy_public = Some(c.rect);
                 if c.clicked() {
                     ui.ctx().copy_text(p.now.url.clone());
