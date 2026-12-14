@@ -311,3 +311,28 @@ async fn an_upload_does_not_rebuild_kept_views_a_second_later() {
     assert_eq!(built, 0, "an upload (no access change) built {built} new views; moved on disk: {moved:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The gate flake made deterministic: the same steps as `gate_requests_reuse_the_kept_view`, but
+/// the settings-file stamp is stat'ed again right after the warm request (as the 1 s refresh, or
+/// another test's server folder clearing the stamps, does at a random moment in the full suite).
+#[tokio::test]
+async fn a_stamp_refresh_after_uploads_rebuilds_no_view() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    for i in 0..300 {
+        upload(&app, &ip, &boss, &format!("Pic {i}.txt")).await;
+    }
+    let file = upload(&app, &ip, &ann, "Mine.txt").await;
+    let root = app.store.root.clone();
+    let url = format!("/api/files/{file}/sharing");
+    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
+    let moved = crate::mounts::moved_since_last_round(&app.store);
+    let before = builds_at(&root);
+    crate::mounts::expire_files_stamp(&app.store);
+    for _ in 0..20 {
+        ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "sharing");
+    }
+    let built = builds_at(&root) - before;
+    assert_eq!(built, 0, "a stamp refresh with no access change built {built} new views; moved since the last round: {moved:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -1232,6 +1232,31 @@ pub(crate) fn hold_files_stamp(store: &Store, hold: bool) {
     };
 }
 
+/// Tests (diagnostic): what the last stat round of each server folder saw, file by file.
+#[cfg(test)]
+static LAST_ROUND: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, Vec<(String, String)>>>> = std::sync::LazyLock::new(Default::default);
+
+/// Tests: the files whose stamp moved since the last stat round of `store` (name, then, now).
+#[cfg(test)]
+pub(crate) fn moved_since_last_round(store: &Store) -> Vec<String> {
+    let last = LAST_ROUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&store.root).cloned().unwrap_or_default();
+    let meta = store.meta();
+    last.into_iter()
+        .filter_map(|(name, then)| {
+            let path = if name == "<root>" { store.root.clone() } else { meta.join(&name) };
+            let now = format!("{:?}", file_stamp(&path));
+            (now != then).then(|| format!("{name}: {then} -> {now}"))
+        })
+        .collect()
+}
+
+/// Tests: the next request stats the settings files again at once (as the 1 s refresh would, or
+/// another test's server folder clearing the map), instead of waiting up to a second.
+#[cfg(test)]
+pub(crate) fn expire_files_stamp(store: &Store) {
+    FILES_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&store.root);
+}
+
 /// The settings files' stamp, stat'ed again at most once per [`STAMP_EVERY`] per server folder.
 /// The lock is held only to read or store the stamp, never across the stats (no request waits on
 /// the NAS behind another), and only one request at a time refreshes it; the rest use the last.
@@ -1278,15 +1303,24 @@ fn stat_files(store: &Store) -> u64 {
         stamp.hash(&mut h);
     };
     let meta = store.meta();
+    #[cfg(test)]
+    let mut seen: Vec<(String, String)> = Vec::new();
     for name in ACCESS_FILES {
-        add(&file_stamp(&meta.join(name)));
+        let st = file_stamp(&meta.join(name));
+        #[cfg(test)]
+        seen.push((name.to_string(), format!("{st:?}")));
+        add(&st);
     }
     let root = file_stamp(&store.root);
+    #[cfg(test)]
+    seen.push(("<root>".into(), format!("{root:?}")));
     add(&root);
     match drive_records(store, &root) {
         Some(records) => records.iter().for_each(|r| add(&file_stamp(r))),
         None => add(&Err(io::ErrorKind::Other)),
     }
+    #[cfg(test)]
+    LAST_ROUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(store.root.clone(), seen);
     if failed {
         FAILED_ROUNDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed).hash(&mut h);
     }
