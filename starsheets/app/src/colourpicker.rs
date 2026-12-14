@@ -296,7 +296,7 @@ impl CustomPicker {
                     });
                 }
             });
-            match house::actions(ui, &["Cancel", "Apply"]) {
+            match house::actions(ui, &["Cancel", "Save"]) {
                 Some(0) => done = Some(false),
                 Some(_) => done = Some(true),
                 None => {}

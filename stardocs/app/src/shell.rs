@@ -2044,7 +2044,7 @@ impl Shell {
                 if ui.button("Cancel").clicked() {
                     done = Some(false);
                 }
-                if ui.add(Button::new(RichText::new("Apply").color(Color32::WHITE)).fill(BLUE)).clicked() {
+                if ui.add(Button::new(RichText::new("Save").color(Color32::WHITE)).fill(BLUE)).clicked() {
                     done = Some(true);
                 }
             });
