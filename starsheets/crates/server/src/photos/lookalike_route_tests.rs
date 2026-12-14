@@ -1037,27 +1037,13 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
     assert_eq!(star.status, 200, "{}", star.json);
     // The page reloads after the star change; C is sent along only if the page lists it.
     let g1 = group_with(&app, "di", "di/Abc", "a.jpg").await;
-    // What the page sends now: exactly the columns the answer defaults to Bin (nothing is chosen here).
-    let bins: Vec<String> =
-        g1["photos"].as_array().unwrap().iter().filter(|p| p["v3"]["default"] == "bin").map(|p| p["id"].as_str().unwrap().to_string()).collect();
-    assert!(
-        !bins.is_empty() && !bins.contains(&id("c.jpg")),
-        "C (no direct pair) is never a default Bin: {:?}",
-        g1["photos"].as_array().unwrap().iter().map(|p| (p["name"].clone(), p["v3"].clone())).collect::<Vec<_>>()
-    );
-    let k = send(
-        &app,
-        "POST",
-        "/api/photos/duplicates/keep",
-        Some("di"),
-        &[],
-        &json!({"lookalike": stamp_of(&g1), "bin": bins, "chosen": []}).to_string(),
-    )
-    .await;
+    // The v3 answer keeps A and B as two versions (no default Bin); the person ticks B against that
+    // default, so B is named in `chosen` as the page sends it. C is not in A's group, so it is not sent.
+    let b = id("b.jpg");
+    let body = json!({"lookalike": stamp_of(&g1), "bin": [b], "chosen": [b]});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
     assert_eq!(k.status, 200, "{}", k.json);
-    for b in &bins {
-        assert!(k.json["binned"].to_string().contains(b.as_str()), "a default Bin copy went: {}", k.json);
-    }
+    assert!(!app.store.full("di/Abc/b.jpg").exists(), "the ticked copy is binned: {}", k.json);
     assert!(app.store.full("di/Abc/c.jpg").exists(), "C (linked only through B) stays: {}", k.json);
 }
 
