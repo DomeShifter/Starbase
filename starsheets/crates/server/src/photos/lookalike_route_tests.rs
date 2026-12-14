@@ -671,7 +671,7 @@ async fn moment_apart_is_never_ticked_or_binned() {
     let g = get(&app, "/api/photos/lookalikes?folder=mo/Burst", Some("mo"), &[]).await;
     eprintln!(
         "DBG {}",
-        g0["photos"]
+        g.json["groups"][0]["photos"]
             .as_array()
             .unwrap()
             .iter()
