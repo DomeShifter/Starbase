@@ -925,7 +925,7 @@ impl Notes {
             house::target(ctx, "share:dialog", r);
         }
         for (u, tick, menu) in &out.rows {
-            house::target(ctx, &format!("share: tick {u}"), *tick);
+            house::target(ctx, &format!("share: add {u}"), *tick);
             house::target(ctx, &format!("share: role {u}"), *menu);
         }
         for (u, w, r) in &out.options {
@@ -934,7 +934,7 @@ impl Notes {
         if s.dialog.loaded
             && let Some(r) = out.buttons.get(1)
         {
-            house::target(ctx, "share: done", *r);
+            house::target(ctx, "share: save", *r);
         }
         starbase_design::typing::consume_escape(ctx);
         let id = s.id.clone();

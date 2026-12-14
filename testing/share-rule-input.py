@@ -49,7 +49,7 @@ def Sess(narrow=True):  # noqa: E301,F811
 
 TARGET = {"sheets": "bar:share", "docs": "bar:share", "slides": "bar:share", "album": "album:share", "details": "Share…"}
 fails = []
-DIALOG = ("share:dialog", "share: done", "share: link", "Copy link", "Share link", "Done", "Cancel")
+DIALOG = ("share:dialog", "share: save", "share: link", "Copy link", "Share link", "Done", "Cancel")
 
 
 def check(name, ok, detail=""):

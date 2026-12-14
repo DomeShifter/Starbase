@@ -101,17 +101,17 @@ def main():
         open_drive(p, id1)
         # 1. Manager adds cat as Viewer, then Editor
         if members_dialog(p, cat):
-            wait(lambda: targets(p).get(f"share: tick {cat}"))
+            wait(lambda: targets(p).get(f"share: add {cat}"))
             snap(s, p, f"c303m-{b}-members-add")
             # A new person comes ticked as Editor (the shared dialog's default): pick Viewer in her menu.
-            if click(p, f"share: tick {cat}") and click(p, f"share: role {cat}") and click(p, f"share: option {cat} viewer") and click(p, "share: done"):
+            if click(p, f"share: add {cat}") and click(p, f"share: role {cat}") and click(p, f"share: option {cat} viewer") and click(p, "share: save"):
                 check(wait(lambda: roles().get(cat) == "viewer", 20) is True, "manager: added cat, the server has her as Viewer", roles())
         p.reload(); time.sleep(2); open_drive(p, id1)
         if members_dialog(p, cat):
             wait(lambda: targets(p).get(f"share: role {cat}"))
             if click(p, f"share: role {cat}") and click(p, f"share: option {cat} editor"):
                 snap(s, p, f"c303m-{b}-members-editor")
-                click(p, "share: done")
+                click(p, "share: save")
                 check(wait(lambda: roles().get(cat) == "editor", 20) is True, "manager: changed cat to Editor, the server has her as Editor", roles())
         p.reload(); time.sleep(2); open_drive(p, id1)
         if members_dialog(p, cat):

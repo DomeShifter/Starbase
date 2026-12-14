@@ -104,11 +104,11 @@ mod tests {
     fn picking_and_done_send_the_words_the_server_has_always_taken() {
         let mut d = deck(Role::Owner, None);
         d.set("claude", Some(Role::Commenter));
-        d.toggle("sam");
+        d.add("sam");
         d.link = Some(Role::Editor);
         let b = d.changes().and_then(|e| body(&e)).unwrap_or(json!(null));
         assert_eq!(b["people"]["claude"], "comment");
-        assert_eq!(b["people"]["sam"], "edit");
+        assert_eq!(b["people"]["sam"], "view", "a new person starts at Can view (Add as)");
         assert_eq!(b["link"], "edit");
         assert!(b["people"].get("james").is_none(), "the owner is never sent");
     }

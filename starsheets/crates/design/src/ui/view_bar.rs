@@ -55,6 +55,35 @@ pub fn link_icon(ui: &Ui, r: Rect, c: Color32) {
     }
 }
 
+/// A globe (Public link: anyone on the internet), centred in `r`.
+pub fn globe_icon(ui: &Ui, r: Rect, c: Color32) {
+    let s = r.width().min(r.height());
+    let stroke = Stroke::new((s * 0.09).max(1.5), c);
+    let rad = s * 0.42;
+    let p = ui.painter();
+    p.circle_stroke(r.center(), rad, stroke);
+    p.line_segment([r.center() - vec2(rad, 0.0), r.center() + vec2(rad, 0.0)], stroke);
+    let meridian: Vec<egui::Pos2> = (0..=16)
+        .map(|i| {
+            let a = std::f32::consts::TAU * (i as f32 / 16.0);
+            pos2(r.center().x + a.cos() * rad * 0.45, r.center().y + a.sin() * rad)
+        })
+        .collect();
+    p.add(egui::Shape::closed_line(meridian, stroke));
+}
+
+/// Two people (General access open to everyone signed in here), centred in `r`.
+pub fn group_icon(ui: &Ui, r: Rect, c: Color32) {
+    let s = r.width().min(r.height());
+    let p = ui.painter();
+    for (dx, k) in [(-0.2, 0.85), (0.2, 1.0)] {
+        let x = r.center().x + s * dx;
+        p.circle_filled(pos2(x, r.center().y - s * 0.16 * k), s * 0.13 * k, c);
+        let body = Rect::from_center_size(pos2(x, r.center().y + s * 0.22), vec2(s * 0.34 * k, s * 0.2));
+        p.rect_filled(body, CornerRadius::same((s * 0.1) as u8), c);
+    }
+}
+
 /// A padlock (owner row, General access "Restricted", Link settings), centred in `r`.
 pub fn lock_icon(ui: &Ui, r: Rect, c: Color32) {
     let s = r.width().min(r.height());
