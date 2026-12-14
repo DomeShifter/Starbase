@@ -350,7 +350,7 @@ fn draw_column(
     let look = theme::look();
     let c = &m.columns[ci];
     let line = look.dim.gamma_multiply(0.35);
-    let kept_fill = Color32::from_rgba_unmultiplied(80, 130, 160, 28);
+    let kept_fill = theme::rgb(starbase_design::deep_space::DARK.sel);
     let col = Rect::from_min_size(pos2(x, top), vec2(w, BAND_H + HEAD_H + ROW_H * (m.rows.len() + 1) as f32));
     ui.painter().vline(x, col.y_range(), egui::Stroke::new(1.0, line));
     let band_r = Rect::from_min_size(col.min, vec2(w, BAND_H));
@@ -411,7 +411,7 @@ fn draw_column(
         let cell = &row.cells[ci];
         match cell.mark {
             Mark::LostHere => {
-                ui.painter().rect_filled(r.shrink(1.0), 0.0, Color32::from_rgba_unmultiplied(120, 100, 60, 40));
+                ui.painter().rect_filled(r.shrink(1.0), 0.0, theme::rgb(starbase_design::history::DARK.warn));
                 ui.painter().rect_stroke(r.shrink(1.0), 0.0, egui::Stroke::new(2.0, amber()), egui::StrokeKind::Inside);
             }
             _ if !c.binned => {
@@ -551,8 +551,11 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, thumbs: 
     ui.horizontal(|ui| {
         let w = (ui.available_width() - house::M) / 2.0;
         for (i, (t, l, c)) in [(kt, kl, house::GREEN), (bt, bl, look.text)].into_iter().enumerate() {
-            let f =
-                egui::Frame::new().stroke(egui::Stroke::new(1.0, look.dim.gamma_multiply(0.4))).corner_radius(8).inner_margin(12).show(ui, |ui| {
+            let f = egui::Frame::new()
+                .stroke(egui::Stroke::new(1.0, look.dim.gamma_multiply(0.4)))
+                .corner_radius(starbase_design::guide::radius::MEDIUM)
+                .inner_margin(12)
+                .show(ui, |ui| {
                     ui.set_width(w - 26.0);
                     ui.label(RichText::new(&t).size(house::BODY + 4.0).color(c));
                     label(ui, &l, house::NOTE, look.dim);
