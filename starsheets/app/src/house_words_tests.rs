@@ -200,19 +200,22 @@ fn short(p: &Path) -> String {
 
 /// Every problem found in `files`' UI code, one plain line each. `has_glyph` says whether the house fonts draw a character.
 fn problems(files: &[(String, String)], has_glyph: &mut dyn FnMut(char) -> bool) -> Vec<String> {
-    let mut found = Vec::new();
+    // every non-ASCII character once, with every place it is used; each character is looked up once
+    let mut places: std::collections::BTreeMap<char, Vec<String>> = std::collections::BTreeMap::new();
     for (name, src) in files {
-        let src = ui_part(src);
-        for lit in literals(&src) {
+        for lit in literals(&ui_part(src)) {
             for ch in lit.text.chars().filter(|c| !c.is_ascii() && !c.is_control()) {
-                if !CHAR_ALLOW.iter().any(|(f, a, _)| name.ends_with(f) && *a == ch) && !has_glyph(ch) {
-                    found.push(format!(
-                        "{name}:{}: the character '{ch}' (U+{:04X}) in \"{}\" is not in the house fonts and would draw as an empty box",
-                        lit.line,
-                        ch as u32,
-                        lit.text.trim()
-                    ));
+                if !CHAR_ALLOW.iter().any(|(f, a, _)| name.ends_with(f) && *a == ch) {
+                    places.entry(ch).or_default().push(format!("{name}:{} in \"{}\"", lit.line, lit.text.trim()));
                 }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for (ch, at) in places {
+        if !has_glyph(ch) {
+            for place in at {
+                found.push(format!("{place}: the character '{ch}' (U+{:04X}) is not in the house fonts and would draw as an empty box", ch as u32));
             }
         }
     }
@@ -221,19 +224,27 @@ fn problems(files: &[(String, String)], has_glyph: &mut dyn FnMut(char) -> bool)
     found
 }
 
+/// Whether any font the app registers has a glyph for a character, read straight from the font
+/// files (no layout, no drawing: fast, and it cannot overflow the glyph atlas).
 fn real_font_check() -> impl FnMut(char) -> bool {
-    let ctx = egui::Context::default();
+    use ab_glyph::Font;
     // the app's real fonts, as web.rs/native.rs install them before the first frame
     crate::fonts::install();
     let mut defs = gridcraft_ui_egui::theme::font_definitions();
     starbase_design::fonts::add_shared_faces(&mut defs);
-    ctx.set_fonts(defs);
-    // fonts are installed at the start of the next pass
-    for _ in 0..2 {
-        ctx.begin_pass(egui::RawInput::default());
-        let _ = ctx.end_pass();
+    let mut faces: Vec<Vec<u8>> = Vec::new();
+    for (name, data) in &defs.font_data {
+        let bytes: &[u8] = AsRef::<[u8]>::as_ref(&*data.font);
+        ab_glyph::FontRef::try_from_slice_and_index(bytes, data.index).unwrap_or_else(|e| panic!("font {name} cannot be read: {e}"));
+        faces.push(bytes.to_vec());
     }
-    move |c| ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(14.0), c))
+    assert!(faces.len() >= 3, "only {} fonts registered: the check is blind", faces.len());
+    move |c| {
+        faces.iter().any(|b| {
+            // (index 0: every registered file is a plain .ttf/.otf; a collection would still answer for its first face)
+            ab_glyph::FontRef::try_from_slice(b).is_ok_and(|f| f.glyph_id(c).0 != 0)
+        })
+    }
 }
 
 #[test]
