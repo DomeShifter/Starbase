@@ -1543,3 +1543,59 @@ async fn r1031_ben_keep_names_never_reach_a_stranger_with_an_identical_copy() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 }
+
+/// Review r1031 round 2 (mutant R-M6): the Size cell of a lesser copy reads "worse" when the
+/// version best is the bigger file, "better" when it is the smaller one. Both directions occur
+/// in this group (B is smaller than its best A; D is not smaller than its best C), so a swap of
+/// the two words fails here at one of the two asserts below.
+#[tokio::test]
+async fn r1031_size_cell_says_worse_for_a_smaller_file_and_better_for_a_bigger_one() {
+    use super::lookalike_v3_tests::{app_with, group, pairs};
+    let f = [("ada/T/a.jpg", (80, 60)), ("ada/T/b.jpg", (72, 54)), ("ada/T/c.jpg", (64, 48)), ("ada/T/d.jpg", (56, 42))];
+    let (app, th) = app_with("r1031-size-dir", &["ada"], &f).await;
+    pairs(
+        &app,
+        &th,
+        &[
+            ("ada/T/a.jpg", "ada/T/b.jpg", "saved"),
+            ("ada/T/a.jpg", "ada/T/c.jpg", "colours"),
+            ("ada/T/a.jpg", "ada/T/d.jpg", "colours"),
+            ("ada/T/b.jpg", "ada/T/c.jpg", "colours"),
+            ("ada/T/b.jpg", "ada/T/d.jpg", "colours"),
+            ("ada/T/c.jpg", "ada/T/d.jpg", "saved"),
+        ],
+    );
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    assert_eq!(p.len(), 4, "{g}");
+    let size = |n: &str| p[n]["size"].as_u64().unwrap() as u128;
+    let size_outcome = |n: &str| p[n]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(9)).unwrap()["outcome"].clone();
+    // (lesser copy, its version best): B against A, D against C.
+    let mut seen = Vec::new();
+    for (n, best) in [("b.jpg", "a.jpg"), ("d.jpg", "c.jpg")] {
+        let (mine, theirs) = (size(n), size(best));
+        assert!(mine.max(theirs) * 100 >= mine.min(theirs) * 102, "setup: {n} {mine} vs {best} {theirs} within 2%: {g}");
+        let want = if mine < theirs { "worse" } else { "better" };
+        assert_eq!(size_outcome(n), json!(want), "{n} ({mine}) against {best} ({theirs}): {g}");
+        seen.push(want);
+    }
+    assert!(seen.contains(&"worse"), "setup: no smaller-than-best file in this group, so the 'worse' word is not tested: {seen:?} {g}");
+}
+
+/// Review r1031 round 2 (mutant R-M4): a moment-apart copy that is NOT its version's best (a
+/// re-save of another moment photo) never shows a deciding check in v3 either: it is kept, so
+/// nothing "decided" it.
+#[tokio::test]
+async fn r1031_moment_resave_that_is_not_its_versions_best_has_no_deciding_check() {
+    use super::lookalike_v3_tests::{app_with, group, pairs};
+    let f = [("ada/M/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42))];
+    let (app, th) = app_with("r1031-moment-resave", &["ada"], &f).await;
+    pairs(&app, &th, &[("ada/M/a.jpg", "ada/M/b.jpg", "moment"), ("ada/M/a.jpg", "ada/M/c.jpg", "moment"), ("ada/M/b.jpg", "ada/M/c.jpg", "saved")]);
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    assert_eq!(p.len(), 3, "{g}");
+    let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    // Setup: C is a moment copy that is not its own version's best (B is), the case the mutant changes.
+    assert_eq!(p["c.jpg"]["version"]["kind"], "moment", "{g}");
+    assert_eq!(p["c.jpg"]["v3"]["version_best"], json!(ids["ada/M/b.jpg"]), "{g}");
+    assert_eq!(p["c.jpg"]["v3"]["decided_by"], json!(null), "a moment copy is never 'lost': {g}");
+    assert_eq!(p["b.jpg"]["v3"]["decided_by"], json!(null), "{g}");
+}
