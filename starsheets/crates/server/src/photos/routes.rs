@@ -535,9 +535,6 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 j["ticked"] = json!(i > 0 && can_bin && mine && j["why_not"].is_null());
                 // Width and height for the tile's size line (card 302: the same tile as Look-alikes).
                 j["pixels"] = json!([r.meta.width, r.meta.height]);
-                // Card 319 S11 (G2): each copy's saved date for Compare details, in the same
-                // form as a Look-alikes file's `saved`.
-                j["saved"] = json!(super::best_copy::iso(r.mtime_ns.div_euclid(1_000_000_000)));
                 j["v3"] = v3;
                 j
             })

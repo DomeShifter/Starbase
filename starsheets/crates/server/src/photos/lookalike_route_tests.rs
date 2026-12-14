@@ -1235,9 +1235,11 @@ async fn s11_compare_cells_are_against_the_columns_own_version_best() {
 }
 
 /// Card 319 S11 privacy (U2, per role): Ben's copy in a group never shows his people names in
-/// the v3 cells (only how many), and his place only to someone who may edit that file. Ada owns
-/// the server; Cy has View on Ben's folder; Dan has nothing and sees nothing of Ben's. A copy
-/// Ada moved to Locked never appears in her group.
+/// the v3 cells or deciding values (only how many). Place is NOT redacted (James 12 Dec: no
+/// place-privacy rules). Ada owns the server; Cy has View on Ben's folder (read twice: the
+/// second answer is the cached page); Dan has nothing and sees nothing of Ben's. v3 folders
+/// name only the folder the page already shows for that file. A copy Ada moved to Locked never
+/// appears in her group, its cells or its folders.
 #[tokio::test]
 async fn s11_compare_cells_never_leak_another_persons_names_place_or_locked_files() {
     use super::lookalike_v3_tests::{app_with, group, meta, pairs};
@@ -1285,13 +1287,23 @@ async fn s11_compare_cells_never_leak_another_persons_names_place_or_locked_file
     assert_eq!(yours["value"], json!({"yours": false, "owner": "ben"}), "{g}");
     assert_eq!(people(&p)["value"], json!({"names": null, "count": 1, "rating": null}), "{g}");
     assert!(!v3_text(&p).contains("Grandma"), "ada: no names of Ben's in v3: {g}");
-    assert!(!v3_text(&p).contains("ben/T"), "ada: never Ben's own path in v3: {g}");
-    // Cy (View on Ben's folder): no names, and no place (he may not edit Ben's file).
-    let (g, p) = wait("cy", "x.jpg", 2).await;
-    assert_eq!(people(&p)["value"], json!({"names": null, "count": 1, "rating": null}), "{g}");
-    assert_eq!(place(&p)["value"], json!({"lat": null, "lon": null, "name": null, "hidden": true}), "{g}");
-    let t = v3_text(&p);
-    assert!(!t.contains("Grandma") && !t.contains("51.501") && !t.contains("ben/T"), "cy: {g}");
+    let shown_as = |p: &HashMap<String, serde_json::Value>| {
+        let fs: Vec<serde_json::Value> = p["a.jpg"]["v3"]["folders"].as_array().unwrap().iter().map(|f| f["folder"].clone()).collect();
+        assert_eq!(fs, vec![p["a.jpg"]["where"].clone()], "v3 folders name only the folder the page shows");
+    };
+    shown_as(&p);
+    // OLD CODE (critic B3), recorded not changed: do the old `version.cells` carry the names?
+    eprintln!("S11-OLD-CELLS ada names={}", p["a.jpg"]["version"]["cells"].to_string().contains("Grandma"));
+    // Cy (View on Ben's folder): no names; the place is shown (not redacted, James 12 Dec).
+    for read in ["first", "cached"] {
+        let (g, p) = wait("cy", "x.jpg", 2).await;
+        assert_eq!(people(&p)["value"], json!({"names": null, "count": 1, "rating": null}), "cy {read}: {g}");
+        assert_eq!(place(&p)["recorded"], json!("rec"), "cy {read}: {g}");
+        let t = v3_text(&p);
+        assert!(!t.contains("Grandma") && !t.contains("ben/T"), "cy {read}: {g}");
+        shown_as(&p);
+        eprintln!("S11-OLD-CELLS cy {read} names={}", p["a.jpg"]["version"]["cells"].to_string().contains("Grandma"));
+    }
     // Dan: nothing of Ben's at all.
     let d = get(&app, "/api/photos/lookalikes", Some("dan"), &[]).await;
     assert_eq!(d.status, 200, "{}", d.json);
@@ -1307,8 +1319,8 @@ async fn s11_compare_cells_never_leak_another_persons_names_place_or_locked_file
     assert!(!gt.contains("c.jpg") && !gt.contains(&c), "a Locked file is never in the group: {gt}");
 }
 
-/// Card 319 S11 (G2): each file of an Exact copies group carries its saved date (the file's
-/// modified time, the same form as a Look-alikes file's `saved`).
+/// Card 319 S11 (G2): each file of an Exact copies group already carries its saved date as
+/// `modified` (seconds; the app formats it): no second field.
 #[tokio::test]
 async fn s11_exact_copies_send_each_files_saved_date() {
     use super::lookalike_v3_tests::app_with_bytes;
@@ -1321,6 +1333,31 @@ async fn s11_exact_copies_send_each_files_saved_date() {
     let photos = g.json["groups"][0]["photos"].as_array().cloned().unwrap_or_default();
     assert_eq!(photos.len(), 3, "{}", g.json);
     for p in &photos {
-        assert_eq!(p["saved"], json!("2023-11-14T22:13:20Z"), "{p}");
+        assert_eq!(p["modified"], json!(1_700_000_000), "{p}");
     }
+}
+
+/// Card 319 S11 (critic B2): `v3.folders` counts EVERY file of a column, uncapped (design F has
+/// 412-file versions; `version.files` stops at 200): 300 + 112 identical copies in two folders
+/// are one column with folders [300, 112], rows capped at 50 per folder, `hard` 0 (all mine).
+#[tokio::test]
+async fn s11_v3_folders_count_every_file_of_a_412_file_column() {
+    use super::lookalike_v3_tests::{app_with_bytes, group, pairs};
+    let big = jpeg(&halves(80, 60));
+    let mut files: Vec<(String, Vec<u8>)> = (0..412).map(|i| (format!("ada/{}/p{i:03}.jpg", if i < 300 { "A" } else { "B" }), big.clone())).collect();
+    files.push(("ada/S/small.jpg".into(), jpeg(&halves(56, 42))));
+    let refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+    let (app, th) = app_with_bytes("s11-folders-412", &["ada"], &refs, None).await;
+    pairs(&app, &th, &[("ada/A/p000.jpg", "ada/S/small.jpg", "saved")]);
+    let (g, p) = group(&app, "ada", "small.jpg").await;
+    let col = p.values().find(|x| x["name"] != "small.jpg").cloned().unwrap_or_default();
+    assert_eq!(col["version"]["files_total"], json!(412), "{}", col["version"]["files_total"]);
+    assert_eq!(col["version"]["files"].as_array().map(Vec::len), Some(200), "the old list stays capped");
+    let fs = col["v3"]["folders"].as_array().cloned().unwrap_or_default();
+    let counts: Vec<(serde_json::Value, serde_json::Value, serde_json::Value)> =
+        fs.iter().map(|f| (f["files"].clone(), f["hard"].clone(), json!(f["rows"].as_array().map_or(0, Vec::len)))).collect();
+    assert_eq!(counts, vec![(json!(300), json!(0), json!(50)), (json!(112), json!(0), json!(50))], "{}", g["key"]);
+    let bytes: u64 = fs.iter().map(|f| f["bytes"].as_u64().unwrap()).sum();
+    assert_eq!(bytes, big.len() as u64 * 412);
+    assert_eq!(p["small.jpg"]["v3"]["folders"].as_array().map(|f| f[0]["files"].clone()), Some(json!(1)));
 }

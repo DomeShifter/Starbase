@@ -655,10 +655,10 @@ pub fn cells_json(cells: &[Cell]) -> Value {
 }
 
 /// Card 319 S11: the cells of ANOTHER person's column as the Compare table may show them to
-/// me. Never their people names (only how many, and the rating that ranks); their place only
-/// when I may edit that file (the listings' own `gps` rule). Fails closed: anything else of
-/// theirs stays as the ranking already shows it (yes/no, counts, pixels, size, dates).
-pub fn cells_for_viewer(cells: &[Cell], theirs: bool, may_edit: bool) -> Vec<Cell> {
+/// me: never their people names (only how many, and the rating that ranks). Place is NOT
+/// redacted (James 12 Dec: no place-privacy rules; "Copy the location"), so a reviewer should
+/// not add it. Everything else is what the ranking already shows (yes/no, counts, sizes, dates).
+pub fn cells_for_viewer(cells: &[Cell], theirs: bool) -> Vec<Cell> {
     cells
         .iter()
         .map(|c| {
@@ -666,9 +666,6 @@ pub fn cells_for_viewer(cells: &[Cell], theirs: bool, may_edit: bool) -> Vec<Cel
             if theirs && c.check == People && c.value.is_object() {
                 let n = c.value["names"].as_array().map_or(0, Vec::len);
                 c.value = json!({"names": null, "count": n, "rating": c.value["rating"]});
-            }
-            if theirs && !may_edit && c.check == Place && c.value.is_object() {
-                c.value = json!({"lat": null, "lon": null, "name": null, "hidden": true});
             }
             c
         })

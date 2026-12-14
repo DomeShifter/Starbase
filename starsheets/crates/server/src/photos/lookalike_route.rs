@@ -377,6 +377,9 @@ fn checked(ix: &Index) -> rusqlite::Result<Checked> {
     Ok((hashed, waiting))
 }
 
+/// Card 319 S11: file rows sent per folder of a column in `v3.folders` (counts stay exact).
+const FOLDER_ROWS: usize = 50;
+
 /// What [`v3_of`] reads about one group (all from the server's own index, never the client).
 struct V3Ctx<'a> {
     units: &'a [Unit],
@@ -827,8 +830,23 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             }
             // Every file of this version and its bucket (a ticked version's files I may not bin stay).
             let mut files = Vec::new();
+            // Card 319 S11 (critic B2): this column's files per folder, UNCAPPED counts (design F
+            // has 412-file versions; `files` stops at 200). `hard` = files that stay whatever the
+            // tick (another person's, or one I may not bin); rows capped per folder.
+            let mut col_folders: std::collections::BTreeMap<String, (u64, u64, u64, Vec<Value>)> = Default::default();
             for (fi, f) in units[u].rows.iter().enumerate() {
                 let Some(fid) = ids.get(&f.path) else { continue };
+                {
+                    let shown = lib.shown.get(&f.folder).cloned().unwrap_or_default();
+                    let hard = super::dups_keep::theirs(&who, &f.path).is_some() || !bin.contains(fid);
+                    let e = col_folders.entry(shown).or_default();
+                    e.0 += 1;
+                    e.1 += f.size;
+                    e.2 += u64::from(hard);
+                    if e.3.len() < FOLDER_ROWS {
+                        e.3.push(json!({"id": fid, "name": f.name, "size": f.size, "modified": f.mtime_ns.div_euclid(1_000_000_000), "hard": hard}));
+                    }
+                }
                 let fb = match bucket {
                     Bucket::Bin if fi == 0 || copies.contains(fid) => Bucket::Bin,
                     Bucket::Bin => Bucket::Stay,
@@ -927,7 +945,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             // cell with no deciding check; a moment never "lost" (card 320).
             // Another person's values only as `cells_for_viewer` lets me see them (also in the
             // deciding check's two values).
-            let seen = |i: usize, cells: &[bc::Cell]| bc::cells_for_viewer(cells, facts[i].1.is_some(), bin.contains(&facts[i].0));
+            let seen = |i: usize, cells: &[bc::Cell]| bc::cells_for_viewer(cells, facts[i].1.is_some());
             let vp = bc::verdict_against(&vs, k, o.best);
             let v3_cells = seen(k, &vp.cells);
             let v3_decided = match (&vp.lost, *is_moment) {
@@ -938,6 +956,12 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 }
                 _ => Value::Null,
             };
+            let mut v3_folders: Vec<(String, (u64, u64, u64, Vec<Value>))> = col_folders.into_iter().collect();
+            v3_folders.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(&b.0)));
+            let v3_folders: Vec<Value> = v3_folders
+                .into_iter()
+                .map(|(f, (n, bytes, hard, rows))| json!({"folder": f, "files": n, "bytes": bytes, "hard": hard, "rows": rows}))
+                .collect();
             j["v3"] = json!({
                 "version": o.version, "version_best": facts[o.best].0, "default": o.bucket.as_str(),
                 "default_reason": bc::why_id(o.why), "hard": hard, "moves_to": moves_to, "mine": v3.cols[k].mine,
@@ -945,7 +969,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 "has": {"date": has.date, "place": has.place, "camera": has.camera},
                 "gives": {"date": v3.cols[k].details.date, "place": v3.cols[k].details.place, "camera": v3.cols[k].details.camera},
                 "receiver": recv[k].id, "moment": v3.cols[k].moment,
-                "cells": bc::cells_json(&v3_cells), "decided_by": v3_decided,
+                "cells": bc::cells_json(&v3_cells), "decided_by": v3_decided, "folders": v3_folders,
             });
             snap_cols.push(super::lookalike_keep::ColSnap {
                 id: id.clone(),
