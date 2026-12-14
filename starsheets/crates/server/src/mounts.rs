@@ -1147,6 +1147,12 @@ fn file_stamp(path: &std::path::Path) -> Result<(u64, i64, i64, u64), io::ErrorK
 /// `access_gen` at once, so only a HAND edit waits for the next refresh (about 1 s).
 pub(crate) fn table_stamp(store: &Store) -> u64 {
     use std::hash::{Hash, Hasher};
+    // Tests: held whole, the machine's mount table too, which other jobs on the box move at any
+    // moment (see `hold_files_stamp`).
+    #[cfg(test)]
+    if let Some(s) = HELD_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&store.root) {
+        return *s;
+    }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     fs::read("/proc/self/mountinfo").unwrap_or_default().hash(&mut h);
     files_stamp(store).hash(&mut h);
@@ -1219,6 +1225,9 @@ impl Drop for Refreshing<'_> {
 /// A test about something else (card 303's kept views take in new ids) then isn't rebuilt by the
 /// [`STAMP_EVERY`] stat round seeing its own new file in index.json when the full suite makes the
 /// box slow (it failed 2 of 2 full runs with card 319's extra tests, passed alone).
+/// Held, [`table_stamp`] returns it whole: the real mount table is the whole machine's, so a
+/// mount made anywhere on a CI or shared build box moved the key mid-test (the gate test built
+/// a view within 10 ms on GitHub CI with nothing in its server folder changed).
 #[cfg(test)]
 static HELD_STAMPS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = std::sync::LazyLock::new(Default::default);
 
