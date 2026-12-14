@@ -23,7 +23,7 @@ pub(super) fn busy(svc: &Photos) -> Option<String> {
     if (waiting, working) != (0, 0) {
         return Some(format!("photo queue ({waiting} waiting, {working} being read)"));
     }
-    if svc.scanning.load(std::sync::atomic::Ordering::SeqCst) {
+    if svc.scan_busy() {
         return Some("scanner (a scan is running)".into());
     }
     let requested = svc.scans.lock().unwrap_or_else(|e| e.into_inner()).order.len();

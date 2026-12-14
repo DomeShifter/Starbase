@@ -102,7 +102,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -337,6 +337,15 @@ const SCREEN_JPEG_CAP: u64 = 2 * 1024 * 1024 * 1024;
 /// stats (picture path → stat).
 type Listed = (HashMap<String, (u64, i64)>, HashMap<String, String>);
 
+/// A requested or watcher scan running (see `Photos::begin_scan`).
+struct ScanRunning<'a>(&'a AtomicUsize);
+
+impl Drop for ScanRunning<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Scans waiting for the scanner thread: (folder, deep, ticket).
 #[derive(Default)]
 struct Scans {
@@ -382,6 +391,9 @@ pub struct Photos {
     /// People: each face's "how sure" value per person (people_page.rs).
     sure: Mutex<people_page::SureCache>,
     scanning: AtomicBool,
+    /// Requested and watcher scans in progress (taken before the job leaves its queue, so there
+    /// is no moment a running scan shows nowhere); `full_scan` has the `scanning` flag.
+    scans_running: AtomicUsize,
     /// Scans finished (from 1, so the first list after start-up runs `give_mount_ids`), and the
     /// count `give_mount_ids` last ran at.
     scans_finished: AtomicU64,
@@ -671,6 +683,7 @@ impl Photos {
             last_scan: Mutex::new(None),
             sure: Mutex::default(),
             scanning: AtomicBool::new(false),
+            scans_running: AtomicUsize::new(0),
             scans_finished: AtomicU64::new(1),
             mount_ids_at: AtomicU64::new(0),
             made: AtomicU64::new(0),
@@ -730,7 +743,7 @@ impl Photos {
             return None;
         }
         let (queued, working) = self.queued();
-        Some(index_copy::note(age, queued + working > 0 || self.scanning.load(Ordering::Relaxed)))
+        Some(index_copy::note(age, queued + working > 0 || self.scan_busy()))
     }
 
     pub fn cache_dir(&self) -> &Path {
@@ -1851,7 +1864,11 @@ impl Photos {
         if tests::lagging(&self.store.root) {
             return;
         }
-        let dirty: Vec<PathBuf> = std::mem::take(&mut *self.dirty.lock().unwrap_or_else(|e| e.into_inner())).into_iter().collect();
+        let (dirty, _running): (Vec<PathBuf>, _) = {
+            let mut d = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
+            let running = (!d.is_empty()).then(|| self.begin_scan());
+            (std::mem::take(&mut *d).into_iter().collect(), running)
+        };
         if dirty.is_empty() {
             return;
         }
@@ -1888,7 +1905,11 @@ impl Photos {
         let mut next_settle = Instant::now();
         let mut next_copy = Instant::now() + Duration::from_secs(600);
         while !self.stop.load(Ordering::Relaxed) {
-            let job = self.scans.lock().unwrap_or_else(|e| e.into_inner()).order.pop_front();
+            let (job, running) = {
+                let mut s = self.scans.lock().unwrap_or_else(|e| e.into_inner());
+                let running = (!s.order.is_empty()).then(|| self.begin_scan());
+                (s.order.pop_front(), running)
+            };
             if let Some((folder, deep, ticket)) = job {
                 self.scan(&[(folder, deep)]);
                 let mut s = self.scans.lock().unwrap_or_else(|e| e.into_inner());
@@ -1898,6 +1919,7 @@ impl Photos {
                 }
                 drop(s);
                 self.scans_wake.notify_all();
+                drop(running);
                 // New pictures may have faces: the face worker looks now, not after its nap.
                 self.ml.poke();
                 continue;
@@ -1928,6 +1950,18 @@ impl Photos {
 
     /// Rescans every folder Photos is on for, then clears out thumbnails no picture uses and
     /// keeps the cache within its size.
+    /// Whether any scan (full, requested or from the file watcher) is running.
+    fn scan_busy(&self) -> bool {
+        self.scanning.load(Ordering::SeqCst) || self.scans_running.load(Ordering::SeqCst) > 0
+    }
+
+    /// Marks a requested or watcher scan as running until the guard drops. Taken BEFORE the job
+    /// is taken from its queue, so a looker sees the job in the queue or the scan running.
+    fn begin_scan(&self) -> ScanRunning<'_> {
+        self.scans_running.fetch_add(1, Ordering::SeqCst);
+        ScanRunning(&self.scans_running)
+    }
+
     pub fn full_scan(&self) {
         self.scanning.store(true, Ordering::Relaxed);
         let (started, t) = (now_secs(), Instant::now());
@@ -2002,7 +2036,7 @@ impl Photos {
         json!({
             "queued": queued,
             "working": working,
-            "scanning": self.scanning.load(Ordering::Relaxed),
+            "scanning": self.scan_busy(),
             "folders": self.enabled.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             "pictures": { "pending": pending, "hidden": hidden, "ready": ready, "failed": failed, "unsupported": unsupported },
             "made_since_start": self.made.load(Ordering::Relaxed),
