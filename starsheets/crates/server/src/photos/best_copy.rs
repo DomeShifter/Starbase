@@ -649,6 +649,14 @@ pub fn why_key(r: &Ranking, i: usize, moment: bool) -> &'static str {
     }
 }
 
+/// Card 319 S11 (review r1031 M1): WHICH file of a column gives a moving date, place or camera:
+/// of the candidates that record it, the one with the smallest file id (never the order the
+/// caller happens to list them in). Keep and the page's `v3.details` both call this, so the
+/// pop-up shows the value Keep writes.
+pub fn mover<I: AsRef<str>, T>(cands: impl IntoIterator<Item = (I, T)>, has: impl Fn(&T) -> bool) -> Option<T> {
+    cands.into_iter().filter(|(_, t)| has(t)).min_by(|a, b| a.0.as_ref().cmp(b.0.as_ref())).map(|(_, t)| t)
+}
+
 /// The cells as JSON (spec §2 `cells`).
 pub fn cells_json(cells: &[Cell]) -> Value {
     Value::Array(cells.iter().map(|c| json!({"check": c.check.id(), "value": c.value, "recorded": c.recorded, "outcome": c.outcome})).collect())
