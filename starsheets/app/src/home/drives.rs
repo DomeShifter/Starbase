@@ -705,14 +705,14 @@ impl Home {
                 ("share: search", out.search),
                 ("share: cancel", out.buttons.first().copied().filter(|_| out.buttons.len() == 2)),
                 ("share: close", out.buttons.first().copied().filter(|_| !d.loaded)),
-                ("share: done", out.buttons.get(1).copied().filter(|_| d.loaded)),
+                ("share: save", out.buttons.get(1).copied().filter(|_| d.loaded)),
             ] {
                 if let Some(r) = rect {
                     house::target(ctx, name, r);
                 }
             }
             for (u, tick, menu) in &out.rows {
-                house::target(ctx, &format!("share: tick {u}"), *tick);
+                house::target(ctx, &format!("share: add {u}"), *tick);
                 house::target(ctx, &format!("share: role {u}"), *menu);
             }
             for (u, w, r) in &out.options {

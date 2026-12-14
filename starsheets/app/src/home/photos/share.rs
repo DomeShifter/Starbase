@@ -248,9 +248,9 @@ mod tests {
         assert_eq!(d.link, Some(Role::Viewer), "the link switch loads on");
         d.set("bob", Some(Role::Owner));
         d.set("cat", None);
-        d.toggle("dan");
+        d.add("dan");
         assert!(matches!(d.changes(), Some(ShareEvent::Save { link: None, .. })));
-        assert_eq!(to_send(&d, &a), json!({"members": [["bob", "manager"], ["dan", "editor"]]}));
+        assert_eq!(to_send(&d, &a), json!({"members": [["bob", "manager"], ["dan", "viewer"]]}));
         assert!(album_link("ann/1").starts_with("?app=photos&album=ann"), "{}", album_link("ann/1"));
     }
 

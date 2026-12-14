@@ -354,7 +354,9 @@ fn every_body_id_read_is_counted() {
         ("devices.rs", 1),
         ("drives.rs", 2),
         ("main.rs", 11),
-        ("notes.rs", 6),
+        // 7: card 355 S2 shared_notebook_name reads `["id"]` of the rows shared_rows built for the
+        // caller from sharing::notebooks_for (only notebooks shared with them by name), never a body.
+        ("notes.rs", 7),
         ("photos/albums.rs", 10),
         ("photos/dups_keep.rs", 6),
         ("photos/export.rs", 2),
