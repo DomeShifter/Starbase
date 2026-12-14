@@ -33,7 +33,6 @@ stardocs/app/src/shell.rs raw-colour 2
 stardocs/app/src/shell.rs raw-radius 8
 stardocs/app/src/shell.rs raw-textbox 3
 stardocs/app/src/shell.rs text-size 19
-stardocs/app/src/shell_tests.rs ok-button 1
 stardocs/app/src/shortcuts.rs text-size 3
 stardocs/app/src/theme.rs raw-colour 2
 stardocs/app/src/theme.rs raw-radius 4
@@ -125,7 +124,6 @@ starsheets/app/src/home/notes/wall.rs raw-radius 1
 starsheets/app/src/home/notes/wall.rs raw-textbox 2
 starsheets/app/src/home/photo_edit/mod.rs raw-colour 1
 starsheets/app/src/home/photo_edit/mod.rs raw-loading 2
-starsheets/app/src/home/photo_edit/tests.rs raw-colour 1
 starsheets/app/src/home/photo_edit/light.rs raw-colour 3
 starsheets/app/src/home/photo_edit/crop.rs raw-colour 4
 starsheets/app/src/home/photos.rs raw-colour 5

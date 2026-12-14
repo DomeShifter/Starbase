@@ -18,11 +18,18 @@ pub(crate) struct TestApp {
     auth: bool,
     background: bool,
     oidc: Option<oidc::Config>,
+    site: Option<std::path::PathBuf>,
 }
 
 impl TestApp {
     pub(crate) fn new() -> TestApp {
-        TestApp { name: "test", auth: true, background: false, oidc: None }
+        TestApp { name: "test", auth: true, background: false, oidc: None, site: None }
+    }
+
+    /// The web apps' folder (`App::site`); none by default.
+    pub(crate) fn site(mut self, dir: std::path::PathBuf) -> TestApp {
+        self.site = Some(dir);
+        self
     }
 
     /// Names the temporary folder (`starsheets-<name>-<random>`), so a left-over one says whose it is.
@@ -63,7 +70,7 @@ impl TestApp {
             lock: &store::LOCK,
             location: "here".into(),
             auth: self.auth,
-            site: None,
+            site: self.site,
             rooms: live::Rooms::default(),
             imports: Default::default(),
             oidc: self.oidc.map(|c| Arc::new(oidc::Oidc::new(c))),
