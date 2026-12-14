@@ -284,25 +284,24 @@ fn disk_stamps(app: &crate::Shared) -> Vec<(String, String)> {
     out
 }
 
-/// The flake behind `gate_requests_reuse_the_kept_view` made deterministic: an upload (no access
-/// change: no `access_gen` move, card 276) lands after a stamp refresh; the next refresh, a second
-/// later, must not build every kept view again.
+/// The flake behind `gate_requests_reuse_the_kept_view` made deterministic: a person's first
+/// upload (no access change: no `access_gen` move, card 276) lands after a stamp refresh; the next
+/// refresh, a second later, must not build the kept views again.
 #[tokio::test]
 async fn an_upload_does_not_rebuild_kept_views_a_second_later() {
     let (app, ip, boss) = owned().await;
     let ann = account(&app, &ip, &boss, "ann").await;
-    let first = upload(&app, &ip, &ann, "First.txt").await;
-    let url = format!("/api/files/{first}/sharing");
-    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
+    let theirs = upload(&app, &ip, &boss, "Pic.txt").await;
     let root = app.store.root.clone();
     // A fresh stamp round first, so the upload below lands after it.
     std::thread::sleep(Duration::from_millis(1100));
-    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "refresh");
+    ok(&send(&app, &ip, "GET", &format!("/api/files/{theirs}/sharing"), &boss, &[], vec![]).await, "refresh");
     let s0 = disk_stamps(&app);
-    let before = builds_at(&root);
-    let _second = upload(&app, &ip, &ann, "Second.txt").await;
-    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "after upload");
+    let file = upload(&app, &ip, &ann, "Mine.txt").await;
+    let url = format!("/api/files/{file}/sharing");
+    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
     let s1 = disk_stamps(&app);
+    let before = builds_at(&root);
     std::thread::sleep(Duration::from_millis(1100));
     for _ in 0..5 {
         ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "next second");
