@@ -1234,14 +1234,13 @@ async fn s11_compare_cells_are_against_the_columns_own_version_best() {
     assert_eq!(p["c.jpg"]["version"]["cells"].as_array().map(Vec::len), Some(10), "{g}");
 }
 
-/// Card 319 S11 privacy (U2, per role): Ben's copy in a group never shows his people names in
-/// the v3 cells or deciding values (only how many). Place is NOT redacted (James 12 Dec: no
-/// place-privacy rules). Ada owns the server; Cy has View on Ben's folder (read twice: the
+/// Card 319 S11 access (U2, per role): Ben's copy shows its values, people names and place
+/// included, to whoever may view it, like the rest of Photos (James 14 Dec). Ada owns the server; Cy has View on Ben's folder (read twice: the
 /// second answer is the cached page); Dan has nothing and sees nothing of Ben's. v3 folders
 /// name only the folder the page already shows for that file. A copy Ada moved to Locked never
 /// appears in her group, its cells or its folders.
 #[tokio::test]
-async fn s11_compare_cells_never_leak_another_persons_names_place_or_locked_files() {
+async fn s11_compare_cells_follow_photos_access_per_role_and_locked() {
     use super::lookalike_v3_tests::{app_with, group, meta, only_pairs};
     let f = [("ben/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42)), ("cy/C/x.jpg", (60, 45)), ("dan/D/z.jpg", (40, 30))];
     let (app, th) = app_with("s11-privacy", &["ada", "ben", "cy", "dan"], &f).await;
@@ -1290,30 +1289,26 @@ async fn s11_compare_cells_never_leak_another_persons_names_place_or_locked_file
     let (g, p) = wait("ada", "b.jpg", &["a.jpg", "b.jpg", "c.jpg"]).await;
     let yours = p["a.jpg"]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(1)).cloned().unwrap_or_default();
     assert_eq!(yours["value"], json!({"yours": false, "owner": "belongs to ben"}), "{g}");
-    assert_eq!(people(&p)["value"], json!({"names": null, "count": 1, "rating": null}), "{g}");
-    assert!(!v3_text(&p).contains("Grandma"), "ada: no names of Ben's in v3: {g}");
+    assert_eq!(people(&p)["value"], json!({"names": ["Grandma Rose"], "rating": null}), "ada sees the names: {g}");
     let shown_as = |p: &HashMap<String, serde_json::Value>| {
         let fs: Vec<serde_json::Value> = p["a.jpg"]["v3"]["folders"].as_array().unwrap().iter().map(|f| f["folder"].clone()).collect();
         assert_eq!(fs, vec![p["a.jpg"]["where"].clone()], "v3 folders name only the folder the page shows");
     };
     shown_as(&p);
-    // OLD CODE (critic B3), recorded not changed: do the old `version.cells` carry the names?
-    eprintln!("S11-OLD-CELLS ada names={}", p["a.jpg"]["version"]["cells"].to_string().contains("Grandma"));
-    // Cy (View on Ben's folder): no names; the place is shown (not redacted, James 12 Dec).
+    // Cy (View on Ben's folder): names and place shown, as everywhere in Photos.
     for read in ["first", "cached"] {
         let (g, p) = wait("cy", "x.jpg", &["a.jpg", "x.jpg"]).await;
-        assert_eq!(people(&p)["value"], json!({"names": null, "count": 1, "rating": null}), "cy {read}: {g}");
+        assert_eq!(people(&p)["value"], json!({"names": ["Grandma Rose"], "rating": null}), "cy {read}: {g}");
         assert_eq!(place(&p)["recorded"], json!("rec"), "cy {read}: {g}");
         let t = v3_text(&p);
-        assert!(!t.contains("Grandma") && !t.contains("ben/T"), "cy {read}: {g}");
+        assert!(!t.contains("ben/T"), "cy {read}: never Ben's own path: {g}");
         shown_as(&p);
-        eprintln!("S11-OLD-CELLS cy {read} names={}", p["a.jpg"]["version"]["cells"].to_string().contains("Grandma"));
     }
-    // Dan: nothing of Ben's at all.
+    // Dan (a stranger, no access): nothing of Ben's at all, no values, folders or names.
     let d = get(&app, "/api/photos/lookalikes", Some("dan"), &[]).await;
     assert_eq!(d.status, 200, "{}", d.json);
     let dt = d.json.to_string();
-    assert!(!dt.contains("Grandma") && !dt.contains("a.jpg") && !dt.contains(&th["ben/T/a.jpg"]), "dan: {dt}");
+    assert!(!dt.contains("Grandma") && !dt.contains("a.jpg") && !dt.contains("ben/T") && !dt.contains(&th["ben/T/a.jpg"]), "dan: {dt}");
     // LOCKED: Ada moves c.jpg to Locked; it leaves her group, its cells and its files.
     let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let c = ids["ada/M/c.jpg"].clone();
