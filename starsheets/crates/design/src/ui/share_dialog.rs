@@ -1,9 +1,12 @@
-//! The ONE Share window (card 159): the same in every app. People list with search, ticks that
-//! survive searches, a "Selected (N)" chip, a role menu per person, General access, Copy link,
-//! a summary of what Done will do ("Adding 12 · Changing 3 · Removing 1") and Cancel / Done; with
-//! changes, Cancel / Escape / a click outside asks "Discard changes?".
+//! The ONE Share window (cards 159, 355): the same in every app. One search over everyone with
+//! "Add as" (starts at Can view); "Who has access" lists only people who have it, each with a role
+//! menu; people without access show as matches with Add (or "+ name" chips on a small server);
+//! a fixed status line says who can open the item; the Link access card holds General access and
+//! the public link; the bottom bar has Copy link, "Adding N · Changing N · Removing N", Cancel and
+//! Save. With changes, Cancel / Escape / a click outside asks "Discard changes?".
 //!
-//! No network here (the design crate has none): the app fetches `GET …/sharing` and `api/users`,
+//! This file is the model and its rules; `share_window.rs` draws it. No network here (the design
+//! crate has none): the app fetches `GET …/sharing` and `api/users`,
 //! calls [`ShareDialog::load`], draws it with [`ShareDialog::show`] every frame, and acts on the
 //! [`ShareEvent`]: [`ShareEvent::Save`] carries ONLY what changed (E17), so two people saving at
 //! once never wipe each other's work. After the server says yes, [`ShareDialog::saved`] gives the
@@ -17,20 +20,18 @@
 //! role) and, instead of General access, the album's own switch "Anyone signed in with the link
 //! can view" ([`ALBUM_LINK`]) with Copy link while it is on. No public link for albums.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use super::people_picker::{ROW, SEARCH_FROM};
+use super::people_picker::ROW;
 use super::{
-    Confirm, Look, avatar, chip, dialog_footer_left_with, dialog_footer_note, drill_row, house_dropdown, link_icon, lock_icon, question_dialog,
-    search_field_painted, search_icon, secondary_button, share_icon,
+    Confirm, Look, avatar, chip, drill_row, globe_icon, group_icon, house_dropdown, link_icon, lock_icon, primary_button, question_dialog,
+    search_field_painted, search_icon, secondary_button,
 };
 use crate::Role;
 use crate::current::{space, text};
 use crate::share_rule::{may_set_general, may_set_person};
 use egui::{Color32, CornerRadius, Frame, Margin, Rect, RichText, vec2};
 
-/// Rows seen before the list scrolls.
-const ROWS_SEEN: f32 = 7.0;
 /// Where the people added find the item (no email is sent, card 159 spec "Users 2").
 pub const SHARED_NOTE: &str = "They'll see it under Shared with me";
 
@@ -85,6 +86,10 @@ impl Kind {
             _ => None,
         }
     }
+    /// Whether the item can have a public link: files only (never folders, albums, notebooks, drives).
+    pub fn has_public_link(self) -> bool {
+        matches!(self, Kind::Sheet | Kind::Doc | Kind::Slides | Kind::File)
+    }
     /// Whether the window has General access: not for albums (they have [`ALBUM_LINK`]).
     pub fn general(self) -> bool {
         !matches!(self, Kind::Album | Kind::Notebook | Kind::Drive)
@@ -135,7 +140,7 @@ pub const ALBUM_FOLDERS: &str = "Your folders are never shown to the people you 
 /// The album's link switch (card 127 step 10), in place of General access.
 pub const ALBUM_LINK: &str = "Anyone signed in with the link can view";
 /// Under the album's link switch while it is on.
-pub const ALBUM_LINK_NOTE: &str = "Anyone you send it to signs in here first. Press Done to switch the link on.";
+pub const ALBUM_LINK_NOTE: &str = "Anyone you send it to signs in here first. Press Save to switch the link on.";
 
 /// A role's words in the window.
 pub fn role_label(r: Role) -> &'static str {
@@ -235,27 +240,62 @@ pub enum ShareEvent {
     Retry,
 }
 
+/// What one Escape does (a menu that is open closes first, by itself).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscapeStep {
+    ClearedSearch,
+    AskedDiscard,
+    Close,
+}
+
+/// Which of the three lines the status line shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusKind {
+    Restricted,
+    Group,
+    Public,
+}
+
+/// The fixed line under the title: who can open the item, in warning colour while the public link is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub kind: StatusKind,
+    pub text: String,
+    pub warn: bool,
+}
+
 /// Where things were drawn (screen rects), for test hooks.
 #[derive(Clone, Debug, Default)]
 pub struct ShareOut {
     pub event: Option<ShareEvent>,
     pub dialog: Option<Rect>,
     pub search: Option<Rect>,
-    pub selected_chip: Option<Rect>,
-    /// username, tick, role menu, in list order (rows drawn).
+    /// The "Add as" menu.
+    pub add_as: Option<Rect>,
+    /// The open "Add as" menu's choices: server word, rect.
+    pub add_as_options: Vec<(&'static str, Rect)>,
+    /// The status line and its words.
+    pub status: Option<Rect>,
+    pub status_text: String,
+    /// username, Add / Keep button (the row itself when it has none), role menu (empty rect when none), in list order.
     pub rows: Vec<(String, Rect, Rect)>,
+    /// The "+ name" chips (small servers), username and rect.
+    pub chips: Vec<(String, Rect)>,
     /// The open role menu's choices: username, server word, rect.
     pub options: Vec<(String, &'static str, Rect)>,
     pub general: Option<Rect>,
     /// The open General access menu's choices: server word, rect.
     pub general_options: Vec<(&'static str, Rect)>,
     pub link_settings: Option<Rect>,
+    /// The Link access card (not drawn for kinds without any link).
+    pub link_card: Option<Rect>,
     /// The public link part (share_public.rs).
     pub extras: super::share_public::ExtrasOut,
+    /// Copy link (needs sign-in), in the bottom bar.
     pub copy: Option<Rect>,
-    /// The footer note "They'll see it under Shared with me" (short window, instead of Copy link).
+    /// The "They'll see it under Shared with me" line (while someone is being added).
     pub note: Option<Rect>,
-    /// Cancel, Done (or Try again / Close while loading).
+    /// Cancel, Save (or Try again / Close while loading).
     pub buttons: Vec<Rect>,
     /// Keep editing, Discard.
     pub discard: Vec<Rect>,
@@ -270,12 +310,16 @@ pub struct ShareDialog {
     /// Everyone: people with access first as the server sent them, then every other account.
     pub people: Vec<SharePerson>,
     pub search: String,
-    /// The "Selected (N)" chip is on: only ticked people are listed.
-    pub selected_only: bool,
     /// Changes not sent yet, by username.
     pub draft: BTreeMap<String, Pick>,
-    /// Role shown (dim) for people not ticked; applies when ticked.
-    unticked: BTreeMap<String, Role>,
+    /// The role the next person added gets ("Add as"); starts at Can view and stays where you put it.
+    pub add_as: Role,
+    /// People added in this window, newest first: they sit just under the owner.
+    added: Vec<String>,
+    /// The list shows its top (the new row) on the next frame.
+    scroll_new: bool,
+    /// The search box takes the keyboard back on the next frame (after an add).
+    refocus: bool,
     pub link_start: Option<Role>,
     pub link: Option<Role>,
     pub loaded: bool,
@@ -288,13 +332,14 @@ pub struct ShareDialog {
     pub copy_failed: bool,
     pub discard: bool,
     pub link_settings_open: bool,
-    /// The owner-only public link (Sheets and Drive files; `None` elsewhere), see share_public.rs.
+    /// The owner-only public link (files only; `None` elsewhere), see share_public.rs.
     pub public: Option<super::share_public::PublicDraft>,
     /// The item's owner when roles alone can't say (albums: a Manager is [`Role::Owner`] too).
     pub owner: Option<String>,
-    /// The list order, fixed when the window opened (people with access first; ticking never moves a row).
-    first: BTreeSet<String>,
 }
+
+/// Other accounts up to this many also show as "+ name" chips under the list.
+pub const CHIPS_UP_TO: usize = 6;
 
 impl ShareDialog {
     /// A window still loading.
@@ -306,9 +351,11 @@ impl ShareDialog {
             you: Role::Viewer,
             people: Vec::new(),
             search: String::new(),
-            selected_only: false,
             draft: BTreeMap::new(),
-            unticked: BTreeMap::new(),
+            add_as: Role::Viewer,
+            added: Vec::new(),
+            scroll_new: false,
+            refocus: false,
             link_start: None,
             link: None,
             loaded: false,
@@ -321,7 +368,6 @@ impl ShareDialog {
             link_settings_open: false,
             public: None,
             owner: None,
-            first: BTreeSet::new(),
         }
     }
 
@@ -333,8 +379,8 @@ impl ShareDialog {
                 people.push(SharePerson { role: None, ..p });
             }
         }
-        self.first = people.iter().filter(|p| p.role.is_some()).map(|p| p.username.clone()).collect();
         self.people = people;
+        self.added.clear();
         self.link_start = link;
         self.link = link;
         self.you = you;
@@ -357,7 +403,7 @@ impl ShareDialog {
         }
     }
 
-    /// Ticked in the window now (the owner always counts as ticked).
+    /// Has access once Save is pressed (the owner always does).
     pub fn ticked(&self, u: &str) -> bool {
         match self.draft.get(u) {
             Some(Pick::Give(_)) => true,
@@ -366,12 +412,12 @@ impl ShareDialog {
         }
     }
 
-    /// The role shown in a person's menu; `None` = "Removed".
+    /// The role shown in a person's menu; `None` = no access (or marked for removal).
     pub fn shown_role(&self, u: &str) -> Option<Role> {
         match self.draft.get(u) {
             Some(Pick::Give(r)) => Some(*r),
             Some(Pick::Remove) => None,
-            None => self.start(u).or_else(|| Some(self.unticked.get(u).copied().unwrap_or(Role::Editor))),
+            None => self.start(u),
         }
     }
 
@@ -381,12 +427,14 @@ impl ShareDialog {
         !self.is_owner(u) && self.kind.roles().iter().any(|r| Some(*r) != from && may_set_person(self.you, from, Some(*r)).is_ok())
     }
 
-    /// The choices in a person's menu: roles up to yours, and Remove for people who have access.
+    /// The choices in a person's menu: roles up to yours, and Remove for people who have access
+    /// (or who were just added here: Remove takes the add back).
     pub fn choices(&self, u: &str) -> Vec<Option<Role>> {
         let from = self.start(u);
         let mut out: Vec<Option<Role>> =
             self.kind.roles().iter().filter(|r| may_set_person(self.you, from, Some(**r)).is_ok()).map(|r| Some(*r)).collect();
-        if from.is_some() && may_set_person(self.you, from, None).is_ok() {
+        let removable = if from.is_some() { may_set_person(self.you, from, None).is_ok() } else { self.ticked(u) && !out.is_empty() };
+        if removable {
             out.push(None);
         }
         out
@@ -400,29 +448,45 @@ impl ShareDialog {
             .collect()
     }
 
-    /// A click on someone's tick.
-    pub fn toggle(&mut self, u: &str) {
-        if !self.may_edit(u) {
-            return;
+    /// The roles "Add as" offers: up to your own, and none at all when you may not share.
+    pub fn add_choices(&self) -> Vec<Role> {
+        self.kind.roles().iter().copied().filter(|r| may_set_person(self.you, None, Some(*r)).is_ok()).collect()
+    }
+
+    /// Whether you can add people (the search box and Add as only show then).
+    pub fn can_add(&self) -> bool {
+        !self.add_choices().is_empty()
+    }
+
+    /// Picks the "Add as" role (ignored when you may not give it).
+    pub fn set_add_as(&mut self, r: Role) {
+        if self.add_choices().contains(&r) {
+            self.add_as = r;
         }
-        let start = self.start(u);
-        if self.ticked(u) {
-            match start {
-                Some(_) => {
-                    self.draft.insert(u.into(), Pick::Remove);
-                }
-                None => {
-                    if let Some(Pick::Give(r)) = self.draft.remove(u) {
-                        self.unticked.insert(u.into(), r);
-                    }
-                }
-            }
-        } else if start.is_some() {
-            self.draft.remove(u);
-        } else {
-            let r = self.unticked.remove(u).unwrap_or(Role::Editor);
-            let r = if may_set_person(self.you, None, Some(r)).is_ok() { r } else { Role::Viewer };
-            self.draft.insert(u.into(), Pick::Give(r));
+    }
+
+    /// Gives someone with no access the "Add as" role: they join the list just under the owner as
+    /// a New row, the search clears and keeps the keyboard. `false` = nothing happened.
+    pub fn add(&mut self, u: &str) -> bool {
+        let choices = self.add_choices();
+        if choices.is_empty() || self.person(u).is_none() || self.is_owner(u) || self.start(u).is_some() || self.ticked(u) {
+            return false;
+        }
+        let r = if choices.contains(&self.add_as) { self.add_as } else { choices[0] };
+        self.draft.insert(u.into(), Pick::Give(r));
+        self.added.retain(|a| a != u);
+        self.added.insert(0, u.into());
+        self.search.clear();
+        self.scroll_new = true;
+        self.refocus = true;
+        true
+    }
+
+    /// Enter in the search box: adds the first person without access who matches. No match: nothing.
+    pub fn add_first(&mut self) -> bool {
+        match self.groups().1.first().map(|&i| self.people[i].username.clone()) {
+            Some(u) => self.add(&u),
+            None => false,
         }
     }
 
@@ -441,13 +505,21 @@ impl ShareDialog {
             }
             (None, None) => {
                 self.draft.remove(u);
-            }
-            (_, Some(r)) if start.is_none() && !self.ticked(u) => {
-                self.unticked.insert(u.into(), r);
+                self.added.retain(|a| a != u);
             }
             (_, Some(r)) => {
                 self.draft.insert(u.into(), Pick::Give(r));
+                if start.is_none() && !self.added.iter().any(|a| a == u) {
+                    self.added.insert(0, u.into());
+                }
             }
+        }
+    }
+
+    /// "Keep" on a row marked "Will be removed": the person stays as they were.
+    pub fn keep(&mut self, u: &str) {
+        if self.draft.get(u) == Some(&Pick::Remove) {
+            self.draft.remove(u);
         }
     }
 
@@ -489,7 +561,7 @@ impl ShareDialog {
         parts.join(" \u{b7} ")
     }
 
-    /// The changes Done sends, or `None` when there are none.
+    /// The changes Save sends, or `None` when there are none.
     pub fn changes(&self) -> Option<ShareEvent> {
         if !self.has_changes() {
             return None;
@@ -551,38 +623,104 @@ impl ShareDialog {
         self.copy_failed = !ok;
     }
 
-    /// Indexes into `people` in list order: who had access first (owner on top), then everyone
-    /// else, each by name; filtered by the search and the Selected chip. Ticking never moves a row.
-    pub fn order(&self) -> Vec<usize> {
+    fn matches(p: &SharePerson, q: &str) -> bool {
+        q.is_empty() || p.shown().to_lowercase().contains(q) || p.username.to_lowercase().contains(q)
+    }
+
+    /// The list, as indexes into `people`: (has access, no access). "Has access" is the owner,
+    /// then the people added here (newest first), then the rest by name; people marked for removal
+    /// stay in it until Save. "No access" only fills while something is typed. Both follow the search.
+    pub fn groups(&self) -> (Vec<usize>, Vec<usize>) {
         let q = self.search.trim().to_lowercase();
-        let mut idx: Vec<usize> = (0..self.people.len())
+        let mut has: Vec<usize> = (0..self.people.len())
             .filter(|&i| {
                 let p = &self.people[i];
-                (q.is_empty() || p.shown().to_lowercase().contains(&q) || p.username.to_lowercase().contains(&q))
-                    && (!self.selected_only || self.ticked(&p.username))
+                Self::matches(p, &q) && (self.start(&p.username).is_some() || self.ticked(&p.username))
             })
             .collect();
-        idx.sort_by_key(|&i| {
+        has.sort_by_key(|&i| {
             let p = &self.people[i];
-            (!self.is_owner(&p.username), !self.first.contains(&p.username), p.shown().to_lowercase())
+            (!self.is_owner(&p.username), self.added.iter().position(|a| *a == p.username).unwrap_or(usize::MAX), p.shown().to_lowercase())
         });
-        idx
+        let mut none: Vec<usize> = if q.is_empty() {
+            Vec::new()
+        } else {
+            (0..self.people.len())
+                .filter(|&i| {
+                    let p = &self.people[i];
+                    Self::matches(p, &q) && self.start(&p.username).is_none() && !self.ticked(&p.username) && !self.is_owner(&p.username)
+                })
+                .collect()
+        };
+        none.sort_by_key(|&i| self.people[i].shown().to_lowercase());
+        (has, none)
     }
 
-    /// Ticked people, the owner left out ("Selected (N)").
-    pub fn selected(&self) -> usize {
-        self.people.iter().filter(|p| !self.is_owner(&p.username) && self.ticked(&p.username)).count()
+    /// How many people have access once Save is pressed.
+    pub fn access_count(&self) -> usize {
+        self.people.iter().filter(|p| self.ticked(&p.username)).count()
     }
 
-    /// "5 of 140 have access", plus " · 3 match “an”" while searching.
-    pub fn count_line(&self) -> String {
-        let have = self.people.iter().filter(|p| p.role.is_some()).count();
-        let mut s = format!("{have} of {} have access", self.people.len());
-        let q = self.search.trim();
-        if !q.is_empty() {
-            s.push_str(&format!(" \u{b7} {} match \u{201c}{q}\u{201d}", self.order().len()));
+    /// "Who has access · 3 people" (only you: "only you").
+    pub fn access_line(&self) -> String {
+        match self.access_count() {
+            1 if self.people.iter().any(|p| p.you && self.ticked(&p.username)) => "Who has access \u{b7} only you".into(),
+            1 => "Who has access \u{b7} 1 person".into(),
+            n => format!("Who has access \u{b7} {n} people"),
         }
-        s
+    }
+
+    /// The search box's hint: "Search or add people (25 on this server)".
+    pub fn search_hint(&self) -> String {
+        format!("Search or add people ({} on this server)", self.people.len())
+    }
+
+    /// The "+ name" chips: `Some` (people with no access, by name) only on a small server, where
+    /// every other account fits; `None` once there are more than [`CHIPS_UP_TO`].
+    pub fn chips(&self) -> Option<Vec<usize>> {
+        let others = self.people.iter().filter(|p| !self.is_owner(&p.username)).count();
+        if others > CHIPS_UP_TO || !self.can_add() {
+            return None;
+        }
+        let mut v: Vec<usize> = (0..self.people.len())
+            .filter(|&i| {
+                self.start(&self.people[i].username).is_none() && !self.ticked(&self.people[i].username) && !self.is_owner(&self.people[i].username)
+            })
+            .collect();
+        v.sort_by_key(|&i| self.people[i].shown().to_lowercase());
+        Some(v)
+    }
+
+    /// The fixed line under the title: who can open the item. The public link wins and is a warning.
+    pub fn status(&self) -> Status {
+        if self.public.as_ref().is_some_and(|p| p.now.on) {
+            return Status { kind: StatusKind::Public, text: "Public link on: anyone with the link can view, no sign-in".into(), warn: true };
+        }
+        match self.link {
+            Some(_) if self.kind == Kind::Album => Status { kind: StatusKind::Group, text: ALBUM_LINK.into(), warn: false },
+            Some(r) if self.kind.general() => {
+                let can = match r {
+                    Role::Viewer => "view",
+                    Role::Commenter => "comment",
+                    _ => "change",
+                };
+                Status { kind: StatusKind::Group, text: format!("Anyone signed in here with the link can {can}"), warn: false }
+            }
+            _ => Status { kind: StatusKind::Restricted, text: "Only the people listed below can open it".into(), warn: false },
+        }
+    }
+
+    /// One Escape: clears the search, else asks "Discard changes?" when something is unsaved, else closes.
+    pub fn escape(&mut self) -> EscapeStep {
+        if !self.search.is_empty() {
+            self.search.clear();
+            EscapeStep::ClearedSearch
+        } else if self.has_changes() {
+            self.discard = true;
+            EscapeStep::AskedDiscard
+        } else {
+            EscapeStep::Close
+        }
     }
 
     fn close_asked(&mut self, out: &mut ShareOut) {
@@ -592,331 +730,10 @@ impl ShareDialog {
             out.event = Some(ShareEvent::Close);
         }
     }
-
-    /// Draws the window (a modal, its top edge fixed so it never jumps while people are added).
-    pub fn show(&mut self, ctx: &egui::Context, look: &Look, id: &str) -> ShareOut {
-        let mut out = ShareOut::default();
-        let screen = ctx.content_rect();
-        let width = (screen.width() - 2.0 * space::XL - 48.0).clamp(280.0, 472.0);
-        let top = (screen.height() * 0.05).clamp(space::XL, 40.0);
-        let fold = screen.height() < FOLD_BELOW;
-        let frame = Frame::new()
-            .fill(look.dialog)
-            .inner_margin(Margin::same(space::XL as i8))
-            .corner_radius(CornerRadius::same(super::DIALOG_RADIUS))
-            .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
-        let mid = egui::Id::unique(("starbase_share_dialog", id));
-        let modal = egui::Modal::new(mid).area(egui::Modal::default_area(mid).anchor(egui::Align2::CENTER_TOP, vec2(0.0, top))).frame(frame);
-        let esc = crate::typing::escape_pressed(ctx);
-        let mut close = false;
-        let shown = modal.show(ctx, |ui| {
-            ui.set_width(width);
-            // Card 294: the design face, sizes and spacing, whatever the app installed.
-            super::shared_style(ui);
-            let title = format!("Share \"{}\"", self.name);
-            let (g, _) = super::one_line(ui.painter(), &title, super::ui_font(ui.style(), text::TITLE), look.text, width);
-            ui.label(RichText::new(g.text()).size(text::TITLE).color(look.text));
-            if let Some(h) = self.kind.hint() {
-                ui.label(RichText::new(h).size(text::NOTE).color(look.dim));
-            }
-            ui.add_space(space::M);
-            if !self.loaded {
-                let words = self.error.as_deref().unwrap_or("Loading\u{2026}");
-                ui.label(RichText::new(words).size(text::BODY).color(if self.error.is_some() { look.danger } else { look.dim }));
-                let labels: &[&str] = if self.error.is_some() { &["Close", "Try again"] } else { &["Close"] };
-                let b = super::dialog_footer(ui, look, labels, true);
-                out.buttons = b.iter().map(|r| r.rect).collect();
-                if b.first().is_some_and(|r| r.clicked()) {
-                    out.event = Some(ShareEvent::Close);
-                } else if b.get(1).is_some_and(|r| r.clicked()) {
-                    out.event = Some(ShareEvent::Retry);
-                }
-                return;
-            }
-            let kind = self.kind;
-            let many = self.people.len() > SEARCH_FROM;
-            if many {
-                let r = search_field_painted(ui, look, &format!("{id}:search"), &mut self.search, "Search people by name", search_icon);
-                out.search = Some(r.rect);
-                ui.add_space(space::S);
-            }
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(self.count_line()).size(text::NOTE).color(look.dim));
-                if many {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let c = ui.add(chip(look, &format!("Selected ({})", self.selected()), self.selected_only));
-                        out.selected_chip = Some(c.rect);
-                        if c.clicked() {
-                            self.selected_only = !self.selected_only;
-                        }
-                    });
-                }
-            });
-            ui.add_space(space::XS);
-            // The list gets what the window leaves: 3 to 7 rows.
-            let fixed = 2.0 * top + 300.0 + if many { 56.0 } else { 0.0 } + if fold { 0.0 } else { 40.0 };
-            let list_h = (screen.height() - fixed).clamp(ROW * 3.0, ROW * ROWS_SEEN);
-            let order = self.order();
-            let mut toggle = None;
-            let mut set = None;
-            egui::ScrollArea::vertical().id_salt((id, "share_people")).max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                if order.is_empty() {
-                    let none = if self.people.len() <= 1 { "No one else has an account on this server yet" } else { "No one matches" };
-                    ui.label(RichText::new(none).size(text::BODY).color(look.dim));
-                }
-                for i in order {
-                    let p = self.people[i].clone();
-                    let u = p.username.as_str();
-                    let owner = self.is_owner(u);
-                    let on = self.ticked(u);
-                    let start = self.start(u);
-                    let role = self.shown_role(u);
-                    let new = start.is_none() && on;
-                    let removed = start.is_some() && !on;
-                    let editable = self.may_edit(u);
-                    let r = ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        if new {
-                            let row = Rect::from_min_size(ui.max_rect().min, vec2(ui.available_width(), ROW - 4.0));
-                            ui.painter().rect_filled(row, CornerRadius::same(6), look.selected.gamma_multiply(0.5));
-                        }
-                        ui.spacing_mut().item_spacing.x = space::M;
-                        let tick = if owner {
-                            {
-                                // A lock, not a greyed tick: the owner can't be unticked (mockup).
-                                // The tick box's square and a little: not the app's own egui sizes (card 294).
-                                let side = super::TICK_SIZE + 2.0;
-                                let (r, t) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
-                                lock_icon(ui, r.shrink(2.0), look.dim);
-                                t.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, false, "Owner (always has access)"));
-                                r
-                            }
-                        } else {
-                            let mut v = on;
-                            let t = ui.add_enabled_ui(editable, |ui| super::tick_box(ui, look, &mut v, "")).inner;
-                            let named = format!("Share with {}", p.shown());
-                            t.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, editable, v, &named));
-                            if t.clicked() {
-                                toggle = Some(p.username.clone());
-                            }
-                            t.rect
-                        };
-                        avatar(ui, p.shown(), &p.colour, 28.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.horizontal(|ui| {
-                                let name = if p.you { format!("{} (you)", p.shown()) } else { p.shown().to_string() };
-                                let mut t = RichText::new(name).size(text::BODY).color(if removed { look.dim } else { look.text });
-                                if removed {
-                                    t = t.strikethrough();
-                                }
-                                ui.label(t);
-                                if new {
-                                    ui.add_enabled(false, chip(look, "New", true));
-                                }
-                            });
-                            let (under, ink) = if removed {
-                                ("Will be removed".to_string(), look.danger)
-                            } else if start.is_some() && !owner && role != start {
-                                (format!("{} \u{b7} was {}", p.username, kind.label(start.unwrap_or_default())), look.dim)
-                            } else {
-                                (p.username.clone(), look.dim)
-                            };
-                            ui.label(RichText::new(under).size(text::NOTE).color(ink));
-                        });
-                        let menu = ui
-                            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add_space(space::S);
-                                if owner || !editable {
-                                    let w = if owner { role_label(Role::Owner) } else { kind.label(start.unwrap_or_default()) };
-                                    return ui.label(RichText::new(w).size(text::BODY).color(look.dim)).rect;
-                                }
-                                let ink = if on { look.text } else { look.dim };
-                                let label = role.map_or("Removed", |r| kind.label(r));
-                                let choices = self.choices(u);
-                                let m = house_dropdown(
-                                    ui,
-                                    look,
-                                    (id, "share_role", u),
-                                    128.0,
-                                    true,
-                                    RichText::new(label).size(text::BODY).color(ink),
-                                    |ui| {
-                                        super::shared_style(ui);
-                                        for c in choices {
-                                            let words = c.map_or("Remove access", |r| kind.label(r));
-                                            let o = ui.selectable_label(role == c && on, words);
-                                            if let Some(r) = c {
-                                                ui.label(RichText::new(kind.role_note(r)).size(text::NOTE).color(look.dim));
-                                            }
-                                            out.options.push((p.username.clone(), kind.word(c), o.rect));
-                                            if o.clicked() {
-                                                set = Some((p.username.clone(), c));
-                                            }
-                                        }
-                                    },
-                                );
-                                let what = format!("Access for {}", p.shown());
-                                m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &what));
-                                m.rect
-                            })
-                            .inner;
-                        (tick, menu)
-                    });
-                    let (tick, menu) = r.inner;
-                    out.rows.push((p.username.clone(), tick, menu));
-                }
-            });
-            if let Some(u) = toggle {
-                self.toggle(&u);
-            }
-            if let Some((u, to)) = set {
-                self.set(&u, to);
-            }
-            ui.separator();
-            if kind == Kind::Album {
-                // The album's own link switch and notes, as before step D (no General access).
-                ui.label(RichText::new(ALBUM_FOLDERS).size(text::NOTE).color(look.dim));
-                let mut on = self.link.is_some();
-                let r = super::tick_box(ui, look, &mut on, RichText::new(ALBUM_LINK).size(text::BODY));
-                out.general = Some(r.rect);
-                if r.changed() {
-                    self.link = on.then_some(Role::Viewer);
-                }
-                if on {
-                    ui.label(RichText::new(ALBUM_LINK_NOTE).size(text::NOTE).color(look.dim));
-                }
-            }
-            // General access (folded into "Link settings" on a short window); albums have their switch above.
-            let show_general = if !kind.general() {
-                false
-            } else if fold {
-                let r = drill_row(ui, look, lock_icon, "Link settings", link_label(self.link), self.link_settings_open);
-                out.link_settings = Some(r.rect);
-                if r.clicked() {
-                    self.link_settings_open = !self.link_settings_open;
-                }
-                self.link_settings_open
-            } else {
-                ui.label(RichText::new("General access").size(text::BODY).color(look.text));
-                true
-            };
-            if show_general {
-                let choices = self.link_choices();
-                let mut pick = None;
-                let restricted = self.link.is_none();
-                // Mockup: an icon in a soft circle, then the choice as text + chevron, the line under it.
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 16.0, look.hover);
-                    if restricted {
-                        lock_icon(ui, r.shrink(8.0), look.dim);
-                    } else {
-                        share_icon(ui, r.shrink(8.0), look.dim);
-                    }
-                    ui.add_space(space::S);
-                    ui.vertical(|ui| {
-                        let words = RichText::new(link_label(self.link)).size(text::BODY).color(look.text);
-                        let g = house_dropdown(ui, look, (id, "share_general"), 0.0, false, words, |ui| {
-                            super::shared_style(ui);
-                            for c in choices.iter().copied() {
-                                let o = ui.selectable_label(self.link == c, link_label(c));
-                                out.general_options.push((link_word(c), o.rect));
-                                if o.clicked() {
-                                    pick = Some(c);
-                                }
-                            }
-                        });
-                        g.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "General access"));
-                        out.general = Some(g.rect);
-                        ui.label(RichText::new(link_sub(self.link)).size(text::NOTE).color(look.dim));
-                    });
-                });
-                if let Some(c) = pick {
-                    self.link = c;
-                }
-                self.show_extras(ui, look, &mut out.extras);
-            }
-            if self.copy_failed {
-                ui.add_space(space::S);
-                let mut url = self.link_url.clone();
-                ui.add(egui::TextEdit::singleline(&mut url).desired_width(f32::INFINITY));
-                ui.label(RichText::new("Couldn't copy here: select the link above and press Ctrl+C.").size(text::NOTE).color(look.dim));
-            }
-            let summary = self.summary();
-            if !summary.is_empty() {
-                ui.add_space(space::S);
-                // One line high: a bare right-to-left layout here took half the height left in the window,
-                // so the window grew every frame and pushed Done off the screen (card 159 click tests).
-                let line = vec2(ui.available_width(), ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(&summary).size(text::BODY).color(look.text));
-                });
-            }
-            if let Some(e) = &self.error {
-                ui.label(RichText::new(e).size(text::NOTE).color(look.danger));
-            }
-            let now = ui.input(|i| i.time);
-            let copied = self.copied_at.is_some_and(|t| now - t < 2.0);
-            if self.copied_at.is_some() && !copied {
-                self.copied_at = None;
-            } else if copied {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-            }
-            // A short window has no room for Copy link next to General access: the footer says
-            // where the people added find it instead (mockup 640x480), until Link settings is open.
-            // An album shows Copy link only while its link is on (as before step D).
-            let note = if kind.general() { fold && !self.link_settings_open } else { self.link.is_none() };
-            let (copy, b) = if note {
-                let (r, b) =
-                    dialog_footer_note(ui, look, if kind == Kind::Drive { DRIVE_SHARED_NOTE } else { SHARED_NOTE }, &["Cancel", "Done"], !self.busy);
-                out.note = Some(r);
-                (None, b)
-            } else {
-                let left = secondary_button(look, if copied { "Copied" } else { "Copy link" }).painted_icon(link_icon);
-                let (c, b) = dialog_footer_left_with(ui, look, left, &["Cancel", "Done"], !self.busy);
-                out.copy = Some(c.rect);
-                (Some(c), b)
-            };
-            out.buttons = b.iter().map(|r| r.rect).collect();
-            if copy.is_some_and(|c| c.clicked()) {
-                out.event = Some(ShareEvent::CopyLink);
-            } else if b[1].clicked() {
-                match self.changes() {
-                    Some(save) => {
-                        self.busy = true;
-                        self.error = None;
-                        out.event = Some(save);
-                    }
-                    None => out.event = Some(ShareEvent::Close),
-                }
-            } else if b[0].clicked() {
-                close = true;
-            }
-        });
-        out.dialog = Some(shown.response.rect);
-        if self.discard {
-            let line = format!("{} won't be saved.", self.summary());
-            let (a, rects) = question_dialog(ctx, look, &format!("{id}:discard"), "Discard changes?", &line, "Keep editing", "Discard");
-            out.discard = rects;
-            match a {
-                Confirm::Yes => out.event = Some(ShareEvent::Close),
-                Confirm::Cancel => self.discard = false,
-                Confirm::Open => {}
-            }
-        } else if close || (shown.should_close() && out.event.is_none()) {
-            // Escape clears the search first (E11); then it closes, asking first if anything changed.
-            if esc && !self.search.is_empty() && !close {
-                self.search.clear();
-            } else if self.loaded {
-                self.close_asked(&mut out);
-            } else {
-                out.event = Some(ShareEvent::Close);
-            }
-        }
-        out
-    }
 }
+
+#[path = "share_window.rs"]
+mod window;
 
 #[cfg(test)]
 #[path = "share_dialog_tests.rs"]

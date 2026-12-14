@@ -25,7 +25,7 @@ serde_json = { workspace = true, optional = true }
 
 [features]
 # The ready-made egui pieces in `ui` (card #70). Off by default so the colour/size tables stay egui-free.
-egui = ["dep:egui", "dep:starbase-savestate", "dep:png"]
+egui = ["dep:egui", "dep:starbase-savestate", "dep:png", "dep:serde_json"]
 # The card note model (`note`): blocks of styled runs read from and written back to Markdown, no egui.
 note = ["dep:pulldown-cmark"]
 # Version history data half (card 163): reply parsing, rows, dates, requests, undo rules. Needs egui.
