@@ -312,7 +312,6 @@ async fn keep_and_undo_through_the_route() {
     assert_eq!((g.status, g.json["error"].clone()), (409, json!(super::lookalike_keep::RELOAD)), "{}", g.json);
     assert!(!root.join("ann/Trip/a.jpg.xmp").exists());
     assert!(root.join("ann/Old/a.jpg").exists() && root.join("ann/Phone/a.jpg").exists());
-    let info0 = get(&app, &format!("/api/photos/info/{k}"), Some("ann"), &[]).await;
     let g = keep(&app, super::lookalike_route_tests::v3(json!({"others": [old, phone], "chosen": [old, phone], "lookalike": st}))).await;
     assert_eq!(g.status, 200, "{}", g.json);
     assert_eq!(g.json["say"], "Added date taken, place, camera, caption and 1 label", "{}", g.json);
