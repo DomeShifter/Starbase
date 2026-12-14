@@ -93,11 +93,11 @@ def run(browser, size, dark):
         assert bool(d.get("note")) == (h < 560), f"footer note only in short windows: note={d.get('note')} h={h}"
         other = [u for u in rows if u != "ada" and u not in before]
         assert other, f"nobody to add: rows={rows} before={before}"
-        done0 = point(s, "share: done")
-        s.click_text(f"share: tick {other[0]}")
+        done0 = point(s, "share: save")
+        s.click_text(f"share: add {other[0]}")
         assert s.wait_for(lambda: dlg(s).get("summary") == "Adding 1"), f"summary after tick: {dlg(s).get('summary')}"
         time.sleep(2)  # many frames: the window must settle, never keep growing
-        done1 = point(s, "share: done"); time.sleep(1.5); done2 = point(s, "share: done")
+        done1 = point(s, "share: save"); time.sleep(1.5); done2 = point(s, "share: save")
         assert done1 == done2, f"window still changing after a tick: Done {done1} -> {done2}"
         assert abs(done2[1] - done0[1]) <= 40, f"window grew after a tick: Done y {done0[1]} -> {done2[1]}"
         assert 0 <= done2[0] <= w and 0 <= done2[1] <= h, f"Done off screen after tick: {done2} in {w}x{h}"
@@ -115,7 +115,7 @@ def run(browser, size, dark):
         assert s.wait_for(lambda: dlg(s).get("search") == ""), f"Escape did not clear the search: {dlg(s).get('search')!r}"
         assert dlg(s).get("loaded"), "Escape closed the window instead of clearing the search"
         assert dlg(s).get("summary") == "Adding 1", f"tick lost after search: {dlg(s).get('summary')}"
-        s.click_text("share: done")
+        s.click_text("share: save")
         assert s.wait_for(lambda: not dlg(s), 20), "window still open after Done"
         after = sharing(s, fid)
         assert after.get(other[0]) == "edit", f"new person starts as Can change: {after}"

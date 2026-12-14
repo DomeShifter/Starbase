@@ -98,7 +98,7 @@ def main():
         open_drive(pa); members_open(pa)
         # add bob: the search box has focus when the window opens; type his name, tick, Done (new people come as Editor)
         time.sleep(1.5); pa.keyboard.type(bob, delay=30); time.sleep(1.0)
-        if click(pa, f"share: tick {bob}") and click(pa, "share: done"):
+        if click(pa, f"share: add {bob}") and click(pa, "share: save"):
             check(wait(lambda: roles().get(bob) == "editor", 20) is True, "1: ada adds bob as Editor (server has him as Editor)", roles())
         else:
             check(False, "1: add bob through the Members window", sorted(targets(pa))[:30])
@@ -131,7 +131,7 @@ def main():
         pa.bring_to_front(); members_open(pa)
         wait(lambda: targets(pa).get(f"share: role {bob}"))
         t0 = time.time()
-        if click(pa, f"share: role {bob}") and click(pa, f"share: option {bob} viewer") and click(pa, "share: done"):
+        if click(pa, f"share: role {bob}") and click(pa, f"share: option {bob} viewer") and click(pa, "share: save"):
             check(wait(lambda: roles().get(bob) == "viewer", 20) is True, "2: ada demotes bob (server has him as Viewer)", roles())
         want = f"View only: you are a Viewer in {D}"
         seen = wait(lambda: str(state(pb2).get("saveStatus")).startswith("View only") and state(pb2).get("saveStatus"), 20)
@@ -170,7 +170,7 @@ def main():
             opts = sorted(k for k in targets(pa) if k.startswith(f"share: option {bob}"))
             print("options for bob:", opts, flush=True)
             rm = next((k for k in opts if "remove" in k.lower() or "no access" in k.lower()), None)
-            if check(bool(rm), "4: the role menu has a remove option", opts) and click(pa, rm) and click(pa, "share: done"):
+            if check(bool(rm), "4: the role menu has a remove option", opts) and click(pa, rm) and click(pa, "share: save"):
                 check(wait(lambda: bob not in roles(), 20) is True, "4: ada removes bob (server no longer lists him)", roles())
         t0 = time.time()
         def closed():

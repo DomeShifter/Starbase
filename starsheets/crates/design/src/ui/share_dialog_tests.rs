@@ -550,7 +550,7 @@ fn album_offers_viewer_editor_manager_and_its_link_switch() {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
             assert!(out.buttons.len() == 2 && out.buttons.iter().all(|b| screen.contains_rect(*b)), "Cancel and Save on screen at {size:?}");
             let eve = out.chips.iter().find(|c| c.0 == "eve").expect("a chip for Eve").1;
-            assert!(screen.contains_rect(eve), "Eve's chip on screen at {size:?}: {eve:?}");
+            assert!(screen.contains(eve.min), "Eve's chip starts on screen (the list scrolls) at {size:?}: {eve:?}");
             // Eve's role menu (after she is added) offers Viewer, Editor, Manager.
             let choices = h.state().0.choices("eve");
             let words: Vec<&str> = choices.iter().map(|c| Kind::Album.word(*c)).collect();
