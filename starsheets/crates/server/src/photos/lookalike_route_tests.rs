@@ -1242,7 +1242,7 @@ async fn s11_compare_cells_are_against_the_columns_own_version_best() {
 /// appears in her group, its cells or its folders.
 #[tokio::test]
 async fn s11_compare_cells_never_leak_another_persons_names_place_or_locked_files() {
-    use super::lookalike_v3_tests::{app_with, group, meta, pairs};
+    use super::lookalike_v3_tests::{app_with, group, meta, only_pairs};
     let f = [("ben/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42)), ("cy/C/x.jpg", (60, 45)), ("dan/D/z.jpg", (40, 30))];
     let (app, th) = app_with("s11-privacy", &["ada", "ben", "cy", "dan"], &f).await;
     // The sharing route finds folders by the store's synced ids (as lookalike_cache_tests do).
@@ -1257,22 +1257,24 @@ async fn s11_compare_cells_never_leak_another_persons_names_place_or_locked_file
         ("ben/T/a.jpg", "cy/C/x.jpg", "saved"),
     ];
     meta(&app, "ben/T/a.jpg", None, Some((51.501, -0.142)), None);
-    pairs(&app, &th, &all);
+    // r906 M2: the worker's own pairs go, only `all` decides the groups (the worker pairs every
+    // two of these pictures, and as the server owner Ada would otherwise get extra copies).
+    only_pairs(&app, &th, &all).await;
     service(&app.store).unwrap().with_db(|ix| {
         let q = "UPDATE lookalike_shot SET people = ?2 WHERE thumb = ?1";
         assert_eq!(ix.conn().execute(q, rusqlite::params![th["ben/T/a.jpg"], json!(["Grandma Rose"]).to_string()]).unwrap(), 1);
     });
     // The group as `user` sees it once it holds `want` copies (the answer may be refreshing).
-    let wait = |user: &'static str, name: &'static str, want: usize| {
+    let wait = |user: &'static str, name: &'static str, want: &'static [&'static str]| {
         let app = app.clone();
         async move {
             let t = Instant::now();
             loop {
                 let (g, p) = group(&app, user, name).await;
-                if p.len() == want && g["refreshing"] != json!(true) {
+                if want.iter().all(|n| p.contains_key(*n)) && g["refreshing"] != json!(true) {
                     return (g, p);
                 }
-                assert!(t.elapsed() < Duration::from_secs(30), "{user} never saw {want} copies: {g}");
+                assert!(t.elapsed() < Duration::from_secs(30), "{user} never saw {want:?}: {g}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
@@ -1285,7 +1287,7 @@ async fn s11_compare_cells_never_leak_another_persons_names_place_or_locked_file
         p["a.jpg"]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(6)).cloned().unwrap_or_default()
     };
     // Ada (server owner): Ben's column says whose it is, his names only as a count.
-    let (g, p) = wait("ada", "b.jpg", 3).await;
+    let (g, p) = wait("ada", "b.jpg", &["a.jpg", "b.jpg", "c.jpg"]).await;
     let yours = p["a.jpg"]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(1)).cloned().unwrap_or_default();
     assert_eq!(yours["value"], json!({"yours": false, "owner": "belongs to ben"}), "{g}");
     assert_eq!(people(&p)["value"], json!({"names": null, "count": 1, "rating": null}), "{g}");
@@ -1299,7 +1301,7 @@ async fn s11_compare_cells_never_leak_another_persons_names_place_or_locked_file
     eprintln!("S11-OLD-CELLS ada names={}", p["a.jpg"]["version"]["cells"].to_string().contains("Grandma"));
     // Cy (View on Ben's folder): no names; the place is shown (not redacted, James 12 Dec).
     for read in ["first", "cached"] {
-        let (g, p) = wait("cy", "x.jpg", 2).await;
+        let (g, p) = wait("cy", "x.jpg", &["a.jpg", "x.jpg"]).await;
         assert_eq!(people(&p)["value"], json!({"names": null, "count": 1, "rating": null}), "cy {read}: {g}");
         assert_eq!(place(&p)["recorded"], json!("rec"), "cy {read}: {g}");
         let t = v3_text(&p);
