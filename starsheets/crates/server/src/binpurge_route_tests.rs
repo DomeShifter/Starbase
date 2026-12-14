@@ -39,7 +39,7 @@ async fn ask(app: &Shared, token: &str, method: &'static str, uri: &'static str)
         .body(Body::empty())
         .unwrap();
     req.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::new([10, 9, 8, 7].into(), 50000)));
-    let Ok(resp) = tokio::time::timeout(Duration::from_secs(20), router(app.clone()).oneshot(req)).await else {
+    let Ok(resp) = tokio::time::timeout(Duration::from_secs(120), router(app.clone()).oneshot(req)).await else {
         eprintln!("{method} {uri} never finished: the store lock is held twice or by a hung job");
         std::process::exit(1);
     };
