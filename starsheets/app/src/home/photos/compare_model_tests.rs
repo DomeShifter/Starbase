@@ -285,7 +285,7 @@ fn a_better_cell_gets_the_tick_and_the_moves_flag() {
 #[test]
 fn unread_is_still_reading_and_never_hidden_as_the_same() {
     let mut cols = scene_cols();
-    for c in [&mut cols[0], &mut cols[1]] {
+    for c in cols.iter_mut().take(2) {
         c.cells = {
             let mut x = c.cells.clone();
             x[6] = json!({"check": 7, "value": null, "recorded": "unread", "outcome": "na"});
