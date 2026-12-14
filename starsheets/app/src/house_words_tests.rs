@@ -11,7 +11,16 @@
 use std::path::{Path, PathBuf};
 
 /// (source file ending, character, reason): a character the fonts lack but that is never drawn there.
-const CHAR_ALLOW: [(&str, char, &str); 0] = [];
+const CHAR_ALLOW: [(&str, char, &str); 3] = [
+    ("app/src/settings.rs", '日', "the language menu shows Japanese in its own name; the web build draws it from the browser's system fonts"),
+    ("app/src/settings.rs", '本', "same Japanese language name"),
+    ("app/src/settings.rs", '語', "same Japanese language name"),
+];
+
+/// Invisible direction/format marks (bidi isolates, zero-width, joiners): they are never drawn, so need no glyph.
+fn is_invisible_mark(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}')
+}
 
 struct Lit {
     line: usize,
@@ -204,7 +213,7 @@ fn problems(files: &[(String, String)], has_glyph: &mut dyn FnMut(char) -> bool)
     let mut places: std::collections::BTreeMap<char, Vec<String>> = std::collections::BTreeMap::new();
     for (name, src) in files {
         for lit in literals(&ui_part(src)) {
-            for ch in lit.text.chars().filter(|c| !c.is_ascii() && !c.is_control()) {
+            for ch in lit.text.chars().filter(|c| !c.is_ascii() && !c.is_control() && !is_invisible_mark(*c)) {
                 if !CHAR_ALLOW.iter().any(|(f, a, _)| name.ends_with(f) && *a == ch) {
                     places.entry(ch).or_default().push(format!("{name}:{} in \"{}\"", lit.line, lit.text.trim()));
                 }
@@ -265,7 +274,7 @@ fn the_check_names_file_and_line() {
     )];
     let got = problems(&files, &mut |c| c != '→');
     assert_eq!(got.len(), 1, "{got:#?}");
-    assert!(got[0].starts_with("app/src/x.rs:2: the character '→' (U+2192)"), "{got:#?}");
+    assert!(got[0].starts_with("app/src/x.rs:2 in \"Next →\": the character '→' (U+2192)"), "{got:#?}");
 }
 
 /// The one test of the card: the real sources, the real fonts.
