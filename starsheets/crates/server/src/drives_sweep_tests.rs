@@ -358,11 +358,13 @@ fn every_body_id_read_is_counted() {
         ("photos/albums.rs", 10),
         ("photos/dups_keep.rs", 6),
         ("photos/export.rs", 2),
-        // 5: card 319 S1b writes the stamp-checked subset back into `others`; it only narrows the
+        // (was 5; see S8 below) card 319 S1b writes the stamp-checked subset back into `others`; it only narrows the
         // caller's own list, and keep_with still judges each id via look() + Protect::not_mine.
         // Card 319 S0 reads `others`+`also` in preview_now to describe every copy; each id goes through
         // look() (unreadable ones are only counted, never described; keep_merge_tests proves it with bob).
-        ("photos/keep_merge.rs", 5),
+        // Card 319 S8 (#1030): 4. The stamp-checked `others` write-back went with the old Look-alikes Keep; the
+        // remaining reads are the route's `keep` (judged by look()/exact_group/keep_exact) and preview's.
+        ("photos/keep_merge.rs", 4),
         // 8: card 319 v3 S5 reads no request body here. 7 are `["id"]`/`["files"]` of the caller's
         // OWN albums file (albums_of(who)) to add/remove the rows this Keep moved; the files added are
         // kept copies already judged via look() + mine. 1 is a target `["id"]` from the server's own
@@ -373,9 +375,8 @@ fn every_body_id_read_is_counted() {
         // 1: card 312 Group::new reads the `["id"]` of each file in a look-alike group the SERVER just
         // built (never a request body); a page only shows/counts ids the caller's Access view still sees.
         ("photos/lookalike_cache.rs", 1),
-        // 2: card 319 S1b verify_keep reads keep/others only to match them against the caller's own
-        // snapshot (per user); an id not in it is refused (409), nothing is written there.
-        ("photos/lookalike_keep.rs", 2),
+        // (card 319 S8, #1030: lookalike_keep.rs no longer reads a body id: its `verify_keep`, the only reader
+        // of `keep`/`others`, went with the old Look-alikes Keep. verify_v3 reads `bin`/`chosen`, not counted here.)
         ("photos/lookalike_route.rs", 1),
         ("photos/people.rs", 3),
         ("photos/people_merge.rs", 3),
