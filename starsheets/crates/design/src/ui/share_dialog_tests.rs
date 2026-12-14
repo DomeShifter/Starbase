@@ -672,3 +672,64 @@ fn share_window_looks_the_same_whatever_the_apps_fonts_and_style() {
     let photos = laid_out_under(None, |s| s.visuals = egui::Visuals::dark(), &Look::DARK);
     assert_eq!(photos, drive, "Photos' window has the same layout");
 }
+
+// Card 355 S4, round 2: the viewer's window and a long list.
+#[test]
+fn a_viewer_sees_only_the_read_only_list_no_search_no_chips_no_role_menus() {
+    for d in [five(Role::Viewer), many_viewer()] {
+        let h = harness(d, vec2(1280.0, 800.0), &Look::LIGHT);
+        let out = &h.state().1;
+        assert!(out.search.is_none(), "a viewer gets no search box");
+        assert!(out.add_as.is_none(), "a viewer gets no Add as menu");
+        assert!(out.chips.is_empty(), "a viewer gets no chips");
+        assert!(out.rows.len() >= 3, "the list of who has access is still shown");
+        assert!(out.rows.iter().all(|(_, _, menu)| *menu == Rect::NOTHING), "no row has a role menu");
+        assert!(h.query_by_label_contains("Access for").is_none(), "no role menu is labelled for anyone");
+        assert!(h.query_by_label("James (you)").is_some() && h.query_by_label("Owner").is_some(), "the read-only list names people");
+    }
+}
+
+fn many_viewer() -> ShareDialog {
+    let mut d = many();
+    d.load(
+        vec![p("james", Some(Role::Owner)), p("dana", Some(Role::Viewer)), p("claude", Some(Role::Viewer))],
+        (0..30).map(|i| p(&format!("user{i:03}"), None)).collect(),
+        None,
+        Role::Viewer,
+    );
+    d
+}
+
+/// 25 people with access: James owner and you, then person01..person24 with the same stem on purpose.
+fn twenty_five() -> ShareDialog {
+    let mut d = ShareDialog::new(Kind::Doc, "Budget");
+    let mut with = vec![p("james", Some(Role::Owner))];
+    with.extend((1..=24).map(|i| p(&format!("person{i:02}"), Some(if i % 2 == 0 { Role::Editor } else { Role::Viewer }))));
+    d.load(with, vec![], None, Role::Owner);
+    d
+}
+
+#[test]
+fn twenty_five_people_keep_save_and_cancel_on_screen_and_every_row_has_its_own_name_and_username() {
+    for (w, hgt) in [(1280.0, 800.0), (360.0, 640.0)] {
+        let h = harness(twenty_five(), vec2(w, hgt), &Look::LIGHT);
+        let out = &h.state().1;
+        let win = Rect::from_min_size(egui::Pos2::ZERO, vec2(w, hgt));
+        assert!(win.contains_rect(out.dialog.unwrap_or(Rect::NOTHING)), "dialog on screen at {w}x{hgt}");
+        let (cancel, save) = (out.buttons[0], out.buttons[1]);
+        assert!(win.contains_rect(cancel) && win.contains_rect(save), "Save and Cancel on screen at {w}x{hgt}");
+        assert!((cancel.center().y - save.center().y).abs() < 1.0 && cancel.right() < save.left(), "Save and Cancel on one line at {w}x{hgt}");
+        assert_eq!(out.rows.len(), 25, "every person has a row at {w}x{hgt}");
+        let mut seen = std::collections::HashSet::new();
+        for (u, _, _) in &out.rows {
+            assert!(seen.insert(u.clone()), "{u} appears once");
+            let name = if u == "james" { "James (you)".to_string() } else { format!("Person{}", &u[6..]) };
+            assert_eq!(h.query_all_by_label(&name).count(), 1, "the name {name} is shown once at {w}x{hgt}");
+            assert_eq!(h.query_all_by_label(u).count(), 1, "the username {u} is shown once at {w}x{hgt}");
+        }
+        // Only the list scrolls: the rows run past the dialog's bottom, the bar does not.
+        let last = out.rows.last().map(|r| r.1).unwrap_or(Rect::NOTHING);
+        assert!(last.bottom() > save.bottom(), "the list is longer than the window and scrolls at {w}x{hgt}");
+        assert!(save.bottom() <= out.dialog.unwrap_or(Rect::NOTHING).bottom(), "the bar stays inside the dialog at {w}x{hgt}");
+    }
+}
