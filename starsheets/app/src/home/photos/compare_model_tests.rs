@@ -616,3 +616,17 @@ fn nothing_is_recorded_anywhere_is_its_own_word() {
     let date = m.details.iter().find(|d| d.field == Field::Date).unwrap();
     assert!(date.kept.iter().all(|k| k.source == Source::NoneRecorded), "{:?}", date.kept);
 }
+
+#[test]
+fn a_reworked_version_blanks_lost_better_and_arrivals_even_with_the_servers_ticks() {
+    let mut g = scene();
+    // Ticks are the server's own; only the reworked flag says the answer is out of date.
+    g.pics[1].v3.as_mut().unwrap().reworked = true;
+    g.pics[1].v3.as_mut().unwrap().compare.cells[0].out = Out::Better;
+    let m = Model::build(&g, true).unwrap();
+    assert!(m.columns[1].binned && m.columns[1].reworked);
+    assert_eq!(m.columns[1].lost_at, None, "B was lost at people; not any more once reworked");
+    assert!(!cell(&m, 1, 1).better);
+    let date = m.details.iter().find(|d| d.field == Field::Date).unwrap();
+    assert_eq!(date.kept.iter().find(|k| k.column == 0).unwrap().source, Source::Unsure);
+}
