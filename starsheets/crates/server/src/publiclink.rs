@@ -353,6 +353,8 @@ fn attachment(name: &str, data: Vec<u8>) -> Reply {
 /// `serve_for` answers (today's pages, the no-site slide viewer).
 fn office(store: &Store, token: &str, what: &str, visit: Visit, rel: &str, name: &str, no_download: bool) -> Option<Reply> {
     let (app, dir) = office_app(name)?;
+    // A presentation is never handed out (as before S3), whatever the tick box says.
+    let may_download = !no_download && app != "slides";
     match what {
         "" => {
             // Without the app (a server with no site, or a site without this app): today's page.
@@ -362,7 +364,7 @@ fn office(store: &Store, token: &str, what: &str, visit: Visit, rel: &str, name:
             Some(r)
         }
         // Exactly these keys: no file id, path, owner, size or dates.
-        "meta" => Some(json_reply(200, json!({ "name": name, "app": app, "download": !no_download }))),
+        "meta" => Some(json_reply(200, json!({ "name": name, "app": app, "download": may_download }))),
         "content" if !visit.viewer => Some(json_reply(403, json!({ "error": "Open the link to see this file." }))),
         "content" => Some(match read_file(store, rel) {
             Ok(data) => Reply {
@@ -377,7 +379,7 @@ fn office(store: &Store, token: &str, what: &str, visit: Visit, rel: &str, name:
             },
             Err((code, why)) => json_reply(code, json!({ "error": why })),
         }),
-        "download" if no_download => Some(page(403, "Download is turned off", "<p>This link is view only.</p>")),
+        "download" if !may_download => Some(page(403, "Download is turned off", "<p>This link is view only.</p>")),
         "download" => Some(match read_file(store, rel) {
             Ok(data) => attachment(name, data),
             Err((code, why)) => page(code, "Couldn't open the file", &format!("<p>{why}</p>")),

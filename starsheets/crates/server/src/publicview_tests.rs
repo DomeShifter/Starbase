@@ -13,6 +13,8 @@ use crate::store::random_hex;
 use crate::tests::{Got, post, send};
 
 const VIEWER: (&str, &str) = ("x-starbase-viewer", "1");
+/// A public .pptx link gives the file when View only is off (spec Q2, waiting on James).
+const SLIDES_DOWNLOAD: bool = false;
 
 /// A web-app folder with the three apps' pages (as the Starbase image has them).
 fn site() -> std::path::PathBuf {
@@ -129,14 +131,14 @@ async fn publicview_off_expired_binned_or_new_password_stop_at_once() {
     json_error(&get(&app, &ip, &content(&t), "", &[VIEWER]).await, 410, "expired content");
     assert_eq!(get(&app, &ip, &format!("/api/public/{t}/download"), "", &[]).await.status, 410, "expired download");
     // A password: no cookie = 401 JSON; unlocked = works; a new password ends the old cookie.
-    set_link(&app, &ip, &boss, &id, json!({"expires": "", "password": "one"})).await;
+    set_link(&app, &ip, &boss, &id, json!({"expires": "", "password": "first-password"})).await;
     json_error(&get(&app, &ip, &format!("/api/public/{t}/meta"), "", &[]).await, 401, "password meta");
     json_error(&get(&app, &ip, &content(&t), "", &[VIEWER]).await, 401, "password content");
-    let ok = unlock(&app, &ip, &t, "one").await;
+    let ok = unlock(&app, &ip, &t, "first-password").await;
     assert_eq!(ok.status, 303);
     let cookie = crate::tests::cookie_of(&ok);
     assert_eq!(get(&app, &ip, &content(&t), &cookie, &[VIEWER]).await.bytes, b"DOCX-BYTES", "unlocked");
-    set_link(&app, &ip, &boss, &id, json!({"password": "two"})).await;
+    set_link(&app, &ip, &boss, &id, json!({"password": "second-password"})).await;
     json_error(&get(&app, &ip, &format!("/api/public/{t}/meta"), &cookie, &[]).await, 401, "new password meta");
     json_error(&get(&app, &ip, &content(&t), &cookie, &[VIEWER]).await, 401, "new password content");
     // Binned.
@@ -154,10 +156,10 @@ async fn publicview_off_expired_binned_or_new_password_stop_at_once() {
 #[tokio::test]
 async fn publicview_password_changed_during_the_check_is_refused() {
     let (app, ip, boss) = server(true).await;
-    let (id, t) = linked(&app, &ip, &boss, "Talk.pptx", b"PPTX", json!({"password": "old"})).await;
+    let (id, t) = linked(&app, &ip, &boss, "Talk.pptx", b"PPTX", json!({"password": "old-password"})).await;
     let crate::publiclink::Unlock::Check(hash) = crate::publiclink::unlock_start(&app.store, &t) else { panic!("no check") };
-    assert!(crate::auth::verify("old", Some(&hash)));
-    set_link(&app, &ip, &boss, &id, json!({"password": "new"})).await;
+    assert!(crate::auth::verify("old-password", Some(&hash)));
+    set_link(&app, &ip, &boss, &id, json!({"password": "new-password"})).await;
     let r = crate::publiclink::unlock_finish(&app.store, &t, &hash, true);
     assert!(r.set_cookie.is_none() && r.code == 401, "old password unlocked a changed link: {}", r.code);
     // Positive control: the same call with the current hash does unlock.
@@ -266,18 +268,18 @@ async fn publicview_no_writes_and_a_session_changes_nothing() {
 #[tokio::test]
 async fn publicview_wrong_passwords_are_limited_per_link() {
     let (app, ip, boss) = server(true).await;
-    let (_, x) = linked(&app, &ip, &boss, "X.docx", b"X", json!({"password": "right-x"})).await;
-    let (_, y) = linked(&app, &ip, &boss, "Y.docx", b"Y", json!({"password": "right-y"})).await;
+    let (_, x) = linked(&app, &ip, &boss, "X.docx", b"X", json!({"password": "right-x-pass"})).await;
+    let (_, y) = linked(&app, &ip, &boss, "Y.docx", b"Y", json!({"password": "right-y-pass"})).await;
     for i in 0..10 {
         assert_eq!(unlock(&app, &ip, &x, "wrong").await.status, 401, "try {i}");
     }
     assert_eq!(unlock(&app, &ip, &x, "wrong").await.status, 429, "11th wrong");
-    let right = unlock(&app, &ip, &x, "right-x").await;
+    let right = unlock(&app, &ip, &x, "right-x-pass").await;
     assert_eq!(right.status, 429, "the right one waits too");
     assert!(right.headers.get(header::SET_COOKIE).is_none());
     // Another link is not touched.
     assert_eq!(unlock(&app, &ip, &y, "wrong").await.status, 401);
-    assert_eq!(unlock(&app, &ip, &y, "right-y").await.status, 303);
+    assert_eq!(unlock(&app, &ip, &y, "right-y-pass").await.status, 303);
 }
 
 /// T7/T8: `content` only with the viewer's header and never as an attachment; View only refuses
@@ -300,10 +302,16 @@ async fn publicview_content_needs_the_header_and_download_follows_view_only() {
         assert_ne!(dl.bytes, bytes);
         // View only off.
         set_link(&app, &ip, &boss, &id, json!({"no_download": false})).await;
-        assert_eq!(get(&app, &ip, &format!("/api/public/{t}/meta"), "", &[]).await.json["download"], true);
+        let may = SLIDES_DOWNLOAD || !name.ends_with(".pptx");
+        assert_eq!(get(&app, &ip, &format!("/api/public/{t}/meta"), "", &[]).await.json["download"], may, "{name}");
         let dl = get(&app, &ip, &format!("/api/public/{t}/download"), "", &[]).await;
-        assert_eq!((dl.status, dl.bytes.as_slice()), (200, bytes), "{name}");
-        assert!(hdr(&dl, header::CONTENT_DISPOSITION).starts_with("attachment"), "{name}");
+        if may {
+            assert_eq!((dl.status, dl.bytes.as_slice()), (200, bytes), "{name}");
+            assert!(hdr(&dl, header::CONTENT_DISPOSITION).starts_with("attachment"), "{name}");
+        } else {
+            assert_eq!(dl.status, 403, "{name}: a presentation is never handed out");
+            assert_ne!(dl.bytes, bytes);
+        }
     }
 }
 
