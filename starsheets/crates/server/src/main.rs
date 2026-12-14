@@ -4867,7 +4867,7 @@ mod tests {
         // One address can't try endlessly either.
         let ip = address();
         // Time stands still for this address, so a slow machine can't refill the bucket mid-test.
-        guard::LIMITS.freeze_keys_containing(&ip);
+        guard::LIMITS.freeze_key_part(&ip);
         let mut statuses = Vec::new();
         for i in 0..21 {
             statuses.push(post(&app, &ip, "/api/login", "", json!({"username": format!("someone{i}"), "password": "whatever1"})).await.status);

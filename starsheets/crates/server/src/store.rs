@@ -6446,6 +6446,8 @@ fn timed<T: Send + 'static>(key: &Path, f: impl FnOnce() -> T + Send + 'static) 
     match rx.recv_timeout(list_timeout(key)) {
         Ok(r) => Some(r),
         Err(_) => {
+            #[cfg(test)]
+            GAVE_UP.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_path_buf());
             let mut hung = HUNG.lock().unwrap_or_else(|e| e.into_inner());
             if !done.load(std::sync::atomic::Ordering::SeqCst) {
                 hung.insert(key.to_path_buf());
@@ -6462,6 +6464,10 @@ pub(crate) static HANGING: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mute
 /// Bin folders whose listing has reached the hang above (tests wait for this, not for a time).
 #[cfg(test)]
 pub(crate) static HANG_ENTERED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// Folders whose listing the job has given up on (time limit passed), for tests: set when it gives up.
+#[cfg(test)]
+pub(crate) static GAVE_UP: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// Bin folders that fail to list, for tests (a permission or disk error while mounted).
 #[cfg(test)]

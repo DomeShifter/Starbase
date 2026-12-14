@@ -290,7 +290,7 @@ pub const DEVICE_CODE_USER: Bucket = Bucket { burst: 10.0, every: Duration::from
 #[derive(Default)]
 pub struct Limiter {
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
-    /// Tests only: keys containing one of these words see time standing still, so a slow machine
+    /// Tests only: keys equal to one of these words, or with it as a whole `:`-separated part, see time standing still, so a slow machine
     /// can't refill a bucket between two tries.
     #[cfg(test)]
     frozen: Mutex<Vec<(String, Instant)>>,
@@ -298,14 +298,14 @@ pub struct Limiter {
 
 impl Limiter {
     #[cfg(test)]
-    pub fn freeze_keys_containing(&self, word: &str) {
+    pub fn freeze_key_part(&self, word: &str) {
         self.frozen.lock().unwrap_or_else(|e| e.into_inner()).push((word.to_string(), Instant::now()));
     }
 
     #[cfg(test)]
     fn now_for(&self, key: &str) -> Instant {
         let f = self.frozen.lock().unwrap_or_else(|e| e.into_inner());
-        f.iter().find(|(w, _)| key.contains(w.as_str())).map_or_else(Instant::now, |(_, at)| *at)
+        f.iter().find(|(w, _)| key == w || key.split(':').any(|seg| seg == w)).map_or_else(Instant::now, |(_, at)| *at)
     }
 
     #[cfg(not(test))]
@@ -519,7 +519,7 @@ mod tests {
         assert!(l.take("q", quick) && !l.take("q", quick));
         std::thread::sleep(Duration::from_millis(30));
         assert!(l.take("q", quick), "fills up again");
-        l.freeze_keys_containing("still");
+        l.freeze_key_part("still");
         assert!(l.take("still", quick) && !l.take("still", quick));
         std::thread::sleep(Duration::from_millis(30));
         assert!(!l.take("still", quick), "frozen time: no refill");
