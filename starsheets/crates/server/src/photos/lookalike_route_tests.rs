@@ -669,7 +669,16 @@ async fn moment_apart_is_never_ticked_or_binned() {
     set(&[("a.jpg", "b.jpg", "saved"), ("a.jpg", "c.jpg", "moment")]);
     read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=mo/Burst", Some("mo"), &[]).await;
-    eprintln!("DBG {}", g0["photos"].as_array().unwrap().iter().map(|p| format!("{}:{}:{}:best={}", p["name"], p["v3"]["default"], p["v3"]["default_reason"], p["best"])).collect::<Vec<_>>().join(" | "));
+    eprintln!(
+        "DBG {}",
+        g0["photos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| format!("{}:{}:{}:best={}", p["name"], p["v3"]["default"], p["v3"]["default_reason"], p["best"]))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
     let g0 = g.json["groups"][0].clone();
     let ph = g0["photos"].as_array().unwrap().clone();
     let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
@@ -1048,7 +1057,16 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
     // The page reloads after the star change; C is sent along only if the page lists it.
     let g1 = group_with(&app, "di", "di/Abc", "a.jpg").await;
     let listed = |n: &str| g1["photos"].as_array().into_iter().flatten().any(|p| p["name"] == n);
-    eprintln!("DBG {}", g1["photos"].as_array().unwrap().iter().map(|p| format!("{}:{}:{}:best={}", p["name"], p["v3"]["default"], p["v3"]["default_reason"], p["best"])).collect::<Vec<_>>().join(" | "));
+    eprintln!(
+        "DBG {}",
+        g1["photos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| format!("{}:{}:{}:best={}", p["name"], p["v3"]["default"], p["v3"]["default_reason"], p["best"]))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
     let others: Vec<String> = ["b.jpg", "c.jpg"].into_iter().filter(|n| listed(n)).map(id).collect();
     assert!(others.contains(&id("b.jpg")), "B is in A's group: {g1}");
     let body = v3(json!({"keep": id("a.jpg"), "others": others, "lookalike": stamp_of(&g1)}));
