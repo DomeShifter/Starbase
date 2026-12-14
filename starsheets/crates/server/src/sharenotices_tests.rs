@@ -46,6 +46,8 @@ async fn clear(app: &Shared, ip: &str, who: &str, item: &str, key: &str) -> Got 
 struct Cast {
     app: Shared,
     ip: String,
+    /// The server owner (Owner rights on every account's files).
+    boss: String,
     ann: String,
     bob: String,
     cat: String,
@@ -73,7 +75,7 @@ async fn cast() -> Cast {
     let folder = app.store.folder_index().iter().find(|(_, p)| p.as_str() == "ann/Team").map(|(id, _)| id.clone()).expect("folder id");
     let n = post(&app, &ip, "/api/notes", &ann, json!({"name": "Plans"})).await;
     let notebook = n.json["id"].as_str().unwrap_or_else(|| panic!("notebook: {}", n.json)).to_string();
-    Cast { app, ip, ann, bob, cat, dan, eve, file, folder, notebook }
+    Cast { app, ip, boss, ann, bob, cat, dan, eve, file, folder, notebook }
 }
 
 impl Cast {
@@ -249,6 +251,39 @@ async fn a_notice_that_cant_be_written_leaves_the_share_saved() {
     assert!(r.json["people"].as_array().unwrap().iter().any(|p| p["username"] == "bob"), "{}", r.json);
     assert_eq!(c.notices(&c.cat).await.len(), 1, "the others are still told");
     assert_eq!(send(&c.app, &c.ip, "GET", &format!("/api/files/{}", c.file), &c.bob, &[], vec![]).await.status, 200, "Bob has it");
+}
+
+// Done when 2 (the caller themselves): the server owner, who has Owner rights on Ann's file,
+// adds himself: he is not told; adding Bob in the same save tells Bob (positive control).
+#[tokio::test]
+async fn the_caller_adding_themselves_is_never_told() {
+    let c = cast().await;
+    let r = c.share_file(&c.boss, json!({"people": {"boss": "view", "bob": "view"}})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(r.json["people"].as_array().unwrap().iter().any(|p| p["username"] == "boss"), "boss is on the share: {}", r.json);
+    assert!(c.notices(&c.boss).await.is_empty(), "the caller is never told about their own add");
+    let bob = c.notices(&c.bob).await;
+    assert_eq!((bob.len(), bob[0]["by"].as_str()), (1, Some("Boss")), "{bob:?}");
+}
+
+// Clearing and re-adding match the item kind AND the key: a file and a folder with the same key
+// are two notices, and clearing one leaves the other.
+#[test]
+fn a_notice_is_one_kind_and_one_key() {
+    let app = crate::tests::app(true);
+    told(&app.store, "bob", "file", "same", "ann", Role::View).unwrap();
+    told(&app.store, "bob", "folder", "same", "ann", Role::View).unwrap();
+    told(&app.store, "bob", "file", "other", "ann", Role::View).unwrap();
+    let stored = |s: &Store| -> Vec<(String, String)> {
+        let p = crate::spaces::prefs_for_display(s, "bob");
+        p[KEY].as_array().unwrap().iter().map(|n| (n["item"].as_str().unwrap().to_string(), n["key"].as_str().unwrap().to_string())).collect()
+    };
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(stored(&app.store), vec![pair("file", "same"), pair("folder", "same"), pair("file", "other")]);
+    clear(&app.store, "bob", "file", "same").unwrap();
+    assert_eq!(stored(&app.store), vec![pair("folder", "same"), pair("file", "other")]);
+    told(&app.store, "bob", "folder", "same", "cat", Role::Edit).unwrap();
+    assert_eq!(stored(&app.store), vec![pair("file", "other"), pair("folder", "same")], "replaced, never doubled");
 }
 
 // Done when 7: at most CAP notices, the newest kept.

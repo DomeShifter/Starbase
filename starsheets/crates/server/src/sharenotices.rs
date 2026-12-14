@@ -91,12 +91,13 @@ fn told(store: &Store, person: &str, kind: &str, key: &str, by: &str, role: Role
 fn shown(store: &Store, me: &str, access: &Access, n: &Value) -> Option<Value> {
     let key = n["key"].as_str().filter(|k| !k.is_empty())?;
     let kind = n["item"].as_str()?;
-    let hidden_place = |p: &str| sharing::drive_top(p) || p.split('/').any(|s| s.starts_with('.'));
+    // The share itself is the test: a removal, an Undo, a move into a shared drive (its shares
+    // end) and the Bin (the id leaves the index) all leave no role here, so the notice goes.
     let (name, role) = match kind {
         "file" => {
             let role = access.given_file_role(key);
             let path = access.file_paths.get(key)?;
-            if role == Role::None || hidden_place(path) || crate::store::space_of(path) == me {
+            if role == Role::None {
                 return None;
             }
             (path.rsplit('/').next()?.to_string(), role)
@@ -104,11 +105,7 @@ fn shown(store: &Store, me: &str, access: &Access, n: &Value) -> Option<Value> {
         "folder" => {
             let path = store.folder_index().get(key)?.clone();
             let role = access.given_folder_role(&path);
-            if role == Role::None
-                || access.folder_ids.get(&path).map(String::as_str) != Some(key)
-                || hidden_place(&path)
-                || crate::store::space_of(&path) == me
-            {
+            if role == Role::None {
                 return None;
             }
             (path.rsplit('/').next()?.to_string(), role)
