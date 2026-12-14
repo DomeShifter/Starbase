@@ -298,7 +298,8 @@ fn kittest_a_412_file_group_shows_exact_counts_per_folder() {
     assert_eq!(checked, 5);
     let d = m.folders.iter().find(|f| f.folder == "ann/Pics/D").unwrap();
     assert_eq!((d.files, d.bin), (300, 300), "the big folder's exact numbers");
-    assert!(h.query_all_by_label("300").count() >= 2 && h.query_by_label("112").is_some());
+    assert_eq!((h.query_all_by_label("300").count(), h.query_all_by_label("112").count()), (2, 2), "files and Bin of each big folder");
     assert!(h.query_by_label("All 6 folders").is_some());
-    assert!(h.query_all_by_label("416").count() >= 1, "the All row's total");
+    assert_eq!(h.query_all_by_label("416").count(), 1, "the All row's total");
+    assert_eq!(h.query_all_by_label("414").count(), 1, "the All row's Bin");
 }
