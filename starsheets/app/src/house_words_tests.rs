@@ -1,33 +1,14 @@
-//! House words (card 324 follow-up): two things a reviewer used to catch by eye, now one test.
-//!
-//! 1. No button is labelled "OK", "Ok" or "Apply": say the action ("Save", "Close", "Dismiss").
-//! 2. No string in the UI code holds a character the house fonts cannot draw (on 14 Dec an arrow,
-//!    U+2192, showed as an empty box in Ubuntu-Light, egui-icons, NotoEmoji and emoji-icon-font).
+//! House words, the characters half (card 324 follow-up): no string in the UI code holds a character
+//! the house fonts cannot draw (on 14 Dec an arrow, U+2192, showed as an empty box in Ubuntu-Light,
+//! egui-icons, NotoEmoji and emoji-icon-font). The button-words half (no "OK" or "Apply" labels) lives
+//! in `crates/design/src/blocks_check.rs` (`ok-button`); this half needs the app's real fonts, which
+//! only the app crate can load.
 //!
 //! The test reads the UI sources (`app/src` and `crates/design/src`) at test time. Test files and
-//! everything after a file's first `#[cfg(test)]` / `#[test]` are skipped. Both checks print
-//! `file:line` and what is wrong. A place that must stay as it is goes in [`LABEL_ALLOW`] or
-//! [`CHAR_ALLOW`] with its reason; do not add one to get a build green, fix the word instead.
+//! everything after a file's first `#[cfg(test)]` / `#[test]` are skipped. It prints `file:line`.
+//! A character that must stay goes in [`CHAR_ALLOW`] with its reason.
 
 use std::path::{Path, PathBuf};
-
-/// Button helpers: a line that has one of these and a literal exactly "OK"/"Ok"/"Apply" is a button label.
-const BUTTON_HINTS: [&str; 10] = ["actions", "primary", "secondary", "danger", "plain_button", "text_button", "link(", "button", "Button", "Pill"];
-const BAD_LABELS: [&str; 3] = ["OK", "Ok", "Apply"];
-
-/// (source file ending, label, reason). Old places not yet renamed; each is its own follow-up.
-const LABEL_ALLOW: [(&str, &str, &str); 10] = [
-    ("app/src/customdate.rs", "Apply", "browser kit testing/sheets-small-dialogs-input.py clicks 'Apply'; rename together with that script"),
-    ("app/src/customnumber.rs", "Apply", "same kit script as customdate.rs"),
-    ("app/src/colourpicker.rs", "OK", "old OK button, counted in blocks-allow.txt; rename in its own card"),
-    ("app/src/copyto.rs", "OK", "old OK button, counted in blocks-allow.txt; rename in its own card"),
-    ("app/src/filebrowser.rs", "OK", "old OK button, counted in blocks-allow.txt; rename in its own card"),
-    ("app/src/home/items.rs", "OK", "old OK link on a notice, counted in blocks-allow.txt; rename in its own card"),
-    ("app/src/home/photos/shell.rs", "OK", "old OK link on a notice, counted in blocks-allow.txt; rename in its own card"),
-    ("app/src/merge.rs", "OK", "old OK button, counted in blocks-allow.txt; rename in its own card"),
-    ("app/src/messages.rs", "OK", "old OK button, counted in blocks-allow.txt; rename in its own card"),
-    ("app/src/protectpanel.rs", "OK", "old OK button, counted in blocks-allow.txt; rename in its own card"),
-];
 
 /// (source file ending, character, reason): a character the fonts lack but that is never drawn there.
 const CHAR_ALLOW: [(&str, char, &str); 0] = [];
@@ -222,15 +203,7 @@ fn problems(files: &[(String, String)], has_glyph: &mut dyn FnMut(char) -> bool)
     let mut found = Vec::new();
     for (name, src) in files {
         let src = ui_part(src);
-        let lines: Vec<&str> = src.lines().collect();
         for lit in literals(&src) {
-            let code = lines.get(lit.line - 1).copied().unwrap_or("");
-            if BAD_LABELS.contains(&lit.text.as_str())
-                && BUTTON_HINTS.iter().any(|h| code.contains(h))
-                && !LABEL_ALLOW.iter().any(|(f, l, _)| name.ends_with(f) && *l == lit.text)
-            {
-                found.push(format!("{name}:{}: a button labelled \"{}\": say what it does (\"Save\", \"Close\", \"Dismiss\")", lit.line, lit.text));
-            }
             for ch in lit.text.chars().filter(|c| !c.is_ascii() && !c.is_control()) {
                 if !CHAR_ALLOW.iter().any(|(f, a, _)| name.ends_with(f) && *a == ch) && !has_glyph(ch) {
                     found.push(format!(
@@ -274,19 +247,19 @@ fn the_scanner_reads_literals_and_skips_comments_and_tests() {
 }
 
 #[test]
-fn the_checks_name_file_and_line() {
-    let files = vec![
-        ("app/src/x.rs".to_string(), "fn a() {\n    house::actions(ui, &[\"Cancel\", \"Apply\"]);\n    ui.label(\"Next →\");\n    log(\"OK\");\n}\n#[cfg(test)]\nmod t { fn b() { house::primary(\"OK\"); } }\n".to_string()),
-    ];
+fn the_check_names_file_and_line() {
+    let files = vec![(
+        "app/src/x.rs".to_string(),
+        "fn a() {\n    ui.label(\"Next →\");\n}\n#[cfg(test)]\nmod t { fn b() { ui.label(\"→\"); } }\n".to_string(),
+    )];
     let got = problems(&files, &mut |c| c != '→');
-    assert_eq!(got.len(), 2, "{got:#?}");
-    assert!(got[0].starts_with("app/src/x.rs:2: a button labelled \"Apply\""), "{got:#?}");
-    assert!(got[1].starts_with("app/src/x.rs:3: the character '→' (U+2192)"), "{got:#?}");
+    assert_eq!(got.len(), 1, "{got:#?}");
+    assert!(got[0].starts_with("app/src/x.rs:2: the character '→' (U+2192)"), "{got:#?}");
 }
 
 /// The one test of the card: the real sources, the real fonts.
 #[test]
-fn house_words_no_ok_apply_buttons_and_only_drawable_characters() {
+fn house_words_only_drawable_characters() {
     let files: Vec<(String, String)> = ui_files().iter().map(|p| (short(p), std::fs::read_to_string(p).unwrap())).collect();
     assert!(files.len() > 100, "found only {} UI files: the scan is blind", files.len());
     let mut has = real_font_check();

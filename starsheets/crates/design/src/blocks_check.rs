@@ -10,7 +10,7 @@
 //! - `raw-radius`: a corner written as a number (`CornerRadius::same(8)`, `.corner_radius(6`);
 //! - `raw-shadow`: a hand-made `Shadow {` (use `deep_space::shadow`);
 //! - `raw-loading`: `Spinner::new(`, `.spinner(`, a `"Loading…` string (house::loading comes in step 8);
-//! - `ok-button`: an `"OK"` label (say the action, or Dismiss);
+//! - `ok-button`: an `"OK"` or `"Apply"` label (say the action: Save, Close, Dismiss);
 //! - `raw-slider`: `egui::Slider::new(` (use `ui::Slider`, one slider look for every app);
 //! - `raw-toast`: a hand-made bottom message (`toast_bg`, a `…_toast_area"`): use `ui::message_bar`.
 //!
@@ -49,7 +49,7 @@ const KINDS: [(&str, &[&str]); 11] = [
     ("raw-radius", &["CornerRadius::same(", ".corner_radius("]),
     ("raw-shadow", &["Shadow {"]),
     ("raw-loading", &["Spinner::new(", ".spinner(", "\"Loading"]),
-    ("ok-button", &["\"OK\""]),
+    ("ok-button", &["\"OK\"", "\"Apply\""]),
     // a hand-made bottom message: use `ui::message_bar` (card "one Undo/toast message")
     ("raw-toast", &["toast_bg", "_toast_area\""]),
     // a hand-made list of person colours: use starbase_design::people (one colour per person)
@@ -126,6 +126,7 @@ fn line_counting() {
     assert_eq!(n(r#"ui.spinner(); ui.label("Loading…")"#), "raw-loading=2");
     assert_eq!(n(r#"house::primary("OK")"#), "ok-button=1");
     assert_eq!(n(r#"house::primary("Okay")"#), "");
+    assert_eq!(n(r#"house::actions(ui, &["Cancel", "Apply"])"#), "ok-button=1");
     assert_eq!(n("const DOTS: [Color32; 6] = ["), "person-palette=1");
     assert_eq!(n(r##"const C: [&str; 2] = ["#D93025", "#188038"];"##), "person-palette=1");
 }
