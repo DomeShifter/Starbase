@@ -921,6 +921,23 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             let moves_to = o.moves_to.map(|t| facts[t].0.clone());
             let arriving: Vec<(&'static str, String)> = v3.arriving[k].iter().map(|a| (a.field.id(), facts[a.from].0.clone())).collect();
             let has = v3.cols[k].details;
+            // Card 319 S11 (G1): the Compare table's cells and deciding check against this
+            // column's OWN version best (rule 3: each version keeps its best), additive to the
+            // group-best `version.cells`/`decided_by` above. A version best is `best` on every
+            // cell with no deciding check; a moment never "lost" (card 320).
+            // Another person's values only as `cells_for_viewer` lets me see them (also in the
+            // deciding check's two values).
+            let seen = |i: usize, cells: &[bc::Cell]| bc::cells_for_viewer(cells, facts[i].1.is_some(), bin.contains(&facts[i].0));
+            let vp = bc::verdict_against(&vs, k, o.best);
+            let v3_cells = seen(k, &vp.cells);
+            let v3_decided = match (&vp.lost, *is_moment) {
+                (Some(bc::Lost { check: Some(c), .. }), false) if o.best != k => {
+                    let at = |cells: &[bc::Cell]| cells.iter().find(|x| x.check == *c).map(|x| x.value.clone()).unwrap_or(Value::Null);
+                    let best_cells = seen(o.best, &bc::verdict_against(&vs, o.best, o.best).cells);
+                    json!({"check": c.id(), "mine": at(&v3_cells), "best": at(&best_cells)})
+                }
+                _ => Value::Null,
+            };
             j["v3"] = json!({
                 "version": o.version, "version_best": facts[o.best].0, "default": o.bucket.as_str(),
                 "default_reason": bc::why_id(o.why), "hard": hard, "moves_to": moves_to, "mine": v3.cols[k].mine,
@@ -928,6 +945,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 "has": {"date": has.date, "place": has.place, "camera": has.camera},
                 "gives": {"date": v3.cols[k].details.date, "place": v3.cols[k].details.place, "camera": v3.cols[k].details.camera},
                 "receiver": recv[k].id, "moment": v3.cols[k].moment,
+                "cells": bc::cells_json(&v3_cells), "decided_by": v3_decided,
             });
             snap_cols.push(super::lookalike_keep::ColSnap {
                 id: id.clone(),
