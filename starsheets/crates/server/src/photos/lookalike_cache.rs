@@ -75,8 +75,11 @@ pub struct Built {
     has_free: bool,
     /// Card 341 C1-16: which groups the person may open, worked out once per kept view of what
     /// they may open (a new view is a new `Arc`, see [`allowed`]), not again for every page.
-    view: Mutex<Option<(Arc<HashSet<String>>, Arc<View>)>>,
+    view: Mutex<Option<Kept>>,
 }
+
+/// A [`View`] with the set of ids it was worked out for.
+type Kept = (Arc<HashSet<String>>, Arc<View>);
 
 /// The groups of a [`Built`] the person may open: positions in `groups` and `hidden`, and the
 /// space the shown ones free.

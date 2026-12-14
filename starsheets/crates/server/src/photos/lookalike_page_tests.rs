@@ -103,7 +103,7 @@ fn a_group_with_a_file_they_cannot_open_never_appears_and_a_new_view_is_never_th
     assert_eq!(page(&wide), w);
     assert_eq!(page(&narrow), n);
     // A new set with the same ids but a new Arc is worked out again (never trusted by content).
-    let narrow2 = Arc::new((**&narrow).clone());
+    let narrow2 = Arc::new(HashSet::clone(&narrow));
     assert_eq!(page(&narrow2), n);
 }
 
