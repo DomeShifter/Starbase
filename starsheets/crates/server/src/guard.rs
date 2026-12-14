@@ -268,6 +268,8 @@ pub struct Bucket {
 pub const LOGIN_IP: Bucket = Bucket { burst: 20.0, every: Duration::from_secs(6) };
 /// Wrong passwords for one username.
 pub const LOGIN_USER: Bucket = Bucket { burst: 10.0, every: Duration::from_secs(30) };
+/// Wrong passwords typed for one public link: 10, then one more a minute (card 355 S3a).
+pub const PUBLIC_LINK_PASSWORD: Bucket = Bucket { burst: 10.0, every: Duration::from_secs(60) };
 /// New accounts (sign-up) from one address.
 pub const SIGNUP_IP: Bucket = Bucket { burst: 5.0, every: Duration::from_secs(120) };
 /// Setup-code tries from one address.

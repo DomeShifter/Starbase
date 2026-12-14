@@ -3313,7 +3313,12 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 Err(resp) => return resp,
             };
             let pw = form_urlencoded::parse(&b).find(|(k, _)| k == "pw").map(|(_, v)| v.into_owned()).unwrap_or_default();
-            // Card 355 S3a: the slow check runs outside the store lock.
+            // Card 355 S3a: wrong passwords per link are limited (the right one waits too once
+            // they run out), and the slow check runs outside the store lock.
+            let key = format!("public-link:{token}");
+            if !guard::LIMITS.can(&key, guard::PUBLIC_LINK_PASSWORD) {
+                return too_many();
+            }
             let t = token.clone();
             match blocking(&app, move |a| publiclink::unlock_start(&a.store, &t)).await {
                 None => None,
@@ -3321,6 +3326,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 Some(publiclink::Unlock::Check(hash)) => {
                     let h = hash.clone();
                     let Some(right) = slow(move || auth::verify(&pw, Some(&h))).await else { return error(500, "server error") };
+                    if !right {
+                        guard::LIMITS.take(&key, guard::PUBLIC_LINK_PASSWORD);
+                    }
                     blocking(&app, move |a| publiclink::unlock_finish(&a.store, &token, &hash, right)).await
                 }
             }
