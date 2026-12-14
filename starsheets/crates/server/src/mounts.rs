@@ -1234,7 +1234,9 @@ pub(crate) fn hold_files_stamp(store: &Store, hold: bool) {
 
 /// Tests (diagnostic): what the last stat round of each server folder saw, file by file.
 #[cfg(test)]
-static LAST_ROUND: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, Vec<(String, String)>>>> = std::sync::LazyLock::new(Default::default);
+type Rounds = HashMap<PathBuf, Vec<(String, String)>>;
+#[cfg(test)]
+static LAST_ROUND: std::sync::LazyLock<std::sync::Mutex<Rounds>> = std::sync::LazyLock::new(Default::default);
 
 /// Tests: the files whose stamp moved since the last stat round of `store` (name, then, now).
 #[cfg(test)]
