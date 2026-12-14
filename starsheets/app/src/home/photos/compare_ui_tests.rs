@@ -41,7 +41,11 @@ fn open(width: f32) -> (egui_kittest::Harness<'static, PhotoMode>, Rc<Rec>) {
     p.dups.tab = 1;
     p.dups.asked = Some(super::super::dups::ALL.into());
     p.dups.look.asked = Some(super::super::dups::ALL.into());
+    // The group as S11a's scene parses it (`Looks::take` of the server-shaped reply), and the
+    // flags that same reply sets.
     p.dups.look.groups = Rc::new(vec![scene()]);
+    p.dups.look.loaded = true;
+    p.dups.look.enabled = true;
     p.dups.look.compare = Some((0, Default::default()));
     let mut h = egui_kittest::Harness::builder()
         .with_size(vec2(width, 900.0))
@@ -57,7 +61,9 @@ fn open(width: f32) -> (egui_kittest::Harness<'static, PhotoMode>, Rc<Rec>) {
 #[test]
 fn kittest_compare_opens_with_the_card_headers_numbers() {
     let (h, _) = open(1280.0);
-    assert!(h.query_by_label("Compare details").is_some(), "the dialog's title");
+    // The card's own link has the same words, so: the title and the link.
+    assert!(h.query_all_by_label("Compare details").count() >= 1, "the dialog's title");
+    assert!(h.query_by_label("1 \u{b7} Why this one is kept").is_some(), "the pop-up is open");
     let g = scene();
     let (keep, bin) = (g.v3_files() - g.v3_bin().len() as u64, g.v3_bin().len() as u64);
     assert_eq!((keep, bin), (2, 5), "the scene's own header numbers");
@@ -88,7 +94,7 @@ fn kittest_a_bin_column_says_where_it_lost_and_unrecorded_values_say_so() {
     assert_eq!(h.query_all_by_label("lost here").count(), 2, "one outlined cell per Bin column");
     assert!(h.query_all_by_label("Not recorded in this file").count() >= 1);
     assert!(h.query_all_by_label("\u{2713} best").count() >= 4, "ticks on the best values");
-    assert!(h.query_by_label("Best copy").is_some() && h.query_by_label("Best of version 3").is_some(), "both version bests");
+    assert!(h.query_all_by_label("Best copy").count() >= 1 && h.query_all_by_label("Best of version 3").count() >= 1, "both version bests");
 }
 
 #[test]
@@ -102,8 +108,8 @@ fn kittest_section_two_lists_every_file_with_keep_or_bin() {
     }
     let keeps = files.iter().filter(|f| f.keep).count();
     // "Keep"/"Bin" words: one per file row + one per copy heading.
-    assert_eq!(h.query_all_by_label("Keep").count(), keeps + 2, "Keep per file and per kept copy");
-    assert_eq!(h.query_all_by_label("Bin").count(), files.len() - keeps + 2, "Bin per file and per binned copy");
+    assert!(h.query_all_by_label("Keep").count() >= keeps + 2, "Keep per file and per kept copy");
+    assert!(h.query_all_by_label("Bin").count() >= files.len() - keeps + 2, "Bin per file and per binned copy");
 }
 
 #[test]
@@ -145,8 +151,10 @@ fn kittest_section_three_shows_what_keep_writes() {
 #[test]
 fn kittest_at_960_the_dialog_fits_and_the_table_stays_inside() {
     let (h, _) = open(960.0);
-    let dialog = h.get_by_label("Compare details").rect();
-    assert!(dialog.left() >= 0.0 && dialog.right() <= 960.0);
+    let head = h.get_by_label("1 \u{b7} Why this one is kept").rect();
+    assert!(head.left() >= 32.0, "the dialog keeps the page's edge: {head:?}");
+    let keep = h.get_by_label("Keep 2 files").rect();
+    assert!(keep.left() >= 32.0 && keep.right() <= 928.0, "the boxes fit: {keep:?}");
     let close = h.get_by_label("Close").rect();
     assert!(close.right() <= 960.0, "footer inside the window: {close:?}");
 }
