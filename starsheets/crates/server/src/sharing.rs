@@ -1291,9 +1291,9 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
         }
     } else if body.get("public").and_then(|p| p.get("on")).and_then(Value::as_bool) == Some(true) {
         // Card 355 S1 (James: "folders no public link"): before any write, so nothing of this
-        // request is saved; a sharer still gets the owner-only refusal it always got.
-        let none = if matches!(item, Item::Notebook(_)) { "Notebooks have no public link." } else { NO_PUBLIC_LINK };
-        return Err(if owner_side { (400, none.to_string()) } else { refuse(OwnerOnly::PublicLink.refusal()) });
+        // request is saved; a sharer still gets the owner-only refusal it always got. (Notebooks
+        // never get here with it: notes.rs refuses `public` first.)
+        return Err(if owner_side { (400, NO_PUBLIC_LINK.to_string()) } else { refuse(OwnerOnly::PublicLink.refusal()) });
     }
     set(store, item, &share).map_err(|e| (500, e.to_string()))?;
     Ok(skipped)
@@ -1303,7 +1303,7 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
 /// accounts left out, and a `note` about them for the message bar.
 /// Card 303 1b: why a share or link inside a shared drive is refused.
 pub const DRIVE_NO_SHARES: &str = "Files in a shared drive are shared through the drive's members";
-/// Card 355 S1: why a public link on a folder (or notebook) is refused.
+/// Card 355 S1: why a public link on a folder is refused.
 const NO_PUBLIC_LINK: &str = "Folders have no public link.";
 
 /// Whether `relpath` is inside a shared drive (`+<id>` at the top of a spaces server).
