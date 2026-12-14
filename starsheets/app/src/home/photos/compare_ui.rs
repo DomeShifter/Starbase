@@ -312,6 +312,12 @@ pub(in crate::home) fn detail_words(g: &LGroup, row: &DetailRow) -> Option<(Stri
             (show_value(row, k.value.as_deref().unwrap_or("")), Some(from), format!("the kept copy had no {what}"))
         }
         Source::NoneRecorded => ("Not recorded in any copy".into(), None, String::new()),
+        // #1028 round 2: another copy records it, but Keep does not move it.
+        Source::NothingMoves => (
+            "Not recorded in the kept copy".into(),
+            None,
+            if others.is_empty() { "it is not moved".to_string() } else { format!("{}; it is not moved.", others.join("; ")) },
+        ),
         Source::Unsure => ("Worked out when you press Keep".into(), None, "you changed a tick, so what moves is decided then".into()),
     })
 }
