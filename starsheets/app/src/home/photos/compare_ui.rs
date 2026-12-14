@@ -44,6 +44,13 @@ const CHECK_W: f32 = 188.0;
 const BAND_H: f32 = 30.0;
 const HEAD_H: f32 = 68.0;
 const ROW_H: f32 = 64.0;
+/// A column heading's small picture (design v3: 54×36) and the room its stack needs around it.
+const TH_W: f32 = 54.0;
+const TH_H: f32 = 36.0;
+const STACK_PAD: f32 = 6.0;
+
+/// Each copy's loaded thumbnail (texture, pixel size), by its index in the group.
+pub(in crate::home) type Thumbs = Vec<Option<(egui::TextureId, egui::Vec2)>>;
 /// A per-file list up to this many files; above it the list is by folder (design B).
 const FILE_LIST_MAX: usize = 40;
 
@@ -322,7 +329,18 @@ fn child(ui: &mut Ui, r: Rect, layout: Layout) -> Ui {
 
 /// Draw one copy column of the table at `x` (band, heading, picture row, check rows).
 #[allow(clippy::too_many_arguments)]
-fn draw_column(ui: &mut Ui, g: &LGroup, m: &Model, ci: usize, band: &str, x: f32, top: f32, w: f32, low: i64) {
+fn draw_column(
+    ui: &mut Ui,
+    g: &LGroup,
+    m: &Model,
+    ci: usize,
+    band: &str,
+    x: f32,
+    top: f32,
+    w: f32,
+    low: i64,
+    thumb: Option<(egui::TextureId, egui::Vec2)>,
+) {
     let look = theme::look();
     let c = &m.columns[ci];
     let line = look.dim.gamma_multiply(0.35);
@@ -339,7 +357,20 @@ fn draw_column(ui: &mut Ui, g: &LGroup, m: &Model, ci: usize, band: &str, x: f32
         ui.painter().rect_filled(head, 0.0, kept_fill);
     }
     let (t, l, why) = head_words(g, c, low);
-    let mut h = child(ui, head.shrink2(vec2(10.0, 6.0)), Layout::top_down(Align::Min));
+    // The copy's small picture, drawn as a stack when it stands for several identical files
+    // (the card's stack, design v3: one picture on top of another, slightly turned).
+    let th = Rect::from_min_size(pos2(x + 10.0 + STACK_PAD, head.center().y - TH_H / 2.0), vec2(TH_W, TH_H));
+    let files_here = g.pics[c.index].files_total.max(1);
+    let pp = ui.painter().with_clip_rect(head.intersect(ui.clip_rect()));
+    starbase_design::ui::photo_stack::paint_back(&pp, th, files_here);
+    pp.rect_filled(th, 5, theme::menu_hover());
+    if let Some((id, size)) = thumb {
+        pp.image(id, th, super::cover_uv(size.x * TH_H / TH_W, size.y), Color32::WHITE);
+    }
+    house::target(ui.ctx(), &format!("look:cmp:thumb:{ci}"), th);
+    let text_x = th.right() + STACK_PAD;
+    let mut h =
+        child(ui, Rect::from_min_max(pos2(text_x, head.top() + 6.0), pos2(head.right() - 10.0, head.bottom() - 6.0)), Layout::top_down(Align::Min));
     label(&mut h, &t, house::NOTE, look.text);
     h.horizontal_wrapped(|h| {
         h.spacing_mut().item_spacing.x = 0.0;
@@ -413,17 +444,31 @@ fn draw_column(ui: &mut Ui, g: &LGroup, m: &Model, ci: usize, band: &str, x: f32
 
 impl super::PhotoMode {
     /// The Look-alikes Compare details pop-up for group `gi` (design v3). Read-only.
-    pub(super) fn compare_v3_ui(&mut self, ctx: &egui::Context, gi: usize) {
+    pub(super) fn compare_v3_ui(&mut self, ctx: &egui::Context, store: &crate::store::Backend, gi: usize) {
         let groups = std::rc::Rc::clone(&self.dups.look.groups);
         let Some(g) = groups.get(gi) else {
             self.dups.look.compare = None;
             return;
         };
+        // The column headings' small pictures: the card's own thumbnails (same size, so usually
+        // already loaded). Asking for one is a picture GET, never a write.
+        let mut thumbs: Thumbs = vec![None; g.pics.len()];
+        if let Some(m) = Model::build(g, true) {
+            let frame = self.frame;
+            for c in &m.columns {
+                let p = &g.pics[c.index].pic;
+                self.want_id(ctx, store, &p.id, p.v.as_deref(), super::SMALL);
+                if let Some(t) = self.tex.get(&(p.id.clone(), super::SMALL), frame) {
+                    let [w, h] = t.size();
+                    thumbs[c.index] = Some((t.id(), vec2(w as f32, h as f32)));
+                }
+            }
+        }
         let mut view = std::mem::take(&mut self.dups.look.compare_view);
         if view.group != Some(gi) {
             view = View { group: Some(gi), ..View::default() };
         }
-        let out = compare_dialog(ctx, g, gi, &mut view);
+        let out = compare_dialog(ctx, g, gi, &mut view, &thumbs);
         if out.close {
             self.dups.look.compare = None;
             view = View::default();
@@ -446,7 +491,7 @@ pub(in crate::home) fn subtitle(g: &LGroup, m: &Model) -> String {
 }
 
 /// The dialog itself (split from the state so a test can draw it).
-pub(in crate::home) fn compare_dialog(ctx: &egui::Context, g: &LGroup, gi: usize, view: &mut View) -> Out {
+pub(in crate::home) fn compare_dialog(ctx: &egui::Context, g: &LGroup, gi: usize, view: &mut View, thumbs: &Thumbs) -> Out {
     let look = theme::look();
     let model = Model::build(g, view.show_all);
     let width = MAX_W.min(ctx.content_rect().width() - 64.0);
@@ -454,8 +499,12 @@ pub(in crate::home) fn compare_dialog(ctx: &egui::Context, g: &LGroup, gi: usize
     let mut out = Out::default();
     let shown = starbase_design::ui::pick_dialog(ctx, look, "photos-compare-v3", width, "Compare details", &sub, |ui| {
         let max_h = (ctx.content_rect().height() - 220.0).max(200.0);
-        egui::ScrollArea::vertical().id_salt(("look-cmp-v", gi)).max_height(max_h).auto_shrink([false, true]).show(ui, |ui| match &model {
-            Some(m) => body(ui, g, gi, m, view),
+        // min_scrolled_height: without it the scroll area is only as tall as the room left in
+        // last frame's dialog, so on a tall window the dialog grew one footer-height per frame
+        // and its buttons moved under the pointer (the S11b Close/Show-all kittests).
+        let scroll = egui::ScrollArea::vertical().id_salt(("look-cmp-v", gi)).max_height(max_h).min_scrolled_height(max_h);
+        scroll.auto_shrink([false, true]).show(ui, |ui| match &model {
+            Some(m) => body(ui, g, gi, m, view, thumbs),
             None => {
                 let r = label(ui, "These details are not ready yet. Close this and open it again in a moment.", house::BODY, look.dim);
                 house::target(ctx, "look:cmp:notready", r.rect);
@@ -488,7 +537,7 @@ fn section_head(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(s).size(house::BODY + 2.0).color(theme::look().text));
 }
 
-fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View) {
+fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, thumbs: &Thumbs) {
     let look = theme::look();
     let ctx = ui.ctx().clone();
     // The two boxes: the card header's numbers.
@@ -563,7 +612,7 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View) {
         });
     });
     ui.add_space(house::S);
-    table(ui, g, gi, m, view, low);
+    table(ui, g, gi, m, view, low, thumbs);
     if let Some(s) = same_words(m) {
         let r = label(ui, &s, house::NOTE, look.dim);
         house::target(&ctx, "look:cmp:same", r.rect);
@@ -605,7 +654,7 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View) {
 }
 
 /// Section 1's table: the Check column and the best copy pinned, the other copies scroll sideways.
-fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i64) {
+fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i64, thumbs: &Thumbs) {
     let look = theme::look();
     let ctx = ui.ctx().clone();
     let pinned = m.columns.iter().find(|c| c.best && c.version == low).or_else(|| m.columns.first()).map_or(0, |c| c.index);
@@ -653,7 +702,7 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
         y += ROW_H;
     }
     // The pinned best copy.
-    draw_column(ui, g, m, pinned, bands[pinned].as_deref().unwrap_or(""), x0 + CHECK_W, rect.top(), col_w, low);
+    draw_column(ui, g, m, pinned, bands[pinned].as_deref().unwrap_or(""), x0 + CHECK_W, rect.top(), col_w, low, thumbs[pinned]);
     if others.is_empty() {
         return;
     }
@@ -668,7 +717,7 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
     let shown = area.show(&mut sc, |ui| {
         let (inner, _) = ui.allocate_exact_size(vec2(col_w * others.len() as f32, h), Sense::hover());
         for (k, &ci) in others.iter().enumerate() {
-            draw_column(ui, g, m, ci, bands[ci].as_deref().unwrap_or(""), inner.left() + k as f32 * col_w, inner.top(), col_w, low);
+            draw_column(ui, g, m, ci, bands[ci].as_deref().unwrap_or(""), inner.left() + k as f32 * col_w, inner.top(), col_w, low, thumbs[ci]);
         }
         inner.left()
     });

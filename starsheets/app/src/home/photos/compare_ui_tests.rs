@@ -158,3 +158,35 @@ fn kittest_at_960_the_dialog_fits_and_the_table_stays_inside() {
     let close = h.get_by_label("Close").rect();
     assert!(close.right() <= 960.0, "footer inside the window: {close:?}");
 }
+
+#[test]
+fn kittest_the_dialog_settles_at_once_on_a_tall_window() {
+    // The cause of the old Close/Show-all misses: the dialog grew one footer-height per frame,
+    // so a button moved between the frame the pointer aimed at and the frame it pressed.
+    let (mut h, _) = open(1280.0);
+    let a = (h.get_by_label("Close").rect(), h.get_by_label("Show all 10 checks").rect());
+    h.step();
+    let b = (h.get_by_label("Close").rect(), h.get_by_label("Show all 10 checks").rect());
+    assert_eq!(a, b, "Close and the switch stay put from one frame to the next");
+}
+
+#[test]
+fn kittest_each_copy_heading_has_its_picture() {
+    let (h, _) = open(1280.0);
+    let m = Model::build(&scene(), false).unwrap();
+    assert!(m.columns.len() >= 4, "the scene has four copies");
+    for c in &m.columns {
+        let th = crate::house::target_rect(&h.ctx, &format!("look:cmp:thumb:{}", c.index)).expect("a picture in the heading");
+        let head = crate::house::target_rect(&h.ctx, &format!("look:cmp:col:{}", c.index)).expect("the heading");
+        assert!(head.contains_rect(th), "copy {} picture inside its heading: {th:?} in {head:?}", c.index);
+        assert_eq!((th.width(), th.height()), (54.0, 36.0), "design v3 size");
+    }
+    // The pinned best copy's heading words start right of its picture.
+    let low = m.columns.iter().map(|c| c.version).min().unwrap();
+    let pinned = m.columns.iter().find(|c| c.best && c.version == low).unwrap().index;
+    let head = crate::house::target_rect(&h.ctx, &format!("look:cmp:col:{pinned}")).unwrap();
+    let th = crate::house::target_rect(&h.ctx, &format!("look:cmp:thumb:{pinned}")).unwrap();
+    let words: Vec<egui::Rect> = h.query_all_by_label("Best copy").map(|n| n.rect()).filter(|r| head.contains_rect(*r)).collect();
+    assert_eq!(words.len(), 1, "one Best copy heading in the pinned column");
+    assert!(words[0].left() >= th.right(), "the words sit right of the picture: {:?} vs {th:?}", words[0]);
+}

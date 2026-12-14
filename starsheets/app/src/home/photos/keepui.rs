@@ -133,11 +133,11 @@ impl PhotoMode {
 
     /// Compare details. Look-alikes: the read-only v3 pop-up (card 319 S11b, `compare_ui.rs`;
     /// James 14 Dec: no choice, no Save). Exact copies: still card 260's picker until S11c.
-    pub(super) fn compare_ui(&mut self, ctx: &egui::Context) {
+    pub(super) fn compare_ui(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some((gi, mut draft)) = self.dups.look.compare.clone() else { return };
         let exact = self.dups.look.compare_exact;
         if !exact {
-            self.compare_v3_ui(ctx, gi);
+            self.compare_v3_ui(ctx, store, gi);
             return;
         }
         let groups = std::rc::Rc::clone(if exact { &self.dups.exact } else { &self.dups.look.groups });

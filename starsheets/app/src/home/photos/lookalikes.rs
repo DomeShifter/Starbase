@@ -933,7 +933,7 @@ impl PhotoMode {
         self.looks_note(&ctx, store);
         self.keep_all_look_note(&ctx, store);
         self.refused_note(&ctx);
-        self.compare_ui(&ctx);
+        self.compare_ui(&ctx, store);
         self.kept_note(&ctx, store);
     }
 
