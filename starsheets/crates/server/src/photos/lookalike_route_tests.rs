@@ -687,7 +687,19 @@ async fn moment_apart_is_never_ticked_or_binned() {
         "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}}))
     .to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("mo"), &[], &body).await;
-    assert_eq!(k.status, 200, "{} ## {}", k.json, g0["photos"].as_array().unwrap().iter().map(|p| format!("{}:{}:{}:{}:{}", p["name"], p["v3"]["default"], p["v3"]["default_reason"], p["v3"]["version"], p["v3"]["hard"])).collect::<Vec<_>>().join(" | "));
+    assert_eq!(
+        k.status,
+        200,
+        "{} ## {}",
+        k.json,
+        g0["photos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| format!("{}:{}:{}:{}:{}", p["name"], p["v3"]["default"], p["v3"]["default_reason"], p["v3"]["version"], p["v3"]["hard"]))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
     assert!(k.json["skipped"].to_string().contains(&pic("c.jpg")["id"].as_str().unwrap().to_string()), "{}", k.json);
     assert!(!app.store.full("mo/Burst/b.jpg").exists(), "the bin bucket is binned");
     assert!(app.store.full("mo/Burst/c.jpg").exists(), "a moment photo is never binned");
