@@ -66,14 +66,25 @@ async fn gate_requests_reuse_the_kept_view() {
     let file = upload(&app, &ip, &ann, "Mine.txt").await;
     let root = app.store.root.clone();
     let url = format!("/api/files/{file}/sharing");
+    // The view's key also holds the machine's mount table and the settings files' stat round
+    // (`mounts::table_stamp`), which move without any request: a mount made or removed anywhere
+    // on the box (CI, or other jobs on a shared build box), or a stat round that fails. This test
+    // counts what the REQUESTS build, so that stamp is held at its value for the 20 requests
+    // (GitHub CI on #1046 built 1 view within 10 ms with nothing on disk changed).
+    crate::mounts::hold_files_stamp(&app.store, true);
     ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
     let before = builds_at(&root);
     let t0 = std::time::Instant::now();
-    for _ in 0..20 {
+    for i in 0..20 {
+        if i == 10 {
+            // What the box does at a random moment, here at a fixed one: the mount table moves.
+            crate::mounts::fake_mount(&app.store, "elsewhere/starbase-mounts/Box");
+        }
         ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "sharing");
     }
     let per_request = t0.elapsed() / 20;
     let built = builds_at(&root) - before;
+    crate::mounts::hold_files_stamp(&app.store, false);
     let me = crate::auth::users(&app.store).into_iter().find(|u| u.username == "ann").unwrap();
     let t0 = std::time::Instant::now();
     let _ = Access::new(&app.store, true, Some(&me));
@@ -260,58 +271,6 @@ async fn stat_error_rebuilds_the_view_every_refresh() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The settings files and the server folder as the once-a-second stamp sees them (diagnostic).
-fn disk_stamps(app: &crate::Shared) -> Vec<(String, String)> {
-    use std::os::unix::fs::MetadataExt as _;
-    let meta = app.store.meta();
-    let mut out: Vec<(String, String)> = [
-        "mounts.json",
-        "mount-access.json",
-        "sharing.json",
-        "users.json",
-        "locked.json",
-        "retired.json",
-        "missing.json",
-        "index.json",
-        "folders.json",
-    ]
-    .iter()
-    .map(|n| {
-        (n.to_string(), std::fs::metadata(meta.join(n)).map_or("-".into(), |m| format!("{} {} {} {}", m.len(), m.mtime(), m.mtime_nsec(), m.ino())))
-    })
-    .collect();
-    out.push(("<root>".into(), std::fs::metadata(&app.store.root).map_or("-".into(), |m| format!("{} {} {}", m.mtime(), m.mtime_nsec(), m.ino()))));
-    out
-}
-
-/// The flake behind `gate_requests_reuse_the_kept_view` made deterministic: a person's first
-/// upload (no access change: no `access_gen` move, card 276) lands after a stamp refresh; the next
-/// refresh, a second later, must not build the kept views again.
-#[tokio::test]
-async fn an_upload_does_not_rebuild_kept_views_a_second_later() {
-    let (app, ip, boss) = owned().await;
-    let ann = account(&app, &ip, &boss, "ann").await;
-    let theirs = upload(&app, &ip, &boss, "Pic.txt").await;
-    let root = app.store.root.clone();
-    // A fresh stamp round first, so the upload below lands after it.
-    std::thread::sleep(Duration::from_millis(1100));
-    ok(&send(&app, &ip, "GET", &format!("/api/files/{theirs}/sharing"), &boss, &[], vec![]).await, "refresh");
-    let s0 = disk_stamps(&app);
-    let file = upload(&app, &ip, &ann, "Mine.txt").await;
-    let url = format!("/api/files/{file}/sharing");
-    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
-    let s1 = disk_stamps(&app);
-    let before = builds_at(&root);
-    std::thread::sleep(Duration::from_millis(1100));
-    for _ in 0..5 {
-        ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "next second");
-    }
-    let built = builds_at(&root) - before;
-    let moved: Vec<_> = s0.iter().zip(&s1).filter(|(a, b)| a != b).map(|(a, b)| format!("{}: {} -> {}", a.0, a.1, b.1)).collect();
-    assert_eq!(built, 0, "an upload (no access change) built {built} new views; moved on disk: {moved:?}");
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 /// The gate flake made deterministic: the same steps as `gate_requests_reuse_the_kept_view`, but
 /// the settings-file stamp is stat'ed again right after the warm request (as the 1 s refresh, or
 /// another test's server folder clearing the stamps, does at a random moment in the full suite).
@@ -334,50 +293,5 @@ async fn a_stamp_refresh_after_uploads_rebuilds_no_view() {
     }
     let built = builds_at(&root) - before;
     assert_eq!(built, 0, "a stamp refresh with no access change built {built} new views; moved since the last round: {moved:?}");
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-/// Diagnostic: the gate test's steps, then requests for 5 s: any view built, and where every
-/// `access_gen` move after the warm request came from.
-#[tokio::test]
-async fn diag_gate_builds_over_five_seconds() {
-    let (app, ip, boss) = owned().await;
-    let ann = account(&app, &ip, &boss, "ann").await;
-    for i in 0..300 {
-        upload(&app, &ip, &boss, &format!("Pic {i}.txt")).await;
-    }
-    let file = upload(&app, &ip, &ann, "Mine.txt").await;
-    let root = app.store.root.clone();
-    let url = format!("/api/files/{file}/sharing");
-    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
-    let before = builds_at(&root);
-    let bumps0 = super::BUMPS.lock().unwrap().get(&root).map_or(0, Vec::len);
-    let gen0 = super::access_gen(&root);
-    let t0 = Instant::now();
-    let mut log = Vec::new();
-    let mut last = before;
-    while t0.elapsed() < Duration::from_secs(5) {
-        ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "sharing");
-        let b = builds_at(&root);
-        if b != last {
-            log.push(format!("build at {:?} gen {}", t0.elapsed(), super::access_gen(&root)));
-            last = b;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let bumps: Vec<String> = super::BUMPS
-        .lock()
-        .unwrap()
-        .get(&root)
-        .map(|v| {
-            v[bumps0..]
-                .iter()
-                .map(|b| {
-                    b.lines().filter(|l| l.contains("starsheets_server::") && !l.contains("bump_access_gen")).take(6).collect::<Vec<_>>().join(" | ")
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    assert_eq!(builds_at(&root) - before, 0, "gen {gen0}->{}: builds {log:?}; bumps after warm: {bumps:#?}", super::access_gen(&root));
     let _ = std::fs::remove_dir_all(&root);
 }

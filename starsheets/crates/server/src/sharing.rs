@@ -30,19 +30,8 @@ pub fn access_gen(root: &std::path::Path) -> u64 {
 }
 
 pub(crate) fn bump_access_gen(root: &std::path::Path) {
-    #[cfg(test)]
-    BUMPS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(root.to_path_buf())
-        .or_default()
-        .push(format!("{}", std::backtrace::Backtrace::force_capture()));
     *ACCESS_GEN.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_insert(0) += 1;
 }
-
-/// Tests (diagnostic): where each `access_gen` move of a server folder came from.
-#[cfg(test)]
-pub(crate) static BUMPS: LazyLock<Mutex<HashMap<std::path::PathBuf, Vec<String>>>> = LazyLock::new(Default::default);
 
 /// Card 303: ids added by one journal line (`Store::add_index_entry`) since [`access_gen`] last
 /// moved, in order, per server folder: (the count they belong to, [(id, path)]). A new id does
