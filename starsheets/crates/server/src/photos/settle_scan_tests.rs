@@ -11,11 +11,49 @@ use super::tests::{pause_scans, resume_scans};
 use super::*;
 use crate::Shared;
 
-/// A hang is never acceptable: the whole test must end in 60 s or it panics (a settle that never
-/// reports the running scan used to spin here forever).
-async fn bounded(body: impl std::future::Future<Output = ()>) {
-    if tokio::time::timeout(Duration::from_secs(60), body).await.is_err() {
-        panic!("settle never reported the running scan (test did not finish in 60 s)");
+/// A hang is never acceptable: the body runs on its own thread (own runtime) and the test thread
+/// waits at most 60 s for it, so a body that blocks anywhere (setup, settle, teardown) ends in a
+/// named panic instead of a hung test run.
+async fn bounded<F, Fut>(body: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(body());
+        let _ = tx.send(());
+    });
+    match rx.recv_timeout(Duration::from_secs(60)) {
+        Ok(()) => {
+            let _ = worker.join();
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            // The body panicked: show its own message.
+            if let Err(e) = worker.join() {
+                std::panic::resume_unwind(e);
+            }
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("settle never reported the running scan (test body did not finish in 60 s)")
+        }
+    }
+}
+
+/// Releases the scan pause on every path out of a test (also a panic).
+struct Pause(PathBuf);
+
+impl Pause {
+    fn new(root: &Path) -> Pause {
+        pause_scans(root);
+        Pause(root.to_path_buf())
+    }
+}
+
+impl Drop for Pause {
+    fn drop(&mut self) {
+        resume_scans(&self.0);
     }
 }
 
@@ -40,12 +78,12 @@ fn scan_started(svc: &Photos) -> bool {
 
 #[tokio::test]
 async fn a_requested_scan_in_progress_makes_settle_wait() {
-    bounded(async {
+    bounded(|| async {
         let (app, svc) = library().await;
         settle_async(&svc).await;
         assert_eq!(busy(&svc), None, "settled before the test starts");
         new_picture(&app, "ann/Own/req.jpg", 33);
-        pause_scans(&app.store.root);
+        let _pause = Pause::new(&app.store.root);
         let ticket = svc.request_scan("ann/Own", true, true);
         let started = scan_started(&svc);
         let (queue_empty, shown) = (svc.scans.lock().unwrap().order.is_empty(), busy(&svc));
@@ -65,11 +103,11 @@ async fn a_requested_scan_in_progress_makes_settle_wait() {
 
 #[tokio::test]
 async fn a_watcher_scan_in_progress_makes_settle_wait() {
-    bounded(async {
+    bounded(|| async {
         let (app, svc) = library().await;
         settle_async(&svc).await;
         new_picture(&app, "ann/Own/watch.jpg", 34);
-        pause_scans(&app.store.root);
+        let _pause = Pause::new(&app.store.root);
         svc.dirty.lock().unwrap().insert(app.store.full("ann/Own/watch.jpg"));
         // Either this thread or the scanner's own 2 s look takes the changed path; both count.
         let me = svc.clone();
