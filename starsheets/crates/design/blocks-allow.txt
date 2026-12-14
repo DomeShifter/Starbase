@@ -67,7 +67,9 @@ starsheets/app/src/copyto.rs raw-loading 1
 starsheets/app/src/copyto.rs raw-radius 1
 starsheets/app/src/copyto.rs text-size 2
 starsheets/app/src/currency.rs raw-button 1
+starsheets/app/src/customdate.rs ok-button 1
 starsheets/app/src/customdate.rs raw-textbox 1
+starsheets/app/src/customnumber.rs ok-button 1
 starsheets/app/src/datepicker.rs raw-colour 2
 starsheets/app/src/datepicker.rs text-size 2
 starsheets/app/src/dvpanel.rs raw-textbox 1

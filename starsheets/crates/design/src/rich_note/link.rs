@@ -387,7 +387,7 @@ pub fn form_ui(
             let enter = (r.lost_focus() || r2.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let a = ui.add(primary_button(look, "Apply"));
+                let a = ui.add(primary_button(look, "Save"));
                 targets.push(("link-apply".into(), a.rect));
                 let c = ui.add(secondary_button(look, "Cancel"));
                 targets.push(("link-cancel".into(), c.rect));

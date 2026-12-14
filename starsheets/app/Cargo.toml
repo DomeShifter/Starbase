@@ -72,3 +72,5 @@ web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Event
 # Native tests of the photo editor (home/photo_edit.rs): egui_kittest's accessibility tree, no GPU.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 egui_kittest = { version = "0.37" }
+# house_words_tests: reads the fonts' glyph tables (already in the lock via the server crate).
+ab_glyph = "0.2"
