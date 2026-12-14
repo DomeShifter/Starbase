@@ -498,7 +498,7 @@ impl Browser {
             if te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 ok = true;
             }
-            match crate::house::actions(ui, &["Cancel", "OK"]) {
+            match crate::house::actions(ui, &["Cancel", "Rename"]) {
                 Some(0) => cancel = true,
                 Some(_) => ok = true,
                 None => {}
