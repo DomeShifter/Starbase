@@ -261,7 +261,7 @@ async fn keep_and_undo_through_the_route() {
     // Preview (slice 3): what Keep would add and each copy's details, written nowhere.
     let pv = send(&app, "POST", "/api/photos/duplicates/preview", Some("ann"), &[], &json!({"keep": k, "others": [old, phone]}).to_string()).await;
     assert_eq!(pv.status, 200, "{}", pv.json);
-    assert_eq!(pv.json["say"], "Moved to the kept copy: date taken, place, camera, caption, 1 label.", "{}", pv.json);
+    assert_eq!(pv.json["say"], "Added date taken, place, camera, caption and 1 label", "{}", pv.json);
     assert_eq!((pv.json["writable"].as_bool(), pv.json["copies"].as_array().map(Vec::len)), (Some(true), Some(3)), "{}", pv.json);
     assert_eq!(pv.json["new"]["caption"], "At the pier");
     assert_eq!(pv.json["copies"][1]["d"]["taken"], "2019-07-14T18:30:05+01:00", "{}", pv.json);
