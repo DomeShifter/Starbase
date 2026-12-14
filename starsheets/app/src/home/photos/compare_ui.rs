@@ -377,7 +377,9 @@ fn draw_column(ui: &mut Ui, g: &LGroup, m: &Model, ci: usize, band: &str, x: f32
                 ui.painter().rect_filled(r.shrink(1.0), 0.0, Color32::from_rgba_unmultiplied(120, 100, 60, 40));
                 ui.painter().rect_stroke(r.shrink(1.0), 0.0, egui::Stroke::new(2.0, amber()), egui::StrokeKind::Inside);
             }
-            _ if !c.binned => ui.painter().rect_filled(r, 0.0, kept_fill),
+            _ if !c.binned => {
+                ui.painter().rect_filled(r, 0.0, kept_fill);
+            }
             _ => {}
         }
         if cell.mark == Mark::Best && cell.rec == Rec::Recorded {
