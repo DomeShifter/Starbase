@@ -133,13 +133,25 @@ fn best_person_matches_main_bit_for_bit() {
         let mut people: HashMap<i64, Vec<Vec<f32>>> = HashMap::new();
         for p in 0..r.below(12) as i64 {
             // Some prototypes are the wrong length (the long way), some people have none.
-            let protos = (0..r.below(5)).map(|_| vec_of(&mut r, if r.below(15) == 0 { dim + 1 } else { dim })).collect();
+            let mut protos = Vec::new();
+            for _ in 0..r.below(5) {
+                let d = if r.below(15) == 0 { dim + 1 } else { dim };
+                protos.push(vec_of(&mut r, d));
+            }
             people.insert(p * 7, protos);
         }
         let norms = PersonNorms::new(&people);
         for _ in 0..20 {
-            let emb = vec_of(&mut r, if r.below(20) == 0 { dim + 2 } else { dim });
-            let not: HashSet<i64> = people.keys().copied().filter(|_| r.below(3) == 0).collect();
+            let d = if r.below(20) == 0 { dim + 2 } else { dim };
+            let emb = vec_of(&mut r, d);
+            let mut keys: Vec<i64> = people.keys().copied().collect();
+            keys.sort();
+            let mut not = HashSet::new();
+            for k in keys {
+                if r.below(3) == 0 {
+                    not.insert(k);
+                }
+            }
             let want = old_best_person(&emb, &people, &not);
             let got = faces::best_person(&emb, &people, &norms, &not);
             assert_eq!(want.map(|(p, s)| (p, s.to_bits())), got.map(|(p, s)| (p, s.to_bits())), "round {round}");
