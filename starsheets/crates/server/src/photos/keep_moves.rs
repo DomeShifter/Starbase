@@ -317,7 +317,11 @@ pub fn run(
             if has(field, &kept.d) {
                 continue;
             }
-            let src = from.iter().find(|(d, _, _)| col_of(&d.id) == Some(x.from) && has(field, &d.d)).ok_or_else(fail)?;
+            let src =
+                super::super::best_copy::mover(from.iter().filter(|(d, _, _)| col_of(&d.id) == Some(x.from)).map(|f| (f.0.id.as_str(), f)), |f| {
+                    has(field, &f.0.d)
+                })
+                .ok_or_else(fail)?;
             take(field, &mut p.new, &src.0.d);
             p.added.push(Added { field, from: src.0.folder.clone(), replaced: false, count: 1 });
         }
