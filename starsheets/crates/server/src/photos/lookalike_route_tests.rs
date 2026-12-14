@@ -1245,6 +1245,9 @@ async fn s11_compare_cells_never_leak_another_persons_names_place_or_locked_file
     use super::lookalike_v3_tests::{app_with, group, meta, pairs};
     let f = [("ben/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42)), ("cy/C/x.jpg", (60, 45)), ("dan/D/z.jpg", (40, 30))];
     let (app, th) = app_with("s11-privacy", &["ada", "ben", "cy", "dan"], &f).await;
+    // The sharing route finds folders by the store's synced ids (as lookalike_cache_tests do).
+    let _ = app.store.synced_index();
+    let _ = app.store.synced_folders();
     let ok = |r: super::http::Got| assert_eq!(r.status, 200, "{}", r.json);
     ok(send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"cy": "view"}}).to_string()).await);
     let all = [
