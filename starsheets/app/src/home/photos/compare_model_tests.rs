@@ -1,0 +1,502 @@
+//! Card 319 S11a: the Compare details data model, pure (no screen). The scene is James's 11 Dec
+//! group in the server's v3 shape (field names and words as `lookalike_route.rs` sends them; the
+//! cell values are the REAL ones of `lookalikes_header_scene_a.json`): A best.jpg (version 1
+//! best, Keep, 1 file), B same.jpg (version 1, Bin, 2 files, lost at people), C c.jpg (version 2
+//! best, Keep, 1 file), D small.jpg (version 2, Bin, 3 files, lost at picture size to C).
+use super::super::lookalikes::{LGroup, Looks};
+use super::*;
+use serde_json::{Value as Json, json};
+
+const SCENE_A: &str = include_str!("lookalikes_header_scene_a.json");
+
+/// The 10 cells of a column as the server sends them: (value, recorded, outcome) per check.
+fn cells(c: [(Json, &str, &str); 10]) -> Json {
+    Json::Array(c.into_iter().enumerate().map(|(i, (v, r, o))| json!({"check": i + 1, "value": v, "recorded": r, "outcome": o})).collect())
+}
+
+fn oldest() -> Json {
+    json!("2026-12-10T19:08:35Z")
+}
+
+fn size(b: u64, gap: u64) -> Json {
+    json!({"bytes": b, "gap_pct_x10": gap})
+}
+
+fn kind(n: u64) -> Json {
+    json!({"folders": n, "kind": "sorted"})
+}
+
+/// One column. `files` = (folder, count, hard); `copies` = my exact copies (ids).
+struct Col {
+    id: &'static str,
+    name: &'static str,
+    version: u64,
+    bin: bool,
+    best: bool,
+    px: [u64; 2],
+    files: Vec<(&'static str, u64, u64)>,
+    copies: Vec<&'static str>,
+    cells: Json,
+    decided: Json,
+    details: Json,
+    arriving: Json,
+}
+
+fn none() -> (Json, &'static str, &'static str) {
+    (Json::Null, "none", "same")
+}
+
+fn scene_cols() -> Vec<Col> {
+    let people = json!({"names": ["Ann"], "rating": null});
+    let a = cells([
+        (json!(true), "rec", "best"),
+        (json!([80, 60]), "rec", "best"),
+        (json!(95), "rec", "best"),
+        (Json::Null, "none", "best"),
+        (people.clone(), "rec", "best"),
+        (Json::Null, "none", "best"),
+        (Json::Null, "none", "best"),
+        (kind(1), "rec", "best"),
+        (size(869, 0), "rec", "best"),
+        (oldest(), "rec", "best"),
+    ]);
+    let b = cells([
+        (json!(true), "rec", "same"),
+        (json!([80, 60]), "rec", "same"),
+        (json!(95), "rec", "na"),
+        (Json::Null, "none", "same"),
+        (Json::Null, "none", "lost"),
+        none(),
+        none(),
+        (kind(2), "rec", "same"),
+        (size(876, 8), "rec", "na"),
+        (oldest(), "rec", "same"),
+    ]);
+    let c = cells([
+        (json!(true), "rec", "best"),
+        (json!([64, 48]), "rec", "best"),
+        (json!(95), "rec", "best"),
+        (Json::Null, "none", "best"),
+        (Json::Null, "none", "best"),
+        (Json::Null, "none", "best"),
+        (Json::Null, "none", "best"),
+        (kind(1), "rec", "best"),
+        (size(869, 0), "rec", "best"),
+        (oldest(), "rec", "best"),
+    ]);
+    let d = cells([
+        (json!(true), "rec", "same"),
+        (json!([56, 42]), "rec", "lost"),
+        (json!(90), "rec", "na"),
+        (Json::Null, "none", "same"),
+        (Json::Null, "none", "na"),
+        none(),
+        none(),
+        (kind(3), "rec", "same"),
+        (size(866, 3), "rec", "na"),
+        (oldest(), "rec", "same"),
+    ]);
+    let no = json!({"date": null, "place": null, "camera": null});
+    vec![
+        Col {
+            id: "A",
+            name: "best.jpg",
+            version: 1,
+            bin: false,
+            best: true,
+            px: [80, 60],
+            files: vec![("ann/Pics/A", 1, 0)],
+            copies: vec![],
+            cells: a,
+            decided: Json::Null,
+            details: no.clone(),
+            arriving: json!([{"field": "date", "from": "B"}]),
+        },
+        Col {
+            id: "B",
+            name: "same.jpg",
+            version: 1,
+            bin: true,
+            best: false,
+            px: [80, 60],
+            files: vec![("ann/Pics/B", 1, 0), ("ann/Pics/C", 1, 0)],
+            copies: vec!["B2"],
+            cells: b,
+            decided: json!({"check": 5, "mine": {"names": null, "count": 0, "rating": null}, "best": people}),
+            details: json!({"date": "2024-05-01T10:00:00", "place": null, "camera": null}),
+            arriving: json!([]),
+        },
+        Col {
+            id: "C",
+            name: "c.jpg",
+            version: 2,
+            bin: false,
+            best: true,
+            px: [64, 48],
+            files: vec![("ann/Pics/G", 1, 0)],
+            copies: vec![],
+            cells: c,
+            decided: Json::Null,
+            details: no.clone(),
+            arriving: json!([]),
+        },
+        Col {
+            id: "D",
+            name: "small.jpg",
+            version: 2,
+            bin: true,
+            best: false,
+            px: [56, 42],
+            files: vec![("ann/Pics/D", 2, 0), ("ann/Pics/E", 1, 0)],
+            copies: vec!["D2", "D3"],
+            cells: d,
+            decided: json!({"check": 2, "mine": [56, 42], "best": [64, 48]}),
+            details: no,
+            arriving: json!([]),
+        },
+    ]
+}
+
+fn photo(c: &Col, base: &Json) -> Json {
+    let mut p = base.clone();
+    p["id"] = c.id.into();
+    p["name"] = c.name.into();
+    p["where"] = c.files[0].0.into();
+    p["best"] = c.best.into();
+    p["ticked"] = c.bin.into();
+    p["can_bin"] = true.into();
+    p["copies"] = json!(c.copies);
+    p["pixels"] = json!(c.px);
+    let total: u64 = c.files.iter().map(|f| f.1).sum();
+    p["version"] = json!({"bucket": if c.bin { "bin" } else { "keep" }, "files_total": total, "files": [], "cells": [], "kind": "saved_again", "why": {"key": "lost.no_difference"}});
+    let folders: Vec<Json> = c
+        .files
+        .iter()
+        .enumerate()
+        .map(|(i, (f, n, hard))| {
+            let rows: Vec<Json> = (0..*n)
+                .map(|k| json!({"id": format!("{}-{i}-{k}", c.id), "name": c.name, "size": 869, "modified": 1_700_000_000 + k, "hard": k < *hard}))
+                .collect();
+            json!({"folder": f, "files": n, "bytes": n * 869, "hard": hard, "rows": rows})
+        })
+        .collect();
+    p["v3"] = json!({
+        "version": c.version, "version_best": if c.best { c.id } else { "" }, "default": if c.bin { "bin" } else { "keep" },
+        "default_reason": if c.best { "best" } else { "lesser" }, "hard": null, "moves_to": null, "mine": true,
+        "arriving": c.arriving, "has": {"date": false, "place": false, "camera": false},
+        "gives": {"date": false, "place": false, "camera": false}, "receiver": "A", "moment": false,
+        "cells": c.cells, "decided_by": c.decided, "folders": folders, "details": c.details,
+    });
+    p
+}
+
+fn group_of(cols: &[Col]) -> LGroup {
+    let all: Json = serde_json::from_str(SCENE_A).unwrap();
+    let mut g = all[0].clone();
+    let base = g["photos"][0].clone();
+    g["photos"] = Json::Array(cols.iter().map(|c| photo(c, &base)).collect());
+    let files: u64 = cols.iter().map(|c| c.files.iter().map(|f| f.1).sum::<u64>()).sum();
+    let bin: u64 = cols.iter().filter(|c| c.bin).map(|c| 1 + c.copies.len() as u64).sum();
+    g["versions_n"] = 2.into();
+    g["files_n"] = files.into();
+    g["keep_n"] = (files - bin).into();
+    g["bin_n"] = bin.into();
+    g["stay_n"] = 0.into();
+    g["lost_counts"] = json!({});
+    let reply = json!({"enabled": true, "ai_tags": "on", "offset": 0, "total": 1, "free": 0, "groups": [g]});
+    let mut l = Looks { asked: Some("*".into()), ..Default::default() };
+    l.take("*", &reply);
+    l.groups[0].clone()
+}
+
+fn scene() -> LGroup {
+    group_of(&scene_cols())
+}
+
+fn checks(m: &Model) -> Vec<u8> {
+    m.rows.iter().map(|r| r.check).collect()
+}
+
+fn cell<'a>(m: &'a Model, check: u8, col: usize) -> &'a Cell {
+    &m.rows.iter().find(|r| r.check == check).unwrap_or_else(|| panic!("row {check} not shown: {:?}", checks(m))).cells[col]
+}
+
+#[test]
+fn rows_default_to_the_differing_and_deciding_checks_in_rule_order() {
+    let m = Model::build(&scene(), false).unwrap();
+    // pixels, quality, people, folder, file size differ; yours, original, place, notes, oldest do not.
+    assert_eq!(checks(&m), vec![2, 3, 5, 8, 9]);
+    assert_eq!(m.hidden, 5);
+    assert!(m.rows.iter().all(|r| r.differs || r.decides));
+    // Show all: every check, in rule order, nothing hidden.
+    let all = Model::build(&scene(), true).unwrap();
+    assert_eq!(checks(&all), (1..=10).collect::<Vec<u8>>());
+    assert_eq!(all.hidden, 0);
+    assert_eq!(all.rows[0].name, "yours");
+}
+
+#[test]
+fn a_deciding_check_is_shown_even_when_its_values_match() {
+    // D lost at "original" although every column shows the same there: the row stays.
+    let mut cols = scene_cols();
+    cols[3].decided = json!({"check": 4, "mine": null, "best": null});
+    cols[3].cells = {
+        let mut c = cols[3].cells.clone();
+        c[1]["outcome"] = "same".into();
+        c[3]["outcome"] = "lost".into();
+        c
+    };
+    let m = Model::build(&group_of(&cols), false).unwrap();
+    let row = m.rows.iter().find(|r| r.check == 4).expect("the deciding row is shown");
+    assert!(row.decides && !row.differs);
+    assert_eq!(row.cells[3].mark, Mark::NotRecorded, "its cell says not recorded, the check is still shown");
+}
+
+#[test]
+fn each_cell_says_best_lost_here_or_not_recorded() {
+    let m = Model::build(&scene(), true).unwrap();
+    // Picture size: A and B best/same, C best of its version, D lost at its own version's best.
+    let marks = |n: u8| -> Vec<Mark> { m.rows.iter().find(|r| r.check == n).unwrap().cells.iter().map(|c| c.mark).collect() };
+    assert_eq!(marks(2), vec![Mark::Best, Mark::Best, Mark::Best, Mark::LostHere]);
+    // People: only B lost (its version's best has Ann).
+    assert_eq!(marks(5), vec![Mark::Best, Mark::LostHere, Mark::NotRecorded, Mark::NotRecorded]);
+    // A check the file cannot answer.
+    assert_eq!(marks(6), vec![Mark::NotRecorded; 4]);
+    // A check that does not count for the pair is plain, not a tick.
+    assert_eq!(marks(3), vec![Mark::Best, Mark::Plain, Mark::Best, Mark::Plain]);
+    assert!(!cell(&m, 3, 1).counts && cell(&m, 3, 0).counts);
+}
+
+#[test]
+fn a_better_cell_gets_the_tick_and_the_moves_flag() {
+    let mut cols = scene_cols();
+    // B has a place its version's best A lacks: outcome better (rule 4).
+    cols[1].cells = {
+        let mut c = cols[1].cells.clone();
+        c[5] = json!({"check": 6, "value": {"lat": 51.5, "lon": -0.14, "name": null}, "recorded": "rec", "outcome": "better"});
+        c
+    };
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    let c = cell(&m, 6, 1);
+    assert_eq!((c.mark, c.better), (Mark::Best, true));
+    assert!(!cell(&m, 6, 0).better);
+}
+
+#[test]
+fn unread_is_still_reading_and_never_hidden_as_the_same() {
+    let mut cols = scene_cols();
+    for c in [&mut cols[0], &mut cols[1]] {
+        c.cells = {
+            let mut x = c.cells.clone();
+            x[6] = json!({"check": 7, "value": null, "recorded": "unread", "outcome": "na"});
+            x
+        };
+    }
+    let m = Model::build(&group_of(&cols), false).unwrap();
+    assert!(checks(&m).contains(&7), "{:?}", checks(&m));
+    assert_eq!(cell(&m, 7, 0).mark, Mark::Reading);
+    assert!(!m.same.same.contains(&"title and notes") && !m.same.not_recorded.contains(&"title and notes"));
+}
+
+#[test]
+fn the_same_in_every_version_line_lists_what_is_hidden() {
+    let m = Model::build(&scene(), false).unwrap();
+    assert_eq!(m.same.same, vec!["yours", "oldest"]);
+    // original, place and notes are recorded nowhere; camera too (details), date differs (B has one).
+    assert_eq!(m.same.not_recorded, vec!["original", "place", "title and notes", "camera"]);
+    // With Show all nothing is hidden, but the line is still the same facts.
+    assert_eq!(Model::build(&scene(), true).unwrap().hidden, 0);
+}
+
+#[test]
+fn boxes_equal_the_card_header_and_follow_a_flipped_tick() {
+    let g = scene();
+    let m = Model::build(&g, false).unwrap();
+    assert_eq!((m.boxes.keep_files, m.boxes.bin_files), (2, 5));
+    assert_eq!(g.v3_button(), "Keep 2 files, bin 5");
+    assert_eq!((m.boxes.keep_versions.clone(), m.boxes.bin_versions.clone()), (vec![1, 2], vec![1, 2]));
+    // Untick D: its 3 files are kept, the boxes and the header move together; D no longer lost here.
+    let mut g2 = g.clone();
+    g2.pics[3].ticked = false;
+    let m2 = Model::build(&g2, false).unwrap();
+    assert_eq!((m2.boxes.keep_files, m2.boxes.bin_files), (5, 2));
+    assert_eq!(g2.v3_button(), "Keep 5 files, bin 2");
+    assert_eq!(cell(&m2, 2, 3).mark, Mark::Plain);
+    assert!(!m2.columns[3].binned && m2.columns[3].lost_at.is_none());
+    assert_eq!(m2.boxes.bin_versions, vec![1]);
+}
+
+#[test]
+fn folders_and_files_get_keep_or_bin_from_the_ticks_and_agree_with_the_header() {
+    let g = scene();
+    let m = Model::build(&g, false).unwrap();
+    assert!(m.folders_agree);
+    let f = |n: &str| m.folders.iter().find(|f| f.folder == n).unwrap().clone();
+    assert_eq!((f("ann/Pics/A").keep, f("ann/Pics/A").bin), (1, 0));
+    assert_eq!((f("ann/Pics/B").keep, f("ann/Pics/B").bin), (0, 1));
+    assert_eq!((f("ann/Pics/D").keep, f("ann/Pics/D").bin), (0, 2));
+    assert_eq!(m.folders.iter().map(|f| f.files).sum::<u64>(), 7);
+    assert_eq!(m.folders[0].folder, "ann/Pics/D", "biggest folder first");
+    let files = m.files.as_ref().expect("every file listed");
+    assert_eq!((files.iter().filter(|f| f.keep).count(), files.iter().filter(|f| !f.keep).count()), (2, 5));
+    assert_eq!(files[0].saved, Some(1_700_000_000));
+    // Flip D's tick: its folders become Keep and the sums still agree.
+    let mut g2 = g.clone();
+    g2.pics[3].ticked = false;
+    let m2 = Model::build(&g2, false).unwrap();
+    assert!(m2.folders_agree);
+    assert_eq!(m2.folders.iter().find(|f| f.folder == "ann/Pics/D").map(|f| (f.keep, f.bin)), Some((2, 0)));
+    assert_eq!(m2.files.as_ref().unwrap().iter().filter(|f| !f.keep).count(), 2);
+}
+
+#[test]
+fn another_persons_file_stays_in_a_binned_column_and_says_whose() {
+    // B's second file (ann/Pics/C) is Ben's: not in `copies`, a hard row in its folder.
+    let mut cols = scene_cols();
+    cols[1].files = vec![("ann/Pics/B", 1, 0), ("ben/Pics/C", 1, 1)];
+    cols[1].copies = vec![];
+    let mut g = group_of(&cols);
+    g.pics[1].files = vec![super::super::lookalikes::LFile {
+        id: "B-1-0".into(),
+        name: "same.jpg".into(),
+        folder: "ben/Pics/C".into(),
+        size: 876,
+        bucket: "stay".into(),
+        stay: Some("theirs".into()),
+        owner: Some("Ben".into()),
+    }];
+    let m = Model::build(&g, false).unwrap();
+    assert_eq!((m.boxes.keep_files, m.boxes.bin_files), (3, 4));
+    assert!(m.folders_agree);
+    let files = m.files.unwrap();
+    let ben = files.iter().find(|f| f.folder == "ben/Pics/C").unwrap();
+    assert!(ben.keep);
+    assert_eq!(ben.why.as_deref(), Some("Ben's file, so it is kept"));
+    assert!(files.iter().filter(|f| f.column == 1 && f.folder == "ann/Pics/B").all(|f| !f.keep && f.why.is_none()));
+}
+
+#[test]
+fn a_folder_rows_cap_keeps_the_counts_and_drops_the_per_file_list() {
+    // 412 files in two folders, only the first rows sent: counts are exact, no per-file list.
+    let mut cols = scene_cols();
+    cols[3].files = vec![("ann/Pics/D", 300, 0), ("ann/Pics/E", 112, 0)];
+    cols[3].copies = (0..411).map(|i| &*Box::leak(format!("D{i}").into_boxed_str())).collect();
+    let mut g = group_of(&cols);
+    for f in g.pics[3].v3.as_mut().unwrap().compare.folders.as_mut().unwrap() {
+        f.rows.truncate(50);
+    }
+    let m = Model::build(&g, false).unwrap();
+    assert_eq!(m.folders.iter().map(|f| f.files).sum::<u64>(), 416);
+    assert_eq!((m.boxes.keep_files, m.boxes.bin_files), (2, 414));
+    assert!(m.folders_agree && m.files.is_none());
+    // A header that disagrees with the folder sums: the model refuses per-folder Keep/Bin.
+    g.counts.as_mut().unwrap().files += 1;
+    assert!(!Model::build(&g, false).unwrap().folders_agree);
+}
+
+#[test]
+fn details_name_which_copy_each_value_comes_from() {
+    let m = Model::build(&scene(), false).unwrap();
+    let date = m.details.iter().find(|d| d.field == Field::Date).unwrap();
+    // A (kept, version 1) records no date; it arrives from B, which has one.
+    let a = date.kept.iter().find(|k| k.column == 0).unwrap();
+    assert_eq!(a.source, Source::From(1, "same.jpg".into()));
+    assert_eq!(a.value.as_deref(), Some("2024-05-01 10:00:00"));
+    // C (kept) has nothing arriving and nothing of its own.
+    assert_eq!(date.kept.iter().find(|k| k.column == 2).unwrap().source, Source::NoneRecorded);
+    assert_eq!(date.values[1], (1, Some("2024-05-01 10:00:00".into())));
+    // Binned columns are not listed as kept.
+    assert_eq!(date.kept.iter().map(|k| k.column).collect::<Vec<_>>(), vec![0, 2]);
+    // A kept copy that has its own value keeps it, whatever arrives.
+    let mut cols = scene_cols();
+    cols[0].details = json!({"date": "2023-01-01T09:00:00", "place": {"lat": 51.5, "lon": -0.14, "name": "London"}, "camera": "Canon X"});
+    let m = Model::build(&group_of(&cols), false).unwrap();
+    let d = |f| m.details.iter().find(|d| d.field == f).unwrap().kept[0].clone();
+    assert_eq!(d(Field::Date).source, Source::Own);
+    assert_eq!(d(Field::Place).value.as_deref(), Some("London"));
+    assert_eq!(d(Field::Camera).value.as_deref(), Some("Canon X"));
+}
+
+#[test]
+fn a_changed_tick_stops_naming_where_a_detail_comes_from() {
+    let mut g = scene();
+    g.pics[1].ticked = false; // the person kept B: the server's arrival was worked out without that
+    let m = Model::build(&g, false).unwrap();
+    let date = m.details.iter().find(|d| d.field == Field::Date).unwrap();
+    let a = date.kept.iter().find(|k| k.column == 0).unwrap();
+    assert_eq!((a.source.clone(), a.value.clone()), (Source::Unsure, None));
+}
+
+#[test]
+fn a_place_without_a_name_shows_its_coordinates() {
+    let mut cols = scene_cols();
+    cols[1].details = json!({"date": null, "place": {"lat": 51.501, "lon": -0.142, "name": null}, "camera": null});
+    let m = Model::build(&group_of(&cols), false).unwrap();
+    let place = m.details.iter().find(|d| d.field == Field::Place).unwrap();
+    assert_eq!(place.values[1].1.as_deref(), Some("51.5010, -0.1420"));
+}
+
+#[test]
+fn a_moment_column_never_gets_a_tick_or_lost_here() {
+    let mut g = scene();
+    g.pics[3].v3.as_mut().unwrap().moment = true;
+    let m = Model::build(&g, false).unwrap();
+    assert!(m.columns[3].moment && m.columns[3].lost_at.is_none());
+    assert_eq!(cell(&m, 2, 3).mark, Mark::Plain);
+    assert!(!cell(&m, 2, 3).better);
+}
+
+#[test]
+fn nothing_is_modelled_from_an_incomplete_answer() {
+    // 9 checks: no model at all.
+    let mut cols = scene_cols();
+    cols[2].cells = Json::Array(cols[2].cells.as_array().unwrap()[..9].to_vec());
+    assert!(Model::build(&group_of(&cols), false).is_none());
+    // A repeated check id: no model.
+    let mut cols = scene_cols();
+    let mut v = cols[0].cells.as_array().unwrap().clone();
+    v[9]["check"] = 1.into();
+    cols[0].cells = Json::Array(v);
+    assert!(Model::build(&group_of(&cols), false).is_none());
+    // An answer from before S11 (no cells in v3): no model.
+    let mut cols = scene_cols();
+    cols[0].cells = Json::Null;
+    assert!(Model::build(&group_of(&cols), false).is_none());
+}
+
+#[test]
+fn unknown_words_and_missing_parts_fail_closed() {
+    // An unknown `recorded` word is never "recorded"; an unknown outcome never ticks.
+    let mut cols = scene_cols();
+    cols[0].cells = {
+        let mut c = cols[0].cells.clone();
+        c[1]["outcome"] = "excellent".into();
+        c[4]["recorded"] = "maybe".into();
+        c
+    };
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    assert_eq!(cell(&m, 2, 0).mark, Mark::Plain);
+    assert_eq!(cell(&m, 5, 0).mark, Mark::Plain);
+    // No folders sent: no per-folder Keep/Bin and no per-file list.
+    let mut g = scene();
+    g.pics[0].v3.as_mut().unwrap().compare.folders = None;
+    let m = Model::build(&g, false).unwrap();
+    assert!(!m.folders_agree && m.files.is_none());
+    // A hard flag the row does not carry means the file stays.
+    let v = parse(&json!({"folders": [{"folder": "f", "files": 1, "bytes": 1, "hard": 0, "rows": [{"id": "x", "name": "n", "size": 1}]}]}));
+    assert!(v.folders.unwrap()[0].rows[0].hard);
+}
+
+#[test]
+fn parse_reads_the_servers_names_exactly() {
+    let c = scene_cols();
+    let p = parse(&photo(&c[1], &serde_json::from_str::<Json>(SCENE_A).unwrap()[0]["photos"][0])["v3"]);
+    assert_eq!((p.cells.len(), p.decided), (10, Some(5)));
+    assert_eq!(p.cells[4].out, Out::Lost);
+    assert_eq!(p.cells[3].rec, Rec::NotRecorded);
+    assert_eq!(p.folders.as_ref().map(Vec::len), Some(2));
+    assert_eq!(p.details.as_ref().and_then(|d| d.date.clone()).as_deref(), Some("2024-05-01 10:00:00"));
+    let a = parse(&photo(&c[0], &serde_json::from_str::<Json>(SCENE_A).unwrap()[0]["photos"][0])["v3"]);
+    assert_eq!(a.arriving, vec![("date".to_string(), "B".to_string())]);
+    assert_eq!(a.decided, None);
+}
