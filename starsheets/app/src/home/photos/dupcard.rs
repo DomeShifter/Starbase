@@ -726,10 +726,8 @@ impl PhotoMode {
                     post_get(ctx, store, &self.library_inbox, "api/photos/duplicates/keep", body, wrap);
                     return None;
                 }
-                // Card 319 S8: the old Look-alikes Keep body is gone (the server answers "Reload"); only an
-                // Exact-copies group without the v3 answer still sends the old body.
                 let etag = grp.preview.as_ref().map_or("", |p| p.etag.as_str());
-                if let (true, Some(body), Some(keep)) = (exact, grp.keep_body(etag), grp.best_id()) {
+                if let (Some(body), Some(keep)) = (grp.keep_body(etag), grp.best_id()) {
                     post_get(ctx, store, &self.library_inbox, "api/photos/duplicates/keep", body, move |v| Got::DupKept(keep, v));
                 }
             }
