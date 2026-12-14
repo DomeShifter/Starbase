@@ -112,27 +112,16 @@ fn person(p: &Json, me: &str) -> SharePerson {
     }
 }
 
-fn public_url(token: &str) -> String {
-    if token.is_empty() {
-        return String::new();
-    }
-    let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
-    format!("{origin}/api/public/{token}")
+fn origin() -> String {
+    web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default()
 }
 
 fn loaded(v: Json, me: &str, folder: bool) -> Reply {
-    let p = &v["public"];
     Reply::Loaded(Loaded {
         people: v["people"].as_array().into_iter().flatten().map(|x| person(x, me)).collect(),
         link: v["link"].as_str().and_then(Role::parse),
         you: Role::or_viewer(v["you"].as_str()),
-        public: (!folder).then(|| PublicLink {
-            on: p["on"].as_bool().unwrap_or(false),
-            expires: p["expires"].as_str().unwrap_or("").into(),
-            no_download: p["no_download"].as_bool().unwrap_or(false),
-            has_password: p["has_password"].as_bool().unwrap_or(false),
-            url: public_url(p["token"].as_str().unwrap_or("")),
-        }),
+        public: (!folder).then(|| PublicLink::from_reply(&v["public"], &origin())),
     })
 }
 
@@ -148,11 +137,7 @@ fn body(e: &ShareEvent, public: Option<PublicSave>) -> Option<Json> {
         b["link"] = json!(l);
     }
     if let Some(p) = public {
-        let mut o = json!({ "on": p.on, "expires": p.expires, "no_download": p.no_download });
-        if let Some(pw) = p.password {
-            o["password"] = json!(pw);
-        }
-        b["public"] = o;
+        b["public"] = p.to_json();
     }
     Some(b)
 }
@@ -287,14 +272,13 @@ impl Share {
         for (name, rect) in [
             ("share:dialog", o.dialog),
             ("share: search", o.search),
-            ("share: selected", o.selected_chip),
             ("share: general", o.general),
             ("share: link settings", o.link_settings),
             ("share: copy link", o.copy),
-            ("share: footer note", o.note),
+            ("share: shared note", o.note),
             ("share: cancel", o.buttons.first().copied().filter(|_| o.buttons.len() == 2)),
             ("share: close", o.buttons.first().copied().filter(|_| !d.loaded)),
-            ("share: done", o.buttons.get(1).copied().filter(|_| d.loaded)),
+            ("share: save", o.buttons.get(1).copied().filter(|_| d.loaded)),
             ("share: keep editing", o.discard.first().copied()),
             ("share: discard", o.discard.get(1).copied()),
             ("public:on", x.public_switch),
@@ -309,7 +293,7 @@ impl Share {
             }
         }
         for (u, tick, menu) in &o.rows {
-            house::target(ctx, &format!("share: tick {u}"), *tick);
+            house::target(ctx, &format!("share: add {u}"), *tick);
             house::target(ctx, &format!("share: role {u}"), *menu);
         }
         for (u, w, r) in &o.options {

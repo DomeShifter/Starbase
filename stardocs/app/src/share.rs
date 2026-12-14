@@ -191,10 +191,10 @@ impl Share {
         let o = &self.out;
         json!({
             "loaded": d.loaded, "busy": d.busy, "error": d.error, "discard": d.discard,
-            "search": d.search, "selectedOnly": d.selected_only, "selected": d.selected(),
+            "search": d.search, "addAs": starbase_design::ui::share_dialog::role_word(Some(d.add_as)), "status": o.status_text, "chips": o.chips.iter().map(|(u, x)| json!({"user": u, "rect": r(x)})).collect::<Vec<_>>(),
             "fileId": self.id, "you": self.me, "note": o.note.map(|x| r(&x)), "copy": o.copy.map(|x| r(&x)),
-            "countLine": d.count_line(), "summary": d.summary(), "general": starbase_design::ui::share_dialog::link_word(d.link),
-            "rows": o.rows.iter().map(|(u, t, m)| json!({"user": u, "ticked": d.ticked(u), "role": starbase_design::ui::share_dialog::role_word(d.shown_role(u)), "tick": r(t), "menu": r(m)})).collect::<Vec<_>>(),
+            "accessLine": d.access_line(), "summary": d.summary(), "general": starbase_design::ui::share_dialog::link_word(d.link),
+            "rows": o.rows.iter().map(|(u, t, m)| json!({"user": u, "hasAccess": d.ticked(u), "role": starbase_design::ui::share_dialog::role_word(d.shown_role(u)), "action": r(t), "menu": r(m)})).collect::<Vec<_>>(),
             "options": o.options.iter().map(|(u, w, x)| json!({"user": u, "word": w, "rect": r(x)})).collect::<Vec<_>>(),
             "generalOptions": o.general_options.iter().map(|(w, x)| json!({"word": w, "rect": r(x)})).collect::<Vec<_>>(),
         })
@@ -218,14 +218,13 @@ impl Share {
         for (name, rect) in [
             ("share: dialog", o.dialog),
             ("share: search", o.search),
-            ("share: selected", o.selected_chip),
             ("share: general", o.general),
             ("share: link settings", o.link_settings),
             ("share: copy link", o.copy),
-            ("share: footer note", o.note),
+            ("share: shared note", o.note),
             ("share: cancel", o.buttons.first().copied().filter(|_| o.buttons.len() == 2)),
             ("share: close", o.buttons.first().copied().filter(|_| !d.loaded)),
-            ("share: done", o.buttons.get(1).copied().filter(|_| d.loaded)),
+            ("share: save", o.buttons.get(1).copied().filter(|_| d.loaded)),
             ("share: keep editing", o.discard.first().copied()),
             ("share: discard", o.discard.get(1).copied()),
         ] {
@@ -234,7 +233,7 @@ impl Share {
             }
         }
         for (u, tick, menu) in &o.rows {
-            crate::shell::target(ctx, &format!("share: tick {u}"), *tick);
+            crate::shell::target(ctx, &format!("share: add {u}"), *tick);
             crate::shell::target(ctx, &format!("share: role {u}"), *menu);
         }
         let mut retry = false;
