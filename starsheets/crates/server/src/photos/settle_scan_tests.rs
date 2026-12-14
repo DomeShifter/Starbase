@@ -8,6 +8,7 @@
 use super::counts_gen_tests::library;
 use super::testkit::{busy, settle_async};
 use super::*;
+use crate::Shared;
 
 fn new_picture(app: &Shared, p: &str, w: u32) {
     let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());

@@ -580,6 +580,7 @@ fn clone_for_test(p: &Photos) -> Photos {
         last_scan: Mutex::new(None),
         sure: Mutex::default(),
         scanning: AtomicBool::new(false),
+        scans_running: AtomicUsize::new(0),
         scans_finished: AtomicU64::new(1),
         mount_ids_at: AtomicU64::new(0),
         made: AtomicU64::new(0),
