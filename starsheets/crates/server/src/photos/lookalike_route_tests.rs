@@ -1229,10 +1229,12 @@ async fn s11_compare_cells_are_against_the_columns_own_version_best() {
     let size = |n: &str| p[n]["size"].as_u64().unwrap();
     let gap = size("d.jpg").abs_diff(size("c.jpg")) * 1000 / size("c.jpg");
     assert_eq!(cell("d.jpg", 9)["value"]["gap_pct_x10"], json!(gap), "{g}");
-    // Review r1031 L4: per-cell outcomes after the deciding check: D's smaller file is "worse"
-    // than C's (bigger wins).
-    assert!(size("d.jpg") < size("c.jpg"), "setup: {g}");
-    assert_eq!(cell("d.jpg", 9)["outcome"], json!("worse"), "{g}");
+    // Review r1031 L4: per-cell outcomes after the deciding check: the bigger file wins the Size
+    // cell. JPEG bytes need not follow pixels, so the expected side follows the real sizes; the
+    // setup needs a gap past the 2% "same" band so a better/worse swap is caught.
+    let (sd, sc) = (size("d.jpg") as u128, size("c.jpg") as u128);
+    assert!(sd.max(sc) * 100 >= sd.min(sc) * 102, "setup: sizes {sd} vs {sc} within 2%: {g}");
+    assert_eq!(cell("d.jpg", 9)["outcome"], json!(if sd < sc { "worse" } else { "better" }), "sizes {sd} vs {sc}: {g}");
     // A check this file does not record: "none" (the app's "Not recorded in this file").
     assert_eq!((cell("d.jpg", 6)["recorded"].clone(), cell("d.jpg", 6)["value"].clone()), (json!("none"), json!(null)), "{g}");
     // The old fields stay against the GROUP's best (A): D's old deciding value is A's.
