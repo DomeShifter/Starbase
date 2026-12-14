@@ -541,7 +541,7 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View) {
         });
     }
     ui.horizontal(|ui| {
-        let sw = starbase_design::ui::toggle_switch_width(ui, "Show all 10 checks");
+        let sw = starbase_design::ui::section_head::toggle_switch_width(ui, "Show all 10 checks");
         let intro = if view.show_all {
             "Each version keeps its own best copy. \u{201c}\u{2713} best\u{201d} marks the best value inside that version; the outlined cell is where a Bin column lost to its version\u{2019}s best copy. Showing all 10 checks."
         } else {
