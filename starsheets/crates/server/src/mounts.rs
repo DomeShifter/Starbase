@@ -1150,8 +1150,8 @@ pub(crate) fn table_stamp(store: &Store) -> u64 {
     // Tests: held whole, the machine's mount table too, which other jobs on the box move at any
     // moment (see `hold_files_stamp`).
     #[cfg(test)]
-    if let Some(s) = HELD_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&store.root) {
-        return *s;
+    if let Some(held) = HELD_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&store.root).copied() {
+        return held;
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     fs::read("/proc/self/mountinfo").unwrap_or_default().hash(&mut h);
