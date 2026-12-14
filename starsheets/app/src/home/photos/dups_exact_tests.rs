@@ -190,7 +190,9 @@ fn kittest_v3_exact_wrap_every_column_is_inside_the_screen() {
 /// right edge. Long folder names make every row as wide as it can be; nine copies fill the tile rows.
 #[test]
 fn kittest_v3_exact_wrap_the_card_and_its_title_and_action_rows_stay_inside_a_tiny_screen() {
-    let long: Vec<String> = (0..9).map(|i| format!("Pictures/Holidays/2019/Very long folder name number {i}")).collect();
+    // One folder name has no space to break at, so it would push the card wider than the screen.
+    let long: Vec<String> =
+        (0..9).map(|i| if i == 4 { "x".repeat(300) } else { format!("Pictures/Holidays/2019/Very long folder name number {i}") }).collect();
     let r = page_at(0, &long.iter().map(String::as_str).collect::<Vec<_>>(), |_, _| {});
     for w in [420.0, 320.0] {
         let mut h = page(&r);
