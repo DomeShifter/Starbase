@@ -1133,8 +1133,13 @@ async fn an_unstamped_keep_bins_nothing_unless_exact() {
     assert_eq!(k.json["reload"], true, "{}", k.json);
     assert_eq!(k.json["error"], super::lookalike_keep::RELOAD, "{}", k.json);
     assert!(app.store.full(&format!("un/Ls/{bin}")).exists(), "an unstamped Keep binned a look-alike");
-    // The same Keep with the page's stamp still bins the copy saved again.
-    let body = v3(json!({"keep": id(keep), "others": [id(bin)], "lookalike": stamp_of(&g0)}));
+    // The old body WITH the page's stamp is refused the same way (card 319 S8) ...
+    let old = json!({"keep": id(keep), "others": [id(bin)], "lookalike": stamp_of(&g0)});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("un"), &[], &old.to_string()).await;
+    assert_eq!((k.status, k.json["error"].clone()), (409, json!(super::lookalike_keep::RELOAD)), "{}", k.json);
+    assert!(app.store.full(&format!("un/Ls/{bin}")).exists(), "a stamped old-body Keep binned a look-alike");
+    // ... while the v3 body for the same group bins the copy saved again.
+    let body = v3(old);
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("un"), &[], &body.to_string()).await;
     assert_eq!(k.status, 200, "{}", k.json);
     assert!(!app.store.full(&format!("un/Ls/{bin}")).exists(), "the stamped Keep binned nothing: {}", k.json);
