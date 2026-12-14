@@ -93,7 +93,7 @@ fn kittest_a_bin_column_says_where_it_lost_and_unrecorded_values_say_so() {
     assert!(h.query_by_label("lost at check 2").is_some(), "D's heading");
     assert_eq!(h.query_all_by_label("lost here").count(), 2, "one outlined cell per Bin column");
     assert!(h.query_all_by_label("Not recorded in this file").count() >= 1);
-    assert!(h.query_all_by_label("\u{2713} best").count() >= 4, "ticks on the best values");
+    assert!(h.query_all_by_label("best").count() >= 4, "ticks on the best values");
     assert!(h.query_all_by_label("Best copy").count() >= 1 && h.query_all_by_label("Best of version 3").count() >= 1, "both version bests");
 }
 

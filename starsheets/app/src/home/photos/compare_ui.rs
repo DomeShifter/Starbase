@@ -384,7 +384,11 @@ fn draw_column(ui: &mut Ui, g: &LGroup, m: &Model, ci: usize, band: &str, x: f32
         }
         if cell.mark == Mark::Best && cell.rec == Rec::Recorded {
             let mut t = child(ui, r.shrink2(vec2(8.0, 5.0)), Layout::right_to_left(Align::Min));
-            label(&mut t, "\u{2713} best", house::NOTE, house::GREEN);
+            // A tick icon (the app's fonts have no check mark glyph) and the word "best".
+            label(&mut t, "best", house::NOTE, house::GREEN);
+            if let Some(img) = crate::icons::icon_in("check", house::GREEN) {
+                t.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
+            }
         }
         let (main, sub) = cell_words(row.check, cell, files);
         let mut v = child(ui, Rect::from_min_max(r.min + vec2(10.0, 8.0), r.max - vec2(58.0, 4.0)), Layout::top_down(Align::Min));
@@ -545,9 +549,9 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View) {
     ui.horizontal(|ui| {
         let sw = starbase_design::ui::section_head::toggle_switch_width(ui, "Show all 10 checks");
         let intro = if view.show_all {
-            "Each version keeps its own best copy. \u{201c}\u{2713} best\u{201d} marks the best value inside that version; the outlined cell is where a Bin column lost to its version\u{2019}s best copy. Showing all 10 checks."
+            "Each version keeps its own best copy. A tick and \u{201c}best\u{201d} mark the best value inside that version; the outlined cell is where a Bin column lost to its version\u{2019}s best copy. Showing all 10 checks."
         } else {
-            "Each version keeps its own best copy. \u{201c}\u{2713} best\u{201d} marks the best value inside that version; the outlined cell is where a Bin column lost to its version\u{2019}s best copy. Showing only the checks where the copies differ."
+            "Each version keeps its own best copy. A tick and \u{201c}best\u{201d} mark the best value inside that version; the outlined cell is where a Bin column lost to its version\u{2019}s best copy. Showing only the checks where the copies differ."
         };
         ui.allocate_ui(vec2(ui.available_width() - sw - house::L, 0.0), |ui| label(ui, intro, house::NOTE, look.dim));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -807,7 +811,7 @@ fn files_section(ui: &mut Ui, g: &LGroup, m: &Model, view: &mut View) {
             });
             for f in m.folders.iter().take(show) {
                 let open = view.open.contains(&f.folder);
-                let arrow = if m.files.is_some() { if open { "\u{25be} " } else { "\u{25b8} " } } else { "" };
+                let arrow = if m.files.is_some() { if open { "\u{2212} " } else { "+ " } } else { "" };
                 let r = row(ui, &format!("{arrow}{}", f.folder), f.files, agree.then_some((f.keep, f.bin)), false);
                 house::target(&ctx, &format!("look:cmp:folder:{}", f.folder), r.rect);
                 if r.clicked() && m.files.is_some() {
