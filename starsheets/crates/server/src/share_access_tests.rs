@@ -1,8 +1,8 @@
 //! Card 355 S1: who gets what from the sharing routes, one test per role, through the real
 //! router. The public link's address (its token), expiry, password state and View-only flag go
-//! to the owner only (the only person the Share window ever shows them to; co-editors see
-//! "Public link: on"). A removed person and a turned-off link stop at once; a folder has no
-//! public link.
+//! to the people who may share the item (owner and Can change, `share_rule::may_share`);
+//! viewers, commenters and strangers never get them. A removed person and a turned-off link
+//! stop at once; a folder has no public link.
 
 use serde_json::{Value, json};
 
@@ -93,21 +93,27 @@ fn usernames(v: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn public_link_details_go_to_the_owner_only() {
+async fn public_link_details_go_to_people_who_may_share() {
     let c = cast().await;
     c.public_on().await;
-    // Owner: everything (positive control: the same read sees the details when they are sent).
+    let full = |who: &str, r: &Got| {
+        assert_eq!(r.status, 200, "{who}: {}", r.json);
+        let p = &r.json["public"];
+        assert_eq!(
+            (p["on"].as_bool(), p["expires"].as_str(), p["no_download"].as_bool(), p["has_password"].as_bool()),
+            (Some(true), Some("2999-01-01"), Some(true), Some(true)),
+            "{who}: {p}"
+        );
+        assert!(p["token"].as_str().is_some_and(|t| t.len() >= 16), "{who}: {p}");
+    };
+    // Owner and Can change (a sharer: `share_rule::may_share`): everything, on read and on save.
     let o = c.get(&c.ann, &c.file_sharing()).await;
-    assert_eq!(o.status, 200, "{}", o.json);
-    let p = &o.json["public"];
-    assert_eq!(
-        (p["on"].as_bool(), p["expires"].as_str(), p["no_download"].as_bool(), p["has_password"].as_bool()),
-        (Some(true), Some("2999-01-01"), Some(true), Some(true)),
-        "{p}"
-    );
-    assert!(p["token"].as_str().is_some_and(|t| !t.is_empty()), "{p}");
-    // Can change (a sharer), Can comment, Can view: on/off only, nothing else.
-    for (who, name, role) in [(&c.bob, "bob", "edit"), (&c.cat, "cat", "comment"), (&c.dan, "dan", "view")] {
+    full("ann (owner)", &o);
+    full("bob (Can change)", &c.get(&c.bob, &c.file_sharing()).await);
+    full("bob's save reply", &c.post(&c.bob, &c.file_sharing(), json!({"people": {"eve": "view"}})).await);
+    assert_eq!(c.post(&c.bob, &c.file_sharing(), json!({"people": {"eve": "remove"}})).await.status, 200);
+    // Can comment, Can view: on/off only, nothing else.
+    for (who, name, role) in [(&c.cat, "cat", "comment"), (&c.dan, "dan", "view")] {
         let r = c.get(who, &c.file_sharing()).await;
         assert_eq!(r.status, 200, "{name}: {}", r.json);
         assert_eq!(r.json["you"].as_str(), Some(role), "{name}: {}", r.json);
@@ -116,10 +122,14 @@ async fn public_link_details_go_to_the_owner_only() {
         // Sheets @mentions read `people`): same people as the owner sees.
         assert_eq!(usernames(&r.json), usernames(&o.json), "{name}");
     }
-    // A sharer's save reply (sharing::saved) is cut the same way.
-    let r = c.post(&c.bob, &c.file_sharing(), json!({"people": {"eve": "view"}})).await;
-    assert_eq!(r.status, 200, "{}", r.json);
-    assert_eq!(r.json["public"], json!({"on": true}), "bob's save reply: {}", r.json);
+    // Stranger: refused, no public part at all.
+    let r = c.get(&c.eve, &c.file_sharing()).await;
+    assert!(matches!(r.status, 403 | 404) && r.json.get("public").is_none(), "eve: {} {}", r.status, r.json);
+    // Bob turned down to Can view (file and folder): his very next read is cut.
+    for uri in [c.file_sharing(), c.folder_sharing()] {
+        assert_eq!(c.post(&c.ann, &uri, json!({"people": {"bob": "view"}})).await.status, 200);
+    }
+    assert_eq!(c.get(&c.bob, &c.file_sharing()).await.json["public"], json!({"on": true}), "bob after Can view");
     // Link off: everyone, owner included, reads on:false.
     assert_eq!(c.post(&c.ann, &c.file_sharing(), json!({"public": {"on": false}})).await.status, 200);
     for who in [&c.ann, &c.bob, &c.dan] {
@@ -128,15 +138,17 @@ async fn public_link_details_go_to_the_owner_only() {
 }
 
 #[tokio::test]
-async fn no_public_token_reaches_anyone_but_the_owner() {
+async fn no_public_token_reaches_a_viewer_commenter_or_stranger() {
     let c = cast().await;
     let token = c.public_on().await;
-    // Positive control: the owner's reply carries it, so the byte search below can see it.
-    let o = c.get(&c.ann, &c.file_sharing()).await;
-    assert!(String::from_utf8_lossy(&o.bytes).contains(&token), "control: {}", o.json);
+    // Positive control: the owner's and the sharer's replies carry it, so the byte search sees it.
+    for who in [&c.ann, &c.bob] {
+        let o = c.get(who, &c.file_sharing()).await;
+        assert!(String::from_utf8_lossy(&o.bytes).contains(&token), "control: {}", o.json);
+    }
     let mut seen = Vec::new();
-    for (name, who) in [("bob", &c.bob), ("cat", &c.cat), ("dan", &c.dan), ("eve", &c.eve)] {
-        let mut replies = vec![
+    for (name, who) in [("cat", &c.cat), ("dan", &c.dan), ("eve", &c.eve)] {
+        let replies = vec![
             c.get(who, &c.file_sharing()).await,
             c.get(who, &c.folder_sharing()).await,
             c.get(who, &format!("/api/files/{}/place", c.file)).await,
@@ -144,12 +156,8 @@ async fn no_public_token_reaches_anyone_but_the_owner() {
             c.get(who, &format!("/api/files?folder={}", enc("ann/Team"))).await,
             c.post(who, &c.file_sharing(), json!({"people": {}})).await,
             c.post(who, &c.folder_sharing(), json!({"people": {}})).await,
+            c.post(who, &c.file_sharing(), json!({"people": {"eve": "view"}})).await,
         ];
-        if name == "bob" {
-            // A sharer's real save, and Undo of it.
-            replies.push(c.post(who, &c.file_sharing(), json!({"people": {"eve": "view"}})).await);
-            replies.push(c.post(who, &c.file_sharing(), json!({"people": {"eve": "remove"}})).await);
-        }
         for r in replies {
             let mut all = String::from_utf8_lossy(&r.bytes).to_string();
             for (k, v) in &r.headers {
@@ -160,7 +168,7 @@ async fn no_public_token_reaches_anyone_but_the_owner() {
         }
     }
     // The sweep reached real answers (not only refusals).
-    assert!(seen.iter().filter(|s| **s == 200).count() >= 12, "{seen:?}");
+    assert!(seen.iter().filter(|s| **s == 200).count() >= 6, "{seen:?}");
 }
 
 #[tokio::test]
