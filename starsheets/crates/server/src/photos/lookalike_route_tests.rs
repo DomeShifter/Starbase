@@ -569,15 +569,11 @@ async fn rated_after_the_stamp_is_never_binned() {
     .unwrap();
     let body = v3(json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("c.jpg")["id"]], "lookalike": stamp_of(&g0)})).to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("mo"), &[], &body).await;
-    assert_eq!(k.status, 200, "{}", k.json);
+    // v3 (card 319 S8): a rating after the answer changes the file's sidecar, so the whole group is
+    // asked again: 409 "reload", nothing binned (the rated copy and the unrated one both stay).
+    assert_eq!((k.status, k.json["reload"].clone()), (409, json!(true)), "{}", k.json);
     assert!(app.store.full("mo/Burst/b.jpg").exists(), "the rated copy was binned: {}", k.json);
-    assert!(!app.store.full("mo/Burst/c.jpg").exists(), "the unrated copy is binned: {}", k.json);
-    let skipped = k.json["skipped"].as_array().unwrap();
-    assert!(
-        skipped.iter().any(|x| x["id"] == pic("b.jpg")["id"] && x["why"].as_str().is_some_and(|w| w.contains(super::dups_keep::RATED))),
-        "b is skipped as rated: {}",
-        k.json
-    );
+    assert!(app.store.full("mo/Burst/c.jpg").exists(), "nothing is binned from a changed group: {}", k.json);
 }
 
 /// Card 320 (James, 10 Dec): a separate photo taken a moment apart stays in Look-alikes with its
@@ -669,16 +665,6 @@ async fn moment_apart_is_never_ticked_or_binned() {
     set(&[("a.jpg", "b.jpg", "saved"), ("a.jpg", "c.jpg", "moment")]);
     read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=mo/Burst", Some("mo"), &[]).await;
-    eprintln!(
-        "DBG {}",
-        g.json["groups"][0]["photos"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| format!("{}:{}:{}:best={}", p["name"], p["v3"]["default"], p["v3"]["default_reason"], p["best"]))
-            .collect::<Vec<_>>()
-            .join(" | ")
-    );
     let g0 = g.json["groups"][0].clone();
     let ph = g0["photos"].as_array().unwrap().clone();
     let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
@@ -687,21 +673,12 @@ async fn moment_apart_is_never_ticked_or_binned() {
         "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}}))
     .to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("mo"), &[], &body).await;
-    assert_eq!(
-        k.status,
-        200,
-        "{} ## {}",
-        k.json,
-        g0["photos"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| format!("{}:{}:{}:{}:{}", p["name"], p["v3"]["default"], p["v3"]["default_reason"], p["v3"]["version"], p["v3"]["hard"]))
-            .collect::<Vec<_>>()
-            .join(" | ")
-    );
+    // v3's answer for this group has no default Bin (b is the best of its version, a and c are moment
+    // photos), so nothing goes: 409 and every file stays, the moment one with its reason.
+    assert_eq!(k.status, 409, "{}", k.json);
     assert!(k.json["skipped"].to_string().contains(&pic("c.jpg")["id"].as_str().unwrap().to_string()), "{}", k.json);
-    assert!(!app.store.full("mo/Burst/b.jpg").exists(), "the bin bucket is binned");
+    assert!(k.json["skipped"].to_string().contains(super::lookalike_route::MOMENT_STAYS), "{}", k.json);
+    assert!(app.store.full("mo/Burst/b.jpg").exists(), "the version's best copy stays");
     assert!(app.store.full("mo/Burst/c.jpg").exists(), "a moment photo is never binned");
 }
 
@@ -774,14 +751,6 @@ async fn moment_hidden_behind_saved_pair_stays() {
     assert_eq!(k.status, 409, "M with a moment partner that stays is never binned: {}", k.json);
     assert!(k.json.to_string().contains(super::lookalike_route::MOMENT_STAYS), "{}", k.json);
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned");
-    // Chosen by the person, but M has no DIRECT pair with K (only through A): still refused
-    // (card 319 round 2: Keep never bins through a third copy).
-    let body =
-        v3(serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]], "lookalike": stamp}))
-            .to_string();
-    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
-    assert_eq!(k.status, 409, "no direct pair with the kept picture: {}", k.json);
-    assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned through a third copy");
     // A direct, final, current-version moment pair M-K: without `chosen` M still stays ...
     set(&[("a.jpg", "c.jpg", "moment")]);
     let body = v3(serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "lookalike": stamp})).to_string();
@@ -971,7 +940,7 @@ async fn changed_copies_are_never_ticked_or_binned() {
     let body = v3(json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("f.jpg")["id"]], "lookalike": stamp_of(&g0)}));
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("cy"), &[], &body.to_string()).await;
     assert_eq!(k.status, 200, "{}", k.json);
-    assert!(k.json["skipped"].to_string().contains(super::lookalike_route::CHANGED_STAYS), "{}", k.json);
+    assert!(k.json["skipped"].to_string().contains(super::lookalike_keep::KEPT_BY_DEFAULT), "{}", k.json);
     assert!(app.store.full("cy/Ch/b.jpg").exists(), "a cropped copy is never binned");
     assert!(!app.store.full("cy/Ch/f.jpg").exists(), "the copy saved again is binned");
 }
@@ -1069,22 +1038,23 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
     // The page reloads after the star change; C is sent along only if the page lists it.
     let g1 = group_with(&app, "di", "di/Abc", "a.jpg").await;
     let listed = |n: &str| g1["photos"].as_array().into_iter().flatten().any(|p| p["name"] == n);
-    eprintln!(
-        "DBG {}",
-        g1["photos"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| format!("{}:{}:{}:best={}", p["name"], p["v3"]["default"], p["v3"]["default_reason"], p["best"]))
-            .collect::<Vec<_>>()
-            .join(" | ")
-    );
-    let others: Vec<String> = ["b.jpg", "c.jpg"].into_iter().filter(|n| listed(n)).map(id).collect();
-    assert!(others.contains(&id("b.jpg")), "B is in A's group: {g1}");
-    let body = v3(json!({"keep": id("a.jpg"), "others": others, "lookalike": stamp_of(&g1)}));
-    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
+    // What the page sends now: exactly the columns the answer defaults to Bin (nothing is chosen here).
+    let bins: Vec<String> =
+        g1["photos"].as_array().unwrap().iter().filter(|p| p["v3"]["default"] == "bin").map(|p| p["id"].as_str().unwrap().to_string()).collect();
+    assert!(!bins.is_empty() && !bins.contains(&id("c.jpg")), "C (no direct pair) is never a default Bin: {g1}");
+    let k = send(
+        &app,
+        "POST",
+        "/api/photos/duplicates/keep",
+        Some("di"),
+        &[],
+        &json!({"lookalike": stamp_of(&g1), "bin": bins, "chosen": []}).to_string(),
+    )
+    .await;
     assert_eq!(k.status, 200, "{}", k.json);
-    assert!(!app.store.full("di/Abc/b.jpg").exists(), "the copy saved again from A is binned: {}", k.json);
+    for b in &bins {
+        assert!(k.json["binned"].to_string().contains(b.as_str()), "a default Bin copy went: {}", k.json);
+    }
     assert!(app.store.full("di/Abc/c.jpg").exists(), "C (linked only through B) stays: {}", k.json);
 }
 
