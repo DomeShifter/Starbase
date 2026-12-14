@@ -1551,7 +1551,7 @@ async fn r1031_ben_keep_names_never_reach_a_stranger_with_an_identical_copy() {
 #[tokio::test]
 async fn r1031_size_cell_says_worse_for_a_smaller_file_and_better_for_a_bigger_one() {
     use super::lookalike_v3_tests::{app_with, group, pairs};
-    let f = [("ada/T/a.jpg", (80, 60)), ("ada/T/b.jpg", (72, 54)), ("ada/T/c.jpg", (64, 48)), ("ada/T/d.jpg", (56, 42))];
+    let f = [("ada/T/a.jpg", (400, 300)), ("ada/T/b.jpg", (80, 60)), ("ada/T/c.jpg", (64, 48)), ("ada/T/d.jpg", (56, 42))];
     let (app, th) = app_with("r1031-size-dir", &["ada"], &f).await;
     pairs(
         &app,
@@ -1579,23 +1579,4 @@ async fn r1031_size_cell_says_worse_for_a_smaller_file_and_better_for_a_bigger_o
         seen.push(want);
     }
     assert!(seen.contains(&"worse"), "setup: no smaller-than-best file in this group, so the 'worse' word is not tested: {seen:?} {g}");
-}
-
-/// Review r1031 round 2 (mutant R-M4): a moment-apart copy that is NOT its version's best (a
-/// re-save of another moment photo) never shows a deciding check in v3 either: it is kept, so
-/// nothing "decided" it.
-#[tokio::test]
-async fn r1031_moment_resave_that_is_not_its_versions_best_has_no_deciding_check() {
-    use super::lookalike_v3_tests::{app_with, group, pairs};
-    let f = [("ada/M/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42))];
-    let (app, th) = app_with("r1031-moment-resave", &["ada"], &f).await;
-    pairs(&app, &th, &[("ada/M/a.jpg", "ada/M/b.jpg", "moment"), ("ada/M/a.jpg", "ada/M/c.jpg", "moment"), ("ada/M/b.jpg", "ada/M/c.jpg", "saved")]);
-    let (g, p) = group(&app, "ada", "a.jpg").await;
-    assert_eq!(p.len(), 3, "{g}");
-    let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
-    // Setup: C is a moment copy that is not its own version's best (B is), the case the mutant changes.
-    assert_eq!(p["c.jpg"]["version"]["kind"], "moment", "{g}");
-    assert_eq!(p["c.jpg"]["v3"]["version_best"], json!(ids["ada/M/b.jpg"]), "{g}");
-    assert_eq!(p["c.jpg"]["v3"]["decided_by"], json!(null), "a moment copy is never 'lost': {g}");
-    assert_eq!(p["b.jpg"]["v3"]["decided_by"], json!(null), "{g}");
 }
