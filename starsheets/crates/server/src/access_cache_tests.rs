@@ -336,3 +336,48 @@ async fn a_stamp_refresh_after_uploads_rebuilds_no_view() {
     assert_eq!(built, 0, "a stamp refresh with no access change built {built} new views; moved since the last round: {moved:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Diagnostic: the gate test's steps, then requests for 5 s: any view built, and where every
+/// `access_gen` move after the warm request came from.
+#[tokio::test]
+async fn diag_gate_builds_over_five_seconds() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    for i in 0..300 {
+        upload(&app, &ip, &boss, &format!("Pic {i}.txt")).await;
+    }
+    let file = upload(&app, &ip, &ann, "Mine.txt").await;
+    let root = app.store.root.clone();
+    let url = format!("/api/files/{file}/sharing");
+    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
+    let before = builds_at(&root);
+    let bumps0 = super::BUMPS.lock().unwrap().get(&root).map_or(0, Vec::len);
+    let gen0 = super::access_gen(&root);
+    let t0 = Instant::now();
+    let mut log = Vec::new();
+    let mut last = before;
+    while t0.elapsed() < Duration::from_secs(5) {
+        ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "sharing");
+        let b = builds_at(&root);
+        if b != last {
+            log.push(format!("build at {:?} gen {}", t0.elapsed(), super::access_gen(&root)));
+            last = b;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let bumps: Vec<String> = super::BUMPS
+        .lock()
+        .unwrap()
+        .get(&root)
+        .map(|v| {
+            v[bumps0..]
+                .iter()
+                .map(|b| {
+                    b.lines().filter(|l| l.contains("starsheets_server::") && !l.contains("bump_access_gen")).take(6).collect::<Vec<_>>().join(" | ")
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(builds_at(&root) - before, 0, "gen {gen0}->{}: builds {log:?}; bumps after warm: {bumps:#?}", super::access_gen(&root));
+    let _ = std::fs::remove_dir_all(&root);
+}
