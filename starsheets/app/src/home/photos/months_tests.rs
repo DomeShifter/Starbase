@@ -18,6 +18,9 @@ struct Lib {
     urls: RefCell<Vec<String>>,
     hold: Cell<bool>,
     held: RefCell<Vec<(Done, Vec<u8>)>>,
+    /// The side menu's counts answers kept back (`api/photos?counts=1`), to deliver them out of order.
+    hold_counts: Cell<bool>,
+    held_counts: RefCell<Vec<(Done, Vec<u8>)>>,
     /// Card 312 P3.3: every preview asked for (picture id, size), in order; answered with a small PNG
     /// unless `hold_thumbs`, when the answer never comes.
     thumbs: RefCell<Vec<(String, u32)>>,
@@ -117,6 +120,10 @@ impl Store for Lib {
         } else {
             serde_json::json!({"folders": {"ada": all.len()}, "favourites": 0, "total": all.len(), "gen": g, "waiting": 0, "shared_folders": {}})
         };
+        if self.hold_counts.get() && url.starts_with("api/photos?counts=1") {
+            self.held_counts.borrow_mut().push((done, serde_json::to_vec(&body).unwrap()));
+            return;
+        }
         if self.hold.get() && (url.contains("&month=") || url.contains("&ids=1")) {
             self.held.borrow_mut().push((done, serde_json::to_vec(&body).unwrap()));
             return;
@@ -844,4 +851,34 @@ fn kittest_months_clearing_the_selection_cancels_select_all() {
     let req = r.pm.list_request;
     r.pm.take_select_ids(req, q, Some(serde_json::json!({"ids": ["p2022-1"]})));
     assert_eq!(r.pm.alb.selected.len(), 0, "a reply nobody is waiting for selects nothing");
+}
+
+/// Card 312 counts follow-up: two counts requests are on their way (the newer asked after another change); the
+/// OLDER answer arrives last. The side menu keeps the newer numbers: a late stale reply is dropped.
+#[test]
+fn kittest_late_stale_counts_reply_is_dropped() {
+    let mut r = Rig::new();
+    r.frames(8);
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    let folder = r.pm.folder.clone().unwrap_or_default();
+    r.lib.hold_counts.set(true);
+    r.pm.list(&ctx, &store, &folder);
+    r.frames(3);
+    r.lib.pics.borrow_mut().push(("p20231202".to_string(), "2023-12-02T10:00:00".to_string()));
+    r.lib.stamp.set(3);
+    r.pm.list(&ctx, &store, &folder);
+    r.frames(3);
+    r.lib.hold_counts.set(false);
+    let mut held: Vec<_> = r.lib.held_counts.borrow_mut().drain(..).collect();
+    assert!(held.len() >= 2, "two counts requests on their way: {}", held.len());
+    let n_of = |b: &[u8]| serde_json::from_slice::<Json>(b).unwrap()["folders"]["ada"].as_u64().unwrap();
+    let (old, new) = (n_of(&held[0].1), n_of(&held.last().unwrap().1));
+    assert!(new > old, "the newer answer holds one more picture ({old} then {new})");
+    // The newer first, then the older (late).
+    held.reverse();
+    for (d, b) in held {
+        d(Ok((200, b)));
+    }
+    r.frames(4);
+    assert_eq!(r.pm.counts.as_ref().and_then(|c| c.get("ada")).copied(), Some(new), "the late stale reply did not overwrite the newer numbers");
 }
