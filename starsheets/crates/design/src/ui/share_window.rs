@@ -8,7 +8,7 @@ use crate::current::size;
 use egui::{Align, Layout, Sense, Ui};
 
 /// Window height taken by what does not scroll (title, status line, search, bottom bar, margins).
-const CHROME: f32 = 270.0;
+const CHROME: f32 = 360.0;
 /// Width of Copy link (needs sign-in) and of Cancel + Save, for sharing out the bottom bar.
 const COPY_W: f32 = 215.0;
 const BUTTONS_W: f32 = 170.0;
@@ -28,7 +28,7 @@ impl ShareDialog {
         let screen = ctx.content_rect();
         let width = (screen.width() - 2.0 * space::XL - 48.0).clamp(280.0, 472.0);
         let top = (screen.height() * 0.05).clamp(space::XL, 40.0);
-        let fold = screen.height() < FOLD_BELOW;
+        let fold = screen.height() < FOLD_BELOW && self.kind != Kind::Album;
         // A menu that is open takes the first Escape by itself.
         let menu_was_open = egui::Popup::is_any_open(ctx);
         let frame = Frame::new()

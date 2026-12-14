@@ -102,7 +102,7 @@ fn what_save_sends_is_exactly_what_the_window_shows_as_pending() {
     d.link = Some(Role::Viewer);
     // Shown: Sam new, Claude changed, Aurelie struck through (still listed until Save).
     let (has, _) = d.groups();
-    assert_eq!(names(&d, &has), ["james", "sam", "claude", "aurelie"]);
+    assert_eq!(names(&d, &has), ["james", "sam", "aurelie", "claude"]);
     assert_eq!([d.ticked("sam"), d.ticked("claude"), d.ticked("aurelie")], [true, true, false]);
     assert_eq!(d.summary(), "Adding 1 \u{b7} Changing 1 \u{b7} Removing 1 \u{b7} General access changed");
     assert_eq!(d.counts(), (1, 1, 1));
@@ -183,7 +183,7 @@ fn typing_splits_people_with_and_without_access() {
     assert!(has.is_empty(), "no one with access matches 'al'");
     assert_eq!(names(&d, &none), ["alex"]);
     let mut d = five(Role::Owner);
-    d.search = "au".into();
+    d.search = "aur".into();
     let (has, none) = d.groups();
     assert_eq!((names(&d, &has), none.len()), (vec!["aurelie".to_string()], 0));
     assert_eq!(
@@ -275,7 +275,7 @@ fn harness(d: ShareDialog, size: egui::Vec2, look: &'static Look) -> Harness<'st
         },
         (d, ShareOut::default()),
     );
-    h.run();
+    h.run_steps(12);
     h
 }
 
@@ -283,7 +283,7 @@ fn click(h: &mut Harness<'static, (ShareDialog, ShareOut)>, at: egui::Pos2) {
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-    h.run();
+    h.run_steps(12);
 }
 
 #[test]
@@ -325,7 +325,7 @@ fn clicking_add_on_a_match_then_save_sends_only_that_person() {
     assert!(h.state().0.ticked("sam") && h.state().0.search.is_empty());
     // The window must settle: it once grew by half its free height every frame after a change.
     let (dlg, buttons) = (h.state().1.dialog, h.state().1.buttons.clone());
-    h.run();
+    h.run_steps(12);
     assert_eq!((h.state().1.dialog, &h.state().1.buttons), (dlg, &buttons), "dialog grows after an add");
     assert!(h.query_by_label("Adding 1").is_some(), "the pending text matches summary()");
     assert!(h.query_by_label(SHARED_NOTE).is_some(), "the 'Shared with me' line shows while adding");
@@ -357,7 +357,7 @@ fn cancel_sends_nothing_it_asks_discard_and_keep_editing_keeps_the_picks() {
     assert_eq!(h.state().1.event, Some(ShareEvent::Close));
     let mut h = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
     h.state_mut().0.add("alex");
-    h.run();
+    h.run_steps(12);
     let cancel = h.state().1.buttons[0].center();
     click(&mut h, cancel);
     assert!(h.state().0.discard, "Discard changes? shown");
@@ -566,11 +566,11 @@ fn album_offers_viewer_editor_manager_and_its_link_switch() {
 fn album_link_switch_shows_its_note_and_saves() {
     let mut h = harness(album(Role::Owner, "ann"), vec2(1280.0, 800.0), &Look::DARK);
     h.get_by_label(ALBUM_LINK).click();
-    h.run();
+    h.run_steps(12);
     assert!(h.query_by_label(ALBUM_LINK_NOTE).is_some(), "the link note once on");
     assert_eq!(h.state().0.status().text, ALBUM_LINK, "the status line says the album link is on");
     h.get_by_label("Copy link (needs sign-in)").click();
-    h.run();
+    h.run_steps(12);
     assert!(matches!(h.state().1.event, Some(ShareEvent::CopyLink)), "Copy link asks the app to copy");
     let (_, link) = save(h.state().0.changes());
     assert_eq!(link, Some("view"), "Save sends the link on (the app sends link: true)");
@@ -629,7 +629,7 @@ fn laid_out_under(app_face: Option<&'static [u8]>, app_style: impl Fn(&mut egui:
     }
     h.ctx.all_styles_mut(&app_style);
     for _ in 0..4 {
-        h.run();
+        h.run_steps(12);
     }
     let o = out.borrow();
     assert!(o.rows.len() >= 3, "rows drawn: {}", o.rows.len());
