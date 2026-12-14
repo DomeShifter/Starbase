@@ -233,7 +233,12 @@ fn problems(files: &[(String, String)], has_glyph: &mut dyn FnMut(char) -> bool)
             }
             for ch in lit.text.chars().filter(|c| !c.is_ascii() && !c.is_control()) {
                 if !CHAR_ALLOW.iter().any(|(f, a, _)| name.ends_with(f) && *a == ch) && !has_glyph(ch) {
-                    found.push(format!("{name}:{}: the character '{ch}' (U+{:04X}) in \"{}\" is not in the house fonts and would draw as an empty box", lit.line, ch as u32, lit.text.trim()));
+                    found.push(format!(
+                        "{name}:{}: the character '{ch}' (U+{:04X}) in \"{}\" is not in the house fonts and would draw as an empty box",
+                        lit.line,
+                        ch as u32,
+                        lit.text.trim()
+                    ));
                 }
             }
         }
@@ -256,7 +261,9 @@ fn real_font_check() -> impl FnMut(char) -> bool {
 
 #[test]
 fn the_scanner_reads_literals_and_skips_comments_and_tests() {
-    let l = literals("// \"no\"\nlet a = \"x→\"; let b = r#\"raw \"q\"\"#; let c = '→'; let d: &'a str = \"\\u{2192}\"; /* \"no\" */\nlet e = \"two\nlines\"; f(\"end\");");
+    let l = literals(
+        "// \"no\"\nlet a = \"x→\"; let b = r#\"raw \"q\"\"#; let c = '→'; let d: &'a str = \"\\u{2192}\"; /* \"no\" */\nlet e = \"two\nlines\"; f(\"end\");",
+    );
     let got: Vec<(usize, &str)> = l.iter().map(|l| (l.line, l.text.as_str())).collect();
     assert_eq!(got, [(2, "x→"), (2, "raw \"q\""), (2, "→"), (2, "→"), (3, "two\nlines"), (4, "end")]);
     assert_eq!(ui_part("a\n#[cfg(test)]\nb\n"), "a\n");
