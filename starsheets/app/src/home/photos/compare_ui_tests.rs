@@ -170,22 +170,30 @@ fn kittest_the_dialog_settles_at_once_on_a_tall_window() {
     assert_eq!(a, b, "Close and the switch stay put from one frame to the next");
 }
 
+/// Where a named part was drawn in the latest frame (`house::targets` + `target_sizes`).
+fn drawn(ctx: &egui::Context, name: &str) -> Option<egui::Rect> {
+    let c = crate::house::targets(ctx).get(name).cloned()?;
+    let s = crate::house::target_sizes(ctx).get(name).cloned()?;
+    let (cx, cy, w, h) = (c[0].as_f64()? as f32, c[1].as_f64()? as f32, s[0].as_f64()? as f32, s[1].as_f64()? as f32);
+    Some(egui::Rect::from_center_size(egui::pos2(cx, cy), vec2(w, h)))
+}
+
 #[test]
 fn kittest_each_copy_heading_has_its_picture() {
     let (h, _) = open(1280.0);
     let m = Model::build(&scene(), false).unwrap();
     assert!(m.columns.len() >= 4, "the scene has four copies");
     for c in &m.columns {
-        let th = crate::house::target_rect(&h.ctx, &format!("look:cmp:thumb:{}", c.index)).expect("a picture in the heading");
-        let head = crate::house::target_rect(&h.ctx, &format!("look:cmp:col:{}", c.index)).expect("the heading");
+        let th = drawn(&h.ctx, &format!("look:cmp:thumb:{}", c.index)).expect("a picture in the heading");
+        let head = drawn(&h.ctx, &format!("look:cmp:col:{}", c.index)).expect("the heading");
         assert!(head.contains_rect(th), "copy {} picture inside its heading: {th:?} in {head:?}", c.index);
         assert_eq!((th.width(), th.height()), (54.0, 36.0), "design v3 size");
     }
     // The pinned best copy's heading words start right of its picture.
     let low = m.columns.iter().map(|c| c.version).min().unwrap();
     let pinned = m.columns.iter().find(|c| c.best && c.version == low).unwrap().index;
-    let head = crate::house::target_rect(&h.ctx, &format!("look:cmp:col:{pinned}")).unwrap();
-    let th = crate::house::target_rect(&h.ctx, &format!("look:cmp:thumb:{pinned}")).unwrap();
+    let head = drawn(&h.ctx, &format!("look:cmp:col:{pinned}")).unwrap();
+    let th = drawn(&h.ctx, &format!("look:cmp:thumb:{pinned}")).unwrap();
     let words: Vec<egui::Rect> = h.query_all_by_label("Best copy").map(|n| n.rect()).filter(|r| head.contains_rect(*r)).collect();
     assert_eq!(words.len(), 1, "one Best copy heading in the pinned column");
     assert!(words[0].left() >= th.right(), "the words sit right of the picture: {:?} vs {th:?}", words[0]);
