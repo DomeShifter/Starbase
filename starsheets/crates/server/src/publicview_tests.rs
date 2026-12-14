@@ -14,7 +14,7 @@ use crate::tests::{Got, post, send};
 
 const VIEWER: (&str, &str) = ("x-starbase-viewer", "1");
 /// A public .pptx link gives the file when View only is off (spec Q2, waiting on James).
-const SLIDES_DOWNLOAD: bool = false;
+const SLIDES_DOWNLOAD: bool = true;
 
 /// A web-app folder with the three apps' pages (as the Starbase image has them).
 fn site() -> std::path::PathBuf {

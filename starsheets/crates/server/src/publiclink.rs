@@ -353,8 +353,8 @@ fn attachment(name: &str, data: Vec<u8>) -> Reply {
 /// `serve_for` answers (today's pages, the no-site slide viewer).
 fn office(store: &Store, token: &str, what: &str, visit: Visit, rel: &str, name: &str, no_download: bool) -> Option<Reply> {
     let (app, dir) = office_app(name)?;
-    // A presentation is never handed out (as before S3), whatever the tick box says.
-    let may_download = !no_download && app != "slides";
+    // Card 355 S3 (spec Q2): a presentation is handed out too when View only is off.
+    let may_download = !no_download;
     match what {
         "" => {
             // Without the app (a server with no site, or a site without this app): today's page.
