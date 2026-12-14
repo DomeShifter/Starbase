@@ -945,17 +945,12 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             // column's OWN version best (rule 3: each version keeps its best), additive to the
             // group-best `version.cells`/`decided_by` above. A version best is `best` on every
             // cell with no deciding check; a moment never "lost" (card 320).
-            // Another person's values only as `cells_for_viewer` lets me see them (also in the
-            // deciding check's two values).
-            let seen = |i: usize, cells: &[bc::Cell]| bc::cells_for_viewer(cells, facts[i].1.is_some());
+            // Another person's copy I can see shows its values like the rest of Photos (James 14
+            // Dec: names too); who may see the copy at all is decided where `ids` is built.
             let vp = bc::verdict_against(&vs, k, o.best);
-            let v3_cells = seen(k, &vp.cells);
+            let v3_cells = vp.cells;
             let v3_decided = match (&vp.lost, *is_moment) {
-                (Some(bc::Lost { check: Some(c), .. }), false) if o.best != k => {
-                    let at = |cells: &[bc::Cell]| cells.iter().find(|x| x.check == *c).map(|x| x.value.clone()).unwrap_or(Value::Null);
-                    let best_cells = seen(o.best, &bc::verdict_against(&vs, o.best, o.best).cells);
-                    json!({"check": c.id(), "mine": at(&v3_cells), "best": at(&best_cells)})
-                }
+                (Some(bc::Lost { check: Some(c), mine, best }), false) if o.best != k => json!({"check": c.id(), "mine": mine, "best": best}),
                 _ => Value::Null,
             };
             let mut v3_folders: Vec<(String, FolderAcc)> = col_folders.into_iter().collect();

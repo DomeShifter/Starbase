@@ -654,24 +654,6 @@ pub fn cells_json(cells: &[Cell]) -> Value {
     Value::Array(cells.iter().map(|c| json!({"check": c.check.id(), "value": c.value, "recorded": c.recorded, "outcome": c.outcome})).collect())
 }
 
-/// Card 319 S11: the cells of ANOTHER person's column as the Compare table may show them to
-/// me: never their people names (only how many, and the rating that ranks). Place is NOT
-/// redacted (James 12 Dec: no place-privacy rules; "Copy the location"), so a reviewer should
-/// not add it. Everything else is what the ranking already shows (yes/no, counts, sizes, dates).
-pub fn cells_for_viewer(cells: &[Cell], theirs: bool) -> Vec<Cell> {
-    cells
-        .iter()
-        .map(|c| {
-            let mut c = c.clone();
-            if theirs && c.check == People && c.value.is_object() {
-                let n = c.value["names"].as_array().map_or(0, Vec::len);
-                c.value = json!({"names": null, "count": n, "rating": c.value["rating"]});
-            }
-            c
-        })
-        .collect()
-}
-
 /// The rule order for the app's "How the best copy is picked" panel.
 pub fn rule_json() -> Value {
     json!({"same": SAME.iter().map(|c| c.id()).collect::<Vec<_>>(), "resave": RESAVE.iter().map(|c| c.id()).collect::<Vec<_>>()})
