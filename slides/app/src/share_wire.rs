@@ -108,7 +108,7 @@ mod tests {
         d.link = Some(Role::Editor);
         let b = d.changes().and_then(|e| body(&e)).unwrap_or(json!(null));
         assert_eq!(b["people"]["claude"], "comment");
-        assert_eq!(b["people"]["sam"], "edit");
+        assert_eq!(b["people"]["sam"], "view", "a new person starts at Can view (Add as)");
         assert_eq!(b["link"], "edit");
         assert!(b["people"].get("james").is_none(), "the owner is never sent");
     }
