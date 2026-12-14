@@ -1037,7 +1037,6 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
     assert_eq!(star.status, 200, "{}", star.json);
     // The page reloads after the star change; C is sent along only if the page lists it.
     let g1 = group_with(&app, "di", "di/Abc", "a.jpg").await;
-    let listed = |n: &str| g1["photos"].as_array().into_iter().flatten().any(|p| p["name"] == n);
     // What the page sends now: exactly the columns the answer defaults to Bin (nothing is chosen here).
     let bins: Vec<String> =
         g1["photos"].as_array().unwrap().iter().filter(|p| p["v3"]["default"] == "bin").map(|p| p["id"].as_str().unwrap().to_string()).collect();
