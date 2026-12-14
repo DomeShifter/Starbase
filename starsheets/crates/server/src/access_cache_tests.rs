@@ -259,3 +259,44 @@ async fn stat_error_rebuilds_the_view_every_refresh() {
     assert!(built >= 2, "with the settings files unreadable for 2.6 s the kept view was built {built} times (want one per refresh)");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The settings files and the server folder as the once-a-second stamp sees them (diagnostic).
+fn disk_stamps(app: &crate::Shared) -> Vec<(String, String)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = app.store.meta();
+    let mut out: Vec<(String, String)> = ["mounts.json", "mount-access.json", "sharing.json", "users.json", "locked.json", "retired.json", "missing.json", "index.json", "folders.json"]
+        .iter()
+        .map(|n| (n.to_string(), std::fs::metadata(meta.join(n)).map_or("-".into(), |m| format!("{} {} {} {}", m.len(), m.mtime(), m.mtime_nsec(), m.ino()))))
+        .collect();
+    out.push(("<root>".into(), std::fs::metadata(&app.store.root).map_or("-".into(), |m| format!("{} {} {}", m.mtime(), m.mtime_nsec(), m.ino()))));
+    out
+}
+
+/// The flake behind `gate_requests_reuse_the_kept_view` made deterministic: an upload (no access
+/// change: no `access_gen` move, card 276) lands after a stamp refresh; the next refresh, a second
+/// later, must not build every kept view again.
+#[tokio::test]
+async fn an_upload_does_not_rebuild_kept_views_a_second_later() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let first = upload(&app, &ip, &ann, "First.txt").await;
+    let url = format!("/api/files/{first}/sharing");
+    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
+    let root = app.store.root.clone();
+    // A fresh stamp round first, so the upload below lands after it.
+    std::thread::sleep(Duration::from_millis(1100));
+    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "refresh");
+    let s0 = disk_stamps(&app);
+    let before = builds_at(&root);
+    let _second = upload(&app, &ip, &ann, "Second.txt").await;
+    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "after upload");
+    let s1 = disk_stamps(&app);
+    std::thread::sleep(Duration::from_millis(1100));
+    for _ in 0..5 {
+        ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "next second");
+    }
+    let built = builds_at(&root) - before;
+    let moved: Vec<_> = s0.iter().zip(&s1).filter(|(a, b)| a != b).map(|(a, b)| format!("{}: {} -> {}", a.0, a.1, b.1)).collect();
+    assert_eq!(built, 0, "an upload (no access change) built {built} new views; moved on disk: {moved:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
