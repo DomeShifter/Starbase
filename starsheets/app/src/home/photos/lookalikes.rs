@@ -562,6 +562,8 @@ pub(in crate::home) struct Looks {
     pub kept: Option<(String, Option<Json>, f64)>,
     /// Compare details was opened from the Exact copies tab (its groups are `Dups::exact`).
     pub compare_exact: bool,
+    /// The Look-alikes Compare details pop-up's own view state (card 319 S11b).
+    pub compare_view: super::compare_ui::View,
     /// Groups (by key) whose "Show all N versions" was clicked (card 319 scene E).
     pub all_shown: std::collections::BTreeSet<String>,
     /// The words last painted per group (browser test state only): "show:G" button, "others:G" line, "shown:G" tile count.
@@ -808,7 +810,7 @@ impl Looks {
         };
         json!({"loaded": self.loaded, "all_shown": self.all_shown, "painted": self.painted, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
             "checking": [self.checking.0, self.checking.1, self.checking.2], "total": self.page.total, "sent": self.page.sent, "more": self.page.more(), "show_hidden": self.show_hidden, "undo": self.undo.is_some(),
-            "compare": self.compare.as_ref().map(|c| json!({"group": c.0, "choose": c.1})), "kept": self.kept.as_ref().map(|k| json!({"text": k.0, "undo": k.1.is_some()})), "keep_all": self.keep_all.as_ref().map(|k| k.sent.clone()),
+            "compare": self.compare.as_ref().map(|c| json!({"group": c.0, "choose": c.1, "show_all": self.compare_view.show_all, "chip": self.compare_view.chip})), "kept": self.kept.as_ref().map(|k| json!({"text": k.0, "undo": k.1.is_some()})), "keep_all": self.keep_all.as_ref().map(|k| k.sent.clone()),
             "groups": self.groups.iter().map(g).collect::<Vec<_>>(), "hidden": self.hidden.iter().map(g).collect::<Vec<_>>()})
     }
 }

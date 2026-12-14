@@ -1,0 +1,856 @@
+//! Card 319 S11b: the Look-alikes "Compare details" pop-up (design v3 a/b/c, James 14 Dec).
+//! Three sections over the S11a model (`compare_model.rs`, which holds every rule): why each copy
+//! is kept or binned (a table of the checks, best-copy column pinned, the rest scrolls sideways),
+//! where every file is, and what Keep will write onto the kept copy. READ-ONLY: nothing here
+//! ticks, saves or sends anything; the only button is Close.
+
+use egui::{Align, Color32, Label, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
+
+use super::compare_model::{Cell, Column, DetailRow, Mark, Model, Rec, Source, place_text};
+use super::dups::human;
+use super::keepdetails::when;
+use super::lookalike_v3::{hard_note, ids};
+use super::lookalikes::{LGroup, files_word, lost_words};
+use crate::house;
+use crate::theme;
+
+/// The pop-up's own state (reset whenever another group is opened).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::home) struct View {
+    pub group: Option<usize>,
+    /// "Show all 10 checks".
+    pub show_all: bool,
+    /// A picked "why binned" chip (the check), None = all.
+    pub chip: Option<u8>,
+    /// "Show the other N folders".
+    pub all_folders: bool,
+    /// Folders opened in the folder table.
+    pub open: std::collections::BTreeSet<String>,
+    /// Set by "N more →": scroll the copies this far sideways next frame.
+    pub scroll_to: Option<f32>,
+}
+
+/// What a click in the pop-up asks for (only view changes, never data).
+#[derive(Default)]
+pub(in crate::home) struct Out {
+    pub close: bool,
+}
+
+/// The widest the pop-up gets; it keeps 32 px of the page on each side.
+pub(in crate::home) const MAX_W: f32 = 1060.0;
+/// Copy columns side by side before the rest scrolls (the best copy's stays pinned).
+pub(in crate::home) const FIT: usize = 4;
+const CHECK_W: f32 = 188.0;
+const BAND_H: f32 = 30.0;
+const HEAD_H: f32 = 68.0;
+const ROW_H: f32 = 64.0;
+/// A per-file list up to this many files; above it the list is by folder (design B).
+const FILE_LIST_MAX: usize = 40;
+
+fn amber() -> Color32 {
+    starbase_design::ui::warning_colour(true)
+}
+
+/// A check's name and its rule, as the row heading shows them.
+pub(in crate::home) fn check_words(n: u8) -> (&'static str, &'static str) {
+    match n {
+        1 => ("Yours", "your own file wins"),
+        2 => ("Picture size", "more pixels wins"),
+        3 => ("Save quality", "saved again only; higher by 2 or more wins"),
+        4 => ("Camera original", "the camera's own file wins"),
+        5 => ("People tags or rating", "same picture only; having them wins"),
+        6 => ("Place", "having one wins"),
+        7 => ("Title and notes", "having them wins"),
+        8 => ("Folder", "sorted beats Unsorted, Downloads, exports"),
+        9 => ("File size", "saved again only; bigger by 2% or more wins"),
+        _ => ("Oldest file", "saved first wins"),
+    }
+}
+
+/// The server's lost key for a check (the card's own reason words, `lost_words`).
+fn lost_key(n: u8) -> &'static str {
+    match n {
+        1 => "lost.not_yours",
+        2 => "lost.smaller_picture",
+        3 => "lost.lower_quality",
+        4 => "lost.not_camera_original",
+        5 => "lost.no_people_tags",
+        6 => "lost.no_place",
+        7 => "lost.no_camera_notes",
+        8 => "lost.unsorted_folder",
+        9 => "lost.smaller_file",
+        10 => "lost.newer_file",
+        _ => "",
+    }
+}
+
+/// "4 Jan 2014" from seconds since 1970 (UTC).
+pub(in crate::home) fn day_words(secs: i64) -> String {
+    use starbase_design::days::{MONTHS, UNIX_EPOCH_DAY, ymd};
+    let (y, m, d) = ymd(secs.div_euclid(86_400) + UNIX_EPOCH_DAY);
+    let mon: String = MONTHS[(m.clamp(1, 12) - 1) as usize].chars().take(3).collect();
+    format!("{d} {mon} {y}")
+}
+
+/// "4 Jan 2014" from the server's ISO time.
+fn iso_day(t: &str) -> String {
+    let w = when(t);
+    // "Sat 4 Jan 2014, 14:03" -> "4 Jan 2014"
+    let w = w.split(", ").next().unwrap_or(&w).to_string();
+    w.split_once(' ').filter(|(wd, _)| wd.len() == 3).map_or(w.clone(), |(_, r)| r.to_string())
+}
+
+/// One cell's words: the value, and a dim line under it.
+pub(in crate::home) fn cell_words(check: u8, c: &Cell, files: u64) -> (String, String) {
+    let v = &c.value;
+    let main = match c.rec {
+        Rec::NotRecorded => return ("Not recorded in this file".into(), String::new()),
+        Rec::Reading => return ("Still reading".into(), String::new()),
+        Rec::Unknown => return (String::new(), String::new()),
+        Rec::Recorded => match check {
+            1 => match (v.as_bool(), v["owner"].as_str()) {
+                (Some(true), _) => "Yours".into(),
+                (_, Some(o)) => format!("{o}'s file"),
+                _ => "Not yours".into(),
+            },
+            2 => match (v[0].as_u64(), v[1].as_u64()) {
+                (Some(w), Some(h)) => format!("{w} \u{d7} {h}"),
+                _ => String::new(),
+            },
+            3 => v.as_u64().map(|q| format!("about {q}")).unwrap_or_default(),
+            4 => {
+                if v["yes"].as_bool() == Some(true) {
+                    "Camera original".into()
+                } else {
+                    "Not the camera original".into()
+                }
+            }
+            5 => {
+                // Names as the rest of Photos shows them (James 14 Dec), else how many.
+                let names: Vec<&str> = v["names"].as_array().map(|a| a.iter().filter_map(|n| n.as_str()).collect()).unwrap_or_default();
+                let n = if names.is_empty() { v["count"].as_u64().unwrap_or(0) as usize } else { names.len() };
+                match n {
+                    0 => "No people tags".into(),
+                    1 => "1 person".into(),
+                    n => format!("{n} people"),
+                }
+            }
+            6 => place_text(v).unwrap_or_default(),
+            7 => v.as_str().map(str::to_string).unwrap_or_else(|| "Has a title or notes".into()),
+            8 => match v["kind"].as_str().unwrap_or("") {
+                "sorted" => "Sorted".into(),
+                "unsorted" => "Unsorted".into(),
+                "downloads" => "Downloads".into(),
+                "export" | "exports" => "Export folder".into(),
+                "shared" => "Shared".into(),
+                k => k.to_string(),
+            },
+            9 => {
+                let each = if files > 1 { " each" } else { "" };
+                format!("{}{each}", human(v["bytes"].as_u64().unwrap_or(0)))
+            }
+            _ => v.as_str().map(|t| format!("saved {}", iso_day(t))).unwrap_or_default(),
+        },
+    };
+    let sub = match check {
+        5 => {
+            let names: Vec<&str> = v["names"].as_array().map(|a| a.iter().filter_map(|n| n.as_str()).collect()).unwrap_or_default();
+            let rating = match v["rating"].as_u64() {
+                Some(r) if r > 0 => format!("rated {r}"),
+                _ => "no rating".into(),
+            };
+            if names.is_empty() { rating } else { format!("{} \u{b7} {rating}", names.join(", ")) }
+        }
+        4 => v["software"].as_str().map(|s| format!("written by {s}")).unwrap_or_default(),
+        8 => match v["folders"].as_u64() {
+            Some(1) => "1 folder".into(),
+            Some(n) => format!("{n} folders"),
+            None => String::new(),
+        },
+        9 => match v["gap_pct_x10"].as_u64() {
+            Some(g) if g > 0 && c.mark != Mark::Best => format!("{}.{}% smaller", g / 10, g % 10),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    };
+    let sub = if !c.counts && sub.is_empty() { "does not count: same picture".into() } else { sub };
+    (main, sub)
+}
+
+/// A column's heading: what it is, "N files · Keep|Bin · lost at check N", and why a kept file stays.
+pub(in crate::home) fn head_words(g: &LGroup, c: &Column, top: i64) -> (String, String, Option<String>) {
+    let p = &g.pics[c.index];
+    let hard = p.v3.as_ref().is_some_and(|v| v.hard.is_some());
+    let title = if c.best {
+        if c.version == top { "Best copy".to_string() } else { format!("Best of version {}", c.version + 1) }
+    } else if hard {
+        match p.files.first().and_then(|f| f.owner.clone()) {
+            Some(o) => format!("{o}'s copy"),
+            None if p.files.first().and_then(|f| f.stay.as_deref()) == Some("shared") => "Viewing share".into(),
+            None => "Not your copy".into(),
+        }
+    } else if c.lost_at == Some(2) {
+        "Smaller copy".into()
+    } else if c.moment {
+        "A moment apart".into()
+    } else {
+        "Saved again".into()
+    };
+    let files = if c.binned { ids(p).len() as u64 } else { p.files_total.max(1) };
+    let mut line = format!("{} \u{b7} {}", files_word(files), if c.binned { "Bin" } else { "Keep" });
+    if let Some(n) = c.lost_at {
+        line.push_str(&format!(" \u{b7} lost at check {n}"));
+    }
+    (title, line, hard.then(|| hard_note(p)).flatten())
+}
+
+/// The first row, not a check: how the column's picture compares with its version's best.
+fn picture_words(g: &LGroup, c: &Column, label: &str) -> (String, String) {
+    let p = &g.pics[c.index];
+    if c.moment {
+        return ("A different photo".into(), "taken a moment apart".into());
+    }
+    if c.best {
+        let top = g.pics.iter().filter_map(|p| p.v3.as_ref()).map(|v| v.version).min().unwrap_or(0);
+        if c.version == top {
+            return ("This is the best copy".into(), String::new());
+        }
+        let kind = label.split(" \u{b7} ").nth(1).unwrap_or("Changed copy").trim_end_matches(" (continued)");
+        return (kind.to_string(), "its own version".into());
+    }
+    match (c.lost_at, p.kind.as_str()) {
+        (Some(2), _) => ("Smaller copy".into(), "edited".into()),
+        (_, "saved_again") => ("Same picture".into(), "only the details saved in the file differ".into()),
+        _ => ("Same picture".into(), "as this version's best".into()),
+    }
+}
+
+/// The two boxes over the table: Keep N files / Bin N files, and the line under each.
+pub(in crate::home) fn box_words(m: &Model) -> (String, String, String, String) {
+    let b = &m.boxes;
+    let vs = |v: &[i64]| -> String {
+        let n: Vec<String> = v.iter().map(|x| (x + 1).to_string()).collect();
+        match n.len() {
+            0 => String::new(),
+            1 => format!("Version {}", n[0]),
+            _ => format!("Version {} and Version {}", n[..n.len() - 1].join(", Version "), n[n.len() - 1]),
+        }
+    };
+    let bests = m.columns.iter().filter(|c| !c.binned && c.best).count();
+    let mut keep = match bests {
+        0 => vs(&b.keep_versions),
+        1 if b.keep_versions.len() == 1 => format!("{}, the best copy", vs(&b.keep_versions)),
+        _ => format!("{}, each its best copy", vs(&b.keep_versions)),
+    };
+    let hard = m.files.as_ref().map_or(0, |f| f.iter().filter(|r| r.keep && r.why.is_some()).count());
+    match hard {
+        0 => {}
+        1 => keep.push_str(" \u{b7} 1 file is not yours, so it is kept"),
+        n => keep.push_str(&format!(" \u{b7} {n} files are not yours, so they are kept")),
+    }
+    let bin = match b.bin_files {
+        0 => "nothing is binned".to_string(),
+        1 => format!("frees {} \u{b7} it goes to the Bin; you can restore it", human(b.frees)),
+        _ => format!("frees {} \u{b7} they go to the Bin; you can restore them", human(b.frees)),
+    };
+    (format!("Keep {}", files_word(b.keep_files)), keep, format!("Bin {}", files_word(b.bin_files)), bin)
+}
+
+/// "The same in every version: yours, date taken. Not recorded in any file: place."
+pub(in crate::home) fn same_words(m: &Model) -> Option<String> {
+    let mut s = String::new();
+    if !m.same.same.is_empty() {
+        s.push_str(&format!("The same in every version: {}.", m.same.same.join(", ")));
+    }
+    if !m.same.not_recorded.is_empty() {
+        if !s.is_empty() {
+            s.push(' ');
+        }
+        s.push_str(&format!("Not recorded in any file: {}.", m.same.not_recorded.join(", ")));
+    }
+    (!s.is_empty()).then_some(s)
+}
+
+fn show_value(row: &DetailRow, v: &str) -> String {
+    if row.field == super::compare_model::Field::Date { when(v) } else { v.to_string() }
+}
+
+/// Section 3, one field: the kept copy's value, where it comes from (green) and a dim line.
+pub(in crate::home) fn detail_words(g: &LGroup, row: &DetailRow) -> Option<(String, Option<String>, String)> {
+    if row.values.iter().all(|v| v.1.is_none()) && row.kept.iter().all(|k| k.value.is_none()) {
+        return None;
+    }
+    let k = row.kept.first()?;
+    let what = row.field.name().to_lowercase();
+    let others: Vec<String> = row
+        .values
+        .iter()
+        .filter(|(i, v)| *i != k.column && v.is_some() && *v != k.value)
+        .filter_map(|(i, v)| v.as_ref().map(|v| (*i, show_value(row, v))))
+        .map(|(i, v)| format!("{} says {v}", g.pics[i].pic.name))
+        .collect();
+    Some(match &k.source {
+        Source::Own => {
+            let main = show_value(row, k.value.as_deref().unwrap_or(""));
+            let sub = if others.is_empty() {
+                "the same on every copy that has one".to_string()
+            } else {
+                format!("the kept copy's own {what} stays. {}; it is not moved.", others.join("; "))
+            };
+            (main, None, sub)
+        }
+        Source::From(i, name) => {
+            let folder = g.pics[*i].folder.clone();
+            let from = if folder.is_empty() { format!("from {name}") } else { format!("from {name} ({folder})") };
+            (show_value(row, k.value.as_deref().unwrap_or("")), Some(from), format!("the kept copy had no {what}"))
+        }
+        Source::NoneRecorded => ("Not recorded in any copy".into(), None, String::new()),
+        Source::Unsure => ("Worked out when you press Keep".into(), None, "you changed a tick, so what moves is decided then".into()),
+    })
+}
+
+fn label(ui: &mut Ui, s: &str, size: f32, colour: Color32) -> egui::Response {
+    ui.add(Label::new(RichText::new(s).size(size).color(colour)).wrap())
+}
+
+fn child(ui: &mut Ui, r: Rect, layout: Layout) -> Ui {
+    let mut c = ui.new_child(UiBuilder::new().max_rect(r).layout(layout));
+    c.set_clip_rect(r.intersect(ui.clip_rect()));
+    c.spacing_mut().item_spacing = vec2(4.0, 1.0);
+    c
+}
+
+/// Draw one copy column of the table at `x` (band, heading, picture row, check rows).
+#[allow(clippy::too_many_arguments)]
+fn draw_column(ui: &mut Ui, g: &LGroup, m: &Model, ci: usize, band: &str, x: f32, top: f32, w: f32, low: i64) {
+    let look = theme::look();
+    let c = &m.columns[ci];
+    let line = look.dim.gamma_multiply(0.35);
+    let kept_fill = Color32::from_rgba_unmultiplied(80, 130, 160, 28);
+    let col = Rect::from_min_size(pos2(x, top), vec2(w, BAND_H + HEAD_H + ROW_H * (m.rows.len() + 1) as f32));
+    ui.painter().vline(x, col.y_range(), egui::Stroke::new(1.0, line));
+    let band_r = Rect::from_min_size(col.min, vec2(w, BAND_H));
+    if !band.is_empty() {
+        let mut b = child(ui, band_r.shrink2(vec2(8.0, 6.0)), Layout::left_to_right(Align::Center));
+        label(&mut b, band, house::NOTE, look.text);
+    }
+    let head = Rect::from_min_size(pos2(x, top + BAND_H), vec2(w, HEAD_H));
+    if !c.binned {
+        ui.painter().rect_filled(head, 0.0, kept_fill);
+    }
+    let (t, l, why) = head_words(g, c, low);
+    let mut h = child(ui, head.shrink2(vec2(10.0, 6.0)), Layout::top_down(Align::Min));
+    label(&mut h, &t, house::NOTE, look.text);
+    h.horizontal_wrapped(|h| {
+        h.spacing_mut().item_spacing.x = 0.0;
+        match l.split_once(" \u{b7} lost at") {
+            Some((a, b)) => {
+                h.label(RichText::new(format!("{a} \u{b7} ")).size(house::NOTE).color(look.dim));
+                h.label(RichText::new(format!("lost at{b}")).size(house::NOTE).color(amber()));
+            }
+            None => {
+                h.label(RichText::new(&l).size(house::NOTE).color(look.dim));
+            }
+        }
+    });
+    if let Some(w) = why {
+        label(&mut h, &w, house::NOTE, look.dim);
+    }
+    house::target(ui.ctx(), &format!("look:cmp:col:{ci}"), head);
+    let mut y = top + BAND_H + HEAD_H;
+    let pic = Rect::from_min_size(pos2(x, y), vec2(w, ROW_H));
+    ui.painter().hline(pic.x_range(), y, egui::Stroke::new(1.0, line));
+    let (a, b) = picture_words(g, c, band);
+    let mut p = child(ui, pic.shrink2(vec2(10.0, 8.0)), Layout::top_down(Align::Min));
+    label(&mut p, &a, house::NOTE, if c.best { look.text } else { look.dim });
+    if !b.is_empty() {
+        label(&mut p, &b, house::NOTE, look.dim);
+    }
+    y += ROW_H;
+    let files = g.pics[c.index].files_total.max(1);
+    for row in &m.rows {
+        let r = Rect::from_min_size(pos2(x, y), vec2(w, ROW_H));
+        ui.painter().hline(r.x_range(), y, egui::Stroke::new(1.0, line));
+        let cell = &row.cells[ci];
+        match cell.mark {
+            Mark::LostHere => {
+                ui.painter().rect_filled(r.shrink(1.0), 0.0, Color32::from_rgba_unmultiplied(120, 100, 60, 40));
+                ui.painter().rect_stroke(r.shrink(1.0), 0.0, egui::Stroke::new(2.0, amber()), egui::StrokeKind::Inside);
+            }
+            _ if !c.binned => ui.painter().rect_filled(r, 0.0, kept_fill),
+            _ => {}
+        }
+        if cell.mark == Mark::Best && cell.rec == Rec::Recorded {
+            let mut t = child(ui, r.shrink2(vec2(8.0, 5.0)), Layout::right_to_left(Align::Min));
+            label(&mut t, "\u{2713} best", house::NOTE, house::GREEN);
+        }
+        let (main, sub) = cell_words(row.check, cell, files);
+        let mut v = child(ui, Rect::from_min_max(r.min + vec2(10.0, 8.0), r.max - vec2(58.0, 4.0)), Layout::top_down(Align::Min));
+        let dim = matches!(cell.mark, Mark::NotRecorded | Mark::Reading) || cell.rec != Rec::Recorded;
+        let main_l = if dim {
+            v.add(Label::new(RichText::new(&main).size(house::NOTE).italics().color(look.dim)).wrap())
+        } else {
+            label(&mut v, &main, house::NOTE, look.text)
+        };
+        house::target(ui.ctx(), &format!("look:cmp:cell:{}:{ci}", row.check), main_l.rect);
+        if cell.better && c.binned {
+            label(&mut v, "moves to the kept copy", house::NOTE, house::GREEN);
+        }
+        if cell.mark == Mark::LostHere {
+            label(&mut v, "lost here", house::NOTE, amber());
+        } else if !sub.is_empty() {
+            label(&mut v, &sub, house::NOTE, look.dim);
+        }
+        y += ROW_H;
+    }
+}
+
+impl super::PhotoMode {
+    /// The Look-alikes Compare details pop-up for group `gi` (design v3). Read-only.
+    pub(super) fn compare_v3_ui(&mut self, ctx: &egui::Context, gi: usize) {
+        let groups = std::rc::Rc::clone(&self.dups.look.groups);
+        let Some(g) = groups.get(gi) else {
+            self.dups.look.compare = None;
+            return;
+        };
+        let mut view = std::mem::take(&mut self.dups.look.compare_view);
+        if view.group != Some(gi) {
+            view = View { group: Some(gi), ..View::default() };
+        }
+        let out = compare_dialog(ctx, g, gi, &mut view);
+        if out.close {
+            self.dups.look.compare = None;
+            view = View::default();
+        }
+        self.dups.look.compare_view = view;
+    }
+}
+
+/// The subtitle: "Look-alike copies · 2 versions · 6 files in 6 folders".
+pub(in crate::home) fn subtitle(g: &LGroup, m: &Model) -> String {
+    let mut vs: Vec<i64> = m.columns.iter().map(|c| c.version).collect();
+    vs.sort_unstable();
+    vs.dedup();
+    let files: u64 = m.boxes.keep_files + m.boxes.bin_files;
+    let folders = m.folders.len();
+    let v = if vs.len() == 1 { "1 version".to_string() } else { format!("{} versions", vs.len()) };
+    let what = if m.columns.iter().any(|c| c.moment) { "Photos taken a moment apart" } else { "Look-alike copies" };
+    let _ = g;
+    format!("{what} \u{b7} {v} \u{b7} {} in {folders} {}", files_word(files), if folders == 1 { "folder" } else { "folders" })
+}
+
+/// The dialog itself (split from the state so a test can draw it).
+pub(in crate::home) fn compare_dialog(ctx: &egui::Context, g: &LGroup, gi: usize, view: &mut View) -> Out {
+    let look = theme::look();
+    let model = Model::build(g, view.show_all);
+    let width = MAX_W.min(ctx.content_rect().width() - 64.0);
+    let sub = model.as_ref().map(|m| subtitle(g, m)).unwrap_or_default();
+    let mut out = Out::default();
+    let shown = starbase_design::ui::pick_dialog(ctx, look, "photos-compare-v3", width, "Compare details", &sub, |ui| {
+        let max_h = (ctx.content_rect().height() - 220.0).max(200.0);
+        egui::ScrollArea::vertical().id_salt(("look-cmp-v", gi)).max_height(max_h).auto_shrink([false, true]).show(ui, |ui| match &model {
+            Some(m) => body(ui, g, gi, m, view),
+            None => {
+                let r = label(ui, "These details are not ready yet. Close this and open it again in a moment.", house::BODY, look.dim);
+                house::target(ctx, "look:cmp:notready", r.rect);
+            }
+        });
+        ui.add_space(house::M);
+        let (_, b) = starbase_design::ui::dialog_footer_note(
+            ui,
+            look,
+            "Nothing here changes your picture files. This shows what Keep will write onto the copy you keep.",
+            &["Close"],
+            true,
+        );
+        if let Some(r) = b.first() {
+            house::target(ctx, "look:cmp:close", r.rect);
+            if r.clicked() {
+                out.close = true;
+            }
+        }
+    });
+    house::target(ctx, "look:cmp", shown.rect);
+    if shown.dismiss {
+        out.close = true;
+    }
+    out
+}
+
+fn section_head(ui: &mut Ui, s: &str) {
+    ui.add_space(house::M);
+    ui.label(RichText::new(s).size(house::BODY + 2.0).color(theme::look().text));
+}
+
+fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View) {
+    let look = theme::look();
+    let ctx = ui.ctx().clone();
+    // The two boxes: the card header's numbers.
+    let (kt, kl, bt, bl) = box_words(m);
+    ui.horizontal(|ui| {
+        let w = (ui.available_width() - house::M) / 2.0;
+        for (i, (t, l, c)) in [(kt, kl, house::GREEN), (bt, bl, look.text)].into_iter().enumerate() {
+            let f =
+                egui::Frame::new().stroke(egui::Stroke::new(1.0, look.dim.gamma_multiply(0.4))).corner_radius(8).inner_margin(12).show(ui, |ui| {
+                    ui.set_width(w - 26.0);
+                    ui.label(RichText::new(&t).size(house::BODY + 4.0).color(c));
+                    label(ui, &l, house::NOTE, look.dim);
+                });
+            house::target(&ctx, if i == 0 { "look:cmp:keepbox" } else { "look:cmp:binbox" }, f.response.rect);
+        }
+    });
+    // 1 · Why this one is kept
+    section_head(ui, "1 \u{b7} Why this one is kept");
+    let moment = m.columns.iter().any(|c| c.moment);
+    if moment {
+        label(ui, "These are different photos taken a moment apart.", house::NOTE, amber());
+    }
+    let low = m.columns.iter().map(|c| c.version).min().unwrap_or(0);
+    // The chips (only when the copies do not all fit): counted in files.
+    let binned: Vec<&Column> = m.columns.iter().filter(|c| c.binned).collect();
+    if m.columns.len() > FIT && !binned.is_empty() {
+        let mut reasons: Vec<(u8, u64)> = Vec::new();
+        for c in &binned {
+            if let Some(n) = c.lost_at {
+                let f = ids(&g.pics[c.index]).len() as u64;
+                match reasons.iter_mut().find(|r| r.0 == n) {
+                    Some(r) => r.1 += f,
+                    None => reasons.push((n, f)),
+                }
+            }
+        }
+        reasons.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        ui.horizontal_wrapped(|ui| {
+            let all = format!("All {} binned", starbase_design::ui::thousands(m.boxes.bin_files));
+            let r = ui.add(starbase_design::ui::chip(look, &all, view.chip.is_none()));
+            house::target(&ctx, "look:cmp:chip:all", r.rect);
+            if r.clicked() {
+                view.chip = None;
+            }
+            for (n, f) in &reasons {
+                let r = ui.add(starbase_design::ui::chip(
+                    look,
+                    &format!("{} \u{b7} {}", lost_words(lost_key(*n)), starbase_design::ui::thousands(*f)),
+                    view.chip == Some(*n),
+                ));
+                house::target(&ctx, &format!("look:cmp:chip:{n}"), r.rect);
+                if r.clicked() {
+                    view.chip = if view.chip == Some(*n) { None } else { Some(*n) };
+                }
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        let sw = starbase_design::ui::toggle_switch_width(ui, "Show all 10 checks");
+        let intro = if view.show_all {
+            "Each version keeps its own best copy. \u{201c}\u{2713} best\u{201d} marks the best value inside that version; the outlined cell is where a Bin column lost to its version\u{2019}s best copy. Showing all 10 checks."
+        } else {
+            "Each version keeps its own best copy. \u{201c}\u{2713} best\u{201d} marks the best value inside that version; the outlined cell is where a Bin column lost to its version\u{2019}s best copy. Showing only the checks where the copies differ."
+        };
+        ui.allocate_ui(vec2(ui.available_width() - sw - house::L, 0.0), |ui| label(ui, intro, house::NOTE, look.dim));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let r = starbase_design::ui::toggle_switch(ui, look, view.show_all, "Show all 10 checks", true);
+            house::target(&ctx, "look:cmp:showall", r.rect);
+            if r.clicked() {
+                view.show_all = !view.show_all;
+            }
+        });
+    });
+    ui.add_space(house::S);
+    table(ui, g, gi, m, view, low);
+    if let Some(s) = same_words(m) {
+        let r = label(ui, &s, house::NOTE, look.dim);
+        house::target(&ctx, "look:cmp:same", r.rect);
+    }
+    // 2 · Where every file is
+    section_head(ui, "2 \u{b7} Where every file is");
+    files_section(ui, g, m, view);
+    // 3 · Details for the copy you keep (read-only, James 14 Dec)
+    section_head(ui, "3 \u{b7} Details for the copy you keep");
+    label(
+        ui,
+        "This is read-only: it shows what Keep will write onto each kept copy. A date, place or camera the kept copy already has stays as it is.",
+        house::NOTE,
+        look.dim,
+    );
+    ui.add_space(house::S);
+    for row in &m.details {
+        let Some((main, from, sub)) = detail_words(g, row) else { continue };
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui(vec2(140.0, 0.0), |ui| {
+                ui.set_width(140.0);
+                ui.label(RichText::new(row.field.name()).size(house::BODY).color(look.text));
+            });
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let r = ui.label(RichText::new(&main).size(house::BODY).color(look.text));
+                    house::target(&ctx, &format!("look:cmp:detail:{}", row.field.id()), r.rect);
+                    if let Some(f) = &from {
+                        ui.label(RichText::new(format!("\u{b7} {f}")).size(house::NOTE).color(house::GREEN));
+                    }
+                });
+                if !sub.is_empty() {
+                    label(ui, &sub, house::NOTE, look.dim);
+                }
+            });
+        });
+        ui.add_space(house::S);
+    }
+}
+
+/// Section 1's table: the Check column and the best copy pinned, the other copies scroll sideways.
+fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i64) {
+    let look = theme::look();
+    let ctx = ui.ctx().clone();
+    let pinned = m.columns.iter().find(|c| c.best && c.version == low).or_else(|| m.columns.first()).map_or(0, |c| c.index);
+    let others: Vec<usize> = m
+        .columns
+        .iter()
+        .filter(|c| c.index != pinned)
+        .filter(|c| view.chip.is_none_or(|n| c.binned && c.lost_at == Some(n)))
+        .map(|c| c.index)
+        .collect();
+    let mut order = vec![pinned];
+    order.extend(&others);
+    let mut bands = g.version_labels(&order);
+    // The first scrolled column names its version again when it continues the pinned one.
+    if let Some(&f) = others.first()
+        && bands[f].is_none()
+    {
+        bands[f] = bands[pinned].clone().map(|l| format!("{l} (continued)"));
+    }
+    let w = ui.available_width();
+    let fit = (others.len() + 1).min(FIT).max(1);
+    let col_w = ((w - CHECK_W) / fit as f32).floor();
+    let h = BAND_H + HEAD_H + ROW_H * (m.rows.len() + 1) as f32;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    house::target(&ctx, "look:cmp:table", rect);
+    let p = ui.painter().clone();
+    p.rect_filled(rect, 8.0, look.dim.gamma_multiply(0.08));
+    p.rect_stroke(rect, 8.0, egui::Stroke::new(1.0, look.dim.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+    // The Check column.
+    let x0 = rect.left();
+    let mut y = rect.top() + BAND_H;
+    let mut hc = child(ui, Rect::from_min_size(pos2(x0, y), vec2(CHECK_W, HEAD_H)), Layout::centered_and_justified(egui::Direction::TopDown));
+    label(&mut hc, "Check", house::NOTE, look.text);
+    y += HEAD_H;
+    let mut pc = child(ui, Rect::from_min_size(pos2(x0, y), vec2(CHECK_W, ROW_H)).shrink2(vec2(10.0, 8.0)), Layout::top_down(Align::Min));
+    label(&mut pc, "Picture", house::NOTE, look.text);
+    label(&mut pc, "compared with its version\u{2019}s best copy", house::NOTE, look.dim);
+    y += ROW_H;
+    for row in &m.rows {
+        let (name, rule) = check_words(row.check);
+        let mut c = child(ui, Rect::from_min_size(pos2(x0, y), vec2(CHECK_W, ROW_H)).shrink2(vec2(10.0, 8.0)), Layout::top_down(Align::Min));
+        let r = label(&mut c, &format!("{} {name}", row.check), house::NOTE, look.text);
+        house::target(&ctx, &format!("look:cmp:row:{}", row.check), r.rect);
+        label(&mut c, rule, house::NOTE, look.dim);
+        y += ROW_H;
+    }
+    // The pinned best copy.
+    draw_column(ui, g, m, pinned, bands[pinned].as_deref().unwrap_or(""), x0 + CHECK_W, rect.top(), col_w, low);
+    if others.is_empty() {
+        return;
+    }
+    // The others, sideways.
+    let right = Rect::from_min_max(pos2(x0 + CHECK_W + col_w, rect.top()), rect.max);
+    let mut sc = ui.new_child(UiBuilder::new().max_rect(right));
+    let mut area = egui::ScrollArea::horizontal().id_salt(("look-cmp-x", gi)).auto_shrink([false, true]);
+    if let Some(x) = view.scroll_to.take() {
+        area = area.horizontal_scroll_offset(x);
+    }
+    let shown = area.show(&mut sc, |ui| {
+        let (inner, _) = ui.allocate_exact_size(vec2(col_w * others.len() as f32, h), Sense::hover());
+        for (k, &ci) in others.iter().enumerate() {
+            draw_column(ui, g, m, ci, bands[ci].as_deref().unwrap_or(""), inner.left() + k as f32 * col_w, inner.top(), col_w, low);
+        }
+    });
+    let off = shown.state.offset.x;
+    let seen = ((off + right.width()) / col_w + 0.01).floor() as usize;
+    let more = others.len().saturating_sub(seen);
+    if more > 0 || others.len() >= FIT {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if more > 0 {
+                    let r = ui.add(starbase_design::ui::chip(look, &format!("{more} more \u{2192}"), false));
+                    house::target(&ctx, "look:cmp:more", r.rect);
+                    if r.clicked() {
+                        view.scroll_to = Some(off + right.width());
+                    }
+                }
+                let first = (off / col_w).round() as usize;
+                let n = seen.min(others.len()).saturating_sub(first);
+                label(ui, &format!("Showing {n} of {} copies beside the pinned best copy", others.len()), house::NOTE, look.dim);
+            });
+        });
+    }
+}
+
+/// Section 2: per file for a small group (with a heading per copy), else per folder (design B).
+fn files_section(ui: &mut Ui, g: &LGroup, m: &Model, view: &mut View) {
+    let look = theme::look();
+    let ctx = ui.ctx().clone();
+    let total = m.boxes.keep_files + m.boxes.bin_files;
+    let nf = m.folders.len();
+    let fw = |n: usize| if n == 1 { "1 folder".to_string() } else { format!("{n} folders") };
+    match &m.files {
+        Some(files) if files.len() <= FILE_LIST_MAX => {
+            label(
+                ui,
+                &format!(
+                    "{} in {}. The files in one copy are identical and go together. Keep or Bin follows the tick on the card.",
+                    files_word(total),
+                    fw(nf)
+                ),
+                house::NOTE,
+                look.dim,
+            );
+            let mut cols: Vec<&Column> = m.columns.iter().collect();
+            cols.sort_by_key(|c| (c.version, !c.best, c.index));
+            let low = m.columns.iter().map(|c| c.version).min().unwrap_or(0);
+            for c in cols {
+                let mine: Vec<_> = files.iter().filter(|f| f.column == c.index).collect();
+                let bytes: u64 = mine.iter().map(|f| f.size).sum();
+                let (t, _, _) = head_words(g, c, low);
+                let head = format!("Version {} \u{b7} {t}", c.version + 1);
+                egui::Frame::new().fill(look.dim.gamma_multiply(0.12)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&head).size(house::NOTE).strong().color(look.text));
+                        ui.label(
+                            RichText::new(format!("{} \u{b7} {}", files_word(mine.len() as u64), human(bytes))).size(house::NOTE).color(look.dim),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (w, col) = if c.binned { ("Bin", look.text) } else { ("Keep", house::GREEN) };
+                            ui.label(RichText::new(w).size(house::NOTE).strong().color(col));
+                        });
+                    });
+                });
+                for (k, f) in mine.iter().enumerate() {
+                    let r = ui.horizontal_top(|ui| {
+                        ui.add_space(30.0);
+                        let w = ui.available_width();
+                        ui.allocate_ui(vec2(w * 0.42, 0.0), |ui| {
+                            ui.set_width(w * 0.42);
+                            label(ui, &f.folder, house::NOTE, look.text);
+                        });
+                        ui.allocate_ui(vec2(w * 0.16, 0.0), |ui| {
+                            ui.set_width(w * 0.16);
+                            ui.add(Label::new(RichText::new(&f.name).size(house::NOTE).color(look.dim)).truncate());
+                        });
+                        ui.allocate_ui(vec2(w * 0.1, 0.0), |ui| {
+                            ui.set_width(w * 0.1);
+                            ui.label(RichText::new(human(f.size)).size(house::NOTE).color(look.dim));
+                        });
+                        ui.allocate_ui(vec2(w * 0.14, 0.0), |ui| {
+                            ui.set_width(w * 0.14);
+                            ui.label(
+                                RichText::new(f.saved.map(|s| format!("saved {}", day_words(s))).unwrap_or_default())
+                                    .size(house::NOTE)
+                                    .color(look.dim),
+                            );
+                        });
+                        ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                            let (word, col) = if f.keep { ("Keep", house::GREEN) } else { ("Bin", look.text) };
+                            ui.label(RichText::new(word).size(house::NOTE).color(col));
+                            if let Some(why) = &f.why {
+                                label(ui, why, house::NOTE, look.dim);
+                            }
+                        });
+                    });
+                    house::target(&ctx, &format!("look:cmp:file:{}:{k}", c.index), r.response.rect);
+                }
+            }
+        }
+        _ => {
+            let capped = m.files.is_none() && g.pics.iter().any(|p| p.files_total > 200);
+            let mut line = format!("{} in {}, most files first. Open a folder to see its files.", files_word(total), fw(nf));
+            if capped {
+                line.push_str(" It counts every file, not just the first 200 of a copy.");
+            }
+            label(ui, &line, house::NOTE, look.dim);
+            let show = if view.all_folders { nf } else { nf.min(5) };
+            let row = |ui: &mut Ui, name: &str, files: u64, keep: Option<(u64, u64)>, strong: bool| {
+                ui.horizontal(|ui| {
+                    let w = ui.available_width();
+                    let t = RichText::new(name).size(house::NOTE).color(look.text);
+                    let r = ui.allocate_ui(vec2(w - 240.0, 18.0), |ui| {
+                        ui.set_width(w - 240.0);
+                        ui.add(Label::new(if strong { t.strong() } else { t }).truncate().sense(Sense::click()))
+                    });
+                    for v in [Some(files), keep.map(|k| k.0), keep.map(|k| k.1)] {
+                        ui.allocate_ui(vec2(72.0, 18.0), |ui| {
+                            ui.set_width(72.0);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(v.map(starbase_design::ui::thousands).unwrap_or_default()).size(house::NOTE).color(look.text));
+                            });
+                        });
+                    }
+                    r.inner
+                })
+                .inner
+            };
+            let agree = m.folders_agree;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Folder").size(house::NOTE).color(look.dim));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    for h in if agree { ["Bin", "Keep", "Files"] } else { ["", "", "Files"] } {
+                        ui.allocate_ui(vec2(72.0, 18.0), |ui| {
+                            ui.set_width(72.0);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(h).size(house::NOTE).color(look.dim)));
+                        });
+                    }
+                });
+            });
+            for f in m.folders.iter().take(show) {
+                let open = view.open.contains(&f.folder);
+                let arrow = if m.files.is_some() { if open { "\u{25be} " } else { "\u{25b8} " } } else { "" };
+                let r = row(ui, &format!("{arrow}{}", f.folder), f.files, agree.then_some((f.keep, f.bin)), false);
+                house::target(&ctx, &format!("look:cmp:folder:{}", f.folder), r.rect);
+                if r.clicked() && m.files.is_some() {
+                    if open {
+                        view.open.remove(&f.folder);
+                    } else {
+                        view.open.insert(f.folder.clone());
+                    }
+                }
+                if open && let Some(files) = &m.files {
+                    let inside: Vec<_> = files.iter().filter(|x| x.folder == f.folder).collect();
+                    for x in inside.iter().take(20) {
+                        let word = if x.keep { "Keep" } else { "Bin" };
+                        let saved = x.saved.map(|s| format!(" \u{b7} saved {}", day_words(s))).unwrap_or_default();
+                        label(
+                            ui,
+                            &format!("      {} \u{b7} {}{saved} \u{b7} Version {} \u{b7} {word}", x.name, human(x.size), x.version + 1),
+                            house::NOTE,
+                            look.dim,
+                        );
+                    }
+                    if inside.len() > 20 {
+                        label(ui, &format!("      \u{2026}and {} more files in this folder", inside.len() - 20), house::NOTE, look.dim);
+                    }
+                }
+            }
+            if nf > 5 && !view.all_folders {
+                let rest = &m.folders[5..];
+                let sum = |k: fn(&super::compare_model::FolderRow) -> u64| rest.iter().map(k).sum::<u64>();
+                let r = row(
+                    ui,
+                    &format!("Show the other {} folders", rest.len()),
+                    sum(|f| f.files),
+                    agree.then(|| (sum(|f| f.keep), sum(|f| f.bin))),
+                    false,
+                );
+                house::target(&ctx, "look:cmp:folders:more", r.rect);
+                if r.clicked() {
+                    view.all_folders = true;
+                }
+            }
+            let sum = |k: fn(&super::compare_model::FolderRow) -> u64| m.folders.iter().map(k).sum::<u64>();
+            row(ui, &format!("All {}", fw(nf)), sum(|f| f.files), agree.then(|| (sum(|f| f.keep), sum(|f| f.bin))), true);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "compare_ui_tests.rs"]
+mod tests;

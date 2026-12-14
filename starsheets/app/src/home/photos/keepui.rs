@@ -131,11 +131,15 @@ impl PhotoMode {
         }
     }
 
-    /// Compare details: each field across the copies, the value Keep uses picked; Save keeps the
-    /// choices (the group's preview is asked again with them).
+    /// Compare details. Look-alikes: the read-only v3 pop-up (card 319 S11b, `compare_ui.rs`;
+    /// James 14 Dec: no choice, no Save). Exact copies: still card 260's picker until S11c.
     pub(super) fn compare_ui(&mut self, ctx: &egui::Context) {
         let Some((gi, mut draft)) = self.dups.look.compare.clone() else { return };
         let exact = self.dups.look.compare_exact;
+        if !exact {
+            self.compare_v3_ui(ctx, gi);
+            return;
+        }
         let groups = std::rc::Rc::clone(if exact { &self.dups.exact } else { &self.dups.look.groups });
         let Some(pv) = groups.get(gi).and_then(|g| g.preview.clone()) else {
             self.dups.look.compare = None;

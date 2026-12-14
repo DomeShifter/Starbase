@@ -19,6 +19,7 @@ use serde_json::Value as Json;
 
 pub(super) mod albums;
 mod compare_model;
+mod compare_ui;
 mod dispatch;
 mod dupcard;
 mod dups;

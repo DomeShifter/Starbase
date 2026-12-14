@@ -107,7 +107,7 @@ fn out(s: &str) -> Out {
     }
 }
 
-fn place_text(p: &Json) -> Option<String> {
+pub(in crate::home) fn place_text(p: &Json) -> Option<String> {
     if let Some(n) = p["name"].as_str().filter(|n| !n.is_empty()) {
         return Some(n.to_string());
     }
@@ -570,4 +570,4 @@ fn details(g: &LGroup, columns: &[Column]) -> Vec<DetailRow> {
 
 #[cfg(test)]
 #[path = "compare_model_tests.rs"]
-mod tests;
+pub(in crate::home) mod tests;

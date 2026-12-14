@@ -209,7 +209,8 @@ fn group_of(cols: &[Col]) -> LGroup {
     l.groups[0].clone()
 }
 
-fn scene() -> LGroup {
+/// Also the Compare details pop-up's scene (S11b, compare_ui_tests.rs).
+pub(in crate::home) fn scene() -> LGroup {
     group_of(&scene_cols())
 }
 
