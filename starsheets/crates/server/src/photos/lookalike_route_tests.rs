@@ -1490,6 +1490,49 @@ async fn r1031_details_date_in_a_two_file_column_is_the_one_keep_writes() {
     assert_eq!(a["taken"], det, "the pop-up promised {det}, Keep wrote {}", a["taken"]);
 }
 
+/// Round 3 helper: Cy (not the server owner) sees one column holding his own binnable `n.jpg`
+/// (no date) and Ben's `v.jpg` (dated, shared to Cy with `role`). Keep reads only Cy's file, so
+/// `v3.details.date` of that column must be null, whatever order the file ids come in.
+async fn r1031_details_ignore_others_dated_copy(what: &str, role: &str) {
+    use super::lookalike_v3_tests::{app_with, group, meta, only_pairs};
+    let f = [("cy/C/m.jpg", (80, 60)), ("cy/C/n.jpg", (72, 54)), ("ben/T/v.jpg", (72, 54))];
+    let (app, th) = app_with(what, &["ada", "ben", "cy"], &f).await;
+    let _ = app.store.synced_index();
+    let _ = app.store.synced_folders();
+    let r = send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"cy": role}}).to_string()).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    meta(&app, "ben/T/v.jpg", Some("2023-03-03T03:03:03"), None, None);
+    let all = [("cy/C/m.jpg", "cy/C/n.jpg", "saved"), ("cy/C/m.jpg", "ben/T/v.jpg", "saved"), ("cy/C/n.jpg", "ben/T/v.jpg", "saved")];
+    only_pairs(&app, &th, &all).await;
+    let t = Instant::now();
+    let (g, p) = loop {
+        let (g, p) = group(&app, "cy", "m.jpg").await;
+        if p.len() >= 2 && g["refreshing"] != json!(true) && p.values().any(|x| x["name"] != "m.jpg") {
+            break (g, p);
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "cy never saw the group: {g}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let cols: Vec<&serde_json::Value> = p.iter().filter(|(n, _)| n.as_str() != "m.jpg").map(|(_, x)| x).collect();
+    assert!(!cols.is_empty(), "{g}");
+    for c in cols {
+        assert_eq!(c["v3"]["details"]["date"], json!(null), "Keep reads only Cy's own undated file, so no date is promised: {g}");
+    }
+}
+
+/// Review round 3 (A1): a View-only copy I can see has a date, my binnable copy has none: null.
+#[tokio::test]
+async fn r1031_details_date_ignores_a_view_only_copys_date() {
+    r1031_details_ignore_others_dated_copy("r1031-a1-view", "view").await;
+}
+
+/// Review round 3 (A2): Ben's Edit-shared copy has a date, my copy has none: null (Keep never
+/// reads a copy that is Ben's).
+#[tokio::test]
+async fn r1031_details_date_ignores_an_edit_shared_copys_date() {
+    r1031_details_ignore_others_dated_copy("r1031-a2-edit", "edit").await;
+}
+
 /// Review: names a Keep moved into BEN's sidecar must not reach Dan, who only has his own
 /// byte-identical copy of the same picture (no share).
 #[tokio::test]
