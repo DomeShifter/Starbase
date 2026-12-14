@@ -118,14 +118,6 @@ fn live(
     Ok(out)
 }
 
-/// Card 319 S11 (review r1031 M1): WHICH file of a column gives a moving date, place or camera:
-/// of the candidates that record it, the one with the smallest file id (never the order the
-/// caller happens to list them in). Keep and the page's `v3.details` both call this, so the
-/// pop-up shows the value Keep writes.
-pub(super) fn mover<I: AsRef<str>, T>(cands: impl IntoIterator<Item = (I, T)>, has: impl Fn(&T) -> bool) -> Option<T> {
-    cands.into_iter().filter(|(_, t)| has(t)).min_by(|a, b| a.0.as_ref().cmp(b.0.as_ref())).map(|(_, t)| t)
-}
-
 /// The date, place and camera a copy has recorded, as `lookalike_arrive` reads them.
 fn arrive_details(d: &Details) -> starbase_design::lookalike_rule::Details {
     starbase_design::lookalike_rule::Details { date: has(Field::Date, d), place: has(Field::Place, d), camera: has(Field::Camera, d) }
@@ -325,7 +317,10 @@ pub fn run(
             if has(field, &kept.d) {
                 continue;
             }
-            let src = mover(from.iter().filter(|(d, _, _)| col_of(&d.id) == Some(x.from)).map(|f| (f.0.id.as_str(), f)), |f| has(field, &f.0.d))
+            let src =
+                super::super::best_copy::mover(from.iter().filter(|(d, _, _)| col_of(&d.id) == Some(x.from)).map(|f| (f.0.id.as_str(), f)), |f| {
+                    has(field, &f.0.d)
+                })
                 .ok_or_else(fail)?;
             take(field, &mut p.new, &src.0.d);
             p.added.push(Added { field, from: src.0.folder.clone(), replaced: false, count: 1 });

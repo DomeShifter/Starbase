@@ -965,7 +965,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 .collect();
             // Card 319 S11 (James 14 Dec, read-only "Details for the copy you keep"): this column's
             // date, place and camera VALUES, from the index. Which file gives each is
-            // `keep_moves::mover` over the files Keep reads (mine, ones I may bin): the same choice
+            // `best_copy::mover` over the files Keep reads (mine, ones I may bin): the same choice
             // Keep makes. A column with none of those (another person's) shows its first visible
             // file's values for reading only; `arriving` never names such a column. Which column's
             // value the kept copy ends up with is `arriving` (the same function Keep runs).
@@ -977,7 +977,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 let got = if keep_reads.is_empty() {
                     from.iter().find_map(|(_, r)| val(r))
                 } else {
-                    super::keep_moves::mover(from.iter().map(|(i, r)| (i.as_str(), *r)), |r| val(r).is_some()).and_then(val)
+                    bc::mover(from.iter().map(|(i, r)| (i.as_str(), *r)), |r| val(r).is_some()).and_then(val)
                 };
                 got.unwrap_or(Value::Null)
             };
