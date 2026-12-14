@@ -249,7 +249,7 @@ fn a_deciding_check_is_shown_even_when_its_values_match() {
     let m = Model::build(&group_of(&cols), false).unwrap();
     let row = m.rows.iter().find(|r| r.check == 4).expect("the deciding row is shown");
     assert!(row.decides && !row.differs);
-    assert_eq!(row.cells[3].mark, Mark::NotRecorded, "its cell says not recorded, the check is still shown");
+    assert_eq!((row.cells[3].mark, row.cells[3].rec), (Mark::LostHere, Rec::NotRecorded), "outlined, and still says not recorded");
 }
 
 #[test]
@@ -501,4 +501,20 @@ fn parse_reads_the_servers_names_exactly() {
     let a = parse(&photo(&c[0], &serde_json::from_str::<Json>(SCENE_A).unwrap()[0]["photos"][0])["v3"]);
     assert_eq!(a.arriving, vec![("date".to_string(), "B".to_string())]);
     assert_eq!(a.decided, None);
+}
+
+#[test]
+fn file_sizes_are_compared_by_their_bytes_not_by_each_columns_own_gap() {
+    // Every column has the same bytes; only the gap to its own version's best differs.
+    let mut cols = scene_cols();
+    for (c, gap) in cols.iter_mut().zip([0, 8, 0, 3]) {
+        c.cells = {
+            let mut x = c.cells.clone();
+            x[8]["value"] = size(869, gap);
+            x
+        };
+    }
+    let m = Model::build(&group_of(&cols), false).unwrap();
+    assert!(!checks(&m).contains(&9), "{:?}", checks(&m));
+    assert!(m.same.same.contains(&"file size"));
 }
