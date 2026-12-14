@@ -149,6 +149,26 @@ async fn publicview_off_expired_binned_or_new_password_stop_at_once() {
     json_error(&get(&app, &ip, &format!("/api/public/{t}/meta"), "", &[]).await, 404, "binned meta");
 }
 
+/// A password checked while the owner changes it: the old password never unlocks (unlock_finish
+/// re-checks under the lock; a late "right" for the old hash is refused).
+#[tokio::test]
+async fn publicview_password_changed_during_the_check_is_refused() {
+    let (app, ip, boss) = server(true).await;
+    let (id, t) = linked(&app, &ip, &boss, "Talk.pptx", b"PPTX", json!({"password": "old"})).await;
+    let crate::publiclink::Unlock::Check(hash) = crate::publiclink::unlock_start(&app.store, &t) else { panic!("no check") };
+    assert!(crate::auth::verify("old", Some(&hash)));
+    set_link(&app, &ip, &boss, &id, json!({"password": "new"})).await;
+    let r = crate::publiclink::unlock_finish(&app.store, &t, &hash, true);
+    assert!(r.set_cookie.is_none() && r.code == 401, "old password unlocked a changed link: {}", r.code);
+    // Positive control: the same call with the current hash does unlock.
+    let crate::publiclink::Unlock::Check(now) = crate::publiclink::unlock_start(&app.store, &t) else { panic!("no check") };
+    assert!(crate::publiclink::unlock_finish(&app.store, &t, &now, true).set_cookie.is_some());
+    // Turned off during the check: nothing unlocked.
+    post(&app, &ip, &format!("/api/files/{id}/sharing"), &boss, json!({"public": {"on": false}})).await;
+    let r = crate::publiclink::unlock_finish(&app.store, &t, &now, true);
+    assert!(r.set_cookie.is_none() && r.code == 404, "{}", r.code);
+}
+
 /// T3: the server's request log never holds the token.
 #[tokio::test]
 async fn publicview_no_token_in_the_log() {
