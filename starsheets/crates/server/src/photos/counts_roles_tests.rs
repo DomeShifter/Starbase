@@ -38,6 +38,12 @@ async fn expect(app: &Shared, svc: &Photos, step: &str, ann: (BTreeMap<String, u
     assert_eq!(nums(&poll(app, "cara").await), want(&[], 0, 0), "{step}: the stranger sees nothing");
 }
 
+fn put(s: &Store, p: &str, w: u32) {
+    let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+    std::fs::write(s.full(p), jpeg(&halves(w, 20))).unwrap();
+}
+
 async fn share(app: &Shared, folder: &str, who: &str, on: bool) {
     let id = app.store.synced_folders().unwrap().iter().find(|(_, f)| *f == folder).unwrap().0.clone();
     // Other people already on the folder are kept.
@@ -58,14 +64,9 @@ async fn counts_follow_every_write_and_each_role_sees_only_its_own() {
     for (u, n) in [("ann", "Ann"), ("bob", "Bob"), ("cara", "Cara")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();
     }
-    let put = |p: &str, w: u32| {
-        let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
-        std::fs::write(s.full(p), jpeg(&halves(w, 20))).unwrap();
-    };
-    put("ann/Trip/p1.jpg", 40);
-    put("ann/Trip/p2.jpg", 30);
-    put("ann/Other/o1.jpg", 20);
+    put(&s, "ann/Trip/p1.jpg", 40);
+    put(&s, "ann/Trip/p2.jpg", 30);
+    put(&s, "ann/Other/o1.jpg", 20);
     {
         let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::write(s.full("ann/Trip/p2.cr2"), b"raw").unwrap();
@@ -91,7 +92,7 @@ async fn counts_follow_every_write_and_each_role_sees_only_its_own() {
     expect(&app, &svc, "start", want(&[("ann/Trip", 2), ("ann/Other", 1)], 0, 3), want(&[("ann/Trip", 2)], 0, 0)).await;
 
     // add
-    put("ann/Trip/p3.jpg", 25);
+    put(&app.store, "ann/Trip/p3.jpg", 25);
     app.store.synced_index().unwrap();
     expect(&app, &svc, "add", want(&[("ann/Trip", 3), ("ann/Other", 1)], 0, 4), want(&[("ann/Trip", 3)], 0, 0)).await;
     let p3 = ids(&app)["ann/Trip/p3.jpg"].clone();
