@@ -354,7 +354,7 @@ async fn keep_and_undo_through_the_route() {
     let st = super::lookalike_route_tests::stamp_for(&app, "ann", k).await;
     let g = keep(&app, super::lookalike_route_tests::v3(json!({"others": [old, phone], "chosen": [old, phone], "lookalike": st}))).await;
     assert_eq!(g.status, 200, "{}", g.json);
-    assert_eq!((&g.json["added"], &g.json["keep_id"]), (&json!([]), &Value::Null), "{}", g.json);
+    assert_eq!((&g.json["say"], &g.json["keep_id"]), (&json!(""), &Value::Null), "nothing left to move: {}", g.json);
     assert!(!root.join("ann/Old/a.jpg").exists() && !root.join("ann/Phone/a.jpg").exists());
     let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&g.json["etag"], &g)).await;
     assert_eq!(u.status, 200, "{}", u.json);
