@@ -288,7 +288,9 @@ pub struct Home {
     #[cfg(target_arch = "wasm32")]
     kanban: Option<kanban::Kanban>,
     /// The board to open: named in the address bar (opened when the file list arrives), or clicked
-    /// on the Kanban home (kanban.rs).
+    /// on the Kanban home (kanban.rs). Only the browser build reads it now that a click on the Kanban
+    /// home selects instead of opening (card 354); native builds keep it for the test harness.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pending_board: Option<String>,
     /// Starbase Notes, when a notebook is open or being chosen (notes/).
     #[cfg(target_arch = "wasm32")]
