@@ -71,6 +71,11 @@ fn kittest_compare_opens_with_the_card_headers_numbers() {
     assert!(h.query_all_by_label("Bin 5 files").count() >= 1, "Bin box = the card header");
     assert!(h.query_by_label_contains("they go to the Bin; you can restore them").is_some());
     assert!(h.query_by_label_contains("Look-alike copies \u{b7} 2 versions \u{b7} 7 files").is_some(), "subtitle");
+    // Each number sits in its own box: Keep's in the Keep box, Bin's in the Bin box.
+    let (kb, bb) = (drawn(&h.ctx, "look:cmp:keepbox").unwrap(), drawn(&h.ctx, "look:cmp:binbox").unwrap());
+    assert!(kb.right() <= bb.left(), "Keep box left of the Bin box: {kb:?} {bb:?}");
+    assert!(h.query_all_by_label("Keep 2 files").any(|n| kb.contains_rect(n.rect())), "Keep 2 files in the Keep box");
+    assert!(h.query_all_by_label("Bin 5 files").any(|n| bb.contains_rect(n.rect())), "Bin 5 files in the Bin box");
 }
 
 #[test]
