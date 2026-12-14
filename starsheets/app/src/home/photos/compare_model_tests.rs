@@ -518,3 +518,46 @@ fn file_sizes_are_compared_by_their_bytes_not_by_each_columns_own_gap() {
     assert!(!checks(&m).contains(&9), "{:?}", checks(&m));
     assert!(m.same.same.contains(&"file size"));
 }
+
+#[test]
+fn a_moment_column_never_says_it_moves_and_a_column_without_details_claims_nothing() {
+    let mut g = scene();
+    g.pics[3].v3.as_mut().unwrap().compare.cells[1].out = Out::Better;
+    g.pics[3].v3.as_mut().unwrap().moment = true;
+    let m = Model::build(&g, true).unwrap();
+    let c = cell(&m, 2, 3);
+    assert_eq!((c.better, c.mark), (false, Mark::Plain));
+    // One column whose details were not sent: the line never says "camera recorded in no file".
+    let mut g = scene();
+    g.pics[2].v3.as_mut().unwrap().compare.details = None;
+    let m = Model::build(&g, false).unwrap();
+    assert!(!m.same.not_recorded.contains(&"camera") && !m.same.same.contains(&"camera"), "{:?}", m.same);
+}
+
+#[test]
+fn the_reason_a_file_stays_follows_whose_it_is() {
+    // A file shared with me, a file of someone unnamed, and a whole hard column ("Not compared yet").
+    let mut cols = scene_cols();
+    cols[1].files = vec![("ann/Pics/B", 1, 0), ("sh/C", 1, 1)];
+    cols[1].copies = vec![];
+    let mut g = group_of(&cols);
+    let lf = |stay: &str| super::super::lookalikes::LFile { id: "B-1-0".into(), stay: Some(stay.into()), ..Default::default() };
+    g.pics[1].files = vec![lf("shared")];
+    let m = Model::build(&g, false).unwrap();
+    assert_eq!(m.files.as_ref().unwrap().iter().find(|f| f.folder == "sh/C").unwrap().why.as_deref(), Some("Shared with you, so it is kept"));
+    g.pics[1].files = vec![];
+    let m = Model::build(&g, false).unwrap();
+    assert_eq!(m.files.as_ref().unwrap().iter().find(|f| f.folder == "sh/C").unwrap().why.as_deref(), Some("Not yours, so it is kept"));
+    // A hard column: nothing of it is binned, every file says why.
+    let mut g = scene();
+    let v = g.pics[3].v3.as_mut().unwrap();
+    v.hard = Some("not_compared".into());
+    g.pics[3].ticked = false;
+    for f in g.pics[3].v3.as_mut().unwrap().compare.folders.as_mut().unwrap() {
+        f.hard = f.files;
+        f.rows.iter_mut().for_each(|r| r.hard = true);
+    }
+    let m = Model::build(&g, false).unwrap();
+    let d: Vec<_> = m.files.as_ref().unwrap().iter().filter(|f| f.column == 3).collect();
+    assert!(d.iter().all(|f| f.keep && f.why.as_deref() == Some("Not compared yet")), "{d:?}");
+}
