@@ -1833,15 +1833,6 @@ impl Home {
         self.navigate(super::View::Kind("board"));
     }
 
-    /// A board clicked on the Kanban home: opens here, with a new history entry so Back returns to the page.
-    pub(super) fn open_board_from_home(&mut self, ctx: &egui::Context) {
-        if let Some(id) = self.pending_board.take()
-            && self.open_kanban(ctx, &id)
-        {
-            set_board_url(Some(&id), true);
-        }
-    }
-
     /// At start-up: remember the board the address names; it opens once the file list has arrived.
     pub(super) fn boot_board(&mut self, ctx: &egui::Context) {
         self.pending_board = query_board();
