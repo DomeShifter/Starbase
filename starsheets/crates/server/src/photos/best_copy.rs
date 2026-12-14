@@ -340,6 +340,50 @@ fn unread(c: Check, v: &Version) -> bool {
     }
 }
 
+/// How version `i` stands against version `best` (any index, not only the group's best copy):
+/// the per-check cells and the deciding check. `rank` uses it with the group's best; card 319
+/// S11 (G1) uses it with the column's own v3 version best, so a lesser copy of version 2 shows
+/// where it lost to version 2's best and version 2's best shows `best` on every cell.
+pub fn verdict_against(vs: &[Version], i: usize, best: usize) -> Verdict {
+    let v = &vs[i];
+    let p = compare(&vs[best], v);
+    let (lost, close_call) = match p.winner {
+        _ if i == best => (None, None),
+        Win::B => (None, p.check),
+        _ => (Some(Lost { check: p.check, mine: Value::Null, best: Value::Null }), None),
+    };
+    let edit_pair = (i != best && v.edit != vs[best].edit).then_some(EditPair { mine_is_edit: v.edit, check: p.check });
+    let lost = if edit_pair.is_some() { None } else { lost };
+    let list: &[Check] = if p.branch == Branch::Same { &SAME } else { &RESAVE };
+    let cells: Vec<Cell> = ALL
+        .iter()
+        .map(|&c| {
+            let (value, recorded) = value(c, v, &vs[best]);
+            let outcome = if i == best {
+                "best"
+            } else if lost.as_ref().is_some_and(|l| l.check == Some(c)) {
+                "lost"
+            } else if close_call == Some(c) {
+                "better"
+            } else if !list.contains(&c) || unread(c, v) || unread(c, &vs[best]) {
+                "na"
+            } else {
+                match check(c, &vs[best], v) {
+                    Some(Ordering::Greater) => "worse",
+                    Some(Ordering::Less) => "better",
+                    _ => "same",
+                }
+            };
+            Cell { check: c, value, recorded, outcome }
+        })
+        .collect();
+    let lost = lost.map(|l| match l.check {
+        Some(c) => Lost { check: Some(c), mine: value(c, v, &vs[best]).0, best: value(c, &vs[best], &vs[best]).0 },
+        None => l,
+    });
+    Verdict { lost, edit_pair, close_call, branch: p.branch, cells }
+}
+
 /// Ranks a group's versions (spec §1 `rank`). `centre` = the group's given best copy.
 pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
     let n = vs.len();
@@ -364,45 +408,7 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
         })
     });
     let reading = vs.iter().any(|v| ALL.iter().any(|&c| unread(c, v)));
-    let mut per = Vec::with_capacity(n);
-    for (i, v) in vs.iter().enumerate() {
-        let p = compare(&vs[best], v);
-        let (lost, close_call) = match p.winner {
-            _ if i == best => (None, None),
-            Win::B => (None, p.check),
-            _ => (Some(Lost { check: p.check, mine: Value::Null, best: Value::Null }), None),
-        };
-        let edit_pair = (i != best && v.edit != vs[best].edit).then_some(EditPair { mine_is_edit: v.edit, check: p.check });
-        let lost = if edit_pair.is_some() { None } else { lost };
-        let list: &[Check] = if p.branch == Branch::Same { &SAME } else { &RESAVE };
-        let cells: Vec<Cell> = ALL
-            .iter()
-            .map(|&c| {
-                let (value, recorded) = value(c, v, &vs[best]);
-                let outcome = if i == best {
-                    "best"
-                } else if lost.as_ref().is_some_and(|l| l.check == Some(c)) {
-                    "lost"
-                } else if close_call == Some(c) {
-                    "better"
-                } else if !list.contains(&c) || unread(c, v) || unread(c, &vs[best]) {
-                    "na"
-                } else {
-                    match check(c, &vs[best], v) {
-                        Some(Ordering::Greater) => "worse",
-                        Some(Ordering::Less) => "better",
-                        _ => "same",
-                    }
-                };
-                Cell { check: c, value, recorded, outcome }
-            })
-            .collect();
-        let lost = lost.map(|l| match l.check {
-            Some(c) => Lost { check: Some(c), mine: value(c, v, &vs[best]).0, best: value(c, &vs[best], &vs[best]).0 },
-            None => l,
-        });
-        per.push(Verdict { lost, edit_pair, close_call, branch: p.branch, cells });
-    }
+    let per: Vec<Verdict> = (0..n).map(|i| verdict_against(vs, i, best)).collect();
     // Order: best, then the closest losers (latest deciding check; ties and close calls first).
     let closeness = |i: usize| match (&per[i].lost, per[i].close_call) {
         (_, Some(_)) => 12u8,
