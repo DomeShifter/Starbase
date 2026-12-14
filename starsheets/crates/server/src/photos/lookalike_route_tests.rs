@@ -1179,3 +1179,220 @@ pub(super) async fn stamp_for(app: &Shared, user: &str, keep_id: &str) -> serde_
     let found = g.json["groups"].as_array().into_iter().flatten().find(|x| x.to_string().contains(&quoted));
     stamp_of(found.unwrap_or_else(|| panic!("no group with {keep_id}: {}", g.json)))
 }
+
+/// Card 319 S11 (G1): `v3.cells` and `v3.decided_by` measure each column against its OWN version
+/// best. James's group: A and B are one version (A best), C (colours changed) and its re-save D
+/// the other (C best). D lost to C, not to A; C and A are `best` on every cell with no deciding
+/// check; a check the file does not record says `none`. The old group-best fields are unchanged.
+#[tokio::test]
+async fn s11_compare_cells_are_against_the_columns_own_version_best() {
+    use super::lookalike_v3_tests::{app_with, group, pairs};
+    let f = [("ada/T/a.jpg", (80, 60)), ("ada/T/b.jpg", (72, 54)), ("ada/T/c.jpg", (64, 48)), ("ada/T/d.jpg", (56, 42))];
+    let (app, th) = app_with("s11-own-best", &["ada"], &f).await;
+    let all = [
+        ("ada/T/a.jpg", "ada/T/b.jpg", "saved"),
+        ("ada/T/a.jpg", "ada/T/c.jpg", "colours"),
+        ("ada/T/a.jpg", "ada/T/d.jpg", "colours"),
+        ("ada/T/b.jpg", "ada/T/c.jpg", "colours"),
+        ("ada/T/b.jpg", "ada/T/d.jpg", "colours"),
+        ("ada/T/c.jpg", "ada/T/d.jpg", "saved"),
+    ];
+    pairs(&app, &th, &all);
+    let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    assert_eq!(p.len(), 4, "{g}");
+    assert_eq!(p["d.jpg"]["v3"]["version_best"], json!(ids["ada/T/c.jpg"]), "{g}");
+    let cell = |n: &str, check: u8| -> serde_json::Value {
+        p[n]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(check)).cloned().unwrap_or_default()
+    };
+    // Every column has all 10 checks.
+    for n in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
+        assert_eq!(p[n]["v3"]["cells"].as_array().map(Vec::len), Some(10), "{n}: {g}");
+    }
+    // Version bests: `best` everywhere, nothing decided (they are kept).
+    for n in ["a.jpg", "c.jpg"] {
+        let outs: Vec<_> = p[n]["v3"]["cells"].as_array().unwrap().iter().map(|c| c["outcome"].clone()).collect();
+        assert!(outs.iter().all(|o| o == "best"), "{n} is its version's best: {outs:?}");
+        assert_eq!(p[n]["v3"]["decided_by"], json!(null), "{n}: {g}");
+    }
+    // D lost at pixels to C (64x48), not to A (80x60).
+    assert_eq!(p["d.jpg"]["v3"]["decided_by"], json!({"check": 2, "mine": [56, 42], "best": [64, 48]}), "D vs its own best C: {g}");
+    assert_eq!(cell("d.jpg", 2)["outcome"], json!("lost"), "{g}");
+    // B lost at pixels to A, its own version's best.
+    assert_eq!(p["b.jpg"]["v3"]["decided_by"], json!({"check": 2, "mine": [72, 54], "best": [80, 60]}), "{g}");
+    // Size gap measured against C, D's version best: |d - c| * 1000 / c.
+    let size = |n: &str| p[n]["size"].as_u64().unwrap();
+    let gap = size("d.jpg").abs_diff(size("c.jpg")) * 1000 / size("c.jpg");
+    assert_eq!(cell("d.jpg", 9)["value"]["gap_pct_x10"], json!(gap), "{g}");
+    // A check this file does not record: "none" (the app's "Not recorded in this file").
+    assert_eq!((cell("d.jpg", 6)["recorded"].clone(), cell("d.jpg", 6)["value"].clone()), (json!("none"), json!(null)), "{g}");
+    // The old fields stay against the GROUP's best (A): D's old deciding value is A's.
+    assert_eq!(p["d.jpg"]["version"]["decided_by"]["best"], json!([80, 60]), "{g}");
+    assert_eq!(p["c.jpg"]["version"]["cells"].as_array().map(Vec::len), Some(10), "{g}");
+}
+
+/// Card 319 S11 access (U2, per role): Ben's copy shows its values, people names and place
+/// included, to whoever may view it, like the rest of Photos (James 14 Dec). Ada owns the server; Cy has View on Ben's folder (read twice: the
+/// second answer is the cached page); Dan has nothing and sees nothing of Ben's. v3 folders
+/// name only the folder the page already shows for that file. A copy Ada moved to Locked never
+/// appears in her group, its cells or its folders.
+#[tokio::test]
+async fn s11_compare_cells_follow_photos_access_per_role_and_locked() {
+    use super::lookalike_v3_tests::{app_with, group, meta, only_pairs};
+    let f = [("ben/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42)), ("cy/C/x.jpg", (60, 45)), ("dan/D/z.jpg", (40, 30))];
+    let (app, th) = app_with("s11-privacy", &["ada", "ben", "cy", "dan"], &f).await;
+    // The sharing route finds folders by the store's synced ids (as lookalike_cache_tests do).
+    let _ = app.store.synced_index();
+    let _ = app.store.synced_folders();
+    let ok = |r: super::http::Got| assert_eq!(r.status, 200, "{}", r.json);
+    ok(send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"cy": "view"}}).to_string()).await);
+    let all = [
+        ("ben/T/a.jpg", "ada/M/b.jpg", "saved"),
+        ("ben/T/a.jpg", "ada/M/c.jpg", "saved"),
+        ("ada/M/b.jpg", "ada/M/c.jpg", "saved"),
+        ("ben/T/a.jpg", "cy/C/x.jpg", "saved"),
+    ];
+    meta(&app, "ben/T/a.jpg", None, Some((51.501, -0.142)), None);
+    // r906 M2: the worker's own pairs go, only `all` decides the groups (the worker pairs every
+    // two of these pictures, and as the server owner Ada would otherwise get extra copies).
+    only_pairs(&app, &th, &all).await;
+    service(&app.store).unwrap().with_db(|ix| {
+        let q = "UPDATE lookalike_shot SET people = ?2 WHERE thumb = ?1";
+        assert_eq!(ix.conn().execute(q, rusqlite::params![th["ben/T/a.jpg"], json!(["Grandma Rose"]).to_string()]).unwrap(), 1);
+    });
+    // The group as `user` sees it once it holds `want` copies (the answer may be refreshing).
+    let wait = |user: &'static str, name: &'static str, want: &'static [&'static str]| {
+        let app = app.clone();
+        async move {
+            let t = Instant::now();
+            loop {
+                let (g, p) = group(&app, user, name).await;
+                if want.iter().all(|n| p.contains_key(*n)) && g["refreshing"] != json!(true) {
+                    return (g, p);
+                }
+                assert!(t.elapsed() < Duration::from_secs(30), "{user} never saw {want:?}: {g}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    let v3_text = |p: &HashMap<String, serde_json::Value>| p.values().map(|x| x["v3"].to_string()).collect::<Vec<_>>().join(" ");
+    let people = |p: &HashMap<String, serde_json::Value>| {
+        p["a.jpg"]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(5)).cloned().unwrap_or_default()
+    };
+    let place = |p: &HashMap<String, serde_json::Value>| {
+        p["a.jpg"]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(6)).cloned().unwrap_or_default()
+    };
+    // Ada (server owner): Ben's column says whose it is, his names only as a count.
+    let (g, p) = wait("ada", "b.jpg", &["a.jpg", "b.jpg", "c.jpg"]).await;
+    let yours = p["a.jpg"]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(1)).cloned().unwrap_or_default();
+    assert_eq!(yours["value"], json!({"yours": false, "owner": "belongs to ben"}), "{g}");
+    assert_eq!(people(&p)["value"], json!({"names": ["Grandma Rose"], "rating": null}), "ada sees the names: {g}");
+    let shown_as = |p: &HashMap<String, serde_json::Value>| {
+        let fs: Vec<serde_json::Value> = p["a.jpg"]["v3"]["folders"].as_array().unwrap().iter().map(|f| f["folder"].clone()).collect();
+        assert_eq!(fs, vec![p["a.jpg"]["where"].clone()], "v3 folders name only the folder the page shows");
+    };
+    shown_as(&p);
+    // Cy (View on Ben's folder): names and place shown, as everywhere in Photos.
+    for read in ["first", "cached"] {
+        let (g, p) = wait("cy", "x.jpg", &["a.jpg", "x.jpg"]).await;
+        assert_eq!(people(&p)["value"], json!({"names": ["Grandma Rose"], "rating": null}), "cy {read}: {g}");
+        assert_eq!(place(&p)["recorded"], json!("rec"), "cy {read}: {g}");
+        let t = v3_text(&p);
+        assert!(!t.contains("ben/T"), "cy {read}: never Ben's own path: {g}");
+        shown_as(&p);
+    }
+    // Dan (a stranger, no access): nothing of Ben's at all, no values, folders or names.
+    let d = get(&app, "/api/photos/lookalikes", Some("dan"), &[]).await;
+    assert_eq!(d.status, 200, "{}", d.json);
+    let dt = d.json.to_string();
+    assert!(!dt.contains("Grandma") && !dt.contains("a.jpg") && !dt.contains("ben/T") && !dt.contains(&th["ben/T/a.jpg"]), "dan: {dt}");
+    // LOCKED: Ada moves c.jpg to Locked; it leaves her group, its cells and its files.
+    let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let c = ids["ada/M/c.jpg"].clone();
+    let r = send(&app, "POST", "/api/photos/locked/add", Some("ada"), &[], &json!({"files": [c]}).to_string()).await;
+    assert_eq!(r.json["changed"], json!(1), "{}", r.json);
+    // The whole answer once it is fresh (Cy's x.jpg may join the group now; only c matters).
+    let t0 = Instant::now();
+    let fresh = loop {
+        let r = get(&app, "/api/photos/lookalikes", Some("ada"), &[]).await;
+        if r.json["refreshing"] != json!(true) {
+            break r.json;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(30), "never fresh: {}", r.json);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(fresh["groups"].as_array().is_some_and(|g| !g.is_empty()), "ada still has her group: {fresh}");
+    let gt = fresh.to_string();
+    assert!(!gt.contains("c.jpg") && !gt.contains(&c), "a Locked file is never in the group: {gt}");
+}
+
+/// Card 319 S11 (G2): each file of an Exact copies group already carries its saved date as
+/// `modified` (seconds; the app formats it): no second field.
+#[tokio::test]
+async fn s11_exact_copies_send_each_files_saved_date() {
+    use super::lookalike_v3_tests::app_with_bytes;
+    let bytes = jpeg(&halves(40, 30));
+    let files = [("ada/A/p.jpg", bytes.clone()), ("ada/B/p.jpg", bytes.clone()), ("ada/C/q.jpg", bytes)];
+    let t = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let (app, _) = app_with_bytes("s11-exact-saved", &["ada"], &files, Some(t)).await;
+    let g = get(&app, "/api/photos/duplicates", Some("ada"), &[]).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let photos = g.json["groups"][0]["photos"].as_array().cloned().unwrap_or_default();
+    assert_eq!(photos.len(), 3, "{}", g.json);
+    for p in &photos {
+        assert_eq!(p["modified"], json!(1_700_000_000), "{p}");
+    }
+}
+
+/// Card 319 S11 (critic B2): `v3.folders` counts EVERY file of a column, uncapped (design F has
+/// 412-file versions; `version.files` stops at 200): 300 + 112 identical copies in two folders
+/// are one column with folders [300, 112], rows capped at 50 per folder, `hard` 0 (all mine).
+#[tokio::test]
+async fn s11_v3_folders_count_every_file_of_a_412_file_column() {
+    use super::lookalike_v3_tests::{app_with_bytes, group, pairs};
+    let big = jpeg(&halves(80, 60));
+    let mut files: Vec<(String, Vec<u8>)> = (0..412).map(|i| (format!("ada/{}/p{i:03}.jpg", if i < 300 { "A" } else { "B" }), big.clone())).collect();
+    files.push(("ada/S/small.jpg".into(), jpeg(&halves(56, 42))));
+    let refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+    let (app, th) = app_with_bytes("s11-folders-412", &["ada"], &refs, None).await;
+    pairs(&app, &th, &[("ada/A/p000.jpg", "ada/S/small.jpg", "saved")]);
+    let (g, p) = group(&app, "ada", "small.jpg").await;
+    let col = p.values().find(|x| x["name"] != "small.jpg").cloned().unwrap_or_default();
+    assert_eq!(col["version"]["files_total"], json!(412), "{}", col["version"]["files_total"]);
+    assert_eq!(col["version"]["files"].as_array().map(Vec::len), Some(200), "the old list stays capped");
+    let fs = col["v3"]["folders"].as_array().cloned().unwrap_or_default();
+    let counts: Vec<(serde_json::Value, serde_json::Value, serde_json::Value)> =
+        fs.iter().map(|f| (f["files"].clone(), f["hard"].clone(), json!(f["rows"].as_array().map_or(0, Vec::len)))).collect();
+    assert_eq!(counts, vec![(json!(300), json!(0), json!(50)), (json!(112), json!(0), json!(50))], "{}", g["key"]);
+    let bytes: u64 = fs.iter().map(|f| f["bytes"].as_u64().unwrap()).sum();
+    assert_eq!(bytes, big.len() as u64 * 412);
+    assert_eq!(p["small.jpg"]["v3"]["folders"].as_array().map(|f| f[0]["files"].clone()), Some(json!(1)));
+}
+
+/// Card 319 S11 (James 14 Dec, read-only "Details for the copy you keep"): the answer gives each
+/// column's date and camera VALUES (`v3.details`) and which column's value the kept copy ends up
+/// with (`arriving`); an actual Keep writes exactly that value onto the kept copy.
+#[tokio::test]
+async fn s11_kept_copy_details_the_answer_predicts_are_what_keep_writes() {
+    use super::lookalike_keep_moves_tests::{EXIF, KEEP, TIFF, binned, body, four, prop, set_side};
+    use super::lookalike_v3_tests::{group, meta};
+    let (app, _th, ids) = four("s11-kept-details", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    set_side(&app, "ada/T/b.jpg", &[(EXIF, "exif", "DateTimeOriginal", "2024-05-01T10:00:00"), (TIFF, "tiff", "Make", "Canon")]);
+    meta(&app, "ada/T/b.jpg", Some("2024-05-01T10:00:00"), None, Some("Canon"));
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    // a (kept) records neither; both arrive from b, whose values the answer names.
+    assert_eq!((p["a.jpg"]["v3"]["details"]["date"].clone(), p["a.jpg"]["v3"]["details"]["camera"].clone()), (json!(null), json!(null)), "{g}");
+    let arriving = p["a.jpg"]["v3"]["arriving"].as_array().cloned().unwrap_or_default();
+    let from = |field: &str| arriving.iter().find(|a| a["field"] == field).map(|a| a["from"].clone()).unwrap_or_default();
+    assert_eq!((from("date"), from("camera")), (json!(id("b.jpg")), json!(id("b.jpg"))), "{g}");
+    let by_id = |i: &serde_json::Value| p.values().find(|x| &x["id"] == i).cloned().unwrap_or_default();
+    let want_date = by_id(&from("date"))["v3"]["details"]["date"].clone();
+    let want_camera = by_id(&from("camera"))["v3"]["details"]["camera"].clone();
+    assert_eq!((want_date.clone(), want_camera.clone()), (json!("2024-05-01T10:00:00"), json!("Canon")), "{g}");
+    // The real Keep writes those values onto a.
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![id("b.jpg")]), "{}", r.json);
+    assert_eq!(prop(&app, "ada/T/a.jpg", EXIF, "DateTimeOriginal").map(serde_json::Value::from), Some(want_date));
+    assert_eq!(prop(&app, "ada/T/a.jpg", TIFF, "Make").map(serde_json::Value::from), Some(want_camera));
+}

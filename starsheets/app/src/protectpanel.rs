@@ -65,7 +65,7 @@ pub struct ProtectPanel {
     pub open: bool,
     pub just_opened: bool,
     draft: Option<Draft>,
-    /// A warned edit waiting for "OK", and the time the warning may show again.
+    /// A warned edit waiting for "Edit anyway", and the time the warning may show again.
     asking: Option<CellRef>,
     /// The warned cell the current edit was allowed on (asked once per edit).
     allowed: Option<CellRef>,
@@ -361,7 +361,7 @@ impl ProtectPanel {
         house::dialog(ctx, "starsheets_protect_warning", 460.0, "Heads up!", Some(&mut closed), |ui| {
             house::text(ui, "You're trying to edit part of this sheet that shouldn't be changed accidentally. Edit anyway?");
             ui.checkbox(&mut self.dont_ask, "Don't show this again for 5 minutes");
-            match house::actions(ui, &["Cancel", "OK"]) {
+            match house::actions(ui, &["Cancel", "Edit anyway"]) {
                 Some(0) => answer = Some(false),
                 Some(_) => answer = Some(true),
                 None => {}

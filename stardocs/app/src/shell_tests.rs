@@ -421,7 +421,7 @@ fn bullets_and_numbering_styles_and_restart_numbering() {
     assert_eq!(h.state_mut().state()["dialogs"]["restartNumbering"], true);
     keys(&mut h, Modifiers::NONE, Key::Backspace);
     type_text(&mut h, "5");
-    click(&mut h, "OK");
+    click(&mut h, "Restart");
     assert_eq!(h.state_mut().state()["dialogs"]["restartNumbering"], false);
     let n = para(&h).numbering.unwrap();
     let num = h.state().app.session.doc.numbering.nums.iter().find(|x| x.id == n.num).unwrap().clone();
