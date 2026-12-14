@@ -219,7 +219,7 @@ fn kittest_section_three_own_value_stays_and_names_the_other_copy() {
     let (h, _) = open_group(1280.0, scene_own_date());
     assert!(h.query_by_label("Sun 1 Jan 2023, 09:00").is_some(), "the kept copy's own date is the value");
     assert!(h.query_by_label_contains("from same.jpg").is_none(), "nothing arrives");
-    assert!(h.query_by_label("the kept copy's own date stays. same.jpg says Wed 1 May 2024, 10:00; it is not moved.").is_some());
+    assert!(h.query_by_label("the kept copy's own date taken stays. same.jpg says Wed 1 May 2024, 10:00; it is not moved.").is_some());
 }
 
 #[test]
