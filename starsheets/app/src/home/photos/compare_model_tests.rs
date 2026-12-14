@@ -214,6 +214,57 @@ pub(in crate::home) fn scene() -> LGroup {
     group_of(&scene_cols())
 }
 
+/// S11b UI tests: the scene with A's own date, so Keep leaves it (Source::Own).
+pub(in crate::home) fn scene_own_date() -> LGroup {
+    let mut cols = scene_cols();
+    cols[0].details = json!({"date": "2023-01-01T09:00:00", "place": null, "camera": null});
+    group_of(&cols)
+}
+
+/// S11b UI tests: nothing arrives onto A although B has a date (Source::NothingMoves).
+pub(in crate::home) fn scene_nothing_moves() -> LGroup {
+    let mut cols = scene_cols();
+    cols[0].arriving = json!([]);
+    group_of(&cols)
+}
+
+/// S11b UI tests: the scene with `n` copies in all (the four of `scene` + extra version-2 Bin copies).
+pub(in crate::home) fn scene_copies(n: usize) -> LGroup {
+    let mut cols = scene_cols();
+    let extra = [("E", "e.jpg", "ann/Pics/H"), ("F", "f.jpg", "ann/Pics/I"), ("G", "g.jpg", "ann/Pics/J")];
+    for (id, name, folder) in extra.iter().take(n.saturating_sub(4)) {
+        let d = &cols[3];
+        let col = Col {
+            id,
+            name,
+            version: d.version,
+            bin: true,
+            best: false,
+            px: d.px,
+            files: vec![(folder, 1, 0)],
+            copies: vec![],
+            cells: d.cells.clone(),
+            decided: d.decided.clone(),
+            details: d.details.clone(),
+            arriving: json!([]),
+        };
+        cols.push(col);
+    }
+    group_of(&cols)
+}
+
+/// 412 files in two folders (+ the scene's other files), only the first rows sent.
+pub(in crate::home) fn scene_412() -> LGroup {
+    let mut cols = scene_cols();
+    cols[3].files = vec![("ann/Pics/D", 300, 0), ("ann/Pics/E", 112, 0)];
+    cols[3].copies = (0..411).map(|i| &*Box::leak(format!("D{i}").into_boxed_str())).collect();
+    let mut g = group_of(&cols);
+    for f in g.pics[3].v3.as_mut().unwrap().compare.folders.as_mut().unwrap() {
+        f.rows.truncate(50);
+    }
+    g
+}
+
 fn checks(m: &Model) -> Vec<u8> {
     m.rows.iter().map(|r| r.check).collect()
 }
@@ -391,13 +442,7 @@ fn another_persons_file_stays_in_a_binned_column_and_says_whose() {
 #[test]
 fn a_folder_rows_cap_keeps_the_counts_and_drops_the_per_file_list() {
     // 412 files in two folders, only the first rows sent: counts are exact, no per-file list.
-    let mut cols = scene_cols();
-    cols[3].files = vec![("ann/Pics/D", 300, 0), ("ann/Pics/E", 112, 0)];
-    cols[3].copies = (0..411).map(|i| &*Box::leak(format!("D{i}").into_boxed_str())).collect();
-    let mut g = group_of(&cols);
-    for f in g.pics[3].v3.as_mut().unwrap().compare.folders.as_mut().unwrap() {
-        f.rows.truncate(50);
-    }
+    let mut g = scene_412();
     let m = Model::build(&g, false).unwrap();
     assert_eq!(m.folders.iter().map(|f| f.files).sum::<u64>(), 416);
     assert_eq!((m.boxes.keep_files, m.boxes.bin_files), (2, 414));

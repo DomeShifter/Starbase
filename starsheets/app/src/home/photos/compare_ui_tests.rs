@@ -3,7 +3,8 @@
 //! shape. A best.jpg (version best, Keep, 1 file), B same.jpg (Bin, 2 files, lost at people),
 //! C c.jpg (best of the other version, Keep), D small.jpg (Bin, 3 files, lost at picture size).
 use super::super::PhotoMode;
-use super::super::compare_model::{Model, tests::scene};
+use super::super::compare_model::{Model, tests::{scene, scene_412, scene_copies, scene_nothing_moves, scene_own_date}};
+use super::super::lookalikes::LGroup;
 use crate::store::{Backend, Done, Method, Store};
 use egui::vec2;
 use egui_kittest::kittest::Queryable;
@@ -35,6 +36,10 @@ impl Store for Rec {
 }
 
 fn open(width: f32) -> (egui_kittest::Harness<'static, PhotoMode>, Rc<Rec>) {
+    open_group(width, scene())
+}
+
+fn open_group(width: f32, group: LGroup) -> (egui_kittest::Harness<'static, PhotoMode>, Rc<Rec>) {
     let rec = Rc::new(Rec::default());
     let store = Backend(rec.clone());
     let mut p = PhotoMode::default();
@@ -43,7 +48,7 @@ fn open(width: f32) -> (egui_kittest::Harness<'static, PhotoMode>, Rc<Rec>) {
     p.dups.look.asked = Some(super::super::dups::ALL.into());
     // The group as S11a's scene parses it (`Looks::take` of the server-shaped reply), and the
     // flags that same reply sets.
-    p.dups.look.groups = Rc::new(vec![scene()]);
+    p.dups.look.groups = Rc::new(vec![group]);
     p.dups.look.loaded = true;
     p.dups.look.enabled = true;
     p.dups.look.compare = Some((0, Default::default()));
@@ -202,4 +207,95 @@ fn kittest_each_copy_heading_has_its_picture() {
     let words: Vec<egui::Rect> = h.query_all_by_label("Best copy").map(|n| n.rect()).filter(|r| head.contains_rect(*r)).collect();
     assert_eq!(words.len(), 1, "one Best copy heading in the pinned column");
     assert!(words[0].left() >= th.right(), "the words sit right of the picture: {:?} vs {th:?}", words[0]);
+}
+
+// Section 3, one test per Source (the text is exactly what the card shows).
+
+#[test]
+fn kittest_section_three_own_value_stays_and_names_the_other_copy() {
+    let (h, _) = open_group(1280.0, scene_own_date());
+    assert!(h.query_by_label("Sun 1 Jan 2023, 09:00").is_some(), "the kept copy's own date is the value");
+    assert!(h.query_by_label_contains("from same.jpg").is_none(), "nothing arrives");
+    assert!(h.query_by_label("the kept copy's own date stays. same.jpg says Wed 1 May 2024, 10:00; it is not moved.").is_some());
+}
+
+#[test]
+fn kittest_section_three_nothing_moves_says_it_is_not_moved() {
+    let (h, _) = open_group(1280.0, scene_nothing_moves());
+    assert!(h.query_by_label("Not recorded in the kept copy").is_some(), "the value line");
+    assert!(h.query_by_label("same.jpg says Wed 1 May 2024, 10:00; it is not moved.").is_some(), "the dim line");
+    assert!(h.query_by_label_contains("from same.jpg").is_none(), "nothing arrives");
+}
+
+#[test]
+fn kittest_section_three_unsure_says_it_is_worked_out_on_keep() {
+    let mut g = scene();
+    g.pics[1].ticked = false; // the person kept B
+    let (h, _) = open_group(1280.0, g);
+    assert!(h.query_by_label("Worked out when you press Keep").is_some(), "the value line");
+    assert!(h.query_by_label("you changed a tick, so what moves is decided then").is_some(), "the dim line");
+}
+
+// A 6-copy group: four columns fit, the best copy stays pinned, the rest scroll.
+
+fn col_rect(h: &egui_kittest::Harness<'static, PhotoMode>, i: usize) -> egui::Rect {
+    drawn(&h.ctx, &format!("look:cmp:col:{i}")).unwrap_or_else(|| panic!("copy {i} drawn"))
+}
+
+#[test]
+fn kittest_six_copies_show_four_columns_and_two_more() {
+    let (h, _) = open_group(1280.0, scene_copies(6));
+    let table = drawn(&h.ctx, "look:cmp:table").expect("the table");
+    let inside: Vec<usize> = (0..6).filter(|&i| table.contains_rect(col_rect(&h, i)) && col_rect(&h, i).left() < table.right() - 1.0).collect();
+    let visible: Vec<usize> = inside.into_iter().filter(|&i| col_rect(&h, i).right() <= table.right() + 0.5).collect();
+    assert_eq!(visible, vec![0, 1, 2, 3], "exactly four columns fit at 1280");
+    assert!(h.query_by_label("2 more \u{2192}").is_some(), "the chip counts the two hidden copies");
+    assert!(h.query_by_label("Showing 3 of 5 copies beside the pinned best copy").is_some());
+}
+
+#[test]
+fn kittest_the_best_copy_stays_pinned_while_the_others_scroll() {
+    let (mut h, _) = open_group(1280.0, scene_copies(6));
+    let table = drawn(&h.ctx, "look:cmp:table").expect("the table");
+    let (best, second) = (col_rect(&h, 0), col_rect(&h, 1));
+    assert!(best.left() < second.left() && (best.left() - table.left() - 188.0).abs() < 1.0, "the best copy is the first column: {best:?}");
+    let chip = drawn(&h.ctx, "look:cmp:more").expect("the more chip");
+    h.get_by_label("2 more \u{2192}").click();
+    let _ = chip;
+    h.run_steps(5);
+    assert_eq!(col_rect(&h, 0), best, "the best copy did not move");
+    assert!(col_rect(&h, 1).left() < second.left() - 1.0, "the others did scroll: {:?} vs {second:?}", col_rect(&h, 1));
+    assert!(col_rect(&h, 5).right() <= table.right() + 0.5, "the last copy is now in view");
+}
+
+// A 412-file group: the per-folder table shows exact counts.
+
+#[test]
+fn kittest_a_412_file_group_shows_exact_counts_per_folder() {
+    let g = scene_412();
+    let m = Model::build(&g, false).unwrap();
+    assert!(m.files.is_none() && m.folders_agree);
+    let (h, _) = open_group(1280.0, g);
+    assert!(h.query_by_label_contains("416 files in 6 folders").is_some(), "the line over the table");
+    let th = starbase_design::ui::thousands;
+    let mut checked = 0;
+    for f in m.folders.iter().take(5) {
+        let name = h.get_by_label(&f.folder).rect();
+        let mut last = name.right();
+        for v in [f.files, f.keep, f.bin] {
+            let n = h
+                .query_all_by_label(&th(v))
+                .map(|n| n.rect())
+                .find(|r| (r.center().y - name.center().y).abs() < 6.0 && r.left() >= last)
+                .unwrap_or_else(|| panic!("{} in the row of {}", th(v), f.folder));
+            last = n.right() - 1.0;
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 5);
+    let d = m.folders.iter().find(|f| f.folder == "ann/Pics/D").unwrap();
+    assert_eq!((d.files, d.bin), (300, 300), "the big folder's exact numbers");
+    assert!(h.query_all_by_label("300").count() >= 2 && h.query_by_label("112").is_some());
+    assert!(h.query_by_label("All 6 folders").is_some());
+    assert!(h.query_all_by_label("416").count() >= 1, "the All row's total");
 }
