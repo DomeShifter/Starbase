@@ -2936,6 +2936,12 @@ fn is_spell_hash(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
+/// The app page of a public link's viewer (`?view=public`, card 355 S3a): the browser sends no
+/// request to another site (a tracking picture in a shared file, a stray fetch), so the link,
+/// which the page holds, goes nowhere else. No `script-src`/`default-src`: the app's WebAssembly
+/// and inline start-up script keep working.
+const PUBLIC_VIEWER_CSP: &str = "connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'self'";
+
 async fn serve_site(site: &Path, path: &str, query: Option<&str>, headers: &HeaderMap) -> Response<Body> {
     let mut rel = PathBuf::new();
     let mut escapes = false;
@@ -3005,6 +3011,9 @@ async fn serve_site(site: &Path, path: &str, query: Option<&str>, headers: &Head
     b = b.header(header::VARY, "Accept-Encoding");
     if let Some(e) = encoding {
         b = b.header(header::CONTENT_ENCODING, e);
+    }
+    if query == Some("view=public") {
+        b = b.header(header::CONTENT_SECURITY_POLICY, PUBLIC_VIEWER_CSP);
     }
     if name == "index.html" || name == "build.json" {
         b = b.header(header::CACHE_CONTROL, "no-cache");
@@ -3304,11 +3313,34 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 Err(resp) => return resp,
             };
             let pw = form_urlencoded::parse(&b).find(|(k, _)| k == "pw").map(|(_, v)| v.into_owned()).unwrap_or_default();
-            blocking(&app, move |a| publiclink::unlock(&a.store, &token, &pw)).await
+            // Card 355 S3a: wrong passwords per link are limited (the right one waits too once
+            // they run out), and the slow check runs outside the store lock.
+            let key = format!("public-link:{token}");
+            if !guard::LIMITS.can(&key, guard::PUBLIC_LINK_PASSWORD) {
+                return too_many();
+            }
+            let t = token.clone();
+            match blocking(&app, move |a| publiclink::unlock_start(&a.store, &t)).await {
+                None => None,
+                Some(publiclink::Unlock::Done(r)) => Some(r),
+                Some(publiclink::Unlock::Check(hash)) => {
+                    let h = hash.clone();
+                    let Some(right) = slow(move || auth::verify(&pw, Some(&h))).await else { return error(500, "server error") };
+                    if !right {
+                        guard::LIMITS.take(&key, guard::PUBLIC_LINK_PASSWORD);
+                    }
+                    blocking(&app, move |a| publiclink::unlock_finish(&a.store, &token, &hash, right)).await
+                }
+            }
         } else if method == Method::GET || method == Method::HEAD {
             let what = p.get(2..).map(|r| r.join("/")).unwrap_or_default();
             let cookies = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(";");
-            blocking(&app, move |a| publiclink::serve(&a.store, &token, &what, &publiclink::grant_in(&cookies, &token))).await
+            let viewer = headers.get("x-starbase-viewer").is_some_and(|v| v.as_bytes() == b"1");
+            blocking(&app, move |a| {
+                let visit = publiclink::Visit { site: a.site.as_deref(), viewer };
+                publiclink::serve_for(&a.store, &token, &what, &publiclink::grant_in(&cookies, &token), visit)
+            })
+            .await
         } else {
             return error(405, "method not allowed");
         };
