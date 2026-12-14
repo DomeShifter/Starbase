@@ -186,7 +186,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     assert_eq!(ph[1]["version"]["cells"].as_array().map(Vec::len), Some(10), "{g0}");
     assert_eq!(g.json["rule"]["same"], json!([1, 2, 5, 6, 7, 8, 10]), "{}", g.json);
     // A stale stamp bins nothing (409, reload).
-    let body = json!({"keep": ph[0]["id"], "others": [ph[1]["id"]], "lookalike": {"key": g0["key"], "stamp": "0000000000000000"}}).to_string();
+    let body = v3(json!({"keep": ph[0]["id"], "others": [ph[1]["id"]], "lookalike": {"key": g0["key"], "stamp": "0000000000000000"}})).to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
     assert_eq!((k.status, k.json["reload"].clone()), (409, json!(true)), "{}", k.json);
     assert!(app.store.full("ann/Trip/b.jpg").exists() && app.store.full("ann/Trip/c.jpg").exists(), "a stale stamp binned something");
@@ -567,7 +567,7 @@ async fn rated_after_the_stamp_is_never_binned() {
         r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/></rdf:RDF></x:xmpmeta>"#,
     )
     .unwrap();
-    let body = json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("c.jpg")["id"]], "lookalike": stamp_of(&g0)}).to_string();
+    let body = v3(json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("c.jpg")["id"]], "lookalike": stamp_of(&g0)})).to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("mo"), &[], &body).await;
     assert_eq!(k.status, 200, "{}", k.json);
     assert!(app.store.full("mo/Burst/b.jpg").exists(), "the rated copy was binned: {}", k.json);
@@ -648,7 +648,7 @@ async fn moment_apart_is_never_ticked_or_binned() {
     assert_eq!(groups[0]["free"], pic("b.jpg")["size"], "{}", g.json);
     // Keep best with c sent along: the server leaves c (nothing else to bin: refused, c kept).
     let stamp = stamp_of(&groups[0]);
-    let body = serde_json::json!({"keep": pic("a.jpg")["id"], "others": [pic("c.jpg")["id"]], "lookalike": stamp}).to_string();
+    let body = v3(serde_json::json!({"keep": pic("a.jpg")["id"], "others": [pic("c.jpg")["id"]], "lookalike": stamp})).to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("mo"), &[], &body).await;
     assert_eq!(k.status, 409, "{}", k.json);
     assert!(k.json.to_string().contains(super::lookalike_route::MOMENT_STAYS), "{}", k.json);
@@ -673,8 +673,8 @@ async fn moment_apart_is_never_ticked_or_binned() {
     let ph = g0["photos"].as_array().unwrap().clone();
     let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
     assert_eq!(pic("c.jpg")["version"]["kind"], "moment", "{g0}");
-    let body = serde_json::json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("c.jpg")["id"]],
-        "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}})
+    let body = v3(serde_json::json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("c.jpg")["id"]],
+        "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}}))
     .to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("mo"), &[], &body).await;
     assert_eq!(k.status, 200, "{}", k.json);
@@ -747,26 +747,26 @@ async fn moment_hidden_behind_saved_pair_stays() {
     assert_eq!(pic("a.jpg")["why_not"], super::lookalike_route::MOMENT_STAYS, "{}", g.json);
     // Keep K, bin M, A left alone (as if in an album): M's moment partner stays, so M stays.
     let stamp = stamp_of(&groups[0]);
-    let body = serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "lookalike": stamp}).to_string();
+    let body = v3(serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "lookalike": stamp})).to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
     assert_eq!(k.status, 409, "M with a moment partner that stays is never binned: {}", k.json);
     assert!(k.json.to_string().contains(super::lookalike_route::MOMENT_STAYS), "{}", k.json);
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned");
     // Chosen by the person, but M has no DIRECT pair with K (only through A): still refused
     // (card 319 round 2: Keep never bins through a third copy).
-    let body = serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]], "lookalike": stamp})
+    let body = v3(serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]], "lookalike": stamp}))
         .to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
     assert_eq!(k.status, 409, "no direct pair with the kept picture: {}", k.json);
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned through a third copy");
     // A direct, final, current-version moment pair M-K: without `chosen` M still stays ...
     set(&[("a.jpg", "c.jpg", "moment")]);
-    let body = serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "lookalike": stamp}).to_string();
+    let body = v3(serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "lookalike": stamp})).to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
     assert_eq!(k.status, 409, "a moment copy not chosen stays: {}", k.json);
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "a moment copy not chosen is never binned");
     // ... and chosen ("Bin this photo", James 10 Dec) it is binned as asked.
-    let body = serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]], "lookalike": stamp})
+    let body = v3(serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]], "lookalike": stamp}))
         .to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
     assert_eq!(k.status, 200, "a chosen moment copy with a direct pair is binned: {}", k.json);
@@ -841,7 +841,7 @@ async fn stale_version_pair_is_not_final() {
     let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let id = |n: &str| ids[&format!("ann/Burst/{n}")].clone();
     // Keep b, bin a: a's only pair is not final yet and b stays, so a stays.
-    let body = serde_json::json!({"keep": id("b.jpg"), "others": [id("a.jpg")], "lookalike": stamp_of(&groups[0])}).to_string();
+    let body = v3(serde_json::json!({"keep": id("b.jpg"), "others": [id("a.jpg")], "lookalike": stamp_of(&groups[0])})).to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
     assert_eq!(k.status, 409, "Keep refuses to bin a picture whose pair is not re-judged yet: {}", k.json);
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned");
@@ -934,7 +934,7 @@ async fn changed_copies_are_never_ticked_or_binned() {
     assert_eq!(pic("f.jpg")["ticked"], true, "a copy saved again is still ticked: {g0}");
     assert_eq!(g0["bin_n"], 1, "{g0}");
     // With the page's stamp: a changed copy sent along is refused, nothing binned.
-    let body = json!({"keep": pic("a.jpg")["id"], "others": [pic("c.jpg")["id"]], "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}});
+    let body = v3(json!({"keep": pic("a.jpg")["id"], "others": [pic("c.jpg")["id"]], "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}}));
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("cy"), &[], &body.to_string()).await;
     assert_eq!(k.status, 409, "{}", k.json);
     assert!(app.store.full("cy/Ch/c.jpg").exists(), "a colours copy is never binned");
@@ -944,7 +944,7 @@ async fn changed_copies_are_never_ticked_or_binned() {
     assert_eq!((k.status, k.json["reload"].clone()), (409, json!(true)), "{}", k.json);
     assert!(app.store.full("cy/Ch/b.jpg").exists() && app.store.full("cy/Ch/f.jpg").exists(), "an unstamped Keep binned: {}", k.json);
     // With the stamp, the cropped copy sent along stays and only the re-save is binned.
-    let body = json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("f.jpg")["id"]], "lookalike": stamp_of(&g0)});
+    let body = v3(json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("f.jpg")["id"]], "lookalike": stamp_of(&g0)}));
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("cy"), &[], &body.to_string()).await;
     assert_eq!(k.status, 200, "{}", k.json);
     assert!(k.json["skipped"].to_string().contains(super::lookalike_route::CHANGED_STAYS), "{}", k.json);
@@ -1024,25 +1024,18 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
     assert_eq!(pic("a.jpg")["best"], true, "{g0}");
     let c_ticked = ph.iter().any(|p| p["name"] == "c.jpg" && p["ticked"] == true);
     assert!(!c_ticked, "C has no direct pair with A: absent or never ticked: {g0}");
-    // Unstamped (an old page): nothing proves C a re-save of A, so it stays (that reason comes
-    // before card 319 2b-a2's unstamped refusal).
+    // The old body (an old page, card 319 S8): refused with a reload, nothing binned.
     let body = json!({"keep": id("a.jpg"), "others": [id("c.jpg")]});
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
-    assert!(app.store.full("di/Abc/c.jpg").exists(), "unstamped Keep binned C through B: {}", k.json);
-    assert_eq!(k.status, 409, "{}", k.json);
-    assert!(k.json["skipped"].to_string().contains(super::keep_merge::NOT_COMPARED), "{}", k.json);
+    assert!(app.store.full("di/Abc/c.jpg").exists(), "old-body Keep binned C through B: {}", k.json);
+    assert_eq!((k.status, k.json["reload"].clone()), (409, json!(true)), "{}", k.json);
     // Stamped: refused too.
-    let body = json!({"keep": id("a.jpg"), "others": [id("c.jpg")], "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}});
+    let body = v3(json!({"keep": id("a.jpg"), "others": [id("c.jpg")], "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}}));
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
     assert!(app.store.full("di/Abc/c.jpg").exists(), "stamped Keep binned C: {}", k.json);
     assert_eq!(k.status, 409, "{}", k.json);
-    // A pair still waiting keeps its copy, with its reason (before the unstamped refusal) ...
-    let body = json!({"keep": id("a.jpg"), "others": [id("d.jpg")]});
-    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
-    assert!(app.store.full("di/Abc/d.jpg").exists(), "a waiting pair's copy was binned: {}", k.json);
-    assert!(k.json["skipped"].to_string().contains(super::keep_merge::STILL_COMPARING), "{}", k.json);
-    // ... and with the page's stamp too.
-    let body = json!({"keep": id("a.jpg"), "others": [id("d.jpg")], "lookalike": stamp_of(&g0)});
+    // A pair still waiting keeps its copy (the v3 Keep refuses it).
+    let body = v3(json!({"keep": id("a.jpg"), "others": [id("d.jpg")], "lookalike": stamp_of(&g0)}));
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
     assert!(app.store.full("di/Abc/d.jpg").exists(), "a waiting pair's copy was binned: {}", k.json);
     assert_eq!(k.status, 409, "{}", k.json);
@@ -1054,7 +1047,7 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
     let listed = |n: &str| g1["photos"].as_array().into_iter().flatten().any(|p| p["name"] == n);
     let others: Vec<String> = ["b.jpg", "c.jpg"].into_iter().filter(|n| listed(n)).map(id).collect();
     assert!(others.contains(&id("b.jpg")), "B is in A's group: {g1}");
-    let body = json!({"keep": id("a.jpg"), "others": others, "lookalike": stamp_of(&g1)});
+    let body = v3(json!({"keep": id("a.jpg"), "others": others, "lookalike": stamp_of(&g1)}));
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
     assert_eq!(k.status, 200, "{}", k.json);
     assert!(!app.store.full("di/Abc/b.jpg").exists(), "the copy saved again from A is binned: {}", k.json);
@@ -1148,7 +1141,7 @@ async fn an_unstamped_keep_bins_nothing_unless_exact() {
     assert_eq!(k.json["error"], super::lookalike_keep::RELOAD, "{}", k.json);
     assert!(app.store.full(&format!("un/Ls/{bin}")).exists(), "an unstamped Keep binned a look-alike");
     // The same Keep with the page's stamp still bins the copy saved again.
-    let body = json!({"keep": id(keep), "others": [id(bin)], "lookalike": stamp_of(&g0)});
+    let body = v3(json!({"keep": id(keep), "others": [id(bin)], "lookalike": stamp_of(&g0)}));
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("un"), &[], &body.to_string()).await;
     assert_eq!(k.status, 200, "{}", k.json);
     assert!(!app.store.full(&format!("un/Ls/{bin}")).exists(), "the stamped Keep binned nothing: {}", k.json);
@@ -1174,6 +1167,12 @@ async fn an_unstamped_keep_bins_nothing_unless_exact() {
 
 /// Card 319 2b-a2 test helper: the real Look-alikes list of `user`'s space and the `{key, stamp}`
 /// of the group that holds `keep_id`, as the page sends it with Keep.
+/// Card 319 S8: an old-shaped Keep body (`keep`, `others`, `chosen`, `lookalike`) as the v3 body the page
+/// sends now: `others` are the ticked files (`bin`), `chosen` the ones ticked against the default.
+pub(super) fn v3(b: serde_json::Value) -> serde_json::Value {
+    json!({"lookalike": b["lookalike"].clone(), "bin": b["others"].clone(), "chosen": if b["chosen"].is_null() { json!([]) } else { b["chosen"].clone() }})
+}
+
 pub(super) async fn stamp_for(app: &Shared, user: &str, keep_id: &str) -> serde_json::Value {
     read_marks(app);
     let g = get(app, &format!("/api/photos/lookalikes?folder={user}"), Some(user), &[]).await;

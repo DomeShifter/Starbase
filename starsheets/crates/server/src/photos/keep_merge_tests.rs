@@ -308,7 +308,7 @@ async fn keep_and_undo_through_the_route() {
     // Card 319 2b-a2: Keep sends the page's stamp, as the app does.
     let st = super::lookalike_route_tests::stamp_for(&app, "ann", k).await;
     // A stale etag: nothing written, nothing binned.
-    let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": "stale", "lookalike": st})).await;
+    let g = keep(&app, super::lookalike_route_tests::v3(json!({"keep": k, "others": [old, phone], "etag": "stale", "lookalike": st}))).await;
     assert_eq!(g.status, 409, "{}", g.json);
     assert!(!root.join("ann/Trip/a.jpg.xmp").exists());
     assert!(root.join("ann/Old/a.jpg").exists() && root.join("ann/Phone/a.jpg").exists());
