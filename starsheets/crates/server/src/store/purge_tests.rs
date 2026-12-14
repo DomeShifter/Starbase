@@ -392,7 +392,7 @@ fn a_hung_share_is_skipped_without_holding_the_store_lock() {
     crate::store::HANG_ENTERED.lock().unwrap().remove(&share_bin);
     HANGING.lock().unwrap().insert(share_bin.clone());
     // A wide margin: the job gives up on the share only after 20 s, however loaded the box is.
-    crate::store::LIST_TIMEOUT_MS.store(20_000, std::sync::atomic::Ordering::SeqCst);
+    crate::store::LIST_TIMEOUT_FOR.lock().unwrap().insert(share_bin.clone(), std::time::Duration::from_secs(20));
     let s2 = Store { root: dir.clone(), keep: 3, spaces: true };
     let job = std::thread::spawn(move || s2.purge_bins(t));
     // Wait for the job to be inside the hung share (an event, not a time), whatever the load.
@@ -412,7 +412,7 @@ fn a_hung_share_is_skipped_without_holding_the_store_lock() {
     assert!(rx.recv_timeout(std::time::Duration::from_secs(120)).is_ok(), "the store lock stayed held while the share hung");
     assert!(!job.is_finished(), "the job was still waiting on the share when the lock was taken");
     let run = job.join().unwrap();
-    crate::store::LIST_TIMEOUT_MS.store(0, std::sync::atomic::Ordering::SeqCst);
+    crate::store::LIST_TIMEOUT_FOR.lock().unwrap().remove(&share_bin);
     HANGING.lock().unwrap().remove(&share_bin);
     assert_eq!(run.purged, vec!["ann/own.txt".to_string()], "{run:?}");
     assert!(run.failed.iter().any(|(w, why)| w.contains(SHARE_BIN) && why.contains("unavailable")), "{run:?}");
