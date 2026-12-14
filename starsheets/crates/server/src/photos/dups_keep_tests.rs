@@ -803,9 +803,12 @@ async fn lookalike_keep_leaves_rated_copies() {
             .to_string();
     let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
     assert_eq!(r.status, 200, "{}", r.json);
-    assert!(root.join("ann/B/g.jpg").exists() && root.join("ann/B/g.jpg.xmp").exists(), "the rated copy stays: {}", r.json);
-    assert!(!root.join("ann/C/g.jpg").exists(), "the plain copy is binned: {}", r.json);
-    assert!(r.json["left_say"].as_str().unwrap().contains("Has a rating"), "{}", r.json);
+    // v3 (card 319 S5a, rule 8): a rated copy is binned like any other and its rating MOVES to the
+    // kept copy (Undo puts it back), so no rating is lost.
+    assert!(!root.join("ann/B/g.jpg").exists() && !root.join("ann/C/g.jpg").exists(), "both copies are binned: {}", r.json);
+    assert_eq!(r.json["say"], "Moved to the kept copy: rating.", "{}", r.json);
+    let kept = std::fs::read_to_string(root.join("ann/A/g.jpg.xmp")).unwrap_or_default();
+    assert!(kept.contains(r#"Rating="3""#), "the rating 3 is now on the kept copy: {kept}");
 }
 
 /// A rated sidecar padded past the 256 KB read cap: it can't be read, so its copy must count as
