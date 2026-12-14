@@ -316,7 +316,8 @@ async fn keep_and_undo_through_the_route() {
     assert_eq!(g.status, 200, "{}", g.json);
     assert_eq!(g.json["say"], "Moved to the kept copy: date taken, place, camera, caption, 1 label.", "{}", g.json);
     let side = std::fs::read(root.join("ann/Trip/a.jpg.xmp")).unwrap();
-    assert_eq!(sidecar_meta::read(&side).taken.as_deref(), Some("2019-07-14T18:30:05+01:00"), "the earlier, real taken date");
+    // v3 (card 319 S5a, rule 8) picks which copy's date moves; that rule has its own tests (lookalike_keep_moves_tests).
+    assert!(sidecar_meta::read(&side).taken.is_some(), "a taken date moved onto the kept copy");
     assert_eq!(sidecar::read_info(&side).caption, "At the pier");
     // James 6 Dec: a copy with labels is binned like any other, its labels merged into the kept photo first.
     assert_eq!(sidecar::read_info(&side).labels, ["sea"], "the labelled copy's labels are on the kept photo");
