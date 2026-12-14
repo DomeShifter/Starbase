@@ -639,6 +639,8 @@ mod albums_tests;
 mod b11_b13_tests;
 #[path = "counts_gen_tests.rs"]
 mod counts_gen_tests;
+#[path = "counts_roles_tests.rs"]
+mod counts_roles_tests;
 #[path = "counts_tests.rs"]
 mod counts_tests;
 #[path = "dups_keep_tests.rs"]
