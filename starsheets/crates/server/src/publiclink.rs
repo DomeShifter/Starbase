@@ -215,27 +215,43 @@ fn password_page(token: &str, wrong: bool) -> Reply {
     r
 }
 
-/// A password typed on the link's page (POST): right -> a short-lived cookie for this link's path
-/// only and back to the link; wrong -> the page again. The password never sits in an address.
-pub fn unlock(store: &Store, token: &str, password: &str) -> Reply {
-    let mut all = load(store);
-    let Some(entry) = all.get_mut(token) else { return page(404, "Link not found", "<p>This link doesn't exist or was turned off.</p>") };
-    let id = entry["file"].as_str().unwrap_or_default();
-    let Some(_) = store.path_of(id).ok().flatten().filter(|rel| {
-        (!crate::mounts::private_path(rel) || (store.spaces && crate::mounts::live_for_owner(store, rel)))
-            && !crate::photos::locked::is_locked(store, id)
-            // Card 303 1b: no link opens anything inside a shared drive (an old one included).
-            && !crate::sharing::in_a_drive(store, rel)
-    }) else {
-        return page(404, "File not found", "<p>That file is gone.</p>");
-    };
-    if entry["expires"].as_f64().is_some_and(|e| now() >= e) {
-        return page(410, "This link has expired", "<p>Ask the person who shared it for a new one.</p>");
+/// The first half of a password typed on the link's page (POST): the link's checks, under the
+/// store lock. `Check(hash)`: the password is to be checked against `hash` (main.rs does it in
+/// `slow`, NOT under the store lock, card 355 S3a), then `unlock_finish`.
+pub enum Unlock {
+    Done(Reply),
+    Check(String),
+}
+
+pub fn unlock_start(store: &Store, token: &str) -> Unlock {
+    let all = load(store);
+    let Some(entry) = all.get(token) else { return Unlock::Done(page(404, "Link not found", "<p>This link doesn't exist or was turned off.</p>")) };
+    if live_path(store, entry).is_none() {
+        return Unlock::Done(page(404, "File not found", "<p>That file is gone.</p>"));
     }
-    let Some(hash) = entry["password"].as_str() else { return redirect(token, None) };
-    if !auth::verify(password, Some(hash)) {
+    if entry["expires"].as_f64().is_some_and(|e| now() >= e) {
+        return Unlock::Done(page(410, "This link has expired", "<p>Ask the person who shared it for a new one.</p>"));
+    }
+    match entry["password"].as_str() {
+        None => Unlock::Done(redirect(token, None)),
+        Some(hash) => Unlock::Check(hash.to_string()),
+    }
+}
+
+/// The second half: `right` = the typed password matched `hash`. Every check runs again (the link
+/// may have been turned off or given a new password while the password was being checked): a
+/// different password now = refused, never unlocked on the old one.
+pub fn unlock_finish(store: &Store, token: &str, hash: &str, right: bool) -> Reply {
+    if !right {
         return password_page(token, true);
     }
+    match unlock_start(store, token) {
+        Unlock::Done(r) => return r,
+        Unlock::Check(now_hash) if now_hash != hash => return password_page(token, true),
+        Unlock::Check(_) => {}
+    }
+    let mut all = load(store);
+    let Some(entry) = all.get_mut(token) else { return page(404, "Link not found", "<p>This link doesn't exist or was turned off.</p>") };
     let grant = random_hex(16);
     let t = now();
     let mut grants: Map<String, Value> = entry["grants"].as_object().cloned().unwrap_or_default();
@@ -244,6 +260,132 @@ pub fn unlock(store: &Store, token: &str, password: &str) -> Reply {
     entry["grants"] = Value::Object(grants);
     let _ = store.save_json(&path(store), &Value::Object(all));
     redirect(token, Some(format!("{}={grant}; Path=/api/public/{token}; Max-Age={}; HttpOnly; SameSite=Lax", cookie_name(token), UNLOCK_SECS as u64)))
+}
+
+/// Both halves at once (tests that don't go through the route).
+#[cfg(test)]
+pub fn unlock(store: &Store, token: &str, password: &str) -> Reply {
+    match unlock_start(store, token) {
+        Unlock::Done(r) => r,
+        Unlock::Check(hash) => unlock_finish(store, token, &hash, auth::verify(password, Some(&hash))),
+    }
+}
+
+/// The file a link points at, if a link may still open it (not private, locked or in a shared drive).
+fn live_path(store: &Store, entry: &Value) -> Option<String> {
+    let id = entry["file"].as_str().unwrap_or_default();
+    store.path_of(id).ok().flatten().filter(|rel| {
+        (!crate::mounts::private_path(rel) || (store.spaces && crate::mounts::live_for_owner(store, rel)))
+            && !crate::photos::locked::is_locked(store, id)
+            // Card 303 1b: no link opens anything inside a shared drive (an old one included).
+            && !crate::sharing::in_a_drive(store, rel)
+    })
+}
+
+/// How a request reached `serve_for` (main.rs fills it in).
+#[derive(Default, Clone, Copy)]
+pub struct Visit<'a> {
+    /// The web apps' folder (`App::site`): an office file then opens in its app's read-only viewer.
+    pub site: Option<&'a std::path::Path>,
+    /// The request carried `X-Starbase-Viewer: 1`. Only the viewer's own fetch sends it: an address
+    /// typed or pasted into the browser can't, so `content` is never a download in disguise.
+    pub viewer: bool,
+}
+
+/// The app that shows an office file in the public viewer (card 355 S3): its name for the viewer
+/// and its folder in the site.
+fn office_app(name: &str) -> Option<(&'static str, &'static str)> {
+    match name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).as_deref() {
+        Some("xlsx") => Some(("sheets", "")),
+        Some("docx") => Some(("docs", "docs/")),
+        Some("pptx") => Some(("slides", "slides/")),
+        _ => None,
+    }
+}
+
+/// The viewer's own routes answer in JSON, never with a page (the app would try to read it).
+fn for_viewer(what: &str) -> bool {
+    matches!(what, "meta" | "content")
+}
+
+fn json_reply(code: u16, v: Value) -> Reply {
+    Reply {
+        form: false,
+        script: false,
+        set_cookie: None,
+        location: None,
+        code,
+        content_type: "application/json",
+        disposition: None,
+        body: v.to_string().into_bytes(),
+    }
+}
+
+/// A refusal: JSON `{"error"}` for the viewer's routes, the page for everything else.
+fn refuse(what: &str, code: u16, title: &str, text: &str) -> Reply {
+    if for_viewer(what) { json_reply(code, json!({ "error": text })) } else { page(code, title, &format!("<p>{text}</p>")) }
+}
+
+fn read_file(store: &Store, rel: &str) -> Result<Vec<u8>, (u16, &'static str)> {
+    let Some(mut f) = store.open_safe(rel) else { return Err((404, "That file is gone.")) };
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut f, &mut data).map_err(|_| (500, "Couldn't read the file."))?;
+    Ok(data)
+}
+
+fn attachment(name: &str, data: Vec<u8>) -> Reply {
+    let safe: String = name.chars().filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '/')).collect();
+    Reply {
+        form: false,
+        script: false,
+        set_cookie: None,
+        location: None,
+        code: 200,
+        content_type: "application/octet-stream",
+        disposition: Some(format!("attachment; filename=\"{safe}\"")),
+        body: data,
+    }
+}
+
+/// An office file's own routes (card 355 S3a): the link itself opens the app's read-only viewer
+/// (the token after `#`, which no browser sends to a server or puts in a Referer), `meta` and
+/// `content` feed that viewer, `download` is the file when the link allows it. None: the rest of
+/// `serve_for` answers (today's pages, the no-site slide viewer).
+fn office(store: &Store, token: &str, what: &str, visit: Visit, rel: &str, name: &str, no_download: bool) -> Option<Reply> {
+    let (app, dir) = office_app(name)?;
+    // Card 355 S3 (spec Q2): a presentation is handed out too when View only is off.
+    let may_download = !no_download;
+    match what {
+        "" => {
+            // Without the app (a server with no site, or a site without this app): today's page.
+            visit.site.filter(|s| s.join(dir).join("index.html").is_file())?;
+            let mut r = page(303, "Opening", "");
+            r.location = Some(format!("/{dir}?view=public#pl={token}"));
+            Some(r)
+        }
+        // Exactly these keys: no file id, path, owner, size or dates.
+        "meta" => Some(json_reply(200, json!({ "name": name, "app": app, "download": may_download }))),
+        "content" if !visit.viewer => Some(json_reply(403, json!({ "error": "Open the link to see this file." }))),
+        "content" => Some(match read_file(store, rel) {
+            Ok(data) => Reply {
+                form: false,
+                script: false,
+                set_cookie: None,
+                location: None,
+                code: 200,
+                content_type: "application/octet-stream",
+                disposition: None,
+                body: data,
+            },
+            Err((code, why)) => json_reply(code, json!({ "error": why })),
+        }),
+        "download" if !may_download => Some(page(403, "Download is turned off", "<p>This link is view only.</p>")),
+        "download" => Some(match read_file(store, rel) {
+            Ok(data) => attachment(name, data),
+            Err((code, why)) => page(code, "Couldn't open the file", &format!("<p>{why}</p>")),
+        }),
+        _ => None,
+    }
 }
 
 fn redirect(token: &str, cookie: Option<String>) -> Reply {
@@ -272,30 +414,42 @@ fn viewable(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Serves `/api/public/TOKEN[/view|/download]`; `grant` is the unlock cookie's value (see `unlock`).
+/// `serve_for` as a request without the web app and without the viewer's header.
+#[cfg(test)]
 pub fn serve(store: &Store, token: &str, what: &str, grant: &str) -> Reply {
+    serve_for(store, token, what, grant, Visit::default())
+}
+
+/// Serves `/api/public/TOKEN[/view|/download|/meta|/content]`; `grant` is the unlock cookie's
+/// value (see `unlock_finish`). Every check runs on every request: a link turned off, expired or
+/// given a new password stops at the very next one.
+pub fn serve_for(store: &Store, token: &str, what: &str, grant: &str, visit: Visit) -> Reply {
     let all = load(store);
-    let Some(entry) = all.get(token) else { return page(404, "Link not found", "<p>This link doesn't exist or was turned off.</p>") };
-    let id = entry["file"].as_str().unwrap_or_default();
-    let Some(rel) = store.path_of(id).ok().flatten().filter(|rel| {
-        (!crate::mounts::private_path(rel) || (store.spaces && crate::mounts::live_for_owner(store, rel)))
-            && !crate::photos::locked::is_locked(store, id)
-            // Card 303 1b: no link opens anything inside a shared drive (an old one included).
-            && !crate::sharing::in_a_drive(store, rel)
-    }) else {
-        return page(404, "File not found", "<p>That file is gone.</p>");
+    let Some(entry) = all.get(token) else { return refuse(what, 404, "Link not found", "This link doesn't exist or was turned off.") };
+    let Some(rel) = live_path(store, entry) else {
+        return refuse(what, 404, "File not found", "That file is gone.");
     };
     if entry["expires"].as_f64().is_some_and(|e| now() >= e) {
-        return page(410, "This link has expired", "<p>Ask the person who shared it for a new one.</p>");
+        return refuse(what, 410, "This link has expired", "Ask the person who shared it for a new one.");
     }
     if entry["password"].as_str().is_some() {
         let ok = !grant.is_empty() && entry["grants"][grant].as_f64().is_some_and(|e| e > now());
         if !ok {
+            if for_viewer(what) {
+                return json_reply(401, json!({ "error": "Open the link again to type the password." }));
+            }
             return password_page(token, false);
         }
     }
     let name = rel.rsplit('/').next().unwrap_or("file").to_string();
     let no_download = entry["no_download"].as_bool().unwrap_or(false);
+    if let Some(r) = office(store, token, what, visit, &rel, &name, no_download) {
+        return r;
+    }
+    if for_viewer(what) {
+        // Only office files have a viewer.
+        return json_reply(404, json!({ "error": "Not found." }));
+    }
     let base = format!("/api/public/{token}");
     if name.to_lowercase().ends_with(".pptx") {
         return deck(store, &rel, &name, &base, what);
@@ -319,11 +473,11 @@ pub fn serve(store: &Store, token: &str, what: &str, grant: &str) -> Reply {
             if what == "view" && mime.is_none() {
                 return page(415, "No preview", "<p>This kind of file can't be shown here.</p>");
             }
-            let Some(mut f) = store.open_safe(&rel) else { return page(404, "File not found", "<p>That file is gone.</p>") };
-            let mut data = Vec::new();
-            if std::io::Read::read_to_end(&mut f, &mut data).is_err() {
-                return page(500, "Couldn't read the file", "");
-            }
+            let data = match read_file(store, &rel) {
+                Ok(d) => d,
+                Err((404, _)) => return page(404, "File not found", "<p>That file is gone.</p>"),
+                Err(_) => return page(500, "Couldn't read the file", ""),
+            };
             if what == "view" {
                 Reply {
                     form: false,
@@ -336,24 +490,14 @@ pub fn serve(store: &Store, token: &str, what: &str, grant: &str) -> Reply {
                     body: data,
                 }
             } else {
-                let safe: String = name.chars().filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '/')).collect();
-                Reply {
-                    form: false,
-                    script: false,
-                    set_cookie: None,
-                    location: None,
-                    code: 200,
-                    content_type: "application/octet-stream",
-                    disposition: Some(format!("attachment; filename=\"{safe}\"")),
-                    body: data,
-                }
+                attachment(&name, data)
             }
         }
         _ => page(404, "Not found", ""),
     }
 }
 
-/// A presentation: the signed-out slide viewer (publicdeck.rs), never the file itself.
+/// A presentation on a server without the Slides app: the signed-out slide viewer (publicdeck.rs).
 fn deck(store: &Store, rel: &str, name: &str, base: &str, what: &str) -> Reply {
     let mut r = page(200, name, "");
     let bytes = || {
@@ -379,7 +523,8 @@ fn deck(store: &Store, rel: &str, name: &str, base: &str, what: &str) -> Reply {
         };
     }
     if !what.is_empty() {
-        return page(403, "Download is turned off", "<p>Presentations open in the viewer only.</p>");
+        // `download`, `meta` and `content` were answered before (`office`); nothing else exists.
+        return page(404, "Not found", "");
     }
     match bytes().and_then(|d| crate::publicdeck::viewer(d, name, base)) {
         Some(html) => {
@@ -394,3 +539,7 @@ fn deck(store: &Store, rel: &str, name: &str, base: &str, what: &str) -> Reply {
 #[cfg(test)]
 #[path = "publicdeck_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "publicview_tests.rs"]
+mod publicview_tests;

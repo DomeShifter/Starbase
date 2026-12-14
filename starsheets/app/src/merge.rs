@@ -97,7 +97,7 @@ impl MergeGuard {
         crate::house::dialog(ctx, "starsheets_merge_warning", 460.0, "Heads up!", Some(&mut closed), |ui| {
             crate::house::text(ui, "Merging cells will only preserve the top-leftmost value. Merge anyway?");
             ui.checkbox(&mut self.dont_ask, "Don't show this again for 5 minutes");
-            match crate::house::actions(ui, &["Cancel", "OK"]) {
+            match crate::house::actions(ui, &["Cancel", "Merge"]) {
                 Some(0) => answer = Some(false),
                 Some(_) => answer = Some(true),
                 None => {}
