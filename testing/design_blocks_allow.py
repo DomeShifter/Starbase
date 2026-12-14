@@ -16,7 +16,7 @@ KINDS = [
     ("raw-radius", ["CornerRadius::same(", ".corner_radius("]),
     ("raw-shadow", ["Shadow {"]),
     ("raw-loading", ["Spinner::new(", ".spinner(", '"Loading']),
-    ("ok-button", ['"OK"']),
+    ("ok-button", ['"OK"', '"Apply"']),
     ("raw-toast", ["toast_bg", '_toast_area"']),
     ("person-palette", ["[Color32; ", '] = ["#']),
     ("raw-slider", ["egui::Slider::new("]),
