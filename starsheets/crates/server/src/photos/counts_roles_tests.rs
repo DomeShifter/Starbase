@@ -39,7 +39,7 @@ async fn expect(app: &Shared, svc: &Photos, step: &str, ann: (BTreeMap<String, u
 }
 
 async fn share(app: &Shared, folder: &str, who: &str, on: bool) {
-    let id = app.store.synced_folders().unwrap().iter().find(|(_, f)| f == folder).unwrap().0.clone();
+    let id = app.store.synced_folders().unwrap().iter().find(|(_, f)| *f == folder).unwrap().0.clone();
     // Other people already on the folder are kept.
     let mut people: Vec<(String, sharing::Role)> = vec![];
     if folder == "ann/Trip" && who != "bob" {
