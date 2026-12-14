@@ -968,9 +968,8 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             // date, place and camera VALUES, each from its first file (page order) that records
             // it, read from the index. Which column's value the kept copy ends up with is
             // `arriving` (`lookalike_arrive::arriving`, the same function Keep runs).
-            let first = |f: &dyn Fn(&Row) -> Option<Value>| {
-                units[u].rows.iter().filter(|r| ids.contains_key(&r.path)).find_map(f).unwrap_or(Value::Null)
-            };
+            let first =
+                |f: &dyn Fn(&Row) -> Option<Value>| units[u].rows.iter().filter(|r| ids.contains_key(&r.path)).find_map(f).unwrap_or(Value::Null);
             let v3_details = json!({
                 "date": first(&|r: &Row| r.meta.taken.clone().map(Value::from)),
                 "place": first(&|r: &Row| r.meta.lat.zip(r.meta.lon).map(|(lat, lon)| json!({"lat": lat, "lon": lon, "name": super::albums::place_name_cached(lat, lon)}))),
