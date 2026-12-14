@@ -233,7 +233,7 @@ fn problems(files: &[(String, String)], has_glyph: &mut dyn FnMut(char) -> bool)
     found
 }
 
-/// Whether any font the app registers has a glyph for a character, read straight from the font
+/// Whether any font in the app's Proportional chain has a glyph for a character, read straight from the font
 /// files (no layout, no drawing: fast, and it cannot overflow the glyph atlas).
 fn real_font_check() -> impl FnMut(char) -> bool {
     use ab_glyph::Font;
@@ -241,13 +241,17 @@ fn real_font_check() -> impl FnMut(char) -> bool {
     crate::fonts::install();
     let mut defs = gridcraft_ui_egui::theme::font_definitions();
     starbase_design::fonts::add_shared_faces(&mut defs);
+    // Labels, buttons and notes draw in the Proportional family: only its fallback chain counts (a font
+    // registered under another family name, e.g. a header face, does not help a button label).
+    let chain = defs.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
     let mut faces: Vec<Vec<u8>> = Vec::new();
-    for (name, data) in &defs.font_data {
+    for name in &chain {
+        let data = defs.font_data.get(name).unwrap_or_else(|| panic!("font {name} is in the Proportional chain but not registered"));
         let bytes: &[u8] = AsRef::<[u8]>::as_ref(&*data.font);
         ab_glyph::FontRef::try_from_slice_and_index(bytes, data.index).unwrap_or_else(|e| panic!("font {name} cannot be read: {e}"));
         faces.push(bytes.to_vec());
     }
-    assert!(faces.len() >= 3, "only {} fonts registered: the check is blind", faces.len());
+    assert!(faces.len() >= 2, "only {} fonts in the Proportional chain: the check is blind", faces.len());
     move |c| {
         faces.iter().any(|b| {
             // (index 0: every registered file is a plain .ttf/.otf; a collection would still answer for its first face)
