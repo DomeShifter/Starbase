@@ -1361,3 +1361,31 @@ async fn s11_v3_folders_count_every_file_of_a_412_file_column() {
     assert_eq!(bytes, big.len() as u64 * 412);
     assert_eq!(p["small.jpg"]["v3"]["folders"].as_array().map(|f| f[0]["files"].clone()), Some(json!(1)));
 }
+
+/// Card 319 S11 (James 14 Dec, read-only "Details for the copy you keep"): the answer gives each
+/// column's date and camera VALUES (`v3.details`) and which column's value the kept copy ends up
+/// with (`arriving`); an actual Keep writes exactly that value onto the kept copy.
+#[tokio::test]
+async fn s11_kept_copy_details_the_answer_predicts_are_what_keep_writes() {
+    use super::lookalike_keep_moves_tests::{EXIF, KEEP, TIFF, binned, body, four, prop, set_side};
+    use super::lookalike_v3_tests::{group, meta};
+    let (app, _th, ids) = four("s11-kept-details", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    set_side(&app, "ada/T/b.jpg", &[(EXIF, "exif", "DateTimeOriginal", "2024-05-01T10:00:00"), (TIFF, "tiff", "Make", "Canon")]);
+    meta(&app, "ada/T/b.jpg", Some("2024-05-01T10:00:00"), None, Some("Canon"));
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    // a (kept) records neither; both arrive from b, whose values the answer names.
+    assert_eq!((p["a.jpg"]["v3"]["details"]["date"].clone(), p["a.jpg"]["v3"]["details"]["camera"].clone()), (json!(null), json!(null)), "{g}");
+    let arriving = p["a.jpg"]["v3"]["arriving"].as_array().cloned().unwrap_or_default();
+    let from = |field: &str| arriving.iter().find(|a| a["field"] == field).map(|a| a["from"].clone()).unwrap_or_default();
+    assert_eq!((from("date"), from("camera")), (json!(id("b.jpg")), json!(id("b.jpg"))), "{g}");
+    let by_id = |i: &serde_json::Value| p.values().find(|x| &x["id"] == i).cloned().unwrap_or_default();
+    let want_date = by_id(&from("date"))["v3"]["details"]["date"].clone();
+    let want_camera = by_id(&from("camera"))["v3"]["details"]["camera"].clone();
+    assert_eq!((want_date.clone(), want_camera.clone()), (json!("2024-05-01T10:00:00"), json!("Canon")), "{g}");
+    // The real Keep writes those values onto a.
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![id("b.jpg")]), "{}", r.json);
+    assert_eq!(prop(&app, "ada/T/a.jpg", EXIF, "DateTimeOriginal").map(serde_json::Value::from), Some(want_date));
+    assert_eq!(prop(&app, "ada/T/a.jpg", TIFF, "Make").map(serde_json::Value::from), Some(want_camera));
+}

@@ -379,6 +379,8 @@ fn checked(ix: &Index) -> rusqlite::Result<Checked> {
 
 /// Card 319 S11: file rows sent per folder of a column in `v3.folders` (counts stay exact).
 const FOLDER_ROWS: usize = 50;
+/// One folder of a column in `v3.folders`: files, bytes, hard keeps, the first rows.
+type FolderAcc = (u64, u64, u64, Vec<Value>);
 
 /// What [`v3_of`] reads about one group (all from the server's own index, never the client).
 struct V3Ctx<'a> {
@@ -833,7 +835,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             // Card 319 S11 (critic B2): this column's files per folder, UNCAPPED counts (design F
             // has 412-file versions; `files` stops at 200). `hard` = files that stay whatever the
             // tick (another person's, or one I may not bin); rows capped per folder.
-            let mut col_folders: std::collections::BTreeMap<String, (u64, u64, u64, Vec<Value>)> = Default::default();
+            let mut col_folders: std::collections::BTreeMap<String, FolderAcc> = Default::default();
             for (fi, f) in units[u].rows.iter().enumerate() {
                 let Some(fid) = ids.get(&f.path) else { continue };
                 {
@@ -956,12 +958,27 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 }
                 _ => Value::Null,
             };
-            let mut v3_folders: Vec<(String, (u64, u64, u64, Vec<Value>))> = col_folders.into_iter().collect();
+            let mut v3_folders: Vec<(String, FolderAcc)> = col_folders.into_iter().collect();
             v3_folders.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(&b.0)));
             let v3_folders: Vec<Value> = v3_folders
                 .into_iter()
                 .map(|(f, (n, bytes, hard, rows))| json!({"folder": f, "files": n, "bytes": bytes, "hard": hard, "rows": rows}))
                 .collect();
+            // Card 319 S11 (James 14 Dec, read-only "Details for the copy you keep"): this column's
+            // date, place and camera VALUES, each from its first file (page order) that records
+            // it, read from the index. Which column's value the kept copy ends up with is
+            // `arriving` (`lookalike_arrive::arriving`, the same function Keep runs).
+            let first = |f: &dyn Fn(&Row) -> Option<Value>| {
+                units[u].rows.iter().filter(|r| ids.contains_key(&r.path)).find_map(|r| f(r)).unwrap_or(Value::Null)
+            };
+            let v3_details = json!({
+                "date": first(&|r: &Row| r.meta.taken.clone().map(Value::from)),
+                "place": first(&|r: &Row| r.meta.lat.zip(r.meta.lon).map(|(lat, lon)| json!({"lat": lat, "lon": lon, "name": super::albums::place_name_cached(lat, lon)}))),
+                "camera": first(&|r: &Row| {
+                    let c = [r.meta.make.as_deref(), r.meta.model.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+                    (!c.is_empty()).then(|| Value::from(c))
+                }),
+            });
             j["v3"] = json!({
                 "version": o.version, "version_best": facts[o.best].0, "default": o.bucket.as_str(),
                 "default_reason": bc::why_id(o.why), "hard": hard, "moves_to": moves_to, "mine": v3.cols[k].mine,
@@ -969,7 +986,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 "has": {"date": has.date, "place": has.place, "camera": has.camera},
                 "gives": {"date": v3.cols[k].details.date, "place": v3.cols[k].details.place, "camera": v3.cols[k].details.camera},
                 "receiver": recv[k].id, "moment": v3.cols[k].moment,
-                "cells": bc::cells_json(&v3_cells), "decided_by": v3_decided, "folders": v3_folders,
+                "cells": bc::cells_json(&v3_cells), "decided_by": v3_decided, "folders": v3_folders, "details": v3_details,
             });
             snap_cols.push(super::lookalike_keep::ColSnap {
                 id: id.clone(),
