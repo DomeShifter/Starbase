@@ -122,7 +122,7 @@ fn scene_cols() -> Vec<Col> {
             files: vec![("ann/Pics/B", 1, 0), ("ann/Pics/C", 1, 0)],
             copies: vec!["B2"],
             cells: b,
-            decided: json!({"check": 5, "mine": {"names": null, "count": 0, "rating": null}, "best": people}),
+            decided: json!({"check": 5, "mine": {"names": null, "rating": null}, "best": people}),
             details: json!({"date": "2024-05-01T10:00:00", "place": null, "camera": null}),
             arriving: json!([]),
         },
@@ -415,7 +415,7 @@ fn details_name_which_copy_each_value_comes_from() {
     assert_eq!(a.source, Source::From(1, "same.jpg".into()));
     assert_eq!(a.value.as_deref(), Some("2024-05-01 10:00:00"));
     // C (kept) has nothing arriving and nothing of its own.
-    assert_eq!(date.kept.iter().find(|k| k.column == 2).unwrap().source, Source::NoneRecorded);
+    assert_eq!(date.kept.iter().find(|k| k.column == 2).unwrap().source, Source::NothingMoves);
     assert_eq!(date.values[1], (1, Some("2024-05-01 10:00:00".into())));
     // Binned columns are not listed as kept.
     assert_eq!(date.kept.iter().map(|k| k.column).collect::<Vec<_>>(), vec![0, 2]);
@@ -557,7 +557,11 @@ fn the_reason_a_file_stays_follows_whose_it_is() {
     assert_eq!(m.files.as_ref().unwrap().iter().find(|f| f.folder == "sh/C").unwrap().why.as_deref(), Some("Shared with you, so it is kept"));
     g.pics[1].files = vec![];
     let m = Model::build(&g, false).unwrap();
-    assert_eq!(m.files.as_ref().unwrap().iter().find(|f| f.folder == "sh/C").unwrap().why.as_deref(), Some("Not yours, so it is kept"));
+    assert_eq!(
+        m.files.as_ref().unwrap().iter().find(|f| f.folder == "sh/C").unwrap().why.as_deref(),
+        None,
+        "a file past the 200 the server listed is not guessed"
+    );
     // A hard column: nothing of it is binned, every file says why.
     let mut g = scene();
     let v = g.pics[3].v3.as_mut().unwrap();
@@ -570,4 +574,44 @@ fn the_reason_a_file_stays_follows_whose_it_is() {
     let m = Model::build(&g, false).unwrap();
     let d: Vec<_> = m.files.as_ref().unwrap().iter().filter(|f| f.column == 3).collect();
     assert!(d.iter().all(|f| f.keep && f.why.as_deref() == Some("Not compared yet")), "{d:?}");
+}
+
+#[test]
+fn after_make_this_the_best_copy_the_old_marks_are_blank_and_details_are_unsure() {
+    // Reviewer's probe: the server measured A as the best of version 1; the person makes B the best.
+    let mut g = scene();
+    g.make_best_v3(1);
+    let m = Model::build(&g, true).unwrap();
+    let marks = |i: usize| m.rows.iter().flat_map(|r| r.cells.get(i)).filter(|c| matches!(c.mark, Mark::Best | Mark::LostHere)).count();
+    assert_eq!((marks(0), marks(1)), (0, 0), "no tick on the copy about to be binned, none on the new best");
+    assert!(m.columns[0].reworked && m.columns[1].reworked && m.columns[0].lost_at.is_none());
+    assert!(!m.columns[2].reworked && marks(2) > 0, "the other version is untouched");
+    assert!(!m.rows.iter().any(|r| r.cells[0].better || r.cells[1].better));
+    // Facts about the file itself still show.
+    assert_eq!(cell(&m, 6, 0).mark, Mark::NotRecorded);
+    // The details are not named from the server's old arrivals.
+    let date = m.details.iter().find(|d| d.field == Field::Date).unwrap();
+    assert!(date.kept.iter().all(|k| k.source == Source::Unsure || k.source == Source::Own));
+}
+
+#[test]
+fn frees_is_what_the_ticked_columns_free_and_follows_a_tick() {
+    let g = scene();
+    let m = Model::build(&g, false).unwrap();
+    assert_eq!(m.boxes.frees, g.v3_free());
+    assert!(m.boxes.frees > 0);
+    let mut g2 = g.clone();
+    g2.pics[3].ticked = false;
+    let m2 = Model::build(&g2, false).unwrap();
+    assert_eq!(m2.boxes.frees, g2.v3_free());
+    assert!(m2.boxes.frees < m.boxes.frees);
+}
+
+#[test]
+fn nothing_is_recorded_anywhere_is_its_own_word() {
+    let mut cols = scene_cols();
+    cols[1].details = json!({"date": null, "place": null, "camera": null});
+    let m = Model::build(&group_of(&cols), false).unwrap();
+    let date = m.details.iter().find(|d| d.field == Field::Date).unwrap();
+    assert!(date.kept.iter().all(|k| k.source == Source::NoneRecorded), "{:?}", date.kept);
 }

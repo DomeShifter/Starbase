@@ -214,6 +214,9 @@ pub(in crate::home) struct Column {
     /// Binned by Keep as ticked now (a hard column or one with nothing I may bin is never).
     pub binned: bool,
     pub moment: bool,
+    /// "Make this the best copy" was used in its version: the server's marks were measured against
+    /// the old best, so they are blank (S11b words it "worked out again when you Keep").
+    pub reworked: bool,
     /// The check it lost at, only while it is binned.
     pub lost_at: Option<u8>,
 }
@@ -304,6 +307,8 @@ pub(in crate::home) enum Source {
     From(usize, String),
     /// No copy records it.
     NoneRecorded,
+    /// The kept copy has none and another copy does, but it is not moved ("... is not moved").
+    NothingMoves,
     /// The ticks are not the server's, so what moves is worked out when Keep runs.
     Unsure,
 }
@@ -311,7 +316,7 @@ pub(in crate::home) enum Source {
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::home) struct Kept {
     pub column: usize,
-    /// The value the kept copy ends up with (None for NoneRecorded / Unsure).
+    /// The value the kept copy ends up with (None for NoneRecorded / NothingMoves / Unsure).
     pub value: Option<String>,
     pub source: Source,
 }
@@ -369,7 +374,8 @@ fn key(c: &CellData) -> (Rec, Json) {
 fn mark(c: &CellData, col: &Column) -> Mark {
     // A deciding cell is outlined even when the file does not record the value ("Not recorded"
     // is then said inside it: `Cell::rec`); a word the app does not know says nothing.
-    match (c.rec, c.out) {
+    let out = if col.reworked { Out::Na } else { c.out };
+    match (c.rec, out) {
         (Rec::Unknown, _) => Mark::Plain,
         (_, Out::Lost) if col.binned && !col.moment => Mark::LostHere,
         (Rec::NotRecorded, _) => Mark::NotRecorded,
@@ -380,18 +386,18 @@ fn mark(c: &CellData, col: &Column) -> Mark {
     }
 }
 
-fn hard_why(p: &LPic, id: &str) -> String {
+/// Why a file the tick leaves is kept. `version.files` stops at 200 per column, so a file past
+/// it is not found: then nothing is said (never a guessed owner).
+fn hard_why(p: &LPic, id: &str) -> Option<String> {
     if p.v3.as_ref().is_some_and(|v| v.hard.is_some()) {
-        return hard_note(p).unwrap_or_default();
+        return hard_note(p);
     }
-    match p.files.iter().find(|f| f.id == id) {
-        Some(f) if f.stay.as_deref() == Some("shared") => "Shared with you, so it is kept".into(),
-        Some(f) => match &f.owner {
-            Some(o) => format!("{o}'s file, so it is kept"),
-            None => "Not yours, so it is kept".into(),
-        },
-        None => "Not yours, so it is kept".into(),
-    }
+    let f = p.files.iter().find(|f| f.id == id)?;
+    Some(match (&f.owner, f.stay.as_deref()) {
+        (_, Some("shared")) => "Shared with you, so it is kept".into(),
+        (Some(o), _) => format!("{o}'s file, so it is kept"),
+        _ => "Not yours, so it is kept".into(),
+    })
 }
 
 impl Model {
@@ -415,7 +421,8 @@ impl Model {
                     best: shows_best(p),
                     binned,
                     moment: v.moment,
-                    lost_at: v.compare.decided.filter(|_| binned && !v.moment),
+                    reworked: v.reworked,
+                    lost_at: v.compare.decided.filter(|_| binned && !v.moment && !v.reworked),
                 }
             })
             .collect();
@@ -434,7 +441,7 @@ impl Model {
                     mark: mark(c, col),
                     rec: c.rec,
                     value: c.value.clone(),
-                    better: c.out == Out::Better && !col.moment,
+                    better: c.out == Out::Better && !col.moment && !col.reworked,
                     counts: c.out != Out::Na,
                 })
                 .collect();
@@ -520,7 +527,7 @@ fn folders_and_files(g: &LGroup, columns: &[Column]) -> Folders {
                     column: c.index,
                     version: c.version,
                     keep: !(c.binned && !r.hard),
-                    why: (r.hard && (c.binned || p.v3.as_ref().is_some_and(|v| v.hard.is_some()))).then(|| hard_why(p, &r.id)),
+                    why: (r.hard && (c.binned || p.v3.as_ref().is_some_and(|v| v.hard.is_some()))).then(|| hard_why(p, &r.id)).flatten(),
                 })),
                 _ => files = None,
             }
@@ -559,6 +566,7 @@ fn details(g: &LGroup, columns: &[Column]) -> Vec<DetailRow> {
                             Some(x) => Kept { column: c.index, value: own(x.index), source: Source::From(x.index, x.name.clone()) },
                             None => Kept { column: c.index, value: None, source: Source::Unsure },
                         },
+                        None if columns.iter().any(|x| own(x.index).is_some()) => Kept { column: c.index, value: None, source: Source::NothingMoves },
                         None => Kept { column: c.index, value: None, source: Source::NoneRecorded },
                     }
                 })
