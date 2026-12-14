@@ -859,14 +859,14 @@ fn kittest_months_clearing_the_selection_cancels_select_all() {
 fn kittest_late_stale_counts_reply_is_dropped() {
     let mut r = Rig::new();
     r.frames(8);
+    let (ctx, store) = (r.ctx.clone(), r.store.clone());
+    let folder = r.pm.folder.clone().unwrap_or_default();
     r.lib.hold_counts.set(true);
-    r.lib.stamp.set(2);
-    r.pm.relist_until = r.t + 1000.0;
-    r.t += 10.0;
+    r.pm.list(&ctx, &store, &folder);
     r.frames(3);
     r.lib.pics.borrow_mut().push(("p20231202".to_string(), "2023-12-02T10:00:00".to_string()));
     r.lib.stamp.set(3);
-    r.t += 10.0;
+    r.pm.list(&ctx, &store, &folder);
     r.frames(3);
     r.lib.hold_counts.set(false);
     let mut held: Vec<_> = r.lib.held_counts.borrow_mut().drain(..).collect();
