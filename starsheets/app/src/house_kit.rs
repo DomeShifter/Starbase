@@ -187,6 +187,18 @@ pub fn list_empty(ui: &mut Ui, line: &str) {
     ui.painter().text(pos2(rect.left() + space::L, rect.center().y), Align2::LEFT_CENTER, line, font, c(palette().muted));
 }
 
+/// The red error line under a bar (Drive, Photos): the words, then a "Dismiss" button.
+/// Returns true the frame Dismiss is clicked. The one place this line is drawn.
+pub fn error_line(ui: &mut Ui, words: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(words).size(super::NOTE).color(super::ERROR));
+        let r = ui.add(super::link("Dismiss"));
+        target(ui.ctx(), "error-line:dismiss", r.rect);
+        r.clicked()
+    })
+    .inner
+}
+
 /// One row of a [`list`].
 pub struct Row<'a> {
     /// Leading icon (`crate::icons` name), in a 56 px column.
