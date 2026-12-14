@@ -660,13 +660,15 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
     if let Some(x) = view.scroll_to.take() {
         area = area.horizontal_scroll_offset(x);
     }
+    // How far the copies are scrolled: the content's left edge against the visible area's.
     let shown = area.show(&mut sc, |ui| {
         let (inner, _) = ui.allocate_exact_size(vec2(col_w * others.len() as f32, h), Sense::hover());
         for (k, &ci) in others.iter().enumerate() {
             draw_column(ui, g, m, ci, bands[ci].as_deref().unwrap_or(""), inner.left() + k as f32 * col_w, inner.top(), col_w, low);
         }
+        inner.left()
     });
-    let off = shown.state.offset.x;
+    let off = (right.left() - shown.inner).max(0.0);
     let seen = ((off + right.width()) / col_w + 0.01).floor() as usize;
     let more = others.len().saturating_sub(seen);
     if more > 0 || others.len() >= FIT {
