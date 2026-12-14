@@ -622,7 +622,7 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
         bands[f] = bands[pinned].clone().map(|l| format!("{l} (continued)"));
     }
     let w = ui.available_width();
-    let fit = (others.len() + 1).min(FIT).max(1);
+    let fit = (others.len() + 1).clamp(1, FIT);
     let col_w = ((w - CHECK_W) / fit as f32).floor();
     let h = BAND_H + HEAD_H + ROW_H * (m.rows.len() + 1) as f32;
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
