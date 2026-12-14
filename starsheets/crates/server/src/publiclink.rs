@@ -394,3 +394,7 @@ fn deck(store: &Store, rel: &str, name: &str, base: &str, what: &str) -> Reply {
 #[cfg(test)]
 #[path = "publicdeck_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "publicview_tests.rs"]
+mod publicview_tests;
