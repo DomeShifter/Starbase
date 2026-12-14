@@ -267,6 +267,15 @@ fn each_cell_says_best_lost_here_or_not_recorded() {
     // A check that does not count for the pair is plain, not a tick.
     assert_eq!(marks(3), vec![Mark::Best, Mark::Plain, Mark::Best, Mark::Plain]);
     assert!(!cell(&m, 3, 1).counts && cell(&m, 3, 0).counts);
+    // A copy that is worse here gets no tick (and no outline unless it is the deciding check).
+    let mut cols = scene_cols();
+    cols[1].cells = {
+        let mut c = cols[1].cells.clone();
+        c[2]["outcome"] = "worse".into();
+        c
+    };
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    assert_eq!(cell(&m, 3, 1).mark, Mark::Plain);
 }
 
 #[test]
@@ -287,7 +296,7 @@ fn a_better_cell_gets_the_tick_and_the_moves_flag() {
 #[test]
 fn unread_is_still_reading_and_never_hidden_as_the_same() {
     let mut cols = scene_cols();
-    for c in cols.iter_mut().take(2) {
+    for c in cols.iter_mut() {
         c.cells = {
             let mut x = c.cells.clone();
             x[6] = json!({"check": 7, "value": null, "recorded": "unread", "outcome": "na"});
@@ -296,6 +305,7 @@ fn unread_is_still_reading_and_never_hidden_as_the_same() {
     }
     let m = Model::build(&group_of(&cols), false).unwrap();
     assert!(checks(&m).contains(&7), "{:?}", checks(&m));
+    // Every column is still reading it: the values look equal, the row must still be shown.
     assert_eq!(cell(&m, 7, 0).mark, Mark::Reading);
     assert!(!m.same.same.contains(&"title and notes") && !m.same.not_recorded.contains(&"title and notes"));
 }
