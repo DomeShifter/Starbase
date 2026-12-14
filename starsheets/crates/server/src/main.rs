@@ -4866,6 +4866,8 @@ mod tests {
         assert_eq!((g.status, g.json["error"].as_str()), (401, Some("That username or password isn't right.")));
         // One address can't try endlessly either.
         let ip = address();
+        // Time stands still for this address, so a slow machine can't refill the bucket mid-test.
+        guard::LIMITS.freeze_keys_containing(&ip);
         let mut statuses = Vec::new();
         for i in 0..21 {
             statuses.push(post(&app, &ip, "/api/login", "", json!({"username": format!("someone{i}"), "password": "whatever1"})).await.status);

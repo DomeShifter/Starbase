@@ -1291,6 +1291,7 @@ impl Store {
     fn list_bin(dir: &Path) -> io::Result<Option<Vec<fs::DirEntry>>> {
         #[cfg(test)]
         while HANGING.lock().unwrap_or_else(|e| e.into_inner()).contains(dir) {
+            HANG_ENTERED.lock().unwrap_or_else(|e| e.into_inner()).insert(dir.to_path_buf());
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         #[cfg(test)]
@@ -6444,6 +6445,10 @@ fn timed<T: Send + 'static>(key: &Path, f: impl FnOnce() -> T + Send + 'static) 
 /// Bin folders whose listing hangs until removed from here, for tests (a share that stopped answering).
 #[cfg(test)]
 pub(crate) static HANGING: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// Bin folders whose listing has reached the hang above (tests wait for this, not for a time).
+#[cfg(test)]
+pub(crate) static HANG_ENTERED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// Bin folders that fail to list, for tests (a permission or disk error while mounted).
 #[cfg(test)]

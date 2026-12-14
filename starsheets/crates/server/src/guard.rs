@@ -290,9 +290,29 @@ pub const DEVICE_CODE_USER: Bucket = Bucket { burst: 10.0, every: Duration::from
 #[derive(Default)]
 pub struct Limiter {
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
+    /// Tests only: keys containing one of these words see time standing still, so a slow machine
+    /// can't refill a bucket between two tries.
+    #[cfg(test)]
+    frozen: Mutex<Vec<(String, Instant)>>,
 }
 
 impl Limiter {
+    #[cfg(test)]
+    pub fn freeze_keys_containing(&self, word: &str) {
+        self.frozen.lock().unwrap_or_else(|e| e.into_inner()).push((word.to_string(), Instant::now()));
+    }
+
+    #[cfg(test)]
+    fn now_for(&self, key: &str) -> Instant {
+        let f = self.frozen.lock().unwrap_or_else(|e| e.into_inner());
+        f.iter().find(|(w, _)| key.contains(w.as_str())).map_or_else(Instant::now, |(_, at)| *at)
+    }
+
+    #[cfg(not(test))]
+    fn now_for(&self, _key: &str) -> Instant {
+        Instant::now()
+    }
+
     fn level(map: &HashMap<String, (f64, Instant)>, key: &str, b: Bucket, now: Instant) -> f64 {
         let (tokens, at) = map.get(key).copied().unwrap_or((b.burst, now));
         (tokens + now.saturating_duration_since(at).as_secs_f64() / b.every.as_secs_f64()).min(b.burst)
@@ -301,12 +321,12 @@ impl Limiter {
     /// Whether a try would be allowed now (takes nothing).
     pub fn can(&self, key: &str, b: Bucket) -> bool {
         let map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
-        Self::level(&map, key, b, Instant::now()) >= 1.0
+        Self::level(&map, key, b, self.now_for(key)) >= 1.0
     }
 
     /// Takes a try; false (and nothing taken) when there are none left.
     pub fn take(&self, key: &str, b: Bucket) -> bool {
-        let now = Instant::now();
+        let now = self.now_for(key);
         let mut map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() > 10_000 {
             // Forget buckets nobody has used for an hour (every bucket here is full again by then).
@@ -499,6 +519,10 @@ mod tests {
         assert!(l.take("q", quick) && !l.take("q", quick));
         std::thread::sleep(Duration::from_millis(30));
         assert!(l.take("q", quick), "fills up again");
+        l.freeze_keys_containing("still");
+        assert!(l.take("still", quick) && !l.take("still", quick));
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!l.take("still", quick), "frozen time: no refill");
     }
 
     #[test]

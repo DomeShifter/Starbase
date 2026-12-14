@@ -389,14 +389,32 @@ fn a_hung_share_is_skipped_without_holding_the_store_lock() {
     bins.insert("ann/own.txt".into(), json!({"original": "own.txt", "deleted": t - 40 * DAY, "files": {}, "folders": {}}));
     store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
     warmed(&store, t);
+    crate::store::HANG_ENTERED.lock().unwrap().remove(&share_bin);
     HANGING.lock().unwrap().insert(share_bin.clone());
     let s2 = Store { root: dir.clone(), keep: 3, spaces: true };
     let job = std::thread::spawn(move || s2.purge_bins(t));
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    // While the job waits on the share, the store lock is free for everyone else.
-    let started = std::time::Instant::now();
-    drop(LOCK.lock().unwrap_or_else(|e| e.into_inner()));
-    assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+    // Wait for the job to be inside the hung share (an event, not a time), whatever the load.
+    let waited = std::time::Instant::now();
+    while !crate::store::HANG_ENTERED.lock().unwrap().contains(&share_bin) {
+        assert!(waited.elapsed() < std::time::Duration::from_secs(120), "the job never reached the hung share");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // While the job waits on the share, the store lock is free for everyone else: it can be taken
+    // although the job is still stuck (if the job held it, this would never succeed). The long
+    // limit only ends a deadlock; it says nothing about speed.
+    let waited = std::time::Instant::now();
+    let guard = loop {
+        match LOCK.try_lock() {
+            Ok(g) => break g,
+            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                assert!(waited.elapsed() < std::time::Duration::from_secs(120), "the store lock stayed held while the share hung");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    };
+    assert!(!job.is_finished(), "the job was still waiting on the share when the lock was taken");
+    drop(guard);
     let run = job.join().unwrap();
     HANGING.lock().unwrap().remove(&share_bin);
     assert_eq!(run.purged, vec!["ann/own.txt".to_string()], "{run:?}");
