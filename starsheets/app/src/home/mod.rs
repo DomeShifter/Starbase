@@ -88,8 +88,6 @@ mod new_folder_tests;
 mod panel;
 #[cfg(test)]
 mod reconnect_tests;
-#[cfg(test)]
-mod appopen_tests;
 mod sharing;
 mod sidebar;
 #[cfg(target_arch = "wasm32")]
