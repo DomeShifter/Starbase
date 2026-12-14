@@ -36,13 +36,15 @@ async fn a_requested_scan_in_progress_makes_settle_wait() {
     let held = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ticket = svc.request_scan("ann/Own", true, true);
     let started = scan_started(&svc);
-    let (queue_empty, why) = (svc.scans.lock().unwrap().order.is_empty(), busy(&svc));
+    // Only atomics and the queue are read while the store lock is held: `busy` itself takes
+    // that lock further down, and would wait on this very thread (a hang in a mutated run).
+    let (queue_empty, shown) = (svc.scans.lock().unwrap().order.is_empty(), svc.scan_busy());
     let flag = svc.scanning.load(std::sync::atomic::Ordering::SeqCst);
     drop(held);
     assert!(started, "the scanner never took the requested scan");
     assert!(queue_empty, "the job left its queue: only the running scan can show it");
     assert!(!flag, "the full-scan flag is not what shows it");
-    assert!(why.is_some_and(|w| w.contains("scan")), "a requested scan in progress is busy");
+    assert!(shown, "a requested scan in progress is busy");
     settle_async(&svc).await;
     assert!(svc.wait_scan(ticket, Duration::from_secs(5)), "settle returned only after the scan finished");
     assert_eq!(svc.scans_running.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -60,12 +62,12 @@ async fn a_watcher_scan_in_progress_makes_settle_wait() {
     let me = svc.clone();
     let t = std::thread::spawn(move || me.settle());
     let started = scan_started(&svc);
-    let (dirty_left, why) = (svc.dirty.lock().unwrap().len(), busy(&svc));
+    let (dirty_left, shown) = (svc.dirty.lock().unwrap().len(), svc.scan_busy());
     drop(held);
     t.join().unwrap();
     assert!(started, "no watcher scan started");
     assert_eq!(dirty_left, 0, "the changed paths were taken: only the running scan can show it");
-    assert!(why.is_some_and(|w| w.contains("scan")), "a watcher scan in progress is busy");
+    assert!(shown, "a watcher scan in progress is busy");
     settle_async(&svc).await;
     assert_eq!(svc.scans_running.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(busy(&svc), None);

@@ -228,7 +228,9 @@ async fn the_off_lock_walk_is_not_counted_as_lock_hold() {
     let store = Arc::new(Store { root: dir.clone(), keep: 3, spaces: false });
     store.synced_folders().unwrap();
     let lock: &'static TimedMutex = Box::leak(Box::new(TimedMutex::new()));
-    slow_next_walk(&dir, 600);
+    // The bars are HALF the walk, not a few ms: a loaded box makes the two short holds slow, but
+    // a walk wrongly counted would show the whole 2000 ms.
+    slow_next_walk(&dir, 2000);
     let ((ok, took), acc) = crate::lockstat::scope(async {
         let store = store.clone();
         crate::lockstat::spawn_blocking(move || {
@@ -240,9 +242,9 @@ async fn the_off_lock_walk_is_not_counted_as_lock_hold() {
     })
     .await;
     assert!(ok);
-    assert!(took >= Duration::from_millis(600), "the slow walk ran: {took:?}");
+    assert!(took >= Duration::from_millis(2000), "the slow walk ran: {took:?}");
     assert_eq!(acc.takes(), 2, "count read + apply, each timed");
-    assert!(acc.hold_ms() < 300, "the walk counted as hold: {} ms", acc.hold_ms());
-    assert!(acc.wait_ms() < 300, "the walk counted as wait: {} ms", acc.wait_ms());
+    assert!(acc.hold_ms() < 1000, "the walk counted as hold: {} ms", acc.hold_ms());
+    assert!(acc.wait_ms() < 1000, "the walk counted as wait: {} ms", acc.wait_ms());
     let _ = fs::remove_dir_all(&dir);
 }
