@@ -611,6 +611,7 @@ fn frees_is_what_the_ticked_columns_free_and_follows_a_tick() {
 fn nothing_is_recorded_anywhere_is_its_own_word() {
     let mut cols = scene_cols();
     cols[1].details = json!({"date": null, "place": null, "camera": null});
+    cols[0].arriving = json!([]);
     let m = Model::build(&group_of(&cols), false).unwrap();
     let date = m.details.iter().find(|d| d.field == Field::Date).unwrap();
     assert!(date.kept.iter().all(|k| k.source == Source::NoneRecorded), "{:?}", date.kept);
