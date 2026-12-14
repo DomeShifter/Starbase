@@ -122,13 +122,10 @@ impl Home {
         let searching = !self.search.trim().is_empty();
         let crumbs = if searching { vec![("Search results".to_string(), None)] } else { self.title() };
         self.section_head_ui(ui, &crumbs, searching);
-        if let Some(e) = self.error.clone() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
-                if ui.add(house::link("OK")).clicked() {
-                    self.error = None;
-                }
-            });
+        if let Some(e) = self.error.clone()
+            && house::error_line(ui, &e)
+        {
+            self.error = None;
         }
         self.uploads.show(ui);
         if !self.search.trim().is_empty() {
@@ -329,10 +326,9 @@ impl Home {
             let order = self.order();
             self.select_click(ui, item, resp, &order);
         }
-        // App homes (the file-type pages) open a file with one click (card 149); Drive keeps
-        // click to select and double click to open. Ctrl/Shift clicks still only select.
-        let one_click = matches!(self.view, Some(View::Kind(_))) && resp.clicked() && !ui.input(|i| i.modifiers.any());
-        if resp.double_clicked() || one_click {
+        // Every page, app homes included, selects on a click and opens on a double click (card 354;
+        // the one-click open of card 149/235 is gone: it left no way to reach Share).
+        if resp.double_clicked() {
             self.activate(ui.ctx(), item);
         }
         if resp.drag_started() {
@@ -1268,20 +1264,17 @@ impl Home {
             // Other files: Drive's preview over the list (pictures, PDFs, sound, films, text; else
             // "No preview available" with Download).
             Item::File(id) => {
-                // The Kanban home (card 235): a board opens here, as a sheet does from the Sheets home.
-                if self.view == Some(View::Kind("board")) && self.file(id).is_some_and(|f| is_board(&f.name)) {
-                    self.pending_board = Some(id.clone());
+                // A board opens in a new tab from every page, the Kanban home included (card 354).
+                if let Some(f) = self.file(id)
+                    && is_board(&f.name)
+                {
                     #[cfg(target_arch = "wasm32")]
-                    self.open_board_from_home(ctx);
-                    return;
-                }
-                #[cfg(target_arch = "wasm32")]
-                if let Some(f) = self.file(id) {
-                    let param = if is_board(&f.name) { Some("board") } else { None };
-                    if let Some(param) = param {
-                        open_in_new_tab(param, id);
-                        return;
+                    open_in_new_tab("board", id);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Err(e) = self.store.open(id, &f.name.clone()) {
+                        self.error = Some(e);
                     }
+                    return;
                 }
                 let name = self.file(id).map(|f| f.name.clone()).unwrap_or_default();
                 // This computer's own files open where they belong: Sheets, Docs, else the
