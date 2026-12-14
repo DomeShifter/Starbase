@@ -296,7 +296,6 @@ fn a_bin_or_space_that_is_a_link_is_never_followed() {
     // A leftover tombstone behind the link isn't touched either.
     fs::write(outside.join(".purging-old-1"), b"t").unwrap();
     store.purge_bins(t + 7200);
-    std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(outside.join(".purging-old-1").exists());
     let _ = fs::remove_dir_all(&base);
 }
