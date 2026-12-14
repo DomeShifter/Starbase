@@ -350,10 +350,7 @@ fn pick_best(vs: &[Version], by_key: &[usize]) -> usize {
     if let Some(i) = by_key.iter().copied().find(|&i| (0..n).all(|j| j == i || !beats(j, i))) {
         return i;
     }
-    let mut wins = vec![0usize; n];
-    for i in 0..n {
-        wins[i] = (0..n).filter(|&j| j != i && beats(i, j)).count();
-    }
+    let wins: Vec<usize> = (0..n).map(|i| (0..n).filter(|&j| j != i && beats(i, j)).count()).collect();
     by_key
         .iter()
         .copied()
@@ -372,7 +369,6 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
     }
     let mut by_key: Vec<usize> = (0..n).collect();
     by_key.sort_by(|&x, &y| vs[x].key.cmp(&vs[y].key).then(x.cmp(&y)));
-    let beats = |i: usize, j: usize| compare(&vs[i], &vs[j]).winner == Win::A;
     let best = centre.filter(|&c| c < n).unwrap_or_else(|| pick_best(vs, &by_key));
     let reading = vs.iter().any(|v| ALL.iter().any(|&c| unread(c, v)));
     let mut per = Vec::with_capacity(n);
