@@ -461,10 +461,10 @@ impl Home {
 
     /// The middle of the window in Photo Mode: only the pictures.
     pub(in crate::home) fn photo_main_ui(&mut self, ui: &mut Ui, _folder: &str) {
-        if let Some(e) = self.error.clone() {
-            if house::error_line(ui, &e) {
-                self.error = None;
-            }
+        if let Some(e) = self.error.clone()
+            && house::error_line(ui, &e)
+        {
+            self.error = None;
         }
         if ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW {
             // Pages, then folders, in one drawer behind a "Menu" button (shared with Drive).
