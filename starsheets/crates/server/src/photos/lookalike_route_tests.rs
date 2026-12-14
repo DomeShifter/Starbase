@@ -1040,7 +1040,11 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
     // What the page sends now: exactly the columns the answer defaults to Bin (nothing is chosen here).
     let bins: Vec<String> =
         g1["photos"].as_array().unwrap().iter().filter(|p| p["v3"]["default"] == "bin").map(|p| p["id"].as_str().unwrap().to_string()).collect();
-    assert!(!bins.is_empty() && !bins.contains(&id("c.jpg")), "C (no direct pair) is never a default Bin: {g1}");
+    assert!(
+        !bins.is_empty() && !bins.contains(&id("c.jpg")),
+        "C (no direct pair) is never a default Bin: {:?}",
+        g1["photos"].as_array().unwrap().iter().map(|p| (p["name"].clone(), p["v3"].clone())).collect::<Vec<_>>()
+    );
     let k = send(
         &app,
         "POST",
