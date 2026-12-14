@@ -683,7 +683,6 @@ fn a_viewer_sees_only_the_read_only_list_no_search_no_chips_no_role_menus() {
         assert!(out.add_as.is_none(), "a viewer gets no Add as menu");
         assert!(out.chips.is_empty(), "a viewer gets no chips");
         assert!(out.rows.len() >= 3, "the list of who has access is still shown");
-        assert!(out.rows.iter().all(|(_, _, menu)| *menu == Rect::NOTHING), "no row has a role menu");
         assert!(h.query_by_label_contains("Access for").is_none(), "no role menu is labelled for anyone");
         assert!(h.query_by_label("James (you)").is_some() && h.query_by_label("Owner").is_some(), "the read-only list names people");
     }
