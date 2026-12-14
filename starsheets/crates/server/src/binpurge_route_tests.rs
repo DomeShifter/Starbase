@@ -39,7 +39,7 @@ async fn ask(app: &Shared, token: &str, method: &'static str, uri: &'static str)
         .body(Body::empty())
         .unwrap();
     req.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::new([10, 9, 8, 7].into(), 50000)));
-    let Ok(resp) = tokio::time::timeout(Duration::from_secs(20), router(app.clone()).oneshot(req)).await else {
+    let Ok(resp) = tokio::time::timeout(Duration::from_secs(120), router(app.clone()).oneshot(req)).await else {
         eprintln!("{method} {uri} never finished: the store lock is held twice or by a hung job");
         std::process::exit(1);
     };
@@ -47,6 +47,32 @@ async fn ask(app: &Shared, token: &str, method: &'static str, uri: &'static str)
     let status = resp.status().as_u16();
     let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     (status, serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null))
+}
+
+/// Waits (an event, no time bar) until a listing is inside the hung share, with the time limit
+/// for giving up on it set far out so a loaded box can't end the hang early.
+async fn hang_on(share_bin: &std::path::Path) {
+    store::HANG_ENTERED.lock().unwrap().remove(share_bin);
+    store::GAVE_UP.lock().unwrap().remove(share_bin);
+    store::LIST_TIMEOUT_FOR.lock().unwrap().insert(share_bin.to_path_buf(), Duration::from_secs(20));
+    store::HANGING.lock().unwrap().insert(share_bin.to_path_buf());
+}
+
+/// Once the listing is in the hang: other work gets the store lock and the server answers, and the
+/// listing has not given up yet (a lock held around it would only be freed after it gave up).
+async fn lock_free_while_hung(app: &Shared, token: &str, share_bin: &std::path::Path) {
+    let waited = std::time::Instant::now();
+    while !store::HANG_ENTERED.lock().unwrap().contains(share_bin) {
+        assert!(waited.elapsed() < Duration::from_secs(120), "never reached the hung share");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(store::LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+    let (st, _) = ask(app, token, "GET", "/api/files").await;
+    assert_eq!(st, 200);
+    assert!(
+        !store::GAVE_UP.lock().unwrap().contains(share_bin),
+        "the store lock / the server only answered after the listing gave up: it held the lock"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -85,17 +111,14 @@ async fn a_hung_share_doesnt_block_requests_while_the_job_runs() {
     std::fs::write(share_bin.join("old.txt"), b"o").unwrap();
     let t = store::now() as i64;
     assert!(app.store.purge_bins(t - 3600).first);
-    store::HANGING.lock().unwrap().insert(share_bin.clone());
+    hang_on(&share_bin).await;
     let a = app.clone();
     let job = std::thread::spawn(move || a.store.purge_bins(t));
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    // The job is stuck on the share's listing; a normal request still answers at once.
-    let started = std::time::Instant::now();
-    let (st, _) = ask(&app, &token, "GET", "/api/files").await;
-    assert_eq!(st, 200);
-    assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+    // The job is stuck on the share's listing; the lock is free and a normal request answers.
+    lock_free_while_hung(&app, &token, &share_bin).await;
     let run = job.join().unwrap();
     store::HANGING.lock().unwrap().remove(&share_bin);
+    store::LIST_TIMEOUT_FOR.lock().unwrap().remove(&share_bin);
     assert!(run.purged.is_empty(), "{run:?}");
     assert!(run.failed.iter().any(|(w, why)| w.contains(store::SHARE_BIN) && why.contains("unavailable")), "{run:?}");
     assert!(share_bin.join("old.txt").exists());
@@ -110,18 +133,14 @@ async fn the_bin_page_lists_a_hung_share_without_holding_the_store_lock() {
     std::fs::write(share_bin.join("nas.txt"), b"n").unwrap();
     std::fs::create_dir_all(dir.join("ann/.bin")).unwrap();
     std::fs::write(dir.join("ann/.bin/own.txt"), b"o").unwrap();
-    store::HANGING.lock().unwrap().insert(share_bin.clone());
+    hang_on(&share_bin).await;
     let (a, tk) = (app.clone(), token.clone());
     let page = tokio::spawn(async move { ask(&a, &tk, "GET", "/api/bin").await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    // The Bin page waits on the share; the store lock is free, so other requests answer at once.
-    let started = std::time::Instant::now();
-    let (st, _) = ask(&app, &token, "GET", "/api/files").await;
-    assert_eq!(st, 200);
-    assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
-    assert!(!page.is_finished(), "the Bin page was still waiting on the share");
+    // The Bin page waits on the share; the store lock is free and other requests answer.
+    lock_free_while_hung(&app, &token, &share_bin).await;
     let (st, v) = page.await.unwrap();
     store::HANGING.lock().unwrap().remove(&share_bin);
+    store::LIST_TIMEOUT_FOR.lock().unwrap().remove(&share_bin);
     assert_eq!(st, 200, "{v}");
     let names: Vec<&str> = v.as_array().unwrap().iter().filter_map(|i| i["name"].as_str()).collect();
     assert_eq!(names, vec!["own.txt"], "the hung share is left out, the page still answers");
