@@ -1202,8 +1202,14 @@ pub fn describe(store: &Store, item: Item, relpath: &str, you: Role) -> Value {
     let owner = owner_of(store, relpath);
     let mut people = vec![person(&owner, "owner")];
     people.extend(share.people.iter().filter(|(u, _)| *u != owner).map(|(u, r)| person(u, r.name())));
+    // Card 355 S1 (lead, 14 Dec): the public link's address (its token), expiry, password state
+    // and View-only flag go to the people who may share the item: the same rule `update` uses
+    // (`share_rule::may_share`: owner and Can change). Viewers and commenters get whether it is
+    // on. Fails closed: no role, or a role that may not share, gets `on` only.
+    let shares = you.shared().is_some_and(starbase_design::share_rule::may_share);
     let public = match item {
-        Item::File(id) => crate::publiclink::describe(store, id),
+        Item::File(id) if shares => crate::publiclink::describe(store, id),
+        Item::File(id) => json!({ "on": crate::publiclink::describe(store, id)["on"].as_bool().unwrap_or(false) }),
         Item::Folder(_) | Item::Notebook(_) => json!({ "on": false }),
     };
     json!({ "people": people, "link": share.link.name(), "link_since": share.link_since, "you": you.name(), "folder": matches!(item, Item::Folder(_)), "public": public })
@@ -1284,8 +1290,11 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
         } else if crate::publiclink::would_change(store, id, body) {
             return Err(refuse(OwnerOnly::PublicLink.refusal()));
         }
-    } else if !owner_side && body.get("public").and_then(|p| p.get("on")).and_then(Value::as_bool) == Some(true) {
-        return Err(refuse(OwnerOnly::PublicLink.refusal()));
+    } else if body.get("public").and_then(|p| p.get("on")).and_then(Value::as_bool) == Some(true) {
+        // Card 355 S1 (James: "folders no public link"): before any write, so nothing of this
+        // request is saved; a sharer still gets the owner-only refusal it always got. (Notebooks
+        // never get here with it: notes.rs refuses `public` first.)
+        return Err(if owner_side { (400, NO_PUBLIC_LINK.to_string()) } else { refuse(OwnerOnly::PublicLink.refusal()) });
     }
     set(store, item, &share).map_err(|e| (500, e.to_string()))?;
     Ok(skipped)
@@ -1295,6 +1304,8 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
 /// accounts left out, and a `note` about them for the message bar.
 /// Card 303 1b: why a share or link inside a shared drive is refused.
 pub const DRIVE_NO_SHARES: &str = "Files in a shared drive are shared through the drive's members";
+/// Card 355 S1: why a public link on a folder is refused.
+const NO_PUBLIC_LINK: &str = "Folders have no public link.";
 
 /// Whether `relpath` is inside a shared drive (`+<id>` at the top of a spaces server).
 /// Card 303 sweep: `file` is inside a shared drive that `user` is not in, so every item route must
@@ -1421,3 +1432,7 @@ mod access_cache_tests;
 #[cfg(test)]
 #[path = "perm_cache_tests.rs"]
 mod perm_cache_tests;
+
+#[cfg(test)]
+#[path = "share_access_tests.rs"]
+mod share_access_tests;
