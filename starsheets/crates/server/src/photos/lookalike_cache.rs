@@ -73,6 +73,20 @@ pub struct Built {
     hidden: Vec<Group>,
     /// Whether the answer has a `free` field (a switched-off Photos answer has none).
     has_free: bool,
+    /// Card 341 C1-16: which groups the person may open, worked out once per kept view of what
+    /// they may open (a new view is a new `Arc`, see [`allowed`]), not again for every page.
+    view: Mutex<Option<Kept>>,
+}
+
+/// A [`View`] with the set of ids it was worked out for.
+type Kept = (Arc<HashSet<String>>, Arc<View>);
+
+/// The groups of a [`Built`] the person may open: positions in `groups` and `hidden`, and the
+/// space the shown ones free.
+struct View {
+    shown: Vec<usize>,
+    hidden: Vec<usize>,
+    free: u64,
 }
 
 impl Built {
@@ -84,7 +98,13 @@ impl Built {
         let has_free = head.remove("free").is_some();
         let rest = Value::Object(head).to_string();
         let rest = if rest.len() > 2 { format!(",{}", &rest[1..]) } else { "}".to_string() };
-        Built { rest, groups: groups.iter().map(Group::new).collect(), hidden: hidden.iter().map(Group::new).collect(), has_free }
+        Built {
+            rest,
+            groups: groups.iter().map(Group::new).collect(),
+            hidden: hidden.iter().map(Group::new).collect(),
+            has_free,
+            view: Mutex::new(None),
+        }
     }
 
     fn bytes(&self) -> usize {
@@ -92,9 +112,53 @@ impl Built {
         self.rest.len() + self.groups.iter().chain(&self.hidden).map(g).sum::<usize>()
     }
 
+    /// The groups `allowed` may open. Kept with the `Arc` it was worked out for: the same `Arc`
+    /// is the same ids (the set is never changed), and holding it here means its address can't
+    /// be reused by another set. Any other `Arc` is worked out afresh, never guessed.
+    fn view(&self, allowed: &Arc<HashSet<String>>) -> Arc<View> {
+        let mut kept = self.view.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((a, v)) = kept.as_ref()
+            && Arc::ptr_eq(a, allowed)
+        {
+            return v.clone();
+        }
+        let ok = |g: &Group| g.ids.iter().all(|i| allowed.contains(i));
+        let at = |gs: &[Group]| gs.iter().enumerate().filter(|(_, g)| ok(g)).map(|(i, _)| i).collect::<Vec<usize>>();
+        let (shown, hidden) = (at(&self.groups), at(&self.hidden));
+        let free = shown.iter().map(|&i| self.groups[i].free).sum();
+        let v = Arc::new(View { shown, hidden, free });
+        *kept = Some((allowed.clone(), v.clone()));
+        v
+    }
+
     /// One page from `offset`, as the route sends it, without any group holding a file outside
-    /// `allowed` (the ids the person may open now).
-    fn page(&self, offset: usize, refreshing: bool, allowed: &HashSet<String>) -> Response<Body> {
+    /// `allowed` (the ids the person may open now). Costs the page, not the library, once the
+    /// view for `allowed` is worked out.
+    fn page(&self, offset: usize, refreshing: bool, allowed: &Arc<HashSet<String>>) -> Response<Body> {
+        let v = self.view(allowed);
+        let groups: Vec<&str> = v.shown.iter().skip(offset).take(super::routes::PAGE).map(|&i| self.groups[i].json.as_str()).collect();
+        let hidden: Vec<&str> = v.hidden.iter().map(|&i| self.hidden[i].json.as_str()).collect();
+        self.body(offset, refreshing, &groups, &hidden, v.shown.len(), v.free)
+    }
+
+    fn body(&self, offset: usize, refreshing: bool, groups: &[&str], hidden: &[&str], total: usize, free: u64) -> Response<Body> {
+        let free = if self.has_free { format!(",\"free\":{free}") } else { String::new() };
+        let body = format!(
+            "{{\"offset\":{offset},\"refreshing\":{refreshing},\"groups\":[{}],\"hidden\":[{}],\"total\":{total}{free}{}",
+            groups.join(","),
+            hidden.join(","),
+            self.rest
+        );
+        Response::builder()
+            .status(200)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap_or_else(|_| crate::error(500, "server error"))
+    }
+
+    /// Main's page, unchanged (it scans every group): the reference the tests compare to.
+    #[cfg(test)]
+    fn page_scan(&self, offset: usize, refreshing: bool, allowed: &HashSet<String>) -> Response<Body> {
         let ok = |g: &&Group| g.ids.iter().all(|i| allowed.contains(i));
         let shown: Vec<&Group> = self.groups.iter().filter(ok).collect();
         let hidden: Vec<&str> = self.hidden.iter().filter(ok).map(|g| g.json.as_str()).collect();
@@ -107,11 +171,7 @@ impl Built {
             shown.len(),
             self.rest
         );
-        Response::builder()
-            .status(200)
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap_or_else(|_| crate::error(500, "server error"))
+        Response::builder().status(200).header("content-type", "application/json").body(Body::from(body)).unwrap()
     }
 }
 
@@ -366,6 +426,10 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
 }
 
 #[cfg(test)]
+#[path = "lookalike_page_tests.rs"]
+mod page_tests;
+
+#[cfg(test)]
 mod unit {
     use super::*;
     use serde_json::json;
@@ -376,7 +440,7 @@ mod unit {
     }
 
     fn body(b: &Built, allowed: &[&str]) -> Value {
-        let allowed: HashSet<String> = allowed.iter().map(|s| s.to_string()).collect();
+        let allowed: Arc<HashSet<String>> = Arc::new(allowed.iter().map(|s| s.to_string()).collect());
         let r = b.page(0, true, &allowed);
         let bytes = futures_body(r);
         serde_json::from_slice(&bytes).unwrap()
