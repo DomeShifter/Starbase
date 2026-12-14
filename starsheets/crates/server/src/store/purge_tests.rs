@@ -402,19 +402,13 @@ fn a_hung_share_is_skipped_without_holding_the_store_lock() {
     // While the job waits on the share, the store lock is free for everyone else: it can be taken
     // although the job is still stuck (if the job held it, this would never succeed). The long
     // limit only ends a deadlock; it says nothing about speed.
-    let waited = std::time::Instant::now();
-    let guard = loop {
-        match LOCK.try_lock() {
-            Ok(g) => break g,
-            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                assert!(waited.elapsed() < std::time::Duration::from_secs(120), "the store lock stayed held while the share hung");
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-        }
-    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        let _ = tx.send(());
+    });
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(120)).is_ok(), "the store lock stayed held while the share hung");
     assert!(!job.is_finished(), "the job was still waiting on the share when the lock was taken");
-    drop(guard);
     let run = job.join().unwrap();
     HANGING.lock().unwrap().remove(&share_bin);
     assert_eq!(run.purged, vec!["ann/own.txt".to_string()], "{run:?}");
