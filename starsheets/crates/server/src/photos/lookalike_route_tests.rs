@@ -1317,8 +1317,18 @@ async fn s11_compare_cells_never_leak_another_persons_names_place_or_locked_file
     let c = ids["ada/M/c.jpg"].clone();
     let r = send(&app, "POST", "/api/photos/locked/add", Some("ada"), &[], &json!({"files": [c]}).to_string()).await;
     assert_eq!(r.json["changed"], json!(1), "{}", r.json);
-    let (g, _) = wait("ada", "b.jpg", 2).await;
-    let gt = g.to_string();
+    // The whole answer once it is fresh (Cy's x.jpg may join the group now; only c matters).
+    let t0 = Instant::now();
+    let fresh = loop {
+        let r = get(&app, "/api/photos/lookalikes", Some("ada"), &[]).await;
+        if r.json["refreshing"] != json!(true) {
+            break r.json;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(30), "never fresh: {}", r.json);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(fresh["groups"].as_array().is_some_and(|g| !g.is_empty()), "ada still has her group: {fresh}");
+    let gt = fresh.to_string();
     assert!(!gt.contains("c.jpg") && !gt.contains(&c), "a Locked file is never in the group: {gt}");
 }
 
