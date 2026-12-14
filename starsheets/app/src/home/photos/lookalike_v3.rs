@@ -39,6 +39,8 @@ pub(in crate::home) struct V3 {
     pub moment: bool,
     /// The person chose another best copy in this column's version (its reasons were reworked).
     pub reworked: bool,
+    /// Card 319 S11a: the Compare details data (cells, deciding check, folders, details, arrivals).
+    pub compare: super::compare_model::ColData,
 }
 
 /// `v3` is the column's `v3` part; `id` its picture and `best` the old group-wide best flag (the
@@ -60,6 +62,7 @@ pub(in crate::home) fn parse(j: &Json, id: &str, best: bool) -> Option<V3> {
         has: rule::Details { date: has("date"), place: has("place"), camera: has("camera") },
         moment: j["moment"].as_bool().unwrap_or(false),
         reworked: false,
+        compare: super::compare_model::parse(j),
     })
 }
 

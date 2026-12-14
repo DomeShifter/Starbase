@@ -18,6 +18,8 @@ use egui::{Color32, Rect, RichText, Sense, Ui, pos2, vec2};
 use serde_json::Value as Json;
 
 pub(super) mod albums;
+mod compare_model;
+mod compare_ui;
 mod dispatch;
 mod dupcard;
 mod dups;

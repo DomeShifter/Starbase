@@ -156,6 +156,10 @@ fn no_new_hand_made_ui() {
     let mut over = Vec::new();
     for file in files {
         let rel = file.strip_prefix(&root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+        // Test files never draw UI for James; they name labels like "OK" to prove they are gone (card 324).
+        if rel.ends_with("_tests.rs") || rel.ends_with("/tests.rs") {
+            continue;
+        }
         let Ok(source) = std::fs::read_to_string(&file) else { continue };
         checked += 1;
         for (kind, n) in count_source(&source) {

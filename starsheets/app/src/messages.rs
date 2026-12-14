@@ -92,7 +92,7 @@ impl Messages {
         let mut ok = false;
         house::dialog(ctx, "starsheets_message", 420.0, &title, Some(&mut closed), |ui| {
             house::text(ui, &text);
-            ok = house::actions(ui, &["OK"]).is_some() || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape));
+            ok = house::actions(ui, &["Close"]).is_some() || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape));
         });
         if closed || ok {
             self.showing = None;

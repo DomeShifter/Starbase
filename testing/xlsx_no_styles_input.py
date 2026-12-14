@@ -22,13 +22,13 @@ def run(br):
     try: heads = s.pg.get_by_text("Heads up").first.is_visible()
     except Exception: pass
     t = s.snapshot("targets") or {}
-    heads = heads or ("OK" in t)
+    heads = heads or ("Edit anyway" in t)
     s.shot("opened")
     st = s.snapshot()
     print(f"RESULT {br}: heads_up={heads} keys={list(st)[:25] if isinstance(st, dict) else st}", flush=True)
     print("cells", json.dumps(st.get("cells") or st.get("grid") or {})[:300], "targets", list(t)[:30], flush=True)
     print("grid", json.dumps(st.get("grid"))[:300], "activeXY", st.get("activeXY"), "cell", json.dumps(st.get("cell"))[:200], flush=True)
-    if heads: s.hook("OK") if False else s.click_text("OK"); s.pg.wait_for_timeout(800)
+    if heads: s.hook("Edit anyway") if False else s.click_text("Edit anyway"); s.pg.wait_for_timeout(800)
     # Smoke: click into the grid, type, wheel-scroll; each must take effect.
     a0 = s.snapshot("active"); axy = s.snapshot("activeXY")
     # activeXY = on-screen centre of the active cell (A1); click well to its right and below, in the empty grid.
@@ -44,5 +44,5 @@ def run(br):
     s.shot("smoke")
     print(f"SMOKE {br}: click={ok_click} (active {a0}->{a1}) type={ok_type} wheel={ok_wheel}", flush=True)
     assert ok_click and ok_type and ok_wheel, "smoke failed"
-    print("after-ok", "OK" in (s.snapshot("targets") or {}), flush=True)
+    print("after-ok", "Edit anyway" in (s.snapshot("targets") or {}), flush=True)
 for b in ("chromium", "firefox"): run(b)
