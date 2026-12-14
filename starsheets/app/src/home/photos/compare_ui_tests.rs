@@ -279,7 +279,7 @@ fn kittest_a_412_file_group_shows_exact_counts_per_folder() {
     let m = Model::build(&g, false).unwrap();
     assert!(m.files.is_none() && m.folders_agree);
     let (h, _) = open_group(1280.0, g);
-    assert!(h.query_by_label_contains("416 files in 6 folders").is_some(), "the line over the table");
+    assert!(h.query_by_label_contains("416 files in 6 folders, most files first").is_some(), "the line over the table");
     let th = starbase_design::ui::thousands;
     let mut checked = 0;
     for f in m.folders.iter().take(5) {
