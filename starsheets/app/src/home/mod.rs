@@ -290,7 +290,9 @@ pub struct Home {
     #[cfg(target_arch = "wasm32")]
     kanban: Option<kanban::Kanban>,
     /// The board to open: named in the address bar (opened when the file list arrives), or clicked
-    /// on the Kanban home (kanban.rs).
+    /// on the Kanban home (kanban.rs). Only the browser build reads it now that a click on the Kanban
+    /// home selects instead of opening (card 354); native builds keep it for the test harness.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pending_board: Option<String>,
     /// Starbase Notes, when a notebook is open or being chosen (notes/).
     #[cfg(target_arch = "wasm32")]
@@ -3292,7 +3294,7 @@ mod kanban_home_tests {
     /// Card 235: Kanban's home is Drive's file-type page for boards, as for Sheets and Docs: boards
     /// only, newest first, drawn as cards with the board icon; one click opens the board.
     #[test]
-    fn kanban_home_shows_boards_as_cards_and_one_click_opens() {
+    fn kanban_home_shows_boards_as_cards_and_one_click_selects() {
         let f = |id: &str, name: &str, modified| FileRow { id: id.into(), name: name.into(), folder: "ada".into(), modified, ..Default::default() };
         let mut home = Home::with_store(Backend(Rc::new(crate::store::Silent)));
         home.files = vec![f("b1", "Old.kanban", 1), f("s1", "Plan.xlsx", 2), f("b2", "New.kanban", 3)];
@@ -3318,8 +3320,8 @@ mod kanban_home_tests {
             h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
             h.run();
         }
-        assert_eq!(h.state().pending_board.as_deref(), Some("b2"), "one click opens the board");
-        assert_eq!(h.state().view, Some(View::Kind("board")), "the page stays under the board, for Back");
+        assert_eq!(h.state().pending_board, None, "one click no longer opens the board (card 354)");
+        assert_eq!(h.state().selected, [Item::File("b2".into())], "it selects it");
     }
 }
 
