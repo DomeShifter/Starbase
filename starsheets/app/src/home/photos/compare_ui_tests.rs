@@ -283,7 +283,7 @@ fn kittest_a_412_file_group_shows_exact_counts_per_folder() {
     let th = starbase_design::ui::thousands;
     let mut checked = 0;
     for f in m.folders.iter().take(5) {
-        let name = h.get_by_label(&f.folder).rect();
+        let name = drawn(&h.ctx, &format!("look:cmp:folder:{}", f.folder)).expect("the folder row");
         let mut last = name.right();
         for v in [f.files, f.keep, f.bin] {
             let n = h
