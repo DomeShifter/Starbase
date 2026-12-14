@@ -1287,7 +1287,7 @@ async fn s11_compare_cells_never_leak_another_persons_names_place_or_locked_file
     // Ada (server owner): Ben's column says whose it is, his names only as a count.
     let (g, p) = wait("ada", "b.jpg", 3).await;
     let yours = p["a.jpg"]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(1)).cloned().unwrap_or_default();
-    assert_eq!(yours["value"], json!({"yours": false, "owner": "ben"}), "{g}");
+    assert_eq!(yours["value"], json!({"yours": false, "owner": "belongs to ben"}), "{g}");
     assert_eq!(people(&p)["value"], json!({"names": null, "count": 1, "rating": null}), "{g}");
     assert!(!v3_text(&p).contains("Grandma"), "ada: no names of Ben's in v3: {g}");
     let shown_as = |p: &HashMap<String, serde_json::Value>| {
