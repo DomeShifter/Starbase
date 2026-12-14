@@ -252,7 +252,7 @@ fn kittest_six_copies_show_four_columns_and_two_more() {
     let inside: Vec<usize> = (0..6).filter(|&i| table.contains_rect(col_rect(&h, i)) && col_rect(&h, i).left() < table.right() - 1.0).collect();
     let visible: Vec<usize> = inside.into_iter().filter(|&i| col_rect(&h, i).right() <= table.right() + 0.5).collect();
     assert_eq!(visible, vec![0, 1, 2, 3], "exactly four columns fit at 1280");
-    assert!(h.query_by_label("2 more \u{2192}").is_some(), "the chip counts the two hidden copies");
+    assert!(h.query_by_label("2 more \u{203a}").is_some(), "the chip counts the two hidden copies");
     assert!(h.query_by_label("Showing 3 of 5 copies beside the pinned best copy").is_some());
 }
 
@@ -263,7 +263,7 @@ fn kittest_the_best_copy_stays_pinned_while_the_others_scroll() {
     let (best, second) = (col_rect(&h, 0), col_rect(&h, 1));
     assert!(best.left() < second.left() && (best.left() - table.left() - 188.0).abs() < 1.0, "the best copy is the first column: {best:?}");
     let chip = drawn(&h.ctx, "look:cmp:more").expect("the more chip");
-    h.get_by_label("2 more \u{2192}").click();
+    h.get_by_label("2 more \u{203a}").click();
     let _ = chip;
     h.run_steps(5);
     assert_eq!(col_rect(&h, 0), best, "the best copy did not move");

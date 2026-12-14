@@ -734,7 +734,7 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if more > 0 {
-                    let r = ui.add(starbase_design::ui::chip(look, &format!("{more} more \u{2192}"), false));
+                    let r = ui.add(starbase_design::ui::chip(look, &format!("{more} more \u{203a}"), false));
                     house::target(&ctx, "look:cmp:more", r.rect);
                     if r.clicked() {
                         view.scroll_to = Some(off + right.width());
