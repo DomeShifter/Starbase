@@ -11,6 +11,8 @@ use super::tests::{pause_scans, resume_scans};
 use super::*;
 use crate::Shared;
 
+const SCANNER: &str = "scanner (a scan is running)";
+
 fn new_picture(app: &Shared, p: &str, w: u32) {
     let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::write(app.store.full(p), jpeg(&halves(w, 20))).unwrap();
@@ -37,13 +39,13 @@ async fn a_requested_scan_in_progress_makes_settle_wait() {
     pause_scans(&app.store.root);
     let ticket = svc.request_scan("ann/Own", true, true);
     let started = scan_started(&svc);
-    let (queue_empty, shown) = (svc.scans.lock().unwrap().order.is_empty(), busy(&svc).is_some());
+    let (queue_empty, shown) = (svc.scans.lock().unwrap().order.is_empty(), busy(&svc));
     let flag = svc.scanning.load(std::sync::atomic::Ordering::SeqCst);
     resume_scans(&app.store.root);
     assert!(started, "the scanner never took the requested scan");
     assert!(queue_empty, "the job left its queue: only the running scan can show it");
     assert!(!flag, "the full-scan flag is not what shows it");
-    assert!(shown, "the testkit busy() reports a requested scan in progress");
+    assert_eq!(shown.as_deref(), Some(SCANNER), "the testkit busy() reports a requested scan in progress");
     settle_async(&svc).await;
     assert!(svc.wait_scan(ticket, Duration::from_secs(5)), "settle returned only after the scan finished");
     assert_eq!(svc.scans_running.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -61,12 +63,13 @@ async fn a_watcher_scan_in_progress_makes_settle_wait() {
     let me = svc.clone();
     let t = std::thread::spawn(move || me.settle());
     let started = scan_started(&svc);
-    let (dirty_left, shown) = (svc.dirty.lock().unwrap().len(), busy(&svc).is_some());
+    let shown = busy(&svc);
     resume_scans(&app.store.root);
     t.join().unwrap();
     assert!(started, "no watcher scan started");
-    assert_eq!(dirty_left, 0, "the changed paths were taken: only the running scan can show it");
-    assert!(shown, "the testkit busy() reports a watcher scan in progress");
+    // New inotify events may refill `dirty` while the scan is paused, so the reason is checked, not
+    // just "busy": the scanner is listed before the watcher, and only the scan flag/counter names it.
+    assert_eq!(shown.as_deref(), Some(SCANNER), "the testkit busy() reports a watcher scan in progress");
     settle_async(&svc).await;
     assert_eq!(svc.scans_running.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(busy(&svc), None);
