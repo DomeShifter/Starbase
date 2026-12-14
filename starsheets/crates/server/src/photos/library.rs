@@ -1131,8 +1131,10 @@ mod text_tests {
     #[test]
     #[ignore]
     fn poll_cost_20k() {
+        // SB_POLL_N=100000 for the 100k figure (card 312 counts follow-up).
+        let n: i64 = std::env::var("SB_POLL_N").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000);
         let mut e = Entry::empty();
-        for i in 0..20_000i64 {
+        for i in 0..n {
             let v = json!({"id": format!("id{i}"), "name": format!("IMG_{i:05}.jpg"), "folder": format!("f{}", i % 40), "media": "image/jpeg", "size": 1, "modified": i, "state": "ready", "v": i, "taken": format!("2020-01-01T00:{:02}:{:02}", (i / 60) % 60, i % 60), "starred": i % 7 == 0});
             e.pics.insert(i, Pic::new(format!("f{}/IMG_{i:05}.jpg", i % 40), &v));
         }
@@ -1154,7 +1156,7 @@ mod text_tests {
         }
         let tally_build = t.elapsed() / runs;
         println!(
-            "POLL-COST 20000 photos: old (list written + counted) {old:?} per poll; now: count once {tally_build:?}, then repeat polls clone the kept numbers (about 0)"
+            "POLL-COST {n} photos: old (list written + counted) {old:?} per poll; now: count once {tally_build:?}, then repeat polls clone the kept numbers (about 0)"
         );
     }
 
