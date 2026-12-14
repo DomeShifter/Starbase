@@ -123,12 +123,9 @@ impl Home {
         let crumbs = if searching { vec![("Search results".to_string(), None)] } else { self.title() };
         self.section_head_ui(ui, &crumbs, searching);
         if let Some(e) = self.error.clone() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
-                if ui.add(house::link("OK")).clicked() {
-                    self.error = None;
-                }
-            });
+            if house::error_line(ui, &e) {
+                self.error = None;
+            }
         }
         self.uploads.show(ui);
         if !self.search.trim().is_empty() {
