@@ -754,8 +754,9 @@ async fn moment_hidden_behind_saved_pair_stays() {
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned");
     // Chosen by the person, but M has no DIRECT pair with K (only through A): still refused
     // (card 319 round 2: Keep never bins through a third copy).
-    let body = v3(serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]], "lookalike": stamp}))
-        .to_string();
+    let body =
+        v3(serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]], "lookalike": stamp}))
+            .to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
     assert_eq!(k.status, 409, "no direct pair with the kept picture: {}", k.json);
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned through a third copy");
@@ -766,8 +767,9 @@ async fn moment_hidden_behind_saved_pair_stays() {
     assert_eq!(k.status, 409, "a moment copy not chosen stays: {}", k.json);
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "a moment copy not chosen is never binned");
     // ... and chosen ("Bin this photo", James 10 Dec) it is binned as asked.
-    let body = v3(serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]], "lookalike": stamp}))
-        .to_string();
+    let body =
+        v3(serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]], "lookalike": stamp}))
+            .to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
     assert_eq!(k.status, 200, "a chosen moment copy with a direct pair is binned: {}", k.json);
     assert!(!app.store.full("ann/Burst/a.jpg").exists(), "the chosen moment copy is binned");
