@@ -37,7 +37,7 @@ fn assert_agree(app: &Shared, step: &str) {
         ids.sort();
         assert_eq!(h.get(&format!("keepall:{USER}:{g}")).map(|l| l.v.clone()), Some(json!(ids)), "{step}: group {g}");
     }
-    for (k, l) in h.iter().filter(|(_, l)| !l.v.is_null()) {
+    for (k, _) in h.iter().filter(|(_, l)| !l.v.is_null()) {
         if let Some(rest) = k.strip_prefix(&format!("apart:{USER}:")) {
             let (a, b) = rest.split_once(':').unwrap();
             assert!(rows.contains(&(a.to_string(), b.to_string())), "{step}: line {k} has no row");
