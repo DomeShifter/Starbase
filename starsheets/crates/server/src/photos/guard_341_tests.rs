@@ -53,7 +53,7 @@ fn a_group_of_all_equal_copies_picks_the_first_key_then_the_first_by_index() {
 // ---- Photos routes: who may open a picture ----
 
 async fn open_photos(w: &World) {
-    for f in ["ada/Named", "ada/ForCarol", "ada/LinkOnly", "ada/Unshared"] {
+    for f in ["ada", "ada/Named", "ada/ForCarol", "ada/LinkOnly", "ada/Unshared"] {
         let u = format!("/api/photos/enable?folder={f}");
         assert_eq!(super::http::send(&w.app, "POST", &u, Some("ada"), &[], "").await.status, 200, "{f}");
     }
@@ -148,6 +148,7 @@ async fn the_kept_allowed_set_follows_a_share_given_and_taken_back() {
     let (app, _) = two("g341-allowed-set").await;
     let first = get(&app, LOOKS, Some("cy"), &[]).await.json;
     assert_eq!(names(&first, true), ["c.jpg", "d.jpg"], "{first}");
+    let _ = (app.store.synced_index(), app.store.synced_folders());
     let share = |what: &'static str| {
         let app = app.clone();
         async move {
