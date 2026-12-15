@@ -58,6 +58,7 @@ pub fn drop_copied_text(ctx: &egui::Context) {
 pub struct Viewer {
     token: String,
     view: PublicView<SheetApp>,
+    tabs: crate::bottom::Bottom,
     /// Requests made so far (their addresses), for the tests: only `meta` and `content` appear here
     /// unless the visitor clicked Download.
     pub sent: Vec<String>,
@@ -71,7 +72,16 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn new(token: String) -> Viewer {
-        Viewer { token, view: PublicView::new(), sent: Vec::new(), started: false, content_asked: false, visible_again: false, download_due: false }
+        Viewer {
+            token,
+            view: PublicView::new(),
+            tabs: crate::bottom::Bottom { read_only: true, ..Default::default() },
+            sent: Vec::new(),
+            started: false,
+            content_asked: false,
+            visible_again: false,
+            download_due: false,
+        }
     }
 
     #[cfg(test)]
@@ -203,28 +213,8 @@ impl Viewer {
     fn shown(&mut self, ui: &mut Ui) {
         self.bar(ui);
         let Some(app) = self.view.doc_mut() else { return };
-        let (list, active) = crate::bottom::tabs(app);
-        let mut go = None;
-        egui::Panel::bottom("sb_public_tabs")
-            .exact_size(40.0)
-            .frame(egui::Frame::NONE.fill(crate::theme::page()).inner_margin(egui::Margin { left: 60, right: 12, top: 4, bottom: 4 }))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    // The shared switch (ui::segmented): one part per visible sheet.
-                    let shown: Vec<&crate::bottom::Tab> = list.iter().filter(|t| !t.hidden).collect();
-                    let labels: Vec<&str> = shown.iter().map(|t| t.name.as_str()).collect();
-                    let widths: Vec<f32> = labels.iter().map(|l| (l.chars().count() as f32 * 8.0 + 24.0).max(56.0)).collect();
-                    let chosen = shown.iter().position(|t| t.index == active).unwrap_or(0);
-                    let (picked, parts) = starbase_design::ui::segmented(ui, crate::theme::look(), &labels, chosen, &widths);
-                    for (tab, part) in shown.iter().zip(&parts) {
-                        crate::house::target(ui.ctx(), &format!("tab:{}", tab.name), part.rect);
-                    }
-                    go = picked.and_then(|i| shown.get(i)).map(|t| t.index).filter(|i| *i != active);
-                });
-            });
-        if let Some(sheet) = go {
-            crate::bottom::switch_to(app, sheet);
-        }
+        // The editor's own sheet tab strip, read-only (bottom.rs): clicking a tab switches sheets.
+        self.tabs.ui(app, ui);
         app.ui(ui);
     }
 }
