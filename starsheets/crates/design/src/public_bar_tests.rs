@@ -18,7 +18,7 @@ fn bar(download: bool) -> egui_kittest::Harness<'static, Run> {
     // The apps install fonts and loaders before their first frame; a blank frame makes them take
     // effect, so no test depends on what another test left behind (the default fonts have no "⚠"
     // glyph, which egui paints for an image that is not loaded yet).
-    let _ = h.ctx.run_ui(Default::default(), |_| {});
+    h.ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
     h.run();
     h
 }
