@@ -296,7 +296,6 @@ fn a_bin_or_space_that_is_a_link_is_never_followed() {
     // A leftover tombstone behind the link isn't touched either.
     fs::write(outside.join(".purging-old-1"), b"t").unwrap();
     store.purge_bins(t + 7200);
-    std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(outside.join(".purging-old-1").exists());
     let _ = fs::remove_dir_all(&base);
 }
@@ -389,15 +388,31 @@ fn a_hung_share_is_skipped_without_holding_the_store_lock() {
     bins.insert("ann/own.txt".into(), json!({"original": "own.txt", "deleted": t - 40 * DAY, "files": {}, "folders": {}}));
     store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
     warmed(&store, t);
+    crate::store::HANG_ENTERED.lock().unwrap().remove(&share_bin);
+    crate::store::GAVE_UP.lock().unwrap().remove(&share_bin);
     HANGING.lock().unwrap().insert(share_bin.clone());
+    // A wide margin: the job gives up on the share only after 20 s, however loaded the box is.
+    crate::store::LIST_TIMEOUT_FOR.lock().unwrap().insert(share_bin.clone(), std::time::Duration::from_secs(20));
     let s2 = Store { root: dir.clone(), keep: 3, spaces: true };
     let job = std::thread::spawn(move || s2.purge_bins(t));
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    // While the job waits on the share, the store lock is free for everyone else.
-    let started = std::time::Instant::now();
-    drop(LOCK.lock().unwrap_or_else(|e| e.into_inner()));
-    assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+    // Wait for the job to be inside the hung share (an event, not a time), whatever the load.
+    let waited = std::time::Instant::now();
+    while !crate::store::HANG_ENTERED.lock().unwrap().contains(&share_bin) {
+        assert!(waited.elapsed() < std::time::Duration::from_secs(120), "the job never reached the hung share");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // The job is inside the hung listing and has not given up (both events). Take the store lock
+    // now, on this thread: it succeeds at once if the job holds none. A job that held the lock
+    // around the listing would make this wait until it gave up, and the check below would fail.
+    {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            !crate::store::GAVE_UP.lock().unwrap().contains(&share_bin),
+            "the store lock was only free after the job gave up on the share: it held the lock while listing"
+        );
+    }
     let run = job.join().unwrap();
+    crate::store::LIST_TIMEOUT_FOR.lock().unwrap().remove(&share_bin);
     HANGING.lock().unwrap().remove(&share_bin);
     assert_eq!(run.purged, vec!["ann/own.txt".to_string()], "{run:?}");
     assert!(run.failed.iter().any(|(w, why)| w.contains(SHARE_BIN) && why.contains("unavailable")), "{run:?}");
@@ -405,7 +420,12 @@ fn a_hung_share_is_skipped_without_holding_the_store_lock() {
     let bins = store.load_json(&store.bin_index_path());
     assert!(bins.contains_key("ann/nas.txt") && bins.contains_key("ann/gone.txt"), "nothing forgotten: {bins:?}");
     // Answering again: the old item goes on its own date.
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // Wait for the old listing thread to return (an event: it leaves HUNG), not for a time.
+    let waited = std::time::Instant::now();
+    while crate::store::HUNG.lock().unwrap().contains(&share_bin) {
+        assert!(waited.elapsed() < std::time::Duration::from_secs(120), "the old listing never returned");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert!(store.purge_bins(t + 3600).purged.contains(&"ann/nas.txt".to_string()));
     let _ = fs::remove_dir_all(&dir);
 }
