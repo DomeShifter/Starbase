@@ -320,11 +320,52 @@ fn inside(path: &str, folder: &str) -> bool {
 
 #[derive(Default)]
 struct Queue {
-    order: VecDeque<String>,
-    set: HashSet<String>,
+    /// Waiting pictures with the sequence number of the request that queued them. A hurried
+    /// picture is pushed to the front again under a new number; its older entry stays in place
+    /// as a dead one (skipped when reached), so a hurry never rescans the whole queue (card 341).
+    order: VecDeque<(u64, String)>,
+    /// Every waiting picture and the number of its live entry in `order`.
+    set: HashMap<String, u64>,
+    seq: u64,
     working: usize,
     /// Screen copies to make (picture path, format), done when `order` is empty.
     screen: VecDeque<(String, jxl::Format)>,
+}
+
+impl Queue {
+    /// Queues `p`: `urgent` ones go first (again, if already waiting), the rest at the back unless already waiting.
+    fn push(&mut self, p: String, urgent: bool) {
+        if urgent {
+            self.seq += 1;
+            self.order.push_front((self.seq, p.clone()));
+            self.set.insert(p, self.seq);
+            if self.order.len() > 2 * self.set.len() + 64 {
+                let set = &self.set;
+                self.order.retain(|(n, p)| set.get(p) == Some(n));
+            }
+        } else if !self.set.contains_key(&p) {
+            self.seq += 1;
+            self.order.push_back((self.seq, p.clone()));
+            self.set.insert(p, self.seq);
+        }
+    }
+    /// The next picture to read (dead entries skipped).
+    fn pop(&mut self) -> Option<String> {
+        while let Some((n, p)) = self.order.pop_front() {
+            if self.set.get(&p) == Some(&n) {
+                self.set.remove(&p);
+                return Some(p);
+            }
+        }
+        None
+    }
+    fn waiting(&self) -> usize {
+        self.set.len()
+    }
+    fn retain(&mut self, keep: impl Fn(&String) -> bool) {
+        self.order.retain(|(_, p)| keep(p));
+        self.set.retain(|p, _| keep(p));
+    }
 }
 
 /// The most the JPEG screen copies (made only when a browser can't show the best format) may
@@ -912,8 +953,7 @@ impl Photos {
         let keep = |p: &String| !inside(p, folder) || on.iter().any(|f| inside(p, f));
         {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            q.order.retain(keep);
-            q.set.retain(keep);
+            q.retain(keep);
         }
         self.forget_thumbs(thumbs);
     }
@@ -973,8 +1013,7 @@ impl Photos {
         self.scans.lock().unwrap_or_else(|e| e.into_inner()).order.retain(|(f, _, _)| !inside(f, folder));
         {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            q.order.retain(|p| !inside(p, folder));
-            q.set.retain(|p| !inside(p, folder));
+            q.retain(|p| !inside(p, folder));
         }
         self.forget_thumbs(hashes);
         Ok(self.covers(folder))
@@ -988,15 +1027,7 @@ impl Photos {
         }
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         for p in paths {
-            if urgent {
-                if q.set.contains(&p) {
-                    q.order.retain(|x| *x != p);
-                }
-                q.order.push_front(p.clone());
-                q.set.insert(p);
-            } else if q.set.insert(p.clone()) {
-                q.order.push_back(p);
-            }
+            q.push(p, urgent);
         }
         drop(q);
         self.wake.notify_all();
@@ -1005,7 +1036,7 @@ impl Photos {
     /// How many pictures wait, and how many are being read now.
     pub fn queued(&self) -> (usize, usize) {
         let q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        (q.order.len(), q.working)
+        (q.waiting(), q.working)
     }
 
     fn work(self: Arc<Self>) {
@@ -1017,8 +1048,7 @@ impl Photos {
                     if self.stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    if let Some(p) = q.order.pop_front() {
-                        q.set.remove(&p);
+                    if let Some(p) = q.pop() {
                         q.working += 1;
                         break (p, None);
                     }
@@ -2128,6 +2158,8 @@ mod lock_guard {
 
 #[cfg(test)]
 mod screen_tests;
+#[cfg(test)]
+mod small_loops_tests;
 #[cfg(test)]
 mod testkit;
 #[cfg(test)]
