@@ -55,6 +55,18 @@ pub fn link_icon(ui: &Ui, r: Rect, c: Color32) {
     }
 }
 
+/// A downward arrow onto a tray (Download), centred in `r`.
+pub fn download_icon(ui: &Ui, r: Rect, c: Color32) {
+    let s = r.width().min(r.height());
+    let stroke = Stroke::new((s * 0.09).max(1.5), c);
+    let p = ui.painter();
+    let at = |x: f32, y: f32| r.center() + vec2(s * x, s * y);
+    p.line_segment([at(0.0, -0.28), at(0.0, 0.14)], stroke);
+    p.line_segment([at(-0.17, -0.03), at(0.0, 0.14)], stroke);
+    p.line_segment([at(0.17, -0.03), at(0.0, 0.14)], stroke);
+    p.line_segment([at(-0.26, 0.28), at(0.26, 0.28)], stroke);
+}
+
 /// A globe (Public link: anyone on the internet), centred in `r`.
 pub fn globe_icon(ui: &Ui, r: Rect, c: Color32) {
     let s = r.width().min(r.height());

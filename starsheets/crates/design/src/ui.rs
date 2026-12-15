@@ -170,6 +170,12 @@ impl Look {
         danger: rgb(DANGER_DARK),
     };
 
+    /// This look with another outline (the public viewer's Download button uses the palette's outline
+    /// grey): everything else still follows the shared look, so a change to it reaches the copy.
+    pub const fn with_edge(self, edge: Color32) -> Look {
+        Look { edge, ..self }
+    }
+
     /// [`Look::DARK`] when `dark`, else [`Look::LIGHT`].
     pub const fn pick(dark: bool) -> &'static Look {
         if dark { &Look::DARK } else { &Look::LIGHT }
