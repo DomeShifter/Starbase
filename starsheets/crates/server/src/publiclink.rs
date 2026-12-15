@@ -172,6 +172,10 @@ pub struct Streamed {
     rel: String,
 }
 
+/// Test stub (replaced by the real limiter): sets the caps of the store's read queue.
+#[cfg(test)]
+pub fn set_caps(_store: &Store, _global: usize, _per_ip: usize) {}
+
 /// The size of one piece of a streamed file.
 const CHUNK: usize = 64 * 1024;
 
