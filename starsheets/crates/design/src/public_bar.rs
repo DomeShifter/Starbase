@@ -16,12 +16,14 @@ use crate::header::{self, HEIGHT, SIDE};
 use crate::topbar;
 use crate::ui::{Look, rgb, secondary_button};
 
-/// The bar's background and line (light look; the dark look takes the house card and edge).
-pub const BAR_FILL: crate::Hex = 0xF9FBFD;
-pub const BAR_LINE: crate::Hex = 0xDADDEA;
-/// The "View only" pill and its text, and the right-hand note's text.
-pub const BADGE_FILL: crate::Hex = 0xE9EBF5;
-pub const MUTED: crate::Hex = 0x5A6078;
+/// The bar is always the light look (Docs, Sheets and Slides are light apps), colours from the one
+/// source: background = the house page colour, line / pill / muted text / button outline = the
+/// light palette (design mockup viewer-v1, section 4 of the S3 spec).
+pub const BAR_FILL: crate::Hex = crate::current::sheets::PAGE;
+pub const BAR_LINE: crate::Hex = crate::deep_space::LIGHT.line;
+pub const BADGE_FILL: crate::Hex = crate::deep_space::LIGHT.pill;
+pub const MUTED: crate::Hex = crate::deep_space::LIGHT.muted;
+pub const OUTLINE: crate::Hex = crate::deep_space::LIGHT.outline;
 /// Text sizes: the badge 13, the note 12 (the house minimum).
 pub const BADGE_TEXT: f32 = 13.0;
 pub const NOTE_TEXT: f32 = 12.0;
@@ -37,7 +39,6 @@ pub struct Bar<'a> {
     pub name: &'a str,
     /// The link allows download (`Meta::download`). False shows the badge instead.
     pub download: bool,
-    pub dark: bool,
 }
 
 /// What the bar did this frame.
@@ -50,12 +51,14 @@ pub struct Out {
 }
 
 /// Draws the bar across the full width of `ui` at [`HEIGHT`].
-pub fn show(ui: &mut Ui, look: &Look, bar: &Bar<'_>) -> Out {
+pub fn show(ui: &mut Ui, bar: &Bar<'_>) -> Out {
+    // The Download outline is the palette's outline grey; text and fill come from the light look.
+    let look = &Look { edge: rgb(OUTLINE), ..Look::LIGHT };
     let mut out = Out::default();
     let width = ui.available_width();
     let (full, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
-    let (fill, line) = if bar.dark { (look.card, look.edge) } else { (rgb(BAR_FILL), rgb(BAR_LINE)) };
-    let muted = if bar.dark { look.dim } else { rgb(MUTED) };
+    let (fill, line) = (rgb(BAR_FILL), rgb(BAR_LINE));
+    let muted = rgb(MUTED);
     ui.painter().rect_filled(full, 0.0, fill);
     ui.painter().line_segment([Pos2::new(full.min.x, full.max.y - 0.5), Pos2::new(full.max.x, full.max.y - 0.5)], Stroke::new(1.0, line));
     let inner = full.shrink2(vec2(f32::from(SIDE), 0.0));
@@ -91,11 +94,11 @@ pub fn show(ui: &mut Ui, look: &Look, bar: &Bar<'_>) -> Out {
         let badge_w = if bar.download { 0.0 } else { 8.0 + badge_width(ui) };
         let room = (ui.available_width() - badge_w).max(0.0);
         let name = header::fit_name(ui, bar.name, room);
-        let n = ui.label(RichText::new(name).size(header::NAME_TEXT).color(look.text));
+        let n = ui.label(RichText::new(name).size(header::NAME_TEXT).color(rgb(crate::current::sheets::TEXT)));
         out.targets.push(("public:name", n.rect));
         if !bar.download {
             ui.add_space(8.0);
-            let b = badge(ui, look, bar.dark);
+            let b = badge(ui);
             out.targets.push(("public:badge", b));
         }
     });
@@ -108,9 +111,9 @@ fn badge_width(ui: &Ui) -> f32 {
 }
 
 /// The pill: eye icon + "View only".
-fn badge(ui: &mut Ui, look: &Look, dark: bool) -> Rect {
+fn badge(ui: &mut Ui) -> Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(badge_width(ui), 24.0), Sense::hover());
-    let (fill, ink) = if dark { (look.hover, look.dim) } else { (rgb(BADGE_FILL), rgb(MUTED)) };
+    let (fill, ink) = (rgb(BADGE_FILL), rgb(MUTED));
     ui.painter().rect_filled(rect, 12.0, fill);
     let icon = Rect::from_center_size(Pos2::new(rect.min.x + 10.0 + 8.0, rect.center().y), vec2(16.0, 16.0));
     header::eye(ui.painter(), icon, ink);

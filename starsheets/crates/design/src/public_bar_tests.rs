@@ -3,16 +3,15 @@
 use super::*;
 use egui_kittest::kittest::Queryable;
 
-type Run = (bool, bool, bool); // (download allowed, dark, download clicked)
+type Run = (bool, bool); // (download allowed, download clicked)
 
-fn bar(download: bool, dark: bool) -> egui_kittest::Harness<'static, Run> {
+fn bar(download: bool) -> egui_kittest::Harness<'static, Run> {
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 200.0)).build_ui_state(
         |ui, st: &mut Run| {
-            let look = Look::pick(st.1);
-            let out = show(ui, look, &Bar { app: "docs", name: "Budget 2027.docx", download: st.0, dark: st.1 });
-            st.2 |= out.download;
+            let out = show(ui, &Bar { app: "docs", name: "Budget 2027.docx", download: st.0 });
+            st.1 |= out.download;
         },
-        (download, dark, false),
+        (download, false),
     );
     egui_extras::install_image_loaders(&h.ctx);
     crate::fonts::install_shared_faces(&h.ctx);
@@ -22,26 +21,22 @@ fn bar(download: bool, dark: bool) -> egui_kittest::Harness<'static, Run> {
 
 #[test]
 fn view_only_shows_the_badge_and_no_download() {
-    for dark in [false, true] {
-        let h = bar(false, dark);
-        assert!(h.query_by_label("View only").is_some(), "badge (dark={dark})");
-        assert!(h.query_by_label("Download").is_none(), "no Download (dark={dark})");
-    }
+    let h = bar(false);
+    assert!(h.query_by_label("View only").is_some(), "badge");
+    assert!(h.query_by_label("Download").is_none(), "no Download");
 }
 
 #[test]
 fn download_allowed_shows_the_button_and_no_badge() {
-    for dark in [false, true] {
-        let h = bar(true, dark);
-        assert!(h.query_by_label("Download").is_some(), "Download (dark={dark})");
-        assert!(h.query_by_label("View only").is_none(), "no badge (dark={dark})");
-    }
+    let h = bar(true);
+    assert!(h.query_by_label("Download").is_some(), "Download");
+    assert!(h.query_by_label("View only").is_none(), "no badge");
 }
 
 #[test]
 fn the_bar_has_the_name_and_the_note_and_exactly_the_one_button() {
     for allowed in [false, true] {
-        let h = bar(allowed, false);
+        let h = bar(allowed);
         assert!(h.query_by_label("Budget 2027.docx").is_some(), "the name");
         assert!(h.query_by_label("Shared with a public link").is_some(), "the note");
         let buttons: Vec<_> = h.query_all_by_role(egui::accesskit::Role::Button).collect();
@@ -51,14 +46,38 @@ fn the_bar_has_the_name_and_the_note_and_exactly_the_one_button() {
 
 #[test]
 fn clicking_download_reports_it() {
-    let mut h = bar(true, false);
+    let mut h = bar(true);
     h.get_by_label("Download").click();
     h.run_steps(2);
-    assert!(h.state().2, "the click comes back to the app");
+    assert!(h.state().1, "the click comes back to the app");
 }
 
 #[test]
 fn the_bar_is_the_header_height_and_text_is_at_least_12() {
     assert_eq!(HEIGHT, header::HEIGHT);
     assert!(BADGE_TEXT >= 12.0 && NOTE_TEXT >= 12.0);
+}
+
+#[test]
+fn the_bar_is_64_px_high_on_the_page_colour_with_a_one_px_line() {
+    for allowed in [false, true] {
+        let h = bar(allowed);
+        let mut rects = Vec::new();
+        fn flat(s: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+            match s {
+                egui::Shape::Rect(r) => out.push(r.clone()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| flat(s, out)),
+                _ => {}
+            }
+        }
+        h.output().shapes.iter().for_each(|c| flat(&c.shape, &mut rects));
+        let back = rects.iter().find(|r| r.fill == rgb(0xF9FBFD) && (r.rect.height() - 64.0).abs() < 0.01).expect("a 64 px #F9FBFD background");
+        assert_eq!(back.rect.width(), 1280.0);
+        let line = h
+            .output()
+            .shapes
+            .iter()
+            .any(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == rgb(0xDADDEA) && stroke.width == 1.0));
+        assert!(line, "a 1 px #DADDEA line under the bar");
+    }
 }
