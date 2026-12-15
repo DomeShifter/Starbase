@@ -72,11 +72,7 @@ pub(super) fn put(key: String, gen_at_start: u64, old: Option<(Instant, Arc<Memo
 /// Adds `new` to the answer kept for `key` when `old` is exactly that answer (the same Arc, so
 /// it was given out under the current count: `put` has just checked it) and no reader holds it. Otherwise hands everything back untouched.
 #[allow(clippy::type_complexity)]
-fn add_in_place(
-    key: &str,
-    old: Option<Arc<Memo>>,
-    new: Vec<(String, Option<Seen>)>,
-) -> Result<(), (Option<Arc<Memo>>, Vec<(String, Option<Seen>)>)> {
+fn add_in_place(key: &str, old: Option<Arc<Memo>>, new: Vec<(String, Option<Seen>)>) -> Result<(), (Option<Arc<Memo>>, Vec<(String, Option<Seen>)>)> {
     let Some(old) = old else { return Err((None, new)) };
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = cache.get_mut(key) else { return Err((Some(old), new)) };
