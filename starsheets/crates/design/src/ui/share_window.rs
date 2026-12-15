@@ -453,7 +453,9 @@ impl ShareDialog {
                     }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(RichText::new("People signed in here").size(text::BODY).color(look.text));
+                        // Leave room for the menu on the right; the words wrap or are cut, never run under it.
+                        ui.set_max_width((ui.available_width() - 150.0).max(60.0));
+                        ui.add(egui::Label::new(RichText::new("People signed in here").size(text::BODY).color(look.text)).truncate());
                         ui.label(RichText::new(link_sub(self.link)).size(text::NOTE).color(look.dim));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

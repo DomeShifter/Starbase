@@ -841,6 +841,9 @@ fn s4c_expires_hint_fits_its_box_and_each_label_sits_on_its_box_line() {
             assert!(l.right() <= b.left() + 0.5, "{what} label is left of its box at {w}");
             assert!(b.right() <= dlg.right(), "{what} box inside the window at {w}");
         }
+        let (e, pl, pb) = (x.expires.unwrap(), x.password_label.unwrap(), x.password.unwrap());
+        assert!(pl.left() >= e.right() || pl.top() >= e.bottom(), "the Password pair never sits on the Expires box at {w}: {e:?} {pl:?}");
+        assert!(pb.right() <= dlg.right() + 0.5, "Password box inside the window at {w}");
     }
 }
 

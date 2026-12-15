@@ -72,6 +72,12 @@ fn pair(ui: &mut Ui, label_w: f32, box_w: f32) -> (Rect, Rect) {
     (l, b)
 }
 
+/// A label drawn in `cell` (vertically centred) without moving the layout's cursor.
+fn label_at(ui: &mut Ui, look: &Look, cell: Rect, text_: &str) -> Rect {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    child.label(RichText::new(text_).size(text::BODY).color(look.text)).rect
+}
+
 impl PublicLink {
     /// Reads the server's `public` object (`GET …/sharing`); `origin` is the page's own address
     /// ("https://host"), put before `/api/public/<token>`. One reader for every app (card 355).
@@ -200,12 +206,12 @@ impl ShareDialog {
         // Each label stays on its box's line (vertically centred); only a whole label + box pair wraps.
         ui.horizontal_wrapped(|ui| {
             let (l, b) = pair(ui, 52.0, 120.0);
-            out.expires_label = Some(ui.put(l, egui::Label::new(RichText::new("Expires").size(text::BODY).color(look.text))).rect);
+            out.expires_label = Some(label_at(ui, look, l, "Expires"));
             let id = ui.scope_id().with("share_public_expires");
             out.expires = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.now.expires), id, text::BODY, EXPIRES_HINT).rect);
             ui.add_space(space::S);
             let (l, b) = pair(ui, 66.0, 150.0);
-            out.password_label = Some(ui.put(l, egui::Label::new(RichText::new("Password").size(text::BODY).color(look.text))).rect);
+            out.password_label = Some(label_at(ui, look, l, "Password"));
             let hint = if p.start.has_password { "Set: type to change" } else { "None" };
             let id = ui.scope_id().with("share_public_password");
             out.password = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.password), id, text::BODY, hint).rect);
