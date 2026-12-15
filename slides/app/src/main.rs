@@ -42,6 +42,10 @@ mod host;
 #[cfg(target_arch = "wasm32")]
 mod presenter;
 #[cfg(any(target_arch = "wasm32", test))]
+mod public;
+#[cfg(target_arch = "wasm32")]
+mod public_web;
+#[cfg(any(target_arch = "wasm32", test))]
 mod savequeue;
 #[cfg(target_arch = "wasm32")]
 mod server;
