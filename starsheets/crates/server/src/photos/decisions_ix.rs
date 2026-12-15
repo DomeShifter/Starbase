@@ -195,11 +195,10 @@ pub fn face_value(c: &Connection, id: i64) -> rusqlite::Result<Option<Line>> {
 /// Face `id`'s stored `fk`, kept now when it has none: the `fk` its decision came from, else its
 /// own box.
 pub fn face_fk(c: &Connection, id: i64) -> rusqlite::Result<String> {
-    let (stored, model, thumb, bx): (Option<String>, String, String, [f32; 4]) = c.query_row(
-        "SELECT fk, model, thumb, x, y, w, h FROM faces WHERE id = ?1",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, [r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?])),
-    )?;
+    let (stored, model, thumb, bx): (Option<String>, String, String, [f32; 4]) =
+        c.query_row("SELECT fk, model, thumb, x, y, w, h FROM faces WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, [r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?]))
+        })?;
     if let Some(s) = stored {
         return Ok(s);
     }

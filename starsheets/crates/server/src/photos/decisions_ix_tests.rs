@@ -118,8 +118,14 @@ fn decisions_t8_new_thumb_key_waits_never_lands_elsewhere() {
     assert_eq!(face_value(b.conn(), 1).unwrap(), None);
     assert_eq!(face_value(b.conn(), 2).unwrap(), None);
     assert_eq!((stored(&b, 1), stored(&b, 2)), (None, None));
-    let waits: Vec<(String, String)> =
-        b.conn().prepare("SELECT thumb, k FROM decision_wait").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+    let waits: Vec<(String, String)> = b
+        .conn()
+        .prepare("SELECT thumb, k FROM decision_wait")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
     assert_eq!(waits, vec![("t1".to_string(), k.clone())]);
     let f2 = face_fk(b.conn(), 1).unwrap();
     note(b.conn(), &format!("alias:{f1}"), json!(f2), "ann").unwrap();

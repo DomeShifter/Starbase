@@ -70,10 +70,8 @@ pub fn read(path: &Path) -> io::Result<Read> {
     let mut rows = bytes.split(|b| *b == b'\n').map(<[u8]>::trim_ascii).filter(|r| !r.is_empty());
     let Some(first) = rows.next() else { return Ok(Read::Missing) };
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "decision file: first line is not a format header");
-    let f = row_text(first)
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v.get("format")?.as_u64())
-        .filter(|f| *f >= 1);
+    let f =
+        row_text(first).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("format")?.as_u64()).filter(|f| *f >= 1);
     match f {
         None => return Err(bad()),
         Some(f) if f > FORMAT => return Ok(Read::Newer(f)),
