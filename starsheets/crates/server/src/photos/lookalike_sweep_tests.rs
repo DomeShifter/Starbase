@@ -116,6 +116,15 @@ async fn not_duplicates_marks_survive_an_emptied_sketch_table() {
         super::lookalike_route::sweep(ix).unwrap();
     });
     assert_eq!(apart(&app), before, "the sweep wiped Not duplicates marks off a partial sketch table");
+    // Every sketch back, then every picture waits to be read again (its thumbnail blank for now):
+    // the thumbnail clean-up drops their sketches, and still no mark goes.
+    while svc.lookalike_step() {}
+    svc.with_db(|ix| {
+        ix.conn().execute("UPDATE photos SET state = 0, hash = NULL, thumb = NULL", []).unwrap();
+        super::lookalike::sweep(ix).unwrap();
+        super::lookalike_route::sweep(ix).unwrap();
+    });
+    assert_eq!(apart(&app), before, "the sweep wiped Not duplicates marks while pictures waited to be read");
 }
 
 /// Marks of pictures really deleted are still swept by the scan once every picture is read and
