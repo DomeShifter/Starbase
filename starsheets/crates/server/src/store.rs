@@ -1291,6 +1291,7 @@ impl Store {
     fn list_bin(dir: &Path) -> io::Result<Option<Vec<fs::DirEntry>>> {
         #[cfg(test)]
         while HANGING.lock().unwrap_or_else(|e| e.into_inner()).contains(dir) {
+            HANG_ENTERED.lock().unwrap_or_else(|e| e.into_inner()).insert(dir.to_path_buf());
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         #[cfg(test)]
@@ -6374,6 +6375,19 @@ pub const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30)
 #[cfg(test)]
 pub const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Tests only: a longer limit for ONE bin folder (keyed by its path), so a test that must act while
+/// that share hangs gets a wide margin on a loaded box without touching any other test's folders.
+#[cfg(test)]
+pub(crate) static LIST_TIMEOUT_FOR: std::sync::Mutex<BTreeMap<PathBuf, std::time::Duration>> = std::sync::Mutex::new(BTreeMap::new());
+fn list_timeout(key: &Path) -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(d) = LIST_TIMEOUT_FOR.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+        return *d;
+    }
+    let _ = key;
+    LIST_TIMEOUT
+}
+
 /// What listing a space's bins found ([`Store::list_space_bins`]).
 #[derive(Debug, Default)]
 pub(crate) struct BinListing {
@@ -6429,9 +6443,11 @@ fn timed<T: Send + 'static>(key: &Path, f: impl FnOnce() -> T + Send + 'static) 
         drop(hung);
         let _ = tx.send(r);
     });
-    match rx.recv_timeout(LIST_TIMEOUT) {
+    match rx.recv_timeout(list_timeout(key)) {
         Ok(r) => Some(r),
         Err(_) => {
+            #[cfg(test)]
+            GAVE_UP.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_path_buf());
             let mut hung = HUNG.lock().unwrap_or_else(|e| e.into_inner());
             if !done.load(std::sync::atomic::Ordering::SeqCst) {
                 hung.insert(key.to_path_buf());
@@ -6444,6 +6460,14 @@ fn timed<T: Send + 'static>(key: &Path, f: impl FnOnce() -> T + Send + 'static) 
 /// Bin folders whose listing hangs until removed from here, for tests (a share that stopped answering).
 #[cfg(test)]
 pub(crate) static HANGING: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// Bin folders whose listing has reached the hang above (tests wait for this, not for a time).
+#[cfg(test)]
+pub(crate) static HANG_ENTERED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// Folders whose listing the job has given up on (time limit passed), for tests: set when it gives up.
+#[cfg(test)]
+pub(crate) static GAVE_UP: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// Bin folders that fail to list, for tests (a permission or disk error while mounted).
 #[cfg(test)]
