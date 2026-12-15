@@ -293,19 +293,34 @@ pub fn keep_all(ix: &Index, user: &str, key: &str, ids: &[String], on: bool) -> 
 /// `on`: adds a row per file id (refused with [`TOO_MANY`] past [`MAX_KEPT_ROWS`] rows of either
 /// kind for this person); off: removes every row of the group. Only `user`'s rows are touched.
 pub fn write_kept(ix: &Index, user: &str, by: KeptBy, key: &str, ids: &[String], on: bool) -> rusqlite::Result<usize> {
-    if !on {
-        return ix.conn().execute("DELETE FROM lookalike_dismissed WHERE user = ?1 AND a = ?2", params![user, by.mark(key)]);
-    }
-    let marked: i64 =
-        ix.conn().query_row("SELECT COUNT(*) FROM lookalike_dismissed WHERE user = ?1 AND (a LIKE 'x:%' OR a LIKE 'r:%')", [user], |r| r.get(0))?;
-    if marked as usize + ids.len() > MAX_KEPT_ROWS {
-        return Err(rusqlite::Error::InvalidParameterName(TOO_MANY.into()));
-    }
+    let mark = by.mark(key);
     let tx = ix.conn().unchecked_transaction()?;
-    let mut n = 0;
-    for id in ids {
-        n += tx.execute("INSERT OR IGNORE INTO lookalike_dismissed(user, a, b) VALUES (?1, ?2, ?3)", params![user, by.mark(key), id])?;
-    }
+    let n = if on {
+        // Card 332 S4: rows of groups no picture has now are kept (a restore brings them back), so
+        // only groups there now count against the cap.
+        let marked: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM lookalike_dismissed WHERE user = ?1 AND (a LIKE 'x:%' OR a LIKE 'r:%')
+             AND substr(a, 3) IN (SELECT DISTINCT substr(hash, 1, 16) FROM photos WHERE hash IS NOT NULL)",
+            [user],
+            |r| r.get(0),
+        )?;
+        if marked as usize + ids.len() > MAX_KEPT_ROWS {
+            return Err(rusqlite::Error::InvalidParameterName(TOO_MANY.into()));
+        }
+        let mut n = 0;
+        for id in ids {
+            n += tx.execute("INSERT OR IGNORE INTO lookalike_dismissed(user, a, b) VALUES (?1, ?2, ?3)", params![user, mark, id])?;
+        }
+        n
+    } else {
+        tx.execute("DELETE FROM lookalike_dismissed WHERE user = ?1 AND a = ?2", params![user, mark])?
+    };
+    let now: Vec<String> = tx
+        .prepare("SELECT b FROM lookalike_dismissed WHERE user = ?1 AND a = ?2 ORDER BY b")?
+        .query_map(params![user, mark], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let v = if now.is_empty() { serde_json::Value::Null } else { serde_json::json!(now) };
+    super::decisions_ix::note_value(&tx, &format!("keepall:{user}:{mark}"), v, user)?; // s4-keepall
     tx.commit()?;
     Ok(n)
 }
@@ -313,18 +328,6 @@ pub fn write_kept(ix: &Index, user: &str, by: KeptBy, key: &str, ids: &[String],
 /// At most this many Keep-all rows (one per copy, Exact and Look-alikes together) per person.
 pub const MAX_KEPT_ROWS: usize = 20_000;
 pub const TOO_MANY: &str = "Too many groups are kept on purpose already. Show some again first.";
-
-/// Card 341 (P2-4), card 319 follow-up: forgets Keep-all marks of both kinds (Exact `x:`,
-/// Look-alikes `r:`; every person's) whose group key no picture's content has any more. Runs with
-/// the unused-thumbnail sweep after a scan, never when a list is read.
-pub fn sweep_gone(ix: &Index) -> rusqlite::Result<usize> {
-    ix.conn().execute(
-        // Fail closed: while any picture waits to be read again (a scan just saw a new modified
-        // time, so its hash is blank for now) nothing is swept; a later scan's sweep does it.
-        "DELETE FROM lookalike_dismissed WHERE substr(a, 1, 2) IN (?1, ?2) AND NOT EXISTS (SELECT 1 FROM photos WHERE state = 0) AND substr(a, 3) NOT IN (SELECT DISTINCT substr(hash, 1, 16) FROM photos WHERE hash IS NOT NULL)",
-        params![KeptBy::Exact.prefix(), KeptBy::Lookalike.prefix()],
-    )
-}
 
 /// Hidden while every copy is marked: a new copy (a new file id) brings the group back.
 pub fn is_hidden(kept: &HashMap<String, HashSet<String>>, key: &str, ids: &[&str]) -> bool {

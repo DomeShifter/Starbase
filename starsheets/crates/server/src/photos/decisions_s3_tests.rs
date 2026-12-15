@@ -345,7 +345,7 @@ async fn decisions_s3_an_edited_picture_keeps_its_decision_through_an_alias() {
 const TABLES: [&str; 8] = ["faces", "face_not", "face_confirmed", "person_names", "people", "merges", "lookalike_dismissed", "settings"];
 
 /// Reviewed writers that write no line themselves: (file, function, why).
-const ALLOWED: [(&str, &str, &str); 12] = [
+const ALLOWED: [(&str, &str, &str); 8] = [
     ("faces.rs", "new_person", "makes an empty person; its callers note its faces and names"),
     ("faces.rs", "add_new", "the face finder's new faces: nothing decided"),
     ("faces.rs", "apply_chunk", "regroup's automatic auto = 1 writes: not decisions"),
@@ -354,10 +354,6 @@ const ALLOWED: [(&str, &str, &str); 12] = [
     ("faces.rs", "move_faces", "inner of merge_many / answer_by: record_noted notes"),
     ("faces.rs", "merge_step", "inner of merge_many: record_noted notes"),
     ("faces.rs", "record", "inner of record_noted"),
-    ("dups_keep.rs", "write_kept", "Keep all: card 332 S4 wires it"),
-    ("dups_keep.rs", "sweep_gone", "Keep-all sweep: card 332 S4 stops it deleting"),
-    ("lookalike_route.rs", "dismiss", "Not duplicates: card 332 S4 wires it"),
-    ("lookalike_route.rs", "sweep", "Not-duplicates sweep: card 332 S4 stops it deleting"),
 ];
 
 /// Does this function body write one of [`TABLES`]?
