@@ -4,7 +4,7 @@
 //! (`starbase_design::photo_search`); a Locked, deleted or another person's picture never shows up.
 
 use super::http::{Got, get, send};
-use super::months_tests::{app_with_pictures, ids, months, settled};
+use super::months_tests::{app_with_pictures, app_with_pictures_watched, ids, months, settled};
 use super::*;
 use crate::Shared;
 use starbase_design::photo_search as ps;
@@ -90,7 +90,7 @@ async fn read_all(app: &Shared, who: &str) -> Got {
 
 #[tokio::test]
 async fn search_favourites_and_select_all_equal_the_old_way_and_never_leak() {
-    let (app, root) = app_with_pictures("search-months").await;
+    let (app, root) = app_with_pictures_watched("search-months").await;
     settled(&app, "ann", 4).await;
     // A second picture in March and one in December, so a month holds hits and non-hits.
     super::months_tests::put(&app.store, "ann/Trip/other.jpg", &jpeg(&halves(47, 20)), 1_710_072_000 + 86_400);
@@ -215,7 +215,7 @@ async fn r1012_viewer_and_owner_never_get_locked_or_private_by_search() {
 /// REVIEW PROBE (r1012 c): a search's months and each month's rows keep the plain timeline's order.
 #[tokio::test]
 async fn r1012_search_keeps_timeline_order() {
-    let (app, root) = app_with_pictures("r1012-order").await;
+    let (app, root) = app_with_pictures_watched("r1012-order").await;
     settled(&app, "ann", 4).await;
     super::months_tests::put(&app.store, "ann/Trip/other.jpg", &jpeg(&halves(47, 20)), 1_710_072_000 + 86_400);
     super::months_tests::put(&app.store, "ann/Trip/spare.jpg", &jpeg(&halves(48, 20)), 1_702_641_600 + 86_400);

@@ -35,7 +35,19 @@ async fn until(app: &Shared, who: &str, why: &str, ok: impl Fn(&Value) -> bool) 
 }
 
 pub(super) async fn library() -> (Shared, Arc<Photos>) {
+    library_with(false).await
+}
+
+/// Same, with the real file watcher (the test writes files and waits for the library to notice).
+async fn library_watched() -> (Shared, Arc<Photos>) {
+    library_with(true).await
+}
+
+async fn library_with(watch: bool) -> (Shared, Arc<Photos>) {
     let root = tmp("counts-stamp");
+    if watch {
+        super::watcher_for(&root);
+    }
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();
@@ -47,17 +59,7 @@ pub(super) async fn library() -> (Shared, Arc<Photos>) {
     s.synced_index().unwrap();
     let id = s.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Shared").unwrap().0.clone();
     sharing::update(&s, sharing::Item::Folder(&id), "ann/Shared", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root,
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Own", Some("ann"), &[], "").await.status, 200);
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Shared", Some("ann"), &[], "").await.status, 200);
     let svc = service(&app.store).unwrap();
@@ -71,7 +73,7 @@ fn shared_n(c: &Value) -> u64 {
 /// Polls with nothing changed count nothing again; every kind of change is seen by the next poll.
 #[tokio::test]
 async fn a_counts_poll_after_a_change_returns_the_new_counts_same_count_change_too() {
-    let (app, svc) = library().await;
+    let (app, svc) = library_watched().await;
     until(&app, "bob", "bob sees the shared folder's 2 pictures", |c| shared_n(c) == 2).await;
     // Settle first: Photos' workers read the new pictures in the background and each read moves the
     // generation (and so legitimately recounts). `settle` waits for every queue and scan to finish.

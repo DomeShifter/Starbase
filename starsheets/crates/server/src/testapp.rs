@@ -61,8 +61,8 @@ impl TestApp {
         std::fs::create_dir_all(&dir).unwrap();
         let store = store::Store { root: dir.clone(), keep: 3, spaces: self.auth };
         std::fs::create_dir_all(store.meta()).unwrap();
-        if !self.background {
-            crate::photos::no_watcher_for(&store.root);
+        if self.background {
+            crate::photos::watcher_for(&store.root);
         }
         Arc::new(App {
             store,
@@ -75,5 +75,63 @@ impl TestApp {
             imports: Default::default(),
             oidc: self.oidc.map(|c| Arc::new(oidc::Oidc::new(c))),
         })
+    }
+}
+
+/// Card 335: an App around a store a test already built (its own folder, `keep`, `spaces`).
+/// `App::for_test(store).build()` is what every hand-written `App { .. }` literal used to be:
+/// base = the store's folder, sign-in on, location "here", no site, no single sign-on, the
+/// shared store lock. Setters cover the fields tests actually vary.
+pub(crate) struct AppBuilder {
+    store: store::Store,
+    base: Option<std::path::PathBuf>,
+    lock: &'static crate::lockstat::TimedMutex,
+    auth: bool,
+    location: String,
+}
+
+impl App {
+    pub(crate) fn for_test(store: store::Store) -> AppBuilder {
+        AppBuilder { store, base: None, lock: &store::LOCK, auth: true, location: "here".into() }
+    }
+}
+
+impl AppBuilder {
+    /// The folder the server was given, when it is not the store's own folder.
+    pub(crate) fn base(mut self, dir: std::path::PathBuf) -> AppBuilder {
+        self.base = Some(dir);
+        self
+    }
+
+    /// A store lock of its own, for a test that must not share the process-wide one.
+    pub(crate) fn lock(mut self, lock: &'static crate::lockstat::TimedMutex) -> AppBuilder {
+        self.lock = lock;
+        self
+    }
+
+    /// The server's location text (default "here").
+    pub(crate) fn location(mut self, text: String) -> AppBuilder {
+        self.location = text;
+        self
+    }
+
+    /// Sign-in on (default) or off.
+    pub(crate) fn auth(mut self, on: bool) -> AppBuilder {
+        self.auth = on;
+        self
+    }
+
+    pub(crate) fn build(self) -> App {
+        App {
+            base: self.base.unwrap_or_else(|| self.store.root.clone()),
+            store: self.store,
+            lock: self.lock,
+            location: self.location,
+            auth: self.auth,
+            site: None,
+            rooms: live::Rooms::default(),
+            imports: Default::default(),
+            oidc: None,
+        }
     }
 }

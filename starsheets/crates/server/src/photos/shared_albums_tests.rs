@@ -41,17 +41,7 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     put("ann/Private/c.jpg", pic("2020:01:01 00:00:00", None));
     put("cat/Mine/k.jpg", pic("2019:01:01 00:00:00", None));
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     let id = |p: &str| ids[p].clone();
     let (a, b, c, d, e, k) =
         (id("ann/Trip/a.jpg"), id("ann/Trip/b.jpg"), id("ann/Private/c.jpg"), id("ann/Trip/d.jpg"), id("ann/Trip/e.jpg"), id("cat/Mine/k.jpg"));

@@ -21,17 +21,7 @@ async fn each_person_sees_only_their_own_pictures_counted() {
         std::fs::write(s.full(p), jpeg(&img)).unwrap();
     }
     s.synced_index().unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     for (u, f) in [("ada", "ada/Pics"), ("bob", "bob/Mine")] {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={f}"), Some(u), &[], "").await.status, 200);
     }
@@ -64,17 +54,7 @@ async fn the_count_with_ai_tags_on_answers() {
     std::fs::create_dir_all(s.full("ada/Pics")).unwrap();
     std::fs::write(s.full("ada/Pics/a.jpg"), jpeg(&halves(60, 40))).unwrap();
     s.synced_index().unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ada/Pics", Some("ada"), &[], "").await.status, 200);
     let ph = service(&app.store).unwrap();
     ph.with_db(|ix| faces::set_setting(ix, "ai_tags", "on")).unwrap();

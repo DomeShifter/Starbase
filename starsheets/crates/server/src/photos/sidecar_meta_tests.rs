@@ -57,17 +57,7 @@ async fn the_sidecar_date_and_place_come_first() {
         xmp(r#"exif:DateTimeOriginal="2030-05-06T07:08:09+02:00" exif:GPSLatitude="48.8566" exif:GPSLongitude="2.3522""#).as_bytes(),
     );
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Trip", Some("ann"), &[], "").await.status, 200);
 
     // The timeline: b by its sidecar date (after a), with the sidecar's zone kept.
@@ -173,17 +163,7 @@ async fn perf260() {
         }
     }
     s.synced_index().unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Trip", Some("ann"), &[], "").await.status, 200);
     let svc = service(&app.store).unwrap();
     let count = |sql: &str| -> i64 { svc.db().conn().query_row(sql, [], |r| r.get(0)).unwrap() };

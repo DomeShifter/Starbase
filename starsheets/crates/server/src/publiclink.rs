@@ -172,6 +172,87 @@ pub struct Streamed {
     rel: String,
 }
 
+/// Card 355 S3a4: how many anonymous file reads may run at once (a visitor needs no account, so
+/// many 50 MB reads must not exhaust memory): this many in all, and this many per address.
+const READS_IN_ALL: usize = 8;
+const READS_PER_ADDRESS: usize = 2;
+
+struct Queue {
+    caps: (usize, usize),
+    all: usize,
+    by: std::collections::HashMap<String, usize>,
+}
+
+/// The reads running now on one server (one per store).
+pub struct Reads(std::sync::Mutex<Queue>);
+
+/// A place in the queue: held for the whole reply body, freed when the body ends or is dropped.
+pub struct Place {
+    reads: std::sync::Arc<Reads>,
+    who: String,
+}
+
+type QueueList = std::sync::Mutex<Vec<(std::path::PathBuf, std::sync::Arc<Reads>)>>;
+static QUEUES: std::sync::LazyLock<QueueList> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+impl Reads {
+    /// The queue of this store's server.
+    pub fn of(store: &Store) -> std::sync::Arc<Reads> {
+        let mut all = QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, r)) = all.iter().find(|(p, _)| *p == store.root) {
+            return r.clone();
+        }
+        let r = std::sync::Arc::new(Reads(std::sync::Mutex::new(Queue { caps: (READS_IN_ALL, READS_PER_ADDRESS), all: 0, by: Default::default() })));
+        all.push((store.root.clone(), r.clone()));
+        r
+    }
+
+    /// A place for `who` (the visitor's address), or None when the server or that address is full.
+    pub fn enter(self: &std::sync::Arc<Self>, who: &str) -> Option<Place> {
+        let mut q = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = q.by.get(who).copied().unwrap_or(0);
+        if q.all >= q.caps.0 || mine >= q.caps.1 {
+            return None;
+        }
+        q.all += 1;
+        q.by.insert(who.to_string(), mine + 1);
+        Some(Place { reads: self.clone(), who: who.to_string() })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut q = self.reads.0.lock().unwrap_or_else(|e| e.into_inner());
+        q.all = q.all.saturating_sub(1);
+        if let Some(n) = q.by.get_mut(&self.who) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                q.by.remove(&self.who);
+            }
+        }
+    }
+}
+
+/// The answer when the queue is full (main adds Retry-After).
+pub fn busy(what: &str) -> Reply {
+    refuse(what, 503, "Busy", "Busy, please try again in a moment.")
+}
+
+/// Tests: change the caps of this store's queue.
+#[cfg(test)]
+pub fn set_caps(store: &Store, global: usize, per_ip: usize) {
+    Reads::of(store).0.lock().unwrap_or_else(|e| e.into_inner()).caps = (global, per_ip);
+}
+
+/// A reply body that keeps its place in the queue until the body is finished or dropped.
+pub fn holding(body: axum::body::Body, place: Place) -> axum::body::Body {
+    use futures_util::StreamExt;
+    axum::body::Body::from_stream(body.into_data_stream().map(move |piece| {
+        let _keep = &place;
+        piece
+    }))
+}
+
 /// The size of one piece of a streamed file.
 const CHUNK: usize = 64 * 1024;
 
@@ -203,13 +284,19 @@ impl Streamed {
                     let n = buf.len() as u64;
                     Some((Ok(axum::body::Bytes::from(buf)), (file, at + n, rel)))
                 }
-                Ok(Ok(_)) => None,
+                Ok(Ok(_)) => Some((Err(short_file(&rel, at, len)), (file, len, rel))),
                 Ok(Err(e)) => Some((Err(e), (file, len, rel))),
                 Err(e) => Some((Err(std::io::Error::other(e)), (file, len, rel))),
             }
         });
         axum::body::Body::from_stream(s)
     }
+}
+
+/// The file ended before the length it had when it was opened: the download must fail, not stop short.
+fn short_file(rel: &str, at: u64, len: u64) -> std::io::Error {
+    eprintln!("public link: file {rel} shrank while it was sent ({at} of {len} bytes): the download is cut with an error");
+    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the file got shorter while it was being sent")
 }
 
 pub struct Reply {
@@ -404,7 +491,7 @@ type FinishOpen = Box<dyn FnOnce(Result<Streamed, (u16, &'static str)>) -> Reply
 
 enum Kind {
     /// The whole file read into memory (capped at `MAX_SHOWN` when `cap`).
-    Bytes { cap: bool, finish: Finish },
+    Bytes { cap: bool, bare: bool, finish: Finish },
     /// The open file streamed to the visitor in small pieces.
     Stream(FinishOpen),
 }
@@ -417,22 +504,50 @@ pub struct Pending {
     rel: String,
     file: Opened,
     kind: Kind,
+    /// What a HEAD answers without reading the file (a slide deck: the viewer page's headers).
+    on_head: Option<Reply>,
 }
 
 impl Pending {
-    pub fn run(self, _store: &Store) -> Reply {
+    /// `head`: a HEAD request: for a plain pass-through of the file, the headers come from its
+    /// metadata and no bytes are read.
+    pub fn run(self, _store: &Store, head: bool) -> Reply {
         #[cfg(test)]
         publicdl_tests::hold(&self.rel);
-        let file = self.file;
+        let (file, rel) = (self.file, self.rel);
+        if let (true, Some(answer)) = (head, self.on_head) {
+            // A HEAD for a slide deck: the answer comes from the file's size alone, nothing is read.
+            return match file {
+                Err((404, _)) => page(404, "File not found", "<p>That file is gone.</p>"),
+                Err(_) => page(500, "Couldn't read the file", ""),
+                Ok(f) if f.metadata().map_or(0, |m| m.len()) > MAX_SHOWN => page(413, "Too big to show", &format!("<p>{TOO_BIG}</p>")),
+                Ok(_) => answer,
+            };
+        }
         match self.kind {
-            Kind::Bytes { cap, finish } => finish(file.and_then(|f| read_file(f, cap))),
-            Kind::Stream(finish) => {
-                let rel = self.rel;
-                finish(file.and_then(|f| {
-                    let len = f.metadata().map_err(|_| (500u16, "Couldn't read the file."))?.len();
-                    Ok(Streamed { file: f, len, rel })
-                }))
+            Kind::Bytes { cap, bare: true, finish } if head => {
+                let f = match file {
+                    Ok(f) => f,
+                    Err(e) => return finish(Err(e)),
+                };
+                let Ok(len) = f.metadata().map(|m| m.len()) else { return finish(Err((500, "Couldn't read the file."))) };
+                if cap && len > MAX_SHOWN {
+                    return finish(Err((413, TOO_BIG)));
+                }
+                let mut r = finish(Ok(Vec::new()));
+                if r.code == 200 {
+                    r.stream = Some(Streamed { file: f, len, rel });
+                }
+                r
             }
+            Kind::Bytes { cap, finish, .. } => finish(file.and_then(|f| read_file(f, cap)).inspect(|_d| {
+                #[cfg(test)]
+                publicdl_tests::chunk(&rel, _d.len());
+            })),
+            Kind::Stream(finish) => finish(file.and_then(|f| {
+                let len = f.metadata().map_err(|_| (500u16, "Couldn't read the file."))?.len();
+                Ok(Streamed { file: f, len, rel })
+            })),
         }
     }
 }
@@ -445,13 +560,23 @@ pub enum Served {
 
 fn read_then(store: &Store, rel: &str, cap: bool, finish: impl FnOnce(Result<Vec<u8>, (u16, &'static str)>) -> Reply + Send + 'static) -> Served {
     let file = store.open_safe(rel).ok_or((404, "That file is gone."));
-    Served::Read(Pending { rel: rel.to_string(), file, kind: Kind::Bytes { cap, finish: Box::new(finish) } })
+    Served::Read(Pending { rel: rel.to_string(), file, kind: Kind::Bytes { cap, bare: false, finish: Box::new(finish) }, on_head: None })
+}
+
+/// Like `read_then`, for a reply that is the file's bytes as they are (a HEAD then reads nothing).
+fn read_bare(store: &Store, rel: &str, cap: bool, finish: impl FnOnce(Result<Vec<u8>, (u16, &'static str)>) -> Reply + Send + 'static) -> Served {
+    match read_then(store, rel, cap, finish) {
+        Served::Read(Pending { rel, file, kind: Kind::Bytes { cap, finish, .. }, on_head }) => {
+            Served::Read(Pending { rel, file, kind: Kind::Bytes { cap, bare: true, finish }, on_head })
+        }
+        other => other,
+    }
 }
 
 /// Like `read_then`, but the reply streams the open file (see `Reply::stream`).
 fn stream_then(store: &Store, rel: &str, finish: impl FnOnce(Result<Streamed, (u16, &'static str)>) -> Reply + Send + 'static) -> Served {
     let file = store.open_safe(rel).ok_or((404, "That file is gone."));
-    Served::Read(Pending { rel: rel.to_string(), file, kind: Kind::Stream(Box::new(finish)) })
+    Served::Read(Pending { rel: rel.to_string(), file, kind: Kind::Stream(Box::new(finish)), on_head: None })
 }
 
 fn attachment_stream(name: &str, st: Streamed) -> Reply {
@@ -494,7 +619,7 @@ fn office(store: &Store, token: &str, what: &str, visit: Visit, rel: &str, name:
         // Exactly these keys: no file id, path, owner, size or dates.
         "meta" => Some(Served::Done(json_reply(200, json!({ "name": name, "app": app, "download": may_download })))),
         "content" if !visit.viewer => Some(Served::Done(json_reply(403, json!({ "error": "Open the link to see this file." })))),
-        "content" => Some(read_then(store, rel, true, |got| match got {
+        "content" => Some(read_bare(store, rel, true, |got| match got {
             Ok(data) => Reply {
                 form: false,
                 script: false,
@@ -557,7 +682,7 @@ pub fn serve(store: &Store, token: &str, what: &str, grant: &str) -> Reply {
 pub fn serve_for(store: &Store, token: &str, what: &str, grant: &str, visit: Visit) -> Reply {
     match serve_plan(store, token, what, grant, visit) {
         Served::Done(r) => r,
-        Served::Read(p) => p.run(store),
+        Served::Read(p) => p.run(store, false),
     }
 }
 
@@ -623,7 +748,7 @@ pub fn serve_plan(store: &Store, token: &str, what: &str, grant: &str, visit: Vi
                     Err(_) => page(500, "Couldn't read the file", ""),
                 });
             }
-            read_then(store, &rel, true, move |got| {
+            read_bare(store, &rel, true, move |got| {
                 let data = match got {
                     Ok(d) => d,
                     Err((404, _)) => return page(404, "File not found", "<p>That file is gone.</p>"),
@@ -660,12 +785,18 @@ fn deck(store: &Store, rel: &str, name: &str, base: &str, what: &str) -> Served 
         // `download`, `meta` and `content` were answered before (`office`); nothing else exists.
         return Served::Done(page(404, "Not found", ""));
     }
+    let mut head = page(200, name, "");
+    head.script = true;
     let (name, base) = (name.to_string(), base.to_string());
-    read_then(store, rel, true, move |got| {
+    let planned = read_then(store, rel, true, move |got| {
         if let Err((413, why)) = got {
             return page(413, "Too big to show", &format!("<p>{why}</p>"));
         }
-        let bytes = got.ok();
+        let bytes = match got {
+            Ok(b) => Some(b),
+            Err((404, _)) => return page(404, "File not found", "<p>That file is gone.</p>"),
+            Err(_) => return page(500, "Couldn't read the file", ""),
+        };
         if let Some(n) = media {
             return match bytes.and_then(crate::publicdeck::open).and_then(|mut z| crate::publicdeck::media(&mut z, n)) {
                 Some((data, t)) => {
@@ -685,7 +816,14 @@ fn deck(store: &Store, rel: &str, name: &str, base: &str, what: &str) -> Served 
             }
             None => page(415, "No preview", "<p>This presentation can't be shown here.</p>"),
         }
-    })
+    });
+    match planned {
+        Served::Read(mut p) => {
+            p.on_head = Some(head);
+            Served::Read(p)
+        }
+        other => other,
+    }
 }
 
 #[cfg(test)]

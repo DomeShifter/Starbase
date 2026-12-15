@@ -45,6 +45,7 @@ fn marks(app: &Shared, user: &str) -> usize {
 #[tokio::test]
 async fn keep_all_hides_until_a_new_copy_and_undo_shows_again() {
     let root = tmp("lookalikes-keepall");
+    super::watcher_for(&root);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for u in ["kan", "kbo"] {
         auth::add(&s, u, u, &format!("{u}password")).unwrap();
@@ -61,17 +62,7 @@ async fn keep_all_hides_until_a_new_copy_and_undo_shows_again() {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     for (u, f) in [("kan", "kan/Ls"), ("kbo", "kbo/Ls")] {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={f}"), Some(u), &[], "").await.status, 200);
     }
