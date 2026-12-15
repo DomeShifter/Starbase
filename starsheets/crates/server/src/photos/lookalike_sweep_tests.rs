@@ -12,10 +12,10 @@ use crate::{Shared, auth};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
-const USER: &str = "swpusr";
+pub(super) const USER: &str = "swpusr";
 
 /// Six pictures of `USER` in `<USER>/Ls`: a+b, c+d, e+f are look-alike groups (saved pairs).
-async fn library(name: &str) -> (Shared, HashMap<String, String>) {
+pub(super) async fn library(name: &str) -> (Shared, HashMap<String, String>) {
     let root = tmp(name);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     auth::add(&s, USER, USER, "swpusrpassword").unwrap();
@@ -37,7 +37,7 @@ async fn library(name: &str) -> (Shared, HashMap<String, String>) {
 }
 
 /// "Keep all" on the group with `name` (through the route): how many marks it wrote.
-async fn keep_all(app: &Shared, name: &str) -> usize {
+pub(super) async fn keep_all(app: &Shared, name: &str) -> usize {
     let g = group_with(app, USER, &format!("{USER}/Ls"), name).await;
     let k = send(app, "POST", "/api/photos/lookalikes/keepall", Some(USER), &[], &stamp_of(&g).to_string()).await;
     assert_eq!(k.status, 200, "Keep all refused: {}", k.json);
@@ -45,17 +45,17 @@ async fn keep_all(app: &Shared, name: &str) -> usize {
 }
 
 /// "Not duplicates" on the group with `name` (through the route).
-async fn not_dups(app: &Shared, name: &str) {
+pub(super) async fn not_dups(app: &Shared, name: &str) {
     let g = group_with(app, USER, &format!("{USER}/Ls"), name).await;
     let body = json!({"pairs": g["pairs"]}).to_string();
     assert_eq!(send(app, "POST", "/api/photos/lookalikes/dismiss", Some(USER), &[], &body).await.status, 200);
 }
 
-fn kept(app: &Shared) -> usize {
+pub(super) fn kept(app: &Shared) -> usize {
     service(&app.store).unwrap().with_db(|ix| kept_by(ix, USER, KeptBy::Lookalike).unwrap()).values().map(|s| s.len()).sum()
 }
 
-fn apart(app: &Shared) -> HashSet<(String, String)> {
+pub(super) fn apart(app: &Shared) -> HashSet<(String, String)> {
     service(&app.store).unwrap().with_db(|ix| dismissed(ix, USER).unwrap())
 }
 
@@ -69,11 +69,9 @@ async fn keep_all_marks_survive_a_page_load_mid_rescan() {
     assert!(n >= 2, "{n}");
     assert_eq!(kept(&app), n);
     let svc = service(&app.store).unwrap();
-    let swept = svc.with_db(|ix| {
-        ix.conn().execute("UPDATE photos SET state = 0, hash = NULL", []).unwrap();
-        super::dups_keep::sweep_gone(ix).unwrap()
-    });
-    assert_eq!(swept, 0, "the scan's sweep took marks while pictures waited to be read");
+    svc.with_db(|ix| ix.conn().execute("UPDATE photos SET state = 0, hash = NULL", [])).unwrap();
+    svc.clear_unused();
+    assert_eq!(kept(&app), n, "the scan's clean-up took marks while pictures waited to be read");
     super::lookalike_cache::changed(&app.store.root);
     for _ in 0..2 {
         let g = get(&app, &format!("/api/photos/lookalikes?folder={USER}/Ls"), Some(USER), &[]).await;
@@ -95,16 +93,16 @@ async fn not_duplicates_marks_survive_an_emptied_sketch_table() {
     // One locked step: the background sketch worker cannot refill the table in between.
     svc.with_db(|ix| {
         ix.conn().execute("DELETE FROM lookalike_hash", []).unwrap();
-        super::lookalike_route::sweep(ix).unwrap();
     });
+    svc.clear_unused();
     assert_eq!(apart(&app), before, "the sweep wiped Not duplicates marks after the sketches were emptied");
     // Half remade: still not complete, still nothing swept.
     while svc.lookalike_step() {}
     let one = svc.with_db(|ix| ix.conn().query_row("SELECT thumb FROM lookalike_hash LIMIT 1", [], |r| r.get::<_, String>(0)).unwrap());
     svc.with_db(|ix| {
         ix.conn().execute("DELETE FROM lookalike_hash WHERE thumb <> ?1", [&one]).unwrap();
-        super::lookalike_route::sweep(ix).unwrap();
     });
+    svc.clear_unused();
     assert_eq!(apart(&app), before, "the sweep wiped Not duplicates marks off a partial sketch table");
     // Every sketch back, then every picture waits to be read again (its thumbnail blank for now):
     // the thumbnail clean-up drops their sketches, and still no mark goes.
@@ -112,15 +110,16 @@ async fn not_duplicates_marks_survive_an_emptied_sketch_table() {
     svc.with_db(|ix| {
         ix.conn().execute("UPDATE photos SET state = 0, hash = NULL, thumb = NULL", []).unwrap();
         super::lookalike::sweep(ix).unwrap();
-        super::lookalike_route::sweep(ix).unwrap();
     });
+    svc.clear_unused();
     assert_eq!(apart(&app), before, "the sweep wiped Not duplicates marks while pictures waited to be read");
 }
 
-/// Marks of pictures really deleted are still swept by the scan once every picture is read and
-/// sketched; the marks of pictures still there stay.
+/// T3 (card 332 S4): marks of pictures deleted (or not found again after a rebuild) stay through
+/// full scans once the library is complete: they are James's choices, and a restore brings the
+/// pictures back to them (restore = union). Hiding is decided against the groups there now.
 #[tokio::test]
-async fn marks_of_deleted_pictures_go_once_the_library_is_complete() {
+async fn decisions_s4_t3_marks_of_deleted_pictures_stay_through_full_scans() {
     let (app, _t) = library("lookalike-sweep-gone").await;
     let n = keep_all(&app, "a.jpg").await;
     not_dups(&app, "c.jpg").await;
@@ -135,9 +134,6 @@ async fn marks_of_deleted_pictures_go_once_the_library_is_complete() {
     svc.full_scan();
     while svc.lookalike_step() {}
     svc.full_scan();
-    assert_eq!(kept(&app), n_ef, "the scan kept the deleted group's Keep all marks or dropped the live one's");
-    let left = apart(&app);
-    let gone_pairs: Vec<_> = left.iter().filter(|(a, _)| !a.starts_with("x:") && !a.starts_with("r:")).collect();
-    assert!(gone_pairs.is_empty(), "Not duplicates marks of deleted pictures stayed: {gone_pairs:?}");
-    assert_eq!(left.len(), n_ef, "before {before:?}, after {left:?}");
+    assert_eq!(kept(&app), n + n_ef, "a full scan deleted Keep all marks");
+    assert_eq!(apart(&app), before, "a full scan deleted Not duplicates marks");
 }

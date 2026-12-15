@@ -356,6 +356,12 @@ pub fn note_cover(c: &Connection, person: i64, user: &str, face: Option<i64>, by
     note_if(c, &k, v, by, &cleared(c)?)
 }
 
+/// Notes `k` = `v` unless that is its value already (Look-alikes and Keep-all marks, which no
+/// reset clears). True when a line was written.
+pub fn note_value(c: &Connection, k: &str, v: Value, by: &str) -> rusqlite::Result<bool> {
+    note_if(c, k, v, by, &HashSet::new())
+}
+
 /// "Delete all face data… Everyone": one `reset:faces` line clearing every face, name, cover and
 /// merge line there is. The number of lines it clears.
 pub fn note_reset(c: &Connection, by: &str) -> rusqlite::Result<usize> {

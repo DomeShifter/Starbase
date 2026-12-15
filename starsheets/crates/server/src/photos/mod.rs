@@ -2023,10 +2023,10 @@ impl Photos {
         if let Some(n) = self.clear_dir(&used, "screen", SCREEN_JPEG_CAP) {
             self.screen_jpeg_bytes.store(n, Ordering::Relaxed);
         }
-        // Look-alike sketches and pairs of contents no picture has now.
+        // Look-alike sketches of contents no picture has now. "Not duplicates" and "Keep all"
+        // marks are never swept (card 332 S4): they are choices, a restore brings their pictures
+        // back, and hiding is decided against the groups there now.
         let _ = lookalike::sweep(&self.db());
-        let _ = lookalike_route::sweep(&self.db());
-        let _ = dups_keep::sweep_gone(&self.db());
     }
 
     /// [`Self::clear_unused`] for one folder of the cache, kept under `cap`: its size after.
