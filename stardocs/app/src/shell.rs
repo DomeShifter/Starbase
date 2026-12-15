@@ -1636,6 +1636,7 @@ impl Shell {
     }
 
     /// The same panel for the public viewer (card 355 S3d): the threads only, no "Add a comment".
+    #[cfg(any(target_arch = "wasm32", test))]
     pub fn public_comments(&mut self, app: &mut WordApp, ui: &mut Ui) {
         self.comments_panel_for(app, ui, true);
     }
