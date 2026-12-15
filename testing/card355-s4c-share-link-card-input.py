@@ -30,10 +30,10 @@ with starbase_ui.Session("chromium" if os.environ.get("SBK_BROWSER", "chromium")
         u.pg.set_viewport_size({"width": w, "height": h})
         u.open("drive"); time.sleep(2)
         try:
-            u.click_text(name); u.click_text("Share…"); time.sleep(2)
+            u.click_text(f"item:{name}", button=3); u.click_text("Share…"); time.sleep(2)
         except AssertionError as e:
             setup(False, f"open Share at {w}x{h}", e)
-        setup(u.wait_for(lambda: "Link access" in json.dumps(u.snapshot()) or "Link settings" in json.dumps(u.snapshot()), 15), "Share window shows the link card")
+        setup(u.wait_for(lambda: "share:dialog" in json.dumps(u.snapshot()), 15), "Share window shows the link card")
         if w < 800:
             try: u.click_text("share: link settings")
             except AssertionError: pass  # only folded under 560 px
@@ -46,10 +46,10 @@ with starbase_ui.Session("chromium" if os.environ.get("SBK_BROWSER", "chromium")
     # Save creates the link; then reopen, press Copy public link and read the clipboard.
     u.pg.set_viewport_size({"width": 1280, "height": 800})
     u.open("drive"); time.sleep(2)
-    u.click_text(name); u.click_text("Share…"); time.sleep(2)
+    u.click_text(f"item:{name}", button=3); u.click_text("Share…"); time.sleep(2)
     u.click_text("public:on"); u.click_text("share: save"); time.sleep(3)
     u.open("drive"); time.sleep(2)
-    u.click_text(name); u.click_text("Share…"); time.sleep(2)
+    u.click_text(f"item:{name}", button=3); u.click_text("Share…"); time.sleep(2)
     setup(u.wait_for(lambda: "Copy public link" in json.dumps(u.snapshot()), 15), "Copy public link shows once the link is on")
     u.shot("s4c-1280-on")
     u.click_text("Copy public link"); time.sleep(1)
