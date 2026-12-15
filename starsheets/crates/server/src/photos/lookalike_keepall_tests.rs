@@ -45,6 +45,7 @@ fn marks(app: &Shared, user: &str) -> usize {
 #[tokio::test]
 async fn keep_all_hides_until_a_new_copy_and_undo_shows_again() {
     let root = tmp("lookalikes-keepall");
+    super::watcher_for(&root);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for u in ["kan", "kbo"] {
         auth::add(&s, u, u, &format!("{u}password")).unwrap();

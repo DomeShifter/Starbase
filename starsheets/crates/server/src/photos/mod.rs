@@ -585,14 +585,17 @@ pub(crate) fn give_mount_ids(store: &Store) {
     }
 }
 
-/// Card 185, tests only: store roots whose Photos runs without a file watcher (testapp.rs: a test
-/// server does no background work it did not ask for).
+/// Card 335, tests only: store roots whose Photos runs WITH the real file watcher. In a test
+/// build every other store's Photos starts without one (a route test does no background work it
+/// did not ask for; the watcher's scans raced wall-clock polls). The shipped server never reads
+/// this: `service` sets `watch` from it only under `cfg(test)`, and `Config::from_env` stays on.
 #[cfg(test)]
-static NO_WATCHER: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+static WITH_WATCHER: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
+/// Opt in (tests only): the Photos service of the store at `root` starts its file watcher.
 #[cfg(test)]
-pub(crate) fn no_watcher_for(root: &Path) {
-    NO_WATCHER.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
+pub(crate) fn watcher_for(root: &Path) {
+    WITH_WATCHER.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
 }
 
 pub fn service(store: &Store) -> Option<Arc<Photos>> {
@@ -603,7 +606,7 @@ pub fn service(store: &Store) -> Option<Arc<Photos>> {
     #[allow(unused_mut)]
     let mut cfg = Config::from_env();
     #[cfg(test)]
-    if NO_WATCHER.lock().unwrap_or_else(|e| e.into_inner()).contains(&store.root) {
+    if !WITH_WATCHER.lock().unwrap_or_else(|e| e.into_inner()).contains(&store.root) {
         cfg.watch = false;
     }
     match Photos::start(store, cfg) {

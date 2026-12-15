@@ -655,6 +655,8 @@ fn inotify_sees_a_new_picture() {
 mod albums_speed_tests;
 #[path = "key_index_tests.rs"]
 mod key_index_tests;
+#[path = "watch_default_tests.rs"]
+mod watch_default_tests;
 
 #[path = "albums_tests.rs"]
 mod albums_tests;

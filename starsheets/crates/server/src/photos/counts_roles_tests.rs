@@ -65,6 +65,7 @@ async fn share(app: &Shared, folder: &str, who: &str, on: bool) {
 #[tokio::test]
 async fn counts_follow_every_write_and_each_role_sees_only_its_own() {
     let root = tmp("counts-roles");
+    super::watcher_for(&root);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("lena", "Lena"), ("bob", "Bob"), ("cara", "Cara")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();

@@ -59,6 +59,7 @@ fn gone(app: &Shared, svc: &Photos, path: &str) {
 #[tokio::test]
 async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     let root = tmp("library-since");
+    super::watcher_for(&root);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("boss", "Boss"), ("ada", "Ada"), ("bob", "Bob")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();
