@@ -58,6 +58,9 @@ pub struct PublicDocs {
     /// The document was handed to the app and is waiting to be put in Viewing mode.
     opening: bool,
     cleared: bool,
+    /// The window's own comments panel, drawn read-only when the document has comments.
+    shell: crate::shell::Shell,
+    has_comments: bool,
 }
 
 impl PublicDocs {
@@ -120,6 +123,7 @@ impl PublicDocs {
         if matches!(self.view.state(), State::Gone(_) | State::TooBig) && !self.cleared {
             // The document leaves memory: a turned-off link ends open tabs.
             self.cleared = true;
+            self.has_comments = false;
             self.opening = false;
             self.inbox.lock().unwrap_or_else(|e| e.into_inner()).clear();
             let mut blank = wordcraft_engine::blank_document(&Default::default());
@@ -136,6 +140,10 @@ impl PublicDocs {
             self.opening = false;
             crate::shell::run(&mut self.app, "view.viewing", serde_json::json!({ "value": true }));
             crate::shell::run(&mut self.app, "review.markup", serde_json::json!({ "value": "all" }));
+            // James Q1: comments are shown with their authors, as a signed-in View-only person sees them.
+            let list = self.app.session.run("review.comments", &serde_json::json!({})).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+            self.has_comments = list.iter().any(|c| c.get("parent").is_none_or(serde_json::Value::is_null));
+            self.app.session.view.comments_pane = self.has_comments;
         }
         // Nothing a visitor does is ever a change to keep.
         self.app.session.dirty = false;
@@ -159,6 +167,9 @@ impl PublicDocs {
                 egui::Panel::top("public_head").frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| {
                     clicked = public_bar::show(ui, &Bar { app: "docs", name: &name, download }).download;
                 });
+                if self.has_comments {
+                    self.shell.public_comments(&mut self.app, ui);
+                }
                 self.app.ui(ui);
                 clicked
             }

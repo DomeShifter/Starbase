@@ -14,8 +14,18 @@ use wordcraft_ui_egui::{HostChrome, Services};
 static COPIES: AtomicUsize = AtomicUsize::new(0);
 
 fn docx() -> Vec<u8> {
+    docx_with(false)
+}
+
+/// A Word file; with `comment`, one comment by "Bob Example" on the text.
+fn docx_with(comment: bool) -> Vec<u8> {
     let mut app = WordApp::new(wordcraft_engine::Session::new(wordcraft_engine::blank_document(&Default::default())), Services::default());
     app.run("text.insert", json!({ "text": "Spring season plan" })).unwrap();
+    if comment {
+        app.session.author = "Bob Example".into();
+        app.run("select.all", json!({})).unwrap();
+        app.run("review.newComment", json!({ "text": "Check the pitch dates" })).unwrap();
+    }
     wordcraft_engine::io::save_bytes_with("fixture.docx", &app.session.doc, None, &Default::default()).unwrap()
 }
 
@@ -29,11 +39,16 @@ fn docs() -> PublicDocs {
     let mut app = WordApp::new(wordcraft_engine::Session::new(wordcraft_engine::blank_document(&Default::default())), services)
         .with_chrome(HostChrome { title_bar: false, ribbon: false, status_bar: false });
     app.ui.language = "en".into();
+    crate::looks::apply(&mut app);
     PublicDocs::new("abc123", inbox, app)
 }
 
 /// A page with the viewer open on a shared file (`download` = View only off).
 fn open(download: bool) -> Harness<'static, PublicDocs> {
+    open_with(download, docx())
+}
+
+fn open_with(download: bool, bytes: Vec<u8>) -> Harness<'static, PublicDocs> {
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
         |ui, d: &mut PublicDocs| {
             egui_extras::install_image_loaders(ui.ctx());
@@ -48,7 +63,7 @@ fn open(download: bool) -> Harness<'static, PublicDocs> {
     let reqs = h.state_mut().due(0.0, false);
     assert_eq!(reqs, [Req::Meta, Req::Content], "the first frame asks meta and content, nothing else");
     h.state_mut().reply(Reply::Meta(200, meta(download)), 0.1);
-    h.state_mut().reply(Reply::Content(200, docx()), 0.2);
+    h.state_mut().reply(Reply::Content(200, bytes), 0.2);
     h.run_steps(6);
     h
 }
@@ -136,4 +151,21 @@ fn a_big_file_says_so() {
     d.reply(Reply::Meta(200, meta(true)), 0.0);
     d.reply(Reply::Content(413, Vec::new()), 0.0);
     assert_eq!(d.state(), State::TooBig);
+}
+
+#[test]
+fn a_document_with_a_comment_shows_it_with_its_author_and_no_reply_box() {
+    let h = open_with(true, docx_with(true));
+    assert!(h.query_by_label("Bob Example").is_some(), "the comment's author");
+    assert!(h.query_all_by_label_contains("Check the pitch dates").next().is_some(), "the comment's text");
+    assert!(h.query_all_by_label_contains("Reply").next().is_none(), "no reply box or button");
+    assert!(h.query_by_label("Add a comment").is_none(), "no way to add one");
+    assert!(h.query_all_by_label_contains("Resolve").next().is_none(), "no Resolve");
+}
+
+#[test]
+fn a_document_without_comments_has_no_comments_pane() {
+    let h = open(true);
+    assert!(h.query_by_label("Comments").is_none());
+    assert!(h.query_all_by_label_contains("No comments yet").next().is_none());
 }
