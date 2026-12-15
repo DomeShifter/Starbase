@@ -9,9 +9,7 @@ use serde_json::json;
 use starbase_design::public_view::Gone;
 use wordcraft_ui_egui::{HostChrome, Services};
 
-/// Copy commands still in the frame's output after the viewer's `logic` (the last frame run).
-// Per test thread (the harness runs on it): a shared static let parallel tests overwrite each other's count.
-thread_local! { static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+use egui::{Event, Key, Modifiers};
 
 fn docx() -> Vec<u8> {
     docx_with(false)
@@ -52,10 +50,8 @@ fn open_with(download: bool, bytes: Vec<u8>) -> Harness<'static, PublicDocs> {
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
         |ui, d: &mut PublicDocs| {
             egui_extras::install_image_loaders(ui.ctx());
-            // The app asks the browser to copy something; the viewer's own frame decides if it leaves.
-            ui.ctx().copy_text("secret".into());
+            // The browser shell's frame: `logic`, then `ui` (public.rs, `browser::Shell`).
             d.logic(ui.ctx());
-            COPIES.with(|c| c.set(ui.ctx().output(|o| o.commands.iter().filter(|c| matches!(c, egui::OutputCommand::CopyText(_))).count())));
             d.ui(ui);
         },
         docs(),
@@ -115,12 +111,55 @@ fn the_document_is_in_viewing_mode_so_typing_changes_nothing_and_nothing_is_queu
     }
 }
 
+/// Presses a key with `modifiers` (down, then up), one frame each.
+fn press(h: &mut Harness<'static, PublicDocs>, modifiers: Modifiers, key: Key) -> Vec<String> {
+    let mut out = send(h, Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+    out.extend(send(h, Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }));
+    out
+}
+
+/// Sends one input event and runs full frames (`logic` then `ui`); returns every text the frames
+/// handed the browser to copy (each frame's final output, after the page drew).
+fn send(h: &mut Harness<'static, PublicDocs>, e: Event) -> Vec<String> {
+    h.input_mut().events.push(e);
+    let mut out = Vec::new();
+    for _ in 0..3 {
+        h.step();
+        out.extend(h.output().platform_output.commands.iter().filter_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        }));
+    }
+    out
+}
+
+/// A click in the document: the page takes the keyboard.
+fn click_page(h: &mut Harness<'static, PublicDocs>) {
+    let pos = egui::pos2(640.0, 300.0);
+    let ev = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([Event::PointerMoved(pos), ev(true), ev(false)]);
+    h.run_steps(3);
+}
+
 #[test]
-fn view_only_refuses_copy_and_download_allowed_lets_it_through() {
-    for (download, kept) in [(false, 0), (true, 1)] {
+fn view_only_refuses_a_real_copy_and_download_allowed_lets_it_through() {
+    for download in [false, true] {
         let mut h = open(download);
-        h.run_steps(2);
-        assert_eq!(COPIES.with(|c| c.get()), kept, "download={download}");
+        click_page(&mut h);
+        press(&mut h, Modifiers::COMMAND, Key::A);
+        assert!(h.state().app.session.selected_text().contains("Spring season plan"), "Ctrl+A selected the text (download={download})");
+        // The browser sends its Copy event (eframe on the web: the key and the Copy event)...
+        let by_event = send(&mut h, Event::Copy);
+        // ...and a Ctrl+C key on its own (as the desktop shell sends it).
+        let by_key = press(&mut h, Modifiers::COMMAND, Key::C);
+        if download {
+            for (how, got) in [("Copy event", &by_event), ("Ctrl+C", &by_key)] {
+                assert!(got.iter().any(|t| t.contains("Spring season plan")), "{how} copies when download is allowed: {got:?}");
+            }
+        } else {
+            assert!(by_event.is_empty() && by_key.is_empty(), "View only: nothing copied ({by_event:?} {by_key:?})");
+            assert!(h.state().app.session.selected_text().contains("Spring season plan"), "the selection itself stays: only the copy is refused");
+        }
     }
 }
 
