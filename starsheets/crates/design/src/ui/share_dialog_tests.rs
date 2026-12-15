@@ -732,3 +732,150 @@ fn twenty_five_people_keep_save_and_cancel_on_screen_and_every_row_has_its_own_n
         assert!(save.bottom() <= out.dialog.unwrap_or(Rect::NOTHING).bottom(), "the bar stays inside the dialog at {w}x{hgt}");
     }
 }
+
+// Card 355 S4c: the Link access card, the fold, the narrow wrap and the read-only window.
+fn words(h: &Harness<'static, (ShareDialog, ShareOut)>) -> Vec<&'static str> {
+    h.state().1.general_options.iter().map(|(w, _)| *w).collect()
+}
+
+#[test]
+fn s4c_copy_public_link_follows_the_switch_in_the_real_window() {
+    let mut h = harness(with_extras(Role::Owner, Kind::Sheet, true), vec2(1280.0, 900.0), &Look::LIGHT);
+    assert!(h.state().1.extras.public_switch.is_some() && h.state().1.extras.copy_public.is_none(), "switch off: no Copy public link");
+    let sw = h.state().1.extras.public_switch.unwrap().center();
+    click(&mut h, sw);
+    assert!(h.state().1.extras.copy_public.is_some(), "switch on: Copy public link is beside the address");
+    let sw = h.state().1.extras.public_switch.unwrap().center();
+    click(&mut h, sw);
+    assert!(h.state().1.extras.copy_public.is_none(), "switch off again: gone");
+    let mut e = with_extras(Role::Editor, Kind::Sheet, true);
+    e.public.as_mut().unwrap().now.on = true;
+    e.public.as_mut().unwrap().start.on = true;
+    let h = harness(e, vec2(1280.0, 900.0), &Look::LIGHT);
+    assert!(h.state().1.extras.copy_public.is_none(), "not the owner: never");
+}
+
+#[test]
+fn s4c_a_read_only_window_has_no_save_and_no_role_menu() {
+    for kind in [Kind::Sheet, Kind::Doc] {
+        for (w, hgt) in [(1280.0, 800.0), (640.0, 480.0), (360.0, 640.0)] {
+            let mut d = five(Role::Viewer);
+            d.kind = kind;
+            assert!(d.read_only());
+            let mut h = harness(d, vec2(w, hgt), &Look::LIGHT);
+            assert!(h.query_by_label("Save").is_none(), "no Save button at {w}x{hgt}");
+            assert!(h.query_by_label_contains("Access for").is_none(), "no role menu at {w}x{hgt}");
+            let btns = h.state().1.buttons.clone();
+            assert_eq!(btns.len(), 1, "only Close");
+            for b in btns.into_iter().chain(h.state().1.copy) {
+                click(&mut h, b.center());
+                assert!(!matches!(h.state().1.event, Some(ShareEvent::Save { .. })), "a read-only window never emits Save");
+            }
+            assert!(h.state().0.changes().is_none());
+        }
+    }
+    assert!(!five(Role::Owner).read_only() && !five(Role::Editor).read_only());
+}
+
+fn scroll_down(h: &mut Harness<'static, (ShareDialog, ShareOut)>) {
+    // A spot in the middle of the dialog is inside the scrolling list whatever is scrolled.
+    let d = h.state().1.dialog.unwrap();
+    let at = egui::pos2(d.center().x, d.top() + d.height() * 0.45);
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -400.0),
+        modifiers: Default::default(),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(40);
+}
+
+#[test]
+fn s4c_only_a_short_window_folds_the_link_card_never_a_narrow_one() {
+    let mut wide = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
+    assert!(wide.state().1.link_settings.is_none());
+    let g = wide.state().1.general.unwrap().center();
+    click(&mut wide, g);
+    let full = words(&wide);
+    assert!(full.len() >= 3, "{full:?}");
+    for w in [540.0, 360.0] {
+        let n = harness(five(Role::Owner), vec2(w, 800.0), &Look::LIGHT);
+        assert!(n.state().1.link_settings.is_none() && n.state().1.link_card.is_some(), "{w} px wide but tall: no fold");
+        assert!(n.state().1.general.is_some(), "General access shows at {w}");
+    }
+    let mut s = harness(five(Role::Owner), vec2(900.0, 480.0), &Look::LIGHT);
+    assert!(s.state().1.link_settings.is_some(), "one Link settings row under 560 px high");
+    assert!(s.state().1.general.is_none(), "General access is inside it");
+    // The card is at the end of the scrolling list: scroll to it like a person would, then click the row.
+    scroll_down(&mut s);
+    let r = s.state().1.link_settings.unwrap().center();
+    click(&mut s, r);
+    scroll_down(&mut s);
+    let g = s.state().1.general.expect("opening it shows General access").center();
+    click(&mut s, g);
+    assert_eq!(
+        words(&s),
+        full,
+        "the same choices (general {:?}, dialog {:?}, link settings {:?})",
+        s.state().1.general,
+        s.state().1.dialog,
+        s.state().1.link_settings
+    );
+}
+
+#[test]
+fn s4c_expires_hint_fits_its_box_and_each_label_sits_above_its_box() {
+    assert!(crate::ui::share_public::EXPIRES_HINT.chars().count() <= 8, "the hint must fit the 120 px box whole");
+    let mut d = with_extras(Role::Owner, Kind::Sheet, true);
+    d.public.as_mut().unwrap().now.on = true;
+    d.link_settings_open = true;
+    for (w, hgt) in [(1280.0, 900.0), (640.0, 900.0), (360.0, 900.0)] {
+        let h = harness(d.clone(), vec2(w, hgt), &Look::LIGHT);
+        let x = &h.state().1.extras;
+        let dlg = h.state().1.dialog.unwrap();
+        for (label, boxr, what) in [(x.expires_label, x.expires, "Expires"), (x.password_label, x.password, "Password")] {
+            let (l, b) = (label.unwrap_or_else(|| panic!("{what} label at {w}")), boxr.unwrap());
+            assert!(l.bottom() <= b.top(), "{what} label is above its box at {w}: {l:?} {b:?}");
+            assert!((l.left() - b.left()).abs() < 4.0, "{what} label is left-aligned with its box at {w}: {l:?} {b:?}");
+            assert!(b.right() <= dlg.right(), "{what} box inside the window at {w}");
+        }
+        let (e, pl, pb) = (x.expires.unwrap(), x.password_label.unwrap(), x.password.unwrap());
+        assert!(pl.left() >= e.right() || pl.top() >= e.bottom(), "the Password pair never sits on the Expires box at {w}: {e:?} {pl:?}");
+        assert!(pb.right() <= dlg.right() + 0.5, "Password box inside the window at {w}");
+    }
+}
+
+#[test]
+fn s4c_a_read_only_window_shows_general_access_as_plain_text_with_no_menu() {
+    for (w, hgt) in [(1280.0, 800.0), (900.0, 480.0)] {
+        let mut d = five(Role::Viewer);
+        d.link = Some(Role::Viewer);
+        d.link_start = Some(Role::Viewer);
+        d.link_settings_open = true;
+        let mut h = harness(d, vec2(w, hgt), &Look::LIGHT);
+        assert!(h.state().1.general.is_none(), "no General access menu for a viewer at {w}x{hgt}");
+        assert!(h.query_by_label("General access").is_none());
+        if let Some(r) = h.state().1.link_settings {
+            click(&mut h, r.center());
+            assert!(h.state().1.general.is_none() && h.state().1.general_options.is_empty());
+        }
+    }
+    let h = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
+    assert!(h.state().1.general.is_some(), "the owner still has the menu");
+}
+
+#[test]
+fn s4c_the_public_address_and_its_copy_button_wrap_when_narrow_and_sit_side_by_side_when_wide() {
+    let mut d = with_extras(Role::Owner, Kind::Sheet, true);
+    d.public.as_mut().unwrap().now.on = true;
+    d.link_settings_open = true;
+    let h = harness(d.clone(), vec2(360.0, 900.0), &Look::LIGHT);
+    let (a, c) = (h.state().1.extras.address.unwrap(), h.state().1.extras.copy_public.unwrap());
+    assert!(c.top() >= a.bottom() - 0.5, "narrow: Copy public link wraps under the address ({a:?} {c:?})");
+    assert!(c.right() <= h.state().1.dialog.unwrap().right(), "and stays inside the window");
+    let h = harness(d, vec2(1280.0, 900.0), &Look::LIGHT);
+    let (a, c) = (h.state().1.extras.address.unwrap(), h.state().1.extras.copy_public.unwrap());
+    assert!(c.left() >= a.right() && c.top() < a.bottom(), "wide: beside the address ({a:?} {c:?})");
+}
