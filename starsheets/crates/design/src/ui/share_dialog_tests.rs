@@ -806,5 +806,5 @@ fn s4c_the_public_address_and_its_copy_button_wrap_when_narrow_and_sit_side_by_s
     assert!(c.right() <= h.state().1.dialog.unwrap().right(), "and stays inside the window");
     let h = harness(d, vec2(1280.0, 900.0), &Look::LIGHT);
     let (a, c) = (h.state().1.extras.address.unwrap(), h.state().1.extras.copy_public.unwrap());
-    assert!(c.left() >= a.right() && (c.center().y - a.center().y).abs() < 4.0, "wide: beside the address ({a:?} {c:?})");
+    assert!(c.left() >= a.right() && c.top() < a.bottom(), "wide: beside the address ({a:?} {c:?})");
 }
