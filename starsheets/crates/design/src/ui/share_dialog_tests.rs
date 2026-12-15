@@ -778,21 +778,64 @@ fn s4c_a_read_only_window_has_no_save_and_no_role_menu() {
 }
 
 #[test]
-fn s4c_a_narrow_window_folds_the_link_card_with_the_same_general_access_choices() {
+fn s4c_only_a_short_window_folds_the_link_card_never_a_narrow_one() {
     let mut wide = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
     assert!(wide.state().1.link_settings.is_none());
     let g = wide.state().1.general.unwrap().center();
     click(&mut wide, g);
     let full = words(&wide);
     assert!(full.len() >= 3, "{full:?}");
-    let mut n = harness(five(Role::Owner), vec2(540.0, 800.0), &Look::LIGHT);
-    assert!(n.state().1.link_settings.is_some(), "one Link settings row under 560 px wide");
-    assert!(n.state().1.general.is_none(), "General access is inside it");
-    let r = n.state().1.link_settings.unwrap().center();
-    click(&mut n, r);
-    let g = n.state().1.general.expect("opening it shows General access").center();
-    click(&mut n, g);
-    assert_eq!(words(&n), full, "the same choices");
+    for w in [540.0, 360.0] {
+        let n = harness(five(Role::Owner), vec2(w, 800.0), &Look::LIGHT);
+        assert!(n.state().1.link_settings.is_none() && n.state().1.link_card.is_some(), "{w} px wide but tall: no fold");
+        assert!(n.state().1.general.is_some(), "General access shows at {w}");
+    }
+    let mut s = harness(five(Role::Owner), vec2(900.0, 480.0), &Look::LIGHT);
+    assert!(s.state().1.link_settings.is_some(), "one Link settings row under 560 px high");
+    assert!(s.state().1.general.is_none(), "General access is inside it");
+    let r = s.state().1.link_settings.unwrap().center();
+    click(&mut s, r);
+    let g = s.state().1.general.expect("opening it shows General access").center();
+    click(&mut s, g);
+    assert_eq!(words(&s), full, "the same choices");
+}
+
+#[test]
+fn s4c_expires_hint_fits_its_box_and_each_label_sits_on_its_box_line() {
+    assert!(crate::ui::share_public::EXPIRES_HINT.chars().count() <= 8, "the hint must fit the 120 px box whole");
+    let mut d = with_extras(Role::Owner, Kind::Sheet, true);
+    d.public.as_mut().unwrap().now.on = true;
+    d.link_settings_open = true;
+    for (w, hgt) in [(1280.0, 900.0), (640.0, 900.0), (360.0, 900.0)] {
+        let h = harness(d.clone(), vec2(w, hgt), &Look::LIGHT);
+        let x = &h.state().1.extras;
+        let dlg = h.state().1.dialog.unwrap();
+        for (label, boxr, what) in [(x.expires_label, x.expires, "Expires"), (x.password_label, x.password, "Password")] {
+            let (l, b) = (label.unwrap_or_else(|| panic!("{what} label at {w}")), boxr.unwrap());
+            assert!((l.center().y - b.center().y).abs() < 2.0, "{what} label sits on its box's line at {w}: {l:?} {b:?}");
+            assert!(l.right() <= b.left() + 0.5, "{what} label is left of its box at {w}");
+            assert!(b.right() <= dlg.right(), "{what} box inside the window at {w}");
+        }
+    }
+}
+
+#[test]
+fn s4c_a_read_only_window_shows_general_access_as_plain_text_with_no_menu() {
+    for (w, hgt) in [(1280.0, 800.0), (900.0, 480.0)] {
+        let mut d = five(Role::Viewer);
+        d.link = Some(Role::Viewer);
+        d.link_start = Some(Role::Viewer);
+        d.link_settings_open = true;
+        let mut h = harness(d, vec2(w, hgt), &Look::LIGHT);
+        assert!(h.state().1.general.is_none(), "no General access menu for a viewer at {w}x{hgt}");
+        assert!(h.query_by_label("General access").is_none());
+        if let Some(r) = h.state().1.link_settings {
+            click(&mut h, r.center());
+            assert!(h.state().1.general.is_none() && h.state().1.general_options.is_empty());
+        }
+    }
+    let h = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
+    assert!(h.state().1.general.is_some(), "the owner still has the menu");
 }
 
 #[test]

@@ -53,10 +53,14 @@ pub struct ExtrasOut {
     pub copy_public: Option<Rect>,
     /// The public address box.
     pub address: Option<Rect>,
+    pub expires_label: Option<Rect>,
+    pub password_label: Option<Rect>,
 }
 
 /// Below this width the address and its Copy button stack.
 const WRAP_BELOW: f32 = 330.0;
+/// The hint in the empty Expires box (it must fit the box whole).
+pub const EXPIRES_HINT: &str = "Never (YYYY-MM-DD)";
 pub const PUBLIC_ON: &str = "On: anyone on the internet with the link can open it";
 pub const PUBLIC_OFF: &str = "Off: nobody outside this server can open it";
 
@@ -189,7 +193,7 @@ impl ShareDialog {
             ui.label(RichText::new("Expires").size(text::BODY).color(look.text));
             ui.scope(|ui| {
                 ui.set_width(120.0);
-                out.expires = Some(text_field(ui, look, "share_public_expires", &mut p.now.expires, "Never (YYYY-MM-DD)").rect);
+                out.expires = Some(text_field(ui, look, "share_public_expires", &mut p.now.expires, EXPIRES_HINT).rect);
             });
             ui.add_space(space::S);
             ui.label(RichText::new("Password").size(text::BODY).color(look.text));
