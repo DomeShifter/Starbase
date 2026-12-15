@@ -15,6 +15,8 @@
 
 mod activity;
 #[cfg(test)]
+mod access_sweep_tests;
+#[cfg(test)]
 mod activity_tests;
 mod audiotags;
 mod auth;

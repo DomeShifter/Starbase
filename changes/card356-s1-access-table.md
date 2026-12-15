@@ -1,0 +1,1 @@
+Tests only: an access table (every server route, the role it needs, whether a stranger must get the same answer for a real and a made-up id) with tests that fail when the router and the table disagree, and a sweep that checks people below a route's role are refused. No change to what the server does.
