@@ -670,6 +670,8 @@ mod counts_roles_tests;
 mod counts_tests;
 #[path = "decisions_s3_tests.rs"]
 mod decisions_s3_tests;
+#[path = "decisions_s4_tests.rs"]
+mod decisions_s4_tests;
 #[path = "dups_keep_tests.rs"]
 mod dups_keep_tests;
 #[path = "dups_page_tests.rs"]
@@ -710,8 +712,6 @@ mod lookalike_keepall_tests;
 mod lookalike_route_tests;
 #[path = "lookalike_sweep_tests.rs"]
 mod lookalike_sweep_tests;
-#[path = "decisions_s4_tests.rs"]
-mod decisions_s4_tests;
 #[path = "lookalike_v3_tests.rs"]
 mod lookalike_v3_tests;
 #[path = "months_tests.rs"]

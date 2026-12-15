@@ -83,7 +83,8 @@ async fn decisions_s4_a_mark_whose_line_fails_is_not_kept() {
     let g = group_with(&app, USER, &format!("{USER}/Ls"), "c.jpg").await;
     let pairs = g["pairs"].clone();
     svc.with_db(|ix| {
-        ix.conn().execute_batch("CREATE TEMP TRIGGER s4_no_lines BEFORE INSERT ON decision_line BEGIN SELECT RAISE(ABORT, 's4 test: line refused'); END;")
+        ix.conn()
+            .execute_batch("CREATE TEMP TRIGGER s4_no_lines BEFORE INSERT ON decision_line BEGIN SELECT RAISE(ABORT, 's4 test: line refused'); END;")
     })
     .unwrap();
     let before = apart(&app);
@@ -104,7 +105,10 @@ async fn decisions_s4_t15_stale_keepall_rows_do_not_count_against_the_cap() {
         .with_db(|ix| {
             let tx = ix.conn().unchecked_transaction()?;
             for i in 0..MAX_KEPT_ROWS {
-                tx.execute("INSERT INTO lookalike_dismissed(user, a, b) VALUES(?1, ?2, 'gone-id')", rusqlite::params![USER, format!("x:dead{i:012}")])?;
+                tx.execute(
+                    "INSERT INTO lookalike_dismissed(user, a, b) VALUES(?1, ?2, 'gone-id')",
+                    rusqlite::params![USER, format!("x:dead{i:012}")],
+                )?;
             }
             tx.commit()
         })

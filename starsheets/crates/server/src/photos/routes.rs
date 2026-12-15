@@ -462,8 +462,8 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     let h_off = q.get("hidden_offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
     let (ids, who) = (lib.ids.clone(), me_name.clone());
     // Card 341 (P2-4): a page costs the page. Light columns pick and order the groups; only the
-    // groups shown build full rows. Reading never writes: stale keep-all marks are swept after a
-    // scan (`dups_keep::sweep_gone`), not when someone looks.
+    // groups shown build full rows. Reading never writes: keep-all marks of groups no picture
+    // has now are kept (card 332 S4) and hide nothing.
     let Some(read) = off(move || {
         service(&a.store).map(|svc| {
             let share_only = svc.share_only();

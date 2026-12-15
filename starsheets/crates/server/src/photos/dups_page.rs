@@ -1,8 +1,8 @@
 //! Card 341 (P2-4): the Exact copies list reads only what the page needs. The old route loaded
 //! every index row (every column) on each page request; this reads four light columns of the
 //! rows whose hash is shared, groups and orders them from those, and builds the full rows only
-//! for the groups on the page. Nothing here writes: a stale keep-all mark is swept after a scan
-//! ([`super::dups_keep::sweep_gone`]), not when someone looks.
+//! for the groups on the page. Nothing here writes: a keep-all mark of a group no picture has
+//! now is kept (card 332 S4) and simply hides nothing.
 
 use std::collections::{HashMap, HashSet};
 
