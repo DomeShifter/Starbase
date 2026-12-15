@@ -261,3 +261,57 @@ fn meta_is_not_asked_again_while_its_answer_is_on_the_way() {
     }
     assert_eq!(v.sent.len(), 1);
 }
+
+/// Typing a letter or Enter or F2, and double-clicking a cell, must never open the cell editor
+/// here (GridCraft's `begin_edit` does not look at read-only), and nothing is asked of the server.
+#[test]
+fn typing_and_double_clicking_a_cell_open_no_editor_and_ask_for_nothing() {
+    let mut h = harness(opened(false));
+    h.run_steps(4);
+    let asked = h.state().sent.clone();
+    let editor_open = |h: &egui_kittest::Harness<'_, Viewer>| h.state().app().unwrap().editor.is_some();
+    // A letter into the selected cell.
+    h.input_mut().events.push(egui::Event::Text("x".into()));
+    h.run_steps(3);
+    assert!(!editor_open(&h), "a typed letter opens no editor");
+    // Enter and F2 start an edit in Sheets.
+    for key in [egui::Key::Enter, egui::Key::F2] {
+        h.key_press(key);
+        h.run_steps(3);
+        assert!(!editor_open(&h), "{key:?} opens no editor");
+    }
+    // A double-click on the grid.
+    let at = egui::pos2(300.0, 300.0);
+    let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    h.input_mut().events.extend([click(true), click(false), click(true), click(false)]);
+    h.run_steps(3);
+    assert!(!editor_open(&h), "a double-click opens no editor");
+    assert_eq!(value(h.state(), "B2"), Some(2400.0), "nothing changed");
+    assert_eq!(h.state().sent, asked, "no request was queued");
+    assert_eq!(h.state_mut().due(9.0), Vec::<Route>::new());
+}
+
+/// The viewer's per-frame logic is the list in `public.rs` below: the signed-in editor's others
+/// (spelling word lists, preference sync, pictures, files, live, account) never run here, because
+/// some of them write to the server or wipe local storage.
+#[test]
+fn the_public_viewer_never_calls_the_signed_in_logic() {
+    let source = include_str!("public.rs");
+    for (a, b) in [
+        ("spelling", "::logic("),
+        ("images", "::logic("),
+        ("prefs", "::"),
+        ("files", "::"),
+        ("account", "::"),
+        ("live", "::"),
+        ("share", "::"),
+        ("settings_sync", "::"),
+        ("unload_guard", "::"),
+    ] {
+        let needle = [a, b].concat();
+        let hits: Vec<&str> = source.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains(&needle)).collect();
+        assert!(hits.is_empty(), "public.rs must not use {needle}: {hits:?}");
+    }
+}
