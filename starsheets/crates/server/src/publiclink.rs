@@ -555,7 +555,9 @@ fn read_then(store: &Store, rel: &str, cap: bool, finish: impl FnOnce(Result<Vec
 /// Like `read_then`, for a reply that is the file's bytes as they are (a HEAD then reads nothing).
 fn read_bare(store: &Store, rel: &str, cap: bool, finish: impl FnOnce(Result<Vec<u8>, (u16, &'static str)>) -> Reply + Send + 'static) -> Served {
     match read_then(store, rel, cap, finish) {
-        Served::Read(Pending { rel, file, kind: Kind::Bytes { cap, finish, .. } }) => Served::Read(Pending { rel, file, kind: Kind::Bytes { cap, bare: true, finish } }),
+        Served::Read(Pending { rel, file, kind: Kind::Bytes { cap, finish, .. } }) => {
+            Served::Read(Pending { rel, file, kind: Kind::Bytes { cap, bare: true, finish } })
+        }
         other => other,
     }
 }
