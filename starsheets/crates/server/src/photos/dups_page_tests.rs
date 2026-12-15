@@ -197,8 +197,8 @@ fn a_page_costs_the_page_not_the_library() {
 }
 
 #[tokio::test]
-async fn reading_the_list_changes_nothing_and_the_scan_sweeps() {
-    use super::dups_keep::{keep_all, sweep_gone};
+async fn reading_the_list_changes_nothing_and_the_scan_keeps_every_mark() {
+    use super::dups_keep::keep_all;
     let root = tmp("dups-page-get");
     let s = crate::store::Store { root: root.clone(), keep: 3, spaces: true };
     crate::auth::add(&s, "ann", "Ann", "annpassword").unwrap();
@@ -235,13 +235,14 @@ async fn reading_the_list_changes_nothing_and_the_scan_sweeps() {
         assert_eq!(g.json["groups"][0]["photos"].as_array().unwrap().len(), 2, "{}", g.json);
     }
     assert_eq!(dump(), before, "a GET changed the index");
-    // The sweep (after a scan) is where the stale mark goes; a live group's marks stay.
+    // Card 332 S4: the scan's clean-up keeps every mark, the stale one too (a restore may bring its
+    // group back; hiding is decided against the groups there now).
     let live = svc.with_db(|ix| ix.in_folder("", true).unwrap()[0].hash.clone().unwrap());
     svc.with_db(|ix| keep_all(ix, "ann", tag(&live), &["id-1".to_string(), "id-2".to_string()], true)).unwrap();
-    assert_eq!(svc.with_db(sweep_gone).unwrap(), 2);
+    svc.clear_unused();
     let after = dump();
-    assert_eq!(after.0.len(), 2, "{after:?}");
-    assert!(after.0.iter().all(|m| m.1 == format!("x:{}", tag(&live))), "{after:?}");
+    assert_eq!(after.0.len(), 4, "{after:?}");
+    assert_eq!(after.0.iter().filter(|m| m.1 == format!("x:{}", tag(&live))).count(), 2, "{after:?}");
 }
 
 /// Two identical pictures, indexed, and a keep-all mark on their group.
@@ -292,16 +293,17 @@ async fn nothing_is_swept_while_a_picture_waits_to_be_read() {
     let (_app, svc, _hash, files) = marked_pair("dups-wait").await;
     svc.with_db(|ix| super::dups_keep::keep_all(ix, "ann", "ffffffffffffffff", &["x".to_string(), "y".to_string()], true)).unwrap();
     svc.with_db(|ix| ix.conn().execute("UPDATE photos SET state = 0, hash = NULL WHERE path = ?1", [files[0]])).unwrap();
-    assert_eq!(svc.with_db(super::dups_keep::sweep_gone).unwrap(), 0);
+    svc.clear_unused();
     assert_eq!(marks(&svc), 4);
 }
 
-/// The scan's own clean-up (not the list) removes a stale mark; removing the call fails this.
+/// Card 332 S4: a full scan keeps a mark of a group no file has now (restore = union: every
+/// choice comes back with its pictures).
 #[tokio::test]
-async fn a_full_scan_sweeps_a_mark_of_a_group_no_file_has() {
+async fn a_full_scan_keeps_a_mark_of_a_group_no_file_has() {
     let (_app, svc, _hash, _files) = marked_pair("dups-scan-sweep").await;
     svc.with_db(|ix| super::dups_keep::keep_all(ix, "ann", "ffffffffffffffff", &["x".to_string(), "y".to_string()], true)).unwrap();
     assert_eq!(marks(&svc), 4);
     svc.full_scan();
-    assert_eq!(marks(&svc), 2, "the stale mark stayed after a full scan");
+    assert_eq!(marks(&svc), 4, "a full scan deleted a Keep all mark");
 }

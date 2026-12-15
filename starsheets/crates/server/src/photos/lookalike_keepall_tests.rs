@@ -117,7 +117,8 @@ async fn keep_all_hides_until_a_new_copy_and_undo_shows_again() {
     let v = groups(&app, "kan", "kan/Ls").await;
     assert!(has(&v, "a.jpg"), "a group with a NEW file stayed hidden: {v}");
 
-    // The sweep drops marks of a key no picture has; the live group's marks stay.
+    // Card 332 S4 (spec-332-v2 §7, Slices row S4): the scan no longer sweeps marks; a mark of a
+    // key no picture has stays (a restore brings the pictures back) and hides nothing.
     let live = marks(&app, "kan");
     service(&app.store)
         .unwrap()
@@ -129,14 +130,17 @@ async fn keep_all_hides_until_a_new_copy_and_undo_shows_again() {
     let svc = service(&app.store).unwrap();
     super::testkit::settle(&svc);
     svc.full_scan();
-    assert_eq!(marks(&app, "kan"), live, "the sweep kept a gone key or dropped a live one");
+    assert_eq!(marks(&app, "kan"), live + 1, "a full scan deleted a Keep all mark");
+    service(&app.store).unwrap().with_db(|ix| super::dups_keep::write_kept(ix, "kan", KeptBy::Lookalike, "feedfacefeedface", &[], false).unwrap());
 
     // MAX_KEPT_ROWS counts Exact and Look-alikes rows together: past it, 409 and nothing written.
     let g0 = group_with(&app, "kan", "kan/Ls", "a.jpg").await;
     let k = send(&app, "POST", KEEPALL, Some("kan"), &[], &json!({"key": g0["key"], "on": false}).to_string()).await;
     assert_eq!(k.status, 200);
     let fill: Vec<String> = (0..MAX_KEPT_ROWS - 1).map(|i| format!("id{i}")).collect();
-    service(&app.store).unwrap().with_db(|ix| super::dups_keep::keep_all(ix, "kan", "fullfullfullfull", &fill, true).unwrap());
+    // Card 332 S4: the cap counts groups some picture has now, so the filler rows use a live key.
+    let live_key = g0["key"].as_str().unwrap().to_string();
+    service(&app.store).unwrap().with_db(|ix| super::dups_keep::keep_all(ix, "kan", &live_key, &fill, true).unwrap());
     let g0 = group_with(&app, "kan", "kan/Ls", "a.jpg").await;
     let k = send(&app, "POST", KEEPALL, Some("kan"), &[], &json!({"key": g0["key"], "stamp": g0["stamp"]}).to_string()).await;
     assert_eq!((k.status, k.json["error"].clone()), (409, json!(TOO_MANY)), "{}", k.json);
