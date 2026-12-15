@@ -504,11 +504,16 @@ impl ShareDialog {
         ui.add_space(space::XL - space::S);
         let mut copy = None;
         let copy_pill = |look: &Look| secondary_button(look, if copied { "Copied" } else { "Copy link (needs sign-in)" }).painted_icon(link_icon);
+        // What Save will do sits on its own line above the buttons, wrapped, never cut.
+        if !summary.is_empty() {
+            let warn = crate::ui::access::warn_colours(look).1;
+            ui.add(egui::Label::new(RichText::new(&summary).size(text::NOTE).color(warn)).wrap());
+            ui.add_space(space::S);
+        }
         if stacked {
             copy = Some(ui.add(copy_pill(look)));
             ui.add_space(space::S);
         }
-        let side = if stacked { 0.0 } else { COPY_W };
         let read_only = self.read_only();
         let (cancel, save) = ui
             .allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
@@ -516,13 +521,6 @@ impl ShareDialog {
                 // A read-only window has no Save at all: just Close.
                 let save = (!read_only).then(|| ui.add_enabled(can_save, primary_button(look, "Save")));
                 let cancel = ui.add_enabled(!self.busy, secondary_button(look, if read_only { "Close" } else { "Cancel" }));
-                let left = (ui.available_width() - side).max(0.0);
-                ui.allocate_ui_with_layout(vec2(left, size::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
-                    if !summary.is_empty() {
-                        let warn = crate::ui::access::warn_colours(look).1;
-                        ui.add(egui::Label::new(RichText::new(&summary).size(text::NOTE).color(warn)).truncate());
-                    }
-                });
                 if !stacked {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| copy = Some(ui.add(copy_pill(look))));
                 }

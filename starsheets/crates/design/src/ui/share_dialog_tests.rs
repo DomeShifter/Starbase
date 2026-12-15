@@ -826,7 +826,7 @@ fn s4c_only_a_short_window_folds_the_link_card_never_a_narrow_one() {
 }
 
 #[test]
-fn s4c_expires_hint_fits_its_box_and_each_label_sits_on_its_box_line() {
+fn s4c_expires_hint_fits_its_box_and_each_label_sits_above_its_box() {
     assert!(crate::ui::share_public::EXPIRES_HINT.chars().count() <= 8, "the hint must fit the 120 px box whole");
     let mut d = with_extras(Role::Owner, Kind::Sheet, true);
     d.public.as_mut().unwrap().now.on = true;
@@ -837,8 +837,8 @@ fn s4c_expires_hint_fits_its_box_and_each_label_sits_on_its_box_line() {
         let dlg = h.state().1.dialog.unwrap();
         for (label, boxr, what) in [(x.expires_label, x.expires, "Expires"), (x.password_label, x.password, "Password")] {
             let (l, b) = (label.unwrap_or_else(|| panic!("{what} label at {w}")), boxr.unwrap());
-            assert!((l.center().y - b.center().y).abs() < 2.0, "{what} label sits on its box's line at {w}: {l:?} {b:?}");
-            assert!(l.right() <= b.left() + 0.5, "{what} label is left of its box at {w}");
+            assert!(l.bottom() <= b.top(), "{what} label is above its box at {w}: {l:?} {b:?}");
+            assert!((l.left() - b.left()).abs() < 4.0, "{what} label is left-aligned with its box at {w}: {l:?} {b:?}");
             assert!(b.right() <= dlg.right(), "{what} box inside the window at {w}");
         }
         let (e, pl, pb) = (x.expires.unwrap(), x.password_label.unwrap(), x.password.unwrap());

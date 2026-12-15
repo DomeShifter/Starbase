@@ -64,18 +64,9 @@ pub const EXPIRES_HINT: &str = "Never";
 pub const PUBLIC_ON: &str = "On: anyone on the internet with the link can open it";
 pub const PUBLIC_OFF: &str = "Off: nobody outside this server can open it";
 
-/// A label and its box on one 28 px row, so the label sits on its box's line: (label cell, box area).
-fn pair(ui: &mut Ui, label_w: f32, box_w: f32) -> (Rect, Rect) {
-    let (row, _) = ui.allocate_exact_size(vec2(label_w + space::S + box_w, 28.0), egui::Sense::hover());
-    let l = Rect::from_min_size(row.min, vec2(label_w, 28.0));
-    let b = Rect::from_min_size(egui::pos2(row.min.x + label_w + space::S, row.min.y), vec2(box_w, 28.0));
-    (l, b)
-}
-
-/// A label drawn in `cell` (vertically centred) without moving the layout's cursor.
-fn label_at(ui: &mut Ui, look: &Look, cell: Rect, text_: &str) -> Rect {
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    child.label(RichText::new(text_).size(text::BODY).color(look.text)).rect
+/// A 28 px-high box area `w` wide at the cursor.
+fn box_area(ui: &mut Ui, w: f32) -> Rect {
+    ui.allocate_exact_size(vec2(w, 28.0), egui::Sense::hover()).0
 }
 
 impl PublicLink {
@@ -203,19 +194,34 @@ impl ShareDialog {
                 ui.horizontal(row);
             }
         }
-        // Each label stays on its box's line (vertically centred); only a whole label + box pair wraps.
-        ui.horizontal_wrapped(|ui| {
-            let (l, b) = pair(ui, 52.0, 120.0);
-            out.expires_label = Some(label_at(ui, look, l, "Expires"));
-            let id = ui.scope_id().with("share_public_expires");
-            out.expires = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.now.expires), id, text::BODY, EXPIRES_HINT).rect);
-            ui.add_space(space::S);
-            let (l, b) = pair(ui, 66.0, 150.0);
-            out.password_label = Some(label_at(ui, look, l, "Password"));
-            let hint = if p.start.has_password { "Set: type to change" } else { "None" };
-            let id = ui.scope_id().with("share_public_password");
-            out.password = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.password), id, text::BODY, hint).rect);
-        });
+        // Each label sits on its own line above its box, left-aligned with it; the two groups wrap as wholes.
+        let side_by_side = ui.available_width() >= 120.0 + 150.0 + space::L;
+        let mut groups = |ui: &mut Ui| {
+            ui.vertical(|ui| {
+                ui.set_width(120.0);
+                out.expires_label = Some(ui.label(RichText::new("Expires").size(text::BODY).color(look.text)).rect);
+                let b = box_area(ui, 120.0);
+                let id = ui.scope_id().with("share_public_expires");
+                out.expires = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.now.expires), id, text::BODY, EXPIRES_HINT).rect);
+                ui.label(RichText::new("Format: YYYY-MM-DD").size(text::NOTE).color(look.dim));
+            });
+            ui.vertical(|ui| {
+                ui.set_width(150.0);
+                out.password_label = Some(ui.label(RichText::new("Password").size(text::BODY).color(look.text)).rect);
+                let b = box_area(ui, 150.0);
+                let hint = if p.start.has_password { "Set: type to change" } else { "None" };
+                let id = ui.scope_id().with("share_public_password");
+                out.password = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.password), id, text::BODY, hint).rect);
+            });
+        };
+        if side_by_side {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = space::L;
+                groups(ui)
+            });
+        } else {
+            ui.vertical(|ui| groups(ui));
+        }
         if p.start.has_password {
             let r = super::tick_box(ui, look, &mut p.remove_password, "Remove password");
             out.remove_password = Some(r.rect);
