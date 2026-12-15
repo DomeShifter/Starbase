@@ -778,7 +778,9 @@ fn s4c_a_read_only_window_has_no_save_and_no_role_menu() {
 }
 
 fn scroll_down(h: &mut Harness<'static, (ShareDialog, ShareOut)>) {
-    let at = h.state().1.rows[0].1.center();
+    // A spot in the middle of the dialog is inside the scrolling list whatever is scrolled.
+    let d = h.state().1.dialog.unwrap();
+    let at = egui::pos2(d.center().x, d.top() + d.height() * 0.45);
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
