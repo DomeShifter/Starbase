@@ -475,6 +475,9 @@ pub fn progress_in(ix: &Index, model: &str, thumbs: &HashSet<String>) -> rusqlit
     Ok((done, thumbs.len() as u64, found, rechecked))
 }
 
+/// A face an older thumbnail key left behind: (id, embedding, person, hidden, stored `fk`).
+type Left = (i64, Vec<f32>, Option<i64>, i64, Option<String>);
+
 /// Keeps the faces found in thumbnail `thumb` (replacing any earlier ones of that model).
 pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::Result<()> {
     let c = conn(ix);
@@ -491,7 +494,7 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
         // (its edits changed, or its sidecar did not move with it) are the same people.
         let hash: Option<String> =
             c.query_row("SELECT hash FROM photos WHERE COALESCE(thumb, hash) = ?1 LIMIT 1", [thumb], |r| r.get(0)).optional()?.flatten();
-        let mut left: Vec<(i64, Vec<f32>, Option<i64>, i64, Option<String>)> = Vec::new();
+        let mut left: Vec<Left> = Vec::new();
         if had == 0
             && let Some(h) = &hash
         {
