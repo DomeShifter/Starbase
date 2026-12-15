@@ -79,7 +79,7 @@ fn the_header_is_the_shared_one_view_only_or_download_never_both() {
 #[test]
 fn the_document_is_in_viewing_mode_so_typing_changes_nothing_and_nothing_is_queued() {
     let mut h = open(true);
-    let before = h.state().app.run("view.state", json!({})).unwrap();
+    let before = h.state_mut().app.run("view.state", json!({})).unwrap();
     assert_eq!(before["viewing"], json!(true), "the document opens in Viewing mode");
     let _ = h.state_mut().app.run("text.insert", json!({ "text": "vandal" }));
     h.run_steps(4);
