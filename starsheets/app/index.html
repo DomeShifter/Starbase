@@ -101,6 +101,8 @@
     html.sb-dark #ss_signin .ss_primary { background: #7FD99A; color: #0B2A14; }
     html.sb-dark #ss_signin .ss_sso { background: #1B1E27; border-color: #8A8F9C; color: #7FD99A; }
     html.sb-dark #ss_signin .ss_sso:hover { background: #262A35; }
+    /* Card 355: a public link with View only on prints nothing (public.rs sets the class). */
+    @media print { html.sb-noprint body { display: none; } }
   </style>
   <link data-trunk rel="copy-file" href="../crates/design/roboto/Roboto-Regular.ttf" />
 </head>

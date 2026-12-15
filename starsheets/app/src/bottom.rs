@@ -116,14 +116,14 @@ fn make_room(k: usize, from: usize, to: usize, step: f32) -> f32 {
 /// tab overshoots slightly and pings into place, like icons on a phone's home screen).
 const SPRING: (f32, f32) = (420.0, 30.0);
 
-struct Tab {
-    index: usize,
-    name: String,
-    colour: Option<egui::Color32>,
-    hidden: bool,
+pub(crate) struct Tab {
+    pub(crate) index: usize,
+    pub(crate) name: String,
+    pub(crate) colour: Option<egui::Color32>,
+    pub(crate) hidden: bool,
 }
 
-fn tabs(app: &SheetApp) -> (Vec<Tab>, usize) {
+pub(crate) fn tabs(app: &SheetApp) -> (Vec<Tab>, usize) {
     let Some(d) = app.session.active() else { return (Vec::new(), 0) };
     let theme = &d.wb.theme;
     let list =
