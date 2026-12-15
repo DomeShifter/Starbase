@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// One decision: a random id, the line ids it replaces (`prev`), and the new value (`null` = removed).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,11 +67,11 @@ pub fn read(path: &Path) -> io::Result<Read> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Read::Missing),
         Err(e) => return Err(e),
     };
-    let text = String::from_utf8_lossy(&bytes);
-    let mut rows = text.split('\n').map(str::trim).filter(|r| !r.is_empty());
+    let mut rows = bytes.split(|b| *b == b'\n').map(<[u8]>::trim_ascii).filter(|r| !r.is_empty());
     let Some(first) = rows.next() else { return Ok(Read::Missing) };
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "decision file: first line is not a format header");
-    let f = serde_json::from_str::<serde_json::Value>(first).ok().and_then(|v| v.get("format")?.as_u64()).filter(|f| *f >= 1);
+    let f =
+        row_text(first).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("format")?.as_u64()).filter(|f| *f >= 1);
     match f {
         None => return Err(bad()),
         Some(f) if f > FORMAT => return Ok(Read::Newer(f)),
@@ -78,18 +79,50 @@ pub fn read(path: &Path) -> io::Result<Read> {
     }
     let (mut lines, mut skipped) = (Vec::new(), 0);
     for r in rows {
-        match serde_json::from_str::<Line>(r) {
-            Ok(l) => lines.push(l),
-            Err(_) => skipped += 1,
+        // Invalid UTF-8 is skipped like a torn line, never decoded with replacement characters.
+        match row_text(r).and_then(|t| serde_json::from_str::<Line>(&t).ok()) {
+            Some(l) => lines.push(l),
+            None => skipped += 1,
         }
     }
     Ok(Read::Lines { lines, skipped })
+}
+
+/// One row as text; `None` when it is not valid UTF-8.
+fn row_text(r: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    std::str::from_utf8(r).ok().map(std::borrow::Cow::Borrowed)
+}
+
+/// What the file looked like (size, modified time, inode): a cheap "did someone else change it" check.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stamp {
+    len: u64,
+    mtime: Option<SystemTime>,
+    ino: u64,
+}
+
+fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            #[cfg(unix)]
+            let ino = std::os::unix::fs::MetadataExt::ino(&m);
+            #[cfg(not(unix))]
+            let ino = 0;
+            Ok(Some(Stamp { len: m.len(), mtime: m.modified().ok(), ino }))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// An open file plus the ids it holds.
 pub struct Decisions {
     path: PathBuf,
     ids: HashSet<String>,
+    /// The file has its `{"format": N}` first line (a missing or blank-only file has not).
+    header: bool,
+    /// The file as it was when `ids` was built (or after this writer's own last append).
+    seen: Option<Stamp>,
 }
 
 pub enum Opened {
@@ -99,14 +132,38 @@ pub enum Opened {
 
 impl Decisions {
     pub fn open(path: &Path) -> io::Result<Opened> {
+        // Stamped before reading: a change made while reading shows as a change next time.
+        let seen = stamp(path)?;
         Ok(match read(path)? {
             Read::Newer(f) => Opened::Newer(f),
-            Read::Missing => Opened::Ready(Self { path: path.into(), ids: HashSet::new() }, Vec::new()),
+            Read::Missing => Opened::Ready(Self { path: path.into(), ids: HashSet::new(), header: false, seen }, Vec::new()),
             Read::Lines { lines, .. } => {
                 let ids = lines.iter().map(|l| l.id.clone()).collect();
-                Opened::Ready(Self { path: path.into(), ids }, lines)
+                Opened::Ready(Self { path: path.into(), ids, header: true, seen }, lines)
             }
         })
+    }
+
+    /// Whether the file changed (size, modified time or inode) since the id set was built or this
+    /// writer last appended: someone restored it or another writer appended. A writer checks
+    /// this before [`Self::append`] and re-reads ([`Self::reload_if_changed`]) when it did.
+    pub fn changed(&self) -> io::Result<bool> {
+        Ok(stamp(&self.path)? != self.seen)
+    }
+
+    /// Re-reads the file when [`Self::changed`]: `Some(lines)` then (the id set is rebuilt), `None`
+    /// when unchanged. A file now in a later format is an `Unsupported` error (write nothing).
+    pub fn reload_if_changed(&mut self) -> io::Result<Option<Vec<Line>>> {
+        if !self.changed()? {
+            return Ok(None);
+        }
+        match Self::open(&self.path)? {
+            Opened::Ready(d, lines) => {
+                *self = d;
+                Ok(Some(lines))
+            }
+            Opened::Newer(f) => Err(io::Error::new(io::ErrorKind::Unsupported, format!("decision file: format {f} is newer"))),
+        }
     }
 
     pub fn has(&self, id: &str) -> bool {
@@ -128,7 +185,8 @@ impl Decisions {
         }
         let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&self.path)?;
         let mut buf = String::new();
-        if f.metadata()?.len() == 0 {
+        // A missing, empty or blank-only file gets its header first (else the next read refuses it).
+        if !self.header {
             buf.push_str(&format!("{{\"format\":{FORMAT}}}"));
         }
         for l in &fresh {
@@ -137,7 +195,9 @@ impl Decisions {
         }
         f.write_all(buf.as_bytes())?;
         f.sync_all()?;
+        self.header = true;
         self.ids.extend(fresh.iter().map(|l| l.id.clone()));
+        self.seen = stamp(&self.path)?;
         Ok(fresh.len())
     }
 }
