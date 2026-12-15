@@ -7,7 +7,11 @@ use starbase_design::public_view::Gone;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use wordcraft_ui_egui::{HostChrome, Services};
+
+/// Copy commands still in the frame's output after the viewer's `logic` (the last frame run).
+static COPIES: AtomicUsize = AtomicUsize::new(0);
 
 fn docx() -> Vec<u8> {
     let mut app = WordApp::new(wordcraft_engine::Session::new(wordcraft_engine::blank_document(&Default::default())), Services::default());
@@ -33,7 +37,10 @@ fn open(download: bool) -> Harness<'static, PublicDocs> {
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
         |ui, d: &mut PublicDocs| {
             egui_extras::install_image_loaders(ui.ctx());
+            // The app asks the browser to copy something; the viewer's own frame decides if it leaves.
+            ui.ctx().copy_text("secret".into());
             d.logic(ui.ctx());
+            COPIES.store(ui.ctx().output(|o| o.commands.iter().filter(|c| matches!(c, egui::OutputCommand::CopyText(_))).count()), Ordering::SeqCst);
             d.ui(ui);
         },
         docs(),
@@ -95,17 +102,11 @@ fn the_document_is_in_viewing_mode_so_typing_changes_nothing_and_nothing_is_queu
 
 #[test]
 fn view_only_refuses_copy_and_download_allowed_lets_it_through() {
+    // Tests in one process share COPIES: run both cases in this one test, one after the other.
     for (download, kept) in [(false, 0), (true, 1)] {
         let mut h = open(download);
-        h.ctx.copy_text("secret".into());
-        h.run_steps(1);
-        // The frame's output after the viewer's own step: copy commands are dropped when View only is on.
-        h.ctx.copy_text("secret".into());
-        if !h.state().download_allowed() {
-            refuse_copy(&h.ctx);
-        }
-        let n = h.ctx.output(|o| o.commands.iter().filter(|c| matches!(c, egui::OutputCommand::CopyText(_))).count());
-        assert_eq!(n, kept, "download={download}");
+        h.run_steps(2);
+        assert_eq!(COPIES.load(Ordering::SeqCst), kept, "download={download}");
     }
 }
 
