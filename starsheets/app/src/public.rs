@@ -239,7 +239,7 @@ fn open(name: &str, bytes: &[u8]) -> Result<SheetApp, String> {
     }
     let mut session = Session::new();
     session.add_document(doc);
-    session.read_only = false;
+    session.read_only = true;
     let mut app = SheetApp::new(session, Services::default());
     // Sheets' own title row, menus and toolbar are never drawn here; the public bar replaces them.
     app.chrome = gridcraft_ui_egui::Chrome { title_bar: false, file_tab: false, ribbon: false, sheet_tabs: false, questions: false };
@@ -345,8 +345,11 @@ mod web {
         init.set_headers(&headers);
         let w = web_sys::window().ok_or("no window")?;
         let req = web_sys::Request::new_with_str_and_init(address, &init).map_err(js)?;
-        let resp: web_sys::Response =
-            wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req)).await.map_err(|_| "the server can't be reached".to_string())?.dyn_into().map_err(js)?;
+        let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req))
+            .await
+            .map_err(|_| "the server can't be reached".to_string())?
+            .dyn_into()
+            .map_err(js)?;
         let buf = wasm_bindgen_futures::JsFuture::from(resp.array_buffer().map_err(js)?).await.map_err(js)?;
         Ok((resp.status(), js_sys::Uint8Array::new(&buf).to_vec()))
     }

@@ -24,61 +24,58 @@ pub fn start() {
     crate::fonts::install();
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
     launch(Box::new(move |cc| {
-            let inbox: Inbox = Inbox::default();
-            let mut session = Session::new();
-            // In host mode the host sends the workbook to edit; no sample meanwhile.
-            let q = query();
-            if let Some(name) = q.split(['?', '&']).find_map(|kv| kv.strip_prefix("sample=")) {
-                let _ = session.execute("file.new", serde_json::json!({"sample": name}));
-            } else if q.contains("sample") {
-                let _ = session.execute("file.new", serde_json::json!({"sample": "sales"}));
-            }
-            let services = services(inbox.clone(), cc.egui_ctx.clone());
-            let mut app = SheetApp::new(session, services);
-            // Light theme only for now: the Sheets palette is light (dark mode comes later).
-            app.ui.system_theme = false;
-            // StarSheets draws its own title row, menus and toolbar (crate::shell).
-            // Its alerts and questions too (crate::messages, as house dialogs).
-            app.chrome = gridcraft_ui_egui::Chrome { title_bar: false, file_tab: false, ribbon: false, sheet_tabs: false, questions: false };
-            // Follow the browser's language, except a CJK one. CJK coverage comes from
-            // optional craft-fonts input, not a guaranteed web font set, so a CJK browser
-            // cannot be assumed to render localized labels without tofu. Users can still
-            // choose a language explicitly.
-            let browser = gridcraft_ui_egui::i18n::Language::system();
-            if !matches!(
-                browser,
-                gridcraft_ui_egui::i18n::Language::Zh | gridcraft_ui_egui::i18n::Language::Ja | gridcraft_ui_egui::i18n::Language::Ko
-            ) {
-                app.ui.language = browser;
-            }
-            // Preferences from an earlier visit (#1562), as the desktop app reads `ui.json`
-            // and `prefs.json`; a saved language replaces the browser's.
-            let (stored_ui, stored_prefs) = (stored(crate::prefs::UI_KEY), stored(crate::prefs::PREFS_KEY));
-            crate::prefs::restore(&mut app, stored_ui.as_deref(), stored_prefs.as_deref());
-            // Sheets behaviour, applied after stored preferences so they can't turn it back:
-            // no gliding selection outline, Google's cell keys (Enter edits, Backspace only clears).
-            app.ui.animations = false;
-            app.ui.sheets_keys = true;
-            app.ui.paste_pictures_in_cell = true;
-            app.ui.menu_look = Some(crate::shell::MENU_LOOK);
-            crate::settings::Prefs::load().apply(&mut app);
-            gridcraft_ui_egui::spelling::set(crate::spelling::known);
-            let prefs = crate::prefs::PrefsSync::new(stored_ui, stored_prefs);
-            SheetApp::setup_context_for_language(&cc.egui_ctx, false, app.ui.language);
-            crate::theme::install(&cc.egui_ctx);
-            // Start in the loading screen's look (dark when it was dark), so the first frame does not
-            // flash light before the Drive or Photos decides (card 256).
-            if starbase_design::scheme::page_starts_dark() {
-                crate::theme::sync_dark(&cc.egui_ctx, true);
-            }
-            egui_extras::install_image_loaders(&cc.egui_ctx);
-            install_wake(&cc.egui_ctx);
-            starbase_clipboard::watch_focus();
-            starbase_clipboard::install_copy_bridge();
-            starbase_clipboard::install_html_paste();
-            // `?test`: window.starsheets for agents and scripts (testhook.rs, TESTING.md).
-            let test = crate::testhook::TestHook::install(&cc.egui_ctx);
-            Ok(Box::new(WebShell { test, ..WebShell::new(app, inbox, prefs) }))
+        let inbox: Inbox = Inbox::default();
+        let mut session = Session::new();
+        // In host mode the host sends the workbook to edit; no sample meanwhile.
+        let q = query();
+        if let Some(name) = q.split(['?', '&']).find_map(|kv| kv.strip_prefix("sample=")) {
+            let _ = session.execute("file.new", serde_json::json!({"sample": name}));
+        } else if q.contains("sample") {
+            let _ = session.execute("file.new", serde_json::json!({"sample": "sales"}));
+        }
+        let services = services(inbox.clone(), cc.egui_ctx.clone());
+        let mut app = SheetApp::new(session, services);
+        // Light theme only for now: the Sheets palette is light (dark mode comes later).
+        app.ui.system_theme = false;
+        // StarSheets draws its own title row, menus and toolbar (crate::shell).
+        // Its alerts and questions too (crate::messages, as house dialogs).
+        app.chrome = gridcraft_ui_egui::Chrome { title_bar: false, file_tab: false, ribbon: false, sheet_tabs: false, questions: false };
+        // Follow the browser's language, except a CJK one. CJK coverage comes from
+        // optional craft-fonts input, not a guaranteed web font set, so a CJK browser
+        // cannot be assumed to render localized labels without tofu. Users can still
+        // choose a language explicitly.
+        let browser = gridcraft_ui_egui::i18n::Language::system();
+        if !matches!(browser, gridcraft_ui_egui::i18n::Language::Zh | gridcraft_ui_egui::i18n::Language::Ja | gridcraft_ui_egui::i18n::Language::Ko) {
+            app.ui.language = browser;
+        }
+        // Preferences from an earlier visit (#1562), as the desktop app reads `ui.json`
+        // and `prefs.json`; a saved language replaces the browser's.
+        let (stored_ui, stored_prefs) = (stored(crate::prefs::UI_KEY), stored(crate::prefs::PREFS_KEY));
+        crate::prefs::restore(&mut app, stored_ui.as_deref(), stored_prefs.as_deref());
+        // Sheets behaviour, applied after stored preferences so they can't turn it back:
+        // no gliding selection outline, Google's cell keys (Enter edits, Backspace only clears).
+        app.ui.animations = false;
+        app.ui.sheets_keys = true;
+        app.ui.paste_pictures_in_cell = true;
+        app.ui.menu_look = Some(crate::shell::MENU_LOOK);
+        crate::settings::Prefs::load().apply(&mut app);
+        gridcraft_ui_egui::spelling::set(crate::spelling::known);
+        let prefs = crate::prefs::PrefsSync::new(stored_ui, stored_prefs);
+        SheetApp::setup_context_for_language(&cc.egui_ctx, false, app.ui.language);
+        crate::theme::install(&cc.egui_ctx);
+        // Start in the loading screen's look (dark when it was dark), so the first frame does not
+        // flash light before the Drive or Photos decides (card 256).
+        if starbase_design::scheme::page_starts_dark() {
+            crate::theme::sync_dark(&cc.egui_ctx, true);
+        }
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+        install_wake(&cc.egui_ctx);
+        starbase_clipboard::watch_focus();
+        starbase_clipboard::install_copy_bridge();
+        starbase_clipboard::install_html_paste();
+        // `?test`: window.starsheets for agents and scripts (testhook.rs, TESTING.md).
+        let test = crate::testhook::TestHook::install(&cc.egui_ctx);
+        Ok(Box::new(WebShell { test, ..WebShell::new(app, inbox, prefs) }))
     }));
 }
 
@@ -110,13 +107,7 @@ pub(crate) fn launch(make: eframe::AppCreator<'static>) {
         {
             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
         }
-        let result = eframe::WebRunner::new()
-            .start(
-                canvas,
-                options,
-                make,
-            )
-            .await;
+        let result = eframe::WebRunner::new().start(canvas, options, make).await;
         if let Some(el) = document.get_element_by_id(LOADING_ID) {
             match result {
                 // After the first frame is on screen, so the bare page never shows between the two (card 256).
