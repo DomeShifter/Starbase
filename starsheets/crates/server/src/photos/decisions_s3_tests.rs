@@ -345,7 +345,8 @@ async fn decisions_s3_an_edited_picture_keeps_its_decision_through_an_alias() {
 const TABLES: [&str; 8] = ["faces", "face_not", "face_confirmed", "person_names", "people", "merges", "lookalike_dismissed", "settings"];
 
 /// Reviewed writers that write no line themselves: (file, function, why).
-const ALLOWED: [(&str, &str, &str); 11] = [
+const ALLOWED: [(&str, &str, &str); 12] = [
+    ("faces.rs", "new_person", "makes an empty person; its callers note its faces and names"),
     ("faces.rs", "add_new", "the face finder's new faces: nothing decided"),
     ("faces.rs", "apply_chunk", "regroup's automatic auto = 1 writes: not decisions"),
     ("faces.rs", "name_in", "inner of name and the merges, which note the whole change"),

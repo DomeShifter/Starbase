@@ -736,14 +736,44 @@ pub fn name(ix: &Index, who: Who, user: &str, name: &str) -> rusqlite::Result<i6
     })
 }
 
+/// Every person id ever used: in `people`, in `person_sid` (whose sid lines are permanent) and in
+/// every merge record (the people an Undo can put back, the person it kept or made, the faces'
+/// people before).
+const TOP_ID: &str =
+    "SELECT MAX(COALESCE((SELECT MAX(id) FROM people), 0), COALESCE((SELECT MAX(person) FROM person_sid), 0), COALESCE((SELECT MAX(v) FROM (
+        SELECT person AS v FROM merges
+        UNION ALL SELECT json_extract(kept, '$.made') FROM merges WHERE json_valid(kept)
+        UNION ALL SELECT json_extract(j.value, '$[0]') FROM merges, json_each(merges.kept, '$.people') j WHERE json_valid(merges.kept)
+        UNION ALL SELECT json_extract(j.value, '$[0]') FROM merges, json_each(merges.kept, '$.names') j WHERE json_valid(merges.kept)
+        UNION ALL SELECT json_extract(j.value, '$[1]') FROM merges, json_each(merges.kept, '$.faces') j WHERE json_valid(merges.kept))), 0))";
+
+/// Makes a new, unnamed person. Its id is above every id ever used ([`TOP_ID`]): `people.id`
+/// has no AUTOINCREMENT, so `MAX(id) + 1` would give a merged-away or deleted person's id (and
+/// its sid, and its Undo record) to someone else. Every path that makes a person uses this.
+pub(super) fn new_person(c: &Connection) -> rusqlite::Result<i64> {
+    let top: i64 = c.query_row(TOP_ID, [], |r| r.get(0))?;
+    c.execute("INSERT INTO people(id, name, created) VALUES(?1, '', ?2)", params![top + 1, now()])?;
+    Ok(top + 1)
+}
+
+/// Whether a person Undo would put back has its id taken by someone else now (an older build
+/// reused it): putting it back would join two different people.
+fn id_taken(c: &Connection, k: &Kept) -> rusqlite::Result<bool> {
+    for (pid, _, _) in &k.people {
+        if c.query_row("SELECT 1 FROM people WHERE id = ?1", [pid], |_| Ok(())).optional()?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// [`name`] without its lines (a merge notes the whole change at its end).
 fn name_in(c: &Connection, who: Who, user: &str, name: &str) -> rusqlite::Result<i64> {
     let p = match who {
         Who::Person(p) => p,
         Who::Group(_) | Who::Loose(_) => {
             let ids = ids_of(c, who)?;
-            c.execute("INSERT INTO people(name, created) VALUES('', ?1)", [now()])?;
-            let p = c.last_insert_rowid();
+            let p = new_person(c)?;
             for id in ids {
                 c.execute("UPDATE faces SET person = ?1, auto = 0, grp = NULL, suggest = NULL WHERE id = ?2", params![p, id])?;
             }
@@ -992,6 +1022,11 @@ pub fn undo(ix: &Index, user: &str, id: i64) -> rusqlite::Result<Undo> {
     }
     let k: Kept = serde_json::from_str(&kept).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))?;
     atomic(ix, "undo", || {
+        // Refused plainly, before any change, rather than restored under a new id: the record's
+        // faces, names and "not this person" rows all name the old id.
+        if id_taken(c, &k)? {
+            return Ok(Undo::Changed);
+        }
         let mut back = 0;
         for (fid, person, auto, grp, suggest, hidden) in &k.faces {
             back += c.execute(

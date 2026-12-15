@@ -315,9 +315,7 @@ pub(super) fn remove_and_move(
                 // Nothing moved and no such person: no new, empty person either.
                 None if gone.is_empty() => None,
                 None => {
-                    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-                    c.execute("INSERT INTO people(name, created) VALUES('', ?1)", [at])?;
-                    let p = c.last_insert_rowid();
+                    let p = faces::new_person(c)?;
                     c.execute("INSERT OR REPLACE INTO person_names(person, user, name) VALUES(?1, ?2, ?3)", params![p, user, n])?;
                     Some(p)
                 }
