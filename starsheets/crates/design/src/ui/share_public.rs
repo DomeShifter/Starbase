@@ -56,7 +56,7 @@ pub struct ExtrasOut {
 }
 
 /// Below this width the address and its Copy button stack.
-const WRAP_BELOW: f32 = 380.0;
+const WRAP_BELOW: f32 = 330.0;
 pub const PUBLIC_ON: &str = "On: anyone on the internet with the link can open it";
 pub const PUBLIC_OFF: &str = "Off: nobody outside this server can open it";
 
