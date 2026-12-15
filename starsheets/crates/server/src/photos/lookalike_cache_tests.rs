@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 const LOOKS: &str = "/api/photos/lookalikes";
 
 /// Ben has A and B (a re-save of A), Cy has C and D (a re-save of C), each in their own space.
-async fn two(what: &str) -> (Shared, HashMap<String, String>) {
+pub(super) async fn two(what: &str) -> (Shared, HashMap<String, String>) {
     let f = [("ada/Z/z.jpg", (40, 30)), ("ben/T/a.jpg", (80, 60)), ("ben/T/b.jpg", (72, 54)), ("cy/Q/c.jpg", (64, 48)), ("cy/Q/d.jpg", (56, 42))];
     // Ada owns the server (and sees every account): the two people are not her.
     let (app, th) = app_with(what, &["ada", "ben", "cy"], &f).await;
@@ -81,7 +81,7 @@ async fn the_wait_covers_pairs_with_pictures_the_person_cannot_see() {
 }
 
 /// Every picture name in the answer's groups (and, with `hidden`, its "Not duplicates" groups).
-fn names(j: &Value, hidden: bool) -> Vec<String> {
+pub(super) fn names(j: &Value, hidden: bool) -> Vec<String> {
     let lists: &[&str] = if hidden { &["groups", "hidden"] } else { &["groups"] };
     let mut v: Vec<String> = lists
         .iter()
