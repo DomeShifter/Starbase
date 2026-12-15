@@ -561,3 +561,21 @@ fn vc341_timing_100k() {
     ms.sort_by(|a, b| a.total_cmp(b));
     println!("VC341 put(+1 of 100k): median {:.3} ms, q1 {:.3}, q3 {:.3}", ms[6], ms[3], ms[9]);
 }
+
+#[test]
+fn an_answer_from_before_a_count_change_is_never_given_out_nor_extended_for_anyone() {
+    let key = format!("vc341-bump-{:?}", std::thread::current().id());
+    // Any count change after the answer was worked out (a share removed, an account changed).
+    let mut done = false;
+    for _ in 0..50 {
+        let g = crate::listcache::vis_start();
+        super::vis_cache::put(key.clone(), g, None, memo_of(5));
+        let Some(old) = super::vis_cache::get(&key) else { continue };
+        crate::listcache::changed();
+        super::vis_cache::put(key.clone(), g, Some(old), vec![("late".into(), seen(1))]);
+        assert!(super::vis_cache::get(&key).is_none(), "an answer kept under an older count is never used again");
+        done = true;
+        break;
+    }
+    assert!(done);
+}
