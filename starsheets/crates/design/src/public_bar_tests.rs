@@ -3,22 +3,25 @@
 use super::*;
 use egui_kittest::kittest::Queryable;
 
-type Run = (bool, bool); // (download allowed, download clicked)
+type Run = (bool, bool, bool); // (download allowed, download clicked, ready)
 
 fn bar(download: bool) -> egui_kittest::Harness<'static, Run> {
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 200.0)).build_ui_state(
         |ui, st: &mut Run| {
+            if !st.2 {
+                return;
+            }
             let out = show(ui, &Bar { app: "docs", name: "Budget 2027.docx", download: st.0 });
             st.1 |= out.download;
         },
-        (download, false),
+        (download, false, false),
     );
     egui_extras::install_image_loaders(&h.ctx);
     crate::fonts::install_shared_faces(&h.ctx);
-    // The apps install fonts and loaders before their first frame; a blank frame makes them take
-    // effect, so no test depends on what another test left behind (the default fonts have no "⚠"
-    // glyph, which egui paints for an image that is not loaded yet).
-    h.ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+    // The harness already drew frames while it was built, before the loaders and fonts existed. The
+    // apps install both before their first frame, so the bar draws nothing until `ready` (egui would
+    // paint its "⚠" failed-image mark, a glyph the default fonts lack).
+    h.state_mut().2 = true;
     h.run();
     h
 }
