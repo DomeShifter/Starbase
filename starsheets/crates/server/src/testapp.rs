@@ -61,8 +61,8 @@ impl TestApp {
         std::fs::create_dir_all(&dir).unwrap();
         let store = store::Store { root: dir.clone(), keep: 3, spaces: self.auth };
         std::fs::create_dir_all(store.meta()).unwrap();
-        if !self.background {
-            crate::photos::no_watcher_for(&store.root);
+        if self.background {
+            crate::photos::watcher_for(&store.root);
         }
         Arc::new(App {
             store,

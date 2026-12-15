@@ -651,6 +651,8 @@ fn inotify_sees_a_new_picture() {
 
 // ---------------------------------------------------------------- through the router
 
+#[path = "watch_default_tests.rs"]
+mod watch_default_tests;
 #[path = "albums_speed_tests.rs"]
 mod albums_speed_tests;
 #[path = "key_index_tests.rs"]
