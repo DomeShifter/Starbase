@@ -69,6 +69,7 @@ impl PublicDocs {
         PublicDocs { app, inbox, view: PublicView::new(), token: token.to_string(), pending: Vec::new(), asked: Vec::new(), started: false, opening: false, cleared: false }
     }
 
+    #[cfg(test)]
     pub fn state(&self) -> State {
         self.view.state()
     }
@@ -162,6 +163,7 @@ impl PublicDocs {
         }
     }
 
+    #[cfg(test)]
     pub fn gone(&self) -> Option<Gone> {
         match self.view.state() {
             State::Gone(g) => Some(g),
