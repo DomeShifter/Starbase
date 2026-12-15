@@ -309,17 +309,7 @@ fn the_list_keeps_the_newest_fifty() {
 async fn notices_survive_a_restart() {
     let c = cast().await;
     c.share_all().await;
-    let again: Shared = Arc::new(App {
-        store: crate::store::Store { root: c.app.store.root.clone(), keep: 3, spaces: true },
-        base: c.app.base.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let again: Shared = Arc::new(App::for_test(crate::store::Store { root: c.app.store.root.clone(), keep: 3, spaces: true }).base(c.app.base.clone()).build());
     let bob = login(&again, &c.ip, "bob").await;
     assert_eq!(keys(&notices(&again, &c.ip, &bob).await), vec![("file".to_string(), c.file.clone())]);
     let eve = login(&again, &c.ip, "eve").await;

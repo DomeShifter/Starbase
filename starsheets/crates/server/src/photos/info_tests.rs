@@ -143,17 +143,7 @@ async fn info_is_read_by_viewers_and_saved_by_editors() {
     std::fs::create_dir_all(s.full("ann/Trip")).unwrap();
     std::fs::write(s.full("ann/Trip/a.jpg"), with_exif(&jpeg(&halves(40, 30)), &rich_exif())).unwrap();
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     let a = &ids["ann/Trip/a.jpg"];
     let url = format!("/api/photos/info/{a}");
     let g = get(&app, &url, Some("ann"), &[]).await;

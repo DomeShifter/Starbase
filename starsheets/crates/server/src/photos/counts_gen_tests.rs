@@ -47,17 +47,7 @@ pub(super) async fn library() -> (Shared, Arc<Photos>) {
     s.synced_index().unwrap();
     let id = s.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Shared").unwrap().0.clone();
     sharing::update(&s, sharing::Item::Folder(&id), "ann/Shared", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root,
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Own", Some("ann"), &[], "").await.status, 200);
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Shared", Some("ann"), &[], "").await.status, 200);
     let svc = service(&app.store).unwrap();
