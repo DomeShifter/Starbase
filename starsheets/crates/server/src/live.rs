@@ -1771,17 +1771,7 @@ pub(crate) mod tests {
         std::fs::write(dir.join(file_name), "a,b\n1,2\n").unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
         let id = store.synced_index().unwrap().keys().next().unwrap().clone();
-        let app = Arc::new(App {
-            store,
-            base: dir.clone(),
-            lock: &crate::store::LOCK,
-            location: String::new(),
-            auth,
-            site: None,
-            rooms: Rooms::default(),
-            imports: Default::default(),
-            oidc: None,
-        });
+        let app = Arc::new(App::for_test(store).base(dir.clone()).location(String::new()).auth(auth).build());
         (app, id, dir)
     }
 
@@ -2425,17 +2415,7 @@ pub(crate) mod tests {
         std::fs::write(dir.join("t.xlsx"), bytes).unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
         let file = store.synced_index().unwrap().keys().next().unwrap().clone();
-        let app = Arc::new(App {
-            store,
-            base: dir.clone(),
-            lock: &crate::store::LOCK,
-            location: String::new(),
-            auth: false,
-            site: None,
-            rooms: Rooms::default(),
-            imports: Default::default(),
-            oidc: None,
-        });
+        let app = Arc::new(App::for_test(store).base(dir.clone()).location(String::new()).auth(false).build());
         let opened = |dir: &std::path::Path| {
             let bytes = std::fs::read(dir.join("t.xlsx")).unwrap();
             gridcraft_engine::io::open_bytes("t.xlsx", &bytes).unwrap().0.active_sheet()
@@ -2470,19 +2450,7 @@ pub(crate) mod tests {
         let index = store().synced_index().unwrap();
         let find = |name: &str| index.iter().find(|(_, p)| p.ends_with(name)).map(|(id, _)| id.clone()).unwrap();
         let (file, source) = (find("t.xlsx"), find("src.csv"));
-        let server = || {
-            Arc::new(App {
-                store: store(),
-                base: dir.clone(),
-                lock: &crate::store::LOCK,
-                location: String::new(),
-                auth: false,
-                site: None,
-                rooms: Rooms::default(),
-                imports: Default::default(),
-                oidc: None,
-            })
-        };
+        let server = || Arc::new(App::for_test(store()).base(dir.clone()).location(String::new()).auth(false).build());
         let at = |t: &Tab, cell: &str| t.session.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
         let app = server();
         // Allowed for this pair of files (H2): without it the import stays needsAccess.

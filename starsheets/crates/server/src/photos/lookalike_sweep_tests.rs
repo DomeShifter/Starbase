@@ -24,17 +24,7 @@ async fn library(name: &str) -> (Shared, HashMap<String, String>) {
         std::fs::create_dir_all(s.full(&p).parent().unwrap()).unwrap();
         std::fs::write(s.full(&p), jpeg(&halves(w, h))).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     let folder = format!("{USER}/Ls");
     assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={folder}"), Some(USER), &[], "").await.status, 200);
     let t = indexed(&app, USER, &folder, 6).await;

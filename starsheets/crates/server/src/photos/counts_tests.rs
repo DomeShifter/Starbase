@@ -36,17 +36,7 @@ async fn app_with_pictures_with(what: &str, watch: bool) -> (Shared, PathBuf) {
     put("ann/Trip/p2.cr2", b"raw");
     put("ann/Other/o1.jpg", &jpeg(&halves(70, 20)));
     s.synced_index().unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     for f in ["ann/Trip", "ann/Other"] {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={f}"), Some("ann"), &[], "").await.status, 200);
     }

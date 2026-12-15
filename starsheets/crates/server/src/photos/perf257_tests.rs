@@ -38,17 +38,7 @@ async fn one_size(n: usize) -> bool {
     std::fs::create_dir_all(s.full("ada/Pics/x.jpg").parent().unwrap()).unwrap();
     std::fs::write(s.full("ada/Pics/x.jpg"), jpeg(&halves(60, 40))).unwrap();
     s.synced_index().unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ada/Pics", Some("ada"), &[], "").await.status, 200);
     let ph = service(&app.store).unwrap();
     let t = Instant::now();

@@ -197,17 +197,7 @@ mod tests {
         let (s, ids) = people();
         let token = auth::new_session(&s, "ann").unwrap();
         let root = s.root.clone();
-        let app: Shared = std::sync::Arc::new(crate::App {
-            store: s,
-            base: root.clone(),
-            lock: &crate::store::LOCK,
-            location: "here".into(),
-            auth: true,
-            site: None,
-            rooms: crate::live::Rooms::default(),
-            imports: Default::default(),
-            oidc: None,
-        });
+        let app: Shared = std::sync::Arc::new(crate::App::for_test(s).base(root.clone()).build());
         let ask = |method: &str, uri: &str, cookie: bool| {
             let mut b = axum::http::Request::builder().method(method).uri(uri).header(header::HOST, "192.168.1.5:8080");
             if cookie {
