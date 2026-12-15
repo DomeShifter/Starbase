@@ -351,7 +351,8 @@ mod tests {
         let code = |role, path: &str, version: &str, png: &[u8]| super::take(&store, role, "d1", path, version, png, false).err().map(|b| b.code);
         assert_eq!(code(Role::Edit, "a.xlsx", &v, &pic), Some(400), "not a document");
         assert_eq!(code(Role::View, "Letter.docx", &v, &pic), Some(403), "viewer");
-        assert_eq!(code(Role::None, "Letter.docx", &v, &pic), Some(403), "no access");
+        assert_eq!(code(Role::None, "Letter.docx", &v, &pic), Some(404), "no access: like a made-up file (card 356 S2)");
+        assert_eq!(code(Role::View, "a.xlsx", &v, &pic), Some(403), "a viewer is refused before the type check (card 356 S2)");
         assert_eq!(code(Role::Edit, "Letter.docx", "1-2", &pic), Some(409), "older version");
         assert_eq!(code(Role::Edit, "Letter.docx", &v, b"GIF89a, not a png at all, honestly"), Some(400), "not a png");
         assert_eq!(code(Role::Edit, "Letter.docx", &v, &png(super::MAX_UPLOAD_W + 1, 10)), Some(400), "too wide");
