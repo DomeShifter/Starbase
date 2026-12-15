@@ -158,13 +158,23 @@ pub fn dismiss(ix: &Index, user: &str, pairs: &[(String, String)], on: bool) -> 
 }
 
 /// Forgets "Not duplicates" marks of thumbnail keys no picture uses any more (with the
-/// unused-thumbnail sweep).
+/// unused-thumbnail sweep). Fails closed: while any picture waits to be read or any picture's
+/// look-alike sketch is missing or old (an index rebuild or a new sketch version remakes them in
+/// the background), a mark's thumbnail missing from the sketches proves nothing, so nothing goes;
+/// a later scan's sweep does it once the library is complete (card 319 follow-up, 332 A4).
 pub fn sweep(ix: &Index) -> rusqlite::Result<()> {
-    ix.conn().execute_batch(
-        // "Keep all" rows (`x:` Exact copies, `r:` Look-alikes: group key, file id) aren't
-        // thumbnail pairs; their own sweep drops them (`dups_keep::sweep_by`).
-        "DELETE FROM lookalike_dismissed WHERE a NOT LIKE 'x:%' AND a NOT LIKE 'r:%' AND (a NOT IN (SELECT thumb FROM lookalike_hash) OR b NOT IN (SELECT thumb FROM lookalike_hash));",
-    )
+    ix.conn()
+        .execute(
+            // "Keep all" rows (`x:` Exact copies, `r:` Look-alikes: group key, file id) aren't
+            // thumbnail pairs; their own sweep drops them (`dups_keep::sweep_gone`).
+            "DELETE FROM lookalike_dismissed WHERE a NOT LIKE 'x:%' AND a NOT LIKE 'r:%'
+             AND NOT EXISTS (SELECT 1 FROM photos WHERE state = 0)
+             AND NOT EXISTS (SELECT 1 FROM photos p LEFT JOIN lookalike_hash h ON h.thumb = p.thumb
+                             WHERE p.thumb IS NOT NULL AND p.media LIKE 'image/%' AND (h.thumb IS NULL OR h.version < ?1))
+             AND (a NOT IN (SELECT thumb FROM lookalike_hash) OR b NOT IN (SELECT thumb FROM lookalike_hash))",
+            [lookalike::HASH_VERSION],
+        )
+        .map(|_| ())
 }
 
 /// What the best-copy rule looks at (spec §5).
@@ -524,10 +534,9 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     let got: Option<Result<Got, rusqlite::Error>> = off(move || {
         let svc = service(&a.store)?;
         let rows = super::routes::library_rows(&svc);
-        // Card 319 S5c: "Keep all" marks of groups whose key no picture has any more are swept.
-        let have: HashSet<&str> = rows.iter().filter_map(|r| r.hash.as_deref()).map(tag).collect();
+        // A page load deletes nothing: "Keep all" marks of groups no picture has any more go in the
+        // scan's sweep (`dups_keep::sweep_gone`), only once every picture is read (card 332 A3).
         let read = svc.with_db(|ix| {
-            let _ = super::dups_keep::sweep_by(ix, &user, super::dups_keep::KeptBy::Lookalike, &have);
             let kept = super::dups_keep::kept_by(ix, &user, super::dups_keep::KeptBy::Lookalike)?;
             Ok::<_, rusqlite::Error>((confirmed(ix)?, dismissed(ix, &user)?, checked(ix)?, super::tags::on(ix), bc::load_marks(ix)?, kept))
         });
