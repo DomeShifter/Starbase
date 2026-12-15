@@ -96,6 +96,9 @@ mod prefetch;
 #[cfg(target_arch = "wasm32")]
 mod prefs;
 mod protectpanel;
+// Card 355 S3f: a public link opens a read-only viewer (its rules are tested natively).
+#[cfg(any(target_arch = "wasm32", test))]
+mod public;
 mod refs;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote;

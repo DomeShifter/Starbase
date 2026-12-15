@@ -31,6 +31,13 @@ pub fn start() {
             log::error!("missing <canvas id=\"{CANVAS_ID}\">");
             return;
         };
+        // Card 355 S3e: a public link (`?view=public#pl=<token>`) is the read-only viewer and nothing
+        // else: this check comes first, so none of the editor's set-up below (unload guard, preview
+        // on leaving, settings sync, host bridge, server link) ever runs for a visitor.
+        if let Some(token) = crate::public_web::token() {
+            crate::public_web::start(canvas, token).await;
+            return;
+        }
         // Opened from the Starbase home screen (`?file=` / `?new=`): the server keeps the file
         // (server.rs). Otherwise a page framing the app (`?host=parent`, `data-host="page"`) may
         // keep it (host.rs); the presenter popup is neither.
@@ -352,7 +359,7 @@ fn guard_unload(dirty: Rc<Cell<bool>>) -> Result<(), String> {
 }
 
 /// Trigger a browser download of `bytes` named after the last component of `path`.
-fn download(path: &str, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn download(path: &str, bytes: &[u8]) -> Result<(), String> {
     let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "presentation".into());
     let window = web_sys::window().ok_or("no window")?;
