@@ -671,7 +671,7 @@ pub fn serve(store: &Store, token: &str, what: &str, grant: &str) -> Reply {
 pub fn serve_for(store: &Store, token: &str, what: &str, grant: &str, visit: Visit) -> Reply {
     match serve_plan(store, token, what, grant, visit) {
         Served::Done(r) => r,
-        Served::Read(p) => p.run(store),
+        Served::Read(p) => p.run(store, false),
     }
 }
 
