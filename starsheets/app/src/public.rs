@@ -63,6 +63,8 @@ pub struct Viewer {
     /// unless the visitor clicked Download.
     pub sent: Vec<String>,
     started: bool,
+    /// `meta` was asked and has not answered yet: not asked again meanwhile.
+    meta_pending: bool,
     content_asked: bool,
     /// The tab came back to the front since the last check.
     visible_again: bool,
@@ -78,6 +80,7 @@ impl Viewer {
             tabs: crate::bottom::Bottom::read_only(),
             sent: Vec::new(),
             started: false,
+            meta_pending: false,
             content_asked: false,
             visible_again: false,
             download_due: false,
@@ -138,8 +141,10 @@ impl Viewer {
     pub fn due(&mut self, now: f64) -> Vec<Route> {
         let mut out = Vec::new();
         let first = !self.started;
-        if first || self.view.recheck_due(now, std::mem::take(&mut self.visible_again)) {
+        let again = self.view.recheck_due(now, std::mem::take(&mut self.visible_again));
+        if first || (again && !self.meta_pending) {
             self.started = true;
+            self.meta_pending = true;
             out.push(Route::Meta);
         }
         if self.view.meta().is_some() && !self.content_asked && self.view.state() == State::Loading {
@@ -155,6 +160,7 @@ impl Viewer {
 
     /// The answer to `meta`.
     pub fn meta_reply(&mut self, status: u16, body: &str, now: f64) {
+        self.meta_pending = false;
         self.view.meta_reply(status, body, now);
         // A link to another kind of file is not ours to draw.
         if self.view.meta().is_some_and(|m| m.app != "sheets") && self.view.state() == State::Loading {

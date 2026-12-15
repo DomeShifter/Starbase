@@ -251,3 +251,13 @@ fn a_file_too_big_to_show_says_so_and_a_broken_reply_is_a_message() {
     assert!(h.query_by_label("This file is too big to show here").is_some());
     assert!(h.query_by_label("Download").is_some(), "Download stays when the link allows it");
 }
+
+#[test]
+fn meta_is_not_asked_again_while_its_answer_is_on_the_way() {
+    let mut v = Viewer::new(TOKEN.to_string());
+    assert_eq!(v.due(0.0), vec![Route::Meta]);
+    for t in 1..50 {
+        assert!(v.due(f64::from(t)).is_empty(), "frame {t}");
+    }
+    assert_eq!(v.sent.len(), 1);
+}
