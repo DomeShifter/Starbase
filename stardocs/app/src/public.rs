@@ -137,6 +137,9 @@ impl PublicDocs {
     /// One frame of the app's own work, then (once the document is in) Viewing mode: typing and
     /// formatting refused, tracked changes and comments shown with their authors.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        if !self.download_allowed() {
+            refuse_copy_input(ctx);
+        }
         self.app.logic(ctx);
         if self.opening && self.inbox.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
             self.opening = false;
@@ -146,12 +149,11 @@ impl PublicDocs {
             let list = self.app.session.run("review.comments", &serde_json::json!({})).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
             self.has_comments = list.iter().any(|c| c.get("parent").is_none_or(serde_json::Value::is_null));
             self.app.session.view.comments_pane = self.has_comments;
+            // The approved mockup: no menus and no ruler.
+            self.app.session.view.ruler = false;
         }
         // Nothing a visitor does is ever a change to keep.
         self.app.session.dirty = false;
-        if !self.download_allowed() {
-            refuse_copy(ctx);
-        }
     }
 
     /// The page: the public header, then the document or the message. `true` for the frame the
@@ -173,6 +175,11 @@ impl PublicDocs {
                     self.shell.public_comments(&mut self.app, ui);
                 }
                 self.app.ui(ui);
+                if !download {
+                    // The page copies in its own drawing (Ctrl+C, Copy in its menu), after `logic`:
+                    // whatever it asked the browser to copy is dropped here, the frame's last step.
+                    refuse_copy(ui.ctx());
+                }
                 clicked
             }
             State::Gone(why) => {
@@ -205,6 +212,26 @@ impl PublicDocs {
 /// View only: whatever the app asked the browser to copy is dropped before it leaves the frame.
 pub fn refuse_copy(ctx: &egui::Context) {
     ctx.output_mut(|o| o.commands.retain(|c| !matches!(c, egui::OutputCommand::CopyText(_))));
+}
+
+/// View only, before the app sees the frame's input: the browser's Copy and Cut never reach the
+/// page, nor WordCraft's own Print keys (Ctrl+P and its other shortcuts open its Print page).
+pub fn refuse_copy_input(ctx: &egui::Context) {
+    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Copy | egui::Event::Cut) && !is_print_key(e)));
+}
+
+/// WordCraft's Print shortcuts: Ctrl+P, Ctrl+Shift+F12, Ctrl+F2, Ctrl+Alt+I.
+fn is_print_key(e: &egui::Event) -> bool {
+    use egui::Key;
+    let egui::Event::Key { key, modifiers: m, .. } = e else { return false };
+    m.command
+        && match key {
+            Key::P => !m.alt && !m.shift,
+            Key::F12 => m.shift && !m.alt,
+            Key::F2 => !m.alt && !m.shift,
+            Key::I => m.alt && !m.shift,
+            _ => false,
+        }
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -85,6 +85,12 @@ fn public_mode_shows_the_document_and_only_the_public_header() {
 }
 
 #[test]
+fn the_document_shows_no_ruler() {
+    let h = open(true);
+    assert!(!h.state().app.session.view.ruler, "the approved mockup has no ruler");
+}
+
+#[test]
 fn the_header_is_the_shared_one_view_only_or_download_never_both() {
     let h = open(false);
     assert!(h.query_by_label("View only").is_some());
@@ -160,6 +166,17 @@ fn view_only_refuses_a_real_copy_and_download_allowed_lets_it_through() {
             assert!(by_event.is_empty() && by_key.is_empty(), "View only: nothing copied ({by_event:?} {by_key:?})");
             assert!(h.state().app.session.selected_text().contains("Spring season plan"), "the selection itself stays: only the copy is refused");
         }
+    }
+}
+
+#[test]
+fn view_only_ctrl_p_does_not_open_the_print_page() {
+    for download in [false, true] {
+        let mut h = open(download);
+        click_page(&mut h);
+        press(&mut h, Modifiers::COMMAND, Key::P);
+        h.run_steps(3);
+        assert_eq!(h.state().app.ui.backstage, download, "WordCraft's File > Print page opens only when download is allowed");
     }
 }
 
