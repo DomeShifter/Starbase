@@ -39,8 +39,11 @@ impl Meta {
     /// only when it is the JSON `true` (a missing or odd value means View only, the safe side).
     /// Unknown keys are ignored. Anything else is an error.
     pub fn parse(body: &str) -> Result<Meta, String> {
-        let _ = (body, Value::Null);
-        Err("not built yet".to_string())
+        let v: Value = serde_json::from_str(body).map_err(|_| "The link's answer was not understood".to_string())?;
+        let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
+        let name = text("name").ok_or_else(|| "The link's answer has no name".to_string())?;
+        let app = text("app").ok_or_else(|| "The link's answer has no app".to_string())?;
+        Ok(Meta { name, app, download: v.get("download").and_then(Value::as_bool) == Some(true) })
     }
 }
 
@@ -124,15 +127,68 @@ impl<D> PublicView<D> {
     }
 
     /// The answer to `GET /api/public/T/meta` (HTTP `status`, body text), at time `now` in seconds.
-    pub fn meta_reply(&mut self, _status: u16, _body: &str, _now: f64) {}
+    pub fn meta_reply(&mut self, status: u16, body: &str, now: f64) {
+        self.last_check = Some(now);
+        match status {
+            200 => match Meta::parse(body) {
+                Ok(m) => self.meta = Some(m),
+                Err(_) => self.unclear(),
+            },
+            _ => self.content_status(status),
+        }
+    }
 
-    /// The answer to `GET /api/public/T/content`.
-    pub fn content_reply(&mut self, _status: u16, _doc: Option<D>) {}
+    /// The answer to `GET /api/public/T/content`: `doc` is the opened document when `status` is 200.
+    pub fn content_reply(&mut self, status: u16, doc: Option<D>) {
+        match (status, doc) {
+            (200, Some(d)) => {
+                if !matches!(self.state, State::Gone(_)) {
+                    self.doc = Some(d);
+                    self.state = State::Shown;
+                }
+            }
+            (200, None) => self.unclear(),
+            (s, _) => self.content_status(s),
+        }
+    }
 
     /// True when `meta` should be asked again: [`RECHECK_SECS`] since the last answer, or the tab
     /// just became visible. Never once the link is gone (the visitor reopens it).
-    pub fn recheck_due(&self, _now: f64, _became_visible: bool) -> bool {
-        false
+    pub fn recheck_due(&self, now: f64, became_visible: bool) -> bool {
+        if matches!(self.state, State::Gone(_)) {
+            return false;
+        }
+        match self.last_check {
+            None => true,
+            Some(t) => became_visible || now - t >= RECHECK_SECS,
+        }
+    }
+
+    /// A failed or odd answer: a viewer that has not shown anything yet gives up; one that is
+    /// already showing keeps the document (a network blip must not blank a page).
+    fn unclear(&mut self) {
+        if self.state == State::Loading {
+            self.state = State::Gone(Gone::Broken);
+        }
+    }
+
+    /// A status from either route: the three "gone" ones drop the document at once.
+    fn content_status(&mut self, status: u16) {
+        match status {
+            404 => self.go(Gone::Off),
+            410 => self.go(Gone::Expired),
+            401 => self.go(Gone::Password),
+            413 => {
+                self.doc = None;
+                self.state = State::TooBig;
+            }
+            _ => self.unclear(),
+        }
+    }
+
+    fn go(&mut self, why: Gone) {
+        self.doc = None;
+        self.state = State::Gone(why);
     }
 }
 
