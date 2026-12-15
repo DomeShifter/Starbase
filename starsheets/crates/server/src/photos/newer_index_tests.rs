@@ -99,17 +99,7 @@ fn photos_reports_a_newer_index_and_drive_keeps_working() {
     let path = cache.join("index.sqlite");
     newer_file(&path);
     let before = std::fs::read(&path).unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: d.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
         let g = get(&app, "/api/photos/status", Some("boss"), &[]).await;

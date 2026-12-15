@@ -132,6 +132,32 @@ fn saved_direct(direct: &HashMap<(String, String), (String, i64)>, a: Option<&st
     a == b || direct.get(&sorted(a, b)).is_some_and(|(r, c)| bc::tickable(r, *c))
 }
 
+/// Every ordered pair of pictures (by position in `thumbs`) with a thumbnail of one and a thumbnail
+/// of the other marked "Not duplicates" in `gone`: found by walking the marks once, not by trying
+/// every thumbnail pair of every candidate pair (card 341).
+pub(super) fn apart_units(thumbs: &[&[String]], gone: &HashSet<(String, String)>) -> HashSet<(usize, usize)> {
+    let mut of: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (u, ts) in thumbs.iter().enumerate() {
+        for t in ts.iter() {
+            of.entry(t.as_str()).or_default().push(u);
+        }
+    }
+    let mut out = HashSet::new();
+    for (a, b) in gone {
+        if a > b {
+            continue; // marks are stored sorted; the old per-pair check only ever looked up sorted keys
+        }
+        let (Some(ua), Some(ub)) = (of.get(a.as_str()), of.get(b.as_str())) else { continue };
+        for &x in ua {
+            for &y in ub {
+                out.insert((x, y));
+                out.insert((y, x));
+            }
+        }
+    }
+    out
+}
+
 fn sorted(a: &str, b: &str) -> (String, String) {
     if a <= b { (a.to_string(), b.to_string()) } else { (b.to_string(), a.to_string()) }
 }
@@ -191,7 +217,11 @@ pub fn stars(ranks: &[Version], edges: &[(usize, usize)]) -> Vec<(usize, Vec<usi
     }
     let mut left: Vec<bool> = adj.iter().map(|s| !s.is_empty()).collect();
     let mut out = Vec::new();
-    while let Some(start) = (0..ranks.len()).find(|&i| left[i] && adj[i].iter().any(|&j| left[j])) {
+    // `left` only ever goes from true to false, so a picture passed over once (no one left to
+    // pair with) never qualifies later: each search resumes where the last one stopped, not at 0.
+    let mut from = 0;
+    while let Some(start) = (from..ranks.len()).find(|&i| left[i] && adj[i].iter().any(|&j| left[j])) {
+        from = start;
         // The connected part (within what is left).
         let (mut part, mut stack, mut seen) = (Vec::new(), vec![start], HashSet::from([start]));
         while let Some(i) = stack.pop() {
@@ -604,7 +634,8 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     // Two pictures never link here when the person marked any of their thumbnail pairs "Not
     // duplicates" (that choice always wins: data review r878 round 1), nor when they are a RAW
     // and its own JPEG (one stack, never look-alikes: neither is a lesser copy to bin).
-    let marked_apart = |ua: usize, ub: usize| units[ua].thumbs.iter().any(|x| units[ub].thumbs.iter().any(|y| gone.contains(&sorted(x, y))));
+    let apart = apart_units(&units.iter().map(|u| u.thumbs.as_slice()).collect::<Vec<_>>(), &gone);
+    let marked_apart = |ua: usize, ub: usize| apart.contains(&(ua, ub));
     let mut adj: HashMap<usize, Vec<(usize, lv::Pair)>> = HashMap::new();
     for (ta, tb, reason, crop, same) in &pairs {
         let (Some(&ua), Some(&ub)) = (by_thumb.get(ta), by_thumb.get(tb)) else { continue };

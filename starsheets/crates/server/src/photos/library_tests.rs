@@ -59,6 +59,7 @@ fn gone(app: &Shared, svc: &Photos, path: &str) {
 #[tokio::test]
 async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     let root = tmp("library-since");
+    super::watcher_for(&root);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("boss", "Boss"), ("ada", "Ada"), ("bob", "Bob")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();
@@ -68,17 +69,7 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
         std::fs::write(s.full(p), jpeg(&halves(w, 20))).unwrap();
     }
     s.synced_index().unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ada/Pics", Some("ada"), &[], "").await.status, 200);
     let t = Instant::now();
     let first = loop {

@@ -340,6 +340,27 @@ fn unread(c: Check, v: &Version) -> bool {
     }
 }
 
+/// The best copy when none is given (card 341, C0-7): the first copy in key order that no other
+/// copy beats; when every copy is beaten (a circle), the most pairwise wins, then the lowest key.
+/// The pairwise wins are counted once per copy (they were recounted at every step of the fold,
+/// O(n^3)); the answer is the same.
+fn pick_best(vs: &[Version], by_key: &[usize]) -> usize {
+    let n = vs.len();
+    let beats = |i: usize, j: usize| compare(&vs[i], &vs[j]).winner == Win::A;
+    if let Some(i) = by_key.iter().copied().find(|&i| (0..n).all(|j| j == i || !beats(j, i))) {
+        return i;
+    }
+    let wins: Vec<usize> = (0..n).map(|i| (0..n).filter(|&j| j != i && beats(i, j)).count()).collect();
+    by_key
+        .iter()
+        .copied()
+        .fold(None, |acc: Option<usize>, i| match acc {
+            Some(a) if wins[a] >= wins[i] => Some(a),
+            _ => Some(i),
+        })
+        .unwrap_or(0)
+}
+
 /// How version `i` stands against version `best` (any index, not only the group's best copy):
 /// the per-check cells and the deciding check. `rank` uses it with the group's best; card 319
 /// S11 (G1) uses it with the column's own v3 version best, so a lesser copy of version 2 shows
@@ -392,21 +413,7 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
     }
     let mut by_key: Vec<usize> = (0..n).collect();
     by_key.sort_by(|&x, &y| vs[x].key.cmp(&vs[y].key).then(x.cmp(&y)));
-    let beats = |i: usize, j: usize| compare(&vs[i], &vs[j]).winner == Win::A;
-    let best = centre.filter(|&c| c < n).unwrap_or_else(|| {
-        by_key.iter().copied().find(|&i| (0..n).all(|j| j == i || !beats(j, i))).unwrap_or_else(|| {
-            // A circle: the most pairwise wins, then the lowest key (first in key order).
-            let wins = |i: usize| (0..n).filter(|&j| j != i && beats(i, j)).count();
-            by_key
-                .iter()
-                .copied()
-                .fold(None, |acc: Option<usize>, i| match acc {
-                    Some(a) if wins(a) >= wins(i) => Some(a),
-                    _ => Some(i),
-                })
-                .unwrap_or(0)
-        })
-    });
+    let best = centre.filter(|&c| c < n).unwrap_or_else(|| pick_best(vs, &by_key));
     let reading = vs.iter().any(|v| ALL.iter().any(|&c| unread(c, v)));
     let per: Vec<Verdict> = (0..n).map(|i| verdict_against(vs, i, best)).collect();
     // Order: best, then the closest losers (latest deciding check; ties and close calls first).

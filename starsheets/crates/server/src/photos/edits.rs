@@ -64,6 +64,20 @@ impl Look {
     }
 }
 
+/// Card 356 S2: before a change looks at its body or If-Match, who may change this picture. No
+/// access answers like a made-up file (404); someone who may only look is told so (403).
+pub(super) async fn may_change(app: &Shared, me: Option<&auth::User>, id: &str) -> Result<(), Response<Body>> {
+    let (me2, id2) = (me.cloned(), id.to_string());
+    let role = blocking(app, move |a| sharing::Access::new(&a.store, a.auth, me2.as_ref()).file_role(&id2)).await.unwrap_or(sharing::Role::None);
+    if role == sharing::Role::None {
+        return Err(error(404, "no such file"));
+    }
+    if role < sharing::Role::Edit {
+        return Err(error(403, "You can only view that picture."));
+    }
+    Ok(())
+}
+
 pub(super) fn look(a: &App, me: Option<&auth::User>, id: &str) -> Result<Look, Response<Body>> {
     let acc = sharing::Access::new(&a.store, a.auth, me);
     let role = acc.file_role(id);
@@ -209,6 +223,11 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, he
         "DELETE" => "DELETE",
         _ => return error(405, "use GET, PUT or DELETE"),
     };
+    if m != "GET"
+        && let Err(r) = may_change(app, me.as_ref(), &id).await
+    {
+        return r;
+    }
     let new: Option<Edits> = if m == "PUT" {
         if body.len() > MAX_BODY {
             return error(413, "The edits are too big (16 KB at most).");

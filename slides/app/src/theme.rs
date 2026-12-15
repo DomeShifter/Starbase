@@ -12,7 +12,7 @@ use serde_json::json;
 use starbase_design::current::slides as d;
 
 /// A design-crate colour (`0xRRGGBB`) as an egui colour (all look values live in crates/design).
-const fn rgb(hex: u32) -> Color32 {
+pub(crate) const fn rgb(hex: u32) -> Color32 {
     let [r, g, b] = starbase_design::parts(hex);
     Color32::from_rgb(r, g, b)
 }

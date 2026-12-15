@@ -71,6 +71,8 @@ mod log;
 mod members;
 mod mounts;
 mod newfile;
+#[cfg(test)]
+mod noapp_literal_tests;
 mod notes;
 mod oidc;
 mod photos;
@@ -79,6 +81,8 @@ mod playable;
 mod preview;
 mod publicdeck;
 mod publiclink;
+#[cfg(test)]
+mod role_first_tests;
 mod sharenotices;
 mod sharing;
 mod spaces;
@@ -2533,15 +2537,16 @@ async fn add_sheets(app: &Shared, me: Option<auth::User>, file: String, q: &Hash
     })
     .await
     .unwrap_or_default();
-    // A .csv (or other one-sheet type) can't hold another tab.
-    if !matches!(path.rsplit_once('.').map(|(_, e)| e.to_lowercase()).as_deref(), Some("xlsx" | "xlsm" | "ods")) && role > sharing::Role::None {
-        return error(400, "That file can only hold one sheet (it's a .csv or similar). Pick an .xlsx spreadsheet, or copy to a new spreadsheet.");
+    // Card 356 S2: the role first (no access answers like a made-up file), then the file type.
+    if role == sharing::Role::None {
+        return error(404, "no such file");
     }
     if role < sharing::Role::Edit {
-        return error(
-            403,
-            if role == sharing::Role::None { "You don't have access to that spreadsheet." } else { "You can only view that spreadsheet." },
-        );
+        return error(403, "You can only view that spreadsheet.");
+    }
+    // A .csv (or other one-sheet type) can't hold another tab.
+    if !matches!(path.rsplit_once('.').map(|(_, e)| e.to_lowercase()).as_deref(), Some("xlsx" | "xlsm" | "ods")) {
+        return error(400, "That file can only hold one sheet (it's a .csv or similar). Pick an .xlsx spreadsheet, or copy to a new spreadsheet.");
     }
     let name = q.get("name").cloned().unwrap_or_else(|| "sheet.xlsx".into());
     let by = me.map(|u| u.username).unwrap_or_default();
@@ -2770,7 +2775,7 @@ async fn put_thumb(app: &Shared, me: Option<auth::User>, file: String, q: &HashM
         let role = sharing::file_role(&a.store, a.auth, me.as_ref(), &file);
         let path = sharing::Access::path_for(&a.store, a.auth, me.as_ref(), &file);
         match path {
-            None if role == sharing::Role::None => Err(Bad::new(403, "You don't have access to that.")),
+            // Card 356 S2: no access answers like a made-up file.
             None => Err(Bad::new(404, "no such file")),
             Some(path) => thumbs::take(&a.store, role, &file, &path, &version, &body, dark),
         }
@@ -3311,6 +3316,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     // A public link (publiclink.rs): no account needed.
     if p.first().map(String::as_str) == Some("public") && p.len() >= 2 {
         let token = p[1].clone();
+        let mut held: Option<publiclink::Place> = None;
         let reply = if method == Method::POST && p.len() == 2 {
             // The password page's form: a small body, no account.
             let b = match read_body(body, &headers, 4096, SMALL_WAIT).await {
@@ -3340,6 +3346,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         } else if method == Method::GET || method == Method::HEAD {
             let what = p.get(2..).map(|r| r.join("/")).unwrap_or_default();
             let cookies = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(";");
+            let what2 = what.clone();
             let viewer = headers.get("x-starbase-viewer").is_some_and(|v| v.as_bytes() == b"1");
             // The checks run under the store lock; the file's bytes are read after it is dropped
             // (card 355 S3a2), so an anonymous download never holds up anyone's files.
@@ -3351,8 +3358,29 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             match planned {
                 Some(publiclink::Served::Done(r)) => Some(r),
                 Some(publiclink::Served::Read(read)) => {
-                    let app2 = app.clone();
-                    crate::lockstat::spawn_blocking(move || read.run(&app2.store)).await.ok()
+                    // Card 355 S3a4: only so many anonymous reads at once, in all and per address.
+                    // A HEAD reads nothing, so it needs no place.
+                    let head = method == Method::HEAD;
+                    let who = ask.ip.map_or_else(|| "?".to_string(), guard::ip_prefix);
+                    let place = if head { None } else { publiclink::Reads::of(&app.store).enter(&who) };
+                    if !head && place.is_none() {
+                        Some(publiclink::busy(&what2))
+                    } else {
+                        let app2 = app.clone();
+                        // The place moves INTO the blocking read: if the client goes away while it runs,
+                        // the read still finishes and only then frees the place.
+                        let r = crate::lockstat::spawn_blocking(move || {
+                            let place = place;
+                            let r = read.run(&app2.store, head);
+                            (r, place)
+                        })
+                        .await
+                        .ok();
+                        r.map(|(r, p)| {
+                            held = p;
+                            r
+                        })
+                    }
                 }
                 None => None,
             }
@@ -3387,10 +3415,23 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 if let Some(st) = &r.stream {
                     b = b.header(header::CONTENT_LENGTH, st.len);
                 }
+                if r.code == 503 {
+                    b = b.header(header::RETRY_AFTER, "5");
+                }
                 let content = match r.stream {
                     _ if method == Method::HEAD => Body::empty(),
                     Some(st) => st.into_body(),
-                    None => Body::from(r.body),
+                    None => {
+                        if held.is_some() {
+                            b = b.header(header::CONTENT_LENGTH, r.body.len());
+                        }
+                        Body::from(r.body)
+                    }
+                };
+                // The place in the read queue is kept until the body has been sent (or dropped).
+                let content = match held {
+                    Some(place) => publiclink::holding(content, place),
+                    None => content,
                 };
                 b.body(content).unwrap()
             }

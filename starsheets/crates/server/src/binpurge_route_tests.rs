@@ -13,17 +13,7 @@ fn setup() -> (std::path::PathBuf, Shared, String, String) {
     auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
     let ann = auth::new_session(&s, "ann").unwrap();
     let bob = auth::new_session(&s, "bob").unwrap();
-    let app: Shared = Arc::new(App {
-        store: s,
-        base: dir.clone(),
-        lock: &store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(App::for_test(s).build());
     (dir, app, ann, bob)
 }
 

@@ -118,6 +118,11 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, he
     if m != "GET" && m != "PUT" {
         return error(405, "use GET or PUT");
     }
+    if m == "PUT"
+        && let Err(r) = super::edits::may_change(app, me.as_ref(), &id).await
+    {
+        return r;
+    }
     let new: Option<Info> = if m == "PUT" {
         if body.len() > MAX_BODY {
             return error(413, "The details are too big (16 KB at most).");

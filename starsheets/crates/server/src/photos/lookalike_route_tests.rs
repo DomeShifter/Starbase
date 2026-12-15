@@ -112,17 +112,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(get(&app, "/api/photos/lookalikes?folder=ann/Trip", None, &[]).await.status, 401);
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Trip", Some("ann"), &[], "").await.status, 200);
     // Wait until the three pictures have thumbnail keys, then confirm a ~ b and a ~ c by hand
@@ -262,17 +252,7 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     for u in ["boss", "ann"] {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await.status, 200);
     }
@@ -335,17 +315,7 @@ async fn lookalike_owner_is_only_sent_for_files_the_viewer_may_see() {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     for u in ["boss", "ann", "cy"] {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await.status, 200);
     }
@@ -437,17 +407,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
     let trip = s.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Trip").unwrap().0;
     let edit = Share { people: vec![("bob".into(), Role::Edit)], link: Role::None, ..Default::default() };
     crate::sharing::set(&s, Item::Folder(&trip), &edit).unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     for u in ["boss", "ann", "bob"] {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await.status, 200);
     }
@@ -515,17 +475,7 @@ async fn rated_after_the_stamp_is_never_binned() {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=mo/Burst", Some("mo"), &[], "").await.status, 200);
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
@@ -588,17 +538,7 @@ async fn moment_apart_is_never_ticked_or_binned() {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=mo/Burst", Some("mo"), &[], "").await.status, 200);
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
@@ -696,17 +636,7 @@ async fn moment_hidden_behind_saved_pair_stays() {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Burst", Some("ann"), &[], "").await.status, 200);
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
@@ -782,17 +712,7 @@ async fn stale_version_pair_is_not_final() {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Burst", Some("ann"), &[], "").await.status, 200);
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
@@ -875,17 +795,7 @@ async fn changed_copies_are_never_ticked_or_binned() {
         std::fs::create_dir_all(s.full(&p).parent().unwrap()).unwrap();
         std::fs::write(s.full(&p), jpeg(&halves(w, h))).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=cy/Ch", Some("cy"), &[], "").await.status, 200);
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
@@ -962,17 +872,7 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
         std::fs::create_dir_all(s.full(&p).parent().unwrap()).unwrap();
         std::fs::write(s.full(&p), jpeg(&halves(w, h))).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=di/Abc", Some("di"), &[], "").await.status, 200);
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
@@ -1110,17 +1010,7 @@ async fn an_unstamped_keep_bins_nothing_unless_exact() {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     for f in ["un/Ls", "un/Ex", "un/Ex2"] {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={f}"), Some("un"), &[], "").await.status, 200);
     }

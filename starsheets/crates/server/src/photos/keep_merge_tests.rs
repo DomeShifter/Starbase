@@ -231,17 +231,7 @@ async fn keep_and_undo_through_the_route() {
     put("ann/Phone/a.jpg", &with_exif(&pic, &exif_block(1, "2021:03:02 09:00:00", None)));
     put("bob/Mine/a.jpg", &pic);
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).base(root.clone()).build());
     let (k, old, phone) = (&ids["ann/Trip/a.jpg"], &ids["ann/Old/a.jpg"], &ids["ann/Phone/a.jpg"]);
     assert_eq!(send(&app, "POST", "/api/photos/duplicates/keep", None, &[], "{}").await.status, 401);
     // A copy the person can only view can't be binned: refused, nothing written or binned.
@@ -389,6 +379,7 @@ async fn groups(app: &Shared) -> usize {
 #[tokio::test]
 async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
     let root = tmp("keep-undo-index");
+    super::watcher_for(&root);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     auth::add(&s, "una", "Una", "annpassword").unwrap();
     let pic = jpeg(&halves(60, 40));
@@ -398,17 +389,7 @@ async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
         std::fs::write(s.full(p), b).unwrap();
     }
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=una", Some("una"), &[], "").await.status, 200);
     // Once both are read, the pair is confirmed by hand (the check itself: lookalike_tests.rs).
     let t = std::time::Instant::now();
