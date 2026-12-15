@@ -30,7 +30,8 @@ GET|PUT	/api/library-roots	self	signin	n	run
 GET|POST|DELETE	/api/server-folders	admin	admin	n	run	notice sub-route is anyone's own
 GET|POST	/api/avatar	self	signin	n	census	
 GET|POST|DELETE	/api/words	self	signin	n	run	
-GET|POST	/api/link-preview/settings	admin	admin	n	run	
+GET	/api/link-preview/settings	self	signin	n	run	anyone signed in reads the on/off flag
+POST	/api/link-preview/settings	admin	admin	n	run	
 GET	/api/link-preview	self	signin	n	run	
 GET	/api/link-preview/image	self	signin	n	run	
 GET|POST	/api/bin-purge	self	signin	n	run	

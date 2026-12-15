@@ -79,7 +79,18 @@ const NOT_ROUTE_WORDS: &[&str] = &[
 ];
 
 /// (kind of sweep, "METHOD pattern", reason). Found by the sweep, not fixed in this slice.
-const KNOWN_GAPS: &[(&str, &str, &str)] = &[];
+const KNOWN_GAPS: &[(&str, &str, &str)] = &[
+    (
+        "file",
+        "POST /api/files/{file}/add-sheets",
+        "a viewer is answered 400 by the one-sheet file-type check before the role check (main.rs add_sheets); the sweep's .csv fixture cannot show the role refusal itself (needs an .xlsx fixture)",
+    ),
+    (
+        "file",
+        "PUT /api/files/{file}/thumb",
+        "a viewer is answered 400 by the file-type check inside thumbs::take before its role check; the sweep's .csv fixture cannot show the role refusal itself (needs a document fixture)",
+    ),
+];
 
 struct Row {
     line: usize,
