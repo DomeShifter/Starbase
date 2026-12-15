@@ -72,7 +72,7 @@ fn the_bar_is_64_px_high_on_the_page_colour_with_a_one_px_line() {
         }
         h.output().shapes.iter().for_each(|c| flat(&c.shape, &mut rects));
         let back = rects.iter().find(|r| r.fill == rgb(0xF9FBFD) && (r.rect.height() - 64.0).abs() < 0.01).expect("a 64 px #F9FBFD background");
-        assert_eq!(back.rect.width(), 1280.0);
+        assert_eq!(back.rect.width(), 1280.0 - 16.0, "the whole width the host gives (the harness frame keeps 8 px each side)");
         let line = h
             .output()
             .shapes
