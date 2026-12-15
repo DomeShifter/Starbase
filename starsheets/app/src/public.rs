@@ -75,7 +75,7 @@ impl Viewer {
         Viewer {
             token,
             view: PublicView::new(),
-            tabs: crate::bottom::Bottom { read_only: true, ..Default::default() },
+            tabs: crate::bottom::Bottom::read_only(),
             sent: Vec::new(),
             started: false,
             content_asked: false,

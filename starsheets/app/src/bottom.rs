@@ -39,7 +39,7 @@ impl QuickSum {
 #[derive(Default)]
 pub struct Bottom {
     /// Card 355 S3f: the public viewer's strip: tabs only (click switches); no add, rename, drag, menus.
-    pub read_only: bool,
+    read_only: bool,
     quick: QuickSum,
     /// Tab being renamed: (index, draft name).
     renaming: Option<(usize, String)>,
@@ -160,6 +160,11 @@ fn fmt(v: f64) -> String {
 }
 
 impl Bottom {
+    /// The public viewer's strip (card 355 S3f): tabs only.
+    pub fn read_only() -> Bottom {
+        Bottom { read_only: true, ..Default::default() }
+    }
+
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         self.confirm_delete_dialog(app, ui.ctx());
         egui::Panel::bottom("starsheets_bottom")
