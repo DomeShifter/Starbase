@@ -167,7 +167,7 @@ impl ShareDialog {
         } else {
             // Narrow (a 360 px window): the Copy button wraps under the address.
             let wrap = ui.available_width() < WRAP_BELOW;
-            let mut row = |ui: &mut Ui| {
+            let row = |ui: &mut Ui| {
                 let mut url = p.now.url.clone();
                 let w = if wrap { ui.available_width() } else { (ui.available_width() - 150.0 - space::S).max(80.0) };
                 let field = ui.add_sized(vec2(w, 28.0), egui::TextEdit::singleline(&mut url));
