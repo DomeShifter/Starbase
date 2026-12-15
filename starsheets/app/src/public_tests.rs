@@ -214,11 +214,11 @@ fn clicking_the_download_button_asks_for_the_download() {
 
 #[test]
 fn view_only_refuses_copy_and_cut_and_allowed_keeps_them() {
-    let events = || egui::RawInput { events: vec![egui::Event::Copy, egui::Event::Cut, egui::Event::Text("x".into())], ..Default::default() };
+    let events = || egui::RawInput { events: vec![egui::Event::Copy, egui::Event::Cut, egui::Event::PointerGone], ..Default::default() };
     let view_only = opened(false);
     let mut raw = events();
     view_only.filter_input(&mut raw);
-    assert_eq!(raw.events, vec![egui::Event::Text("x".into())], "copy and cut are taken out");
+    assert_eq!(raw.events, vec![egui::Event::PointerGone], "copy and cut are taken out");
     let allowed = opened(true);
     let mut raw = events();
     allowed.filter_input(&mut raw);
@@ -314,4 +314,21 @@ fn the_public_viewer_never_calls_the_signed_in_logic() {
         let hits: Vec<&str> = source.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains(&needle)).collect();
         assert!(hits.is_empty(), "public.rs must not use {needle}: {hits:?}");
     }
+}
+
+#[test]
+fn edit_keys_are_taken_out_of_the_input_and_arrows_stay() {
+    let key = |k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+    let mut raw = egui::RawInput {
+        events: vec![
+            egui::Event::Text("x".into()),
+            egui::Event::Paste("p".into()),
+            key(egui::Key::Enter),
+            key(egui::Key::F2),
+            key(egui::Key::ArrowDown),
+        ],
+        ..Default::default()
+    };
+    refuse_edit_keys(&mut raw);
+    assert_eq!(raw.events, vec![key(egui::Key::ArrowDown)], "moving around is still allowed");
 }

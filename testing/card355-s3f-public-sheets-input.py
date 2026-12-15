@@ -26,7 +26,7 @@ def xlsx():
         z.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Income</t></is></c><c r="B1"><v>2400</v></c><c r="C1"><f>B1*2</f><v>4800</v></c></row></sheetData></worksheet>')
     return b.getvalue()
 
-BAD = re.compile(r"^/api/(info|users|files|live|grammar|login|me|settings|bin|folders|sharing)")
+BAD = re.compile(r"^/api/(info|users|files|live|grammar|login|me|settings|bin|folders|sharing|words)")
 
 def run_page(s, ctx, token, label):
     page = ctx.new_page()
@@ -34,6 +34,9 @@ def run_page(s, ctx, token, label):
     page.on("request", lambda r: seen.append(r.url))
     page.goto(s.base + f"/api/public/{token}", wait_until="commit")
     time.sleep(25)  # the wasm app starts, asks meta then content, draws
+    # Real typing and double-clicking in a cell must open no editor and ask the server for nothing.
+    page.mouse.click(300, 300); page.keyboard.type("abc"); page.keyboard.press("Enter"); page.keyboard.press("F2")
+    page.mouse.dblclick(300, 300); time.sleep(4)
     page.screenshot(path=f"{s.shots}/public-{label}.png")
     base = urlparse(s.base)
     others = [u for u in seen if urlparse(u).netloc != base.netloc and not u.startswith(("data:", "blob:"))]
