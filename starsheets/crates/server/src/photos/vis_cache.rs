@@ -44,10 +44,20 @@ pub(super) fn put(key: String, gen_at_start: u64, old: Option<(Instant, Arc<Memo
         return;
     }
     // A picture added later never makes the answer live longer than the first check.
-    let (at, mut memo) = match old {
-        Some((at, m)) => (at, Arc::unwrap_or_clone(m)),
-        None => (Instant::now(), Memo::new()),
+    let (at, old_arc) = match old {
+        Some((at, m)) => (at, Some(m)),
+        None => (Instant::now(), None),
     };
+    // Card 341: the answer is remembered once and shared (Arc). When nobody else is reading it,
+    // the new pictures are added to that same map under the lock (a few inserts); copying the
+    // whole map (100k entries) on every addition made each request cost more as the library grew.
+    let (old_arc, new) = match add_in_place(&key, old_arc, new) {
+        Ok(()) => return,
+        Err(back) => back,
+    };
+    // Another request is still reading the old answer (or it was replaced meanwhile): copy
+    // outside the lock, so the reader keeps its unchanged snapshot.
+    let mut memo = old_arc.map_or_else(Memo::new, Arc::unwrap_or_clone);
     memo.extend(new);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= MAX_ACCOUNTS && !cache.contains_key(&key) {
@@ -57,4 +67,28 @@ pub(super) fn put(key: String, gen_at_start: u64, old: Option<(Instant, Arc<Memo
         }
     }
     cache.insert(key, (gen_at_start, at, Arc::new(memo)));
+}
+
+/// Adds `new` to the answer kept for `key` when `old` is exactly that answer (the same Arc, so
+/// it was given out under the current count: `put` has just checked it) and no reader holds it. Otherwise hands everything back untouched.
+#[allow(clippy::type_complexity)]
+fn add_in_place(
+    key: &str,
+    old: Option<Arc<Memo>>,
+    new: Vec<(String, Option<Seen>)>,
+) -> Result<(), (Option<Arc<Memo>>, Vec<(String, Option<Seen>)>)> {
+    let Some(old) = old else { return Err((None, new)) };
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(entry) = cache.get_mut(key) else { return Err((Some(old), new)) };
+    if !Arc::ptr_eq(&entry.2, &old) {
+        return Err((Some(old), new));
+    }
+    drop(old); // the kept answer is now held by the cache alone, unless a reader has it
+    match Arc::get_mut(&mut entry.2) {
+        Some(memo) => {
+            memo.extend(new);
+            Ok(())
+        }
+        None => Err((Some(entry.2.clone()), new)),
+    }
 }
