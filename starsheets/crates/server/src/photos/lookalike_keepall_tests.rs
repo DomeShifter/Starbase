@@ -1,7 +1,8 @@
 //! Card 319 S5c (rule 10): Look-alikes "Keep all N files" through the real HTTP route. It bins
 //! nothing, hides the group while every file id in it is marked (a new copy shows it again),
 //! `on: false` undoes it, "Not duplicates" marks and another person's marks are untouched, the
-//! per-person row cap counts, and the sweep drops marks of keys no picture has any more.
+//! per-person row cap counts, and the scan's sweep (never a page load) drops marks of keys no picture
+//! has any more.
 
 use super::dups_keep::{KeptBy, MAX_KEPT_ROWS, TOO_MANY, kept_by};
 use super::http::{get, send};
@@ -133,6 +134,10 @@ async fn keep_all_hides_until_a_new_copy_and_undo_shows_again() {
     assert_eq!(marks(&app, "kan"), live + 1);
     super::lookalike_cache::changed(&app.store.root);
     groups(&app, "kan", "kan/Ls").await;
+    assert_eq!(marks(&app, "kan"), live + 1, "a page load deleted a mark (only the scan's sweep may)");
+    let svc = service(&app.store).unwrap();
+    super::testkit::settle(&svc);
+    svc.full_scan();
     assert_eq!(marks(&app, "kan"), live, "the sweep kept a gone key or dropped a live one");
 
     // MAX_KEPT_ROWS counts Exact and Look-alikes rows together: past it, 409 and nothing written.

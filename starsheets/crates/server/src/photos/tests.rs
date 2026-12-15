@@ -704,6 +704,8 @@ mod lookalike_keep_v3_tests;
 mod lookalike_keepall_tests;
 #[path = "lookalike_route_tests.rs"]
 mod lookalike_route_tests;
+#[path = "lookalike_sweep_tests.rs"]
+mod lookalike_sweep_tests;
 #[path = "lookalike_v3_tests.rs"]
 mod lookalike_v3_tests;
 #[path = "months_tests.rs"]
