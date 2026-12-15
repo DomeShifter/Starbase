@@ -233,7 +233,7 @@ fn file_version(path: &Path) -> Option<i32> {
 
 /// Steps the schema up to [`SCHEMA`]. A newer schema than this server knows (a downgrade) is
 /// refused and left exactly as it is ([`NewerIndex`]).
-fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+fn migrate(conn: &Connection, upto: i32) -> rusqlite::Result<()> {
     let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if v > SCHEMA {
         return Err(newer_error());
@@ -385,7 +385,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         let add = if has { "" } else { "ALTER TABLE photos ADD COLUMN th BLOB;" };
         conn.execute_batch(&format!("BEGIN; {add} PRAGMA user_version = 17; COMMIT;"))?;
     }
-    if v < 18 {
+    if v < 18 && upto >= 18 {
         // Card 332: decision lines, waiting face lines, person ids and each face's `fk`
         // (decisions_ix.rs `schema_v18`: additive only, may run again).
         super::decisions_ix::schema_v18(conn)?;
@@ -433,7 +433,18 @@ impl Index {
         if ok != "ok" {
             return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT), Some(ok)));
         }
-        migrate(&conn)?;
+        // Card 332: an index from before schema 18 (it holds People's decisions) gets a checked copy
+        // of its own first (index_copy.rs `PRE_SCHEMA18`). No copy, no step: it stays on 17 (the
+        // new tables are unused until card 332's writers arrive) and the next start tries again.
+        let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let mut upto = SCHEMA;
+        if (1..18).contains(&v)
+            && let Err(why) = super::index_copy::pre_schema18_copy(&conn, path)
+        {
+            eprintln!("photos: index kept on schema {v} until the next start: the copy before the schema-18 change failed ({why})");
+            upto = 17;
+        }
+        migrate(&conn, upto)?;
         let journal = super::library::Journal::new();
         conn.update_hook(Some(journal.hook()))?;
         Ok(Index { conn, journal })
