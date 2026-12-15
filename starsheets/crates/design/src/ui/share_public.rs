@@ -64,6 +64,14 @@ pub const EXPIRES_HINT: &str = "Never";
 pub const PUBLIC_ON: &str = "On: anyone on the internet with the link can open it";
 pub const PUBLIC_OFF: &str = "Off: nobody outside this server can open it";
 
+/// A label in a cell as tall as the text boxes, so it sits on its box's line.
+fn label_cell(ui: &mut Ui, look: &Look, text_: &str, w: f32) -> Rect {
+    ui.allocate_ui_with_layout(vec2(w, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.label(RichText::new(text_).size(text::BODY).color(look.text)).rect
+    })
+    .inner
+}
+
 impl PublicLink {
     /// Reads the server's `public` object (`GET …/sharing`); `origin` is the page's own address
     /// ("https://host"), put before `/api/public/<token>`. One reader for every app (card 355).
@@ -193,7 +201,7 @@ impl ShareDialog {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 28.0;
             ui.horizontal(|ui| {
-                out.expires_label = Some(ui.label(RichText::new("Expires").size(text::BODY).color(look.text)).rect);
+                out.expires_label = Some(label_cell(ui, look, "Expires", 52.0));
                 ui.scope(|ui| {
                     ui.set_width(120.0);
                     out.expires = Some(text_field(ui, look, "share_public_expires", &mut p.now.expires, EXPIRES_HINT).rect);
@@ -201,7 +209,7 @@ impl ShareDialog {
             });
             ui.add_space(space::S);
             ui.horizontal(|ui| {
-                out.password_label = Some(ui.label(RichText::new("Password").size(text::BODY).color(look.text)).rect);
+                out.password_label = Some(label_cell(ui, look, "Password", 66.0));
                 let hint = if p.start.has_password { "Set: type to change" } else { "None" };
                 out.password = Some(text_field(ui, look, "share_public_password", &mut p.password, hint).rect);
             });

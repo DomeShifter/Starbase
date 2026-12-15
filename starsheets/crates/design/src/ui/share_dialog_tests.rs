@@ -777,6 +777,19 @@ fn s4c_a_read_only_window_has_no_save_and_no_role_menu() {
     assert!(!five(Role::Owner).read_only() && !five(Role::Editor).read_only());
 }
 
+fn scroll_down(h: &mut Harness<'static, (ShareDialog, ShareOut)>) {
+    let at = h.state().1.rows[0].1.center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -400.0),
+        modifiers: Default::default(),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(12);
+}
+
 #[test]
 fn s4c_only_a_short_window_folds_the_link_card_never_a_narrow_one() {
     let mut wide = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
@@ -794,18 +807,10 @@ fn s4c_only_a_short_window_folds_the_link_card_never_a_narrow_one() {
     assert!(s.state().1.link_settings.is_some(), "one Link settings row under 560 px high");
     assert!(s.state().1.general.is_none(), "General access is inside it");
     // The card is at the end of the scrolling list: scroll to it like a person would, then click the row.
-    let at = s.state().1.rows[0].1.center();
-    s.event(egui::Event::PointerMoved(at));
-    s.event(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: vec2(0.0, -400.0),
-        modifiers: Default::default(),
-        phase: egui::TouchPhase::Move,
-        source: egui::MouseWheelSource::Unknown,
-    });
-    s.run_steps(12);
+    scroll_down(&mut s);
     let r = s.state().1.link_settings.unwrap().center();
     click(&mut s, r);
+    scroll_down(&mut s);
     let g = s.state().1.general.expect("opening it shows General access").center();
     click(&mut s, g);
     assert_eq!(words(&s), full, "the same choices");
