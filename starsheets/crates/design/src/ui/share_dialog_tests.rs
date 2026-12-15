@@ -813,7 +813,7 @@ fn s4c_only_a_short_window_folds_the_link_card_never_a_narrow_one() {
     scroll_down(&mut s);
     let g = s.state().1.general.expect("opening it shows General access").center();
     click(&mut s, g);
-    assert_eq!(words(&s), full, "the same choices");
+    assert_eq!(words(&s), full, "the same choices (general {:?}, dialog {:?}, link settings {:?})", s.state().1.general, s.state().1.dialog, s.state().1.link_settings);
 }
 
 #[test]

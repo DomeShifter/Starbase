@@ -64,12 +64,12 @@ pub const EXPIRES_HINT: &str = "Never";
 pub const PUBLIC_ON: &str = "On: anyone on the internet with the link can open it";
 pub const PUBLIC_OFF: &str = "Off: nobody outside this server can open it";
 
-/// A label in a cell as tall as the text boxes, so it sits on its box's line.
-fn label_cell(ui: &mut Ui, look: &Look, text_: &str, w: f32) -> Rect {
-    ui.allocate_ui_with_layout(vec2(w, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.label(RichText::new(text_).size(text::BODY).color(look.text)).rect
-    })
-    .inner
+/// A label and its box on one 28 px row, so the label sits on its box's line: (label cell, box area).
+fn pair(ui: &mut Ui, label_w: f32, box_w: f32) -> (Rect, Rect) {
+    let (row, _) = ui.allocate_exact_size(vec2(label_w + space::S + box_w, 28.0), egui::Sense::hover());
+    let l = Rect::from_min_size(row.min, vec2(label_w, 28.0));
+    let b = Rect::from_min_size(egui::pos2(row.min.x + label_w + space::S, row.min.y), vec2(box_w, 28.0));
+    (l, b)
 }
 
 impl PublicLink {
@@ -199,20 +199,16 @@ impl ShareDialog {
         }
         // Each label stays on its box's line (vertically centred); only a whole label + box pair wraps.
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().interact_size.y = 28.0;
-            ui.horizontal(|ui| {
-                out.expires_label = Some(label_cell(ui, look, "Expires", 52.0));
-                ui.scope(|ui| {
-                    ui.set_width(120.0);
-                    out.expires = Some(text_field(ui, look, "share_public_expires", &mut p.now.expires, EXPIRES_HINT).rect);
-                });
-            });
+            let (l, b) = pair(ui, 52.0, 120.0);
+            out.expires_label = Some(ui.put(l, egui::Label::new(RichText::new("Expires").size(text::BODY).color(look.text))).rect);
+            let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(b));
+            out.expires = Some(text_field(&mut cell, look, "share_public_expires", &mut p.now.expires, EXPIRES_HINT).rect);
             ui.add_space(space::S);
-            ui.horizontal(|ui| {
-                out.password_label = Some(label_cell(ui, look, "Password", 66.0));
-                let hint = if p.start.has_password { "Set: type to change" } else { "None" };
-                out.password = Some(text_field(ui, look, "share_public_password", &mut p.password, hint).rect);
-            });
+            let (l, b) = pair(ui, 66.0, 150.0);
+            out.password_label = Some(ui.put(l, egui::Label::new(RichText::new("Password").size(text::BODY).color(look.text))).rect);
+            let hint = if p.start.has_password { "Set: type to change" } else { "None" };
+            let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(b));
+            out.password = Some(text_field(&mut cell, look, "share_public_password", &mut p.password, hint).rect);
         });
         if p.start.has_password {
             let r = super::tick_box(ui, look, &mut p.remove_password, "Remove password");
