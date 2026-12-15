@@ -7,7 +7,7 @@ use super::*;
 use crate::photos::faces::{self, Found, Kept};
 use crate::{Shared, auth};
 
-async fn post(app: &Shared, uri: &str, who: &str, body: Value) -> Got {
+pub(super) async fn post(app: &Shared, uri: &str, who: &str, body: Value) -> Got {
     send(app, "POST", uri, Some(who), &[], &body.to_string()).await
 }
 
@@ -16,17 +16,17 @@ fn face(e: [f32; 4], x: f32) -> Found {
 }
 
 /// Face ids by role.
-struct Ids {
-    x1: i64,
-    y1: i64,
-    l: i64,
-    z: i64,
+pub(super) struct Ids {
+    pub(super) x1: i64,
+    pub(super) y1: i64,
+    pub(super) l: i64,
+    pub(super) z: i64,
 }
 
 /// Ada and Bob (family; "boss" is the owner) each have copies of the same three pictures:
 /// group gX (2 faces, 2 pictures), group gY (2 faces, 2 pictures), loose fL, loose fZ (a bit
 /// like Y).
-async fn setup(what: &str) -> (Shared, std::sync::Arc<super::Photos>, Ids) {
+pub(super) async fn setup(what: &str) -> (Shared, std::sync::Arc<super::Photos>, Ids) {
     let root = tmp(what);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("boss", "Boss"), ("ada", "Ada"), ("bob", "Bob")] {
@@ -89,7 +89,7 @@ async fn list(app: &Shared, who: &str) -> Vec<(String, String, u64)> {
     out
 }
 
-async fn name(app: &Shared, who: &str, id: &str, n: &str) -> String {
+pub(super) async fn name(app: &Shared, who: &str, id: &str, n: &str) -> String {
     let r = post(app, &format!("/api/photos/people/{id}/name"), who, json!({"name": n})).await;
     assert_eq!(r.status, 200, "{}", r.json);
     r.json["id"].as_str().unwrap().to_string()
