@@ -48,7 +48,9 @@ fn assert_agree(app: &Shared, step: &str) {
 }
 
 async fn dismiss(app: &Shared, pairs: &Value, on: bool) -> u16 {
-    send(app, "POST", "/api/photos/lookalikes/dismiss", Some(USER), &[], &json!({"pairs": pairs, "on": on}).to_string()).await.status
+    // Undo is its own route (`lookalikes/undismiss`, lookalike_route.rs:321); the body has no "on".
+    let uri = if on { "/api/photos/lookalikes/dismiss" } else { "/api/photos/lookalikes/undismiss" };
+    send(app, "POST", uri, Some(USER), &[], &json!({"pairs": pairs}).to_string()).await.status
 }
 
 /// "Not duplicates" and its undo, "Keep all" and its undo: each writes its line, rows and lines agree.
