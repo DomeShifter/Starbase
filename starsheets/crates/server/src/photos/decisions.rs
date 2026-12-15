@@ -1,4 +1,5 @@
 //! Decision lines (card 332 slice S1): the file format only. Nothing calls this yet.
+#![cfg_attr(not(test), expect(dead_code, reason = "card 332: wired in S3 (writers) and S5 (sync); remove this line then"))]
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io;
