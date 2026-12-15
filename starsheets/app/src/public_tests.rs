@@ -131,7 +131,20 @@ fn the_file_shows_under_the_public_bar_with_none_of_sheets_own_chrome() {
         assert!(h.query_by_label("Shared with a public link").is_some(), "the note");
         assert_eq!(h.query_by_label("View only").is_some(), !download, "badge only when View only is on");
         assert_eq!(h.query_by_label("Download").is_some(), download, "Download only when the link allows it");
-        for gone in ["File", "Edit", "View", "Insert", "Format", "Data", "Tools", "Share", "Sign in", "Add sheet (Shift+F11)"] {
+        for gone in [
+            "File",
+            "Edit",
+            "View",
+            "Insert",
+            "Format",
+            "Data",
+            "Tools",
+            "Share",
+            "Sign in",
+            "Add sheet (Shift+F11)",
+            "Sheet menu",
+            "All sheets (Alt+Shift+K)",
+        ] {
             assert!(h.query_by_label(gone).is_none(), "{gone} must not show");
         }
         assert!(h.query_by_label("2026").is_some() && h.query_by_label("2025").is_some(), "both sheet tabs");
