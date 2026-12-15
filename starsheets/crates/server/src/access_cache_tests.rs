@@ -271,6 +271,14 @@ async fn stat_error_rebuilds_the_view_every_refresh() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Settle the settings-file stamps: stat them again at once and send one request, so any change
+/// made since the last (timing-dependent) 1 s round is seen and its one rebuild is done HERE,
+/// before a test records its `before` count.
+async fn settle(app: &crate::Shared, ip: &str, who: &str, url: &str) {
+    crate::mounts::expire_files_stamp(&app.store);
+    ok(&send(app, ip, "GET", url, who, &[], vec![]).await, "settle");
+}
+
 /// The gate flake made deterministic: the same steps as `gate_requests_reuse_the_kept_view`, but
 /// the settings-file stamp is stat'ed again right after the warm request (as the 1 s refresh, or
 /// another test's server folder clearing the stamps, does at a random moment in the full suite).
@@ -285,6 +293,7 @@ async fn a_stamp_refresh_after_uploads_rebuilds_no_view() {
     let root = app.store.root.clone();
     let url = format!("/api/files/{file}/sharing");
     ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
+    settle(&app, &ip, &ann, &url).await;
     let moved = crate::mounts::moved_since_last_round(&app.store);
     let before = builds_at(&root);
     crate::mounts::expire_files_stamp(&app.store);
@@ -293,5 +302,28 @@ async fn a_stamp_refresh_after_uploads_rebuilds_no_view() {
     }
     let built = builds_at(&root) - before;
     assert_eq!(built, 0, "a stamp refresh with no access change built {built} new views; moved since the last round: {moved:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The old test's race forced: an account made after the last stamp round (users.json moved, no
+/// round yet) must be absorbed by the settle step, not counted as a rebuild caused by the refresh.
+#[tokio::test]
+async fn an_account_made_since_the_last_round_is_settled_before_counting() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let file = upload(&app, &ip, &ann, "Mine.txt").await;
+    let root = app.store.root.clone();
+    let url = format!("/api/files/{file}/sharing");
+    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
+    // No stamp round runs between this and the settle step: users.json has moved unseen.
+    let _bob = account(&app, &ip, &boss, "bob").await;
+    settle(&app, &ip, &ann, &url).await;
+    let before = builds_at(&root);
+    crate::mounts::expire_files_stamp(&app.store);
+    for _ in 0..20 {
+        ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "sharing");
+    }
+    let built = builds_at(&root) - before;
+    assert_eq!(built, 0, "the late account was not settled: {built} views built after the settle step");
     let _ = std::fs::remove_dir_all(&root);
 }
