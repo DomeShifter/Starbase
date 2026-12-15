@@ -333,9 +333,9 @@ const TOO_BIG: &str = "This file is too big to show here.";
 /// The file's bytes. Runs OUTSIDE the store lock (card 355 S3a2): a visitor with no account must
 /// never hold up everyone's files while a big file is read. `cap`: refuse a file over `MAX_SHOWN`.
 fn read_file(store: &Store, rel: &str, cap: bool) -> Result<Vec<u8>, (u16, &'static str)> {
-    let Some(f) = store.open_safe(rel) else { return Err((404, "That file is gone.")) };
     #[cfg(test)]
     publicdl_tests::hold(rel);
+    let Some(f) = store.open_safe(rel) else { return Err((404, "That file is gone.")) };
     if cap && f.metadata().map_or(0, |m| m.len()) > MAX_SHOWN {
         return Err((413, TOO_BIG));
     }
@@ -345,6 +345,8 @@ fn read_file(store: &Store, rel: &str, cap: bool) -> Result<Vec<u8>, (u16, &'sta
     if cap && data.len() as u64 > MAX_SHOWN {
         return Err((413, TOO_BIG));
     }
+    #[cfg(test)]
+    publicdl_tests::chunk(rel, data.len());
     Ok(data)
 }
 

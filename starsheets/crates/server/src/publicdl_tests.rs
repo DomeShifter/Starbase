@@ -39,6 +39,26 @@ pub(crate) fn hold(rel: &str) {
     assert!(!t.timed_out(), "TEST GATE: the read was never released");
 }
 
+/// The biggest single piece of a file's bytes held in memory at once, per file (see `chunk`).
+static CHUNKS: Mutex<Vec<(String, usize, usize)>> = Mutex::new(Vec::new());
+
+/// Called by the file read/stream for `rel` (tests only) with the size of each piece it holds.
+pub(crate) fn chunk(rel: &str, n: usize) {
+    let mut c = CHUNKS.lock().unwrap_or_else(|e| e.into_inner());
+    match c.iter_mut().find(|(r, _, _)| r == rel) {
+        Some(e) => {
+            e.1 = e.1.max(n);
+            e.2 += 1;
+        }
+        None => c.push((rel.to_string(), n, 1)),
+    }
+}
+
+/// (largest piece, number of pieces) recorded for `rel`.
+fn chunks_of(rel: &str) -> (usize, usize) {
+    CHUNKS.lock().unwrap().iter().find(|(r, _, _)| r == rel).map_or((0, 0), |e| (e.1, e.2))
+}
+
 fn add_gate(rel: &str) -> Arc<Gate> {
     let g = Arc::new(Gate::default());
     GATES.lock().unwrap().push((rel.to_string(), g.clone()));
@@ -227,4 +247,82 @@ async fn publicdl_a_file_over_50_mb_is_not_shown() {
     assert_eq!((meta.status, meta.json["download"].clone()), (200, Value::Bool(true)));
     let dl = get(&app, &ip, "GET", &format!("/api/public/{token}/download"), &[]).await;
     assert_eq!((dl.status, dl.bytes.len() as u64), (200, MAX + 1), "download is not the preview");
+}
+
+/// The file is opened under the store lock: if it is renamed away and another file takes its
+/// place after the plan is made and before the bytes are read, the visitor gets the ORIGINAL
+/// file or a refusal, never the new one. Content, download, view and the slide viewer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn publicdl_a_file_swapped_after_the_plan_is_never_served() {
+    let (app, ip, boss) = owned().await;
+    let cases = [("docx", "content", "/content"), ("docx", "download", "/download"), ("txt", "view", "/view"), ("pptx", "deck", "/media/0")];
+    for (ext, label, route) in cases {
+        let name = format!("Swap-{label}-{}.{ext}", random_hex(4));
+        let id = upload(&app, &ip, &boss, &format!("name={name}"), b"ORIGINAL-BYTES").await;
+        let token = link(&app, &ip, &boss, &id).await;
+        let rel = app.store.path_of(&id).unwrap().unwrap();
+        let gate = add_gate(&rel);
+        let (a2, ip2, uri) = (app.clone(), ip.clone(), format!("/api/public/{token}{route}"));
+        let req = tokio::spawn(async move { get(&a2, &ip2, "GET", &uri, &[VIEWER]).await });
+        let g2 = gate.clone();
+        let reached = tokio::task::spawn_blocking(move || {
+            let (m, cv) = &g2.entered;
+            !cv.wait_timeout_while(m.lock().unwrap(), WAIT, |e| !*e).unwrap().1.timed_out()
+        })
+        .await
+        .unwrap();
+        if !reached {
+            release(&gate);
+            panic!("TEST TIMEOUT: the public {label} read never started");
+        }
+        // Swap: the original moves away, another file takes its path.
+        let full = app.store.root.join(&rel);
+        std::fs::rename(&full, full.with_extension("orig")).unwrap();
+        std::fs::write(&full, b"SWAPPED-BYTES").unwrap();
+        release(&gate);
+        let g = req.await.unwrap();
+        let text = String::from_utf8_lossy(&g.bytes).to_string();
+        assert!(!text.contains("SWAPPED-BYTES"), "{label}: the swapped file was served: {text}");
+        if g.status == 200 && label != "deck" {
+            assert_eq!(g.bytes, b"ORIGINAL-BYTES", "{label}: neither the original nor a refusal");
+        }
+        assert_ne!(g.status, 500, "{label}: {text}");
+    }
+}
+
+/// Downloads stream: a 64 MB (sparse) file arrives whole, with its Content-Length, and no more
+/// than a small piece of it is ever held in memory at once (office and plain files).
+#[tokio::test]
+async fn publicdl_a_big_download_streams_in_small_pieces() {
+    const SIZE: u64 = 64 * 1024 * 1024;
+    let (app, ip, boss) = owned().await;
+    for name in ["Big.xlsx", "Big.bin"] {
+        let id = upload(&app, &ip, &boss, &format!("name={name}"), b"BIG").await;
+        let token = link(&app, &ip, &boss, &id).await;
+        let rel = app.store.path_of(&id).unwrap().unwrap();
+        std::fs::OpenOptions::new().write(true).open(app.store.root.join(&rel)).unwrap().set_len(SIZE).unwrap();
+        let dl = get(&app, &ip, "GET", &format!("/api/public/{token}/download"), &[]).await;
+        assert_eq!((dl.status, dl.bytes.len() as u64), (200, SIZE), "{name}");
+        assert_eq!(dl.headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()), Some(SIZE.to_string().as_str()), "{name}: content-length");
+        assert!(dl.headers.get(header::CONTENT_DISPOSITION).is_some_and(|v| v.to_str().unwrap().starts_with("attachment")), "{name}");
+        let (biggest, pieces) = chunks_of(&rel);
+        assert!(biggest <= 1024 * 1024, "{name}: {biggest} bytes held in memory in one piece");
+        assert!(pieces >= 64, "{name}: only {pieces} pieces: not streamed");
+    }
+}
+
+/// The slide viewer over 50 MB answers 413 (like content/view), not 415.
+#[tokio::test]
+async fn publicdl_the_slide_viewer_over_50_mb_answers_413() {
+    const MAX: u64 = 50 * 1024 * 1024;
+    let (app, ip, boss) = owned().await;
+    let id = upload(&app, &ip, &boss, "name=Deck.pptx", b"DECK").await;
+    let token = link(&app, &ip, &boss, &id).await;
+    let rel = app.store.path_of(&id).unwrap().unwrap();
+    std::fs::OpenOptions::new().write(true).open(app.store.root.join(&rel)).unwrap().set_len(MAX + 1).unwrap();
+    for what in ["", "media/0"] {
+        let g = get(&app, &ip, "GET", &format!("/api/public/{token}/{what}"), &[]).await;
+        assert_eq!(g.status, 413, "/{what}: {}", String::from_utf8_lossy(&g.bytes[..g.bytes.len().min(200)]));
+        assert!(String::from_utf8_lossy(&g.bytes).contains("This file is too big to show here."), "/{what}");
+    }
 }
