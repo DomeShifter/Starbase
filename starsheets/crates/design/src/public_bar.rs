@@ -69,14 +69,14 @@ pub fn show(ui: &mut Ui, bar: &Bar<'_>) -> Out {
         let note = ui.painter().layout_no_wrap(NOTE.to_string(), header::font(ui.ctx(), NOTE_TEXT), muted).size().x;
         w += note;
         if bar.download {
-            w += 16.0 + secondary_button(look, DOWNLOAD).painted_icon(crate::ui::view_bar::download_icon).width(ui);
+            w += 16.0 + secondary_button(look, DOWNLOAD).painted_icon(crate::ui::download_icon).width(ui);
         }
         w
     };
     let right = Rect::from_min_max(Pos2::new((inner.max.x - right_w).max(inner.min.x), inner.min.y), inner.max);
     ui.scope_builder(UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)), |ui| {
         if bar.download {
-            let r = ui.add(secondary_button(look, DOWNLOAD).painted_icon(crate::ui::view_bar::download_icon));
+            let r = ui.add(secondary_button(look, DOWNLOAD).painted_icon(crate::ui::download_icon));
             out.download = r.clicked();
             out.targets.push(("public:download", r.rect));
             ui.add_space(16.0);
