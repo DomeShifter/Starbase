@@ -201,13 +201,13 @@ impl ShareDialog {
         ui.horizontal_wrapped(|ui| {
             let (l, b) = pair(ui, 52.0, 120.0);
             out.expires_label = Some(ui.put(l, egui::Label::new(RichText::new("Expires").size(text::BODY).color(look.text))).rect);
-            let id = ui.id().with("share_public_expires");
+            let id = ui.scope_id().with("share_public_expires");
             out.expires = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.now.expires), id, text::BODY, EXPIRES_HINT).rect);
             ui.add_space(space::S);
             let (l, b) = pair(ui, 66.0, 150.0);
             out.password_label = Some(ui.put(l, egui::Label::new(RichText::new("Password").size(text::BODY).color(look.text))).rect);
             let hint = if p.start.has_password { "Set: type to change" } else { "None" };
-            let id = ui.id().with("share_public_password");
+            let id = ui.scope_id().with("share_public_password");
             out.password = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.password), id, text::BODY, hint).rect);
         });
         if p.start.has_password {
