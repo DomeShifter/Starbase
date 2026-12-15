@@ -277,7 +277,10 @@ mod browser {
             if !self.docs.download_allowed()
                 && let Some(root) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element())
             {
-                let _ = root.class_list().add_1("sb-noprint");
+                let class = root.class_name();
+                if !class.split(' ').any(|c| c == "sb-noprint") {
+                    root.set_class_name(&format!("{class} sb-noprint"));
+                }
             }
         }
 
