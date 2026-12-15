@@ -273,8 +273,11 @@ async fn stat_error_rebuilds_the_view_every_refresh() {
 
 /// Settle the settings-file stamps: stat them again at once and send one request, so any change
 /// made since the last (timing-dependent) 1 s round is seen and its one rebuild is done HERE,
-/// before a test records its `before` count. (Stub: the tests-first commit proves the new test fails.)
-async fn settle(_app: &crate::Shared, _ip: &str, _who: &str, _url: &str) {}
+/// before a test records its `before` count.
+async fn settle(app: &crate::Shared, ip: &str, who: &str, url: &str) {
+    crate::mounts::expire_files_stamp(&app.store);
+    ok(&send(app, ip, "GET", url, who, &[], vec![]).await, "settle");
+}
 
 /// The gate flake made deterministic: the same steps as `gate_requests_reuse_the_kept_view`, but
 /// the settings-file stamp is stat'ed again right after the warm request (as the 1 s refresh, or
