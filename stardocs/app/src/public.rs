@@ -11,7 +11,7 @@
 //! is fed their answers ([`Reply`]), so tests can play the server.
 
 use starbase_design::public_bar::{self, Bar};
-use starbase_design::public_view::{Gone, PublicView, State};
+use starbase_design::public_view::{PublicView, State};
 use wordcraft_ui_egui::{Inbox, WordApp};
 
 /// A server call the mode wants made.
@@ -164,7 +164,7 @@ impl PublicDocs {
     }
 
     #[cfg(test)]
-    pub fn gone(&self) -> Option<Gone> {
+    pub fn gone(&self) -> Option<starbase_design::public_view::Gone> {
         match self.view.state() {
             State::Gone(g) => Some(g),
             _ => None,
