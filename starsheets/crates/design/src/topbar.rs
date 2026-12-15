@@ -10,8 +10,8 @@
 //! app's test hook as `bar:save`, `bar:history`, `bar:comments`, `bar:share`, `bar:account`,
 //! `bar:logo`, `bar:apps-panel`, `bar:app:<slug>`).
 
-use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
-use starbase_savestate::{SaveInfo, SaveKind, SavePalette};
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, vec2};
+use starbase_savestate::SavePalette;
 
 use crate::ui::Look;
 
@@ -30,8 +30,6 @@ pub const ACCOUNT: f32 = CONTROL_H;
 pub const SHARE: [f32; 2] = [96.0, CONTROL_H];
 /// The app logo top left.
 pub const LOGO: f32 = 36.0;
-/// How long "Saved" stays beside the icon after a save, in seconds.
-pub const SAVED_WORD_SECS: f64 = 4.0;
 
 /// The apps of the switcher, in Drive's order: (slug, name).
 pub const APPS: [(&str, &str); 7] = [
@@ -77,108 +75,6 @@ pub fn save_palette(dark: bool, look: &Look, page: Color32) -> SavePalette {
     SavePalette { ochre, green, red, grey: look.dim, page }
 }
 
-/// The word beside the save icon: shown while something is happening, and for a few seconds after
-/// a save; none once it has been saved for a while (the guide's answer to its own question).
-pub fn save_word(kind: SaveKind, secs_since_saved: f64) -> Option<&'static str> {
-    match kind {
-        SaveKind::Unsaved | SaveKind::Saving => Some("Saving…"),
-        SaveKind::Saved if secs_since_saved < SAVED_WORD_SECS => Some("Saved"),
-        SaveKind::Saved => None,
-        SaveKind::Offline => Some("Offline"),
-        SaveKind::Problem => Some("Not saved"),
-        SaveKind::ViewOnly => Some("View only"),
-        SaveKind::Opening => Some("Opening…"),
-    }
-}
-
-/// What the right-hand cluster shows.
-pub struct Right<'a> {
-    pub save: &'a SaveInfo,
-    pub dark: bool,
-    /// The page colour behind the bar (the offline dot's ring).
-    pub page: Color32,
-    /// Version history exists for this file (a server file).
-    pub history: bool,
-    /// `Some(open)` shows the comments button (Docs, Slides); `None` hides it (Sheets).
-    pub comments: Option<bool>,
-    /// `Some(enabled)` shows Share; `None` hides it (desktop files).
-    pub share: Option<bool>,
-}
-
-/// What was clicked, and where everything is (for the test hook).
-#[derive(Default)]
-pub struct RightOut {
-    pub history: bool,
-    pub comments: bool,
-    pub share: bool,
-    pub word: Option<&'static str>,
-    pub targets: Vec<(&'static str, Rect)>,
-}
-
-/// The right-hand cluster. Call it inside a right-to-left layout; `account` draws the app's own
-/// account button (it differs per app) and goes rightmost.
-pub fn right_cluster(ui: &mut Ui, look: &Look, bar: &Right, account: impl FnOnce(&mut Ui)) -> RightOut {
-    let mut out = RightOut::default();
-    ui.spacing_mut().item_spacing.x = 0.0;
-    let acc = ui.scope(account).response.rect;
-    out.targets.push(("bar:account", acc));
-    if let Some(enabled) = bar.share {
-        ui.add_space(GAP);
-        let pill = egui::Button::new(RichText::new("Share").size(14.0).strong().color(look.on_accent))
-            .fill(look.accent)
-            .corner_radius(SHARE[1] / 2.0)
-            .min_size(vec2(SHARE[0], SHARE[1]));
-        let r = ui.add_enabled(enabled, pill).on_hover_text("Share with people or by link");
-        out.share = r.clicked();
-        out.targets.push(("bar:share", r.rect));
-    }
-    if let Some(open) = bar.comments {
-        ui.add_space(GAP);
-        let r = icon_button(ui, look, "bar_comments", open, true, "Comments (Ctrl+Alt+M)", speech_bubble);
-        out.comments = r.clicked();
-        out.targets.push(("bar:comments", r.rect));
-    }
-    ui.add_space(GAP);
-    let r = icon_button(ui, look, "bar_history", false, bar.history, "Version history (Ctrl+Alt+Shift+H)", clock);
-    out.history = r.clicked();
-    out.targets.push(("bar:history", r.rect));
-    ui.add_space(GAP);
-    // The save icon, then its word to its left.
-    let pal = save_palette(bar.dark, look, bar.page);
-    let icon = starbase_savestate::disk_save_icon(ui, bar.save, &pal);
-    let said = starbase_savestate::card_lines(bar.save)[0].clone();
-    icon.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
-    if icon.response.clicked() && bar.save.history {
-        out.history = true;
-    }
-    out.targets.push(("bar:save", icon.response.rect));
-    let now = ui.input(|i| i.time);
-    let id = egui::Id::unique("starbase_bar_saved_at");
-    let since = ui.ctx().data_mut(|d| {
-        let at = d.get_temp_mut_or_insert_with(id, || (bar.save.kind, now));
-        if at.0 != bar.save.kind {
-            *at = (bar.save.kind, now);
-        }
-        now - at.1
-    });
-    out.word = save_word(bar.save.kind, since);
-    if let Some(word) = out.word {
-        ui.add_space(6.0);
-        let colour = match bar.save.kind {
-            SaveKind::Unsaved | SaveKind::Saving => pal.ochre,
-            SaveKind::Saved => pal.green,
-            SaveKind::Problem => pal.red,
-            SaveKind::Offline | SaveKind::ViewOnly | SaveKind::Opening => pal.grey,
-        };
-        let w = ui.add(egui::Label::new(RichText::new(word).size(12.0).color(colour)).selectable(false));
-        out.targets.push(("bar:save-word", w.rect));
-        if bar.save.kind == SaveKind::Saved {
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((SAVED_WORD_SECS - since).max(0.1)));
-        }
-    }
-    out
-}
-
 /// One square icon button of the bar: hover tint, a selected tint when its panel is open.
 pub(crate) fn icon_button(
     ui: &mut Ui,
@@ -201,15 +97,6 @@ pub(crate) fn icon_button(
     let colour = if enabled { look.text } else { look.dim };
     draw(ui.painter(), Rect::from_center_size(rect.center(), vec2(ICON, ICON)), colour);
     r
-}
-
-/// The version-history clock: a ring and two hands.
-pub fn clock(p: &egui::Painter, r: Rect, c: Color32) {
-    let s = Stroke::new(1.8, c);
-    let centre = r.center();
-    p.circle_stroke(centre, r.width() * 0.42, s);
-    p.line_segment([centre, centre + vec2(0.0, -r.height() * 0.26)], s);
-    p.line_segment([centre, centre + vec2(r.width() * 0.2, r.height() * 0.1)], s);
 }
 
 /// The comments speech bubble: a rounded box with a tail at the bottom left.
@@ -455,23 +342,6 @@ mod tests {
         assert_eq!(ACCOUNT, CONTROL_H);
         assert_eq!(crate::header::SHARE_H, CONTROL_H);
         assert_eq!(crate::header::SEARCH_H, CONTROL_H);
-    }
-
-    #[test]
-    fn every_save_kind_has_the_guide_word() {
-        let rows = [
-            (SaveKind::Unsaved, 0.0, Some("Saving…")),
-            (SaveKind::Saving, 0.0, Some("Saving…")),
-            (SaveKind::Saved, 0.0, Some("Saved")),
-            (SaveKind::Saved, SAVED_WORD_SECS + 0.1, None),
-            (SaveKind::Offline, 99.0, Some("Offline")),
-            (SaveKind::Problem, 99.0, Some("Not saved")),
-            (SaveKind::ViewOnly, 99.0, Some("View only")),
-            (SaveKind::Opening, 0.0, Some("Opening…")),
-        ];
-        for (kind, secs, want) in rows {
-            assert_eq!(save_word(kind, secs), want, "{kind:?} after {secs}s");
-        }
     }
 
     #[test]
