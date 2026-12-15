@@ -141,17 +141,7 @@ async fn exports_are_new_files_for_people_who_may_add_them() {
     };
     std::fs::write(s.full("ann/Trip/a.jpg.xmp"), x).unwrap();
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     let url = |id: &str| format!("/api/photos/export/{id}");
     let a = &ids["ann/Trip/a.jpg"];
     let g = send(&app, "POST", &url(a), Some("ann"), &[], "").await;
@@ -231,17 +221,7 @@ async fn shared_downloads_are_served_exactly_as_stored() {
     std::fs::write(s.full("ann/Trip/b.png"), &png).unwrap();
     s.synced_index().unwrap();
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     let folder = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Trip").unwrap().0;
     let (a, b) = (&ids["ann/Trip/a.jpg"], &ids["ann/Trip/b.png"]);
     assert!(decode::exif_meta(&pic).lat.is_some(), "the fixture has a GPS position");

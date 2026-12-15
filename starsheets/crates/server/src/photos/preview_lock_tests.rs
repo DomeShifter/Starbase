@@ -22,17 +22,7 @@ pub(super) async fn server(what: &str) -> (Shared, HashMap<String, String>) {
     s.synced_folders().unwrap();
     let ids = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let lock: &'static crate::lockstat::TimedMutex = Box::leak(Box::new(crate::lockstat::TimedMutex::new()));
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root,
-        lock,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).base(root).lock(lock).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Trip", Some("ann"), &[], "").await.status, 200);
     (app, ids)
 }

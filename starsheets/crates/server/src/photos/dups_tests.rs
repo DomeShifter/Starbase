@@ -17,17 +17,7 @@ async fn identical_pictures_form_one_group() {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(get(&app, "/api/photos/duplicates?folder=ann/Trip", None, &[]).await.status, 401);
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Trip", Some("ann"), &[], "").await.status, 200);
     let t = Instant::now();
@@ -52,17 +42,7 @@ async fn identical_pictures_form_one_group() {
 }
 
 pub(super) fn app_of(root: std::path::PathBuf, s: Store) -> Shared {
-    Arc::new(crate::App {
-        store: s,
-        base: root,
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    })
+    Arc::new(crate::App::for_test(s).base(root).build())
 }
 
 /// Card 218: Duplicates looks at the whole library, whatever folder is open, and never shows

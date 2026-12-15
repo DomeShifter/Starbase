@@ -25,17 +25,7 @@ async fn albums_are_virtual_and_show_only_what_the_viewer_may_see() {
     put("ann/Private/c.jpg", jpeg(&halves(60, 40)));
     put("ann/Trip/notes.txt", b"x".to_vec());
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     let (a, b, c, txt) = (&ids["ann/Trip/a.jpg"], &ids["ann/Trip/b.jpg"], &ids["ann/Private/c.jpg"], &ids["ann/Trip/notes.txt"]);
     for f in ["ann/Trip", "ann/Private"] {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={f}"), Some("ann"), &[], "").await.status, 200);

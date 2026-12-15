@@ -44,6 +44,7 @@ static CHUNKS: Mutex<Vec<(String, usize, usize)>> = Mutex::new(Vec::new());
 
 /// Called by the file read/stream for `rel` (tests only) with the size of each piece it holds.
 pub(crate) fn chunk(rel: &str, n: usize) {
+    shrink_hook(rel);
     let mut c = CHUNKS.lock().unwrap_or_else(|e| e.into_inner());
     match c.iter_mut().find(|(r, _, _)| r == rel) {
         Some(e) => {
@@ -228,7 +229,7 @@ async fn publicdl_the_store_lock_is_not_held_while_bytes_stream() {
 async fn publicdl_a_file_over_50_mb_is_not_shown() {
     const MAX: u64 = 50 * 1024 * 1024;
     let (app, ip, boss) = owned().await;
-    let id = upload(&app, &ip, &boss, "name=Big.xlsx", b"BIG").await;
+    let id = upload(&app, &ip, &boss, &format!("name=Big-{}.xlsx", random_hex(4)), b"BIG").await;
     let token = link(&app, &ip, &boss, &id).await;
     let rel = app.store.path_of(&id).unwrap().unwrap();
     let full = app.store.root.join(&rel);
@@ -296,7 +297,7 @@ async fn publicdl_a_file_swapped_after_the_plan_is_never_served() {
 async fn publicdl_a_big_download_streams_in_small_pieces() {
     const SIZE: u64 = 64 * 1024 * 1024;
     let (app, ip, boss) = owned().await;
-    for name in ["Big.xlsx", "Big.bin"] {
+    for name in [format!("Big-{}.xlsx", random_hex(4)), format!("Big-{}.bin", random_hex(4))] {
         let id = upload(&app, &ip, &boss, &format!("name={name}"), b"BIG").await;
         let token = link(&app, &ip, &boss, &id).await;
         let rel = app.store.path_of(&id).unwrap().unwrap();
@@ -324,5 +325,201 @@ async fn publicdl_the_slide_viewer_over_50_mb_answers_413() {
         let g = get(&app, &ip, "GET", &format!("/api/public/{token}/{what}"), &[]).await;
         assert_eq!(g.status, 413, "/{what}: {}", String::from_utf8_lossy(&g.bytes[..g.bytes.len().min(200)]));
         assert!(String::from_utf8_lossy(&g.bytes).contains("This file is too big to show here."), "/{what}");
+    }
+}
+
+// ---- Card 355 S3a4: anonymous reads are capped, HEAD reads nothing, a shrinking file errors ----
+
+/// (file, path to shrink, new length): the first piece read of `file` shrinks it (event-driven).
+static SHRINKS: Mutex<Vec<(String, std::path::PathBuf, u64)>> = Mutex::new(Vec::new());
+
+fn shrink_hook(rel: &str) {
+    let mut s = SHRINKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(i) = s.iter().position(|(r, _, _)| r == rel) {
+        let (_, path, to) = s.remove(i);
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_len(to).unwrap();
+    }
+}
+
+/// The response as soon as the headers exist: the body is NOT read (the test decides).
+async fn open(app: &Shared, ip: &str, method: &str, uri: &str, extra: &[(&str, &str)]) -> axum::http::Response<axum::body::Body> {
+    use tower::ServiceExt;
+    let mut b = axum::http::Request::builder().method(method).uri(uri).header(header::HOST, "192.168.1.5:8080");
+    for (k, v) in extra {
+        b = b.header(*k, *v);
+    }
+    let mut req = b.body(axum::body::Body::empty()).unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(ip.parse().unwrap(), 50000)));
+    crate::router(app.clone()).oneshot(req).await.unwrap()
+}
+
+/// A shared docx with `bytes`, its content route.
+async fn content_uri(app: &Shared, ip: &str, boss: &str, name: &str, bytes: &[u8]) -> (String, String) {
+    let id = upload(app, ip, boss, &format!("name={name}-{}.docx", random_hex(4)), bytes).await;
+    let token = link(app, ip, boss, &id).await;
+    (format!("/api/public/{token}/content"), app.store.path_of(&id).unwrap().unwrap())
+}
+
+async fn body_of(r: axum::http::Response<axum::body::Body>) -> Vec<u8> {
+    axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap().to_vec()
+}
+
+fn assert_busy(r: &axum::http::Response<axum::body::Body>, what: &str) {
+    assert_eq!(r.status().as_u16(), 503, "{what}: busy");
+    assert!(r.headers().get(header::RETRY_AFTER).is_some(), "{what}: Retry-After");
+}
+
+/// With the global cap at 2, the third concurrent read is told to wait; once one finishes it works.
+#[tokio::test]
+async fn publicdl_the_global_cap_refuses_the_next_read_then_lets_it_in() {
+    let (app, ip, boss) = owned().await;
+    let (uri, _) = content_uri(&app, &ip, &boss, "Cap", b"CAP-BYTES").await;
+    crate::publiclink::set_caps(&app.store, 2, 100);
+    let a = open(&app, "10.20.0.1", "GET", &uri, &[VIEWER]).await;
+    let b = open(&app, "10.20.0.2", "GET", &uri, &[VIEWER]).await;
+    assert_eq!((a.status().as_u16(), b.status().as_u16()), (200, 200));
+    let c = open(&app, "10.20.0.3", "GET", &uri, &[VIEWER]).await;
+    assert_busy(&c, "third read");
+    let text = String::from_utf8_lossy(&body_of(c).await).to_string();
+    assert!(text.contains("Busy, please try again in a moment."), "{text}");
+    // One finishes (its body is read to the end): the next one is let in.
+    assert_eq!(body_of(a).await, b"CAP-BYTES");
+    let d = open(&app, "10.20.0.3", "GET", &uri, &[VIEWER]).await;
+    assert_eq!(d.status().as_u16(), 200, "after one finished");
+    assert_eq!(body_of(d).await, b"CAP-BYTES");
+    drop(b);
+}
+
+/// The per-address cap works the same way, and another address is not affected.
+#[tokio::test]
+async fn publicdl_the_per_address_cap_refuses_the_same_address_only() {
+    let (app, ip, boss) = owned().await;
+    let (uri, _) = content_uri(&app, &ip, &boss, "PerIp", b"IP-BYTES").await;
+    crate::publiclink::set_caps(&app.store, 100, 2);
+    let a = open(&app, "10.21.0.1", "GET", &uri, &[VIEWER]).await;
+    let b = open(&app, "10.21.0.1", "GET", &uri, &[VIEWER]).await;
+    assert_eq!((a.status().as_u16(), b.status().as_u16()), (200, 200));
+    assert_busy(&open(&app, "10.21.0.1", "GET", &uri, &[VIEWER]).await, "third from the same address");
+    let other = open(&app, "10.21.0.2", "GET", &uri, &[VIEWER]).await;
+    assert_eq!(other.status().as_u16(), 200, "another address");
+    drop(a);
+    let again = open(&app, "10.21.0.1", "GET", &uri, &[VIEWER]).await;
+    assert_eq!(again.status().as_u16(), 200, "after one of its own finished");
+    drop((b, other, again));
+}
+
+/// A visitor who goes away mid-download (the body is dropped half read) frees the place at once.
+#[tokio::test]
+async fn publicdl_a_dropped_stream_releases_its_place() {
+    let (app, ip, boss) = owned().await;
+    let id = upload(&app, &ip, &boss, "name=Drop.bin", &vec![7u8; 300 * 1024]).await;
+    let token = link(&app, &ip, &boss, &id).await;
+    let uri = format!("/api/public/{token}/download");
+    crate::publiclink::set_caps(&app.store, 1, 1);
+    let r = open(&app, "10.22.0.1", "GET", &uri, &[]).await;
+    assert_eq!(r.status().as_u16(), 200);
+    let mut body = r.into_body().into_data_stream();
+    let first = futures_util::StreamExt::next(&mut body).await;
+    assert!(first.is_some_and(|f| f.is_ok()), "the first piece arrives");
+    assert_busy(&open(&app, "10.22.0.2", "GET", &uri, &[]).await, "while the first is still streaming");
+    drop(body);
+    let next = open(&app, "10.22.0.2", "GET", &uri, &[]).await;
+    assert_eq!(next.status().as_u16(), 200, "after the client went away");
+    assert_eq!(body_of(next).await.len(), 300 * 1024);
+}
+
+/// HEAD on content, view and download reads no bytes (and needs no place in the queue).
+#[tokio::test]
+async fn publicdl_head_reads_no_bytes() {
+    let (app, ip, boss) = owned().await;
+    for (name, what) in [("Headless.docx", "content"), ("Headless.txt", "view"), ("Headless.bin", "download")] {
+        let id = upload(&app, &ip, &boss, &format!("name={}-{name}", random_hex(4)), &vec![b'x'; 5000]).await;
+        let token = link(&app, &ip, &boss, &id).await;
+        let rel = app.store.path_of(&id).unwrap().unwrap();
+        let uri = format!("/api/public/{token}/{what}");
+        // Self-test of the counter: a GET does read bytes.
+        let g = get(&app, &ip, "GET", &uri, &[VIEWER]).await;
+        assert_eq!((g.status, g.bytes.len()), (200, 5000), "GET {what}");
+        let before = chunks_of(&rel);
+        assert!(before.1 > 0, "{what}: the counter saw the GET's read");
+        crate::publiclink::set_caps(&app.store, 0, 0);
+        let h = open(&app, "10.23.0.1", "HEAD", &uri, &[VIEWER]).await;
+        crate::publiclink::set_caps(&app.store, 8, 2);
+        assert_eq!(h.status().as_u16(), 200, "HEAD {what}");
+        assert_eq!(h.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()), Some("5000"), "HEAD {what}: length");
+        assert_eq!(h.headers().get(header::CONTENT_TYPE), g.headers.get(header::CONTENT_TYPE), "HEAD {what}: type");
+        assert!(body_of(h).await.is_empty(), "HEAD {what}: no body");
+        assert_eq!(chunks_of(&rel), before, "HEAD {what} read bytes");
+    }
+}
+
+/// A file that shrinks while it is being downloaded ends in a stream error, not a short body.
+#[tokio::test]
+async fn publicdl_a_file_that_shrinks_mid_download_is_an_error() {
+    let (app, ip, boss) = owned().await;
+    let id = upload(&app, &ip, &boss, "name=Shrink.bin", &vec![9u8; 300 * 1024]).await;
+    let token = link(&app, &ip, &boss, &id).await;
+    let rel = app.store.path_of(&id).unwrap().unwrap();
+    SHRINKS.lock().unwrap().push((rel.clone(), app.store.root.join(&rel), 100 * 1024));
+    let r = open(&app, &ip, "GET", &format!("/api/public/{token}/download"), &[]).await;
+    assert_eq!(r.status().as_u16(), 200);
+    let got = axum::body::to_bytes(r.into_body(), usize::MAX).await;
+    assert!(got.is_err(), "a short body was passed off as the whole file: {:?}", got.map(|b| b.len()));
+}
+
+/// HEAD on a slide deck (the viewer page and a media file) reads no bytes either.
+#[tokio::test]
+async fn publicdl_head_on_a_deck_reads_no_bytes() {
+    let (app, ip, boss) = owned().await;
+    let id = upload(&app, &ip, &boss, &format!("name=Deckhead-{}.pptx", random_hex(4)), &vec![b'd'; 5000]).await;
+    let token = link(&app, &ip, &boss, &id).await;
+    let rel = app.store.path_of(&id).unwrap().unwrap();
+    // Self-test of the counter: a GET of the viewer page does read the file.
+    let _ = get(&app, &ip, "GET", &format!("/api/public/{token}/"), &[]).await;
+    let before = chunks_of(&rel);
+    assert!(before.1 > 0, "the counter saw the GET's read");
+    for what in ["", "media/0"] {
+        let h = open(&app, "10.24.0.1", "HEAD", &format!("/api/public/{token}/{what}"), &[]).await;
+        assert_eq!(h.status().as_u16(), 200, "HEAD /{what}");
+        assert!(body_of(h).await.is_empty(), "HEAD /{what}: no body");
+        assert_eq!(chunks_of(&rel), before, "HEAD /{what} read bytes");
+    }
+}
+
+/// The place in the queue is kept while a read runs even if the client goes away: it is freed
+/// only when the read has finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn publicdl_a_client_that_leaves_mid_read_keeps_its_place_until_the_read_ends() {
+    let (app, ip, boss) = owned().await;
+    let (uri, rel) = content_uri(&app, &ip, &boss, "Leaves", b"LEAVE-BYTES").await;
+    crate::publiclink::set_caps(&app.store, 1, 1);
+    let gate = add_gate(&rel);
+    let (a2, u2) = (app.clone(), uri.clone());
+    let req = tokio::spawn(async move { open(&a2, "10.25.0.1", "GET", &u2, &[VIEWER]).await });
+    let g2 = gate.clone();
+    let reached = tokio::task::spawn_blocking(move || {
+        let (m, cv) = &g2.entered;
+        !cv.wait_timeout_while(m.lock().unwrap(), WAIT, |e| !*e).unwrap().1.timed_out()
+    })
+    .await
+    .unwrap();
+    if !reached {
+        release(&gate);
+        panic!("TEST TIMEOUT: the read never started");
+    }
+    // The client goes away while the read is stopped at its gate.
+    req.abort();
+    let _ = req.await;
+    assert_busy(&open(&app, "10.25.0.2", "GET", &uri, &[VIEWER]).await, "while the abandoned read is still running");
+    release(&gate);
+    // The read ends on its own; the place is then freed (wait for that event, bounded).
+    let start = std::time::Instant::now();
+    loop {
+        let r = open(&app, "10.25.0.2", "GET", &uri, &[VIEWER]).await;
+        if r.status().as_u16() == 200 {
+            break;
+        }
+        assert!(start.elapsed() < WAIT, "TEST TIMEOUT: the place was never freed");
+        tokio::task::yield_now().await;
     }
 }

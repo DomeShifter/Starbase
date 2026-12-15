@@ -17,17 +17,7 @@ use crate::{Shared, auth};
 use serde_json::{Value, json};
 
 fn app_of(s: Store, root: std::path::PathBuf) -> Shared {
-    Arc::new(crate::App {
-        store: s,
-        base: root,
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    })
+    Arc::new(crate::App::for_test(s).base(root).build())
 }
 
 struct World {

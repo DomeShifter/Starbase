@@ -655,6 +655,8 @@ fn inotify_sees_a_new_picture() {
 mod albums_speed_tests;
 #[path = "key_index_tests.rs"]
 mod key_index_tests;
+#[path = "watch_default_tests.rs"]
+mod watch_default_tests;
 
 #[path = "albums_tests.rs"]
 mod albums_tests;
@@ -728,6 +730,8 @@ mod perf257_tests;
 mod preview_lock_tests;
 #[path = "progress_route_tests.rs"]
 mod progress_route_tests;
+#[path = "rank_speed_tests.rs"]
+mod rank_speed_tests;
 #[path = "scan_now_tests.rs"]
 mod scan_now_tests;
 #[path = "search_months_tests.rs"]
@@ -806,17 +810,7 @@ mod http {
         for (u, n) in [("boss", "Boss"), ("ann", "Ann")] {
             auth::add(&s, u, n, &format!("{u}password")).unwrap();
         }
-        let app: Shared = Arc::new(crate::App {
-            store: s,
-            base: root.clone(),
-            lock: &crate::store::LOCK,
-            location: "here".into(),
-            auth: true,
-            site: None,
-            rooms: crate::live::Rooms::default(),
-            imports: Default::default(),
-            oidc: None,
-        });
+        let app: Shared = Arc::new(crate::App::for_test(s).build());
         assert_eq!(ask(&app, "POST", "/api/photos/faces/models", None, &[]).await.status, 401);
         let g = ask(&app, "POST", "/api/photos/faces/models", Some("ann"), &[]).await;
         assert_eq!(g.status, 403, "not the owner: {}", g.json);
@@ -849,17 +843,7 @@ mod http {
         let t = svc.request_scan("ann", true, true);
         assert!(svc.wait_scan(t, Duration::from_secs(30)), "scan didn't finish");
         assert_eq!(svc.rows("ann/starbase-mounts/Media/Images/Sub", true).len(), 2, "indexed");
-        let app: Shared = Arc::new(crate::App {
-            store: s,
-            base: root.clone(),
-            lock: &crate::store::LOCK,
-            location: "here".into(),
-            auth: true,
-            site: None,
-            rooms: crate::live::Rooms::default(),
-            imports: Default::default(),
-            oidc: None,
-        });
+        let app: Shared = Arc::new(crate::App::for_test(s).build());
         // No /api/files?folder=… first: Drive never opened the folder, so nothing gave ids yet.
         let names = |g: &Got| -> Vec<String> {
             let mut n: Vec<String> =
@@ -901,17 +885,7 @@ mod http {
         let t = svc.request_scan("ann", true, true);
         assert!(svc.wait_scan(t, Duration::from_secs(30)), "scan didn't finish");
         assert_eq!(svc.rows("ann/starbase-mounts/Media/Images/Sub", true).len(), 2, "indexed");
-        let app: Shared = Arc::new(crate::App {
-            store: s,
-            base: root.clone(),
-            lock: &crate::store::LOCK,
-            location: "here".into(),
-            auth: true,
-            site: None,
-            rooms: crate::live::Rooms::default(),
-            imports: Default::default(),
-            oidc: None,
-        });
+        let app: Shared = Arc::new(crate::App::for_test(s).base(root.clone()).build());
         // No /api/files?folder=… first: Drive never opened the folder, so nothing gave ids yet.
         let names = |g: &Got| -> Vec<String> {
             let mut n: Vec<String> =
@@ -937,17 +911,7 @@ mod http {
             auth::add(&s, u, n, &format!("{u}password")).unwrap();
         }
         let svc = service(&s).unwrap();
-        let app: Shared = Arc::new(crate::App {
-            store: s,
-            base: root.clone(),
-            lock: &crate::store::LOCK,
-            location: "here".into(),
-            auth: true,
-            site: None,
-            rooms: crate::live::Rooms::default(),
-            imports: Default::default(),
-            oidc: None,
-        });
+        let app: Shared = Arc::new(crate::App::for_test(s).build());
         assert!(!svc.covers("ann") && !svc.covers("bob"), "nothing on yet");
         let up = send(&app, "POST", "/api/files?folder=&name=sheet.xlsx&as_is=1", Some("bob"), &[], "x").await;
         assert_eq!(up.status, 201, "{}", up.json);
@@ -978,17 +942,7 @@ mod http {
         put("ann/Trip/plan.xlsx", b"x".to_vec());
         put("ann/Private/secret.jpg", jpeg(&halves(30, 20)));
         let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
-        let app: Shared = Arc::new(crate::App {
-            store: s,
-            base: root.clone(),
-            lock: &crate::store::LOCK,
-            location: "here".into(),
-            auth: true,
-            site: None,
-            rooms: crate::live::Rooms::default(),
-            imports: Default::default(),
-            oidc: None,
-        });
+        let app: Shared = Arc::new(crate::App::for_test(s).build());
         let a = &ids["ann/Trip/a.jpg"];
 
         // Ann keeps "all of My files" (the default): her own folders show pictures without asking (card 170).
