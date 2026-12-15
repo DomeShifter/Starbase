@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::decode::Meta;
 
 /// The schema version this server writes.
-pub const SCHEMA: i32 = 17;
+pub const SCHEMA: i32 = 18;
 
 /// The expression index on a picture's thumbnail key (card 341); see [`migrate`].
 pub const KEY_INDEX: &str = "photos_thumb_key";
@@ -384,6 +384,11 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         let has: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('photos') WHERE name = 'th'", [], |r| r.get::<_, i64>(0))? > 0;
         let add = if has { "" } else { "ALTER TABLE photos ADD COLUMN th BLOB;" };
         conn.execute_batch(&format!("BEGIN; {add} PRAGMA user_version = 17; COMMIT;"))?;
+    }
+    if v < 18 {
+        // Card 332: decision lines, waiting face lines, person ids and each face's `fk`
+        // (decisions_ix.rs `schema_v18`: additive only, may run again).
+        super::decisions_ix::schema_v18(conn)?;
     }
     // Card 341 (R14): the thumbnail key (`COALESCE(thumb, hash)`) is looked up by a dozen
     // statements; with no index on that very expression each was a scan of the whole table.
