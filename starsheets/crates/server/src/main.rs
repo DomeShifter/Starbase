@@ -13,6 +13,8 @@
 // make the error smaller would only add an allocation on the error path.
 #![allow(clippy::result_large_err)]
 
+#[cfg(test)]
+mod access_sweep_tests;
 mod activity;
 #[cfg(test)]
 mod activity_tests;
@@ -3381,8 +3383,16 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 if let Some(l) = r.location {
                     b = b.header(header::LOCATION, l);
                 }
-                // HEAD answers as GET does, without the body.
-                b.body(if method == Method::HEAD { Body::empty() } else { Body::from(r.body) }).unwrap()
+                // HEAD answers as GET does, without the body. A streamed file keeps its length.
+                if let Some(st) = &r.stream {
+                    b = b.header(header::CONTENT_LENGTH, st.len);
+                }
+                let content = match r.stream {
+                    _ if method == Method::HEAD => Body::empty(),
+                    Some(st) => st.into_body(),
+                    None => Body::from(r.body),
+                };
+                b.body(content).unwrap()
             }
             None => error(500, "server error"),
         };

@@ -164,6 +164,54 @@ pub fn update(store: &Store, id: &str, body: &Value) -> Result<(), String> {
     store.save_json(&path(store), &Value::Object(all)).map_err(|e| e.to_string())
 }
 
+/// An open file to stream to the visitor in small pieces, never read whole into memory.
+pub struct Streamed {
+    pub file: std::fs::File,
+    pub len: u64,
+    #[cfg_attr(not(test), allow(dead_code, reason = "names the file for the test hooks"))]
+    rel: String,
+}
+
+/// The size of one piece of a streamed file.
+const CHUNK: usize = 64 * 1024;
+
+impl Streamed {
+    /// The file's bytes as a body, one `CHUNK` at a time (reads on the blocking pool).
+    pub fn into_body(self) -> axum::body::Body {
+        let Streamed { file, len, rel } = self;
+        let file = std::sync::Arc::new(file);
+        let state = (file, 0u64, rel);
+        let s = futures_util::stream::unfold(state, move |(file, at, rel)| async move {
+            if at >= len {
+                return None;
+            }
+            let want = CHUNK.min((len - at) as usize);
+            let (f2, r2) = (file.clone(), rel.clone());
+            let got = tokio::task::spawn_blocking(move || {
+                use std::os::unix::fs::FileExt;
+                let mut buf = vec![0u8; want];
+                let n = f2.read_at(&mut buf, at)?;
+                buf.truncate(n);
+                #[cfg(test)]
+                publicdl_tests::chunk(&r2, n);
+                let _ = &r2;
+                Ok::<_, std::io::Error>(buf)
+            })
+            .await;
+            match got {
+                Ok(Ok(buf)) if !buf.is_empty() => {
+                    let n = buf.len() as u64;
+                    Some((Ok(axum::body::Bytes::from(buf)), (file, at + n, rel)))
+                }
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some((Err(e), (file, len, rel))),
+                Err(e) => Some((Err(std::io::Error::other(e)), (file, len, rel))),
+            }
+        });
+        axum::body::Body::from_stream(s)
+    }
+}
+
 pub struct Reply {
     /// The password page needs its form to work: the page's CSP then allows forms.
     pub form: bool,
@@ -175,6 +223,8 @@ pub struct Reply {
     pub content_type: &'static str,
     pub disposition: Option<String>,
     pub body: Vec<u8>,
+    /// A file to stream as the body instead of `body` (opened under the store lock).
+    pub stream: Option<Streamed>,
 }
 
 fn page(code: u16, title: &str, inner: &str) -> Reply {
@@ -194,6 +244,7 @@ fn page(code: u16, title: &str, inner: &str) -> Reply {
         content_type: "text/html; charset=utf-8",
         disposition: None,
         body: html.into_bytes(),
+        stream: None,
     }
 }
 
@@ -318,6 +369,7 @@ fn json_reply(code: u16, v: Value) -> Reply {
         content_type: "application/json",
         disposition: None,
         body: v.to_string().into_bytes(),
+        stream: None,
     }
 }
 
@@ -330,12 +382,10 @@ fn refuse(what: &str, code: u16, title: &str, text: &str) -> Reply {
 pub const MAX_SHOWN: u64 = 50 * 1024 * 1024;
 const TOO_BIG: &str = "This file is too big to show here.";
 
-/// The file's bytes. Runs OUTSIDE the store lock (card 355 S3a2): a visitor with no account must
-/// never hold up everyone's files while a big file is read. `cap`: refuse a file over `MAX_SHOWN`.
-fn read_file(store: &Store, rel: &str, cap: bool) -> Result<Vec<u8>, (u16, &'static str)> {
-    let Some(f) = store.open_safe(rel) else { return Err((404, "That file is gone.")) };
-    #[cfg(test)]
-    publicdl_tests::hold(rel);
+/// The file's bytes, read from the file `serve_plan` opened UNDER the store lock (card 355 S3a3:
+/// nothing is looked up by path again). Runs OUTSIDE the lock (S3a2): a visitor with no account
+/// must never hold up everyone's files. `cap`: refuse a file over `MAX_SHOWN`.
+fn read_file(f: std::fs::File, cap: bool) -> Result<Vec<u8>, (u16, &'static str)> {
     if cap && f.metadata().map_or(0, |m| m.len()) > MAX_SHOWN {
         return Err((413, TOO_BIG));
     }
@@ -348,19 +398,42 @@ fn read_file(store: &Store, rel: &str, cap: bool) -> Result<Vec<u8>, (u16, &'sta
     Ok(data)
 }
 
+type Opened = Result<std::fs::File, (u16, &'static str)>;
 type Finish = Box<dyn FnOnce(Result<Vec<u8>, (u16, &'static str)>) -> Reply + Send>;
+type FinishOpen = Box<dyn FnOnce(Result<Streamed, (u16, &'static str)>) -> Reply + Send>;
+
+enum Kind {
+    /// The whole file read into memory (capped at `MAX_SHOWN` when `cap`).
+    Bytes { cap: bool, finish: Finish },
+    /// The open file streamed to the visitor in small pieces.
+    Stream(FinishOpen),
+}
 
 /// A reply that needs the file's bytes. `serve_plan` (under the store lock) decides everything
-/// that depends on the store and hands this back; `run` then reads the file with no lock held.
+/// that depends on the store, OPENS the file and hands it back here; `run` then reads it with no
+/// lock held and never looks the file up by path again.
 pub struct Pending {
+    #[cfg_attr(not(test), allow(dead_code, reason = "names the file for the test hooks"))]
     rel: String,
-    cap: bool,
-    finish: Finish,
+    file: Opened,
+    kind: Kind,
 }
 
 impl Pending {
-    pub fn run(self, store: &Store) -> Reply {
-        (self.finish)(read_file(store, &self.rel, self.cap))
+    pub fn run(self, _store: &Store) -> Reply {
+        #[cfg(test)]
+        publicdl_tests::hold(&self.rel);
+        let file = self.file;
+        match self.kind {
+            Kind::Bytes { cap, finish } => finish(file.and_then(|f| read_file(f, cap))),
+            Kind::Stream(finish) => {
+                let rel = self.rel;
+                finish(file.and_then(|f| {
+                    let len = f.metadata().map_err(|_| (500u16, "Couldn't read the file."))?.len();
+                    Ok(Streamed { file: f, len, rel })
+                }))
+            }
+        }
     }
 }
 
@@ -370,8 +443,21 @@ pub enum Served {
     Read(Pending),
 }
 
-fn read_then(rel: &str, cap: bool, finish: impl FnOnce(Result<Vec<u8>, (u16, &'static str)>) -> Reply + Send + 'static) -> Served {
-    Served::Read(Pending { rel: rel.to_string(), cap, finish: Box::new(finish) })
+fn read_then(store: &Store, rel: &str, cap: bool, finish: impl FnOnce(Result<Vec<u8>, (u16, &'static str)>) -> Reply + Send + 'static) -> Served {
+    let file = store.open_safe(rel).ok_or((404, "That file is gone."));
+    Served::Read(Pending { rel: rel.to_string(), file, kind: Kind::Bytes { cap, finish: Box::new(finish) } })
+}
+
+/// Like `read_then`, but the reply streams the open file (see `Reply::stream`).
+fn stream_then(store: &Store, rel: &str, finish: impl FnOnce(Result<Streamed, (u16, &'static str)>) -> Reply + Send + 'static) -> Served {
+    let file = store.open_safe(rel).ok_or((404, "That file is gone."));
+    Served::Read(Pending { rel: rel.to_string(), file, kind: Kind::Stream(Box::new(finish)) })
+}
+
+fn attachment_stream(name: &str, st: Streamed) -> Reply {
+    let mut r = attachment(name, Vec::new());
+    r.stream = Some(st);
+    r
 }
 
 fn attachment(name: &str, data: Vec<u8>) -> Reply {
@@ -385,6 +471,7 @@ fn attachment(name: &str, data: Vec<u8>) -> Reply {
         content_type: "application/octet-stream",
         disposition: Some(format!("attachment; filename=\"{safe}\"")),
         body: data,
+        stream: None,
     }
 }
 
@@ -392,7 +479,7 @@ fn attachment(name: &str, data: Vec<u8>) -> Reply {
 /// (the token after `#`, which no browser sends to a server or puts in a Referer), `meta` and
 /// `content` feed that viewer, `download` is the file when the link allows it. None: the rest of
 /// `serve_for` answers (today's pages, the no-site slide viewer).
-fn office(token: &str, what: &str, visit: Visit, rel: &str, name: &str, no_download: bool) -> Option<Served> {
+fn office(store: &Store, token: &str, what: &str, visit: Visit, rel: &str, name: &str, no_download: bool) -> Option<Served> {
     let (app, dir) = office_app(name)?;
     // Card 355 S3 (spec Q2): a presentation is handed out too when View only is off.
     let may_download = !no_download;
@@ -407,7 +494,7 @@ fn office(token: &str, what: &str, visit: Visit, rel: &str, name: &str, no_downl
         // Exactly these keys: no file id, path, owner, size or dates.
         "meta" => Some(Served::Done(json_reply(200, json!({ "name": name, "app": app, "download": may_download })))),
         "content" if !visit.viewer => Some(Served::Done(json_reply(403, json!({ "error": "Open the link to see this file." })))),
-        "content" => Some(read_then(rel, true, |got| match got {
+        "content" => Some(read_then(store, rel, true, |got| match got {
             Ok(data) => Reply {
                 form: false,
                 script: false,
@@ -417,14 +504,15 @@ fn office(token: &str, what: &str, visit: Visit, rel: &str, name: &str, no_downl
                 content_type: "application/octet-stream",
                 disposition: None,
                 body: data,
+                stream: None,
             },
             Err((code, why)) => json_reply(code, json!({ "error": why })),
         })),
         "download" if !may_download => Some(Served::Done(page(403, "Download is turned off", "<p>This link is view only.</p>"))),
         "download" => {
             let name = name.to_string();
-            Some(read_then(rel, false, move |got| match got {
-                Ok(data) => attachment(&name, data),
+            Some(stream_then(store, rel, move |got| match got {
+                Ok(st) => attachment_stream(&name, st),
                 Err((code, why)) => page(code, "Couldn't open the file", &format!("<p>{why}</p>")),
             }))
         }
@@ -498,7 +586,7 @@ pub fn serve_plan(store: &Store, token: &str, what: &str, grant: &str, visit: Vi
     }
     let name = rel.rsplit('/').next().unwrap_or("file").to_string();
     let no_download = entry["no_download"].as_bool().unwrap_or(false);
-    if let Some(r) = office(token, what, visit, &rel, &name, no_download) {
+    if let Some(r) = office(store, token, what, visit, &rel, &name, no_download) {
         return r;
     }
     if for_viewer(what) {
@@ -507,7 +595,7 @@ pub fn serve_plan(store: &Store, token: &str, what: &str, grant: &str, visit: Vi
     }
     let base = format!("/api/public/{token}");
     if name.to_lowercase().ends_with(".pptx") {
-        return deck(&rel, &name, &base, what);
+        return deck(store, &rel, &name, &base, what);
     }
     match what {
         "" => {
@@ -528,27 +616,30 @@ pub fn serve_plan(store: &Store, token: &str, what: &str, grant: &str, visit: Vi
             if what == "view" && mime.is_none() {
                 return done(page(415, "No preview", "<p>This kind of file can't be shown here.</p>"));
             }
-            let view = what == "view";
-            read_then(&rel, view, move |got| {
+            if what == "download" {
+                return stream_then(store, &rel, move |got| match got {
+                    Ok(st) => attachment_stream(&name, st),
+                    Err((404, _)) => page(404, "File not found", "<p>That file is gone.</p>"),
+                    Err(_) => page(500, "Couldn't read the file", ""),
+                });
+            }
+            read_then(store, &rel, true, move |got| {
                 let data = match got {
                     Ok(d) => d,
                     Err((404, _)) => return page(404, "File not found", "<p>That file is gone.</p>"),
                     Err((413, why)) => return page(413, "Too big to show", &format!("<p>{why}</p>")),
                     Err(_) => return page(500, "Couldn't read the file", ""),
                 };
-                if view {
-                    Reply {
-                        form: false,
-                        script: false,
-                        set_cookie: None,
-                        location: None,
-                        code: 200,
-                        content_type: mime.unwrap_or("application/octet-stream"),
-                        disposition: Some("inline".into()),
-                        body: data,
-                    }
-                } else {
-                    attachment(&name, data)
+                Reply {
+                    form: false,
+                    script: false,
+                    set_cookie: None,
+                    location: None,
+                    code: 200,
+                    content_type: mime.unwrap_or("application/octet-stream"),
+                    disposition: Some("inline".into()),
+                    body: data,
+                    stream: None,
                 }
             })
         }
@@ -557,7 +648,7 @@ pub fn serve_plan(store: &Store, token: &str, what: &str, grant: &str, visit: Vi
 }
 
 /// A presentation on a server without the Slides app: the signed-in-less slide viewer (publicdeck.rs).
-fn deck(rel: &str, name: &str, base: &str, what: &str) -> Served {
+fn deck(store: &Store, rel: &str, name: &str, base: &str, what: &str) -> Served {
     let mut r = page(200, name, "");
     if what == "viewer.js" {
         r.content_type = "text/javascript; charset=utf-8";
@@ -570,7 +661,10 @@ fn deck(rel: &str, name: &str, base: &str, what: &str) -> Served {
         return Served::Done(page(404, "Not found", ""));
     }
     let (name, base) = (name.to_string(), base.to_string());
-    read_then(rel, true, move |got| {
+    read_then(store, rel, true, move |got| {
+        if let Err((413, why)) = got {
+            return page(413, "Too big to show", &format!("<p>{why}</p>"));
+        }
         let bytes = got.ok();
         if let Some(n) = media {
             return match bytes.and_then(crate::publicdeck::open).and_then(|mut z| crate::publicdeck::media(&mut z, n)) {
