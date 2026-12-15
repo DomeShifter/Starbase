@@ -192,8 +192,8 @@ pub struct Place {
     who: String,
 }
 
-static QUEUES: std::sync::LazyLock<std::sync::Mutex<Vec<(std::path::PathBuf, std::sync::Arc<Reads>)>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+type QueueList = std::sync::Mutex<Vec<(std::path::PathBuf, std::sync::Arc<Reads>)>>;
+static QUEUES: std::sync::LazyLock<QueueList> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
 
 impl Reads {
     /// The queue of this store's server.
