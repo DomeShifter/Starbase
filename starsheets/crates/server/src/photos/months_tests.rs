@@ -30,7 +30,19 @@ pub(super) fn put(s: &Store, p: &str, b: &[u8], mtime: i64) {
 /// Ann's Trip: late.jpg (last minute of March, UTC), early.jpg (first minute of April, UTC),
 /// p2.jpg + p2.cr2 (stacked, mid March), dec.jpg (December). Bob's own: b1.jpg (mid March).
 pub(super) async fn app_with_pictures(what: &str) -> (Shared, PathBuf) {
+    app_with_pictures_with(what, false).await
+}
+
+/// Same, but the test needs the real file watcher (it writes files and waits for the library to notice).
+pub(super) async fn app_with_pictures_watched(what: &str) -> (Shared, PathBuf) {
+    app_with_pictures_with(what, true).await
+}
+
+async fn app_with_pictures_with(what: &str, watch: bool) -> (Shared, PathBuf) {
     let root = tmp(what);
+    if watch {
+        super::watcher_for(&root);
+    }
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     // The first account owns the server (and sees every account): ann and bob are plain accounts.
     auth::add(&s, "ada", "Ada", "adapassword").unwrap();
@@ -156,7 +168,7 @@ async fn months_never_show_another_persons_pictures() {
 
 #[tokio::test]
 async fn an_add_and_a_delete_move_the_right_month() {
-    let (app, root) = app_with_pictures("months-live").await;
+    let (app, root) = app_with_pictures_watched("months-live").await;
     settled(&app, "ann", 4).await;
     let (_, before) = months(&app, "ann", 0).await;
     put(&app.store, "ann/Trip/dec2.jpg", &jpeg(&halves(46, 20)), MID_DEC + 5 * 86_400);

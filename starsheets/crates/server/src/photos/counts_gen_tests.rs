@@ -35,7 +35,19 @@ async fn until(app: &Shared, who: &str, why: &str, ok: impl Fn(&Value) -> bool) 
 }
 
 pub(super) async fn library() -> (Shared, Arc<Photos>) {
+    library_with(false).await
+}
+
+/// Same, with the real file watcher (the test writes files and waits for the library to notice).
+async fn library_watched() -> (Shared, Arc<Photos>) {
+    library_with(true).await
+}
+
+async fn library_with(watch: bool) -> (Shared, Arc<Photos>) {
     let root = tmp("counts-stamp");
+    if watch {
+        super::watcher_for(&root);
+    }
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();
@@ -71,7 +83,7 @@ fn shared_n(c: &Value) -> u64 {
 /// Polls with nothing changed count nothing again; every kind of change is seen by the next poll.
 #[tokio::test]
 async fn a_counts_poll_after_a_change_returns_the_new_counts_same_count_change_too() {
-    let (app, svc) = library().await;
+    let (app, svc) = library_watched().await;
     until(&app, "bob", "bob sees the shared folder's 2 pictures", |c| shared_n(c) == 2).await;
     // Settle first: Photos' workers read the new pictures in the background and each read moves the
     // generation (and so legitimately recounts). `settle` waits for every queue and scan to finish.
