@@ -466,3 +466,60 @@ async fn publicdl_a_file_that_shrinks_mid_download_is_an_error() {
     let got = axum::body::to_bytes(r.into_body(), usize::MAX).await;
     assert!(got.is_err(), "a short body was passed off as the whole file: {:?}", got.map(|b| b.len()));
 }
+
+/// HEAD on a slide deck (the viewer page and a media file) reads no bytes either.
+#[tokio::test]
+async fn publicdl_head_on_a_deck_reads_no_bytes() {
+    let (app, ip, boss) = owned().await;
+    let id = upload(&app, &ip, &boss, &format!("name=Deckhead-{}.pptx", random_hex(4)), &vec![b'd'; 5000]).await;
+    let token = link(&app, &ip, &boss, &id).await;
+    let rel = app.store.path_of(&id).unwrap().unwrap();
+    // Self-test of the counter: a GET of the viewer page does read the file.
+    let _ = get(&app, &ip, "GET", &format!("/api/public/{token}/"), &[]).await;
+    let before = chunks_of(&rel);
+    assert!(before.1 > 0, "the counter saw the GET's read");
+    for what in ["", "media/0"] {
+        let h = open(&app, "10.24.0.1", "HEAD", &format!("/api/public/{token}/{what}"), &[]).await;
+        assert_eq!(h.status().as_u16(), 200, "HEAD /{what}");
+        assert!(body_of(h).await.is_empty(), "HEAD /{what}: no body");
+        assert_eq!(chunks_of(&rel), before, "HEAD /{what} read bytes");
+    }
+}
+
+/// The place in the queue is kept while a read runs even if the client goes away: it is freed
+/// only when the read has finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn publicdl_a_client_that_leaves_mid_read_keeps_its_place_until_the_read_ends() {
+    let (app, ip, boss) = owned().await;
+    let (uri, rel) = content_uri(&app, &ip, &boss, "Leaves", b"LEAVE-BYTES").await;
+    crate::publiclink::set_caps(&app.store, 1, 1);
+    let gate = add_gate(&rel);
+    let (a2, u2) = (app.clone(), uri.clone());
+    let req = tokio::spawn(async move { open(&a2, "10.25.0.1", "GET", &u2, &[VIEWER]).await });
+    let g2 = gate.clone();
+    let reached = tokio::task::spawn_blocking(move || {
+        let (m, cv) = &g2.entered;
+        !cv.wait_timeout_while(m.lock().unwrap(), WAIT, |e| !*e).unwrap().1.timed_out()
+    })
+    .await
+    .unwrap();
+    if !reached {
+        release(&gate);
+        panic!("TEST TIMEOUT: the read never started");
+    }
+    // The client goes away while the read is stopped at its gate.
+    req.abort();
+    let _ = req.await;
+    assert_busy(&open(&app, "10.25.0.2", "GET", &uri, &[VIEWER]).await, "while the abandoned read is still running");
+    release(&gate);
+    // The read ends on its own; the place is then freed (wait for that event, bounded).
+    let start = std::time::Instant::now();
+    loop {
+        let r = open(&app, "10.25.0.2", "GET", &uri, &[VIEWER]).await;
+        if r.status().as_u16() == 200 {
+            break;
+        }
+        assert!(start.elapsed() < WAIT, "TEST TIMEOUT: the place was never freed");
+        tokio::task::yield_now().await;
+    }
+}

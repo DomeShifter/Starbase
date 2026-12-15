@@ -504,6 +504,8 @@ pub struct Pending {
     rel: String,
     file: Opened,
     kind: Kind,
+    /// What a HEAD answers without reading the file (a slide deck: the viewer page's headers).
+    on_head: Option<Reply>,
 }
 
 impl Pending {
@@ -513,6 +515,15 @@ impl Pending {
         #[cfg(test)]
         publicdl_tests::hold(&self.rel);
         let (file, rel) = (self.file, self.rel);
+        if let (true, Some(answer)) = (head, self.on_head) {
+            // A HEAD for a slide deck: the answer comes from the file's size alone, nothing is read.
+            return match file {
+                Err((404, _)) => page(404, "File not found", "<p>That file is gone.</p>"),
+                Err(_) => page(500, "Couldn't read the file", ""),
+                Ok(f) if f.metadata().map_or(0, |m| m.len()) > MAX_SHOWN => page(413, "Too big to show", &format!("<p>{TOO_BIG}</p>")),
+                Ok(_) => answer,
+            };
+        }
         match self.kind {
             Kind::Bytes { cap, bare: true, finish } if head => {
                 let f = match file {
@@ -549,14 +560,14 @@ pub enum Served {
 
 fn read_then(store: &Store, rel: &str, cap: bool, finish: impl FnOnce(Result<Vec<u8>, (u16, &'static str)>) -> Reply + Send + 'static) -> Served {
     let file = store.open_safe(rel).ok_or((404, "That file is gone."));
-    Served::Read(Pending { rel: rel.to_string(), file, kind: Kind::Bytes { cap, bare: false, finish: Box::new(finish) } })
+    Served::Read(Pending { rel: rel.to_string(), file, kind: Kind::Bytes { cap, bare: false, finish: Box::new(finish) }, on_head: None })
 }
 
 /// Like `read_then`, for a reply that is the file's bytes as they are (a HEAD then reads nothing).
 fn read_bare(store: &Store, rel: &str, cap: bool, finish: impl FnOnce(Result<Vec<u8>, (u16, &'static str)>) -> Reply + Send + 'static) -> Served {
     match read_then(store, rel, cap, finish) {
-        Served::Read(Pending { rel, file, kind: Kind::Bytes { cap, finish, .. } }) => {
-            Served::Read(Pending { rel, file, kind: Kind::Bytes { cap, bare: true, finish } })
+        Served::Read(Pending { rel, file, kind: Kind::Bytes { cap, finish, .. }, on_head }) => {
+            Served::Read(Pending { rel, file, kind: Kind::Bytes { cap, bare: true, finish }, on_head })
         }
         other => other,
     }
@@ -565,7 +576,7 @@ fn read_bare(store: &Store, rel: &str, cap: bool, finish: impl FnOnce(Result<Vec
 /// Like `read_then`, but the reply streams the open file (see `Reply::stream`).
 fn stream_then(store: &Store, rel: &str, finish: impl FnOnce(Result<Streamed, (u16, &'static str)>) -> Reply + Send + 'static) -> Served {
     let file = store.open_safe(rel).ok_or((404, "That file is gone."));
-    Served::Read(Pending { rel: rel.to_string(), file, kind: Kind::Stream(Box::new(finish)) })
+    Served::Read(Pending { rel: rel.to_string(), file, kind: Kind::Stream(Box::new(finish)), on_head: None })
 }
 
 fn attachment_stream(name: &str, st: Streamed) -> Reply {
@@ -774,8 +785,10 @@ fn deck(store: &Store, rel: &str, name: &str, base: &str, what: &str) -> Served 
         // `download`, `meta` and `content` were answered before (`office`); nothing else exists.
         return Served::Done(page(404, "Not found", ""));
     }
+    let mut head = page(200, name, "");
+    head.script = true;
     let (name, base) = (name.to_string(), base.to_string());
-    read_then(store, rel, true, move |got| {
+    let planned = read_then(store, rel, true, move |got| {
         if let Err((413, why)) = got {
             return page(413, "Too big to show", &format!("<p>{why}</p>"));
         }
@@ -803,7 +816,14 @@ fn deck(store: &Store, rel: &str, name: &str, base: &str, what: &str) -> Served 
             }
             None => page(415, "No preview", "<p>This presentation can't be shown here.</p>"),
         }
-    })
+    });
+    match planned {
+        Served::Read(mut p) => {
+            p.on_head = Some(head);
+            Served::Read(p)
+        }
+        other => other,
+    }
 }
 
 #[cfg(test)]

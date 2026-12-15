@@ -3360,9 +3360,19 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                         Some(publiclink::busy(&what2))
                     } else {
                         let app2 = app.clone();
-                        let r = crate::lockstat::spawn_blocking(move || read.run(&app2.store, head)).await.ok();
-                        held = place;
-                        r
+                        // The place moves INTO the blocking read: if the client goes away while it runs,
+                        // the read still finishes and only then frees the place.
+                        let r = crate::lockstat::spawn_blocking(move || {
+                            let place = place;
+                            let r = read.run(&app2.store, head);
+                            (r, place)
+                        })
+                        .await
+                        .ok();
+                        r.map(|(r, p)| {
+                            held = p;
+                            r
+                        })
                     }
                 }
                 None => None,
