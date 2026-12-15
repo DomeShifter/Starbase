@@ -74,6 +74,7 @@ impl Viewer {
         Viewer { token, view: PublicView::new(), sent: Vec::new(), started: false, content_asked: false, visible_again: false, download_due: false }
     }
 
+    #[cfg(test)]
     pub fn state(&self) -> State {
         self.view.state()
     }
@@ -82,6 +83,7 @@ impl Viewer {
         self.view.meta()
     }
 
+    #[cfg(test)]
     pub fn app(&self) -> Option<&SheetApp> {
         self.view.doc()
     }
@@ -110,6 +112,7 @@ impl Viewer {
     }
 
     /// The Download button was pressed (the next [`Viewer::due`] makes the request, if the link allows it).
+    #[cfg(test)]
     pub fn ask_download(&mut self) {
         self.download_due = true;
     }
