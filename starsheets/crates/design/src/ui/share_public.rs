@@ -202,7 +202,8 @@ impl ShareDialog {
                 out.expires_label = Some(ui.label(RichText::new("Expires").size(text::BODY).color(look.text)).rect);
                 let b = box_area(ui, 120.0);
                 let id = ui.scope_id().with("share_public_expires");
-                out.expires = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.now.expires), id, text::BODY, EXPIRES_HINT).rect);
+                out.expires =
+                    Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.now.expires), id, text::BODY, EXPIRES_HINT).rect);
                 ui.label(RichText::new("Format: YYYY-MM-DD").size(text::NOTE).color(look.dim));
             });
             ui.vertical(|ui| {
