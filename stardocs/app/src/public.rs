@@ -79,6 +79,8 @@ impl PublicDocs {
             started: false,
             opening: false,
             cleared: false,
+            shell: crate::shell::Shell::default(),
+            has_comments: false,
         }
     }
 
