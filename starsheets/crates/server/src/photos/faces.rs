@@ -292,15 +292,56 @@ pub fn average_linkage_apart(embs: &[Vec<f32>], pics: &[Option<&str>], cut: f32)
         .collect()
 }
 
+/// The squared length of every named person's prototypes, worked out once for a whole plan
+/// (card 341, C0-27: `best_person` recomputed each prototype's length for every face).
+pub struct PersonNorms(HashMap<i64, Vec<f32>>);
+
+/// The sum of squares in the same order [`similarity`] adds it, so the values are identical.
+fn norm2(v: &[f32]) -> f32 {
+    let mut n = 0.0f32;
+    for x in v {
+        n += x * x;
+    }
+    n
+}
+
+impl PersonNorms {
+    pub fn new(people: &HashMap<i64, Vec<Vec<f32>>>) -> Self {
+        PersonNorms(people.iter().map(|(p, protos)| (*p, protos.iter().map(|q| norm2(q)).collect())).collect())
+    }
+}
+
+/// [`similarity`] with both squared lengths known; the same operations in the same order for
+/// vectors of equal length (anything else goes the long way).
+fn similarity_with(a: &[f32], na: f32, b: &[f32], nb: f32) -> f32 {
+    if a.len() != b.len() {
+        return similarity(a, b);
+    }
+    let mut d = 0.0f32;
+    for (x, y) in a.iter().zip(b) {
+        d += x * y;
+    }
+    if na == 0.0 || nb == 0.0 { 0.0 } else { d / (na.sqrt() * nb.sqrt()) }
+}
+
 /// What a face matches among named people: `(person, similarity)` of the best one, leaving out
-/// the people it was taken away from.
-pub fn best_person(emb: &[f32], people: &HashMap<i64, Vec<Vec<f32>>>, not: &HashSet<i64>) -> Option<(i64, f32)> {
+/// the people it was taken away from. `norms` must come from the same `people`.
+pub fn best_person(emb: &[f32], people: &HashMap<i64, Vec<Vec<f32>>>, norms: &PersonNorms, not: &HashSet<i64>) -> Option<(i64, f32)> {
+    let na = norm2(emb);
     let mut best: Option<(i64, f32)> = None;
     for (p, protos) in people {
         if not.contains(p) {
             continue;
         }
-        let s = protos.iter().map(|q| similarity(emb, q)).fold(f32::MIN, f32::max);
+        let ns = norms.0.get(p).filter(|v| v.len() == protos.len());
+        let s = protos
+            .iter()
+            .enumerate()
+            .map(|(k, q)| match ns {
+                Some(ns) => similarity_with(emb, na, q, ns[k]),
+                None => similarity(emb, q),
+            })
+            .fold(f32::MIN, f32::max);
         if best.is_none_or(|(_, bs)| s > bs) {
             best = Some((*p, s));
         }
@@ -1206,7 +1247,8 @@ pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
         })
         .collect();
     let not = |i: usize| &nots[i];
-    let mut best: Vec<Option<(i64, f32)>> = (0..n).map(|i| best_person(&s.loose[i].1, &s.people, not(i))).collect();
+    let norms = PersonNorms::new(&s.people);
+    let mut best: Vec<Option<(i64, f32)>> = (0..n).map(|i| best_person(&s.loose[i].1, &s.people, &norms, not(i))).collect();
     let (label_of, members) = group_labels(s, t.group_cut);
     // How like person `p` face `i` is (its best face of `p`; nothing when taken away from `p`).
     let like = |i: usize, p: i64| -> f32 {
