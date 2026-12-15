@@ -1,5 +1,5 @@
-//! Decision lines (card 332 slice S1): the file format only. Nothing calls this yet.
-#![cfg_attr(not(test), expect(dead_code, reason = "card 332: wired in S3 (writers) and S5 (sync); remove this line then"))]
+//! Decision lines (card 332 slice S1): the line, heads, and the file format. The index side
+//! (decisions_ix) uses the line and heads since S3; the file part is wired in S5.
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -19,6 +19,7 @@ pub struct Line {
     pub v: serde_json::Value,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 /// The format this build reads and writes.
 pub const FORMAT: u64 = 1;
 
@@ -48,6 +49,7 @@ pub fn heads(lines: &[Line]) -> HashMap<String, Line> {
     out
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 /// What the file held when read.
 #[derive(Debug, PartialEq)]
 pub enum Read {
@@ -59,6 +61,7 @@ pub enum Read {
     Lines { lines: Vec<Line>, skipped: usize },
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 /// Reads the file. A line that does not parse (a torn tail) is skipped; a first line that is not
 /// `{"format": N}` with N >= 1 is an error and nothing is changed.
 pub fn read(path: &Path) -> io::Result<Read> {
@@ -88,11 +91,13 @@ pub fn read(path: &Path) -> io::Result<Read> {
     Ok(Read::Lines { lines, skipped })
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 /// One row as text; `None` when it is not valid UTF-8.
 fn row_text(r: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
     std::str::from_utf8(r).ok().map(std::borrow::Cow::Borrowed)
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 /// What the file looked like (size, modified time, inode): a cheap "did someone else change it" check.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Stamp {
@@ -101,6 +106,7 @@ struct Stamp {
     ino: u64,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
     match std::fs::metadata(path) {
         Ok(m) => {
@@ -115,6 +121,7 @@ fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
     }
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 /// An open file plus the ids it holds.
 pub struct Decisions {
     path: PathBuf,
@@ -125,11 +132,13 @@ pub struct Decisions {
     seen: Option<Stamp>,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 pub enum Opened {
     Ready(Decisions, Vec<Line>),
     Newer(u64),
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 impl Decisions {
     pub fn open(path: &Path) -> io::Result<Opened> {
         // Stamped before reading: a change made while reading shows as a change next time.

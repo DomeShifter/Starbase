@@ -28,6 +28,7 @@ use std::sync::Arc;
 use rusqlite::params;
 use serde_json::{Value, json};
 
+use super::decisions_ix;
 use super::faces::{self, Face, Who};
 use super::people::{Answer, Entries, Vis, face_json, user};
 use super::routes::photo_json;
@@ -267,8 +268,14 @@ pub(super) fn set_cover(s: &super::Photos, me: &Option<auth::User>, who: Who, mi
     let Who::Person(p) = who else { return Err(error(400, "Name them first.")) };
     let face = b["face"].as_i64().ok_or_else(|| error(400, "Which face?"))?;
     let Some(f) = mine.iter().find(|f| f.id == face) else { return Err(error(404, "That face isn't in this group.")) };
-    s.with_db(|ix| ix.conn().execute("INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)", params![cover_key(p, user(me)), face.to_string()]))
-        .map_err(|_| error(500, "couldn't save"))?;
+    s.with_db(|ix| {
+        faces::atomic(ix, "cover", || {
+            let c = ix.conn();
+            c.execute("INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)", params![cover_key(p, user(me)), face.to_string()])?;
+            decisions_ix::note_cover(c, p, user(me), Some(face), user(me)) // s3-cover
+        })
+    })
+    .map_err(|_| error(500, "couldn't save"))?;
     Ok(json!({"id": who.key(), "cover": face_json(f, vis)}))
 }
 
@@ -292,7 +299,7 @@ pub(super) fn remove_and_move(
 ) -> rusqlite::Result<(usize, Option<i64>)> {
     let c = ix.conn();
     let tx = c.unchecked_transaction()?;
-    let gone = faces::remove_many(ix, who, list)?;
+    let gone = faces::remove_in(c, who, list)?;
     let p = match to {
         None => None,
         Some(MoveTo::Person(p)) => Some(*p),
@@ -322,7 +329,9 @@ pub(super) fn remove_and_move(
             c.execute("DELETE FROM face_not WHERE face = ?1 AND person = ?2", params![id, p])?;
             c.execute("UPDATE faces SET person = ?2, auto = 0, grp = NULL, suggest = NULL, hidden = 0 WHERE id = ?1", params![id, p])?;
         }
+        decisions_ix::note_names(c, p, user)?; // s3-move
     }
+    decisions_ix::note_faces(c, &gone, user)?; // s3-move
     tx.commit()?;
     Ok((gone.len(), p))
 }
