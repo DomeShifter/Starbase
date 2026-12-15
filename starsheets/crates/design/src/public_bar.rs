@@ -53,7 +53,7 @@ pub struct Out {
 /// Draws the bar across the full width of `ui` at [`HEIGHT`].
 pub fn show(ui: &mut Ui, bar: &Bar<'_>) -> Out {
     // The Download outline is the palette's outline grey; text and fill come from the light look.
-    let look = &Look { edge: rgb(OUTLINE), ..Look::LIGHT };
+    let look = &Look::LIGHT.with_edge(rgb(OUTLINE));
     let mut out = Out::default();
     let width = ui.available_width();
     let (full, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
@@ -69,14 +69,14 @@ pub fn show(ui: &mut Ui, bar: &Bar<'_>) -> Out {
         let note = ui.painter().layout_no_wrap(NOTE.to_string(), header::font(ui.ctx(), NOTE_TEXT), muted).size().x;
         w += note;
         if bar.download {
-            w += 16.0 + secondary_button(look, DOWNLOAD).width(ui);
+            w += 16.0 + secondary_button(look, DOWNLOAD).painted_icon(crate::ui::view_bar::download_icon).width(ui);
         }
         w
     };
     let right = Rect::from_min_max(Pos2::new((inner.max.x - right_w).max(inner.min.x), inner.min.y), inner.max);
     ui.scope_builder(UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)), |ui| {
         if bar.download {
-            let r = ui.add(secondary_button(look, DOWNLOAD));
+            let r = ui.add(secondary_button(look, DOWNLOAD).painted_icon(crate::ui::view_bar::download_icon));
             out.download = r.clicked();
             out.targets.push(("public:download", r.rect));
             ui.add_space(16.0);

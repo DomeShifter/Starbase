@@ -81,3 +81,22 @@ fn the_bar_is_64_px_high_on_the_page_colour_with_a_one_px_line() {
         assert!(line, "a 1 px #DADDEA line under the bar");
     }
 }
+
+#[test]
+fn the_download_button_carries_the_download_icon() {
+    let accent = rgb(crate::deep_space::LIGHT.accent);
+    let strokes = |h: &egui_kittest::Harness<'static, Run>| {
+        let mut n = 0;
+        fn walk(s: &egui::Shape, accent: Color32, n: &mut usize) {
+            match s {
+                egui::Shape::LineSegment { stroke, .. } if stroke.color == accent => *n += 1,
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, accent, n)),
+                _ => {}
+            }
+        }
+        h.output().shapes.iter().for_each(|c| walk(&c.shape, accent, &mut n));
+        n
+    };
+    assert_eq!(strokes(&bar(true)), 4, "the arrow (3 strokes) and tray (1) in the accent colour");
+    assert_eq!(strokes(&bar(false)), 0, "no icon without the button");
+}
