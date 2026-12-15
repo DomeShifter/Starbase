@@ -309,7 +309,8 @@ fn the_list_keeps_the_newest_fifty() {
 async fn notices_survive_a_restart() {
     let c = cast().await;
     c.share_all().await;
-    let again: Shared = Arc::new(App::for_test(crate::store::Store { root: c.app.store.root.clone(), keep: 3, spaces: true }).base(c.app.base.clone()).build());
+    let again: Shared =
+        Arc::new(App::for_test(crate::store::Store { root: c.app.store.root.clone(), keep: 3, spaces: true }).base(c.app.base.clone()).build());
     let bob = login(&again, &c.ip, "bob").await;
     assert_eq!(keys(&notices(&again, &c.ip, &bob).await), vec![("file".to_string(), c.file.clone())]);
     let eve = login(&again, &c.ip, "eve").await;

@@ -2450,9 +2450,7 @@ pub(crate) mod tests {
         let index = store().synced_index().unwrap();
         let find = |name: &str| index.iter().find(|(_, p)| p.ends_with(name)).map(|(id, _)| id.clone()).unwrap();
         let (file, source) = (find("t.xlsx"), find("src.csv"));
-        let server = || {
-            Arc::new(App::for_test(store()).base(dir.clone()).location(String::new()).auth(false).build())
-        };
+        let server = || Arc::new(App::for_test(store()).base(dir.clone()).location(String::new()).auth(false).build());
         let at = |t: &Tab, cell: &str| t.session.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
         let app = server();
         // Allowed for this pair of files (H2): without it the import stays needsAccess.

@@ -22,7 +22,12 @@ fn id_of(ix: &Index, p: &str) -> Option<String> {
 async fn a_slow_walk_does_not_hold_up_the_photo_list() {
     let (shared, ip, boss) = crate::tests::owned().await;
     // Its own lock, so no other test running at the same time can hold this one up.
-    let app: crate::Shared = Arc::new(crate::App::for_test(Store { root: shared.store.root.clone(), keep: 3, spaces: true }).base(shared.base.clone()).lock(Box::leak(Box::new(TimedMutex::new()))).build());
+    let app: crate::Shared = Arc::new(
+        crate::App::for_test(Store { root: shared.store.root.clone(), keep: 3, spaces: true })
+            .base(shared.base.clone())
+            .lock(Box::leak(Box::new(TimedMutex::new())))
+            .build(),
+    );
     fs::write(app.store.full("boss/Plan.xlsx"), b"x").unwrap();
     let send = crate::tests::send;
     // What the photo list costs with no walk at all (the first call is cold: it builds the

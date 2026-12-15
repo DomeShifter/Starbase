@@ -69,6 +69,8 @@ mod log;
 mod members;
 mod mounts;
 mod newfile;
+#[cfg(test)]
+mod noapp_literal_tests;
 mod notes;
 mod oidc;
 mod photos;
@@ -87,8 +89,6 @@ mod storemove_tests;
 mod summary;
 #[cfg(test)]
 mod testapp;
-#[cfg(test)]
-mod noapp_literal_tests;
 mod thumbs;
 mod twostep;
 #[cfg(test)]
