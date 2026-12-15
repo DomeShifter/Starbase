@@ -730,6 +730,12 @@ pub mod browser_keys;
 pub mod drive;
 #[cfg(any(feature = "settings", feature = "history-client"))]
 pub mod drive_reason;
+/// Card 355 S3c: the public-link viewer's header (View only badge or Download).
+#[cfg(feature = "egui")]
+pub mod public_bar;
+/// Card 355 S3c: the public-link viewer's reply parsing and state machine (no egui; needs serde_json).
+#[cfg(feature = "egui")]
+pub mod public_view;
 /// One save loop, its words and the unsent-changes store (card 174 step 2a); no egui.
 pub mod reconnect;
 /// Card 303: when an open Docs or Slides file asks for its role again; no egui.
