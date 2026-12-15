@@ -28,7 +28,7 @@ impl ShareDialog {
         let screen = ctx.content_rect();
         let width = (screen.width() - 2.0 * space::XL - 48.0).clamp(280.0, 472.0);
         let top = (screen.height() * 0.05).clamp(space::XL, 40.0);
-        let fold = screen.height() < FOLD_BELOW && self.kind != Kind::Album;
+        let fold = (screen.height() < FOLD_BELOW || screen.width() < FOLD_BELOW) && self.kind != Kind::Album;
         // A menu that is open takes the first Escape by itself.
         let menu_was_open = egui::Popup::is_any_open(ctx);
         let frame = Frame::new()
@@ -502,11 +502,13 @@ impl ShareDialog {
             ui.add_space(space::S);
         }
         let side = if stacked { 0.0 } else { COPY_W };
+        let read_only = self.read_only();
         let (cancel, save) = ui
             .allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
-                let save = ui.add_enabled(can_save, primary_button(look, "Save"));
-                let cancel = ui.add_enabled(!self.busy, secondary_button(look, "Cancel"));
+                // A read-only window has no Save at all: just Close.
+                let save = (!read_only).then(|| ui.add_enabled(can_save, primary_button(look, "Save")));
+                let cancel = ui.add_enabled(!self.busy, secondary_button(look, if read_only { "Close" } else { "Cancel" }));
                 let left = (ui.available_width() - side).max(0.0);
                 ui.allocate_ui_with_layout(vec2(left, size::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
                     if !summary.is_empty() {
@@ -521,10 +523,10 @@ impl ShareDialog {
             })
             .inner;
         out.copy = copy.as_ref().map(|c| c.rect);
-        out.buttons = vec![cancel.rect, save.rect];
+        out.buttons = std::iter::once(cancel.rect).chain(save.as_ref().map(|s| s.rect)).collect();
         if copy.is_some_and(|c| c.clicked()) {
             out.event = Some(ShareEvent::CopyLink);
-        } else if save.clicked() {
+        } else if save.as_ref().is_some_and(|s| s.clicked()) {
             if let Some(ev) = self.changes() {
                 self.busy = true;
                 self.error = None;

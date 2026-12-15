@@ -460,7 +460,7 @@ impl ShareDialog {
 
     /// A read-only window: you may not share, so nothing here can be saved.
     pub fn read_only(&self) -> bool {
-        false
+        self.loaded && !self.can_add()
     }
 
     /// Picks the "Add as" role (ignored when you may not give it).
@@ -568,7 +568,7 @@ impl ShareDialog {
 
     /// The changes Save sends, or `None` when there are none.
     pub fn changes(&self) -> Option<ShareEvent> {
-        if !self.has_changes() {
+        if self.read_only() || !self.has_changes() {
             return None;
         }
         let people = self

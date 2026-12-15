@@ -55,6 +55,8 @@ pub struct ExtrasOut {
     pub address: Option<Rect>,
 }
 
+/// Below this width the address and its Copy button stack.
+const WRAP_BELOW: f32 = 380.0;
 pub const PUBLIC_ON: &str = "On: anyone on the internet with the link can open it";
 pub const PUBLIC_OFF: &str = "Off: nobody outside this server can open it";
 
@@ -163,19 +165,27 @@ impl ShareDialog {
         if p.now.url.is_empty() {
             ui.label(RichText::new("Press Save to create the link.").size(text::NOTE).color(look.dim));
         } else {
-            ui.horizontal(|ui| {
+            // Narrow (a 360 px window): the Copy button wraps under the address.
+            let wrap = ui.available_width() < WRAP_BELOW;
+            let mut row = |ui: &mut Ui| {
                 let mut url = p.now.url.clone();
-                let w = (ui.available_width() - 150.0 - space::S).max(80.0);
+                let w = if wrap { ui.available_width() } else { (ui.available_width() - 150.0 - space::S).max(80.0) };
                 let field = ui.add_sized(vec2(w, 28.0), egui::TextEdit::singleline(&mut url));
+                out.address = Some(field.rect);
                 ui.ctx().accesskit_node_builder(field.id, |node| node.set_label("Public link address"));
                 let c = ui.add(secondary_button(look, "Copy public link").painted_icon(super::link_icon));
                 out.copy_public = Some(c.rect);
                 if c.clicked() {
                     ui.ctx().copy_text(p.now.url.clone());
                 }
-            });
+            };
+            if wrap {
+                ui.vertical(row);
+            } else {
+                ui.horizontal(row);
+            }
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Expires").size(text::BODY).color(look.text));
             ui.scope(|ui| {
                 ui.set_width(120.0);
