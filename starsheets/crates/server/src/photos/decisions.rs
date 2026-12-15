@@ -19,7 +19,6 @@ pub struct Line {
     pub v: serde_json::Value,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 /// The format this build reads and writes.
 pub const FORMAT: u64 = 1;
 
@@ -49,7 +48,6 @@ pub fn heads(lines: &[Line]) -> HashMap<String, Line> {
     out
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 /// What the file held when read.
 #[derive(Debug, PartialEq)]
 pub enum Read {
@@ -70,6 +68,11 @@ pub fn read(path: &Path) -> io::Result<Read> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Read::Missing),
         Err(e) => return Err(e),
     };
+    parse(&bytes)
+}
+
+/// [`read`] on bytes already in memory (the data move checks its file text before writing it).
+pub fn parse(bytes: &[u8]) -> io::Result<Read> {
     let mut rows = bytes.split(|b| *b == b'\n').map(<[u8]>::trim_ascii).filter(|r| !r.is_empty());
     let Some(first) = rows.next() else { return Ok(Read::Missing) };
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "decision file: first line is not a format header");
@@ -91,7 +94,6 @@ pub fn read(path: &Path) -> io::Result<Read> {
     Ok(Read::Lines { lines, skipped })
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 /// One row as text; `None` when it is not valid UTF-8.
 fn row_text(r: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
     std::str::from_utf8(r).ok().map(std::borrow::Cow::Borrowed)
