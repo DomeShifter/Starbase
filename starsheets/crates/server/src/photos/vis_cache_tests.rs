@@ -474,3 +474,108 @@ async fn named_pictures_moved_by_a_batch_job_keep_their_names() {
     assert_eq!(rows_of_x(&app), ["ada/Pics/x.jpg"]);
     let _ = std::fs::remove_dir_all(root);
 }
+
+// Card 341: adding a few new pictures to a big remembered answer must not copy the whole answer.
+
+fn seen(n: usize) -> Option<super::albums::Seen> {
+    Some((format!("id{n}"), format!("thumb{n}"), n.is_multiple_of(2)))
+}
+
+fn memo_of(n: usize) -> Vec<(String, Option<super::albums::Seen>)> {
+    (0..n).map(|i| (format!("f{i}"), seen(i))).collect()
+}
+
+/// Runs `body` until no change to "who may see what" happened while it ran (other tests bump the
+/// count at any time, and a put made under an older count is rightly thrown away).
+fn steady(mut body: impl FnMut(u64) -> bool) {
+    for _ in 0..200 {
+        let g = crate::listcache::vis_start();
+        if body(g) && g == crate::listcache::vis_start() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the visibility count kept changing");
+}
+
+#[test]
+fn adding_pictures_to_a_remembered_answer_keeps_it_in_place_and_keeps_the_old_ones() {
+    steady(|g| {
+        let key = format!("vc341-inplace-{g}-{:?}", std::thread::current().id());
+        super::vis_cache::put(key.clone(), g, None, memo_of(50));
+        let Some(old) = super::vis_cache::get(&key) else { return false };
+        let (at, ptr) = (old.0, Arc::as_ptr(&old.1) as usize);
+        super::vis_cache::put(key.clone(), g, Some(old), vec![("new".into(), seen(999)), ("none".into(), None)]);
+        let Some((at2, m)) = super::vis_cache::get(&key) else { return false };
+        assert_eq!(m.len(), 52, "every old picture is kept and both new ones added");
+        assert_eq!(m.get("f7"), Some(&seen(7)));
+        assert_eq!(m.get("new"), Some(&seen(999)));
+        assert_eq!(m.get("none"), Some(&None), "a picture I may not see is remembered as None");
+        assert_eq!(at2, at, "a later addition never makes the answer live longer");
+        assert_eq!(Arc::as_ptr(&m) as usize, ptr, "the 50 remembered pictures were copied again");
+        true
+    });
+}
+
+#[test]
+fn a_reader_holding_the_answer_never_sees_a_later_addition() {
+    steady(|g| {
+        let key = format!("vc341-snap-{g}-{:?}", std::thread::current().id());
+        super::vis_cache::put(key.clone(), g, None, memo_of(10));
+        let Some(old) = super::vis_cache::get(&key) else { return false };
+        let reader = old.1.clone(); // another request still using the answer
+        super::vis_cache::put(key.clone(), g, Some(old), vec![("late".into(), seen(1))]);
+        assert_eq!(reader.len(), 10, "the reader's snapshot is unchanged");
+        assert!(!reader.contains_key("late"));
+        let Some((_, now)) = super::vis_cache::get(&key) else { return false };
+        assert_eq!(now.len(), 11);
+        assert!(now.contains_key("late"));
+        true
+    });
+}
+
+#[test]
+fn an_answer_worked_out_under_an_older_count_is_thrown_away() {
+    let key = format!("vc341-stale-{:?}", std::thread::current().id());
+    let g = crate::listcache::vis_start();
+    super::vis_cache::put(key.clone(), g.wrapping_sub(1), None, memo_of(3));
+    assert!(super::vis_cache::get(&key).is_none());
+}
+
+/// 100k pictures: `cargo test --release -- --ignored vc341_timing --nocapture`
+#[test]
+#[ignore]
+fn vc341_timing_100k() {
+    let mut ms = Vec::new();
+    for round in 0..12 {
+        steady(|g| {
+            let key = format!("vc341-time-{g}-{round}");
+            super::vis_cache::put(key.clone(), g, None, memo_of(100_000));
+            let Some(old) = super::vis_cache::get(&key) else { return false };
+            let t = std::time::Instant::now();
+            super::vis_cache::put(key, g, Some(old), vec![("new".into(), seen(1))]);
+            ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            true
+        });
+    }
+    ms.sort_by(|a, b| a.total_cmp(b));
+    println!("VC341 put(+1 of 100k): median {:.3} ms, q1 {:.3}, q3 {:.3}", ms[6], ms[3], ms[9]);
+}
+
+#[test]
+fn an_answer_from_before_a_count_change_is_never_given_out_nor_extended_for_anyone() {
+    let key = format!("vc341-bump-{:?}", std::thread::current().id());
+    // Any count change after the answer was worked out (a share removed, an account changed).
+    let mut done = false;
+    for _ in 0..50 {
+        let g = crate::listcache::vis_start();
+        super::vis_cache::put(key.clone(), g, None, memo_of(5));
+        let Some(old) = super::vis_cache::get(&key) else { continue };
+        crate::listcache::changed();
+        super::vis_cache::put(key.clone(), g, Some(old), vec![("late".into(), seen(1))]);
+        assert!(super::vis_cache::get(&key).is_none(), "an answer kept under an older count is never used again");
+        done = true;
+        break;
+    }
+    assert!(done);
+}
