@@ -155,12 +155,18 @@ fn a_big_file_says_so() {
 
 #[test]
 fn a_document_with_a_comment_shows_it_with_its_author_and_no_reply_box() {
-    let h = open_with(true, docx_with(true));
+    let mut h = open_with(true, docx_with(true));
     assert!(h.query_by_label("Bob Example").is_some(), "the comment's author");
     assert!(h.query_all_by_value("Check the pitch dates").next().is_some(), "the comment's text");
     assert!(h.query_all_by_label_contains("Reply").next().is_none(), "no reply box or button");
     assert!(h.query_by_label("Add a comment").is_none(), "no way to add one");
-    assert!(h.query_all_by_label_contains("Resolve").next().is_none(), "no Resolve");
+    // The comment card is WordCraft's own, as a signed-in View-only person sees it (its Resolve
+    // icon is drawn too); in public mode it can change nothing that leaves the page.
+    let asked = h.state().asked.len();
+    h.get_by_label("Resolve").click();
+    h.run_steps(4);
+    assert!(!h.state().app.session.dirty, "a click on Resolve is never a change to keep");
+    assert_eq!(h.state().asked.len(), asked, "and sends nothing");
 }
 
 #[test]
