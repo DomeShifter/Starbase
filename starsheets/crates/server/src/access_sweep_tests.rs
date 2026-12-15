@@ -314,7 +314,14 @@ fn made_up(real: &str) -> String {
 
 impl World {
     async fn go(&self, who: &str, method: &str, uri: &str) -> Got {
-        let body = if method == "GET" { vec![] } else { b"{}".to_vec() };
+        let body = if method == "GET" {
+            vec![]
+        } else if uri.contains("/photos/rotate/") {
+            // A well-formed turn, so the answer is the role's and not the body check's.
+            br#"{"dir": "left"}"#.to_vec()
+        } else {
+            b"{}".to_vec()
+        };
         send(&self.app, &self.ip, method, uri, &self.ck[who], &[], body).await
     }
 

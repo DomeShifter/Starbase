@@ -153,8 +153,10 @@ POST	/api/photos/tags/{file}/remove	file	Edit	y	run
 POST	/api/photos/tags/{file}/keep	file	Edit	y	run	
 GET	/api/photos/background	self	signin	n	census	
 POST	/api/photos/have	self	signin	n	census	
-GET|POST	/api/photos/edits/{file}	file	Edit	y	run	
-GET|POST	/api/photos/info/{file}	file	View	y	run	
+GET	/api/photos/edits/{file}	file	View	y	run	viewers see the edits (S2: was GET|POST Edit)
+PUT|DELETE	/api/photos/edits/{file}	file	Edit	y	run	
+GET	/api/photos/info/{file}	file	View	y	run	S2: was GET|POST
+PUT	/api/photos/info/{file}	file	Edit	y	run	needs If-Match
 POST	/api/photos/rotate/{file}	file	Edit	y	run	
 POST	/api/photos/export/{file}	file	View	y	run	
 GET|POST	/api/photos/scan	self	signin	n	census	
