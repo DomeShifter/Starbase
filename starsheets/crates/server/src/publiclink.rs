@@ -543,3 +543,7 @@ mod tests;
 #[cfg(test)]
 #[path = "publicview_tests.rs"]
 mod publicview_tests;
+
+#[cfg(test)]
+#[path = "publicdl_tests.rs"]
+pub(crate) mod publicdl_tests;
