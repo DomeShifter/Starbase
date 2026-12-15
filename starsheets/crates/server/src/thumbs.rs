@@ -128,14 +128,15 @@ pub fn png_size(png: &[u8]) -> Result<(u32, u32), &'static str> {
 /// what the sender may do with the file, `dark` whether it is the dark-mode picture. Kept only if it
 /// still shows the file on disk.
 pub fn take(store: &Store, role: Role, file: &str, path: &str, version: &str, png: &[u8], dark: bool) -> Result<(), Bad> {
+    // Card 356 S2: the role first (no access answers like a made-up file), then the file type.
     if role == Role::None {
-        return Err(Bad::new(403, "You don't have access to that."));
-    }
-    if !crate::store::is_doc(path) {
-        return Err(Bad::new(400, "Only documents take a picture; spreadsheets are drawn by the server."));
+        return Err(Bad::new(404, "no such file"));
     }
     if role < Role::Edit {
         return Err(Bad::new(403, "You can only view that."));
+    }
+    if !crate::store::is_doc(path) {
+        return Err(Bad::new(400, "Only documents take a picture; spreadsheets are drawn by the server."));
     }
     if png.len() > MAX_UPLOAD {
         return Err(Bad::new(413, "picture too large"));
@@ -350,7 +351,8 @@ mod tests {
         let code = |role, path: &str, version: &str, png: &[u8]| super::take(&store, role, "d1", path, version, png, false).err().map(|b| b.code);
         assert_eq!(code(Role::Edit, "a.xlsx", &v, &pic), Some(400), "not a document");
         assert_eq!(code(Role::View, "Letter.docx", &v, &pic), Some(403), "viewer");
-        assert_eq!(code(Role::None, "Letter.docx", &v, &pic), Some(403), "no access");
+        assert_eq!(code(Role::None, "Letter.docx", &v, &pic), Some(404), "no access: like a made-up file (card 356 S2)");
+        assert_eq!(code(Role::View, "a.xlsx", &v, &pic), Some(403), "a viewer is refused before the type check (card 356 S2)");
         assert_eq!(code(Role::Edit, "Letter.docx", "1-2", &pic), Some(409), "older version");
         assert_eq!(code(Role::Edit, "Letter.docx", &v, b"GIF89a, not a png at all, honestly"), Some(400), "not a png");
         assert_eq!(code(Role::Edit, "Letter.docx", &v, &png(super::MAX_UPLOAD_W + 1, 10)), Some(400), "too wide");

@@ -126,7 +126,7 @@ POST	/api/photos/enable	folder	View	y	census
 POST	/api/photos/disable	folder	View	y	census	
 GET	/api/photos/status	self	signin	n	census	
 GET	/api/photos/duplicates	self	signin	n	census	
-GET	/api/photos/thumb/{file}/{x}	file	View	y	census	
+GET	/api/photos/thumb/{file}/{x}	file	View	y	run	
 GET|POST	/api/photos/albums	album	signin	n	census	
 GET	/api/photos/albums/{album}	album	signin	y	census	
 POST	/api/photos/albums/{album}/{x}	album	Edit	y	census	rename add remove delete
@@ -144,19 +144,21 @@ GET|POST	/api/photos/people/{x}/{x}	self	signin	y	census	faces photos alike mark
 GET|POST	/api/photos/faces	self	signin	n	census	
 POST	/api/photos/faces/delete	admin	admin	n	census	
 POST	/api/photos/faces/models	admin	admin	n	census	
-GET	/api/photos/faces/{file}	file	View	y	census	?album= pass for shared albums
+GET	/api/photos/faces/{file}	file	View	y	run	?album= pass for shared albums
 GET|POST	/api/photos/tags	self	signin	n	census	
 POST	/api/photos/tags/describe	self	signin	n	census	
 POST	/api/photos/tags/delete	admin	admin	n	census	
 POST	/api/photos/tags/models	admin	admin	n	census	
-POST	/api/photos/tags/{file}/remove	file	Edit	y	census	
-POST	/api/photos/tags/{file}/keep	file	Edit	y	census	
+POST	/api/photos/tags/{file}/remove	file	Edit	y	run	
+POST	/api/photos/tags/{file}/keep	file	Edit	y	run	
 GET	/api/photos/background	self	signin	n	census	
 POST	/api/photos/have	self	signin	n	census	
-GET|POST	/api/photos/edits/{file}	file	Edit	y	census	
-GET|POST	/api/photos/info/{file}	file	View	y	census	
-POST	/api/photos/rotate/{file}	file	Edit	y	census	
-POST	/api/photos/export/{file}	file	View	y	census	
+GET	/api/photos/edits/{file}	file	View	y	run	viewers see the edits (S2: was GET|POST Edit)
+PUT|DELETE	/api/photos/edits/{file}	file	Edit	y	run	
+GET	/api/photos/info/{file}	file	View	y	run	S2: was GET|POST
+PUT	/api/photos/info/{file}	file	Edit	y	run	needs If-Match
+POST	/api/photos/rotate/{file}	file	Edit	y	run	
+POST	/api/photos/export/{file}	file	View	y	run	
 GET|POST	/api/photos/scan	self	signin	n	census	
 POST	/api/photos/duplicates/keepall	self	signin	n	census	
 POST	/api/photos/duplicates/unkeepall	self	signin	n	census	
