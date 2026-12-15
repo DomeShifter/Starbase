@@ -264,30 +264,34 @@ fn meta_is_not_asked_again_while_its_answer_is_on_the_way() {
 
 /// Typing a letter or Enter or F2, and double-clicking a cell, must never open the cell editor
 /// here (GridCraft's `begin_edit` does not look at read-only), and nothing is asked of the server.
+/// The grid is clicked first so it has the keyboard, as in a browser.
 #[test]
 fn typing_and_double_clicking_a_cell_open_no_editor_and_ask_for_nothing() {
     let mut h = harness(opened(false));
     h.run_steps(4);
     let asked = h.state().sent.clone();
-    let editor_open = |h: &egui_kittest::Harness<'_, Viewer>| h.state().app().unwrap().editor.is_some();
+    let editor = |h: &egui_kittest::Harness<'_, Viewer>| h.state().app().unwrap().editor.as_ref().map(|e| e.text.clone());
+    let at = egui::pos2(300.0, 300.0);
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    h.input_mut().events.extend([button(true), button(false)]);
+    h.run_steps(3);
+    assert_eq!(editor(&h), None, "a single click opens no editor");
     // A letter into the selected cell.
     h.input_mut().events.push(egui::Event::Text("x".into()));
     h.run_steps(3);
-    assert!(!editor_open(&h), "a typed letter opens no editor");
+    assert_eq!(editor(&h), None, "a typed letter opens no editor");
     // Enter and F2 start an edit in Sheets.
     for key in [egui::Key::Enter, egui::Key::F2] {
         h.key_press(key);
         h.run_steps(3);
-        assert!(!editor_open(&h), "{key:?} opens no editor");
+        assert_eq!(editor(&h), None, "{key:?} opens no editor");
     }
     // A double-click on the grid.
-    let at = egui::pos2(300.0, 300.0);
-    let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-    h.input_mut().events.push(egui::Event::PointerMoved(at));
-    h.run_steps(1);
-    h.input_mut().events.extend([click(true), click(false), click(true), click(false)]);
+    h.input_mut().events.extend([button(true), button(false), button(true), button(false)]);
     h.run_steps(3);
-    assert!(!editor_open(&h), "a double-click opens no editor");
+    assert_eq!(editor(&h), None, "a double-click opens no editor");
     assert_eq!(value(h.state(), "B2"), Some(2400.0), "nothing changed");
     assert_eq!(h.state().sent, asked, "no request was queued");
     assert_eq!(h.state_mut().due(9.0), Vec::<Route>::new());
@@ -314,21 +318,4 @@ fn the_public_viewer_never_calls_the_signed_in_logic() {
         let hits: Vec<&str> = source.lines().filter(|l| !l.trim_start().starts_with("//") && l.contains(&needle)).collect();
         assert!(hits.is_empty(), "public.rs must not use {needle}: {hits:?}");
     }
-}
-
-#[test]
-fn edit_keys_are_taken_out_of_the_input_and_arrows_stay() {
-    let key = |k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
-    let mut raw = egui::RawInput {
-        events: vec![
-            egui::Event::Text("x".into()),
-            egui::Event::Paste("p".into()),
-            key(egui::Key::Enter),
-            key(egui::Key::F2),
-            key(egui::Key::ArrowDown),
-        ],
-        ..Default::default()
-    };
-    refuse_edit_keys(&mut raw);
-    assert_eq!(raw.events, vec![key(egui::Key::ArrowDown)], "moving around is still allowed");
 }

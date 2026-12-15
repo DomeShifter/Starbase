@@ -49,21 +49,6 @@ pub fn refuse_copy(raw: &mut egui::RawInput) {
     raw.events.retain(|e| !matches!(e, egui::Event::Copy | egui::Event::Cut));
 }
 
-/// Takes out of this frame's input everything that starts a cell edit: typed text, pasted text,
-/// Enter, F2, Delete and Backspace. (GridCraft's `begin_edit` does not look at read-only; a double-click
-/// is stopped after the frame, see [`Viewer::block_editing`].)
-pub fn refuse_edit_keys(raw: &mut egui::RawInput) {
-    raw.events.retain(|e| {
-        !matches!(
-            e,
-            egui::Event::Text(_)
-                | egui::Event::Paste(_)
-                | egui::Event::Ime(_)
-                | egui::Event::Key { key: egui::Key::Enter | egui::Key::F2 | egui::Key::Delete | egui::Key::Backspace, .. }
-        )
-    });
-}
-
 /// Takes copied text out of this frame's output (the page would put it on the clipboard).
 pub fn drop_copied_text(ctx: &egui::Context) {
     ctx.output_mut(|o| o.commands.retain(|c| !matches!(c, egui::OutputCommand::CopyText(_))));
@@ -127,7 +112,6 @@ impl Viewer {
 
     /// Takes copy and cut out of this frame's input while View only is on.
     pub fn filter_input(&self, raw: &mut egui::RawInput) {
-        refuse_edit_keys(raw);
         if !self.may_download() {
             refuse_copy(raw);
         }
@@ -241,15 +225,6 @@ impl Viewer {
         // The editor's own sheet tab strip, read-only (bottom.rs): clicking a tab switches sheets.
         self.tabs.ui(app, ui);
         app.ui(ui);
-        // Whatever opened a cell editor anyway (a double-click) is closed before the next frame.
-        self.block_editing();
-    }
-
-    /// No cell editor in a public view: closes one the grid opened.
-    fn block_editing(&mut self) {
-        if let Some(app) = self.view.doc_mut() {
-            app.editor = None;
-        }
     }
 }
 
@@ -317,6 +292,7 @@ mod web {
             gridcraft_ui_egui::SheetApp::setup_context_for_language(ctx, false, lang);
             crate::theme::install(ctx);
             egui_extras::install_image_loaders(ctx);
+            gridcraft_ui_egui::spelling::set(crate::spelling::known);
             // The tab coming back to the front asks `meta` again (a turned-off link ends open tabs).
             let wake = ctx.clone();
             let back = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
@@ -426,6 +402,7 @@ mod web {
             if let Some(app) = self.viewer.app_mut() {
                 crate::external::note_doc(app.session.active().map_or(0, |d| d.uid), None, true, ctx);
                 self.webfonts.logic(app, ctx);
+                crate::spelling::logic(app, ctx);
                 crate::house::keep(ctx);
                 app.logic(ctx);
             }
