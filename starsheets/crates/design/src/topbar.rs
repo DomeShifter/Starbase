@@ -10,8 +10,8 @@
 //! app's test hook as `bar:save`, `bar:history`, `bar:comments`, `bar:share`, `bar:account`,
 //! `bar:logo`, `bar:apps-panel`, `bar:app:<slug>`).
 
-use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
-use starbase_savestate::{SaveInfo, SaveKind, SavePalette};
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, vec2};
+use starbase_savestate::SavePalette;
 
 use crate::ui::Look;
 
