@@ -161,6 +161,7 @@ fn fmt(v: f64) -> String {
 
 impl Bottom {
     /// The public viewer's strip (card 355 S3f): tabs only.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub fn read_only() -> Bottom {
         Bottom { read_only: true, ..Default::default() }
     }
