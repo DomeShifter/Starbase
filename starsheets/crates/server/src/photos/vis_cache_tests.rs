@@ -478,7 +478,7 @@ async fn named_pictures_moved_by_a_batch_job_keep_their_names() {
 // Card 341: adding a few new pictures to a big remembered answer must not copy the whole answer.
 
 fn seen(n: usize) -> Option<super::albums::Seen> {
-    Some((format!("id{n}"), format!("thumb{n}"), n % 2 == 0))
+    Some((format!("id{n}"), format!("thumb{n}"), n.is_multiple_of(2)))
 }
 
 fn memo_of(n: usize) -> Vec<(String, Option<super::albums::Seen>)> {
