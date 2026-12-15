@@ -6,7 +6,7 @@
 use egui::{Rect, RichText, Ui, vec2};
 
 use super::share_dialog::ShareDialog;
-use super::{Look, secondary_button, text_field, toggle_switch};
+use super::{Look, secondary_button, toggle_switch};
 use crate::current::{space, text};
 
 /// A file's public link as the server has it.
@@ -201,14 +201,14 @@ impl ShareDialog {
         ui.horizontal_wrapped(|ui| {
             let (l, b) = pair(ui, 52.0, 120.0);
             out.expires_label = Some(ui.put(l, egui::Label::new(RichText::new("Expires").size(text::BODY).color(look.text))).rect);
-            let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(b));
-            out.expires = Some(text_field(&mut cell, look, "share_public_expires", &mut p.now.expires, EXPIRES_HINT).rect);
+            let id = ui.id().with("share_public_expires");
+            out.expires = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.now.expires), id, text::BODY, EXPIRES_HINT).rect);
             ui.add_space(space::S);
             let (l, b) = pair(ui, 66.0, 150.0);
             out.password_label = Some(ui.put(l, egui::Label::new(RichText::new("Password").size(text::BODY).color(look.text))).rect);
             let hint = if p.start.has_password { "Set: type to change" } else { "None" };
-            let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(b));
-            out.password = Some(text_field(&mut cell, look, "share_public_password", &mut p.password, hint).rect);
+            let id = ui.id().with("share_public_password");
+            out.password = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.password), id, text::BODY, hint).rect);
         });
         if p.start.has_password {
             let r = super::tick_box(ui, look, &mut p.remove_password, "Remove password");

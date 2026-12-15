@@ -787,7 +787,7 @@ fn scroll_down(h: &mut Harness<'static, (ShareDialog, ShareOut)>) {
         phase: egui::TouchPhase::Move,
         source: egui::MouseWheelSource::Unknown,
     });
-    h.run_steps(12);
+    h.run_steps(40);
 }
 
 #[test]
