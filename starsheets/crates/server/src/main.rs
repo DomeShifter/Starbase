@@ -3344,11 +3344,21 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             let what = p.get(2..).map(|r| r.join("/")).unwrap_or_default();
             let cookies = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(";");
             let viewer = headers.get("x-starbase-viewer").is_some_and(|v| v.as_bytes() == b"1");
-            blocking(&app, move |a| {
+            // The checks run under the store lock; the file's bytes are read after it is dropped
+            // (card 355 S3a2), so an anonymous download never holds up anyone's files.
+            let planned = blocking(&app, move |a| {
                 let visit = publiclink::Visit { site: a.site.as_deref(), viewer };
-                publiclink::serve_for(&a.store, &token, &what, &publiclink::grant_in(&cookies, &token), visit)
+                publiclink::serve_plan(&a.store, &token, &what, &publiclink::grant_in(&cookies, &token), visit)
             })
-            .await
+            .await;
+            match planned {
+                Some(publiclink::Served::Done(r)) => Some(r),
+                Some(publiclink::Served::Read(read)) => {
+                    let app2 = app.clone();
+                    crate::lockstat::spawn_blocking(move || read.run(&app2.store)).await.ok()
+                }
+                None => None,
+            }
         } else {
             return error(405, "method not allowed");
         };
@@ -3376,7 +3386,16 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 if let Some(l) = r.location {
                     b = b.header(header::LOCATION, l);
                 }
-                b.body(Body::from(r.body)).unwrap()
+                // HEAD answers as GET does, without the body. A streamed file keeps its length.
+                if let Some(st) = &r.stream {
+                    b = b.header(header::CONTENT_LENGTH, st.len);
+                }
+                let content = match r.stream {
+                    _ if method == Method::HEAD => Body::empty(),
+                    Some(st) => st.into_body(),
+                    None => Body::from(r.body),
+                };
+                b.body(content).unwrap()
             }
             None => error(500, "server error"),
         };
