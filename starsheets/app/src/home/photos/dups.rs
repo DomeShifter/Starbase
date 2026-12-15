@@ -539,7 +539,7 @@ impl PhotoMode {
             self.dups.keep_all_undo = Some((key, ids, until));
         }
         self.many_confirm(&ctx, store);
-        self.compare_ui(&ctx);
+        self.compare_ui(&ctx, store);
         self.kept_note(&ctx, store);
         self.keep_all_note(&ctx, store);
     }

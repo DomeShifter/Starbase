@@ -75,6 +75,7 @@ mod playable;
 mod preview;
 mod publicdeck;
 mod publiclink;
+mod sharenotices;
 mod sharing;
 mod spaces;
 mod store;
@@ -1948,7 +1949,7 @@ async fn gate(
                         if let Err(b) = store.not_busy(&path) {
                             return Err(error(409, &place::worded_for(&a, b).msg));
                         }
-                        return Err(match sharing::update(store, Item::File(id), &path, &json, role) {
+                        return Err(match sharenotices::update_and_tell(store, Item::File(id), &path, &json, role, &me.username) {
                             Ok(skipped) => send_json(&sharing::saved(store, Item::File(id), &path, role, skipped), 200),
                             Err((code, why)) => error(code, &why),
                         });
@@ -2053,7 +2054,7 @@ async fn gate(
                                 if let Err(b) = store.not_busy(&path) {
                                     return Err(error(409, &place::worded_for(&a, b).msg));
                                 }
-                                match sharing::update(store, Item::Folder(&id), &path, &json, role) {
+                                match sharenotices::update_and_tell(store, Item::Folder(&id), &path, &json, role, &me.username) {
                                     Ok(skipped) => {
                                         // Card 292: people with Photos on see the newly shared folder's pictures now,
                                         // and an un-share takes back what only the share switched on. On its own
@@ -2936,6 +2937,12 @@ fn is_spell_hash(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
+/// The app page of a public link's viewer (`?view=public`, card 355 S3a): the browser sends no
+/// request to another site (a tracking picture in a shared file, a stray fetch), so the link,
+/// which the page holds, goes nowhere else. No `script-src`/`default-src`: the app's WebAssembly
+/// and inline start-up script keep working.
+const PUBLIC_VIEWER_CSP: &str = "connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'self'";
+
 async fn serve_site(site: &Path, path: &str, query: Option<&str>, headers: &HeaderMap) -> Response<Body> {
     let mut rel = PathBuf::new();
     let mut escapes = false;
@@ -3005,6 +3012,9 @@ async fn serve_site(site: &Path, path: &str, query: Option<&str>, headers: &Head
     b = b.header(header::VARY, "Accept-Encoding");
     if let Some(e) = encoding {
         b = b.header(header::CONTENT_ENCODING, e);
+    }
+    if query == Some("view=public") {
+        b = b.header(header::CONTENT_SECURITY_POLICY, PUBLIC_VIEWER_CSP);
     }
     if name == "index.html" || name == "build.json" {
         b = b.header(header::CACHE_CONTROL, "no-cache");
@@ -3304,11 +3314,34 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 Err(resp) => return resp,
             };
             let pw = form_urlencoded::parse(&b).find(|(k, _)| k == "pw").map(|(_, v)| v.into_owned()).unwrap_or_default();
-            blocking(&app, move |a| publiclink::unlock(&a.store, &token, &pw)).await
+            // Card 355 S3a: wrong passwords per link are limited (the right one waits too once
+            // they run out), and the slow check runs outside the store lock.
+            let key = format!("public-link:{token}");
+            if !guard::LIMITS.can(&key, guard::PUBLIC_LINK_PASSWORD) {
+                return too_many();
+            }
+            let t = token.clone();
+            match blocking(&app, move |a| publiclink::unlock_start(&a.store, &t)).await {
+                None => None,
+                Some(publiclink::Unlock::Done(r)) => Some(r),
+                Some(publiclink::Unlock::Check(hash)) => {
+                    let h = hash.clone();
+                    let Some(right) = slow(move || auth::verify(&pw, Some(&h))).await else { return error(500, "server error") };
+                    if !right {
+                        guard::LIMITS.take(&key, guard::PUBLIC_LINK_PASSWORD);
+                    }
+                    blocking(&app, move |a| publiclink::unlock_finish(&a.store, &token, &hash, right)).await
+                }
+            }
         } else if method == Method::GET || method == Method::HEAD {
             let what = p.get(2..).map(|r| r.join("/")).unwrap_or_default();
             let cookies = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(";");
-            blocking(&app, move |a| publiclink::serve(&a.store, &token, &what, &publiclink::grant_in(&cookies, &token))).await
+            let viewer = headers.get("x-starbase-viewer").is_some_and(|v| v.as_bytes() == b"1");
+            blocking(&app, move |a| {
+                let visit = publiclink::Visit { site: a.site.as_deref(), viewer };
+                publiclink::serve_for(&a.store, &token, &what, &publiclink::grant_in(&cookies, &token), visit)
+            })
+            .await
         } else {
             return error(405, "method not allowed");
         };
@@ -3445,6 +3478,18 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
         let a = blocking(&app, move |a| notes::route(&a.store, &space, &m, &p, &q, if_match.as_deref(), &body)).await;
         return notes_reply(a);
+    }
+    // Card 355 S2: "Ada shared Budget.xlsx with you" notices, the signed-in person's own only.
+    if p.len() == 1 && p[0] == "share-notices" {
+        let who = match (&me, app.auth) {
+            (Some(u), true) => u.clone(),
+            (None, true) => return please_sign_in(&app, &headers),
+            _ => return error(404, "There are no share notices without accounts."),
+        };
+        let (m, body) = (m.clone(), body.clone());
+        return blocking(&app, move |a| sharenotices::route(&a.store, &who, &m, &body))
+            .await
+            .unwrap_or_else(|| error(500, "Something went wrong. Please try again."));
     }
     // Shared drives (card 303): their own records; one "not available" answer for missing and not mine.
     if p.first().map(String::as_str) == Some("drives") {
@@ -4866,6 +4911,8 @@ mod tests {
         assert_eq!((g.status, g.json["error"].as_str()), (401, Some("That username or password isn't right.")));
         // One address can't try endlessly either.
         let ip = address();
+        // Time stands still for this address, so a slow machine can't refill the bucket mid-test.
+        guard::LIMITS.freeze_key_part(&ip);
         let mut statuses = Vec::new();
         for i in 0..21 {
             statuses.push(post(&app, &ip, "/api/login", "", json!({"username": format!("someone{i}"), "password": "whatever1"})).await.status);

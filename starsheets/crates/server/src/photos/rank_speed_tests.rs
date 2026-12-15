@@ -48,16 +48,20 @@ fn random_version(r: &mut Rng, i: usize, few: bool) -> Version {
     }
 }
 
-/// Main's pick of the best copy, verbatim.
-fn old_best(vs: &[Version]) -> (usize, bool) {
+/// Main's pick of the best copy, verbatim. Also says whether it was a circle and whether two or
+/// more copies shared the most wins there (the key-order tie-break decided).
+fn old_best(vs: &[Version]) -> (usize, bool, bool) {
     let n = vs.len();
     let mut by_key: Vec<usize> = (0..n).collect();
     by_key.sort_by(|&x, &y| vs[x].key.cmp(&vs[y].key).then(x.cmp(&y)));
     let beats = |i: usize, j: usize| compare(&vs[i], &vs[j]).winner == Win::A;
     let mut circle = false;
+    let mut tie = false;
     let best = by_key.iter().copied().find(|&i| (0..n).all(|j| j == i || !beats(j, i))).unwrap_or_else(|| {
         circle = true;
         let wins = |i: usize| (0..n).filter(|&j| j != i && beats(i, j)).count();
+        let top = (0..n).map(wins).max().unwrap_or(0);
+        tie = (0..n).filter(|&i| wins(i) == top).count() > 1;
         by_key
             .iter()
             .copied()
@@ -67,29 +71,37 @@ fn old_best(vs: &[Version]) -> (usize, bool) {
             })
             .unwrap_or(0)
     });
-    (best, circle)
+    (best, circle, tie)
 }
 
 #[test]
 fn rank_best_matches_main_over_random_groups() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
-    let (mut circles, mut groups, mut singles) = (0, 0, 0);
+    let (mut circles, mut ties, mut groups, mut singles) = (0, 0, 0, 0);
     for round in 0..1500u64 {
         let n = if round < 60 { 1 + round as usize } else { 1 + r.below(500) as usize };
         let n = if round % 3 == 0 { n.min(40) } else { n };
         let few = round % 2 == 0;
         let vs: Vec<Version> = (0..n).map(|i| random_version(&mut r, i, few)).collect();
-        let (want, circle) = old_best(&vs);
+        let (want, circle, tie) = old_best(&vs);
         let got = rank(&vs, None);
         assert_eq!(got.best, want, "round {round}, {n} copies");
         assert_eq!(got.order.len(), n);
         assert_eq!(got.order[0], want);
+        // The order (and everything else) from main's own rank given that best: the whole answer
+        // is the same, not only the pick.
+        let reference = rank(&vs, Some(want));
+        assert_eq!(got.order, reference.order, "round {round}, {n} copies: order");
+        assert_eq!(got.won, reference.won, "round {round}: won");
+        assert_eq!(got.only, reference.only, "round {round}: only");
         circles += circle as u32;
+        ties += (circle && tie) as u32;
         singles += (n == 1) as u32;
         groups += 1;
     }
     // The circle path (every copy beaten) really ran, and ties/missing values were in the input.
     assert!(circles >= 5, "only {circles} of {groups} random groups were circles");
+    assert!(ties >= 1, "no circle had two copies sharing the most wins ({circles} circles)");
     assert!(singles >= 1);
 }
 

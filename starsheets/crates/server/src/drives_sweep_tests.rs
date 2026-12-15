@@ -354,15 +354,19 @@ fn every_body_id_read_is_counted() {
         ("devices.rs", 1),
         ("drives.rs", 2),
         ("main.rs", 11),
-        ("notes.rs", 6),
+        // 7: card 355 S2 shared_notebook_name reads `["id"]` of the rows shared_rows built for the
+        // caller from sharing::notebooks_for (only notebooks shared with them by name), never a body.
+        ("notes.rs", 7),
         ("photos/albums.rs", 10),
         ("photos/dups_keep.rs", 6),
         ("photos/export.rs", 2),
-        // 5: card 319 S1b writes the stamp-checked subset back into `others`; it only narrows the
+        // (was 5; see S8 below) card 319 S1b writes the stamp-checked subset back into `others`; it only narrows the
         // caller's own list, and keep_with still judges each id via look() + Protect::not_mine.
         // Card 319 S0 reads `others`+`also` in preview_now to describe every copy; each id goes through
         // look() (unreadable ones are only counted, never described; keep_merge_tests proves it with bob).
-        ("photos/keep_merge.rs", 5),
+        // Card 319 S8 (#1030): 4. The stamp-checked `others` write-back went with the old Look-alikes Keep; the
+        // remaining reads are the route's `keep` (judged by look()/exact_group/keep_exact) and preview's.
+        ("photos/keep_merge.rs", 4),
         // 8: card 319 v3 S5 reads no request body here. 7 are `["id"]`/`["files"]` of the caller's
         // OWN albums file (albums_of(who)) to add/remove the rows this Keep moved; the files added are
         // kept copies already judged via look() + mine. 1 is a target `["id"]` from the server's own
@@ -373,16 +377,18 @@ fn every_body_id_read_is_counted() {
         // 1: card 312 Group::new reads the `["id"]` of each file in a look-alike group the SERVER just
         // built (never a request body); a page only shows/counts ids the caller's Access view still sees.
         ("photos/lookalike_cache.rs", 1),
-        // 2: card 319 S1b verify_keep reads keep/others only to match them against the caller's own
-        // snapshot (per user); an id not in it is refused (409), nothing is written there.
-        ("photos/lookalike_keep.rs", 2),
+        // (card 319 S8, #1030: lookalike_keep.rs no longer reads a body id: its `verify_keep`, the only reader
+        // of `keep`/`others`, went with the old Look-alikes Keep. verify_v3 reads `bin`/`chosen`, not counted here.)
         ("photos/lookalike_route.rs", 1),
         ("photos/people.rs", 3),
         ("photos/people_merge.rs", 3),
         ("photos/routes.rs", 2),
         ("photos/shared_albums.rs", 7),
-        // 6: file_ids_with_link reads the link store's own "file" field (card 303 S6), not a request body.
-        ("publiclink.rs", 6),
+        // 5: the link store's own "file" field, never a request body: lookup by file, the card 303 S6
+        // lists, and `live_path` (card 355 S3a folded the two copies in serve_for/the unlock check into
+        // it, 6 -> 5). It only finds the path after the token lookup; no byte is read before the expiry,
+        // password and View-only checks, which run on every request.
+        ("publiclink.rs", 5),
         ("store.rs", 1),
         ("store/batch.rs", 2),
         ("store/batch_move.rs", 3),
@@ -538,7 +544,9 @@ fn raw_path_of_only_where_allowed() {
     // live.rs 9 (card 303 8a): `live_role` resolves the file's place now itself, before the access
     // view, and judges a drive file by the member role there (no access for a non-member). A
     // recheck finds the place once per room (`recheck_place`, no `.path_of`) and passes it in.
-    let allowed: Vec<(String, usize)> = [("imports.rs", 1), ("live.rs", 9), ("preview.rs", 1), ("publiclink.rs", 2), ("sharing.rs", 1)]
+    // publiclink.rs 1 (card 355 S3a, was 2): `live_path` alone, with the id saved in the link entry the
+    // token found; nothing in the request names it (publicview_a_token_reaches_only_its_own_file).
+    let allowed: Vec<(String, usize)> = [("imports.rs", 1), ("live.rs", 9), ("preview.rs", 1), ("publiclink.rs", 1), ("sharing.rs", 1)]
         .iter()
         .map(|(f, n)| (f.to_string(), *n))
         .collect();

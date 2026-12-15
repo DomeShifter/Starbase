@@ -35,6 +35,8 @@ mod drive_move_tests;
 mod drives;
 #[cfg(test)]
 mod drives_tests;
+#[cfg(test)]
+mod error_line_tests;
 mod filepreview;
 mod filters;
 mod folder_upload;

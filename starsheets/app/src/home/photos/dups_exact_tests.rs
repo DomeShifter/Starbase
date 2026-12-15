@@ -185,6 +185,32 @@ fn kittest_v3_exact_wrap_every_column_is_inside_the_screen() {
     }
 }
 
+/// Card 319 S8 (the #994 review's gap): the CARD itself is never wider than the screen, so the title
+/// row, the chips, the stack line and the Keep button wrap onto new rows instead of running off the
+/// right edge. Long folder names make every row as wide as it can be; nine copies fill the tile rows.
+#[test]
+fn kittest_v3_exact_wrap_the_card_and_its_title_and_action_rows_stay_inside_a_tiny_screen() {
+    // One folder name has no space to break at, so it would push the card wider than the screen.
+    let long: Vec<String> =
+        (0..9).map(|i| if i == 4 { "x".repeat(300) } else { format!("Pictures/Holidays/2019/Very long folder name number {i}") }).collect();
+    let r = page_at(0, &long.iter().map(String::as_str).collect::<Vec<_>>(), |_, _| {});
+    for w in [420.0, 320.0] {
+        let mut h = page(&r);
+        h.set_size(egui::vec2(w, 6000.0));
+        h.run_steps(4);
+        assert!(h.query_all_by_label_contains("Open ").count() == 9, "{w}: every column is drawn");
+        let mut seen = 0;
+        for n in h.query_all_by_label_contains("") {
+            let rect = n.rect();
+            seen += 1;
+            assert!(rect.width() > 4000.0 || rect.right() <= w + 0.5, "{w} px: {:?} ends at {} (outside)", n.accesskit_node().label(), rect.right());
+        }
+        assert!(seen > 20, "{w}: the page's named things were compared ({seen})");
+        assert!(h.query_all_by_label_contains("Bin this copy").count() > 0, "{w}: the tick boxes are there");
+        assert!(h.query_all_by_label_contains("frees ").count() > 0, "{w}: the chips are there");
+    }
+}
+
 /// A server that records every request and answers `{}` (or the reply set for a URL).
 #[derive(Default)]
 struct Rec {

@@ -1147,6 +1147,12 @@ fn file_stamp(path: &std::path::Path) -> Result<(u64, i64, i64, u64), io::ErrorK
 /// `access_gen` at once, so only a HAND edit waits for the next refresh (about 1 s).
 pub(crate) fn table_stamp(store: &Store) -> u64 {
     use std::hash::{Hash, Hasher};
+    // Tests: held whole, the machine's mount table too, which other jobs on the box move at any
+    // moment (see `hold_files_stamp`).
+    #[cfg(test)]
+    if let Some(held) = HELD_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&store.root).copied() {
+        return held;
+    }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     fs::read("/proc/self/mountinfo").unwrap_or_default().hash(&mut h);
     files_stamp(store).hash(&mut h);
@@ -1219,6 +1225,9 @@ impl Drop for Refreshing<'_> {
 /// A test about something else (card 303's kept views take in new ids) then isn't rebuilt by the
 /// [`STAMP_EVERY`] stat round seeing its own new file in index.json when the full suite makes the
 /// box slow (it failed 2 of 2 full runs with card 319's extra tests, passed alone).
+/// Held, [`table_stamp`] returns it whole: the real mount table is the whole machine's, so a
+/// mount made anywhere on a CI or shared build box moved the key mid-test (the gate test built
+/// a view within 10 ms on GitHub CI with nothing in its server folder changed).
 #[cfg(test)]
 static HELD_STAMPS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = std::sync::LazyLock::new(Default::default);
 
@@ -1230,6 +1239,33 @@ pub(crate) fn hold_files_stamp(store: &Store, hold: bool) {
         Some(s) => held.insert(store.root.clone(), s),
         None => held.remove(&store.root),
     };
+}
+
+/// Tests (diagnostic): what the last stat round of each server folder saw, file by file.
+#[cfg(test)]
+type Rounds = HashMap<PathBuf, Vec<(String, String)>>;
+#[cfg(test)]
+static LAST_ROUND: std::sync::LazyLock<std::sync::Mutex<Rounds>> = std::sync::LazyLock::new(Default::default);
+
+/// Tests: the files whose stamp moved since the last stat round of `store` (name, then, now).
+#[cfg(test)]
+pub(crate) fn moved_since_last_round(store: &Store) -> Vec<String> {
+    let last = LAST_ROUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&store.root).cloned().unwrap_or_default();
+    let meta = store.meta();
+    last.into_iter()
+        .filter_map(|(name, then)| {
+            let path = if name == "<root>" { store.root.clone() } else { meta.join(&name) };
+            let now = format!("{:?}", file_stamp(&path));
+            (now != then).then(|| format!("{name}: {then} -> {now}"))
+        })
+        .collect()
+}
+
+/// Tests: the next request stats the settings files again at once (as the 1 s refresh would, or
+/// another test's server folder clearing the map), instead of waiting up to a second.
+#[cfg(test)]
+pub(crate) fn expire_files_stamp(store: &Store) {
+    FILES_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&store.root);
 }
 
 /// The settings files' stamp, stat'ed again at most once per [`STAMP_EVERY`] per server folder.
@@ -1278,15 +1314,24 @@ fn stat_files(store: &Store) -> u64 {
         stamp.hash(&mut h);
     };
     let meta = store.meta();
+    #[cfg(test)]
+    let mut seen: Vec<(String, String)> = Vec::new();
     for name in ACCESS_FILES {
-        add(&file_stamp(&meta.join(name)));
+        let st = file_stamp(&meta.join(name));
+        #[cfg(test)]
+        seen.push((name.to_string(), format!("{st:?}")));
+        add(&st);
     }
     let root = file_stamp(&store.root);
+    #[cfg(test)]
+    seen.push(("<root>".into(), format!("{root:?}")));
     add(&root);
     match drive_records(store, &root) {
         Some(records) => records.iter().for_each(|r| add(&file_stamp(r))),
         None => add(&Err(io::ErrorKind::Other)),
     }
+    #[cfg(test)]
+    LAST_ROUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(store.root.clone(), seen);
     if failed {
         FAILED_ROUNDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed).hash(&mut h);
     }

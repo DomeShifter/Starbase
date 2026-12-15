@@ -267,7 +267,7 @@ impl CopyTo {
             let mut pick = None;
             house::dialog(ctx, "starsheets_copy_done", 420.0, "Copy to", Some(&mut close), |ui| {
                 house::text(ui, &text);
-                pick = house::actions(ui, if open.is_some() { &["OK", "Open spreadsheet"] } else { &["OK"] });
+                pick = house::actions(ui, if open.is_some() { &["Close", "Open spreadsheet"] } else { &["Close"] });
             });
             if pick == Some(1)
                 && let Some(id) = &open

@@ -100,6 +100,10 @@ async fn every_month(app: &Shared, who: &str, tz: i64) -> Vec<Value> {
 #[tokio::test]
 async fn month_counts_match_the_full_list_and_months_together_are_the_full_list() {
     let (app, root) = app_with_pictures("months-match").await;
+    settled(&app, "ann", 4).await;
+    // The generation still moves after the rows are read (index/lookalike passes): wait for the
+    // shared settle helper, then take the list whose stamp the months must show (card 335).
+    super::testkit::settle_async(&service(&app.store).unwrap()).await;
     let full = settled(&app, "ann", 4).await;
     let want: Vec<String> = ids(&full);
     // UTC: the last minute of March is March; one hour east it is already April.

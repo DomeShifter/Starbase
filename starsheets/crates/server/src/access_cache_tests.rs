@@ -66,14 +66,25 @@ async fn gate_requests_reuse_the_kept_view() {
     let file = upload(&app, &ip, &ann, "Mine.txt").await;
     let root = app.store.root.clone();
     let url = format!("/api/files/{file}/sharing");
+    // The view's key also holds the machine's mount table and the settings files' stat round
+    // (`mounts::table_stamp`), which move without any request: a mount made or removed anywhere
+    // on the box (CI, or other jobs on a shared build box), or a stat round that fails. This test
+    // counts what the REQUESTS build, so that stamp is held at its value for the 20 requests
+    // (GitHub CI on #1046 built 1 view within 10 ms with nothing on disk changed).
+    crate::mounts::hold_files_stamp(&app.store, true);
     ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
     let before = builds_at(&root);
     let t0 = std::time::Instant::now();
-    for _ in 0..20 {
+    for i in 0..20 {
+        if i == 10 {
+            // What the box does at a random moment, here at a fixed one: the mount table moves.
+            crate::mounts::fake_mount(&app.store, "elsewhere/starbase-mounts/Box");
+        }
         ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "sharing");
     }
     let per_request = t0.elapsed() / 20;
     let built = builds_at(&root) - before;
+    crate::mounts::hold_files_stamp(&app.store, false);
     let me = crate::auth::users(&app.store).into_iter().find(|u| u.username == "ann").unwrap();
     let t0 = std::time::Instant::now();
     let _ = Access::new(&app.store, true, Some(&me));
@@ -257,5 +268,30 @@ async fn stat_error_rebuilds_the_view_every_refresh() {
     crate::mounts::fail_stats(&root, false);
     let built = builds_at(&root) - before;
     assert!(built >= 2, "with the settings files unreadable for 2.6 s the kept view was built {built} times (want one per refresh)");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The gate flake made deterministic: the same steps as `gate_requests_reuse_the_kept_view`, but
+/// the settings-file stamp is stat'ed again right after the warm request (as the 1 s refresh, or
+/// another test's server folder clearing the stamps, does at a random moment in the full suite).
+#[tokio::test]
+async fn a_stamp_refresh_after_uploads_rebuilds_no_view() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    for i in 0..300 {
+        upload(&app, &ip, &boss, &format!("Pic {i}.txt")).await;
+    }
+    let file = upload(&app, &ip, &ann, "Mine.txt").await;
+    let root = app.store.root.clone();
+    let url = format!("/api/files/{file}/sharing");
+    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
+    let moved = crate::mounts::moved_since_last_round(&app.store);
+    let before = builds_at(&root);
+    crate::mounts::expire_files_stamp(&app.store);
+    for _ in 0..20 {
+        ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "sharing");
+    }
+    let built = builds_at(&root) - before;
+    assert_eq!(built, 0, "a stamp refresh with no access change built {built} new views; moved since the last round: {moved:?}");
     let _ = std::fs::remove_dir_all(&root);
 }

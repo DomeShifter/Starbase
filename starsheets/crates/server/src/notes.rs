@@ -547,6 +547,13 @@ fn shared_rows(store: &Store, who: &str) -> Vec<Value> {
     out
 }
 
+/// Card 355 S2: the name of notebook `id` as `who` sees it in their own list of notebooks shared
+/// with them (the same read as that list), or None when it is not listed there or its owner's
+/// store can't be read now (a share notice is then left out, never named on a guess).
+pub(crate) fn shared_notebook_name(store: &Store, who: &str, id: &str) -> Option<String> {
+    shared_rows(store, who).into_iter().find(|r| r["id"] == id && r["state"] != "unavailable")?["name"].as_str().map(str::to_string)
+}
+
 /// A notebook is shared with named people only: roles view/edit (or remove), no link, no public link.
 fn named_people_only(body: &Value) -> Result<(), &'static str> {
     if body.get("link").and_then(Value::as_str).is_some_and(|l| l != "none") {
@@ -1039,7 +1046,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                         return bad(400, why);
                     }
                     let rel = format!("{owner}/{file}");
-                    let skipped = match sharing::update(store, Item::Notebook(id), &rel, &json, role) {
+                    let skipped = match crate::sharenotices::update_and_tell(store, Item::Notebook(id), &rel, &json, role, space) {
                         Ok(s) => s,
                         Err((code, why)) => return bad(code, &why),
                     };
