@@ -470,7 +470,7 @@ async fn sweep(kinds: &[&str], label: &str) {
     eprintln!("access sweep {label}: {checked} requests, {} findings", found.len());
     let allowed = |k: &str| KNOWN_GAPS.iter().any(|(kd, key, _)| kinds.contains(kd) && *key == k);
     let new: Vec<String> = found.iter().filter(|(k, _)| !allowed(k)).map(|(k, d)| format!("{k}: {d}")).collect();
-    assert!(new.is_empty(), "access sweep {label}: gaps not in KNOWN_GAPS:\n{}", new.join("\n"));
+    assert!(new.is_empty(), "access sweep {label}: gaps not in KNOWN_GAPS: {}", new.join(" ;; "));
     let stale: Vec<&str> =
         KNOWN_GAPS.iter().filter(|(kd, key, _)| kinds.contains(kd) && !found.iter().any(|(k, _)| k == key)).map(|(_, k, _)| *k).collect();
     assert!(stale.is_empty(), "access sweep {label}: KNOWN_GAPS entries that no longer happen, remove them: {stale:?}");
