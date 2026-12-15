@@ -29,7 +29,15 @@ fn a_missing_or_odd_download_value_means_view_only() {
 
 #[test]
 fn meta_parse_refuses_what_is_not_the_reply() {
-    for body in ["", "<html>Password</html>", "[]", "null", r#"{"app":"docs","download":true}"#, r#"{"name":"a","download":true}"#, r#"{"name":3,"app":"docs"}"#] {
+    for body in [
+        "",
+        "<html>Password</html>",
+        "[]",
+        "null",
+        r#"{"app":"docs","download":true}"#,
+        r#"{"name":"a","download":true}"#,
+        r#"{"name":3,"app":"docs"}"#,
+    ] {
         assert!(Meta::parse(body).is_err(), "{body:?} must be refused");
     }
 }
