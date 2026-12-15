@@ -1771,7 +1771,7 @@ pub(crate) mod tests {
         std::fs::write(dir.join(file_name), "a,b\n1,2\n").unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
         let id = store.synced_index().unwrap().keys().next().unwrap().clone();
-        let app = Arc::new(App::for_test(store).base(dir.clone()).location(String::new()).build());
+        let app = Arc::new(App::for_test(store).base(dir.clone()).location(String::new()).auth(auth).build());
         (app, id, dir)
     }
 
