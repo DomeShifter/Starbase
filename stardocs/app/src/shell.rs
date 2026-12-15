@@ -1632,6 +1632,16 @@ impl Shell {
     /// window the page moves aside; narrower, the panel lies over it. The threads are WordCraft's
     /// (`WordApp::comments_body`); everything else here is the panel.
     fn comments_panel(&mut self, app: &mut WordApp, ui: &mut Ui) {
+        self.comments_panel_for(app, ui, false);
+    }
+
+    /// The same panel for the public viewer (card 355 S3d): the threads only, no "Add a comment".
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn public_comments(&mut self, app: &mut WordApp, ui: &mut Ui) {
+        self.comments_panel_for(app, ui, true);
+    }
+
+    fn comments_panel_for(&mut self, app: &mut WordApp, ui: &mut Ui, public: bool) {
         const ID: &str = "docs-comments";
         app.set_comments_hosted(true);
         // One colour per account: comment avatars match the account avatar and history dots.
@@ -1650,10 +1660,12 @@ impl Shell {
         // area, drawn every frame even with the panel shut, lay over the page and took its clicks
         // (it was movable, so it sensed drags) and its wheel scrolling: Docs could not be typed in.
         let sp = starbase_design::ui::side_panel_on_top(&ctx, look, ID, "Comments", area, &mut open, |c| {
-            let r = c.add(starbase_design::ui::secondary_button(look, "Add a comment"));
-            target(c.ctx(), "comments:add", r.rect);
-            add = r.clicked();
-            c.add_space(8.0);
+            if !public {
+                let r = c.add(starbase_design::ui::secondary_button(look, "Add a comment"));
+                target(c.ctx(), "comments:add", r.rect);
+                add = r.clicked();
+                c.add_space(8.0);
+            }
             if !app.comments_body(c) {
                 starbase_design::ui::empty_state(c, look, "No comments yet", "Select some text, then add a comment.", None);
             }

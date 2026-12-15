@@ -1373,7 +1373,7 @@ async fn put_kept(url: &str, png: &[u8]) -> Result<(u16, web_sys::Headers, Vec<u
     Ok((resp.status(), resp.headers(), Vec::new()))
 }
 
-async fn fetch_with(
+pub(crate) async fn fetch_with(
     method: &str,
     url: &str,
     if_match: Option<&str>,
