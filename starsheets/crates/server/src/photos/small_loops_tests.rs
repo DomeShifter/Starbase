@@ -67,7 +67,8 @@ fn apart_units_equals_the_old_pair_check_on_random_worlds() {
     for round in 0..300 {
         let units = 2 + r.below(14) as usize;
         let keys = 2 + r.below(20);
-        let (thumbs, gone) = world(&mut r, units, keys, r.below(30) as usize);
+        let marks = r.below(30) as usize;
+        let (thumbs, gone) = world(&mut r, units, keys, marks);
         let refs: Vec<&[String]> = thumbs.iter().map(|t| t.as_slice()).collect();
         let apart = apart_units(&refs, &gone);
         for a in 0..units {
