@@ -495,7 +495,7 @@ async fn decisions_s3_ids_a_new_person_after_delete_everyone_gets_a_new_sid() {
     assert!(!before.is_empty());
     ok(&app, "/api/photos/faces/delete", "boss", json!({"everyone": true})).await;
     let model = ph.face_model().to_string();
-    let thumb: String = ph.with_db(|ix| faces::thumb_paths(ix)).unwrap().into_iter().map(|(t, _)| t).next().unwrap();
+    let thumb: String = ph.with_db(faces::thumb_paths).unwrap().into_iter().map(|(t, _)| t).next().unwrap();
     let found = Found { x: 0.0, y: 0.1, w: 0.2, h: 0.2, score: 0.95, px: 80.0, emb: vec![0.0, 0.4, 0.9165, 0.0] };
     let p = ph
         .with_db(|ix| {
