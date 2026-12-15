@@ -157,7 +157,7 @@ fn a_big_file_says_so() {
 fn a_document_with_a_comment_shows_it_with_its_author_and_no_reply_box() {
     let h = open_with(true, docx_with(true));
     assert!(h.query_by_label("Bob Example").is_some(), "the comment's author");
-    assert!(h.query_all_by_label_contains("Check the pitch dates").next().is_some(), "the comment's text");
+    assert!(h.query_all_by_value("Check the pitch dates").next().is_some(), "the comment's text");
     assert!(h.query_all_by_label_contains("Reply").next().is_none(), "no reply box or button");
     assert!(h.query_by_label("Add a comment").is_none(), "no way to add one");
     assert!(h.query_all_by_label_contains("Resolve").next().is_none(), "no Resolve");
