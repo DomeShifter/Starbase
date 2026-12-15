@@ -6,6 +6,7 @@
 
 use super::http::{get, send};
 use super::*;
+use crate::photos::testkit::settle_async;
 use crate::{Shared, auth, sharing};
 
 fn put(app: &Shared, p: &str, w: u32) {
@@ -33,7 +34,7 @@ async fn until(app: &Shared, who: &str, why: &str, ok: impl Fn(&Value) -> bool) 
     }
 }
 
-async fn library() -> (Shared, Arc<Photos>) {
+pub(super) async fn library() -> (Shared, Arc<Photos>) {
     let root = tmp("counts-stamp");
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
@@ -73,19 +74,9 @@ async fn a_counts_poll_after_a_change_returns_the_new_counts_same_count_change_t
     let (app, svc) = library().await;
     until(&app, "bob", "bob sees the shared folder's 2 pictures", |c| shared_n(c) == 2).await;
     // Settle first: Photos' workers read the new pictures in the background and each read moves the
-    // generation (and so legitimately recounts). Quiet = nothing waiting, the same stamp 8 polls in a row.
-    let (mut quiet, mut last) = (0, json!(null));
-    let t = Instant::now();
-    let first = loop {
-        let c = counts(&app, "bob").await;
-        quiet = if c["waiting"] == 0 && c["gen"] == last { quiet + 1 } else { 0 };
-        last = c["gen"].clone();
-        if quiet >= 8 {
-            break c;
-        }
-        assert!(t.elapsed() < Duration::from_secs(30), "the library never went quiet: {c}");
-        tokio::time::sleep(Duration::from_millis(150)).await;
-    };
+    // generation (and so legitimately recounts). `settle` waits for every queue and scan to finish.
+    settle_async(&svc).await;
+    let first = counts(&app, "bob").await;
     let after_first = library::shared_recounts(&svc, "bob");
     assert!(after_first >= 1, "the shared folders were counted");
     for _ in 0..20 {
@@ -113,15 +104,8 @@ async fn a_counts_poll_after_a_change_returns_the_new_counts_same_count_change_t
         svc.with_db(|ix| ix.remove("ann/Shared/a.jpg").unwrap());
     }
     app.store.synced_index().unwrap();
-    let t = Instant::now();
-    let c = loop {
-        let c = counts(&app, "bob").await;
-        if c["gen"] != stamp {
-            break c;
-        }
-        assert!(t.elapsed() < Duration::from_secs(20), "a same-count change never moved the generation: {c}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+    settle_async(&svc).await;
+    let c = counts(&app, "bob").await;
     assert_ne!(c["gen"], stamp, "a same-count change moves the generation");
     let before = library::shared_recounts(&svc, "bob");
     let c = until(&app, "bob", "the add shows", |c| shared_n(c) == 1 && c["waiting"] == 0).await;
