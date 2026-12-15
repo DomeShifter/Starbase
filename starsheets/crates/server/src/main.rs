@@ -49,6 +49,8 @@ mod drives_sweep_tests;
 #[cfg(test)]
 mod drives_tests;
 mod findpath;
+#[cfg(test)]
+mod folder_leak_tests;
 mod folderlive;
 mod grammar;
 mod guard;
