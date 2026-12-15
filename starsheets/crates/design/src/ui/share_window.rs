@@ -28,7 +28,7 @@ impl ShareDialog {
         let screen = ctx.content_rect();
         let width = (screen.width() - 2.0 * space::XL - 48.0).clamp(280.0, 472.0);
         let top = (screen.height() * 0.05).clamp(space::XL, 40.0);
-        let fold = (screen.height() < FOLD_BELOW || screen.width() < FOLD_BELOW) && self.kind != Kind::Album;
+        let fold = screen.height() < FOLD_BELOW && self.kind != Kind::Album;
         // A menu that is open takes the first Escape by itself.
         let menu_was_open = egui::Popup::is_any_open(ctx);
         let frame = Frame::new()
@@ -457,6 +457,11 @@ impl ShareDialog {
                         ui.label(RichText::new(link_sub(self.link)).size(text::NOTE).color(look.dim));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.read_only() {
+                            // You may not change it: the current choice as plain text, no menu.
+                            ui.label(RichText::new(link_label(self.link)).size(text::BODY).color(look.text));
+                            return;
+                        }
                         let words = RichText::new(link_label(self.link)).size(text::BODY).color(look.text);
                         let g = house_dropdown(ui, look, (id, "share_general"), 0.0, true, words, |ui| {
                             crate::ui::shared_style(ui);

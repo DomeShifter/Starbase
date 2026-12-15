@@ -60,7 +60,7 @@ pub struct ExtrasOut {
 /// Below this width the address and its Copy button stack.
 const WRAP_BELOW: f32 = 330.0;
 /// The hint in the empty Expires box (it must fit the box whole).
-pub const EXPIRES_HINT: &str = "Never (YYYY-MM-DD)";
+pub const EXPIRES_HINT: &str = "Never";
 pub const PUBLIC_ON: &str = "On: anyone on the internet with the link can open it";
 pub const PUBLIC_OFF: &str = "Off: nobody outside this server can open it";
 
@@ -189,16 +189,21 @@ impl ShareDialog {
                 ui.horizontal(row);
             }
         }
+        // Each label stays on its box's line (vertically centred); only a whole label + box pair wraps.
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Expires").size(text::BODY).color(look.text));
-            ui.scope(|ui| {
-                ui.set_width(120.0);
-                out.expires = Some(text_field(ui, look, "share_public_expires", &mut p.now.expires, EXPIRES_HINT).rect);
+            ui.horizontal(|ui| {
+                out.expires_label = Some(ui.label(RichText::new("Expires").size(text::BODY).color(look.text)).rect);
+                ui.scope(|ui| {
+                    ui.set_width(120.0);
+                    out.expires = Some(text_field(ui, look, "share_public_expires", &mut p.now.expires, EXPIRES_HINT).rect);
+                });
             });
             ui.add_space(space::S);
-            ui.label(RichText::new("Password").size(text::BODY).color(look.text));
-            let hint = if p.start.has_password { "Set: type to change" } else { "None" };
-            out.password = Some(text_field(ui, look, "share_public_password", &mut p.password, hint).rect);
+            ui.horizontal(|ui| {
+                out.password_label = Some(ui.label(RichText::new("Password").size(text::BODY).color(look.text)).rect);
+                let hint = if p.start.has_password { "Set: type to change" } else { "None" };
+                out.password = Some(text_field(ui, look, "share_public_password", &mut p.password, hint).rect);
+            });
         });
         if p.start.has_password {
             let r = super::tick_box(ui, look, &mut p.remove_password, "Remove password");
