@@ -103,17 +103,7 @@ async fn setup() -> (Shared, String, String, String, String, String) {
     std::fs::create_dir_all(&dir).unwrap();
     let st = store::Store { root: dir.clone(), keep: 3, spaces: true };
     std::fs::create_dir_all(st.meta()).unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: st,
-        base: dir,
-        lock: &store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(st).build());
     let code = auth::setup_code(&app.store);
     let g =
         send(&app, "POST", "/api/setup", "", None, js(json!({"code": code, "username": "boss", "name": "Boss", "password": "bosspassword"}))).await;

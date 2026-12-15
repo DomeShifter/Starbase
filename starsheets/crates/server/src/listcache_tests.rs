@@ -82,17 +82,7 @@ async fn the_list_stays_right_through_upload_move_and_delete() {
         std::fs::write(full, "x").unwrap();
     }
     let token = crate::auth::new_session(&s, "ann").unwrap();
-    let app: crate::Shared = Arc::new(crate::App {
-        store: s,
-        base: dir.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: crate::Shared = Arc::new(crate::App::for_test(s).build());
     let ask = |method: &str, uri: &str, body: &'static [u8]| {
         let mut req = axum::http::Request::builder()
             .method(method)
@@ -172,17 +162,7 @@ fn rig(tag: &str, files: &[&str]) -> (std::path::PathBuf, crate::Shared, String)
         std::fs::write(full, "x").unwrap();
     }
     let token = crate::auth::new_session(&s, "ann").unwrap();
-    let app: crate::Shared = Arc::new(crate::App {
-        store: s,
-        base: dir.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: crate::Shared = Arc::new(crate::App::for_test(s).build());
     (dir, app, token)
 }
 

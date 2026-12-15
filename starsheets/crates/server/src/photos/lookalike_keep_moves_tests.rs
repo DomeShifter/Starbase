@@ -278,17 +278,8 @@ async fn v3_keep_unreadable_kept_sidecar_refuses() {
 async fn sign_in_off_album_copy_is_never_lost() {
     let (app, _, ids) = four("lk-v3-moves-local", &["ada"], "ada/T").await;
     let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
-    let off: Shared = Arc::new(crate::App {
-        store: Store { root: app.store.root.clone(), keep: 3, spaces: true },
-        base: app.base.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: false,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let off: Shared =
+        Arc::new(crate::App::for_test(Store { root: app.store.root.clone(), keep: 3, spaces: true }).base(app.base.clone()).auth(false).build());
     assert!(albums::save_for(&off, "local", vec![json!({"id": "al1", "name": "Trip", "files": [id("b.jpg")]})]).is_ok());
     let p = dups_keep::Protect::load(&off, None);
     assert_eq!(p.why(&id("b.jpg")), Some(dups_keep::IN_ALBUM), "the old Keep's reader sees the album");

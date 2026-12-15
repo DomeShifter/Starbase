@@ -71,6 +71,8 @@ mod log;
 mod members;
 mod mounts;
 mod newfile;
+#[cfg(test)]
+mod noapp_literal_tests;
 mod notes;
 mod oidc;
 mod photos;

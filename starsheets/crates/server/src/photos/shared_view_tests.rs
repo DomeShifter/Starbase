@@ -35,17 +35,7 @@ async fn viewer_lists(owner_on: bool) {
     let _ = s.synced_index().unwrap();
     let id = s.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Dupes").unwrap().0.clone();
     sharing::update(&s, Item::Folder(&id), "ann/Dupes", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root,
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     if owner_on {
         assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Dupes", Some("ann"), &[], "").await.status, 200);
     }
@@ -123,17 +113,7 @@ async fn receiver_sees(who: &str, sharer_picks: bool) {
     let _ = s.synced_index().unwrap();
     let id = s.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Duplicates test").unwrap().0.clone();
     sharing::update(&s, Item::Folder(&id), "ann/Duplicates test", &json!({"people": {who: "view"}}), sharing::Role::Owner).unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root,
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     if sharer_picks {
         // Through the Settings routes, as the app does: Photos looks only in ann/Holiday.
         let r = send(&app, "POST", "/api/library-paths/photos-mode", Some("ann"), &[], &json!({"mode": "only"}).to_string()).await;
@@ -201,17 +181,7 @@ async fn photos_of_a_linked_folder_never_show_the_owners_path() {
     // Photos lists folders shared by name (a link-only folder stays in Drive only, card 218/246).
     sharing::update(&s, Item::Folder(&id), "ann/Private/Trip", &json!({"people": {"bob": "view"}, "link": "view"}), sharing::Role::Owner).unwrap();
     sharing::update(&s, Item::Folder(&link_id), "ann/Private/Linked", &json!({"link": "view"}), sharing::Role::Owner).unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root,
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     // A recipient only ever knows the folder by its stand-in (`~<id>/Trip`, as "Shared with me"
     // lists it), never ann's real path.
     let _ = send(&app, "POST", "/api/photos/enable?folder=ann/Private/Trip", Some("ann"), &[], "").await;
@@ -255,17 +225,7 @@ async fn a_folder_shared_after_my_photos_is_on_shows_at_once_and_unsharing_hides
     std::fs::write(s.full(p), jpeg(&halves(60, 40))).unwrap();
     let _ = s.synced_index().unwrap();
     let _ = s.synced_folders().unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root,
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     // Bob turns Photos on for his own folder and his picture is listed.
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=bob", Some("bob"), &[], "").await.status, 200);
     let shows = |j: &serde_json::Value, name: &str| j.to_string().contains(name);
@@ -354,17 +314,7 @@ async fn owner_unchanged(picks: bool) {
     }
     let _ = s.synced_index().unwrap();
     let _ = s.synced_folders().unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root,
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     let ok = |r: super::http::Got| assert!(r.status < 300, "{} {}", r.status, r.json);
     // What the owner side sees besides Ann's library: her Duplicates and Look-alikes, and the
     // shared folder's own view as the server owner (who owns every folder; opening it changes
@@ -472,17 +422,7 @@ async fn owner_pick_takes_over_by(how: Option<&str>) {
     }
     let _ = s.synced_index().unwrap();
     let _ = s.synced_folders().unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root,
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     let ok = |r: super::http::Got| assert!(r.status < 300, "{} {}", r.status, r.json);
     if picks {
         ok(send(&app, "POST", "/api/library-paths/photos-mode", Some("ann"), &[], &json!({"mode": "only"}).to_string()).await);

@@ -40,17 +40,7 @@ async fn setup(what: &str) -> (Shared, std::sync::Arc<super::Photos>, Ids) {
         }
     }
     s.synced_index().unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     for (u, f) in [("ada", "ada/Pics"), ("bob", "bob/Mine")] {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={f}"), Some(u), &[], "").await.status, 200);
     }

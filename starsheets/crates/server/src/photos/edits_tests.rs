@@ -47,17 +47,7 @@ async fn edits_are_saved_in_a_sidecar_by_people_who_may_edit() {
         br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:darktable="http://darktable.sf.net/"><darktable:history><rdf:Seq><rdf:li/></rdf:Seq></darktable:history></rdf:Description></rdf:RDF></x:xmpmeta>"#,
     );
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     let (a, b, c) = (&ids["ann/Trip/a.jpg"], &ids["ann/Trip/b.jpg"], &ids["ann/Trip/c.jpg"]);
     let url = |id: &str| format!("/api/photos/edits/{id}");
     assert_eq!(ask(&app, "POST", "/api/photos/enable?folder=ann/Trip", Some("ann"), &[]).await.status, 200);
@@ -240,17 +230,7 @@ async fn sidecars_go_where_their_picture_goes() {
     }
     std::fs::create_dir_all(s.full("ann/Other")).unwrap();
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     let a = &ids["ann/Trip/a.jpg"];
     let side = |p: &str| std::fs::read_to_string(app.store.full(p)).ok();
     let want = Some("ann/Trip/a.jpg.xmp".to_string());

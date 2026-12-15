@@ -78,17 +78,7 @@ async fn counts_follow_every_write_and_each_role_sees_only_its_own() {
         std::fs::write(s.full("lena/Trip/p2.cr2"), b"raw").unwrap();
     }
     s.synced_index().unwrap();
-    let app: Shared = Arc::new(crate::App {
-        store: s,
-        base: root.clone(),
-        lock: &crate::store::LOCK,
-        location: "here".into(),
-        auth: true,
-        site: None,
-        rooms: crate::live::Rooms::default(),
-        imports: Default::default(),
-        oidc: None,
-    });
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
     for f in ["lena/Trip", "lena/Other"] {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={f}"), Some("lena"), &[], "").await.status, 200);
     }
