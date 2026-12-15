@@ -1,0 +1,179 @@
+GET	/healthz	none	none	n	census	liveness text
+GET	/api/connect	none	none	n	census	desktop-app page
+GET	/api/info	none	none	n	census	before sign-in
+POST	/api/setup	none	none	n	census	setup code
+POST	/api/signup	none	none	n	census	only when sign-up is on
+GET|POST	/api/signup/settings	admin	admin	n	run	owner only
+POST	/api/login	none	none	n	census	rate limited
+POST	/api/logout	none	none	n	census	
+POST	/api/me/2fa/{x}	self	signin	n	census	
+DELETE	/api/users/2fa	admin	admin	n	run	
+GET	/api/oidc/login	none	none	n	census	
+POST	/api/oidc/link	self	signin	n	census	
+GET	/api/oidc/callback	none	none	n	census	
+POST	/api/oidc/unlink	self	signin	n	census	
+POST	/api/devices/start	none	none	n	census	
+POST	/api/devices/poll	none	none	n	census	
+GET	/api/devices/code	none	none	n	census	
+POST	/api/devices/approve	self	signin	n	census	
+GET|DELETE	/api/devices	self	signin	n	census	
+GET|POST	/api/me/settings	self	signin	n	run	
+POST	/api/me/appearance	self	signin	n	run	
+POST	/api/me	self	signin	n	run	
+GET	/api/users	self	signin	n	run	
+DELETE	/api/users/sso	admin	admin	n	run	
+POST|DELETE	/api/users	admin	admin	n	run	
+POST|DELETE	/api/users/password	admin	admin	n	run	
+POST	/api/library-folders	self	signin	n	run	
+GET|POST|PATCH|DELETE	/api/library-paths	self	signin	n	run	
+GET|PUT	/api/library-roots	self	signin	n	run	
+GET|POST|DELETE	/api/server-folders	admin	admin	n	run	notice sub-route is anyone's own
+GET|POST	/api/avatar	self	signin	n	census	
+GET|POST|DELETE	/api/words	self	signin	n	run	
+GET	/api/link-preview/settings	self	signin	n	run	anyone signed in reads the on/off flag
+POST	/api/link-preview/settings	admin	admin	n	run	
+GET	/api/link-preview	self	signin	n	run	
+GET	/api/link-preview/image	self	signin	n	run	
+GET|POST	/api/bin-purge	self	signin	n	run	
+GET|POST	/api/storage	admin	admin	n	run	
+GET	/api/storage/watch	admin	admin	n	run	
+GET|POST	/api/backup	admin	admin	n	run	
+GET	/api/share-notices	self	signin	n	run	
+POST	/api/share-notices	self	signin	n	run	
+GET	/api/grammar	self	signin	n	run	
+POST	/api/grammar	self	signin	n	run	
+GET	/api/content-search	self	signin	n	run	
+GET	/api/find-path	self	signin	n	run	
+GET|POST	/api/zip	file	View	n	census	paths named in the request
+GET	/api/live	self	signin	n	census	websocket; ids are judged per message (S3)
+GET	/api/folders/live	self	signin	n	census	websocket
+GET|POST	/api/public/{token}	public	none	n	census	link token
+GET	/api/public/{token}/{x}	public	none	n	census	
+GET	/api/files	self	signin	n	run	own listing
+POST	/api/files	folder	Edit	n	census	upload into ?folder=
+GET	/api/files/uploads	upload	starter	n	census	
+POST	/api/files/uploads	folder	Edit	n	census	
+PUT|POST|DELETE|PATCH	/api/files/uploads/{upload}	upload	Edit	y	census	
+POST	/api/files/batch	file	Edit	n	census	ids in body
+GET|POST	/api/files/batch/{job}	job	starter	n	census	
+POST	/api/files/batch/{job}/cancel	job	starter	n	census	
+GET	/api/files/{file}	file	View	y	run	
+PUT	/api/files/{file}	file	Edit	y	run	
+DELETE	/api/files/{file}	file	Edit	y	run	
+POST	/api/files/{file}/rename	file	Edit	y	run	
+GET	/api/files/{file}/versions	file	View	y	run	
+GET	/api/files/{file}/history	file	View	y	run	
+POST	/api/files/{file}/versions/{x}/name	file	Edit	y	run	
+POST	/api/files/{file}/versions/{x}/restore	file	Edit	y	run	
+POST	/api/files/{file}/kanban/{x}/bin	file	Edit	y	run	
+POST	/api/files/{file}/kanban/{x}/restore	file	Edit	y	run	
+POST	/api/files/{file}/kanban/{x}/forget	file	Owner	y	run	
+POST	/api/files/{file}/copy	file	View	y	run	target must be Edit
+POST	/api/files/{file}/move	file	Edit	y	run	target must be Edit
+GET	/api/files/{file}/activity	file	View	y	run	
+GET	/api/files/{file}/place	file	View	y	run	
+GET|POST	/api/files/{file}/sharing	file	View	y	run	
+POST	/api/files/{file}/mentions	file	Comment	y	run	
+GET|POST	/api/files/{file}/external	file	View	y	run	
+GET	/api/files/{file}/imports	file	View	y	run	
+POST	/api/files/{file}/imports	file	Edit	y	run	
+POST	/api/files/{file}/star	file	View	y	run	
+POST	/api/files/{file}/add-sheets	file	Edit	y	run	
+GET	/api/files/{file}/thumb	file	View	y	run	
+PUT	/api/files/{file}/thumb	file	Edit	y	run	
+GET	/api/files/{file}/picture	file	View	y	run	
+GET	/api/files/{file}/preview	file	View	y	run	
+GET|POST	/api/files/{file}/playable	file	View	y	run	transcode: James decided View, no cap
+GET	/api/files/{file}/playable/raw	file	View	y	run	
+GET	/api/files/{file}/tags	file	View	y	run	
+GET	/api/files/{file}/cover	file	View	y	run	
+GET	/api/files/{file}/raw	file	View	y	run	
+POST	/api/folders	folder	Edit	y	run	create under ?path=
+DELETE	/api/folders	folder	Edit	y	run	
+POST	/api/folders/rename	folder	Edit	y	run	
+POST	/api/folders/move	folder	Edit	y	run	also needs Edit on ?to=
+POST	/api/folders/copy	folder	View	y	run	also needs Edit on ?to=
+GET|POST	/api/folders/sharing	folder	View	y	run	
+POST	/api/folders/star	folder	View	y	run	
+POST	/api/folders/colour	folder	View	y	run	
+GET	/api/bin	self	signin	n	census	own bin, or space/drive named
+DELETE	/api/bin	self	signin	n	census	owner of the space
+GET|POST	/api/bin/summary	self	signin	n	census	
+POST	/api/bin/{x}	self	signin	n	census	restore etc, space checked in store
+GET	/api/usage	self	signin	n	census	
+GET|POST	/api/transfers	job	starter	n	census	
+POST	/api/transfers/{job}/cancel	job	starter	n	census	
+GET	/api/transfers/{job}	job	starter	n	census	
+GET|POST	/api/notes	notebook	signin	n	census	
+GET|DELETE	/api/notes/bin	notebook	signin	n	census	
+POST	/api/notes/bin/{x}/restore	notebook	signin	n	census	
+DELETE	/api/notes/bin/{x}	notebook	signin	n	census	
+GET|PUT|DELETE	/api/notes/{notebook}	notebook	Edit	y	census	
+POST	/api/notes/{notebook}/rename	notebook	Edit	y	census	
+GET|PUT	/api/notes/{notebook}/share	notebook	Owner	y	census	
+POST	/api/notes/{notebook}/items/{x}/bin	notebook	Edit	y	census	
+POST	/api/notes/{notebook}/items/{x}/restore	notebook	Edit	y	census	
+POST	/api/notes/{notebook}/items/{x}/forget	notebook	Edit	y	census	
+GET|POST	/api/drives	self	signin	n	run	
+DELETE	/api/drives/notices	self	signin	n	run	
+GET|DELETE	/api/drives/{drive}	drive	member	y	run	
+GET	/api/drives/{drive}/activity	drive	member	y	run	
+GET	/api/drives/{drive}/move-preview	drive	member	y	run	
+PUT	/api/drives/{drive}/members	drive	Owner	y	run	
+POST	/api/drives/{drive}/leave	drive	member	y	run	
+GET	/api/photos	folder	View	y	census	?folder= path or ?folder_id=; S1b made the id form uniform
+POST	/api/photos/enable	folder	View	y	census	
+POST	/api/photos/disable	folder	View	y	census	
+GET	/api/photos/status	self	signin	n	census	
+GET	/api/photos/duplicates	self	signin	n	census	
+GET	/api/photos/thumb/{file}/{x}	file	View	y	census	
+GET|POST	/api/photos/albums	album	signin	n	census	
+GET	/api/photos/albums/{album}	album	signin	y	census	
+POST	/api/photos/albums/{album}/{x}	album	Edit	y	census	rename add remove delete
+GET	/api/photos/albums/{x}/{album}	album	View	y	census	shared album by owner and id
+POST	/api/photos/albums/{x}/{album}/{x}	album	Edit	y	census	
+GET	/api/photos/places	self	signin	n	census	
+GET	/api/photos/events	self	signin	n	census	
+GET	/api/photos/tiles/{x}/{x}/{x}	none	none	n	census	map tiles, no user data
+GET	/api/photos/shared	self	signin	n	census	
+GET|POST	/api/photos/people	self	signin	n	census	
+GET	/api/photos/people/face/{x}/{x}	self	signin	y	census	
+POST	/api/photos/people/merge	self	signin	n	census	
+POST	/api/photos/people/merges/{x}/undo	self	signin	y	census	
+GET|POST	/api/photos/people/{x}/{x}	self	signin	y	census	faces photos alike marked
+GET|POST	/api/photos/faces	self	signin	n	census	
+POST	/api/photos/faces/delete	admin	admin	n	census	
+POST	/api/photos/faces/models	admin	admin	n	census	
+GET	/api/photos/faces/{file}	file	View	y	census	?album= pass for shared albums
+GET|POST	/api/photos/tags	self	signin	n	census	
+POST	/api/photos/tags/describe	self	signin	n	census	
+POST	/api/photos/tags/delete	admin	admin	n	census	
+POST	/api/photos/tags/models	admin	admin	n	census	
+POST	/api/photos/tags/{file}/remove	file	Edit	y	census	
+POST	/api/photos/tags/{file}/keep	file	Edit	y	census	
+GET	/api/photos/background	self	signin	n	census	
+POST	/api/photos/have	self	signin	n	census	
+GET|POST	/api/photos/edits/{file}	file	Edit	y	census	
+GET|POST	/api/photos/info/{file}	file	View	y	census	
+POST	/api/photos/rotate/{file}	file	Edit	y	census	
+POST	/api/photos/export/{file}	file	View	y	census	
+GET|POST	/api/photos/scan	self	signin	n	census	
+POST	/api/photos/duplicates/keepall	self	signin	n	census	
+POST	/api/photos/duplicates/unkeepall	self	signin	n	census	
+POST	/api/photos/duplicates/keepmany	self	signin	n	census	
+POST	/api/photos/duplicates/undomany	self	signin	n	census	
+POST	/api/photos/duplicates/keep	self	signin	n	census	
+POST	/api/photos/duplicates/undo	self	signin	n	census	
+POST	/api/photos/duplicates/preview	self	signin	n	census	
+GET	/api/photos/lookalikes	self	signin	n	census	
+POST	/api/photos/lookalikes/dismiss	self	signin	n	census	
+POST	/api/photos/lookalikes/undismiss	self	signin	n	census	
+POST	/api/photos/lookalikes/keepall	self	signin	n	census	
+GET	/api/photos/locked	self	signin	n	census	
+GET	/api/photos/locked/ids	self	signin	n	census	
+POST	/api/photos/locked/unlock	self	signin	n	census	
+POST	/api/photos/locked/lock	self	signin	n	census	
+POST	/api/photos/locked/add	file	Edit	n	census	
+POST	/api/photos/locked/remove	self	signin	n	census	
+GET	/api/photos/people/{x}/alike	self	signin	y	census	
+POST	/api/photos/people/marked/{x}	self	signin	y	census	
