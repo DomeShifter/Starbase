@@ -177,7 +177,7 @@ impl Viewer {
 
     fn bar(&mut self, ui: &mut Ui) {
         let Some(meta) = self.view.meta() else { return };
-        egui::Panel::top("sb_public_bar").exact_size(public_bar::HEIGHT).frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| {
+        egui::Panel::top("sb_public_bar").exact_size(starbase_design::header::HEIGHT).frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| {
             let out = public_bar::show(ui, &public_bar::Bar { app: "sheets", name: &meta.name, download: meta.download });
             for (name, rect) in &out.targets {
                 crate::house::target(ui.ctx(), name, *rect);
