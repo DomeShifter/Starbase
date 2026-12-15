@@ -36,6 +36,9 @@ pub mod copy_marks;
 #[cfg(test)]
 mod copy_marks_tests;
 pub mod crs;
+pub mod decisions;
+#[cfg(test)]
+mod decisions_tests;
 pub mod decode;
 pub mod describe;
 #[cfg(test)]
