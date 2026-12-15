@@ -35,11 +35,11 @@ with starbase_ui.Session("chromium" if os.environ.get("SBK_BROWSER", "chromium")
             setup(False, f"open Share at {w}x{h}", e)
         setup(u.wait_for(lambda: "Link access" in json.dumps(u.snapshot()) or "Link settings" in json.dumps(u.snapshot()), 15), "Share window shows the link card")
         if w < 800:
-            try: u.click_text("Link settings")
+            try: u.click_text("share: link settings")
             except AssertionError: pass  # only folded under 560 px
         check("Copy public link" not in json.dumps(u.snapshot()), f"{w}: no Copy public link while the switch is off")
         u.shot(f"s4c-{w}-off")
-        u.click_text("Public link"); time.sleep(1)
+        u.click_text("public:on"); time.sleep(1)
         u.shot(f"s4c-{w}-on-unsaved")
         for k in ("Escape",):
             pass
@@ -47,7 +47,7 @@ with starbase_ui.Session("chromium" if os.environ.get("SBK_BROWSER", "chromium")
     u.pg.set_viewport_size({"width": 1280, "height": 800})
     u.open("drive"); time.sleep(2)
     u.click_text(name); u.click_text("Share…"); time.sleep(2)
-    u.click_text("Public link"); u.click_text("Save"); time.sleep(3)
+    u.click_text("public:on"); u.click_text("share: save"); time.sleep(3)
     u.open("drive"); time.sleep(2)
     u.click_text(name); u.click_text("Share…"); time.sleep(2)
     setup(u.wait_for(lambda: "Copy public link" in json.dumps(u.snapshot()), 15), "Copy public link shows once the link is on")
