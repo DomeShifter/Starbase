@@ -668,6 +668,8 @@ mod counts_gen_tests;
 mod counts_roles_tests;
 #[path = "counts_tests.rs"]
 mod counts_tests;
+#[path = "decisions_s3_tests.rs"]
+mod decisions_s3_tests;
 #[path = "dups_keep_tests.rs"]
 mod dups_keep_tests;
 #[path = "dups_page_tests.rs"]

@@ -1,7 +1,10 @@
-//! Decision lines in the photo index (card 332 slice S2): the tables, [`note`], and which face a
-//! `face:<fk>` line means. Nothing writes lines yet (S3 wires the writers, S5 the NAS file).
-#![cfg_attr(not(test), expect(dead_code, reason = "card 332: wired in S3 (writers) and S5 (sync); remove this line then"))]
+//! Decision lines in the photo index (card 332): the tables, [`note`], which face a `face:<fk>`
+//! line means (S2), and the writers' line makers (S3): every People change notes its line(s) in
+//! the same savepoint as the change. Lines stay in the index until S5 adds the NAS file.
+use std::collections::{BTreeMap, HashSet};
+
 use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
 
 use super::decisions::{Line, heads, new_id};
 use super::faces::{SAME_BOX, overlap};
@@ -140,6 +143,7 @@ pub fn match_fk(c: &Connection, fk: &str) -> rusqlite::Result<Option<i64>> {
     Ok(if tie { None } else { best.map(|b| b.0) })
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "card 332: S5 (apply) places file lines"))]
 /// Finds the face a `face:<fk>` line means: it keeps that `fk` when it has none yet, and the line
 /// stops waiting. Not found: the line waits under its thumbnail key (`decision_wait`).
 pub fn place(c: &Connection, k: &str) -> rusqlite::Result<Option<i64>> {
@@ -214,6 +218,7 @@ pub fn face_fk(c: &Connection, id: i64) -> rusqlite::Result<String> {
     Ok(f)
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "card 332: S5 (apply) closes forks"))]
 /// Writes `alias:<fk> → <stored fk>` for every other `fk` that means face `id` and doesn't lead
 /// there yet, so later writers (who use the stored `fk`) close the fork. The number written.
 pub fn settle(c: &Connection, id: i64, by: &str) -> rusqlite::Result<usize> {
@@ -226,4 +231,168 @@ pub fn settle(c: &Connection, id: i64, by: &str) -> rusqlite::Result<usize> {
         }
     }
     Ok(n)
+}
+
+// ---- S3: the writers' line makers. Each runs inside the writer's savepoint. ----
+
+/// Line ids any `reset:faces` line clears (they add up, as in [`heads`]).
+fn cleared(c: &Connection) -> rusqlite::Result<HashSet<String>> {
+    let mut out = HashSet::new();
+    for l in lines(c, "reset:faces")? {
+        if let Some(a) = l.v.get("clears").and_then(Value::as_array) {
+            out.extend(a.iter().filter_map(|x| x.as_str().map(String::from)));
+        }
+    }
+    Ok(out)
+}
+
+/// The value of `k` now (its head's value; `null` when it has none).
+fn current(c: &Connection, k: &str, cleared: &HashSet<String>) -> rusqlite::Result<Value> {
+    let all = lines(c, k)?;
+    let replaced: HashSet<&str> = all.iter().flat_map(|l| l.prev.iter().map(String::as_str)).collect();
+    Ok(all
+        .iter()
+        .filter(|l| !replaced.contains(l.id.as_str()) && !cleared.contains(&l.id))
+        .max_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)))
+        .map_or(Value::Null, |l| l.v.clone()))
+}
+
+/// Notes `k` = `now` unless that is its value already. True when a line was written.
+fn note_if(c: &Connection, k: &str, now: Value, by: &str, cleared: &HashSet<String>) -> rusqlite::Result<bool> {
+    if current(c, k, cleared)? == now {
+        return Ok(false);
+    }
+    note(c, k, now, by)?;
+    Ok(true)
+}
+
+/// Face `id`'s decision as the tables hold it: `{"sid", "not", "mark", "ok"}` (a person only when
+/// someone put it there, `auto = 0`), `null` when nothing is decided. None when the face is gone.
+pub fn face_now(c: &Connection, id: i64) -> rusqlite::Result<Option<Value>> {
+    let Some((person, auto, hidden)) = c
+        .query_row("SELECT person, auto, hidden FROM faces WHERE id = ?1", [id], |r| {
+            Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0), r.get::<_, Option<i64>>(2)?.unwrap_or(0)))
+        })
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let s = match person {
+        Some(p) if auto == 0 => Some(sid(c, p)?),
+        _ => None,
+    };
+    let ps: Vec<i64> =
+        c.prepare_cached("SELECT person FROM face_not WHERE face = ?1")?.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let mut not = Vec::new();
+    for p in ps {
+        not.push(sid(c, p)?);
+    }
+    not.sort();
+    let has_ok: bool =
+        c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'face_confirmed'", [], |r| r.get::<_, i64>(0))? > 0;
+    let ok = has_ok && c.query_row("SELECT 1 FROM face_confirmed WHERE face = ?1", [id], |_| Ok(())).optional()?.is_some();
+    Ok(Some(if s.is_none() && not.is_empty() && hidden == 0 && !ok { Value::Null } else { json!({"sid": s, "not": not, "mark": hidden, "ok": ok}) }))
+}
+
+/// Notes the faces `ids` whose decision changed (one line each). A face that is gone writes
+/// nothing (missing for now is never a removal), and neither does an undecided face that never had
+/// a line. The number of lines written.
+pub fn note_faces(c: &Connection, ids: &[i64], by: &str) -> rusqlite::Result<usize> {
+    let cl = cleared(c)?;
+    let mut seen = HashSet::new();
+    let mut n = 0;
+    for &id in ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(v) = face_now(c, id)? else { continue };
+        if v.is_null() && c.query_row("SELECT fk FROM faces WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))?.is_none() {
+            continue;
+        }
+        let k = format!("face:{}", face_fk(c, id)?);
+        n += usize::from(note_if(c, &k, v, by, &cl)?);
+    }
+    Ok(n)
+}
+
+/// Notes person `person`'s names, every account's (`name:<account>:<sid>`): the name in
+/// `person_names`, or `null` where an account's name line has no row any more. The number written.
+pub fn note_names(c: &Connection, person: i64, by: &str) -> rusqlite::Result<usize> {
+    let rows: Vec<(String, String)> = c
+        .prepare_cached("SELECT user, name FROM person_names WHERE person = ?1")?
+        .query_map([person], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let known: Option<String> = c.query_row("SELECT sid FROM person_sid WHERE person = ?1", [person], |r| r.get(0)).optional()?;
+    let s = match known {
+        Some(s) => s,
+        None if rows.is_empty() => return Ok(0),
+        None => sid(c, person)?,
+    };
+    let tail = format!(":{s}");
+    let mut users: BTreeMap<String, Value> = BTreeMap::new();
+    for k in keys_with(c, "name:")? {
+        if let Some(u) = k.strip_prefix("name:").and_then(|r| r.strip_suffix(&tail)) {
+            users.insert(u.to_string(), Value::Null);
+        }
+    }
+    for (u, name) in rows {
+        users.insert(u, Value::String(name));
+    }
+    let cl = cleared(c)?;
+    let mut n = 0;
+    for (u, v) in users {
+        n += usize::from(note_if(c, &format!("name:{u}:{s}"), v, by, &cl)?);
+    }
+    Ok(n)
+}
+
+/// Notes `user`'s chosen picture of person `person`: the face's stored `fk`, `null` for none.
+pub fn note_cover(c: &Connection, person: i64, user: &str, face: Option<i64>, by: &str) -> rusqlite::Result<bool> {
+    let v = match face {
+        Some(f) => Value::String(face_fk(c, f)?),
+        None => Value::Null,
+    };
+    let k = format!("cover:{user}:{}", sid(c, person)?);
+    note_if(c, &k, v, by, &cleared(c)?)
+}
+
+/// "Delete all face data… Everyone": one `reset:faces` line clearing every face, name, cover and
+/// merge line there is. The number of lines it clears.
+pub fn note_reset(c: &Connection, by: &str) -> rusqlite::Result<usize> {
+    let ids: Vec<String> = c
+        .prepare("SELECT id FROM decision_line WHERE k LIKE 'face:%' OR k LIKE 'name:%' OR k LIKE 'cover:%' OR k LIKE 'merge:%' ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !ids.is_empty() {
+        note(c, "reset:faces", json!({"clears": ids}), by)?;
+    }
+    Ok(ids.len())
+}
+
+/// "Delete all face data…" for one account: `null` lines for every name `user` gave, for each
+/// face of `faces` (every `fk` that means it) and for the waiting face lines `waiting`. Run before
+/// the rows go. The number written.
+pub fn note_forget(c: &Connection, user: &str, faces: &[i64], waiting: &[String], by: &str) -> rusqlite::Result<usize> {
+    let cl = cleared(c)?;
+    let mut keys: Vec<String> = keys_with(c, &format!("name:{user}:"))?;
+    for &id in faces {
+        keys.extend(fks_of(c, id)?.into_iter().map(|f| format!("face:{f}")));
+    }
+    keys.extend(waiting.iter().cloned());
+    keys.sort();
+    keys.dedup();
+    let mut n = 0;
+    for k in keys {
+        n += usize::from(note_if(c, &k, Value::Null, by, &cl)?);
+    }
+    Ok(n)
+}
+
+/// The face's line identity kept after an edit: `alias:<old fk> → <new fk>` (faces::keep, when a
+/// face inherits a face with a stored `fk` under another key).
+pub fn note_alias(c: &Connection, old: &str, new: &str, by: &str) -> rusqlite::Result<bool> {
+    if old == new {
+        return Ok(false);
+    }
+    note_if(c, &format!("alias:{old}"), Value::String(new.to_string()), by, &cleared(c)?)
 }
