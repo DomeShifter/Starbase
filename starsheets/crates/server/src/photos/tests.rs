@@ -728,6 +728,8 @@ mod perf257_tests;
 mod preview_lock_tests;
 #[path = "progress_route_tests.rs"]
 mod progress_route_tests;
+#[path = "rank_speed_tests.rs"]
+mod rank_speed_tests;
 #[path = "scan_now_tests.rs"]
 mod scan_now_tests;
 #[path = "search_months_tests.rs"]
