@@ -2147,10 +2147,10 @@ fn marks_follow_an_edit() {
 
 /// Card 353 A: the marks are on the screen only: the saved file and the PDF export are the same
 /// bytes with the search open and marking as with no search at all.
-/// Blanks the export-time fields of a PDF (Info/XMP dates, document ID) so two exports can be compared byte for byte.
+/// Blanks the export-time fields of a PDF (Info/XMP dates, XMP Instance/DocumentID, trailer ID) so two exports can be compared byte for byte.
 fn without_pdf_clock(pdf: &[u8]) -> Vec<u8> {
     let mut s = String::from_utf8_lossy(pdf).into_owned();
-    for (open, close) in [("(D:", ")"), ("Date>", "<"), ("InstanceID>", "<"), ("/ID[", "]")] {
+    for (open, close) in [("(D:", ")"), ("Date>", "<"), ("InstanceID>", "<"), ("DocumentID>", "<"), ("/ID[", "]")] {
         let mut at = 0;
         while let Some(i) = s[at..].find(open) {
             let a = at + i + open.len();
@@ -2160,6 +2160,21 @@ fn without_pdf_clock(pdf: &[u8]) -> Vec<u8> {
         }
     }
     s.into_bytes()
+}
+
+/// 15 Dec flake: the XMP DocumentID (a hash made from the export time) differed between two exports of one document.
+/// Two PDFs that differ only in their clock-made fields compare equal; a real content change still shows.
+#[test]
+fn pdf_comparison_ignores_every_clock_made_field_and_nothing_else() {
+    let pdf = |date: &str, doc: &str, inst: &str, id: &str, body: &str| {
+        format!("%PDF-1.7\n(D:{date})<xmp:CreateDate>{date}</xmp:CreateDate><xmpMM:InstanceID>{inst}</xmpMM:InstanceID><xmpMM:DocumentID>{doc}</xmpMM:DocumentID>{body}/ID[<{id}>]")
+            .into_bytes()
+    };
+    let a = pdf("20261215060801", "g8BoADzOxf4QNtbmQ5xwUw==", "i1", "aa", "text one");
+    let b = pdf("20261215060802", "VsHCj3MuGj0HxFEOksXZqA==", "i2", "bb", "text one");
+    assert_eq!(without_pdf_clock(&a), without_pdf_clock(&b), "only clock fields differ");
+    let c = pdf("20261215060802", "VsHCj3MuGj0HxFEOksXZqA==", "i2", "bb", "text two");
+    assert_ne!(without_pdf_clock(&a), without_pdf_clock(&c), "a real content change still shows");
 }
 
 #[test]
