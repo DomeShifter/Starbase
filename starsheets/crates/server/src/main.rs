@@ -81,6 +81,8 @@ mod playable;
 mod preview;
 mod publicdeck;
 mod publiclink;
+#[cfg(test)]
+mod role_first_tests;
 mod sharenotices;
 mod sharing;
 mod spaces;
@@ -2535,15 +2537,16 @@ async fn add_sheets(app: &Shared, me: Option<auth::User>, file: String, q: &Hash
     })
     .await
     .unwrap_or_default();
-    // A .csv (or other one-sheet type) can't hold another tab.
-    if !matches!(path.rsplit_once('.').map(|(_, e)| e.to_lowercase()).as_deref(), Some("xlsx" | "xlsm" | "ods")) && role > sharing::Role::None {
-        return error(400, "That file can only hold one sheet (it's a .csv or similar). Pick an .xlsx spreadsheet, or copy to a new spreadsheet.");
+    // Card 356 S2: the role first (no access answers like a made-up file), then the file type.
+    if role == sharing::Role::None {
+        return error(404, "no such file");
     }
     if role < sharing::Role::Edit {
-        return error(
-            403,
-            if role == sharing::Role::None { "You don't have access to that spreadsheet." } else { "You can only view that spreadsheet." },
-        );
+        return error(403, "You can only view that spreadsheet.");
+    }
+    // A .csv (or other one-sheet type) can't hold another tab.
+    if !matches!(path.rsplit_once('.').map(|(_, e)| e.to_lowercase()).as_deref(), Some("xlsx" | "xlsm" | "ods")) {
+        return error(400, "That file can only hold one sheet (it's a .csv or similar). Pick an .xlsx spreadsheet, or copy to a new spreadsheet.");
     }
     let name = q.get("name").cloned().unwrap_or_else(|| "sheet.xlsx".into());
     let by = me.map(|u| u.username).unwrap_or_default();
@@ -2772,7 +2775,7 @@ async fn put_thumb(app: &Shared, me: Option<auth::User>, file: String, q: &HashM
         let role = sharing::file_role(&a.store, a.auth, me.as_ref(), &file);
         let path = sharing::Access::path_for(&a.store, a.auth, me.as_ref(), &file);
         match path {
-            None if role == sharing::Role::None => Err(Bad::new(403, "You don't have access to that.")),
+            // Card 356 S2: no access answers like a made-up file.
             None => Err(Bad::new(404, "no such file")),
             Some(path) => thumbs::take(&a.store, role, &file, &path, &version, &body, dark),
         }
