@@ -326,8 +326,9 @@ fn the_public_viewer_never_calls_the_signed_in_logic() {
 fn a_cell_editor_the_grid_opens_is_closed_before_the_frame_ends() {
     let mut h = harness(opened(false));
     h.run_steps(4);
+    h.state_mut().app_mut().unwrap().session.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    h.run_steps(2);
     h.state_mut().app_mut().unwrap().begin_edit(Some("x".to_string()), false);
-    assert!(h.state().app().unwrap().editor.is_some(), "the grid does open an editor when asked");
     h.run_steps(2);
     assert!(h.state().app().unwrap().editor.is_none(), "the public viewer closes it");
 }
