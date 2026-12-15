@@ -838,6 +838,29 @@ impl Access {
         self.spaces && crate::drives::is_drive_space(crate::store::space_of(path))
     }
 
+    /// Card 356 S1b: the ONE check for a folder named in a request, by path or by id. Someone
+    /// below `need` there gets [`NotFound`] with [`NOT_SHARED`], the same words as for a folder
+    /// that was never made, so a refusal never tells them the folder exists. People who may see
+    /// the place keep the specific "no such folder". Callers pass the least role that may see
+    /// the folder (View) and check anything higher themselves, as before.
+    pub fn folder_for(&self, by: FolderBy, need: Role) -> Result<Folder, NotFound> {
+        let (path, id) = match by {
+            FolderBy::Path(p) => (p.to_string(), self.folder_ids.get(p).cloned()),
+            FolderBy::Id(id) => match self.folder_ids.iter().find(|(_, v)| *v == id) {
+                Some((p, v)) => (p.clone(), Some(v.clone())),
+                None => return Err(NotFound(NOT_SHARED)),
+            },
+        };
+        let role = self.folder_role(&path);
+        if role < need {
+            return Err(NotFound(NOT_SHARED));
+        }
+        match id {
+            Some(id) => Ok(Folder { path, id, role }),
+            None => Err(NotFound("no such folder")),
+        }
+    }
+
     /// My access inside a shared drive: exactly my member role, or nothing (D7, D11).
     fn drive_role(&self, path: &str) -> Role {
         self.drives.get(crate::store::space_of(path)).copied().unwrap_or(Role::None)
@@ -1392,6 +1415,25 @@ pub fn after_move_landed(store: &Store, from: &str, to: &str) -> std::io::Result
     forget_within(store, to)?;
     crate::publiclink::forget_within(store, to)
 }
+
+/// Card 356: the answer (404) for a folder someone can't see, the same as for one that doesn't exist.
+pub const NOT_SHARED: &str = "This doesn't exist or isn't shared with you.";
+
+/// How a request names a folder ([`Access::folder_for`]).
+pub enum FolderBy<'a> {
+    Path(&'a str),
+    Id(&'a str),
+}
+
+/// A folder the asker may see: where it is, its id and their role there.
+pub struct Folder {
+    pub path: String,
+    pub id: String,
+    pub role: Role,
+}
+
+/// Not there, or not for this person: always answered 404 with these words.
+pub struct NotFound(pub &'static str);
 
 pub const DRIVE_FIXED: &str = "A shared drive's own folder and Bin can't be moved, renamed or changed this way.";
 pub const DRIVE_OUT_MANAGER: &str = "Only the drive's Managers can move things out of it.";
