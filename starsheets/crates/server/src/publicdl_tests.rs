@@ -229,7 +229,7 @@ async fn publicdl_the_store_lock_is_not_held_while_bytes_stream() {
 async fn publicdl_a_file_over_50_mb_is_not_shown() {
     const MAX: u64 = 50 * 1024 * 1024;
     let (app, ip, boss) = owned().await;
-    let id = upload(&app, &ip, &boss, "name=Big.xlsx", b"BIG").await;
+    let id = upload(&app, &ip, &boss, &format!("name=Big-{}.xlsx", random_hex(4)), b"BIG").await;
     let token = link(&app, &ip, &boss, &id).await;
     let rel = app.store.path_of(&id).unwrap().unwrap();
     let full = app.store.root.join(&rel);
@@ -297,7 +297,7 @@ async fn publicdl_a_file_swapped_after_the_plan_is_never_served() {
 async fn publicdl_a_big_download_streams_in_small_pieces() {
     const SIZE: u64 = 64 * 1024 * 1024;
     let (app, ip, boss) = owned().await;
-    for name in ["Big.xlsx", "Big.bin"] {
+    for name in [format!("Big-{}.xlsx", random_hex(4)), format!("Big-{}.bin", random_hex(4))] {
         let id = upload(&app, &ip, &boss, &format!("name={name}"), b"BIG").await;
         let token = link(&app, &ip, &boss, &id).await;
         let rel = app.store.path_of(&id).unwrap().unwrap();
