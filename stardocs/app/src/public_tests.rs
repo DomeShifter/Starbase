@@ -7,11 +7,11 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 use starbase_design::public_view::Gone;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use wordcraft_ui_egui::{HostChrome, Services};
 
 /// Copy commands still in the frame's output after the viewer's `logic` (the last frame run).
-static COPIES: AtomicUsize = AtomicUsize::new(0);
+// Per test thread (the harness runs on it): a shared static let parallel tests overwrite each other's count.
+thread_local! { static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 fn docx() -> Vec<u8> {
     docx_with(false)
@@ -55,7 +55,7 @@ fn open_with(download: bool, bytes: Vec<u8>) -> Harness<'static, PublicDocs> {
             // The app asks the browser to copy something; the viewer's own frame decides if it leaves.
             ui.ctx().copy_text("secret".into());
             d.logic(ui.ctx());
-            COPIES.store(ui.ctx().output(|o| o.commands.iter().filter(|c| matches!(c, egui::OutputCommand::CopyText(_))).count()), Ordering::SeqCst);
+            COPIES.with(|c| c.set(ui.ctx().output(|o| o.commands.iter().filter(|c| matches!(c, egui::OutputCommand::CopyText(_))).count())));
             d.ui(ui);
         },
         docs(),
@@ -117,11 +117,10 @@ fn the_document_is_in_viewing_mode_so_typing_changes_nothing_and_nothing_is_queu
 
 #[test]
 fn view_only_refuses_copy_and_download_allowed_lets_it_through() {
-    // Tests in one process share COPIES: run both cases in this one test, one after the other.
     for (download, kept) in [(false, 0), (true, 1)] {
         let mut h = open(download);
         h.run_steps(2);
-        assert_eq!(COPIES.load(Ordering::SeqCst), kept, "download={download}");
+        assert_eq!(COPIES.with(|c| c.get()), kept, "download={download}");
     }
 }
 
