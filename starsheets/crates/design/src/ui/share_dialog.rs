@@ -458,6 +458,11 @@ impl ShareDialog {
         !self.add_choices().is_empty()
     }
 
+    /// A read-only window: you may not share, so nothing here can be saved.
+    pub fn read_only(&self) -> bool {
+        false
+    }
+
     /// Picks the "Add as" role (ignored when you may not give it).
     pub fn set_add_as(&mut self, r: Role) {
         if self.add_choices().contains(&r) {

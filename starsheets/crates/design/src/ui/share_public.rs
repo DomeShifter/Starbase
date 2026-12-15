@@ -51,6 +51,8 @@ pub struct ExtrasOut {
     pub remove_password: Option<Rect>,
     pub view_only: Option<Rect>,
     pub copy_public: Option<Rect>,
+    /// The public address box.
+    pub address: Option<Rect>,
 }
 
 pub const PUBLIC_ON: &str = "On: anyone on the internet with the link can open it";

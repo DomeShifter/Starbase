@@ -732,3 +732,79 @@ fn twenty_five_people_keep_save_and_cancel_on_screen_and_every_row_has_its_own_n
         assert!(save.bottom() <= out.dialog.unwrap_or(Rect::NOTHING).bottom(), "the bar stays inside the dialog at {w}x{hgt}");
     }
 }
+
+// Card 355 S4c: the Link access card, the fold, the narrow wrap and the read-only window.
+fn words(h: &Harness<'static, (ShareDialog, ShareOut)>) -> Vec<&'static str> {
+    h.state().1.general_options.iter().map(|(w, _)| *w).collect()
+}
+
+#[test]
+fn s4c_copy_public_link_follows_the_switch_in_the_real_window() {
+    let mut h = harness(with_extras(Role::Owner, Kind::Sheet, true), vec2(1280.0, 900.0), &Look::LIGHT);
+    assert!(h.state().1.extras.public_switch.is_some() && h.state().1.extras.copy_public.is_none(), "switch off: no Copy public link");
+    let sw = h.state().1.extras.public_switch.unwrap().center();
+    click(&mut h, sw);
+    assert!(h.state().1.extras.copy_public.is_some(), "switch on: Copy public link is beside the address");
+    let sw = h.state().1.extras.public_switch.unwrap().center();
+    click(&mut h, sw);
+    assert!(h.state().1.extras.copy_public.is_none(), "switch off again: gone");
+    let mut e = with_extras(Role::Editor, Kind::Sheet, true);
+    e.public.as_mut().unwrap().now.on = true;
+    e.public.as_mut().unwrap().start.on = true;
+    let h = harness(e, vec2(1280.0, 900.0), &Look::LIGHT);
+    assert!(h.state().1.extras.copy_public.is_none(), "not the owner: never");
+}
+
+#[test]
+fn s4c_a_read_only_window_has_no_save_and_no_role_menu() {
+    for kind in [Kind::Sheet, Kind::Doc] {
+        for (w, hgt) in [(1280.0, 800.0), (640.0, 480.0), (360.0, 640.0)] {
+            let mut d = five(Role::Viewer);
+            d.kind = kind;
+            assert!(d.read_only());
+            let mut h = harness(d, vec2(w, hgt), &Look::LIGHT);
+            assert!(h.query_by_label("Save").is_none(), "no Save button at {w}x{hgt}");
+            assert!(h.query_by_label_contains("Access for").is_none(), "no role menu at {w}x{hgt}");
+            let btns = h.state().1.buttons.clone();
+            assert_eq!(btns.len(), 1, "only Close");
+            for b in btns.into_iter().chain(h.state().1.copy) {
+                click(&mut h, b.center());
+                assert!(!matches!(h.state().1.event, Some(ShareEvent::Save { .. })), "a read-only window never emits Save");
+            }
+            assert!(h.state().0.changes().is_none());
+        }
+    }
+    assert!(!five(Role::Owner).read_only() && !five(Role::Editor).read_only());
+}
+
+#[test]
+fn s4c_a_narrow_window_folds_the_link_card_with_the_same_general_access_choices() {
+    let mut wide = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
+    assert!(wide.state().1.link_settings.is_none());
+    let g = wide.state().1.general.unwrap().center();
+    click(&mut wide, g);
+    let full = words(&wide);
+    assert!(full.len() >= 3, "{full:?}");
+    let mut n = harness(five(Role::Owner), vec2(540.0, 800.0), &Look::LIGHT);
+    assert!(n.state().1.link_settings.is_some(), "one Link settings row under 560 px wide");
+    assert!(n.state().1.general.is_none(), "General access is inside it");
+    let r = n.state().1.link_settings.unwrap().center();
+    click(&mut n, r);
+    let g = n.state().1.general.expect("opening it shows General access").center();
+    click(&mut n, g);
+    assert_eq!(words(&n), full, "the same choices");
+}
+
+#[test]
+fn s4c_the_public_address_and_its_copy_button_wrap_when_narrow_and_sit_side_by_side_when_wide() {
+    let mut d = with_extras(Role::Owner, Kind::Sheet, true);
+    d.public.as_mut().unwrap().now.on = true;
+    d.link_settings_open = true;
+    let h = harness(d.clone(), vec2(360.0, 900.0), &Look::LIGHT);
+    let (a, c) = (h.state().1.extras.address.unwrap(), h.state().1.extras.copy_public.unwrap());
+    assert!(c.top() >= a.bottom() - 0.5, "narrow: Copy public link wraps under the address ({a:?} {c:?})");
+    assert!(c.right() <= h.state().1.dialog.unwrap().right(), "and stays inside the window");
+    let h = harness(d, vec2(1280.0, 900.0), &Look::LIGHT);
+    let (a, c) = (h.state().1.extras.address.unwrap(), h.state().1.extras.copy_public.unwrap());
+    assert!(c.left() >= a.right() && (c.center().y - a.center().y).abs() < 4.0, "wide: beside the address");
+}
