@@ -191,6 +191,7 @@ impl ShareDialog {
         }
         // Each label stays on its box's line (vertically centred); only a whole label + box pair wraps.
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 28.0;
             ui.horizontal(|ui| {
                 out.expires_label = Some(ui.label(RichText::new("Expires").size(text::BODY).color(look.text)).rect);
                 ui.scope(|ui| {

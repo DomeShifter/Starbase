@@ -793,6 +793,11 @@ fn s4c_only_a_short_window_folds_the_link_card_never_a_narrow_one() {
     let mut s = harness(five(Role::Owner), vec2(900.0, 480.0), &Look::LIGHT);
     assert!(s.state().1.link_settings.is_some(), "one Link settings row under 560 px high");
     assert!(s.state().1.general.is_none(), "General access is inside it");
+    // The card is at the end of the scrolling list: scroll to it like a person would, then click the row.
+    let at = s.state().1.rows[0].1.center();
+    s.event(egui::Event::PointerMoved(at));
+    s.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, -20.0), modifiers: Default::default() });
+    s.run_steps(12);
     let r = s.state().1.link_settings.unwrap().center();
     click(&mut s, r);
     let g = s.state().1.general.expect("opening it shows General access").center();
