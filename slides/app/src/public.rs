@@ -150,9 +150,42 @@ impl Page {
     /// Takes the answers that arrived, asks for what is next, and asks `meta` again when it is
     /// due. `now` is in seconds; `became_visible` is true for the frame the tab shows again.
     pub fn logic(&mut self, ctx: &egui::Context, now: f64, became_visible: bool) {
-        // Tests-first stub: the real logic follows in the next commit.
-        let _ = (ctx, now, became_visible, &self.inbox, &self.net, &mut self.meta_inflight, &mut self.content_asked, &mut self.download_asked, &mut self.saved);
-        let _ = Self::opened;
+        let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
+        for r in replies {
+            match r.route {
+                Route::Meta => {
+                    self.meta_inflight = false;
+                    self.view.meta_reply(r.status, &String::from_utf8_lossy(&r.body), now);
+                    self.view_only.set(!self.view.meta().is_some_and(|m| m.download));
+                    if self.view.state() == State::Loading && !self.content_asked {
+                        self.content_asked = true;
+                        self.net.get(Route::Content);
+                    }
+                }
+                Route::Content => self.opened(r.status, &r.body),
+                Route::Download => {
+                    self.download_asked = false;
+                    // Only what the link allows: a View only link never has a Download button, and a
+                    // reply that arrives after the link changed is dropped.
+                    if r.status == 200
+                        && let Some(m) = self.view.meta().filter(|m| m.download)
+                    {
+                        self.saved.push((m.name.clone(), r.body));
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
+        if !matches!(self.view.state(), State::Shown | State::Loading) {
+            // Gone, expired, password or too big: the presentation leaves memory.
+            self.app = None;
+        }
+        if !self.meta_inflight && self.view.recheck_due(now, became_visible) {
+            self.meta_inflight = true;
+            self.net.get(Route::Meta);
+        }
+        // A repaint when the next minute is due, even with no input.
+        ctx.request_repaint_after(std::time::Duration::from_secs(5));
     }
 
     fn opened(&mut self, status: u16, bytes: &[u8]) {
