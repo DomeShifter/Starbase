@@ -749,6 +749,12 @@ pub mod settings_sync;
 #[cfg(feature = "settings")]
 pub mod settings_view;
 pub mod thumb;
+/// Card 355 S3c: the public-link viewer's reply parsing and state machine (no egui; needs serde_json).
+#[cfg(feature = "egui")]
+pub mod public_view;
+/// Card 355 S3c: the public-link viewer's header (View only badge or Download).
+#[cfg(feature = "egui")]
+pub mod public_bar;
 /// Which rows of a long list or grid are on screen (card 191).
 pub mod virt;
 
