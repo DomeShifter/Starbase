@@ -319,3 +319,15 @@ fn the_public_viewer_never_calls_the_signed_in_logic() {
         assert!(hits.is_empty(), "public.rs must not use {needle}: {hits:?}");
     }
 }
+
+/// What the grid does for a typed letter, Enter, F2 or a double-click is `begin_edit`, which does not
+/// look at read-only: the viewer must close the editor before the frame ends.
+#[test]
+fn a_cell_editor_the_grid_opens_is_closed_before_the_frame_ends() {
+    let mut h = harness(opened(false));
+    h.run_steps(4);
+    h.state_mut().app_mut().unwrap().begin_edit(Some("x".to_string()), false);
+    assert!(h.state().app().unwrap().editor.is_some(), "the grid does open an editor when asked");
+    h.run_steps(2);
+    assert!(h.state().app().unwrap().editor.is_none(), "the public viewer closes it");
+}
