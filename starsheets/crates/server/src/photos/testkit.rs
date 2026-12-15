@@ -82,8 +82,18 @@ fn give_up(svc: &Photos, why: &str) -> ! {
     panic!("Photos did not settle within {}s: still busy: {why}; status {:?}", LIMIT.as_secs(), svc.status())
 }
 
+/// With the file watcher off (the test default, card 335) nothing notices files a test wrote
+/// straight to disk, so the first look asks for the same scan the watcher would have caused. Not
+/// for a store held back on purpose (`hold_index_lag`).
+fn catch_up(svc: &Photos) {
+    if svc.watching_now() == "off" && !super::tests::lagging(&svc.store.root) {
+        svc.request_scan("", true, true);
+    }
+}
+
 /// Waits (blocking) until every Photos worker queue is empty and the generation is stable.
 pub(super) fn settle(svc: &Photos) {
+    catch_up(svc);
     let (t, mut look) = (Instant::now(), Look::new());
     let mut why = String::from("generation still changing");
     loop {
@@ -101,6 +111,7 @@ pub(super) fn settle(svc: &Photos) {
 
 /// [`settle`] for async tests (sleeps on the runtime, so other tasks keep running).
 pub(super) async fn settle_async(svc: &Photos) {
+    catch_up(svc);
     let (t, mut look) = (Instant::now(), Look::new());
     let mut why = String::from("generation still changing");
     loop {
