@@ -128,14 +128,15 @@ pub fn png_size(png: &[u8]) -> Result<(u32, u32), &'static str> {
 /// what the sender may do with the file, `dark` whether it is the dark-mode picture. Kept only if it
 /// still shows the file on disk.
 pub fn take(store: &Store, role: Role, file: &str, path: &str, version: &str, png: &[u8], dark: bool) -> Result<(), Bad> {
+    // Card 356 S2: the role first (no access answers like a made-up file), then the file type.
     if role == Role::None {
-        return Err(Bad::new(403, "You don't have access to that."));
-    }
-    if !crate::store::is_doc(path) {
-        return Err(Bad::new(400, "Only documents take a picture; spreadsheets are drawn by the server."));
+        return Err(Bad::new(404, "no such file"));
     }
     if role < Role::Edit {
         return Err(Bad::new(403, "You can only view that."));
+    }
+    if !crate::store::is_doc(path) {
+        return Err(Bad::new(400, "Only documents take a picture; spreadsheets are drawn by the server."));
     }
     if png.len() > MAX_UPLOAD {
         return Err(Bad::new(413, "picture too large"));

@@ -79,18 +79,16 @@ const NOT_ROUTE_WORDS: &[&str] = &[
 ];
 
 /// (kind of sweep, "METHOD pattern", reason). Found by the sweep, not fixed in this slice.
-const KNOWN_GAPS: &[(&str, &str, &str)] = &[
-    (
-        "file",
-        "POST /api/files/{file}/add-sheets",
-        "a viewer is answered 400 by the one-sheet file-type check before the role check (main.rs add_sheets); the sweep's .csv fixture cannot show the role refusal itself (needs an .xlsx fixture)",
-    ),
-    (
-        "file",
-        "PUT /api/files/{file}/thumb",
-        "a viewer is answered 400 by the file-type check inside thumbs::take before its role check; the sweep's .csv fixture cannot show the role refusal itself (needs a document fixture)",
-    ),
-];
+/// S2 fixed the two S1 found (add-sheets, thumb: the role is checked before the file type).
+const KNOWN_GAPS: &[(&str, &str, &str)] = &[];
+
+/// How many KNOWN_GAPS there may be: adding a gap needs a visible edit here too (card 356 S2).
+const KNOWN_GAPS_COUNT: usize = 0;
+
+#[test]
+fn access_sweep_known_gaps_are_counted() {
+    assert_eq!(KNOWN_GAPS.len(), KNOWN_GAPS_COUNT, "KNOWN_GAPS changed: change KNOWN_GAPS_COUNT with it, on purpose");
+}
 
 struct Row {
     line: usize,
@@ -326,21 +324,15 @@ impl World {
     }
 
     /// A new thing of this kind, shared with vic (view), cam (comment), eve (edit): (real, made-up).
-    async fn fresh(&self, check: &str) -> (String, String) {
+    async fn fresh(&self, check: &str, pattern: &str) -> (String, String) {
         let n = self.next();
+        // Card 356 S2: Photos rows get a real picture, so each answer is the route's own.
+        let (name, bytes) =
+            if pattern.starts_with("/api/photos/") { (format!("sweep{n}.jpg"), tiny_jpeg()) } else { (format!("sweep{n}.csv"), b"a,1\n".to_vec()) };
         let people = json!({"people": {"vic": "view", "cam": "comment", "eve": "edit"}});
         match check {
             "file" => {
-                let up = send(
-                    &self.app,
-                    &self.ip,
-                    "POST",
-                    &format!("/api/files?name=sweep{n}.csv&as_is=1&folder=ann"),
-                    &self.ck["ann"],
-                    &[],
-                    b"a,1\n".to_vec(),
-                )
-                .await;
+                let up = send(&self.app, &self.ip, "POST", &format!("/api/files?name={name}&as_is=1&folder=ann"), &self.ck["ann"], &[], bytes).await;
                 assert_eq!(up.status, 201, "upload: {}", up.json);
                 let id = up.json["id"].as_str().unwrap().to_string();
                 let sh = post(&self.app, &self.ip, &format!("/api/files/{id}/sharing"), &self.ck["ann"], people).await;
@@ -369,7 +361,8 @@ impl World {
 }
 
 fn uri_for(r: &Row, id: &str, who: &str) -> String {
-    let mut u = r.pattern.replace("{file}", id).replace("{drive}", id).replace("{x}", "x1");
+    let x = if r.pattern.starts_with("/api/photos/thumb/") { "256" } else { "x1" };
+    let mut u = r.pattern.replace("{file}", id).replace("{drive}", id).replace("{x}", x);
     let home = if who == "anon" { "" } else { who };
     match r.check.as_str() {
         "folder" => {
@@ -382,6 +375,13 @@ fn uri_for(r: &Row, id: &str, who: &str) -> String {
         _ => {}
     }
     u
+}
+
+fn tiny_jpeg() -> Vec<u8> {
+    let img = image::RgbImage::from_fn(16, 16, |x, y| image::Rgb([(x * 16) as u8, (y * 16) as u8, 90]));
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&img).unwrap();
+    out
 }
 
 fn same_answer(a: &Got, b: &Got, ids: [&str; 2]) -> bool {
@@ -407,7 +407,7 @@ async fn sweep(kinds: &[&str], label: &str) {
         }
         for m in &r.methods {
             let key = format!("{m} {}", r.pattern);
-            let (real, fake) = if resource { w.fresh(&r.check).await } else { (String::new(), String::new()) };
+            let (real, fake) = if resource { w.fresh(&r.check, &r.pattern).await } else { (String::new(), String::new()) };
             let ranks: Vec<(&str, u8)> = if resource && r.check != "drive" {
                 USERS.to_vec()
             } else if resource {
