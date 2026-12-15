@@ -152,12 +152,12 @@ fn decisions_note_replaces_all_heads_and_ties_go_nowhere() {
     assert_eq!(parse_fk(&fk("a|b", "t", B)).map(|p| (p.0.to_string(), p.1.to_string())), Some(("a|b".into(), "t".into())));
 }
 
-fn dump(ix: &Index, tables: &[(String, Vec<String>)]) -> Vec<String> {
+fn dump(c: &rusqlite::Connection, tables: &[(String, Vec<String>)]) -> Vec<String> {
     let mut out = Vec::new();
     for (t, cols) in tables {
         let order: Vec<String> = (1..=cols.len()).map(|i| i.to_string()).collect();
         let sql = format!("SELECT {} FROM {t} ORDER BY {}", cols.join(", "), order.join(", "));
-        let mut st = ix.conn().prepare(&sql).unwrap();
+        let mut st = c.prepare(&sql).unwrap();
         let n = cols.len();
         let rows = st
             .query_map([], |r| (0..n).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<rusqlite::Result<Vec<_>>>())
@@ -170,13 +170,11 @@ fn dump(ix: &Index, tables: &[(String, Vec<String>)]) -> Vec<String> {
     out
 }
 
-/// Schema 17 → 18 on an index with data: every existing table, row and value identical, the new
-/// tables empty, `fk` empty; and the step runs again (stepped down by hand) with nothing lost.
-#[test]
-fn decisions_schema_18_additive_idempotent_rows_unchanged() {
-    let d = dir();
-    let p = d.join("index.sqlite");
-    let ix = Index::open(&p).unwrap();
+type Tables = Vec<(String, Vec<String>)>;
+
+/// A schema-17 index at `p` with a row in every People/Look-alikes table: (tables + columns, dump).
+fn make_v17(p: &std::path::Path) -> (Tables, Vec<String>) {
+    let ix = Index::open(p).unwrap();
     ix.found("ann/a.jpg", 10, 1, "image/jpeg", false).unwrap();
     face(&ix, 1, "t", B);
     face(&ix, 2, "t2", [0.5, 0.5, 0.1, 0.1]);
@@ -209,14 +207,23 @@ fn decisions_schema_18_additive_idempotent_rows_unchanged() {
             (t, cols)
         })
         .collect();
-    let before = dump(&ix, &tables);
+    let before = dump(ix.conn(), &tables);
     assert!(before.len() >= 9, "{before:?}");
-    drop(ix);
+    (tables, before)
+}
+
+/// Schema 17 → 18 on an index with data: every existing table, row and value identical, the new
+/// tables empty, `fk` empty; and the step runs again (stepped down by hand) with nothing lost.
+#[test]
+fn decisions_schema_18_additive_idempotent_rows_unchanged() {
+    let d = dir();
+    let p = d.join("index.sqlite");
+    let (tables, before) = make_v17(&p);
     assert_eq!(SCHEMA, 18);
     let ix = Index::open(&p).unwrap();
     let v: i32 = ix.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(v, 18);
-    assert_eq!(dump(&ix, &tables), before, "every existing row and value unchanged");
+    assert_eq!(dump(ix.conn(), &tables), before, "every existing row and value unchanged");
     assert_eq!(ix.conn().query_row("SELECT COUNT(*) FROM faces WHERE fk IS NOT NULL", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     for t in ["decision_line", "decision_wait", "person_sid"] {
         assert_eq!(ix.conn().query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0, "{t}");
@@ -229,7 +236,7 @@ fn decisions_schema_18_additive_idempotent_rows_unchanged() {
     let ix = Index::open(&p).unwrap();
     let v: i32 = ix.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(v, 18);
-    assert_eq!(dump(&ix, &tables), before);
+    assert_eq!(dump(ix.conn(), &tables), before);
     assert_eq!(all_lines(&ix), vec![l]);
     assert!(stored(&ix, 1).is_some());
     drop(ix);
@@ -303,4 +310,84 @@ fn decisions_invalid_utf8_line_is_skipped() {
         }
         o => panic!("{o:?}"),
     }
+}
+
+/// The checked copy taken before the schema-18 step (card 196 machinery, its own file).
+const PRE18: &str = "index.pre-schema18.sqlite";
+
+fn version(c: &rusqlite::Connection) -> i32 {
+    c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+}
+fn has_table(c: &rusqlite::Connection, t: &str) -> bool {
+    c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [t], |r| r.get::<_, i64>(0)).unwrap() > 0
+}
+#[cfg(unix)]
+fn ino(p: &std::path::Path) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap())
+}
+
+/// (1) Stepping a schema-17 index with data up to 18 first leaves a checked copy beside it whose
+/// rows equal the original, at schema 17; the nightly copies are not touched.
+#[test]
+fn decisions_pre18_copy_taken_before_the_step_rows_equal() {
+    let d = dir();
+    let p = d.join("index.sqlite");
+    let (tables, before) = make_v17(&p);
+    let ix = Index::open(&p).unwrap();
+    assert_eq!(version(ix.conn()), 18);
+    let copy = rusqlite::Connection::open(d.join(PRE18)).unwrap();
+    assert_eq!(version(&copy), 17, "the copy is from before the step");
+    assert_eq!(dump(&copy, &tables), before, "every row of the original");
+    assert!(!has_table(&copy, "decision_line"));
+    for n in ["index.good-1.sqlite", "index.good-2.sqlite", "index.pre-schema18.sqlite.tmp"] {
+        assert!(!d.join(n).exists(), "{n}");
+    }
+}
+
+/// (2) A second start (already 18) neither copies again nor steps again; a copy already there is
+/// never overwritten, even when the step runs again.
+#[cfg(unix)]
+#[test]
+fn decisions_pre18_second_start_no_copy_no_step() {
+    let d = dir();
+    let p = d.join("index.sqlite");
+    make_v17(&p);
+    let ix = Index::open(&p).unwrap();
+    let l = note(ix.conn(), "name:ann:s", json!("Sam"), "ann").unwrap();
+    drop(ix);
+    let (i0, m0) = (ino(&d.join(PRE18)), std::fs::metadata(d.join(PRE18)).unwrap().modified().unwrap());
+    let ix = Index::open(&p).unwrap();
+    assert_eq!(version(ix.conn()), 18);
+    assert_eq!(all_lines(&ix), vec![l.clone()], "not stepped again");
+    assert_eq!((ino(&d.join(PRE18)), std::fs::metadata(d.join(PRE18)).unwrap().modified().unwrap()), (i0, m0), "not copied again");
+    ix.conn().execute_batch("PRAGMA user_version = 17;").unwrap();
+    drop(ix);
+    let ix = Index::open(&p).unwrap();
+    assert_eq!(version(ix.conn()), 18);
+    assert_eq!(ino(&d.join(PRE18)), i0, "an existing copy is never overwritten");
+    assert_eq!(version(&rusqlite::Connection::open(d.join(PRE18)).unwrap()), 17);
+    assert_eq!(all_lines(&ix), vec![l]);
+}
+
+/// (3) The copy can't be made: the index stays on schema 17, every row unchanged, no copy left;
+/// the next start (copy possible again) copies and steps.
+#[test]
+fn decisions_pre18_failed_copy_stays_on_17_unchanged() {
+    let d = dir();
+    let p = d.join("index.sqlite");
+    let (tables, before) = make_v17(&p);
+    // A folder where the copy's temporary file must go: the copy fails.
+    let tmp = d.join(format!("{PRE18}.tmp"));
+    std::fs::create_dir(&tmp).unwrap();
+    let ix = Index::open(&p).unwrap();
+    assert_eq!(version(ix.conn()), 17, "not stepped without its copy");
+    assert_eq!(dump(ix.conn(), &tables), before);
+    assert!(!has_table(ix.conn(), "decision_line"));
+    assert!(!d.join(PRE18).exists());
+    drop(ix);
+    std::fs::remove_dir(&tmp).unwrap();
+    let ix = Index::open(&p).unwrap();
+    assert_eq!(version(ix.conn()), 18);
+    assert_eq!(dump(ix.conn(), &tables), before);
+    assert_eq!(version(&rusqlite::Connection::open(d.join(PRE18)).unwrap()), 17);
 }
