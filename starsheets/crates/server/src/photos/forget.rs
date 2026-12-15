@@ -74,6 +74,7 @@ pub fn delete_faces(ix: &Index, scope: &Scope, user: &str, model: &str) -> rusql
     c.execute_batch("BEGIN")?;
     let out = (|| match scope {
         Scope::Everyone => {
+            super::decisions_ix::note_reset(c, user)?; // s3-forget
             let n = c.execute("DELETE FROM faces", [])?;
             c.execute_batch("DELETE FROM face_not; DELETE FROM faces_done; DELETE FROM person_names; DELETE FROM people;")?;
             faces::set_setting(ix, "faces", "off")?;
@@ -85,6 +86,15 @@ pub fn delete_faces(ix: &Index, scope: &Scope, user: &str, model: &str) -> rusql
                 .prepare("SELECT DISTINCT thumb FROM faces WHERE thumb IN (SELECT thumb FROM forget_keys)")?
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
+            let ids: Vec<i64> = c
+                .prepare("SELECT id FROM faces WHERE thumb IN (SELECT thumb FROM forget_keys)")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let waiting: Vec<String> = c
+                .prepare("SELECT k FROM decision_wait WHERE thumb IN (SELECT thumb FROM forget_keys)")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            super::decisions_ix::note_forget(c, user, &ids, &waiting, user)?; // s3-forget
             c.execute("DELETE FROM face_not WHERE face IN (SELECT id FROM faces WHERE thumb IN (SELECT thumb FROM forget_keys))", [])?;
             let n = c.execute("DELETE FROM faces WHERE thumb IN (SELECT thumb FROM forget_keys)", [])?;
             // Looked at already: the worker leaves these pictures alone.
