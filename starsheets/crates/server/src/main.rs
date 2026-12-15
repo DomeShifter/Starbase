@@ -3309,6 +3309,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     // A public link (publiclink.rs): no account needed.
     if p.first().map(String::as_str) == Some("public") && p.len() >= 2 {
         let token = p[1].clone();
+        let mut held: Option<publiclink::Place> = None;
         let reply = if method == Method::POST && p.len() == 2 {
             // The password page's form: a small body, no account.
             let b = match read_body(body, &headers, 4096, SMALL_WAIT).await {
@@ -3338,6 +3339,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         } else if method == Method::GET || method == Method::HEAD {
             let what = p.get(2..).map(|r| r.join("/")).unwrap_or_default();
             let cookies = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(";");
+            let what2 = what.clone();
             let viewer = headers.get("x-starbase-viewer").is_some_and(|v| v.as_bytes() == b"1");
             // The checks run under the store lock; the file's bytes are read after it is dropped
             // (card 355 S3a2), so an anonymous download never holds up anyone's files.
@@ -3349,8 +3351,19 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             match planned {
                 Some(publiclink::Served::Done(r)) => Some(r),
                 Some(publiclink::Served::Read(read)) => {
-                    let app2 = app.clone();
-                    crate::lockstat::spawn_blocking(move || read.run(&app2.store)).await.ok()
+                    // Card 355 S3a4: only so many anonymous reads at once, in all and per address.
+                    // A HEAD reads nothing, so it needs no place.
+                    let head = method == Method::HEAD;
+                    let who = ask.ip.map_or_else(|| "?".to_string(), guard::ip_prefix);
+                    let place = if head { None } else { publiclink::Reads::of(&app.store).enter(&who) };
+                    if !head && place.is_none() {
+                        Some(publiclink::busy(&what2))
+                    } else {
+                        let app2 = app.clone();
+                        let r = crate::lockstat::spawn_blocking(move || read.run(&app2.store, head)).await.ok();
+                        held = place;
+                        r
+                    }
                 }
                 None => None,
             }
@@ -3385,10 +3398,23 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 if let Some(st) = &r.stream {
                     b = b.header(header::CONTENT_LENGTH, st.len);
                 }
+                if r.code == 503 {
+                    b = b.header(header::RETRY_AFTER, "5");
+                }
                 let content = match r.stream {
                     _ if method == Method::HEAD => Body::empty(),
                     Some(st) => st.into_body(),
-                    None => Body::from(r.body),
+                    None => {
+                        if held.is_some() {
+                            b = b.header(header::CONTENT_LENGTH, r.body.len());
+                        }
+                        Body::from(r.body)
+                    }
+                };
+                // The place in the read queue is kept until the body has been sent (or dropped).
+                let content = match held {
+                    Some(place) => publiclink::holding(content, place),
+                    None => content,
                 };
                 b.body(content).unwrap()
             }
