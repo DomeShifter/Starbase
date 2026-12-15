@@ -140,7 +140,8 @@ pub async fn route(
 /// that role comes from my own space or a share naming me rather than a link).
 pub(super) fn folder_of(a: &crate::App, acc: &sharing::Access, q: &HashMap<String, String>) -> Result<(String, sharing::Role, bool), Response<Body>> {
     let folder = match (q.get("folder_id"), q.get("folder")) {
-        (Some(id), _) => acc.folder_ids.iter().find(|(_, v)| *v == id).map(|(p, _)| p.clone()).ok_or_else(|| error(404, "no such folder"))?,
+        // Card 356 S1b: an id I can't see answers exactly like a made-up one (the one folder check).
+        (Some(id), _) => acc.folder_for(sharing::FolderBy::Id(id), sharing::Role::View).map_err(|sharing::NotFound(why)| error(404, why))?.path,
         (None, None) => acc
             .photo_root(&a.store)
             .and_then(|roots| roots.iter().find_map(|r| if let crate::mounts::Root::Available(root) = r { Some(root.clone()) } else { None }))
