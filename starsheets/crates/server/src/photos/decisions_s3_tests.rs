@@ -457,3 +457,75 @@ fn decisions_s3_guard_catches_an_unwired_writer() {
     assert_eq!(writers, ["x.rs sneaky", "x.rs fine", "x.rs other", "x.rs cover"]);
     assert_eq!(missing, ["x.rs sneaky", "x.rs other", "x.rs cover"]);
 }
+
+// ---- A person's id is never used twice (review r1 of #1088). ----
+
+fn persons(ph: &Ph) -> Vec<(i64, String)> {
+    ph.with_db(|ix| {
+        let mut st = ix.conn().prepare("SELECT person, sid FROM person_sid ORDER BY person").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect::<Vec<_>>()
+    })
+}
+
+/// (a) After a merge deletes the person with the highest id, the next new person gets a new id
+/// and a new sid (never the merged-away person's, whose lines are permanent).
+#[tokio::test]
+async fn decisions_s3_ids_a_new_person_after_a_merge_never_reuses_an_id() {
+    let (app, ph, ids) = setup("s3-ids-merge").await;
+    let sam = name(&app, "ada", &format!("g{}", ids.y1), "Sam").await;
+    let xan = name(&app, "ada", &format!("g{}", ids.x1), "Xan").await;
+    assert!(pid(&xan) > pid(&sam));
+    let old_sid = sid(&ph, pid(&xan));
+    ok(&app, "/api/photos/people/merge", "ada", json!({"ids": [xan], "into": sam})).await;
+    let zed = name(&app, "ada", &format!("f{}", ids.z), "Zed").await;
+    assert!(pid(&zed) > pid(&xan), "new person {zed} reuses an id at or below the merged-away {xan}");
+    assert_ne!(sid(&ph, pid(&zed)), old_sid, "the new person took the old person's sid");
+    assert_agree(&ph, "after the new person");
+}
+
+/// (b) "Delete all face data… Everyone" empties `people`; a person made afterwards still gets an
+/// id no earlier person had, so a new sid.
+#[tokio::test]
+async fn decisions_s3_ids_a_new_person_after_delete_everyone_gets_a_new_sid() {
+    let (app, ph, ids) = setup("s3-ids-everyone").await;
+    name(&app, "ada", &format!("g{}", ids.y1), "Sam").await;
+    name(&app, "ada", &format!("g{}", ids.x1), "Xan").await;
+    let before = persons(&ph);
+    assert!(!before.is_empty());
+    ok(&app, "/api/photos/faces/delete", "boss", json!({"everyone": true})).await;
+    let model = ph.face_model().to_string();
+    let thumb: String = ph.with_db(|ix| faces::thumb_paths(ix)).unwrap().into_iter().map(|(t, _)| t).next().unwrap();
+    let found = Found { x: 0.0, y: 0.1, w: 0.2, h: 0.2, score: 0.95, px: 80.0, emb: vec![0.0, 0.4, 0.9165, 0.0] };
+    let p = ph
+        .with_db(|ix| {
+            faces::keep(ix, &thumb, &model, std::slice::from_ref(&found))?;
+            let id: i64 = ix.conn().query_row("SELECT id FROM faces WHERE thumb = ?1", [&thumb], |r| r.get(0))?;
+            faces::name(ix, faces::Who::Loose(id), "ada", "New")
+        })
+        .unwrap();
+    assert!(before.iter().all(|(q, _)| *q < p), "new person {p} reuses an id of {before:?}");
+    let s = sid(&ph, p);
+    assert!(before.iter().all(|(_, o)| *o != s), "new person {p} took an old sid");
+}
+
+/// (c) Undo of a merge whose deleted person's id is someone else's now (an older build reused
+/// it) never joins the two: it is refused and nothing changes.
+#[tokio::test]
+async fn decisions_s3_ids_undo_never_lands_on_a_person_who_reused_the_id() {
+    let (app, ph, ids) = setup("s3-ids-undo").await;
+    let sam = name(&app, "ada", &format!("g{}", ids.y1), "Sam").await;
+    let xan = name(&app, "ada", &format!("g{}", ids.x1), "Xan").await;
+    let m = ok(&app, "/api/photos/people/merge", "ada", json!({"ids": [xan], "into": sam})).await["merge"].as_i64().unwrap();
+    let p2 = pid(&xan);
+    ph.with_db(|ix| {
+        let c = ix.conn();
+        c.execute("INSERT INTO people(id, name, created) VALUES(?1, '', 0)", [p2])?;
+        c.execute("INSERT INTO person_names(person, user, name) VALUES(?1, 'bob', 'Other')", [p2])?;
+        c.execute("UPDATE faces SET person = ?1, auto = 0, grp = NULL, suggest = NULL WHERE id = ?2", [p2, ids.z])
+    })
+    .unwrap();
+    let before = dump(&ph);
+    let r = post(&app, &format!("/api/photos/people/merges/{m}/undo"), "ada", json!({})).await;
+    assert_ne!(r.status, 200, "Undo went through onto a different person: {}", r.json);
+    assert_eq!(dump(&ph), before, "a refused Undo changed the index");
+}
