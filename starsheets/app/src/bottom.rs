@@ -38,6 +38,8 @@ impl QuickSum {
 
 #[derive(Default)]
 pub struct Bottom {
+    /// Card 355 S3f: the public viewer's strip: tabs only (click switches); no add, rename, drag, menus.
+    read_only: bool,
     quick: QuickSum,
     /// Tab being renamed: (index, draft name).
     renaming: Option<(usize, String)>,
@@ -116,14 +118,14 @@ fn make_room(k: usize, from: usize, to: usize, step: f32) -> f32 {
 /// tab overshoots slightly and pings into place, like icons on a phone's home screen).
 const SPRING: (f32, f32) = (420.0, 30.0);
 
-struct Tab {
-    index: usize,
-    name: String,
-    colour: Option<egui::Color32>,
-    hidden: bool,
+pub(crate) struct Tab {
+    pub(crate) index: usize,
+    pub(crate) name: String,
+    pub(crate) colour: Option<egui::Color32>,
+    pub(crate) hidden: bool,
 }
 
-fn tabs(app: &SheetApp) -> (Vec<Tab>, usize) {
+pub(crate) fn tabs(app: &SheetApp) -> (Vec<Tab>, usize) {
     let Some(d) = app.session.active() else { return (Vec::new(), 0) };
     let theme = &d.wb.theme;
     let list =
@@ -158,6 +160,12 @@ fn fmt(v: f64) -> String {
 }
 
 impl Bottom {
+    /// The public viewer's strip (card 355 S3f): tabs only.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn read_only() -> Bottom {
+        Bottom { read_only: true, ..Default::default() }
+    }
+
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         self.confirm_delete_dialog(app, ui.ctx());
         egui::Panel::bottom("starsheets_bottom")
@@ -173,7 +181,8 @@ impl Bottom {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     let (list, active) = tabs(app);
                     // Alt+1: rename the current sheet.
-                    if app.editor.is_none()
+                    if !self.read_only
+                        && app.editor.is_none()
                         && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::Num1))
                         && let Some(tab) = list.iter().find(|t| t.index == active)
                     {
@@ -181,14 +190,16 @@ impl Bottom {
                     }
                     // A new sheet goes right after the open one, as in Google Sheets (the engine's
                     // default; Insert › Sheet and Shift+F11 do the same).
-                    if icon_button(ui, "add", "Add sheet (Shift+F11)").clicked() {
-                        app.run_or_alert("home.insertSheet", json!({}));
+                    if !self.read_only {
+                        if icon_button(ui, "add", "Add sheet (Shift+F11)").clicked() {
+                            app.run_or_alert("home.insertSheet", json!({}));
+                        }
+                        let all = match icons::icon("menu") {
+                            Some(img) => ui.menu_button(img, |ui| self.all_sheets(app, ui, &list, active)).response,
+                            None => ui.menu_button("≡", |ui| self.all_sheets(app, ui, &list, active)).response,
+                        };
+                        all.on_hover_text("All sheets (Alt+Shift+K)");
                     }
-                    let all = match icons::icon("menu") {
-                        Some(img) => ui.menu_button(img, |ui| self.all_sheets(app, ui, &list, active)).response,
-                        None => ui.menu_button("≡", |ui| self.all_sheets(app, ui, &list, active)).response,
-                    };
-                    all.on_hover_text("All sheets (Alt+Shift+K)");
                     ui.add_space(6.0);
                     let quick_width = if self.quick_w > 0.0 { self.quick_w + 12.0 } else { 0.0 };
                     // ◀ ▶ after the tabs when they don't all fit (to-do 2 row 18).
@@ -321,11 +332,17 @@ impl Bottom {
         // small ▾ that opens the tab menu. Right-click anywhere on it opens the same menu once.
         let shown = Frame::NONE.fill(fill).corner_radius(6.0).inner_margin(Margin { left: 6, right: 2, top: 0, bottom: 0 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let name = ui.add(Button::new(text).frame(false).min_size(vec2(56.0, 30.0)).sense(egui::Sense::click_and_drag()));
-            let arrow =
-                ui.add(Button::new(RichText::new("▾").size(12.0).color(colour)).frame(false).min_size(vec2(20.0, 30.0))).on_hover_text("Sheet menu");
+            let sense = if self.read_only { egui::Sense::click() } else { egui::Sense::click_and_drag() };
+            let name = ui.add(Button::new(text).frame(false).min_size(vec2(56.0, 30.0)).sense(sense));
             house::target(ui.ctx(), &format!("tab:{}", tab.name), name.rect);
-            house::target(ui.ctx(), &format!("tab:menu:{}", tab.name), arrow.rect);
+            // The ▾ menu (rename, delete, move, colour) is the editor's; the public strip has none.
+            let arrow = (!self.read_only).then(|| {
+                let arrow = ui
+                    .add(Button::new(RichText::new("▾").size(12.0).color(colour)).frame(false).min_size(vec2(20.0, 30.0)))
+                    .on_hover_text("Sheet menu");
+                house::target(ui.ctx(), &format!("tab:menu:{}", tab.name), arrow.rect);
+                arrow
+            });
             (name, arrow)
         });
         let (name, arrow) = shown.inner;
@@ -340,9 +357,13 @@ impl Bottom {
             self.dragging = Some(tab.index);
         }
         // The release that ends a drag isn't a click: dropping a tab doesn't switch to it.
-        if (name.clicked() || arrow.clicked()) && !active && self.dragging.is_none() && self.drag_origin.is_none() {
+        if (name.clicked() || arrow.as_ref().is_some_and(|a| a.clicked())) && !active && self.dragging.is_none() && self.drag_origin.is_none() {
             switch_to(app, tab.index);
         }
+        if self.read_only {
+            return;
+        }
+        let Some(arrow) = arrow else { return };
         if name.double_clicked() {
             self.renaming = Some((tab.index, tab.name.clone()));
         }
