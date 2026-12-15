@@ -69,6 +69,39 @@ impl Index {
     }
 }
 
+/// The checked copy taken just before the schema-18 step (card 332): its own file beside the
+/// index, so it never pushes out the nightly copies, and never overwritten once there.
+pub const PRE_SCHEMA18: &str = "index.pre-schema18.sqlite";
+
+/// Makes the [`PRE_SCHEMA18`] copy of the index open on `conn` at `index`, the card-196 way
+/// (`VACUUM INTO` a `.tmp`, `quick_check`, fsync, rename, fsync the folder). `Ok(false)`: a copy
+/// is there already (only a checked copy is ever renamed into place). An error (too little free
+/// disk, the copy failed or its check failed) leaves no copy and the caller must not step.
+pub fn pre_schema18_copy(conn: &Connection, index: &Path) -> Result<bool, String> {
+    let to = index.with_file_name(PRE_SCHEMA18);
+    if to.exists() {
+        return Ok(false);
+    }
+    let dir = index.parent().unwrap_or(Path::new("."));
+    let size = fs::metadata(index).map(|m| m.len()).unwrap_or(0);
+    if let Some(free) = free_bytes(dir)
+        && free < size
+    {
+        return Err(format!("{free} bytes free, the index is {size}"));
+    }
+    let tmp = tmp_of(&to);
+    let _ = fs::remove_file(&tmp);
+    conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()]).map_err(|e| e.to_string())?;
+    if !check(&tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err("the copy failed its check".into());
+    }
+    sync_file(&tmp).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &to).map_err(|e| e.to_string())?;
+    sync_dir(dir);
+    Ok(true)
+}
+
 /// Whether `p` is a usable index file: opened on its own, journal turned back into a plain file
 /// (so no `-wal` is needed beside it), and `PRAGMA quick_check` passes.
 pub fn check(p: &Path) -> bool {
