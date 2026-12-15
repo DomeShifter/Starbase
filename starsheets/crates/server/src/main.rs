@@ -79,6 +79,8 @@ mod playable;
 mod preview;
 mod publicdeck;
 mod publiclink;
+#[cfg(test)]
+mod role_first_tests;
 mod sharenotices;
 mod sharing;
 mod spaces;
