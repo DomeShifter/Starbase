@@ -119,18 +119,11 @@ async fn publicdl_locked_private_and_drive_files_are_refused() {
     assert!(crate::photos::locked::is_locked(&app.store, &id));
     check(app.clone(), ip.clone(), token, "ZZLOCKED-BYTES").await;
     // Private: a file in the account's linked-folder directory.
-    let up = send(
-        &app,
-        &ip,
-        "POST",
-        &format!("/api/files?name=ZZNAME-private.docx&as_is=1&folder=boss/{}", crate::mounts::DIRECTORY),
-        &boss,
-        &[],
-        b"ZZPRIVATE-BYTES".to_vec(),
-    )
-    .await;
-    assert_eq!(up.status, 201, "private upload: {:?}", up.json);
-    let pid = up.json["id"].as_str().unwrap().to_string();
+    let folder = format!("boss/{}/Library", crate::mounts::DIRECTORY);
+    std::fs::create_dir_all(app.store.full(&folder)).unwrap();
+    let path = crate::store::join(&folder, "ZZNAME-private.docx");
+    std::fs::write(app.store.full(&path), b"ZZPRIVATE-BYTES").unwrap();
+    let pid = app.store.give_id(&path);
     crate::publiclink::update(&app.store, &pid, &json!({"public": {"on": true}})).unwrap();
     let token = crate::publiclink::describe(&app.store, &pid)["token"].as_str().unwrap().to_string();
     check(app.clone(), ip.clone(), token, "ZZPRIVATE-BYTES").await;
