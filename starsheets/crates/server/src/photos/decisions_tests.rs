@@ -38,7 +38,7 @@ fn decisions_t13_id_set_dedupes() {
     let (mut d, _) = open(&p);
     let a = line("a", "k", &[], 1, json!(1));
     assert_eq!(d.append(&[a.clone(), a.clone()]).unwrap(), 1);
-    assert_eq!(d.append(&[a.clone()]).unwrap(), 0);
+    assert_eq!(d.append(std::slice::from_ref(&a)).unwrap(), 0);
     let (mut d2, _) = open(&p);
     assert_eq!(d2.append(&[a]).unwrap(), 0);
     assert_eq!(std::fs::read_to_string(&p).unwrap().lines().count(), 2);
@@ -125,4 +125,12 @@ fn decisions_reset_drops_cleared_heads_only() {
     assert!(!h.contains_key("name:x:1"));
     assert_eq!(h["name:x:2"].id, "c");
     assert!(h.contains_key("reset:faces"));
+}
+
+#[test]
+fn decisions_new_id_is_32_hex_and_unique() {
+    let (a, b) = (new_id(), new_id());
+    assert_eq!(a.len(), 32);
+    assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert_ne!(a, b);
 }
