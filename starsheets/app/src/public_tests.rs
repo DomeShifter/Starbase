@@ -332,3 +332,20 @@ fn a_cell_editor_the_grid_opens_is_closed_before_the_frame_ends() {
     h.run_steps(2);
     assert!(h.state().app().unwrap().editor.is_none(), "the public viewer closes it");
 }
+
+#[test]
+fn edit_keys_are_taken_out_of_the_input_and_arrows_stay() {
+    let key = |k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+    let mut raw = egui::RawInput {
+        events: vec![
+            egui::Event::Text("x".into()),
+            egui::Event::Paste("p".into()),
+            key(egui::Key::Enter),
+            key(egui::Key::F2),
+            key(egui::Key::ArrowDown),
+        ],
+        ..Default::default()
+    };
+    refuse_edit_keys(&mut raw);
+    assert_eq!(raw.events, vec![key(egui::Key::ArrowDown)], "moving around is still allowed");
+}
