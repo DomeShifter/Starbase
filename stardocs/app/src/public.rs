@@ -66,7 +66,17 @@ impl PublicDocs {
         app.autosave = false;
         app.session.view.proofing = false;
         app.session.prefs.check_spelling = false;
-        PublicDocs { app, inbox, view: PublicView::new(), token: token.to_string(), pending: Vec::new(), asked: Vec::new(), started: false, opening: false, cleared: false }
+        PublicDocs {
+            app,
+            inbox,
+            view: PublicView::new(),
+            token: token.to_string(),
+            pending: Vec::new(),
+            asked: Vec::new(),
+            started: false,
+            opening: false,
+            cleared: false,
+        }
     }
 
     #[cfg(test)]
@@ -157,7 +167,14 @@ impl PublicDocs {
                 false
             }
             State::TooBig => {
-                starbase_design::ui::status_page(ui, &look, None, starbase_design::public_view::TOO_BIG_HEADING, "Ask the person who shared it for another way to see it.", &[]);
+                starbase_design::ui::status_page(
+                    ui,
+                    &look,
+                    None,
+                    starbase_design::public_view::TOO_BIG_HEADING,
+                    "Ask the person who shared it for another way to see it.",
+                    &[],
+                );
                 false
             }
         }
@@ -222,7 +239,13 @@ mod browser {
                     .with_chrome(HostChrome { title_bar: false, ribbon: false, status_bar: false });
                     crate::looks::apply(&mut app);
                     crate::theme::install(&cc.egui_ctx);
-                    Ok(Box::new(Shell { docs: PublicDocs::new(&token, inbox, app), token: token.clone(), replies: Rc::default(), visible, copy_bridge: false }))
+                    Ok(Box::new(Shell {
+                        docs: PublicDocs::new(&token, inbox, app),
+                        token: token.clone(),
+                        replies: Rc::default(),
+                        visible,
+                        copy_bridge: false,
+                    }))
                 }),
             )
             .await;

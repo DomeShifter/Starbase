@@ -3,10 +3,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
 use super::*;
-use starbase_design::public_view::Gone;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
+use starbase_design::public_view::Gone;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wordcraft_ui_egui::{HostChrome, Services};
 
