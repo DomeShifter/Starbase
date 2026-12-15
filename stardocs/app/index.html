@@ -40,6 +40,8 @@
     #stardocs_loading img { width: 64px; height: 64px; }
     #stardocs_loading small { font-size: 14px; }
     html.sb-dark #stardocs_loading { color: #C4C7C5; }
+    /* Public link with View only on (card 355): the page prints blank. */
+    @media print { html.sb-noprint body { display: none; } }
   </style>
 </head>
 <body>
