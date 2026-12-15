@@ -2167,7 +2167,7 @@ fn without_pdf_clock(pdf: &[u8]) -> Vec<u8> {
 #[test]
 fn pdf_comparison_ignores_every_clock_made_field_and_nothing_else() {
     let pdf = |date: &str, doc: &str, inst: &str, id: &str, body: &str| {
-        format!("%PDF-1.7\n(D:{date})<xmp:CreateDate>{date}</xmp:CreateDate><xmpMM:InstanceID>{inst}</xmpMM:InstanceID><xmpMM:DocumentID>{doc}</xmpMM:DocumentID>{body}/ID[<{id}>]")
+        format!("%PDF-1.7\n{body}(D:{date})/ID[<{id}>]\n<xmp:CreateDate>{date}</xmp:CreateDate><xmpMM:InstanceID>{inst}</xmpMM:InstanceID><xmpMM:DocumentID>{doc}</xmpMM:DocumentID></x>")
             .into_bytes()
     };
     let a = pdf("20261215060801", "g8BoADzOxf4QNtbmQ5xwUw==", "i1", "aa", "text one");
