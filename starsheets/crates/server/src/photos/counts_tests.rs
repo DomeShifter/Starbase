@@ -11,7 +11,19 @@ fn ids(g: &Got) -> Vec<String> {
 
 /// Ann's Trip folder: p1..p3.jpg and p2.cr2 (stacks under p2.jpg); Other: o1.jpg.
 async fn app_with_pictures(what: &str) -> (Shared, PathBuf) {
+    app_with_pictures_with(what, false).await
+}
+
+/// Same, but the test needs the real file watcher (it writes files and waits for the library to notice).
+async fn app_with_pictures_watched(what: &str) -> (Shared, PathBuf) {
+    app_with_pictures_with(what, true).await
+}
+
+async fn app_with_pictures_with(what: &str, watch: bool) -> (Shared, PathBuf) {
     let root = tmp(what);
+    if watch {
+        super::watcher_for(&root);
+    }
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     auth::add(&s, "ann", "Ann", "annpassword").unwrap();
     let put = |p: &str, b: &[u8]| {
@@ -93,7 +105,7 @@ async fn assert_counts_match_list(app: &Shared, what: &str) {
 
 #[tokio::test]
 async fn a_counts_poll_does_not_build_the_list() {
-    let (app, root) = app_with_pictures("counts-nolist").await;
+    let (app, root) = app_with_pictures_watched("counts-nolist").await;
     // Preparing: pictures are still being read.
     assert_counts_match_list(&app, "preparing").await;
     let t = Instant::now();

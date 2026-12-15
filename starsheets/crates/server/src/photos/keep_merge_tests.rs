@@ -389,6 +389,7 @@ async fn groups(app: &Shared) -> usize {
 #[tokio::test]
 async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
     let root = tmp("keep-undo-index");
+    super::watcher_for(&root);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     auth::add(&s, "una", "Una", "annpassword").unwrap();
     let pic = jpeg(&halves(60, 40));
