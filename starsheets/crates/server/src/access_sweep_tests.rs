@@ -178,9 +178,9 @@ fn scan_line(t: &str) -> Vec<String> {
     let head = t.split("=>").next().unwrap_or(t);
     let starts = ["([\"", "(&[\"", "[\"", "| [\"", "(sub", "(["].iter().any(|s| t.starts_with(s));
     let upper_tuple = t.starts_with("(\"") && t.as_bytes().get(2).is_some_and(u8::is_ascii_uppercase);
-    if starts && (t.contains("=>") || t.ends_with('|') || t.ends_with(',')) {
-        lits(head)
-    } else if (t.starts_with("Some(\"") || t.starts_with("(Some(\"") || upper_tuple) && t.contains("=>") {
+    let a = starts && (t.contains("=>") || t.ends_with('|') || t.ends_with(','));
+    let b = (t.starts_with("Some(\"") || t.starts_with("(Some(\"") || upper_tuple) && t.contains("=>");
+    if a || b {
         lits(head)
     } else if t.contains("path == \"/") {
         api_paths(t)
