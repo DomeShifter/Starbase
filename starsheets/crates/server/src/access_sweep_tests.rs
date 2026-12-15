@@ -29,9 +29,53 @@ const MINS: &[&str] = &["none", "signin", "admin", "starter", "member", "View", 
 
 /// Words the source scan finds that are not route words (file types, codecs, query keys, JSON keys).
 const NOT_ROUTE_WORDS: &[&str] = &[
-    "1", "23", "all", "as_is", "changed", "close_call", "csv", "dark", "docx", "edit", "enabled", "expires", "folder", "frees", "fresh", "gif",
-    "high", "imported", "jpeg", "jpg", "key", "left", "libx264", "list", "md", "media", "no_download", "on", "op", "otf", "pdf", "png", "pptx",
-    "reading", "right", "run", "sface", "templates", "ttf", "txt", "username", "veryfast", "wasm", "webp", "woff2", "xlsx", "yuv420p",
+    "1",
+    "23",
+    "all",
+    "as_is",
+    "changed",
+    "close_call",
+    "csv",
+    "dark",
+    "docx",
+    "edit",
+    "enabled",
+    "expires",
+    "folder",
+    "frees",
+    "fresh",
+    "gif",
+    "high",
+    "imported",
+    "jpeg",
+    "jpg",
+    "key",
+    "left",
+    "libx264",
+    "list",
+    "md",
+    "media",
+    "no_download",
+    "on",
+    "op",
+    "otf",
+    "pdf",
+    "png",
+    "pptx",
+    "reading",
+    "right",
+    "run",
+    "sface",
+    "templates",
+    "ttf",
+    "txt",
+    "username",
+    "veryfast",
+    "wasm",
+    "webp",
+    "woff2",
+    "xlsx",
+    "yuv420p",
 ];
 
 /// (kind of sweep, "METHOD pattern", reason). Found by the sweep, not fixed in this slice.
@@ -67,7 +111,10 @@ fn rows() -> Vec<Row> {
         assert!(c[5] == "run" || c[5] == "census", "line {n}: sweep must be run or census");
         for seg in c[1].split('/') {
             if seg.starts_with('{') {
-                assert!(["{file}", "{drive}", "{notebook}", "{album}", "{upload}", "{job}", "{token}", "{x}"].contains(&seg), "line {n}: unknown slot {seg}");
+                assert!(
+                    ["{file}", "{drive}", "{notebook}", "{album}", "{upload}", "{job}", "{token}", "{x}"].contains(&seg),
+                    "line {n}: unknown slot {seg}"
+                );
             }
         }
         out.push(Row { line: n, methods, pattern: c[1].to_string(), check: c[2].into(), min: c[3].into(), hidden: c[4] == "y", sweep: c[5].into() });
@@ -117,9 +164,9 @@ fn lits(s: &str) -> Vec<String> {
 
 fn has_p(t: &str) -> bool {
     let b = t.as_bytes();
-    ["p[", "p.first()", "p.get(", "p.last()", "p.len()"].iter().any(|pat| {
-        t.match_indices(pat).any(|(i, _)| i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
-    })
+    ["p[", "p.first()", "p.get(", "p.last()", "p.len()"]
+        .iter()
+        .any(|pat| t.match_indices(pat).any(|(i, _)| i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')))
 }
 
 /// After each `"/api/`, the path up to the closing quote.
@@ -136,7 +183,10 @@ fn scan_line(t: &str) -> Vec<String> {
     } else if (t.starts_with("Some(\"") || t.starts_with("(Some(\"") || upper_tuple) && t.contains("=>") {
         lits(head)
     } else if t.contains("path == \"/") {
-        api_paths(t).iter().filter_map(|p| p.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')).next().map(str::to_string)).collect()
+        api_paths(t)
+            .iter()
+            .filter_map(|p| p.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')).next().map(str::to_string))
+            .collect()
     } else if has_p(t) && (t.contains("==") || t.contains("!=") || t.contains("matches!")) {
         lits(head)
     } else if t.contains(".route(\"/") {
@@ -270,7 +320,16 @@ impl World {
         let people = json!({"people": {"vic": "view", "cam": "comment", "eve": "edit"}});
         match check {
             "file" => {
-                let up = send(&self.app, &self.ip, "POST", &format!("/api/files?name=sweep{n}.csv&as_is=1&folder=ann"), &self.ck["ann"], &[], b"a,1\n".to_vec()).await;
+                let up = send(
+                    &self.app,
+                    &self.ip,
+                    "POST",
+                    &format!("/api/files?name=sweep{n}.csv&as_is=1&folder=ann"),
+                    &self.ck["ann"],
+                    &[],
+                    b"a,1\n".to_vec(),
+                )
+                .await;
                 assert_eq!(up.status, 201, "upload: {}", up.json);
                 let id = up.json["id"].as_str().unwrap().to_string();
                 let sh = post(&self.app, &self.ip, &format!("/api/files/{id}/sharing"), &self.ck["ann"], people).await;
@@ -279,7 +338,8 @@ impl World {
                 (id, fake)
             }
             "folder" => {
-                let r = send(&self.app, &self.ip, "POST", &format!("/api/folders?path=ann&name=SweepF{n}"), &self.ck["ann"], &[], b"{}".to_vec()).await;
+                let r =
+                    send(&self.app, &self.ip, "POST", &format!("/api/folders?path=ann&name=SweepF{n}"), &self.ck["ann"], &[], b"{}".to_vec()).await;
                 assert!(r.status < 300, "make folder: {} {}", r.status, r.json);
                 let path = format!("ann/SweepF{n}");
                 let sh = post(&self.app, &self.ip, &format!("/api/folders/sharing?path={}", enc(&path)), &self.ck["ann"], people).await;
@@ -354,7 +414,15 @@ async fn sweep(kinds: &[&str], label: &str) {
                         continue;
                     }
                     if *rank < min && !refused(&g) {
-                        found.push((key.clone(), format!("{u} (below {}) got {}: {}", r.min, g.status, String::from_utf8_lossy(&g.bytes).chars().take(80).collect::<String>())));
+                        found.push((
+                            key.clone(),
+                            format!(
+                                "{u} (below {}) got {}: {}",
+                                r.min,
+                                g.status,
+                                String::from_utf8_lossy(&g.bytes).chars().take(80).collect::<String>()
+                            ),
+                        ));
                     } else if *rank >= min && *rank > 0 && m == "GET" && matches!(g.status, 401 | 403) {
                         found.push((key.clone(), format!("{u} (allowed, {}) got {}", r.min, g.status)));
                     }
@@ -365,7 +433,16 @@ async fn sweep(kinds: &[&str], label: &str) {
                         let b = w.go(u, m, &uri_for(r, &fake, u)).await;
                         checked += 1;
                         if !same_answer(&a, &b, [&real, &fake]) {
-                            found.push((key.clone(), format!("{u} can tell a real id from a made-up one: {} {:?} vs {} {:?}", a.status, String::from_utf8_lossy(&a.bytes).chars().take(50).collect::<String>(), b.status, String::from_utf8_lossy(&b.bytes).chars().take(50).collect::<String>())));
+                            found.push((
+                                key.clone(),
+                                format!(
+                                    "{u} can tell a real id from a made-up one: {} {:?} vs {} {:?}",
+                                    a.status,
+                                    String::from_utf8_lossy(&a.bytes).chars().take(50).collect::<String>(),
+                                    b.status,
+                                    String::from_utf8_lossy(&b.bytes).chars().take(50).collect::<String>()
+                                ),
+                            ));
                         }
                     }
                 }
@@ -376,7 +453,15 @@ async fn sweep(kinds: &[&str], label: &str) {
                     let g = w.go(u, m, &r.pattern.replace("{x}", "x1")).await;
                     checked += 1;
                     if g.status != 429 && !refused(&g) {
-                        found.push((key.clone(), format!("{u} (needs {}) got {}: {}", r.min, g.status, String::from_utf8_lossy(&g.bytes).chars().take(80).collect::<String>())));
+                        found.push((
+                            key.clone(),
+                            format!(
+                                "{u} (needs {}) got {}: {}",
+                                r.min,
+                                g.status,
+                                String::from_utf8_lossy(&g.bytes).chars().take(80).collect::<String>()
+                            ),
+                        ));
                     }
                 }
             }
@@ -386,7 +471,8 @@ async fn sweep(kinds: &[&str], label: &str) {
     let allowed = |k: &str| KNOWN_GAPS.iter().any(|(kd, key, _)| kinds.contains(kd) && *key == k);
     let new: Vec<String> = found.iter().filter(|(k, _)| !allowed(k)).map(|(k, d)| format!("{k}: {d}")).collect();
     assert!(new.is_empty(), "access sweep {label}: gaps not in KNOWN_GAPS:\n{}", new.join("\n"));
-    let stale: Vec<&str> = KNOWN_GAPS.iter().filter(|(kd, key, _)| kinds.contains(kd) && !found.iter().any(|(k, _)| k == key)).map(|(_, k, _)| *k).collect();
+    let stale: Vec<&str> =
+        KNOWN_GAPS.iter().filter(|(kd, key, _)| kinds.contains(kd) && !found.iter().any(|(k, _)| k == key)).map(|(_, k, _)| *k).collect();
     assert!(stale.is_empty(), "access sweep {label}: KNOWN_GAPS entries that no longer happen, remove them: {stale:?}");
 }
 

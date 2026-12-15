@@ -13,9 +13,9 @@
 // make the error smaller would only add an allocation on the error path.
 #![allow(clippy::result_large_err)]
 
-mod activity;
 #[cfg(test)]
 mod access_sweep_tests;
+mod activity;
 #[cfg(test)]
 mod activity_tests;
 mod audiotags;
