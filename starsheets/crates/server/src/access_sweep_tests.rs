@@ -322,7 +322,14 @@ impl World {
         } else {
             b"{}".to_vec()
         };
-        send(&self.app, &self.ip, method, uri, &self.ck[who], &[], body).await
+        // Photos edits/details changes need an If-Match: send one (stale), so the editor's answer
+        // comes from past the role and If-Match checks.
+        let stale: &[(&str, &str)] = if method != "GET" && (uri.contains("/photos/edits/") || uri.contains("/photos/info/")) {
+            &[("if-match", "\"sweep-stale\"")]
+        } else {
+            &[]
+        };
+        send(&self.app, &self.ip, method, uri, &self.ck[who], stale, body).await
     }
 
     fn next(&self) -> u32 {
