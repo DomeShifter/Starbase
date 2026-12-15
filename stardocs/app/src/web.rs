@@ -28,6 +28,14 @@ pub fn start() {
             log::error!("missing <canvas id=\"{CANVAS_ID}\">");
             return;
         };
+        // Card 355 S3d: a public link opens a read-only viewer that shares nothing with the app
+        // below (no link, save, preview, preferences, grammar, host bridge): decided FIRST.
+        let location = web_sys::window().map(|w| w.location());
+        let (search, hash) = location.map(|l| (l.search().unwrap_or_default(), l.hash().unwrap_or_default())).unwrap_or_default();
+        if let Some(token) = crate::public::token_from(&search, &hash) {
+            crate::public::start(canvas, token).await;
+            return;
+        }
         // Host modes (`craft-web-host`): `?host=parent`, a same-origin page framing WordCraft, opens documents in
         // it and stores what it saves (`host`); unframed there is no parent, so that URL on its
         // own stays the normal app with downloads. `data-host="page"` on the canvas opts a page

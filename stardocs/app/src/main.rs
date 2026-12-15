@@ -39,6 +39,8 @@ mod looks;
 mod mystyles;
 mod pasting;
 mod prefs;
+#[cfg(any(target_arch = "wasm32", test))]
+mod public;
 mod shell;
 mod shortcuts;
 mod synonyms;
