@@ -418,8 +418,8 @@ async fn publicdl_a_dropped_stream_releases_its_place() {
     crate::publiclink::set_caps(&app.store, 1, 1);
     let r = open(&app, "10.22.0.1", "GET", &uri, &[]).await;
     assert_eq!(r.status().as_u16(), 200);
-    let mut body = r.into_body();
-    let first = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await;
+    let mut body = r.into_body().into_data_stream();
+    let first = futures_util::StreamExt::next(&mut body).await;
     assert!(first.is_some_and(|f| f.is_ok()), "the first piece arrives");
     assert_busy(&open(&app, "10.22.0.2", "GET", &uri, &[]).await, "while the first is still streaming");
     drop(body);
