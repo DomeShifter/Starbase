@@ -26,6 +26,11 @@ pub mod share {
         pub fn state(&self) -> serde_json::Value {
             serde_json::Value::Null
         }
+        #[cfg_attr(not(test), allow(dead_code, reason = "the test state only"))]
+        pub fn notice_state(&self) -> serde_json::Value {
+            serde_json::Value::Null
+        }
+        pub fn notices(&mut self, _ctx: &egui::Context, _on_server: bool) {}
         pub fn ui(&mut self, _ctx: &egui::Context) {}
     }
 }
