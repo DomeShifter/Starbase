@@ -216,9 +216,9 @@ fn body(ui: &mut Ui, m: &ExactModel, copies: usize, view: &mut View) {
             ui.vertical(|ui| {
                 let (text, colour) = match &d.value {
                     Some(v) => (v.as_str(), look.text),
+                    None if d.note == Some("Not recorded in any file") => ("Not recorded in any file", look.dim),
                     None => ("Not recorded in this file", look.dim),
                 };
-                let text = if d.value.is_none() && d.note == Some("Not recorded in any file") { "Not recorded in any file" } else { text };
                 let r = ui.label(RichText::new(text).size(house::BODY).color(colour));
                 house::target(&ctx, &format!("look:cmp:xdetail:{}", d.name), r.rect);
                 if let (Some(n), true) = (d.note, d.value.is_some()) {
