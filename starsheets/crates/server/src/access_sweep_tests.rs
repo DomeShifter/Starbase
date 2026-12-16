@@ -651,7 +651,7 @@ async fn stranger_acts(w: &World, one_model: bool) {
     for who in ["bob", "anon"] {
         for act in ["name", "merge", "cover", "same", "ignore", "notface", "remove", "take", "confirm", "unconfirm"] {
             let (real, made) = (format!("/api/photos/people/{a}/{act}"), format!("/api/photos/people/{fake}/{act}"));
-            let (x, y) = (post_as(&w, who, &real, body(fa, &b)).await, post_as(&w, who, &made, body(fa, &b)).await);
+            let (x, y) = (post_as(w, who, &real, body(fa, &b)).await, post_as(w, who, &made, body(fa, &b)).await);
             seen += 1;
             assert!(same_answer(&x, &y, [&fake, &a]), "{who} {act}: real {} {} vs made-up {} {}", x.status, x.json, y.status, y.json);
             assert!(x.status != 200 || x.json["changed"].as_i64().unwrap_or(0) == 0, "{who} {act} changed ann's people: {} {}", x.status, x.json);
@@ -665,7 +665,7 @@ async fn stranger_acts(w: &World, one_model: bool) {
             "/api/photos/people/marked/assign",
             "/api/photos/people/merge",
         ] {
-            let g = post_as(&w, who, uri, json!({"faces": [fa, fb], "ids": [a, b], "into": b})).await;
+            let g = post_as(w, who, uri, json!({"faces": [fa, fb], "ids": [a, b], "into": b})).await;
             seen += 1;
             assert!(refused(&g) || g.status == 400, "{who} {uri} got {} {}", g.status, g.json);
         }
@@ -673,12 +673,12 @@ async fn stranger_acts(w: &World, one_model: bool) {
     let after = w.go("ann", "GET", "/api/photos/people").await;
     assert_eq!(before.json, after.json, "a stranger changed ann's people");
     // Positive control: ann's own merge, then a stranger's undo of it (real and made-up number: same refusal), then ann's own undo.
-    let merged = post_as(&w, "ann", "/api/photos/people/merge", json!({"ids": [a], "into": b})).await;
+    let merged = post_as(w, "ann", "/api/photos/people/merge", json!({"ids": [a], "into": b})).await;
     assert_eq!(merged.status, 200, "{}", merged.json);
     let m = merged.json["merge"].as_i64().expect("merge number");
     let (x, y) = (
-        post_as(&w, "bob", &format!("/api/photos/people/merges/{m}/undo"), json!({})).await,
-        post_as(&w, "bob", &format!("/api/photos/people/merges/{}/undo", m + 1000), json!({})).await,
+        post_as(w, "bob", &format!("/api/photos/people/merges/{m}/undo"), json!({})).await,
+        post_as(w, "bob", &format!("/api/photos/people/merges/{}/undo", m + 1000), json!({})).await,
     );
     assert!(
         refused(&x) && same_answer(&x, &y, [&(m + 1000).to_string(), &m.to_string()]),
@@ -688,7 +688,7 @@ async fn stranger_acts(w: &World, one_model: bool) {
         y.status,
         y.json
     );
-    assert_eq!(post_as(&w, "ann", &format!("/api/photos/people/merges/{m}/undo"), json!({})).await.status, 200, "ann's own undo");
+    assert_eq!(post_as(w, "ann", &format!("/api/photos/people/merges/{m}/undo"), json!({})).await.status, 200, "ann's own undo");
     eprintln!("access sweep people acts: {seen} stranger calls");
 }
 
