@@ -138,6 +138,12 @@ pub const NOTEBOOK_HINT: &str = "Only the people you add can open this notebook.
 /// The album's second note (as before step D).
 pub const ALBUM_FOLDERS: &str = "Your folders are never shown to the people you share with.";
 /// The album's link switch (card 127 step 10), in place of General access.
+/// The top line while the public link is on and saved.
+pub const PUBLIC_STATUS: &str = "Public link on: anyone with the link can view, no sign-in";
+/// The top line when the switch was turned on but not saved yet.
+pub const PUBLIC_STATUS_AFTER_SAVE: &str = "After you press Save, anyone with the link can view it, no sign-in";
+/// The top line when the switch was turned off but not saved yet (the link still works until Save).
+pub const PUBLIC_OFF_AFTER_SAVE: &str = "The public link stays on until you press Save";
 pub const ALBUM_LINK: &str = "Anyone signed in with the link can view";
 /// Under the album's link switch while it is on.
 pub const ALBUM_LINK_NOTE: &str = "Anyone you send it to signs in here first. Press Save to switch the link on.";
@@ -698,8 +704,14 @@ impl ShareDialog {
 
     /// The fixed line under the title: who can open the item. The public link wins and is a warning.
     pub fn status(&self) -> Status {
-        if self.public.as_ref().is_some_and(|p| p.now.on) {
-            return Status { kind: StatusKind::Public, text: "Public link on: anyone with the link can view, no sign-in".into(), warn: true };
+        if let Some(p) = &self.public {
+            // The words say what is true NOW: a switch not saved yet says what Save will do (card 355 S4c).
+            match (p.start.on, p.now.on) {
+                (true, true) => return Status { kind: StatusKind::Public, text: PUBLIC_STATUS.into(), warn: true },
+                (false, true) => return Status { kind: StatusKind::Public, text: PUBLIC_STATUS_AFTER_SAVE.into(), warn: true },
+                (true, false) => return Status { kind: StatusKind::Public, text: PUBLIC_OFF_AFTER_SAVE.into(), warn: true },
+                (false, false) => {}
+            }
         }
         match self.link {
             Some(_) if self.kind == Kind::Album => Status { kind: StatusKind::Group, text: ALBUM_LINK.into(), warn: false },
