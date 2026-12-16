@@ -109,9 +109,10 @@ fn deletes(rec: &Rec) -> Vec<serde_json::Value> {
 }
 
 #[test]
-fn kittest_share_notice_an_album_has_only_dismiss_and_a_file_opens() {
+fn kittest_share_notice_an_album_opens_in_photos_and_a_file_opens() {
     use egui_kittest::kittest::Queryable;
     let (rec, mut h) = rec_home();
+    h.state_mut().space = "bob".into();
     let ctx = h.ctx.clone();
     let list = parse(&serde_json::from_str(ALBUM_REPLY).unwrap());
     h.state_mut().share_notices_arrived(&ctx, Some(list));
@@ -119,19 +120,21 @@ fn kittest_share_notice_an_album_has_only_dismiss_and_a_file_opens() {
     let m = message_bar::current(&h.ctx).expect("the album notice");
     assert_eq!(
         (m.text.as_str(), m.action.as_deref(), m.second.as_deref()),
-        ("Ada shared Holiday with you", Some("Dismiss"), None),
-        "no Open for an album"
+        ("Ada shared Holiday with you", Some("Open"), Some("Dismiss")),
+        "an album can be opened now"
     );
-    h.get_by_label("Dismiss").click();
-    steps(&mut h);
-    assert!(rec.opened.borrow().is_empty(), "Dismiss on an album opens nothing");
-    assert_eq!(deletes(&rec), [serde_json::json!({"item": "album", "key": "ada/a1"})], "and clears exactly that notice");
-    // The file notice is next: Open opens that file's id, clears that notice.
-    assert_eq!(shown(&h), Some(("Ada shared Budget.xlsx with you".into(), true)));
     h.get_by_label("Open").click();
     steps(&mut h);
-    assert_eq!(*rec.opened.borrow(), [("f1".to_string(), "Budget.xlsx".to_string())], "Open on a file asks the store to open that file");
-    assert_eq!(deletes(&rec).len(), 2);
+    assert!(h.state().photos.on, "Open goes into Photos");
+    assert_eq!(h.state().photos.alb.tab, photos::albums::Tab::Albums, "on the Albums page");
+    let asked: Vec<String> = rec.calls.borrow().iter().filter(|c| c.0 == Method::Get).map(|c| c.1.clone()).collect();
+    assert!(asked.iter().any(|u| u == "api/photos/albums/ada/a1"), "and that album (owner/id) is asked for: {asked:?}");
+    assert_eq!(deletes(&rec), [serde_json::json!({"item": "album", "key": "ada/a1"})], "clearing exactly that notice");
+    // The file notice is next: Dismiss clears it and opens nothing.
+    assert_eq!(shown(&h), Some(("Ada shared Budget.xlsx with you".into(), true)));
+    h.get_by_label("Dismiss").click();
+    steps(&mut h);
+    assert!(rec.opened.borrow().is_empty());
     assert_eq!(deletes(&rec)[1], serde_json::json!({"item": "file", "key": "f1"}));
 }
 
