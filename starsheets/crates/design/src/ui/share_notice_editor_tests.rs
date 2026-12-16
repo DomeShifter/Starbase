@@ -1,12 +1,12 @@
 //! Card 355 S6b: the notice in the editors. Replies are what `GET api/share-notices` answers
 //! (`sharenotices.rs` `shown`: item, key, name, by, role, at), in the real order.
 use super::*;
-use std::cell::RefCell;
-use std::rc::Rc;
 use crate::ui::{MessageBarOut, message_bar};
 use egui::{Pos2, Rect, vec2};
 use egui_kittest::Harness;
 use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 struct Call {
     method: &'static str,
@@ -139,7 +139,14 @@ fn it_asks_once_on_load_and_only_for_a_server_document() {
 fn a_failed_or_wrong_answer_shows_nothing_and_a_good_one_shows_the_first_notice() {
     let mut h = harness();
     // The one GET answered badly, in each way a server or network can: nothing shows.
-    let bad: [Answer; 6] = [None, Some((401, br#"{"error":"sign in"}"#.to_vec())), Some((404, b"not found".to_vec())), Some((200, b"<html>".to_vec())), Some((200, br#"{"notices":"x"}"#.to_vec())), Some((200, b"{}".to_vec()))];
+    let bad: [Answer; 6] = [
+        None,
+        Some((401, br#"{"error":"sign in"}"#.to_vec())),
+        Some((404, b"not found".to_vec())),
+        Some((200, b"<html>".to_vec())),
+        Some((200, br#"{"notices":"x"}"#.to_vec())),
+        Some((200, b"{}".to_vec())),
+    ];
     for (i, b) in bad.into_iter().enumerate() {
         let mut e = EditorNotices::default();
         let ctx = h.ctx.clone();
@@ -180,7 +187,11 @@ fn a_kind_the_editor_cannot_open_shows_only_dismiss_and_is_never_opened() {
     click(&mut h, r);
     assert!(opened(&h).is_empty(), "Dismiss on an album never opens");
     let del = calls_of(&h, "DELETE");
-    assert_eq!(serde_json::from_slice::<Json>(del[1].1.as_ref().unwrap()).unwrap(), json!({"item": "album", "key": "ada/a1"}), "the album notice is cleared");
+    assert_eq!(
+        serde_json::from_slice::<Json>(del[1].1.as_ref().unwrap()).unwrap(),
+        json!({"item": "album", "key": "ada/a1"}),
+        "the album notice is cleared"
+    );
     // The notebook and folder can be opened; the unknown kind comes last, Dismiss only.
     for (want, both) in [("Bo shared Ideas with you", true), ("Bo shared Plans with you", true), ("Bo shared Thing with you", false)] {
         let m = bar(&h).unwrap_or_else(|| panic!("{want} should show"));

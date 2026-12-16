@@ -115,7 +115,11 @@ fn kittest_share_notice_an_album_has_only_dismiss_and_a_file_opens() {
     h.state_mut().share_notices_arrived(&ctx, Some(list));
     steps(&mut h);
     let m = message_bar::current(&h.ctx).expect("the album notice");
-    assert_eq!((m.text.as_str(), m.action.as_deref(), m.second.as_deref()), ("Ada shared Holiday with you", Some("Dismiss"), None), "no Open for an album");
+    assert_eq!(
+        (m.text.as_str(), m.action.as_deref(), m.second.as_deref()),
+        ("Ada shared Holiday with you", Some("Dismiss"), None),
+        "no Open for an album"
+    );
     h.get_by_label("Dismiss").click();
     steps(&mut h);
     assert!(rec.opened.borrow().is_empty(), "Dismiss on an album opens nothing");
