@@ -274,3 +274,69 @@ fn decisions_s6b_index_without_the_flag_counts_every_line_applied() {
     let v: i64 = ix.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(v, 18, "no schema step: an older build still opens it");
 }
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+fn sql(ph: &Ph, s: &str) {
+    ph.with_db(|ix| ix.conn().execute_batch(s)).unwrap();
+}
+
+fn hidden(ph: &Ph, f: i64) -> i64 {
+    ph.with_db(|ix| ix.conn().query_row("SELECT hidden FROM faces WHERE id = ?1", [f], |r| r.get(0))).unwrap()
+}
+
+/// A choice James makes now beats one taken in from the file and still waiting: the face's choice
+/// is taken in while the face isn't back (it waits); the face comes back and James marks it "not
+/// a face" before the next round. His line supersedes the waiting one at once, and after the next
+/// round his choice holds in the tables and is the file's newest line for that key.
+#[tokio::test]
+async fn decisions_s6b_a_user_change_after_import_beats_the_file() {
+    let l = moved("s6b-user-wins").await;
+    let (ph, f) = (l.ph.clone(), l.face);
+    let fk = ph.with_db(|ix| decisions_ix::face_fk(ix.conn(), f)).unwrap();
+    let k = format!("face:{fk}");
+    sql(&ph, &format!("CREATE TABLE gone AS SELECT * FROM faces WHERE id = {f}; DELETE FROM faces WHERE id = {f};"));
+    let theirs = line(&k, now_s() - 60, json!({"sid": sid_of(&ph, l.xan), "not": [], "mark": 3, "ok": false}));
+    append_to_file(&ph, std::slice::from_ref(&theirs));
+    assert_eq!(sent(ph.decisions_sync(&mut SyncState::default())).1, 1, "taken in");
+    assert_eq!(waiting(&ph), 1, "control: the face isn't back, the choice waits");
+    sql(&ph, &format!("INSERT INTO faces SELECT * FROM gone; DROP TABLE gone; UPDATE faces SET fk = NULL, hidden = 4 WHERE id = {f};"));
+    ph.with_db(|ix| decisions_ix::note_faces(ix.conn(), &[f], "ada")).unwrap();
+    assert_eq!(waiting(&ph), 0, "James's change supersedes the waiting choice");
+    sent(ph.decisions_sync(&mut SyncState::default()));
+    assert_eq!(hidden(&ph, f), 4, "James's choice holds");
+    let h = heads(&file_lines(&ph))[&k].clone();
+    assert_ne!(h.id, theirs.id);
+    assert_eq!(h.v["mark"], json!(4), "the file's newest line for the face is James's");
+}
+
+/// A choice taken in under another `fk` of the same face (a box that moved a little) and not
+/// applied yet: a writer that changed nothing writes no line over it; a real change (James marks
+/// the face) supersedes it, and the next round keeps his choice.
+#[tokio::test]
+async fn decisions_s6b_note_faces_with_a_waiting_choice_under_another_fk() {
+    let l = moved("s6b-other-fk").await;
+    let (ph, f) = (l.ph.clone(), l.face);
+    let mine = ph.with_db(|ix| decisions_ix::face_fk(ix.conn(), f)).unwrap();
+    let (model, thumb, b) = decisions_ix::parse_fk(&mine).map(|(m, t, b)| (m.to_string(), t.to_string(), b)).unwrap();
+    let other = format!("face:{}", decisions_ix::fk(&model, &thumb, [b[0] + 0.0005, b[1], b[2], b[3]]));
+    let theirs = line(&other, now_s() - 60, json!({"sid": sid_of(&ph, l.xan), "not": [], "mark": 3, "ok": false}));
+    let json = serde_json::to_string(&theirs).unwrap();
+    ph.with_db(|ix| {
+        ix.conn()
+            .execute("INSERT INTO decision_line(id, k, line, in_file, applied) VALUES(?1, ?2, ?3, 1, 0)", rusqlite::params![theirs.id, other, json])
+    })
+    .unwrap();
+    assert_eq!(ph.with_db(|ix| decisions_ix::match_fk(ix.conn(), &other["face:".len()..])).unwrap(), Some(f), "control: it means this face");
+    let n = |ph: &Ph| ph.with_db(|ix| decisions_ix::lines(ix.conn(), &format!("face:{mine}"))).unwrap().len();
+    let before = n(&ph);
+    ph.with_db(|ix| decisions_ix::note_faces(ix.conn(), &[f], "")).unwrap();
+    assert_eq!((n(&ph), waiting(&ph)), (before, 1), "nothing changed: no line, the choice still waits");
+    sql(&ph, &format!("UPDATE faces SET hidden = 4 WHERE id = {f};"));
+    ph.with_db(|ix| decisions_ix::note_faces(ix.conn(), &[f], "ada")).unwrap();
+    assert_eq!((n(&ph), waiting(&ph)), (before + 1, 0), "a real change: its line, the waiting choice superseded");
+    sent(ph.decisions_sync(&mut SyncState::default()));
+    assert_eq!(hidden(&ph, f), 4, "James's choice holds");
+}

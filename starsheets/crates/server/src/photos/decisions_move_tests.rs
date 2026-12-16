@@ -16,7 +16,7 @@ pub(super) struct Lib {
     pub(super) app: Shared,
     pub(super) ph: Ph,
     pub(super) xan: i64,
-    face: i64,
+    pub(super) face: i64,
 }
 
 pub(super) fn sql(ph: &Ph, s: &str) {
