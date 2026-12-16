@@ -62,6 +62,7 @@ mod photo_edit;
 #[cfg(test)]
 mod photo_tree_tests;
 mod photos;
+mod share_notices;
 #[cfg(test)]
 mod sharedpage_tests;
 #[cfg(test)]
@@ -206,6 +207,10 @@ enum Reply {
     Listed(Json),
     /// `api/drives` (card 303); None = no shared drives on this server.
     Drives(Option<Vec<drives::DriveInfo>>, Vec<(String, String, String)>),
+    /// `api/share-notices`; None = the GET failed.
+    ShareNotices(Option<Vec<starbase_design::ui::share_notice::Notice>>),
+    /// A notice's DELETE was answered (true = it worked).
+    ShareNoticeCleared(starbase_design::ui::share_notice::Notice, bool),
     /// A move into a drive: the drive's members (`GET api/drives/<id>`) or one item's sharing
     /// (index), or None when the server could not say.
     DriveMoveMembers(u64, Result<Json, Option<String>>),
@@ -449,6 +454,8 @@ pub struct Home {
     /// The "added you" notice on show (drive id, name), and the drives already told this visit.
     drive_notice: Option<(String, String)>,
     drive_notice_seen: std::collections::HashSet<String>,
+    /// Card 355 S6: "Ada shared Budget.xlsx with you" (share_notices.rs).
+    share_notices: starbase_design::ui::share_notice::ShareNotices,
     /// More "added you" notices waiting to be shown, one after another.
     drive_notice_queue: std::collections::VecDeque<(String, String, String)>,
     /// Move to…: the folder picker, open for these items.
@@ -2187,6 +2194,8 @@ impl Home {
                     self.drives = d;
                     self.drive_notice_arrived(ctx, n);
                 }
+                Reply::ShareNotices(l) => self.share_notices_arrived(ctx, l),
+                Reply::ShareNoticeCleared(n, ok) => self.share_notices.deleted(ctx, &n, ok),
                 Reply::DriveMoveMembers(seq, v) => self.drive_move_answer(seq, v.map(|v| (None, v))),
                 Reply::DriveMoveShare(seq, i, v) => self.drive_move_answer(seq, v.map(|v| (Some(i), v))),
                 Reply::DriveMade(Ok(id)) => {
@@ -2567,6 +2576,7 @@ impl Home {
         self.pending_move_ui(&ctx);
         self.drive_move_ui(&ctx);
         self.drive_notice_ui(&ctx);
+        self.share_notice_ui(&ctx);
         self.note_ui(&ctx);
         // Card 271: an Undo asked while the last change was still out runs now it's done.
         if self.undo.due() {

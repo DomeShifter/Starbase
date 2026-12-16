@@ -1,0 +1,59 @@
+//! Card 355 S6: the "Ada shared Budget.xlsx with you" notice in Drive, Photos and Notes. The words,
+//! the one-at-a-time rule and the buttons are the design crate's `share_notice`; this file asks the
+//! server, sends the DELETE and opens the item. Fetched with the drives list (never faster).
+
+use super::*;
+use starbase_design::ui::share_notice::{self as sn, Action, Notice};
+
+impl Home {
+    /// `GET api/share-notices`. A failed GET (no route, no answer) shows nothing and clears nothing.
+    pub(super) fn load_share_notices(&self, ctx: &egui::Context) {
+        if !self.accounts {
+            return;
+        }
+        call_any(&self.store, &self.inbox, ctx, Method::Get, sn::ROUTE.into(), None, |r| match r {
+            Ok(b) => Reply::ShareNotices(Some(sn::parse(&serde_json::from_slice::<Json>(&b).unwrap_or_default()))),
+            Err(_) => Reply::ShareNotices(None),
+        });
+    }
+
+    pub(super) fn share_notices_arrived(&mut self, ctx: &egui::Context, list: Option<Vec<Notice>>) {
+        if let Some(list) = list {
+            self.share_notices.arrived(ctx, list);
+        }
+    }
+
+    /// Every frame, after the message bar was drawn: a click on the notice sends ONE DELETE for
+    /// that item and key, and Open then opens the item.
+    pub(super) fn share_notice_ui(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.share_notices.ui(ctx) else { return };
+        self.share_notice_acted(ctx, action);
+    }
+
+    /// What a click does: ONE DELETE for that item and key; Open then opens the item.
+    pub(super) fn share_notice_acted(&mut self, ctx: &egui::Context, action: Action) {
+        let n = action.notice().clone();
+        let sent = n.clone();
+        call_any(&self.store, &self.inbox, ctx, Method::Delete, sn::ROUTE.into(), Some(sn::delete_body(&n)), move |r| {
+            Reply::ShareNoticeCleared(sent, r.is_ok())
+        });
+        if matches!(action, Action::Open(_)) {
+            self.open_share_notice_item(ctx, &n);
+        }
+    }
+
+    /// Open: a file in its app, a folder in Drive, a notebook in Notes. Other kinds only clear.
+    fn open_share_notice_item(&mut self, ctx: &egui::Context, n: &Notice) {
+        match n.item.as_str() {
+            "file" => self.activate_file(ctx, &n.key, &n.name),
+            "folder" => self.go_folder(&format!("~{}/{}", n.key, n.name)),
+            #[cfg(target_arch = "wasm32")]
+            "notebook" => super::items::open_in_new_tab("notes", &n.key),
+            _ => {}
+        }
+    }
+}
+
+#[path = "share_notices_tests.rs"]
+#[cfg(test)]
+mod tests;
