@@ -116,6 +116,8 @@ fn kittest_share_notice_an_album_opens_in_photos_and_a_file_opens() {
     use egui_kittest::kittest::Queryable;
     let (rec, mut h) = rec_home();
     h.state_mut().space = "bob".into();
+    crate::fonts::install();
+    h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
     let ctx = h.ctx.clone();
     // The app has started (`logic` runs before every frame; its first run reads Photos' setting).
     for _ in 0..3 {
