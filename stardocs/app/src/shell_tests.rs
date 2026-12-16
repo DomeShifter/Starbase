@@ -478,7 +478,10 @@ fn after_posting_a_reply_the_keyboard_is_back_on_the_page() {
     steps(&mut h, 4);
     let root = *h.state().app.session.doc.comments.keys().next().unwrap();
     // Open the reply box and type a reply, as a person does.
-    h.get(By::new().role(Role::MultilineTextInput).label_contains("Reply")).click();
+    // The card's text boxes in order: the comment, then the empty reply box (last).
+    let boxes: Vec<_> = h.query_all(By::new().role(Role::MultilineTextInput)).collect();
+    assert!(boxes.len() >= 2, "the card shows its text and a reply box: {}", boxes.len());
+    boxes[boxes.len() - 1].click();
     steps(&mut h, 3);
     type_text(&mut h, "My reply");
     h.get(By::new().role(Role::Button).label("Reply")).click();
