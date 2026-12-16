@@ -117,7 +117,7 @@ fn rows() -> Vec<Row> {
         assert!(CHECKS.contains(&c[2]), "line {n}: unknown check {}", c[2]);
         assert!(MINS.contains(&c[3]), "line {n}: unknown min_role {}", c[3]);
         assert!(c[4] == "y" || c[4] == "n", "line {n}: hidden must be y or n");
-        assert!(c[5] == "run" || c[5] == "census", "line {n}: sweep must be run or census");
+        assert!(["run", "own", "census"].contains(&c[5]), "line {n}: sweep must be run, own or census");
         for seg in c[1].split('/') {
             if seg.starts_with('{') {
                 assert!(
@@ -275,6 +275,34 @@ fn need(min: &str) -> u8 {
         "Manager" | "Owner" => 4,
         _ => 0,
     }
+}
+
+/// Card 356 S3b: every route that takes a FILE id in its path, from the table (as `(METHOD, uri)`
+/// with `{}` where the id goes), for the drive sweep. Replaces its hand-written lists.
+pub(crate) fn file_id_routes() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for r in rows().iter().filter(|r| r.check == "file" && r.pattern.contains("{file}")) {
+        let mut u = r.pattern.replace("{file}", "{}");
+        let slot = if u.contains("/versions/{x}") {
+            "v1"
+        } else if u.contains("/kanban/{x}") || u.contains("/people/face/{x}") {
+            "1"
+        } else if u.contains("/photos/thumb/") {
+            "256"
+        } else {
+            "x1"
+        };
+        u = u.replace("{x}", slot);
+        if u.ends_with("/move") || u.ends_with("/copy") {
+            u.push_str("?folder=bob");
+        } else if u.ends_with("/rename") {
+            u.push_str("?name=x.csv");
+        }
+        for m in &r.methods {
+            out.push((m.clone(), u.clone()));
+        }
+    }
+    out
 }
 
 fn enc(s: &str) -> String {
@@ -478,7 +506,12 @@ fn same_answer(a: &Got, b: &Got, ids: [&str; 2]) -> bool {
         for id in ids {
             t = t.replace(&enc(id), "ID").replace(id, "ID");
         }
-        (g.status, t, g.headers.get("content-type").map(|v| v.as_bytes().to_vec()))
+        // Card 356 S3b: every header too, not only the type. Not the date, nor the length (an id
+        // echoed back differs in length between a person number and a made-up one; the body is compared).
+        let mut heads: Vec<String> =
+            g.headers.iter().filter(|(k, _)| *k != "date" && *k != "content-length").map(|(k, v)| format!("{k}: {v:?}")).collect();
+        heads.sort();
+        (g.status, t, heads)
     };
     norm(a) == norm(b)
 }
@@ -694,4 +727,26 @@ async fn stranger_acts(w: &World, one_model: bool) {
 
 async fn post_as(w: &World, who: &str, uri: &str, body: serde_json::Value) -> Got {
     send(&w.app, &w.ip, "POST", uri, &w.ck[who], &[], body.to_string().into_bytes()).await
+}
+
+// Card 356 S3b: uploads, jobs, public-token routes and websockets (the table's `own` rows).
+#[path = "access_sweep_3b_tests.rs"]
+mod sweep_3b;
+
+/// Card 356 S3b: a row marked `own` is swept by a test of its own, named in the last column
+/// (`test:<name>`); that test must exist, so the mark can't outlive it.
+#[test]
+fn access_sweep_own_rows_name_a_real_test() {
+    let (mine, drives) = (include_str!("access_sweep_3b_tests.rs"), include_str!("drives_sweep_tests.rs"));
+    let mut n = 0;
+    for l in TABLE.lines().filter(|l| l.split('\t').nth(5) == Some("own")) {
+        let note = l.split('\t').nth(6).unwrap_or("");
+        let name = note.split("test:").nth(1).map(|t| t.split_whitespace().next().unwrap_or("")).unwrap_or("");
+        assert!(
+            !name.is_empty() && (mine.contains(&format!("async fn {name}(")) || drives.contains(&format!("async fn {name}("))),
+            "access_table.tsv: an `own` row must say `test:<name>` of a real test: {l}"
+        );
+        n += 1;
+    }
+    assert!(n >= 10, "the own rows went missing: {n}");
 }

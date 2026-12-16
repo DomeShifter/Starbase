@@ -78,10 +78,10 @@ pub fn delete_body(n: &Notice) -> Vec<u8> {
     serde_json::to_vec(&json!({ "item": n.item, "key": n.key })).unwrap_or_default()
 }
 
-/// Whether Drive can open this kind (file, folder, notebook); an album or anything unknown can
-/// only be dismissed. An editor passes its own check (see `share_notice_editor::editor_can_open`).
+/// Whether Drive can open this kind (file, folder, notebook, album: Photos' Albums page); anything
+/// unknown can only be dismissed. An editor passes its own check (see `share_notice_editor::editor_can_open`).
 pub fn drive_can_open(n: &Notice) -> bool {
-    matches!(n.item.as_str(), "file" | "folder" | "notebook")
+    matches!(n.item.as_str(), "file" | "folder" | "notebook" | "album")
 }
 
 /// The notices waiting, and the one on show.
