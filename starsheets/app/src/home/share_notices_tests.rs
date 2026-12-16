@@ -134,7 +134,11 @@ fn kittest_share_notice_an_album_opens_in_photos_and_a_file_opens() {
     assert_eq!(h.state().photos.alb.tab, photos::albums::Tab::Albums, "on the Albums page");
     let asked: Vec<String> = rec.calls.borrow().iter().filter(|c| c.0 == Method::Get).map(|c| c.1.clone()).collect();
     let ph = &h.state().photos;
-    assert!(asked.iter().any(|u| u == "api/photos/albums/ada/a1"), "DBG open={:?} and that album (owner/id) is asked for: {asked:?}", ph.open_album().map(|c| c.id));
+    assert!(
+        asked.iter().any(|u| u == "api/photos/albums/ada/a1"),
+        "DBG open={:?} and that album (owner/id) is asked for: {asked:?}",
+        ph.open_album().map(|c| c.id)
+    );
     assert_eq!(deletes(&rec), [serde_json::json!({"item": "album", "key": "ada/a1"})], "clearing exactly that notice");
     // The file notice is next: Dismiss clears it and opens nothing.
     assert_eq!(shown(&h), Some(("Ada shared Budget.xlsx with you".into(), true)));
