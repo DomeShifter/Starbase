@@ -59,7 +59,6 @@ pub enum Read {
     Lines { lines: Vec<Line>, skipped: usize },
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 /// Reads the file. A line that does not parse (a torn tail) is skipped; a first line that is not
 /// `{"format": N}` with N >= 1 is an error and nothing is changed.
 pub fn read(path: &Path) -> io::Result<Read> {
@@ -99,7 +98,6 @@ fn row_text(r: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
     std::str::from_utf8(r).ok().map(std::borrow::Cow::Borrowed)
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 /// What the file looked like (size, modified time, inode): a cheap "did someone else change it" check.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Stamp {
@@ -108,7 +106,6 @@ struct Stamp {
     ino: u64,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
     match std::fs::metadata(path) {
         Ok(m) => {
@@ -123,7 +120,6 @@ fn stamp(path: &Path) -> io::Result<Option<Stamp>> {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 /// An open file plus the ids it holds.
 pub struct Decisions {
     path: PathBuf,
@@ -134,13 +130,11 @@ pub struct Decisions {
     seen: Option<Stamp>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 pub enum Opened {
     Ready(Decisions, Vec<Line>),
     Newer(u64),
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "card 332: the NAS file is wired in S5"))]
 impl Decisions {
     pub fn open(path: &Path) -> io::Result<Opened> {
         // Stamped before reading: a change made while reading shows as a change next time.
@@ -177,6 +171,11 @@ impl Decisions {
         }
     }
 
+    /// The file had its `{"format": N}` first line when read (or got it from this writer).
+    pub fn has_header(&self) -> bool {
+        self.header
+    }
+
     pub fn has(&self, id: &str) -> bool {
         self.ids.contains(id)
     }
@@ -194,7 +193,10 @@ impl Decisions {
         if fresh.is_empty() {
             return Ok(0);
         }
-        let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&self.path)?;
+        // A file read with its header is never made again here: gone since = an error (the sync
+        // thread then runs the gated move, never a bare create).
+        let mut f = std::fs::OpenOptions::new().append(true).create(!self.header).open(&self.path)?;
+        let before = f.metadata()?.len();
         let mut buf = String::new();
         // A missing, empty or blank-only file gets its header first (else the next read refuses it).
         if !self.header {
@@ -206,6 +208,12 @@ impl Decisions {
         }
         f.write_all(buf.as_bytes())?;
         f.sync_all()?;
+        // The file must have grown by exactly what was written (else someone else wrote or the
+        // NAS lost bytes): an error, the ids stay out of the set and are sent again.
+        let after = f.metadata()?.len();
+        if after != before + buf.len() as u64 {
+            return Err(io::Error::other(format!("the file grew by {} bytes, {} written", after.saturating_sub(before), buf.len())));
+        }
         self.header = true;
         self.ids.extend(fresh.iter().map(|l| l.id.clone()));
         self.seen = stamp(&self.path)?;
