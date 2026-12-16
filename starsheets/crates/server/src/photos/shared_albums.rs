@@ -365,12 +365,13 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
                 let (list, gone) = new_members(a, &owner, role, me.username == owner, &all[at], &b)?;
                 all[at]["members"] = json!(list);
                 skipped = gone;
-                // Card 355 S7: only people who were NOT members and now are get a notice (not the
-                // owner, not me); a role change, a removal and an Undo (quiet) tell nobody.
+                // Card 355 S7: only people who were NOT members and now are get a notice (never the
+                // owner or the saver: both are always in the list already); a role change, a removal
+                // and an Undo (quiet) tell nobody.
                 if b["quiet"].as_bool() != Some(true) {
                     told = members_of(&all[at])
                         .into_iter()
-                        .filter(|(u, _)| *u != owner && *u != me.username && !before.iter().any(|(x, _)| x == u))
+                        .filter(|(u, _)| !before.iter().any(|(x, _)| x == u))
                         .collect();
                 }
             }

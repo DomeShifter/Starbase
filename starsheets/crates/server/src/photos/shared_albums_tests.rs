@@ -300,6 +300,7 @@ async fn s7_adding_a_member_writes_one_album_notice_and_nothing_else_does() {
     }
     // A role change, the link switch and a name change write none for Bob (his one entry stays one).
     let at_first = notices("bob").await.json["notices"][0]["at"].clone();
+    tokio::time::sleep(Duration::from_millis(20)).await; // a re-written notice would carry a later time
     assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"people": {"bob": "editor"}})).await.status, 200);
     assert_eq!(post(&app, &format!("{url}/settings"), "ann", json!({"link": true})).await.status, 200);
     assert_eq!(post(&app, &format!("{url}/settings"), "ann", json!({"link": false})).await.status, 200);
@@ -316,7 +317,7 @@ async fn s7_adding_a_member_writes_one_album_notice_and_nothing_else_does() {
     // A removal writes none for anyone else; once removed, the notice is gone from his GET.
     assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"people": {"cat": "remove"}})).await.status, 200);
     assert_eq!(notices("cat").await.json["notices"], json!([]), "removed: gone from Cat's GET");
-    // Re-adding Cat shows it again; an Undo (quiet) of a removal tells nobody.
+    // An Undo (quiet) tells nobody.
     assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"people": {"cat": "remove"}, "quiet": true})).await.status, 200);
     assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"people": {"dan": "viewer"}, "quiet": true})).await.status, 200);
     assert_eq!(notices("dan").await.json["notices"], json!([]), "quiet: no notice");
