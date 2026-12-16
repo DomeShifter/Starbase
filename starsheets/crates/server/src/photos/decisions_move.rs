@@ -1,0 +1,441 @@
+//! Card 332 slice S5a: the data move's export and check, and the dry run. No NAS writes here (S5b
+//! adds the backup copy, the file, the rename or `check-failed-*`; S6a calls it).
+//!
+//! - [`settle_all`] gives every decision the index holds its line when its line is missing or
+//!   says something else: names, faces, chosen pictures, Not-duplicates pairs and Keep-all groups
+//!   from before S3/S4 included. Idempotent: a second run writes nothing, lines S3/S4 wrote already
+//!   are the heads. Never a removal for a missing face; never a delete or change of a mark row.
+//!   It does write two index columns/rows the S3 writers write too: `faces.fk` where it is NULL
+//!   (a face's identity, kept once) and a `person_sid` row for a person that has none yet.
+//!   A chosen picture whose face is gone, or there but not that person's now (an Undo can give
+//!   it back; face ids are reused after "Delete all face data"), waits: no line, skipped and named.
+//! - [`export`] is the file text: the header, then EVERY line in the index (not only new ones).
+//! - [`check`] reads that text back and compares, per kind and account: what the tables hold with
+//!   what the heads say (round trip, item by item), the counts, and a digest of the heads in the
+//!   text against the heads in the index. Anything it can't key is skipped and named, never guessed.
+//! - [`dry_run`] does all of that on an in-memory copy of an index file opened read-only.
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::decisions::{FORMAT, Line, Read, heads, parse};
+use super::decisions_ix as dx;
+use super::faces::Kept;
+
+/// What a move (or a dry run) found. `counts`: "kind account" → (items in the tables, items in
+/// the heads); faces and merges have no account.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub written: usize,
+    pub counts: BTreeMap<String, (usize, usize)>,
+    pub skipped: Vec<String>,
+    pub problems: Vec<String>,
+}
+
+impl Report {
+    pub fn ok(&self) -> bool {
+        self.problems.is_empty()
+    }
+
+    pub fn text(&self) -> String {
+        let mut t = format!("lines written: {}\n", self.written);
+        for (k, (a, b)) in &self.counts {
+            t.push_str(&format!("{k}: tables {a}, lines {b}\n"));
+        }
+        for s in &self.skipped {
+            t.push_str(&format!("skipped: {s}\n"));
+        }
+        for p in &self.problems {
+            t.push_str(&format!("CHECK FAILED: {p}\n"));
+        }
+        t.push_str(if self.ok() { "result: OK (round trip, counts and digest agree)\n" } else { "result: CHECK FAILED (nothing would be moved)\n" });
+        t
+    }
+}
+
+fn q<T>(c: &Connection, sql: &str, f: impl FnMut(&rusqlite::Row) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
+    c.prepare(sql)?.query_map([], f)?.collect()
+}
+
+fn three(r: &rusqlite::Row) -> rusqlite::Result<(String, String, String)> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+}
+
+fn two(r: &rusqlite::Row) -> rusqlite::Result<(String, String)> {
+    Ok((r.get(0)?, r.get(1)?))
+}
+
+/// Account names never hold ':' (auth.rs checks new ones); a row of one that does can't be keyed
+/// safely (`<kind>:<account>:...`), so it is skipped and named and stays in the index.
+fn odd(user: &str) -> bool {
+    user.contains(':')
+}
+
+/// A cover setting `cover:<person>:<account>` = face id, when it parses.
+fn cover_of(k: &str, v: &str) -> Option<(i64, String, i64)> {
+    let (p, u) = k.strip_prefix("cover:")?.split_once(':')?;
+    Some((p.parse().ok()?, u.to_string(), v.parse().ok()?))
+}
+
+/// A merge record: (id, person kept, undone, what it changed if it reads).
+type Merge = (i64, i64, bool, Option<Kept>);
+
+fn merge_records(c: &Connection) -> rusqlite::Result<Vec<Merge>> {
+    q(c, "SELECT id, person, undone, kept FROM merges ORDER BY id", |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, serde_json::from_str::<Kept>(&r.get::<_, String>(3)?).ok()))
+    })
+}
+
+/// Face `f`'s person now: `None` = the face is not there, `Some(None)` = there, with nobody.
+fn face_person(c: &Connection, f: i64) -> rusqlite::Result<Option<Option<i64>>> {
+    c.query_row("SELECT person FROM faces WHERE id = ?1", [f], |r| r.get::<_, Option<i64>>(0)).optional()
+}
+
+/// Merge `mid` had lines and a `reset:faces` line cleared them all ("Delete all face data…
+/// Everyone" keeps the `merges` rows but clears their lines).
+fn merge_cleared(c: &Connection, mid: &str) -> rusqlite::Result<bool> {
+    let k = format!("merge:{mid}");
+    let mut all = dx::lines(c, &k)?;
+    if all.is_empty() {
+        return Ok(false);
+    }
+    all.extend(dx::lines(c, "reset:faces")?);
+    Ok(!heads(&all).contains_key(&k))
+}
+
+/// Lines for every decision in the tables whose line is missing or differs (the derivers S3/S4
+/// writers use). Run inside one transaction. Returns the items skipped (named).
+pub fn settle_all(c: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut skipped = BTreeSet::new();
+    let has_ok: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'face_confirmed'", [], |r| r.get(0))?;
+    let ok = if has_ok > 0 { " OR id IN (SELECT face FROM face_confirmed)" } else { "" };
+    let faces: Vec<i64> = q(
+        c,
+        &format!(
+            "SELECT id FROM faces WHERE fk IS NOT NULL OR (person IS NOT NULL AND COALESCE(auto, 0) = 0)
+             OR COALESCE(hidden, 0) != 0 OR id IN (SELECT face FROM face_not){ok} ORDER BY id"
+        ),
+        |r| r.get(0),
+    )?;
+    dx::note_faces(c, &faces, "")?;
+    for p in q(c, "SELECT person FROM person_names UNION SELECT person FROM person_sid ORDER BY 1", |r| r.get::<_, i64>(0))? {
+        dx::note_names(c, p, "")?;
+    }
+    for u in q(c, "SELECT DISTINCT user FROM person_names ORDER BY user", |r| r.get::<_, String>(0))? {
+        if odd(&u) {
+            skipped.insert(format!("names of account {u:?}: an account name with ':' can't be a line key"));
+        }
+    }
+    for (k, v) in q(c, "SELECT k, v FROM settings WHERE k LIKE 'cover:%' ORDER BY k", two)? {
+        let Some((p, u, f)) = cover_of(&k, &v).filter(|x| !odd(&x.1)) else {
+            skipped.insert(format!("chosen picture {k}: the setting can't be keyed"));
+            continue;
+        };
+        match face_person(c, f)? {
+            Some(q) if q == Some(p) => {
+                dx::note_cover(c, p, &u, Some(f), &u)?;
+            }
+            Some(_) => {
+                // Someone else's face now: the People page shows the choice again once the face is
+                // back with this person (an Undo), so it waits; never a null line.
+                skipped.insert(format!("chosen picture {k}: its face is not this person's now (waits; never a removal)"));
+            }
+            None => {
+                skipped.insert(format!("chosen picture {k}: its face is not there now (waits; never a removal)"));
+            }
+        }
+    }
+    let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for (u, a, b) in q(c, "SELECT user, a, b FROM lookalike_dismissed ORDER BY user, a, b", three)? {
+        if odd(&u) {
+            skipped.insert(format!("marks of account {u:?}: an account name with ':' can't be a line key"));
+        } else if a.starts_with("x:") || a.starts_with("r:") {
+            groups.entry((u, a)).or_default().push(b);
+        } else {
+            dx::note_value(c, &format!("apart:{u}:{a}:{b}"), Value::Bool(true), &u)?;
+        }
+    }
+    for ((u, a), ids) in groups {
+        dx::note_value(c, &format!("keepall:{u}:{a}"), Value::from(ids), &u)?;
+    }
+    for (id, _, _, k) in merge_records(c)? {
+        if k.as_ref().is_none_or(|k| k.mid.is_empty()) {
+            skipped.insert(format!("merge #{id}: made before card 332 (no line id); it stays in the index and Undo still works"));
+        } else if let Some(k) = k
+            && merge_cleared(c, &k.mid)?
+        {
+            skipped.insert(format!("merge #{id}: its line was cleared by \"Delete all face data… Everyone\"; the record stays in the index"));
+        }
+    }
+    Ok(skipped.into_iter().collect())
+}
+
+/// The file text: the header, then every line in the index with a rowid above `since` (the move
+/// uses 0: all of them, S3/S4-era lines included).
+pub fn export(c: &Connection, since: i64) -> rusqlite::Result<Vec<u8>> {
+    let mut out = format!("{{\"format\":{FORMAT}}}").into_bytes();
+    let mut st = c.prepare("SELECT line FROM decision_line WHERE rowid > ?1 ORDER BY rowid")?;
+    for l in st.query_map([since], |r| r.get::<_, String>(0))? {
+        out.push(b'\n');
+        out.extend(l?.as_bytes());
+    }
+    Ok(out)
+}
+
+type Item = (String, String, String);
+
+fn item(kind: &str, account: &str, what: String) -> Item {
+    (kind.to_string(), account.to_string(), what)
+}
+
+fn stored_fk(c: &Connection, id: i64) -> rusqlite::Result<String> {
+    Ok(c.query_row("SELECT fk FROM faces WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten().unwrap_or_else(|| "?".into()))
+}
+
+fn sid_of(c: &Connection, p: i64) -> rusqlite::Result<String> {
+    Ok(c.query_row("SELECT sid FROM person_sid WHERE person = ?1", [p], |r| r.get(0)).optional()?.unwrap_or_else(|| "?".into()))
+}
+
+/// Every decision as the tables hold it, one item each (a Keep-all group: one per file id).
+fn table_items(c: &Connection) -> rusqlite::Result<BTreeSet<Item>> {
+    let mut out = BTreeSet::new();
+    for id in q(c, "SELECT id FROM faces ORDER BY id", |r| r.get::<_, i64>(0))? {
+        if let Some(v) = dx::face_now(c, id)?.filter(|v| !v.is_null()) {
+            out.insert(item("face", "", format!("{}={v}", stored_fk(c, id)?)));
+        }
+    }
+    for (p, u, n) in
+        q(c, "SELECT person, user, name FROM person_names", |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+    {
+        if !odd(&u) {
+            out.insert(item("name", &u, format!("{}={}", sid_of(c, p)?, Value::String(n))));
+        }
+    }
+    for (k, v) in q(c, "SELECT k, v FROM settings WHERE k LIKE 'cover:%'", two)? {
+        if let Some((p, u, f)) = cover_of(&k, &v).filter(|x| !odd(&x.1))
+            && face_person(c, f)? == Some(Some(p))
+        {
+            out.insert(item("cover", &u, format!("{}={}", sid_of(c, p)?, stored_fk(c, f)?)));
+        }
+    }
+    for (u, a, b) in q(c, "SELECT user, a, b FROM lookalike_dismissed", three)? {
+        if odd(&u) {
+            continue;
+        }
+        if a.starts_with("x:") || a.starts_with("r:") {
+            out.insert(item("keepall", &u, format!("{a}|{b}")));
+        } else {
+            out.insert(item("apart", &u, format!("{a}:{b}")));
+        }
+    }
+    for (_, p, undone, k) in merge_records(c)? {
+        let Some(k) = k.filter(|k| !k.mid.is_empty()) else { continue };
+        if merge_cleared(c, &k.mid)? {
+            continue;
+        }
+        out.insert(item("merge", "", if undone { format!("{}=undone", k.mid) } else { format!("{}={}/{}", k.mid, sid_of(c, p)?, k.faces.len()) }));
+    }
+    Ok(out)
+}
+
+/// The same items as the heads say them (applied against the faces in `c`). A face line whose face
+/// isn't found is waiting, not counted (a face missing for now is never a removal).
+fn line_items(c: &Connection, h: &HashMap<String, Line>) -> rusqlite::Result<BTreeSet<Item>> {
+    let mut out = BTreeSet::new();
+    let mut faces: HashMap<i64, &Line> = HashMap::new();
+    // Chosen pictures that wait (the setting's face is gone or someone else's now): left out here
+    // as in the tables, so a line written while the choice held stays and is not counted.
+    let mut waiting = std::collections::HashSet::new();
+    for (k, v) in q(c, "SELECT k, v FROM settings WHERE k LIKE 'cover:%'", two)? {
+        if let Some((p, u, f)) = cover_of(&k, &v)
+            && face_person(c, f)? != Some(Some(p))
+        {
+            waiting.insert(format!("cover:{u}:{}", sid_of(c, p)?));
+        }
+    }
+    for (k, l) in h {
+        if waiting.contains(k) {
+            continue;
+        }
+        let Some((kind, rest)) = k.split_once(':') else { continue };
+        match kind {
+            "face" => {
+                if let Some(id) = dx::match_fk(c, rest)?
+                    && faces.get(&id).is_none_or(|b| (l.at, &l.id) > (b.at, &b.id))
+                {
+                    faces.insert(id, l);
+                }
+            }
+            "name" if !l.v.is_null() => {
+                let Some((u, s)) = rest.rsplit_once(':') else { continue };
+                if !odd(u) {
+                    out.insert(item(kind, u, format!("{s}={}", l.v)));
+                }
+            }
+            "cover" if !l.v.is_null() => {
+                let Some((u, s)) = rest.rsplit_once(':') else { continue };
+                if odd(u) {
+                    continue;
+                }
+                let Some(fk) = l.v.as_str() else {
+                    out.insert(item(kind, u, format!("{s}={}", l.v)));
+                    continue;
+                };
+                // A chosen face not there now waits (as face lines do); one that is someone
+                // else's now is no chosen picture (as the People page shows it).
+                let Some(id) = dx::match_fk(c, fk)? else { continue };
+                if face_person(c, id)?.flatten().map(|p| sid_of(c, p)).transpose()?.as_deref() == Some(s) {
+                    out.insert(item(kind, u, format!("{s}={}", stored_fk(c, id)?)));
+                }
+            }
+            "apart" if !l.v.is_null() => {
+                let Some((u, ab)) = rest.split_once(':') else { continue };
+                out.insert(item("apart", u, if l.v == Value::Bool(true) { ab.to_string() } else { format!("{ab}={}", l.v) }));
+            }
+            "keepall" if !l.v.is_null() => {
+                let Some((u, mark)) = rest.split_once(':') else { continue };
+                match l.v.as_array() {
+                    Some(ids) => out.extend(ids.iter().map(|i| item("keepall", u, format!("{mark}|{}", i.as_str().unwrap_or("?"))))),
+                    None => {
+                        out.insert(item("keepall", u, format!("{mark}={}", l.v)));
+                    }
+                }
+            }
+            "merge" if !l.v.is_null() => {
+                let n = l.v.get("faces").and_then(Value::as_array).map_or(0, Vec::len);
+                let what = if l.v.get("undone") == Some(&Value::Bool(true)) {
+                    format!("{rest}=undone")
+                } else {
+                    format!("{rest}={}/{n}", l.v.get("into").and_then(Value::as_str).unwrap_or("?"))
+                };
+                out.insert(item("merge", "", what));
+            }
+            _ => {}
+        }
+    }
+    for (id, l) in faces {
+        if !l.v.is_null() {
+            out.insert(item("face", "", format!("{}={}", stored_fk(c, id)?, l.v)));
+        }
+    }
+    Ok(out)
+}
+
+fn digest(h: &HashMap<String, Line>) -> String {
+    let mut v: Vec<(&String, String)> = h.iter().map(|(k, l)| (k, l.v.to_string())).collect();
+    v.sort();
+    let mut d = Sha256::new();
+    for (k, val) in v {
+        d.update(k.as_bytes());
+        d.update([0u8]);
+        d.update(val.as_bytes());
+        d.update([0u8]);
+    }
+    hex::encode(d.finalize())
+}
+
+fn counts(items: &BTreeSet<Item>) -> BTreeMap<String, usize> {
+    let mut m = BTreeMap::new();
+    for (k, a, _) in items {
+        *m.entry(format!("{k} {a}").trim_end().to_string()).or_default() += 1;
+    }
+    m
+}
+
+/// Reads `file` back and checks it against the tables of `c` (nothing written).
+pub fn check(c: &Connection, file: &[u8], skipped: Vec<String>) -> rusqlite::Result<Report> {
+    let mut rep = Report { skipped, ..Report::default() };
+    let lines = match parse(file) {
+        Ok(Read::Lines { lines, skipped: 0 }) => lines,
+        Ok(Read::Lines { skipped, .. }) => {
+            rep.problems.push(format!("{skipped} lines of the file text don't read back"));
+            return Ok(rep);
+        }
+        Ok(Read::Newer(f)) => {
+            rep.problems.push(format!("the file text reads as format {f}"));
+            return Ok(rep);
+        }
+        Ok(Read::Missing) | Err(_) => {
+            rep.problems.push("the file text has no header".into());
+            return Ok(rep);
+        }
+    };
+    let from_file = heads(&lines);
+    let in_ix: Vec<Line> =
+        q(c, "SELECT line FROM decision_line", |r| r.get::<_, String>(0))?.iter().filter_map(|s| serde_json::from_str(s).ok()).collect();
+    if digest(&from_file) != digest(&heads(&in_ix)) {
+        rep.problems.push("digest: the heads in the file text differ from the heads in the index".into());
+    }
+    let (want, got) = (table_items(c)?, line_items(c, &from_file)?);
+    let (cw, cg) = (counts(&want), counts(&got));
+    for k in cw.keys().chain(cg.keys()) {
+        let n = (cw.get(k).copied().unwrap_or(0), cg.get(k).copied().unwrap_or(0));
+        if n.0 != n.1 && !rep.counts.contains_key(k) {
+            rep.problems.push(format!("count {k}: tables {}, lines {}", n.0, n.1));
+        }
+        rep.counts.insert(k.clone(), n);
+    }
+    let differ: Vec<&Item> = want.symmetric_difference(&got).collect();
+    if !differ.is_empty() {
+        let first: Vec<String> = differ.iter().take(5).map(|(k, a, _)| format!("{k} {a}").trim_end().to_string()).collect();
+        rep.problems.push(format!("round trip: {} items differ ({})", differ.len(), first.join(", ")));
+    }
+    Ok(rep)
+}
+
+/// The move's export and check on `c`: [`settle_all`] in one transaction, then [`export`] of every
+/// line and [`check`].
+pub fn run(c: &Connection) -> rusqlite::Result<Report> {
+    let before: i64 = c.query_row("SELECT COALESCE(MAX(rowid), 0) FROM decision_line", [], |r| r.get(0))?;
+    let tx = c.unchecked_transaction()?;
+    let skipped = settle_all(&tx)?;
+    tx.commit()?;
+    let written: i64 = c.query_row("SELECT COUNT(*) FROM decision_line WHERE rowid > ?1", [before], |r| r.get(0))?;
+    let file = export(c, 0)?;
+    let mut rep = check(c, &file, skipped)?;
+    rep.written = usize::try_from(written).unwrap_or(0);
+    Ok(rep)
+}
+
+/// The index file at `path` copied into memory (opened read-only and immutable: nothing on disk
+/// is written, no `-wal`/`-shm` made). Use a checkpointed copy, such as a nightly index copy.
+fn copy_to_memory(path: &Path) -> rusqlite::Result<Connection> {
+    let c = Connection::open_in_memory_with_flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_URI)?;
+    let p = path.to_string_lossy().replace('%', "%25").replace('?', "%3f").replace('#', "%23");
+    c.execute("ATTACH DATABASE ?1 AS src", [format!("file:{p}?mode=ro&immutable=1")])?;
+    let made = q(
+        &c,
+        "SELECT type, name, sql FROM src.sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+         ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 2 ELSE 3 END",
+        three,
+    )?;
+    // Tables first, filled, then indexes and anything else (no trigger fires on the copy).
+    for (ty, name, sql) in made {
+        c.execute_batch(&sql)?;
+        if ty == "table" {
+            let n = name.replace('"', "\"\"");
+            c.execute_batch(&format!("INSERT INTO main.\"{n}\" SELECT * FROM src.\"{n}\";"))?;
+        }
+    }
+    c.execute_batch("DETACH DATABASE src;")?;
+    Ok(c)
+}
+
+/// `starsheets-server photos-decisions --dry-run --index PATH`: the move's export and check on an
+/// in-memory copy of the index at `path`; writes nothing.
+pub fn dry_run(path: &Path) -> Result<Report, String> {
+    // The copy is opened immutable, which ignores a `-wal`: a non-empty one means a stale view.
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    match std::fs::metadata(&wal) {
+        Ok(m) if m.len() == 0 => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => return Err(format!("{} has a non-empty -wal beside it: use a checkpointed copy (such as a nightly index copy)", path.display())),
+        Err(e) => return Err(format!("can't tell whether {} has a -wal beside it: {e}", path.display())),
+    }
+    let c = copy_to_memory(path).map_err(|e| format!("can't read the index copy {}: {e}", path.display()))?;
+    run(&c).map_err(|e| format!("dry run stopped: {e}"))
+}

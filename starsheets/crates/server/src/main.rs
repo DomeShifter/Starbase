@@ -3975,11 +3975,38 @@ fn healthcheck() -> ! {
     std::process::exit(if ok { 0 } else { 1 })
 }
 
+/// `starsheets-server photos-decisions --dry-run --index PATH` (card 332): the decision move's
+/// export and check on an in-memory copy of a photo index file; prints the counts, skipped items
+/// and the result, writes nothing. Exit 0 = the check passed, 1 = it failed or couldn't run.
+fn photos_decisions() -> ! {
+    let a: Vec<String> = std::env::args().skip(2).collect();
+    let path = a.iter().position(|x| x == "--index").and_then(|i| a.get(i + 1));
+    let Some(path) = path.filter(|_| a.iter().any(|x| x == "--dry-run")) else {
+        eprintln!(
+            "usage: starsheets-server photos-decisions --dry-run --index PATH  (PATH: a checkpointed COPY of the photo index; nothing is written)"
+        );
+        std::process::exit(2)
+    };
+    match photos::decisions_move::dry_run(std::path::Path::new(path)) {
+        Ok(r) => {
+            print!("{}", r.text());
+            std::process::exit(if r.ok() { 0 } else { 1 })
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+    }
+}
+
 fn main() {
     // A child that reads one picture for the photo index (photos/decode.rs), before anything
     // else starts: no async runtime, no threads, its own limits.
     if std::env::args().nth(1).as_deref() == Some("photo-worker") {
         photos::decode::child_main();
+    }
+    if std::env::args().nth(1).as_deref() == Some("photos-decisions") {
+        photos_decisions();
     }
     serve();
 }
