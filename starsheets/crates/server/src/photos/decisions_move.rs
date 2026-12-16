@@ -7,8 +7,8 @@
 //!   are the heads. Never a removal for a missing face; never a delete or change of a mark row.
 //!   It does write two index columns/rows the S3 writers write too: `faces.fk` where it is NULL
 //!   (a face's identity, kept once) and a `person_sid` row for a person that has none yet.
-//!   A chosen picture whose face is there but not that person's (face ids are reused after
-//!   "Delete all face data") is "no chosen picture" (`null`); one whose face is gone waits.
+//!   A chosen picture whose face is gone, or there but not that person's now (an Undo can give
+//!   it back; face ids are reused after "Delete all face data"), waits: no line, skipped and named.
 //! - [`export`] is the file text: the header, then EVERY line in the index (not only new ones).
 //! - [`check`] reads that text back and compares, per kind and account: what the tables hold with
 //!   what the heads say (round trip, item by item), the counts, and a digest of the heads in the
@@ -139,7 +139,9 @@ pub fn settle_all(c: &Connection) -> rusqlite::Result<Vec<String>> {
                 dx::note_cover(c, p, &u, Some(f), &u)?;
             }
             Some(_) => {
-                dx::note_cover(c, p, &u, None, &u)?; // the face is someone else's now: no chosen picture
+                // Someone else's face now: the People page shows the choice again once the face is
+                // back with this person (an Undo), so it waits; never a null line.
+                skipped.insert(format!("chosen picture {k}: its face is not this person's now (waits; never a removal)"));
             }
             None => {
                 skipped.insert(format!("chosen picture {k}: its face is not there now (waits; never a removal)"));

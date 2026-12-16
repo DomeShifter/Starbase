@@ -272,7 +272,8 @@ async fn decisions_s5a_chosen_picture_gone_waits_and_someone_elses_is_none() {
     sql(&l.ph, &format!("UPDATE settings SET v = '{other}' WHERE k = 'cover:{}:ada'", l.xan));
     let r = move_now(&l.ph);
     assert!(r.ok(), "{}", r.text());
-    assert_eq!(hd(&l.ph)[&key].v, Value::Null, "someone else's face is no chosen picture");
+    assert_eq!(hd(&l.ph)[&key].v, json!(fk), "someone else's face now: the line is unchanged (an Undo can give it back)");
+    assert!(r.skipped.iter().any(|s| s.contains("chosen picture") && s.contains("not this person's")), "{:?}", r.skipped);
     sql(&l.ph, &format!("UPDATE settings SET v = '{}' WHERE k = 'cover:{}:ada'", l.face, l.xan));
     assert!(move_now(&l.ph).ok());
     assert_eq!(hd(&l.ph)[&key].v, json!(fk));
