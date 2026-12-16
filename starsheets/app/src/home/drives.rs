@@ -136,7 +136,7 @@ impl Home {
     fn drive_notice_next(&mut self, ctx: &egui::Context) {
         // Never pushes another message out unseen (the share notice, an Undo): waits its turn,
         // `drive_notice_ui` tries again every frame.
-        if self.drive_notice.is_some() || starbase_design::ui::message_bar::current(ctx).is_some() {
+        if self.drive_notice.is_some() || starbase_design::ui::message_bar::current(ctx).is_some_and(|m| m.owner != NOTICE_OWNER) {
             return;
         }
         let Some((id, name, by)) = self.drive_notice_queue.pop_front() else { return };

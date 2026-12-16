@@ -40,3 +40,145 @@ fn open_goes_to_the_folder_and_dismiss_stays_where_it_is() {
     h.share_notice_acted(&ctx, Action::Open(n[0].clone()));
     assert_eq!(h.view, Some(View::Shared(Some("~d2/Plans".into()))), "Open goes into the shared folder");
 }
+
+// ---- Card 355 S6b follow-ups (#1104 review): Dismiss-only kinds, the two notices never push each
+// other out, and Open on a file. Replies are the server's own (sharenotices.rs `shown`, api/drives).
+
+/// A store that records what the home asked of it: calls (method, url, body) and opened files.
+#[derive(Default)]
+struct Rec {
+    calls: std::cell::RefCell<Vec<(Method, String, Option<Vec<u8>>)>>,
+    opened: std::cell::RefCell<Vec<(String, String)>>,
+}
+
+impl crate::store::Store for Rec {
+    fn call(&self, _: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: crate::store::Done) {
+        self.calls.borrow_mut().push((method, url.to_string(), body));
+        done(Ok((200, b"{}".to_vec())));
+    }
+    fn open(&self, id: &str, name: &str) -> Result<(), String> {
+        self.opened.borrow_mut().push((id.to_string(), name.to_string()));
+        Ok(())
+    }
+    fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn pick_files(&self, _: crate::store::GotFile) {}
+    fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+    fn setting(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn set_setting(&self, _: &str, _: &str) {}
+}
+
+const DRIVE_REPLY: &str = r#"{"drives":[{"id":"d3608b3f","members":3,"name":"Family","role":"viewer"}],"notices":[{"kind":"added","drive":"d3608b3f","name":"Family","by":"ann","at":1765400000000}]}"#;
+const ALBUM_REPLY: &str = r#"{"notices":[{"item":"album","key":"ada/a1","name":"Holiday","by":"Ada","role":"view","at":1796954622450},{"item":"file","key":"f1","name":"Budget.xlsx","by":"Ada","role":"edit","at":1796954622401}]}"#;
+
+fn rec_home() -> (Rc<Rec>, egui_kittest::Harness<'static, Home>) {
+    let rec = Rc::new(Rec::default());
+    let mut home = Home::with_store(crate::store::Backend(rec.clone()));
+    home.accounts = true;
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+        |ui, home: &mut Home| {
+            home.ui(ui);
+        },
+        home,
+    );
+    for _ in 0..4 {
+        h.step();
+    }
+    (rec, h)
+}
+
+fn steps(h: &mut egui_kittest::Harness<'static, Home>) {
+    for _ in 0..10 {
+        h.step();
+    }
+}
+
+fn shown(h: &egui_kittest::Harness<'static, Home>) -> Option<(String, bool)> {
+    message_bar::current(&h.ctx).map(|m| (m.text, m.second.is_some()))
+}
+
+fn deletes(rec: &Rec) -> Vec<serde_json::Value> {
+    rec.calls.borrow().iter().filter(|c| c.0 == Method::Delete).filter_map(|c| serde_json::from_slice(c.2.as_ref()?).ok()).collect()
+}
+
+#[test]
+fn kittest_share_notice_an_album_has_only_dismiss_and_a_file_opens() {
+    use egui_kittest::kittest::Queryable;
+    let (rec, mut h) = rec_home();
+    let ctx = h.ctx.clone();
+    let list = parse(&serde_json::from_str(ALBUM_REPLY).unwrap());
+    h.state_mut().share_notices_arrived(&ctx, Some(list));
+    steps(&mut h);
+    let m = message_bar::current(&h.ctx).expect("the album notice");
+    assert_eq!((m.text.as_str(), m.action.as_deref(), m.second.as_deref()), ("Ada shared Holiday with you", Some("Dismiss"), None), "no Open for an album");
+    h.get_by_label("Dismiss").click();
+    steps(&mut h);
+    assert!(rec.opened.borrow().is_empty(), "Dismiss on an album opens nothing");
+    assert_eq!(deletes(&rec), [serde_json::json!({"item": "album", "key": "ada/a1"})], "and clears exactly that notice");
+    // The file notice is next: Open opens that file's id, clears that notice.
+    assert_eq!(shown(&h), Some(("Ada shared Budget.xlsx with you".into(), true)));
+    h.get_by_label("Open").click();
+    steps(&mut h);
+    assert_eq!(*rec.opened.borrow(), [("f1".to_string(), "Budget.xlsx".to_string())], "Open on a file asks the store to open that file");
+    assert_eq!(deletes(&rec).len(), 2);
+    assert_eq!(deletes(&rec)[1], serde_json::json!({"item": "file", "key": "f1"}));
+}
+
+#[test]
+fn kittest_share_notice_an_unknown_kind_is_never_opened() {
+    let (rec, mut h) = rec_home();
+    let ctx = h.ctx.clone();
+    let n = parse(&serde_json::from_str(r#"{"notices":[{"item":"future","key":"x1","name":"Thing","by":"Bo"}]}"#).unwrap());
+    assert!(!starbase_design::ui::share_notice::drive_can_open(&n[0]), "no Open is offered for it");
+    h.state_mut().share_notice_acted(&ctx, Action::Open(n[0].clone()));
+    assert!(rec.opened.borrow().is_empty() && h.state().view.is_none(), "even a forced Open opens nothing");
+}
+
+#[test]
+fn kittest_share_notice_and_the_added_you_notice_wait_for_each_other_in_both_orders() {
+    use egui_kittest::kittest::Queryable;
+    // Share notice on show first: the drive notice waits, then shows after Dismiss.
+    let (_rec, mut h) = rec_home();
+    let ctx = h.ctx.clone();
+    let list = parse(&serde_json::from_str(REPLY).unwrap());
+    h.state_mut().share_notices_arrived(&ctx, Some(list));
+    h.state_mut().drive_notice_arrived(&ctx, drives::parse_notices(&serde_json::from_str(DRIVE_REPLY).unwrap()));
+    steps(&mut h);
+    assert_eq!(shown(&h).map(|s| s.0), Some("Bo shared Plans with you".into()), "the share notice was not pushed out");
+    assert!(h.state().drive_notice.is_none() && h.state().drive_notice_queue.len() == 1, "the drive notice waits");
+    h.get_by_label("Dismiss").click();
+    steps(&mut h);
+    let texts: Vec<_> = {
+        let mut seen = vec![shown(&h).unwrap().0];
+        for _ in 0..4 {
+            if shown(&h).is_none() {
+                break;
+            }
+            h.get_by_label("Dismiss").click();
+            steps(&mut h);
+            if let Some(s) = shown(&h) {
+                seen.push(s.0);
+            }
+        }
+        seen
+    };
+    assert!(texts.iter().any(|t| t.ends_with("added you to the shared drive Family")), "both were shown, one after the other: {texts:?}");
+    assert!(shown(&h).is_none(), "nothing left");
+    // Drive notice on show first: the share notice waits.
+    let (_rec, mut h) = rec_home();
+    let ctx = h.ctx.clone();
+    h.state_mut().drive_notice_arrived(&ctx, drives::parse_notices(&serde_json::from_str(DRIVE_REPLY).unwrap()));
+    steps(&mut h);
+    let list = parse(&serde_json::from_str(REPLY).unwrap());
+    h.state_mut().share_notices_arrived(&ctx, Some(list));
+    steps(&mut h);
+    assert!(shown(&h).unwrap().0.ends_with("added you to the shared drive Family"), "the drive notice was not pushed out");
+    h.get_by_label("Dismiss").click();
+    steps(&mut h);
+    assert_eq!(shown(&h).map(|s| s.0), Some("Bo shared Plans with you".into()), "the share notice's turn came without a new fetch");
+}
