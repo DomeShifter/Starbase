@@ -560,9 +560,15 @@ impl super::Photos {
         let r = self.move_steps();
         match &r {
             Moved::Already => {}
-            Moved::Done(rep) => eprintln!("Photos: decisions moved to {FILE}: {} lines, {} written now", rep.counts.values().map(|n| n.1).sum::<usize>(), rep.written),
+            Moved::Done(rep) => {
+                eprintln!("Photos: decisions moved to {FILE}: {} lines, {} written now", rep.counts.values().map(|n| n.1).sum::<usize>(), rep.written)
+            }
             Moved::CheckFailed(rep, p) => {
-                eprintln!("Photos: decisions not moved, the check failed ({}); kept as {}; Photos stays on the index", rep.problems.join("; "), p.display())
+                eprintln!(
+                    "Photos: decisions not moved, the check failed ({}); kept as {}; Photos stays on the index",
+                    rep.problems.join("; "),
+                    p.display()
+                )
             }
             Moved::Refused(why) => eprintln!("Photos: decisions not moved: {why}; tried again at the next start"),
         }

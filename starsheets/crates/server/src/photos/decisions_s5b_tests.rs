@@ -23,9 +23,7 @@ fn marks(ph: &Ph) -> Vec<String> {
         ] {
             let mut st = c.prepare(&format!("{s} ORDER BY 1, 2")).unwrap();
             let n = st.column_count();
-            let rows = st
-                .query_map([], |r| (0..n).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<rusqlite::Result<Vec<_>>>())
-                .unwrap();
+            let rows = st.query_map([], |r| (0..n).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<rusqlite::Result<Vec<_>>>()).unwrap();
             for row in rows {
                 out.push(format!("{s}: {:?}", row.unwrap()));
             }
@@ -175,8 +173,11 @@ async fn decisions_s5b_crash_at_every_step_is_retried_cleanly() {
     let text = std::fs::read(dir.join(FILE)).unwrap();
     let head: serde_json::Value = serde_json::from_slice(text.split(|b| *b == b'\n').next().unwrap()).unwrap();
     assert_eq!(head["file"].as_str(), setting(&l.ph, "decisions_moved").as_deref(), "the setting names this file");
-    let in_file: BTreeSet<String> =
-        text.split(|b| *b == b'\n').skip(1).map(|r| serde_json::from_slice::<serde_json::Value>(r).unwrap()["id"].as_str().unwrap().to_string()).collect();
+    let in_file: BTreeSet<String> = text
+        .split(|b| *b == b'\n')
+        .skip(1)
+        .map(|r| serde_json::from_slice::<serde_json::Value>(r).unwrap()["id"].as_str().unwrap().to_string())
+        .collect();
     let in_ix: BTreeSet<String> = l.ph.with_db(|ix| {
         let mut st = ix.conn().prepare("SELECT id FROM decision_line").unwrap();
         st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
