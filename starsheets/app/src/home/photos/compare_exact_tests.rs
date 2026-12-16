@@ -213,7 +213,7 @@ fn kittest_exact_popup_close_is_its_only_button() {
     open(&mut h);
     let pop = rect(&h, "look:cmp");
     let buttons: Vec<String> =
-        h.query_all_by_role(egui::accesskit::Role::Button).filter(|n| pop.contains_rect(n.rect())).map(|n| format!("{:?}", n.label())).collect();
+        h.query_all_by_role(egui::accesskit::Role::Button).filter(|n| pop.contains_rect(n.rect())).map(|n| format!("{:?}", n.accesskit_node().label())).collect();
     assert_eq!(buttons, vec![format!("{:?}", Some("Close"))], "buttons inside the pop-up: {buttons:?}");
     // The control: the card behind it has its own buttons, so the role query does see buttons.
     assert!(h.query_all_by_role(egui::accesskit::Role::Button).count() > 1);
