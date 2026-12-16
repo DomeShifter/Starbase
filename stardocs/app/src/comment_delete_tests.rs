@@ -29,7 +29,12 @@ fn doc() -> (Session, u32, u32, u32) {
 
 /// The body text with the comment marks left out.
 fn text(s: &Session) -> String {
-    s.doc.para_paths(StoryRef::Body).iter().map(|p| s.doc.para(StoryRef::Body, p).unwrap().text.replace('\u{FFFC}', "")).collect::<Vec<_>>().join("\n")
+    s.doc
+        .para_paths(StoryRef::Body)
+        .iter()
+        .map(|p| s.doc.para(StoryRef::Body, p).unwrap().text.replace('\u{FFFC}', ""))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The text a comment's range holds, `None` when it has no (or half a) range.
