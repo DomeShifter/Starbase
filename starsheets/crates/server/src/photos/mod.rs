@@ -40,6 +40,7 @@ pub mod decisions;
 pub mod decisions_ix;
 #[cfg(test)]
 mod decisions_ix_tests;
+pub mod decisions_move;
 #[cfg(test)]
 mod decisions_tests;
 pub mod decode;
