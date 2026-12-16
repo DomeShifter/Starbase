@@ -87,20 +87,27 @@ async fn decisions_s6a2_file_with_lines_the_index_lacks_is_not_moved() {
     v["id"] = Value::from("f".repeat(32));
     let theirs = format!("{{\"format\":1}}\n{v}");
     std::fs::write(dir.join(FILE), &theirs).unwrap();
+    // S6b-2: an unreadable line still keeps the file as it is and the move untried.
+    let torn = format!("{theirs}\n{{\"id\":\"torn");
+    std::fs::write(dir.join(FILE), &torn).unwrap();
     let before: BTreeSet<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     for _ in 0..2 {
         let r = l.ph.decisions_sync(&mut SyncState::default());
-        assert!(matches!(&r, Synced::Waits(w) if w.contains("doesn't have yet")), "{r:?}");
+        assert!(matches!(&r, Synced::Waits(w) if w.contains("can't be read")), "{r:?}");
     }
-    assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), theirs, "the file is untouched");
+    assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), torn, "the file is untouched");
     let after: BTreeSet<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(after, before, "no backup copy, no check-failed text: the move was not tried");
     assert_eq!(setting(&l.ph, "decisions_moved"), None);
-    assert!(!ix_ids(&l.ph).contains(&"f".repeat(32)), "the file's line is not taken into the index here (S6b)");
-    std::fs::write(dir.join(FILE), format!("{{\"format\":1}}\n{own}")).unwrap();
+    assert!(!ix_ids(&l.ph).contains(&"f".repeat(32)));
+    // S6b-2: a readable file's lines the index lacks are taken in and applied, then the move.
+    std::fs::write(dir.join(FILE), &theirs).unwrap();
     let r = l.ph.decisions_sync(&mut SyncState::default());
-    assert!(matches!(&r, Synced::Moved(Moved::Done(_))), "control: {r:?}");
+    assert!(matches!(&r, Synced::Moved(Moved::Done(_))), "{r:?}");
+    assert!(ix_ids(&l.ph).contains(&"f".repeat(32)), "the file's line is taken into the index");
     assert!(setting(&l.ph, "decisions_moved").is_some());
+    all_once(&l.ph, "after taking in and moving");
+    let _ = own;
 }
 
 /// After a restore the index appends a line OLDER than the file's own newer line of the same key,
@@ -124,7 +131,7 @@ async fn decisions_s6a2_an_older_line_appended_later_never_wins() {
     let pos = |id: &str| lines.iter().position(|l| l.id == id).unwrap();
     assert!(pos(&older.id) > pos(&newer.id), "control: the older line is later in the file");
     assert_eq!(heads(&lines)[k].id, newer.id, "the newest by time wins, not the last in the file");
-    assert!(!ix_ids(&ph).contains(&newer.id));
+    assert!(ix_ids(&ph).contains(&newer.id), "S6b-2: the file's newer line is taken in");
 }
 
 /// T13: a crash after reading the unsent lines and a crash after appending (before noting them
@@ -208,7 +215,7 @@ async fn decisions_s6a2_t30_file_replaced_under_a_running_server() {
     all_once(&ph, "after the replace");
     let (lines, _) = file_lines(&ph);
     assert!(lines.iter().any(|l| l.id == theirs.id), "the copy's own line stays");
-    assert!(!ix_ids(&ph).contains(&theirs.id));
+    assert!(ix_ids(&ph).contains(&theirs.id), "S6b-2: the copy's own line is taken in");
 }
 
 /// T29: a NAS write that hangs holds only the file lock: a People request finishes meanwhile.

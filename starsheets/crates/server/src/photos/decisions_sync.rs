@@ -91,6 +91,11 @@ thread_local! {
 #[cfg(test)]
 pub static NAS_BLOCK: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
+/// A settings folder whose apply waits after each batch (tests; `.1` = a batch got there),
+/// until set back to `None`.
+#[cfg(test)]
+pub static BATCH_HOLD: Mutex<Option<(std::path::PathBuf, bool)>> = Mutex::new(None);
+
 fn at(step: Step) -> Result<(), String> {
     #[cfg(test)]
     if CRASH.with(std::cell::Cell::get) == Some(step) {

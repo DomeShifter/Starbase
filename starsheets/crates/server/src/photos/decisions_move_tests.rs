@@ -13,9 +13,9 @@ use std::collections::HashMap;
 pub(super) type Ph = std::sync::Arc<super::Photos>;
 
 pub(super) struct Lib {
-    app: Shared,
+    pub(super) app: Shared,
     pub(super) ph: Ph,
-    xan: i64,
+    pub(super) xan: i64,
     face: i64,
 }
 
