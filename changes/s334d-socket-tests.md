@@ -1,1 +1,0 @@
-- Server tests: real-socket checks that the live connections, device approval and pre-sign-in single sign-on routes keep their sign-in rules (card 334).
