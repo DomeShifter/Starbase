@@ -56,6 +56,9 @@ impl crate::store::Store for Rec {
         self.calls.borrow_mut().push((method, url.to_string(), body));
         done(Ok((200, b"{}".to_vec())));
     }
+    fn has_photos(&self) -> bool {
+        true
+    }
     fn open(&self, id: &str, name: &str) -> Result<(), String> {
         self.opened.borrow_mut().push((id.to_string(), name.to_string()));
         Ok(())
