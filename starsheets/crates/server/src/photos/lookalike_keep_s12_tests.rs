@@ -67,14 +67,14 @@ async fn s12_l2_verify_v3_alone_skips_a_file_that_is_not_mine() {
         lk::verify_v3(&user, &serde_json::from_str::<Value>(&body(&g, &[&b, &d], &[])).unwrap(), &env)
     };
     // Control: everything is mine, both go.
-    let ok = run(&|_| true).ok().expect("all mine: passes");
+    let Ok(ok) = run(&|_| true) else { panic!("all mine: passes") };
     let mut got: Vec<&str> = ok.bin.iter().map(|f| f.id.as_str()).collect();
     got.sort();
     let mut want = vec![b.as_str(), d.as_str()];
     want.sort();
     assert_eq!(got, want, "control: both own copies are binned");
     // B is not mine: only D goes, B is skipped with the NOT_MINE words.
-    let ok = run(&|p| p != "ada/T/b.jpg").ok().expect("passes with b skipped");
+    let Ok(ok) = run(&|p| p != "ada/T/b.jpg") else { panic!("passes with b skipped") };
     assert_eq!(ok.bin.iter().map(|f| f.id.clone()).collect::<Vec<_>>(), vec![d.clone()], "a file that is not mine is not in the bin list");
     assert!(ok.skipped.contains(&json!({"id": b, "why": lk::NOT_MINE})), "{:?}", ok.skipped);
 }
