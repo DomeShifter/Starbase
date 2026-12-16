@@ -186,3 +186,23 @@ fn kittest_share_notice_and_the_added_you_notice_wait_for_each_other_in_both_ord
     steps(&mut h);
     assert_eq!(shown(&h).map(|s| s.0), Some("Bo shared Plans with you".into()), "the share notice's turn came without a new fetch");
 }
+
+#[test]
+fn kittest_share_notice_the_added_you_notice_goes_back_in_line_when_another_message_takes_the_bar() {
+    use egui_kittest::kittest::Queryable;
+    let (_rec, mut h) = rec_home();
+    let ctx = h.ctx.clone();
+    h.state_mut().drive_notice_arrived(&ctx, drives::parse_notices(&serde_json::from_str(DRIVE_REPLY).unwrap()));
+    steps(&mut h);
+    assert!(shown(&h).unwrap().0.ends_with("added you to the shared drive Family"), "positive control: it was showing");
+    // Something else (an Undo bar) takes the bar before it was read.
+    message_bar::say(&ctx, "other", "Moved to Reports", Some("Undo"));
+    steps(&mut h);
+    assert_eq!(h.state().drive_notice_queue.len(), 1, "the notice is waiting again, not lost");
+    assert!(h.state().drive_notice.is_none());
+    assert_eq!(shown(&h).map(|s| s.0), Some("Moved to Reports".into()), "the other message was not pushed out either");
+    h.get_by_label("Undo").click();
+    steps(&mut h);
+    let m = shown(&h).expect("its turn");
+    assert!(m.0.starts_with("Ann added you") || m.0.ends_with("added you to the shared drive Family"), "{m:?}");
+}
