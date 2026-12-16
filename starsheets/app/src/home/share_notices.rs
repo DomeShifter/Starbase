@@ -42,15 +42,26 @@ impl Home {
         }
     }
 
-    /// Open: a file in its app, a folder in Drive, a notebook in Notes. Other kinds only clear.
+    /// Open: a file in its app, a folder in Drive, a notebook in Notes, an album in Photos.
     fn open_share_notice_item(&mut self, ctx: &egui::Context, n: &Notice) {
         match n.item.as_str() {
             "file" => self.activate_file(ctx, &n.key, &n.name),
             "folder" => self.go_folder(&format!("~{}/{}", n.key, n.name)),
             #[cfg(target_arch = "wasm32")]
             "notebook" => super::items::open_in_new_tab("notes", &n.key),
+            "album" => self.open_album_notice(ctx, &n.key),
             _ => {}
         }
+    }
+
+    /// An album notice: into Photos' Albums page, and the album opens when the list arrives (the
+    /// same path as a copied album link, `?album=OWNER/ID`).
+    fn open_album_notice(&mut self, ctx: &egui::Context, key: &str) {
+        if !key.contains('/') || self.photos_root().is_none() {
+            return;
+        }
+        self.switch_workspace_url(ctx, header::Workspace::Photos, true);
+        self.photos.open_album_when_listed(key);
     }
 }
 
