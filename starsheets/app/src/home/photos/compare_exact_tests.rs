@@ -24,6 +24,10 @@ fn four() -> H {
     page(&r)
 }
 
+fn has(h: &H, name: &str) -> bool {
+    crate::house::targets(&h.ctx).get(name).is_some()
+}
+
 fn open(h: &mut H) {
     h.get_by_label("Compare details").click();
     h.run_steps(4);
@@ -40,7 +44,7 @@ fn rect(h: &H, name: &str) -> egui::Rect {
 #[test]
 fn kittest_exact_group_shows_the_compare_details_link_and_it_opens_the_read_only_popup() {
     let mut h = four();
-    assert!(crate::house::targets(&h.ctx).contains_key("dups:compare:0"), "the link has its name");
+    assert!(has(&h, "dups:compare:0"), "the link has its name");
     open(&mut h);
     assert!(h.query_by_label("1 \u{b7} Why this one is kept").is_some(), "the pop-up is open (not card 260's picker)");
     assert!(h.query_by_label_contains("What you pick goes into the copy you keep").is_none(), "the old picker is gone");
@@ -102,16 +106,16 @@ fn kittest_exact_popup_with_six_or_more_folders_is_a_folder_table() {
     open(&mut h);
     assert!(h.query_by_label_contains("7 files in 7 folders").is_some());
     assert!(h.query_by_label("Show the other 2 folders").is_some(), "top 5 folders, then the rest");
-    assert!(crate::house::targets(&h.ctx).contains_key("look:cmp:folder:FA"));
-    assert!(!crate::house::targets(&h.ctx).contains_key("look:cmp:xfile:0"), "no per-file list");
+    assert!(has(&h, "look:cmp:folder:FA"));
+    assert!(!has(&h, "look:cmp:xfile:0"), "no per-file list");
     h.get_by_label("Show the other 2 folders").click();
     h.run_steps(3);
-    assert!(crate::house::targets(&h.ctx).contains_key("look:cmp:folder:FG"), "every folder after the click");
+    assert!(has(&h, "look:cmp:folder:FG"), "every folder after the click");
     assert!(h.query_by_label("All 7 folders").is_some());
     // Five folders or fewer stay a file list.
     let mut h = page(&page_at(0, &letters(5).iter().map(String::as_str).collect::<Vec<_>>(), |_, _| {}));
     open(&mut h);
-    assert!(crate::house::targets(&h.ctx).contains_key("look:cmp:xfile:4"));
+    assert!(has(&h, "look:cmp:xfile:4"));
 }
 
 #[test]
@@ -141,7 +145,7 @@ fn kittest_exact_popup_not_on_the_v3_answer_has_no_model_and_no_link() {
     r["groups"][0]["stamp"] = "".into();
     let h = page(&r);
     assert!(ExactModel::build(&h.state().dups.exact[0]).is_none(), "fail closed");
-    assert!(!crate::house::targets(&h.ctx).contains_key("dups:compare:0"), "no link without the v3 answer");
+    assert!(!has(&h, "dups:compare:0"), "no link without the v3 answer");
 }
 
 #[test]
