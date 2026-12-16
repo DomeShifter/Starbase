@@ -39,6 +39,18 @@ def run(base, testn):
                 res["two-comments-shown"] = one in cards() and two in cards()
                 print(f"  [{tag}] comments {one} (with a reply) and {two}; cards {cards()}", flush=True)
                 s.shot(f"{tag}-before")
+                # James 16 Dec: after Comment (post) the keyboard is back on the page. NO focus_page click here:
+                # post a typed comment on "gamma" with the real button, then select it and press Delete.
+                s.hook("select.text", text="gamma")
+                three = s.hook("review.newComment", text="")["id"]; time.sleep(1.0)
+                subprocess.run(["xdotool", "type", "--delay", "60", "typed note"]); time.sleep(1.0)
+                s.click_text("Comment"); time.sleep(1.2)
+                s.hook("select.text", text="gamma"); time.sleep(0.3)
+                s.key("Delete", settle=1.2)
+                res["keyboard-back-on-the-page-after-post"] = "gamma" not in text() and "alpha" in text()
+                print(f"  [{tag}] after post + Delete (no page click): text={text()!r} cards={cards()}", flush=True)
+                s.key("ctrl+z", settle=1.2)
+                res["undo-gamma-back"] = "gamma" in text() and three in cards()
                 # ALL of "beta" selected by the keyboard-free hook, then a real Delete key press.
                 focus_page(); s.hook("select.text", text="beta"); time.sleep(0.3)
                 s.key("Delete", settle=1.2)
