@@ -585,24 +585,14 @@ fn utc() -> String {
 impl super::Photos {
     /// The gated move (card 332 S5b; S6a calls it at start): backup, file text, read back, check,
     /// then the file or `check-failed-*`. Logs one plain line. Never deletes or changes a mark.
-    #[cfg_attr(not(test), expect(dead_code, reason = "card 332: S6a calls the move at start"))]
     pub fn move_decisions(&self) -> Moved {
-        let r = self.move_steps();
-        match &r {
-            Moved::Already => {}
-            Moved::Done(rep) => {
-                eprintln!("Photos: decisions moved to {FILE}: {} lines, {} written now", rep.counts.values().map(|n| n.1).sum::<usize>(), rep.written)
-            }
-            Moved::CheckFailed(rep, p) => {
-                eprintln!(
-                    "Photos: decisions not moved, the check failed ({}); kept as {}; Photos stays on the index",
-                    rep.problems.join("; "),
-                    p.display()
-                )
-            }
-            Moved::Refused(why) => eprintln!("Photos: decisions not moved: {why}; tried again at the next start"),
-        }
-        r
+        told(self.move_steps())
+    }
+
+    /// The gated move once more although `decisions_moved` is set: the file went missing while
+    /// the settings folder is there (removed by hand or lost by a restore). Never a bare create.
+    pub fn move_decisions_again(&self) -> Moved {
+        told(self.gated().unwrap_or_else(Moved::Refused))
     }
 
     fn move_steps(&self) -> Moved {
@@ -616,7 +606,28 @@ impl super::Photos {
             Err(e) => Moved::Refused(e),
         }
     }
+}
 
+/// Logs one plain line for how a move ended.
+fn told(r: Moved) -> Moved {
+    match &r {
+        Moved::Already => {}
+        Moved::Done(rep) => {
+            eprintln!("Photos: decisions moved to {FILE}: {} lines, {} written now", rep.counts.values().map(|n| n.1).sum::<usize>(), rep.written)
+        }
+        Moved::CheckFailed(rep, p) => {
+            eprintln!(
+                "Photos: decisions not moved, the check failed ({}); kept as {}; Photos stays on the index",
+                rep.problems.join("; "),
+                p.display()
+            )
+        }
+        Moved::Refused(why) => eprintln!("Photos: decisions not moved: {why}; tried again at the next start"),
+    }
+    r
+}
+
+impl super::Photos {
     fn gated(&self) -> Result<Moved, String> {
         let meta = self.meta.clone();
         let index = self.cache.join("index.sqlite");
