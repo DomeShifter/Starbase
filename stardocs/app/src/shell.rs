@@ -1436,6 +1436,7 @@ impl Shell {
             "dialogs": {
                 "share": self.share.is_open(),
                 "shareDialog": self.share.state(),
+                "shareNotice": self.share.notice_state(),
                 "versionHistory": self.history.open,
                 "nameVersion": self.history.naming(),
                 "shortcuts": self.shortcuts.open,
@@ -1594,6 +1595,7 @@ impl Shell {
         self.zoom_on_open(app, ui.available_width());
         app.session.view.max_page_cols = self.flags.pages.max_cols();
         self.share.ui(ui.ctx());
+        self.share.notices(ui.ctx(), link.is_some_and(|l| l.me().is_some()));
         self.new_popup_ui(ui.ctx(), link);
         self.custom_colour(app, ui.ctx());
         if std::mem::take(&mut self.flags.shortcuts) {

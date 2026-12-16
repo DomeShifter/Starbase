@@ -393,6 +393,7 @@ impl eframe::App for WebShell {
                 toolbar_hidden: self.shell.toolbar_hidden,
                 menus_folded: self.shell.menus_folded,
                 share: self.share.state(),
+                share_notice: self.share.notice_state(),
             };
             test.process(ui.ctx(), parts);
             // `?gallery&test`: the house style's component gallery (house_kit.rs), no sign-in needed.
@@ -484,6 +485,8 @@ impl eframe::App for WebShell {
         // Other people's cursors on the grid, and the account dialogs (sign-in on top of all).
         self.live.draw(&self.app, &ctx);
         self.share.ui(&ctx);
+        // Card 355 S6b: the share notice, after the message bar was drawn.
+        self.share.notices(&ctx, crate::account::me().is_some());
         // Card 130: the shared Settings window shows "This spreadsheet" after the account's tabs.
         starbase_design::ui::set_settings_app_tabs(&ctx, &[crate::settings::APP_TAB]);
         self.account.ui(&ctx);

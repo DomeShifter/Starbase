@@ -52,6 +52,25 @@ pub fn open_url(n: &Notice, root: &str) -> Option<String> {
     }
 }
 
+/// The site root of the page the editor runs on (browser only; "/" elsewhere).
+pub fn page_root() -> String {
+    #[cfg(target_arch = "wasm32")]
+    return site_root(&web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default());
+    #[cfg(not(target_arch = "wasm32"))]
+    "/".into()
+}
+
+/// Opens `url` in a new browser tab, so the document being edited is never left behind (does
+/// nothing outside the browser: the desktop is paused).
+pub fn open_tab(url: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(w) = web_sys::window() {
+        let _ = w.open_with_url_and_target(url, "_blank");
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = url;
+}
+
 /// What a click did: send `delete` (always; Open and Dismiss both clear the one notice) and, for
 /// Open, open `open` in a new tab.
 #[derive(Clone, Debug, PartialEq, Eq)]

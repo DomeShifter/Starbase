@@ -61,6 +61,8 @@ pub struct Parts<'a> {
     pub menus_folded: bool,
     /// Card 159 step B: the Share window (Sheets and Drive), `null` when closed.
     pub share: Value,
+    /// Card 355 S6b: the share notice on show in the editor (`shareNotice`).
+    pub share_notice: Value,
 }
 
 impl TestHook {
@@ -500,6 +502,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "toolbar_hidden": p.toolbar_hidden,
         "menus_folded": p.menus_folded,
         "share": p.share,
+        "shareNotice": p.share_notice,
         "fullscreen": starbase_design::browser::is_fullscreen(),
     })
 }
