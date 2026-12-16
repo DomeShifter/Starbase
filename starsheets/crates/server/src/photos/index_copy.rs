@@ -113,7 +113,7 @@ pub fn check(p: &Path) -> bool {
         && c.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)).is_ok_and(|s| s == "ok")
 }
 
-fn sync_file(p: &Path) -> std::io::Result<()> {
+pub(super) fn sync_file(p: &Path) -> std::io::Result<()> {
     File::open(p)?.sync_all()
 }
 
@@ -126,7 +126,7 @@ fn sync_dir(d: &Path) {
 /// Free bytes on the disk holding `dir` (None when unknown).
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast)]
-fn free_bytes(dir: &Path) -> Option<u64> {
+pub(super) fn free_bytes(dir: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     // SAFETY: statvfs fills the struct we give it; `c` is a valid NUL-terminated path.
@@ -135,7 +135,7 @@ fn free_bytes(dir: &Path) -> Option<u64> {
 }
 
 #[cfg(not(unix))]
-fn free_bytes(_dir: &Path) -> Option<u64> {
+pub(super) fn free_bytes(_dir: &Path) -> Option<u64> {
     None
 }
 

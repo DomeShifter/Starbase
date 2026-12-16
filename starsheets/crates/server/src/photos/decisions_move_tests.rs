@@ -10,16 +10,16 @@ use crate::photos::decisions_move::{Report, check, dry_run, export, run, settle_
 use serde_json::json;
 use std::collections::HashMap;
 
-type Ph = std::sync::Arc<super::Photos>;
+pub(super) type Ph = std::sync::Arc<super::Photos>;
 
-struct Lib {
+pub(super) struct Lib {
     app: Shared,
-    ph: Ph,
+    pub(super) ph: Ph,
     xan: i64,
     face: i64,
 }
 
-fn sql(ph: &Ph, s: &str) {
+pub(super) fn sql(ph: &Ph, s: &str) {
     ph.with_db(|ix| ix.conn().execute_batch(s).unwrap());
 }
 
@@ -43,7 +43,7 @@ fn check_now(ph: &Ph) -> Report {
 /// (undone again unless `live`). Then decisions from before S3/S4, as rows with no line: the name
 /// and face lines are taken out, two Keep-all groups and a "Not duplicates" pair go in by SQL, and
 /// Ada's chosen picture of Xan.
-async fn library(what: &str, live: bool) -> Lib {
+pub(super) async fn library(what: &str, live: bool) -> Lib {
     let (app, ph, ids) = setup(what).await;
     let sam = name(&app, "ada", &format!("g{}", ids.y1), "Sam").await;
     name(&app, "bob", &sam, "Samuel").await;
@@ -74,7 +74,7 @@ fn copy_of(ph: &Ph, what: &str) -> std::path::PathBuf {
     p
 }
 
-fn listing(dir: &std::path::Path) -> Vec<(String, u64)> {
+pub(super) fn listing(dir: &std::path::Path) -> Vec<(String, u64)> {
     let mut v: Vec<(String, u64)> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| {
@@ -238,7 +238,7 @@ async fn decisions_s5a_colon_account_and_old_merge_are_skipped_and_named() {
     assert_eq!(rows, 2, "its rows stay in the index");
 }
 
-fn one(ph: &Ph, s: &str) -> i64 {
+pub(super) fn one(ph: &Ph, s: &str) -> i64 {
     ph.with_db(|ix| ix.conn().query_row(s, [], |r| r.get(0))).unwrap()
 }
 
