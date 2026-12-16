@@ -116,9 +116,14 @@ fn kittest_share_notice_an_album_opens_in_photos_and_a_file_opens() {
     use egui_kittest::kittest::Queryable;
     let (rec, mut h) = rec_home();
     h.state_mut().space = "bob".into();
+    let ctx = h.ctx.clone();
+    // The app has started (`logic` runs before every frame; its first run reads Photos' setting).
+    for _ in 0..3 {
+        h.state_mut().logic(&ctx);
+        h.step();
+    }
     // As in the real app the person is in Drive when the notice shows (a loaded view).
     h.state_mut().view = Some(View::Mine("bob".into()));
-    let ctx = h.ctx.clone();
     let list = parse(&serde_json::from_str(ALBUM_REPLY).unwrap());
     h.state_mut().share_notices_arrived(&ctx, Some(list));
     steps(&mut h);
@@ -128,11 +133,6 @@ fn kittest_share_notice_an_album_opens_in_photos_and_a_file_opens() {
         ("Ada shared Holiday with you", Some("Open"), Some("Dismiss")),
         "an album can be opened now"
     );
-    // The app has started (`logic` runs before every frame; its first run reads Photos' setting).
-    for _ in 0..3 {
-        h.state_mut().logic(&ctx);
-        h.step();
-    }
     h.get_by_label("Open").click();
     // The app's driver runs `logic` before every frame (answers reach Photos there).
     for _ in 0..10 {
