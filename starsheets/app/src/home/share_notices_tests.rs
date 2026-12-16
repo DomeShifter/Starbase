@@ -116,6 +116,8 @@ fn kittest_share_notice_an_album_opens_in_photos_and_a_file_opens() {
     use egui_kittest::kittest::Queryable;
     let (rec, mut h) = rec_home();
     h.state_mut().space = "bob".into();
+    // As in the real app the person is in Drive when the notice shows (a loaded view).
+    h.state_mut().view = Some(View::Mine("bob".into()));
     let ctx = h.ctx.clone();
     let list = parse(&serde_json::from_str(ALBUM_REPLY).unwrap());
     h.state_mut().share_notices_arrived(&ctx, Some(list));
