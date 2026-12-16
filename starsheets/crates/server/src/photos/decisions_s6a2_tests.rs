@@ -106,6 +106,7 @@ async fn decisions_s6a2_file_with_lines_the_index_lacks_is_not_moved() {
     assert!(matches!(&r, Synced::Moved(Moved::Done(_))), "{r:?}");
     assert!(ix_ids(&l.ph).contains(&"f".repeat(32)), "the file's line is taken into the index");
     assert!(setting(&l.ph, "decisions_moved").is_some());
+    assert!(matches!(l.ph.decisions_sync(&mut SyncState::default()), Synced::Sent { sent: 0, .. }), "the move's file holds every line");
     all_once(&l.ph, "after taking in and moving");
     let _ = own;
 }
