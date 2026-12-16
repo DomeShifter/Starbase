@@ -386,8 +386,7 @@ async fn decisions_s6b_backup_is_taken_before_the_file_lines_go_in() {
     let r = ph.decisions_sync(&mut SyncState::default());
     assert!(matches!(&r, Synced::Moved(Moved::Done(_))), "{r:?}");
     assert!(people(&app, "ada").await.contains(&("Sam".into(), 2)), "control: Sam is back in the index");
-    let bak: String =
-        ph.with_db(|ix| ix.conn().query_row("SELECT v FROM settings WHERE k = 'decisions_backup'", [], |r| r.get(0))).unwrap();
+    let bak: String = ph.with_db(|ix| ix.conn().query_row("SELECT v FROM settings WHERE k = 'decisions_backup'", [], |r| r.get(0))).unwrap();
     let c = rusqlite::Connection::open_with_flags(ph.meta.join(&bak), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let n: i64 = c.query_row("SELECT COUNT(*) FROM person_names", [], |r| r.get(0)).unwrap();
     let all: i64 = c.query_row("SELECT COUNT(*) FROM faces", [], |r| r.get(0)).unwrap();
