@@ -589,6 +589,12 @@ impl PhotoMode {
         }
     }
 
+    /// Card 355 S7 (an album share notice's Open): the Albums page, and `OWNER/ID` opens when its list arrives.
+    pub(in crate::home) fn open_album_when_listed(&mut self, key: &str) {
+        self.go(Tab::Albums);
+        self.alb.link_album = Some(key.to_string());
+    }
+
     /// The linked album, opened when the Albums list arrives: mine by its id, someone else's by OWNER/ID.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(in crate::home) fn open_linked(&mut self, ctx: &egui::Context, store: &Backend) {

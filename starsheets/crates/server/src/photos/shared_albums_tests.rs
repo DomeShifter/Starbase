@@ -250,3 +250,93 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     assert!(app.store.full("ann/Trip/a.jpg").is_file());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Card 355 S7: an album share notice, through the routes, with a second and third person.
+#[tokio::test]
+async fn s7_adding_a_member_writes_one_album_notice_and_nothing_else_does() {
+    let root = tmp("shared-album-notices");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob"), ("cat", "Cat"), ("dan", "Dan")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    std::fs::create_dir_all(s.full("ann/Trip")).unwrap();
+    std::fs::write(s.full("ann/Trip/a.jpg"), with_exif(&jpeg(&halves(60, 40)), &exif_block(1, "2024:07:14 18:30:05", None))).unwrap();
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
+    let a = ids["ann/Trip/a.jpg"].clone();
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Trip", Some("ann"), &[], "").await.status, 200);
+    let t = Instant::now();
+    loop {
+        let st = get(&app, "/api/photos/status", Some("boss"), &[]).await;
+        if st.json["pictures"]["ready"].as_u64().unwrap_or(0) >= 1 && st.json["pictures"]["pending"].as_u64() == Some(0) {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never read: {}", st.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let g = post(&app, "/api/photos/albums", "ann", json!({"name": "Family", "files": [a]})).await;
+    let al = g.json["id"].as_str().unwrap().to_string();
+    let url = format!("/api/photos/albums/ann/{al}");
+    let key = format!("ann/{al}");
+    let notices = |who: &'static str| {
+        let app = app.clone();
+        async move { get(&app, "/api/share-notices", Some(who), &[]).await }
+    };
+    // The positive control: a share-notices read that shows an album notice at all.
+    assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"people": {"bob": "viewer"}})).await.status, 200);
+    let g = notices("bob").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(
+        g.json["notices"]
+            .as_array()
+            .map(|n| n.iter().map(|x| (x["item"].clone(), x["key"].clone(), x["name"].clone(), x["by"].clone())).collect::<Vec<_>>()),
+        Some(vec![(json!("album"), json!(key), json!("Family"), json!("Ann"))]),
+        "exactly one album notice for Bob: {}",
+        g.json
+    );
+    // Nothing for anyone else: not the owner, not people who were never added.
+    for who in ["ann", "cat", "dan"] {
+        assert_eq!(notices(who).await.json["notices"], json!([]), "{who}");
+    }
+    // A role change, the link switch and a name change write none for Bob (his one entry stays one).
+    let at_first = notices("bob").await.json["notices"][0]["at"].clone();
+    tokio::time::sleep(Duration::from_millis(20)).await; // a re-written notice would carry a later time
+    assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"people": {"bob": "editor"}})).await.status, 200);
+    assert_eq!(post(&app, &format!("{url}/settings"), "ann", json!({"link": true})).await.status, 200);
+    assert_eq!(post(&app, &format!("{url}/settings"), "ann", json!({"link": false})).await.status, 200);
+    assert_eq!(post(&app, &format!("{url}/rename"), "ann", json!({"name": "Family 2"})).await.status, 200);
+    let g = notices("bob").await;
+    assert_eq!((g.json["notices"].as_array().map(Vec::len), g.json["notices"][0]["at"].clone()), (Some(1), at_first), "no new notice: {}", g.json);
+    assert_eq!(g.json["notices"][0]["name"], "Family 2", "the CURRENT name, resolved on read");
+    // The link switch gives Dan no notice (and he was never a member); Bob editing the list tells the new person only.
+    assert_eq!(notices("dan").await.json["notices"], json!([]));
+    assert_eq!(post(&app, &format!("{url}/members"), "bob", json!({"people": {"cat": "viewer"}})).await.status, 200);
+    assert_eq!(notices("cat").await.json["notices"].as_array().map(Vec::len), Some(1));
+    assert_eq!(notices("cat").await.json["notices"][0]["by"], "Bob");
+    assert_eq!(notices("bob").await.json["notices"].as_array().map(Vec::len), Some(1), "Bob (the saver) got no second one");
+    // A removal writes none for anyone else; once removed, the notice is gone from his GET.
+    assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"people": {"cat": "remove"}})).await.status, 200);
+    assert_eq!(notices("cat").await.json["notices"], json!([]), "removed: gone from Cat's GET");
+    // An Undo (quiet) tells nobody.
+    assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"people": {"cat": "remove"}, "quiet": true})).await.status, 200);
+    assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"people": {"dan": "viewer"}, "quiet": true})).await.status, 200);
+    assert_eq!(notices("dan").await.json["notices"], json!([]), "quiet: no notice");
+    // The whole-list request: only the person newly in it is told.
+    assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"members": [["bob", "editor"], ["cat", "viewer"]]})).await.status, 200);
+    assert_eq!(notices("cat").await.json["notices"].as_array().map(Vec::len), Some(1));
+    // Bob removed: gone; a link alone never shows one (Dan opens it by link, no notice).
+    assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"people": {"bob": "remove"}})).await.status, 200);
+    assert_eq!(notices("bob").await.json["notices"], json!([]));
+    assert_eq!(post(&app, &format!("{url}/settings"), "ann", json!({"link": true})).await.status, 200);
+    assert_eq!(notices("dan").await.json["notices"], json!([]));
+    // The DELETE route clears an album notice (the app's Open and Dismiss).
+    let g = send(&app, "DELETE", "/api/share-notices", Some("cat"), &[], &json!({"item": "album", "key": key}).to_string()).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(notices("cat").await.json["notices"], json!([]));
+    // The album deleted: its notice goes too.
+    assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"people": {"dan": "viewer"}})).await.status, 200);
+    assert_eq!(notices("dan").await.json["notices"].as_array().map(Vec::len), Some(1));
+    assert_eq!(post(&app, &format!("{url}/delete"), "ann", json!({})).await.status, 200);
+    assert_eq!(notices("dan").await.json["notices"], json!([]), "album gone");
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -381,7 +381,11 @@ fn every_body_id_read_is_counted() {
         ("photos/people.rs", 3),
         ("photos/people_merge.rs", 3),
         ("photos/routes.rs", 2),
-        ("photos/shared_albums.rs", 7),
+        // 8: card 355 S7 member_view reads `["id"]` of the OWNER'S stored album rows to find the one named by
+        // the reader's own stored notice key (never a request body). It returns a name only when the reader
+        // is a listed member of that album (the same member list role_in uses), else None; an unreadable
+        // file is None too. It reads no picture bytes and gives out no picture id.
+        ("photos/shared_albums.rs", 8),
         // 5: the link store's own "file" field, never a request body: lookup by file, the card 303 S6
         // lists, and `live_path` (card 355 S3a folded the two copies in serve_for/the unlock check into
         // it, 6 -> 5). It only finds the path after the token lookup; no byte is read before the expiry,
