@@ -685,6 +685,10 @@ impl PhotoMode {
 mod exact_tests;
 
 #[cfg(test)]
+#[path = "compare_exact_tests.rs"]
+mod exact_cmp_tests;
+
+#[cfg(test)]
 pub(super) mod tests {
     use super::*;
     use egui::vec2;

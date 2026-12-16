@@ -262,12 +262,10 @@ impl PhotoMode {
         let look = theme::look();
         let mut act = None;
         let frame = house::card_outlined_frame().show(ui, |ui| {
-            // Card 319 S7b (FEEDBACK 3): the card is never wider than what is on screen. The width comes
-            // from the visible clip rect, capped by the room the card was given (its max_rect), so a
-            // long title row or many columns can never push tiles off the right edge.
-            let room = ui.max_rect();
-            let seen = (ui.clip_rect().right() - room.left()).max(TILE_W);
-            let w = ui.available_width().min(room.width()).min(seen);
+            // Card 319 S7b (FEEDBACK 3): the card is never wider than the room it is given, so a long
+            // title row or many columns can never push tiles off the right edge (the Exact-copies
+            // width test in dups_exact_tests.rs holds this; the old `.min(seen)` / `.min(room)` did nothing, L3).
+            let w = ui.available_width();
             ui.set_width(w);
             ui.set_max_width(w);
             // The actions sit at the right of the title row while they fit; on a narrow window they
@@ -340,8 +338,8 @@ impl PhotoMode {
                 tally_rows(ui, &ctx, pre, gi, g);
             }
             // The box only when Keep adds something or the copies differ. Nothing to say: Exact
-            // copies show nothing (the files are the same); Look-alikes one dim line, as the
-            // pictures themselves differ.
+            // copies show just the "Compare details" link (S11c: the files are the same, so no line);
+            // Look-alikes one dim line, as the pictures themselves differ.
             if let Some(p) = &g.preview {
                 // One plain line (all the same, or the coverage line) is the dim line; more is the box.
                 let vmap = g.version_of_ids();
@@ -367,6 +365,15 @@ impl PhotoMode {
                             }
                         }
                     });
+                }
+            }
+            // S11c: an Exact group on the v3 answer always has the link to its read-only pop-up.
+            if exact && g.is_v3() && g.pics.len() > 1 {
+                ui.add_space(house::S);
+                let r = inline_link(ui, "Compare details");
+                house::target(&ctx, &format!("{pre}:compare:{gi}"), r.rect);
+                if r.clicked() {
+                    act = Some(Act::Compare(gi));
                 }
             }
             ui.add_space(house::S);

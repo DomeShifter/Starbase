@@ -6,7 +6,7 @@
 
 use egui::{Align, Color32, Label, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 
-use super::compare_model::{Cell, Column, DetailRow, Mark, Model, Rec, Source, place_text};
+use super::compare_model::{Cell, Column, DetailRow, FileRow, FolderRow, Mark, Model, Rec, Source, place_text};
 use super::dups::human;
 use super::keepdetails::when;
 use super::lookalike_v3::{hard_note, ids};
@@ -52,7 +52,7 @@ const STACK_PAD: f32 = 6.0;
 /// Each copy's loaded thumbnail (texture, pixel size), by its index in the group.
 pub(in crate::home) type Thumbs = Vec<Option<(egui::TextureId, egui::Vec2)>>;
 /// A per-file list up to this many files; above it the list is by folder (design B).
-const FILE_LIST_MAX: usize = 40;
+pub(in crate::home) const FILE_LIST_MAX: usize = 40;
 
 fn amber() -> Color32 {
     starbase_design::ui::warning_colour(true)
@@ -322,7 +322,7 @@ pub(in crate::home) fn detail_words(g: &LGroup, row: &DetailRow) -> Option<(Stri
     })
 }
 
-fn label(ui: &mut Ui, s: &str, size: f32, colour: Color32) -> egui::Response {
+pub(in crate::home) fn label(ui: &mut Ui, s: &str, size: f32, colour: Color32) -> egui::Response {
     ui.add(Label::new(RichText::new(s).size(size).color(colour)).wrap())
 }
 
@@ -538,16 +538,16 @@ pub(in crate::home) fn compare_dialog(ctx: &egui::Context, g: &LGroup, gi: usize
     out
 }
 
-fn section_head(ui: &mut Ui, s: &str) {
+pub(in crate::home) fn section_head(ui: &mut Ui, s: &str) {
     ui.add_space(house::M);
     ui.label(RichText::new(s).size(house::BODY + 2.0).color(theme::look().text));
 }
 
-fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, thumbs: &Thumbs) {
+/// The two boxes over the pop-up: "Keep N files" / "Bin N files" and the line under each (Exact copies
+/// use the same two).
+pub(in crate::home) fn summary_boxes(ui: &mut Ui, (kt, kl, bt, bl): (String, String, String, String)) {
     let look = theme::look();
     let ctx = ui.ctx().clone();
-    // The two boxes: the card header's numbers.
-    let (kt, kl, bt, bl) = box_words(m);
     ui.horizontal(|ui| {
         let w = (ui.available_width() - house::M) / 2.0;
         for (i, (t, l, c)) in [(kt, kl, house::GREEN), (bt, bl, look.text)].into_iter().enumerate() {
@@ -563,6 +563,22 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, thumbs: 
             house::target(&ctx, if i == 0 { "look:cmp:keepbox" } else { "look:cmp:binbox" }, f.response.rect);
         }
     });
+}
+
+/// The Bin box's second line (frees how much; where it goes).
+pub(in crate::home) fn bin_line(files: u64, frees: u64) -> String {
+    match files {
+        0 => "nothing is binned".to_string(),
+        1 => format!("frees {} \u{b7} it goes to the Bin; you can restore it", human(frees)),
+        _ => format!("frees {} \u{b7} they go to the Bin; you can restore them", human(frees)),
+    }
+}
+
+fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, thumbs: &Thumbs) {
+    let look = theme::look();
+    let ctx = ui.ctx().clone();
+    // The two boxes: the card header's numbers.
+    summary_boxes(ui, box_words(m));
     // 1 · Why this one is kept
     section_head(ui, "1 \u{b7} Why this one is kept");
     let moment = m.columns.iter().any(|c| c.moment);
@@ -834,87 +850,92 @@ fn files_section(ui: &mut Ui, g: &LGroup, m: &Model, view: &mut View) {
                 line.push_str(" It counts every file, not just the first 200 of a copy.");
             }
             label(ui, &line, house::NOTE, look.dim);
-            let show = if view.all_folders { nf } else { nf.min(5) };
-            let row = |ui: &mut Ui, name: &str, files: u64, keep: Option<(u64, u64)>, strong: bool| {
-                ui.horizontal(|ui| {
-                    let w = ui.available_width();
-                    let t = RichText::new(name).size(house::NOTE).color(look.text);
-                    let r = ui.allocate_ui(vec2(w - 240.0, 18.0), |ui| {
-                        ui.set_width(w - 240.0);
-                        ui.add(Label::new(if strong { t.strong() } else { t }).truncate().sense(Sense::click()))
-                    });
-                    for v in [Some(files), keep.map(|k| k.0), keep.map(|k| k.1)] {
-                        ui.allocate_ui(vec2(72.0, 18.0), |ui| {
-                            ui.set_width(72.0);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(v.map(starbase_design::ui::thousands).unwrap_or_default()).size(house::NOTE).color(look.text));
-                            });
-                        });
-                    }
-                    r.inner
-                })
-                .inner
-            };
-            let agree = m.folders_agree;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Folder").size(house::NOTE).color(look.dim));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    for h in if agree { ["Bin", "Keep", "Files"] } else { ["", "", "Files"] } {
-                        ui.allocate_ui(vec2(72.0, 18.0), |ui| {
-                            ui.set_width(72.0);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(h).size(house::NOTE).color(look.dim)));
-                        });
-                    }
-                });
-            });
-            for f in m.folders.iter().take(show) {
-                let open = view.open.contains(&f.folder);
-                let arrow = if m.files.is_some() { if open { "\u{2212} " } else { "+ " } } else { "" };
-                let r = row(ui, &format!("{arrow}{}", f.folder), f.files, agree.then_some((f.keep, f.bin)), false);
-                house::target(&ctx, &format!("look:cmp:folder:{}", f.folder), r.rect);
-                if r.clicked() && m.files.is_some() {
-                    if open {
-                        view.open.remove(&f.folder);
-                    } else {
-                        view.open.insert(f.folder.clone());
-                    }
-                }
-                if open && let Some(files) = &m.files {
-                    let inside: Vec<_> = files.iter().filter(|x| x.folder == f.folder).collect();
-                    for x in inside.iter().take(20) {
-                        let word = if x.keep { "Keep" } else { "Bin" };
-                        let saved = x.saved.map(|s| format!(" \u{b7} saved {}", day_words(s))).unwrap_or_default();
-                        label(
-                            ui,
-                            &format!("      {} \u{b7} {}{saved} \u{b7} Version {} \u{b7} {word}", x.name, human(x.size), x.version + 1),
-                            house::NOTE,
-                            look.dim,
-                        );
-                    }
-                    if inside.len() > 20 {
-                        label(ui, &format!("      \u{2026}and {} more files in this folder", inside.len() - 20), house::NOTE, look.dim);
-                    }
-                }
-            }
-            if nf > 5 && !view.all_folders {
-                let rest = &m.folders[5..];
-                let sum = |k: fn(&super::compare_model::FolderRow) -> u64| rest.iter().map(k).sum::<u64>();
-                let r = row(
-                    ui,
-                    &format!("Show the other {} folders", rest.len()),
-                    sum(|f| f.files),
-                    agree.then(|| (sum(|f| f.keep), sum(|f| f.bin))),
-                    false,
-                );
-                house::target(&ctx, "look:cmp:folders:more", r.rect);
-                if r.clicked() {
-                    view.all_folders = true;
-                }
-            }
-            let sum = |k: fn(&super::compare_model::FolderRow) -> u64| m.folders.iter().map(k).sum::<u64>();
-            row(ui, &format!("All {}", fw(nf)), sum(|f| f.files), agree.then(|| (sum(|f| f.keep), sum(|f| f.bin))), true);
+            folder_table(ui, &m.folders, m.folders_agree, m.files.as_deref(), view);
         }
     }
+}
+
+/// The table of folders (Folder, Files, Keep, Bin), top 5 then "Show the other N folders", and the All row.
+/// `files` (when the server listed every file) lets a folder open to show them. Shared by Look-alikes
+/// and Exact copies.
+pub(in crate::home) fn folder_table(ui: &mut Ui, folders: &[FolderRow], agree: bool, files: Option<&[FileRow]>, view: &mut View) {
+    let look = theme::look();
+    let ctx = ui.ctx().clone();
+    let nf = folders.len();
+    let fw = |n: usize| if n == 1 { "1 folder".to_string() } else { format!("{n} folders") };
+    let show = if view.all_folders { nf } else { nf.min(5) };
+    let row = |ui: &mut Ui, name: &str, files: u64, keep: Option<(u64, u64)>, strong: bool| {
+        ui.horizontal(|ui| {
+            let w = ui.available_width();
+            let t = RichText::new(name).size(house::NOTE).color(look.text);
+            let r = ui.allocate_ui(vec2(w - 240.0, 18.0), |ui| {
+                ui.set_width(w - 240.0);
+                ui.add(Label::new(if strong { t.strong() } else { t }).truncate().sense(Sense::click()))
+            });
+            for v in [Some(files), keep.map(|k| k.0), keep.map(|k| k.1)] {
+                ui.allocate_ui(vec2(72.0, 18.0), |ui| {
+                    ui.set_width(72.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(v.map(starbase_design::ui::thousands).unwrap_or_default()).size(house::NOTE).color(look.text));
+                    });
+                });
+            }
+            r.inner
+        })
+        .inner
+    };
+
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Folder").size(house::NOTE).color(look.dim));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            for h in if agree { ["Bin", "Keep", "Files"] } else { ["", "", "Files"] } {
+                ui.allocate_ui(vec2(72.0, 18.0), |ui| {
+                    ui.set_width(72.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(h).size(house::NOTE).color(look.dim)));
+                });
+            }
+        });
+    });
+    for f in folders.iter().take(show) {
+        let open = view.open.contains(&f.folder);
+        let arrow = if files.is_some() { if open { "\u{2212} " } else { "+ " } } else { "" };
+        let r = row(ui, &format!("{arrow}{}", f.folder), f.files, agree.then_some((f.keep, f.bin)), false);
+        house::target(&ctx, &format!("look:cmp:folder:{}", f.folder), r.rect);
+        if r.clicked() && files.is_some() {
+            if open {
+                view.open.remove(&f.folder);
+            } else {
+                view.open.insert(f.folder.clone());
+            }
+        }
+        if open && let Some(files) = files {
+            let inside: Vec<_> = files.iter().filter(|x| x.folder == f.folder).collect();
+            for x in inside.iter().take(20) {
+                let word = if x.keep { "Keep" } else { "Bin" };
+                let saved = x.saved.map(|s| format!(" \u{b7} saved {}", day_words(s))).unwrap_or_default();
+                label(
+                    ui,
+                    &format!("      {} \u{b7} {}{saved} \u{b7} Version {} \u{b7} {word}", x.name, human(x.size), x.version + 1),
+                    house::NOTE,
+                    look.dim,
+                );
+            }
+            if inside.len() > 20 {
+                label(ui, &format!("      \u{2026}and {} more files in this folder", inside.len() - 20), house::NOTE, look.dim);
+            }
+        }
+    }
+    if nf > 5 && !view.all_folders {
+        let rest = &folders[5..];
+        let sum = |k: fn(&super::compare_model::FolderRow) -> u64| rest.iter().map(k).sum::<u64>();
+        let r = row(ui, &format!("Show the other {} folders", rest.len()), sum(|f| f.files), agree.then(|| (sum(|f| f.keep), sum(|f| f.bin))), false);
+        house::target(&ctx, "look:cmp:folders:more", r.rect);
+        if r.clicked() {
+            view.all_folders = true;
+        }
+    }
+    let sum = |k: fn(&super::compare_model::FolderRow) -> u64| folders.iter().map(k).sum::<u64>();
+    row(ui, &format!("All {}", fw(nf)), sum(|f| f.files), agree.then(|| (sum(|f| f.keep), sum(|f| f.bin))), true);
 }
 
 #[cfg(test)]

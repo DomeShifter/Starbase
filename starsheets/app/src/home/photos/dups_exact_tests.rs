@@ -8,7 +8,7 @@ use super::{ALL, tests::base};
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value as Json, json};
 
-type H = egui_kittest::Harness<'static, super::super::PhotoMode>;
+pub(super) type H = egui_kittest::Harness<'static, super::super::PhotoMode>;
 
 /// The server's v3 part for copy `i` of a group whose best copy is `e0`.
 fn v3(i: usize, default: &str) -> Json {
@@ -17,7 +17,7 @@ fn v3(i: usize, default: &str) -> Json {
 }
 
 /// One Exact group of `folders.len()` copies (IMG_1.jpg in the first folder, ...). `edit(i, photo)` may change a copy.
-fn page_at(offset: usize, folders: &[&str], edit: impl Fn(usize, &mut Json)) -> Json {
+pub(super) fn page_at(offset: usize, folders: &[&str], edit: impl Fn(usize, &mut Json)) -> Json {
     let photos: Vec<Json> = folders
         .iter()
         .enumerate()
@@ -33,7 +33,7 @@ fn page_at(offset: usize, folders: &[&str], edit: impl Fn(usize, &mut Json)) -> 
     json!({"enabled": true, "wasted": 1000 * (folders.len() as u64 - 1), "offset": offset, "hidden_offset": 0, "total": 1, "groups": [g], "hidden": []})
 }
 
-fn page(r: &Json) -> H {
+pub(super) fn page(r: &Json) -> H {
     let mut p = base(0);
     p.dups.take(ALL, r);
     let mut h = super::tests::harness(p);
@@ -41,11 +41,11 @@ fn page(r: &Json) -> H {
     h
 }
 
-fn letters(n: usize) -> Vec<String> {
+pub(super) fn letters(n: usize) -> Vec<String> {
     (0..n).map(|i| format!("F{}", (b'A' + i as u8) as char)).collect()
 }
 
-fn nine() -> Json {
+pub(super) fn nine() -> Json {
     let l = letters(9);
     page_at(0, &l.iter().map(String::as_str).collect::<Vec<_>>(), |_, _| {})
 }
@@ -68,7 +68,7 @@ fn list(b: &Json, k: &str) -> Vec<String> {
     sorted(b[k].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_string()).collect())
 }
 
-fn tick(h: &mut H, label: &str) {
+pub(super) fn tick(h: &mut H, label: &str) {
     h.get_by_label_contains(label).click();
     h.run_steps(3);
 }

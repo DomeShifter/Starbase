@@ -140,6 +140,11 @@ impl PhotoMode {
             self.compare_v3_ui(ctx, store, gi);
             return;
         }
+        // Card 319 S11c: an Exact group on the v3 answer gets the read-only pop-up; an older server's keeps card 260's picker.
+        if self.dups.exact.get(gi).is_some_and(|g| g.is_v3()) {
+            self.compare_exact_v3_ui(ctx, gi);
+            return;
+        }
         let groups = std::rc::Rc::clone(if exact { &self.dups.exact } else { &self.dups.look.groups });
         let Some(pv) = groups.get(gi).and_then(|g| g.preview.clone()) else {
             self.dups.look.compare = None;
