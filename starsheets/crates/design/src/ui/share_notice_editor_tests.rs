@@ -72,7 +72,7 @@ fn answer(h: &mut Harness<'static, State>, answer: Answer) -> (&'static str, Str
     (m, r, b)
 }
 
-fn click(h: &mut Harness<'static, State>, r: Rect) {
+fn click<S>(h: &mut Harness<'static, S>, r: Rect) {
     let at: Pos2 = r.center();
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
