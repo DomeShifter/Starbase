@@ -301,6 +301,9 @@ async fn world() -> World {
         let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": pw})).await;
         assert_eq!(r.status, 200, "add {u}: {}", r.json);
         ck.insert(u, cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": u, "password": pw})).await));
+        // Card 356 S3a: each home is made (as the first page open does), so a notebook shared with
+        // someone is answered from past their own store, not "unavailable".
+        assert_eq!(send(&app, &ip, "GET", "/api/files", &ck[u], &[], vec![]).await.status, 200, "{u} files");
     }
     World { app, ip, ck, n: std::cell::Cell::new(0) }
 }
@@ -363,6 +366,28 @@ impl World {
                 assert_eq!(sh.status, 200, "share folder: {}", sh.json);
                 (path, format!("ann/Nothing{n}x"))
             }
+            // Card 356 S3a: a notebook has View and Edit shares only (vic views, eve edits; cam none).
+            "notebook" => {
+                let r = post(&self.app, &self.ip, "/api/notes", &self.ck["ann"], json!({"name": format!("Sweep notes {n}")})).await;
+                assert_eq!(r.status, 200, "notebook: {}", r.json);
+                let id = r.json["id"].as_str().unwrap().to_string();
+                let body = json!({"people": {"vic": "view", "eve": "edit"}}).to_string().into_bytes();
+                let sh = send(&self.app, &self.ip, "PUT", &format!("/api/notes/{id}/share"), &self.ck["ann"], &[], body).await;
+                assert_eq!(sh.status, 200, "share notebook: {}", sh.json);
+                let fake = made_up(&id);
+                (id, fake)
+            }
+            // Card 356 S3a: an album has viewer, editor and manager members (vic, eve; cam none).
+            "album" => {
+                let r = post(&self.app, &self.ip, "/api/photos/albums", &self.ck["ann"], json!({"name": format!("Sweep album {n}")})).await;
+                assert_eq!(r.status, 200, "album: {}", r.json);
+                let id = r.json["id"].as_str().unwrap().to_string();
+                let members = json!({"members": [["vic", "viewer"], ["eve", "editor"]]});
+                let sh = post(&self.app, &self.ip, &format!("/api/photos/albums/ann/{id}/members"), &self.ck["ann"], members).await;
+                assert_eq!(sh.status, 200, "album members: {}", sh.json);
+                let fake = made_up(&id);
+                (id, fake)
+            }
             _ => {
                 let r = post(&self.app, &self.ip, "/api/drives", &self.ck["ann"], json!({"name": format!("Sweep drive {n}")})).await;
                 assert_eq!(r.status, 200, "drive: {}", r.json);
@@ -375,8 +400,17 @@ impl World {
 }
 
 fn uri_for(r: &Row, id: &str, who: &str) -> String {
-    let x = if r.pattern.starts_with("/api/photos/thumb/") { "256" } else { "x1" };
-    let mut u = r.pattern.replace("{file}", id).replace("{drive}", id).replace("{x}", x);
+    let x = if r.pattern.starts_with("/api/photos/thumb/") {
+        "256"
+    } else if r.check == "album" {
+        // Card 356 S3a: a real album action (Editor), so the answer is the role's, not "not found".
+        "add"
+    } else {
+        "x1"
+    };
+    // A shared album is addressed by its owner and id: the first {x} of /albums/{x}/{album} is ann.
+    let p = r.pattern.replace("/albums/{x}/{album}", "/albums/ann/{album}");
+    let mut u = p.replace("{file}", id).replace("{drive}", id).replace("{notebook}", id).replace("{album}", id).replace("{x}", x);
     let home = if who == "anon" { "" } else { who };
     match r.check.as_str() {
         "folder" => {
@@ -414,7 +448,7 @@ async fn sweep(kinds: &[&str], label: &str) {
     let mut found: Vec<(String, String)> = Vec::new(); // ("METHOD pattern", detail)
     let mut checked = 0;
     for r in rows().iter().filter(|r| r.sweep == "run") {
-        let resource = matches!(r.check.as_str(), "file" | "folder" | "drive");
+        let resource = matches!(r.check.as_str(), "file" | "folder" | "drive" | "notebook" | "album");
         let kind = if resource { r.check.as_str() } else { "account" };
         if !kinds.contains(&kind) {
             continue;
@@ -422,7 +456,13 @@ async fn sweep(kinds: &[&str], label: &str) {
         for m in &r.methods {
             let key = format!("{m} {}", r.pattern);
             let (real, fake) = if resource { w.fresh(&r.check, &r.pattern).await } else { (String::new(), String::new()) };
-            let ranks: Vec<(&str, u8)> = if resource && r.check != "drive" {
+            let ranks: Vec<(&str, u8)> = if matches!(r.check.as_str(), "notebook" | "album") {
+                // Card 356 S3a: the shares fresh() gives (no comment role here: cam has none). My own
+                // album's routes are the owner's alone. Lowest first, so the owner's delete or move
+                // comes last and every other person is answered about a live item.
+                let own_album = r.check == "album" && !r.pattern.starts_with("/api/photos/albums/{x}/");
+                USERS.iter().rev().map(|(u, rank)| (*u, if (own_album && *u != "ann") || *u == "cam" { 0 } else { *rank })).collect()
+            } else if resource && r.check != "drive" {
                 USERS.to_vec()
             } else if resource {
                 USERS.iter().map(|(u, _)| (*u, if *u == "ann" { 4 } else { 0 })).collect()
@@ -509,6 +549,19 @@ async fn access_sweep_roles_files() {
 #[tokio::test]
 async fn access_sweep_roles_folders_and_drives() {
     sweep(&["folder", "drive"], "folders and drives").await;
+}
+
+/// Card 356 S3a: every notebook route, by role; a stranger can't tell a real notebook from a made-up one.
+#[tokio::test]
+async fn access_sweep_roles_notebooks() {
+    sweep(&["notebook"], "notebooks").await;
+}
+
+/// Card 356 S3a: my own albums and albums shared by owner and id, by role; a stranger can't tell a
+/// real album from a made-up one.
+#[tokio::test]
+async fn access_sweep_roles_albums() {
+    sweep(&["album"], "albums").await;
 }
 
 #[tokio::test]

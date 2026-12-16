@@ -1,1 +1,0 @@
-The browser journeys no longer reuse one test file when a run opens a second browser: Firefox after Chromium reported a lost Ctrl+B when it had really toggled bold off on the first browser's file (card 141, test harness only).
