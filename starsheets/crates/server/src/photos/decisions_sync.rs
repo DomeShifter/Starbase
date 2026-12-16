@@ -49,6 +49,7 @@ pub enum Synced {
     Sent {
         #[cfg_attr(not(test), expect(dead_code, reason = "tests count the lines each round sends; not logged each minute"))]
         sent: usize,
+        #[cfg_attr(not(test), expect(dead_code, reason = "tests count the lines taken in; taking in logs its own line"))]
         foreign: usize,
     },
     /// The NAS or the index couldn't be read or written: nothing written, tried again next round.
