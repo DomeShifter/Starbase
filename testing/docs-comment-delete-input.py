@@ -32,11 +32,15 @@ def run(base, testn):
                 s.hook("select.text", text="delta")
                 two = s.hook("review.newComment", text="about delta")["id"]
                 s.key("Escape"); time.sleep(1.0)
+                def focus_page():  # a real click on empty page space under the text: the keyboard goes to the page, not a comment card
+                    rs = s.snapshot("shell.pageRects") or []
+                    assert rs, "no page rect in the hook state"
+                    s.click_xy(rs[0][0] + rs[0][2] / 2, rs[0][1] + 500); time.sleep(0.8)
                 res["two-comments-shown"] = one in cards() and two in cards()
                 print(f"  [{tag}] comments {one} (with a reply) and {two}; cards {cards()}", flush=True)
                 s.shot(f"{tag}-before")
                 # ALL of "beta" selected by the keyboard-free hook, then a real Delete key press.
-                s.hook("select.text", text="beta"); time.sleep(0.3)
+                focus_page(); s.hook("select.text", text="beta"); time.sleep(0.3)
                 s.key("Delete", settle=1.2)
                 res["text-deleted"] = "beta" not in text() and "alpha" in text()
                 res["whole-delete-removes-the-comment"] = one not in cards() and two in cards()
@@ -49,7 +53,7 @@ def run(base, testn):
                 res["redo-deletes-again"] = "beta" not in text() and one not in cards() and two in cards()
                 s.key("ctrl+z", settle=1.2)
                 # PART of the text: select "et" of "beta" (comment text is then "ba"), Delete.
-                s.hook("select.text", text="et"); time.sleep(0.3)
+                focus_page(); s.hook("select.text", text="et"); time.sleep(0.3)
                 s.key("Delete", settle=1.2)
                 res["partial-delete-keeps-the-comment"] = one in cards() and two in cards() and "ba" in text()
                 print(f"  [{tag}] after partial Delete: text={text()!r} cards={cards()}", flush=True)
