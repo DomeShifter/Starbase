@@ -104,16 +104,18 @@ GET	/api/usage	self	signin	n	census
 GET|POST	/api/transfers	job	starter	n	census	
 POST	/api/transfers/{job}/cancel	job	starter	n	census	
 GET	/api/transfers/{job}	job	starter	n	census	
-GET|POST	/api/notes	notebook	signin	n	census	
-GET|DELETE	/api/notes/bin	notebook	signin	n	census	
-POST	/api/notes/bin/{x}/restore	notebook	signin	n	census	
-DELETE	/api/notes/bin/{x}	notebook	signin	n	census	
-GET|PUT|DELETE	/api/notes/{notebook}	notebook	Edit	y	census	
-POST	/api/notes/{notebook}/rename	notebook	Edit	y	census	
-GET|PUT	/api/notes/{notebook}/share	notebook	Owner	y	census	
-POST	/api/notes/{notebook}/items/{x}/bin	notebook	Edit	y	census	
-POST	/api/notes/{notebook}/items/{x}/restore	notebook	Edit	y	census	
-POST	/api/notes/{notebook}/items/{x}/forget	notebook	Edit	y	census	
+GET|POST	/api/notes	self	signin	n	run	my own notebooks and the ones shared with me (S3a)
+GET|DELETE	/api/notes/bin	self	signin	n	run	my own Bin
+POST	/api/notes/bin/{x}/restore	self	signin	n	run	only my own Bin is looked in
+DELETE	/api/notes/bin/{x}	self	signin	n	run	only my own Bin is looked in
+GET	/api/notes/{notebook}	notebook	View	y	run	S3a: was GET|PUT|DELETE Edit
+PUT	/api/notes/{notebook}	notebook	Edit	y	run	needs If-Match
+DELETE	/api/notes/{notebook}	notebook	Owner	y	run	bins it
+POST	/api/notes/{notebook}/rename	notebook	Owner	y	run	S3a: was Edit
+GET|PUT	/api/notes/{notebook}/share	notebook	Edit	y	run	S3a: was Owner; editors share up to their own role
+POST	/api/notes/{notebook}/items/{x}/bin	notebook	Edit	y	run	
+POST	/api/notes/{notebook}/items/{x}/restore	notebook	Edit	y	run	
+POST	/api/notes/{notebook}/items/{x}/forget	notebook	Owner	y	run	S3a: was Edit
 GET|POST	/api/drives	self	signin	n	run	
 DELETE	/api/drives/notices	self	signin	n	run	
 GET|DELETE	/api/drives/{drive}	drive	member	y	run	
@@ -127,11 +129,11 @@ POST	/api/photos/disable	folder	View	y	census
 GET	/api/photos/status	self	signin	n	census	
 GET	/api/photos/duplicates	self	signin	n	census	
 GET	/api/photos/thumb/{file}/{x}	file	View	y	run	
-GET|POST	/api/photos/albums	album	signin	n	census	
-GET	/api/photos/albums/{album}	album	signin	y	census	
-POST	/api/photos/albums/{album}/{x}	album	Edit	y	census	rename add remove delete
-GET	/api/photos/albums/{x}/{album}	album	View	y	census	shared album by owner and id
-POST	/api/photos/albums/{x}/{album}/{x}	album	Edit	y	census	
+GET|POST	/api/photos/albums	self	signin	n	run	my own albums and the ones shared with me (S3a)
+GET	/api/photos/albums/{album}	album	Owner	y	run	my own album only (S3a: was signin)
+POST	/api/photos/albums/{album}/{x}	album	Owner	y	run	rename add remove delete, my own album only (S3a: was Edit)
+GET	/api/photos/albums/{x}/{album}	album	View	y	run	shared album by owner and id
+POST	/api/photos/albums/{x}/{album}/{x}	album	Edit	y	run	swept with add; star is View, rename/settings/delete Manager
 GET	/api/photos/places	self	signin	n	census	
 GET	/api/photos/events	self	signin	n	census	
 GET	/api/photos/tiles/{x}/{x}/{x}	none	none	n	census	map tiles, no user data
