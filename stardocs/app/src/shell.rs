@@ -1595,7 +1595,12 @@ impl Shell {
         self.zoom_on_open(app, ui.available_width());
         app.session.view.max_page_cols = self.flags.pages.max_cols();
         self.share.ui(ui.ctx());
-        self.share.notices(ui.ctx(), link.is_some_and(|l| l.me().is_some()));
+        // Card 355 S6b: the share notice, for a signed-in server document (the browser only).
+        #[cfg(target_arch = "wasm32")]
+        let on_server = link.is_some_and(|l| l.me().is_some());
+        #[cfg(not(target_arch = "wasm32"))]
+        let on_server = false;
+        self.share.notices(ui.ctx(), on_server);
         self.new_popup_ui(ui.ctx(), link);
         self.custom_colour(app, ui.ctx());
         if std::mem::take(&mut self.flags.shortcuts) {
