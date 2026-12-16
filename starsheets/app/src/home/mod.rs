@@ -453,6 +453,8 @@ pub struct Home {
     drive_move_seq: u64,
     /// The "added you" notice on show (drive id, name), and the drives already told this visit.
     drive_notice: Option<(String, String)>,
+    /// Who added me, for the notice on show (put back in the queue if another message takes the bar).
+    drive_notice_by: String,
     drive_notice_seen: std::collections::HashSet<String>,
     /// Card 355 S6: "Ada shared Budget.xlsx with you" (share_notices.rs).
     share_notices: starbase_design::ui::share_notice::ShareNotices,

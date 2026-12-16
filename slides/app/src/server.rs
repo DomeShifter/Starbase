@@ -669,9 +669,15 @@ impl crate::shell::Drive for Link {
         self.dialogs.borrow().1.snapshot()
     }
 
+    fn notice_snapshot(&self) -> String {
+        self.dialogs.borrow().0.notice_state().to_string()
+    }
+
     fn dialogs(&self, ctx: &egui::Context) {
         let mut d = self.dialogs.borrow_mut();
         d.0.ui(ctx);
+        let on_server = self.state.borrow().me.is_some();
+        d.0.notices(ctx, on_server);
         d.2.ui(ctx);
     }
 
