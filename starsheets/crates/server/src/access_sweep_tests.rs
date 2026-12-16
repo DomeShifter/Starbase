@@ -506,8 +506,10 @@ fn same_answer(a: &Got, b: &Got, ids: [&str; 2]) -> bool {
         for id in ids {
             t = t.replace(&enc(id), "ID").replace(id, "ID");
         }
-        // Card 356 S3b: every header too (the date apart), not only the type.
-        let mut heads: Vec<String> = g.headers.iter().filter(|(k, _)| *k != "date").map(|(k, v)| format!("{k}: {v:?}")).collect();
+        // Card 356 S3b: every header too, not only the type. Not the date, nor the length (an id
+        // echoed back differs in length between a person number and a made-up one; the body is compared).
+        let mut heads: Vec<String> =
+            g.headers.iter().filter(|(k, _)| *k != "date" && *k != "content-length").map(|(k, v)| format!("{k}: {v:?}")).collect();
         heads.sort();
         (g.status, t, heads)
     };

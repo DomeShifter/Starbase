@@ -19,7 +19,7 @@ const UPLOAD_ID_ORACLE: bool = true;
 
 const SECRET: &str = "ZZSWEEP3BSECRET";
 
-/// Same status, body (ids blanked) and headers (the date left out): `same_answer`.
+/// Same status, body (ids blanked) and headers (not the date or length): `same_answer`.
 fn alike(a: &Got, b: &Got, ids: [&str; 2]) -> bool {
     same_answer(a, b, ids)
 }
@@ -254,7 +254,7 @@ async fn access_sweep_public_tokens() {
             }
         }
     }
-    let raw = put_bytes(&w, "ann", "GET", &format!("/api/files/{open_id}/raw"), b"").await;
+    let raw = put_bytes(&w, "ann", "GET", &format!("/api/files/{open_id}"), b"").await;
     assert_eq!(String::from_utf8_lossy(&raw.bytes), format!("{SECRET},1\n"), "the file after the writes");
     // A made-up token is the same as a link turned off.
     let off_id = upload("off3b.csv").await;
