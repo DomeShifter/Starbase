@@ -341,6 +341,10 @@ pub fn note_names(c: &Connection, person: i64, by: &str) -> rusqlite::Result<usi
     let cl = cleared(c)?;
     let mut n = 0;
     for (u, v) in users {
+        // An account name with ':' can't be a line key (card 332 S5a): its rows stay in the index only.
+        if u.contains(':') {
+            continue;
+        }
         n += usize::from(note_if(c, &format!("name:{u}:{s}"), v, by, &cl)?);
     }
     Ok(n)

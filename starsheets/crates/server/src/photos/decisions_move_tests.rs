@@ -6,7 +6,7 @@ use super::people_merge_tests::{name, post, setup};
 use super::*;
 use crate::Shared;
 use crate::photos::decisions::{Line, heads};
-use crate::photos::decisions_move::{Report, check, dry_run, export, run};
+use crate::photos::decisions_move::{Report, check, dry_run, export, run, settle_all};
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -134,6 +134,21 @@ async fn decisions_s5a_t24_check_catches_each_injected_change() {
         ("one name row gone (a count off)", "DELETE FROM person_names WHERE user = 'bob'", "name", false),
         ("one Keep-all file id dropped", "DELETE FROM lookalike_dismissed WHERE b = 'f2'", "keepall", false),
         ("one merge face dropped", "UPDATE merges SET kept = json_remove(kept, '$.faces[0]')", "merge", true),
+        ("a Not-duplicates pair changed", "UPDATE lookalike_dismissed SET b = 'p9' WHERE a = 'p1'", "apart", false),
+        (
+            "the chosen picture moved to the person's other face",
+            "UPDATE settings SET v = (SELECT f.id FROM faces f WHERE f.person = (SELECT person FROM faces WHERE id = CAST(settings.v AS INTEGER))
+             AND f.id != CAST(settings.v AS INTEGER) ORDER BY f.id LIMIT 1) WHERE k LIKE 'cover:%'",
+            "cover",
+            false,
+        ),
+        (
+            "a face's mark changed",
+            "UPDATE faces SET hidden = 3 WHERE id = (SELECT MIN(id) FROM faces WHERE person IS NOT NULL AND COALESCE(auto, 0) = 0)",
+            "face",
+            false,
+        ),
+        ("all of Bob's Keep-all rows gone", "DELETE FROM lookalike_dismissed WHERE user = 'bob'", "keepall bob", false),
     ];
     for (i, (what, inject, kind, live)) in cases.into_iter().enumerate() {
         let l = library(&format!("s5a-t24-{i}"), live).await;
@@ -212,7 +227,92 @@ async fn decisions_s5a_colon_account_and_old_merge_are_skipped_and_named() {
     assert!(r.skipped.iter().any(|s| s.contains("merge")), "{:?}", r.skipped);
     let h = hd(&l.ph);
     assert!(!h.keys().any(|k| k.starts_with("apart:odd") || k.starts_with("keepall:odd")), "no mark line for that account");
+    assert!(
+        !h.keys().any(|k| k.starts_with("name:odd:")),
+        "no name line for that account: {:?}",
+        h.keys().filter(|k| k.starts_with("name:")).collect::<Vec<_>>()
+    );
+    assert!(h.keys().any(|k| k.starts_with("name:ada:")), "control: Ada's names have lines");
     let rows: i64 =
         l.ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM lookalike_dismissed WHERE user = 'odd:one'", [], |r| r.get(0))).unwrap();
     assert_eq!(rows, 2, "its rows stay in the index");
+}
+
+fn one(ph: &Ph, s: &str) -> i64 {
+    ph.with_db(|ix| ix.conn().query_row(s, [], |r| r.get(0))).unwrap()
+}
+
+/// Review r1 must 1: "Delete all face data… Everyone" keeps the `merges` rows but its reset line
+/// clears their lines. Those merges are skipped and named; the move passes, and passes again.
+#[tokio::test]
+async fn decisions_s5a_merges_cleared_by_delete_everyone_are_skipped() {
+    let l = library("s5a-reset", true).await;
+    assert!(move_now(&l.ph).ok());
+    let model: String = l.ph.with_db(|ix| ix.conn().query_row("SELECT model FROM faces LIMIT 1", [], |r| r.get(0))).unwrap();
+    l.ph.with_db(|ix| crate::photos::forget::delete_faces(ix, &crate::photos::forget::Scope::Everyone, "boss", &model)).unwrap();
+    assert!(one(&l.ph, "SELECT COUNT(*) FROM merges") > 0, "the merge record is still there");
+    let r = move_now(&l.ph);
+    assert!(r.ok(), "{}", r.text());
+    assert!(r.skipped.iter().any(|s| s.contains("merge") && s.contains("cleared")), "{:?}", r.skipped);
+    let again = move_now(&l.ph);
+    assert!(again.ok() && again.written == 0, "{}", again.text());
+}
+
+/// Review r1 must 2 + cheap fix: a chosen picture whose face is gone waits on both sides (the move
+/// passes, its line stays); one whose face is someone else's now is "no chosen picture" (null).
+#[tokio::test]
+async fn decisions_s5a_chosen_picture_gone_waits_and_someone_elses_is_none() {
+    let l = library("s5a-cover", false).await;
+    assert!(move_now(&l.ph).ok());
+    let sx: String = l.ph.with_db(|ix| ix.conn().query_row("SELECT sid FROM person_sid WHERE person = ?1", [l.xan], |r| r.get(0))).unwrap();
+    let key = format!("cover:ada:{sx}");
+    let fk: String = l.ph.with_db(|ix| ix.conn().query_row("SELECT fk FROM faces WHERE id = ?1", [l.face], |r| r.get(0))).unwrap();
+    assert_eq!(hd(&l.ph)[&key].v, json!(fk), "control: the line holds the chosen face");
+    let other = one(&l.ph, &format!("SELECT id FROM faces WHERE person IS NOT NULL AND person != {} ORDER BY id LIMIT 1", l.xan));
+    sql(&l.ph, &format!("UPDATE settings SET v = '{other}' WHERE k = 'cover:{}:ada'", l.xan));
+    let r = move_now(&l.ph);
+    assert!(r.ok(), "{}", r.text());
+    assert_eq!(hd(&l.ph)[&key].v, Value::Null, "someone else's face is no chosen picture");
+    sql(&l.ph, &format!("UPDATE settings SET v = '{}' WHERE k = 'cover:{}:ada'", l.face, l.xan));
+    assert!(move_now(&l.ph).ok());
+    assert_eq!(hd(&l.ph)[&key].v, json!(fk));
+    sql(&l.ph, &format!("DELETE FROM faces WHERE id = {}", l.face));
+    let r = move_now(&l.ph);
+    assert!(r.ok(), "{}", r.text());
+    assert!(r.skipped.iter().any(|s| s.contains("chosen picture") && s.contains("not there now")), "{:?}", r.skipped);
+    assert_eq!(hd(&l.ph)[&key].v, json!(fk), "a face missing for now is never a removal");
+    let again = move_now(&l.ph);
+    assert!(again.ok() && again.written == 0, "{}", again.text());
+}
+
+/// Cheap fix: the dry run refuses a copy with a non-empty `-wal` beside it (an immutable open
+/// would ignore it and show a stale index). An empty one is fine.
+#[tokio::test]
+async fn decisions_s5a_dry_run_refuses_a_copy_with_a_wal() {
+    let l = library("s5a-wal", false).await;
+    let p = copy_of(&l.ph, "s5a-wal-copy");
+    assert!(dry_run(&p).is_ok(), "control: no -wal");
+    let wal = p.with_file_name("index-copy.sqlite-wal");
+    std::fs::write(&wal, b"").unwrap();
+    assert!(dry_run(&p).is_ok(), "an empty -wal is fine");
+    std::fs::write(&wal, b"x").unwrap();
+    let e = dry_run(&p).unwrap_err();
+    assert!(e.contains("-wal"), "{e}");
+}
+
+/// T28: a crash after the export's commit (lines in the index, nothing done after): the next run
+/// passes and adds none.
+#[tokio::test]
+async fn decisions_s5a_t28_crash_after_the_commit_next_run_adds_none() {
+    let l = library("s5a-t28", true).await;
+    let before = one(&l.ph, "SELECT COUNT(*) FROM decision_line");
+    l.ph.with_db(|ix| {
+        let tx = ix.conn().unchecked_transaction().unwrap();
+        settle_all(&tx).unwrap();
+        tx.commit().unwrap();
+    });
+    assert!(one(&l.ph, "SELECT COUNT(*) FROM decision_line") > before, "the export's commit wrote lines");
+    let r = move_now(&l.ph);
+    assert!(r.ok(), "{}", r.text());
+    assert_eq!(r.written, 0, "{}", r.text());
 }

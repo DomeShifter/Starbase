@@ -5,6 +5,10 @@
 //!   says something else: names, faces, chosen pictures, Not-duplicates pairs and Keep-all groups
 //!   from before S3/S4 included. Idempotent: a second run writes nothing, lines S3/S4 wrote already
 //!   are the heads. Never a removal for a missing face; never a delete or change of a mark row.
+//!   It does write two index columns/rows the S3 writers write too: `faces.fk` where it is NULL
+//!   (a face's identity, kept once) and a `person_sid` row for a person that has none yet.
+//!   A chosen picture whose face is there but not that person's (face ids are reused after
+//!   "Delete all face data") is "no chosen picture" (`null`); one whose face is gone waits.
 //! - [`export`] is the file text: the header, then EVERY line in the index (not only new ones).
 //! - [`check`] reads that text back and compares, per kind and account: what the tables hold with
 //!   what the heads say (round trip, item by item), the counts, and a digest of the heads in the
@@ -64,10 +68,6 @@ fn two(r: &rusqlite::Row) -> rusqlite::Result<(String, String)> {
     Ok((r.get(0)?, r.get(1)?))
 }
 
-fn has_row(c: &Connection, sql: &str, id: i64) -> rusqlite::Result<bool> {
-    Ok(c.query_row(sql, [id], |_| Ok(())).optional()?.is_some())
-}
-
 /// Account names never hold ':' (auth.rs checks new ones); a row of one that does can't be keyed
 /// safely (`<kind>:<account>:...`), so it is skipped and named and stays in the index.
 fn odd(user: &str) -> bool {
@@ -89,7 +89,22 @@ fn merge_records(c: &Connection) -> rusqlite::Result<Vec<Merge>> {
     })
 }
 
-const FACE_THERE: &str = "SELECT 1 FROM faces WHERE id = ?1";
+/// Face `f`'s person now: `None` = the face is not there, `Some(None)` = there, with nobody.
+fn face_person(c: &Connection, f: i64) -> rusqlite::Result<Option<Option<i64>>> {
+    c.query_row("SELECT person FROM faces WHERE id = ?1", [f], |r| r.get::<_, Option<i64>>(0)).optional()
+}
+
+/// Merge `mid` had lines and a `reset:faces` line cleared them all ("Delete all face data…
+/// Everyone" keeps the `merges` rows but clears their lines).
+fn merge_cleared(c: &Connection, mid: &str) -> rusqlite::Result<bool> {
+    let k = format!("merge:{mid}");
+    let mut all = dx::lines(c, &k)?;
+    if all.is_empty() {
+        return Ok(false);
+    }
+    all.extend(dx::lines(c, "reset:faces")?);
+    Ok(!heads(&all).contains_key(&k))
+}
 
 /// Lines for every decision in the tables whose line is missing or differs (the derivers S3/S4
 /// writers use). Run inside one transaction. Returns the items skipped (named).
@@ -115,12 +130,19 @@ pub fn settle_all(c: &Connection) -> rusqlite::Result<Vec<String>> {
         }
     }
     for (k, v) in q(c, "SELECT k, v FROM settings WHERE k LIKE 'cover:%' ORDER BY k", two)? {
-        match cover_of(&k, &v).filter(|x| !odd(&x.1)) {
-            Some((p, u, f)) if has_row(c, FACE_THERE, f)? => {
+        let Some((p, u, f)) = cover_of(&k, &v).filter(|x| !odd(&x.1)) else {
+            skipped.insert(format!("chosen picture {k}: the setting can't be keyed"));
+            continue;
+        };
+        match face_person(c, f)? {
+            Some(q) if q == Some(p) => {
                 dx::note_cover(c, p, &u, Some(f), &u)?;
             }
-            _ => {
-                skipped.insert(format!("chosen picture {k}: its face is not there now or the setting can't be keyed"));
+            Some(_) => {
+                dx::note_cover(c, p, &u, None, &u)?; // the face is someone else's now: no chosen picture
+            }
+            None => {
+                skipped.insert(format!("chosen picture {k}: its face is not there now (waits; never a removal)"));
             }
         }
     }
@@ -140,6 +162,10 @@ pub fn settle_all(c: &Connection) -> rusqlite::Result<Vec<String>> {
     for (id, _, _, k) in merge_records(c)? {
         if k.as_ref().is_none_or(|k| k.mid.is_empty()) {
             skipped.insert(format!("merge #{id}: made before card 332 (no line id); it stays in the index and Undo still works"));
+        } else if let Some(k) = k
+            && merge_cleared(c, &k.mid)?
+        {
+            skipped.insert(format!("merge #{id}: its line was cleared by \"Delete all face data… Everyone\"; the record stays in the index"));
         }
     }
     Ok(skipped.into_iter().collect())
@@ -188,7 +214,7 @@ fn table_items(c: &Connection) -> rusqlite::Result<BTreeSet<Item>> {
     }
     for (k, v) in q(c, "SELECT k, v FROM settings WHERE k LIKE 'cover:%'", two)? {
         if let Some((p, u, f)) = cover_of(&k, &v).filter(|x| !odd(&x.1))
-            && has_row(c, FACE_THERE, f)?
+            && face_person(c, f)? == Some(Some(p))
         {
             out.insert(item("cover", &u, format!("{}={}", sid_of(c, p)?, stored_fk(c, f)?)));
         }
@@ -205,6 +231,9 @@ fn table_items(c: &Connection) -> rusqlite::Result<BTreeSet<Item>> {
     }
     for (_, p, undone, k) in merge_records(c)? {
         let Some(k) = k.filter(|k| !k.mid.is_empty()) else { continue };
+        if merge_cleared(c, &k.mid)? {
+            continue;
+        }
         out.insert(item("merge", "", if undone { format!("{}=undone", k.mid) } else { format!("{}={}/{}", k.mid, sid_of(c, p)?, k.faces.len()) }));
     }
     Ok(out)
@@ -225,11 +254,26 @@ fn line_items(c: &Connection, h: &HashMap<String, Line>) -> rusqlite::Result<BTr
                     faces.insert(id, l);
                 }
             }
-            "name" | "cover" if !l.v.is_null() => {
+            "name" if !l.v.is_null() => {
                 let Some((u, s)) = rest.rsplit_once(':') else { continue };
                 if !odd(u) {
-                    let v = if kind == "name" { l.v.to_string() } else { l.v.as_str().map_or_else(|| l.v.to_string(), String::from) };
-                    out.insert(item(kind, u, format!("{s}={v}")));
+                    out.insert(item(kind, u, format!("{s}={}", l.v)));
+                }
+            }
+            "cover" if !l.v.is_null() => {
+                let Some((u, s)) = rest.rsplit_once(':') else { continue };
+                if odd(u) {
+                    continue;
+                }
+                let Some(fk) = l.v.as_str() else {
+                    out.insert(item(kind, u, format!("{s}={}", l.v)));
+                    continue;
+                };
+                // A chosen face not there now waits (as face lines do); one that is someone
+                // else's now is no chosen picture (as the People page shows it).
+                let Some(id) = dx::match_fk(c, fk)? else { continue };
+                if face_person(c, id)?.flatten().map(|p| sid_of(c, p)).transpose()?.as_deref() == Some(s) {
+                    out.insert(item(kind, u, format!("{s}={}", stored_fk(c, id)?)));
                 }
             }
             "apart" if !l.v.is_null() => {
@@ -368,6 +412,15 @@ fn copy_to_memory(path: &Path) -> rusqlite::Result<Connection> {
 /// `starsheets-server photos-decisions --dry-run --index PATH`: the move's export and check on an
 /// in-memory copy of the index at `path`; writes nothing.
 pub fn dry_run(path: &Path) -> Result<Report, String> {
+    // The copy is opened immutable, which ignores a `-wal`: a non-empty one means a stale view.
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    match std::fs::metadata(&wal) {
+        Ok(m) if m.len() == 0 => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => return Err(format!("{} has a non-empty -wal beside it: use a checkpointed copy (such as a nightly index copy)", path.display())),
+        Err(e) => return Err(format!("can't tell whether {} has a -wal beside it: {e}", path.display())),
+    }
     let c = copy_to_memory(path).map_err(|e| format!("can't read the index copy {}: {e}", path.display()))?;
     run(&c).map_err(|e| format!("dry run stopped: {e}"))
 }
