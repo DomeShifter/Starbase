@@ -62,6 +62,22 @@ fn role_in(al: &Value, owner: &str, me: &str) -> Option<Role> {
         .or_else(|| (!me.is_empty() && al["link"].as_bool() == Some(true)).then_some(Role::Viewer))
 }
 
+/// Card 355 S7: the album `key` ("owner/id") as `me` may open it through the member list: its
+/// current name and my role. None when I am not a listed member (the owner and the link setting
+/// give no notice), the album is gone, or its file can't be read (never a guess: the notice stays
+/// hidden).
+pub(crate) fn member_view(store: &crate::store::Store, me: &str, key: &str) -> Option<(String, Role)> {
+    let (owner, id) = key.split_once('/').filter(|(o, i)| !o.is_empty() && !i.is_empty())?;
+    if owner == me {
+        return None;
+    }
+    let mut file = crate::spaces::try_json_strict(store, &albums::path_for(store, owner)).ok()?;
+    let Some(Value::Array(all)) = file.remove("albums") else { return None };
+    let al = all.iter().find(|al| al["id"] == id)?;
+    let role = members_of(al).into_iter().find(|(u, _)| u == me).map(|(_, r)| r)?;
+    Some((al["name"].as_str()?.to_string(), role))
+}
+
 /// Whether guests see where the album's pictures were taken (`show_places`) or the names of the
 /// people in them (`show_names`): shown unless the owner turned it off.
 fn shows(al: &Value, key: &str) -> bool {
@@ -297,6 +313,7 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
         let ids = ids_of(&b);
         let mut changed: Vec<String> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
+        let mut told: Vec<(String, Role)> = Vec::new();
         match act.as_str() {
             "star" => {
                 // My own star, on pictures in this album that still show in it.
@@ -344,9 +361,19 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
                 all[at]["name"] = json!(n);
             }
             "members" => {
+                let before = members_of(&all[at]);
                 let (list, gone) = new_members(a, &owner, role, me.username == owner, &all[at], &b)?;
                 all[at]["members"] = json!(list);
                 skipped = gone;
+                // Card 355 S7: only people who were NOT members and now are get a notice (never the
+                // owner or the saver: both are always in the list already); a role change, a removal
+                // and an Undo (quiet) tell nobody.
+                if b["quiet"].as_bool() != Some(true) {
+                    told = members_of(&all[at])
+                        .into_iter()
+                        .filter(|(u, _)| !before.iter().any(|(x, _)| x == u))
+                        .collect();
+                }
             }
             "settings" => {
                 // "Anyone signed in with the link" is General access (Viewer): the shared rule decides.
@@ -372,6 +399,12 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
         let out = json!({"id": al["id"], "name": al["name"], "count": files_of(al).len(), "added": if act == "add" { changed.len() } else { 0 }, "ids": changed,
             "members": al["members"], "show_places": shows(al, "show_places"), "show_names": shows(al, "show_names"), "link": al["link"].as_bool() == Some(true), "skipped": skipped});
         albums::save_for(a, &owner, all)?;
+        // After the save succeeded; a notice that can't be written is logged, never fails the share.
+        for (person, r) in told {
+            if let Err(e) = crate::sharenotices::told(&a.store, &person, "album", &format!("{owner}/{id}"), &me.username, r.name()) {
+                eprintln!("share notice: couldn't tell {person} about an album: {e}");
+            }
+        }
         Ok(out)
     })
     .await;

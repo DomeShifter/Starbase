@@ -60,7 +60,7 @@ pub fn update_and_tell(store: &Store, item: Item, relpath: &str, body: &Value, y
         .collect();
     let (kind, key) = kind_of(item);
     for (person, role) in added {
-        if let Err(e) = told(store, &person, kind, &key, by, role) {
+        if let Err(e) = told(store, &person, kind, &key, by, role.name()) {
             eprintln!("share notice: couldn't tell {person} about a share: {e}");
         }
     }
@@ -68,8 +68,8 @@ pub fn update_and_tell(store: &Store, item: Item, relpath: &str, body: &Value, y
 }
 
 /// Adds one notice to `person`'s own file (replacing an older one for the same item).
-fn told(store: &Store, person: &str, kind: &str, key: &str, by: &str, role: Role) -> std::io::Result<()> {
-    let entry = json!({ "kind": "shared", "item": kind, "key": key, "by": by, "role": role.name(), "at": now_ms() });
+pub(crate) fn told(store: &Store, person: &str, kind: &str, key: &str, by: &str, role: &str) -> std::io::Result<()> {
+    let entry = json!({ "kind": "shared", "item": kind, "key": key, "by": by, "role": role, "at": now_ms() });
     crate::spaces::try_update_prefs(store, person, |prefs| {
         let list = prefs.entry(KEY).or_insert_with(|| json!([]));
         if !list.is_array() {
@@ -93,14 +93,14 @@ fn shown(store: &Store, me: &str, access: &Access, n: &Value) -> Option<Value> {
     let kind = n["item"].as_str()?;
     // The share itself is the test: a removal, an Undo, a move into a shared drive (its shares
     // end) and the Bin (the id leaves the index) all leave no role here, so the notice goes.
-    let (name, role) = match kind {
+    let (name, role): (String, String) = match kind {
         "file" => {
             let role = access.given_file_role(key);
             let path = access.file_paths.get(key)?;
             if role == Role::None {
                 return None;
             }
-            (path.rsplit('/').next()?.to_string(), role)
+            (path.rsplit('/').next()?.to_string(), role.name().into())
         }
         "folder" => {
             let path = store.folder_index().get(key)?.clone();
@@ -108,17 +108,20 @@ fn shown(store: &Store, me: &str, access: &Access, n: &Value) -> Option<Value> {
             if role == Role::None {
                 return None;
             }
-            (path.rsplit('/').next()?.to_string(), role)
+            (path.rsplit('/').next()?.to_string(), role.name().into())
         }
         "notebook" => {
             let role = sharing::notebooks_for(store, me).into_iter().find(|(id, _, _)| id == key).map(|(_, _, r)| r)?;
-            (crate::notes::shared_notebook_name(store, me, key)?, role)
+            (crate::notes::shared_notebook_name(store, me, key)?, role.name().into())
         }
+        // Card 355 S7: an album is the reader's through the member list only (the link setting
+        // shows no notice); the owner's file can't be read = no notice.
+        "album" => crate::photos::shared_albums::member_view(store, me, key).map(|(name, role)| (name, role.name().into()))?,
         _ => return None,
     };
     let by = n["by"].as_str().unwrap_or("");
     let by_name = auth::users(store).into_iter().find(|u| u.username == by).map_or_else(|| by.to_string(), |u| u.name);
-    Some(json!({ "item": kind, "key": key, "name": name, "by": by_name, "role": role.name(), "at": n["at"].clone() }))
+    Some(json!({ "item": kind, "key": key, "name": name, "by": by_name, "role": role, "at": n["at"].clone() }))
 }
 
 /// My unread notices, newest first, each still openable through its share.
@@ -151,7 +154,7 @@ pub(crate) fn route(store: &Store, me: &User, m: &str, body: &[u8]) -> Response<
         "GET" => send_json(&json!({ "notices": list(store, me) }), 200),
         "DELETE" => {
             let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            let kind = b["item"].as_str().filter(|k| matches!(*k, "file" | "folder" | "notebook"));
+            let kind = b["item"].as_str().filter(|k| matches!(*k, "file" | "folder" | "notebook" | "album"));
             let key = b["key"].as_str().filter(|k| !k.is_empty());
             match kind.zip(key) {
                 None => error(400, "Say which notice to clear."),
