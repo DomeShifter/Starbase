@@ -6,7 +6,7 @@
 use egui::{Rect, RichText, Ui, vec2};
 
 use super::share_dialog::ShareDialog;
-use super::{Look, secondary_button, text_field, toggle_switch};
+use super::{Look, secondary_button, toggle_switch};
 use crate::current::{space, text};
 
 /// A file's public link as the server has it.
@@ -51,10 +51,23 @@ pub struct ExtrasOut {
     pub remove_password: Option<Rect>,
     pub view_only: Option<Rect>,
     pub copy_public: Option<Rect>,
+    /// The public address box.
+    pub address: Option<Rect>,
+    pub expires_label: Option<Rect>,
+    pub password_label: Option<Rect>,
 }
 
+/// Below this width the address and its Copy button stack.
+const WRAP_BELOW: f32 = 330.0;
+/// The hint in the empty Expires box (it must fit the box whole).
+pub const EXPIRES_HINT: &str = "Never";
 pub const PUBLIC_ON: &str = "On: anyone on the internet with the link can open it";
 pub const PUBLIC_OFF: &str = "Off: nobody outside this server can open it";
+
+/// A 28 px-high box area `w` wide at the cursor.
+fn box_area(ui: &mut Ui, w: f32) -> Rect {
+    ui.allocate_exact_size(vec2(w, 28.0), egui::Sense::hover()).0
+}
 
 impl PublicLink {
     /// Reads the server's `public` object (`GET …/sharing`); `origin` is the page's own address
@@ -161,29 +174,55 @@ impl ShareDialog {
         if p.now.url.is_empty() {
             ui.label(RichText::new("Press Save to create the link.").size(text::NOTE).color(look.dim));
         } else {
-            ui.horizontal(|ui| {
+            // Narrow (a 360 px window): the Copy button wraps under the address.
+            let wrap = ui.available_width() < WRAP_BELOW;
+            let row = |ui: &mut Ui| {
                 let mut url = p.now.url.clone();
-                let w = (ui.available_width() - 150.0 - space::S).max(80.0);
+                let w = if wrap { ui.available_width() } else { (ui.available_width() - 150.0 - space::S).max(80.0) };
                 let field = ui.add_sized(vec2(w, 28.0), egui::TextEdit::singleline(&mut url));
+                out.address = Some(field.rect);
                 ui.ctx().accesskit_node_builder(field.id, |node| node.set_label("Public link address"));
                 let c = ui.add(secondary_button(look, "Copy public link").painted_icon(super::link_icon));
                 out.copy_public = Some(c.rect);
                 if c.clicked() {
                     ui.ctx().copy_text(p.now.url.clone());
                 }
-            });
+            };
+            if wrap {
+                ui.vertical(row);
+            } else {
+                ui.horizontal(row);
+            }
         }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Expires").size(text::BODY).color(look.text));
-            ui.scope(|ui| {
+        // Each label sits on its own line above its box, left-aligned with it; the two groups wrap as wholes.
+        let side_by_side = ui.available_width() >= 120.0 + 150.0 + space::L;
+        let mut groups = |ui: &mut Ui| {
+            ui.vertical(|ui| {
                 ui.set_width(120.0);
-                out.expires = Some(text_field(ui, look, "share_public_expires", &mut p.now.expires, "Never (YYYY-MM-DD)").rect);
+                out.expires_label = Some(ui.label(RichText::new("Expires").size(text::BODY).color(look.text)).rect);
+                let b = box_area(ui, 120.0);
+                let id = ui.scope_id().with("share_public_expires");
+                out.expires =
+                    Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.now.expires), id, text::BODY, EXPIRES_HINT).rect);
+                ui.label(RichText::new("Format: YYYY-MM-DD").size(text::NOTE).color(look.dim));
             });
-            ui.add_space(space::S);
-            ui.label(RichText::new("Password").size(text::BODY).color(look.text));
-            let hint = if p.start.has_password { "Set: type to change" } else { "None" };
-            out.password = Some(text_field(ui, look, "share_public_password", &mut p.password, hint).rect);
-        });
+            ui.vertical(|ui| {
+                ui.set_width(150.0);
+                out.password_label = Some(ui.label(RichText::new("Password").size(text::BODY).color(look.text)).rect);
+                let b = box_area(ui, 150.0);
+                let hint = if p.start.has_password { "Set: type to change" } else { "None" };
+                let id = ui.scope_id().with("share_public_password");
+                out.password = Some(super::text_field_at(ui, look, b, egui::TextEdit::singleline(&mut p.password), id, text::BODY, hint).rect);
+            });
+        };
+        if side_by_side {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = space::L;
+                groups(ui)
+            });
+        } else {
+            ui.vertical(|ui| groups(ui));
+        }
         if p.start.has_password {
             let r = super::tick_box(ui, look, &mut p.remove_password, "Remove password");
             out.remove_password = Some(r.rect);

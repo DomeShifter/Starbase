@@ -453,10 +453,17 @@ impl ShareDialog {
                     }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(RichText::new("People signed in here").size(text::BODY).color(look.text));
+                        // Leave room for the menu on the right; the words wrap or are cut, never run under it.
+                        ui.set_max_width((ui.available_width() - 150.0).max(60.0));
+                        ui.add(egui::Label::new(RichText::new("People signed in here").size(text::BODY).color(look.text)).truncate());
                         ui.label(RichText::new(link_sub(self.link)).size(text::NOTE).color(look.dim));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.read_only() {
+                            // You may not change it: the current choice as plain text, no menu.
+                            ui.label(RichText::new(link_label(self.link)).size(text::BODY).color(look.text));
+                            return;
+                        }
                         let words = RichText::new(link_label(self.link)).size(text::BODY).color(look.text);
                         let g = house_dropdown(ui, look, (id, "share_general"), 0.0, true, words, |ui| {
                             crate::ui::shared_style(ui);
@@ -497,23 +504,23 @@ impl ShareDialog {
         ui.add_space(space::XL - space::S);
         let mut copy = None;
         let copy_pill = |look: &Look| secondary_button(look, if copied { "Copied" } else { "Copy link (needs sign-in)" }).painted_icon(link_icon);
+        // What Save will do sits on its own line above the buttons, wrapped, never cut.
+        if !summary.is_empty() {
+            let warn = crate::ui::access::warn_colours(look).1;
+            ui.add(egui::Label::new(RichText::new(&summary).size(text::NOTE).color(warn)).wrap());
+            ui.add_space(space::S);
+        }
         if stacked {
             copy = Some(ui.add(copy_pill(look)));
             ui.add_space(space::S);
         }
-        let side = if stacked { 0.0 } else { COPY_W };
+        let read_only = self.read_only();
         let (cancel, save) = ui
             .allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
-                let save = ui.add_enabled(can_save, primary_button(look, "Save"));
-                let cancel = ui.add_enabled(!self.busy, secondary_button(look, "Cancel"));
-                let left = (ui.available_width() - side).max(0.0);
-                ui.allocate_ui_with_layout(vec2(left, size::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
-                    if !summary.is_empty() {
-                        let warn = crate::ui::access::warn_colours(look).1;
-                        ui.add(egui::Label::new(RichText::new(&summary).size(text::NOTE).color(warn)).truncate());
-                    }
-                });
+                // A read-only window has no Save at all: just Close.
+                let save = (!read_only).then(|| ui.add_enabled(can_save, primary_button(look, "Save")));
+                let cancel = ui.add_enabled(!self.busy, secondary_button(look, if read_only { "Close" } else { "Cancel" }));
                 if !stacked {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| copy = Some(ui.add(copy_pill(look))));
                 }
@@ -521,10 +528,10 @@ impl ShareDialog {
             })
             .inner;
         out.copy = copy.as_ref().map(|c| c.rect);
-        out.buttons = vec![cancel.rect, save.rect];
+        out.buttons = std::iter::once(cancel.rect).chain(save.as_ref().map(|s| s.rect)).collect();
         if copy.is_some_and(|c| c.clicked()) {
             out.event = Some(ShareEvent::CopyLink);
-        } else if save.clicked() {
+        } else if save.as_ref().is_some_and(|s| s.clicked()) {
             if let Some(ev) = self.changes() {
                 self.busy = true;
                 self.error = None;
