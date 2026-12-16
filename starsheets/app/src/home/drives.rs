@@ -134,13 +134,16 @@ impl Home {
 
     /// Shows the next waiting notice, when none is on show.
     fn drive_notice_next(&mut self, ctx: &egui::Context) {
-        if self.drive_notice.is_some() {
+        // Never pushes another message out unseen (the share notice, an Undo): waits its turn,
+        // `drive_notice_ui` tries again every frame.
+        if self.drive_notice.is_some() || starbase_design::ui::message_bar::current(ctx).is_some_and(|m| m.owner != NOTICE_OWNER) {
             return;
         }
         let Some((id, name, by)) = self.drive_notice_queue.pop_front() else { return };
         let who = if by.is_empty() { "Someone".to_string() } else { self.person(&by) };
         crate::house::toast_two(ctx, NOTICE_OWNER, &format!("{who} added you to the shared drive {name}"), "Open", "Dismiss");
         self.drive_notice = Some((id, name));
+        self.drive_notice_by = by;
     }
 
     /// Open goes to the drive; Open and Dismiss both clear ONLY the notice that was shown (by its
@@ -148,6 +151,21 @@ impl Home {
     pub(super) fn drive_notice_ui(&mut self, ctx: &egui::Context) {
         let open = crate::house::toast_first(ctx, NOTICE_OWNER);
         if !open && !crate::house::toast_second(ctx, NOTICE_OWNER) {
+            match (&self.drive_notice, starbase_design::ui::message_bar::current(ctx)) {
+                (None, _) => self.drive_notice_next(ctx),
+                (Some(_), Some(m)) if m.owner == NOTICE_OWNER => {}
+                // Another message took the bar before it was read: it goes back to wait its turn.
+                (Some((id, name)), Some(_)) => {
+                    self.drive_notice_queue.push_front((id.clone(), name.clone(), self.drive_notice_by.clone()));
+                    self.drive_notice = None;
+                }
+                // The bar timed out: it stays on the server (and in `drive_notice_seen`), so it is
+                // not shown again this visit, but the next one is not held up behind it.
+                (Some(_), None) => {
+                    self.drive_notice = None;
+                    self.drive_notice_next(ctx);
+                }
+            }
             return;
         }
         self.drive_notice_closed(ctx, open);

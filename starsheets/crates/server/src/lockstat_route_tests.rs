@@ -10,11 +10,14 @@ use std::time::Duration;
 #[tokio::test]
 async fn a_request_behind_a_held_lock_logs_wait_ms_at_least_the_hold() {
     let (app, ip, boss) = owned().await;
-    let holder = std::thread::spawn(|| {
+    // Handshake (card 335): the holder says so once it HOLDS the lock; the request goes out only then.
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        held_tx.send(()).unwrap();
         std::thread::sleep(Duration::from_millis(400));
     });
-    std::thread::sleep(Duration::from_millis(60));
+    held_rx.recv_timeout(Duration::from_secs(30)).expect("the holder never took the lock");
     let got = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
     holder.join().unwrap();
     assert_eq!(got.status, 200);
