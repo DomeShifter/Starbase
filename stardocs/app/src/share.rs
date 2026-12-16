@@ -41,6 +41,8 @@ pub struct Share {
     out: ShareOut,
     /// The signed-in username, for "(you)" after your own name.
     me: String,
+    /// Card 355 S6b: "Ada shared Budget.xlsx with you", asked for once on load.
+    notices: starbase_design::ui::share_notice_editor::EditorNotices,
 }
 
 fn call(
@@ -179,6 +181,25 @@ impl Share {
             "options": o.options.iter().map(|(u, w, x)| json!({"user": u, "word": w, "rect": r(x)})).collect::<Vec<_>>(),
             "generalOptions": o.general_options.iter().map(|(w, x)| json!({"word": w, "rect": r(x)})).collect::<Vec<_>>(),
         })
+    }
+
+    /// Card 355 S6b: the share notice. Every frame, after [`Share::ui`] drew the message bar;
+    /// `on_server`: a signed-in server document is open.
+    pub fn notices(&mut self, ctx: &egui::Context, on_server: bool) {
+        use starbase_design::ui::share_notice_editor::{Done, open_tab, page_root};
+        let send = |method: &'static str, route: &str, body: Option<Vec<u8>>, done: Done| {
+            let (url, ctx) = (api(route), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                done(fetch(method, &url, None, body.as_deref()).await.ok().map(|(s, _, b)| (s, b)));
+                ctx.request_repaint();
+            });
+        };
+        self.notices.frame(ctx, on_server, &page_root(), &send, &open_tab);
+    }
+
+    /// The share notice's state for the test hook ("shareNotice").
+    pub fn notice_state(&self) -> Json {
+        self.notices.snapshot()
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {

@@ -78,16 +78,35 @@ pub fn delete_body(n: &Notice) -> Vec<u8> {
     serde_json::to_vec(&json!({ "item": n.item, "key": n.key })).unwrap_or_default()
 }
 
+/// Whether Drive can open this kind (file, folder, notebook); an album or anything unknown can
+/// only be dismissed. An editor passes its own check (see `share_notice_editor::editor_can_open`).
+pub fn drive_can_open(n: &Notice) -> bool {
+    matches!(n.item.as_str(), "file" | "folder" | "notebook")
+}
+
 /// The notices waiting, and the one on show.
-#[derive(Default)]
 pub struct ShareNotices {
     shown: Option<Notice>,
     queue: std::collections::VecDeque<Notice>,
     /// Clicked, DELETE sent, no answer yet: a fetch that crosses the click must not show it again.
     clearing: Vec<(String, String)>,
+    /// Whether the app can open a notice's item; a notice it cannot open shows only Dismiss, so it
+    /// is never cleared without being opened.
+    can_open: fn(&Notice) -> bool,
+}
+
+impl Default for ShareNotices {
+    fn default() -> Self {
+        Self::with_open(drive_can_open)
+    }
 }
 
 impl ShareNotices {
+    /// Notices for an app whose Open can do `can_open`.
+    pub fn with_open(can_open: fn(&Notice) -> bool) -> Self {
+        ShareNotices { shown: None, queue: Default::default(), clearing: Vec::new(), can_open }
+    }
+
     /// A good reply of the list. The server's list is the truth: the one on show comes down when
     /// it is no longer listed (removed, binned, read on another screen), the waiting ones are
     /// replaced, and the next one is shown when none is on show. Never called for a failed GET.
@@ -105,24 +124,43 @@ impl ShareNotices {
         self.next(ctx);
     }
 
+    /// Shows the next waiting notice when none is on show AND no other message is on the bar: a
+    /// notice never pushes another message (the drive "added you" notice, an Undo) out unseen; it
+    /// waits its turn and [`ShareNotices::ui`] tries again every frame.
     fn next(&mut self, ctx: &egui::Context) {
-        if self.shown.is_some() {
+        if self.shown.is_some() || self.queue.is_empty() || message_bar::current(ctx).is_some_and(|m| m.owner != OWNER) {
             return;
         }
         let Some(n) = self.queue.pop_front() else { return };
-        message_bar::say_two(ctx, OWNER, &words(&n), OPEN, DISMISS);
+        if (self.can_open)(&n) {
+            message_bar::say_two(ctx, OWNER, &words(&n), OPEN, DISMISS);
+        } else {
+            message_bar::say(ctx, OWNER, &words(&n), Some(DISMISS));
+        }
         self.shown = Some(n);
     }
 
     /// Every frame, after the app drew the message bar: the click on the shown notice, once.
     pub fn ui(&mut self, ctx: &egui::Context) -> Option<Action> {
-        let n = self.shown.clone()?;
-        let open = message_bar::take_action(ctx, OWNER);
-        if !open && !message_bar::take_second(ctx, OWNER) {
-            // The bar timed out or another message replaced it: the notice was not read, so it
-            // stays on the server and comes back with the next fetch.
-            if message_bar::current(ctx).is_none_or(|m| m.owner != OWNER) {
-                self.shown = None;
+        let Some(n) = self.shown.clone() else {
+            self.next(ctx);
+            return None;
+        };
+        let first = message_bar::take_action(ctx, OWNER);
+        let second = message_bar::take_second(ctx, OWNER);
+        // A notice that cannot be opened has only Dismiss, which is the bar's first button.
+        let can = (self.can_open)(&n);
+        let (open, dismiss) = if can { (first, second) } else { (false, first) };
+        if !open && !dismiss {
+            match message_bar::current(ctx) {
+                Some(m) if m.owner == OWNER => {}
+                // Another message replaced it before it was read: it goes back to wait its turn.
+                Some(_) => {
+                    self.shown = None;
+                    self.queue.push_front(n);
+                }
+                // The bar timed out: the notice stays on the server and comes back with the next fetch.
+                None => self.shown = None,
             }
             return None;
         }
@@ -144,7 +182,7 @@ impl ShareNotices {
 
     /// The test-hook part: what is on show and how many wait.
     pub fn snapshot(&self) -> Json {
-        json!({ "shown": self.shown.as_ref().map(|n| json!({"item": n.item, "key": n.key, "name": n.name, "text": words(n)})), "waiting": self.queue.len() })
+        json!({ "shown": self.shown.as_ref().map(|n| json!({"item": n.item, "key": n.key, "name": n.name, "text": words(n), "canOpen": (self.can_open)(n)})), "waiting": self.queue.len() })
     }
 }
 

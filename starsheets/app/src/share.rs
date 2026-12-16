@@ -68,6 +68,8 @@ pub struct Share {
     /// Share was pressed on a spreadsheet not saved yet: it is being saved, and the dialog opens
     /// once it is on the server.
     pending: bool,
+    /// Card 355 S6b: "Ada shared Budget.xlsx with you" in the editor, asked for once on load.
+    notices: starbase_design::ui::share_notice_editor::EditorNotices,
 }
 
 fn call(
@@ -213,6 +215,26 @@ impl Share {
             "public": d.public.as_ref().map(|p| json!({"on": p.now.on, "expires": p.now.expires, "no_download": p.now.no_download, "has_password": p.start.has_password, "url": p.now.url})),
             "rows": self.out.rows.iter().map(|(u, _, _)| json!({"user": u, "ticked": d.ticked(u), "role": starbase_design::ui::share_dialog::role_word(d.shown_role(u))})).collect::<Vec<_>>(),
         })
+    }
+
+    /// Card 355 S6b: the share notice in the editor. Every frame, after [`Share::ui`] drew the
+    /// message bar; `on_server`: signed in.
+    pub fn notices(&mut self, ctx: &egui::Context, on_server: bool) {
+        use starbase_design::ui::share_notice_editor::{Done, open_tab, page_root};
+        let send = |method: &'static str, route: &str, body: Option<Vec<u8>>, done: Done| {
+            let (route, ctx) = (route.to_string(), ctx.clone());
+            let method = if method == "DELETE" { Method::Delete } else { Method::Get };
+            wasm_bindgen_futures::spawn_local(async move {
+                done(fetch(method, &route, body, None).await.ok().map(|(s, _, b)| (s, b)));
+                ctx.request_repaint();
+            });
+        };
+        self.notices.frame(ctx, on_server, &page_root(), &send, &open_tab);
+    }
+
+    /// The share notice's state for the test hook ("shareNotice").
+    pub fn notice_state(&self) -> Json {
+        self.notices.snapshot()
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {

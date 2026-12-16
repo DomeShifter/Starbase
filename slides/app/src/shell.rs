@@ -125,6 +125,10 @@ pub trait Drive {
     fn history_snapshot(&self) -> String {
         "null".into()
     }
+    /// The share notice's state as JSON, for the test hook (card 355 S6b).
+    fn notice_snapshot(&self) -> String {
+        "null".into()
+    }
     /// Draws the Share and Version history dialogs when open (every frame).
     fn dialogs(&self, _ctx: &egui::Context) {}
     /// Insert › Image › From Drive: opens the picker of the person's Drive pictures.
@@ -1306,6 +1310,7 @@ impl Shell {
             "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
             "historyOpen": drive.is_some_and(|d| d.history_open()),
             "history": drive.map_or(Value::Null, |d| serde_json::from_str(&d.history_snapshot()).unwrap_or(Value::Null)),
+            "shareNotice": drive.map_or(Value::Null, |d| serde_json::from_str(&d.notice_snapshot()).unwrap_or(Value::Null)),
             "compact": self.compact,
             "fullscreen": starbase_design::browser::is_fullscreen(),
             "toolbar": {"groupsInBar": self.tools_split.0, "groupsInMoreMenu": self.tools_split.1},
