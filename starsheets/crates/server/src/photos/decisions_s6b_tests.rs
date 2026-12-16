@@ -13,7 +13,7 @@ use crate::Shared;
 use crate::photos::decisions::{Line, Read, heads, new_id, parse};
 use crate::photos::decisions_ix;
 use crate::photos::decisions_move::{FILE, Moved};
-use crate::photos::decisions_sync::{BATCH_HOLD, NAS_BLOCK, SyncState, Synced};
+use crate::photos::decisions_sync::{BATCH_HOLD, CRASH, NAS_BLOCK, Step, SyncState, Synced};
 use crate::photos::index::Index;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -339,4 +339,58 @@ async fn decisions_s6b_note_faces_with_a_waiting_choice_under_another_fk() {
     assert_eq!((n(&ph), waiting(&ph)), (before + 1, 0), "a real change: its line, the waiting choice superseded");
     sent(ph.decisions_sync(&mut SyncState::default()));
     assert_eq!(hidden(&ph, f), 4, "James's choice holds");
+}
+
+/// A round that fails after taking in the first batch of the file's lines (data review #1134):
+/// the next round reads the file again and takes in the rest, so every line is applied.
+#[tokio::test]
+async fn decisions_s6b_a_failed_take_in_is_finished_next_round() {
+    let l = moved("s6b-partial").await;
+    let ph = l.ph.clone();
+    let many: Vec<Line> = (0..1500).map(|i| line(&format!("name:ada:{i:016x}"), 1, json!(format!("P{i}")))).collect();
+    append_to_file(&ph, &many);
+    let mut st = SyncState::default();
+    CRASH.with(|c| c.set(Some(Step::TakenIn)));
+    let r = ph.decisions_sync(&mut st);
+    CRASH.with(|c| c.set(None));
+    assert!(matches!(r, Synced::Outage(_)), "{r:?}");
+    let ids = ix_ids(&ph);
+    let first = many.iter().filter(|x| ids.contains(&x.id)).count();
+    assert!(first > 0 && first < many.len(), "control: only part taken in ({first})");
+    let r = ph.decisions_sync(&mut st);
+    assert!(matches!(r, Synced::Sent { .. }), "{r:?}");
+    let ids = ix_ids(&ph);
+    assert!(many.iter().all(|x| ids.contains(&x.id)), "every file line taken in");
+    assert_eq!(waiting(&ph), 0, "every line applied");
+    let n: i64 =
+        ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM person_names WHERE user = 'ada' AND name LIKE 'P%'", [], |r| r.get(0))).unwrap();
+    assert_eq!(n, 1500, "every name applied");
+}
+
+/// The copy of the index from before the move is of the index as it was (data review #1134):
+/// taken before the file's lines go in, so it lacks a choice only the file had.
+#[tokio::test]
+async fn decisions_s6b_backup_is_taken_before_the_file_lines_go_in() {
+    let (app, ph, ids) = setup("s6b-bak").await;
+    name(&app, "ada", &format!("g{}", ids.y1), "Sam").await;
+    let mut st = SyncState::default();
+    assert!(matches!(ph.decisions_sync(&mut st), Synced::Moved(Moved::Done(_))));
+    sent(ph.decisions_sync(&mut st));
+    lose_index(&ph);
+    for e in std::fs::read_dir(&ph.meta).unwrap() {
+        let p = e.unwrap().path();
+        if p.file_name().unwrap().to_string_lossy().starts_with("photos-index-pre332-") {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
+    let r = ph.decisions_sync(&mut SyncState::default());
+    assert!(matches!(&r, Synced::Moved(Moved::Done(_))), "{r:?}");
+    assert!(people(&app, "ada").await.contains(&("Sam".into(), 2)), "control: Sam is back in the index");
+    let bak: String =
+        ph.with_db(|ix| ix.conn().query_row("SELECT v FROM settings WHERE k = 'decisions_backup'", [], |r| r.get(0))).unwrap();
+    let c = rusqlite::Connection::open_with_flags(ph.meta.join(&bak), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM person_names", [], |r| r.get(0)).unwrap();
+    let all: i64 = c.query_row("SELECT COUNT(*) FROM faces", [], |r| r.get(0)).unwrap();
+    assert!(all > 0, "control: the copy is a whole index");
+    assert_eq!(n, 0, "the copy lacks Sam, a choice only the file had");
 }

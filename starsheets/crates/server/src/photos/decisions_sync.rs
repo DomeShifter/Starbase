@@ -78,6 +78,8 @@ pub enum Step {
     Read,
     /// Appended and synced, not yet marked sent.
     Appended,
+    /// One batch of the file's lines taken in, the rest not yet.
+    TakenIn,
 }
 
 #[cfg(test)]
@@ -177,6 +179,7 @@ impl super::Photos {
         let mut n = 0;
         for chunk in fresh.chunks(BATCH) {
             n += self.with_db(|ix| take_in(ix.conn(), chunk)).map_err(|e| format!("can't take the decisions file's lines in: {e}"))?;
+            at(Step::TakenIn)?;
         }
         if n > 0 {
             eprintln!("Photos: took {n} choices from the decisions file into the index");
