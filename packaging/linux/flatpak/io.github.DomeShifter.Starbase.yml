@@ -146,7 +146,7 @@ modules:
       # two equal (pin-engines.sh). stardocs/Cargo.toml is committed, so gen-cargo.py need not run.
       - type: git
         url: https://github.com/DomeShifter/wordcraft.git
-        commit: 61a8278e3f9dd492a6a42a632412e8daa5362126
+        commit: 560d18c06b3f473fbb4a36235fb8de29a69c6272
         dest: stardocs/upstream/wordcraft
       - cargo-sources-stardocs.json
 
