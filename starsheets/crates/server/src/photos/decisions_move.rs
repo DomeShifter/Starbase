@@ -596,9 +596,11 @@ impl super::Photos {
         let need = 2 * (bytes_of(&index, false)? + bytes_of(&index.with_file_name("index.sqlite-wal"), true)?);
         room(&meta, need)?;
         room(&self.cache, need)?;
-        // 1. One checked copy of the index from before the move.
-        if self.backup_there(&meta)?.is_none() {
-            self.backup(&meta)?;
+        // 1. One checked copy of the index from before the move (one found in the folder after a
+        // crash before its setting gets named in the setting now).
+        match self.backup_there(&meta)? {
+            Some(n) => self.with_db(|ix| put(ix.conn(), BACKED, &n))?,
+            None => self.backup(&meta)?,
         }
         // 2. Lines for every decision, the file text, and a snapshot to check against.
         let id = super::decisions::new_id();
