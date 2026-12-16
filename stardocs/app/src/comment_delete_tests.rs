@@ -186,3 +186,80 @@ fn cut_deletes_a_fully_cut_comment_like_delete_does() {
     let _ = s.run("edit.cut", &json!({}));
     assert_eq!(ids(&s), vec![four]);
 }
+
+// James 16 Dec: Cut + Paste moves the comment with its text (same document only); Delete deletes it.
+
+#[test]
+fn cut_and_paste_moves_the_comment_and_its_reply_with_the_text() {
+    let (mut s, two, reply, four) = doc();
+    run(&mut s, "select.text", json!({"text": "two"}));
+    run(&mut s, "edit.cut", json!({}));
+    assert_eq!(ids(&s), vec![four], "cut takes the comment out with the text");
+    run(&mut s, "select.text", json!({"text": "four"}));
+    run(&mut s, "caret.docEnd", json!({}));
+    run(&mut s, "edit.paste", json!({}));
+    assert_eq!(text(&s), "one  three fourtwo");
+    assert_eq!(range(&s, two).as_deref(), Some("two"), "the comment is on the pasted text, with its own id");
+    assert_eq!(s.doc.comments[&reply].parent, Some(two), "its reply came too");
+    assert_eq!(s.doc.plain_text(StoryRef::Part(s.doc.comments[&two].part)), "about two");
+    assert_eq!(s.doc.plain_text(StoryRef::Part(s.doc.comments[&reply].part)), "a reply");
+    assert_eq!(range(&s, four).as_deref(), Some("four"));
+}
+
+#[test]
+fn undo_of_the_paste_takes_text_and_comment_away_in_one_step() {
+    let (mut s, two, reply, four) = doc();
+    run(&mut s, "select.text", json!({"text": "two"}));
+    run(&mut s, "edit.cut", json!({}));
+    run(&mut s, "caret.docEnd", json!({}));
+    run(&mut s, "edit.paste", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(text(&s), "one  three four");
+    assert_eq!(ids(&s), vec![four], "one Undo takes the pasted text and its comments away");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(text(&s), "one two three four", "the next Undo brings the cut back");
+    assert_eq!(ids(&s).len(), 3);
+    assert_eq!(range(&s, two).as_deref(), Some("two"));
+    assert_eq!(s.doc.comments[&reply].parent, Some(two));
+}
+
+#[test]
+fn a_second_paste_of_the_same_cut_carries_no_comment() {
+    let (mut s, _, _, four) = doc();
+    run(&mut s, "select.text", json!({"text": "two"}));
+    run(&mut s, "edit.cut", json!({}));
+    run(&mut s, "caret.docEnd", json!({}));
+    run(&mut s, "edit.paste", json!({}));
+    let n = ids(&s).len();
+    run(&mut s, "edit.paste", json!({}));
+    assert_eq!(text(&s), "one  three fourtwotwo");
+    assert_eq!(ids(&s).len(), n, "no comment was added by the second paste");
+    assert!(ids(&s).contains(&four));
+    assert_eq!(marks(&s).len(), 2 * (n - 1), "a mark pair for each comment but the reply");
+}
+
+#[test]
+fn paste_into_another_document_is_text_only() {
+    let (mut s, _, _, _) = doc();
+    run(&mut s, "select.text", json!({"text": "two"}));
+    run(&mut s, "edit.cut", json!({}));
+    // A second document in the same window: the clipboard is shared, the comment is not.
+    run(&mut s, "file.new", json!({}));
+    s.view.proofing = false;
+    run(&mut s, "text.insert", json!({"text": "elsewhere"}));
+    run(&mut s, "caret.docEnd", json!({}));
+    run(&mut s, "edit.paste", json!({}));
+    assert_eq!(text(&s), "elsewheretwo");
+    assert!(s.doc.comments.is_empty(), "nothing of the comment leaks into the other document");
+    assert!(marks(&s).is_empty());
+}
+
+#[test]
+fn delete_not_cut_still_deletes_the_comment_for_good() {
+    let (mut s, _, _, four) = doc();
+    run(&mut s, "select.text", json!({"text": "two"}));
+    run(&mut s, "text.delete", json!({}));
+    run(&mut s, "caret.docEnd", json!({}));
+    let _ = s.run("edit.paste", &json!({}));
+    assert_eq!(ids(&s), vec![four]);
+}
