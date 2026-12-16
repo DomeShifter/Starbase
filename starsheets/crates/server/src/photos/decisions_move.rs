@@ -501,7 +501,12 @@ thread_local! {
     pub static HOOK: std::cell::RefCell<Option<Hook>> = std::cell::RefCell::new(None);
     /// Free bytes every folder reports instead of the real number.
     pub static FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Free bytes per folder (`None` from it = can't tell), ahead of [`FREE`].
+    pub static FREE_IN: std::cell::RefCell<Option<FreeIn>> = std::cell::RefCell::new(None);
 }
+
+#[cfg(test)]
+type FreeIn = Box<dyn Fn(&Path) -> Option<u64>>;
 
 fn at(step: Step, p: &Path) -> Result<(), String> {
     #[cfg(test)]
@@ -514,18 +519,43 @@ fn at(step: Step, p: &Path) -> Result<(), String> {
 
 fn free(dir: &Path) -> Option<u64> {
     #[cfg(test)]
+    if let Some(f) = FREE_IN.with(|h| h.borrow().as_ref().map(|f| f(dir))) {
+        return f;
+    }
+    #[cfg(test)]
     if let Some(f) = FREE.with(std::cell::Cell::get) {
         return Some(f);
     }
     super::index_copy::free_bytes(dir)
 }
 
-/// `dir` has at least `need` bytes free; unknown counts as not.
-fn room(dir: &Path, need: u64) -> Result<(), String> {
+/// `dir` has at least `need` bytes free (`what` says for what); unknown counts as not.
+fn room(dir: &Path, need: u64, what: &str) -> Result<(), String> {
     match free(dir) {
         Some(f) if f >= need => Ok(()),
-        Some(f) => Err(format!("{f} bytes free in {}, {need} needed (twice the index)", dir.display())),
-        None => Err(format!("can't tell how much room {} has", dir.display())),
+        Some(f) => Err(format!("{f} bytes free in {}, {need} needed ({what})", dir.display())),
+        None => Err(format!("can't tell how much free space {} has", dir.display())),
+    }
+}
+
+/// `check-failed-*` texts kept in the settings folder: the newest this many.
+const KEEP_FAILED: usize = 3;
+
+/// Removes `check-failed-*` texts in `meta` beyond the newest [`KEEP_FAILED`] (names carry the
+/// UTC time, so newest = largest). A folder or entry that can't be read: nothing removed.
+fn prune_failed(meta: &Path) {
+    let pre = format!("{FILE}.check-failed-");
+    let Ok(rd) = std::fs::read_dir(meta) else { return };
+    let mut found = Vec::new();
+    for e in rd {
+        let Ok(e) = e else { return };
+        if let Some(n) = e.file_name().to_str().filter(|n| n.starts_with(&pre)) {
+            found.push(n.to_string());
+        }
+    }
+    found.sort_unstable_by(|a, b| b.cmp(a));
+    for n in found.into_iter().skip(KEEP_FAILED) {
+        let _ = std::fs::remove_file(meta.join(n));
     }
 }
 
@@ -536,6 +566,32 @@ fn bytes_of(p: &Path, missing_ok: bool) -> Result<u64, String> {
         Err(e) if missing_ok && e.kind() == std::io::ErrorKind::NotFound => Ok(0),
         Err(e) => Err(format!("can't read the size of {}: {e}", p.display())),
     }
+}
+
+/// Tables every photo index has; a pre-332 copy must hold each, readable to the end.
+const INDEX_TABLES: [&str; 5] = ["faces", "people", "person_names", "settings", "decision_line"];
+
+/// Whether `p` is a whole photo index, not only a file SQLite opens: an empty or cut-short file
+/// opens as an empty database and passes `quick_check` (data review #1116). Its size must be
+/// exactly what its header says (page size x page count, both non-zero) and every table of
+/// [`INDEX_TABLES`] must read to the end. Any doubt: false (a fresh backup is made).
+fn whole_index(p: &Path) -> bool {
+    use std::io::Read as _;
+    let mut head = [0u8; 100];
+    let Ok(len) = std::fs::metadata(p).map(|m| m.len()) else { return false };
+    if std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut head)).is_err() || &head[..16] != b"SQLite format 3\0" {
+        return false;
+    }
+    let page = match u16::from_be_bytes([head[16], head[17]]) {
+        1 => 65536,
+        n => u64::from(n),
+    };
+    let pages = u64::from(u32::from_be_bytes([head[28], head[29], head[30], head[31]]));
+    if page < 512 || pages == 0 || len != page * pages {
+        return false;
+    }
+    let Ok(c) = Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return false };
+    INDEX_TABLES.iter().all(|t| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).is_ok())
 }
 
 fn get(c: &Connection, k: &str) -> Result<Option<String>, String> {
@@ -594,13 +650,16 @@ impl super::Photos {
             return Err("the store's settings folder has no index.json".into());
         }
         let need = 2 * (bytes_of(&index, false)? + bytes_of(&index.with_file_name("index.sqlite-wal"), true)?);
-        room(&meta, need)?;
-        room(&self.cache, need)?;
+        room(&self.cache, need, "twice the index")?;
         // 1. One checked copy of the index from before the move (one found in the folder after a
-        // crash before its setting gets named in the setting now).
+        // crash before its setting gets named in the setting now). Only a new copy needs room for
+        // twice the index in the settings folder; the file's own room is asked below.
         match self.backup_there(&meta)? {
             Some(n) => self.with_db(|ix| put(ix.conn(), BACKED, &n))?,
-            None => self.backup(&meta)?,
+            None => {
+                room(&meta, need, "twice the index")?;
+                self.backup(&meta)?
+            }
         }
         // 2. Lines for every decision, the file text, and a snapshot to check against.
         let id = super::decisions::new_id();
@@ -619,6 +678,10 @@ impl super::Photos {
             })
             .map_err(|e| format!("the export stopped: {e}"))?;
         at(Step::Settled, &snap)?;
+        if let Err(e) = room(&meta, text.len() as u64, "the decision file") {
+            let _ = std::fs::remove_file(&snap);
+            return Err(e);
+        }
         // 3. The file text, synced, read back.
         let tmp = meta.join(format!("{FILE}.tmp"));
         crate::store::write_synced(&tmp, &text).map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
@@ -642,6 +705,7 @@ impl super::Photos {
             let aside = meta.join(format!("{FILE}.check-failed-{}", utc()));
             std::fs::rename(&tmp, &aside).map_err(|e| format!("the check failed and the file text couldn't be kept aside: {e}"))?;
             crate::store::sync_dir(&meta);
+            prune_failed(&meta);
             return Ok(Moved::CheckFailed(rep, aside));
         }
         // 5. Into place, then the setting.
@@ -666,7 +730,7 @@ impl super::Photos {
         }
         found.sort_unstable_by(|a, b| b.cmp(a));
         names.extend(found);
-        Ok(names.into_iter().find(|n| super::index_copy::check(&meta.join(n))))
+        Ok(names.into_iter().find(|n| super::index_copy::check(&meta.join(n)) && whole_index(&meta.join(n))))
     }
 
     /// Step 1: `VACUUM INTO` a local tmp (the only part under the index lock), copy it into
