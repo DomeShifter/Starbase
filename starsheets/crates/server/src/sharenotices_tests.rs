@@ -283,7 +283,7 @@ fn a_notice_is_one_kind_and_one_key() {
     // `super::clear`: this file's own `clear` is the HTTP helper.
     super::clear(&app.store, "bob", "file", "same").unwrap();
     assert_eq!(stored(&app.store), vec![pair("folder", "same"), pair("file", "other")]);
-    told(&app.store, "bob", "folder", "same", "cat", Role::Edit).unwrap();
+    told(&app.store, "bob", "folder", "same", "cat", Role::Edit.name()).unwrap();
     assert_eq!(stored(&app.store), vec![pair("file", "other"), pair("folder", "same")], "replaced, never doubled");
 }
 
