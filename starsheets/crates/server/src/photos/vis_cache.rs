@@ -71,6 +71,11 @@ pub(super) fn put(key: String, gen_at_start: u64, old: Option<(Instant, Arc<Memo
 
 /// Adds `new` to the answer kept for `key` when `old` is exactly that answer (the same Arc, so
 /// it was given out under the current count: `put` has just checked it) and no reader holds it. Otherwise hands everything back untouched.
+///
+/// Safety rule: this must never change the entry's stored count or start time (`entry.0`,
+/// `entry.1`). `get` rejects any entry whose count is not the current one or whose start time is
+/// older than `TTL`, so an addition can neither make a stale answer look current nor make an
+/// answer live longer than its first check.
 #[allow(clippy::type_complexity)]
 fn add_in_place(key: &str, old: Option<Arc<Memo>>, new: Vec<(String, Option<Seen>)>) -> Result<(), (Option<Arc<Memo>>, Vec<(String, Option<Seen>)>)> {
     let Some(old) = old else { return Err((None, new)) };
@@ -86,5 +91,14 @@ fn add_in_place(key: &str, old: Option<Arc<Memo>>, new: Vec<(String, Option<Seen
             Ok(())
         }
         None => Err((Some(entry.2.clone()), new)),
+    }
+}
+
+/// Test hook (card 341): makes the entry kept for `key` look `by` older than it is.
+#[cfg(test)]
+pub(super) fn backdate(key: &str, by: Duration) {
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = cache.get_mut(key) {
+        entry.1 = entry.1.checked_sub(by).expect("the clock is older than the backdating");
     }
 }
