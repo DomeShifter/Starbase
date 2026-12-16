@@ -287,7 +287,9 @@ async fn s7_adding_a_member_writes_one_album_notice_and_nothing_else_does() {
     let g = notices("bob").await;
     assert_eq!(g.status, 200, "{}", g.json);
     assert_eq!(
-        g.json["notices"].as_array().map(|n| n.iter().map(|x| (x["item"].clone(), x["key"].clone(), x["name"].clone(), x["by"].clone())).collect::<Vec<_>>()),
+        g.json["notices"]
+            .as_array()
+            .map(|n| n.iter().map(|x| (x["item"].clone(), x["key"].clone(), x["name"].clone(), x["by"].clone())).collect::<Vec<_>>()),
         Some(vec![(json!("album"), json!(key), json!("Family"), json!("Ann"))]),
         "exactly one album notice for Bob: {}",
         g.json
