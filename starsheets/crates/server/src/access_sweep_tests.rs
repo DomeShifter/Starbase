@@ -623,8 +623,23 @@ async fn access_sweep_roles_accounts() {
 /// positive control) does change it, so a refusal is not a blind read.
 #[tokio::test]
 async fn access_sweep_people_acts_by_a_stranger() {
-    let w = world().await;
+    stranger_acts(&world().await, false).await;
+}
+
+/// Card 356 S3a2 (review of #1120): the same, with ann and the stranger on ONE face model (no saved
+/// folder choice), where the picture-visibility filter in `faces_in` is the only guard.
+#[tokio::test]
+async fn access_sweep_people_shared_face_model() {
+    stranger_acts(&world().await, true).await;
+}
+
+async fn stranger_acts(w: &World, one_model: bool) {
     let (fa, fb) = (w.photo_face().await, w.photo_face().await);
+    if one_model {
+        let users = crate::auth::users(&w.app.store);
+        let model = |name: &str| crate::mounts::face_model(&w.app.store, users.iter().find(|u| u.username == name), "m");
+        assert_eq!(model("ann"), model("bob"), "set-up: ann and bob share one face model");
+    }
     let (a, b) = (format!("f{fa}"), format!("f{fb}"));
     let fake = format!("f{}", fb + 1_000_000);
     let before = w.go("ann", "GET", "/api/photos/people").await;
