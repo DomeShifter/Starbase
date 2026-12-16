@@ -223,3 +223,42 @@ async fn decisions_s6a_undo_of_a_pre332_merge_writes_face_and_name_lines() {
     assert_eq!(value(&h, &format!("name:bob:{sx}")), Value::Null);
     assert_eq!(settle(&ph), 0, "every face and name line agrees with the tables after the Undo");
 }
+
+/// Data review #1116: an empty or cut-short `photos-index-pre332-*.sqlite` in the settings folder
+/// (also named in the setting) is not a backup: the move asks for twice the index there (refused
+/// with less), then makes a fresh copy and names it. Control: the empty file passes
+/// `index_copy::check`, so only the whole-index test keeps it out.
+#[tokio::test]
+async fn decisions_s6a_empty_or_cut_backup_makes_a_fresh_one() {
+    for cut in [false, true] {
+        let l = library(if cut { "s6a-stray-cut" } else { "s6a-stray-empty" }, true).await;
+        let meta = l.ph.meta.clone();
+        let stray = "photos-index-pre332-20000101T000000000Z.sqlite";
+        let p = meta.join(stray);
+        if cut {
+            l.ph.with_db(|ix| ix.vacuum_into(&p)).unwrap();
+            let len = std::fs::metadata(&p).unwrap().len();
+            std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(len / 2).unwrap();
+        } else {
+            std::fs::write(&p, b"").unwrap();
+            assert!(super::index_copy::check(&p), "control: an empty file passes the old check");
+        }
+        l.ph.with_db(|ix| {
+            ix.conn().execute("INSERT INTO settings(k, v) VALUES('decisions_backup', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v", [stray]).unwrap()
+        });
+        let index = std::fs::metadata(l.ph.cache.join("index.sqlite")).unwrap().len();
+        free_in(&meta, Some(index));
+        let r = l.ph.move_decisions();
+        clear();
+        assert!(matches!(&r, Moved::Refused(w) if w.contains("bytes free") && w.contains("twice the index")), "cut {cut}: the full 2x check: {r:?}");
+        assert_eq!(setting(&l.ph, "decisions_moved"), None);
+        free_in(&meta, Some(u64::MAX));
+        let r = l.ph.move_decisions();
+        clear();
+        assert!(matches!(&r, Moved::Done(rep) if rep.ok()), "cut {cut}: {r:?}");
+        let b = setting(&l.ph, "decisions_backup").expect("a copy is named");
+        assert_ne!(b, stray, "cut {cut}: a fresh copy, not the stray file");
+        assert!(super::index_copy::check(&meta.join(&b)));
+        assert_eq!(named(&meta, "photos-index-pre332-").len(), 2, "cut {cut}: the stray file is left, a new copy added");
+    }
+}
