@@ -19,6 +19,12 @@ fn named(dir: &Path, part: &str) -> Vec<String> {
     listing(dir).into_iter().map(|(n, _)| n).filter(|n| n.contains(part)).collect()
 }
 
+/// The settings folder's files and sizes, without the local cache folder inside it in tests
+/// (its entry size moves as the move's own scratch copy there comes and goes).
+fn files(meta: &Path) -> Vec<(String, u64)> {
+    listing(meta).into_iter().filter(|(n, _)| n != "photos-cache").collect()
+}
+
 fn lines(ph: &Ph) -> i64 {
     ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM decision_line", [], |r| r.get(0))).unwrap()
 }
@@ -58,12 +64,12 @@ async fn decisions_s6a_room_with_a_backup_asks_only_the_file_size() {
     backed_up(&l.ph);
     let meta = l.ph.meta.clone();
     let index = std::fs::metadata(l.ph.cache.join("index.sqlite")).unwrap().len();
-    let before = listing(&meta);
+    let before = files(&meta);
     free_in(&meta, Some(10));
     let r = l.ph.move_decisions();
     clear();
     assert!(matches!(&r, Moved::Refused(w) if w.contains("bytes free")), "control: no room for the file: {r:?}");
-    assert_eq!(listing(&meta), before, "nothing written in the settings folder");
+    assert_eq!(files(&meta), before, "nothing written in the settings folder");
     assert_eq!(setting(&l.ph, "decisions_moved"), None);
     free_in(&meta, Some(index));
     let r = l.ph.move_decisions();
@@ -86,12 +92,12 @@ async fn decisions_s6a_free_space_unknown_refuses() {
         if with_backup {
             backed_up(&l.ph);
         }
-        let (before, lines0) = (listing(&meta), lines(&l.ph));
+        let (before, lines0) = (files(&meta), lines(&l.ph));
         free_in(&meta, None);
         let r = l.ph.move_decisions();
         clear();
         assert!(matches!(&r, Moved::Refused(w) if w.contains("can't tell how much free space")), "backup {with_backup}: {r:?}");
-        assert_eq!(listing(&meta), before, "backup {with_backup}: nothing written in the settings folder");
+        assert_eq!(files(&meta), before, "backup {with_backup}: nothing written in the settings folder");
         if !with_backup {
             assert_eq!(lines(&l.ph), lines0, "refused before any line");
         }

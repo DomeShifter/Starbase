@@ -529,33 +529,12 @@ fn free(dir: &Path) -> Option<u64> {
     super::index_copy::free_bytes(dir)
 }
 
-/// `dir` has at least `need` bytes free (`what` says for what); unknown counts as not.
-fn room(dir: &Path, need: u64, what: &str) -> Result<(), String> {
+/// `dir` has at least `need` bytes free; unknown counts as not.
+fn room(dir: &Path, need: u64) -> Result<(), String> {
     match free(dir) {
         Some(f) if f >= need => Ok(()),
-        Some(f) => Err(format!("{f} bytes free in {}, {need} needed ({what})", dir.display())),
-        None => Err(format!("can't tell how much free space {} has", dir.display())),
-    }
-}
-
-/// `check-failed-*` texts kept in the settings folder: the newest this many.
-const KEEP_FAILED: usize = 3;
-
-/// Removes `check-failed-*` texts in `meta` beyond the newest [`KEEP_FAILED`] (names carry the
-/// UTC time, so newest = largest). A folder or entry that can't be read: nothing removed.
-fn prune_failed(meta: &Path) {
-    let pre = format!("{FILE}.check-failed-");
-    let Ok(rd) = std::fs::read_dir(meta) else { return };
-    let mut found = Vec::new();
-    for e in rd {
-        let Ok(e) = e else { return };
-        if let Some(n) = e.file_name().to_str().filter(|n| n.starts_with(&pre)) {
-            found.push(n.to_string());
-        }
-    }
-    found.sort_unstable_by(|a, b| b.cmp(a));
-    for n in found.into_iter().skip(KEEP_FAILED) {
-        let _ = std::fs::remove_file(meta.join(n));
+        Some(f) => Err(format!("{f} bytes free in {}, {need} needed (twice the index)", dir.display())),
+        None => Err(format!("can't tell how much room {} has", dir.display())),
     }
 }
 
@@ -624,16 +603,13 @@ impl super::Photos {
             return Err("the store's settings folder has no index.json".into());
         }
         let need = 2 * (bytes_of(&index, false)? + bytes_of(&index.with_file_name("index.sqlite-wal"), true)?);
-        room(&self.cache, need, "twice the index")?;
+        room(&meta, need)?;
+        room(&self.cache, need)?;
         // 1. One checked copy of the index from before the move (one found in the folder after a
-        // crash before its setting gets named in the setting now). Only a new copy needs room for
-        // twice the index in the settings folder; the file's own room is asked below.
+        // crash before its setting gets named in the setting now).
         match self.backup_there(&meta)? {
             Some(n) => self.with_db(|ix| put(ix.conn(), BACKED, &n))?,
-            None => {
-                room(&meta, need, "twice the index")?;
-                self.backup(&meta)?
-            }
+            None => self.backup(&meta)?,
         }
         // 2. Lines for every decision, the file text, and a snapshot to check against.
         let id = super::decisions::new_id();
@@ -652,10 +628,6 @@ impl super::Photos {
             })
             .map_err(|e| format!("the export stopped: {e}"))?;
         at(Step::Settled, &snap)?;
-        if let Err(e) = room(&meta, text.len() as u64, "the decision file") {
-            let _ = std::fs::remove_file(&snap);
-            return Err(e);
-        }
         // 3. The file text, synced, read back.
         let tmp = meta.join(format!("{FILE}.tmp"));
         crate::store::write_synced(&tmp, &text).map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
@@ -679,7 +651,6 @@ impl super::Photos {
             let aside = meta.join(format!("{FILE}.check-failed-{}", utc()));
             std::fs::rename(&tmp, &aside).map_err(|e| format!("the check failed and the file text couldn't be kept aside: {e}"))?;
             crate::store::sync_dir(&meta);
-            prune_failed(&meta);
             return Ok(Moved::CheckFailed(rep, aside));
         }
         // 5. Into place, then the setting.
