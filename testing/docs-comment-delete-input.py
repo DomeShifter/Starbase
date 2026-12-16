@@ -44,7 +44,11 @@ def run(base, testn):
                 s.hook("select.text", text="gamma")
                 three = s.hook("review.newComment", text="")["id"]; time.sleep(1.0)
                 subprocess.run(["xdotool", "type", "--delay", "60", "typed note"]); time.sleep(1.0)
-                s.click_text("Comment"); time.sleep(1.2)
+                # The Comment button has no hook target: it is the far-side pill at the card's bottom edge.
+                card = next((c for c in (s.snapshot("balloons") or []) if c["id"] == three), None)
+                assert card, "the new comment's card is not in the hook state"
+                x, y, w, h = card["rect"]
+                s.click_xy(x + w - 48, y + h - 22); time.sleep(1.2)
                 s.hook("select.text", text="gamma"); time.sleep(0.3)
                 s.key("Delete", settle=1.2)
                 res["keyboard-back-on-the-page-after-post"] = "gamma" not in text() and "alpha" in text()
