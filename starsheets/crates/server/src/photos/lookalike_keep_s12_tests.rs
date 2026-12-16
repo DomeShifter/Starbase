@@ -44,6 +44,8 @@ async fn s12_l1_keep_refuses_a_copy_in_read_only_storage_with_403() {
     assert!(r.json["error"].as_str().unwrap_or("").contains("You can only view b.jpg"), "{}", r.json);
     assert!(there(&app, &b), "a refused Keep bins nothing");
     // Positive control: the same Keep on a writable copy (D) goes through.
+    // A fresh page read (read-only storage changes who can receive details), as the app does.
+    let (g, _) = group(&app, "ada", "a.jpg").await;
     let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&ids["ada/T/d.jpg"]], &[])).await;
     assert_eq!((r.status, binned(&r.json)), (200, vec![ids["ada/T/d.jpg"].clone()]), "{}", r.json);
 }
