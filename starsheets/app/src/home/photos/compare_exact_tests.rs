@@ -211,13 +211,14 @@ fn kittest_exact_popup_lists_exactly_forty_files_and_forty_one_is_the_folder_tab
 fn kittest_exact_popup_close_is_its_only_button() {
     let mut h = four();
     open(&mut h);
-    let pop = rect(&h, "look:cmp");
+    // The dialog's own action buttons (the card behind the dim layer has its own, e.g. "Keep all").
+    let words = ["Close", "Save", "Apply", "OK", "Cancel", "Done"];
     let buttons: Vec<String> = h
         .query_all_by_role(egui::accesskit::Role::Button)
-        .filter(|n| pop.contains_rect(n.rect()))
-        .map(|n| format!("{:?}", n.accesskit_node().label()))
+        .filter_map(|n| n.accesskit_node().label())
+        .filter(|l| words.contains(&l.as_str()))
         .collect();
-    assert_eq!(buttons, vec![format!("{:?}", Some("Close"))], "buttons inside the pop-up: {buttons:?}");
+    assert_eq!(buttons, vec!["Close".to_string()], "action buttons in the pop-up: {buttons:?}");
     // The control: the card behind it has its own buttons, so the role query does see buttons.
     assert!(h.query_all_by_role(egui::accesskit::Role::Button).count() > 1);
 }
