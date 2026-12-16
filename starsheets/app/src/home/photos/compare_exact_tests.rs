@@ -84,7 +84,7 @@ fn kittest_exact_popup_boxes_equal_the_card_header_and_follow_the_ticks() {
     std::rc::Rc::make_mut(&mut h.state_mut().dups.exact)[0].pics[2].ticked = true;
     h.run_steps(3);
     open(&mut h);
-    assert!(h.query_by_label("Bin 1 file").is_some() && h.query_by_label("Keep 3 files").is_some(), "not mine: still kept");
+    assert!(h.query_all_by_label("Bin 1 file").count() >= 2 && h.query_all_by_label("Keep 3 files").count() >= 2, "not mine: still kept");
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn kittest_exact_popup_lists_every_file_with_folder_name_size_saved_and_keep_or_
 fn kittest_exact_popup_with_six_or_more_folders_is_a_folder_table() {
     let mut h = page(&page_at(0, &letters(7).iter().map(String::as_str).collect::<Vec<_>>(), |_, _| {}));
     open(&mut h);
-    assert!(h.query_by_label_contains("7 files in 7 folders").is_some());
+    assert!(h.query_by_label_contains("7 files in 7 folders. Keep or Bin follows").is_some());
     assert!(h.query_by_label("Show the other 2 folders").is_some(), "top 5 folders, then the rest");
     assert!(has(&h, "look:cmp:folder:FA"));
     assert!(!has(&h, "look:cmp:xfile:0"), "no per-file list");
