@@ -10,7 +10,19 @@
 use serde_json::Value as Json;
 
 use super::share_notice::{self as sn, Action, Notice, ShareNotices};
-use super::version_client::enc;
+
+/// Percent-encodes a key for an address (like `encodeURIComponent`).
+fn enc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
 
 /// Whether an editor can open a notice's item: a file of a type one of the apps edits, a notebook
 /// (Notes) or a folder (Drive). An album or anything unknown has no Open.
