@@ -4,7 +4,7 @@
 //! sends a request.
 use super::super::compare_exact::ExactModel;
 use super::exact_tests::{H, letters, page, page_at, tick};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 /// 4 copies in 4 folders, with dates, a camera and one copy that is not mine (Ben's: kept).
