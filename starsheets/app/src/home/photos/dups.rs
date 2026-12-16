@@ -684,6 +684,9 @@ impl PhotoMode {
 #[path = "dups_exact_tests.rs"]
 mod exact_tests;
 
+#[path = "compare_exact_tests.rs"]
+mod exact_cmp_tests;
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
