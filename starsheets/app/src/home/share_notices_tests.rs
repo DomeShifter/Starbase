@@ -129,14 +129,18 @@ fn kittest_share_notice_an_album_opens_in_photos_and_a_file_opens() {
         "an album can be opened now"
     );
     h.get_by_label("Open").click();
-    steps(&mut h);
+    // The app's driver runs `logic` before every frame (answers reach Photos there).
+    for _ in 0..10 {
+        h.state_mut().logic(&ctx);
+        h.step();
+    }
     assert!(h.state().photos.on, "Open goes into Photos");
     assert_eq!(h.state().photos.alb.tab, photos::albums::Tab::Albums, "on the Albums page");
     let asked: Vec<String> = rec.calls.borrow().iter().filter(|c| c.0 == Method::Get).map(|c| c.1.clone()).collect();
     let ph = &h.state().photos;
     assert!(
         asked.iter().any(|u| u == "api/photos/albums/ada/a1"),
-        "DBG open={:?} and that album (owner/id) is asked for: {asked:?}",
+        "and that album (owner/id) is asked for: {asked:?}, open={:?}",
         ph.open_album().map(|c| c.id)
     );
     assert_eq!(deletes(&rec), [serde_json::json!({"item": "album", "key": "ada/a1"})], "clearing exactly that notice");
