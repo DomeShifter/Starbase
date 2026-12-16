@@ -146,21 +146,19 @@ async fn sweep(app: &Shared, ip: &str, boss: &str, bob: &str, id: &str, fid: &st
         }
         // One item's routes: the same answer as a made-up id, byte for byte.
         let (fake, fake_drive) = (made_up(&fid), made_up(&id));
-        for (real, made_up) in [
-            (format!("/api/files/{fid}"), format!("/api/files/{fake}")),
-            (format!("/api/files/{fid}/preview"), format!("/api/files/{fake}/preview")),
-            (format!("/api/files/{fid}/thumb"), format!("/api/files/{fake}/thumb")),
-            (format!("/api/files/{fid}/raw"), format!("/api/files/{fake}/raw")),
-            (format!("/api/files/{fid}/history"), format!("/api/files/{fake}/history")),
-            (format!("/api/files/{fid}/sharing"), format!("/api/files/{fake}/sharing")),
-            (format!("/api/files/{fid}/place"), format!("/api/files/{fake}/place")),
-            (format!("/api/files/{fid}/activity"), format!("/api/files/{fake}/activity")),
-            (format!("/api/files/{fid}/picture"), format!("/api/files/{fake}/picture")),
+        // Card 356 S3b: every GET route that takes a file id, from the access table (was a hand list).
+        let table_gets: Vec<(String, String)> = crate::access_sweep_tests::file_id_routes()
+            .into_iter()
+            .filter(|(m, _)| m == "GET")
+            .map(|(_, u)| (u.replace("{}", &fid), u.replace("{}", &fake)))
+            .collect();
+        for (real, made_up) in table_gets.into_iter().chain([
             (format!("/api/zip?files={fid}"), format!("/api/zip?files={fake}")),
             (format!("/api/drives/{id}"), format!("/api/drives/{fake_drive}")),
             (format!("/api/folders/sharing?path=%2B{id}"), format!("/api/folders/sharing?path=%2B{fake_drive}")),
             (format!("/api/files?folder=%2B{id}%2Fx"), format!("/api/files?folder=%2B{fake_drive}%2Fx")),
-        ] {
+            (format!("/api/files/{fid}"), format!("/api/files/{fake}")),
+        ]) {
             let a = get(&app, &ip, &real, cookie).await;
             let b = get(&app, &ip, &made_up, cookie).await;
             assert!(!leaks(&a, &id), "{who} sees the drive at {real}: {} {}", a.status, String::from_utf8_lossy(&a.bytes));
@@ -431,42 +429,20 @@ async fn job_end(app: &Shared, ip: &str, cookie: &str, started: &Got) -> String 
 #[tokio::test]
 async fn every_id_route_answers_for_a_drive_file_as_for_a_made_up_id() {
     let (app, ip, boss, bob, id, fid) = seeded().await;
-    // One entry per gate arm of /api/files/<id> (same order as main.rs).
-    let files_arms: [&[(&str, &str)]; 18] = [
-        &[("GET", "")],
-        &[("GET", "/versions"), ("GET", "/history")],
-        &[("POST", "/versions/v1/name"), ("POST", "/versions/v1/restore")],
-        &[("PUT", ""), ("POST", "/rename?name=x.csv"), ("DELETE", "")],
-        &[("POST", "/copy")],
-        &[("POST", "/move?folder=bob")],
-        &[("GET", "/activity")],
-        &[("GET", "/sharing")],
-        &[("POST", "/mentions")],
-        &[("POST", "/sharing")],
-        &[("GET", "/external")],
-        &[("POST", "/external")],
-        &[("GET", "/imports")],
-        &[("POST", "/imports")],
-        &[("POST", "/star")],
-        &[("GET", "/place")],
-        &[("POST", "/kanban/1/bin"), ("POST", "/kanban/1/restore")],
-        &[("POST", "/kanban/1/forget")],
-    ];
-    // One entry per photos route that takes the id as p[2] (same order as photos/routes.rs).
-    let photo_routes: [&[(&str, &str)]; 6] = [
-        &[("GET", "/api/photos/info/{}?album=ann/x"), ("GET", "/api/photos/faces/{}?album=ann/x")],
-        &[("GET", "/api/photos/edits/{}"), ("PUT", "/api/photos/edits/{}")],
-        &[("GET", "/api/photos/info/{}"), ("PUT", "/api/photos/info/{}")],
-        &[("POST", "/api/photos/rotate/{}")],
-        &[("POST", "/api/photos/export/{}")],
-        &[("GET", "/api/photos/thumb/{}/256")],
-    ];
+    // Card 356 S3b: the routes come from the access table (every `{file}` row, by method), not a hand
+    // list. The tripwire still counts the gate arms in the source: (files gate arms, Photos routes
+    // that hand on `p[2]`, JSON `ids` reads); a changed count means look at the table rows too.
     let bodies: [fn(&str) -> serde_json::Value; 1] = [|i| json!({"op": "bin", "ids": [i]})];
-    assert_eq!(enumerated(), (files_arms.len(), photo_routes.len(), bodies.len()), "a file-id route was added or removed: list it here");
-    let mut routes: Vec<(String, String)> =
-        files_arms.iter().flat_map(|a| a.iter()).map(|(m, t)| (m.to_string(), format!("/api/files/{{}}{t}"))).collect();
-    routes.extend(photo_routes.iter().flat_map(|a| a.iter()).map(|(m, u)| (m.to_string(), u.to_string())));
-    routes.push(("GET".into(), "/api/photos/faces/{}".into()));
+    assert_eq!(
+        enumerated(),
+        (18, 6, bodies.len()),
+        "a file-id route was added or removed: check its row in access_table.tsv, then change these counts"
+    );
+    let mut routes: Vec<(String, String)> = crate::access_sweep_tests::file_id_routes();
+    assert!(routes.len() > 40, "the table gave only {} file-id routes", routes.len());
+    // The album-pass variants of two Photos reads (a query on a route the table lists once).
+    routes.push(("GET".into(), "/api/photos/info/{}?album=ann/x".into()));
+    routes.push(("GET".into(), "/api/photos/faces/{}?album=ann/x".into()));
     let mut batch: Vec<fn(&str) -> serde_json::Value> = bodies.to_vec();
     batch.push(|i| json!({"op": "move", "ids": [i], "folder": "bob"}));
     batch.push(|i| json!({"op": "move", "items": [{"id": i, "folder": "bob"}]}));
