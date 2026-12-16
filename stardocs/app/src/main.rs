@@ -98,6 +98,9 @@ use native_stubs::share;
 mod local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
+// Card 359: deleting all of a comment's text deletes the comment (and its replies).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod comment_delete_tests;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
