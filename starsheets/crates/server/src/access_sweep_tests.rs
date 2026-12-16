@@ -461,11 +461,7 @@ async fn sweep(kinds: &[&str], label: &str) {
                 // album's routes are the owner's alone. Lowest first, so the owner's delete or move
                 // comes last and every other person is answered about a live item.
                 let own_album = r.check == "album" && !r.pattern.starts_with("/api/photos/albums/{x}/");
-                USERS
-                    .iter()
-                    .rev()
-                    .map(|(u, rank)| (*u, if (own_album && *u != "ann") || *u == "cam" { 0 } else { *rank }))
-                    .collect()
+                USERS.iter().rev().map(|(u, rank)| (*u, if (own_album && *u != "ann") || *u == "cam" { 0 } else { *rank })).collect()
             } else if resource && r.check != "drive" {
                 USERS.to_vec()
             } else if resource {
