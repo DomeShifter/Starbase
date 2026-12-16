@@ -176,7 +176,15 @@ pub fn settle_all(c: &Connection) -> rusqlite::Result<Vec<String>> {
 /// The file text: the header, then every line in the index with a rowid above `since` (the move
 /// uses 0: all of them, S3/S4-era lines included).
 pub fn export(c: &Connection, since: i64) -> rusqlite::Result<Vec<u8>> {
-    let mut out = format!("{{\"format\":{FORMAT}}}").into_bytes();
+    export_as(c, since, None)
+}
+
+/// [`export`] with the file's id in its header (the move: `decisions_moved` names that id).
+fn export_as(c: &Connection, since: i64, file: Option<&str>) -> rusqlite::Result<Vec<u8>> {
+    let mut out = match file {
+        Some(f) => serde_json::json!({ "format": FORMAT, "file": f }).to_string().into_bytes(),
+        None => format!("{{\"format\":{FORMAT}}}").into_bytes(),
+    };
     let mut st = c.prepare("SELECT line FROM decision_line WHERE rowid > ?1 ORDER BY rowid")?;
     for l in st.query_map([since], |r| r.get::<_, String>(0))? {
         out.push(b'\n');
@@ -440,20 +448,39 @@ pub fn dry_run(path: &Path) -> Result<Report, String> {
     run(&c).map_err(|e| format!("dry run stopped: {e}"))
 }
 
-// Tests-first stub (card 332 S5b): replaced by the gated move in the next commit.
-#[cfg(test)]
-pub const FILE: &str = "photos-decisions.jsonl";
+// ---- S5b: the gated move ----
+//
+// | step | written before the next step                       | crash here: the next run                     |
+// |------|----------------------------------------------------|----------------------------------------------|
+// | 0    | nothing (`decisions_moved` set: stop, a no-op)      | -                                            |
+// | 1    | local tmp copy; `pre332.sqlite.tmp` in .starsheets  | makes the copy again (fixed tmp names)       |
+// | 1b   | `photos-index-pre332-<UTC>.sqlite` (checked)        | finds it (setting or folder): no 2nd copy    |
+// | 2    | `decision_line` rows (settle_all, one transaction)  | writes 0 more (the heads are there)          |
+// | 3    | `photos-decisions.jsonl.tmp` (synced, read back)    | writes the tmp again (truncated first)       |
+// | 4    | renamed: the file, or `.check-failed-<UTC>` (kept)  | file there, setting unset: its ids are all   |
+// |      |                                                    | in the new tmp, so the new one replaces it   |
+// | 5    | `decisions_moved` = the header's file id            | stop: a no-op                                |
+// No index table row is deleted or changed (settle_all writes lines, `faces.fk` and `person_sid` only).
 
-#[cfg(test)]
+/// The decision file in the store's settings folder (`.starsheets/`).
+pub const FILE: &str = "photos-decisions.jsonl";
+const BACKUP: &str = "photos-index-pre332-";
+const MOVED: &str = "decisions_moved";
+const BACKED: &str = "decisions_backup";
+
+/// How a move ended.
 #[derive(Debug)]
 pub enum Moved {
+    /// `decisions_moved` was set already: nothing done.
     Already,
     Done(Report),
+    /// The check failed: the file text is kept under this name, Photos stays on the index.
     CheckFailed(Report, std::path::PathBuf),
+    /// Stopped before the file (too little room, a bad backup, an unreadable folder or setting).
     Refused(String),
 }
 
-#[cfg(test)]
+/// The points a test can crash at (or tamper with the file named).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Vacuumed,
@@ -470,13 +497,209 @@ type Hook = Box<dyn FnMut(Step, &Path) -> bool>;
 
 #[cfg(test)]
 thread_local! {
+    /// Called at each [`Step`] with the file just written; `true` = crash there.
     pub static HOOK: std::cell::RefCell<Option<Hook>> = std::cell::RefCell::new(None);
+    /// Free bytes every folder reports instead of the real number.
     pub static FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+fn at(step: Step, p: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    if HOOK.with(|h| h.borrow_mut().as_mut().is_some_and(|f| f(step, p))) {
+        return Err(format!("crash at {step:?}"));
+    }
+    let _ = (step, p);
+    Ok(())
+}
+
+fn free(dir: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(f) = FREE.with(std::cell::Cell::get) {
+        return Some(f);
+    }
+    super::index_copy::free_bytes(dir)
+}
+
+/// `dir` has at least `need` bytes free; unknown counts as not.
+fn room(dir: &Path, need: u64) -> Result<(), String> {
+    match free(dir) {
+        Some(f) if f >= need => Ok(()),
+        Some(f) => Err(format!("{f} bytes free in {}, {need} needed (twice the index)", dir.display())),
+        None => Err(format!("can't tell how much room {} has", dir.display())),
+    }
+}
+
+/// Bytes of `p`; a missing file is 0 only when `missing_ok` (any other error: unknown, stop).
+fn bytes_of(p: &Path, missing_ok: bool) -> Result<u64, String> {
+    match std::fs::metadata(p) {
+        Ok(m) => Ok(m.len()),
+        Err(e) if missing_ok && e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(format!("can't read the size of {}: {e}", p.display())),
+    }
+}
+
+fn get(c: &Connection, k: &str) -> Result<Option<String>, String> {
+    c.query_row("SELECT v FROM settings WHERE k = ?1", [k], |r| r.get(0)).optional().map_err(|e| format!("can't read the setting {k}: {e}"))
+}
+
+fn put(c: &Connection, k: &str, v: &str) -> Result<(), String> {
+    c.execute("INSERT INTO settings(k, v) VALUES(?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", [k, v])
+        .map(drop)
+        .map_err(|e| format!("can't set {k}: {e}"))
+}
+
+fn utc() -> String {
+    chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string()
+}
+
 impl super::Photos {
+    /// The gated move (card 332 S5b; S6a calls it at start): backup, file text, read back, check,
+    /// then the file or `check-failed-*`. Logs one plain line. Never deletes or changes a mark.
+    #[cfg_attr(not(test), expect(dead_code, reason = "card 332: S6a calls the move at start"))]
     pub fn move_decisions(&self) -> Moved {
-        Moved::Refused("not built yet".into())
+        let r = self.move_steps();
+        match &r {
+            Moved::Already => {}
+            Moved::Done(rep) => eprintln!("Photos: decisions moved to {FILE}: {} lines, {} written now", rep.counts.values().map(|n| n.1).sum::<usize>(), rep.written),
+            Moved::CheckFailed(rep, p) => {
+                eprintln!("Photos: decisions not moved, the check failed ({}); kept as {}; Photos stays on the index", rep.problems.join("; "), p.display())
+            }
+            Moved::Refused(why) => eprintln!("Photos: decisions not moved: {why}; tried again at the next start"),
+        }
+        r
+    }
+
+    fn move_steps(&self) -> Moved {
+        match self.with_db(|ix| get(ix.conn(), MOVED)) {
+            Ok(Some(_)) => return Moved::Already,
+            Ok(None) => {}
+            Err(e) => return Moved::Refused(e),
+        }
+        match self.gated() {
+            Ok(m) => m,
+            Err(e) => Moved::Refused(e),
+        }
+    }
+
+    fn gated(&self) -> Result<Moved, String> {
+        let meta = self.meta.clone();
+        let index = self.cache.join("index.sqlite");
+        if !std::fs::metadata(meta.join("index.json")).map_err(|e| format!("the store's settings folder isn't readable: {e}"))?.is_file() {
+            return Err("the store's settings folder has no index.json".into());
+        }
+        let need = 2 * (bytes_of(&index, false)? + bytes_of(&index.with_file_name("index.sqlite-wal"), true)?);
+        room(&meta, need)?;
+        room(&self.cache, need)?;
+        // 1. One checked copy of the index from before the move.
+        if self.backup_there(&meta)?.is_none() {
+            self.backup(&meta)?;
+        }
+        // 2. Lines for every decision, the file text, and a snapshot to check against.
+        let id = super::decisions::new_id();
+        let snap = self.cache.join("photos-decisions-check.sqlite");
+        let (text, skipped, written) = self
+            .with_db(|ix| -> rusqlite::Result<_> {
+                let c = ix.conn();
+                let before: i64 = c.query_row("SELECT COALESCE(MAX(rowid), 0) FROM decision_line", [], |r| r.get(0))?;
+                let tx = c.unchecked_transaction()?;
+                let skipped = settle_all(&tx)?;
+                tx.commit()?;
+                let written: i64 = c.query_row("SELECT COUNT(*) FROM decision_line WHERE rowid > ?1", [before], |r| r.get(0))?;
+                let text = export_as(c, 0, Some(&id))?;
+                ix.vacuum_into(&snap)?;
+                Ok((text, skipped, usize::try_from(written).unwrap_or(0)))
+            })
+            .map_err(|e| format!("the export stopped: {e}"))?;
+        at(Step::Settled, &snap)?;
+        // 3. The file text, synced, read back.
+        let tmp = meta.join(format!("{FILE}.tmp"));
+        crate::store::write_synced(&tmp, &text).map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
+        at(Step::TmpWritten, &tmp)?;
+        let back = std::fs::read(&tmp).map_err(|e| format!("can't read {} back: {e}", tmp.display()))?;
+        // 4. The check, against the snapshot (no lock held).
+        let c = Connection::open(&snap).map_err(|e| format!("can't open the snapshot: {e}"))?;
+        let mut rep = check(&c, &back, skipped).map_err(|e| format!("the check stopped: {e}"))?;
+        drop(c);
+        let _ = std::fs::remove_file(&snap);
+        rep.written = written;
+        if back != text {
+            rep.problems.push("the file read back differs from what was written".into());
+        }
+        let fin = meta.join(FILE);
+        if let Some(p) = there_already(&fin, &back) {
+            rep.problems.push(p);
+        }
+        at(Step::Checked, &tmp)?;
+        if !rep.ok() {
+            let aside = meta.join(format!("{FILE}.check-failed-{}", utc()));
+            std::fs::rename(&tmp, &aside).map_err(|e| format!("the check failed and the file text couldn't be kept aside: {e}"))?;
+            crate::store::sync_dir(&meta);
+            return Ok(Moved::CheckFailed(rep, aside));
+        }
+        // 5. Into place, then the setting.
+        std::fs::rename(&tmp, &fin).map_err(|e| format!("can't put {FILE} in place: {e}"))?;
+        crate::store::sync_dir(&meta);
+        at(Step::Renamed, &fin)?;
+        self.with_db(|ix| put(ix.conn(), MOVED, &id))?;
+        Ok(Moved::Done(rep))
+    }
+
+    /// The name of a checked pre-move copy in `meta`: the one the setting names, else any in the
+    /// folder (a crash after its rename, before the setting). Folder unreadable: unknown, stop.
+    fn backup_there(&self, meta: &Path) -> Result<Option<String>, String> {
+        let mut names: Vec<String> = self.with_db(|ix| get(ix.conn(), BACKED))?.into_iter().collect();
+        let rd = std::fs::read_dir(meta).map_err(|e| format!("can't list {}: {e}", meta.display()))?;
+        let mut found = Vec::new();
+        for e in rd {
+            let n = e.map_err(|e| format!("can't list {}: {e}", meta.display()))?.file_name().to_string_lossy().into_owned();
+            if n.starts_with(BACKUP) && n.ends_with(".sqlite") {
+                found.push(n);
+            }
+        }
+        found.sort_unstable_by(|a, b| b.cmp(a));
+        names.extend(found);
+        Ok(names.into_iter().find(|n| super::index_copy::check(&meta.join(n))))
+    }
+
+    /// Step 1: `VACUUM INTO` a local tmp (the only part under the index lock), copy it into
+    /// `meta` as a fixed tmp name, `quick_check` that copy, then rename it and set the setting.
+    fn backup(&self, meta: &Path) -> Result<(), String> {
+        let local = self.cache.join("photos-index-pre332.sqlite.tmp");
+        self.with_db(|ix| ix.vacuum_into(&local)).map_err(|e| format!("the backup copy failed: {e}"))?;
+        at(Step::Vacuumed, &local)?;
+        let tmp = meta.join("photos-index-pre332.sqlite.tmp");
+        let copied = std::fs::copy(&local, &tmp).and_then(|_| super::index_copy::sync_file(&tmp));
+        let _ = std::fs::remove_file(&local);
+        copied.map_err(|e| format!("can't copy the backup into {}: {e}", meta.display()))?;
+        at(Step::BackupCopied, &tmp)?;
+        if !super::index_copy::check(&tmp) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("the backup copy failed its check".into());
+        }
+        let name = format!("{BACKUP}{}.sqlite", utc());
+        std::fs::rename(&tmp, meta.join(&name)).map_err(|e| format!("can't name the backup copy: {e}"))?;
+        crate::store::sync_dir(meta);
+        at(Step::BackedUp, &meta.join(&name))?;
+        self.with_db(|ix| put(ix.conn(), BACKED, &name))
+    }
+}
+
+/// Why the decision file already at `fin` must not be replaced by `text`, if so: only a file whose
+/// every line is in `text` (a crash after the rename, before the setting) may be. Unreadable =
+/// unknown: keep it.
+fn there_already(fin: &Path, text: &[u8]) -> Option<String> {
+    match std::fs::symlink_metadata(fin) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(format!("can't tell whether {FILE} is there: {e}")),
+        Ok(_) => {}
+    }
+    let ours: BTreeSet<String> = match parse(text) {
+        Ok(Read::Lines { lines, .. }) => lines.into_iter().map(|l| l.id).collect(),
+        _ => BTreeSet::new(),
+    };
+    match std::fs::read(fin).map(|b| parse(&b)) {
+        Ok(Ok(Read::Missing)) => None,
+        Ok(Ok(Read::Lines { lines, skipped: 0 })) if lines.iter().all(|l| ours.contains(&l.id)) => None,
+        _ => Some(format!("{FILE} is there already with lines this index doesn't hold (kept)")),
     }
 }

@@ -1116,7 +1116,7 @@ fn event(_e: &'static str) {
 
 /// Writes `bytes` to `path` and flushes them to disk before returning (card 276: a rename of a
 /// file still in the page cache can leave an empty file after a power cut).
-fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let done = fs::File::create(path).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
     if let Err(e) = done {
