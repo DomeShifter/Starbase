@@ -36,10 +36,23 @@ with starbase_ui.Session("chromium" if os.environ.get("SBK_BROWSER", "chromium")
         setup(u.wait_for(lambda: "share:dialog" in json.dumps(u.snapshot()), 15), "Share window shows the link card")
         check("Copy public link" not in json.dumps(u.snapshot()), f"{w}: no Copy public link while the switch is off")
         u.shot(f"s4c-{w}-off")
+        if w < 560:
+            # Narrow: the link card is one "Link settings" row; open it first, or the switch is not on screen.
+            u.click_text("share: link settings"); time.sleep(1)
         u.click_text("public:on"); time.sleep(1)
+        # The click must really have turned the switch on (a click on nothing must not pass), and the top
+        # line must say what Save will do, not that the link is already on.
+        check(u.wait_for(lambda: u.snapshot("share.public.on") is True, 5), f"{w}: the switch is on before Save", u.snapshot("share.public"))
+        st = str(u.snapshot("share.status") or "")
+        check(st.startswith("After you press Save") and "Public link on" not in st, f"{w}: top line says what Save will do", st)
         u.shot(f"s4c-{w}-on-unsaved")
-        for k in ("Escape",):
-            pass
+        if w < 560:
+            # One shot scrolled to the bottom of the link card: the Format note and the stacked groups.
+            try:
+                u.scroll_to("public:view_only", secs=3)
+            except AssertionError:
+                pass
+            u.shot(f"s4c-{w}-link-card-bottom")
     # Save creates the link; then reopen, press Copy public link and read the clipboard.
     u.pg.set_viewport_size({"width": 1280, "height": 800})
     u.open("drive"); time.sleep(2)

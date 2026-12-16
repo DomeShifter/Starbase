@@ -6,10 +6,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use serde_json::{Map, Value as Json, json};
-use starbase_design::Role;
+use serde_json::{Value as Json, json};
 use starbase_design::ui::share_dialog::{Kind, ShareDialog, ShareEvent, ShareOut, SharePerson};
-use starbase_design::ui::share_public::{PublicLink, PublicSave};
+use starbase_design::ui::share_wire::{ShareLoaded, share_person};
 
 use crate::files::{Method, fetch};
 use crate::house;
@@ -45,15 +44,8 @@ pub fn can_share() -> bool {
     SHAREABLE.with(Cell::get)
 }
 
-struct Loaded {
-    people: Vec<SharePerson>,
-    link: Option<Role>,
-    you: Role,
-    public: Option<PublicLink>,
-}
-
 enum Reply {
-    Loaded(Loaded),
+    Loaded(ShareLoaded),
     Users(Vec<SharePerson>),
     Saved,
     Undone,
@@ -69,7 +61,7 @@ pub struct Share {
     kind: Option<Kind>,
     dialog: Option<ShareDialog>,
     users: Option<Vec<SharePerson>>,
-    loaded: Option<Loaded>,
+    loaded: Option<ShareLoaded>,
     undo: Option<Json>,
     undo_url: String,
     out: ShareOut,
@@ -100,46 +92,12 @@ fn call(
     });
 }
 
-fn person(p: &Json, me: &str) -> SharePerson {
-    let username = p["username"].as_str().unwrap_or("");
-    starbase_design::ui::know_person(username, p["colour"].as_str().unwrap_or(""));
-    SharePerson {
-        username: username.into(),
-        name: p["name"].as_str().unwrap_or("").into(),
-        colour: p["colour"].as_str().unwrap_or("").into(),
-        role: p["role"].as_str().and_then(Role::parse),
-        you: !me.is_empty() && username == me,
-    }
-}
-
 fn origin() -> String {
     web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default()
 }
 
 fn loaded(v: Json, me: &str, folder: bool) -> Reply {
-    Reply::Loaded(Loaded {
-        people: v["people"].as_array().into_iter().flatten().map(|x| person(x, me)).collect(),
-        link: v["link"].as_str().and_then(Role::parse),
-        you: Role::or_viewer(v["you"].as_str()),
-        public: (!folder).then(|| PublicLink::from_reply(&v["public"], &origin())),
-    })
-}
-
-/// The POST body: only what changed (the server keeps the rest, card 159 step A0).
-fn body(e: &ShareEvent, public: Option<PublicSave>) -> Option<Json> {
-    let ShareEvent::Save { people, link } = e else { return None };
-    let mut map = Map::new();
-    for (u, w) in people {
-        map.insert(u.clone(), json!(w));
-    }
-    let mut b = json!({ "people": map });
-    if let Some(l) = link {
-        b["link"] = json!(l);
-    }
-    if let Some(p) = public {
-        b["public"] = p.to_json();
-    }
-    Some(b)
+    Reply::Loaded(ShareLoaded::from_reply(&v, me, &origin(), folder))
 }
 
 impl Share {
@@ -194,7 +152,7 @@ impl Share {
                     if let Some(mut d) = self.dialog.take() {
                         let public = d.extras_undo();
                         let (words, undo) = d.saved();
-                        self.undo = body(&undo, public);
+                        self.undo = undo.to_body(public, true);
                         self.undo_url = self.url.clone();
                         let words = if words.is_empty() { "Sharing saved".to_string() } else { words };
                         starbase_design::ui::message_bar::say(ctx, BAR, &words, Some("Undo"));
@@ -233,7 +191,7 @@ impl Share {
                 v.as_array()
                     .into_iter()
                     .flatten()
-                    .map(|p| person(&json!({"role": null, "username": p["username"], "name": p["name"], "colour": p["colour"]}), &me2))
+                    .map(|p| share_person(&json!({"role": null, "username": p["username"], "name": p["name"], "colour": p["colour"]}), &me2))
                     .collect(),
             )
         });
@@ -250,7 +208,7 @@ impl Share {
         let Some(d) = &self.dialog else { return Json::Null };
         json!({
             "loaded": d.loaded, "busy": d.busy, "error": d.error, "discard": d.discard,
-            "kind": format!("{:?}", d.kind), "you": d.you.word(), "summary": d.summary(),
+            "kind": format!("{:?}", d.kind), "you": d.you.word(), "summary": d.summary(), "status": d.status().text,
             "general": starbase_design::ui::share_dialog::link_word(d.link),
             "public": d.public.as_ref().map(|p| json!({"on": p.now.on, "expires": p.now.expires, "no_download": p.now.no_download, "has_password": p.start.has_password, "url": p.now.url})),
             "rows": self.out.rows.iter().map(|(u, _, _)| json!({"user": u, "ticked": d.ticked(u), "role": starbase_design::ui::share_dialog::role_word(d.shown_role(u))})).collect::<Vec<_>>(),
@@ -314,7 +272,7 @@ impl Share {
                 d.copied(true, ctx.input(|i| i.time));
             }
             Some(save @ ShareEvent::Save { .. }) => {
-                if let Some(b) = body(&save, d.public_change()) {
+                if let Some(b) = save.to_body(d.public_change(), false) {
                     call(&self.inbox, ctx, Method::Post, self.url.clone(), Some(b), |_| Reply::Saved);
                 }
             }

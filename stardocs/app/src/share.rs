@@ -7,9 +7,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use serde_json::{Map, Value as Json, json};
-use starbase_design::Role;
+use serde_json::{Value as Json, json};
 use starbase_design::ui::share_dialog::{Kind, ShareDialog, ShareEvent, ShareOut, SharePerson};
+use starbase_design::ui::share_wire::{ShareLoaded, share_person};
 use wordcraft_ui_egui::WordApp;
 
 use crate::server::{Link, api, fetch};
@@ -18,7 +18,7 @@ use crate::server::{Link, api, fetch};
 const BAR: &str = "stardocs-share";
 
 enum Reply {
-    Loaded { people: Vec<SharePerson>, link: Option<Role>, you: Role },
+    Loaded(ShareLoaded),
     Users(Vec<SharePerson>),
     Saved,
     Undone,
@@ -35,9 +35,9 @@ pub struct Share {
     dialog: Option<ShareDialog>,
     /// Everyone with an account, until the sharing answer is in too.
     users: Option<Vec<SharePerson>>,
-    loaded: Option<(Vec<SharePerson>, Option<Role>, Role)>,
-    /// The reverse of the last save, for the message bar's Undo.
-    undo: Option<ShareEvent>,
+    loaded: Option<ShareLoaded>,
+    /// The body that reverses the last save (quiet), for the message bar's Undo.
+    undo: Option<Json>,
     out: ShareOut,
     /// The signed-in username, for "(you)" after your own name.
     me: String,
@@ -66,30 +66,8 @@ fn call(
     });
 }
 
-fn person(p: &Json, me: &str) -> SharePerson {
-    let username = p["username"].as_str().unwrap_or("");
-    starbase_design::ui::know_person(username, p["colour"].as_str().unwrap_or(""));
-    SharePerson {
-        username: username.into(),
-        name: p["name"].as_str().unwrap_or("").into(),
-        colour: p["colour"].as_str().unwrap_or("").into(),
-        role: p["role"].as_str().and_then(Role::parse),
-        you: !me.is_empty() && username == me,
-    }
-}
-
-/// The body `POST …/sharing` takes: only what changed.
-fn body(e: &ShareEvent) -> Option<Json> {
-    let ShareEvent::Save { people, link } = e else { return None };
-    let mut map = Map::new();
-    for (u, w) in people {
-        map.insert(u.clone(), json!(w));
-    }
-    let mut b = json!({ "people": map });
-    if let Some(l) = link {
-        b["link"] = json!(l);
-    }
-    Some(b)
+fn origin() -> String {
+    web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default()
 }
 
 impl Share {
@@ -120,17 +98,15 @@ impl Share {
         self.loaded = None;
         let me = self.me.clone();
         let me2 = me.clone();
-        call(&self.inbox, ctx, "GET", api(&format!("api/files/{}/sharing", self.id)), None, move |v| Reply::Loaded {
-            people: v["people"].as_array().into_iter().flatten().map(|p| person(p, &me)).collect(),
-            link: v["link"].as_str().and_then(Role::parse),
-            you: Role::or_viewer(v["you"].as_str()),
+        call(&self.inbox, ctx, "GET", api(&format!("api/files/{}/sharing", self.id)), None, move |v| {
+            Reply::Loaded(ShareLoaded::from_reply(&v, &me, &origin(), false))
         });
         call(&self.inbox, ctx, "GET", api("api/users"), None, move |v| {
             Reply::Users(
                 v.as_array()
                     .into_iter()
                     .flatten()
-                    .map(|p| person(&json!({"role": null, "username": p["username"], "name": p["name"], "colour": p["colour"]}), &me2))
+                    .map(|p| share_person(&json!({"role": null, "username": p["username"], "name": p["name"], "colour": p["colour"]}), &me2))
                     .collect(),
             )
         });
@@ -148,12 +124,14 @@ impl Share {
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             match r {
-                Reply::Loaded { people, link, you } => self.loaded = Some((people, link, you)),
+                Reply::Loaded(l) => self.loaded = Some(l),
                 Reply::Users(u) => self.users = Some(u),
                 Reply::Saved => {
                     if let Some(mut d) = self.dialog.take() {
+                        let public = d.extras_undo();
                         let (words, undo) = d.saved();
-                        self.undo = Some(undo);
+                        // Undo is quiet: re-adding someone must not tell them "shared with you" again.
+                        self.undo = undo.to_body(public, true);
                         starbase_design::ui::message_bar::say(ctx, BAR, &words, Some("Undo"));
                     }
                 }
@@ -169,8 +147,9 @@ impl Share {
             && let (Some(users), Some(_)) = (&self.users, &self.loaded)
         {
             let users = users.clone();
-            let (people, link, you) = self.loaded.take().unwrap_or_default();
-            d.load(people, users, link, you);
+            let l = self.loaded.take().unwrap_or_default();
+            d.load(l.people, users, l.link, l.you);
+            d.load_extras(l.public);
         }
     }
 
@@ -193,7 +172,8 @@ impl Share {
             "loaded": d.loaded, "busy": d.busy, "error": d.error, "discard": d.discard,
             "search": d.search, "addAs": starbase_design::ui::share_dialog::role_word(Some(d.add_as)), "status": o.status_text, "chips": o.chips.iter().map(|(u, x)| json!({"user": u, "rect": r(x)})).collect::<Vec<_>>(),
             "fileId": self.id, "you": self.me, "note": o.note.map(|x| r(&x)), "copy": o.copy.map(|x| r(&x)),
-            "accessLine": d.access_line(), "summary": d.summary(), "general": starbase_design::ui::share_dialog::link_word(d.link),
+            "public": d.public.as_ref().map(|p| json!({"on": p.now.on, "expires": p.now.expires, "no_download": p.now.no_download, "has_password": p.start.has_password, "url": p.now.url})),
+            "status": d.status().text, "accessLine": d.access_line(), "summary": d.summary(), "general": starbase_design::ui::share_dialog::link_word(d.link),
             "rows": o.rows.iter().map(|(u, t, m)| json!({"user": u, "hasAccess": d.ticked(u), "role": starbase_design::ui::share_dialog::role_word(d.shown_role(u)), "action": r(t), "menu": r(m)})).collect::<Vec<_>>(),
             "options": o.options.iter().map(|(u, w, x)| json!({"user": u, "word": w, "rect": r(x)})).collect::<Vec<_>>(),
             "generalOptions": o.general_options.iter().map(|(w, x)| json!({"word": w, "rect": r(x)})).collect::<Vec<_>>(),
@@ -207,8 +187,7 @@ impl Share {
             crate::shell::target(ctx, "share: undo", b);
         }
         if starbase_design::ui::message_bar::take_action(ctx, BAR)
-            && let Some(undo) = self.undo.take()
-            && let Some(b) = body(&undo)
+            && let Some(b) = self.undo.take()
         {
             call(&self.inbox, ctx, "POST", api(&format!("api/files/{}/sharing", self.id)), Some(b), |_| Reply::Undone);
         }
@@ -221,6 +200,12 @@ impl Share {
             ("share: general", o.general),
             ("share: link settings", o.link_settings),
             ("share: copy link", o.copy),
+            ("public:on", o.extras.public_switch),
+            ("public:expires", o.extras.expires),
+            ("public:password", o.extras.password),
+            ("public:remove_password", o.extras.remove_password),
+            ("public:view_only", o.extras.view_only),
+            ("Copy public link", o.extras.copy_public),
             ("share: shared note", o.note),
             ("share: cancel", o.buttons.first().copied().filter(|_| o.buttons.len() == 2)),
             ("share: close", o.buttons.first().copied().filter(|_| !d.loaded)),
@@ -250,7 +235,7 @@ impl Share {
                 d.copied(ok, ctx.input(|i| i.time));
             }
             Some(save @ ShareEvent::Save { .. }) => {
-                if let Some(b) = body(&save) {
+                if let Some(b) = save.to_body(d.public_change(), false) {
                     call(&self.inbox, ctx, "POST", api(&format!("api/files/{}/sharing", self.id)), Some(b), |_| Reply::Saved);
                 }
             }
