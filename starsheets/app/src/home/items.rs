@@ -1273,30 +1273,30 @@ impl Home {
     /// Opens file `id` called `name`, as a double-click on it does (also the share notice's Open).
     pub(super) fn activate_file(&mut self, ctx: &egui::Context, id: &str, name: &str) {
         {
-                // A board opens in a new tab from every page, the Kanban home included (card 354).
-                if is_board(name) {
-                    #[cfg(target_arch = "wasm32")]
-                    open_in_new_tab("board", id);
-                    #[cfg(not(target_arch = "wasm32"))]
+            // A board opens in a new tab from every page, the Kanban home included (card 354).
+            if is_board(name) {
+                #[cfg(target_arch = "wasm32")]
+                open_in_new_tab("board", id);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Err(e) = self.store.open(id, name) {
+                    self.error = Some(e);
+                }
+                return;
+            }
+            // This computer's own files open where they belong: Sheets, Docs, else the
+            // system's default app (localstore.rs).
+            let editor = opens_as(name) == Opens::Editor || self.store.opens_any_file();
+            match if editor { Opens::Editor } else { opens_as(name) } {
+                Opens::Editor => {
                     if let Err(e) = self.store.open(id, name) {
                         self.error = Some(e);
                     }
-                    return;
                 }
-                // This computer's own files open where they belong: Sheets, Docs, else the
-                // system's default app (localstore.rs).
-                let editor = opens_as(name) == Opens::Editor || self.store.opens_any_file();
-                match if editor { Opens::Editor } else { opens_as(name) } {
-                    Opens::Editor => {
-                        if let Err(e) = self.store.open(id, name) {
-                            self.error = Some(e);
-                        }
-                    }
-                    // Anything else: Drive's preview ("No preview available" for unknown types).
-                    // A sound file plays in the music bar; Preview in the right-click menu still opens the player.
-                    Opens::Preview if file_kind(name) == "audio" => self.play_music(ctx, id),
-                    Opens::Preview | Opens::Download => self.preview(ctx, id),
-                }
+                // Anything else: Drive's preview ("No preview available" for unknown types).
+                // A sound file plays in the music bar; Preview in the right-click menu still opens the player.
+                Opens::Preview if file_kind(name) == "audio" => self.play_music(ctx, id),
+                Opens::Preview | Opens::Download => self.preview(ctx, id),
+            }
         }
     }
 

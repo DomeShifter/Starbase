@@ -33,7 +33,6 @@ mod drive_move;
 #[cfg(test)]
 mod drive_move_tests;
 mod drives;
-mod share_notices;
 #[cfg(test)]
 mod drives_tests;
 #[cfg(test)]
@@ -63,6 +62,7 @@ mod photo_edit;
 #[cfg(test)]
 mod photo_tree_tests;
 mod photos;
+mod share_notices;
 #[cfg(test)]
 mod sharedpage_tests;
 #[cfg(test)]
