@@ -631,7 +631,7 @@ async fn access_sweep_people_acts_by_a_stranger() {
             let (real, made) = (format!("/api/photos/people/{a}/{act}"), format!("/api/photos/people/{fake}/{act}"));
             let (x, y) = (post_as(&w, who, &real, body(fa, &b)).await, post_as(&w, who, &made, body(fa, &b)).await);
             seen += 1;
-            assert!(same_answer(&x, &y, [&a, &fake]), "{who} {act}: real {} {} vs made-up {} {}", x.status, x.json, y.status, y.json);
+            assert!(same_answer(&x, &y, [&fake, &a]), "{who} {act}: real {} {} vs made-up {} {}", x.status, x.json, y.status, y.json);
             assert!(x.status != 200 || x.json["changed"].as_i64().unwrap_or(0) == 0, "{who} {act} changed ann's people: {} {}", x.status, x.json);
         }
         for uri in [
@@ -659,7 +659,7 @@ async fn access_sweep_people_acts_by_a_stranger() {
         post_as(&w, "bob", &format!("/api/photos/people/merges/{}/undo", m + 1000), json!({})).await,
     );
     assert!(
-        refused(&x) && same_answer(&x, &y, [&m.to_string(), &(m + 1000).to_string()]),
+        refused(&x) && same_answer(&x, &y, [&(m + 1000).to_string(), &m.to_string()]),
         "bob undo: {} {} vs {} {}",
         x.status,
         x.json,
