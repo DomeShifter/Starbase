@@ -109,6 +109,7 @@ impl Home {
         if !self.accounts {
             return;
         }
+        self.load_share_notices(ctx);
         call_any(&self.store, &self.inbox, ctx, Method::Get, "api/drives".into(), None, |r| match r {
             Ok(b) => {
                 let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -410,6 +411,7 @@ impl Home {
             "shown": shown.map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role) })),
             "bin_purge": self.bin_purge_allowed(),
             "move_in": self.drive_move_state(),
+            "share_notice": self.share_notices.snapshot(),
             "notice": self.drive_notice.as_ref().map(|(id, name)| serde_json::json!({ "drive": id, "name": name })),
             // The Leave / Delete question: what step, whether it is the "this deletes the empty drive" warning, and the server's refusal words.
             "ask": self.drive_ask.as_ref().map(|a| serde_json::json!({ "step": format!("{:?}", a.step), "confirm": a.confirm, "refused": a.refused, "waiting": a.waiting })),
