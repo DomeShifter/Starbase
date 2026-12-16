@@ -176,14 +176,6 @@ impl Decisions {
         self.header
     }
 
-    pub fn has(&self, id: &str) -> bool {
-        self.ids.contains(id)
-    }
-
-    pub fn len(&self) -> usize {
-        self.ids.len()
-    }
-
     /// Appends the lines whose id the file does not hold yet, each starting with `\n`, then `sync_all`.
     /// Returns how many were written. The ids join the set only after the sync worked.
     pub fn append(&mut self, lines: &[Line]) -> io::Result<usize> {
