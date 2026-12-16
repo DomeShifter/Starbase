@@ -43,6 +43,7 @@ pub mod decisions_ix;
 #[cfg(test)]
 mod decisions_ix_tests;
 pub mod decisions_move;
+pub mod decisions_sync;
 #[cfg(test)]
 mod decisions_tests;
 pub mod decode;
@@ -761,6 +762,9 @@ impl Photos {
         if !cfg!(test) {
             let me = p.clone();
             std::thread::Builder::new().name("photos-videos".into()).spawn(move || me.video_filler()).map_err(|e| e.to_string())?;
+            // Card 332: People and Keep decisions to their own file (tests run a round themselves).
+            let me = p.clone();
+            std::thread::Builder::new().name("photos-decisions".into()).spawn(move || me.decisions_syncer()).map_err(|e| e.to_string())?;
         }
         Ok(p)
     }
