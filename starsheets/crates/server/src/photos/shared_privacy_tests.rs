@@ -20,16 +20,16 @@ fn app_of(s: Store, root: std::path::PathBuf) -> Shared {
     Arc::new(crate::App::for_test(s).base(root).build())
 }
 
-struct World {
-    app: Shared,
+pub(super) struct World {
+    pub(super) app: Shared,
     ids: HashMap<String, String>,
 }
 
 impl World {
-    fn id(&self, p: &str) -> String {
+    pub(super) fn id(&self, p: &str) -> String {
         self.ids.get(p).unwrap_or_else(|| panic!("no file {p}")).clone()
     }
-    fn user(&self, name: &str) -> auth::User {
+    pub(super) fn user(&self, name: &str) -> auth::User {
         auth::users(&self.app.store).into_iter().find(|u| u.username == name).unwrap_or_else(|| panic!("no user {name}"))
     }
     fn access(&self, who: &str) -> Access {
@@ -45,7 +45,7 @@ impl World {
 /// Named/ and Named.jpg go to bob by name, ForCarol/ and ForCarol.jpg to carol by name, LinkOnly/
 /// and LinkOnly.jpg have "anyone signed in with the link: view" and name nobody, Unshared/ is
 /// nobody's.
-fn world(what: &str) -> World {
+pub(super) fn world(what: &str) -> World {
     let root = tmp(what);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("boss", "Boss"), ("ada", "Ada"), ("bob", "Bob"), ("carol", "Carol"), ("dave", "Dave")] {
