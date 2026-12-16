@@ -229,7 +229,7 @@ async fn clearing_touches_only_my_own_named_notice() {
     assert_eq!(c.notices(&c.bob).await.len(), 1);
     assert!(c.notices(&c.eve).await.is_empty());
     // A bad request clears nothing.
-    for body in [json!({}), json!({"item": "file"}), json!({"item": "album", "key": c.file}), json!({"key": c.file})] {
+    for body in [json!({}), json!({"item": "file"}), json!({"item": "calendar", "key": c.file}), json!({"key": c.file})] {
         let r = send(&c.app, &c.ip, "DELETE", "/api/share-notices", &c.bob, &[], serde_json::to_vec(&body).unwrap()).await;
         assert_eq!(r.status, 400, "{body}");
     }
