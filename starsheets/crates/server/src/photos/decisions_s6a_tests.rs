@@ -244,7 +244,9 @@ async fn decisions_s6a_empty_or_cut_backup_makes_a_fresh_one() {
             assert!(super::index_copy::check(&p), "control: an empty file passes the old check");
         }
         l.ph.with_db(|ix| {
-            ix.conn().execute("INSERT INTO settings(k, v) VALUES('decisions_backup', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v", [stray]).unwrap()
+            ix.conn()
+                .execute("INSERT INTO settings(k, v) VALUES('decisions_backup', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v", [stray])
+                .unwrap()
         });
         let index = std::fs::metadata(l.ph.cache.join("index.sqlite")).unwrap().len();
         free_in(&meta, Some(index));
