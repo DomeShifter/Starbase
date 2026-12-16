@@ -45,18 +45,18 @@ POST	/api/grammar	self	signin	n	run
 GET	/api/content-search	self	signin	n	run	
 GET	/api/find-path	self	signin	n	run	
 GET|POST	/api/zip	file	View	n	census	paths named in the request
-GET	/api/live	self	signin	n	census	websocket; ids are judged per message (S3)
-GET	/api/folders/live	self	signin	n	census	websocket
-GET|POST	/api/public/{token}	public	none	n	census	link token
-GET	/api/public/{token}/{x}	public	none	n	census	
+GET	/api/live	self	signin	n	own	websocket; ids are judged per message (S3); test:access_sweep_websockets
+GET	/api/folders/live	self	signin	n	own	websocket; test:access_sweep_websockets
+GET|POST	/api/public/{token}	public	none	n	own	link token; test:access_sweep_public_tokens
+GET	/api/public/{token}/{x}	public	none	n	own	test:access_sweep_public_tokens
 GET	/api/files	self	signin	n	run	own listing
-POST	/api/files	folder	Edit	n	census	upload into ?folder=
-GET	/api/files/uploads	upload	starter	n	census	
-POST	/api/files/uploads	folder	Edit	n	census	
-PUT|POST|DELETE|PATCH	/api/files/uploads/{upload}	upload	Edit	y	census	
-POST	/api/files/batch	file	Edit	n	census	ids in body
-GET|POST	/api/files/batch/{job}	job	starter	n	census	
-POST	/api/files/batch/{job}/cancel	job	starter	n	census	
+POST	/api/files	folder	Edit	n	own	upload into ?folder=; test:access_sweep_uploads
+GET	/api/files/uploads	upload	starter	n	own	test:access_sweep_uploads
+POST	/api/files/uploads	folder	Edit	n	own	test:access_sweep_uploads
+PUT|POST|DELETE|PATCH	/api/files/uploads/{upload}	upload	Edit	n	own	starter only, and still Edit on the folder; S3b finding: someone with no Edit there gets 403 for a real upload id and 404 for a made-up one (pinned); test:access_sweep_uploads
+POST	/api/files/batch	file	Edit	n	own	ids in body; test:access_sweep_jobs
+GET|POST	/api/files/batch/{job}	job	starter	n	own	test:access_sweep_jobs
+POST	/api/files/batch/{job}/cancel	job	starter	n	own	test:access_sweep_jobs
 GET	/api/files/{file}	file	View	y	run	
 PUT	/api/files/{file}	file	Edit	y	run	
 DELETE	/api/files/{file}	file	Edit	y	run	
@@ -101,9 +101,9 @@ DELETE	/api/bin	self	signin	n	census	owner of the space
 GET|POST	/api/bin/summary	self	signin	n	census	
 POST	/api/bin/{x}	self	signin	n	census	restore etc, space checked in store
 GET	/api/usage	self	signin	n	census	
-GET|POST	/api/transfers	job	starter	n	census	
-POST	/api/transfers/{job}/cancel	job	starter	n	census	
-GET	/api/transfers/{job}	job	starter	n	census	
+GET|POST	/api/transfers	job	starter	n	own	test:access_sweep_jobs
+POST	/api/transfers/{job}/cancel	job	starter	n	own	test:access_sweep_jobs
+GET	/api/transfers/{job}	job	starter	n	own	test:access_sweep_jobs
 GET|POST	/api/notes	self	signin	n	run	my own notebooks and the ones shared with me (S3a)
 GET|DELETE	/api/notes/bin	self	signin	n	run	my own Bin
 POST	/api/notes/bin/{x}/restore	self	signin	n	run	only my own Bin is looked in
