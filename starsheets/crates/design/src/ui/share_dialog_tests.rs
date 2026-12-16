@@ -233,7 +233,12 @@ fn status_line_says_who_can_open_it_and_the_public_link_wins() {
     d.public.as_mut().unwrap().now.on = true;
     let s = d.status();
     assert_eq!((s.kind, s.warn), (StatusKind::Public, true), "public wins over General access");
-    assert_eq!(s.text, "Public link on: anyone with the link can view, no sign-in");
+    assert_eq!(s.text, PUBLIC_STATUS_AFTER_SAVE, "turned on but not saved: says what Save will do, not that it is on");
+    assert!(!s.text.starts_with("Public link on"), "{}", s.text);
+    d.public.as_mut().unwrap().start.on = true;
+    assert_eq!(d.status().text, PUBLIC_STATUS, "saved and on: the plain statement");
+    d.public.as_mut().unwrap().now.on = false;
+    assert_eq!(d.status().text, PUBLIC_OFF_AFTER_SAVE, "turned off but not saved: still on until Save");
     let nb = ShareDialog::new(Kind::Notebook, "x");
     assert_eq!(nb.status().kind, StatusKind::Restricted);
 }
@@ -412,7 +417,7 @@ fn owner_turns_public_link_on_and_save_sends_it_then_undo_turns_it_off() {
     assert_eq!(d.public_change().map(|c| c.on), Some(true));
     assert!(!d.extras_summary().is_empty(), "the summary mentions it");
     assert_eq!(d.status().kind, StatusKind::Public, "the status line turns to the warning at once");
-    assert!(h.state().1.status_text.starts_with("Public link on"));
+    assert_eq!(h.state().1.status_text, PUBLIC_STATUS_AFTER_SAVE, "before Save the top line says what Save will do");
     let undo = h.state().0.extras_undo();
     assert_eq!(undo.map(|u| u.on), Some(false), "Undo turns it back off");
     let (cancel, save) = (h.state().1.buttons[0], h.state().1.buttons[1]);
@@ -878,4 +883,11 @@ fn s4c_the_public_address_and_its_copy_button_wrap_when_narrow_and_sit_side_by_s
     let h = harness(d, vec2(1280.0, 900.0), &Look::LIGHT);
     let (a, c) = (h.state().1.extras.address.unwrap(), h.state().1.extras.copy_public.unwrap());
     assert!(c.left() >= a.right() && c.top() < a.bottom(), "wide: beside the address ({a:?} {c:?})");
+}
+
+#[test]
+fn people_signed_in_here_wraps_on_a_narrow_window_and_is_never_cut() {
+    let h = harness(five(Role::Owner), vec2(360.0, 900.0), &Look::LIGHT);
+    let r = h.get_by_label("People signed in here").rect();
+    assert!(r.height() > crate::current::text::BODY * 1.6, "wrapped onto two lines, not cut: {r:?}");
 }
