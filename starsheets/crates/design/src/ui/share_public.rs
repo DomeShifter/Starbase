@@ -111,6 +111,10 @@ impl ShareDialog {
 
     /// The public-link change Done sends, if any.
     pub fn public_change(&self) -> Option<PublicSave> {
+        // Only the owner changes the public link: anyone else never sends one (the server refuses it too).
+        if !self.may_set_extras() {
+            return None;
+        }
         let p = self.public.as_ref()?;
         let password = if p.remove_password && p.start.has_password {
             Some(String::new())
@@ -231,3 +235,7 @@ impl ShareDialog {
         out.view_only = Some(r.rect);
     }
 }
+
+#[path = "share_public_tests.rs"]
+#[cfg(test)]
+mod tests;

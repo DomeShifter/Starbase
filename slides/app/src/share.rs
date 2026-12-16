@@ -110,6 +110,7 @@ impl Share {
                         let (words, undo) = d.saved();
                         // Undo is quiet: re-adding someone must not tell them "shared with you" again.
                         self.undo = undo.to_body(public, true);
+                        let words = if words.is_empty() { "Sharing saved".to_string() } else { words };
                         starbase_design::ui::message_bar::say(ctx, BAR, &words, Some("Undo"));
                     }
                 }
