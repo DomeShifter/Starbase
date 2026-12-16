@@ -107,7 +107,7 @@ jobs:
       - name: Build
         run: |
           mkdir -p ~/cargo-home
-          docker run --rm -v "$PWD":/src -v ~/cargo-home:/cargo-home -e CARGO_HOME=/cargo-home -e STARSHEETS_BUILD -w /src rust:1.100.0-trixie bash -c '
+          docker run --rm -v "$PWD":/src -v ~/cargo-home:/cargo-home -e CARGO_HOME=/cargo-home -e STARSHEETS_BUILD -w /src mirror.gcr.io/library/rust:1.100.0-trixie bash -c '
             set -e
             apt-get update -qq && apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross >/dev/null
             rustup target add aarch64-unknown-linux-gnu
