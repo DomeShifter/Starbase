@@ -56,6 +56,16 @@ fn range(s: &Session, id: u32) -> Option<String> {
     None
 }
 
+/// Selects visible characters `a..b` of the first paragraph, comment marks not counted (a search
+/// can't match across a mark): a mark at the edge is inside the selection when `b` is past it.
+fn select_visible(s: &mut Session, a: usize, b: usize) {
+    let path = s.doc.para_paths(StoryRef::Body)[0].clone();
+    let t = s.doc.para(StoryRef::Body, &path).unwrap().text.clone();
+    let off = |k: usize| t.char_indices().filter(|(_, c)| *c != '\u{FFFC}').nth(k).map_or(t.len(), |(i, _)| i);
+    let pos = |o: usize| wordcraft_doc::Pos { story: StoryRef::Body, path: path.clone(), off: o };
+    s.sel = wordcraft_engine::Selection { anchor: pos(off(a)), focus: pos(off(b)) };
+}
+
 fn ids(s: &Session) -> Vec<u32> {
     s.doc.comments.keys().copied().collect()
 }
@@ -124,12 +134,12 @@ fn deleting_part_of_the_text_leaves_the_comment_on_what_is_left() {
 fn a_selection_that_takes_one_end_of_the_comment_with_it_leaves_it_on_the_rest() {
     // "one t" takes the comment's start mark and its first letter.
     let (mut s, two, _, _) = doc();
-    run(&mut s, "select.text", json!({"text": "one t"}));
+    select_visible(&mut s, 0, 5);
     run(&mut s, "text.delete", json!({}));
     assert_eq!(range(&s, two).as_deref(), Some("wo"), "the comment is on what is left, not moved");
     // "o three" takes the comment's last letter, its end mark and the text after it.
     let (mut s, two, _, four) = doc();
-    run(&mut s, "select.text", json!({"text": "o three"}));
+    select_visible(&mut s, 6, 13);
     run(&mut s, "text.delete", json!({}));
     assert_eq!(range(&s, two).as_deref(), Some("tw"));
     assert_eq!(range(&s, four).as_deref(), Some("four"));
@@ -138,7 +148,7 @@ fn a_selection_that_takes_one_end_of_the_comment_with_it_leaves_it_on_the_rest()
 #[test]
 fn a_selection_that_covers_the_whole_comment_takes_it_and_its_replies_away() {
     let (mut s, _, _, four) = doc();
-    run(&mut s, "select.text", json!({"text": "one two three"}));
+    select_visible(&mut s, 0, 13);
     run(&mut s, "text.delete", json!({}));
     assert_eq!(text(&s), " four");
     assert_eq!(ids(&s), vec![four]);
