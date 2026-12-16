@@ -1,0 +1,2 @@
+### Changed
+- Behind the scenes: Photos now copies every People and Keep decision into its own decision record in the Starbase settings folder on the NAS, once a minute, after a checked move. If that record already holds choices the photo index doesn't have yet, it is left exactly as it is and Photos keeps working from the index until the next update brings them in. If the NAS is slow or away, nothing waits on it (card 332, slice 6a part 2).
