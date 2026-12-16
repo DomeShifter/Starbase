@@ -672,6 +672,8 @@ mod counts_tests;
 mod decisions_move_tests;
 #[path = "decisions_s3_tests.rs"]
 mod decisions_s3_tests;
+#[path = "decisions_s5b_tests.rs"]
+mod decisions_s5b_tests;
 #[path = "decisions_s4_tests.rs"]
 mod decisions_s4_tests;
 #[path = "dups_keep_tests.rs"]

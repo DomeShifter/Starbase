@@ -439,3 +439,44 @@ pub fn dry_run(path: &Path) -> Result<Report, String> {
     let c = copy_to_memory(path).map_err(|e| format!("can't read the index copy {}: {e}", path.display()))?;
     run(&c).map_err(|e| format!("dry run stopped: {e}"))
 }
+
+// Tests-first stub (card 332 S5b): replaced by the gated move in the next commit.
+#[cfg(test)]
+pub const FILE: &str = "photos-decisions.jsonl";
+
+#[cfg(test)]
+#[derive(Debug)]
+pub enum Moved {
+    Already,
+    Done(Report),
+    CheckFailed(Report, std::path::PathBuf),
+    Refused(String),
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Vacuumed,
+    BackupCopied,
+    BackedUp,
+    Settled,
+    TmpWritten,
+    Checked,
+    Renamed,
+}
+
+#[cfg(test)]
+type Hook = Box<dyn FnMut(Step, &Path) -> bool>;
+
+#[cfg(test)]
+thread_local! {
+    pub static HOOK: std::cell::RefCell<Option<Hook>> = std::cell::RefCell::new(None);
+    pub static FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+impl super::Photos {
+    pub fn move_decisions(&self) -> Moved {
+        Moved::Refused("not built yet".into())
+    }
+}
