@@ -340,7 +340,6 @@ impl PhotoMode {
             // The box only when Keep adds something or the copies differ. Nothing to say: Exact
             // copies show just the "Compare details" link (S11c: the files are the same, so no line);
             // Look-alikes one dim line, as the pictures themselves differ.
-            let mut boxed = false;
             if let Some(p) = &g.preview {
                 // One plain line (all the same, or the coverage line) is the dim line; more is the box.
                 let vmap = g.version_of_ids();
@@ -350,7 +349,6 @@ impl PhotoMode {
                 let news = !plain;
                 if news {
                     ui.add_space(house::S);
-                    boxed = true;
                     if self.summary_box(ui, (exact, gi), p) {
                         act = Some(Act::Compare(gi));
                     }
@@ -369,9 +367,8 @@ impl PhotoMode {
                     });
                 }
             }
-            // S11c: an Exact group on the v3 answer always has the link to its read-only pop-up (the
-            // box above, when shown, opens the same one).
-            if exact && g.is_v3() && !boxed && g.pics.len() > 1 {
+            // S11c: an Exact group on the v3 answer always has the link to its read-only pop-up.
+            if exact && g.is_v3() && g.pics.len() > 1 {
                 ui.add_space(house::S);
                 let r = inline_link(ui, "Compare details");
                 house::target(&ctx, &format!("{pre}:compare:{gi}"), r.rect);

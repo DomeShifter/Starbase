@@ -78,6 +78,25 @@ fn kittest_exact_popup_boxes_equal_the_card_header_and_follow_the_ticks() {
     assert!(h.query_all_by_label("Keep 3 files").any(|n| kb.contains_rect(n.rect())));
     assert!(h.query_all_by_label("Bin 1 file").any(|n| bb.contains_rect(n.rect())));
     assert!(h.query_by_label_contains("1 more you chose to keep").is_some());
+    // A forced tick on the copy that is not mine never makes it a Bin: it stays in the Keep count.
+    h.get_by_label("Close").click();
+    h.run_steps(3);
+    std::rc::Rc::make_mut(&mut h.state_mut().dups.exact)[0].pics[2].ticked = true;
+    h.run_steps(3);
+    open(&mut h);
+    assert!(h.query_by_label("Bin 1 file").is_some() && h.query_by_label("Keep 3 files").is_some(), "not mine: still kept");
+}
+
+#[test]
+fn kittest_exact_popup_without_a_saved_date_says_nothing_about_one_and_a_big_group_is_a_table() {
+    let mut h = page(&page_at(0, &["A", "B"], |_, _| {}));
+    open(&mut h);
+    assert_eq!(h.query_all_by_label_contains("saved ").count(), 0, "no saved date, no 'saved 1 Jan 1970'");
+    // 41 copies in one folder: a list of 41 rows would be too long, so it is the folder table.
+    let many = vec!["A"; 41];
+    let mut h = page(&page_at(0, &many, |_, _| {}));
+    open(&mut h);
+    assert!(has(&h, "look:cmp:folder:A") && !has(&h, "look:cmp:xfile:0"));
 }
 
 #[test]
