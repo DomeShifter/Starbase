@@ -1,45 +1,16 @@
-//! What Slides' Share window sends and reads (card 159): an account from the server's JSON, and the
-//! body `POST api/files/<id>/sharing` takes (only what changed). Kept apart from share.rs so the
-//! tests run on the desktop.
-
-use serde_json::{Map, Value as Json, json};
-use starbase_design::Role;
-use starbase_design::ui::share_dialog::{ShareEvent, SharePerson};
-
-pub fn person(p: &Json, me: &str) -> SharePerson {
-    let username = p["username"].as_str().unwrap_or("");
-    starbase_design::ui::know_person(username, p["colour"].as_str().unwrap_or(""));
-    SharePerson {
-        username: username.into(),
-        name: p["name"].as_str().unwrap_or("").into(),
-        colour: p["colour"].as_str().unwrap_or("").into(),
-        role: p["role"].as_str().and_then(Role::parse),
-        you: !me.is_empty() && username == me,
-    }
-}
-
-/// The body `POST …/sharing` takes: only what changed.
-pub fn body(e: &ShareEvent) -> Option<Json> {
-    let ShareEvent::Save { people, link } = e else { return None };
-    let mut map = Map::new();
-    for (u, w) in people {
-        map.insert(u.clone(), json!(w));
-    }
-    let mut b = json!({ "people": map });
-    if let Some(l) = link {
-        b["link"] = json!(l);
-    }
-    Some(b)
-}
+//! Slides' Share window tests that run on the desktop (the wrapper in share.rs is wasm-only). What
+//! the window reads and sends is shared by every app: `starbase_design::ui::share_wire` (card 355).
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use serde_json::json;
+    use starbase_design::Role;
     use starbase_design::ui::Look;
+    use starbase_design::ui::share_dialog::SharePerson;
     use starbase_design::ui::share_dialog::{Kind, ShareDialog, ShareOut};
+    use starbase_design::ui::share_wire::share_person;
 
     fn p(u: &str, role: Option<Role>) -> SharePerson {
         let mut name = u.to_string();
@@ -106,7 +77,7 @@ mod tests {
         d.set("claude", Some(Role::Commenter));
         d.add("sam");
         d.link = Some(Role::Editor);
-        let b = d.changes().and_then(|e| body(&e)).unwrap_or(json!(null));
+        let b = d.changes().and_then(|e| e.to_body(None, false)).unwrap_or(json!(null));
         assert_eq!(b["people"]["claude"], "comment");
         assert_eq!(b["people"]["sam"], "view", "a new person starts at Can view (Add as)");
         assert_eq!(b["link"], "edit");
@@ -116,8 +87,8 @@ mod tests {
     #[test]
     fn server_accounts_read_as_before() {
         let v = json!({"username": "ada", "name": "Ada", "colour": "#336699", "role": "comment"});
-        let a = person(&v, "ada");
+        let a = share_person(&v, "ada");
         assert_eq!((a.username.as_str(), a.role, a.you), ("ada", Some(Role::Commenter), true));
-        assert_eq!(person(&json!({"username": "bo", "role": null}), "ada").role, None);
+        assert_eq!(share_person(&json!({"username": "bo", "role": null}), "ada").role, None);
     }
 }
