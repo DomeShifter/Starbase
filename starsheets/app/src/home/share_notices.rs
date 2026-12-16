@@ -57,10 +57,21 @@ impl Home {
     /// An album notice: into Photos' Albums page, and the album opens when the list arrives (the
     /// same path as a copied album link, `?album=OWNER/ID`).
     fn open_album_notice(&mut self, ctx: &egui::Context, key: &str) {
-        if !key.contains('/') || self.photos_root().is_none() {
-            return;
+        let Some(root) = self.photos_root().map(str::to_string).filter(|_| key.contains('/')) else { return };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = root;
+            self.switch_workspace_url(ctx, header::Workspace::Photos, true);
         }
-        self.switch_workspace_url(ctx, header::Workspace::Photos, true);
+        // Without a browser address to write: the same state switch_workspace_url sets for Photos.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = ctx;
+            self.photos.set_on(&self.store, true);
+            self.photo_nav = Default::default();
+            self.photo_nav.photos_folder = Some(root);
+            self.photos.open_library();
+        }
         self.photos.open_album_when_listed(key);
     }
 }
