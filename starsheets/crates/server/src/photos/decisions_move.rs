@@ -501,7 +501,12 @@ thread_local! {
     pub static HOOK: std::cell::RefCell<Option<Hook>> = std::cell::RefCell::new(None);
     /// Free bytes every folder reports instead of the real number.
     pub static FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Free bytes per folder (`None` from it = can't tell), ahead of [`FREE`].
+    pub static FREE_IN: std::cell::RefCell<Option<FreeIn>> = std::cell::RefCell::new(None);
 }
+
+#[cfg(test)]
+type FreeIn = Box<dyn Fn(&Path) -> Option<u64>>;
 
 fn at(step: Step, p: &Path) -> Result<(), String> {
     #[cfg(test)]
@@ -513,6 +518,10 @@ fn at(step: Step, p: &Path) -> Result<(), String> {
 }
 
 fn free(dir: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(f) = FREE_IN.with(|h| h.borrow().as_ref().map(|f| f(dir))) {
+        return f;
+    }
     #[cfg(test)]
     if let Some(f) = FREE.with(std::cell::Cell::get) {
         return Some(f);
