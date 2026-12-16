@@ -446,6 +446,68 @@ fn add_comment_takes_the_keyboard_and_writes_as_it_is_typed() {
     assert!(h.state().app.session.dirty, "an unsaved change, so the page saves it");
 }
 
+/// Card 359 (James 16 Dec): after Comment (post) the keyboard is back on the page, as in Google
+/// Docs: Shift+Right then Delete deletes document text, not text of the comment card.
+#[test]
+fn after_posting_a_comment_the_keyboard_is_back_on_the_page() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "Some words here");
+    click(&mut h, "Add comment (Ctrl+Alt+M)");
+    let id = *h.state().app.session.doc.comments.keys().next().expect("a comment was added");
+    type_text(&mut h, "A note");
+    click(&mut h, "Comment");
+    steps(&mut h, 4);
+    h.state_mut().app.run("caret.docStart", json!({})).unwrap();
+    steps(&mut h, 2);
+    for _ in 0..3 {
+        keys(&mut h, Modifiers::SHIFT, Key::ArrowRight);
+    }
+    keys(&mut h, Modifiers::NONE, Key::Delete);
+    assert_eq!(body_text(&mut h), "e words here", "the selected text of the page is gone");
+    assert_eq!(comment_text(&mut h, id), "A note", "the comment's text is untouched");
+}
+
+/// The same after posting a reply.
+#[test]
+fn after_posting_a_reply_the_keyboard_is_back_on_the_page() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "Some words here");
+    click(&mut h, "Add comment (Ctrl+Alt+M)");
+    type_text(&mut h, "A note");
+    click(&mut h, "Comment");
+    steps(&mut h, 4);
+    let root = *h.state().app.session.doc.comments.keys().next().unwrap();
+    // Open the reply box and type a reply, as a person does.
+    h.get(By::new().role(Role::MultilineTextInput).label("Reply")).click();
+    steps(&mut h, 3);
+    type_text(&mut h, "My reply");
+    h.get(By::new().role(Role::Button).label("Reply")).click();
+    steps(&mut h, 3);
+    steps(&mut h, 4);
+    assert_eq!(h.state().app.session.doc.comments.len(), 2, "the reply was posted");
+    h.state_mut().app.run("caret.docStart", json!({})).unwrap();
+    steps(&mut h, 2);
+    for _ in 0..3 {
+        keys(&mut h, Modifiers::SHIFT, Key::ArrowRight);
+    }
+    keys(&mut h, Modifiers::NONE, Key::Delete);
+    assert_eq!(body_text(&mut h), "e words here");
+    assert_eq!(comment_text(&mut h, root), "A note");
+}
+
+/// A comment card's text boxes have names of their own, so they can be found and announced.
+#[test]
+fn a_comment_cards_reply_box_is_findable_by_the_label_reply() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "Some words here");
+    run(&mut h, "select.all", json!({}));
+    run(&mut h, "review.newComment", json!({"text": "Look here"}));
+    run(&mut h, "view.commentsPane", json!({"value": true}));
+    steps(&mut h, 4);
+    assert!(h.query_all(By::new().role(Role::MultilineTextInput).label("Reply")).next().is_some(), "the reply box is named Reply");
+    assert!(h.query_all(By::new().role(Role::MultilineTextInput).label("Add a comment")).next().is_some(), "the comment's own text box is named too");
+}
+
 #[test]
 fn style_is_null_when_the_selection_mixes_paragraph_styles() {
     let mut h = window(1400.0);
