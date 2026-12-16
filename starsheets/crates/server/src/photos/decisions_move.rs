@@ -246,7 +246,20 @@ fn table_items(c: &Connection) -> rusqlite::Result<BTreeSet<Item>> {
 fn line_items(c: &Connection, h: &HashMap<String, Line>) -> rusqlite::Result<BTreeSet<Item>> {
     let mut out = BTreeSet::new();
     let mut faces: HashMap<i64, &Line> = HashMap::new();
+    // Chosen pictures that wait (the setting's face is gone or someone else's now): left out here
+    // as in the tables, so a line written while the choice held stays and is not counted.
+    let mut waiting = std::collections::HashSet::new();
+    for (k, v) in q(c, "SELECT k, v FROM settings WHERE k LIKE 'cover:%'", two)? {
+        if let Some((p, u, f)) = cover_of(&k, &v)
+            && face_person(c, f)? != Some(Some(p))
+        {
+            waiting.insert(format!("cover:{u}:{}", sid_of(c, p)?));
+        }
+    }
     for (k, l) in h {
+        if waiting.contains(k) {
+            continue;
+        }
         let Some((kind, rest)) = k.split_once(':') else { continue };
         match kind {
             "face" => {
