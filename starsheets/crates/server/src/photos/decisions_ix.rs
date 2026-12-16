@@ -291,7 +291,13 @@ fn current(c: &Connection, k: &str, cleared: &HashSet<String>) -> rusqlite::Resu
 /// Notes `k` = `now` unless that is its value already. True when a line was written.
 fn note_if(c: &Connection, k: &str, now: Value, by: &str, cleared: &HashSet<String>) -> rusqlite::Result<bool> {
     if waits(c, k)? {
-        return Ok(false);
+        // The tables still hold what they held before the file's choice came in: this writer
+        // changed nothing here, so the file's choice stays to be applied (never written over).
+        if applied_head(c, k, cleared)?.map_or(Value::Null, |l| l.v) == now {
+            return Ok(false);
+        }
+        // Changed now: a choice made now is the newest; the waiting one is superseded.
+        supersede(c, k)?;
     }
     if current(c, k, cleared)? == now {
         return Ok(false);
@@ -340,12 +346,27 @@ pub fn note_faces(c: &Connection, ids: &[i64], by: &str) -> rusqlite::Result<usi
         if !seen.insert(id) {
             continue;
         }
-        // A choice for this face taken in from the file under another `fk` and not applied yet:
-        // the tables don't hold it, so nothing is noted from them now (the apply comes first).
-        if some_wait && face_waits(c, id)? {
-            continue;
-        }
         let Some(v) = face_now(c, id)? else { continue };
+        // A choice for this face taken in from the file (under any `fk` that means it) and not
+        // applied yet: unchanged tables note nothing (the file's choice is applied next round);
+        // a change made now supersedes it.
+        let w = if some_wait { waiting_fks(c, id)? } else { Vec::new() };
+        if !w.is_empty() {
+            let mut before: Option<Line> = None;
+            for f in fks_of(c, id)? {
+                if let Some(h) = applied_head(c, &format!("face:{f}"), &cl)?
+                    && before.as_ref().is_none_or(|b| (h.at, &h.id) > (b.at, &b.id))
+                {
+                    before = Some(h);
+                }
+            }
+            if before.map_or(Value::Null, |l| l.v) == v {
+                continue;
+            }
+            for f in w {
+                supersede(c, &format!("face:{f}"))?;
+            }
+        }
         if v.is_null() && c.query_row("SELECT fk FROM faces WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))?.is_none() {
             continue;
         }
@@ -355,13 +376,34 @@ pub fn note_faces(c: &Connection, ids: &[i64], by: &str) -> rusqlite::Result<usi
     Ok(n)
 }
 
-fn face_waits(c: &Connection, id: i64) -> rusqlite::Result<bool> {
+/// The `fk`s meaning face `id` whose lines wait to be applied.
+fn waiting_fks(c: &Connection, id: i64) -> rusqlite::Result<Vec<String>> {
+    let mut out = Vec::new();
     for f in fks_of(c, id)? {
         if waits(c, &format!("face:{f}"))? {
-            return Ok(true);
+            out.push(f);
         }
     }
-    Ok(false)
+    Ok(out)
+}
+
+/// `k`'s head among the lines already applied to the tables (what they held before a writer
+/// changed them now), resets taken into account.
+fn applied_head(c: &Connection, k: &str, cleared: &HashSet<String>) -> rusqlite::Result<Option<Line>> {
+    let rows: Vec<String> = c
+        .prepare_cached("SELECT line FROM decision_line WHERE k = ?1 AND applied = 1")?
+        .query_map([k], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let all: Vec<Line> = rows.iter().filter_map(|s| serde_json::from_str(s).ok()).collect();
+    let replaced: HashSet<&str> = all.iter().flat_map(|l| l.prev.iter().map(String::as_str)).collect();
+    Ok(all.iter().filter(|l| !replaced.contains(l.id.as_str()) && !cleared.contains(&l.id)).max_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id))).cloned())
+}
+
+/// A choice made now beats the waiting lines of `k` taken in from the file: they count as applied
+/// (the new line names them in `prev`, or is newer), so no later round applies them over it.
+fn supersede(c: &Connection, k: &str) -> rusqlite::Result<()> {
+    c.execute("UPDATE decision_line SET applied = 1 WHERE k = ?1 AND applied = 0", [k])?;
+    Ok(())
 }
 
 /// Notes person `person`'s names, every account's (`name:<account>:<sid>`): the name in
