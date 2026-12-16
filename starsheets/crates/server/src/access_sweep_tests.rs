@@ -624,9 +624,7 @@ async fn access_sweep_people_acts_by_a_stranger() {
     assert_eq!(before.status, 200, "{}", before.json);
     assert_eq!(before.json["groups"].as_array().map(Vec::len), Some(2), "ann has two people: {}", before.json);
     assert_eq!(w.go("ann", "GET", &format!("/api/photos/people/{a}")).await.status, 200, "positive control: ann opens her own");
-    let body = |face: i64, into: &str| {
-        json!({"name": "Mallory", "into": into, "faces": [face], "face": face, "photos": [], "yes": true, "all": true, "move_to_name": "Mallory"})
-    };
+    let body = |face: i64, into: &str| json!({"name": "Mallory", "into": into, "faces": [face], "face": face, "photos": [], "yes": true, "all": true, "move_to_name": "Mallory"});
     let mut seen = 0;
     for who in ["bob", "anon"] {
         for act in ["name", "merge", "cover", "same", "ignore", "notface", "remove", "take", "confirm", "unconfirm"] {
@@ -656,8 +654,18 @@ async fn access_sweep_people_acts_by_a_stranger() {
     let merged = post_as(&w, "ann", "/api/photos/people/merge", json!({"ids": [a], "into": b})).await;
     assert_eq!(merged.status, 200, "{}", merged.json);
     let m = merged.json["merge"].as_i64().expect("merge number");
-    let (x, y) = (post_as(&w, "bob", &format!("/api/photos/people/merges/{m}/undo"), json!({})).await, post_as(&w, "bob", &format!("/api/photos/people/merges/{}/undo", m + 1000), json!({})).await);
-    assert!(refused(&x) && same_answer(&x, &y, [&m.to_string(), &(m + 1000).to_string()]), "bob undo: {} {} vs {} {}", x.status, x.json, y.status, y.json);
+    let (x, y) = (
+        post_as(&w, "bob", &format!("/api/photos/people/merges/{m}/undo"), json!({})).await,
+        post_as(&w, "bob", &format!("/api/photos/people/merges/{}/undo", m + 1000), json!({})).await,
+    );
+    assert!(
+        refused(&x) && same_answer(&x, &y, [&m.to_string(), &(m + 1000).to_string()]),
+        "bob undo: {} {} vs {} {}",
+        x.status,
+        x.json,
+        y.status,
+        y.json
+    );
     assert_eq!(post_as(&w, "ann", &format!("/api/photos/people/merges/{m}/undo"), json!({})).await.status, 200, "ann's own undo");
     eprintln!("access sweep people acts: {seen} stranger calls");
 }

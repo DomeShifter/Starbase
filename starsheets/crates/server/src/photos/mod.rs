@@ -28,10 +28,10 @@
 //! Symbolic links are never followed (as everywhere in the store), and hidden files and
 //! folders (`.starsheets`, `.bin`) are skipped.
 
-pub mod albums;
-pub mod best_copy;
 #[cfg(test)]
 pub(crate) mod access_people_tests;
+pub mod albums;
+pub mod best_copy;
 #[cfg(test)]
 mod best_copy_tests;
 pub mod copy_marks;
