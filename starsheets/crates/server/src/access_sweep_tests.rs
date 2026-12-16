@@ -605,6 +605,13 @@ async fn access_sweep_roles_albums() {
     sweep(&["album"], "albums").await;
 }
 
+/// Card 356 S3a2: every person/group route of People, by role (People are per account: a stranger
+/// gets the same refusal for a real person and a made-up one).
+#[tokio::test]
+async fn access_sweep_roles_people() {
+    sweep(&["person"], "people").await;
+}
+
 #[tokio::test]
 async fn access_sweep_roles_accounts() {
     sweep(&["account"], "accounts").await;
