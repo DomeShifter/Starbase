@@ -121,11 +121,27 @@ async fn s12_d_a_stale_etag_gives_409_on_the_keep_path() {
     let pv = send(&app, "POST", "/api/photos/duplicates/preview", Some("ann"), &[], &json!({"keep": keep, "others": [other]}).to_string()).await;
     assert_eq!(pv.status, 200, "{}", pv.json);
     let etag = pv.json["etag"].as_str().expect("the preview gives the etag").to_string();
-    let stale = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &json!({"keep": keep, "others": [other], "exact": true, "etag": "not-the-current-etag"}).to_string()).await;
+    let stale = send(
+        &app,
+        "POST",
+        "/api/photos/duplicates/keep",
+        Some("ann"),
+        &[],
+        &json!({"keep": keep, "others": [other], "exact": true, "etag": "not-the-current-etag"}).to_string(),
+    )
+    .await;
     assert_eq!(stale.status, 409, "{}", stale.json);
     assert!(root.join("ann/B/g.jpg").exists(), "a stale etag bins nothing");
     let _ = get(&app, "/api/photos/duplicates", Some("ann"), &[]).await;
-    let ok = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &json!({"keep": keep, "others": [other], "exact": true, "etag": etag}).to_string()).await;
+    let ok = send(
+        &app,
+        "POST",
+        "/api/photos/duplicates/keep",
+        Some("ann"),
+        &[],
+        &json!({"keep": keep, "others": [other], "exact": true, "etag": etag}).to_string(),
+    )
+    .await;
     assert_eq!(ok.status, 200, "control: the current etag goes through: {}", ok.json);
     assert!(!root.join("ann/B/g.jpg").exists());
 }
