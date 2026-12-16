@@ -109,6 +109,9 @@ fn undo_brings_the_text_the_comment_and_its_replies_back_and_redo_deletes_them_a
     assert_eq!((text(&s), ids(&s), marks(&s)), before, "exactly as before");
     assert_eq!(range(&s, two).as_deref(), Some("two"), "back on the same text");
     assert_eq!(s.doc.comments[&reply].parent, Some(two), "the reply is back under it");
+    assert_eq!(s.doc.comments[&two].author, s.doc.comments[&four].author, "the same author");
+    assert_eq!(s.doc.plain_text(StoryRef::Part(s.doc.comments[&two].part)), "about two", "and the same text");
+    assert_eq!(s.doc.plain_text(StoryRef::Part(s.doc.comments[&reply].part)), "a reply");
     assert_eq!(range(&s, four).as_deref(), Some("four"));
     run(&mut s, "edit.redo", json!({}));
     assert_eq!(ids(&s), vec![four]);
@@ -277,4 +280,30 @@ fn delete_not_cut_still_deletes_the_comment_for_good() {
     run(&mut s, "caret.docEnd", json!({}));
     let _ = s.run("edit.paste", &json!({}));
     assert_eq!(ids(&s), vec![four]);
+}
+
+#[test]
+fn cutting_one_of_two_identical_comments_and_pasting_loses_neither() {
+    // .docx dates are rounded to the minute: two comments by one person with the same words look alike.
+    let mut s = Session::new(Document::from_text("one two three four"));
+    s.view.proofing = false;
+    let a = comment_on(&mut s, "two", "ok");
+    let ra = u32::try_from(run(&mut s, "review.reply", json!({"id": a, "text": "re a"}))["id"].as_u64().unwrap()).unwrap();
+    let b = comment_on(&mut s, "four", "ok");
+    let rb = u32::try_from(run(&mut s, "review.reply", json!({"id": b, "text": "re b"}))["id"].as_u64().unwrap()).unwrap();
+    let (author, date, utc) = (s.doc.comments[&a].author.clone(), s.doc.comments[&a].date.clone(), s.doc.comments[&a].date_utc.clone());
+    for k in [b, ra, rb] {
+        let c = s.doc.comments.get_mut(&k).unwrap();
+        (c.author, c.date, c.date_utc) = (author.clone(), date.clone(), utc.clone());
+    }
+    run(&mut s, "select.text", json!({"text": "two"}));
+    run(&mut s, "edit.cut", json!({}));
+    assert_eq!(ids(&s).len(), 2, "the cut one and its reply went");
+    run(&mut s, "caret.docEnd", json!({}));
+    run(&mut s, "edit.paste", json!({}));
+    assert_eq!(ids(&s).len(), 4, "both comments and both replies are there: {:?}", ids(&s));
+    let texts: Vec<String> = ids(&s).iter().map(|k| s.doc.plain_text(StoryRef::Part(s.doc.comments[k].part))).collect();
+    assert_eq!(texts.iter().filter(|t| *t == "ok").count(), 2);
+    assert!(texts.contains(&"re a".to_string()) && texts.contains(&"re b".to_string()));
+    assert_eq!(range(&s, b).as_deref(), Some("four"));
 }
