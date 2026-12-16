@@ -24,8 +24,8 @@ use crate::tests::{Got, cookie_of, owned, post, send};
 const TABLE: &str = include_str!("access_table.tsv");
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "DELETE", "PATCH"];
-const CHECKS: &[&str] = &["file", "folder", "drive", "notebook", "album", "upload", "job", "self", "admin", "public", "none"];
-const MINS: &[&str] = &["none", "signin", "admin", "starter", "member", "View", "Comment", "Edit", "Owner"];
+const CHECKS: &[&str] = &["file", "folder", "drive", "notebook", "album", "person", "upload", "job", "self", "admin", "public", "none"];
+const MINS: &[&str] = &["none", "signin", "admin", "starter", "member", "View", "Comment", "Edit", "Manager", "Owner"];
 
 /// Words the source scan finds that are not route words (file types, codecs, query keys, JSON keys).
 const NOT_ROUTE_WORDS: &[&str] = &[
@@ -121,7 +121,7 @@ fn rows() -> Vec<Row> {
         for seg in c[1].split('/') {
             if seg.starts_with('{') {
                 assert!(
-                    ["{file}", "{drive}", "{notebook}", "{album}", "{upload}", "{job}", "{token}", "{x}"].contains(&seg),
+                    ["{file}", "{drive}", "{notebook}", "{album}", "{person}", "{upload}", "{job}", "{token}", "{x}"].contains(&seg),
                     "line {n}: unknown slot {seg}"
                 );
             }
@@ -271,7 +271,8 @@ fn need(min: &str) -> u8 {
         "View" | "member" => 1,
         "Comment" => 2,
         "Edit" => 3,
-        "Owner" => 4,
+        // The sweep's album has no Manager member, so only its owner reaches a Manager row.
+        "Manager" | "Owner" => 4,
         _ => 0,
     }
 }
@@ -289,6 +290,8 @@ struct World {
     ip: String,
     ck: BTreeMap<&'static str, String>,
     n: std::cell::Cell<u32>,
+    /// The face number kept for the last People row (the first slot of the face-picture route).
+    face: std::cell::Cell<i64>,
 }
 
 async fn world() -> World {
@@ -305,7 +308,7 @@ async fn world() -> World {
         // someone is answered from past their own store, not "unavailable".
         assert_eq!(send(&app, &ip, "GET", "/api/files", &ck[u], &[], vec![]).await.status, 200, "{u} files");
     }
-    World { app, ip, ck, n: std::cell::Cell::new(0) }
+    World { app, ip, ck, n: std::cell::Cell::new(0), face: std::cell::Cell::new(0) }
 }
 
 fn made_up(real: &str) -> String {
@@ -332,7 +335,27 @@ impl World {
         } else {
             &[]
         };
-        send(&self.app, &self.ip, method, uri, &self.ck[who], stale, body).await
+        // The face-picture route's first slot is a face number: the real one, kept for this row.
+        let uri = uri.replace("/people/face/x1/", &format!("/people/face/{}/", self.face.get()));
+        send(&self.app, &self.ip, method, &uri, &self.ck[who], stale, body).await
+    }
+
+    /// Photos on for ann's folder, and a real face kept on her picture `name` (as the face worker
+    /// would): People and the face picture then answer from real data. Sets `self.face`.
+    async fn keep_face(&self, name: &str, n: u32) {
+        let on = send(&self.app, &self.ip, "POST", "/api/photos/enable?folder=ann", &self.ck["ann"], &[], b"{}".to_vec()).await;
+        assert_eq!(on.status, 200, "photos on: {}", on.json);
+        self.face.set(crate::photos::access_people_tests::seed_face(&self.app, &format!("ann/{name}"), n as usize).await);
+    }
+
+    /// A new picture of ann's own, in her Photos folder, with a real face kept on it: the face number.
+    async fn photo_face(&self) -> i64 {
+        let n = self.next();
+        let name = format!("sweep{n}.jpg");
+        let up = send(&self.app, &self.ip, "POST", &format!("/api/files?name={name}&as_is=1&folder=ann"), &self.ck["ann"], &[], tiny_jpeg_n(n)).await;
+        assert_eq!(up.status, 201, "upload: {}", up.json);
+        self.keep_face(&name, n).await;
+        self.face.get()
     }
 
     fn next(&self) -> u32 {
@@ -347,13 +370,23 @@ impl World {
         let (name, bytes) =
             if pattern.starts_with("/api/photos/") { (format!("sweep{n}.jpg"), tiny_jpeg()) } else { (format!("sweep{n}.csv"), b"a,1\n".to_vec()) };
         let people = json!({"people": {"vic": "view", "cam": "comment", "eve": "edit"}});
+        let face_row = pattern.starts_with("/api/photos/people/face/");
+        let bytes = if face_row || check == "person" { tiny_jpeg_n(n) } else { bytes };
         match check {
+            // Card 356 S3a2: a person (here a loose face) of ann's own, in a picture Photos shows.
+            "person" => {
+                let f = self.photo_face().await;
+                (format!("f{f}"), format!("f{}", f + 1_000_000))
+            }
             "file" => {
                 let up = send(&self.app, &self.ip, "POST", &format!("/api/files?name={name}&as_is=1&folder=ann"), &self.ck["ann"], &[], bytes).await;
                 assert_eq!(up.status, 201, "upload: {}", up.json);
                 let id = up.json["id"].as_str().unwrap().to_string();
                 let sh = post(&self.app, &self.ip, &format!("/api/files/{id}/sharing"), &self.ck["ann"], people).await;
                 assert_eq!(sh.status, 200, "share: {}", sh.json);
+                if face_row {
+                    self.keep_face(&name, n).await;
+                }
                 let fake = made_up(&id);
                 (id, fake)
             }
@@ -402,6 +435,8 @@ impl World {
 fn uri_for(r: &Row, id: &str, who: &str) -> String {
     let x = if r.pattern.starts_with("/api/photos/thumb/") {
         "256"
+    } else if r.check == "person" {
+        "name"
     } else if r.check == "album" {
         // Card 356 S3a: a real album action (Editor), so the answer is the role's, not "not found".
         "add"
@@ -426,7 +461,12 @@ fn uri_for(r: &Row, id: &str, who: &str) -> String {
 }
 
 fn tiny_jpeg() -> Vec<u8> {
-    let img = image::RgbImage::from_fn(16, 16, |x, y| image::Rgb([(x * 16) as u8, (y * 16) as u8, 90]));
+    tiny_jpeg_n(0)
+}
+
+/// Pictures that differ in content (n), so each has its own thumbnail key and its own face.
+fn tiny_jpeg_n(n: u32) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(16, 16, |x, y| image::Rgb([(x * 16) as u8, (y * 16) as u8, if n == 0 { 90 } else { (n * 23 % 200) as u8 }]));
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&img).unwrap();
     out
@@ -448,7 +488,7 @@ async fn sweep(kinds: &[&str], label: &str) {
     let mut found: Vec<(String, String)> = Vec::new(); // ("METHOD pattern", detail)
     let mut checked = 0;
     for r in rows().iter().filter(|r| r.sweep == "run") {
-        let resource = matches!(r.check.as_str(), "file" | "folder" | "drive" | "notebook" | "album");
+        let resource = matches!(r.check.as_str(), "file" | "folder" | "drive" | "notebook" | "album" | "person");
         let kind = if resource { r.check.as_str() } else { "account" };
         if !kinds.contains(&kind) {
             continue;
@@ -462,9 +502,10 @@ async fn sweep(kinds: &[&str], label: &str) {
                 // comes last and every other person is answered about a live item.
                 let own_album = r.check == "album" && !r.pattern.starts_with("/api/photos/albums/{x}/");
                 USERS.iter().rev().map(|(u, rank)| (*u, if (own_album && *u != "ann") || *u == "cam" { 0 } else { *rank })).collect()
-            } else if resource && r.check != "drive" {
+            } else if resource && !matches!(r.check.as_str(), "drive" | "person") {
                 USERS.to_vec()
             } else if resource {
+                // A drive, or a person (People are per account): the owner's alone.
                 USERS.iter().map(|(u, _)| (*u, if *u == "ann" { 4 } else { 0 })).collect()
             } else {
                 Vec::new()
@@ -564,7 +605,93 @@ async fn access_sweep_roles_albums() {
     sweep(&["album"], "albums").await;
 }
 
+/// Card 356 S3a2: every person/group route of People, by role (People are per account: a stranger
+/// gets the same refusal for a real person and a made-up one).
+#[tokio::test]
+async fn access_sweep_roles_people() {
+    sweep(&["person"], "people").await;
+}
+
 #[tokio::test]
 async fn access_sweep_roles_accounts() {
     sweep(&["account"], "accounts").await;
+}
+
+/// Card 356 S3a2: what a stranger (a signed-in person with no picture of ann's) can do to ann's
+/// People through every act, by person number or by face numbers in the body. Each answer is the
+/// same for a real and a made-up number, nothing of ann's changes, and ann's own call (the
+/// positive control) does change it, so a refusal is not a blind read.
+#[tokio::test]
+async fn access_sweep_people_acts_by_a_stranger() {
+    stranger_acts(&world().await, false).await;
+}
+
+/// Card 356 S3a2 (review of #1120): the same, with ann and the stranger on ONE face model (no saved
+/// folder choice), where the picture-visibility filter in `faces_in` is the only guard.
+#[tokio::test]
+async fn access_sweep_people_shared_face_model() {
+    stranger_acts(&world().await, true).await;
+}
+
+async fn stranger_acts(w: &World, one_model: bool) {
+    let (fa, fb) = (w.photo_face().await, w.photo_face().await);
+    if one_model {
+        let users = crate::auth::users(&w.app.store);
+        let model = |name: &str| crate::mounts::face_model(&w.app.store, users.iter().find(|u| u.username == name), "m");
+        assert_eq!(model("ann"), model("bob"), "set-up: ann and bob share one face model");
+    }
+    let (a, b) = (format!("f{fa}"), format!("f{fb}"));
+    let fake = format!("f{}", fb + 1_000_000);
+    let before = w.go("ann", "GET", "/api/photos/people").await;
+    assert_eq!(before.status, 200, "{}", before.json);
+    assert_eq!(before.json["groups"].as_array().map(Vec::len), Some(2), "ann has two people: {}", before.json);
+    assert_eq!(w.go("ann", "GET", &format!("/api/photos/people/{a}")).await.status, 200, "positive control: ann opens her own");
+    let body = |face: i64, into: &str| json!({"name": "Mallory", "into": into, "faces": [face], "face": face, "photos": [], "yes": true, "all": true, "move_to_name": "Mallory"});
+    let mut seen = 0;
+    for who in ["bob", "anon"] {
+        for act in ["name", "merge", "cover", "same", "ignore", "notface", "remove", "take", "confirm", "unconfirm"] {
+            let (real, made) = (format!("/api/photos/people/{a}/{act}"), format!("/api/photos/people/{fake}/{act}"));
+            let (x, y) = (post_as(w, who, &real, body(fa, &b)).await, post_as(w, who, &made, body(fa, &b)).await);
+            seen += 1;
+            assert!(same_answer(&x, &y, [&fake, &a]), "{who} {act}: real {} {} vs made-up {} {}", x.status, x.json, y.status, y.json);
+            assert!(x.status != 200 || x.json["changed"].as_i64().unwrap_or(0) == 0, "{who} {act} changed ann's people: {} {}", x.status, x.json);
+        }
+        for uri in [
+            "/api/photos/people/faces/ignore",
+            "/api/photos/people/faces/notface",
+            "/api/photos/people/marked/unignore",
+            "/api/photos/people/marked/regroup",
+            "/api/photos/people/marked/isface",
+            "/api/photos/people/marked/assign",
+            "/api/photos/people/merge",
+        ] {
+            let g = post_as(w, who, uri, json!({"faces": [fa, fb], "ids": [a, b], "into": b})).await;
+            seen += 1;
+            assert!(refused(&g) || g.status == 400, "{who} {uri} got {} {}", g.status, g.json);
+        }
+    }
+    let after = w.go("ann", "GET", "/api/photos/people").await;
+    assert_eq!(before.json, after.json, "a stranger changed ann's people");
+    // Positive control: ann's own merge, then a stranger's undo of it (real and made-up number: same refusal), then ann's own undo.
+    let merged = post_as(w, "ann", "/api/photos/people/merge", json!({"ids": [a], "into": b})).await;
+    assert_eq!(merged.status, 200, "{}", merged.json);
+    let m = merged.json["merge"].as_i64().expect("merge number");
+    let (x, y) = (
+        post_as(w, "bob", &format!("/api/photos/people/merges/{m}/undo"), json!({})).await,
+        post_as(w, "bob", &format!("/api/photos/people/merges/{}/undo", m + 1000), json!({})).await,
+    );
+    assert!(
+        refused(&x) && same_answer(&x, &y, [&(m + 1000).to_string(), &m.to_string()]),
+        "bob undo: {} {} vs {} {}",
+        x.status,
+        x.json,
+        y.status,
+        y.json
+    );
+    assert_eq!(post_as(w, "ann", &format!("/api/photos/people/merges/{m}/undo"), json!({})).await.status, 200, "ann's own undo");
+    eprintln!("access sweep people acts: {seen} stranger calls");
+}
+
+async fn post_as(w: &World, who: &str, uri: &str, body: serde_json::Value) -> Got {
+    send(&w.app, &w.ip, "POST", uri, &w.ck[who], &[], body.to_string().into_bytes()).await
 }
