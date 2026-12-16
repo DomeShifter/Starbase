@@ -579,3 +579,47 @@ fn an_answer_from_before_a_count_change_is_never_given_out_nor_extended_for_anyo
     }
     assert!(done);
 }
+
+/// Card 341 (follow-up): the entry was replaced between `get` and `put`. The old answer is
+/// copied (never added to in place: the entry now is someone else's), it keeps ITS start time
+/// and gets the new pictures, and the replaced entry's own pictures are not mixed in.
+/// Mutants: `Arc::ptr_eq` check removed (adds to the new entry, with its later start time);
+/// the copy path starting a fresh clock.
+#[test]
+fn an_entry_replaced_between_get_and_put_is_copied_with_the_old_start_time_and_the_new_pictures() {
+    steady(|g| {
+        let key = format!("vc341-replaced-{g}-{:?}", std::thread::current().id());
+        super::vis_cache::put(key.clone(), g, None, memo_of(10));
+        let Some(old) = super::vis_cache::get(&key) else { return false };
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Another request replaces the entry meanwhile (a different answer, a later start time).
+        super::vis_cache::put(key.clone(), g, None, vec![("other".into(), seen(5))]);
+        let Some((replaced_at, _)) = super::vis_cache::get(&key) else { return false };
+        assert!(replaced_at > old.0, "the replacement starts later");
+        let first_at = old.0;
+        super::vis_cache::put(key.clone(), g, Some(old), vec![("new".into(), seen(99))]);
+        let Some((at, m)) = super::vis_cache::get(&key) else { return false };
+        assert_eq!(at, first_at, "the copy keeps the old answer's start time");
+        assert_eq!(m.len(), 11, "the old answer's 10 pictures plus the new one");
+        assert_eq!(m.get("new"), Some(&seen(99)));
+        assert_eq!(m.get("f3"), Some(&seen(3)));
+        assert!(!m.contains_key("other"), "the replaced entry's pictures are not added to");
+        true
+    });
+}
+
+/// Card 341 (follow-up): an addition in place never revives an answer past `TTL`. Mutant: the
+/// in-place addition restarts the entry's clock.
+#[test]
+fn an_in_place_addition_to_an_expired_answer_leaves_it_expired() {
+    steady(|g| {
+        let key = format!("vc341-ttl-{g}-{:?}", std::thread::current().id());
+        super::vis_cache::put(key.clone(), g, None, memo_of(5));
+        let Some(old) = super::vis_cache::get(&key) else { return false };
+        // The answer is 31 s old: past the 30 s memory (`get` was just before it).
+        super::vis_cache::backdate(&key, std::time::Duration::from_secs(31));
+        super::vis_cache::put(key.clone(), g, Some(old), vec![("late".into(), seen(1))]);
+        assert!(super::vis_cache::get(&key).is_none(), "an addition made an expired answer fresh again");
+        true
+    });
+}

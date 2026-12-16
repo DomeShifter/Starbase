@@ -688,6 +688,8 @@ mod export_tests;
 mod forget_speed_tests;
 #[path = "forget_tests.rs"]
 mod forget_tests;
+#[path = "guard_341_tests.rs"]
+mod guard_341_tests;
 #[path = "have_tests.rs"]
 mod have_tests;
 #[path = "info_tests.rs"]
