@@ -29,6 +29,33 @@ pub fn schema_v18(c: &Connection) -> rusqlite::Result<()> {
     ))
 }
 
+/// Card 332 S6b-2: `decision_line.applied` (0 = a line taken in from the decisions file whose
+/// choice isn't in the tables yet). NOT a schema step: an older build ignores the column and its
+/// own inserts get the default 1, as does every line already there (an index from before the flag
+/// takes nothing in again). Idempotent, runs on every open of an index with decision lines.
+pub fn applied_flag(c: &Connection) -> rusqlite::Result<()> {
+    let table: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'decision_line'", [], |r| r.get(0))?;
+    if table == 0 {
+        return Ok(());
+    }
+    let has: i64 = c.query_row("SELECT COUNT(*) FROM pragma_table_info('decision_line') WHERE name = 'applied'", [], |r| r.get(0))?;
+    if has == 0 {
+        c.execute_batch("ALTER TABLE decision_line ADD COLUMN applied INTEGER NOT NULL DEFAULT 1;")?;
+    }
+    c.execute_batch("CREATE INDEX IF NOT EXISTS decision_line_waiting ON decision_line(k) WHERE applied = 0;")
+}
+
+/// Whether `k` has a line taken in from the file whose choice isn't applied yet: no writer notes
+/// `k` from the tables then (that would write the tables' older value over the file's choice).
+pub fn waits(c: &Connection, k: &str) -> rusqlite::Result<bool> {
+    c.prepare_cached("SELECT EXISTS(SELECT 1 FROM decision_line WHERE k = ?1 AND applied = 0)")?.query_row([k], |r| r.get(0))
+}
+
+/// Whether any line waits to be applied (a cheap check before the per-face one).
+fn any_waits(c: &Connection) -> rusqlite::Result<bool> {
+    c.prepare_cached("SELECT EXISTS(SELECT 1 FROM decision_line WHERE applied = 0)")?.query_row([], |r| r.get(0))
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -143,7 +170,6 @@ pub fn match_fk(c: &Connection, fk: &str) -> rusqlite::Result<Option<i64>> {
     Ok(if tie { None } else { best.map(|b| b.0) })
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "card 332: S5 (apply) places file lines"))]
 /// Finds the face a `face:<fk>` line means: it keeps that `fk` when it has none yet, and the line
 /// stops waiting. Not found: the line waits under its thumbnail key (`decision_wait`).
 pub fn place(c: &Connection, k: &str) -> rusqlite::Result<Option<i64>> {
@@ -164,7 +190,7 @@ pub fn place(c: &Connection, k: &str) -> rusqlite::Result<Option<i64>> {
 
 /// Every `fk` with face lines that means face `id`: lines under its own thumbnail key, and lines
 /// whose `alias` leads to it.
-fn fks_of(c: &Connection, id: i64) -> rusqlite::Result<Vec<String>> {
+pub fn fks_of(c: &Connection, id: i64) -> rusqlite::Result<Vec<String>> {
     let Some((model, thumb)) =
         c.query_row("SELECT model, thumb FROM faces WHERE id = ?1", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).optional()?
     else {
@@ -246,6 +272,11 @@ fn cleared(c: &Connection) -> rusqlite::Result<HashSet<String>> {
     Ok(out)
 }
 
+/// The value of `k` now (its head's value, resets taken into account; `null` when it has none).
+pub fn value(c: &Connection, k: &str) -> rusqlite::Result<Value> {
+    current(c, k, &cleared(c)?)
+}
+
 /// The value of `k` now (its head's value; `null` when it has none).
 fn current(c: &Connection, k: &str, cleared: &HashSet<String>) -> rusqlite::Result<Value> {
     let all = lines(c, k)?;
@@ -259,6 +290,9 @@ fn current(c: &Connection, k: &str, cleared: &HashSet<String>) -> rusqlite::Resu
 
 /// Notes `k` = `now` unless that is its value already. True when a line was written.
 fn note_if(c: &Connection, k: &str, now: Value, by: &str, cleared: &HashSet<String>) -> rusqlite::Result<bool> {
+    if waits(c, k)? {
+        return Ok(false);
+    }
     if current(c, k, cleared)? == now {
         return Ok(false);
     }
@@ -299,10 +333,16 @@ pub fn face_now(c: &Connection, id: i64) -> rusqlite::Result<Option<Value>> {
 /// a line. The number of lines written.
 pub fn note_faces(c: &Connection, ids: &[i64], by: &str) -> rusqlite::Result<usize> {
     let cl = cleared(c)?;
+    let some_wait = any_waits(c)?;
     let mut seen = HashSet::new();
     let mut n = 0;
     for &id in ids {
         if !seen.insert(id) {
+            continue;
+        }
+        // A choice for this face taken in from the file under another `fk` and not applied yet:
+        // the tables don't hold it, so nothing is noted from them now (the apply comes first).
+        if some_wait && face_waits(c, id)? {
             continue;
         }
         let Some(v) = face_now(c, id)? else { continue };
@@ -313,6 +353,15 @@ pub fn note_faces(c: &Connection, ids: &[i64], by: &str) -> rusqlite::Result<usi
         n += usize::from(note_if(c, &k, v, by, &cl)?);
     }
     Ok(n)
+}
+
+fn face_waits(c: &Connection, id: i64) -> rusqlite::Result<bool> {
+    for f in fks_of(c, id)? {
+        if waits(c, &format!("face:{f}"))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Notes person `person`'s names, every account's (`name:<account>:<sid>`): the name in

@@ -396,6 +396,8 @@ fn migrate(conn: &Connection, upto: i32) -> rusqlite::Result<()> {
     // up to date on its writes) and opens the file as before, so a rollback needs no rescan.
     // Idempotent, so it runs on every open (a no-op once there; one pass over the rows once).
     conn.execute_batch(&format!("CREATE INDEX IF NOT EXISTS {KEY_INDEX} ON photos(COALESCE(thumb, hash));"))?;
+    // Card 332 S6b-2: the decision lines' `applied` flag, the same way (no schema step).
+    super::decisions_ix::applied_flag(conn)?;
     Ok(())
 }
 
