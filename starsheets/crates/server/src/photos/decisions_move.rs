@@ -568,6 +568,32 @@ fn bytes_of(p: &Path, missing_ok: bool) -> Result<u64, String> {
     }
 }
 
+/// Tables every photo index has; a pre-332 copy must hold each, readable to the end.
+const INDEX_TABLES: [&str; 5] = ["faces", "people", "person_names", "settings", "decision_line"];
+
+/// Whether `p` is a whole photo index, not only a file SQLite opens: an empty or cut-short file
+/// opens as an empty database and passes `quick_check` (data review #1116). Its size must be
+/// exactly what its header says (page size x page count, both non-zero) and every table of
+/// [`INDEX_TABLES`] must read to the end. Any doubt: false (a fresh backup is made).
+fn whole_index(p: &Path) -> bool {
+    use std::io::Read as _;
+    let mut head = [0u8; 100];
+    let Ok(len) = std::fs::metadata(p).map(|m| m.len()) else { return false };
+    if std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut head)).is_err() || &head[..16] != b"SQLite format 3\0" {
+        return false;
+    }
+    let page = match u16::from_be_bytes([head[16], head[17]]) {
+        1 => 65536,
+        n => u64::from(n),
+    };
+    let pages = u64::from(u32::from_be_bytes([head[28], head[29], head[30], head[31]]));
+    if page < 512 || pages == 0 || len != page * pages {
+        return false;
+    }
+    let Ok(c) = Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return false };
+    INDEX_TABLES.iter().all(|t| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).is_ok())
+}
+
 fn get(c: &Connection, k: &str) -> Result<Option<String>, String> {
     c.query_row("SELECT v FROM settings WHERE k = ?1", [k], |r| r.get(0)).optional().map_err(|e| format!("can't read the setting {k}: {e}"))
 }
@@ -704,7 +730,7 @@ impl super::Photos {
         }
         found.sort_unstable_by(|a, b| b.cmp(a));
         names.extend(found);
-        Ok(names.into_iter().find(|n| super::index_copy::check(&meta.join(n))))
+        Ok(names.into_iter().find(|n| super::index_copy::check(&meta.join(n)) && whole_index(&meta.join(n))))
     }
 
     /// Step 1: `VACUUM INTO` a local tmp (the only part under the index lock), copy it into
