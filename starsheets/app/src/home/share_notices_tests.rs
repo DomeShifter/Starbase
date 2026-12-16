@@ -128,6 +128,11 @@ fn kittest_share_notice_an_album_opens_in_photos_and_a_file_opens() {
         ("Ada shared Holiday with you", Some("Open"), Some("Dismiss")),
         "an album can be opened now"
     );
+    // The app has started (`logic` runs before every frame; its first run reads Photos' setting).
+    for _ in 0..3 {
+        h.state_mut().logic(&ctx);
+        h.step();
+    }
     h.get_by_label("Open").click();
     // The app's driver runs `logic` before every frame (answers reach Photos there).
     for _ in 0..10 {
