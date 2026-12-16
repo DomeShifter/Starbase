@@ -185,3 +185,61 @@ fn kittest_exact_card_and_popup_stay_inside_the_screen() {
         assert!(h.query_by_label("Show the other 4 folders").is_some(), "{w}: nine folders are a table");
     }
 }
+
+#[test]
+fn kittest_exact_popup_folder_table_starts_at_exactly_six_folders() {
+    let names = |n: usize| letters(n);
+    let mut h = page(&page_at(0, &names(6).iter().map(String::as_str).collect::<Vec<_>>(), |_, _| {}));
+    open(&mut h);
+    assert!(has(&h, "look:cmp:folder:FA") && !has(&h, "look:cmp:xfile:0"), "6 folders: the folder table, no per-file list");
+    let mut h = page(&page_at(0, &names(5).iter().map(String::as_str).collect::<Vec<_>>(), |_, _| {}));
+    open(&mut h);
+    assert!(has(&h, "look:cmp:xfile:4") && !has(&h, "look:cmp:folder:FA"), "5 folders: the file list, no folder table");
+}
+
+#[test]
+fn kittest_exact_popup_lists_exactly_forty_files_and_forty_one_is_the_folder_table() {
+    let mut h = page(&page_at(0, &["A"; 40], |_, _| {}));
+    open(&mut h);
+    assert!(has(&h, "look:cmp:xfile:39") && !has(&h, "look:cmp:folder:A"), "40 files: every file is listed");
+    let mut h = page(&page_at(0, &["A"; 41], |_, _| {}));
+    open(&mut h);
+    assert!(has(&h, "look:cmp:folder:A") && !has(&h, "look:cmp:xfile:0"), "41 files: the folder table");
+}
+
+#[test]
+fn kittest_exact_popup_close_is_its_only_button() {
+    let mut h = four();
+    open(&mut h);
+    let pop = rect(&h, "look:cmp");
+    let buttons: Vec<String> =
+        h.query_all_by_role(egui::accesskit::Role::Button).filter(|n| pop.contains_rect(n.rect())).map(|n| format!("{:?}", n.label())).collect();
+    assert_eq!(buttons, vec![format!("{:?}", Some("Close"))], "buttons inside the pop-up: {buttons:?}");
+    // The control: the card behind it has its own buttons, so the role query does see buttons.
+    assert!(h.query_all_by_role(egui::accesskit::Role::Button).count() > 1);
+}
+
+#[test]
+fn kittest_exact_popup_on_a_non_v3_answer_the_old_screen_still_opens() {
+    // An older server's page (no v3 part): Compare details is card 260's picker, with its own words.
+    let mut r = page_at(0, &["A", "B"], |_, p| {
+        p["v3"] = serde_json::Value::Null;
+    });
+    r["groups"][0]["stamp"] = "".into();
+    let mut h = page(&r);
+    let pv = json!({
+        "copies": [
+            {"id": "e0", "folder": "A", "d": {"taken": "2019-06-01T14:03:00"}},
+            {"id": "e1", "folder": "B", "d": {"taken": "2019-06-01T14:03:00", "caption": "Bikes"}}
+        ],
+        "new": {"taken": "2019-06-01T14:03:00", "caption": "Bikes"},
+        "added": [{"field": "caption", "from": "B", "replaced": false, "count": 1}],
+        "say": "Added caption", "etag": "t1", "writable": true
+    });
+    std::rc::Rc::make_mut(&mut h.state_mut().dups.exact)[0].preview = Some(crate::home::photos::keepdetails::Preview::parse(&pv));
+    h.state_mut().dups.look.compare = Some((0, Default::default()));
+    h.state_mut().dups.look.compare_exact = true;
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("What you pick goes into the copy you keep").is_some(), "the old picker opened");
+    assert!(h.query_by_label("1 \u{b7} Why this one is kept").is_none(), "not the new pop-up");
+}
