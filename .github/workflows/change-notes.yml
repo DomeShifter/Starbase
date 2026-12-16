@@ -1,0 +1,19 @@
+# Every changes/*.md starts with a ### Added|Changed|Fixed|Removed|Security heading, or release notes cannot be built.
+name: Change notes
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  notes:
+    name: Change notes have a heading
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/check-change-notes.py --self-test
+      - run: python3 scripts/check-change-notes.py
