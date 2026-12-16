@@ -133,19 +133,29 @@ GET|POST	/api/photos/albums	self	signin	n	run	my own albums and the ones shared 
 GET	/api/photos/albums/{album}	album	Owner	y	run	my own album only (S3a: was signin)
 POST	/api/photos/albums/{album}/{x}	album	Owner	y	run	rename add remove delete, my own album only (S3a: was Edit)
 GET	/api/photos/albums/{x}/{album}	album	View	y	run	shared album by owner and id
-POST	/api/photos/albums/{x}/{album}/{x}	album	Edit	y	run	swept with add; star is View, rename/settings/delete Manager
+POST	/api/photos/albums/{x}/{album}/add	album	Edit	y	run	Editor
+POST	/api/photos/albums/{x}/{album}/remove	album	Edit	y	run	Editor
+POST	/api/photos/albums/{x}/{album}/members	album	Edit	y	run	Editor, up to their own role
+POST	/api/photos/albums/{x}/{album}/rename	album	Manager	y	run	Manager
+POST	/api/photos/albums/{x}/{album}/delete	album	Manager	y	run	Manager, and the album's owner
+POST	/api/photos/albums/{x}/{album}/settings	album	Manager	y	run	Manager, and the album's owner
+POST	/api/photos/albums/{x}/{album}/star	album	View	y	run	Viewer: my own star
 GET	/api/photos/places	self	signin	n	census	
 GET	/api/photos/events	self	signin	n	census	
 GET	/api/photos/tiles/{x}/{x}/{x}	none	none	n	census	map tiles, no user data
 GET	/api/photos/shared	self	signin	n	census	
-GET|POST	/api/photos/people	self	signin	n	census	
-GET	/api/photos/people/face/{x}/{x}	self	signin	y	census	
-POST	/api/photos/people/merge	self	signin	n	census	
-POST	/api/photos/people/merges/{x}/undo	self	signin	y	census	
-GET|POST	/api/photos/people/{x}/{x}	self	signin	y	census	faces photos alike marked
-GET|POST	/api/photos/faces	self	signin	n	census	
-POST	/api/photos/faces/delete	admin	admin	n	census	
-POST	/api/photos/faces/models	admin	admin	n	census	
+GET|POST	/api/photos/people	self	signin	n	run	my own people only
+GET	/api/photos/people/face/{x}/{file}	file	View	y	run	first slot is a face number, second is a FILE id (S3a2: was self)
+POST	/api/photos/people/merge	self	signin	n	census	ids must be mine: access_sweep_people_acts_by_a_stranger
+POST	/api/photos/people/faces/{x}	self	signin	y	census	ignore notface, faces must be mine: access_sweep_people_acts_by_a_stranger
+POST	/api/photos/people/merges/{x}/undo	self	signin	y	census	merge number is per account: access_sweep_people_acts_by_a_stranger
+GET	/api/photos/people/{person}	person	Owner	y	run	my own person or group only (404 for anyone else)
+GET	/api/photos/people/{person}/faces	person	Owner	y	run	page of faces
+GET	/api/photos/people/{person}/photos	person	Owner	y	run	page of pictures
+POST	/api/photos/people/{person}/{x}	person	Owner	y	run	swept with name; every act is checked in access_sweep_people_acts_by_a_stranger
+GET|POST	/api/photos/faces	self	signin	n	run	face recognition state / switch
+POST	/api/photos/faces/delete	self	signin	n	run	my own face data; {everyone:true} is the owner's (S3a2: was admin)
+POST	/api/photos/faces/models	admin	admin	n	run	download models: owner only
 GET	/api/photos/faces/{file}	file	View	y	run	?album= pass for shared albums
 GET|POST	/api/photos/tags	self	signin	n	census	
 POST	/api/photos/tags/describe	self	signin	n	census	
@@ -179,5 +189,5 @@ POST	/api/photos/locked/unlock	self	signin	n	census
 POST	/api/photos/locked/lock	self	signin	n	census	
 POST	/api/photos/locked/add	file	Edit	n	census	
 POST	/api/photos/locked/remove	self	signin	n	census	
-GET	/api/photos/people/{x}/alike	self	signin	y	census	
-POST	/api/photos/people/marked/{x}	self	signin	y	census	
+GET	/api/photos/people/{person}/alike	person	Owner	y	run	people like this one
+POST	/api/photos/people/marked/{x}	self	signin	y	census	faces must be on MY list: access_sweep_people_acts_by_a_stranger

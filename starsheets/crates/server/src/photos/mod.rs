@@ -31,6 +31,8 @@
 pub mod albums;
 pub mod best_copy;
 #[cfg(test)]
+pub(crate) mod access_people_tests;
+#[cfg(test)]
 mod best_copy_tests;
 pub mod copy_marks;
 #[cfg(test)]
