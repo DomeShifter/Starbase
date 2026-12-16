@@ -40,9 +40,10 @@ async fn an_uncontended_lock_shows_about_zero_wait() {
 #[test]
 fn a_background_hold_over_100_ms_logs_one_line_and_a_short_one_none() {
     static BG: TimedMutex = TimedMutex::new();
-    TEST_LINES.lock().unwrap().clear();
+    // Never clear TEST_LINES: it is process-wide and parallel tests read their own lines from it (card 335).
+    let short_at = format!("at=lockstat_tests.rs:{} ", line!() + 1);
     drop(BG.lock().unwrap());
-    assert!(TEST_LINES.lock().unwrap().iter().all(|l| !l.contains("job=")), "short hold logs nothing");
+    assert!(TEST_LINES.lock().unwrap().iter().all(|l| !l.contains(&short_at)), "short hold logs nothing");
     {
         let _g = BG.lock().unwrap();
         std::thread::sleep(Duration::from_millis(150));
