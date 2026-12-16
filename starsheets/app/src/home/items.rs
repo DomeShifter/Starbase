@@ -1264,34 +1264,39 @@ impl Home {
             // Other files: Drive's preview over the list (pictures, PDFs, sound, films, text; else
             // "No preview available" with Download).
             Item::File(id) => {
+                let name = self.file(id).map(|f| f.name.clone()).unwrap_or_default();
+                self.activate_file(ctx, id, &name);
+            }
+        }
+    }
+
+    /// Opens file `id` called `name`, as a double-click on it does (also the share notice's Open).
+    pub(super) fn activate_file(&mut self, ctx: &egui::Context, id: &str, name: &str) {
+        {
                 // A board opens in a new tab from every page, the Kanban home included (card 354).
-                if let Some(f) = self.file(id)
-                    && is_board(&f.name)
-                {
+                if is_board(name) {
                     #[cfg(target_arch = "wasm32")]
                     open_in_new_tab("board", id);
                     #[cfg(not(target_arch = "wasm32"))]
-                    if let Err(e) = self.store.open(id, &f.name.clone()) {
+                    if let Err(e) = self.store.open(id, name) {
                         self.error = Some(e);
                     }
                     return;
                 }
-                let name = self.file(id).map(|f| f.name.clone()).unwrap_or_default();
                 // This computer's own files open where they belong: Sheets, Docs, else the
                 // system's default app (localstore.rs).
-                let editor = opens_as(&name) == Opens::Editor || self.store.opens_any_file();
-                match if editor { Opens::Editor } else { opens_as(&name) } {
+                let editor = opens_as(name) == Opens::Editor || self.store.opens_any_file();
+                match if editor { Opens::Editor } else { opens_as(name) } {
                     Opens::Editor => {
-                        if let Err(e) = self.store.open(id, &name) {
+                        if let Err(e) = self.store.open(id, name) {
                             self.error = Some(e);
                         }
                     }
                     // Anything else: Drive's preview ("No preview available" for unknown types).
                     // A sound file plays in the music bar; Preview in the right-click menu still opens the player.
-                    Opens::Preview if file_kind(&name) == "audio" => self.play_music(ctx, id),
+                    Opens::Preview if file_kind(name) == "audio" => self.play_music(ctx, id),
                     Opens::Preview | Opens::Download => self.preview(ctx, id),
                 }
-            }
         }
     }
 
@@ -1308,7 +1313,7 @@ impl Home {
 /// Opens a board (`board`) or notebook (`notes`) in a new browser tab, like Sheets and Docs: the same
 /// page with `?<param>=<id>`, keeping other parameters (the test hook's `test`) and dropping the other app's.
 #[cfg(target_arch = "wasm32")]
-fn open_in_new_tab(param: &str, id: &str) {
+pub(super) fn open_in_new_tab(param: &str, id: &str) {
     let Some(w) = web_sys::window() else { return };
     let path = w.location().pathname().unwrap_or_else(|_| "/".into());
     let search = w.location().search().unwrap_or_default();

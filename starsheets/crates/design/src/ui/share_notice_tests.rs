@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::{Look, MessageBarOut};
+use crate::ui::MessageBarOut;
 use egui::{Pos2, Rect, vec2};
 use egui_kittest::Harness;
 
@@ -150,5 +150,4 @@ fn the_words_wrap_at_360_px_and_both_buttons_stay_on_screen() {
     let (bar, open, dismiss) = (out.bar.expect("the bar"), out.action.expect("Open"), out.second.expect("Dismiss"));
     assert!(window.contains_rect(bar) && window.contains_rect(open) && window.contains_rect(dismiss), "{bar:?} {open:?} {dismiss:?}");
     assert!(open.right() <= dismiss.left(), "Open before Dismiss");
-    let _ = Look::LIGHT;
 }
