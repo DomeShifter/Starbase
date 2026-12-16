@@ -271,9 +271,9 @@ async fn the_caller_adding_themselves_is_never_told() {
 #[test]
 fn a_notice_is_one_kind_and_one_key() {
     let app = crate::tests::app(true);
-    told(&app.store, "bob", "file", "same", "ann", Role::View).unwrap();
-    told(&app.store, "bob", "folder", "same", "ann", Role::View).unwrap();
-    told(&app.store, "bob", "file", "other", "ann", Role::View).unwrap();
+    told(&app.store, "bob", "file", "same", "ann", Role::View.name()).unwrap();
+    told(&app.store, "bob", "folder", "same", "ann", Role::View.name()).unwrap();
+    told(&app.store, "bob", "file", "other", "ann", Role::View.name()).unwrap();
     let stored = |s: &Store| -> Vec<(String, String)> {
         let p = crate::spaces::prefs_for_display(s, "bob");
         p[KEY].as_array().unwrap().iter().map(|n| (n["item"].as_str().unwrap().to_string(), n["key"].as_str().unwrap().to_string())).collect()
@@ -292,10 +292,10 @@ fn a_notice_is_one_kind_and_one_key() {
 fn the_list_keeps_the_newest_fifty() {
     let app = crate::tests::app(true);
     for i in 0..60 {
-        told(&app.store, "bob", "file", &format!("k{i:02}"), "ann", Role::View).unwrap();
+        told(&app.store, "bob", "file", &format!("k{i:02}"), "ann", Role::View.name()).unwrap();
     }
     // Adding one already there again replaces it (moves it to the end), never a duplicate.
-    told(&app.store, "bob", "file", "k30", "ann", Role::View).unwrap();
+    told(&app.store, "bob", "file", "k30", "ann", Role::View.name()).unwrap();
     let stored = crate::spaces::prefs_for_display(&app.store, "bob");
     let got: Vec<&str> = stored[KEY].as_array().unwrap().iter().map(|n| n["key"].as_str().unwrap()).collect();
     let mut want: Vec<String> = (10..60).filter(|i| *i != 30).map(|i| format!("k{i:02}")).collect();
