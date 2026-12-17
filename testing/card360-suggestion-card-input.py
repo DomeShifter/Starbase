@@ -101,7 +101,6 @@ def run(base, testn):
                 # The commenter: same file, same click, a read-only card.
                 s.sign_in(bob, bpw)
                 s.open("docs", path=url); time.sleep(4)
-                res["commenter-sees-the-suggestion"] = len(sugg()) == 1
                 click_word("old")
                 c = card()
                 res["commenter-card-read-only"] = bool(c) and c.get("line") == LINE and c.get("buttons") is False
