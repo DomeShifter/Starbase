@@ -211,11 +211,21 @@ fn space_and_enter_inside_a_suggestion_open_no_card() {
     let plain = point_after(&mut h, 2);
     click_at(&mut h, plain);
     run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": old + 1}, "focus": {"block": 0, "off": old + 1}}));
-    for key in [egui::Key::Space, egui::Key::Enter] {
+    // The pointer rests over the word (as a real user's does while typing) and the page has the keyboard.
+    let over = point_after(&mut h, old + 1);
+    h.input_mut().events.push(Event::PointerMoved(over));
+    steps(&mut h, 2);
+    for (key, text) in [(egui::Key::Space, Some(" ")), (egui::Key::Enter, None)] {
+        let before = body_text(&mut h);
         h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        if let Some(t) = text {
+            h.input_mut().events.push(Event::Text(t.into()));
+        }
         steps(&mut h, 1);
         h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
         steps(&mut h, 3);
+        // Positive control: the key reached the page (it typed a space / split the paragraph).
+        assert_ne!(body_text(&mut h), before, "{key:?} reached the page");
         assert!(card(&mut h).is_null(), "{key:?} opened the card");
     }
 }
