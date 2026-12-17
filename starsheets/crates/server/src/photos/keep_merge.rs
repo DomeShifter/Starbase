@@ -1252,7 +1252,41 @@ pub(super) fn keep_all_v3(a: &App, me: Option<&auth::User>, key: &str, stamp: Op
         return write(&[]);
     }
     let v = json!({"lookalike": {"key": key, "stamp": stamp}, "bin": []});
-    checked_v3(a, me, &v, |ok, _| write(&ok.group.files.iter().map(|f| f.id.clone()).collect::<Vec<_>>()))
+    checked_v3(a, me, &v, |ok, _| {
+        #[cfg(test)]
+        pause::here(&lk::owner(&a.store.root, &who));
+        write(&ok.group.files.iter().map(|f| f.id.clone()).collect::<Vec<_>>())
+    })
+}
+
+/// Test hook (card 368 S6a): stops ONE Keep all between its check and its write, so a test can
+/// start a second request in that gap and see that it waits for the lock.
+#[cfg(test)]
+pub(super) mod pause {
+    use std::sync::{Mutex, mpsc};
+
+    type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
+    static GATES: Mutex<Vec<(String, Gate)>> = Mutex::new(Vec::new());
+
+    /// The next Keep all of `owner` (`lookalike_keep::owner`) that passes its check sends on the
+    /// first channel, then waits (at most 30 s) until the test sends on, or drops, the second.
+    pub fn arm(owner: &str) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (arrived, is_here) = mpsc::channel();
+        let (go, wait) = mpsc::channel();
+        GATES.lock().unwrap_or_else(|e| e.into_inner()).push((owner.to_string(), (arrived, wait)));
+        (is_here, go)
+    }
+
+    pub fn here(owner: &str) {
+        let gate = {
+            let mut g = GATES.lock().unwrap_or_else(|e| e.into_inner());
+            g.iter().position(|(o, _)| o == owner).map(|i| g.remove(i).1)
+        };
+        if let Some((arrived, wait)) = gate {
+            let _ = arrived.send(());
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(30));
+        }
+    }
 }
 
 /// The rest of a v3 Keep, after `checked_v3` passed and under its lock.

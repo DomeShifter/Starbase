@@ -147,71 +147,71 @@ async fn keep_all_is_refused_when_a_file_changed_since_the_page() {
     assert_eq!(marks(&app, "ada"), 0, "a refused Keep all wrote marks");
 }
 
-/// Holds `user`'s Keep lock on its own thread (as a Keep under way does) until `go` is dropped
-/// or sent to.
-fn hold_keep_lock(app: &Shared, user: &str) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
-    let owner = lk::owner(&app.store.root, user);
-    let (go, wait) = std::sync::mpsc::channel::<()>();
-    let (held, is_held) = std::sync::mpsc::channel::<()>();
-    let t = std::thread::spawn(move || {
-        let lock = lk::keep_lock(&owner);
-        let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-        held.send(()).unwrap();
-        let _ = wait.recv_timeout(Duration::from_secs(30));
-    });
-    is_held.recv().unwrap();
-    (go, t)
-}
-
 fn spawn_keep_all(app: &Shared, who: &'static str, g: &Value) -> tokio::task::JoinHandle<Got> {
     let (app, body) = (app.clone(), all_body(g));
     tokio::spawn(async move { send(&app, "POST", KEEPALL, Some(who), &[], &body).await })
 }
 
-/// Lock: while a Keep of the same person is under way (its lock held), Keep all waits: no
-/// answer, no mark. The Keep bins a copy meanwhile; once it lets go, Keep all checks the files
-/// AFTER it (under the lock) and is refused, so a group is never marked reviewed around a Keep.
-/// Another person's Keep all does not wait for ada's lock.
+/// Starts ada's Keep all of `g` and returns once it stands between its check and its write
+/// (the test hook `keep_merge::pause`), with the sender that lets it go on.
+async fn paused_keep_all(app: &Shared, g: &Value) -> (tokio::task::JoinHandle<Got>, std::sync::mpsc::Sender<()>) {
+    let (is_here, go) = super::keep_merge::pause::arm(&lk::owner(&app.store.root, "ada"));
+    let first = spawn_keep_all(app, "ada", g);
+    let here = tokio::task::spawn_blocking(move || is_here.recv_timeout(Duration::from_secs(20))).await.unwrap();
+    assert!(here.is_ok(), "the first Keep all never passed its check");
+    assert_eq!(marks(app, "ada"), 0, "the paused Keep all already wrote its marks");
+    (first, go)
+}
+
+/// Lock, a real race: ada's Keep all has passed its check and not yet written its marks when her
+/// Keep of a copy of the same group (another tab) arrives. The Keep waits: no answer and the
+/// copy still on the disk while Keep all is in that gap. Then Keep all marks the group, and only
+/// after it the Keep bins the copy. Another person's request does not wait for ada's lock.
 #[tokio::test]
 async fn keep_all_and_keep_at_once_never_interleave() {
     let app = four("lk-ka-lock").await;
     let (g, _) = group(&app, "ada", "a.jpg").await;
     control(&app, &g).await;
-    let (go, holder) = hold_keep_lock(&app, "ada");
-    let waiting = spawn_keep_all(&app, "ada", &g);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!waiting.is_finished(), "Keep all ran while the person's Keep lock was held");
-    assert_eq!(marks(&app, "ada"), 0, "Keep all marked the group while the Keep lock was held");
-    // ben's requests are not behind ada's lock (his stamp-less Keep all is answered at once).
+    let b = id_of(&app, "ada/T/b.jpg");
+    let (first, go) = paused_keep_all(&app, &g).await;
+    let keep_body = json!({"lookalike": {"key": g["key"], "stamp": g["stamp"]}, "bin": [b], "chosen": []}).to_string();
+    let second = {
+        let app = app.clone();
+        tokio::spawn(async move { send(&app, "POST", KEEP, Some("ada"), &[], &keep_body).await })
+    };
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(!second.is_finished(), "a Keep ran between a Keep all's check and its write");
+    assert!(app.store.full("ada/T/b.jpg").exists(), "a Keep binned a copy between a Keep all's check and its write");
+    assert!(!first.is_finished());
+    // ben's requests are not behind ada's lock (he is answered at once).
     let r = keep_all(&app, "ben", &g).await;
     refused(&r, "ben with ada's stamp");
-    // What the Keep under way does: a copy leaves the disk.
-    std::fs::remove_file(app.store.full("ada/T/b.jpg")).unwrap();
     go.send(()).unwrap();
-    holder.join().unwrap();
-    let r = waiting.await.unwrap();
-    refused(&r, "Keep all that waited for a Keep which binned a copy");
-    assert_eq!(marks(&app, "ada"), 0, "a refused Keep all wrote marks");
+    let r = first.await.unwrap();
+    assert_eq!(r.status, 200, "the Keep all that held the lock: {}", r.json);
+    let r = second.await.unwrap();
+    assert_eq!(r.status, 200, "the Keep that waited: {}", r.json);
+    assert!(!app.store.full("ada/T/b.jpg").exists(), "the Keep that waited binned nothing");
+    assert_eq!(marks(&app, "ada"), files_n(&g), "Keep all's marks, written once");
 }
 
-/// Two Keep alls of one group at once (two tabs): both wait for the lock, then exactly one runs
-/// and marks the group; the other finds the group already reviewed and is refused.
+/// Two Keep alls of one group at once (two tabs), a real race: the first has passed its check
+/// and not yet written when the second arrives. The second waits (no answer, no mark); then the
+/// first marks the group and the second finds it already reviewed and is refused.
 #[tokio::test]
 async fn two_keep_alls_at_once_only_one_runs() {
     let app = four("lk-ka-two").await;
     let (g, _) = group(&app, "ada", "a.jpg").await;
-    let (go, holder) = hold_keep_lock(&app, "ada");
-    let (one, two) = (spawn_keep_all(&app, "ada", &g), spawn_keep_all(&app, "ada", &g));
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!one.is_finished() && !two.is_finished(), "a Keep all ran while the person's Keep lock was held");
-    assert_eq!(marks(&app, "ada"), 0);
+    let (one, go) = paused_keep_all(&app, &g).await;
+    let two = spawn_keep_all(&app, "ada", &g);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(!two.is_finished(), "a second Keep all ran between the first one's check and its write");
+    assert_eq!(marks(&app, "ada"), 0, "a second Keep all wrote marks between the first one's check and its write");
+    assert!(!one.is_finished());
     go.send(()).unwrap();
-    holder.join().unwrap();
     let (r1, r2) = (one.await.unwrap(), two.await.unwrap());
-    let mut codes = [r1.status, r2.status];
-    codes.sort_unstable();
-    assert_eq!(codes, [200, 409], "{} / {}", r1.json, r2.json);
-    refused(if r1.status == 409 { &r1 } else { &r2 }, "the second Keep all");
+    assert_eq!(r1.status, 200, "the first Keep all: {}", r1.json);
+    refused(&r2, "the second Keep all");
     assert_eq!(marks(&app, "ada"), files_n(&g), "one mark per file, written once");
     // Undo still shows the group again, and Keep all on it passes again.
     let u = send(&app, "POST", KEEPALL, Some("ada"), &[], &json!({"key": g["key"], "on": false}).to_string()).await;
