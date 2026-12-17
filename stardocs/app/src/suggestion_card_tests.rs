@@ -24,8 +24,10 @@ fn replaced() -> Harness<'static, Win> {
     h
 }
 
+/// The open card as the test hook reports it (null when closed): author, line, buttons.
 fn card(h: &mut Harness<'static, Win>) -> Value {
-    h.state_mut().state()["suggestionCard"].clone()
+    let c = h.state().app.canvas.suggestion.as_ref().map(|c| json!({ "author": c.author, "line": c.line, "buttons": c.buttons }));
+    c.unwrap_or(Value::Null)
 }
 
 fn suggestions(h: &mut Harness<'static, Win>) -> Value {
@@ -36,11 +38,8 @@ fn suggestions(h: &mut Harness<'static, Win>) -> Value {
 fn point_after(h: &mut Harness<'static, Win>, off: usize) -> egui::Pos2 {
     run(h, "select.range", json!({"anchor": {"block": 0, "off": off}, "focus": {"block": 0, "off": off}}));
     steps(h, 2);
-    let st = h.state_mut().state();
-    let c = st["caret"].clone();
-    let text = body_text(h);
-    assert!(!c.is_null(), "no caret on screen at {off}: sel={:?} pages={} text={text:?}", h.state().app.session.sel, st["pages"]);
-    egui::pos2(c["x"].as_f64().unwrap() as f32 + 2.0, (c["y"].as_f64().unwrap() + c["h"].as_f64().unwrap() / 2.0) as f32)
+    let (p, height) = wordcraft_ui_egui::canvas::caret_screen(&mut h.state_mut().app).expect("the caret is on a page");
+    egui::pos2(p.x + 2.0, p.y + height / 2.0)
 }
 
 /// A real pointer click: move, press, release.
