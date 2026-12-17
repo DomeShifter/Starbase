@@ -65,10 +65,10 @@ INIT_JS = r"""
       if (e.name.endsWith(".wasm") && W.wasm.dl_end === undefined) { W.wasm.dl_start = e.startTime; W.wasm.dl_end = e.responseEnd; }
     } }).observe({type: "resource", buffered: true});
   } catch (e) {}
-  const of = window.fetch;  // selftest only: a month-list delay (window.__sb312_delay ms) set by a later init script
+  const of = window.fetch;  // selftest only: a thumb-reply delay (window.__sb312_delay ms) set by a later init script
   window.fetch = function (...a) {
     const u = String(a[0] && a[0].url || a[0]);
-    if (window.__sb312_delay && u.includes("months=1")) return new Promise((r) => setTimeout(r, window.__sb312_delay)).then(() => of.apply(this, a));
+    if (window.__sb312_delay && u.includes("/api/photos/thumb/")) return new Promise((r) => setTimeout(r, window.__sb312_delay)).then(() => of.apply(this, a));
     return of.apply(this, a);
   };
   window.addEventListener("mousedown", () => W.down.push(performance.now()), true);
@@ -241,7 +241,11 @@ def run(browser, runs, selftest):
     for i in range(runs):
         s = new_session()
         try:
-            st = s.pg.request.get(s.base + "/api/photos/status").json().get("pictures", {})
+            try:
+                st = s.pg.request.get(s.base + "/api/photos/status", timeout=90000).json().get("pictures", {})
+            except Exception as e:
+                st = {}
+                print(f"note: status read failed ({e})", flush=True)
             r, W, th = one_load(s, s.base, None)
             if r is None:
                 print(f"INVALID {browser} cold {i}: no preview was drawn", flush=True)
