@@ -656,6 +656,15 @@ fn told(r: Moved) -> Moved {
 impl super::Photos {
     fn gated(&self) -> Result<Moved, String> {
         let meta = self.meta.clone();
+        self.backed_up()?;
+        // 2. Lines for every decision, the file text, and a snapshot to check against.
+        self.export_and_check(&meta)
+    }
+
+    /// Step 1 of the move (also run before the file's lines are taken in, so the copy is of the
+    /// index as it was): the settings folder is there, room, one checked copy of the index.
+    pub(super) fn backed_up(&self) -> Result<(), String> {
+        let meta = self.meta.clone();
         let index = self.cache.join("index.sqlite");
         if !std::fs::metadata(meta.join("index.json")).map_err(|e| format!("the store's settings folder isn't readable: {e}"))?.is_file() {
             return Err("the store's settings folder has no index.json".into());
@@ -672,7 +681,11 @@ impl super::Photos {
                 self.backup(&meta)?
             }
         }
-        // 2. Lines for every decision, the file text, and a snapshot to check against.
+        Ok(())
+    }
+
+    fn export_and_check(&self, meta: &Path) -> Result<Moved, String> {
+        let meta = meta.to_path_buf();
         let id = super::decisions::new_id();
         let snap = self.cache.join("photos-decisions-check.sqlite");
         let (text, skipped, written) = self

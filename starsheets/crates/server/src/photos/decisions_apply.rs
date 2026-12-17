@@ -1,0 +1,220 @@
+//! Card 332 S6b-2: the decisions file's lines the index lacks come into the index ([`take_in`],
+//! `applied = 0`) and their choices into the People tables ([`apply_batch`]). Both run in batches
+//! of [`BATCH`] under the index lock, which the sync thread lets go between batches (a People
+//! request never waits for a whole file). The value applied is always the key's newest line by
+//! `(at, id)` across every line the index holds ([`super::decisions::heads`]), never the last one
+//! read. A key whose choice can't be applied yet (its face isn't there now) keeps waiting
+//! (`applied = 0`, so no writer notes the tables' older value over it) and is tried each round.
+//! A wrongly typed value is never applied (r1031: no free text under a key without an account).
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::decisions::Line;
+use super::decisions_ix as dx;
+
+/// Lines taken in, or keys applied, per hold of the index lock.
+pub const BATCH: usize = 1_000;
+
+/// Puts the file's lines into the index as taken in and not applied; ids there already are left
+/// as they are. The number new.
+pub fn take_in(c: &Connection, lines: &[Line]) -> rusqlite::Result<usize> {
+    let tx = c.unchecked_transaction()?;
+    let mut n = 0;
+    for l in lines {
+        let json = serde_json::to_string(l).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        n += tx.execute("INSERT OR IGNORE INTO decision_line(id, k, line, in_file, applied) VALUES(?1, ?2, ?3, 1, 0)", params![l.id, l.k, json])?;
+    }
+    tx.commit()?;
+    Ok(n)
+}
+
+/// Applies up to `n` waiting keys after `after` (in key order), all in one transaction. The last
+/// key looked at (the next batch starts after it), `None` when none is left.
+pub fn apply_batch(c: &Connection, after: &str, n: usize) -> rusqlite::Result<Option<String>> {
+    let keys: Vec<String> = c
+        .prepare_cached("SELECT DISTINCT k FROM decision_line WHERE applied = 0 AND k > ?1 ORDER BY k LIMIT ?2")?
+        .query_map(params![after, i64::try_from(n).unwrap_or(-1)], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let Some(last) = keys.last().cloned() else { return Ok(None) };
+    let tx = c.unchecked_transaction()?;
+    for k in &keys {
+        let mut done = true;
+        if k == "reset:faces" {
+            // The keys whose lines a reset clears hold their value without them now (mostly none).
+            let cleared: Vec<String> = tx
+                .prepare(
+                    "SELECT DISTINCT d.k FROM decision_line d WHERE d.id IN (SELECT j.value FROM decision_line r,
+                     json_each(r.line, '$.v.clears') j WHERE r.k = 'reset:faces' AND r.applied = 0)",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for ck in cleared {
+                done &= apply_key(&tx, &ck)?;
+            }
+        } else {
+            done = apply_key(&tx, k)?;
+        }
+        if done {
+            tx.execute("UPDATE decision_line SET applied = 1 WHERE k = ?1 AND applied = 0", [k])?;
+        }
+    }
+    tx.commit()?;
+    Ok(Some(last))
+}
+
+/// A face line's value (`face:<fk>`); `deny_unknown_fields`: nothing else, no text.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FaceV {
+    sid: Option<String>,
+    #[serde(default)]
+    not: Vec<String>,
+    #[serde(default)]
+    mark: i64,
+    #[serde(default)]
+    ok: bool,
+}
+
+fn hex16(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Puts key `k`'s choice now into the tables. False when it must wait (its face isn't there).
+fn apply_key(c: &Connection, k: &str) -> rusqlite::Result<bool> {
+    let Some((kind, rest)) = k.split_once(':') else { return Ok(true) };
+    match kind {
+        "face" => {
+            if dx::lines(c, k)?.is_empty() {
+                return Ok(true);
+            }
+            let Some(id) = dx::place(c, k)? else { return Ok(false) };
+            // The face's own choice: the newest across every `fk` that means it.
+            let v = dx::face_value(c, id)?.map_or(Value::Null, |l| l.v);
+            face(c, id, &v)?;
+            Ok(true)
+        }
+        // An `fk` that now leads to another face: that face's lines are looked at again.
+        "alias" => apply_key(c, &format!("face:{rest}")),
+        "name" => {
+            let Some((u, s)) = rest.split_once(':').filter(|(u, s)| !u.is_empty() && hex16(s)) else { return Ok(true) };
+            match dx::value(c, k)? {
+                Value::String(n) if n.chars().count() <= 200 => {
+                    let p = person(c, s)?;
+                    c.execute(
+                        "INSERT INTO person_names(person, user, name) VALUES(?1, ?2, ?3) ON CONFLICT(person, user) DO UPDATE SET name = excluded.name",
+                        params![p, u, n],
+                    )?;
+                }
+                Value::Null => {
+                    if let Some(p) = known(c, s)? {
+                        c.execute("DELETE FROM person_names WHERE person = ?1 AND user = ?2", params![p, u])?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(true)
+        }
+        "cover" => {
+            let Some((u, s)) = rest.split_once(':').filter(|(u, s)| !u.is_empty() && hex16(s)) else { return Ok(true) };
+            match dx::value(c, k)? {
+                Value::String(fk) => {
+                    let Some(f) = dx::match_fk(c, &fk)? else { return Ok(false) };
+                    let p = person(c, s)?;
+                    c.execute("INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)", params![format!("cover:{p}:{u}"), f.to_string()])?;
+                }
+                Value::Null => {
+                    if let Some(p) = known(c, s)? {
+                        c.execute("DELETE FROM settings WHERE k = ?1", [format!("cover:{p}:{u}")])?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(true)
+        }
+        "apart" => {
+            let Some((u, (a, b))) = rest.split_once(':').and_then(|(u, ab)| Some((u, ab.split_once(':')?))) else { return Ok(true) };
+            match dx::value(c, k)? {
+                Value::Bool(true) => {
+                    c.execute("INSERT OR IGNORE INTO lookalike_dismissed(user, a, b) VALUES(?1, ?2, ?3)", params![u, a, b])?;
+                }
+                Value::Null => {
+                    c.execute("DELETE FROM lookalike_dismissed WHERE user = ?1 AND a = ?2 AND b = ?3", params![u, a, b])?;
+                }
+                _ => {}
+            }
+            Ok(true)
+        }
+        "keepall" => {
+            let Some((u, mark)) = rest.split_once(':').filter(|(_, m)| m.starts_with("x:") || m.starts_with("r:")) else { return Ok(true) };
+            let ids: Option<Vec<String>> = match dx::value(c, k)? {
+                Value::Null => Some(Vec::new()),
+                v => serde_json::from_value(v).ok(),
+            };
+            if let Some(ids) = ids {
+                c.execute("DELETE FROM lookalike_dismissed WHERE user = ?1 AND a = ?2", params![u, mark])?;
+                for id in ids {
+                    c.execute("INSERT OR IGNORE INTO lookalike_dismissed(user, a, b) VALUES(?1, ?2, ?3)", params![u, mark, id])?;
+                }
+            }
+            Ok(true)
+        }
+        // A merge's result is in its face and name lines; its record (for Undo) stays index-only.
+        _ => Ok(true),
+    }
+}
+
+/// The person of `sid`, if the index knows it.
+fn known(c: &Connection, sid: &str) -> rusqlite::Result<Option<i64>> {
+    c.query_row("SELECT person FROM person_sid WHERE sid = ?1", [sid], |r| r.get(0)).optional()
+}
+
+/// The person of `sid`: the index's, else a new one (above every id ever used) given that `sid`.
+/// A known person whose row went is put back, unnamed.
+fn person(c: &Connection, sid: &str) -> rusqlite::Result<i64> {
+    if let Some(p) = known(c, sid)? {
+        c.execute("INSERT OR IGNORE INTO people(id, name, created) VALUES(?1, '', strftime('%s', 'now'))", [p])?;
+        return Ok(p);
+    }
+    let p = super::faces::new_person(c)?;
+    c.execute("INSERT INTO person_sid(person, sid) VALUES(?1, ?2)", params![p, sid])?;
+    Ok(p)
+}
+
+/// Face `id` takes the choice `v` (`null` = nothing decided: a person someone put there taken
+/// off, marks cleared; a matcher's person stays).
+fn face(c: &Connection, id: i64, v: &Value) -> rusqlite::Result<()> {
+    let f: FaceV = if v.is_null() {
+        FaceV { sid: None, not: Vec::new(), mark: 0, ok: false }
+    } else {
+        match serde_json::from_value(v.clone()) {
+            Ok(f) => f,
+            Err(_) => return Ok(()),
+        }
+    };
+    if !matches!(f.mark, 0 | 2 | 3 | 4) || f.sid.as_deref().is_some_and(|s| !hex16(s)) || f.not.iter().any(|s| !hex16(s)) {
+        return Ok(());
+    }
+    match &f.sid {
+        Some(s) => {
+            let p = person(c, s)?;
+            c.execute("UPDATE faces SET person = ?1, auto = 0 WHERE id = ?2", params![p, id])?;
+        }
+        None => {
+            c.execute("UPDATE faces SET person = NULL WHERE id = ?1 AND auto = 0", [id])?;
+        }
+    }
+    c.execute("UPDATE faces SET hidden = ?1 WHERE id = ?2", params![f.mark, id])?;
+    c.execute("DELETE FROM face_not WHERE face = ?1", [id])?;
+    for s in &f.not {
+        let p = person(c, s)?;
+        c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![id, p])?;
+    }
+    c.execute_batch("CREATE TABLE IF NOT EXISTS face_confirmed(face INTEGER PRIMARY KEY)")?;
+    if f.ok {
+        c.execute("INSERT OR IGNORE INTO face_confirmed(face) VALUES(?1)", [id])?;
+    } else {
+        c.execute("DELETE FROM face_confirmed WHERE face = ?1", [id])?;
+    }
+    Ok(())
+}
