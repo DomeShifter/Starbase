@@ -48,23 +48,43 @@ fn kittest_the_file_a_detail_moves_to_is_on_its_own_line() {
     assert!(b.top() >= a.bottom() - 2.0 && (a.left() - b.left()).abs() < 0.5, "under it, same left edge: {a:?} {b:?}");
 }
 
-/// "Its date, place and camera move to" is 34 letters: the tile shows 30 ending with "…", and
-/// the hover has the whole sentence with the whole file name.
+/// Date, place and camera together are "Its details move to" (lead, 17 Dec), never the 34-letter
+/// list; the hover has the sentence with the whole file name. Two details are still named.
 #[test]
-fn kittest_a_cut_line_ends_with_an_ellipsis_and_hover_has_it_all() {
+fn kittest_all_three_details_are_its_details_and_hover_has_the_whole_name() {
     let mut h = page(&reply(|g| {
         gives(g, [true; 3]);
         g["photos"][3]["name"] = LONG.into();
     }));
     make_best(&mut h, LONG);
-    let cut = "Its date, place and camera mo…";
-    assert_eq!(cut.chars().count(), 30);
-    assert!(h.query_by_label("Its date, place and camera move to").is_none(), "34 letters are never drawn");
-    let full = format!("Its date, place and camera move to {LONG}");
+    assert!(h.query_by_label_contains("Its date, place and camera").is_none(), "the 34-letter list is never drawn");
+    let full = format!("Its details move to {LONG}");
     assert!(h.query_by_label(&full).is_none(), "the hover is not up before the pointer is there");
+    h.get_by_label("Its details move to").hover();
+    h.run_steps(6);
+    assert!(h.query_by_label(&full).is_some(), "the hover has the sentence and the whole name");
+    let mut h = page(&reply(|g| gives(g, [true, false, true])));
+    make_best(&mut h, "small.jpg");
+    assert!(h.query_by_label("Its date and camera move to").is_some() && h.query_by_label("Its details move to").is_none());
+}
+
+/// Any line over 30 letters ends with "…" at 30 and its hover has it all (here: sizes so big
+/// that "binned copy 100000000 × 100000000" is 33 letters); a shorter line is left alone.
+#[test]
+fn kittest_a_cut_line_ends_with_an_ellipsis_and_hover_has_it_all() {
+    let mut h = page(&reply(|g| {
+        gives(g, [false; 3]);
+        g["photos"][2]["pixels"] = json!([100000000, 100000000]);
+        g["photos"][3]["pixels"] = json!([99999999, 99999999]);
+    }));
+    make_best(&mut h, "small.jpg");
+    let (full, cut) = ("binned copy 100000000 × 100000000", "binned copy 100000000 × 10000…");
+    assert_eq!((full.chars().count(), cut.chars().count()), (33, 30));
+    assert!(h.query_by_label("Smaller: 99999999 × 99999999,").is_some(), "28 letters: left alone");
+    assert!(h.query_by_label(full).is_none(), "33 letters are never drawn");
     h.get_by_label(cut).hover();
     h.run_steps(6);
-    assert!(h.query_by_label(&full).is_some(), "the hover has the whole sentence and the whole name");
+    assert!(h.query_by_label(full).is_some(), "the hover has it all");
 }
 
 /// Every line this slice draws stays inside its tile, with the longest words and a long name.

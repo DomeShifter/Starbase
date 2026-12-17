@@ -103,8 +103,8 @@ pub(in crate::home) fn cut(text: &str) -> String {
     format!("{}…", head.trim_end())
 }
 
-/// After "Make this the best copy" in its version: ("Its place moves to", "c.jpg"), ("Its date,
-/// place and camera move to", "c.jpg") (the binned tile's words of James's 11 Dec rule 4; card
+/// After "Make this the best copy" in its version: ("Its place moves to", "c.jpg"), ("Its
+/// details move to", "c.jpg") for all three (the binned tile's words of James's 11 Dec rule 4; card
 /// 368 S5a: the file it moves to is a line of its own).
 pub(in crate::home) fn moves_line(p: &LPic) -> Option<(String, String)> {
     let v = p.v3.as_ref().filter(|v| v.reworked)?;
@@ -113,6 +113,8 @@ pub(in crate::home) fn moves_line(p: &LPic) -> Option<(String, String)> {
     let list = match f.as_slice() {
         [] => return None,
         [one] => one.to_string(),
+        // Date, place and camera are all the details there are (lead, 17 Dec): 34 letters otherwise.
+        [_, _, _] => "details".to_string(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     };
     Some((format!("Its {list} {} to", if f.len() == 1 { "moves" } else { "move" }), to.clone()))

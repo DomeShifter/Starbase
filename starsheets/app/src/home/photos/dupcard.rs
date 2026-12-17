@@ -691,9 +691,9 @@ impl PhotoMode {
         } else if let Some((a, b)) = &smaller {
             // Card 368 S5a: he chose a smaller copy; amber, in place of "A changed copy".
             let amber = starbase_design::ui::warning_colour(true);
-            let r = line(ui, painter, id("smaller"), egui::pos2(at.x, y), a, amber, None);
+            let r = line(ui, painter, id("smaller"), egui::pos2(at.x, y), &super::lookalike_v3::cut(a), amber, Some(a));
             house::target(&ctx, &format!("{pre}:smaller:{gi}:{pi}"), r);
-            let r = line(ui, painter, id("smaller_than"), egui::pos2(at.x, y + LINE), b, amber, None);
+            let r = line(ui, painter, id("smaller_than"), egui::pos2(at.x, y + LINE), &super::lookalike_v3::cut(b), amber, Some(b));
             house::target(&ctx, &format!("{pre}:smaller_than:{gi}:{pi}"), r);
         } else if chose.is_some() || super::lookalike_v3::stale_why(p) {
             // Its own choice (or a changed best) replaces the rule's reason.
