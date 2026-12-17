@@ -667,6 +667,32 @@ fn tools_review_one_suggestion_at_a_time() {
     assert_eq!(body_text(&mut h), "Kept ");
 }
 
+/// Card 360: typing over words in Suggesting mode is one suggestion; Tools > Accept suggestion
+/// takes the removed and the added part in one click, and one Undo brings both back.
+#[test]
+fn tools_accept_suggestion_on_a_replace_is_one_click_one_undo() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "Keep old words");
+    run(&mut h, "review.trackChanges", json!({"value": true}));
+    run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 5}, "focus": {"block": 0, "off": 8}}));
+    type_text(&mut h, "new");
+    let changes = |h: &mut Harness<'static, Win>| h.state_mut().app.run("review.changes", json!({})).unwrap().as_array().map_or(0, Vec::len);
+    let suggestions = |h: &mut Harness<'static, Win>| h.state_mut().app.run("review.trackedSuggestions", json!({})).unwrap();
+    assert_eq!(changes(&mut h), 2, "a removal and an addition");
+    menu(&mut h, &["Tools", "Review suggested edits", "Accept suggestion"]);
+    assert_eq!(changes(&mut h), 0, "one click settles both parts");
+    assert_eq!(body_text(&mut h), "Keep new words");
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(changes(&mut h), 2, "one Undo brings the whole suggestion back");
+    let list = suggestions(&mut h);
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "one suggestion: {list}");
+    assert_eq!((list[0]["kind"].as_str(), list[0]["old"].as_str(), list[0]["new"].as_str()), (Some("replace"), Some("old"), Some("new")));
+    run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 8}, "focus": {"block": 0, "off": 8}}));
+    menu(&mut h, &["Tools", "Review suggested edits", "Reject suggestion"]);
+    assert_eq!(changes(&mut h), 0);
+    assert_eq!(body_text(&mut h), "Keep old words");
+}
+
 #[test]
 fn table_of_contents_update_and_delete() {
     let mut h = window(1400.0);
