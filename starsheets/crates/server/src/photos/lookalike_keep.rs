@@ -149,7 +149,9 @@ fn find(user: &str, stamp: &str) -> Option<GroupSnap> {
     s.get(user)?.iter().rev().find_map(|a| a.get(stamp).cloned())
 }
 
-/// Card 319 S5c: the group a recent answer showed `user` under `stamp` (Keep all marks its files).
+/// The group a recent answer showed `user` under `stamp`. Tests only since card 368 S6a: Keep
+/// all now reads its group through `verify_v3`, like Keep.
+#[cfg(test)]
 pub fn group_of(user: &str, stamp: &str) -> Option<GroupSnap> {
     find(user, stamp)
 }
@@ -174,7 +176,7 @@ pub const CHANGED: &str = "This group changed. Reload to see it again. Nothing w
 /// before v3; it bins nothing and reloads.
 pub const RELOAD: &str = "This list changed. Reload Look-alikes and try again.";
 
-fn changed() -> Response<Body> {
+pub fn changed() -> Response<Body> {
     send_json(&json!({"error": CHANGED, "reload": true}), 409)
 }
 
