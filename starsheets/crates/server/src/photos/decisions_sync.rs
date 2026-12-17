@@ -228,6 +228,14 @@ impl super::Photos {
             match parse(&b) {
                 Ok(Read::Missing) => {}
                 Ok(Read::Lines { lines, skipped: 0 }) => {
+                    // The copy of the index from before the move is of the index as it was, so
+                    // it's made before any of the file's lines go in (the move then reuses it).
+                    if let Err(e) = self.backed_up() {
+                        st.tried = true;
+                        return Synced::Waits(format!(
+                            "Photos keeps using the index: the copy of the index before the decisions move failed ({e})"
+                        ));
+                    }
                     if let Err(e) = self.take_in_and_apply(&lines) {
                         return Synced::Outage(e);
                     }
@@ -289,7 +297,11 @@ impl super::Photos {
         };
         let taken = match taken {
             Ok(n) => n,
-            Err(e) => return Synced::Outage(e),
+            Err(e) => {
+                // Read the whole file again next round: lines not taken in yet are in no reload.
+                st.file = None;
+                return Synced::Outage(e);
+            }
         };
         let lines = match self.with_db(|ix| unsent(ix.conn(), all)) {
             Ok(l) => l,
