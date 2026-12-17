@@ -148,7 +148,7 @@ pub fn selection_row(
         ui.spacing_mut().item_spacing.x = 4.0;
         let b = match clear {
             Some(i) => egui::Button::image(i.fit_to_exact_size(vec2(20.0, 20.0)).tint(look.accent)),
-            None => egui::Button::new(RichText::new("✕").color(look.accent)),
+            None => egui::Button::new(RichText::new("×").color(look.accent)),
         };
         let r = ui.add(b.frame(false).min_size(vec2(height - 4.0, height - 4.0)).corner_radius(18)).on_hover_text("Clear the selection (Esc)");
         clear_r = r;

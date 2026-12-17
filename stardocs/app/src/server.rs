@@ -677,6 +677,10 @@ impl Link {
     /// Every frame: news for the status line, and the save made by itself once the document has
     /// been left alone for a moment.
     pub fn tick(&self, app: &mut WordApp, ctx: &egui::Context) {
+        // Card 366: a pasted table cut to 63 columns says so in the title row, like other news.
+        if let Some(note) = crate::shell::take_paste_note(app) {
+            self.news(note);
+        }
         // Taken first: a `for` over `take(&mut self.state.borrow_mut().news)` keeps that borrow for
         // the whole loop, and the body's own borrow then panicked (froze the page on any message).
         let news = std::mem::take(&mut self.state.borrow_mut().news);

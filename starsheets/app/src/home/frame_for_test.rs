@@ -11,4 +11,12 @@ impl Home {
         self.logic(ui.ctx());
         self.ui(ui);
     }
+
+    /// A frame for a test that draws ONE part of the screen (`main_ui`, `left_ui`, `bin_ui`, a
+    /// drive dialog, `item_menu`, `top_ui` ...): `logic` first, exactly as in the real driver, then
+    /// the sub-view. Card 335 slice I: these harnesses used to call the sub-view alone.
+    pub(crate) fn frame_for_test_with(&mut self, ui: &mut egui::Ui, view: impl FnOnce(&mut Home, &mut egui::Ui)) {
+        self.logic(ui.ctx());
+        view(self, ui);
+    }
 }
