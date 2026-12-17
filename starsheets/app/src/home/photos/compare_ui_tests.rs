@@ -125,8 +125,9 @@ fn kittest_section_two_lists_every_file_with_keep_or_bin() {
     // Card 368 S1: every file row says what Keep does with it; every copy heading how many.
     assert_eq!(h.query_all_by_label("stays").count(), keeps, "one per file that stays");
     assert_eq!(h.query_all_by_label("to the Bin").count(), files.len() - keeps, "one per file that goes");
-    assert!(h.query_all_by_label("Keep \u{b7} 1 file").count() >= 2, "A and C");
-    assert!(h.query_by_label("Bin \u{b7} 2 files").is_some() && h.query_by_label("Bin \u{b7} 3 files").is_some(), "B and D");
+    for (ci, words) in ["Keep \u{b7} 1 file", "Bin \u{b7} 2 files", "Keep \u{b7} 1 file", "Bin \u{b7} 3 files"].iter().enumerate() {
+        assert!(copy_heading_says(&h, ci, words), "copy {ci}: {words}");
+    }
 }
 
 #[test]
@@ -310,6 +311,16 @@ fn kittest_a_412_file_group_shows_exact_counts_per_folder() {
 
 // ---------------------------------------------------------------- card 368 S1
 
+/// Section 2: the heading just above copy `ci`'s first file row has these words (the tiles
+/// behind the pop-up may use the same ones).
+fn copy_heading_says(h: &egui_kittest::Harness<'static, PhotoMode>, ci: usize, words: &str) -> bool {
+    let first = drawn(&h.ctx, &format!("look:cmp:file:{ci}:0")).expect("the copy's first file row");
+    h.query_all_by_label(words).any(|n| {
+        let y = n.rect().center().y;
+        y < first.top() && first.top() - y < 40.0
+    })
+}
+
 fn open_all(group: LGroup) -> egui_kittest::Harness<'static, PhotoMode> {
     let (mut h, _) = open_group(1280.0, group);
     h.get_by_label("Show all 10 checks").click();
@@ -451,14 +462,15 @@ fn kittest_each_file_says_stays_to_the_bin_or_whose_and_the_header_counts_them_a
     let g = scene_bens_file();
     let (h, _) = open_group(1280.0, g.clone());
     // 7 files = Keep 3 (A, C and Ben's file in the Bin copy B) + Bin 4.
-    assert!(h.query_by_label_contains("7 files").is_some());
+    assert!(h.query_all_by_label_contains("7 files").count() >= 1);
     assert!(h.query_all_by_label("Keep 3 files").count() >= 1 && h.query_all_by_label("Bin 4 files").count() >= 1);
     assert!(h.query_by_label_contains("1 file is not yours, so it is kept").is_some(), "the Keep box counts Ben's file");
     assert_eq!(h.query_all_by_label("stays (Ben's)").count(), 1);
     assert_eq!(h.query_all_by_label("stays").count(), 2, "A's and C's file");
     assert_eq!(h.query_all_by_label("to the Bin").count(), 4);
     // B's heading counts only the file that goes.
-    assert!(h.query_by_label("Bin \u{b7} 1 file").is_some());
+    assert!(copy_heading_says(&h, 1, "Bin \u{b7} 1 file"));
+    assert!(!copy_heading_says(&h, 1, "Bin \u{b7} 2 files"), "positive control: the heading is read, not any label on the page");
     // A file the tick leaves whose owner the answer does not name: no guessed name.
     let mut g = scene_bens_file();
     g.pics[1].files[0].owner = None;
