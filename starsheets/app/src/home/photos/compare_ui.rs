@@ -42,12 +42,23 @@ pub(in crate::home) const MAX_W: f32 = 1060.0;
 pub(in crate::home) const FIT: usize = 4;
 const CHECK_W: f32 = 188.0;
 const BAND_H: f32 = 30.0;
+/// A heading is at least this tall; it grows to fit its lines (card 368 S2).
 const HEAD_H: f32 = 68.0;
 const ROW_H: f32 = 64.0;
+/// A copy column is never squeezed under this: a narrower dialog shows fewer copies side by
+/// side and the rest scroll (card 368 S2, the 960 px mockup).
+const MIN_COL_W: f32 = 200.0;
 /// A column heading's small picture (design v3: 54×36) and the room its stack needs around it.
 const TH_W: f32 = 54.0;
 const TH_H: f32 = 36.0;
 const STACK_PAD: f32 = 6.0;
+/// From a heading's picture to its words: clear of a stack's turned back cards (card 368 S2).
+const HEAD_GAP: f32 = starbase_design::ui::photo_stack::PAD;
+/// A heading's picture sits this far under the heading's top (room for a stack's back cards).
+const TH_TOP: f32 = 12.0;
+/// From a column's left edge to its heading words, and the words' margin on the right.
+const HEAD_TEXT_X: f32 = 10.0 + STACK_PAD + TH_W + HEAD_GAP;
+const HEAD_TEXT_PAD: f32 = 10.0;
 
 /// Each copy's loaded thumbnail (texture, pixel size), by its index in the group.
 pub(in crate::home) type Thumbs = Vec<Option<(egui::TextureId, egui::Vec2)>>;
@@ -182,11 +193,12 @@ pub(in crate::home) fn cell_words(check: u8, c: &Cell, files: u64) -> (String, S
             None => String::new(),
         },
         // Bigger or smaller by the real bytes (card 368 S1); a direction the app does not know
-        // is not said. Under 2% the check does not count, so it says so (and has no tick).
+        // is not said. "Does not count" is the SERVER's word (its outcome "same"), never the
+        // app's own sum on the rounded gap: a copy 1.96% smaller shows as 1.9% and counted.
         9 => match (v["gap_pct_x10"].as_u64(), c.bigger) {
             (Some(g), Some(big)) if g > 0 => {
                 let line = format!("{}.{}% {}", g / 10, g % 10, if big { "bigger" } else { "smaller" });
-                if g < 20 { format!("{line}\nunder 2%: does not count") } else { line }
+                if c.same { format!("{line}\nunder 2%: does not count") } else { line }
             }
             _ => String::new(),
         },
@@ -368,7 +380,38 @@ fn child(ui: &mut Ui, r: Rect, layout: Layout) -> Ui {
     c
 }
 
-/// Draw one copy column of the table at `x` (band, heading, picture row, check rows).
+/// The band over a column: a version's label, short when it only continues the version to its
+/// left ("Version 1 (continued)", without the kind), so it stays on one line.
+pub(in crate::home) fn band_words(band: &str) -> String {
+    match band.strip_suffix(" (continued)") {
+        Some(l) => format!("{} (continued)", l.split(" \u{b7} ").next().unwrap_or(l)),
+        None => band.to_string(),
+    }
+}
+
+/// A heading's lines, top to bottom: the title, "N files · Keep|Bin", "lost at check N"
+/// (amber, on its own line) and why a kept file stays.
+fn head_lines(g: &LGroup, c: &Column, low: i64) -> [Option<String>; 4] {
+    let (t, l, why) = head_words(g, c, low);
+    match l.split_once(" \u{b7} lost at") {
+        Some((a, b)) => [Some(t), Some(a.to_string()), Some(format!("lost at{b}")), why],
+        None => [Some(t), Some(l), None, why],
+    }
+}
+
+/// How tall the headings must be for every column's lines to fit beside its picture.
+fn head_height(ui: &Ui, g: &LGroup, m: &Model, col_w: f32, low: i64) -> f32 {
+    let wrap = (col_w - HEAD_TEXT_X - HEAD_TEXT_PAD).max(1.0);
+    let font = egui::FontId::proportional(house::NOTE);
+    let tallest = m.columns.iter().map(|c| {
+        let lines = head_lines(g, c, low);
+        let text: f32 = lines.iter().flatten().map(|s| ui.painter().layout(s.clone(), font.clone(), Color32::WHITE, wrap).size().y + 1.0).sum();
+        text + 12.0
+    });
+    tallest.fold(HEAD_H, f32::max).ceil()
+}
+
+/// Draw one copy column of the table at `x` (band, heading `head_h` tall, picture row, check rows).
 #[allow(clippy::too_many_arguments)]
 fn draw_column(
     ui: &mut Ui,
@@ -378,7 +421,7 @@ fn draw_column(
     band: &str,
     x: f32,
     top: f32,
-    w: f32,
+    (w, head_h): (f32, f32),
     low: i64,
     thumb: Option<(egui::TextureId, egui::Vec2)>,
 ) {
@@ -386,21 +429,22 @@ fn draw_column(
     let c = &m.columns[ci];
     let line = look.dim.gamma_multiply(0.35);
     let kept_fill = theme::rgb(starbase_design::deep_space::DARK.sel);
-    let col = Rect::from_min_size(pos2(x, top), vec2(w, BAND_H + HEAD_H + ROW_H * (m.rows.len() + 1) as f32));
+    let col = Rect::from_min_size(pos2(x, top), vec2(w, BAND_H + head_h + ROW_H * (m.rows.len() + 1) as f32));
     ui.painter().vline(x, col.y_range(), egui::Stroke::new(1.0, line));
     let band_r = Rect::from_min_size(col.min, vec2(w, BAND_H));
     if !band.is_empty() {
+        // One line, cut with "…" (the whole label on hover) rather than wrapped onto the heading.
         let mut b = child(ui, band_r.shrink2(vec2(8.0, 6.0)), Layout::left_to_right(Align::Center));
-        label(&mut b, band, house::NOTE, look.text);
+        let r = b.add(Label::new(RichText::new(band_words(band)).size(house::NOTE).color(look.text)).truncate()).on_hover_text(band);
+        house::target(ui.ctx(), &format!("look:cmp:band:{ci}"), r.rect);
     }
-    let head = Rect::from_min_size(pos2(x, top + BAND_H), vec2(w, HEAD_H));
+    let head = Rect::from_min_size(pos2(x, top + BAND_H), vec2(w, head_h));
     if !c.binned {
         ui.painter().rect_filled(head, 0.0, kept_fill);
     }
-    let (t, l, why) = head_words(g, c, low);
     // The copy's small picture, drawn as a stack when it stands for several identical files
     // (the card's stack, design v3: one picture on top of another, slightly turned).
-    let th = Rect::from_min_size(pos2(x + 10.0 + STACK_PAD, head.center().y - TH_H / 2.0), vec2(TH_W, TH_H));
+    let th = Rect::from_min_size(pos2(x + 10.0 + STACK_PAD, head.top() + TH_TOP), vec2(TH_W, TH_H));
     let files_here = g.pics[c.index].files_total.max(1);
     let pp = ui.painter().with_clip_rect(head.intersect(ui.clip_rect()));
     starbase_design::ui::photo_stack::paint_back(&pp, th, files_here);
@@ -409,27 +453,15 @@ fn draw_column(
         pp.image(id, th, super::cover_uv(size.x * TH_H / TH_W, size.y), Color32::WHITE);
     }
     house::target(ui.ctx(), &format!("look:cmp:thumb:{ci}"), th);
-    let text_x = th.right() + STACK_PAD;
-    let mut h =
-        child(ui, Rect::from_min_max(pos2(text_x, head.top() + 6.0), pos2(head.right() - 10.0, head.bottom() - 6.0)), Layout::top_down(Align::Min));
-    label(&mut h, &t, house::NOTE, look.text);
-    h.horizontal_wrapped(|h| {
-        h.spacing_mut().item_spacing.x = 0.0;
-        match l.split_once(" \u{b7} lost at") {
-            Some((a, b)) => {
-                h.label(RichText::new(format!("{a} \u{b7} ")).size(house::NOTE).color(look.dim));
-                h.label(RichText::new(format!("lost at{b}")).size(house::NOTE).color(amber()));
-            }
-            None => {
-                h.label(RichText::new(&l).size(house::NOTE).color(look.dim));
-            }
+    let text = Rect::from_min_max(pos2(x + HEAD_TEXT_X, head.top() + 6.0), pos2(head.right() - HEAD_TEXT_PAD, head.bottom() - 6.0));
+    let mut h = child(ui, text, Layout::top_down(Align::Min));
+    for (s, colour) in head_lines(g, c, low).iter().zip([look.text, look.dim, amber(), look.dim]) {
+        if let Some(s) = s {
+            label(&mut h, s, house::NOTE, colour);
         }
-    });
-    if let Some(w) = why {
-        label(&mut h, &w, house::NOTE, look.dim);
     }
     house::target(ui.ctx(), &format!("look:cmp:col:{ci}"), head);
-    let mut y = top + BAND_H + HEAD_H;
+    let mut y = top + BAND_H + head_h;
     let pic = Rect::from_min_size(pos2(x, y), vec2(w, ROW_H));
     ui.painter().hline(pic.x_range(), y, egui::Stroke::new(1.0, line));
     let (a, b) = picture_words(g, c, band);
@@ -582,17 +614,26 @@ pub(in crate::home) fn section_head(ui: &mut Ui, s: &str) {
 pub(in crate::home) fn summary_boxes(ui: &mut Ui, (kt, kl, bt, bl): (String, String, String, String)) {
     let look = theme::look();
     let ctx = ui.ctx().clone();
-    ui.horizontal(|ui| {
-        let w = (ui.available_width() - house::M) / 2.0;
+    ui.horizontal_top(|ui| {
+        let w = ((ui.available_width() - house::M) / 2.0).floor();
+        // Both boxes as tall as the one whose line wraps most (card 368 S2: a pair, as drawn).
+        let font = egui::FontId::proportional(house::NOTE);
+        let lines = [&kl, &bl].map(|l| ui.painter().layout(l.clone(), font.clone(), Color32::WHITE, w - 26.0).size().y);
+        let tall = lines[0].max(lines[1]) - lines[0].min(lines[1]);
         for (i, (t, l, c)) in [(kt, kl, house::GREEN), (bt, bl, look.text)].into_iter().enumerate() {
+            let fill = if lines[i] < lines[1 - i] { tall } else { 0.0 };
             let f = egui::Frame::new()
                 .stroke(egui::Stroke::new(1.0, look.dim.gamma_multiply(0.4)))
                 .corner_radius(starbase_design::guide::radius::MEDIUM)
                 .inner_margin(12)
                 .show(ui, |ui| {
-                    ui.set_width(w - 26.0);
-                    ui.label(RichText::new(&t).size(house::BODY + 4.0).color(c));
-                    label(ui, &l, house::NOTE, look.dim);
+                    // The line under the title (a frame takes its row's left-to-right layout).
+                    ui.vertical(|ui| {
+                        ui.set_width(w - 26.0);
+                        ui.label(RichText::new(&t).size(house::BODY + 4.0).color(c));
+                        label(ui, &l, house::NOTE, look.dim);
+                        ui.add_space(fill);
+                    });
                 });
             house::target(&ctx, if i == 0 { "look:cmp:keepbox" } else { "look:cmp:binbox" }, f.response.rect);
         }
@@ -734,9 +775,12 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
         bands[f] = bands[pinned].clone().map(|l| format!("{l} (continued)"));
     }
     let w = ui.available_width();
-    let fit = (others.len() + 1).clamp(1, FIT);
+    // As many copies side by side as stay MIN_COL_W wide (four at most); the rest scroll.
+    let room = (((w - CHECK_W) / MIN_COL_W).floor() as usize).clamp(1, FIT);
+    let fit = (others.len() + 1).clamp(1, room);
     let col_w = ((w - CHECK_W) / fit as f32).floor();
-    let h = BAND_H + HEAD_H + ROW_H * (m.rows.len() + 1) as f32;
+    let head_h = head_height(ui, g, m, col_w, low);
+    let h = BAND_H + head_h + ROW_H * (m.rows.len() + 1) as f32;
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     house::target(&ctx, "look:cmp:table", rect);
     let p = ui.painter().clone();
@@ -745,9 +789,9 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
     // The Check column.
     let x0 = rect.left();
     let mut y = rect.top() + BAND_H;
-    let mut hc = child(ui, Rect::from_min_size(pos2(x0, y), vec2(CHECK_W, HEAD_H)), Layout::centered_and_justified(egui::Direction::TopDown));
+    let mut hc = child(ui, Rect::from_min_size(pos2(x0, y), vec2(CHECK_W, head_h)), Layout::centered_and_justified(egui::Direction::TopDown));
     label(&mut hc, "Check", house::NOTE, look.text);
-    y += HEAD_H;
+    y += head_h;
     let mut pc = child(ui, Rect::from_min_size(pos2(x0, y), vec2(CHECK_W, ROW_H)).shrink2(vec2(10.0, 8.0)), Layout::top_down(Align::Min));
     label(&mut pc, "Picture", house::NOTE, look.text);
     label(&mut pc, "compared with its version\u{2019}s best copy", house::NOTE, look.dim);
@@ -761,7 +805,7 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
         y += ROW_H;
     }
     // The pinned best copy.
-    draw_column(ui, g, m, pinned, bands[pinned].as_deref().unwrap_or(""), x0 + CHECK_W, rect.top(), col_w, low, thumbs[pinned]);
+    draw_column(ui, g, m, pinned, bands[pinned].as_deref().unwrap_or(""), x0 + CHECK_W, rect.top(), (col_w, head_h), low, thumbs[pinned]);
     if others.is_empty() {
         return;
     }
@@ -776,14 +820,25 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
     let shown = area.show(&mut sc, |ui| {
         let (inner, _) = ui.allocate_exact_size(vec2(col_w * others.len() as f32, h), Sense::hover());
         for (k, &ci) in others.iter().enumerate() {
-            draw_column(ui, g, m, ci, bands[ci].as_deref().unwrap_or(""), inner.left() + k as f32 * col_w, inner.top(), col_w, low, thumbs[ci]);
+            draw_column(
+                ui,
+                g,
+                m,
+                ci,
+                bands[ci].as_deref().unwrap_or(""),
+                inner.left() + k as f32 * col_w,
+                inner.top(),
+                (col_w, head_h),
+                low,
+                thumbs[ci],
+            );
         }
         inner.left()
     });
     let off = (right.left() - shown.inner).max(0.0);
     let seen = ((off + right.width()) / col_w + 0.01).floor() as usize;
     let more = others.len().saturating_sub(seen);
-    if more > 0 || others.len() >= FIT {
+    if more > 0 || others.len() >= room {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if more > 0 {
