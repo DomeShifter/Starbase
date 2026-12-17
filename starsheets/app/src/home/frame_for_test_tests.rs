@@ -44,7 +44,8 @@ fn lists(fake: &Fake) -> usize {
 fn frame_runs_logic_so_the_list_is_asked_again_after_its_interval() {
     let fake = Rc::new(Fake::default());
     let home = Home::with_store(Backend(fake.clone()));
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(|ui, home: &mut Home| home.frame_for_test(ui), home);
+    let mut h =
+        egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(|ui, home: &mut Home| home.frame_for_test(ui), home);
     for _ in 0..6 {
         h.step();
     }
