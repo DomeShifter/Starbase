@@ -104,7 +104,10 @@ pub fn note(c: &Connection, k: &str, v: serde_json::Value, by: &str) -> rusqlite
     let replaced: std::collections::HashSet<&str> = all.iter().flat_map(|l| l.prev.iter().map(String::as_str)).collect();
     let mut prev: Vec<String> = all.iter().filter(|l| !replaced.contains(l.id.as_str())).map(|l| l.id.clone()).collect();
     prev.sort();
-    let l = Line { id: new_id(), k: k.into(), prev, at: now(), by: by.into(), v };
+    // Never behind the newest line of `k` (one from a clock ahead, or taken in from the file): a
+    // choice made now is the newest by time too, not only by `prev` (data review #1134).
+    let after = all.iter().map(|l| l.at.saturating_add(1)).max().unwrap_or(0);
+    let l = Line { id: new_id(), k: k.into(), prev, at: now().max(after), by: by.into(), v };
     insert(c, &l, false)?;
     Ok(l)
 }

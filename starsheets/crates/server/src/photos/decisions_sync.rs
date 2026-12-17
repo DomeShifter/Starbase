@@ -10,6 +10,10 @@
 //!   appended by id and marked sent. Choices still waiting (their face isn't there) are tried each
 //!   round. A missing file with a readable settings folder runs the gated move again (never a
 //!   bare create).
+//! - **Leftover settle** (S6b-1): after a whole-file read whose lines are all taken in and
+//!   applied (each start, or the file changed), every choice the tables hold without its line gets
+//!   one: an older build's changes (an un-name as a removal), or a choice left without a line
+//!   before (its face away then). Never before the file's choices are in, never every minute.
 //! - Taking in and applying run in batches of [`BATCH`] under the index lock, let go between them.
 //! - Any NAS or index error = outage: nothing written, tried again next minute, one log line.
 //!
@@ -25,7 +29,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use super::decisions::{Decisions, Line, Opened, Read, parse};
 use super::decisions_apply::{BATCH, apply_batch, take_in};
-use super::decisions_move::{FILE, Moved};
+use super::decisions_move::{FILE, Moved, settle_all};
 
 /// One writer of the decisions file at a time (lock order: this, then the index lock).
 static FILE_LOCK: Mutex<()> = Mutex::new(());
@@ -152,6 +156,26 @@ fn mark_sent(c: &Connection, lines: &[Line]) -> rusqlite::Result<()> {
         tx.execute("UPDATE decision_line SET in_file = 1 WHERE id = ?1", [&l.id])?;
     }
     tx.commit()
+}
+
+/// The leftover settle: [`settle_all`] in one transaction (choices the tables hold whose line is
+/// missing or says something else get one; a choice still waiting is never noted over). The number
+/// of lines written; logs them, and how many choices still have no line (tried at the next start).
+fn settle_left(c: &Connection) -> rusqlite::Result<usize> {
+    let top = "SELECT COALESCE(MAX(rowid), 0) FROM decision_line";
+    let before: i64 = c.query_row(top, [], |r| r.get(0))?;
+    let tx = c.unchecked_transaction()?;
+    let skipped = settle_all(&tx)?;
+    tx.commit()?;
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM decision_line WHERE rowid > ?1", [before], |r| r.get(0))?;
+    let n = usize::try_from(n).unwrap_or(0);
+    if n > 0 {
+        eprintln!("Photos: {n} choices in the index got their line now (made by an older build, or left without one before)");
+    }
+    if !skipped.is_empty() {
+        eprintln!("Photos: {} choices still have no line, tried again at the next start (first: {})", skipped.len(), skipped[0]);
+    }
+    Ok(n)
 }
 
 impl super::Photos {
@@ -304,6 +328,21 @@ impl super::Photos {
                 return Synced::Outage(e);
             }
         };
+        // S6b-1, the leftover settle: only once the file was read in full and its choices are in
+        // the tables (so the tables' older values are never noted over them), give every choice
+        // the tables hold without its line one now: an older build's changes, or a choice left
+        // without one before (its face away). Failed: the whole file is read again next round.
+        let settled = if all {
+            match self.with_db(|ix| settle_left(ix.conn())) {
+                Ok(n) => n,
+                Err(e) => {
+                    st.file = None;
+                    return Synced::Outage(format!("can't give the index's choices their lines: {e}"));
+                }
+            }
+        } else {
+            0
+        };
         let lines = match self.with_db(|ix| unsent(ix.conn(), all)) {
             Ok(l) => l,
             Err(e) => return Synced::Outage(format!("can't read the index's lines: {e}")),
@@ -325,6 +364,6 @@ impl super::Photos {
         if let Err(e) = self.with_db(|ix| mark_sent(ix.conn(), &lines)) {
             return Synced::Outage(format!("can't note the lines as sent: {e}"));
         }
-        Synced::Sent { sent, foreign: taken, settled: 0 }
+        Synced::Sent { sent, foreign: taken, settled }
     }
 }
