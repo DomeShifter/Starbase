@@ -222,6 +222,10 @@ async fn the_off_lock_walk_is_not_counted_as_lock_hold() {
     fs::write(dir.join("Work/a.xlsx"), b"a").unwrap();
     let store = Arc::new(Store { root: dir.clone(), keep: 3, spaces: false });
     store.synced_folders().unwrap();
+    // Ids already in line, so the apply hold only reads: with a new id to save it fsyncs the
+    // index under the lock, and a parallel test's disk writes once made that fsync alone take
+    // 2.7 s (card 344 chain3), which this test then reported as "the walk counted as hold".
+    store.synced_index().unwrap();
     let lock: &'static TimedMutex = Box::leak(Box::new(TimedMutex::new()));
     // The bars are HALF the walk, not a few ms: a loaded box makes the two short holds slow, but
     // a walk wrongly counted would show the whole 2000 ms.
