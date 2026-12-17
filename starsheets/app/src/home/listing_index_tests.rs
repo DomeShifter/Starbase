@@ -38,7 +38,7 @@ fn harness(home: Home) -> egui_kittest::Harness<'static, Home> {
     let h = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1400.0, 900.0))
         .with_accessibility_check(false)
-        .build_ui_state(|ui, home: &mut Home| home.ui(ui), home);
+        .build_ui_state(|ui, home: &mut Home| home.frame_for_test(ui), home);
     crate::fonts::install();
     h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
     crate::theme::install(&h.ctx);

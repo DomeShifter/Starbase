@@ -87,7 +87,7 @@ fn rec_home() -> (Rc<Rec>, egui_kittest::Harness<'static, Home>) {
         |ui, home: &mut Home| {
             // The app shell draws the message bar each frame (before the home's notice code reads its clicks).
             message_bar::show_editor(ui.ctx());
-            home.ui(ui);
+            home.frame_for_test(ui);
         },
         home,
     );

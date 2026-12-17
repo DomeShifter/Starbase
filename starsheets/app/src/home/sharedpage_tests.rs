@@ -29,7 +29,7 @@ fn screen(home: Home) -> Harness<'static, Home> {
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
         |ui, h: &mut Home| {
             ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-            h.ui(ui)
+            h.frame_for_test(ui)
         },
         home,
     );

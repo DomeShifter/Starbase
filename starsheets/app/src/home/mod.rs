@@ -87,6 +87,10 @@ mod cut_menu_tests;
 #[cfg(test)]
 mod driver;
 #[cfg(test)]
+mod frame_for_test;
+#[cfg(test)]
+mod frame_for_test_tests;
+#[cfg(test)]
 mod folderwatch_tests;
 #[cfg(test)]
 mod new_folder_tests;
@@ -3282,7 +3286,7 @@ mod search_speed_tests {
     fn frames(q: &str) -> [std::time::Duration; 3] {
         let mut home = big();
         home.view = Some(View::Mine("ada".into()));
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, home: &mut Home| home.ui(ui), home);
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, home: &mut Home| home.frame_for_test(ui), home);
         crate::fonts::install();
         h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
         crate::theme::install(&h.ctx);
@@ -3353,7 +3357,7 @@ mod kanban_home_tests {
         assert_eq!(names, ["New.kanban", "Old.kanban"], "boards only, newest first");
         assert_eq!(home.title()[0].0, "Kanban boards");
         assert_eq!(items::kind_icon("New.kanban"), "starkanban");
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, home: &mut Home| home.ui(ui), home);
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, home: &mut Home| home.frame_for_test(ui), home);
         crate::fonts::install();
         h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
         crate::theme::install(&h.ctx);
@@ -3576,8 +3580,7 @@ mod start_in_the_asked_app_tests {
         let home = Home::with_store(Backend(Rc::new(Fake(app))));
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_ui_state(
             |ui, home: &mut Home| {
-                home.logic(ui.ctx());
-                home.ui(ui);
+                home.frame_for_test(ui);
             },
             home,
         );
