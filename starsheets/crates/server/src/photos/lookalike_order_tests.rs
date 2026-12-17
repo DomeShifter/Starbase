@@ -53,26 +53,26 @@ async fn scene_of(what: &str, files: &[(&str, Vec<u8>)], list: &[(&str, &str, &s
 
 /// Data review of #1185 (17 Dec): the copies that lost follow the order the checks are asked in,
 /// and that order picks each version's best copy, so it decides what is binned by default.
-/// a.jpg (1,300 bytes, a place) is the best. b.jpg (1,200 bytes) lost at file size, asked 5th;
-/// c.jpg (1,300 bytes, no place) lost at the place, asked 7th. b and c are re-saves of each
+/// a.jpg (2,000 bytes, a place) is the best. b.jpg (1,800 bytes) lost at file size, asked 5th;
+/// c.jpg (2,000 bytes, no place) lost at the place, asked 7th. b and c are re-saves of each
 /// other and each is a colour change of a.jpg, so they are one version of their own: its best
 /// is c.jpg, the bigger file, and b.jpg is the one to bin. Sorted by check id (9 before 6) the
 /// smaller b.jpg was kept and c.jpg binned.
 #[tokio::test]
 async fn of_two_copies_that_lost_the_bigger_file_is_kept_not_the_one_whose_check_has_the_higher_id() {
     const C: &str = "ada/T/c.jpg";
-    let [a, b] = twins_of(1300, 1200);
+    let [a, b] = twins_of(2000, 1800);
     let mut c = halves(80, 60);
     for x in 4..20 {
         for y in 4..20 {
             c.put_pixel(x, y, image::Rgb([230, 230, 0]));
         }
     }
-    let files = [(A, a), (B, b), (C, padded(jpeg(&c), 1300))];
+    let files = [(A, a), (B, b), (C, padded(jpeg(&c), 2000))];
     let (app, _) = scene_of("lk-order-losers", &files, &[(A, B, "colours"), (A, C, "colours"), (B, C, "saved")]).await;
     let (g, p) = listed(&app, "a.jpg").await;
     let sizes: Vec<Value> = ["a.jpg", "b.jpg", "c.jpg"].iter().map(|n| p[*n]["size"].clone()).collect();
-    assert_eq!((best_of(&p).as_str(), g["files_n"].clone(), sizes), ("a.jpg", json!(3), vec![json!(1300), json!(1200), json!(1300)]), "setup: {g}");
+    assert_eq!((best_of(&p).as_str(), g["files_n"].clone(), sizes), ("a.jpg", json!(3), vec![json!(2000), json!(1800), json!(2000)]), "setup: {g}");
     let v3 = |n: &str, field: &str| p[n]["v3"][field].clone();
     assert_eq!((v3("a.jpg", "version_best"), v3("a.jpg", "default")), (p["a.jpg"]["id"].clone(), json!("keep")), "{g}");
     // b and c are one version; its best is c.jpg, the bigger file.
