@@ -153,7 +153,11 @@ fn apply_key(c: &Connection, k: &str) -> rusqlite::Result<bool> {
             let Some((u, s)) = rest.split_once(':').filter(|(u, s)| !u.is_empty() && hex16(s)) else { return Ok(true) };
             match dx::value(c, k)? {
                 Value::String(fk) => {
-                    let Some(f) = dx::match_fk(c, &fk)? else { return Ok(false) };
+                    let Some(f) = dx::match_fk(c, &fk)? else {
+                        dx::park(c, k, &fk)?; // s6c-park: waits for its face, holds the notice up no longer
+                        return Ok(false);
+                    };
+                    c.execute("DELETE FROM decision_wait WHERE k = ?1", [k])?;
                     let p = person(c, s)?;
                     c.execute("INSERT OR REPLACE INTO settings(k, v) VALUES(?1, ?2)", params![format!("cover:{p}:{u}"), f.to_string()])?;
                 }
