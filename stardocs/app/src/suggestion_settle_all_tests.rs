@@ -120,3 +120,16 @@ fn the_tools_menu_items_still_settle_everything() {
     steps(&mut h, 4);
     assert_eq!(suggestions(&mut h), 0);
 }
+
+/// A comment with no suggestion beside it: the panel is not empty, yet there is nothing to settle.
+#[test]
+fn a_comment_alone_gets_no_buttons() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "Plain text");
+    run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 5}}));
+    run(&mut h, "review.newComment", json!({"text": "Look here"}));
+    open_panel(&mut h);
+    h.get_by_label("Look here");
+    assert!(h.query_by_label(EMPTY).is_none(), "control: the panel lists the comment");
+    assert_eq!(has_buttons(&h), (false, false));
+}
