@@ -97,9 +97,9 @@ use native_stubs::share;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod paste_table_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
 mod paste_html_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod paste_table_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
 // Card 359: deleting all of a comment's text deletes the comment (and its replies).
