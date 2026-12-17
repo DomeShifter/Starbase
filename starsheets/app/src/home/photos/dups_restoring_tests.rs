@@ -61,7 +61,7 @@ fn kittest_exact_copies_show_the_notice_while_restoring_and_not_after() {
     h.state_mut().dups.take(ALL, &r);
     h.run_steps(3);
     assert!(h.query_by_label(NOTICE).is_none(), "next reply without the flag: gone");
-    assert!(h.query_by_label_contains("IMG_1.jpg").is_some(), "control: the groups still show");
+    assert!(h.query_all_by_label_contains("IMG_1.jpg").next().is_some(), "control: the groups still show");
 }
 
 #[test]
