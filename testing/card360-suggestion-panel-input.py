@@ -99,7 +99,8 @@ def run(base, testn):
                 tools_review()
                 r = rows()
                 print(f"  [{tag}] commenter rows: {r}", flush=True)
-                res["commenter-row-read-only"] = len(r) == 1 and r[0].get("line") == LINE and r[0].get("buttons") is False
+                # the smoke step above typed " zzz " in Suggesting mode, so the commenter also sees that Add row: every row read-only
+                res["commenter-row-read-only"] = any(x.get("line") == LINE for x in r) and all(x.get("buttons") is False for x in r)
                 s.shot(f"{tag}-commenter")
         except Exception as e:
             res["error"] = False
