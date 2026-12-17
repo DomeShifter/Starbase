@@ -44,6 +44,9 @@ fn s1a_html_copy_pastes_as_a_table_with_bold_and_a_link() {
     assert_eq!((rows, cols), (2, 2));
     assert!(bold, "the bold header stays bold");
     assert_eq!(link.as_deref(), Some("https://example.com/x"));
+    // The test hook's `tables` (read by the browser kit) says the same.
+    let hook = crate::pasting::tables_state(&h.state().app.session.doc);
+    assert_eq!(hook, json!([{ "rows": 2, "cols": 2, "bold": true, "links": ["https://example.com/x"] }]));
 }
 
 #[test]

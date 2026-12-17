@@ -145,7 +145,11 @@ impl TestHook {
                 Request::Run(id, params) => {
                     starbase_design::settings_sync::test_run(&id, &params).unwrap_or_else(|| run(app, shell, link, &id, params))
                 }
-                Request::State => Ok(with_settings(snapshot(app, shell, link, &self.ctx))),
+                Request::State => {
+                    let mut v = with_settings(snapshot(app, shell, link, &self.ctx));
+                    v["tables"] = crate::pasting::tables_state(&app.session.doc);
+                    Ok(v)
+                }
                 Request::Type(text) => app.run("text.insert", json!({ "text": text })),
                 Request::Key(name) => match key_command(&name) {
                     Some(id) => app.run(id, json!({})),

@@ -146,6 +146,20 @@ pub(crate) fn paste_late(app: &mut WordApp, ctx: &egui::Context, late: Option<St
     }
 }
 
+/// The body's tables for the test hook (`tables`): rows, columns, whether a run is bold and the
+/// link targets. Built here so the kittests and the browser kit read the same answer.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+pub(crate) fn tables_state(doc: &wordcraft_doc::Document) -> Value {
+    let Some(body) = doc.story(wordcraft_doc::StoryRef::Body) else { return json!([]) };
+    let tables = body.iter().filter_map(|b| b.as_table()).map(|t| {
+        let paras: Vec<_> = t.rows.iter().flat_map(|r| r.cells.iter()).flat_map(|c| c.blocks.iter()).filter_map(|b| b.as_para()).collect();
+        let runs = || paras.iter().flat_map(|p| p.runs.iter());
+        let links: Vec<String> = runs().filter_map(|r| r.props.link.clone()).collect();
+        json!({ "rows": t.rows.len(), "cols": t.grid.len(), "bold": runs().any(|r| r.props.bold == Some(true)), "links": links })
+    });
+    Value::Array(tables.collect())
+}
+
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 /// End of the frame: a formatted copy nobody took is dropped.
 pub fn end_frame() {
