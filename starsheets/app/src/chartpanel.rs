@@ -687,7 +687,7 @@ fn section(ui: &mut Ui, title: &str, open: &mut bool) -> bool {
 fn delete_button() -> egui::Button<'static> {
     match crate::icons::icon("delete") {
         Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(18.0, 18.0))).frame(false),
-        None => egui::Button::new("✕").frame(false),
+        None => egui::Button::new("×").frame(false),
     }
 }
 
