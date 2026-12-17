@@ -377,7 +377,9 @@ fn kittest_the_word_best_is_never_in_a_cell() {
     let h = open_all(scene_s1(&NEW_ORDER));
     assert_eq!(h.query_all_by_label("best").count(), 0, "\"best\" only ever means the best copy");
     assert!(h.query_all_by_label("wins").count() > 0, "the tick's word is \"wins\"");
-    assert!(h.query_by_label_contains("\u{201c}wins\u{201d} mark the copy that wins that check inside its version; equal values get no mark").is_some());
+    assert!(
+        h.query_by_label_contains("\u{201c}wins\u{201d} mark the copy that wins that check inside its version; equal values get no mark").is_some()
+    );
 }
 
 #[test]
