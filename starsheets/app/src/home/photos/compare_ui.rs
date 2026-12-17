@@ -156,7 +156,14 @@ pub(in crate::home) fn cell_words(check: u8, c: &Cell, files: u64) -> (String, S
                 let each = if files > 1 { " each" } else { "" };
                 format!("{}{each}", human(v["bytes"].as_u64().unwrap_or(0)))
             }
-            _ => v.as_str().map(|t| format!("saved {}", iso_day(t))).unwrap_or_default(),
+            // Card 368 S1: two copies saved on the same day show the time, so the tick is plain.
+            _ => v
+                .as_str()
+                .map(|t| match t.get(11..19).filter(|_| c.time) {
+                    Some(clock) => format!("saved {}, {clock}", iso_day(t)),
+                    None => format!("saved {}", iso_day(t)),
+                })
+                .unwrap_or_default(),
         },
     };
     let sub = match check {
@@ -174,8 +181,13 @@ pub(in crate::home) fn cell_words(check: u8, c: &Cell, files: u64) -> (String, S
             Some(n) => format!("{n} folders"),
             None => String::new(),
         },
-        9 => match v["gap_pct_x10"].as_u64() {
-            Some(g) if g > 0 && c.mark != Mark::Best => format!("{}.{}% smaller", g / 10, g % 10),
+        // Bigger or smaller by the real bytes (card 368 S1); a direction the app does not know
+        // is not said. Under 2% the check does not count, so it says so (and has no tick).
+        9 => match (v["gap_pct_x10"].as_u64(), c.bigger) {
+            (Some(g), Some(big)) if g > 0 => {
+                let line = format!("{}.{}% {}", g / 10, g % 10, if big { "bigger" } else { "smaller" });
+                if g < 20 { format!("{line}\nunder 2%: does not count") } else { line }
+            }
             _ => String::new(),
         },
         _ => String::new(),
@@ -200,12 +212,19 @@ pub(in crate::home) fn head_words(g: &LGroup, c: &Column, top: i64) -> (String, 
         "Smaller copy".into()
     } else if c.moment {
         "A moment apart".into()
+    } else if p.v3.as_ref().is_some_and(|v| v.server_best && !v.best_now) {
+        // Card 368 S1: only a copy that WAS its version's best ("Make this the best copy" chose another).
+        "Was the best copy".into()
+    } else if let Some(n) = c.lost_at {
+        // The tile's own reason words, so the tile and Compare name a copy the same way.
+        lost_words(lost_key(n)).into()
     } else {
         "Saved again".into()
     };
     let files = if c.binned { ids(p).len() as u64 } else { p.files_total.max(1) };
     let mut line = format!("{} \u{b7} {}", files_word(files), if c.binned { "Bin" } else { "Keep" });
-    if let Some(n) = c.lost_at {
+    // The row's number (its place in the server's order), so it matches the numbered rows.
+    if let Some(n) = c.lost_pos {
         line.push_str(&format!(" \u{b7} lost at check {n}"));
     }
     (title, line, hard.then(|| hard_note(p)).flatten())
@@ -229,6 +248,22 @@ fn picture_words(g: &LGroup, c: &Column, label: &str) -> (String, String) {
         (Some(2), _) => ("Smaller copy".into(), "edited".into()),
         (_, "saved_again") => ("Same picture".into(), "only the details saved in the file differ".into()),
         _ => ("Same picture".into(), "as this version's best".into()),
+    }
+}
+
+/// Card 368 S1: what Keep does with one file, with the ticks as they are: "stays", "to the Bin",
+/// "stays (Ben's)" for another person's file, "stays (can't be binned)" for any other file the
+/// tick leaves. Today a kept copy keeps every one of its files.
+pub(in crate::home) fn fate_words(g: &LGroup, f: &FileRow) -> String {
+    if !f.keep {
+        return "to the Bin".into();
+    }
+    if f.why.is_none() {
+        return "stays".into();
+    }
+    match g.pics.get(f.column).and_then(|p| p.files.iter().find(|x| x.id == f.id)).and_then(|x| x.owner.as_deref()) {
+        Some(o) => format!("stays ({o}'s)"),
+        None => "stays (can't be binned)".into(),
     }
 }
 
@@ -421,11 +456,13 @@ fn draw_column(
         }
         if cell.mark == Mark::Best && cell.rec == Rec::Recorded {
             let mut t = child(ui, r.shrink2(vec2(8.0, 5.0)), Layout::right_to_left(Align::Min));
-            // A tick icon (the app's fonts have no check mark glyph) and the word "best".
-            label(&mut t, "best", house::NOTE, house::GREEN);
+            // A tick icon (the app's fonts have no check mark glyph) and the word "wins" (card
+            // 368 S1: "best" is never written in a cell; it means the best COPY).
+            let w = label(&mut t, "wins", house::NOTE, house::GREEN);
             if let Some(img) = crate::icons::icon_in("check", house::GREEN) {
                 t.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
             }
+            house::target(ui.ctx(), &format!("look:cmp:wins:{}:{ci}", row.check), w.rect);
         }
         let (main, sub) = cell_words(row.check, cell, files);
         let mut v = child(ui, Rect::from_min_max(r.min + vec2(10.0, 8.0), r.max - vec2(58.0, 4.0)), Layout::top_down(Align::Min));
@@ -436,9 +473,6 @@ fn draw_column(
             label(&mut v, &main, house::NOTE, look.text)
         };
         house::target(ui.ctx(), &format!("look:cmp:cell:{}:{ci}", row.check), main_l.rect);
-        if cell.better && c.binned {
-            label(&mut v, "moves to the kept copy", house::NOTE, house::GREEN);
-        }
         if cell.mark == Mark::LostHere {
             label(&mut v, "lost here", house::NOTE, amber());
         } else if !sub.is_empty() {
@@ -623,9 +657,9 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, thumbs: 
     ui.horizontal(|ui| {
         let sw = starbase_design::ui::section_head::toggle_switch_width(ui, "Show all 10 checks");
         let intro = if view.show_all {
-            "Each version keeps its own best copy. A tick and \u{201c}best\u{201d} mark the best value inside that version; the outlined cell is where a Bin column lost to its version\u{2019}s best copy. Showing all 10 checks."
+            "Each version keeps its own best copy. A tick and \u{201c}wins\u{201d} mark the copy that wins that check inside its version; equal values get no mark. The outlined cell is where a Bin copy lost. Showing all 10 checks."
         } else {
-            "Each version keeps its own best copy. A tick and \u{201c}best\u{201d} mark the best value inside that version; the outlined cell is where a Bin column lost to its version\u{2019}s best copy. Showing only the checks where the copies differ."
+            "Each version keeps its own best copy. A tick and \u{201c}wins\u{201d} mark the copy that wins that check inside its version; equal values get no mark. The outlined cell is where a Bin copy lost. Showing only the checks where the copies differ."
         };
         ui.allocate_ui(vec2(ui.available_width() - sw - house::L, 0.0), |ui| label(ui, intro, house::NOTE, look.dim));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -721,7 +755,7 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
     for row in &m.rows {
         let (name, rule) = check_words(row.check);
         let mut c = child(ui, Rect::from_min_size(pos2(x0, y), vec2(CHECK_W, ROW_H)).shrink2(vec2(10.0, 8.0)), Layout::top_down(Align::Min));
-        let r = label(&mut c, &format!("{} {name}", row.check), house::NOTE, look.text);
+        let r = label(&mut c, &format!("{}) {name}", row.pos), house::NOTE, look.text);
         house::target(&ctx, &format!("look:cmp:row:{}", row.check), r.rect);
         label(&mut c, rule, house::NOTE, look.dim);
         y += ROW_H;
@@ -802,7 +836,13 @@ fn files_section(ui: &mut Ui, g: &LGroup, m: &Model, view: &mut View) {
                             RichText::new(format!("{} \u{b7} {}", files_word(mine.len() as u64), human(bytes))).size(house::NOTE).color(look.dim),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let (w, col) = if c.binned { ("Bin", look.text) } else { ("Keep", house::GREEN) };
+                            // How many of its files stay or go, as the rows under it say.
+                            let stay = mine.iter().filter(|f| f.keep).count() as u64;
+                            let (w, col) = if c.binned {
+                                (format!("Bin \u{b7} {}", files_word(mine.len() as u64 - stay)), look.text)
+                            } else {
+                                (format!("Keep \u{b7} {}", files_word(stay)), house::GREEN)
+                            };
                             ui.label(RichText::new(w).size(house::NOTE).strong().color(col));
                         });
                     });
@@ -832,11 +872,13 @@ fn files_section(ui: &mut Ui, g: &LGroup, m: &Model, view: &mut View) {
                             );
                         });
                         ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                            let (word, col) = if f.keep { ("Keep", house::GREEN) } else { ("Bin", look.text) };
+                            let word = fate_words(g, f);
+                            let col = match (f.keep, f.why.is_some()) {
+                                (false, _) => look.text,
+                                (true, true) => amber(),
+                                (true, false) => house::GREEN,
+                            };
                             ui.label(RichText::new(word).size(house::NOTE).color(col));
-                            if let Some(why) = &f.why {
-                                label(ui, why, house::NOTE, look.dim);
-                            }
                         });
                     });
                     house::target(&ctx, &format!("look:cmp:file:{}:{k}", c.index), r.response.rect);
