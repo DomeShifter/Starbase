@@ -25,6 +25,8 @@ mod dispatch;
 mod dupcard;
 mod dups;
 mod empty;
+#[cfg(test)]
+mod fetch_tests;
 mod hashtile;
 #[cfg(test)]
 mod hashtile_tests;
@@ -397,8 +399,11 @@ pub(super) enum Got {
     Unmerged,
     /// Pictures went into an album (pick.rs): the album, how many were new, how many were asked.
     Added(albums::Card, u64, u64, Vec<String>),
-    /// The "Add photos" picker's list (pick.rs).
-    Picker(Json),
+    /// The "Add photos" picker's months, newest first (pick.rs), then one month's pictures at a time.
+    PickerMonths(Json),
+    PickerMonth(String, Json),
+    /// A picker request failed: its month (None = the months list) and the error.
+    PickerFailed(Option<String>, String),
     /// Locked (locked.rs): its state, a password accepted or refused, pictures moved in (true) or out.
     LockedState(Json),
     Unlocked,
@@ -1284,7 +1289,9 @@ impl PhotoMode {
                 Got::Merged(v, words, name) => self.merged(ctx, store, &v, words, name),
                 Got::Unmerged => self.unmerged(ctx, store),
                 Got::Added(c, n, asked, ids) => self.added(ctx, store, c, n, asked, ids),
-                Got::Picker(v) => self.take_picker(&v),
+                Got::PickerMonths(v) => self.take_picker_months(ctx, store, &v),
+                Got::PickerMonth(m, v) => self.take_picker_month(&m, &v),
+                Got::PickerFailed(m, e) => self.picker_failed(ctx, m.as_deref(), e),
                 Got::LockedState(v) => self.take_locked(ctx, &v),
                 Got::Unlocked => self.unlocked(ctx, store),
                 Got::Wrong(e) => {
