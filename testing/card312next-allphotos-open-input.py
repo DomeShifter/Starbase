@@ -220,7 +220,7 @@ def run(browser, runs, selftest):
             a, _, _ = one_load(s, base, None)
             b, _, _ = one_load(s, base, None, delay_ms=2000)
             if not a or not b:
-                print("INVALID: selftest load without marks")
+                print(f"INVALID: selftest load without marks (plain={a is not None} delayed={b is not None})")
                 sys.exit(3)
             d = b["scrubber_ms"] - a["scrubber_ms"]
             print(f"SELFTEST {browser}: scrubber_ms plain={a['scrubber_ms']} with 2 s delay={b['scrubber_ms']} (delta {d}); first_tile {a['first_tile_ms']} -> {b['first_tile_ms']}")
