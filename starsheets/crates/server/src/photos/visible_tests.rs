@@ -159,15 +159,22 @@ async fn world(what: &str) -> World {
     // (Read only: it is in no library, so it has no face thumbnail to wait for.)
     let all: Vec<String> = FOLDERS.iter().flat_map(|f| five(f)).collect();
     let t = Instant::now();
+    let ready = |p: &str| svc.row(p).is_some_and(|r| r.state == State::Ready);
     loop {
+        // Only the enable request's scan finds cara/Lost, and it can race the "Only these folders"
+        // switch that follows; test stores have no watcher (mod.rs `watcher_for`) and no walk to
+        // catch it later. Ask for its scan, as the watcher would, until it is read.
+        if !ready(LOST) {
+            let ticket = svc.request_scan(&LOST[..9], false, true);
+            svc.wait_scan(ticket, Duration::from_secs(10));
+        }
         super::testkit::settle_async(&svc).await;
         let thumbs: HashSet<String> = svc.with_db(faces::thumb_paths).unwrap_or_default().into_iter().map(|(_, p)| p).collect();
-        let ready = |p: &str| svc.row(p).is_some_and(|r| r.state == State::Ready);
         if all.iter().all(|p| ready(p) && thumbs.contains(p)) && ready(LOST) {
             break;
         }
         let late: Vec<&String> = all.iter().filter(|p| !ready(p) || !thumbs.contains(*p)).collect();
-        assert!(t.elapsed() < Duration::from_secs(90), "never read: {late:?}, cara/Lost ready: {}", ready(LOST));
+        assert!(t.elapsed() < Duration::from_secs(90), "never read: {late:?}, cara/Lost: {:?}", svc.row(LOST).map(|r| r.state));
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     // One face per content, nothing alike, never grouped: each is its own People entry.
