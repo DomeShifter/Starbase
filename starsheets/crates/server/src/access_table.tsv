@@ -50,6 +50,7 @@ GET	/api/folders/live	self	signin	n	own	websocket; test:access_sweep_websockets
 GET|POST	/api/public/{token}	public	none	n	own	link token; test:access_sweep_public_tokens
 GET	/api/public/{token}/{x}	public	none	n	own	test:access_sweep_public_tokens
 GET	/api/files	self	signin	n	run	own listing
+GET	/api/home-start	self	signin	n	run	card 312 S5b: the start fields of /api/files (space, admin, library roots), no tree
 POST	/api/files	folder	Edit	n	own	upload into ?folder=; test:access_sweep_uploads
 GET	/api/files/uploads	upload	starter	n	own	test:access_sweep_uploads
 POST	/api/files/uploads	folder	Edit	n	own	test:access_sweep_uploads

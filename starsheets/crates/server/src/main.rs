@@ -57,6 +57,8 @@ mod folderlive;
 mod grammar;
 mod guard;
 mod hidepath;
+#[cfg(test)]
+mod home_start_tests;
 mod imports;
 mod kanbanbin;
 mod linkpreview;
