@@ -3,7 +3,7 @@
 //! test wrote (lookalike_order_tests flaked 1 run in 20). The shared `pairs()` helper stores each
 //! file's marks BEFORE the pair exists and checks the worker has nothing left to read.
 
-use super::lookalike::{MARKS_TRIES, SAME, backfill_marks_batch, decide};
+use super::lookalike::{SAME, backfill_marks_batch, decide};
 use super::lookalike_v3_tests::{app_with, left_to_read, pairs, store_marks};
 use super::*;
 use std::sync::mpsc::channel;
@@ -59,7 +59,6 @@ fn old_setup_late_worker_overwrites_the_test_marks() {
         decide(&ix, &a, &b, SAME, "saved", 0, 0.9).unwrap();
         ix.conn().execute("INSERT INTO lookalike_shot(thumb, subsec, scan) VALUES(?1, NULL, 'abc')", [&a]).unwrap();
     }
-    let _ = MARKS_TRIES;
     let tried = batch_held_while(&db, || {
         let ix = db.lock().unwrap();
         assert_eq!(ix.conn().execute("UPDATE lookalike_shot SET people = '[\"Ann\"]' WHERE thumb = ?1", [&a]).unwrap(), 1);
