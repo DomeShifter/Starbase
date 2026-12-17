@@ -37,7 +37,7 @@ pub(super) fn twins_of(a_len: usize, b_len: usize) -> [Vec<u8>; 2] {
 
 /// A JPEG made exactly `len` bytes long by a comment block (after its first header block): the
 /// picture, its size in pixels and its save quality are untouched.
-fn padded(mut jpeg: Vec<u8>, len: usize) -> Vec<u8> {
+pub(super) fn padded(mut jpeg: Vec<u8>, len: usize) -> Vec<u8> {
     let add = len
         .checked_sub(jpeg.len())
         .filter(|n| (4..60_000).contains(n))

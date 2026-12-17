@@ -7,7 +7,7 @@
 //! Under the old order the place decided (a.jpg); now the bigger file does (b.jpg).
 
 use super::http::get;
-use super::lookalike_reviewed_tests::{PLACE, best_of, keep_all, listed, twins_of, undo};
+use super::lookalike_reviewed_tests::{PLACE, best_of, keep_all, listed, padded, twins_of, undo};
 use super::lookalike_v3_tests::{app_with_bytes, meta, only_pairs, pairs};
 use super::*;
 use crate::Shared;
@@ -25,8 +25,13 @@ const APP_FIXTURE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../
 /// the same second, so "oldest file" decides nothing and the answer is the same on every run.
 async fn scene(what: &str) -> (Shared, HashMap<String, String>) {
     let [a, b] = twins_of(1200, 1300);
+    scene_of(what, &[(A, a), (B, b)], &[(A, B, "saved")]).await
+}
+
+/// ada's library of `files` with exactly the pairs `list`; the first file records a place.
+async fn scene_of(what: &str, files: &[(&str, Vec<u8>)], list: &[(&str, &str, &str)]) -> (Shared, HashMap<String, String>) {
     let saved = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
-    let (app, th) = app_with_bytes(what, &["ada"], &[(A, a.clone()), (B, b.clone())], Some(saved)).await;
+    let (app, th) = app_with_bytes(what, &["ada"], files, Some(saved)).await;
     // The worker is done and no pair is left: it has no marks to read.
     only_pairs(&app, &th, &[]).await;
     // Both files' marks are stored BEFORE their pair exists, by the worker's own two calls
@@ -34,16 +39,48 @@ async fn scene(what: &str) -> (Shared, HashMap<String, String>) {
     // background, and it stores what it read whenever it gets there: after `set_notes` under
     // load, which put both back to "no camera notes" (1 run in 20, 17 Dec).
     let svc = service(&app.store).unwrap();
-    for (path, bytes) in [(A, &a), (B, &b)] {
+    for (path, bytes) in files {
         let m = crate::photos::copy_marks::copy_marks(bytes);
         let edited = crate::photos::copy_marks::edited_name(path);
-        svc.with_db(|ix| crate::photos::lookalike::marks_save(ix, &th[path], &m, edited, true)).unwrap();
+        svc.with_db(|ix| crate::photos::lookalike::marks_save(ix, &th[*path], &m, edited, true)).unwrap();
     }
-    pairs(&app, &th, &[(A, B, "saved")]);
+    pairs(&app, &th, list);
     let unread = svc.with_db(|ix| crate::photos::lookalike::marks_stale(ix, 10)).unwrap();
     assert!(unread.is_empty(), "the worker would read marks behind the test: {unread:?}");
-    meta(&app, A, None, PLACE, None);
+    meta(&app, files[0].0, None, PLACE, None);
     (app, th)
+}
+
+/// Data review of #1185 (17 Dec): the copies that lost follow the order the checks are asked in,
+/// and that order picks each version's best copy, so it decides what is binned by default.
+/// a.jpg (1,300 bytes, a place) is the best. b.jpg (1,200 bytes) lost at file size, asked 5th;
+/// c.jpg (1,300 bytes, no place) lost at the place, asked 7th. b and c are re-saves of each
+/// other and each is a colour change of a.jpg, so they are one version of their own: its best
+/// is c.jpg, the bigger file, and b.jpg is the one to bin. Sorted by check id (9 before 6) the
+/// smaller b.jpg was kept and c.jpg binned.
+#[tokio::test]
+async fn of_two_copies_that_lost_the_bigger_file_is_kept_not_the_one_whose_check_has_the_higher_id() {
+    const C: &str = "ada/T/c.jpg";
+    let [a, b] = twins_of(1300, 1200);
+    let mut c = halves(80, 60);
+    for x in 4..20 {
+        for y in 4..20 {
+            c.put_pixel(x, y, image::Rgb([230, 230, 0]));
+        }
+    }
+    let files = [(A, a), (B, b), (C, padded(jpeg(&c), 1300))];
+    let (app, _) = scene_of("lk-order-losers", &files, &[(A, B, "colours"), (A, C, "colours"), (B, C, "saved")]).await;
+    let (g, p) = listed(&app, "a.jpg").await;
+    let sizes: Vec<Value> = ["a.jpg", "b.jpg", "c.jpg"].iter().map(|n| p[*n]["size"].clone()).collect();
+    assert_eq!((best_of(&p).as_str(), g["files_n"].clone(), sizes), ("a.jpg", json!(3), vec![json!(1300), json!(1200), json!(1300)]), "setup: {g}");
+    let v3 = |n: &str, field: &str| p[n]["v3"][field].clone();
+    assert_eq!((v3("a.jpg", "version_best"), v3("a.jpg", "default")), (p["a.jpg"]["id"].clone(), json!("keep")), "{g}");
+    // b and c are one version; its best is c.jpg, the bigger file.
+    assert_eq!((v3("b.jpg", "version"), v3("b.jpg", "version_best")), (v3("c.jpg", "version"), p["c.jpg"]["id"].clone()), "{g}");
+    assert_eq!(v3("c.jpg", "version_best"), p["c.jpg"]["id"], "{g}");
+    assert_eq!((v3("c.jpg", "default"), v3("b.jpg", "default")), (json!("keep"), json!("bin")), "{g}");
+    // Why a.jpg is the best: the checks it won, in the order they are asked (file size, place).
+    assert_eq!(p["a.jpg"]["version"]["why"]["checks"], json!([9, 6]), "{g}");
 }
 
 fn ids(cells: &Value) -> Vec<u64> {

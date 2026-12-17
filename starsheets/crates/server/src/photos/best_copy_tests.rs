@@ -402,6 +402,20 @@ fn the_lists_are_in_the_new_order_and_every_check_keeps_its_id() {
     assert_eq!((Check::Size.id(), Check::Size.lost_key(), Check::Original.id()), (9, "lost.smaller_file", 4));
 }
 
+/// Data review of #1185: the copies that lost come closest first, and "closest" is the check
+/// asked LAST (file size is asked 5th, the place 7th), not the highest check id. The route turns
+/// this order into each version's best copy. The checks the best copy won are listed the same way.
+#[test]
+fn losers_and_won_checks_follow_the_order_the_checks_are_asked_in() {
+    let (mut a, mut b, c) = (v("a"), v("b"), v("c"));
+    a.place = Fact::Rec((51.5, -0.1));
+    b.size = 4_600 * KB;
+    let r = rank(&[a, b, c], None);
+    assert_eq!((r.best, decided(&r, 1), decided(&r, 2)), (0, Some(Check::Size), Some(Check::Place)), "setup");
+    assert_eq!(r.order, [0, 2, 1], "c lost at a later question than b, so it comes first");
+    assert_eq!(r.won, [Check::Size, Check::Place]);
+}
+
 /// Card 368 S3a (M4): the order needs no new comparing of the library, so the look-alike
 /// check version is not raised (raising it re-compares every pair of every library).
 #[test]
