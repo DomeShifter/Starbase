@@ -236,6 +236,11 @@ fn problems(files: &[(String, String)], has_glyph: &mut dyn FnMut(char) -> bool)
 /// Whether any font in the app's Proportional chain has a glyph for a character, read straight from the font
 /// files (no layout, no drawing: fast, and it cannot overflow the glyph atlas).
 fn real_font_check() -> impl FnMut(char) -> bool {
+    font_check_with(&[])
+}
+
+/// [`real_font_check`] plus extra bundled font files (paths from the repo root), for an app that ships its own faces.
+fn font_check_with(extra: &[&str]) -> impl FnMut(char) -> bool {
     use ab_glyph::Font;
     // the app's real fonts, as web.rs/native.rs install them before the first frame
     crate::fonts::install();
@@ -254,6 +259,12 @@ fn real_font_check() -> impl FnMut(char) -> bool {
         faces.push(bytes.to_vec());
     }
     assert!(faces.len() >= 2, "only {} fonts in the Proportional chain: the check is blind", faces.len());
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for f in extra {
+        let bytes = std::fs::read(repo.join(f)).unwrap_or_else(|e| panic!("cannot read bundled font {f}: {e}"));
+        ab_glyph::FontRef::try_from_slice(&bytes).unwrap_or_else(|e| panic!("font {f} cannot be read: {e}"));
+        faces.push(bytes);
+    }
     move |c| {
         faces.iter().any(|b| {
             // (index 0: every registered file is a plain .ttf/.otf; a collection would still answer for its first face)
@@ -292,4 +303,63 @@ fn house_words_only_drawable_characters() {
     assert!(has('a') && !has('\u{10FFFF}'), "the font check is blind: it must draw 'a' and not U+10FFFF");
     let found = problems(&files, &mut has);
     assert!(found.is_empty(), "house words: {} problem(s): {}", found.len(), found.join(" ## "));
+}
+
+/// The Docs and Slides sources (their user strings and the emoji picker's list), read like the app's own.
+fn docs_slides_files() -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut out = Vec::new();
+    for app in ["stardocs", "slides"] {
+        let mut paths = Vec::new();
+        walk_rs(&root.join(app).join("app/src"), &mut paths);
+        paths.sort();
+        for p in paths {
+            let rel = p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+            out.push((rel, std::fs::read_to_string(&p).unwrap()));
+        }
+    }
+    out
+}
+
+fn walk_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display())).flatten() {
+        let p = e.path();
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        if p.is_dir() {
+            if name != "tests" {
+                walk_rs(&p, out);
+            }
+        } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") && !name.ends_with("_test.rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// Card 373 slice 2: Docs and Slides draw with their own bundled faces (Arimo, Noto Emoji, Inter) on top of the
+/// house chain; no string they show, and no emoji the Docs picker offers, may need a glyph none of them has.
+#[test]
+fn docs_and_slides_only_drawable_characters() {
+    let files = docs_slides_files();
+    assert!(files.iter().any(|(n, _)| n.ends_with("stardocs/app/src/emoji.rs")), "the emoji picker source is missing: the scan is blind");
+    assert!(files.iter().any(|(n, _)| n.starts_with("slides/")), "no Slides source found: the scan is blind");
+    let mut has = font_check_with(&[
+        "stardocs/app/fonts/Arimo-Regular.ttf",
+        "stardocs/app/fonts/NotoEmoji-Regular.ttf",
+        "slides/app/fonts/Inter-Regular.ttf",
+    ]);
+    assert!(has('a') && !has('\u{10FFFF}'), "the font check is blind: it must draw 'a' and not U+10FFFF");
+    // positive control: an emoji the picker offers and the bundled emoji font draws
+    assert!(has('\u{1F44D}'), "the font check is blind: the thumbs up must be drawable");
+    let found = problems(&files, &mut has);
+    assert!(found.is_empty(), "docs/slides: {} problem(s): {}", found.len(), found.join(" ## "));
+}
+
+/// A `\u{...}` escape is read like the character itself, in a string and in a char literal, including emoji
+/// beyond the first plane.
+#[test]
+fn unicode_escapes_are_checked_like_literal_characters() {
+    let files = vec![("app/src/x.rs".to_string(), "fn a() { ui.label(\"fox \\u{1F98A}\"); let c = '\\u{1F327}'; }\n".to_string())];
+    let got = problems(&files, &mut |c| c != '\u{1F98A}' && c != '\u{1F327}');
+    assert_eq!(got.len(), 2, "{got:#?}");
+    assert!(got.iter().any(|g| g.contains("U+1F98A")) && got.iter().any(|g| g.contains("U+1F327")), "{got:#?}");
 }
