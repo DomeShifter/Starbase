@@ -21,11 +21,27 @@ fn turned(r: Rect, deg: f32, shift: Vec2) -> Vec<Pos2> {
     [vec2(-h.x, -h.y), vec2(h.x, -h.y), vec2(h.x, h.y), vec2(-h.x, h.y)].iter().map(|v| m + vec2(v.x * c - v.y * s, v.x * s + v.y * c)).collect()
 }
 
+/// The copies behind the top picture: how far each is turned (degrees) and moved.
+fn behind(files: u64) -> impl Iterator<Item = (f32, Vec2)> {
+    [(5.0, vec2(7.0, -3.0)), (-6.0, vec2(-7.0, 2.0))].into_iter().take(files.saturating_sub(1).min(2) as usize)
+}
+
+/// Everything [`paint_back`] paints for `pic` (the turned copies, their border and shadow) lies
+/// inside this, so a layout can keep text clear of a stack. A single file: `pic` itself.
+pub fn back_bounds(pic: Rect, files: u64) -> Rect {
+    let mut all = pic;
+    for (deg, shift) in behind(files) {
+        for p in turned(pic, deg, shift).into_iter().chain(turned(pic, deg, shift + vec2(0.0, 3.0))) {
+            all.extend_with(p);
+        }
+    }
+    if all == pic { pic } else { all.expand(1.0) }
+}
+
 /// Draws the copies behind `pic` (call BEFORE painting the picture). `files` counts every file
 /// of the stack, the top one included; 1 file draws nothing. At most two copies show.
 pub fn paint_back(painter: &egui::Painter, pic: Rect, files: u64) {
-    let behind = files.saturating_sub(1).min(2) as usize;
-    for (deg, shift) in [(5.0, vec2(7.0, -3.0)), (-6.0, vec2(-7.0, 2.0))].into_iter().take(behind) {
+    for (deg, shift) in behind(files) {
         let shadow: Vec<Pos2> = turned(pic, deg, shift + vec2(0.0, 3.0));
         painter.add(Shape::convex_polygon(shadow, Color32::from_black_alpha(90), Stroke::NONE));
         painter.add(Shape::convex_polygon(turned(pic, deg, shift), Color32::from_gray(0x5A), Stroke::new(2.0, PAPER)));
