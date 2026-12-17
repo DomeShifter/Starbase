@@ -61,7 +61,7 @@ fn new_in_index(ph: &Ph, l: &Line) {
 
 fn sent(r: Synced) -> (usize, usize) {
     match r {
-        Synced::Sent { sent, foreign } => (sent, foreign),
+        Synced::Sent { sent, foreign, .. } => (sent, foreign),
         other => panic!("expected lines sent: {other:?}"),
     }
 }

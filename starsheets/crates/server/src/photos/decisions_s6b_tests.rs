@@ -26,7 +26,7 @@ fn line(k: &str, at: u64, v: Value) -> Line {
 
 fn sent(r: Synced) -> (usize, usize) {
     match r {
-        Synced::Sent { sent, foreign } => (sent, foreign),
+        Synced::Sent { sent, foreign, .. } => (sent, foreign),
         other => panic!("expected lines sent: {other:?}"),
     }
 }
