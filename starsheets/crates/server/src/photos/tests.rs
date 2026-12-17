@@ -726,8 +726,12 @@ mod lookalike_keep_r906_tests;
 mod lookalike_keep_s12_tests;
 #[path = "lookalike_keep_v3_tests.rs"]
 mod lookalike_keep_v3_tests;
+#[path = "lookalike_keepall_safe_tests.rs"]
+mod lookalike_keepall_safe_tests;
 #[path = "lookalike_keepall_tests.rs"]
 mod lookalike_keepall_tests;
+#[path = "lookalike_reviewed_tests.rs"]
+mod lookalike_reviewed_tests;
 #[path = "lookalike_route_tests.rs"]
 mod lookalike_route_tests;
 #[path = "lookalike_sweep_tests.rs"]
