@@ -22,6 +22,10 @@ use std::collections::BTreeSet;
 const FOLDERS: [&str; 4] = ["ada/Pics", "bob/Pics", "cara/Pics", "ada/ForCara"];
 const WHO: [&str; 3] = ["ada", "bob", "cara"];
 const OFF: &str = "ada/Off/o.jpg";
+/// Slice 2: cara's folder Photos is on for that her library leaves out (divergence 4).
+const LOST: &str = "cara/Lost/l.jpg";
+/// Slice 2: the one picture cara shares with bob by name (the file only, divergence 2).
+const SHARED_ONE: &str = "cara/Pics/u1.jpg";
 
 struct World {
     app: Shared,
@@ -112,6 +116,8 @@ async fn world(what: &str) -> World {
     // A picture of ada's in a folder Photos is off for (card 275: Photos does not show it).
     std::fs::create_dir_all(s.full(OFF).parent().unwrap()).unwrap();
     std::fs::write(s.full(OFF), jpeg(&halves(90, 30))).unwrap();
+    std::fs::create_dir_all(s.full(LOST).parent().unwrap()).unwrap();
+    std::fs::write(s.full(LOST), jpeg(&halves(92, 30))).unwrap();
     let ids = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let _ = s.synced_folders().unwrap();
     let app: Shared = Arc::new(crate::App::for_test(s).build());
@@ -125,7 +131,29 @@ async fn world(what: &str) -> World {
         let r = send(&app, "POST", &format!("/api/folders/sharing?path={path}"), Some("ada"), &[], &body).await;
         assert!(r.status < 300, "share {path}: {} {}", r.status, r.json);
     }
+    // Slice 2 (divergences 2 and 4): one picture of cara's shared with bob by name (only the
+    // file, not its folder), a shared drive with a Photos folder, and a folder cara switched on
+    // that her library then left out ("Only these folders"): on, but outside every library.
+    let one = &ids[SHARED_ONE];
+    let r = send(&app, "POST", &format!("/api/files/{one}/sharing"), Some("cara"), &[], &json!({"people": {"bob": "view"}}).to_string()).await;
+    assert_eq!(r.status, 200, "share one picture: {}", r.json);
+    let d = send(&app, "POST", "/api/drives", Some("ada"), &[], &json!({"name": "Team"}).to_string()).await;
+    assert!(d.status < 300, "drive: {} {}", d.status, d.json);
+    let drive_pic = format!("+{}/Pics/t.jpg", d.json["id"].as_str().expect("a drive id"));
+    std::fs::create_dir_all(app.store.full(&drive_pic).parent().unwrap()).unwrap();
+    std::fs::write(app.store.full(&drive_pic), jpeg(&halves(94, 30))).unwrap();
+    let _ = send(&app, "POST", &format!("/api/photos/enable?folder=%2B{}", &drive_pic[1..drive_pic.len() - 6]), Some("ada"), &[], "").await;
+    let g = send(&app, "POST", &format!("/api/photos/enable?folder={}", &LOST[..9]), Some("cara"), &[], "").await;
+    assert_eq!(g.status, 200, "cara/Lost on: {}", g.json);
+    let g = send(&app, "POST", "/api/library-paths/photos-mode", Some("cara"), &[], &json!({"mode": "only"}).to_string()).await;
+    assert_eq!(g.status, 200, "cara: only these folders: {}", g.json);
+    let g = send(&app, "POST", "/api/library-paths/photos-only", Some("cara"), &[], &json!({"path": "cara/Pics"}).to_string()).await;
+    assert_eq!(g.status, 200, "cara picks cara/Pics: {}", g.json);
+    let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    assert!(ids.contains_key(&drive_pic), "the drive picture has an id");
     let svc = service(&app.store).unwrap();
+    // Positive controls of the setup: Photos is on for cara/Lost but it shows it in no library.
+    assert!(svc.covers(LOST) && !svc.shows()(LOST), "cara/Lost: on, outside every library");
     // Every picture read (ada/ForCara too, for cara), and its thumbnail known.
     let all: Vec<String> = FOLDERS.iter().flat_map(|f| five(f)).collect();
     let t = Instant::now();
@@ -245,6 +273,46 @@ async fn each_screen_counts_the_same_library_for_owner_viewer_and_share_only() {
     let _ = std::fs::remove_dir_all(&w.root);
 }
 
+/// Divergence 3 (slice 2, lead decision 17 Dec: the per-FILE check): a picture that became a
+/// link, or was deleted, since the file list was taken is in no library and on no screen, while
+/// the index still has both (the reader is held). All photos showed them until slice 2.
+#[tokio::test]
+async fn a_symlinked_or_vanished_picture_is_in_no_screen() {
+    let w = world("visible-s2-link").await;
+    // Two more of ada's pictures in her one moment (it keeps its 5 after two go), read and known.
+    let gps = Some(((51, 30, 0), 'N', (0, 7, 0), 'W'));
+    let (link, gone) = ("ada/Pics/x1.jpg", "ada/Pics/x2.jpg");
+    for (p, h) in [(link, 42), (gone, 46)] {
+        std::fs::write(w.app.store.full(p), with_exif(&jpeg(&halves(96, h)), &exif_block(1, "2024:07:14 18:30:05", gps))).unwrap();
+    }
+    let ids: HashMap<String, String> = w.app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let w = World { ids, ..w };
+    let t = Instant::now();
+    while ![link, gone].iter().all(|p| w.svc.row(p).is_some_and(|r| r.state == State::Ready)) {
+        super::testkit::settle_async(&w.svc).await;
+        assert!(t.elapsed() < Duration::from_secs(90), "x1/x2 never read");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Positive control: the same rule counts both while they are plain files.
+    let before = w.library("ada");
+    assert!(before.contains(link) && before.contains(gone), "both in ada's library first: {before:?}");
+    // From now on the reader leaves the disk change unread: the index keeps both rows.
+    hold_index_lag(&w.app.store.root);
+    std::fs::remove_file(w.app.store.full(link)).unwrap();
+    std::os::unix::fs::symlink("u1.jpg", w.app.store.full(link)).unwrap();
+    std::fs::remove_file(w.app.store.full(gone)).unwrap();
+    assert!(w.svc.row(link).is_some() && w.svc.row(gone).is_some(), "the index still has both");
+    let acc = w.access("ada");
+    assert!(acc.file_paths.values().any(|p| p == link) && acc.file_paths.values().any(|p| p == gone), "the file list still has both");
+    let lib = w.library("ada");
+    assert!(!lib.contains(link) && !lib.contains(gone), "a link or a deleted picture is not visible: {lib:?}");
+    assert_eq!(lib.len(), before.len() - 2, "nothing else left the library");
+    assert!(Visible::openable(&w.app, &acc, &w.ids[link]).is_none() && Visible::openable(&w.app, &acc, &w.ids[gone]).is_none(), "neither opens");
+    let s = screens(&w, "ada").await;
+    agree("ada", &lib, &s);
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
 /// Divergence 1, turned on by slice 4 (after James's Q1): a viewer's Duplicates and Look-alikes
 /// count only his library, like All photos.
 #[tokio::test]
@@ -271,13 +339,15 @@ async fn openable_is_wider_than_library_only_by_shared_by_name_and_albums() {
         let extra: BTreeSet<String> = open.difference(&lib).cloned().collect();
         for p in &extra {
             assert!(
-                acc.shared_with_me_by_name(p) || share_only(p) || !shows(p),
-                "{who}: {p} opens but is neither shared by name, share-only nor outside what Photos shows"
+                acc.shared_with_me_by_name(p) || share_only(p) || !shows(p) || acc.in_drive(p),
+                "{who}: {p} opens but is neither shared by name, share-only, outside what Photos shows nor in a drive"
             );
         }
-        // Positive controls: the difference is really there for each role.
+        // Positive controls: the difference is really there for each role (slice 2 adds the
+        // drive picture and cara/Lost, which may or may not open: only their reason is checked).
+        let extra: BTreeSet<String> = extra.into_iter().filter(|p| !p.starts_with('+') && p != LOST).collect();
         let want: BTreeSet<String> = match who {
-            "bob" => five("ada/Pics").into_iter().collect(),
+            "bob" => five("ada/Pics").into_iter().chain([SHARED_ONE.to_string()]).collect(),
             "cara" => five("ada/ForCara").into_iter().collect(),
             // The owner: her folder on only for cara's share, and her picture Photos is off for.
             _ => five("ada/ForCara").into_iter().chain([OFF.to_string()]).collect(),
