@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use super::albums::{Seen, seen_in};
 use super::index::{COLUMNS, Row, row};
 use super::routes::{iso, photo_json, stack_raw_pairs, stars_of};
+use super::visible::Visible;
 use super::{Photos, service};
 use crate::{App, Shared, auth, error, send_json, sharing};
 
@@ -482,16 +483,8 @@ fn build(a: &App, svc: &Photos, me: Option<&auth::User>, stars: HashSet<String>,
         let acc = access(a, me);
         t.access_ms = t0.elapsed().as_millis();
         let t0 = Instant::now();
-        // Folder link checks once per folder, never one file check each (card 187).
-        let mut dirs = HashMap::new();
-        // My library only (card 292): what others shared with me shows in its own folder.
-        let share_only = svc.share_only();
-        let mine = acc
-            .file_paths
-            .keys()
-            .filter_map(|id| seen_in(a, &acc, id, &mut dirs))
-            .filter(|s| acc.photo_in_library(&a.store, &s.1) && !share_only(&s.1))
-            .collect();
+        // The one Photos rule (card 345 S2): my library, each folder listed once (card 187).
+        let mine = Visible::library(a, &acc, svc);
         t.seen_ms = t0.elapsed().as_millis();
         mine
     };

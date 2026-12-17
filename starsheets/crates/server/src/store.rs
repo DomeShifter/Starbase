@@ -2876,6 +2876,42 @@ impl Store {
         c
     }
 
+    /// [`Self::safe_file`] for many snapshot paths at once (card 345 S2, the per-FILE check of the
+    /// one Photos rule): the file must still be a plain file in its folder now, never a link and
+    /// never gone since the snapshot. Each folder is read ONCE (`read_dir`, whose entries carry
+    /// their own type), kept in `dirs`, so 19k pictures cost one listing per folder, never one
+    /// `lstat` each (card 187). A folder that can't be read (any error, a NAS hiccup) shows none
+    /// of its files: unknown is never visible.
+    pub fn safe_files_in(&self, relpath: &str, dirs: &mut std::collections::HashMap<String, Option<BTreeSet<String>>>) -> bool {
+        if relpath.split('/').any(|p| p.is_empty() || p.starts_with('.')) || (!self.spaces && crate::mounts::private_path(relpath)) {
+            return false;
+        }
+        let parent = parent_of(relpath);
+        let name = relpath.rsplit('/').next().unwrap_or(relpath);
+        let files = dirs.entry(parent).or_insert_with_key(|parent| self.plain_files(parent));
+        files.as_ref().is_some_and(|f| f.contains(name))
+    }
+
+    /// The plain files directly in `folder` (reached without a link), from one listing; None
+    /// when it can't be listed (or the listing breaks off part way).
+    fn plain_files(&self, folder: &str) -> Option<BTreeSet<String>> {
+        if !self.no_links(folder) {
+            return None;
+        }
+        let mut out = BTreeSet::new();
+        for e in fs::read_dir(self.full(folder)).ok()? {
+            // An entry whose type can't be read is unknown: left out (not visible), the rest kept.
+            // A name that is not UTF-8 is no snapshot path either.
+            let e = e.ok()?;
+            if e.file_type().is_ok_and(|t| t.is_file())
+                && let Ok(n) = e.file_name().into_string()
+            {
+                out.insert(n);
+            }
+        }
+        Some(out)
+    }
+
     /// The file at `relpath` on disk, if it is a plain file reached without any symbolic link
     /// (never a pipe, never a hidden one). Every file read or written by id is checked with this
     /// ([`Self::path_of`]); reads open it with [`Self::open_safe`].
