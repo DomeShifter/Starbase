@@ -109,14 +109,20 @@ async fn decisions_s6c_an_alias_line_whose_face_is_parked_does_not_hold_the_flag
     assert_eq!(flags(&l.app).await, all(false));
 }
 
-/// (c) A `reset:faces` line that clears only a parked face does not count.
+/// (c) A `reset:faces` line that clears a name line AND a parked face (a real "Delete all face data
+/// for everyone") waits for the parked face and does not count.
 #[tokio::test]
 async fn decisions_s6c_a_reset_that_clears_a_parked_face_does_not_hold_the_flag() {
     let l = moved("s6c-reset").await;
     let face = gone_line(&format!("face:{GONE}"), json!({"sid": null, "not": [], "mark": 3, "ok": false}));
-    let mut reset = gone_line("reset:faces", json!({"clears": [face.id.clone()]}));
+    let name = gone_line(&format!("name:ada:{SID}"), json!("Xan"));
+    let mut reset = gone_line("reset:faces", json!({"clears": [name.id.clone(), face.id.clone()]}));
     reset.at += 1;
-    take_and_apply(&l.ph, &[face, reset]);
+    take_and_apply(&l.ph, &[name, face, reset]);
+    let waiting: i64 =
+        l.ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM decision_line WHERE applied = 0 AND k = 'reset:faces'", [], |r| r.get(0)))
+            .unwrap();
+    assert_eq!(waiting, 1, "control: the reset still waits (its parked face)");
     assert_eq!(flags(&l.app).await, all(false));
 }
 

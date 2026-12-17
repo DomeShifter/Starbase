@@ -64,17 +64,16 @@ fn any_waits(c: &Connection) -> rusqlite::Result<bool> {
 /// for a notice line (only lines whose face is here, or not tried yet: one whose face is gone doesn't count): an index that can't be read says false (nothing is decided on it).
 pub fn restoring(ix: &super::index::Index) -> bool {
     // A line parked in `decision_wait` has no face here now: it waits for the face and holds nothing
-    // up. So does an `alias:X` whose `face:X` is parked, and a `reset:faces` whose cleared keys are
-    // all parked (it waits only on them).
+    // up. So does an `alias:X` whose `face:X` is parked, and a `reset:faces` that clears a parked key
+    // (the rest of it is applied each round; it waits on the parked face).
     ix.conn()
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM decision_line d WHERE d.applied = 0
              AND NOT EXISTS(SELECT 1 FROM decision_wait w WHERE w.k = d.k)
              AND NOT (d.k LIKE 'alias:%' AND EXISTS(SELECT 1 FROM decision_wait w WHERE w.k = 'face:' || substr(d.k, 7)))
              AND NOT (d.k = 'reset:faces'
-                 AND EXISTS(SELECT 1 FROM json_each(d.line, '$.v.clears'))
-                 AND NOT EXISTS(SELECT 1 FROM decision_line x WHERE x.id IN (SELECT j.value FROM json_each(d.line, '$.v.clears') j)
-                                AND NOT EXISTS(SELECT 1 FROM decision_wait w WHERE w.k = x.k))))",
+                 AND EXISTS(SELECT 1 FROM decision_line x WHERE x.id IN (SELECT j.value FROM json_each(d.line, '$.v.clears') j)
+                            AND EXISTS(SELECT 1 FROM decision_wait w WHERE w.k = x.k))))",
         )
         .and_then(|mut st| st.query_row([], |r| r.get(0)))
         .unwrap_or(false)
