@@ -65,6 +65,12 @@ fn a_new_file_still_gets_its_id_under_the_lock() {
     assert!(applied(&store.root) > before, "the new file was brought in line under the lock");
     assert!(id_of(&store.load_index(), "Work/d.xlsx").is_some(), "the new file has an id");
     assert!(rows.iter().any(|(id, p)| *id == a && p == "/a.xlsx"), "a keeps its id: {rows:?}");
+    // A new empty folder (no file in it) still gets its folder id.
+    let before = applied(&store.root);
+    fs::create_dir_all(store.root.join("Empty")).unwrap();
+    store.list_snapshot_unlocked(&lock).unwrap();
+    assert!(applied(&store.root) > before, "a new folder is brought in line under the lock");
+    assert!(id_of(&store.load_folders(), "Empty").is_some(), "the new folder has an id");
     // A file gone since: its id drops through the apply, as before.
     let before = applied(&store.root);
     fs::remove_file(store.root.join("Work/b.xlsx")).unwrap();
