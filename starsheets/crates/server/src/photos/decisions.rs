@@ -176,10 +176,12 @@ impl Decisions {
         self.header
     }
 
+    #[cfg(test)]
     pub fn has(&self, id: &str) -> bool {
         self.ids.contains(id)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.ids.len()
     }
