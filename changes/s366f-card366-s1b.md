@@ -1,0 +1,1 @@
+Docs: a table pasted from Excel, Sheets, Word or a web page keeps its column widths; text the page hides is not pasted; a table pasted into a heading keeps the heading on both halves; a table wider than 63 columns says so in the title row; Ctrl+Shift+V pastes plain text; a document limited to its styles takes only the text.

@@ -658,6 +658,10 @@ impl Link {
     /// Every frame: news for the status line, a picked file to open, and the save made by itself
     /// once the document has been left alone for a moment.
     pub fn tick(&self, app: &mut WordApp, ctx: &egui::Context) {
+        // Card 366: a pasted table cut to 63 columns says so in the title row, like other news.
+        if let Some(note) = crate::shell::take_paste_note(app) {
+            self.news(note);
+        }
         let news = std::mem::take(&mut self.state.borrow_mut().news);
         let t = self.now();
         for msg in news {
