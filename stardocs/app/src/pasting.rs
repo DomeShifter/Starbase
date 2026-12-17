@@ -24,6 +24,8 @@ thread_local! {
     /// The clipboard's text read for a menu Paste (https), waiting to be pasted.
     #[cfg(target_arch = "wasm32")]
     static READ: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The page's formatted copy for the paste of this frame (see [`offer_html_slot`]).
+    static HTML_SLOT: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The window's context, to wake it when the read finishes.
     #[cfg(target_arch = "wasm32")]
     static CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
@@ -95,17 +97,17 @@ pub fn frame(app: &mut WordApp, ctx: &egui::Context) {
     remember_copies(app, ctx);
     #[cfg(target_arch = "wasm32")]
     CTX.with(|c| *c.borrow_mut() = Some(ctx.clone()));
+    // A paste that comes without a Paste event: a finished clipboard read, or the prompt's Ctrl+V.
     #[cfg(target_arch = "wasm32")]
-    {
+    let late = {
         clip::suppress_prompt(false);
         let caught = clip::take_prompt_paste();
         clip::suppress_prompt(caught.is_some());
-        if let Some(text) = READ.with(|r| r.borrow_mut().take()).or(caught)
-            && let Err(e) = app.run("edit.paste", json!({ "text": text }))
-        {
-            app.status(e);
-        }
-    }
+        READ.with(|r| r.borrow_mut().take()).or(caught)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let late = None;
+    paste_late(app, ctx, late);
     if clip::prompt_shown() {
         let pasted = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
         // Esc is taken only while the prompt shows, so it doesn't also act on the page.
@@ -114,6 +116,60 @@ pub fn frame(app: &mut WordApp, ctx: &egui::Context) {
         clip::hold_page_focus();
     }
     prompt_ui(ctx);
+}
+
+/// Gives the engine the page's formatted copy of this frame's paste, if it belongs to it.
+/// The listener (`starbase_clipboard::install_html_paste`) keeps what the last paste event
+/// carried; it is used only when its plain text is the text being pasted (a Paste event this
+/// frame, or `late`), and never after Ctrl+Shift+V (plain). Anything else is dropped, so an old
+/// copy never shows up in a later plain paste.
+pub(crate) fn offer_html_slot(ctx: &egui::Context, late: Option<&str>) {
+    let Some((plain, html)) = clip::take_paste_html() else { return };
+    // Ctrl+Shift+V pastes plain text: the shift is held, or the key press itself says so.
+    let plain_key = ctx.input(|i| {
+        let ctrl_shift = |m: &egui::Modifiers| m.command && m.shift;
+        ctrl_shift(&i.modifiers)
+            || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if ctrl_shift(modifiers)))
+    });
+    let matches = |t: &str| clip::same_text(&plain, t);
+    let belongs = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(t) if matches(t)))) || late.is_some_and(matches);
+    HTML_SLOT.with(|s| *s.borrow_mut() = (belongs && !plain_key).then_some(html));
+}
+
+/// Pastes a text that came without a Paste event (`late`), after offering the formatted copy.
+pub(crate) fn paste_late(app: &mut WordApp, ctx: &egui::Context, late: Option<String>) {
+    offer_html_slot(ctx, late.as_deref());
+    if let Some(text) = late
+        && let Err(e) = app.run("edit.paste", json!({ "text": text }))
+    {
+        app.status(e);
+    }
+}
+
+/// The body's tables for the test hook (`tables`): rows, columns, whether a run is bold and the
+/// link targets. Built here so the kittests and the browser kit read the same answer.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+pub(crate) fn tables_state(doc: &wordcraft_doc::Document) -> Value {
+    let Some(body) = doc.story(wordcraft_doc::StoryRef::Body) else { return json!([]) };
+    let tables = body.iter().filter_map(|b| b.as_table()).map(|t| {
+        let paras: Vec<_> = t.rows.iter().flat_map(|r| r.cells.iter()).flat_map(|c| c.blocks.iter()).filter_map(|b| b.as_para()).collect();
+        let runs = || paras.iter().flat_map(|p| p.runs.iter());
+        let links: Vec<String> = runs().filter_map(|r| r.props.link.clone()).collect();
+        json!({ "rows": t.rows.len(), "cols": t.grid.len(), "bold": runs().any(|r| r.props.bold == Some(true)), "links": links })
+    });
+    Value::Array(tables.collect())
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+/// End of the frame: a formatted copy nobody took is dropped.
+pub fn end_frame() {
+    HTML_SLOT.with(|s| *s.borrow_mut() = None);
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+/// Hooks the formatted copy into the engine's services (`clipboard_html`), taken once.
+pub fn wire(services: &mut wordcraft_ui_egui::Services) {
+    services.clipboard_html = Some(Box::new(|| HTML_SLOT.with(|s| s.borrow_mut().take())));
 }
 
 /// Remembers the engine's copy as Docs' own when it changed, or a copy happened last frame.
