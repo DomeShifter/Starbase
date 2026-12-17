@@ -129,7 +129,11 @@ fn offer_html_slot(ctx: &egui::Context, late: Option<&str>) {
         HTML_SLOT.with(|s| *s.borrow_mut() = None);
         return;
     };
-    let plain_key = ctx.input(|i| i.modifiers.command && i.modifiers.shift);
+    // Ctrl+Shift+V pastes plain text: the shift is held, or the key press itself says so.
+    let plain_key = ctx.input(|i| {
+        let ctrl_shift = |m: &egui::Modifiers| m.command && m.shift;
+        ctrl_shift(&i.modifiers) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if ctrl_shift(modifiers)))
+    });
     let matches = |t: &str| clip::same_text(&plain, t);
     let belongs = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(t) if matches(t)))) || late.is_some_and(matches);
     HTML_SLOT.with(|s| *s.borrow_mut() = (belongs && !plain_key).then_some(html));
