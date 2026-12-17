@@ -411,7 +411,8 @@ fn kittest_v3_s6b_keep_with_a_tick_never_calls_keep_all() {
 /// than its receiver (`has` false, `gives` true): C's place still arrives on D's receiver.
 #[test]
 fn kittest_v3_make_best_moves_what_a_stack_gives_onto_what_the_receiver_lacks() {
-    let place = |has: bool, gives: bool| (json!({"date": false, "place": has, "camera": false}), json!({"date": false, "place": gives, "camera": false}));
+    let place =
+        |has: bool, gives: bool| (json!({"date": false, "place": has, "camera": false}), json!({"date": false, "place": gives, "camera": false}));
     for (name, c, d) in [("giver", place(false, true), place(false, false)), ("receiver", place(true, true), place(false, true))] {
         let mut h = page(&reply(|g| {
             scene6b(g);
