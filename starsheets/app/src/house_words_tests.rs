@@ -239,7 +239,9 @@ fn real_font_check() -> impl FnMut(char) -> bool {
     use ab_glyph::Font;
     // the app's real fonts, as web.rs/native.rs install them before the first frame
     crate::fonts::install();
-    let mut defs = gridcraft_ui_egui::theme::font_definitions();
+    // Hermetic: the bundled faces only, never the fonts installed on the machine running the test (a web build
+    // has none, and a Mac has different ones than Linux CI: card 373).
+    let mut defs = gridcraft_ui_egui::theme::pinned_font_definitions();
     starbase_design::fonts::add_shared_faces(&mut defs);
     // Labels, buttons and notes draw in the Proportional family: only its fallback chain counts (a font
     // registered under another family name, e.g. a header face, does not help a button label).
