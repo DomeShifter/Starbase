@@ -6,8 +6,8 @@
 use super::lookalike::{SAME, backfill_marks_batch, decide};
 use super::lookalike_v3_tests::{app_with, left_to_read, pairs, store_marks};
 use super::*;
-use std::sync::mpsc::channel;
 use std::sync::Mutex;
+use std::sync::mpsc::channel;
 
 fn two_pictures() -> (Mutex<super::index::Index>, String, String) {
     let dir = std::env::temp_dir().join(format!("setuprace-{}", crate::store::random_hex(6)));
