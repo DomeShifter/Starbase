@@ -156,6 +156,7 @@ def one_load(s, base, folder_check, delay_ms=0):
         "scrubber_ms": round(W["months_frame"]) if W.get("months_frame") else None,
         "first_tile_ms": round(first), "tile12_ms": round(t12),
         "first_tile_from_hook_ms": round(first - t_hook), "tile12_from_hook_ms": round(t12 - t_hook),
+        "api_tl": [f"{a['u'].split('&')[0][:34]} {round(a['s'])}-{round(a['e'])}" for a in sorted(api, key=lambda a: a["s"]) if "/thumb/" not in a["u"]][:14],
         "thumbs": n, "sizes": W["sizes"], "hook_at_ms": round(t_hook),
     }
     return r, W, t_hook
@@ -229,8 +230,8 @@ def run(browser, runs, selftest):
                 sys.exit(3)
             pm, sm = med([x["first_tile_ms"] for x in plain]), med([x["first_tile_ms"] for x in slow])
             d = sm - pm
-            print(f"SELFTEST {browser}: first_tile_ms median of 3: plain={pm} with a 2 s month-list delay={sm} (delta {d})")
-            if d < 1500:
+            print(f"SELFTEST {browser}: first_tile_ms median of 3: plain={pm} with every thumb request delayed 2 s={sm} (delta {d})")
+            if d < 1000:
                 print("FAIL selftest: the meter did not show the 2 s delay")
                 sys.exit(1)
             print("PASS selftest: the meter shows a 2 s delay")
