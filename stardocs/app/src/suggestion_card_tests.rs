@@ -1,0 +1,198 @@
+//! Card 360 (S2): a real click on a suggestion's removed or added text opens one card in the
+//! margin for the whole suggestion; the tick accepts it and the cross rejects it; people who may
+//! not change the document see the card without the buttons. Driven through the whole window
+//! (kittest), with real pointer events, so the hit-test is what is tested.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
+
+use egui::{Event, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{By, Queryable};
+use serde_json::{Value, json};
+
+use crate::shell_tests::{Win, body_text, run, steps, type_text, window};
+
+/// "Keep old words" with "old" typed over by "new" in Suggesting mode, the caret out of the way
+/// at the end, and a frame or two drawn.
+fn replaced() -> Harness<'static, Win> {
+    let mut h = window(1400.0);
+    type_text(&mut h, "Keep old words");
+    run(&mut h, "review.trackChanges", json!({"value": true}));
+    run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 5}, "focus": {"block": 0, "off": 8}}));
+    type_text(&mut h, "new");
+    run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 0}}));
+    steps(&mut h, 3);
+    h
+}
+
+fn card(h: &mut Harness<'static, Win>) -> Value {
+    h.state_mut().state()["suggestionCard"].clone()
+}
+
+fn suggestions(h: &mut Harness<'static, Win>) -> Value {
+    h.state_mut().app.run("review.trackedSuggestions", json!({})).unwrap()
+}
+
+/// The screen point just right of the caret when it sits at `off` in the first paragraph.
+fn point_after(h: &mut Harness<'static, Win>, off: usize) -> egui::Pos2 {
+    run(h, "select.range", json!({"anchor": {"block": 0, "off": off}, "focus": {"block": 0, "off": off}}));
+    let c = h.state_mut().state()["caret"].clone();
+    egui::pos2(c["x"].as_f64().unwrap() as f32 + 2.0, (c["y"].as_f64().unwrap() + c["h"].as_f64().unwrap() / 2.0) as f32)
+}
+
+/// A real pointer click: move, press, release.
+fn click_at(h: &mut Harness<'static, Win>, pos: egui::Pos2) {
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    steps(h, 1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        steps(h, 1);
+    }
+    steps(h, 3);
+}
+
+/// Where the removed word "old" and the added word "new" start in the paragraph.
+fn offsets(h: &mut Harness<'static, Win>) -> (usize, usize) {
+    let text = body_text(h);
+    (text.find("old").unwrap(), text.find("new").unwrap())
+}
+
+/// A click in the middle of the removed (or added) word.
+fn click_word(h: &mut Harness<'static, Win>, start: usize) {
+    let p = point_after(h, start + 1);
+    click_at(h, p);
+}
+
+const LINE: &str = "Replace: old with new";
+
+#[test]
+fn click_on_removed_or_added_text_shows_the_same_replace_card() {
+    let mut h = replaced();
+    assert_eq!(suggestions(&mut h).as_array().map(Vec::len), Some(1), "one suggestion");
+    assert!(card(&mut h).is_null(), "no card before a click");
+    let (old, new) = offsets(&mut h);
+    for start in [old, new] {
+        click_at(&mut h, egui::pos2(5.0, 5.0));
+        assert!(card(&mut h).is_null());
+        click_word(&mut h, start);
+        let c = card(&mut h);
+        assert_eq!(c["line"], LINE, "a click at {start}: {c}");
+        assert_eq!(c["buttons"], true);
+        assert!(h.query_all(By::new().label(LINE)).next().is_some(), "the card's line is on the page as one label");
+        for label in ["Accept", "Reject"] {
+            assert!(h.query_all(By::new().label(label)).next().is_some(), "the card has {label}");
+        }
+    }
+}
+
+#[test]
+fn tick_accepts_the_whole_suggestion_and_one_undo_brings_it_back() {
+    let mut h = replaced();
+    let (old, _) = offsets(&mut h);
+    click_word(&mut h, old);
+    assert_eq!(card(&mut h)["line"], LINE);
+    h.get(By::new().label("Accept")).click();
+    steps(&mut h, 3);
+    assert_eq!(body_text(&mut h), "Keep new words", "the new text stays, the removed text goes");
+    assert_eq!(suggestions(&mut h).as_array().map(Vec::len), Some(0));
+    assert!(card(&mut h).is_null(), "the card closes");
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(suggestions(&mut h).as_array().map(Vec::len), Some(1), "one Undo brings the whole suggestion back");
+}
+
+#[test]
+fn cross_rejects_the_whole_suggestion_and_the_original_stays() {
+    let mut h = replaced();
+    let (_, new) = offsets(&mut h);
+    click_word(&mut h, new);
+    h.get(By::new().label("Reject")).click();
+    steps(&mut h, 3);
+    assert_eq!(body_text(&mut h), "Keep old words", "the suggestion disappears, the original stays");
+    assert_eq!(suggestions(&mut h).as_array().map(Vec::len), Some(0));
+    assert!(card(&mut h).is_null());
+}
+
+#[test]
+fn no_card_while_typing_or_moving_the_caret() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "Keep old words");
+    run(&mut h, "review.trackChanges", json!({"value": true}));
+    run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 5}, "focus": {"block": 0, "off": 8}}));
+    type_text(&mut h, "new");
+    assert!(card(&mut h).is_null(), "typing over a selection opens no card");
+    type_text(&mut h, "er");
+    assert!(card(&mut h).is_null(), "more typing opens none either");
+    // The caret walks through the suggestion with the keys: still none.
+    for _ in 0..6 {
+        run(&mut h, "caret.left", json!({}));
+        assert!(card(&mut h).is_null(), "caret movement opens no card");
+    }
+    assert_eq!(suggestions(&mut h).as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn the_card_closes_when_the_caret_moves_or_another_click_lands() {
+    let mut h = replaced();
+    let (old, _) = offsets(&mut h);
+    click_word(&mut h, old);
+    assert!(!card(&mut h).is_null());
+    run(&mut h, "caret.right", json!({}));
+    assert!(card(&mut h).is_null(), "the caret moved");
+    click_word(&mut h, old);
+    assert!(!card(&mut h).is_null());
+    let plain = point_after(&mut h, 2);
+    click_at(&mut h, plain);
+    assert!(card(&mut h).is_null(), "a click on plain text closes it");
+    click_word(&mut h, old);
+    type_text(&mut h, "x");
+    assert!(card(&mut h).is_null(), "typing closes it");
+}
+
+/// Who may settle a suggestion: the editor (including the person whose suggestion it is) sees the
+/// tick and the cross; a viewer, a commenter, a public link (viewing) and a protected document see
+/// the card without them.
+#[test]
+fn only_people_who_may_edit_get_the_buttons() {
+    type Setup = fn(&mut Harness<'static, Win>);
+    let roles: [(&str, bool, Setup); 6] = [
+        ("owner or editor (own suggestion)", true, |_| {}),
+        ("viewer", false, |h| run(h, "view.viewing", json!({"value": true}))),
+        ("public link", false, |h| run(h, "view.viewing", json!({"value": true}))),
+        ("commenter", false, |h| run(h, "view.commenting", json!({"value": true}))),
+        ("tracked-changes protection", false, |h| h.state_mut().app.session.doc.settings.protection = Some("trackedChanges".into())),
+        ("read-only protection", false, |h| h.state_mut().app.session.doc.settings.protection = Some("readOnly".into())),
+    ];
+    for (who, buttons, setup) in roles {
+        let mut h = replaced();
+        let (old, _) = offsets(&mut h);
+        setup(&mut h);
+        steps(&mut h, 2);
+        let before = body_text(&mut h);
+        click_word(&mut h, old);
+        let c = card(&mut h);
+        assert_eq!(c["line"], LINE, "{who} still sees the card: {c}");
+        assert_eq!(c["buttons"], buttons, "{who}");
+        for label in ["Accept", "Reject"] {
+            assert_eq!(h.query_all(By::new().label(label)).next().is_some(), buttons, "{who}: {label}");
+        }
+        assert_eq!(body_text(&mut h), before, "{who}: nothing changed");
+    }
+}
+
+#[test]
+fn an_added_or_removed_only_suggestion_says_add_or_delete() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "Keep words");
+    run(&mut h, "review.trackChanges", json!({"value": true}));
+    run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 4}, "focus": {"block": 0, "off": 4}}));
+    type_text(&mut h, " good");
+    let at = body_text(&mut h).find("good").unwrap();
+    click_word(&mut h, at);
+    assert_eq!(card(&mut h)["line"], "Add:  good", "an added text");
+    run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 0}}));
+    let at = body_text(&mut h).find("words").unwrap();
+    run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": at}, "focus": {"block": 0, "off": at + 5}}));
+    run(&mut h, "text.delete", json!({}));
+    let at = body_text(&mut h).find("words").unwrap();
+    click_word(&mut h, at);
+    assert_eq!(card(&mut h)["line"], "Delete: words", "a removed text");
+}

@@ -12,23 +12,23 @@ use wordcraft_ui_egui::{HostChrome, Services, WordApp};
 use crate::shell::Shell;
 
 /// A blank Docs-style document in our window, as web.rs sets it up (no server, no host).
-struct Win {
-    app: WordApp,
-    shell: Shell,
+pub(crate) struct Win {
+    pub(crate) app: WordApp,
+    pub(crate) shell: Shell,
     /// Where the buttons are with no menu open: the toolbar's (see [`entry`]).
     toolbar: Vec<egui::Rect>,
 }
 
 impl Win {
-    fn state(&mut self) -> Value {
+    pub(crate) fn state(&mut self) -> Value {
         self.shell.test_state(&mut self.app, None)
     }
-    fn view(&mut self, key: &str) -> Value {
+    pub(crate) fn view(&mut self, key: &str) -> Value {
         self.app.run("view.state", json!({})).unwrap()[key].clone()
     }
 }
 
-fn window(width: f32) -> Harness<'static, Win> {
+pub(crate) fn window(width: f32) -> Harness<'static, Win> {
     let mut doc = wordcraft_engine::blank_document(&Default::default());
     crate::shell::docs_defaults(&mut doc);
     let mut app = WordApp::new(Session::new(doc), Services::default()).with_chrome(HostChrome { title_bar: false, ribbon: false, status_bar: false });
@@ -60,7 +60,7 @@ fn remember_toolbar(h: &mut Harness<'static, Win>) {
 }
 
 /// Runs frames, passing input through WordCraft's raw input hook as the web runner does.
-fn steps(h: &mut Harness<'static, Win>, n: usize) {
+pub(crate) fn steps(h: &mut Harness<'static, Win>, n: usize) {
     for _ in 0..n {
         let mut raw = std::mem::take(h.input_mut());
         let ctx = h.ctx.clone();
@@ -89,12 +89,12 @@ fn keys(h: &mut Harness<'static, Win>, modifiers: Modifiers, key: Key) {
     steps(h, 2);
 }
 
-fn type_text(h: &mut Harness<'static, Win>, text: &str) {
+pub(crate) fn type_text(h: &mut Harness<'static, Win>, text: &str) {
     h.input_mut().events.push(Event::Text(text.into()));
     steps(h, 3);
 }
 
-fn body_text(h: &mut Harness<'static, Win>) -> String {
+pub(crate) fn body_text(h: &mut Harness<'static, Win>) -> String {
     h.state().app.session.doc.plain_text(wordcraft_doc::StoryRef::Body)
 }
 
@@ -275,7 +275,7 @@ fn close_menus(h: &mut Harness<'static, Win>) {
     keys(h, Modifiers::NONE, Key::Escape);
 }
 
-fn run(h: &mut Harness<'static, Win>, id: &str, p: Value) {
+pub(crate) fn run(h: &mut Harness<'static, Win>, id: &str, p: Value) {
     h.state_mut().app.run(id, p).unwrap();
     steps(h, 2);
 }
