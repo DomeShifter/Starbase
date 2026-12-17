@@ -240,7 +240,7 @@ fn real_font_check() -> impl FnMut(char) -> bool {
 }
 
 /// [`real_font_check`] plus extra bundled font files (paths from the repo root), for an app that ships its own faces.
-fn font_check_with(extra: &[&str]) -> impl FnMut(char) -> bool {
+fn font_check_with(extra: &[&[u8]]) -> impl FnMut(char) -> bool {
     use ab_glyph::Font;
     // the app's real fonts, as web.rs/native.rs install them before the first frame
     crate::fonts::install();
@@ -259,11 +259,9 @@ fn font_check_with(extra: &[&str]) -> impl FnMut(char) -> bool {
         faces.push(bytes.to_vec());
     }
     assert!(faces.len() >= 2, "only {} fonts in the Proportional chain: the check is blind", faces.len());
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for f in extra {
-        let bytes = std::fs::read(repo.join(f)).unwrap_or_else(|e| panic!("cannot read bundled font {f}: {e}"));
-        ab_glyph::FontRef::try_from_slice(&bytes).unwrap_or_else(|e| panic!("font {f} cannot be read: {e}"));
-        faces.push(bytes);
+    for (i, bytes) in extra.iter().enumerate() {
+        ab_glyph::FontRef::try_from_slice(bytes).unwrap_or_else(|e| panic!("extra font {i} cannot be read: {e}"));
+        faces.push(bytes.to_vec());
     }
     move |c| {
         faces.iter().any(|b| {
@@ -305,20 +303,76 @@ fn house_words_only_drawable_characters() {
     assert!(found.is_empty(), "house words: {} problem(s): {}", found.len(), found.join(" ## "));
 }
 
-/// The Docs and Slides sources (their user strings and the emoji picker's list), read like the app's own.
+/// The Docs and Slides sources (their user strings and the emoji picker's list). Listed with include_str! because a
+/// build slot only receives the files a test names that way (starsheets-check.sh); `the_docs_slides_list_is_complete`
+/// keeps the list honest wherever the whole repo is present.
+const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
+    ("slides/app/src/api.rs", include_str!("../../../slides/app/src/api.rs")),
+    ("slides/app/src/connect.rs", include_str!("../../../slides/app/src/connect.rs")),
+    ("slides/app/src/dialog_kit.rs", include_str!("../../../slides/app/src/dialog_kit.rs")),
+    ("slides/app/src/dialogs.rs", include_str!("../../../slides/app/src/dialogs.rs")),
+    ("slides/app/src/fonts.rs", include_str!("../../../slides/app/src/fonts.rs")),
+    ("slides/app/src/fullscreen.rs", include_str!("../../../slides/app/src/fullscreen.rs")),
+    ("slides/app/src/history_web.rs", include_str!("../../../slides/app/src/history_web.rs")),
+    ("slides/app/src/host.rs", include_str!("../../../slides/app/src/host.rs")),
+    ("slides/app/src/icons.rs", include_str!("../../../slides/app/src/icons.rs")),
+    ("slides/app/src/localfile.rs", include_str!("../../../slides/app/src/localfile.rs")),
+    ("slides/app/src/main.rs", include_str!("../../../slides/app/src/main.rs")),
+    ("slides/app/src/native.rs", include_str!("../../../slides/app/src/native.rs")),
+    ("slides/app/src/pasteprompt.rs", include_str!("../../../slides/app/src/pasteprompt.rs")),
+    ("slides/app/src/presenter.rs", include_str!("../../../slides/app/src/presenter.rs")),
+    ("slides/app/src/public.rs", include_str!("../../../slides/app/src/public.rs")),
+    ("slides/app/src/public_web.rs", include_str!("../../../slides/app/src/public_web.rs")),
+    ("slides/app/src/savequeue.rs", include_str!("../../../slides/app/src/savequeue.rs")),
+    ("slides/app/src/server.rs", include_str!("../../../slides/app/src/server.rs")),
+    ("slides/app/src/serverfile.rs", include_str!("../../../slides/app/src/serverfile.rs")),
+    ("slides/app/src/share.rs", include_str!("../../../slides/app/src/share.rs")),
+    ("slides/app/src/share_wire.rs", include_str!("../../../slides/app/src/share_wire.rs")),
+    ("slides/app/src/shell.rs", include_str!("../../../slides/app/src/shell.rs")),
+    ("slides/app/src/spelling.rs", include_str!("../../../slides/app/src/spelling.rs")),
+    ("slides/app/src/testhook.rs", include_str!("../../../slides/app/src/testhook.rs")),
+    ("slides/app/src/theme.rs", include_str!("../../../slides/app/src/theme.rs")),
+    ("slides/app/src/web.rs", include_str!("../../../slides/app/src/web.rs")),
+    ("stardocs/app/src/api.rs", include_str!("../../../stardocs/app/src/api.rs")),
+    ("stardocs/app/src/bundled_fonts.rs", include_str!("../../../stardocs/app/src/bundled_fonts.rs")),
+    ("stardocs/app/src/comment_ids.rs", include_str!("../../../stardocs/app/src/comment_ids.rs")),
+    ("stardocs/app/src/connect.rs", include_str!("../../../stardocs/app/src/connect.rs")),
+    ("stardocs/app/src/dict.rs", include_str!("../../../stardocs/app/src/dict.rs")),
+    ("stardocs/app/src/download.rs", include_str!("../../../stardocs/app/src/download.rs")),
+    ("stardocs/app/src/emoji.rs", include_str!("../../../stardocs/app/src/emoji.rs")),
+    ("stardocs/app/src/find_row.rs", include_str!("../../../stardocs/app/src/find_row.rs")),
+    ("stardocs/app/src/grammar.rs", include_str!("../../../stardocs/app/src/grammar.rs")),
+    ("stardocs/app/src/host.rs", include_str!("../../../stardocs/app/src/host.rs")),
+    ("stardocs/app/src/icons.rs", include_str!("../../../stardocs/app/src/icons.rs")),
+    ("stardocs/app/src/localfile.rs", include_str!("../../../stardocs/app/src/localfile.rs")),
+    ("stardocs/app/src/looks.rs", include_str!("../../../stardocs/app/src/looks.rs")),
+    ("stardocs/app/src/main.rs", include_str!("../../../stardocs/app/src/main.rs")),
+    ("stardocs/app/src/mystyles.rs", include_str!("../../../stardocs/app/src/mystyles.rs")),
+    ("stardocs/app/src/native.rs", include_str!("../../../stardocs/app/src/native.rs")),
+    ("stardocs/app/src/native_stubs.rs", include_str!("../../../stardocs/app/src/native_stubs.rs")),
+    ("stardocs/app/src/pasting.rs", include_str!("../../../stardocs/app/src/pasting.rs")),
+    ("stardocs/app/src/prefs.rs", include_str!("../../../stardocs/app/src/prefs.rs")),
+    ("stardocs/app/src/public.rs", include_str!("../../../stardocs/app/src/public.rs")),
+    ("stardocs/app/src/save_fallback.rs", include_str!("../../../stardocs/app/src/save_fallback.rs")),
+    ("stardocs/app/src/server.rs", include_str!("../../../stardocs/app/src/server.rs")),
+    ("stardocs/app/src/serverfile.rs", include_str!("../../../stardocs/app/src/serverfile.rs")),
+    ("stardocs/app/src/share.rs", include_str!("../../../stardocs/app/src/share.rs")),
+    ("stardocs/app/src/shell.rs", include_str!("../../../stardocs/app/src/shell.rs")),
+    ("stardocs/app/src/shortcuts.rs", include_str!("../../../stardocs/app/src/shortcuts.rs")),
+    ("stardocs/app/src/synonyms.rs", include_str!("../../../stardocs/app/src/synonyms.rs")),
+    ("stardocs/app/src/testhook.rs", include_str!("../../../stardocs/app/src/testhook.rs")),
+    ("stardocs/app/src/theme.rs", include_str!("../../../stardocs/app/src/theme.rs")),
+    ("stardocs/app/src/updates.rs", include_str!("../../../stardocs/app/src/updates.rs")),
+    ("stardocs/app/src/versions.rs", include_str!("../../../stardocs/app/src/versions.rs")),
+    ("stardocs/app/src/web.rs", include_str!("../../../stardocs/app/src/web.rs")),
+    ("stardocs/app/src/web/font_store.rs", include_str!("../../../stardocs/app/src/web/font_store.rs")),
+    ("stardocs/app/src/who.rs", include_str!("../../../stardocs/app/src/who.rs")),
+    ("stardocs/app/src/wordcount.rs", include_str!("../../../stardocs/app/src/wordcount.rs")),
+    ("stardocs/app/src/words.rs", include_str!("../../../stardocs/app/src/words.rs")),
+];
+
 fn docs_slides_files() -> Vec<(String, String)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut out = Vec::new();
-    for app in ["stardocs", "slides"] {
-        let mut paths = Vec::new();
-        walk_rs(&root.join(app).join("app/src"), &mut paths);
-        paths.sort();
-        for p in paths {
-            let rel = p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
-            out.push((rel, std::fs::read_to_string(&p).unwrap()));
-        }
-    }
-    out
+    DOCS_SLIDES_SOURCES.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect()
 }
 
 fn walk_rs(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -335,6 +389,25 @@ fn walk_rs(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// With the whole repo present (CI, a laptop), every Docs and Slides source is in the list; on a build slot that
+/// holds only starsheets and the named files, this has nothing to compare and passes.
+#[test]
+fn the_docs_slides_list_is_complete() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !root.join("stardocs/app/src/shell.rs").exists() || !root.join("slides/app/src").exists() {
+        return;
+    }
+    let mut on_disk: Vec<String> = Vec::new();
+    for app in ["stardocs", "slides"] {
+        let mut paths = Vec::new();
+        walk_rs(&root.join(app).join("app/src"), &mut paths);
+        on_disk.extend(paths.iter().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/")));
+    }
+    on_disk.sort();
+    let listed: Vec<String> = DOCS_SLIDES_SOURCES.iter().map(|(n, _)| n.to_string()).collect();
+    assert_eq!(listed, on_disk, "DOCS_SLIDES_SOURCES is out of date: add or remove the files that differ");
+}
+
 /// Card 373 slice 2: Docs and Slides draw with their own bundled faces (Arimo, Noto Emoji, Inter) on top of the
 /// house chain; no string they show, and no emoji the Docs picker offers, may need a glyph none of them has.
 #[test]
@@ -342,8 +415,11 @@ fn docs_and_slides_only_drawable_characters() {
     let files = docs_slides_files();
     assert!(files.iter().any(|(n, _)| n.ends_with("stardocs/app/src/emoji.rs")), "the emoji picker source is missing: the scan is blind");
     assert!(files.iter().any(|(n, _)| n.starts_with("slides/")), "no Slides source found: the scan is blind");
-    let mut has =
-        font_check_with(&["stardocs/app/fonts/Arimo-Regular.ttf", "stardocs/app/fonts/NotoEmoji-Regular.ttf", "slides/app/fonts/Inter-Regular.ttf"]);
+    let mut has = font_check_with(&[
+        include_bytes!("../../../stardocs/app/fonts/Arimo-Regular.ttf") as &[u8],
+        include_bytes!("../../../stardocs/app/fonts/NotoEmoji-Regular.ttf") as &[u8],
+        include_bytes!("../../../slides/app/fonts/Inter-Regular.ttf") as &[u8],
+    ]);
     assert!(has('a') && !has('\u{10FFFF}'), "the font check is blind: it must draw 'a' and not U+10FFFF");
     // positive control: an emoji the picker offers and the bundled emoji font draws
     assert!(has('\u{1F44D}'), "the font check is blind: the thumbs up must be drawable");
