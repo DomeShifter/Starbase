@@ -5,7 +5,7 @@
 //! has any more.
 
 use super::dups_keep::{KeptBy, MAX_KEPT_ROWS, TOO_MANY, kept_by};
-use super::http::{get, send};
+use super::http::send;
 use super::lookalike_route::dismissed;
 use super::lookalike_route_tests::{group_with, indexed, saved_pair};
 use super::*;
