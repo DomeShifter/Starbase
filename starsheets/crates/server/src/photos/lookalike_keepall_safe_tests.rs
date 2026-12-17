@@ -153,9 +153,9 @@ fn spawn_keep_all(app: &Shared, who: &'static str, g: &Value) -> tokio::task::Jo
 }
 
 /// Starts ada's Keep all of `g` and returns once it stands between its check and its write
-/// (the test hook `keep_merge::pause`), with the sender that lets it go on.
+/// (the test hook `keep_merge::pause_arm`), with the sender that lets it go on.
 async fn paused_keep_all(app: &Shared, g: &Value) -> (tokio::task::JoinHandle<Got>, std::sync::mpsc::Sender<()>) {
-    let (is_here, go) = super::keep_merge::pause::arm(&lk::owner(&app.store.root, "ada"));
+    let (is_here, go) = super::keep_merge::pause_arm(&lk::owner(&app.store.root, "ada"));
     let first = spawn_keep_all(app, "ada", g);
     let here = tokio::task::spawn_blocking(move || is_here.recv_timeout(Duration::from_secs(20))).await.unwrap();
     assert!(here.is_ok(), "the first Keep all never passed its check");
