@@ -71,8 +71,7 @@ fn drive_with(fake: &Rc<Fake>, open_dir: Option<&str>) -> egui_kittest::Harness<
     home.open_dir = open_dir.map(str::to_string);
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
         |ui, home: &mut Home| {
-            home.logic(ui.ctx());
-            home.ui(ui);
+            home.frame_for_test(ui);
         },
         home,
     );
@@ -229,8 +228,7 @@ fn s9_desktop_home_new_opens_the_popup_with_the_templates() {
         home.ask_new(word);
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
             |ui, home: &mut Home| {
-                home.logic(ui.ctx());
-                home.ui(ui);
+                home.frame_for_test(ui);
             },
             home,
         );
@@ -250,8 +248,7 @@ fn s9_desktop_home_new_opens_the_popup_with_the_templates() {
     home.ask_new("nonsense");
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
         |ui, home: &mut Home| {
-            home.logic(ui.ctx());
-            home.ui(ui);
+            home.frame_for_test(ui);
         },
         home,
     );
