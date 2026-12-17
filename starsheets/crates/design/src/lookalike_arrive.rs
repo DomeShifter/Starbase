@@ -141,6 +141,140 @@ pub fn moves_from(arr: &[Vec<Arrival>], c: usize) -> (Details, Option<usize>) {
     (d, to)
 }
 
+// ---- Card 368 S3b: the giver rule of Look-alikes v3 (James's answers of 17 Dec), pure and not
+// yet used by anything that writes: `arriving` above stays Keep's rule until S4a.
+
+/// What one file has recorded: the values themselves, not only yes or no.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Vals {
+    /// The taken date as the details store it (`YYYY-MM-DDTHH:MM:SS[+HH:MM]`).
+    pub taken: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub alt: Option<f64>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+}
+
+impl Vals {
+    /// "Any part recorded" counts as has (spec S9): half a place, or a make without a model, is
+    /// a value of the file's own and is never filled or replaced.
+    pub fn has(&self, f: Field) -> bool {
+        match f {
+            Field::Date => self.taken.is_some(),
+            Field::Place => self.lat.is_some() || self.lon.is_some() || self.alt.is_some(),
+            Field::Camera => self.make.is_some() || self.model.is_some(),
+        }
+    }
+    pub fn flags(&self) -> Details {
+        Details { date: self.has(Field::Date), place: self.has(Field::Place), camera: self.has(Field::Camera) }
+    }
+}
+
+/// One file of a column (a column is a stack of identical files).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct File {
+    /// Its path: the last tie-break, so the order the files arrive in never decides.
+    pub path: String,
+    pub can: Can,
+    /// I may send it to the Bin.
+    pub may_bin: bool,
+    /// Its disk entry; `None` = not known. Two names of one disk entry are one file: the second
+    /// name is never binned, and neither is a file whose entry is not known.
+    pub entry: Option<u64>,
+    /// Starred or in an album.
+    pub marked: bool,
+    /// In a sorted folder (the best-copy "Folder" check).
+    pub sorted: bool,
+    /// The file's own time; smaller is older.
+    pub time: i64,
+    pub vals: Vals,
+}
+
+/// One column of a group as [`arriving_all`] reads it, in the answer's order (best-ranked first).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ColAll {
+    pub version: usize,
+    /// The column index of its version's best copy.
+    pub version_best: usize,
+    /// The moment photo itself ([`Col::moment`]).
+    pub moment: bool,
+    /// Still being read: what it records is not known yet, so it gives nothing, receives nothing
+    /// and none of its files goes to the Bin.
+    pub unread: bool,
+    /// Its date was typed by the person: never replaced (E30).
+    pub typed: bool,
+    pub files: Vec<File>,
+}
+
+impl ColAll {
+    /// The same column as [`arriving`] reads it.
+    pub fn as_col(&self) -> Col {
+        Col { version: self.version, version_best: self.version_best, moment: self.moment, ..Col::default() }
+    }
+}
+
+/// One detail arriving on a kept column: from which column, and which file of its stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Give {
+    pub field: Field,
+    pub from: usize,
+    pub file: usize,
+}
+
+/// What Keep would do with the details and the identical files, per column.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// A kept column's one file ([`stack_keeper`]): the file that stays and the only one written.
+    pub keeper: Vec<Option<usize>>,
+    /// A kept column's other identical files of mine: they go to the Bin (P13).
+    pub stack_bin: Vec<Vec<usize>>,
+    /// Missing details that arrive on a kept column's one file (P5, value chosen by P5a).
+    pub added: Vec<Vec<Give>>,
+    /// The earlier date that replaces a kept column's later one (P14).
+    pub replaced: Vec<Option<Give>>,
+}
+
+/// One detail of a column on its way to a kept column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Move {
+    pub to: usize,
+    pub field: Field,
+    /// It replaces the kept copy's later date (P14) instead of filling a gap.
+    pub replace: bool,
+}
+
+/// E29: a date that may be copied. `now` is the present time in the same form, in UTC.
+pub fn usable_date(s: &str, now: &str) -> bool {
+    let _ = (s, now);
+    false
+}
+
+/// P13: the one file a kept stack keeps.
+pub fn stack_keeper(files: &[File]) -> Option<usize> {
+    let _ = files;
+    None
+}
+
+/// P5, P5a, P13 and P14 for one group under the ticks `bin` (true = binned).
+pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
+    let _ = (bin, now);
+    let n = cols.len();
+    Plan { keeper: vec![None; n], stack_bin: vec![Vec::new(); n], added: vec![Vec::new(); n], replaced: vec![None; n] }
+}
+
+/// P12: per column, what it holds that goes to the Bin with it and reaches no kept copy of mine.
+pub fn lost_with_bin(cols: &[ColAll], bin: &[bool], now: &str) -> Vec<Details> {
+    let _ = (bin, now);
+    vec![Details::default(); cols.len()]
+}
+
+/// Everything of column `c` that arrives somewhere under `plan`.
+pub fn moves_from_all(plan: &Plan, c: usize) -> Vec<Move> {
+    let _ = (plan, c);
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
