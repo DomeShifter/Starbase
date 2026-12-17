@@ -1016,7 +1016,7 @@ pub fn title_row(ui: &mut Ui, title: &str) -> bool {
 pub fn close_button(ui: &mut Ui) -> bool {
     let b = match crate::icons::icon("close") {
         Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(20.0, 20.0))),
-        None => egui::Button::new(RichText::new("✕").size(16.0)),
+        None => egui::Button::new(RichText::new("×").size(16.0)),
     };
     ui.add(b.frame(false).min_size(vec2(32.0, 32.0))).on_hover_text("Close").clicked()
 }
@@ -1285,7 +1285,7 @@ pub fn select(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[
                     ui.painter().text(
                         row.rect.left_center() + vec2(L, 0.0),
                         egui::Align2::LEFT_CENTER,
-                        "✓",
+                        "✔",
                         egui::FontId::proportional(16.0),
                         theme::text(),
                     );

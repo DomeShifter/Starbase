@@ -232,7 +232,7 @@ impl Bar {
                 .frame_when_inactive(false)
                 .min_size(vec2(32.0, 32.0))
             };
-            if ui.add(icon_button("close", "✕")).on_hover_text("Close filter view").clicked() {
+            if ui.add(icon_button("close", "×")).on_hover_text("Close filter view").clicked() {
                 close(app);
             }
             let options = |ui: &mut Ui| {
@@ -251,7 +251,7 @@ impl Bar {
                     ui.close();
                 }
             };
-            egui::containers::menu::MenuButton::from_button(icon_button("more_vert", "⋮")).ui(ui, options).0.on_hover_text("Filter view options");
+            egui::containers::menu::MenuButton::from_button(icon_button("more_vert", "…")).ui(ui, options).0.on_hover_text("Filter view options");
         });
     }
 }

@@ -107,7 +107,7 @@ impl CustomDate {
                                         egui::Popup::menu(&chip).id(egui::Id::unique(("date_part", i))).show(|ui| {
                                             let width = crate::shell::menu_style(ui, false);
                                             for (vi, (_, text)) in variants.iter().enumerate() {
-                                                let mark = if *v == vi { "✓  " } else { "     " };
+                                                let mark = if *v == vi { "✔  " } else { "     " };
                                                 if ui.add(crate::shell::menu_row(&format!("{mark}{text}"), "", false)).clicked() {
                                                     *v = vi;
                                                     ui.close();

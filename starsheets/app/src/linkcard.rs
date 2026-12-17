@@ -420,7 +420,7 @@ impl LinkCard {
                                 action = Some(Action::Remove);
                             }
                         }
-                        if !via_hover && ui.add(house::quiet("✕")).on_hover_text("Close").clicked() {
+                        if !via_hover && ui.add(house::quiet("×")).on_hover_text("Close").clicked() {
                             action = Some(Action::Close);
                         }
                     });

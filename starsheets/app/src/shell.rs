@@ -503,7 +503,7 @@ fn line_sample(ui: &Ui, r: egui::Rect, k: usize, on: bool) {
         }
     }
     if on {
-        p.text(egui::pos2(r.left() - 20.0, y), egui::Align2::LEFT_CENTER, "✓", egui::FontId::proportional(16.0), c);
+        p.text(egui::pos2(r.left() - 20.0, y), egui::Align2::LEFT_CENTER, "✔", egui::FontId::proportional(16.0), c);
     }
 }
 
@@ -869,7 +869,7 @@ impl Shell {
                                 ui.painter().text(
                                     r.rect.left_center() + vec2(16.0, 0.0),
                                     egui::Align2::LEFT_CENTER,
-                                    "✓",
+                                    "✔",
                                     egui::FontId::proportional(16.0),
                                     theme::text(),
                                 );
@@ -1521,7 +1521,7 @@ pub fn pick_rows_from(ui: &mut Ui, width: f32, items: &[String], current: Option
             ui.painter().text(
                 r.rect.left_center() + vec2(14.0, 0.0),
                 egui::Align2::LEFT_CENTER,
-                "✓",
+                "✔",
                 egui::FontId::proportional(16.0),
                 theme::text(),
             );
@@ -1906,7 +1906,7 @@ fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item]) -> f32 {
                     ui.painter().text(
                         r.rect.left_center() + vec2(ui.spacing().button_padding.x + 9.0, 0.0),
                         egui::Align2::CENTER_CENTER,
-                        "✓",
+                        "✔",
                         egui::FontId::proportional(16.0),
                         theme::text(),
                     );

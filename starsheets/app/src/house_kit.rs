@@ -94,9 +94,9 @@ impl Action {
     fn icon(self) -> (&'static str, &'static str) {
         match self {
             Action::Edit => ("edit", "✏"),
-            Action::Remove => ("close", "✕"),
+            Action::Remove => ("close", "×"),
             Action::Delete => ("delete", "🗑"),
-            Action::More => ("more_vert", "⋮"),
+            Action::More => ("more_vert", "…"),
         }
     }
 
