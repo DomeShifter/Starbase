@@ -135,7 +135,12 @@ def one_load(s, base, folder_check, delay_ms=0):
     pg.wait_for_function("window.starsheets", timeout=120000)
     ready = pg.evaluate("performance.now()")
     t_hook = pg.evaluate("(() => { const t = performance.now(); starsheets.run('home:photos',{on:true}); return t; })()")
-    pg.wait_for_timeout(12000)  # a fixed wait, not a poll
+    # Marks are taken by events in the page (not at poll time), so waiting for "12 thumb replies" cannot move them; then a fixed settle.
+    try:
+        pg.wait_for_function("window.__sb312.thumbs.length >= 12", timeout=90000)
+    except Exception:
+        pass  # no 12 replies in 90 s: the numbers below say so (None / INVALID), never a pass
+    pg.wait_for_timeout(2500)
     W = pg.evaluate("window.__sb312")
     first, t12, n = tile_marks(W["drawn"], W["thumbs"])
     if first is None:
