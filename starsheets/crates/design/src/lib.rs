@@ -716,6 +716,8 @@ pub mod shot;
 /// The details bar at the bottom of a document app (card #238).
 #[cfg(feature = "egui")]
 pub mod status_bar;
+/// Taken dates and places as the detail rules read them (earlier, same moment, how exact).
+pub mod taken;
 #[cfg(feature = "egui")]
 pub mod topbar;
 /// "Is the person typing?": every app asks it before Escape closes anything (card 167).
