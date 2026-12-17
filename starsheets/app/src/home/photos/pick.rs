@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use egui::{Color32, Rect, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use super::albums::{Card, Inbox, Tab, get, post};
+use super::albums::{Card, Inbox, Tab, get_or, post};
 use super::{Got, PhotoMode, Pic, SMALL};
 use crate::house;
 use crate::store::{Backend, Method, enc};
@@ -237,6 +237,16 @@ pub(in crate::home) struct Picker {
     pub pics: Vec<Pic>,
     pub chosen: Vec<String>,
     pub loading: bool,
+    /// The timeline months (newest first) and how many were asked; the pictures come a month at a time.
+    pub months: Vec<String>,
+    pub next: usize,
+    pub asking: Option<String>,
+    pub tz: i64,
+    /// The months list is here / on its way.
+    pub listed: bool,
+    pub listing: bool,
+    /// After a failed request: not asked again before this time (s), so a down server is not hammered.
+    pub retry_at: f64,
 }
 
 /// The note at the bottom; `album` gives it an "Open album" button.
@@ -586,9 +596,13 @@ impl PhotoMode {
         let Some(album) = self.open_album() else { return };
         // The whole library the person may see: an album gathers pictures from any folder, and an
         // Editor's Drive home has Photos switched off, so `folder=<home>` would come back empty.
-        let url = "api/photos?all=1&sort=taken&desc=1";
-        get(ctx, store, &self.library_inbox, url, Got::Picker);
-        self.pick.picker = Some(Picker { album, loading: true, ..Default::default() });
+        // Card 346: the months first (a few bytes), then a month at a time as the grid is scrolled.
+        let (tz, _) = super::timeline::here_now();
+        self.pick.picker = Some(Picker { album, loading: true, tz, ..Default::default() });
+        if let Some(mut p) = self.pick.picker.take() {
+            self.picker_more(ctx, store, &mut p);
+            self.pick.picker = Some(p);
+        }
     }
 
     /// The dialog, the picker and the note: over everything (the viewer too).
@@ -724,13 +738,14 @@ impl PhotoMode {
         let frame = self.frame;
         let tex: Vec<Option<egui::TextureHandle>> = p.pics.iter().map(|x| self.tex.get(&(x.id.clone(), SMALL), frame)).collect();
         let mut cancel = false;
+        let mut near_end = false;
         house::dialog(ctx, "photos_add_photos", 4.0 * (PICK_TILE + 4.0) + 24.0, &title, Some(&mut close), |ui| {
             if p.loading {
                 house::note(ui, "Loading…");
-            } else if p.pics.iter().all(|x| have.contains(&x.id)) {
+            } else if p.listed && p.next >= p.months.len() && p.asking.is_none() && p.pics.iter().all(|x| have.contains(&x.id)) {
                 house::note(ui, "Every picture here is in the album already.");
             }
-            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            let scrolled = egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                     for (i, (x, t)) in p.pics.iter().zip(&tex).enumerate() {
@@ -760,6 +775,8 @@ impl PhotoMode {
                     }
                 });
             });
+            // Near the end of what is here (or all of it fits): the next month is asked for.
+            near_end = scrolled.state.clamped_offset().y + scrolled.inner_rect.height() + 300.0 >= scrolled.content_size.y;
             // Footer: "N chosen" on the left; Cancel and the main "Add N" at the bottom right.
             let n = p.chosen.len();
             let label = add_label(n);
@@ -774,6 +791,9 @@ impl PhotoMode {
             close = true;
         }
         close |= cancel;
+        if near_end && !close {
+            self.picker_more(ctx, store, &mut p);
+        }
         if add {
             let ids = std::mem::take(&mut p.chosen);
             self.add_to(ctx, store, &p.album, ids);
@@ -782,15 +802,67 @@ impl PhotoMode {
         }
     }
 
-    pub(super) fn take_picker(&mut self, v: &Json) {
-        if let Some(p) = &mut self.pick.picker {
-            p.loading = false;
-            p.pics = Self::parse_pics(v);
+    /// Asks for the picker's next month, when none is on its way and one is left.
+    pub(super) fn picker_more(&self, ctx: &egui::Context, store: &Backend, p: &mut Picker) {
+        if p.asking.is_some() || p.listing || ctx.input(|i| i.time) < p.retry_at {
+            return;
         }
+        if !p.listed {
+            p.listing = true;
+            let url = format!("api/photos?all=1&months=1&tz={}", p.tz);
+            get_or(ctx, store, &self.library_inbox, &url, Got::PickerMonths, |e| Got::PickerFailed(None, e));
+            return;
+        }
+        let Some(m) = p.months.get(p.next).cloned() else { return };
+        p.next += 1;
+        p.asking = Some(m.clone());
+        let url = format!("api/photos?all=1&month={m}&tz={}&sort=taken&desc=1", p.tz);
+        let m2 = m.clone();
+        get_or(ctx, store, &self.library_inbox, &url, move |v| Got::PickerMonth(m, v), move |e| Got::PickerFailed(Some(m2), e));
     }
 
-    #[cfg(test)]
-    pub(super) fn take_picker_month(&mut self, _m: &str, _v: &Json) {}
+    /// A request of the picker failed: the error is shown as before, the grid stays as it is, and
+    /// the same request is asked again after a pause (nothing skipped, "Loading…" goes).
+    pub(super) fn picker_failed(&mut self, ctx: &egui::Context, m: Option<&str>, e: String) {
+        let Some(p) = &mut self.pick.picker else { return };
+        match m {
+            None => p.listing = false,
+            Some(m) if p.asking.as_deref() == Some(m) => {
+                p.asking.take();
+                p.next = p.next.saturating_sub(1);
+            }
+            Some(_) => return,
+        }
+        p.loading = false;
+        p.retry_at = ctx.input(|i| i.time) + 3.0;
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(3.0));
+        self.loading = false;
+        self.error = Some(e);
+    }
+
+    /// The months arrived: the newest one's pictures are asked for at once.
+    pub(super) fn take_picker_months(&mut self, ctx: &egui::Context, store: &Backend, v: &Json) {
+        let Some(mut p) = self.pick.picker.take() else { return };
+        if p.listing {
+            p.months = v["months"].as_array().into_iter().flatten().map(|m| m["m"].as_str().unwrap_or("").to_string()).collect();
+            p.listing = false;
+            p.listed = true;
+            p.loading = !p.months.is_empty();
+            self.picker_more(ctx, store, &mut p);
+        }
+        self.pick.picker = Some(p);
+    }
+
+    /// One month's pictures arrived: they join the grid (an answer nobody asked for is dropped).
+    pub(super) fn take_picker_month(&mut self, m: &str, v: &Json) {
+        if let Some(p) = &mut self.pick.picker
+            && p.asking.as_deref() == Some(m)
+        {
+            p.asking = None;
+            p.loading = false;
+            p.pics.extend(Self::parse_pics(v));
+        }
+    }
 
     fn note_ui(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some(note) = self.pick.note.clone() else { return };
