@@ -658,7 +658,7 @@ mod sum_menu_tests {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, fills, ticks)),
             egui::Shape::Rect(r) => fills.push(r.fill),
-            egui::Shape::Text(t) if t.galley.text() == "✓" => *ticks += 1,
+            egui::Shape::Text(t) if t.galley.text() == "✔" => *ticks += 1,
             _ => {}
         }
     }
