@@ -147,7 +147,9 @@ impl PublicDocs {
             crate::shell::run(&mut self.app, "review.markup", serde_json::json!({ "value": "all" }));
             // James Q1: comments are shown with their authors, as a signed-in View-only person sees them.
             let list = self.app.session.run("review.comments", &serde_json::json!({})).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
-            self.has_comments = list.iter().any(|c| c.get("parent").is_none_or(serde_json::Value::is_null));
+            // Suggestions are listed in the same panel (card 360 S3), so a document with only those opens it too.
+            let suggested = !wordcraft_engine::cmd::review::suggestion_groups(&self.app.session, wordcraft_doc::StoryRef::Body).is_empty();
+            self.has_comments = suggested || list.iter().any(|c| c.get("parent").is_none_or(serde_json::Value::is_null));
             self.app.session.view.comments_pane = self.has_comments;
             // The approved mockup: no menus and no ruler.
             self.app.session.view.ruler = false;

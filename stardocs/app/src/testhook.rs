@@ -244,6 +244,8 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
         "paneCards": pane_cards,
         // The suggestion card open beside the page (card 360): null when closed.
         "suggestionCard": app.canvas.suggestion.as_ref().map(|c| json!({ "author": c.author, "line": c.line, "buttons": c.buttons, "rect": r4(&c.rect), "accept": r4(&c.accept_rect), "reject": r4(&c.reject_rect) })),
+        // The Comments panel's suggestion rows (card 360 S3): who, the line, buttons or not, and where the tick and cross are.
+        "suggestionRows": app.canvas.pane_suggestion_rows.iter().filter(|_| app.session.view.comments_pane).map(|r| json!({ "author": r.author, "line": r.line, "buttons": r.buttons, "rect": r4(&r.rect), "accept": r4(&r.accept), "reject": r4(&r.reject) })).collect::<Vec<_>>(),
         "selectedText": app.session.selected_text(),
         // The comment drawn as active (its text highlighted): the clicked card, else the one at the caret.
         "shownComment": app.canvas.balloon.or_else(|| wordcraft_engine::cmd::review::comment_range_at_caret(&app.session)),
