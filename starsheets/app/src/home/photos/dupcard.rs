@@ -613,7 +613,9 @@ impl PhotoMode {
             if r.changed() {
                 act = Some(Act::Tick(gi, pi, on));
             }
-            if let Some(w) = note_text(p).as_ref().filter(|_| !p.ticked) {
+            // Card 368 S5a: the amber "Smaller: …" lines say it; the old note is gone there.
+            let smaller = !exact && list.get(gi).is_some_and(|g| g.smaller_lines(pi).is_some());
+            if let Some(w) = note_text(p).as_ref().filter(|_| !p.ticked && !smaller) {
                 let galley = one_line(w);
                 let at = egui::Rect::from_min_size(egui::pos2(x, tick_row.top() + 22.0), galley.size());
                 house::target(&ctx, &format!("{pre}:note:{gi}:{pi}"), at);
@@ -677,10 +679,22 @@ impl PhotoMode {
             house::target(&ctx, &format!("{pre}:chose:{gi}:{pi}"), r);
             y += LINE;
         }
-        if let Some(m) = super::lookalike_v3::moves_line(p) {
+        let smaller = if pre == "look" { self.dups.look.groups.get(gi).and_then(|g| g.smaller_lines(pi)) } else { None };
+        if let Some((m, to)) = super::lookalike_v3::moves_line(p) {
             // Card 319 S6b: after "Make this the best copy", where this copy's details now go.
-            let r = line(ui, painter, id("moves"), egui::pos2(at.x, y), &m, theme::text_dim(), None);
+            // Card 368 S5a: 30 letters a line, the file on its own line, the whole sentence on hover.
+            let full = format!("{m} {to}");
+            let r = line(ui, painter, id("moves"), egui::pos2(at.x, y), &super::lookalike_v3::cut(&m), theme::text_dim(), Some(&full));
             house::target(&ctx, &format!("{pre}:moves:{gi}:{pi}"), r);
+            let r = line(ui, painter, id("moves_to"), egui::pos2(at.x, y + LINE), &name_line(&to), theme::text_dim(), Some(&full));
+            house::target(&ctx, &format!("{pre}:moves_to:{gi}:{pi}"), r);
+        } else if let Some((a, b)) = &smaller {
+            // Card 368 S5a: he chose a smaller copy; amber, in place of "A changed copy".
+            let amber = starbase_design::ui::warning_colour(true);
+            let r = line(ui, painter, id("smaller"), egui::pos2(at.x, y), &super::lookalike_v3::cut(a), amber, Some(a));
+            house::target(&ctx, &format!("{pre}:smaller:{gi}:{pi}"), r);
+            let r = line(ui, painter, id("smaller_than"), egui::pos2(at.x, y + LINE), &super::lookalike_v3::cut(b), amber, Some(b));
+            house::target(&ctx, &format!("{pre}:smaller_than:{gi}:{pi}"), r);
         } else if chose.is_some() || super::lookalike_v3::stale_why(p) {
             // Its own choice (or a changed best) replaces the rule's reason.
         } else if let Some((words, hover)) = la::reason_line(p) {
