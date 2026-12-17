@@ -310,3 +310,98 @@ async fn keep_moves_exactly_what_the_page_lists_arriving_two_versions() {
     assert_eq!(p["c.jpg"]["v3"]["arriving"], json!([{"field": "date", "from": ids["ada/T/d.jpg"]}]), "{p:?}");
     assert_eq!(status, 200, "{r}");
 }
+
+// ---- Card 368 SH (critic M2): the page's `has` is the receiver file's own, never the stack's.
+
+/// A three-file stack `a` (one folder each) and its lesser re-save `b`; gives the app, the ids by
+/// path, the paths by id and the stack's file ids in the page's order.
+async fn stack3(tag: &str) -> (Shared, HashMap<String, String>, HashMap<String, String>, Vec<String>) {
+    let (x, y, z, b) = (format!("ada/{tag}x/a.jpg"), format!("ada/{tag}y/a.jpg"), format!("ada/{tag}z/a.jpg"), format!("ada/{tag}t/b.jpg"));
+    let f = [(x.as_str(), (80, 60)), (y.as_str(), (80, 60)), (z.as_str(), (80, 60)), (b.as_str(), (72, 54))];
+    let (app, th) = app_with(&format!("lk-368sh-{tag}"), &["ada"], &f).await;
+    super::hold_index_lag(&app.store.root);
+    pairs(&app, &th, &[(x.as_str(), b.as_str(), "saved"), (y.as_str(), b.as_str(), "saved"), (z.as_str(), b.as_str(), "saved")]);
+    let ids = ids_of(&app);
+    let paths: HashMap<String, String> = ids.iter().map(|(p, i)| (i.clone(), p.clone())).collect();
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    let files: Vec<String> =
+        p["a.jpg"]["version"]["files"].as_array().into_iter().flatten().filter_map(|f| f["id"].as_str().map(str::to_string)).collect();
+    assert_eq!(files.len(), 3, "the three identical files are one stack: {g}");
+    (app, ids, paths, files)
+}
+
+/// The page's `has` of every column that names a receiver is what that file's own details file
+/// records on disk now (what Keep reads before it writes).
+fn has_is_the_receivers_own(app: &Shared, paths: &HashMap<String, String>, p: &HashMap<String, Value>) {
+    let mut seen = 0;
+    for (name, ph) in p {
+        let Some(r) = ph["v3"]["receiver"].as_str() else { continue };
+        let d = details_now(app, &paths[r]);
+        assert_eq!(ph["v3"]["has"], json!({"date": d[0], "place": d[1], "camera": d[2]}), "{name}: has = its receiver's own; {ph}");
+        seen += 1;
+    }
+    assert_eq!(seen, 2, "both columns name a receiver: {p:?}");
+}
+
+/// Only the stack's SECOND file has a date; its receiver (the first) has none. The page says the
+/// receiver has no date (`has`), that the stack gives one (`gives`), and that b's date arrives;
+/// Keep then writes exactly that onto the receiver. (Red on main: `has.date` was true.)
+#[tokio::test]
+async fn a_stack_whose_second_file_has_the_date_says_the_receiver_has_none() {
+    let (app, ids, paths, files) = stack3("m2a").await;
+    let b = &ids["ada/m2at/b.jpg"];
+    give_date(&app, &paths[&files[1]], "2020-01-01T00:00:00");
+    give_date(&app, &paths[b], DATE);
+    let (p, status, r) = keep_matches_arriving(&app, "ada", "a.jpg").await;
+    let v = &p["a.jpg"]["v3"];
+    assert_eq!(v["receiver"], json!(files[0]), "{v}");
+    assert_eq!(v["has"], json!({"date": false, "place": false, "camera": false}), "the receiver's own, not the stack's: {v}");
+    assert_eq!(v["gives"], json!({"date": true, "place": false, "camera": false}), "what any file of the stack has: {v}");
+    assert_eq!(v["arriving"], json!([{"field": "date", "from": b}]), "{v}");
+    has_is_the_receivers_own(&app, &paths, &p);
+    assert_eq!((status, binned(&r)), (200, vec![b.clone()]), "{r}");
+    assert_eq!(prop(&app, &paths[&files[0]], EXIF, "DateTimeOriginal").as_deref(), Some(DATE), "Keep wrote what the page showed");
+    assert_eq!(prop(&app, &paths[&files[1]], EXIF, "DateTimeOriginal").as_deref(), Some("2020-01-01T00:00:00"));
+    assert_eq!(details_now(&app, &paths[&files[2]]), [false, false, false], "the third file is not written");
+}
+
+/// The other way round: only the receiver (the first file) has the date. The page says it has
+/// one, nothing arrives, and Keep leaves its date as it was.
+#[tokio::test]
+async fn a_stack_whose_receiver_has_the_date_says_so_and_nothing_arrives() {
+    let (app, ids, paths, files) = stack3("m2b").await;
+    let b = &ids["ada/m2bt/b.jpg"];
+    give_date(&app, &paths[&files[0]], "2020-01-01T00:00:00");
+    give_date(&app, &paths[b], DATE);
+    let (p, status, r) = keep_matches_arriving(&app, "ada", "a.jpg").await;
+    let v = &p["a.jpg"]["v3"];
+    assert_eq!(v["receiver"], json!(files[0]), "{v}");
+    assert_eq!(v["has"], json!({"date": true, "place": false, "camera": false}), "{v}");
+    assert_eq!(v["arriving"], json!([]), "{v}");
+    has_is_the_receivers_own(&app, &paths, &p);
+    assert_eq!((status, binned(&r)), (200, vec![b.clone()]), "{r}");
+    assert_eq!(prop(&app, &paths[&files[0]], EXIF, "DateTimeOriginal").as_deref(), Some("2020-01-01T00:00:00"), "never replaced");
+    assert_eq!(details_now(&app, &paths[&files[1]]), [false, false, false]);
+}
+
+/// The receiver is not the stack's first file: the first file's folder is read-only and holds
+/// the stack's only date. `has` follows the receiver the page names (the second file, no date),
+/// b's date arrives there, and Keep writes it there and nowhere else.
+#[tokio::test]
+async fn a_stack_whose_first_file_is_read_only_has_what_its_next_file_has() {
+    let (app, ids, paths, files) = stack3("m2c").await;
+    let b = &ids["ada/m2ct/b.jpg"];
+    give_date(&app, &paths[&files[0]], "2020-01-01T00:00:00");
+    give_date(&app, &paths[b], DATE);
+    super::edits::set_read_only(super::index::split(&paths[&files[0]]).0);
+    let (p, status, r) = keep_matches_arriving(&app, "ada", "a.jpg").await;
+    let v = &p["a.jpg"]["v3"];
+    assert_eq!(v["receiver"], json!(files[1]), "the first file can't be written: {v}");
+    assert_eq!(v["has"], json!({"date": false, "place": false, "camera": false}), "the receiver's own: {v}");
+    assert_eq!(v["gives"], json!({"date": true, "place": false, "camera": false}), "{v}");
+    assert_eq!(v["arriving"], json!([{"field": "date", "from": b}]), "{v}");
+    has_is_the_receivers_own(&app, &paths, &p);
+    assert_eq!((status, binned(&r)), (200, vec![b.clone()]), "{r}");
+    assert_eq!(prop(&app, &paths[&files[1]], EXIF, "DateTimeOriginal").as_deref(), Some(DATE));
+    assert_eq!(prop(&app, &paths[&files[0]], EXIF, "DateTimeOriginal").as_deref(), Some("2020-01-01T00:00:00"), "the read-only file is untouched");
+}
