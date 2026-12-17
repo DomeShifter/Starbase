@@ -686,6 +686,8 @@ mod decisions_s6b1_tests;
 mod decisions_s6b3_tests;
 #[path = "decisions_s6b_tests.rs"]
 mod decisions_s6b_tests;
+#[path = "decisions_s6c_tests.rs"]
+mod decisions_s6c_tests;
 #[path = "dups_keep_tests.rs"]
 mod dups_keep_tests;
 #[path = "dups_page_tests.rs"]

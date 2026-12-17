@@ -55,7 +55,7 @@ fn every_page_is_byte_identical_to_mains() {
             for (vi, allowed) in views.iter().enumerate() {
                 let mut pages = 0;
                 for offset in (0..=n + 100).step_by(100).chain([n, n + 1]) {
-                    let new = bytes(b.page(offset, false, allowed));
+                    let new = bytes(b.page(offset, false, allowed, false));
                     let old = bytes(b.page_scan(offset, false, allowed));
                     assert_eq!(new, old, "n={n} free={free} view={vi} offset={offset}");
                     pages += 1;
@@ -64,7 +64,7 @@ fn every_page_is_byte_identical_to_mains() {
             }
             // Asked twice with the same view (the kept one) gives the same bytes again.
             let a = &views[1];
-            assert_eq!(bytes(b.page(100, true, a)), bytes(b.page_scan(100, true, a)));
+            assert_eq!(bytes(b.page(100, true, a, false)), bytes(b.page_scan(100, true, a)));
         }
     }
 }
@@ -73,11 +73,11 @@ fn every_page_is_byte_identical_to_mains() {
 fn the_last_page_is_partial_and_the_total_counts_every_group_not_the_page() {
     let b = seeded(537, true);
     let all = set(|_| true, 537);
-    let (_, last) = bytes(b.page(500, false, &all));
+    let (_, last) = bytes(b.page(500, false, &all, false));
     let j: Value = serde_json::from_slice(&last).unwrap();
     assert_eq!(j["groups"].as_array().unwrap().len(), 37, "{j}");
     assert_eq!(j["total"], 537);
-    let (_, empty) = bytes(Built::new(&json!({"enabled": true, "hidden": [], "total": 0}), &[]).page(0, false, &set(|_| true, 0)));
+    let (_, empty) = bytes(Built::new(&json!({"enabled": true, "hidden": [], "total": 0}), &[]).page(0, false, &set(|_| true, 0), false));
     let j: Value = serde_json::from_slice(&empty).unwrap();
     assert_eq!((j["groups"].clone(), j["total"].clone()), (json!([]), json!(0)));
 }
@@ -90,7 +90,7 @@ fn a_group_with_a_file_they_cannot_open_never_appears_and_a_new_view_is_never_th
     let b = seeded(300, true);
     let wide = set(|_| true, 300);
     let narrow = set(|i| i % 2 == 0, 300);
-    let page = |v: &Arc<HashSet<String>>| -> Value { serde_json::from_slice(&bytes(b.page(0, false, v)).1).unwrap() };
+    let page = |v: &Arc<HashSet<String>>| -> Value { serde_json::from_slice(&bytes(b.page(0, false, v, false)).1).unwrap() };
     let w = page(&wide);
     let n = page(&narrow);
     assert!(n["total"].as_u64() < w["total"].as_u64(), "{n}");
@@ -121,10 +121,10 @@ fn lookalike_page_timing() {
             let old = bytes(b.page_scan(offset, false, &allowed));
             let old_ms = t.elapsed().as_secs_f64() * 1e3;
             let t = std::time::Instant::now();
-            let new = bytes(b.page(offset, false, &allowed));
+            let new = bytes(b.page(offset, false, &allowed, false));
             let first_ms = t.elapsed().as_secs_f64() * 1e3;
             let t = std::time::Instant::now();
-            let again = bytes(b.page(offset, false, &allowed));
+            let again = bytes(b.page(offset, false, &allowed, false));
             let again_ms = t.elapsed().as_secs_f64() * 1e3;
             assert_eq!((&old, &old), (&new, &again));
             println!(
