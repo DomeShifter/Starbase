@@ -1,6 +1,6 @@
 # Photo credits
 
-The photos in `photos.jpg` (the README's Photos screenshot) come from Wikimedia Commons. Each one is marked CC0 or public domain there. Resized to 1600 px; a few had a location added from the Commons page for the demo.
+The photos in `photos.jpg` (the README's Photos screenshot) come from Wikimedia Commons. Each one is marked CC0 or public domain there. Resized to 1600 px by Commons (`Special:FilePath/<name>?width=1600`); `testing/readme-shots.py --photos DIR` uploads them.
 
 | Photo | Source | Licence |
 |---|---|---|
