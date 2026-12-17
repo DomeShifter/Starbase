@@ -5,7 +5,7 @@
 use super::super::PhotoMode;
 use super::super::compare_model::{
     Model,
-    tests::{NEW_ORDER, scene, scene_412, scene_bens_file, scene_copies, scene_nothing_moves, scene_own_date, scene_s1},
+    tests::{NEW_ORDER, scene, scene_412, scene_bens_file, scene_copies, scene_nothing_moves, scene_own_date, scene_s1, scene_s2},
 };
 use super::super::lookalikes::LGroup;
 use super::{cell_words, head_words};
@@ -477,4 +477,149 @@ fn kittest_each_file_says_stays_to_the_bin_or_whose_and_the_header_counts_them_a
     let (h, _) = open_group(1280.0, g);
     assert_eq!(h.query_all_by_label("stays (can't be binned)").count(), 1);
     assert_eq!(h.query_all_by_label("stays (Ben's)").count(), 0);
+}
+
+// ---------------------------------------------------------------- card 368 S2 (layout)
+
+type Shown = egui_kittest::Harness<'static, PhotoMode>;
+
+/// The labels saying exactly `words` that start inside copy `ci`'s heading (a line that spills
+/// out under the heading is still found; the picture row below is not).
+fn head_labels(h: &Shown, ci: usize, words: &str) -> Vec<egui::Rect> {
+    let head = col_rect(h, ci);
+    let rects = h.query_all_by_label(words).map(|n| n.rect());
+    rects.filter(|r| head.x_range().contains(r.center().x) && r.top() >= head.top() - 1.0 && r.top() < head.bottom()).collect()
+}
+
+fn low_version(m: &Model) -> i64 {
+    m.columns.iter().map(|c| c.version).min().unwrap()
+}
+
+#[test]
+fn kittest_the_continued_band_is_one_line_inside_its_band() {
+    for width in [1280.0, 960.0] {
+        let g = scene_s2();
+        let (h, _) = open_group(width, g.clone());
+        // The pinned best copy's band is its version's whole label; B, beside it, continues it.
+        let whole = g.version_labels(&[0, 1, 2, 3])[0].clone().expect("the first copy names its version");
+        // (The tiles behind the pop-up use the same label, so: the one over the pinned heading.)
+        let pinned = col_rect(&h, 0);
+        let over = |r: &egui::Rect| pinned.x_range().contains(r.center().x) && r.bottom() <= pinned.top() && r.bottom() > pinned.top() - 30.0;
+        assert_eq!(
+            h.query_all_by_label(&whole).map(|n| n.rect()).filter(over).count(),
+            1,
+            "at {width}: positive control, the pinned band '{whole}' is read"
+        );
+        let short = format!("{} (continued)", whole.split(" \u{b7} ").next().unwrap());
+        assert!(short.len() < whole.len() && short.starts_with("Version "), "{short}");
+        let bands: Vec<egui::Rect> = h.query_all_by_label(&short).map(|n| n.rect()).collect();
+        assert_eq!(bands.len(), 1, "at {width}: B continues the pinned copy's version, in short words: '{short}'");
+        let (band, head, table) = (bands[0], col_rect(&h, 1), drawn(&h.ctx, "look:cmp:table").unwrap());
+        let one_line = h.query_all_by_label(&whole).map(|n| n.rect()).find(over).unwrap().height();
+        assert!(band.height() <= one_line + 0.5, "at {width}: one line: {band:?}");
+        assert!(band.left() >= head.left() && band.right() <= head.right(), "at {width}: inside its column: {band:?} in {head:?}");
+        assert!(band.top() >= table.top() && band.bottom() <= head.top(), "at {width}: above the heading, never on it: {band:?} vs {head:?}");
+        assert_eq!(drawn(&h.ctx, "look:cmp:band:1").map(|r| r.width().round()), Some(band.width().round()), "the band is a named part");
+    }
+}
+
+#[test]
+fn kittest_a_stack_picture_never_reaches_the_heading_text() {
+    use starbase_design::ui::photo_stack::back_bounds;
+    let g = scene_s2();
+    let m = Model::build(&g, false).unwrap();
+    // At 960 the fourth copy is scrolled out of view, so only B is measured there.
+    for (width, copies) in [(1280.0, vec![1usize, 3]), (960.0, vec![1])] {
+        let (h, _) = open_group(width, g.clone());
+        for ci in copies {
+            let files = g.pics[ci].files_total;
+            let (th, head) = (drawn(&h.ctx, &format!("look:cmp:thumb:{ci}")).unwrap(), col_rect(&h, ci));
+            let reach = back_bounds(th, files);
+            assert!(files > 1 && reach.right() > th.right() + 5.0, "copy {ci} is a stack whose back cards stick out: {reach:?} vs {th:?}");
+            let title = head_words(&g, &m.columns[ci], low_version(&m)).0;
+            let words = head_labels(&h, ci, &title);
+            assert_eq!(words.len(), 1, "at {width}: copy {ci}'s title '{title}' in its heading");
+            assert!(words[0].left() >= th.right() + 12.0, "at {width}: copy {ci}: text starts 12 px after the picture: {:?} vs {th:?}", words[0]);
+            assert!(!reach.intersects(words[0]), "at {width}: copy {ci}: the back cards stay off the text: {reach:?} vs {:?}", words[0]);
+            assert!(head.contains_rect(reach), "at {width}: copy {ci}: the whole stack inside its heading: {reach:?} in {head:?}");
+        }
+    }
+}
+
+#[test]
+fn kittest_heading_lines_fit_the_heading() {
+    // B's heading in two groups: a short title with the longest "lost at" line, and S1's
+    // "Not the camera original", a title that needs two lines (so the heading must grow).
+    for (width, g, lost) in [(1280.0, scene_s2(), 10), (960.0, scene_s2(), 10), (1280.0, scene_s1(&NEW_ORDER), 4), (960.0, scene_s1(&NEW_ORDER), 4)] {
+        let m = Model::build(&g, false).unwrap();
+        let title = head_words(&g, &m.columns[1], low_version(&m)).0;
+        let (h, _) = open_group(width, g.clone());
+        let head = col_rect(&h, 1);
+        let line = |w: &str| {
+            let r = head_labels(&h, 1, w);
+            assert_eq!(r.len(), 1, "at {width}: one '{w}' line in B's heading");
+            r[0]
+        };
+        let lines = [line(&title), line("2 files \u{b7} Bin"), line(&format!("lost at check {lost}"))];
+        for r in lines {
+            assert!(head.contains_rect(r), "at {width}: every line inside the heading: {r:?} in {head:?}");
+            assert!((r.left() - lines[0].left()).abs() < 0.5, "at {width}: the lines share a left edge: {lines:?}");
+        }
+        assert!(lines[0].bottom() <= lines[1].top() + 0.5 && lines[1].bottom() <= lines[2].top() + 0.5, "at {width}: one under the other: {lines:?}");
+        assert!(lines[2].height() <= lines[1].height() + 0.5, "at {width}: 'lost at check 10' is one line: {lines:?}");
+    }
+}
+
+#[test]
+fn kittest_at_960_the_columns_stay_wide_and_the_table_stays_in_the_dialog() {
+    let (h, _) = open_group(960.0, scene_s2());
+    let (dialog, table) = (drawn(&h.ctx, "look:cmp").unwrap(), drawn(&h.ctx, "look:cmp:table").unwrap());
+    assert!(dialog.right() <= 960.0 && dialog.contains_rect(table), "the table inside the dialog: {table:?} in {dialog:?}");
+    for i in 0..4 {
+        assert!(col_rect(&h, i).width() >= 200.0, "copy {i}'s column is not squeezed: {:?}", col_rect(&h, i));
+    }
+    let whole: Vec<usize> = (0..4).filter(|&i| col_rect(&h, i).right() <= table.right() + 0.5).collect();
+    assert_eq!(whole, vec![0, 1, 2], "three copies show whole; the fourth scrolls");
+    assert!(h.query_by_label("1 more \u{203a}").is_some(), "and the chip says one more is to the right");
+}
+
+#[test]
+fn kittest_the_keep_and_bin_boxes_are_a_pair_inside_the_dialog() {
+    for width in [1280.0, 960.0] {
+        // Ben's file makes the Keep box's line long enough to wrap at 960.
+        let (h, _) = open_group(width, scene_bens_file());
+        let part = |n: &str| drawn(&h.ctx, n).unwrap_or_else(|| panic!("{n} drawn"));
+        let (keep, bin, dialog) = (part("look:cmp:keepbox"), part("look:cmp:binbox"), part("look:cmp"));
+        assert!(
+            (keep.height() - bin.height()).abs() < 0.5 && (keep.top() - bin.top()).abs() < 0.5,
+            "at {width}: same height, side by side: {keep:?} {bin:?}"
+        );
+        assert!((keep.width() - bin.width()).abs() < 0.5 && keep.right() < bin.left(), "at {width}: same width, no overlap: {keep:?} {bin:?}");
+        assert!(dialog.contains_rect(keep) && dialog.contains_rect(bin), "at {width}: both inside the dialog {dialog:?}: {keep:?} {bin:?}");
+        // Each box: its title, and its line under the title from the same left edge.
+        for (b, title, line) in [(keep, "Keep 3 files", "1 file is not yours, so it is kept"), (bin, "Bin 4 files", "you can restore them")] {
+            let inside = |r: &egui::Rect| b.contains_rect(*r);
+            let t: Vec<egui::Rect> = h.query_all_by_label(title).map(|n| n.rect()).filter(inside).collect();
+            let l: Vec<egui::Rect> = h.query_all_by_label_contains(line).map(|n| n.rect()).filter(inside).collect();
+            assert_eq!((t.len(), l.len()), (1, 1), "at {width}: '{title}' and its line inside the box {b:?}");
+            assert!(
+                l[0].top() >= t[0].bottom() - 0.5 && (l[0].left() - t[0].left()).abs() < 0.5,
+                "at {width}: the line is under '{title}': {:?} {:?}",
+                t[0],
+                l[0]
+            );
+        }
+    }
+}
+
+#[test]
+fn under_2_percent_is_said_only_when_the_server_calls_the_sizes_the_same() {
+    // D is 1.9% smaller than C and the server's outcome is "worse": the check counted.
+    let m = Model::build(&scene_s2(), true).unwrap();
+    let row = m.rows.iter().find(|r| r.check == 9).unwrap();
+    assert_eq!(cell_words(9, &row.cells[3], 1).1, "1.9% smaller");
+    // Positive control: S1's B is 0.9% bigger and the server's outcome is "same".
+    let m = Model::build(&scene_s1(&NEW_ORDER), true).unwrap();
+    let row = m.rows.iter().find(|r| r.check == 9).unwrap();
+    assert_eq!(cell_words(9, &row.cells[1], 1).1, "0.9% bigger\nunder 2%: does not count");
 }
