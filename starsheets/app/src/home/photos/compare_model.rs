@@ -75,8 +75,11 @@ pub(in crate::home) struct DetailVals {
 /// Everything the pop-up reads from one column's `v3` (`LPic.v3.compare`).
 #[derive(Clone, Debug, Default)]
 pub(in crate::home) struct ColData {
-    /// All 10 checks in the server's order; empty when the server did not send them all.
+    /// All 10 checks by id; empty when the server did not send them all.
     pub cells: Vec<CellData>,
+    /// The check ids in the order the server sent them (card 368 S1: a row's number is its
+    /// place in this order, never its id); empty with `cells`.
+    pub order: Vec<u8>,
     /// The check this column lost at to its own version's best (`decided_by.check`).
     pub decided: Option<u8>,
     /// `None` = the server sent no folders.
@@ -126,10 +129,12 @@ pub(in crate::home) fn parse(v3: &Json) -> ColData {
         })
         .collect();
     let all = (1..=10).all(|n| cells.iter().filter(|c| c.check == n).count() == 1);
+    let mut order: Vec<u8> = cells.iter().map(|c| c.check).collect();
     if all {
         cells.sort_by_key(|c| c.check);
     } else {
         cells.clear();
+        order.clear();
     }
     let folders = v3["folders"].as_array().map(|fs| {
         fs.iter()
@@ -162,6 +167,7 @@ pub(in crate::home) fn parse(v3: &Json) -> ColData {
     });
     ColData {
         cells,
+        order,
         decided: v3["decided_by"]["check"].as_u64().and_then(|c| u8::try_from(c).ok()),
         folders,
         details,
@@ -179,7 +185,8 @@ pub(in crate::home) fn parse(v3: &Json) -> ColData {
 /// What a cell says at a glance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::home) enum Mark {
-    /// The tick: this column has the row's best value (best, same as best, or better).
+    /// The tick and "wins" (card 368 rule P8, [`wins`]): this copy wins the row inside its
+    /// version. Never on equal values, a lone copy or a value that is not a real one.
     Best,
     /// A Bin column lost at this check (outlined, "lost here").
     LostHere,
@@ -197,8 +204,11 @@ pub(in crate::home) struct Cell {
     /// What the file recorded (a LostHere cell may still be "Not recorded in this file").
     pub rec: Rec,
     pub value: Json,
-    /// This column beats its version's best here (the green "moves to the kept copy" cell).
-    pub better: bool,
+    /// File size only: bigger (true) or smaller than its version's best copy, by the real
+    /// bytes; None when equal or when that best copy is not known.
+    pub bigger: Option<bool>,
+    /// Oldest file only: another copy shows the same day, so the time is shown too.
+    pub time: bool,
     /// The check counts for this pair (false: "does not count: same picture").
     pub counts: bool,
 }
@@ -217,13 +227,18 @@ pub(in crate::home) struct Column {
     /// "Make this the best copy" was used in its version: the server's marks were measured against
     /// the old best, so they are blank (S11b words it "worked out again when you Keep").
     pub reworked: bool,
-    /// The check it lost at, only while it is binned.
+    /// The check (id) it lost at, only while it is binned.
     pub lost_at: Option<u8>,
+    /// That check's row number: its place in the server's order ("lost at check N").
+    pub lost_pos: Option<u8>,
 }
 
 #[derive(Clone, Debug)]
 pub(in crate::home) struct Row {
+    /// The check's id: names, reasons and cell words are keyed by it.
     pub check: u8,
+    /// The row's number: its place (from 1) in the server's order of the checks.
+    pub pos: u8,
     pub name: &'static str,
     /// The shown columns do not all have the same value here.
     pub differs: bool,
@@ -371,7 +386,75 @@ fn key(c: &CellData) -> (Rec, Json) {
     (c.rec, v)
 }
 
-fn mark(c: &CellData, col: &Column) -> Mark {
+/// Card 368 rule P8: which columns get the tick on one row. Inside each version, among the
+/// columns the check counts for (not a moment photo, not reworked, outcome known): nothing
+/// unless the server's outcomes say they differ (one is better, worse or lost; "same" covers a
+/// quality within 2 and a file size within 2%); then the Better cells holding the highest
+/// value, or with none Better the Best and Same cells; and only a real value ([`real`]). A
+/// lone copy, an unread value or an unknown word therefore never gets a tick (fail closed).
+fn wins(check: u8, cells: &[&CellData], cols: &[Column]) -> Vec<bool> {
+    let mut out = vec![false; cells.len()];
+    let counts = |i: usize| !cols[i].moment && !cols[i].reworked && !matches!(cells[i].out, Out::Na | Out::Unknown);
+    for v in cols.iter().map(|c| c.version).collect::<std::collections::BTreeSet<i64>>() {
+        let of: Vec<usize> = (0..cols.len()).filter(|&i| cols[i].version == v && counts(i)).collect();
+        if !of.iter().any(|&i| matches!(cells[i].out, Out::Better | Out::Worse | Out::Lost)) {
+            continue;
+        }
+        let better: Vec<usize> = of.iter().copied().filter(|&i| cells[i].out == Out::Better).collect();
+        for &i in &of {
+            let won = if better.is_empty() {
+                matches!(cells[i].out, Out::Best | Out::Same)
+            } else {
+                better.contains(&i) && !better.iter().any(|&j| beats(check, &cells[j].value, &cells[i].value))
+            };
+            out[i] = won && real(check, cells[i]);
+        }
+    }
+    out
+}
+
+/// P8 "real value": what may win a row. Not being his, not a camera original, having no people
+/// tags, place or notes, or sitting in an unsorted folder is never a win.
+fn real(check: u8, c: &CellData) -> bool {
+    let v = &c.value;
+    c.rec == Rec::Recorded
+        && match check {
+            1 => v.as_bool() == Some(true),
+            2 | 3 | 9 | 10 => true,
+            4 => v["yes"].as_bool() == Some(true),
+            5 => {
+                v["names"].as_array().is_some_and(|a| !a.is_empty())
+                    || v["count"].as_u64().is_some_and(|n| n > 0)
+                    || v["rating"].as_u64().is_some_and(|r| r > 0)
+            }
+            6 => !v.is_null(),
+            7 => v.as_bool() == Some(true) || v.as_str().is_some_and(|s| !s.is_empty()),
+            8 => v["kind"].as_str() == Some("sorted"),
+            _ => false,
+        }
+}
+
+/// `a` holds a higher value than `b` on a check with sizes (more pixels, higher quality, more
+/// bytes, saved earlier). The having-checks have no higher or lower.
+fn beats(check: u8, a: &Json, b: &Json) -> bool {
+    let px = |v: &Json| Some(v[0].as_u64()? * v[1].as_u64()?);
+    match check {
+        2 => px(a) > px(b),
+        3 => a.as_u64() > b.as_u64(),
+        9 => a["bytes"].as_u64() > b["bytes"].as_u64(),
+        10 => matches!((a.as_str(), b.as_str()), (Some(x), Some(y)) if x < y),
+        _ => false,
+    }
+}
+
+/// The rows' order: the server's (the same in every column), else by id.
+fn row_order(g: &LGroup) -> Vec<u8> {
+    let of = |p: &LPic| p.v3.as_ref().map(|v| v.compare.order.clone()).unwrap_or_default();
+    let first = g.pics.first().map(of).unwrap_or_default();
+    if first.len() == 10 && g.pics.iter().all(|p| of(p) == first) { first } else { (1..=10).collect() }
+}
+
+fn mark(c: &CellData, col: &Column, wins: bool) -> Mark {
     // A deciding cell is outlined even when the file does not record the value ("Not recorded"
     // is then said inside it: `Cell::rec`); a word the app does not know says nothing.
     let out = if col.reworked { Out::Na } else { c.out };
@@ -380,8 +463,7 @@ fn mark(c: &CellData, col: &Column) -> Mark {
         (_, Out::Lost) if col.binned && !col.moment => Mark::LostHere,
         (Rec::NotRecorded, _) => Mark::NotRecorded,
         (Rec::Reading, _) => Mark::Reading,
-        _ if col.moment => Mark::Plain,
-        (_, Out::Best | Out::Same | Out::Better) => Mark::Best,
+        _ if wins => Mark::Best,
         _ => Mark::Plain,
     }
 }
@@ -406,6 +488,7 @@ impl Model {
         if !g.is_v3() || g.pics.iter().any(|p| p.v3.as_ref().is_none_or(|v| v.compare.cells.is_empty())) {
             return None;
         }
+        let order = row_order(g);
         let columns: Vec<Column> = g
             .pics
             .iter()
@@ -413,6 +496,7 @@ impl Model {
             .map(|(index, p)| {
                 let v = p.v3.as_ref().expect("checked");
                 let binned = p.ticked && !ids(p).is_empty();
+                let lost_at = v.compare.decided.filter(|_| binned && !v.moment && !v.reworked);
                 Column {
                     index,
                     id: p.pic.id.clone(),
@@ -422,30 +506,35 @@ impl Model {
                     binned,
                     moment: v.moment,
                     reworked: v.reworked,
-                    lost_at: v.compare.decided.filter(|_| binned && !v.moment && !v.reworked),
+                    lost_at,
+                    lost_pos: lost_at.and_then(|n| order.iter().position(|&x| x == n)).map(|k| k as u8 + 1),
                 }
             })
             .collect();
         let data = |i: usize| &g.pics[i].v3.as_ref().expect("checked").compare;
         let mut all_rows: Vec<Row> = Vec::new();
-        for (n, name) in CHECKS {
+        for (k, &n) in order.iter().enumerate() {
+            let name = CHECKS.iter().find(|c| c.0 == n).map_or("", |c| c.1);
             let cells_of: Vec<&CellData> = (0..columns.len()).map(|i| data(i).cells.iter().find(|c| c.check == n).expect("all 10")).collect();
             let keys: Vec<(Rec, Json)> = cells_of.iter().map(|c| key(c)).collect();
             // Still reading anywhere: unknown, so shown (never hidden as "the same").
             let differs = keys.iter().any(|k| *k != keys[0]) || keys.iter().any(|k| k.0 == Rec::Reading || k.0 == Rec::Unknown);
             let decides = columns.iter().any(|c| c.lost_at == Some(n));
+            let won = wins(n, &cells_of, &columns);
+            let bytes = |i: usize| cells_of[i].value["bytes"].as_u64();
+            let day = |i: usize| cells_of[i].value.as_str().and_then(|t| t.get(..10));
             let cells = cells_of
                 .iter()
                 .zip(&columns)
-                .map(|(c, col)| Cell {
-                    mark: mark(c, col),
-                    rec: c.rec,
-                    value: c.value.clone(),
-                    better: c.out == Out::Better && !col.moment && !col.reworked,
-                    counts: c.out != Out::Na,
+                .map(|(c, col)| {
+                    // The gap the server sends is against the version's best in ITS answer.
+                    let best = columns.iter().find(|x| x.version == col.version && x.best && !x.reworked && !col.moment);
+                    let bigger = best.and_then(|b| bytes(col.index).zip(bytes(b.index))).filter(|(a, b)| n == 9 && a != b).map(|(a, b)| a > b);
+                    let time = n == 10 && day(col.index).is_some() && (0..columns.len()).any(|j| j != col.index && day(j) == day(col.index));
+                    Cell { mark: mark(c, col, won[col.index]), rec: c.rec, value: c.value.clone(), bigger, time, counts: c.out != Out::Na }
                 })
                 .collect();
-            all_rows.push(Row { check: n, name, differs, decides, cells });
+            all_rows.push(Row { check: n, pos: k as u8 + 1, name, differs, decides, cells });
         }
         let hidden: Vec<&Row> = all_rows.iter().filter(|r| !r.differs && !r.decides).collect();
         let mut same = SameLine::default();
