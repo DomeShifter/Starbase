@@ -232,7 +232,8 @@ fn an_open_suggestion_card_respects_hidden_comments() {
     let comment_ids = |h: &Harness<'static, Win>| h.state().app.canvas.balloon_rects.iter().filter(|(id, _)| *id != u32::MAX).count();
     let (old, _) = offsets(&mut h);
     click_word(&mut h, old);
-    assert!(!card(&mut h).is_null());
+    let dbg = format!("old={old} text={:?} sel={:?} sugg={} rects={:?} balloon={:?}", body_text(&mut h), h.state().app.session.sel, suggestions(&mut h), h.state().app.canvas.balloon_rects, h.state().app.canvas.suggestion);
+    assert!(!card(&mut h).is_null(), "{dbg}");
     assert!(comment_ids(&h) > 0, "control: shown comments have their card beside the suggestion's");
     h.state_mut().app.set_comments_beside(wordcraft_ui_egui::CommentsBeside::Hidden);
     steps(&mut h, 3);
