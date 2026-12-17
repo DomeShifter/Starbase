@@ -133,6 +133,8 @@ jobs:
           cp ../docker/Dockerfile .
           du -sh site site/docs site/slides; ls -la server-bin/*
       - uses: docker/setup-qemu-action@v4
+        with:
+          image: mirror.gcr.io/tonistiigi/binfmt:latest
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         if: env.RELEASE == 'true'

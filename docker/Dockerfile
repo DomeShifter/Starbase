@@ -7,7 +7,7 @@
 #   site/docs/                             (artifact stardocs-web)
 #   site/slides/                           (artifact slides-web)
 #   docker run -d -p 8080:8080 -v starbase:/data ghcr.io/domeshifter/starbase
-FROM debian:13.7-slim
+FROM mirror.gcr.io/library/debian:13.7-slim
 ARG TARGETARCH
 # The certificate list: single sign-on (starsheets/docs/oidc.md) checks the sign-in service's HTTPS against it.
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates libstdc++6 ffmpeg && rm -rf /var/lib/apt/lists/*
