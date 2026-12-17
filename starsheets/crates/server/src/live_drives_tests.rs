@@ -336,7 +336,8 @@ async fn a_link_revoked_during_a_read_error_stops_working() {
     share(sharing::Role::Edit);
     let mut g = join_as(&app, &file, "g1", "g1", None, true);
     edit(&app, &file, &mut g, "cell.set", json!({"cell": "A1", "input": "x"}));
-    assert!(matches!(next(&mut g), ToClient::Applied { .. }), "the link works first");
+    let m = next(&mut g);
+    assert!(matches!(m, ToClient::Applied { .. }), "the link works first, got {m:?}");
     live::PLACE_TEST.lock().unwrap().entry(file.clone()).or_default().2 = true;
     share(sharing::Role::None);
     app.rooms.recheck_access();

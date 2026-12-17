@@ -726,6 +726,35 @@ pub(in crate::home) fn scene_s1(order: &[u8]) -> LGroup {
     group_of(&cols)
 }
 
+/// Card 368 S2's scene, in James's order. A: version 1's best, the camera original. B (2 files,
+/// a stack; continues version 1 beside the pinned best copy): Bin, equal to A until the last
+/// check, so its heading says "lost at check 10". C: version 2's best. D (3 files, a stack):
+/// Bin, lost at picture size; its file is 1.9% smaller than C's and the server calls that
+/// "worse" (it counted).
+pub(in crate::home) fn scene_s2() -> LGroup {
+    let mut cols = scene_cols();
+    let day = |t: &str| json!(t);
+    set(&mut cols[0].cells, 4, original(true), "rec", "best");
+    set(&mut cols[0].cells, 5, people_none(), "rec", "best");
+    set(&mut cols[0].cells, 9, size(5_120_000, 0), "rec", "best");
+    set(&mut cols[0].cells, 10, day("2013-05-16T14:02:07Z"), "rec", "best");
+    set(&mut cols[1].cells, 4, original(true), "rec", "same");
+    set(&mut cols[1].cells, 5, people_none(), "rec", "same");
+    set(&mut cols[1].cells, 9, size(5_120_000, 0), "rec", "same");
+    set(&mut cols[1].cells, 10, day("2013-05-16T14:02:55Z"), "rec", "lost");
+    cols[1].decided = json!({"check": 10, "mine": day("2013-05-16T14:02:55Z"), "best": day("2013-05-16T14:02:07Z")});
+    set(&mut cols[2].cells, 4, original(false), "rec", "best");
+    set(&mut cols[2].cells, 9, size(2_100_000, 0), "rec", "best");
+    set(&mut cols[2].cells, 10, day("2014-06-09T10:00:00Z"), "rec", "best");
+    set(&mut cols[3].cells, 4, original(false), "rec", "same");
+    set(&mut cols[3].cells, 9, size(2_058_840, 19), "rec", "worse");
+    set(&mut cols[3].cells, 10, day("2016-02-02T10:00:00Z"), "rec", "worse");
+    for c in &mut cols {
+        c.cells = in_order(&c.cells, &NEW_ORDER);
+    }
+    group_of(&cols)
+}
+
 fn people_none() -> Json {
     json!({"names": [], "rating": null})
 }

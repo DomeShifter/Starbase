@@ -417,8 +417,8 @@ fn named_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 
 /// Card 187: requests use the file ids kept in memory, so files put in or taken out by hand (over
 /// the network share) are found by a walk every few minutes (`STARBASE_REWALK_SECS`, default 180,
-/// 0 = never). The walk itself runs WITHOUT the store lock and at idle disk priority; only the
-/// differences are applied under the lock, each checked again first.
+/// 0 = never). The walk and its checks run WITHOUT the store lock and at idle disk priority; only
+/// a merge no write overtook is applied under it ([`store::Store::rewalk_unlocked`], card 344).
 fn rewalk_in_background(app: Shared) {
     let secs = std::env::var("STARBASE_REWALK_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(180);
     if secs == 0 {
@@ -432,10 +432,12 @@ fn rewalk_in_background(app: Shared) {
         }
         loop {
             std::thread::sleep(std::time::Duration::from_secs(secs));
-            let (files, folders, complete) = app.store.walk_checked();
-            let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
-            match app.store.rewalk_merge(&files, &folders, complete) {
+            // Card 344 S1: the walk and every disk check run without the store lock; under it
+            // only "did the ids change meanwhile?" and, if something changed, the saves.
+            match app.store.rewalk_unlocked(app.lock) {
                 Ok(true) => {
+                    // After the lock is let go (the merge's saves are on disk by then): a list
+                    // built in that instant is only as old as the hand change it missed.
                     listcache::changed();
                     // Files added, moved or gone by hand: the kept Look-alikes answers too.
                     photos::lookalike_cache::changed(&app.store.root);

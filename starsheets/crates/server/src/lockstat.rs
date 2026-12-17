@@ -122,6 +122,13 @@ impl TimedMutex {
         let guard = TimedGuard { _g: inner, got, wait_us: (got - t0).as_micros() as u64, acc: current(), at };
         if poisoned { Err(PoisonError::new(guard)) } else { Ok(guard) }
     }
+
+    /// Tests (card 344): whether someone holds the lock right now (counts disk checks made
+    /// while it is held).
+    #[cfg(test)]
+    pub fn is_held(&self) -> bool {
+        matches!(self.0.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
 }
 
 impl Default for TimedMutex {

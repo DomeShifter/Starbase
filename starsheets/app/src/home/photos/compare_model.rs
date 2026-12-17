@@ -211,6 +211,9 @@ pub(in crate::home) struct Cell {
     pub time: bool,
     /// The check counts for this pair (false: "does not count: same picture").
     pub counts: bool,
+    /// The server's outcome for this cell is "same" (equal for this check). Any other word,
+    /// or none, is false.
+    pub same: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -531,7 +534,15 @@ impl Model {
                     let best = columns.iter().find(|x| x.version == col.version && x.best && !x.reworked && !col.moment);
                     let bigger = best.and_then(|b| bytes(col.index).zip(bytes(b.index))).filter(|(a, b)| n == 9 && a != b).map(|(a, b)| a > b);
                     let time = n == 10 && day(col.index).is_some() && (0..columns.len()).any(|j| j != col.index && day(j) == day(col.index));
-                    Cell { mark: mark(c, col, won[col.index]), rec: c.rec, value: c.value.clone(), bigger, time, counts: c.out != Out::Na }
+                    Cell {
+                        mark: mark(c, col, won[col.index]),
+                        rec: c.rec,
+                        value: c.value.clone(),
+                        bigger,
+                        time,
+                        counts: c.out != Out::Na,
+                        same: c.out == Out::Same,
+                    }
                 })
                 .collect();
             all_rows.push(Row { check: n, pos: k as u8 + 1, name, differs, decides, cells });
