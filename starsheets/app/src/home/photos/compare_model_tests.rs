@@ -305,19 +305,19 @@ fn a_deciding_check_is_shown_even_when_its_values_match() {
 }
 
 #[test]
-fn each_cell_says_best_lost_here_or_not_recorded() {
+fn each_cell_says_wins_lost_here_or_not_recorded() {
     let m = Model::build(&scene(), true).unwrap();
-    // Picture size: A and B best/same, C best of its version, D lost at its own version's best.
+    // Picture size: A and B are equal (no mark, card 368 P8); C wins its version, D lost there.
     let marks = |n: u8| -> Vec<Mark> { m.rows.iter().find(|r| r.check == n).unwrap().cells.iter().map(|c| c.mark).collect() };
-    assert_eq!(marks(2), vec![Mark::Best, Mark::Best, Mark::Best, Mark::LostHere]);
+    assert_eq!(marks(2), vec![Mark::Plain, Mark::Plain, Mark::Best, Mark::LostHere]);
     // People: only B lost (its version's best has Ann).
     assert_eq!(marks(5), vec![Mark::Best, Mark::LostHere, Mark::NotRecorded, Mark::NotRecorded]);
     // ... and B's outlined cell still says the file does not record it.
     assert_eq!(cell(&m, 5, 1).rec, Rec::NotRecorded);
     // A check the file cannot answer.
     assert_eq!(marks(6), vec![Mark::NotRecorded; 4]);
-    // A check that does not count for the pair is plain, not a tick.
-    assert_eq!(marks(3), vec![Mark::Best, Mark::Plain, Mark::Best, Mark::Plain]);
+    // A check that does not count for the pair is plain, and so is the best copy's cell there.
+    assert_eq!(marks(3), vec![Mark::Plain; 4]);
     assert!(!cell(&m, 3, 1).counts && cell(&m, 3, 0).counts);
     // A copy that is worse here gets no tick (and no outline unless it is the deciding check).
     let mut cols = scene_cols();
@@ -328,10 +328,11 @@ fn each_cell_says_best_lost_here_or_not_recorded() {
     };
     let m = Model::build(&group_of(&cols), true).unwrap();
     assert_eq!(cell(&m, 3, 1).mark, Mark::Plain);
+    assert_eq!(cell(&m, 3, 0).mark, Mark::Best, "the copies differ now, so the better one wins");
 }
 
 #[test]
-fn a_better_cell_gets_the_tick_and_the_moves_flag() {
+fn a_better_cell_gets_the_tick_and_the_best_copy_without_the_value_gets_none() {
     let mut cols = scene_cols();
     // B has a place its version's best A lacks: outcome better (rule 4).
     cols[1].cells = {
@@ -340,9 +341,8 @@ fn a_better_cell_gets_the_tick_and_the_moves_flag() {
         c
     };
     let m = Model::build(&group_of(&cols), true).unwrap();
-    let c = cell(&m, 6, 1);
-    assert_eq!((c.mark, c.better), (Mark::Best, true));
-    assert!(!cell(&m, 6, 0).better);
+    assert_eq!(cell(&m, 6, 1).mark, Mark::Best);
+    assert_eq!(cell(&m, 6, 0).mark, Mark::NotRecorded, "the best copy has no place: no tick");
 }
 
 #[test]
@@ -415,7 +415,18 @@ fn folders_and_files_get_keep_or_bin_from_the_ticks_and_agree_with_the_header() 
 
 #[test]
 fn another_persons_file_stays_in_a_binned_column_and_says_whose() {
-    // B's second file (ann/Pics/C) is Ben's: not in `copies`, a hard row in its folder.
+    let m = Model::build(&scene_bens_file(), false).unwrap();
+    assert_eq!((m.boxes.keep_files, m.boxes.bin_files), (3, 4));
+    assert!(m.folders_agree);
+    let files = m.files.unwrap();
+    let ben = files.iter().find(|f| f.folder == "ben/Pics/C").unwrap();
+    assert!(ben.keep);
+    assert_eq!(ben.why.as_deref(), Some("Ben's file, so it is kept"));
+    assert!(files.iter().filter(|f| f.column == 1 && f.folder == "ann/Pics/B").all(|f| !f.keep && f.why.is_none()));
+}
+
+/// The scene with B's second file (ben/Pics/C) Ben's: not in `copies`, a hard row in its folder.
+pub(in crate::home) fn scene_bens_file() -> LGroup {
     let mut cols = scene_cols();
     cols[1].files = vec![("ann/Pics/B", 1, 0), ("ben/Pics/C", 1, 1)];
     cols[1].copies = vec![];
@@ -429,14 +440,7 @@ fn another_persons_file_stays_in_a_binned_column_and_says_whose() {
         stay: Some("theirs".into()),
         owner: Some("Ben".into()),
     }];
-    let m = Model::build(&g, false).unwrap();
-    assert_eq!((m.boxes.keep_files, m.boxes.bin_files), (3, 4));
-    assert!(m.folders_agree);
-    let files = m.files.unwrap();
-    let ben = files.iter().find(|f| f.folder == "ben/Pics/C").unwrap();
-    assert!(ben.keep);
-    assert_eq!(ben.why.as_deref(), Some("Ben's file, so it is kept"));
-    assert!(files.iter().filter(|f| f.column == 1 && f.folder == "ann/Pics/B").all(|f| !f.keep && f.why.is_none()));
+    g
 }
 
 #[test]
@@ -501,7 +505,6 @@ fn a_moment_column_never_gets_a_tick_or_lost_here() {
     let m = Model::build(&g, false).unwrap();
     assert!(m.columns[3].moment && m.columns[3].lost_at.is_none());
     assert_eq!(cell(&m, 2, 3).mark, Mark::Plain);
-    assert!(!cell(&m, 2, 3).better);
 }
 
 #[test]
@@ -581,8 +584,7 @@ fn a_moment_column_never_says_it_moves_and_a_column_without_details_claims_nothi
     g.pics[3].v3.as_mut().unwrap().compare.cells[1].out = Out::Better;
     g.pics[3].v3.as_mut().unwrap().moment = true;
     let m = Model::build(&g, true).unwrap();
-    let c = cell(&m, 2, 3);
-    assert_eq!((c.better, c.mark), (false, Mark::Plain));
+    assert_eq!(cell(&m, 2, 3).mark, Mark::Plain);
     // One column whose details were not sent: the line never says "camera recorded in no file".
     let mut g = scene();
     g.pics[2].v3.as_mut().unwrap().compare.details = None;
@@ -632,7 +634,6 @@ fn after_make_this_the_best_copy_the_old_marks_are_blank_and_details_are_unsure(
     assert_eq!((marks(0), marks(1)), (0, 0), "no tick on the copy about to be binned, none on the new best");
     assert!(m.columns[0].reworked && m.columns[1].reworked && m.columns[0].lost_at.is_none());
     assert!(!m.columns[2].reworked && marks(2) > 0, "the other version is untouched");
-    assert!(!m.rows.iter().any(|r| r.cells[0].better || r.cells[1].better));
     // Facts about the file itself still show.
     assert_eq!(cell(&m, 6, 0).mark, Mark::NotRecorded);
     // The details are not named from the server's old arrivals.
@@ -672,7 +673,185 @@ fn a_reworked_version_blanks_lost_better_and_arrivals_even_with_the_servers_tick
     let m = Model::build(&g, true).unwrap();
     assert!(m.columns[1].binned && m.columns[1].reworked);
     assert_eq!(m.columns[1].lost_at, None, "B was lost at people; not any more once reworked");
-    assert!(!cell(&m, 1, 1).better);
+    assert_eq!(cell(&m, 1, 1).mark, Mark::Plain, "a reworked column's Better is no tick");
     let date = m.details.iter().find(|d| d.field == Field::Date).unwrap();
     assert_eq!(date.kept.iter().find(|k| k.column == 0).unwrap().source, Source::Unsure);
+}
+
+// ---------------------------------------------------------------- card 368 S1
+
+/// One cell of a column's `cells` (by check id) replaced.
+fn set(cells: &mut Json, check: usize, value: Json, recorded: &str, outcome: &str) {
+    cells[check - 1] = json!({"check": check, "value": value, "recorded": recorded, "outcome": outcome});
+}
+
+fn original(yes: bool) -> Json {
+    if yes { json!({"yes": true, "why": [], "software": null}) } else { json!({"yes": false, "why": ["software"], "software": "Adobe Lightroom"}) }
+}
+
+/// The checks in the order James chose (camera original 4th, file size 5th), ids unchanged.
+pub(in crate::home) const NEW_ORDER: [u8; 10] = [1, 2, 3, 4, 9, 5, 6, 7, 8, 10];
+
+fn in_order(cells: &Json, order: &[u8]) -> Json {
+    Json::Array(order.iter().map(|&n| cells[n as usize - 1].clone()).collect())
+}
+
+/// James's 17 Dec group. A: version 1's best, the camera original, 5,120,000 bytes, saved 16
+/// May 2013 14:02:07. B: Bin, a re-save (lost at camera original), 0.9% bigger, saved the same
+/// day 48 s later. C: version 2's best (not a camera original either). D: Bin, 10.5% smaller
+/// than C (lost at file size, id 9), saved later. `order` = the order the server lists the checks.
+pub(in crate::home) fn scene_s1(order: &[u8]) -> LGroup {
+    let mut cols = scene_cols();
+    let day = |t: &str| json!(t);
+    set(&mut cols[0].cells, 4, original(true), "rec", "best");
+    set(&mut cols[0].cells, 9, size(5_120_000, 0), "rec", "best");
+    set(&mut cols[0].cells, 10, day("2013-05-16T14:02:07Z"), "rec", "best");
+    set(&mut cols[1].cells, 4, original(false), "rec", "lost");
+    set(&mut cols[1].cells, 5, people_none(), "rec", "same");
+    set(&mut cols[1].cells, 9, size(5_166_000, 9), "rec", "same");
+    set(&mut cols[1].cells, 10, day("2013-05-16T14:02:55Z"), "rec", "worse");
+    cols[1].decided = json!({"check": 4, "mine": original(false), "best": original(true)});
+    set(&mut cols[0].cells, 5, people_none(), "rec", "best");
+    set(&mut cols[2].cells, 4, original(false), "rec", "best");
+    set(&mut cols[2].cells, 9, size(2_100_000, 0), "rec", "best");
+    set(&mut cols[2].cells, 10, day("2014-06-09T10:00:00Z"), "rec", "best");
+    set(&mut cols[3].cells, 2, json!([64, 48]), "rec", "same");
+    set(&mut cols[3].cells, 4, original(false), "rec", "same");
+    set(&mut cols[3].cells, 9, size(1_880_000, 105), "rec", "lost");
+    set(&mut cols[3].cells, 10, day("2016-02-02T10:00:00Z"), "rec", "worse");
+    cols[3].decided = json!({"check": 9, "mine": size(1_880_000, 105), "best": size(2_100_000, 0)});
+    for c in &mut cols {
+        c.cells = in_order(&c.cells, order);
+    }
+    group_of(&cols)
+}
+
+fn people_none() -> Json {
+    json!({"names": [], "rating": null})
+}
+
+fn marks(m: &Model, check: u8) -> Vec<Mark> {
+    m.rows.iter().find(|r| r.check == check).unwrap().cells.iter().map(|c| c.mark).collect()
+}
+
+fn ticks(m: &Model) -> usize {
+    m.rows.iter().flat_map(|r| &r.cells).filter(|c| c.mark == Mark::Best).count()
+}
+
+/// James 17 Dec, point 1: "Why is 'Not the camera original' marked best?"
+#[test]
+fn not_the_camera_original_never_gets_a_tick() {
+    let m = Model::build(&scene_s1(&NEW_ORDER), true).unwrap();
+    // A is the camera original and B is not: A wins, B is outlined. C and D are both not: no mark.
+    assert_eq!(marks(&m, 4), vec![Mark::Best, Mark::LostHere, Mark::Plain, Mark::Plain]);
+}
+
+#[test]
+fn rows_follow_the_servers_order_and_keep_their_ids() {
+    let m = Model::build(&scene_s1(&NEW_ORDER), true).unwrap();
+    assert_eq!(checks(&m), NEW_ORDER.to_vec(), "the server's order, not the ids'");
+    assert_eq!(m.rows[4].name, "file size", "named by id");
+    // The same answer in the old order: the ids' order.
+    let old: Vec<u8> = (1..=10).collect();
+    assert_eq!(checks(&Model::build(&scene_s1(&old), true).unwrap()), old);
+    // The stored cells stay by id whatever the order (the rest of the app reads them so).
+    let g = scene_s1(&NEW_ORDER);
+    let ids: Vec<u8> = g.pics[0].v3.as_ref().unwrap().compare.cells.iter().map(|c| c.check).collect();
+    assert_eq!(ids, old);
+}
+
+#[test]
+fn a_tick_only_where_the_versions_columns_differ() {
+    // One copy in its version: no tick on any row.
+    let mut cols = scene_cols();
+    cols.truncate(3);
+    cols.remove(1);
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    assert_eq!(ticks(&m), 0, "a lone copy wins nothing");
+    // Two equal (picture size, A and B), two that differ (people: A has Ann, B lost), and a
+    // check that does not count for the pair (quality: B "na").
+    let m = Model::build(&scene(), true).unwrap();
+    assert_eq!(marks(&m, 2)[..2], [Mark::Plain, Mark::Plain]);
+    assert_eq!(marks(&m, 5)[..2], [Mark::Best, Mark::LostHere]);
+    assert_eq!(marks(&m, 3)[..2], [Mark::Plain, Mark::Plain]);
+    // Three copies, 5.0 / 5.1 / 4 MB with the best copy on 5.0: only 5.1 wins.
+    let mut cols = scene_cols();
+    let mut e = Col {
+        id: "E",
+        name: "e.jpg",
+        version: 1,
+        bin: true,
+        best: false,
+        px: [80, 60],
+        files: vec![("ann/Pics/H", 1, 0)],
+        copies: vec![],
+        cells: cols[1].cells.clone(),
+        decided: cols[1].decided.clone(),
+        details: cols[1].details.clone(),
+        arriving: json!([]),
+    };
+    set(&mut cols[0].cells, 9, size(5_000_000, 0), "rec", "best");
+    set(&mut cols[1].cells, 9, size(5_100_000, 20), "rec", "better");
+    set(&mut e.cells, 9, size(4_000_000, 200), "rec", "worse");
+    cols.insert(2, e);
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    assert_eq!(marks(&m, 9)[..3], [Mark::Plain, Mark::Best, Mark::Plain]);
+    // Two Better cells: only the one holding the highest value.
+    set(&mut cols[2].cells, 9, size(5_200_000, 40), "rec", "better");
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    assert_eq!(marks(&m, 9)[..3], [Mark::Plain, Mark::Plain, Mark::Best]);
+    // The best copy has the worse value (James's point 2: the Bin copy is the older file).
+    let mut cols = scene_cols();
+    set(&mut cols[0].cells, 10, json!("2019-06-03T10:00:00Z"), "rec", "best");
+    set(&mut cols[1].cells, 10, json!("2013-05-16T14:02:07Z"), "rec", "better");
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    assert_eq!(marks(&m, 10)[..2], [Mark::Plain, Mark::Best]);
+}
+
+#[test]
+fn a_value_that_is_not_real_never_wins() {
+    // (check, a value that is not a real one, a real one): the best copy A holds it, B is worse.
+    let cases: [(usize, Json, Json); 5] = [
+        (1, json!({"yours": false, "owner": "Ben"}), json!(true)),
+        (4, original(false), original(true)),
+        (5, people_none(), json!({"names": ["Ann"], "rating": null})),
+        (7, json!(false), json!(true)),
+        (8, json!({"folders": 1, "kind": "unsorted"}), kind(1)),
+    ];
+    for (n, unreal, real) in cases {
+        let build = |v: &Json| {
+            let mut cols = scene_cols();
+            set(&mut cols[0].cells, n, v.clone(), "rec", "best");
+            set(&mut cols[1].cells, n, Json::Null, "none", "worse");
+            // B lost at people in the scene; here that row is A's, so B's own row is just worse.
+            Model::build(&group_of(&cols), true).unwrap()
+        };
+        assert_eq!(marks(&build(&unreal), n as u8)[0], Mark::Plain, "check {n}: not a real value, no tick");
+        // Positive control: the same row with a real value wins.
+        assert_eq!(marks(&build(&real), n as u8)[0], Mark::Best, "check {n}: a real value wins");
+    }
+    // A place the file does not record is never a win either.
+    let mut cols = scene_cols();
+    set(&mut cols[1].cells, 6, Json::Null, "none", "worse");
+    assert_eq!(marks(&Model::build(&group_of(&cols), true).unwrap(), 6)[0], Mark::NotRecorded);
+    // Picture size, quality, file size and oldest are always real.
+    let m = Model::build(&scene_s1(&NEW_ORDER), true).unwrap();
+    assert_eq!((marks(&m, 9)[2], marks(&m, 10)[0], marks(&m, 10)[2]), (Mark::Best, Mark::Best, Mark::Best));
+}
+
+#[test]
+fn everything_tied_shows_no_ticks() {
+    let mut cols = scene_cols();
+    for c in &mut cols {
+        for k in 0..10 {
+            if c.cells[k]["outcome"] != "best" {
+                c.cells[k]["outcome"] = "same".into();
+            }
+        }
+        c.decided = Json::Null;
+    }
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    assert_eq!(ticks(&m), 0);
+    // Positive control: the scene itself has ticks.
+    assert!(ticks(&Model::build(&scene(), true).unwrap()) > 0);
 }
