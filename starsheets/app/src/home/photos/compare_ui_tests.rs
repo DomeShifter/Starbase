@@ -659,3 +659,28 @@ fn under_2_percent_is_said_only_when_the_server_calls_the_sizes_the_same() {
     let row = m.rows.iter().find(|r| r.check == 9).unwrap();
     assert_eq!(cell_words(9, &row.cells[1], 1).1, "0.9% bigger\nunder 2%: does not count");
 }
+
+#[test]
+fn kittest_the_boxes_stay_one_height_whichever_line_wraps_more() {
+    // Narrowing the window wraps one box's line before the other's. Both orders must be met
+    // here (the test counts them), and in every case the two boxes are the same height.
+    let (mut keep_more, mut bin_more) = (0, 0);
+    for (g, widths) in [(scene_bens_file(), [1280.0, 960.0, 880.0, 800.0, 720.0]), (scene(), [700.0, 660.0, 620.0, 580.0, 540.0])] {
+        for width in widths {
+            let (h, _) = open_group(width, g.clone());
+            let part = |n: &str| drawn(&h.ctx, n).unwrap_or_else(|| panic!("{n} drawn"));
+            let (keep, bin) = (part("look:cmp:keepbox"), part("look:cmp:binbox"));
+            let line_in = |b: egui::Rect, words: &str| {
+                let l: Vec<egui::Rect> = h.query_all_by_label_contains(words).map(|n| n.rect()).filter(|r| b.contains_rect(*r)).collect();
+                assert_eq!(l.len(), 1, "at {width}: one line with '{words}' inside its box {b:?}");
+                l[0].height()
+            };
+            let (kl, bl) = (line_in(keep, "best copy"), line_in(bin, "you can restore"));
+            keep_more += (kl > bl + 1.0) as u32;
+            bin_more += (bl > kl + 1.0) as u32;
+            assert!((keep.height() - bin.height()).abs() < 0.5, "at {width}: one height (lines {kl} and {bl} tall): {keep:?} {bin:?}");
+            assert!((keep.top() - bin.top()).abs() < 0.5 && keep.right() < bin.left(), "at {width}: side by side: {keep:?} {bin:?}");
+        }
+    }
+    assert!(keep_more >= 1 && bin_more >= 1, "the case is real: Keep's line was the taller {keep_more} times, Bin's {bin_more} times");
+}
