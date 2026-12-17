@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui::{Event, Key, Modifiers};
+use serde_json::json;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use wordcraft_doc::{Block, StoryRef};
@@ -187,4 +188,24 @@ fn ctrl_v_keeps_the_table_ctrl_shift_v_pastes_text_and_shift_insert_keeps_the_ta
     let mut h = window("s366-keys-c", true, &clip);
     press_paste(&mut h, Key::Insert, SHIFT, &text);
     assert_eq!(tables(&h).len(), 1, "Shift+Insert: a table");
+}
+
+/// A viewer and a commenter cannot change the document: an html paste does nothing.
+#[test]
+fn a_viewer_and_a_commenter_paste_html_and_the_document_is_unchanged() {
+    for (tag, setup) in [("view", ("view.viewing", json!({"value": true}))), ("comm", ("review.restrict", json!({"mode": "comments"})))] {
+        let clip: Clip = Rc::new(RefCell::new(Some(table_html(2, 2))));
+        let mut h = window(&format!("s366-{tag}"), true, &clip);
+        h.state_mut().app.run("text.insert", json!({"text": "keep"})).unwrap();
+        steps(&mut h, 3);
+        h.state_mut().app.run(setup.0, setup.1).unwrap();
+        steps(&mut h, 3);
+        let before = body_text(&h);
+        let blocks = h.state().app.session.doc.body.len();
+        assert_eq!(before.trim(), "keep");
+        press_paste(&mut h, Key::V, CTRL, &table_text(2, 2));
+        assert!(tables(&h).is_empty(), "{tag}: no table");
+        assert_eq!(body_text(&h), before, "{tag}: text unchanged");
+        assert_eq!(h.state().app.session.doc.body.len(), blocks, "{tag}: same blocks");
+    }
 }

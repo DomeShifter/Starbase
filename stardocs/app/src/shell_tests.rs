@@ -31,7 +31,9 @@ impl Win {
 pub(crate) fn window(width: f32) -> Harness<'static, Win> {
     let mut doc = wordcraft_engine::blank_document(&Default::default());
     crate::shell::docs_defaults(&mut doc);
-    let mut app = WordApp::new(Session::new(doc), Services::default()).with_chrome(HostChrome { title_bar: false, ribbon: false, status_bar: false });
+    let mut services = Services::default();
+    crate::pasting::wire(&mut services);
+    let mut app = WordApp::new(Session::new(doc), services).with_chrome(HostChrome { title_bar: false, ribbon: false, status_bar: false });
     app.ui.language = "en".into();
     crate::looks::apply(&mut app);
     app.autosave = false;
@@ -43,6 +45,7 @@ pub(crate) fn window(width: f32) -> Harness<'static, Win> {
             w.app.logic(ui.ctx());
             w.shell.ui(&mut w.app, ui, None);
             w.app.ui(ui);
+            crate::pasting::end_frame();
         },
         win,
     );

@@ -4810,6 +4810,7 @@ name = "starbase-clipboard"
 version = "0.4.0"
 dependencies = [
  "arboard",
+ "js-sys",
  "wasm-bindgen",
  "web-sys",
 ]
