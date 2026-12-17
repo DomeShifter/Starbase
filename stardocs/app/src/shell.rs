@@ -27,6 +27,8 @@ pub enum Item {
 use Item::{Cmd, Flip, Sep, Sub, TableGrid, Toggle};
 
 const NO: &str = "{}";
+/// Accept / Reject the whole suggestion at the caret, not one run of it.
+const WHOLE: &str = r#"{"group": true}"#;
 
 /// Format › Image, which the page's right-click menu also shows for a selected picture
 /// ([`picture_menu`]).
@@ -545,8 +547,9 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Sub(
                 "Review suggested edits",
                 &[
-                    Cmd("Accept suggestion", "review.accept", NO, ""),
-                    Cmd("Reject suggestion", "review.reject", NO, ""),
+                    // The whole suggestion at the caret (card 360): a replace is one step.
+                    Cmd("Accept suggestion", "review.accept", WHOLE, ""),
+                    Cmd("Reject suggestion", "review.reject", WHOLE, ""),
                     Sep,
                     Cmd("Next suggestion", "review.nextChange", NO, ""),
                     Cmd("Previous suggestion", "review.previousChange", NO, ""),
