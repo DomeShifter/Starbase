@@ -129,6 +129,10 @@ impl Check {
     pub fn id(self) -> u8 {
         self as u8
     }
+    /// Where this check is asked in [`ALL`], from 1 (its id says nothing about the order).
+    pub fn asked(self) -> u8 {
+        ALL.iter().position(|&c| c == self).map_or(0, |i| i as u8 + 1)
+    }
     /// The text key said from the losing side (`lost.*`).
     pub fn lost_key(self) -> &'static str {
         match self {
@@ -418,18 +422,20 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
     let best = centre.filter(|&c| c < n).unwrap_or_else(|| pick_best(vs, &by_key));
     let reading = vs.iter().any(|v| ALL.iter().any(|&c| unread(c, v)));
     let per: Vec<Verdict> = (0..n).map(|i| verdict_against(vs, i, best)).collect();
-    // Order: best, then the closest losers (latest deciding check; ties and close calls first).
+    // Order: best, then the closest losers (the deciding check asked latest; ties and close
+    // calls first). By the place in the order asked, never the id: the route picks each
+    // version's best copy, and so what is binned by default, from this order (card 368 S3a).
     let closeness = |i: usize| match (&per[i].lost, per[i].close_call) {
         (_, Some(_)) => 12u8,
         (Some(Lost { check: None, .. }), _) => 11,
-        (Some(Lost { check: Some(c), .. }), _) => c.id(),
+        (Some(Lost { check: Some(c), .. }), _) => c.asked(),
         (None, None) => 0,
     };
     let mut order: Vec<usize> = by_key.iter().copied().filter(|&i| i != best).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(closeness(i)));
     order.insert(0, best);
     let mut won: Vec<Check> = per.iter().filter_map(|p| p.lost.as_ref()?.check).collect();
-    won.sort();
+    won.sort_by_key(|c| c.asked());
     won.dedup();
     let having = [Original, People, Place, Notes];
     let only: Vec<Check> = having
