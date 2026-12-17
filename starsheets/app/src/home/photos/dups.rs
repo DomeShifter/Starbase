@@ -1162,11 +1162,11 @@ mod header_tests;
 #[path = "lookalikes_tile_tests.rs"]
 mod tile_tests;
 #[cfg(test)]
-#[path = "lookalike_v3_tests.rs"]
-mod v3_tests;
-#[cfg(test)]
 #[path = "lookalike_tile_words_tests.rs"]
 mod tile_words_tests;
+#[cfg(test)]
+#[path = "lookalike_v3_tests.rs"]
+mod v3_tests;
 #[cfg(test)]
 #[path = "lookalike_words_tests.rs"]
 mod words_tests;

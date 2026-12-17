@@ -114,7 +114,8 @@ fn kittest_a_smaller_chosen_copy_says_so_and_not_a_changed_copy() {
 /// A size the server did not send is never guessed, and a copy that is not smaller says nothing.
 #[test]
 fn kittest_no_smaller_line_without_both_sizes_or_for_a_bigger_copy() {
-    for (name, c, d) in [("unknown", json!([0, 0]), json!([40, 30])), ("same", json!([40, 30]), json!([40, 30])), ("bigger", json!([40, 30]), json!([80, 60]))]
+    for (name, c, d) in
+        [("unknown", json!([0, 0]), json!([40, 30])), ("same", json!([40, 30]), json!([40, 30])), ("bigger", json!([40, 30]), json!([80, 60]))]
     {
         let mut h = page(&reply(|g| {
             gives(g, [false; 3]);
