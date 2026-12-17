@@ -352,31 +352,22 @@ async fn mark(app: &Shared, me: Option<auth::User>, body: &[u8], on: bool) -> Re
 
 /// Card 319 S5c: "Keep all" (rule 10) and its Undo. See the module notes.
 async fn keep_all(app: &Shared, me: Option<auth::User>, body: &[u8]) -> Response<Body> {
-    use super::dups_keep::{KeptBy, TOO_MANY, write_kept};
     if app.auth && me.is_none() {
         return error(401, "sign in first");
     }
-    let who = me.map(|u| u.username).unwrap_or_default();
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let on = v["on"].as_bool().unwrap_or(true);
     let Some(key) = v["key"].as_str().map(str::to_string).filter(|k| !k.is_empty() && k.len() <= 64) else {
         return error(400, "Say which group.");
     };
-    let ids: Vec<String> = if on {
-        let owner = super::lookalike_keep::owner(&app.store.root, &who);
-        match v["stamp"].as_str().and_then(|st| super::lookalike_keep::group_of(&owner, st)) {
-            Some(g) if g.key == key => g.files.iter().map(|f| f.id.clone()).collect(),
-            _ => return send_json(&json!({"error": super::lookalike_keep::RELOAD, "reload": true}), 409),
-        }
-    } else {
-        Vec::new()
-    };
+    // Card 368 S6a: the lock, the stamp check, the file check and the marks are one function
+    // shared with Keep (`keep_merge::keep_all_v3`).
+    let stamp = v["stamp"].as_str().map(str::to_string);
     let a = app.clone();
-    match off(move || service(&a.store).map(|svc| svc.with_db(|ix| write_kept(ix, &who, KeptBy::Lookalike, &key, &ids, on)))).await.flatten() {
+    match off(move || super::keep_merge::keep_all_v3(&a, me.as_ref(), &key, stamp.as_deref(), on)).await {
         Some(Ok(n)) => send_json(&json!({ "changed": n, "binned": 0 }), 200),
-        Some(Err(rusqlite::Error::InvalidParameterName(m))) if m == TOO_MANY => error(409, TOO_MANY),
-        Some(Err(_)) => error(500, "server error"),
-        None => error(503, super::not_set_up()),
+        Some(Err(refused)) => refused,
+        None => error(500, "server error"),
     }
 }
 

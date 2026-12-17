@@ -1144,6 +1144,22 @@ fn refresh_stale(svc: Option<&super::Photos>, stale: &std::cell::RefCell<Vec<Str
 /// are binned only on a copy ticked with them showing; they go to the Bin in its sidecar and come
 /// back on Undo. A bin that fails leaves that file (`not_binned`).
 pub(super) fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Response<Body>> {
+    let exact = v["exact"].is_object();
+    checked_v3(a, me, v, |ok, protect| keep_checked(a, me, ok, protect, exact))
+}
+
+/// Card 368 S6a (spec M10, D4): THE one locked check of a group, shared by Keep (`keep_v3`) and
+/// Look-alikes "Keep all" (`keep_all_v3`). Takes the person's Keep lock, runs `verify_v3` on the
+/// body (`bin` may be empty) against the disk and the records as they are now, and only when it
+/// passes calls `then` with the checked group, STILL under the lock; the lock is let go when
+/// `then` returns. Anything that can't be read (stars and albums, a file, its sidecar, the
+/// marks) is an `Err` here and `then` never runs.
+fn checked_v3<R>(
+    a: &App,
+    me: Option<&auth::User>,
+    v: &Value,
+    then: impl FnOnce(super::lookalike_keep::V3Ok, &super::dups_keep::Protect) -> Result<R, Response<Body>>,
+) -> Result<R, Response<Body>> {
     use super::lookalike_keep as lk;
     let who = me.map(|u| u.username.clone()).unwrap_or_default();
     let user = lk::owner(&a.store.root, &who);
@@ -1199,7 +1215,55 @@ pub(super) fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Val
     let env = lk::V3Env { now: &now, side: &side, mine: &mine, moment_pair: &moment_pair, marks: &marks };
     let checked = lk::verify_v3(&answers, v, &env);
     refresh_stale(svc.as_deref(), &stale);
-    let lk::V3Ok { group: g, mut bin, mut skipped } = checked?;
+    then(checked?, &protect)
+}
+
+/// Card 368 S6a: Look-alikes "Keep all" (`on`) and its Undo, under the person's Keep lock.
+/// Keep all goes through `checked_v3` with an empty `bin`: the stamp must be the newest answer's
+/// for this group and every file, sidecar and "Not duplicates" mark as the page showed, else 409
+/// "This group changed" and no mark. A group this person already marked reviewed (a second tab's
+/// Keep all, run first) is refused the same way. Then the marks, as before: no file is written
+/// or binned. Undo (`on` false, no stamp) only removes this person's marks of `key`, as before,
+/// now inside the lock so it never lands in the middle of a Keep.
+pub(super) fn keep_all_v3(a: &App, me: Option<&auth::User>, key: &str, stamp: Option<&str>, on: bool) -> Result<usize, Response<Body>> {
+    use super::dups_keep::{KeptBy, TOO_MANY, kept_by, write_kept};
+    use super::lookalike_keep as lk;
+    let who = me.map(|u| u.username.clone()).unwrap_or_default();
+    let Some(svc) = service(&a.store) else { return Err(error(503, super::not_set_up())) };
+    let write = |ids: &[String]| -> Result<usize, Response<Body>> {
+        svc.with_db(|ix| {
+            if on {
+                match kept_by(ix, &who, KeptBy::Lookalike) {
+                    Ok(kept) if kept.get(key).is_some_and(|m| ids.iter().all(|id| m.contains(id))) => return Err(lk::changed()),
+                    Ok(_) => {}
+                    Err(_) => return Err(error(500, "server error")),
+                }
+            }
+            match write_kept(ix, &who, KeptBy::Lookalike, key, ids, on) {
+                Ok(n) => Ok(n),
+                Err(rusqlite::Error::InvalidParameterName(m)) if m == TOO_MANY => Err(error(409, TOO_MANY)),
+                Err(_) => Err(error(500, "server error")),
+            }
+        })
+    };
+    if !on {
+        let lock = lk::keep_lock(&lk::owner(&a.store.root, &who));
+        let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+        return write(&[]);
+    }
+    let v = json!({"lookalike": {"key": key, "stamp": stamp}, "bin": []});
+    checked_v3(a, me, &v, |ok, _| write(&ok.group.files.iter().map(|f| f.id.clone()).collect::<Vec<_>>()))
+}
+
+/// The rest of a v3 Keep, after `checked_v3` passed and under its lock.
+fn keep_checked(
+    a: &App,
+    me: Option<&auth::User>,
+    ok: super::lookalike_keep::V3Ok,
+    protect: &super::dups_keep::Protect,
+    exact: bool,
+) -> Result<Value, Response<Body>> {
+    let super::lookalike_keep::V3Ok { group: g, mut bin, mut skipped } = ok;
     if exact {
         super::dups_keep::prove_exact(a, me, &g, &mut bin, &mut skipped)?;
     }
@@ -1244,7 +1308,7 @@ pub(super) fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Val
     // Card 319 v3 S5a + S5b (rules 8 and 9): move what the binned copies have onto the kept
     // copies first, all or nothing; only then bin. A bin that fails later leaves its moves
     // (harmless duplicates on the kept copy).
-    let moved = moves::run(a, me, &g, &mut ids, &protect)?;
+    let moved = moves::run(a, me, &g, &mut ids, protect)?;
     let left = super::dups_keep::left_say(&skipped);
     let (mut binned, mut not_binned) = (Vec::new(), Vec::new());
     for (f, _) in &ids {

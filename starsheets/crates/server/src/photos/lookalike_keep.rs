@@ -174,7 +174,7 @@ pub const CHANGED: &str = "This group changed. Reload to see it again. Nothing w
 /// before v3; it bins nothing and reloads.
 pub const RELOAD: &str = "This list changed. Reload Look-alikes and try again.";
 
-fn changed() -> Response<Body> {
+pub fn changed() -> Response<Body> {
     send_json(&json!({"error": CHANGED, "reload": true}), 409)
 }
 
