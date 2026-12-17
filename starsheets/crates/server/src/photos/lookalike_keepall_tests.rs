@@ -5,7 +5,7 @@
 //! has any more.
 
 use super::dups_keep::{KeptBy, MAX_KEPT_ROWS, TOO_MANY, kept_by};
-use super::http::{get, send};
+use super::http::send;
 use super::lookalike_route::dismissed;
 use super::lookalike_route_tests::{group_with, indexed, saved_pair};
 use super::*;
@@ -20,7 +20,7 @@ async fn groups(app: &Shared, user: &str, folder: &str) -> serde_json::Value {
             break;
         }
     }
-    let g = get(app, &format!("/api/photos/lookalikes?folder={folder}"), Some(user), &[]).await;
+    let g = super::lookalike_v3_tests::checked_lookalikes(app, user, &format!("/api/photos/lookalikes?folder={folder}")).await;
     assert_eq!(g.status, 200, "{}", g.json);
     g.json
 }

@@ -172,6 +172,8 @@ pub(in crate::home) struct Albums {
     pub(super) fav: Card,
     /// The library listing behind that card, kept so a star click updates it without asking again.
     fav_lib: Vec<super::Pic>,
+    /// `fav_lib` holds only the starred pictures (the `&fav=1` answer), not the whole library.
+    fav_only: bool,
     /// The album or place opened.
     pub open: Option<Card>,
     pub selected: HashSet<String>,
@@ -462,6 +464,10 @@ impl Albums {
         for p in self.fav_lib.iter_mut().filter(|p| ids.contains(&p.id)) {
             p.starred = on;
         }
+        // The starred-only list cannot hold a picture it never had: ask for it again (a small answer).
+        if on && self.fav_only && ids.iter().any(|i| !self.fav_lib.iter().any(|p| &p.id == i)) {
+            self.asked_favs = false;
+        }
         if self.got_favs {
             self.fav = favourites_card(&self.fav_lib);
         }
@@ -475,6 +481,7 @@ impl Albums {
             pics.reverse();
         }
         self.fav_lib = pics;
+        self.fav_only = false;
         self.fav = favourites_card(&self.fav_lib);
         self.got_favs = true;
     }
@@ -492,7 +499,7 @@ impl Albums {
         }
         if self.tab == Tab::Albums && !self.asked_favs {
             self.asked_favs = true;
-            get(ctx, store, inbox, "api/photos?all=1&sort=taken&desc=1", |v| Got::Cards(Tab::Favourites, v));
+            get(ctx, store, inbox, "api/photos?all=1&sort=taken&desc=1&fav=1", |v| Got::Cards(Tab::Favourites, v));
         }
         if self.tab == Tab::Places && !self.asked_places {
             self.asked_places = true;
@@ -522,6 +529,7 @@ impl Albums {
             Tab::Events => self.events = cards(v, "events"),
             Tab::Favourites => {
                 self.fav_lib = PhotoMode::parse_pics(v);
+                self.fav_only = true;
                 self.fav = favourites_card(&self.fav_lib);
                 self.got_favs = true;
             }
