@@ -1088,10 +1088,13 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     let all_hidden: Vec<(usize, usize)> = hidden.iter().chain(&hidden_same).copied().collect();
     let mut groups: Vec<Value> = stars_with_sets(&ranks, &shown, &shown_same).iter().map(|(b, m)| group(*b, m, &all_shown)).collect();
     // Card 319 S5c (rule 10): a group kept on purpose stays hidden while every file id in it is marked.
+    // Card 368 SK: by one mark of mine that holds all its files, under any key (the key follows the
+    // best copy). A group whose files can't be read here is shown.
+    let reviewed = super::dups_keep::Reviewed::of(&kept);
     groups.retain(|g| {
         let Some(snap) = g["stamp"].as_str().and_then(|st| snaps.borrow().get(st).cloned()) else { return true };
         let ids: Vec<&str> = snap.files.iter().map(|f| f.id.as_str()).collect();
-        !super::dups_keep::is_hidden(&kept, &snap.key, &ids)
+        !reviewed.hides(&ids)
     });
     groups.sort_by(|a, b| b["free"].as_u64().cmp(&a["free"].as_u64()).then(a["key"].as_str().cmp(&b["key"].as_str())));
     let hidden: Vec<Value> = stars_with_sets(&ranks, &hidden, &hidden_same).iter().map(|(b, m)| group(*b, m, &all_hidden)).collect();
