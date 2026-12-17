@@ -484,9 +484,9 @@ mod unit {
             (json!(1), json!(10), json!([]), json!(1)),
             "{j}"
         );
-        // A switched-off answer keeps its shape: no `free`.
+        // A switched-off answer keeps its shape: no `free`, and "restoring" is there (S6c).
         let off = body(&Built::new(&json!({"enabled": false, "hidden": [], "total": 0}), &[]), &[]);
-        assert_eq!(off, json!({"offset": 0, "refreshing": true, "groups": [], "hidden": [], "total": 0, "enabled": false}));
+        assert_eq!(off, json!({"offset": 0, "refreshing": true, "groups": [], "hidden": [], "total": 0, "restoring": false, "enabled": false}));
     }
 
     fn g(access: u64) -> Gen {
