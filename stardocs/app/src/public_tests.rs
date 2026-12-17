@@ -254,3 +254,11 @@ fn a_public_link_lists_suggestions_without_buttons() {
     assert!(h.query_by_label("Accept").is_none() && h.query_by_label("Reject").is_none(), "no tick or cross");
     assert!(h.query_all_by_label_contains("No comments or suggestions yet").next().is_none());
 }
+
+/// Card 360 S4: a public link shows no Accept all or Reject all in the Comments panel header.
+#[test]
+fn a_public_link_has_no_accept_all_or_reject_all() {
+    let mut h = open_with(false, docx_with_suggestion());
+    assert_eq!(h.state_mut().app.canvas.pane_suggestion_rows.len(), 1, "control: the suggestion is listed");
+    assert!(h.query_by_label("Accept all").is_none() && h.query_by_label("Reject all").is_none());
+}
