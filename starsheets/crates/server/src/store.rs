@@ -677,6 +677,8 @@ pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
 #[cfg(test)]
+mod index_unlocked_tests;
+#[cfg(test)]
 mod list_apply_tests;
 #[cfg(test)]
 mod list_unlocked_tests;
@@ -1146,6 +1148,8 @@ pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(path);
         return Err(e);
     }
+    #[cfg(test)]
+    index_unlocked_tests::on_sync(path);
     event("sync tmp");
     Ok(())
 }

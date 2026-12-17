@@ -17,7 +17,7 @@ thread_local! {
     static ON_STAT: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     /// Runs in [`Store::rewalk_unlocked`] after the merge is worked out, before the lock is taken
     /// to apply it (a user's request landing in that gap).
-    static MID_MERGE: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    pub(super) static MID_MERGE: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
 pub(super) fn on_stat() {
@@ -37,16 +37,16 @@ pub(super) fn mid_merge() {
     }
 }
 
-fn clear_hooks() {
+pub(super) fn clear_hooks() {
     ON_STAT.with(|h| *h.borrow_mut() = None);
     MID_MERGE.with(|h| *h.borrow_mut() = None);
 }
 
-fn id_of(ix: &Index, p: &str) -> Option<String> {
+pub(super) fn id_of(ix: &Index, p: &str) -> Option<String> {
     ix.iter().find(|(_, v)| *v == p).map(|(k, _)| k.clone())
 }
 
-fn new_store(tag: &str) -> (PathBuf, Arc<Store>) {
+pub(super) fn new_store(tag: &str) -> (PathBuf, Arc<Store>) {
     let dir = std::env::temp_dir().join(format!("starsheets-344{tag}-{}", random_hex(6)));
     fs::create_dir_all(&dir).unwrap();
     (dir.clone(), Arc::new(Store { root: dir, keep: 3, spaces: false }))
@@ -54,7 +54,7 @@ fn new_store(tag: &str) -> (PathBuf, Arc<Store>) {
 
 /// Runs a race test on its own thread and fails it (instead of hanging the run) if it has not
 /// finished in 60 s: a lock taken twice would otherwise wait forever (review r1 SHOULD).
-fn in_time(body: fn()) {
+pub(super) fn in_time(body: fn()) {
     let (tx, rx) = std::sync::mpsc::channel();
     let t = std::thread::spawn(move || {
         body();
@@ -68,12 +68,12 @@ fn in_time(body: fn()) {
     }
 }
 
-fn leaked_lock() -> &'static TimedMutex {
+pub(super) fn leaked_lock() -> &'static TimedMutex {
     Box::leak(Box::new(TimedMutex::new()))
 }
 
 /// A move of file `id` into `folder`, as a user's request does it (under the store lock).
-fn user_move(store: &Store, lock: &TimedMutex, id: &str, folder: &str) {
+pub(super) fn user_move(store: &Store, lock: &TimedMutex, id: &str, folder: &str) {
     let _g = lock.lock().unwrap();
     let q: HashMap<String, String> = [("folder".to_string(), folder.to_string())].into();
     let p = ["files".to_string(), id.to_string(), "move".to_string()];
