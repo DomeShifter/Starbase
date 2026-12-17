@@ -208,7 +208,10 @@ enum View {
 }
 
 enum Reply {
-    Listed(Json),
+    /// `api/files` (the whole list): the number of the read it answers, and the list.
+    Listed(u64, Json),
+    /// That read failed (status 0 = no answer, or the server's words; empty = please sign in).
+    ListFailed(u64, String),
     /// Card 312 S5b: `api/home-start` (a Photos start: the list's start fields, no tree); Null when
     /// it did not come (the start then waits for the list, as before).
     Started(Json),
@@ -531,7 +534,19 @@ struct ListFlight {
     full: bool,
     /// A quiet list read (another person's change in a folder I look at) was wanted meanwhile.
     quiet: bool,
+    /// The number of the newest read sent; an answer to an older one never clears `out`.
+    seq: u64,
+    /// The newest read whose answer was shown; older answers are dropped, so a late one can't
+    /// overwrite a newer list.
+    applied: u64,
+    /// When the read out was sent (ms), for [`LIST_TIMEOUT_MS`].
+    since: f64,
 }
+
+/// A list read that has not answered after this long is given up on (a hung request would
+/// otherwise keep every later refresh waiting for ever): the next read goes out and the late
+/// answer, if it ever comes, is dropped.
+const LIST_TIMEOUT_MS: f64 = 30_000.0;
 
 /// How often the desktop's Drive lists the files again (ms).
 #[cfg(not(target_arch = "wasm32"))]
@@ -904,18 +919,59 @@ impl Home {
             self.list_flight.full = true;
             return;
         }
-        self.list_flight.out = true;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.listed_at = gridcraft_ui_egui::monotonic_ms();
         }
         self.loading = true;
-        call(&self.store, &self.inbox, ctx, Method::Get, "api/files".into(), None, |b| Reply::Listed(serde_json::from_slice(&b).unwrap_or_default()));
+        self.send_list_read(ctx);
         if self.bin_view() {
             self.load_bin(ctx);
         }
         self.load_drives(ctx);
         self.load_storage(ctx);
+    }
+
+    /// A request failed: the list itself, or anything else (a star, a copy). Never asks for the
+    /// list again (card 346: a burst of failures used to ask for the whole list each time).
+    fn take_error(&mut self, e: String) {
+        // The list itself could not be read: the error page says so (with Try again),
+        // so no second message above it and no asking again by itself in a loop.
+        let list_failed = self.loading && self.files.is_empty() && !e.is_empty();
+        if list_failed {
+            self.load_failed = Some(e.clone());
+        }
+        self.loading = false;
+        // An empty error is "please sign in" (the sign-in box or a renewal follows).
+        if !e.is_empty() && !list_failed {
+            self.error = Some(e);
+        }
+    }
+
+    /// Sends one `api/files` read and marks it as the one out (the caller checked none is).
+    pub(super) fn send_list_read(&mut self, ctx: &egui::Context) {
+        let fl = &mut self.list_flight;
+        fl.out = true;
+        fl.seq += 1;
+        fl.since = gridcraft_ui_egui::monotonic_ms();
+        let seq = fl.seq;
+        // Wake up in time to give up on a read that never answers.
+        ctx.request_repaint_after(std::time::Duration::from_millis(LIST_TIMEOUT_MS as u64 + 100));
+        call_any(&self.store, &self.inbox, ctx, Method::Get, "api/files".into(), None, move |r| match r {
+            Ok(b) => Reply::Listed(seq, serde_json::from_slice(&b).unwrap_or_default()),
+            Err((_, e)) => Reply::ListFailed(seq, e),
+        });
+    }
+
+    /// Gives up on a list read that has had [`LIST_TIMEOUT_MS`] and sends the next one at once.
+    fn list_flight_watchdog(&mut self, ctx: &egui::Context) {
+        let fl = &self.list_flight;
+        if fl.out && gridcraft_ui_egui::monotonic_ms() - fl.since > LIST_TIMEOUT_MS {
+            log::warn!("api/files did not answer in {} s: asking again", LIST_TIMEOUT_MS / 1000.0);
+            self.list_flight.out = false;
+            self.list_flight.full = false;
+            self.refresh(ctx);
+        }
     }
 
     /// The list read is over (answered or failed): runs the one queued read, if any.
@@ -2247,9 +2303,20 @@ impl Home {
             match r {
                 Reply::PhotoPaths(v) => self.take_photo_paths(&v),
                 Reply::Started(v) => self.take_start(ctx, v),
-                Reply::Listed(v) => {
+                Reply::ListFailed(seq, e) => {
+                    // Only the read that is out can end it; an answer to one given up on is dropped.
+                    if seq == self.list_flight.seq && self.list_flight.out {
+                        self.take_error(e);
+                        self.list_flight_done(ctx);
+                    }
+                }
+                Reply::Listed(seq, _) if seq < self.list_flight.applied => {}
+                Reply::Listed(seq, v) => {
+                    self.list_flight.applied = seq;
                     self.take_list(v);
-                    self.list_flight_done(ctx);
+                    if seq == self.list_flight.seq {
+                        self.list_flight_done(ctx);
+                    }
                     if self.accounts {
                         // The first refresh() asked before `accounts` was known and load_drives skipped it.
                         self.load_drives(ctx);
@@ -2408,26 +2475,10 @@ impl Home {
                         self.listing_gen += 1;
                     }
                 }
-                Reply::Error(e) => {
-                    // The list itself could not be read: the error page says so (with Try again),
-                    // so no second message above it and no asking again by itself in a loop.
-                    let list_failed = self.loading && self.files.is_empty() && !e.is_empty();
-                    if list_failed {
-                        self.load_failed = Some(e.clone());
-                    }
-                    self.loading = false;
-                    // Not asked again by itself: a failed read only runs a read that was already queued.
-                    self.list_flight_done(ctx);
-                    // An empty error is "please sign in" (the sign-in box or a renewal follows):
-                    // asking again would only get 401 again, over and over.
-                    if !e.is_empty() && !list_failed {
-                        // No list read after a failed request (card 346): the error is shown, the list
-                        // stays as it is; a burst of failures used to ask for the whole list each time.
-                        self.error = Some(e);
-                    }
-                }
+                Reply::Error(e) => self.take_error(e),
             }
         }
+        self.list_flight_watchdog(ctx);
         self.flush_quiet_relist(ctx);
         let folder = self.photo_folder();
         let scope_root = self.photo_library.as_ref().and_then(|root| root.as_deref());

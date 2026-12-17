@@ -128,10 +128,7 @@ impl Home {
             return;
         }
         self.list_flight.quiet = false;
-        self.list_flight.out = true;
-        super::call(&self.store, &self.inbox, ctx, super::Method::Get, "api/files".into(), None, |b| {
-            super::Reply::Listed(serde_json::from_slice(&b).unwrap_or_default())
-        });
+        self.send_list_read(ctx);
     }
 }
 

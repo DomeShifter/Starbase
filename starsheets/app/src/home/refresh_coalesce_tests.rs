@@ -107,3 +107,68 @@ fn failed_requests_ask_for_no_list_again() {
     assert_eq!(lists(&s) - before, 0, "no relist after failures");
     assert!(d.home().error.is_some(), "the error is shown");
 }
+
+fn shows(d: &Driver, name: &str) -> bool {
+    d.home().files.iter().any(|f| f.name == name)
+}
+
+fn one_file(name: &str) -> serde_json::Value {
+    json!({"space": "ada", "files": [{"id": "f0", "name": name, "folder": "ada/X", "size": 10, "modified": 1}], "folders": ["ada/X"]})
+}
+
+#[test]
+fn a_failed_list_read_ends_the_flight_and_runs_the_queued_read() {
+    let s = server(1);
+    let mut d = Driver::at_folder(&s, "ada/X");
+    s.on_fn(Method::Get, "api/files", |_| Reply::Hold);
+    let before = lists(&s);
+    let ctx = d.h.ctx.clone();
+    d.home_mut().refresh(&ctx);
+    d.home_mut().refresh(&ctx);
+    assert_eq!(lists(&s) - before, 1);
+    s.on(Method::Get, "api/files", one_file("After.xlsx"));
+    s.answer_held("api/files", |_| Reply::Json(500, json!({"error": "no"})));
+    d.frames(4);
+    assert_eq!(lists(&s) - before, 2, "the read queued behind the failed one ran");
+    assert!(shows(&d, "After.xlsx"), "and its answer is shown");
+}
+
+#[test]
+fn a_failed_star_does_not_end_the_list_read_that_is_out() {
+    let s = server(1);
+    let mut d = Driver::at_folder(&s, "ada/X");
+    s.on_fn(Method::Get, "api/files", |_| Reply::Hold);
+    s.on_fn(Method::Post, "api/files/*", |_| Reply::Json(500, json!({"error": "no"})));
+    let before = lists(&s);
+    let ctx = d.h.ctx.clone();
+    d.home_mut().refresh(&ctx);
+    d.home().star(&ctx, &[Item::File("f0".into())], true);
+    d.frames(3);
+    d.home_mut().refresh(&ctx);
+    d.home_mut().refresh(&ctx);
+    d.frames(3);
+    assert_eq!(lists(&s) - before, 1, "still one read out, not a second one beside it");
+}
+
+#[test]
+fn a_list_read_that_never_answers_is_given_up_and_a_late_answer_is_dropped() {
+    let s = server(1);
+    let mut d = Driver::at_folder(&s, "ada/X");
+    s.on_fn(Method::Get, "api/files", |_| Reply::Hold);
+    let before = lists(&s);
+    let ctx = d.h.ctx.clone();
+    d.home_mut().refresh(&ctx);
+    d.home_mut().refresh(&ctx);
+    d.frames(3);
+    assert_eq!(lists(&s) - before, 1, "waiting for the read that is out");
+    // 31 s pass with no answer.
+    d.home_mut().list_flight.since -= 31_000.0;
+    s.on(Method::Get, "api/files", one_file("Newer.xlsx"));
+    d.frames(4);
+    assert_eq!(lists(&s) - before, 2, "the read was given up and the next one went out");
+    assert!(shows(&d, "Newer.xlsx"));
+    s.answer_held("api/files", |_| Reply::Json(200, one_file("Older.xlsx")));
+    d.frames(4);
+    assert!(shows(&d, "Newer.xlsx"), "the late answer did not overwrite the newer list");
+    assert_eq!(lists(&s) - before, 2, "and asked for nothing more");
+}
