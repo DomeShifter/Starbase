@@ -155,7 +155,8 @@ async fn world(what: &str) -> World {
     // Positive controls of the setup: Photos is on for cara/Lost but it shows it in no library.
     assert!(svc.covers(LOST) && !svc.shows()(LOST), "cara/Lost: on, outside every library");
     // Every picture read (ada/ForCara too, for cara), and its thumbnail known.
-    let all: Vec<String> = FOLDERS.iter().flat_map(|f| five(f)).collect();
+    // cara/Lost too: the owner's Look-alikes counts it (pinned in the conformance test).
+    let all: Vec<String> = FOLDERS.iter().flat_map(|f| five(f)).chain([LOST.to_string()]).collect();
     let t = Instant::now();
     loop {
         super::testkit::settle_async(&svc).await;
@@ -273,7 +274,11 @@ async fn each_screen_counts_the_same_library_for_owner_viewer_and_share_only() {
             assert_eq!(s.lookalikes, contents(&wider).len() as u64, "bob: Look-alikes today = library + shared by name");
         } else {
             assert_eq!(s.duplicates, pairs(&lib), "{who}: Duplicates");
-            assert_eq!(s.lookalikes, contents(&lib).len() as u64, "{who}: Look-alikes");
+            // Divergence 4, pinned as today (Look-alikes is unchanged in slice 2): its pictures
+            // are the folders Photos is ON for (routes.rs `library_rows`: covers, not shows), so
+            // the owner's count also has cara/Lost, on but outside every library.
+            let lost = u64::from(who == "ada");
+            assert_eq!(s.lookalikes, contents(&lib).len() as u64 + lost, "{who}: Look-alikes (owner: + cara/Lost)");
         }
     }
     let _ = std::fs::remove_dir_all(&w.root);
