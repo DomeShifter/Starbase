@@ -4,7 +4,7 @@ mode, opens the panel with Tools > Review suggestions (REAL clicks), sees ONE ro
 cross, ticks the ROW: the text changes (read through the page text and review.trackedSuggestions), Ctrl+Z brings the
 suggestion back. Then bob, a COMMENTER of the same file, opens the panel the same way and sees the row with no tick or cross.
 Run through the browser kit (SBK_BASE / SBK_BROWSER), chromium main path + smoke.
-Hook state read: suggestionRows [{author, line, buttons, rect, accept, reject}] (empty while the panel is shut), text,
+Hook state read: settleAll {acceptAll, rejectAll} (null when not shown), suggestionRows [{author, line, buttons, rect, accept, reject}] (empty while the panel is shut), text,
 shell.pageRects, shell.saved, shell.commentsPaneOpen. Seeding uses only /api/users, /api/new, /api/files/<id>/sharing and
 hook commands the test server runs (text.insert, select.range, select.text, review.trackChanges). Missing data FAILS."""
 import json, os, secrets, subprocess, sys, time
@@ -79,6 +79,23 @@ def run(base, testn):
                 focus_page()
                 s.key("ctrl+z", settle=1.2)
                 res["undo-brings-it-back"] = len(sugg()) == 1 and len(rows()) == 1
+                # S4: a second suggestion ("So " at the start), then Accept all in the panel header (REAL click on the hook's rect).
+                focus_page()
+                s.hook("select.range", anchor={"block": 0, "off": 0}, focus={"block": 0, "off": 0}); time.sleep(0.4)
+                subprocess.run(["xdotool", "type", "--delay", "60", "So "]); time.sleep(1.2)
+                res["two-suggestions"] = len(sugg()) == 2
+                sa = s.snapshot("settleAll")
+                print(f"  [{tag}] settleAll: {sa}", flush=True)
+                assert sa and sa["acceptAll"][2] > 0 and sa["rejectAll"][2] > 0, "the header reports no Accept all / Reject all"
+                x, y, w, h = sa["acceptAll"]
+                s.click_xy(x + w / 2, y + h / 2); time.sleep(1.2)
+                t = text()
+                print(f"  [{tag}] after Accept all: text={t!r}", flush=True)
+                res["accept-all-both-new-no-old"] = "So" in t and "new" in t and "old" not in t and not sugg()
+                res["buttons-gone-when-none-left"] = not s.snapshot("settleAll")
+                focus_page()
+                s.key("ctrl+z", settle=1.2)
+                res["one-undo-brings-both-back"] = len(sugg()) == 2 and len(rows()) == 2 and bool(s.snapshot("settleAll"))
                 s.wait_for(lambda: s.snapshot("shell.saved") == "saved", secs=30)
                 # Smoke: click into the page, type, wheel-scroll.
                 rs = s.snapshot("shell.pageRects") or []
@@ -101,6 +118,7 @@ def run(base, testn):
                 print(f"  [{tag}] commenter rows: {r}", flush=True)
                 # the smoke step above typed " zzz " in Suggesting mode, so the commenter also sees that Add row: every row read-only
                 res["commenter-row-read-only"] = any(x.get("line") == LINE for x in r) and all(x.get("buttons") is False for x in r)
+                res["commenter-no-accept-all"] = bool(r) and not s.snapshot("settleAll")
                 s.shot(f"{tag}-commenter")
         except Exception as e:
             res["error"] = False
