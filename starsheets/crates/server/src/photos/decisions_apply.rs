@@ -63,6 +63,12 @@ pub fn apply_batch(c: &Connection, after: &str, n: usize) -> rusqlite::Result<Op
     Ok(Some(last))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `true` = [`arrived`] fails after applying (tests: the caller's savepoint must undo it all).
+    pub static ARRIVE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Card 332 S6b-3: faces of thumbnail `thumb` just came into the index (`faces::keep`,
 /// `faces::add_new`, inside their savepoint): the choices taken in from the file that wait under
 /// that thumbnail (`decision_wait`) and still wait to be applied go into the tables now, with
@@ -83,6 +89,10 @@ pub fn arrived(c: &Connection, thumb: &str) -> rusqlite::Result<usize> {
             c.execute("UPDATE decision_line SET applied = 1 WHERE k = ?1 AND applied = 0", [&k])?; // s6b3-applied
             n += 1;
         }
+    }
+    #[cfg(test)]
+    if ARRIVE_FAILS.with(std::cell::Cell::get) {
+        return Err(rusqlite::Error::InvalidQuery);
     }
     Ok(n)
 }

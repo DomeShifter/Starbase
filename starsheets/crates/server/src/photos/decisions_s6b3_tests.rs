@@ -254,3 +254,109 @@ async fn decisions_s6b3_rollback_and_a_newer_reset() {
     assert_eq!(start(&ph), (0, 0, 0), "a later start: nothing");
     assert_eq!(ada_name(&ph, l.xan), None);
 }
+
+/// The face of `f`'s person on `thumb` now (None = unnamed, or no face there).
+fn person_at(ph: &Ph, thumb: &str, found: &Found) -> Option<i64> {
+    let id = face_at(ph, thumb, found);
+    ph.with_db(|ix| ix.conn().query_row("SELECT person FROM faces WHERE id = ?1", [id], |r| r.get(0))).unwrap()
+}
+
+/// "Delete my face data" (Mine) while a choice from the file waits for a face of Ada's picture:
+/// the waiting choice is cancelled (a removal line, nothing left waiting), so when the finder
+/// adds the face again it stays unnamed and unmarked (data review #1151).
+#[tokio::test]
+async fn decisions_s6b3_forget_mine_cancels_a_waiting_choice() {
+    let l = moved("s6b3-forget").await;
+    let ph = l.ph.clone();
+    // A face with no line in the index (nothing applied under its key): only the file's choice.
+    let alone: i64 = ph
+        .with_db(|ix| {
+            ix.conn()
+                .query_row("SELECT MIN(id) FROM faces WHERE thumb IN (SELECT thumb FROM faces GROUP BY thumb HAVING COUNT(*) = 1)", [], |r| r.get(0))
+        })
+        .unwrap();
+    let (thumb, model, found, k, _) = waits_for_its_face(&l, alone);
+    assert!(ph.with_db(|ix| decisions_ix::lines(ix.conn(), &k)).unwrap().len() == 1, "control: the file's line is the key's only one");
+    // The pictures are Ada's alone (Bob's copies out of the index), so "mine" covers them.
+    super::hold_index_lag(&l.app.store.root);
+    sql(&ph, "DELETE FROM photos WHERE path LIKE 'bob/%';");
+    let r = super::people_merge_tests::post(&l.app, "/api/photos/faces/delete", "ada", json!({})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(r.json["deleted"].as_u64().unwrap() > 0, "control: Ada's face data went: {}", r.json);
+    assert_eq!(waiting(&ph), 0, "nothing waits any more");
+    assert_eq!(ph.with_db(|ix| decisions_ix::value(ix.conn(), &k)).unwrap(), Value::Null, "the removal is the face's newest line");
+    assert_eq!(ph.with_db(|ix| faces::add_new(ix, &thumb, &model, std::slice::from_ref(&found))).unwrap(), 1, "control: the face is back");
+    assert_eq!(hidden(&ph, face_at(&ph, &thumb, &found)), 0, "unmarked");
+    assert_eq!(person_at(&ph, &thumb, &found), None, "unnamed");
+}
+
+/// "Delete all face data… Everyone" while a choice from the file waits: nothing is left waiting
+/// and a face that comes back stays undecided.
+#[tokio::test]
+async fn decisions_s6b3_reset_everyone_cancels_a_waiting_choice() {
+    let l = moved("s6b3-reset-wait").await;
+    let ph = l.ph.clone();
+    let (thumb, model, found, _, _) = waits_for_its_face(&l, l.face);
+    assert!(ph.with_db(|ix| decisions_ix::note_reset(ix.conn(), "boss")).unwrap() > 0);
+    assert_eq!(waiting(&ph), 0, "nothing waits any more");
+    ph.with_db(|ix| faces::add_new(ix, &thumb, &model, std::slice::from_ref(&found))).unwrap();
+    assert_eq!(hidden(&ph, face_at(&ph, &thumb, &found)), 0);
+    assert_eq!(person_at(&ph, &thumb, &found), None);
+}
+
+/// A face whose stored `fk` now leads to another face (an `alias`): noting it writes no line
+/// under that key (it would be the other face's choice), however many times it runs.
+#[tokio::test]
+async fn decisions_s6b3_an_aliased_fk_is_not_noted_for_the_other_face() {
+    let l = moved("s6b3-alias").await;
+    let (ph, f) = (l.ph.clone(), l.face);
+    let g: i64 =
+        ph.with_db(|ix| ix.conn().query_row("SELECT id FROM faces WHERE person = ?1 AND id != ?2 LIMIT 1", [l.xan, f], |r| r.get(0))).unwrap();
+    let (a, b) = ph.with_db(|ix| (decisions_ix::face_fk(ix.conn(), f).unwrap(), decisions_ix::face_fk(ix.conn(), g).unwrap()));
+    ph.with_db(|ix| decisions_ix::note_alias(ix.conn(), &a, &b, "")).unwrap();
+    assert_eq!(ph.with_db(|ix| decisions_ix::match_fk(ix.conn(), &a)).unwrap(), Some(g), "control: the fk leads to the other face");
+    let n = |ph: &Ph| ph.with_db(|ix| decisions_ix::lines(ix.conn(), &format!("face:{a}"))).unwrap().len();
+    let before = n(&ph);
+    for _ in 0..2 {
+        ph.with_db(|ix| decisions_ix::note_faces(ix.conn(), &[f], "")).unwrap();
+    }
+    assert_eq!(n(&ph), before, "no line onto the other face's key");
+}
+
+/// `add_new` (and `keep`) whose `arrived` fails roll back whole: no face added, the choice still
+/// waits under its thumbnail; the next try applies it.
+#[tokio::test]
+async fn decisions_s6b3_a_failed_arrival_rolls_back() {
+    use crate::photos::decisions_apply::ARRIVE_FAILS;
+    let l = moved("s6b3-arrive-fail").await;
+    let ph = l.ph.clone();
+    let (thumb, model, found, k, _) = waits_for_its_face(&l, l.face);
+    let count =
+        |ph: &Ph| ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM faces WHERE thumb = ?1", [&thumb], |r| r.get::<_, i64>(0))).unwrap();
+    let before = count(&ph);
+    ARRIVE_FAILS.with(|c| c.set(true));
+    let added = ph.with_db(|ix| faces::add_new(ix, &thumb, &model, std::slice::from_ref(&found)));
+    let kept = ph.with_db(|ix| faces::keep(ix, &thumb, &model, std::slice::from_ref(&found)));
+    ARRIVE_FAILS.with(|c| c.set(false));
+    assert!(added.is_err() && kept.is_err(), "control: both failed");
+    assert_eq!(count(&ph), before, "no face added or replaced");
+    assert_eq!((waiting(&ph), parked(&ph, &k)), (1, 1), "the choice still waits");
+    ph.with_db(|ix| faces::add_new(ix, &thumb, &model, std::slice::from_ref(&found))).unwrap();
+    assert_eq!(hidden(&ph, face_at(&ph, &thumb, &found)), 3, "the next try applies it");
+}
+
+/// A newer line under another `fk` of the same face (a box a little off) wins over the file's
+/// waiting choice when the face comes back.
+#[tokio::test]
+async fn decisions_s6b3_a_newer_line_under_another_fk_wins_on_return() {
+    let l = moved("s6b3-newer-fk").await;
+    let ph = l.ph.clone();
+    let (thumb, model, found, k, _) = waits_for_its_face(&l, l.face);
+    let (m, t, b) = decisions_ix::parse_fk(&k["face:".len()..]).map(|(m, t, b)| (m.to_string(), t.to_string(), b)).unwrap();
+    let other = format!("face:{}", decisions_ix::fk(&m, &t, [b[0] + 0.0005, b[1], b[2], b[3]]));
+    let newer = line(&other, now_s() + 1_000, json!({"sid": sid_of(&ph, l.xan), "not": [], "mark": 4, "ok": false}));
+    ph.with_db(|ix| assert!(decisions_ix::insert(ix.conn(), &newer, false).unwrap()));
+    ph.with_db(|ix| faces::add_new(ix, &thumb, &model, std::slice::from_ref(&found))).unwrap();
+    assert_eq!(hidden(&ph, face_at(&ph, &thumb, &found)), 4, "the newer line holds the face");
+    assert_eq!(waiting(&ph), 0);
+}
