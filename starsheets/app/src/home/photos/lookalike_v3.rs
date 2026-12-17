@@ -34,8 +34,11 @@ pub(in crate::home) struct V3 {
     /// again after "Make this the best copy"; `moves_to` = the new best's name then.
     pub reason: String,
     pub moves_to: Option<String>,
-    /// What this copy has recorded (`has`), and a moment photo (never moves details).
+    /// What this copy's receiver file has recorded (`has`: what it lacks when kept), what any of
+    /// its files has recorded (`gives`: what moves when it is binned; card 368 SH), and a moment
+    /// photo (never moves details).
     pub has: rule::Details,
+    pub gives: rule::Details,
     pub moment: bool,
     /// The person chose another best copy in this column's version (its reasons were reworked).
     pub reworked: bool,
@@ -50,6 +53,8 @@ pub(in crate::home) fn parse(j: &Json, id: &str, best: bool) -> Option<V3> {
     let vb = j["version_best"].as_str().filter(|s| !s.is_empty());
     let best_now = vb.map_or(best, |b| b == id);
     let has = |k: &str| j["has"][k].as_bool().unwrap_or(false);
+    // An answer without `gives` (before card 368 SH `has` was the whole stack's) gives its `has`.
+    let gives = |k: &str| j["gives"][k].as_bool().unwrap_or_else(|| has(k));
     Some(V3 {
         default: d.into(),
         hard: j["hard"].as_str().map(str::to_string),
@@ -60,6 +65,7 @@ pub(in crate::home) fn parse(j: &Json, id: &str, best: bool) -> Option<V3> {
         reason: j["default_reason"].as_str().unwrap_or("").into(),
         moves_to: None,
         has: rule::Details { date: has("date"), place: has("place"), camera: has("camera") },
+        gives: rule::Details { date: gives("date"), place: gives("place"), camera: gives("camera") },
         moment: j["moment"].as_bool().unwrap_or(false),
         reworked: false,
         compare: super::compare_model::parse(j),
@@ -85,18 +91,33 @@ fn why_id(w: rule::Why) -> String {
     }
 }
 
-/// After "Make this the best copy" in its version: "Its place moves to c.jpg", "Its date, place
-/// and camera move to c.jpg" (the binned tile's words of James's 11 Dec rule 4).
-pub(in crate::home) fn moves_line(p: &LPic) -> Option<String> {
+/// Card 368 S5a: the longest line a tile shows, in letters (a tile cut James's line at 32).
+pub(in crate::home) const TILE_LETTERS: usize = 30;
+
+/// A tile line of TILE_LETTERS or fewer: a longer one ends with "…" (the tile's hover has it all).
+pub(in crate::home) fn cut(text: &str) -> String {
+    if text.chars().count() <= TILE_LETTERS {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(TILE_LETTERS - 1).collect();
+    format!("{}…", head.trim_end())
+}
+
+/// After "Make this the best copy" in its version: ("Its place moves to", "c.jpg"), ("Its
+/// details move to", "c.jpg") for all three (the binned tile's words of James's 11 Dec rule 4; card
+/// 368 S5a: the file it moves to is a line of its own).
+pub(in crate::home) fn moves_line(p: &LPic) -> Option<(String, String)> {
     let v = p.v3.as_ref().filter(|v| v.reworked)?;
     let to = v.moves_to.as_ref()?;
     let f: Vec<&str> = v.reason.strip_prefix("moves:")?.split('+').filter(|f| !f.is_empty()).collect();
     let list = match f.as_slice() {
         [] => return None,
         [one] => one.to_string(),
+        // Date, place and camera are all the details there are (lead, 17 Dec): 34 letters otherwise.
+        [_, _, _] => "details".to_string(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     };
-    Some(format!("Its {list} {} to {to}", if f.len() == 1 { "moves" } else { "move" }))
+    Some((format!("Its {list} {} to", if f.len() == 1 { "moves" } else { "move" }), to.clone()))
 }
 
 /// The old "Why kept / Why binned" sentence no longer holds for a column whose best changed.
@@ -359,7 +380,7 @@ impl LGroup {
             if w.hard.is_some() || w.moment {
                 continue;
             }
-            let f = rule::Facts { hard: None, moment: false, version_best: k == i, own: w.has, best: best_has };
+            let f = rule::Facts { hard: None, moment: false, version_best: k == i, own: w.gives, best: best_has };
             let why = rule::default_bucket(f).1;
             w.reason = why_id(why);
             w.moves_to = matches!(why, rule::Why::Moves(_)).then(|| name.clone());
@@ -374,6 +395,16 @@ impl LGroup {
             self.pics[o].ticked = false;
             self.pics[o].ticked = !ids(&self.pics[o]).is_empty() && !self.last_kept(o);
         }
+    }
+    /// Card 368 S5a (spec 3a, E5): he made a smaller copy his version's best and the bigger one
+    /// goes to the Bin: ("Smaller: 900 × 675,", "binned copy 1000 × 750"), amber on the kept
+    /// tile. None unless both sizes are known and the bigger copy is ticked now.
+    pub fn smaller_lines(&self, i: usize) -> Option<(String, String)> {
+        let p = self.pics.get(i)?;
+        let v = p.v3.as_ref().filter(|v| v.best_now && !v.server_best && !p.ticked)?;
+        let old = self.pics.iter().find(|o| o.ticked && o.v3.as_ref().is_some_and(|w| w.version == v.version && w.server_best))?;
+        let known = p.w > 0 && p.h > 0 && old.w > 0 && old.h > 0;
+        (known && p.w * p.h < old.w * old.h).then(|| (format!("Smaller: {} × {},", p.w, p.h), format!("binned copy {} × {}", old.w, old.h)))
     }
     /// Rule 10: "Keep all N files" (nothing ticked) asks the Keep-all route with the group and the
     /// page's stamp only: never a bin list. `None` when something is ticked or without a stamp.
