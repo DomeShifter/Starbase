@@ -38,7 +38,8 @@ fn point_after(h: &mut Harness<'static, Win>, off: usize) -> egui::Pos2 {
     steps(h, 2);
     let st = h.state_mut().state();
     let c = st["caret"].clone();
-    assert!(!c.is_null(), "no caret on screen at {off}: sel={:?} pages={} text={:?}", h.state().app.session.sel, st["pages"], body_text(h));
+    let text = body_text(h);
+    assert!(!c.is_null(), "no caret on screen at {off}: sel={:?} pages={} text={text:?}", h.state().app.session.sel, st["pages"]);
     egui::pos2(c["x"].as_f64().unwrap() as f32 + 2.0, (c["y"].as_f64().unwrap() + c["h"].as_f64().unwrap() / 2.0) as f32)
 }
 
