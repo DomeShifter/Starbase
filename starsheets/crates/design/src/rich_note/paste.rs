@@ -20,10 +20,6 @@ thread_local! {
     static COPY: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
-fn same_text(a: &str, b: &str) -> bool {
-    a.replace("\r\n", "\n").trim() == b.replace("\r\n", "\n").trim()
-}
-
 /// The page's clipboard HTML for the paste that is about to arrive, with its plain text.
 pub fn offer_html(plain: &str, html: String) {
     HTML.with(|h| *h.borrow_mut() = Some((plain.to_string(), html)));
@@ -31,7 +27,7 @@ pub fn offer_html(plain: &str, html: String) {
 
 /// The offered HTML, once, when it belongs to this pasted text. Anything offered is dropped either way.
 pub fn take_html(pasted: &str) -> Option<String> {
-    HTML.with(|h| h.borrow_mut().take()).filter(|(plain, _)| same_text(plain, pasted)).map(|(_, html)| html)
+    HTML.with(|h| h.borrow_mut().take()).filter(|(plain, _)| starbase_clipboard::same_text(plain, pasted)).map(|(_, html)| html)
 }
 
 /// What the last Copy/Cut in the editor wants on the clipboard: (text, html), once.

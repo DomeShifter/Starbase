@@ -105,6 +105,10 @@ pub fn start() {
                     });
                     // Pasted pictures wait apart from dropped files: the app inserts one only when the page is the edit target (#1349).
                     app.services.pasted = Some(pasted);
+                    // Ctrl+V keeps the formatting of what other programs copied (card 366): the listener
+                    // goes first, the prompt's own paste listener ends the event and would hide it.
+                    starbase_clipboard::install_html_paste();
+                    crate::pasting::wire(&mut app.services);
                     // The Paste standard: Docs' own copy is forgotten once the tab loses the focus.
                     starbase_clipboard::watch_focus();
                     {
@@ -460,6 +464,7 @@ impl eframe::App for WebShell {
         }
         self.shell.ui(&mut self.app, ui, self.link.as_ref());
         self.app.ui(ui);
+        crate::pasting::end_frame();
         // The page's right-click menu entries as test targets ("context: Copy", …).
         let items = ui.ctx().data_mut(|d| d.remove_temp::<Vec<(String, egui::Rect)>>(egui::Id::unique(wordcraft_ui_egui::CONTEXT_MENU_ITEMS)));
         for (label, rect) in items.unwrap_or_default() {
