@@ -118,7 +118,6 @@ pub fn frame(app: &mut WordApp, ctx: &egui::Context) {
     prompt_ui(ctx);
 }
 
-
 /// Gives the engine the page's formatted copy of this frame's paste, if it belongs to it.
 /// The listener (`starbase_clipboard::install_html_paste`) keeps what the last paste event
 /// carried; it is used only when its plain text is the text being pasted (a Paste event this
@@ -129,7 +128,8 @@ pub(crate) fn offer_html_slot(ctx: &egui::Context, late: Option<&str>) {
     // Ctrl+Shift+V pastes plain text: the shift is held, or the key press itself says so.
     let plain_key = ctx.input(|i| {
         let ctrl_shift = |m: &egui::Modifiers| m.command && m.shift;
-        ctrl_shift(&i.modifiers) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if ctrl_shift(modifiers)))
+        ctrl_shift(&i.modifiers)
+            || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if ctrl_shift(modifiers)))
     });
     let matches = |t: &str| clip::same_text(&plain, t);
     let belongs = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(t) if matches(t)))) || late.is_some_and(matches);
