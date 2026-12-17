@@ -146,3 +146,26 @@ fn s1a_ctrl_shift_v_stays_plain() {
     assert_eq!(tables(&h), 0, "no formatted copy for Ctrl+Shift+V");
     assert!(body_text(&mut h).contains("alpha"));
 }
+
+/// What the engine's `clipboard_html` service would hand back now.
+fn engine_html(h: &Harness<'static, Win>) -> Option<String> {
+    (h.state().app.services.clipboard_html.as_ref().expect("wired"))()
+}
+
+#[test]
+fn s1a_slot_is_emptied_at_the_frame_end() {
+    let mut h = window(1400.0);
+    let ctx = h.ctx.clone();
+    // Positive control: before the frame ends the engine can take what was offered.
+    clip::offer_paste_html(SHEETS_PLAIN, SHEETS_HTML);
+    crate::pasting::offer_html_slot(&ctx, Some(SHEETS_PLAIN));
+    assert_eq!(engine_html(&h).as_deref(), Some(SHEETS_HTML));
+    // A copy nobody took does not wait for the next paste.
+    clip::offer_paste_html(SHEETS_PLAIN, SHEETS_HTML);
+    crate::pasting::offer_html_slot(&ctx, Some(SHEETS_PLAIN));
+    crate::pasting::end_frame();
+    assert_eq!(engine_html(&h), None);
+    // And the later plain paste is plain.
+    paste(&mut h, "plain later");
+    assert_eq!(tables(&h), 0);
+}

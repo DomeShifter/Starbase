@@ -124,11 +124,8 @@ pub fn frame(app: &mut WordApp, ctx: &egui::Context) {
 /// carried; it is used only when its plain text is the text being pasted (a Paste event this
 /// frame, or `late`), and never after Ctrl+Shift+V (plain). Anything else is dropped, so an old
 /// copy never shows up in a later plain paste.
-fn offer_html_slot(ctx: &egui::Context, late: Option<&str>) {
-    let Some((plain, html)) = clip::take_paste_html() else {
-        HTML_SLOT.with(|s| *s.borrow_mut() = None);
-        return;
-    };
+pub(crate) fn offer_html_slot(ctx: &egui::Context, late: Option<&str>) {
+    let Some((plain, html)) = clip::take_paste_html() else { return };
     // Ctrl+Shift+V pastes plain text: the shift is held, or the key press itself says so.
     let plain_key = ctx.input(|i| {
         let ctrl_shift = |m: &egui::Modifiers| m.command && m.shift;
