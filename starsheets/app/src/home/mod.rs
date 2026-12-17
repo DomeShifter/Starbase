@@ -3476,9 +3476,11 @@ mod card200_top_bar_tests {
         let size = egui::vec2(width, super::TOP);
         let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(
             move |ui, home: &mut Home| {
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin::symmetric(16, 0))
-                    .show(ui, |ui| if photos { home.photo_top_ui(ui) } else { home.top_ui(ui) });
+                home.frame_for_test_with(ui, |home, ui| {
+                    egui::Frame::NONE
+                        .inner_margin(egui::Margin::symmetric(16, 0))
+                        .show(ui, |ui| if photos { home.photo_top_ui(ui) } else { home.top_ui(ui) });
+                });
             },
             Home::default(),
         );

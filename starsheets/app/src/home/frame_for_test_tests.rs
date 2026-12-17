@@ -59,3 +59,24 @@ fn frame_runs_logic_so_the_list_is_asked_again_after_its_interval() {
     }
     assert!(lists(&fake) > first, "past the interval, a frame with no input lists again");
 }
+
+/// Card 335 slice I: a harness that draws only ONE part of the screen (here the main panel) through
+/// `frame_for_test_with` also runs `logic`: it boots, lists, and lists again after the interval.
+#[test]
+fn sub_view_frame_runs_logic_so_the_list_is_asked_again_after_its_interval() {
+    let fake = Rc::new(Fake::default());
+    let home = Home::with_store(Backend(fake.clone()));
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_ui_state(|ui, home: &mut Home| home.frame_for_test_with(ui, |home, ui| home.main_ui(ui)), home);
+    for _ in 0..6 {
+        h.step();
+    }
+    let first = lists(&fake);
+    assert!(first >= 1, "logic booted the screen and listed the files (saw {first})");
+    h.state_mut().listed_at = gridcraft_ui_egui::monotonic_ms() - RELIST_MS - 1.0;
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(lists(&fake) > first, "past the interval, a sub-view frame lists again");
+}
