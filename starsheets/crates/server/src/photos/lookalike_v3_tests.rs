@@ -206,7 +206,7 @@ pub(super) fn pairs(app: &Shared, thumbs: &HashMap<String, String>, list: &[(&st
                 )
                 .unwrap();
         }
-        let ts: Vec<&String> = list.iter().flat_map(|(x, y, _)| [&thumbs[*x], &thumbs[*y]]).collect();
+        let ts: Vec<&str> = list.iter().flat_map(|(x, y, _)| [thumbs[*x].as_str(), thumbs[*y].as_str()]).collect();
         assert!(left_to_read(ix, &ts).is_empty(), "the marks worker still has pictures to read");
     });
     settle_marks(app);
@@ -219,9 +219,9 @@ pub(super) fn store_marks(ix: &super::index::Index, thumb: &str, path: &str, byt
 }
 
 /// Which of `thumbs` the marks worker would still read (confirmed pair, marks missing or old).
-pub(super) fn left_to_read(ix: &super::index::Index, thumbs: &[&String]) -> Vec<String> {
+pub(super) fn left_to_read(ix: &super::index::Index, thumbs: &[&str]) -> Vec<String> {
     let stale = super::lookalike::marks_stale(ix, 100_000).unwrap();
-    stale.into_iter().map(|(t, _, _)| t).filter(|t| thumbs.iter().any(|x| *x == t)).collect()
+    stale.into_iter().map(|(t, _, _)| t).filter(|t| thumbs.contains(&t.as_str())).collect()
 }
 
 /// Writes the people a file's own XMP would name into the index's marks of `path`, once the
@@ -229,7 +229,7 @@ pub(super) fn left_to_read(ix: &super::index::Index, thumbs: &[&String]) -> Vec<
 pub(super) fn tag_people(app: &Shared, thumbs: &HashMap<String, String>, path: &str, names: &[&str]) {
     service(&app.store).unwrap().with_db(|ix| {
         let t = &thumbs[path];
-        assert!(left_to_read(ix, &[t]).is_empty(), "{path}: the marks worker would read it late and erase the names");
+        assert!(left_to_read(ix, &[t.as_str()]).is_empty(), "{path}: the marks worker would read it late and erase the names");
         let q = "UPDATE lookalike_shot SET people = ?2 WHERE thumb = ?1";
         assert_eq!(ix.conn().execute(q, rusqlite::params![t, json!(names).to_string()]).unwrap(), 1);
     });

@@ -78,7 +78,7 @@ fn marks_stored_before_the_pair_leave_the_worker_nothing_to_read() {
         store_marks(&ix, &b, "f/1.jpg", b"not a picture");
         ix.conn().execute("INSERT INTO lookalike_pair(a, b, turn, tier) VALUES(?1, ?2, 0, 1)", [&a, &b]).unwrap();
         decide(&ix, &a, &b, SAME, "saved", 0, 0.9).unwrap();
-        assert!(left_to_read(&ix, &[&a, &b]).is_empty(), "marks stored first: nothing to read");
+        assert!(left_to_read(&ix, &[a.as_str(), b.as_str()]).is_empty(), "marks stored first: nothing to read");
         assert_eq!(ix.conn().execute("UPDATE lookalike_shot SET people = '[\"Ann\"]' WHERE thumb = ?1", [&a]).unwrap(), 1);
     }
     let tried = batch_held_while(&db, || panic!("the worker read a picture whose marks were stored"));
