@@ -658,6 +658,8 @@ pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
 #[cfg(test)]
+mod list_apply_tests;
+#[cfg(test)]
 mod list_unlocked_tests;
 pub(crate) mod purge;
 #[cfg(test)]
@@ -3373,19 +3375,41 @@ impl Store {
             // Under the lock no hold is half done; every hold that overlaps the walk ends before
             // the apply below can take the lock, and each bumps inside it, so the count moves.
             // Waits only for the current holder, never for a walk.
-            let before = {
+            // Card 312 S5: the saved id maps are taken in the same hold (shared copies, no tree
+            // work), so the usual case (the walk matches them) is worked out WITHOUT the lock.
+            let (before, saved_files, saved_folders) = {
                 let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-                self.ids_gen()
+                (self.ids_gen(), self.raw_index(), self.spaces.then(|| self.raw_folders()))
             };
-            let (files, folders, complete) = self.walk_checked();
-            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (mut files, mut folders, complete) = self.walk_checked();
+            let ready = self.list_unchanged(&saved_files, saved_folders.as_deref(), &files, &folders);
+            // The ids `list_apply` answers with when it changes nothing (and nothing is held).
+            let quick: Option<(HashMap<String, String>, Option<Index>)> =
+                ready.then(|| (saved_files.iter().map(|(k, v)| (v.clone(), k.clone())).collect(), saved_folders.as_deref().cloned()));
+            let g = lock.lock().unwrap_or_else(|e| e.into_inner());
             if self.ids_gen() != before {
                 if snap::timing() {
                     eprintln!("files list: a write to the ids came in during the walk, walked again");
                 }
                 continue;
             }
-            return self.list_apply(&mut self.load_index(), files, folders, complete);
+            // No write to the ids since the maps were read (the count, read under the lock both
+            // times) and nothing held or unreadable in missing.json: the apply would save and
+            // drop nothing, so its answer is the one worked out above.
+            // The fallback gets the walk exactly as walked (data review #1139): extra-folder paths
+            // are cut only on the quick answer, as `list_apply` cuts them after its reconcile.
+            return match quick {
+                Some(s) if self.nothing_held() => {
+                    drop(g);
+                    let (ids, folder_ids) = s;
+                    if !self.spaces {
+                        files.retain(|path| !crate::mounts::private_path(path));
+                        folders.retain(|path| !crate::mounts::private_path(path));
+                    }
+                    Ok(ListSnap { files, folders, ids, folder_ids })
+                }
+                _ => self.list_apply(&mut self.load_index(), files, folders, complete),
+            };
         }
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
         self.list_snapshot(&mut self.load_index())
@@ -3402,8 +3426,32 @@ impl Store {
         *IDS_GEN.lock().unwrap_or_else(|e| e.into_inner()).entry(self.root.clone()).or_default() += 1;
     }
 
+    /// Card 312 S5 (no lock needed): whether a walk's `files` and `folders` match the saved id
+    /// maps so `reconcile` would add no id and drop none: every walked path has an id, and every
+    /// saved id's path was walked or sits in an extra folder (never walked, always kept). With
+    /// that, `reconcile` never asks the disk (its `still` check is not reached). Folder ids
+    /// count only with `spaces`, as in [`Self::list_apply`]. No = the full apply, as before.
+    fn list_unchanged(&self, saved_files: &Index, saved_folders: Option<&Index>, files: &[String], folders: &[String]) -> bool {
+        let same = |ids: &Index, walked: &[String]| {
+            let present: std::collections::HashSet<&str> = walked.iter().map(String::as_str).collect();
+            let known: std::collections::HashSet<&str> = ids.values().map(String::as_str).collect();
+            ids.values().all(|p| present.contains(p.as_str()) || crate::mounts::private_path(p)) && present.iter().all(|p| known.contains(p))
+        };
+        same(saved_files, files) && saved_folders.is_none_or(|f| same(f, folders))
+    }
+
+    /// Card 312 S5 (under the store lock): missing.json reads and holds nothing, so
+    /// [`Self::held_missing`] would hold, re-attach and save nothing and no id is held. An
+    /// unreadable record is NOT nothing (fail closed: the full apply refuses as before).
+    fn nothing_held(&self) -> bool {
+        let (m, writable) = self.load_missing();
+        writable && m.is_empty()
+    }
+
     /// Step 1 of the list after its walk: bring the ids in line (under the store lock).
     fn list_apply(&self, index: &mut Index, mut files: Vec<String>, mut folders: Vec<String>, complete: bool) -> R<ListSnap> {
+        #[cfg(test)]
+        tests::note_apply(&self.root, files.len());
         self.reconcile_files(index, &files, complete, "list")?;
         let folder_ids = if self.spaces {
             let mut ids = self.load_folders();
@@ -4439,6 +4487,19 @@ pub(crate) mod tests {
     /// Card 312 S1: store folders whose next walk (in any thread) takes this long after reading
     /// the tree, as a slow network share does; each entry is used once.
     pub(crate) static SLOW_WALK: std::sync::Mutex<Vec<(PathBuf, std::time::Duration)>> = std::sync::Mutex::new(Vec::new());
+
+    /// Card 312 S5: per store folder, how many walked files the full list has brought in line
+    /// UNDER the store lock (`list_apply`); a list whose walk matches the saved ids adds none.
+    pub(crate) static APPLIED: std::sync::Mutex<Vec<(PathBuf, usize)>> = std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn note_apply(root: &Path, files: usize) {
+        APPLIED.lock().unwrap_or_else(|e| e.into_inner()).push((root.to_path_buf(), files));
+    }
+
+    /// Walked files brought in line under the lock so far for store folder `root`.
+    pub(crate) fn applied(root: &Path) -> usize {
+        APPLIED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(r, _)| r == root).map(|(_, n)| n).sum()
+    }
 
     pub(super) fn slow_walk(root: &Path) {
         let wait = {
