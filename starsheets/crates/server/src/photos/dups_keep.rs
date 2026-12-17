@@ -334,6 +334,32 @@ pub fn is_hidden(kept: &HashMap<String, HashSet<String>>, key: &str, ids: &[&str
     kept.get(key).is_some_and(|m| ids.iter().all(|id| m.contains(*id)))
 }
 
+/// Card 368 SK (Look-alikes only; Exact copies keep [`is_hidden`]): one person's reviewed marks
+/// by file id, so a group is checked against the marks that hold its first file only.
+pub struct Reviewed<'a>(HashMap<&'a str, Vec<&'a HashSet<String>>>);
+
+impl<'a> Reviewed<'a> {
+    /// `kept` = ONE person's Look-alikes marks ([`kept_by`], which reads only that person's rows).
+    pub fn of(kept: &'a HashMap<String, HashSet<String>>) -> Self {
+        let mut by_file: HashMap<&str, Vec<&HashSet<String>>> = HashMap::new();
+        for mark in kept.values() {
+            for id in mark {
+                by_file.entry(id.as_str()).or_default().push(mark);
+            }
+        }
+        Reviewed(by_file)
+    }
+
+    /// Hidden while ONE mark holds every file id of the group, whatever key it was written under
+    /// (the key is the best copy's, and the best copy changes when a detail is filled in). A new
+    /// file is in no mark, and two marks are never added together (two reviewed groups that merge
+    /// show again). A group with no file ids is never hidden.
+    pub fn hides(&self, ids: &[&str]) -> bool {
+        let Some(first) = ids.first() else { return false };
+        self.0.get(first).is_some_and(|marks| marks.iter().any(|m| ids.iter().all(|id| m.contains(*id))))
+    }
+}
+
 pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::User>, body: &[u8]) -> Response<Body> {
     if m != "POST" {
         return error(405, "use POST");
