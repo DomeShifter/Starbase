@@ -221,14 +221,15 @@ def run(browser, runs, selftest):
         try:
             base = s.base
             one_load(s, base, None)  # primes the cache
-            a, _, _ = one_load(s, base, None)
+            plain = [one_load(s, base, None)[0] for _ in range(3)]
             s.pg.context.add_init_script("window.__sb312_delay = 2000")
-            b, _, _ = one_load(s, base, None)
-            if not a or not b:
-                print(f"INVALID: selftest load without marks (plain={a is not None} delayed={b is not None})")
+            slow = [one_load(s, base, None)[0] for _ in range(3)]
+            if not all(plain) or not all(slow):
+                print(f"INVALID: selftest load without marks (plain={[bool(x) for x in plain]} delayed={[bool(x) for x in slow]})")
                 sys.exit(3)
-            d = b["first_tile_ms"] - a["first_tile_ms"]
-            print(f"SELFTEST {browser}: first_tile_ms plain={a['first_tile_ms']} with a 2 s month-list delay={b['first_tile_ms']} (delta {d})")
+            pm, sm = med([x["first_tile_ms"] for x in plain]), med([x["first_tile_ms"] for x in slow])
+            d = sm - pm
+            print(f"SELFTEST {browser}: first_tile_ms median of 3: plain={pm} with a 2 s month-list delay={sm} (delta {d})")
             if d < 1500:
                 print("FAIL selftest: the meter did not show the 2 s delay")
                 sys.exit(1)
