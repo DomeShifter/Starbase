@@ -291,5 +291,5 @@ fn house_words_only_drawable_characters() {
     let mut has = real_font_check();
     assert!(has('a') && !has('\u{10FFFF}'), "the font check is blind: it must draw 'a' and not U+10FFFF");
     let found = problems(&files, &mut has);
-    assert!(found.is_empty(), "house words: {} problem(s):\n{}", found.len(), found.join("\n"));
+    assert!(found.is_empty(), "house words: {} problem(s): {}", found.len(), found.join(" ## "));
 }
