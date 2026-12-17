@@ -1,0 +1,70 @@
+//! Card 332 slice S6c: while choices taken in from the decisions file still wait to be applied
+//! (`decision_line.applied = 0`), the People, Look-alikes and Exact copies replies carry
+//! `"restoring": true`; the flag is false when nothing waits, and false again once they are applied.
+//! A read only: nothing is stored for it.
+use super::decisions_move_tests::moved;
+use super::decisions_s6b1_tests::{now_s, sid_of};
+use super::http::get;
+use super::*;
+use crate::photos::decisions::{Line, new_id};
+use crate::photos::{decisions_apply, decisions_ix};
+
+const PAGES: [&str; 3] = ["/api/photos/people", "/api/photos/lookalikes", "/api/photos/duplicates"];
+
+async fn flags(app: &crate::Shared) -> Vec<(String, Option<bool>)> {
+    let mut out = Vec::new();
+    for uri in PAGES {
+        let g = get(app, uri, Some("ada"), &[]).await;
+        assert_eq!(g.status, 200, "{uri}: {}", g.json);
+        out.push((uri.to_string(), g.json["restoring"].as_bool()));
+    }
+    out
+}
+
+fn all(v: bool) -> Vec<(String, Option<bool>)> {
+    PAGES.iter().map(|u| (u.to_string(), Some(v))).collect()
+}
+
+/// A choice from the file (a newer "not a face" for the face) taken in and not applied yet; the flag
+/// is true on all three pages while it waits, false before it came and false after it is applied.
+#[tokio::test]
+async fn decisions_s6c_flag_is_true_with_a_waiting_choice_and_false_after_apply() {
+    let l = moved("s6c-flag").await;
+    let ph = l.ph.clone();
+    assert_eq!(flags(&l.app).await, all(false), "nothing waits: no notice");
+    let k = format!("face:{}", ph.with_db(|ix| decisions_ix::face_fk(ix.conn(), l.face)).unwrap());
+    let mut theirs = Line {
+        id: new_id(),
+        k: k.clone(),
+        prev: Vec::new(),
+        at: now_s(),
+        by: String::new(),
+        v: json!({"sid": sid_of(&ph, l.xan), "not": [], "mark": 3, "ok": false}),
+    };
+    theirs.prev = ph.with_db(|ix| decisions_ix::lines(ix.conn(), &k)).unwrap().into_iter().map(|x| x.id).collect();
+    assert_eq!(ph.with_db(|ix| decisions_apply::take_in(ix.conn(), std::slice::from_ref(&theirs))).unwrap(), 1);
+    assert_eq!(flags(&l.app).await, all(true), "a choice waits: every page says so");
+    // Another account sees the same notice (it is about the server, not a person's data).
+    let bob = get(&l.app, "/api/photos/people", Some("bob"), &[]).await;
+    assert_eq!(bob.json["restoring"].as_bool(), Some(true), "{}", bob.json);
+    ph.with_db(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000)).unwrap();
+    assert_eq!(flags(&l.app).await, all(false), "applied: the notice is gone");
+}
+
+/// A line whose face is not here waits (kept for when the face comes back): that keeps the flag up,
+/// and the flag is read-only (asking for it changes no line).
+#[tokio::test]
+async fn decisions_s6c_a_choice_still_waiting_for_its_face_keeps_the_flag_and_reads_write_nothing() {
+    let l = moved("s6c-wait").await;
+    let ph = l.ph.clone();
+    let k = "face:ffffffffffffffff".to_string();
+    let theirs =
+        Line { id: new_id(), k, prev: Vec::new(), at: now_s(), by: String::new(), v: json!({"sid": null, "not": [], "mark": 3, "ok": false}) };
+    ph.with_db(|ix| decisions_apply::take_in(ix.conn(), std::slice::from_ref(&theirs))).unwrap();
+    let count = || -> i64 { ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM decision_line", [], |r| r.get(0))).unwrap() };
+    let before = count();
+    assert_eq!(flags(&l.app).await, all(true));
+    ph.with_db(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000)).unwrap();
+    assert_eq!(flags(&l.app).await, all(true), "its face is not here: still waiting, still said");
+    assert_eq!(count(), before, "reading the flag writes no line");
+}
