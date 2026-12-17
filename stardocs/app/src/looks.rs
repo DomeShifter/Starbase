@@ -234,7 +234,7 @@ mod tests {
         let mut h = window();
         h.state_mut().run("view.commentsPane", json!({"value": true})).unwrap();
         h.run_steps(3);
-        h.get_by_label("No comments or suggestions yet");
+        h.get_by_label("No comments yet");
         h.get_by_label("Add a comment").click();
         h.run_steps(4);
         h.get_by_label("Comment");
@@ -244,6 +244,6 @@ mod tests {
         assert_eq!(left.as_array().map(Vec::len), Some(0), "Cancel removes the new comment");
         h.get_by_label("Close").click();
         h.run_steps(3);
-        assert!(h.query_by_label("No comments or suggestions yet").is_none(), "the header's ✕ closes the pane");
+        assert!(h.query_by_label("No comments yet").is_none(), "the header's ✕ closes the pane");
     }
 }

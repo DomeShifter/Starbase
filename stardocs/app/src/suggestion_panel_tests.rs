@@ -29,9 +29,15 @@ fn open_panel(h: &mut Harness<'static, Win>) {
     steps(h, 4);
 }
 
-/// The suggestion rows as the panel drew them.
+/// The suggestion rows as the panel drew them (none while it is shut), as the test hook reports them.
 fn rows(h: &mut Harness<'static, Win>) -> Vec<Value> {
-    h.state_mut().state()["suggestionRows"].as_array().cloned().unwrap_or_default()
+    let app = &h.state().app;
+    app.canvas
+        .pane_suggestion_rows
+        .iter()
+        .filter(|_| app.session.view.comments_pane)
+        .map(|r| json!({ "author": r.author, "line": r.line, "buttons": r.buttons }))
+        .collect()
 }
 
 fn suggestions(h: &mut Harness<'static, Win>) -> usize {
