@@ -386,3 +386,21 @@ async fn v3_same_shot_pair_never_defaults_to_bin() {
     assert_eq!(v("a.jpg"), json!("keep"), "{g}");
     assert_eq!(v("a.jpeg"), json!("keep"), "one file of a shot became a lesser copy of the other: {g}");
 }
+
+/// Card 368 (SH review SHOULD): what a version's best copy lacks is what its RECEIVER file lacks
+/// (`has`), not what some other file of its stack records (`details`). A lesser copy with a date
+/// therefore adds it even when another file of the best copy's stack has one.
+#[test]
+fn the_best_copy_lacks_what_its_receiver_file_lacks_not_what_its_stack_records() {
+    let date = Details { date: true, ..Details::default() };
+    let mut best = col("me/a.jpg", 0, None);
+    best.details = date; // a second file of the stack records the date; the receiver does not
+    let mut other = col("me/b.jpg", 1, None);
+    (other.details, other.has) = (date, date);
+    let out = v3_columns(&[best.clone(), other.clone()], &[(0, 1, Pair::Saved)]);
+    assert_eq!((out[1].bucket, out[1].why), (Bucket::Bin, Why::Moves(date)), "{out:?}");
+    // Positive control: once the receiver itself records the date, nothing is added.
+    best.has = date;
+    let out = v3_columns(&[best, other], &[(0, 1, Pair::Saved)]);
+    assert_eq!((out[1].bucket, out[1].why), (Bucket::Bin, Why::Lesser), "{out:?}");
+}

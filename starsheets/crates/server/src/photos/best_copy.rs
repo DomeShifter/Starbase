@@ -792,7 +792,11 @@ pub fn v3_columns(cols: &[V3In], edges: &[(usize, usize, lv::Pair)]) -> Vec<V3Ou
                 moment: cols[m].moment,
                 version_best: m == v.best,
                 own: cols[m].details,
-                best: cols[v.best].details,
+                // Card 368 (SH review): what the best copy lacks is what its RECEIVER file lacks
+                // (`has`), not what any file of its stack records. `v3_answer` works the reason
+                // of every Bin column out again from the arrivals, so this only keeps a direct
+                // caller's `why` in step with it; the bucket never depends on it.
+                best: cols[v.best].has,
             };
             let (bucket, why) = rule::default_bucket(f);
             out[m] = V3Out { version: vi, best: v.best, bucket, why, moves_to: None };
