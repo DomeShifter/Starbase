@@ -1,0 +1,2 @@
+### Changed
+- Photos > Look-alikes: when picking the best copy, file size is now asked 5th, right after "camera original" and before people tags, place, title and folder. Some groups now pick a different best copy: where two re-saved copies differ by 2% or more in file size, the bigger file is the best even when the smaller one records a place. Its details are not lost: the page still shows them. Groups you already reviewed stay hidden (card 368).

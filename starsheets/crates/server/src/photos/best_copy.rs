@@ -117,11 +117,13 @@ pub enum Check {
 }
 
 use Check::*;
-pub const ALL: [Check; 10] = [Yours, Pixels, Quality, Original, People, Place, Notes, Folder, Size, Oldest];
+/// The order the checks are asked and listed in (card 368 S3a, James 17 Dec): file size comes
+/// 5th, right after camera original. The ids above never change (older tabs name rows by id).
+pub const ALL: [Check; 10] = [Yours, Pixels, Quality, Original, Size, People, Place, Notes, Folder, Oldest];
 /// Same picture data: quality and file size say nothing (the same picture, other metadata).
 pub const SAME: [Check; 7] = [Yours, Pixels, People, Place, Notes, Folder, Oldest];
 /// Saved again (or changed, or not a JPEG).
-pub const RESAVE: [Check; 9] = [Yours, Pixels, Quality, Original, Place, Notes, Folder, Size, Oldest];
+pub const RESAVE: [Check; 9] = [Yours, Pixels, Quality, Original, Size, Place, Notes, Folder, Oldest];
 
 impl Check {
     pub fn id(self) -> u8 {
