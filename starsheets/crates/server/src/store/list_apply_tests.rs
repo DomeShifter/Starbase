@@ -129,3 +129,22 @@ async fn the_files_route_second_list_does_no_tree_work_under_the_lock() {
     assert!(ids(&two.json).iter().any(|r| r.ends_with("\"Plan.xlsx\"")), "{:?}", ids(&two.json));
     let _ = fs::remove_dir_all(&app.store.root);
 }
+
+/// Data review #1139: when the quick answer is refused (an id held), the full apply gets the
+/// walk exactly as walked, never one already cut down (non-spaces cuts extra-folder paths only
+/// on the quick answer).
+#[test]
+fn the_fallback_apply_gets_the_walk_as_walked() {
+    let store = tree("whole", false);
+    fs::create_dir_all(store.root.join("ada/starbase-mounts/nas")).unwrap();
+    fs::write(store.root.join("ada/starbase-mounts/nas/x.xlsx"), b"x").unwrap();
+    let lock = TimedMutex::new();
+    store.list_snapshot_unlocked(&lock).unwrap();
+    fs::write(store.missing_path(), br#"{"f:0123abcd": 1.0}"#).unwrap();
+    let before = applied(&store.root);
+    store.list_snapshot_unlocked(&lock).unwrap();
+    let walked = store.walk_checked().0.len();
+    assert!(walked >= 3, "meter self-check: the walk sees the tree");
+    assert_eq!(applied(&store.root) - before, walked, "the apply got every walked file");
+    let _ = fs::remove_dir_all(&store.root);
+}

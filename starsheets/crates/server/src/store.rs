@@ -3383,17 +3383,10 @@ impl Store {
             };
             let (mut files, mut folders, complete) = self.walk_checked();
             let ready = self.list_unchanged(&saved_files, saved_folders.as_deref(), &files, &folders);
-            let quick = ready.then(|| {
-                // What `list_apply` answers when it changes nothing (and nothing is held).
-                if !self.spaces {
-                    files.retain(|path| !crate::mounts::private_path(path));
-                    folders.retain(|path| !crate::mounts::private_path(path));
-                }
-                let ids = saved_files.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
-                let folder_ids = saved_folders.as_deref().cloned();
-                ListSnap { files: std::mem::take(&mut files), folders: std::mem::take(&mut folders), ids, folder_ids }
-            });
-            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            // The ids `list_apply` answers with when it changes nothing (and nothing is held).
+            let quick: Option<(HashMap<String, String>, Option<Index>)> =
+                ready.then(|| (saved_files.iter().map(|(k, v)| (v.clone(), k.clone())).collect(), saved_folders.as_deref().cloned()));
+            let g = lock.lock().unwrap_or_else(|e| e.into_inner());
             if self.ids_gen() != before {
                 if snap::timing() {
                     eprintln!("files list: a write to the ids came in during the walk, walked again");
@@ -3403,10 +3396,19 @@ impl Store {
             // No write to the ids since the maps were read (the count, read under the lock both
             // times) and nothing held or unreadable in missing.json: the apply would save and
             // drop nothing, so its answer is the one worked out above.
+            // The fallback gets the walk exactly as walked (data review #1139): extra-folder paths
+            // are cut only on the quick answer, as `list_apply` cuts them after its reconcile.
             return match quick {
-                Some(s) if self.nothing_held() => Ok(s),
-                Some(ListSnap { files, folders, .. }) => self.list_apply(&mut self.load_index(), files, folders, complete),
-                None => self.list_apply(&mut self.load_index(), files, folders, complete),
+                Some(s) if self.nothing_held() => {
+                    drop(g);
+                    let (ids, folder_ids) = s;
+                    if !self.spaces {
+                        files.retain(|path| !crate::mounts::private_path(path));
+                        folders.retain(|path| !crate::mounts::private_path(path));
+                    }
+                    Ok(ListSnap { files, folders, ids, folder_ids })
+                }
+                _ => self.list_apply(&mut self.load_index(), files, folders, complete),
             };
         }
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
