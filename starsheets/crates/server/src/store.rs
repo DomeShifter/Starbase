@@ -664,6 +664,8 @@ mod list_unlocked_tests;
 pub(crate) mod purge;
 #[cfg(test)]
 mod purge_tests;
+#[cfg(test)]
+mod rewalk_unlocked_tests;
 mod snap;
 mod transfer;
 #[cfg(test)]
@@ -2245,6 +2247,15 @@ impl Store {
         Ok(changed)
     }
 
+    /// Fail-first stub (card 344 S1): today's background walk, merged under the lock.
+    #[cfg(test)]
+    pub(crate) fn rewalk_unlocked(&self, lock: &crate::lockstat::TimedMutex) -> io::Result<bool> {
+        let (files, folders, complete) = self.walk_checked();
+        rewalk_unlocked_tests::mid_merge();
+        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.rewalk_merge(&files, &folders, complete)
+    }
+
     /// Gives ids to `paths` that are files on disk now but have none yet (card 187): Photos
     /// calls this for pictures its own scan found, so a picture copied in by hand is usable in
     /// Photos as soon as it is scanned, not only after the next background walk. Only adds,
@@ -2349,6 +2360,8 @@ impl Store {
         if tests::STAT_FAILS.with(|f| f.borrow().iter().any(|d| d == rel)) {
             return Err(io::Error::other("injected: entry unreadable (NAS hiccup)"));
         }
+        #[cfg(test)]
+        rewalk_unlocked_tests::on_stat();
         fs::symlink_metadata(self.full(rel))
     }
 
