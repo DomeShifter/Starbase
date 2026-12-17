@@ -62,6 +62,8 @@ mod photo_edit;
 #[cfg(test)]
 mod photo_tree_tests;
 mod photos;
+#[cfg(test)]
+mod photos_first_tests;
 mod share_notices;
 #[cfg(test)]
 mod sharedpage_tests;
@@ -205,6 +207,9 @@ enum View {
 
 enum Reply {
     Listed(Json),
+    /// Card 312 S5b: `api/home-start` (a Photos start: the list's start fields, no tree); Null when
+    /// it did not come (the start then waits for the list, as before).
+    Started(Json),
     /// `api/drives` (card 303); None = no shared drives on this server.
     Drives(Option<Vec<drives::DriveInfo>>, Vec<(String, String, String)>),
     /// `api/share-notices`; None = the GET failed.
@@ -1081,13 +1086,11 @@ impl Home {
         });
     }
 
-    fn take_list(&mut self, v: Json) {
-        self.take_moving(&v);
-        self.load_failed = None;
-        self.loading = false;
-        let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
+    /// The start fields of a list (or of `api/home-start`): whose space, owner or not, where My files
+    /// and Photos are. Another Photos library starts Photos' own state again.
+    fn take_start_fields(&mut self, v: &Json) {
         self.accounts = v.get("space").is_some();
-        self.space = s(&v, "space");
+        self.space = v["space"].as_str().unwrap_or("").to_string();
         let library = |key| v.get(key).map(|path| path.as_str().map(str::to_string));
         let photos = library("photo_library");
         if self.photo_library != photos {
@@ -1096,6 +1099,41 @@ impl Home {
         }
         self.my_files_library = library("my_files_library");
         self.admin = v["admin"].as_bool().unwrap_or(!self.accounts);
+    }
+
+    /// The page shown when none is yet (or the open one is no longer in Drive): My files, else Shared.
+    fn first_view(&mut self) {
+        if self.view.is_none() || matches!(&self.view, Some(View::Mine(path)) if !self.drive_path(path)) {
+            if let Some(root) = self.mine_root().map(str::to_string) {
+                self.expanded.insert(format!("mine:{root}"));
+                self.view = Some(View::Mine(root));
+            } else {
+                self.view = Some(View::Shared(None));
+            }
+        }
+    }
+
+    /// Card 312 S5b: a Photos start opens Photos from `api/home-start`, without waiting for the
+    /// whole file list (which still comes, for Drive, and changes nothing Photos has unless the
+    /// fields themselves changed). Taken only while nothing else has: once a list has come (or
+    /// failed, or a page is open) the list's fields count. An answer naming no space (no sign-in,
+    /// an older server, an error) changes nothing: the start waits for the list as before.
+    fn take_start(&mut self, ctx: &egui::Context, v: Json) {
+        let first = self.listing_gen == 0 && self.loading && self.view.is_none() && self.open_app.as_deref() == Some("photos");
+        if !first || !v["space"].is_string() {
+            return;
+        }
+        self.take_start_fields(&v);
+        self.first_view();
+        self.apply_start_app(ctx);
+    }
+
+    fn take_list(&mut self, v: Json) {
+        self.take_moving(&v);
+        self.load_failed = None;
+        self.loading = false;
+        let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
+        self.take_start_fields(&v);
         let (files, folders) = parse_rows(&v);
         // Rows read from extra folders aren't in the whole list: keep them; the folder shown is
         // read again (below).
@@ -1112,14 +1150,7 @@ impl Home {
             v["shared"]["roles"].as_object().into_iter().flatten().filter_map(|(k, r)| Some((k.clone(), r.as_str()?.to_string()))).collect();
         self.shared_files = list("files");
         self.people = v["people"].as_array().into_iter().flatten().map(|p| (s(p, "username"), Person { name: s(p, "name") })).collect();
-        if self.view.is_none() || matches!(&self.view, Some(View::Mine(path)) if !self.drive_path(path)) {
-            if let Some(root) = self.mine_root().map(str::to_string) {
-                self.expanded.insert(format!("mine:{root}"));
-                self.view = Some(View::Mine(root));
-            } else {
-                self.view = Some(View::Shared(None));
-            }
-        }
+        self.first_view();
         if let Some(dir) = self.open_dir.take() {
             self.go_folder(&dir);
         }
@@ -2138,6 +2169,12 @@ impl Home {
             appurl::listen_for_history(ctx);
             self.start_new(ctx);
             self.photos.boot(&self.store);
+            // Card 312 S5b: Photos asks what it needs to start first, before the whole file list.
+            if self.open_app.as_deref() == Some("photos") {
+                call_any(&self.store, &self.inbox, ctx, Method::Get, "api/home-start".into(), None, |r| {
+                    Reply::Started(r.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
+                });
+            }
             self.refresh(ctx);
         }
         #[cfg(target_arch = "wasm32")]
@@ -2177,6 +2214,7 @@ impl Home {
         for r in replies {
             match r {
                 Reply::PhotoPaths(v) => self.take_photo_paths(&v),
+                Reply::Started(v) => self.take_start(ctx, v),
                 Reply::Listed(v) => {
                     self.take_list(v);
                     if self.accounts {
