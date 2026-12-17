@@ -66,6 +66,27 @@ you seven apps that share one sign-in, one set of files and one app switcher.
 | <img src="starsheets/app/starkanban.svg" alt="" width="24" height="24"> **Kanban** | Boards with columns, cards and checklists |
 | <img src="starsheets/app/starnotes.svg" alt="" width="24" height="24"> **Notes** | Quick notes and checklists, with labels, colours and pins |
 
+### New in 0.4.0
+
+- **Big jobs run on the server:** moving a big folder between server folders, or many files to the
+  Bin, shows a progress card with Cancel and then Undo, and comes back after a page reload.
+- **Uploads that resume:** a large upload carries on after a dropped connection or a page reload,
+  and pictures you already have are found before anything is sent, so you can skip them.
+- **One New window** in every app (name, where to save, a starting template) and **one Share
+  window** for Drive, Sheets, Docs, Slides and Photos albums.
+- **Shared with me** pages in Drive and Photos, and a notice when someone shares something with you.
+- **Public links open read-only** in Sheets, Docs and Slides, with a View only badge or a Download button.
+- **Settings follow your account:** view choices, compact mode, spelling and number formats are
+  the same on every computer you sign in on.
+- **Docs:** word count and spelling language in a bar at the bottom, synonyms on double-click, and
+  Word's and Google Docs' common font names.
+- **Kanban:** a home page with a small picture of each board, formatted card notes, cards that save
+  themselves and a Bin for deleted cards. Notes gets a Bin too.
+- **Photos:** a Colour mix and tone curve in the editor, Duplicates across the whole library with
+  plainer Keep and Bin choices, and animated GIFs that play.
+
+The full list is in the [0.4.0 release notes](https://github.com/DomeShifter/Starbase/releases/tag/v0.4.0).
+
 ### Standout features
 
 **Whole suite**
@@ -73,12 +94,16 @@ you seven apps that share one sign-in, one set of files and one app switcher.
 - **Several people, one server:** each person has their own account and files; the owner adds
   people and can reset passwords. Sign in with Starbase's own accounts or single sign-on (OIDC).
 - **Sharing:** Editor, Commenter and Viewer roles, for people or for anyone with
-  the link, and a Sharing view that lists everything you share right now.
+  the link, in one Share window. A Sharing view lists everything you share right now, and a
+  Shared with me page lists what others share with you.
+- **New from a template:** the same New window everywhere, with picture cards for templates such
+  as a CV, a letter, meeting notes, a budget or a slide deck.
 - **Your own folders:** each person can add extra Drive and Photos folders in Settings.
 - **Version history** for every file, with named versions and restore.
 - **Backups built in:** scheduled, encrypted backups (restic format), restored from the app.
 - **Optional two-step sign-in** (authenticator app and backup codes) and one account menu in every app.
 - **One look everywhere:** the same top bar, side menu, app switcher and Settings window in every app, and a choice of Match system, Light or Dark.
+  Your settings follow your account to every computer you sign in on.
 - **Search every command** with Alt+/, a picture of your own as your avatar, and a dark
   appearance for Drive.
 - **Self-hosted:** one Docker image, no outside service needed. Optional extras (such as a
@@ -93,8 +118,12 @@ you seven apps that share one sign-in, one set of files and one app switcher.
 - A music bar with a queue: Play, Play next, Add to queue and Play folder.
 - Search inside documents, with Type, People and Modified filters; recent, starred, shared
   with me, folder colours, templates and a bin.
-- An Activity tab per file (who created, edited, moved, shared or restored it), Ctrl+Z for
-  moves and renames, "Upload folder", and many files downloaded as one `.zip`.
+- A side panel per file with Sharing, Details, Activity (who created, edited, moved, shared or
+  restored it) and Versions; Ctrl+Z for moves and renames, and many files downloaded as one `.zip`.
+- Uploads (also "Upload folder") that resume after a break and offer to skip pictures you already have.
+- Big moves and big Bin jobs run on the server with progress, Cancel and Undo. Folders update by
+  themselves when files change, and you can drag files onto the folder tree.
+- The Bin says who deleted each item and how many days are left; after 30 days it empties itself.
 
 <img src="starsheets/app/starphotos.svg" alt="" width="40" height="40" align="right">
 
@@ -104,12 +133,16 @@ you seven apps that share one sign-in, one set of files and one app switcher.
   turn it on; name people, ignore strangers, mark "Not a face".
 - **Object recognition (AI tags):** an optional on-server model suggests tags such as "boat" or
   "beach", and search finds pictures by them. Off by default.
-- **People tools:** merge several groups at once, a "Same person?" helper, and a Look-alikes view that finds duplicate and cropped copies of a picture.
+- **People tools:** merge several groups at once, a "Same person?" helper, and a Faces tab per
+  person.
 - **Albums and shared albums**, favourites, events grouped by time and place, and a world map
   of where pictures were taken.
-- A picture editor (crop, rotate, light and colour, Auto, red eye) that never changes the
-  original, a Duplicates view and a password-protected Locked folder.
-- Location is removed from pictures you share, unless you choose otherwise.
+- A picture editor (crop, rotate, light and colour with a tone curve and Colour mix, Auto, red
+  eye) that never changes the original, and a password-protected Locked folder.
+- **Duplicates** across the whole library: exact copies and look-alikes, with a best copy chosen
+  for you and plain Keep and Bin choices (pictures in albums or starred are never ticked).
+- A Shared with me page for folders, albums and single pictures others share with you.
+- Shared pictures are sent exactly as stored, including where they were taken.
 
 <p align="center">
   <img src="docs/images/photos.jpg" alt="Starbase Photos: a grid of pictures, dark theme" width="800">
@@ -125,10 +158,10 @@ you seven apps that share one sign-in, one set of files and one app switcher.
   `REGEXMATCH` and `SPARKLINE`.
 - Conditional formatting, data validation with drop-downs (multiple selections and chips),
   filters and filter views, charts and comments.
-- Spell check while you type.
+- Spell check while you type, and a read-only page for public links.
 
 <p align="center">
-  <img src="docs/images/sheets.png" alt="Starbase Sheets: a budget with formulas and a chart" width="800">
+  <img src="docs/images/sheets.png" alt="Starbase Sheets: a homelab server list with power costs worked out by formulas, disk health in colour and a chart" width="800">
 </p>
 
 <img src="stardocs/app/favicon.svg" alt="" width="40" height="40" align="right">
@@ -141,9 +174,11 @@ you seven apps that share one sign-in, one set of files and one app switcher.
   crop and text wrapping, drawings, charts and emoji.
 - Comments with a Comments panel, pages side by side, version history, and download as Word,
   OpenDocument, Rich Text, PDF or plain text.
+- A word count and the document's spelling language in a bar at the bottom, synonyms on
+  double-click, and Word's and Google Docs' common fonts by name.
 
 <p align="center">
-  <img src="docs/images/docs.png" alt="Starbase Docs: a newsletter with headings, a list and a table" width="800">
+  <img src="docs/images/docs.png" alt="Starbase Docs: a server restore runbook with headings, command lines and a table" width="800">
 </p>
 
 <img src="starsheets/app/icons/starslides.svg" alt="" width="40" height="40" align="right">
@@ -151,10 +186,10 @@ you seven apps that share one sign-in, one set of files and one app switcher.
 **Slides**
 
 - Open, edit and save `.pptx` presentations in the browser, straight from Drive. One person
-  edits at a time; live co-editing comes later.
+  edits at a time; live co-editing comes later. A public link opens the slides read-only.
 
 <p align="center">
-  <img src="docs/images/slides.png" alt="Starbase Slides: a presentation open for editing" width="800">
+  <img src="docs/images/slides.png" alt="Starbase Slides: a short presentation called Why self-host? open for editing" width="800">
 </p>
 
 <img src="starsheets/app/starkanban.svg" alt="" width="40" height="40" align="right">
@@ -164,20 +199,22 @@ you seven apps that share one sign-in, one set of files and one app switcher.
 - Boards with coloured columns, card limits, labels, due dates, checklists, card numbers and
   an archive. Boards are files in Drive, so they are shared like any other file, and an open
   board follows other people's changes. Card text is spell checked.
+- Card notes with headings, bold, lists and links (pasting from a web page keeps them), cards
+  that save themselves, a Bin for deleted cards, and a home page with a small picture of each board.
 
 <p align="center">
-  <img src="docs/images/kanban.png" alt="Starbase Kanban: a board with three columns of cards" width="800">
+  <img src="docs/images/kanban.png" alt="Starbase Kanban: a homelab project board with labels, due dates and checklists" width="800">
 </p>
 
 <img src="starsheets/app/starnotes.svg" alt="" width="40" height="40" align="right">
 
 **Notes**
 
-- Quick notes and checklists in notebooks, with labels, colours, pins, an archive, a bin and
-  search. A notebook is one `.notes` file in Drive, shared like any other file.
+- Quick notes and checklists in notebooks, with labels, colours, pins, an archive, a Bin (30
+  days) and search. A notebook is one `.notes` file in Drive, shared like any other file.
 
 <p align="center">
-  <img src="docs/images/notes.png" alt="Starbase Notes: coloured notes and checklists" width="800">
+  <img src="docs/images/notes.png" alt="Starbase Notes: coloured notes with Docker Compose snippets and a monthly checklist" width="800">
 </p>
 
 The full list is in the [changelog](CHANGELOG.md), with more detail for Sheets in
