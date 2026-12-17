@@ -439,3 +439,7 @@ fn kittest_v3_make_best_moves_what_a_stack_gives_onto_what_the_receiver_lacks() 
         assert!(h.query_by_label("Its place moves to").is_none(), "{name}: nothing moves");
     }
 }
+
+/// Card 368 S5a: the tile words (registered here, so dups.rs is as on main).
+#[path = "lookalike_tile_words_tests.rs"]
+mod tile_words_tests;

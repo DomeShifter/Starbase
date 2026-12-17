@@ -3,13 +3,13 @@
 //! is a line of its own, and a smaller copy he chose says so in place of "A changed copy". The
 //! scene is S6b's (lookalike_v3_tests.rs, the server's real reply): version 2 = C c.jpg (best,
 //! 80 × 60) and D small.jpg (40 × 30); "Make this the best copy" on D bins C.
-use super::header_tests::{page, reply};
-use super::v3_tests::scene6b;
+use super::super::header_tests::{page, reply};
+use super::scene6b;
 use egui_kittest::kittest::Queryable;
 use serde_json::{Value as Json, json};
 use starbase_design::ui::photo_stack::PAD;
 
-type H = egui_kittest::Harness<'static, super::super::PhotoMode>;
+type H = egui_kittest::Harness<'static, super::super::super::PhotoMode>;
 
 const LONG: &str = "599490_10151383196673280614_n.jpg";
 const CHANGED: &str = "A changed copy, so it is kept";
