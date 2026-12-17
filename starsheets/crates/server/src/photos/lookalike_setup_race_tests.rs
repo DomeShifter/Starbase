@@ -3,6 +3,7 @@
 //! test wrote (lookalike_order_tests flaked 1 run in 20). The shared `pairs()` helper stores each
 //! file's marks BEFORE the pair exists and checks the worker has nothing left to read.
 
+use super::http::get;
 use super::lookalike::{SAME, backfill_marks_batch, decide};
 use super::lookalike_v3_tests::{app_with, left_to_read, pairs, store_marks};
 use super::*;
@@ -103,4 +104,23 @@ async fn pairs_helper_stores_marks_before_the_pairs() {
         .map(|p| svc.with_db(|ix| ix.conn().query_row("SELECT marks_version FROM lookalike_shot WHERE thumb = ?1", [&th[*p]], |r| r.get(0)).unwrap()))
         .collect();
     assert_eq!(v, vec![Some(super::copy_marks::MARKS_VERSION); 2]);
+}
+
+/// Card 335 J (an_unstamped_keep_bins_nothing_unless_exact flaked 1 in 40): the answer can say
+/// `checking: done 1 of 2` with no groups yet. `checked_lookalikes` waits for done == total
+/// (state, not sleeps) and so never hands such an answer back; a stale first answer is shown by
+/// reading before the pictures are sketched.
+#[tokio::test]
+async fn checked_lookalikes_answers_only_once_every_picture_is_checked() {
+    use super::lookalike_v3_tests::checked_lookalikes;
+    let f = [("ada/T/a.jpg", (80, 60)), ("ada/T/b.jpg", (72, 54))];
+    let (app, th) = app_with("setup-race-checked", &["ada"], &f).await;
+    let svc = service(&app.store).unwrap();
+    // One picture is not sketched yet (as right after setup): a raw read says 0 of 2 or 1 of 2.
+    svc.with_db(|ix| ix.conn().execute("DELETE FROM lookalike_hash WHERE thumb = ?1", [&th["ada/T/b.jpg"]]).unwrap());
+    let raw = get(&app, "/api/photos/lookalikes", Some("ada"), &[]).await;
+    let raw_done = raw.json["checking"]["done"].as_u64();
+    let g = checked_lookalikes(&app, "ada", "/api/photos/lookalikes").await;
+    assert_eq!(g.json["checking"]["done"], g.json["checking"]["total"], "{}", g.json);
+    assert!(raw_done.is_some(), "setup: the raw answer has a checking block: {}", raw.json);
 }

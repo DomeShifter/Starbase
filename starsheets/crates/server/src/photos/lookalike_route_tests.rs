@@ -985,7 +985,7 @@ pub(super) fn saved_pair(app: &Shared, x: &str, y: &str) {
 /// a Keep can send its real `{key, stamp}`.
 pub(super) async fn group_with(app: &Shared, user: &str, folder: &str, name: &str) -> serde_json::Value {
     read_marks(app);
-    let g = get(app, &format!("/api/photos/lookalikes?folder={folder}"), Some(user), &[]).await;
+    let g = super::lookalike_v3_tests::checked_lookalikes(app, user, &format!("/api/photos/lookalikes?folder={folder}")).await;
     assert_eq!(g.status, 200, "{}", g.json);
     let has = |g: &&serde_json::Value| g["photos"].as_array().into_iter().flatten().any(|p| p["name"] == name);
     g.json["groups"].as_array().into_iter().flatten().find(has).cloned().unwrap_or_else(|| panic!("no group with {name}: {}", g.json))

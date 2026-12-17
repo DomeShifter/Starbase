@@ -272,9 +272,25 @@ pub(super) fn meta(app: &Shared, path: &str, taken: Option<&str>, place: Option<
     });
 }
 
+/// The Look-alikes answer once checking has read every picture the person sees
+/// (`checking.done == total`): before that the groups are legitimately empty (card 335 J, an
+/// unstamped-Keep test read `done 1 of 2` and found no group).
+pub(super) async fn checked_lookalikes(app: &Shared, user: &str, url: &str) -> super::http::Got {
+    let t = Instant::now();
+    loop {
+        let g = get(app, url, Some(user), &[]).await;
+        let c = &g.json["checking"];
+        if g.status != 200 || (c["done"].is_u64() && c["done"] == c["total"]) {
+            return g;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "checking never finished: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// The group holding `name`, as `user` sees it, and each photo by name.
 pub(super) async fn group(app: &Shared, user: &str, name: &str) -> (serde_json::Value, HashMap<String, serde_json::Value>) {
-    let g = get(app, "/api/photos/lookalikes", Some(user), &[]).await;
+    let g = checked_lookalikes(app, user, "/api/photos/lookalikes").await;
     assert_eq!(g.status, 200, "{}", g.json);
     let has = |g: &&serde_json::Value| g["photos"].as_array().into_iter().flatten().any(|p| p["name"] == name);
     let g0 = g.json["groups"].as_array().into_iter().flatten().find(has).cloned().unwrap_or(serde_json::Value::Null);

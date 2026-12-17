@@ -20,7 +20,7 @@ async fn groups(app: &Shared, user: &str, folder: &str) -> serde_json::Value {
             break;
         }
     }
-    let g = get(app, &format!("/api/photos/lookalikes?folder={folder}"), Some(user), &[]).await;
+    let g = super::lookalike_v3_tests::checked_lookalikes(app, user, &format!("/api/photos/lookalikes?folder={folder}")).await;
     assert_eq!(g.status, 200, "{}", g.json);
     g.json
 }
