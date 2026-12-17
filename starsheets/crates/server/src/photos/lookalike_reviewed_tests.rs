@@ -193,3 +193,24 @@ async fn undo_still_shows_it_after_the_best_changed() {
     assert_eq!(marks(&app, "ada"), 0, "Undo left marks behind");
     assert_best_is_now_b(&app, &g).await;
 }
+
+fn mark(ids: &[&str]) -> HashSet<String> {
+    ids.iter().map(|s| s.to_string()).collect()
+}
+
+/// The rule itself: ONE mark must hold every file, under any key; nothing to check is never hidden.
+#[test]
+fn one_mark_must_hold_every_file() {
+    use super::dups_keep::Reviewed;
+    let kept: HashMap<String, HashSet<String>> = [("k1".to_string(), mark(&["a", "b"])), ("k2".to_string(), mark(&["b", "c", "d"]))].into();
+    let r = Reviewed::of(&kept);
+    assert!(r.hides(&["a", "b"]) && r.hides(&["b", "a"]) && r.hides(&["c", "d", "b"]));
+    // A file of the mark that left the group (binned, deleted): the files left were all reviewed.
+    assert!(r.hides(&["c", "d"]) && r.hides(&["d", "c"]));
+    // A new file; files spread over two marks (never added together), in either order.
+    assert!(!r.hides(&["a", "b", "new"]) && !r.hides(&["new", "a", "b"]));
+    assert!(!r.hides(&["a", "b", "c"]) && !r.hides(&["c", "b", "a"]) && !r.hides(&["a", "c"]));
+    // No file ids (a group that could not be read): shown.
+    assert!(!r.hides(&[]));
+    assert!(!Reviewed::of(&HashMap::new()).hides(&["a", "b"]) && !Reviewed::of(&HashMap::new()).hides(&[]));
+}
