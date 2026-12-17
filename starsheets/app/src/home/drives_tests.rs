@@ -32,7 +32,14 @@ fn with_drives() -> Home {
 }
 
 fn menu(home: Home, size: egui::Vec2) -> egui_kittest::Harness<'static, Home> {
-    let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(move |ui, h: &mut Home| h.left_ui(ui, size.y - 80.0), home);
+    let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(
+        move |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.left_ui(ui, size.y - 80.0);
+            })
+        },
+        home,
+    );
     h.run_steps(3);
     h
 }
@@ -91,7 +98,14 @@ fn kittest_card303_editor_new_is_live() {
 fn bin_page(mut home: Home, id: &str) -> egui_kittest::Harness<'static, Home> {
     home.view = Some(View::DriveBin(id.into()));
     home.bin = vec![BinRow { name: "trip.pdf".into(), original: format!("+{id}/Trips/trip.pdf"), deleted: 0, folder: false }];
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.bin_ui(ui), home);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.bin_ui(ui);
+            })
+        },
+        home,
+    );
     h.run_steps(3);
     h
 }
@@ -136,7 +150,14 @@ fn kittest_card303_crumbs_show_the_drive_name() {
 }
 
 fn page(home: Home) -> egui_kittest::Harness<'static, Home> {
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.drives_page_ui(ui), home);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.drives_page_ui(ui);
+            })
+        },
+        home,
+    );
     h.run_steps(3);
     h
 }
@@ -155,7 +176,14 @@ fn kittest_card303_drives_page_is_a_table_with_a_new_button() {
 fn kittest_card303_new_shared_drive_opens_a_named_dialog() {
     let mut home = with_drives();
     home.new_drive = Some("Allotment committee".into());
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.new_drive_ui(ui.ctx()), home);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.new_drive_ui(ui.ctx());
+            })
+        },
+        home,
+    );
     h.run_steps(3);
     assert!(h.query_by_label("Create").is_some() && h.query_by_label("Cancel").is_some());
     assert!(h.query_by_label("You'll be its Manager. You can add people next.").is_some());
@@ -208,7 +236,14 @@ fn kittest_card303_drives_load_once_the_first_files_reply_sets_accounts() {
 fn main_page(mut home: Home, view: View) -> egui_kittest::Harness<'static, Home> {
     home.view = Some(view);
     home.bin = vec![BinRow { name: "trip.pdf".into(), original: "+ks03/Trips/trip.pdf".into(), deleted: 0, folder: false }];
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.main_ui(ui), home);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.main_ui(ui);
+            })
+        },
+        home,
+    );
     h.run_steps(4);
     h
 }
@@ -271,8 +306,14 @@ fn kittest_card303_no_share_route_offers_share_for_a_drive_file() {
     assert!(share_on(&home), "selection bar: Share on for own file");
     // Right-click menu.
     for (item, expect) in [(drive_file, false), (mine, true)] {
-        let mut h =
-            egui_kittest::Harness::builder().with_size(vec2(400.0, 600.0)).build_ui_state(move |ui, h: &mut Home| h.item_menu(ui, &item), mk());
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 600.0)).build_ui_state(
+            move |ui, h: &mut Home| {
+                h.frame_for_test_with(ui, |h, ui| {
+                    h.item_menu(ui, &item);
+                })
+            },
+            mk(),
+        );
         h.run_steps(3);
         assert_eq!(h.query_by_label("Share…").is_some(), expect, "right-click Share present = {expect}");
     }
@@ -308,9 +349,14 @@ fn open_members(role: &str) -> egui_kittest::Harness<'static, Home> {
         },
     );
     home.take_drive_users(users_json());
-    let mut h = egui_kittest::Harness::builder()
-        .with_size(vec2(1280.0, 800.0))
-        .build_ui_state(|ui, h: &mut Home| h.drive_members_ui_for_test(ui.ctx()), home);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.drive_members_ui_for_test(ui.ctx());
+            })
+        },
+        home,
+    );
     h.run_steps(4);
     h
 }
@@ -346,8 +392,14 @@ fn kittest_card303_leave_flows() {
         409,
         &serde_json::json!({"error": "You're the only Manager and the drive still holds files. Make someone else a Manager first."}),
     );
-    let mut h =
-        egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.drive_ask_ui_for_test(ui.ctx()), home);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.drive_ask_ui_for_test(ui.ctx());
+            })
+        },
+        home,
+    );
     h.run_steps(3);
     assert!(h.query_by_label_contains("only Manager and the drive still holds files").is_some());
     assert!(h.query_by_label("Leave and delete drive").is_none() && h.query_by_label("Leave").is_none(), "refused: only Close");
@@ -360,8 +412,14 @@ fn kittest_card303_leave_flows() {
         409,
         &serde_json::json!({"error": "You're the last Manager. Leaving deletes this empty shared drive.", "confirm": "delete"}),
     );
-    let mut h =
-        egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.drive_ask_ui_for_test(ui.ctx()), home);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.drive_ask_ui_for_test(ui.ctx());
+            })
+        },
+        home,
+    );
     h.run_steps(3);
     assert!(h.query_by_label("Leave and delete drive").is_some(), "clear warning with its own button");
     h.key_press(egui::Key::Enter);
@@ -410,8 +468,14 @@ fn kittest_card303_leave_warning_with_no_other_members_does_not_say_zero_others(
         409,
         &serde_json::json!({"error": "Leaving deletes this empty shared drive.", "confirm": "delete"}),
     );
-    let mut h =
-        egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.drive_ask_ui_for_test(ui.ctx()), home);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.drive_ask_ui_for_test(ui.ctx());
+            })
+        },
+        home,
+    );
     h.run_steps(3);
     assert!(h.query_by_label_contains("is empty, so leaving deletes it. This can't be undone here.").is_some(), "plain warning");
     assert!(h.query_by_label_contains("0 other").is_none(), "never '0 other members'");
@@ -458,9 +522,14 @@ fn bob_activity() -> Home {
 }
 
 fn activity_window(home: Home) -> egui_kittest::Harness<'static, Home> {
-    let mut h = egui_kittest::Harness::builder()
-        .with_size(vec2(1280.0, 800.0))
-        .build_ui_state(|ui, h: &mut Home| h.drive_activity_ui_for_test(ui.ctx()), home);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.drive_activity_ui_for_test(ui.ctx());
+            })
+        },
+        home,
+    );
     h.run_steps(4);
     h
 }
