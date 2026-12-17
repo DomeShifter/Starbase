@@ -190,7 +190,7 @@ fn kittest_v3_make_best_never_ticks_my_last_kept_copy() {
 
 /// Scene A with each version's best named (A for version 1, C for version 2) and what each copy
 /// has recorded: C has a place that D lacks, so making D the best moves C's place onto D.
-fn scene6b(g: &mut Json) {
+pub(super) fn scene6b(g: &mut Json) {
     scene(g);
     let photos = g["photos"].as_array_mut().unwrap();
     for (k, best) in [(0, A), (1, A), (2, C), (3, C)] {
