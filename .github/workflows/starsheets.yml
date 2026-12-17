@@ -306,6 +306,9 @@ jobs:
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'Merge-Train-Tested:') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: .   # no checkout here, so the workflow's default starsheets/ folder does not exist
     steps:
       - run: echo "This push is a merge-train landing; its tree was tested on the train PR."
 
