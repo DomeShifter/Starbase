@@ -43,8 +43,11 @@ fn photo_asks(s: &FakeServer) -> usize {
 #[test]
 fn kittest_photos_start_asks_photos_before_the_file_list_answers() {
     let s = server("photos");
-    s.on(Method::Get, "api/home-start", start());
+    // Answered after the first frame, as over a network (the harness's first frame has no fonts yet).
+    s.on_fn(Method::Get, "api/home-start", |_| Reply::Hold);
     let mut d = Driver::new(&s);
+    d.frames(1);
+    assert_eq!(s.answer_held("api/home-start", |_| Reply::Json(200, start())), 1, "home-start was asked at start");
     d.frames(4);
     let paths: Vec<String> = s.requests().iter().map(|r| r.path().to_string()).collect();
     let at = |p: &str| paths.iter().position(|x| x == p);
