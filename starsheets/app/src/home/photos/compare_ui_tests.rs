@@ -5,9 +5,10 @@
 use super::super::PhotoMode;
 use super::super::compare_model::{
     Model,
-    tests::{scene, scene_412, scene_copies, scene_nothing_moves, scene_own_date},
+    tests::{NEW_ORDER, scene, scene_412, scene_bens_file, scene_copies, scene_nothing_moves, scene_own_date, scene_s1},
 };
 use super::super::lookalikes::LGroup;
+use super::{cell_words, head_words};
 use crate::store::{Backend, Done, Method, Store};
 use egui::vec2;
 use egui_kittest::kittest::Queryable;
@@ -89,14 +90,14 @@ fn kittest_compare_opens_with_the_card_headers_numbers() {
 #[test]
 fn kittest_only_differing_checks_until_show_all() {
     let (mut h, _) = open(1280.0);
-    assert!(h.query_by_label("2 Picture size").is_some(), "a differing row");
-    assert!(h.query_by_label("5 People tags or rating").is_some(), "the deciding row");
-    assert!(h.query_by_label("10 Oldest file").is_none(), "a row the same everywhere is folded");
+    assert!(h.query_by_label("2) Picture size").is_some(), "a differing row");
+    assert!(h.query_by_label("5) People tags or rating").is_some(), "the deciding row");
+    assert!(h.query_by_label("10) Oldest file").is_none(), "a row the same everywhere is folded");
     assert!(h.query_by_label_contains("The same in every version:").is_some(), "the fold line names it");
     h.get_by_label("Show all 10 checks").click();
     h.run_steps(3);
-    assert!(h.query_by_label("10 Oldest file").is_some(), "Show all 10 checks shows the rest");
-    assert!(h.query_by_label("1 Yours").is_some());
+    assert!(h.query_by_label("10) Oldest file").is_some(), "Show all 10 checks shows the rest");
+    assert!(h.query_by_label("1) Yours").is_some());
 }
 
 #[test]
@@ -106,7 +107,8 @@ fn kittest_a_bin_column_says_where_it_lost_and_unrecorded_values_say_so() {
     assert!(h.query_by_label("lost at check 2").is_some(), "D's heading");
     assert_eq!(h.query_all_by_label("lost here").count(), 2, "one outlined cell per Bin column");
     assert!(h.query_all_by_label("Not recorded in this file").count() >= 1);
-    assert!(h.query_all_by_label("best").count() >= 4, "ticks on the best values");
+    // Picture size in version 2 (C beats D) and people in version 1 (A has Ann, B none).
+    assert_eq!(h.query_all_by_label("wins").count(), 2, "a tick only where the copies of a version differ");
     assert!(h.query_all_by_label("Best copy").count() >= 1 && h.query_all_by_label("Best of version 3").count() >= 1, "both version bests");
 }
 
@@ -120,9 +122,11 @@ fn kittest_section_two_lists_every_file_with_keep_or_bin() {
         assert!(h.query_all_by_label(&f.folder).count() >= 1, "folder {} listed", f.folder);
     }
     let keeps = files.iter().filter(|f| f.keep).count();
-    // "Keep"/"Bin" words: one per file row + one per copy heading.
-    assert!(h.query_all_by_label("Keep").count() >= keeps + 2, "Keep per file and per kept copy");
-    assert!(h.query_all_by_label("Bin").count() >= files.len() - keeps + 2, "Bin per file and per binned copy");
+    // Card 368 S1: every file row says what Keep does with it; every copy heading how many.
+    assert_eq!(h.query_all_by_label("stays").count(), keeps, "one per file that stays");
+    assert_eq!(h.query_all_by_label("to the Bin").count(), files.len() - keeps, "one per file that goes");
+    assert!(h.query_all_by_label("Keep \u{b7} 1 file").count() >= 2, "A and C");
+    assert!(h.query_by_label("Bin \u{b7} 2 files").is_some() && h.query_by_label("Bin \u{b7} 3 files").is_some(), "B and D");
 }
 
 #[test]
@@ -166,7 +170,7 @@ fn kittest_at_960_the_dialog_fits_and_the_table_stays_inside() {
     let (h, _) = open(960.0);
     let head = h.get_by_label("1 \u{b7} Why this one is kept").rect();
     assert!(head.left() >= 32.0, "the dialog keeps the page's edge: {head:?}");
-    let table = h.get_by_label("2 Picture size").rect();
+    let table = h.get_by_label("2) Picture size").rect();
     assert!(table.left() >= 32.0, "the table starts inside the dialog: {table:?}");
     let close = h.get_by_label("Close").rect();
     assert!(close.right() <= 960.0, "footer inside the window: {close:?}");
@@ -302,4 +306,161 @@ fn kittest_a_412_file_group_shows_exact_counts_per_folder() {
     assert!(h.query_by_label("All 6 folders").is_some());
     assert_eq!(h.query_all_by_label("416").count(), 1, "the All row's total");
     assert_eq!(h.query_all_by_label("414").count(), 1, "the All row's Bin");
+}
+
+// ---------------------------------------------------------------- card 368 S1
+
+fn open_all(group: LGroup) -> egui_kittest::Harness<'static, PhotoMode> {
+    let (mut h, _) = open_group(1280.0, group);
+    h.get_by_label("Show all 10 checks").click();
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn kittest_rows_are_numbered_with_a_bracket() {
+    let h = open_all(scene());
+    assert!(h.query_by_label("1) Yours").is_some(), "the number, then a bracket");
+    assert!(h.query_by_label("1 Yours").is_none(), "never the bare number");
+    assert!(h.query_by_label("10) Oldest file").is_some());
+}
+
+#[test]
+fn rows_are_numbered_by_position_and_named_by_id() {
+    // The checks arrive in James's new order (file size, id 9, is 5th): the rows are numbered
+    // by their place, named by their id, and "lost at check N" uses the same number.
+    let g = scene_s1(&NEW_ORDER);
+    let h = open_all(g.clone());
+    for row in ["4) Camera original", "5) File size", "6) People tags or rating", "10) Oldest file"] {
+        assert!(h.query_by_label(row).is_some(), "{row}");
+    }
+    assert!(h.query_by_label("9) File size").is_none());
+    let m = Model::build(&g, true).unwrap();
+    assert_eq!(m.columns[3].lost_at, Some(9), "D lost at file size (id 9)");
+    assert!(head_words(&g, &m.columns[3], 1).1.ends_with("lost at check 5"), "{:?}", head_words(&g, &m.columns[3], 1));
+    assert!(h.query_by_label("lost at check 5").is_some() && h.query_by_label("lost at check 9").is_none());
+    // The same answer in the old order keeps the old numbers.
+    let old: Vec<u8> = (1..=10).collect();
+    let h = open_all(scene_s1(&old));
+    assert!(h.query_by_label("9) File size").is_some() && h.query_by_label("lost at check 9").is_some());
+}
+
+#[test]
+fn kittest_no_wins_on_a_missing_value() {
+    let g = scene_s1(&NEW_ORDER);
+    let h = open_all(g.clone());
+    // By hand: camera original (A), file size (C), oldest file (A and C).
+    assert_eq!(h.query_all_by_label("wins").count(), 4);
+    let m = Model::build(&g, true).unwrap();
+    // No tick beside "Not the camera original" or "Not recorded in this file".
+    let wins: Vec<egui::Rect> = h.query_all_by_label("wins").map(|n| n.rect()).collect();
+    let mut seen = 0;
+    for row in &m.rows {
+        for ci in 0..m.columns.len() {
+            let cell = drawn(&h.ctx, &format!("look:cmp:cell:{}:{ci}", row.check)).expect("every cell is drawn");
+            let (words, _) = cell_words(row.check, &row.cells[ci], 1);
+            if words == "Not the camera original" || words == "Not recorded in this file" {
+                seen += 1;
+                // The tick sits at the top right of its cell, on the line of the cell's words.
+                let col = col_rect(&h, ci);
+                let here = |w: &egui::Rect| col.x_range().contains(w.center().x) && (w.top() - cell.top()).abs() < 12.0;
+                assert!(!wins.iter().any(here), "{words}: row {} column {ci}", row.check);
+            }
+        }
+    }
+    assert!(seen >= 3, "the scene has such cells: {seen}");
+    assert_eq!(h.query_all_by_label("lost here").count(), 2, "B at camera original, D at file size");
+}
+
+#[test]
+fn kittest_the_word_best_is_never_in_a_cell() {
+    let h = open_all(scene_s1(&NEW_ORDER));
+    assert_eq!(h.query_all_by_label("best").count(), 0, "\"best\" only ever means the best copy");
+    assert!(h.query_all_by_label("wins").count() > 0, "the tick's word is \"wins\"");
+    assert!(h.query_by_label_contains("\u{201c}wins\u{201d} mark the copy that wins that check inside its version; equal values get no mark").is_some());
+}
+
+#[test]
+fn kittest_oldest_file_never_says_moves() {
+    // James's point 2: the Bin copy B is the older file (Better on "Oldest file").
+    let mut g = scene_s1(&NEW_ORDER);
+    {
+        let cells = &mut g.pics[1].v3.as_mut().unwrap().compare.cells;
+        cells[9].out = super::super::compare_model::Out::Better;
+        cells[9].value = serde_json::json!("2013-05-16T14:01:00Z");
+    }
+    let h = open_all(g);
+    assert_eq!(h.query_all_by_label_contains("moves to the kept copy").count(), 0);
+    // ... and it is B, not the best copy A, that wins the row.
+    let (a, b) = (drawn(&h.ctx, "look:cmp:cell:10:0").unwrap(), drawn(&h.ctx, "look:cmp:cell:10:1").unwrap());
+    let on_row: Vec<egui::Rect> = h.query_all_by_label("wins").map(|n| n.rect()).filter(|w| (w.top() - a.top()).abs() < 12.0).collect();
+    let in_col = |i: usize| on_row.iter().any(|w| col_rect(&h, i).x_range().contains(w.center().x));
+    assert!(in_col(1) && !in_col(0), "{on_row:?} a {a:?} b {b:?}");
+}
+
+#[test]
+fn equal_days_show_the_time() {
+    let g = scene_s1(&NEW_ORDER);
+    let m = Model::build(&g, true).unwrap();
+    let row = m.rows.iter().find(|r| r.check == 10).unwrap();
+    let words: Vec<String> = row.cells.iter().map(|c| cell_words(10, c, 1).0).collect();
+    assert_eq!(words, ["saved 16 May 2013, 14:02:07", "saved 16 May 2013, 14:02:55", "saved 9 Jun 2014", "saved 2 Feb 2016"]);
+}
+
+#[test]
+fn a_bigger_file_says_bigger() {
+    let g = scene_s1(&NEW_ORDER);
+    let m = Model::build(&g, true).unwrap();
+    let row = m.rows.iter().find(|r| r.check == 9).unwrap();
+    let sub = |i: usize| cell_words(9, &row.cells[i], 1).1;
+    assert!(sub(1).starts_with("0.9% bigger"), "B has more bytes than A: {}", sub(1));
+    assert_eq!(sub(3), "10.5% smaller", "D has fewer bytes than C");
+    assert_eq!((sub(0), sub(2)), (String::new(), String::new()), "a version's best says nothing");
+}
+
+#[test]
+fn under_2_percent_says_it_does_not_count_and_has_no_tick() {
+    use super::super::compare_model::Mark;
+    let g = scene_s1(&NEW_ORDER);
+    let m = Model::build(&g, true).unwrap();
+    let row = m.rows.iter().find(|r| r.check == 9).unwrap();
+    assert_eq!(cell_words(9, &row.cells[1], 1).1, "0.9% bigger\nunder 2%: does not count");
+    assert!(row.cells[0].mark != Mark::Best && row.cells[1].mark != Mark::Best, "no tick in version 1");
+    // 2% and over counts: no such line (D, 10.5%), and its version's best has the tick.
+    assert!(!cell_words(9, &row.cells[3], 1).1.contains("does not count"));
+    assert_eq!(row.cells[2].mark, Mark::Best);
+}
+
+#[test]
+fn a_copy_heading_uses_the_tiles_reason_words_and_was_the_best_copy_only_when_it_was() {
+    let mut g = scene();
+    let m = Model::build(&g, true).unwrap();
+    // B lost at people: the tile's own words for it; never "Was the best copy" (it never was).
+    assert_eq!(head_words(&g, &m.columns[1], 1).0, super::super::lookalikes::lost_words("lost.no_people_tags"));
+    // "Make this the best copy" on B: A was its version's best.
+    g.make_best_v3(1);
+    let m = Model::build(&g, true).unwrap();
+    assert_eq!(head_words(&g, &m.columns[0], 1).0, "Was the best copy");
+    assert_eq!(head_words(&g, &m.columns[1], 1).0, "Best copy");
+}
+
+#[test]
+fn kittest_each_file_says_stays_to_the_bin_or_whose_and_the_header_counts_them_all() {
+    let g = scene_bens_file();
+    let (h, _) = open_group(1280.0, g.clone());
+    // 7 files = Keep 3 (A, C and Ben's file in the Bin copy B) + Bin 4.
+    assert!(h.query_by_label_contains("7 files").is_some());
+    assert!(h.query_all_by_label("Keep 3 files").count() >= 1 && h.query_all_by_label("Bin 4 files").count() >= 1);
+    assert!(h.query_by_label_contains("1 file is not yours, so it is kept").is_some(), "the Keep box counts Ben's file");
+    assert_eq!(h.query_all_by_label("stays (Ben's)").count(), 1);
+    assert_eq!(h.query_all_by_label("stays").count(), 2, "A's and C's file");
+    assert_eq!(h.query_all_by_label("to the Bin").count(), 4);
+    // B's heading counts only the file that goes.
+    assert!(h.query_by_label("Bin \u{b7} 1 file").is_some());
+    // A file the tick leaves whose owner the answer does not name: no guessed name.
+    let mut g = scene_bens_file();
+    g.pics[1].files[0].owner = None;
+    let (h, _) = open_group(1280.0, g);
+    assert_eq!(h.query_all_by_label("stays (can't be binned)").count(), 1);
+    assert_eq!(h.query_all_by_label("stays (Ben's)").count(), 0);
 }
