@@ -200,3 +200,43 @@ fn an_added_or_removed_only_suggestion_says_add_or_delete() {
     click_word(&mut h, at);
     assert_eq!(card(&mut h)["line"], "Delete: words", "a removed text");
 }
+
+/// Round 2 (review #1137): Space or Enter on the focused page is a keyboard "click" for egui; it must
+/// not open the card, even with the caret inside a suggestion.
+#[test]
+fn space_and_enter_inside_a_suggestion_open_no_card() {
+    let mut h = replaced();
+    let (old, _) = offsets(&mut h);
+    // The caret inside the removed word, the page focused by a click on plain text first.
+    let plain = point_after(&mut h, 2);
+    click_at(&mut h, plain);
+    run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": old + 1}, "focus": {"block": 0, "off": old + 1}}));
+    for key in [egui::Key::Space, egui::Key::Enter] {
+        h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        steps(&mut h, 1);
+        h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+        steps(&mut h, 3);
+        assert!(card(&mut h).is_null(), "{key:?} opened the card");
+    }
+}
+
+/// Round 2 (review #1137): with the host's comments hidden, an open suggestion card brings no comment
+/// icons or cards with it. The control: shown comments do have their card.
+#[test]
+fn an_open_suggestion_card_respects_hidden_comments() {
+    let mut h = replaced();
+    run(&mut h, "select.text", json!({"text": "Keep"}));
+    run(&mut h, "review.newComment", json!({"text": "about keep"}));
+    run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 0}}));
+    steps(&mut h, 3);
+    let comment_ids = |h: &Harness<'static, Win>| h.state().app.canvas.balloon_rects.iter().filter(|(id, _)| *id != u32::MAX).count();
+    let (old, _) = offsets(&mut h);
+    click_word(&mut h, old);
+    assert!(!card(&mut h).is_null());
+    assert!(comment_ids(&h) > 0, "control: shown comments have their card beside the suggestion's");
+    h.state_mut().app.set_comments_beside(wordcraft_ui_egui::CommentsBeside::Hidden);
+    steps(&mut h, 3);
+    click_word(&mut h, old);
+    assert!(!card(&mut h).is_null(), "the suggestion card still opens");
+    assert_eq!(comment_ids(&h), 0, "hidden comments draw no card or icon");
+}
