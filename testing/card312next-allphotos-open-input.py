@@ -116,7 +116,7 @@ def maths():
     eq("quartiles of 8", (q(list(range(1, 9)), 25), q(list(range(1, 9)), 75)), (2, 6))
     eq("derive since 0", derive([300, 350, 400], 0, 2), (300, 350, 3))
     eq("derive after a click", derive([100, 900, 950, 1000], 0, 2, after=800), (100, 150, 3))
-    eq("tile marks", tile_marks([110, 220, 330], [100, 200, 300], 2), (10, 20, 3))
+    eq("tile marks", tile_marks([110, 220, 330], [100, 200, 300], 2), (110, 220, 3))
     eq("tile marks after", tile_marks([110, 920, 1030], [100, 900, 1000], 2, after=800), (120, 230, 2))
     eq("derive no marks", derive([], 0, 3), (None, None, 0))
     print(f"CARD312NEXT MATHS {'PASS' if not bad else 'FAIL'}")
