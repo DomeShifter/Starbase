@@ -155,7 +155,10 @@ async fn decisions_s6b1_t32_rolled_back_index_gets_the_newer_choice_back() {
 async fn decisions_s6b1_settle_runs_after_the_file_choices_are_in() {
     let l = moved("s6b1-order").await;
     let ph = l.ph.clone();
-    let k = rolled_back(&l).await;
+    let k = format!("name:ada:{}", sid_of(&ph, l.xan));
+    // "Xavier" chosen a minute before the older index copy was put back (the file has it only).
+    let xavier = Line { id: new_id(), k: k.clone(), prev: vec![ix_head(&ph, &k).id], at: now_s() - 60, by: "ada".into(), v: json!("Xavier") };
+    append_to_file(&ph, &xavier);
     sql(&ph, &format!("DELETE FROM person_names WHERE person = {} AND user = 'ada';", l.xan));
     let (_, taken, settled) = start(&ph);
     assert_eq!((taken, settled), (1, 0));
