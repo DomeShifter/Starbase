@@ -2,8 +2,7 @@
 //! (`decision_line.applied = 0`), the People, Look-alikes and Exact copies replies carry
 //! `"restoring": true`; the flag is false when nothing waits, and false again once they are applied.
 //! A read only: nothing is stored for it.
-use super::decisions_move_tests::moved;
-use super::decisions_s6b1_tests::{now_s, sid_of};
+use super::decisions_s6b1_tests::{moved, now_s, sid_of};
 use super::http::get;
 use super::*;
 use crate::photos::decisions::{Line, new_id};
