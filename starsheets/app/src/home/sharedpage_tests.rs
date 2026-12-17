@@ -142,3 +142,66 @@ fn kittest_card316_s2_empty_loading_and_unavailable_states() {
     let h = screen(failed);
     let _ = h.get_by_label("Couldn\u{2019}t load what\u{2019}s shared with you");
 }
+
+/// A store that answers the list the way a real server does: the same empty "shared" list, or a
+/// failure, and counts how often the list was asked for.
+struct ListFake {
+    fail: bool,
+    lists: std::cell::Cell<usize>,
+}
+
+impl crate::store::Store for ListFake {
+    fn call(&self, _: &egui::Context, method: Method, url: &str, _: Option<Vec<u8>>, done: crate::store::Done) {
+        if method == Method::Get && url == "api/files" {
+            self.lists.set(self.lists.get() + 1);
+            if self.fail {
+                return done(Err("offline".into()));
+            }
+            let body = json!({
+                "space": "bob", "admin": false, "files": [], "folders": ["bob"],
+                "folder_info": {"bob": {"id": "f5", "owner": "bob"}},
+                "shared": {"folders": [], "files": [], "roles": {}},
+            });
+            return done(Ok((200, body.to_string().into_bytes())));
+        }
+        done(Ok((200, b"{}".to_vec())));
+    }
+    fn open(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn open_here(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn pick_files(&self, _: crate::store::GotFile) {}
+    fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+    fn setting(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn set_setting(&self, _: &str, _: &str) {}
+}
+
+/// Card 335 I (from #1178's review): the "Shared with me" page's empty and failed states are still
+/// there after the screen lists again by itself, which `logic` does once the interval has passed.
+#[test]
+fn kittest_card335_i_shared_page_empty_and_failed_states_survive_a_relist() {
+    for (fail, words) in [(false, "Nothing is shared with you yet"), (true, "Couldn\u{2019}t load what\u{2019}s shared with you")] {
+        let fake = Rc::new(ListFake { fail, lists: Default::default() });
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_ui_state(|ui, h: &mut Home| h.frame_for_test(ui), Home::with_store(Backend(fake.clone())));
+        h.run_steps(6);
+        h.state_mut().navigate(View::Shared(None));
+        h.run_steps(4);
+        let _ = h.get_by_label(words);
+        let before = fake.lists.get();
+        h.state_mut().listed_at = gridcraft_ui_egui::monotonic_ms() - RELIST_MS - 1.0;
+        h.run_steps(6);
+        assert!(fake.lists.get() > before, "fail={fail}: the screen listed again (was {before}, now {})", fake.lists.get());
+        let _ = h.get_by_label(words);
+    }
+}
