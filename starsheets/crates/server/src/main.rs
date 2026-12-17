@@ -741,6 +741,15 @@ async fn accounts(
             .await
             .unwrap_or_else(|| error(500, "server error"))
         }
+        // Card 312 S5b: what the home screen needs to open Photos (whose space, the library roots),
+        // the same fields /api/files gives (`start_fields`) without the file tree, so Photos starts
+        // before the full list is there. Same sign-in as /api/files; no accounts: no fields, as there.
+        (["home-start"], "GET") => {
+            let Some(user) = me else {
+                return Some(if on { please_sign_in(app, headers) } else { send_json(&json!({}), 200) });
+            };
+            blocking(app, move |a| send_json(&Value::Object(start_fields(&a.store, &user)), 200)).await.unwrap_or_else(|| error(500, "server error"))
+        }
         (["library-roots"], "GET" | "PUT") => {
             let Some(user) = me else { return Some(error(401, "Sign in first.")) };
             let update = if m == "PUT" {
@@ -2886,7 +2895,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
     let shared_roles: serde_json::Map<String, Value> = shared_folders.iter().map(|f| (f.clone(), json!(a.given_folder_role(f).name()))).collect();
     let people: Vec<Value> = auth::users(&app.store).iter().map(|u| json!({ "username": u.username, "name": u.name, "colour": u.colour })).collect();
     let mut result = json!({
-        "files": files, "folders": folders, "folder_info": info, "space": me.username, "admin": me.owner,
+        "files": files, "folders": folders, "folder_info": info,
         "shared": { "roles": shared_roles, "folders": shared_folders, "files": shared_files }, "people": people,
     });
     // The Drive folders this account lists in Settings besides My files, in the order listed
@@ -2920,15 +2929,28 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
             result[key] = x.clone();
         }
     }
-    if let Some(roots) = mounts::configured_roots(&app.store, me) {
+    for (k, x) in start_fields(&app.store, me) {
+        result[k] = x;
+    }
+    Ok(Reply::Json(result, code))
+}
+
+/// Card 312 S5b: the fields of the full file list that say whose space it is, whether they own the
+/// server and where My files and Photos are. `/api/files` and `/api/home-start` (what a Photos start
+/// asks first, without the file tree) both take them from here, so the two never differ.
+fn start_fields(store: &Store, me: &auth::User) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    out.insert("space".into(), json!(me.username));
+    out.insert("admin".into(), json!(me.owner));
+    if let Some(roots) = mounts::configured_roots(store, me) {
         let path = |root| match root {
             mounts::Root::Available(path) => json!(path),
             mounts::Root::Unavailable => Value::Null,
         };
-        result["my_files_library"] = path(roots.my_files);
-        result["photo_library"] = path(roots.photos);
+        out.insert("my_files_library".into(), path(roots.my_files));
+        out.insert("photo_library".into(), path(roots.photos));
     }
-    Ok(Reply::Json(result, code))
+    out
 }
 
 // ---------------------------------------------------------------- the web app's files
