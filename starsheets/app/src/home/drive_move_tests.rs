@@ -61,7 +61,14 @@ fn started(share: Json) -> egui_kittest::Harness<'static, Home> {
     let seq = b.drive_move.as_ref().expect("the move waits for the warning").seq;
     b.drive_move_answer(seq, Ok((None, drive_detail())));
     b.drive_move_answer(seq, Ok((Some(0), share)));
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(|ui, h: &mut Home| h.frame_for_test_with(ui, |h, ui| { h.drive_move_ui(ui.ctx()); }), b);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.drive_move_ui(ui.ctx());
+            })
+        },
+        b,
+    );
     h.run_steps(3);
     h
 }
@@ -134,7 +141,14 @@ fn kittest_card303_preview_refusal_shows_the_servers_words() {
 #[test]
 fn kittest_card303_editor_move_out_is_greyed_with_its_reason() {
     let item = Item::File("k1".into());
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 700.0)).build_ui_state(move |ui, h: &mut Home| h.frame_for_test_with(ui, |h, ui| { h.item_menu(ui, &item); }), home());
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 700.0)).build_ui_state(
+        move |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.item_menu(ui, &item);
+            })
+        },
+        home(),
+    );
     h.run_steps(3);
     let _ = h.get_by_label_contains("Move out of the drive");
     let _ = h.get_by_label("Only a Manager can move files out of this drive");
@@ -166,7 +180,14 @@ fn kittest_card303_folder_move_in_shows_the_servers_list_including_a_never_opene
     let seq = b.drive_move.as_ref().expect("the move waits for the warning").seq;
     b.drive_move_answer(seq, Ok((None, drive_detail())));
     b.drive_move_answer(seq, Ok((Some(0), real(PREVIEW_D))));
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(|ui, h: &mut Home| h.frame_for_test_with(ui, |h, ui| { h.drive_move_ui(ui.ctx()); }), b);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.drive_move_ui(ui.ctx());
+            })
+        },
+        b,
+    );
     h.run_steps(3);
     let _ = h.get_by_label_contains("3 items inside are shared with 3 people");
     let _ = h.get_by_label_contains("bob and 2 others will lose access");
@@ -232,7 +253,14 @@ fn kittest_card303_move_out_warns_with_the_member_count_and_cancel_moves_nothing
     b.send_to(&egui::Context::default(), vec![Item::File("t1".into())], "me".into(), true);
     assert!(b.drive_move.is_some(), "nothing moves before the warning");
     assert!(b.pending_move.is_none(), "one question, not two");
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(|ui, h: &mut Home| h.frame_for_test_with(ui, |h, ui| { h.drive_move_ui(ui.ctx()); }), b);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.drive_move_ui(ui.ctx());
+            })
+        },
+        b,
+    );
     h.run_steps(3);
     let _ = h.get_by_label_contains("Move \u{201c}Rota.xlsx\u{201d} out of Team plans?");
     let _ = h.get_by_label_contains("Drive members lose access; it becomes yours");
@@ -248,7 +276,14 @@ fn kittest_card303_move_out_warns_with_the_member_count_and_cancel_moves_nothing
 fn kittest_card303_move_out_sends_the_move_on_confirm() {
     let mut b = manager_home();
     b.send_to(&egui::Context::default(), vec![Item::File("t1".into())], "me".into(), true);
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(|ui, h: &mut Home| h.frame_for_test_with(ui, |h, ui| { h.drive_move_ui(ui.ctx()); }), b);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.frame_for_test_with(ui, |h, ui| {
+                h.drive_move_ui(ui.ctx());
+            })
+        },
+        b,
+    );
     h.run_steps(3);
     h.get_by_label("Move").click();
     h.run_steps(3);
@@ -465,7 +500,14 @@ fn kittest_card303_search_recent_starred_rows_say_in_the_drive() {
 fn kittest_card303_drive_file_menu_has_show_in_the_drive() {
     let menu = |b: Home, id: &str| {
         let item = Item::File(id.into());
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 700.0)).build_ui_state(move |ui, h: &mut Home| h.frame_for_test_with(ui, |h, ui| { h.item_menu(ui, &item); }), b);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 700.0)).build_ui_state(
+            move |ui, h: &mut Home| {
+                h.frame_for_test_with(ui, |h, ui| {
+                    h.item_menu(ui, &item);
+                })
+            },
+            b,
+        );
         h.run_steps(3);
         (h.query_by_label_contains("Show in Team").is_some(), h.query_by_label("Share…").is_some())
     };
