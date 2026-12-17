@@ -966,7 +966,10 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             // arrivals out again from its own ticks (`lookalike_arrive::arriving`, the same code).
             let moves_to = o.moves_to.map(|t| facts[t].0.clone());
             let arriving: Vec<(&'static str, String)> = v3.arriving[k].iter().map(|a| (a.field.id(), facts[a.from].0.clone())).collect();
-            let has = v3.cols[k].details;
+            // Card 368 SH: `has` is the RECEIVER file's own (what Keep reads before it writes,
+            // `keep_moves::live`), never another file of the stack; no receiver = nothing. What any
+            // file of the stack has recorded is `gives`.
+            let has = v3.cols[k].has;
             // Card 319 S11 (G1): the Compare table's cells and deciding check against this
             // column's OWN version best (rule 3: each version keeps its best), additive to the
             // group-best `version.cells`/`decided_by` above. A version best is `best` on every

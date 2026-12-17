@@ -34,8 +34,11 @@ pub(in crate::home) struct V3 {
     /// again after "Make this the best copy"; `moves_to` = the new best's name then.
     pub reason: String,
     pub moves_to: Option<String>,
-    /// What this copy has recorded (`has`), and a moment photo (never moves details).
+    /// What this copy's receiver file has recorded (`has`: what it lacks when kept), what any of
+    /// its files has recorded (`gives`: what moves when it is binned; card 368 SH), and a moment
+    /// photo (never moves details).
     pub has: rule::Details,
+    pub gives: rule::Details,
     pub moment: bool,
     /// The person chose another best copy in this column's version (its reasons were reworked).
     pub reworked: bool,
@@ -50,6 +53,8 @@ pub(in crate::home) fn parse(j: &Json, id: &str, best: bool) -> Option<V3> {
     let vb = j["version_best"].as_str().filter(|s| !s.is_empty());
     let best_now = vb.map_or(best, |b| b == id);
     let has = |k: &str| j["has"][k].as_bool().unwrap_or(false);
+    // An answer without `gives` (before card 368 SH `has` was the whole stack's) gives its `has`.
+    let gives = |k: &str| j["gives"][k].as_bool().unwrap_or_else(|| has(k));
     Some(V3 {
         default: d.into(),
         hard: j["hard"].as_str().map(str::to_string),
@@ -60,6 +65,7 @@ pub(in crate::home) fn parse(j: &Json, id: &str, best: bool) -> Option<V3> {
         reason: j["default_reason"].as_str().unwrap_or("").into(),
         moves_to: None,
         has: rule::Details { date: has("date"), place: has("place"), camera: has("camera") },
+        gives: rule::Details { date: gives("date"), place: gives("place"), camera: gives("camera") },
         moment: j["moment"].as_bool().unwrap_or(false),
         reworked: false,
         compare: super::compare_model::parse(j),
@@ -359,7 +365,7 @@ impl LGroup {
             if w.hard.is_some() || w.moment {
                 continue;
             }
-            let f = rule::Facts { hard: None, moment: false, version_best: k == i, own: w.has, best: best_has };
+            let f = rule::Facts { hard: None, moment: false, version_best: k == i, own: w.gives, best: best_has };
             let why = rule::default_bucket(f).1;
             w.reason = why_id(why);
             w.moves_to = matches!(why, rule::Why::Moves(_)).then(|| name.clone());

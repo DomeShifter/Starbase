@@ -403,3 +403,39 @@ fn kittest_v3_s6b_keep_with_a_tick_never_calls_keep_all() {
     let keep = calls.iter().find(|(u, _)| u == "api/photos/duplicates/keep").expect("the Keep call");
     assert_eq!(keep.1["bin"].as_array().map(Vec::len), Some(5), "the bin ids: {}", keep.1);
 }
+
+/// Card 368 SH: after "Make this the best copy" the app works the moves out from what a binned
+/// column GIVES (any file of its stack) against what the new best's receiver file HAS, as the
+/// server and Keep do. C's place sits on a file of its stack that is not its receiver (`has`
+/// false, `gives` true): it still moves to D. And D's own stack records a place on another file
+/// than its receiver (`has` false, `gives` true): C's place still arrives on D's receiver.
+#[test]
+fn kittest_v3_make_best_moves_what_a_stack_gives_onto_what_the_receiver_lacks() {
+    let place =
+        |has: bool, gives: bool| (json!({"date": false, "place": has, "camera": false}), json!({"date": false, "place": gives, "camera": false}));
+    for (name, c, d) in [("giver", place(false, true), place(false, false)), ("receiver", place(true, true), place(false, true))] {
+        let mut h = page(&reply(|g| {
+            scene6b(g);
+            for (k, (has, gives)) in [(2, &c), (3, &d)] {
+                g["photos"][k]["v3"]["has"] = has.clone();
+                g["photos"][k]["v3"]["gives"] = gives.clone();
+            }
+        }));
+        h.get_by_label_contains("Make this the best copy: small.jpg").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Its place moves to small.jpg").is_some(), "{name}: C's place moves to the new best");
+    }
+    // The control: nothing to give, or the receiver has it already, says nothing moves.
+    for (name, c, d) in [("nothing given", place(false, false), place(false, false)), ("has it", place(true, true), place(true, true))] {
+        let mut h = page(&reply(|g| {
+            scene6b(g);
+            for (k, (has, gives)) in [(2, &c), (3, &d)] {
+                g["photos"][k]["v3"]["has"] = has.clone();
+                g["photos"][k]["v3"]["gives"] = gives.clone();
+            }
+        }));
+        h.get_by_label_contains("Make this the best copy: small.jpg").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Its place moves to small.jpg").is_none(), "{name}: nothing moves");
+    }
+}
