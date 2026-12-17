@@ -39,9 +39,11 @@ fn kittest_people_shows_the_notice_while_restoring_and_not_after() {
     p.alb.ppl.take(&people_reply(true));
     let mut h = people_page(p);
     assert!(h.query_by_label(NOTICE).is_some(), "flag set: the notice shows");
+    assert_eq!(h.state().alb.ppl.state["restoring"], true);
     h.state_mut().alb.ppl.take(&people_reply(false));
     h.run_steps(3);
     assert!(h.query_by_label(NOTICE).is_none(), "next reply without the flag: gone");
+    assert_eq!(h.state().alb.ppl.state["restoring"], false);
     assert!(h.query_by_label_contains("1 person").is_some(), "control: the page itself still shows");
 }
 
@@ -54,6 +56,7 @@ fn kittest_exact_copies_show_the_notice_while_restoring_and_not_after() {
     let mut h = super::tests::harness(p);
     h.run_steps(3);
     assert!(h.query_by_label(NOTICE).is_some(), "flag set: the notice shows");
+    assert!(h.state().dups.restoring && !h.state().dups.look.restoring);
     r["restoring"] = false.into();
     h.state_mut().dups.take(ALL, &r);
     h.run_steps(3);
@@ -70,6 +73,7 @@ fn kittest_look_alikes_show_the_notice_while_restoring_and_not_after() {
     let mut h = super::tests::harness(p);
     h.run_steps(3);
     assert!(h.query_by_label(NOTICE).is_some(), "flag set: the notice shows");
+    assert!(h.state().dups.look.restoring && !h.state().dups.restoring);
     r["restoring"] = false.into();
     h.state_mut().dups.look.take(ALL, &r);
     h.run_steps(3);

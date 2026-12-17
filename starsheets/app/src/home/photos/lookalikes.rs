@@ -544,6 +544,8 @@ pub(in crate::home) struct Looks {
     /// The first page could not be loaded (card 331 B11).
     pub failed: bool,
     pub enabled: bool,
+    /// The server is still putting back choices from the decisions file (card 332 S6c).
+    pub restoring: bool,
     pub ai_on: bool,
     /// Sketched pictures, all pictures, pairs waiting for the close check.
     pub checking: (i64, i64, i64),
@@ -680,6 +682,7 @@ impl Looks {
         }
         self.loaded = true;
         self.enabled = v["enabled"].as_bool().unwrap_or(false);
+        self.restoring = v["restoring"].as_bool() == Some(true);
         self.ai_on = v["ai_tags"] == "on";
         self.free_all = v["free"].as_u64().unwrap_or(0);
         let c = &v["checking"];
@@ -808,7 +811,7 @@ impl Looks {
                     "pill": starbase_design::ui::photo_stack::pill_text(if rich { p.files_total } else { 1 })})).collect::<Vec<_>>(),
                 "summary": g.preview.as_ref().map(kd::summary), "choose": g.choose, "etag": g.preview.as_ref().map(|p| p.etag.clone())})
         };
-        json!({"loaded": self.loaded, "all_shown": self.all_shown, "painted": self.painted, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
+        json!({"loaded": self.loaded, "all_shown": self.all_shown, "painted": self.painted, "enabled": self.enabled, "restoring": self.restoring, "ai_on": self.ai_on, "free": self.free(),
             "checking": [self.checking.0, self.checking.1, self.checking.2], "total": self.page.total, "sent": self.page.sent, "more": self.page.more(), "show_hidden": self.show_hidden, "undo": self.undo.is_some(),
             "compare": self.compare.as_ref().map(|c| json!({"group": c.0, "choose": c.1, "show_all": self.compare_view.show_all, "chip": self.compare_view.chip})), "kept": self.kept.as_ref().map(|k| json!({"text": k.0, "undo": k.1.is_some()})), "keep_all": self.keep_all.as_ref().map(|k| k.sent.clone()),
             "groups": self.groups.iter().map(g).collect::<Vec<_>>(), "hidden": self.hidden.iter().map(g).collect::<Vec<_>>()})

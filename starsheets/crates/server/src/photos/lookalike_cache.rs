@@ -134,17 +134,27 @@ impl Built {
     /// One page from `offset`, as the route sends it, without any group holding a file outside
     /// `allowed` (the ids the person may open now). Costs the page, not the library, once the
     /// view for `allowed` is worked out.
-    fn page(&self, offset: usize, refreshing: bool, allowed: &Arc<HashSet<String>>) -> Response<Body> {
+    /// `restoring` (card 332 S6c): choices from the decisions file still being put back; read at
+    /// each request, never kept with the answer.
+    fn page(&self, offset: usize, refreshing: bool, allowed: &Arc<HashSet<String>>, restoring: bool) -> Response<Body> {
         let v = self.view(allowed);
         let groups: Vec<&str> = v.shown.iter().skip(offset).take(super::routes::PAGE).map(|&i| self.groups[i].json.as_str()).collect();
         let hidden: Vec<&str> = v.hidden.iter().map(|&i| self.hidden[i].json.as_str()).collect();
-        self.body(offset, refreshing, &groups, &hidden, v.shown.len(), v.free)
+        self.body(offset, refreshing, &groups, &hidden, v.shown.len(), (v.free, restoring))
     }
 
-    fn body(&self, offset: usize, refreshing: bool, groups: &[&str], hidden: &[&str], total: usize, free: u64) -> Response<Body> {
+    fn body(
+        &self,
+        offset: usize,
+        refreshing: bool,
+        groups: &[&str],
+        hidden: &[&str],
+        total: usize,
+        (free, restoring): (u64, bool),
+    ) -> Response<Body> {
         let free = if self.has_free { format!(",\"free\":{free}") } else { String::new() };
         let body = format!(
-            "{{\"offset\":{offset},\"refreshing\":{refreshing},\"groups\":[{}],\"hidden\":[{}],\"total\":{total}{free}{}",
+            "{{\"offset\":{offset},\"refreshing\":{refreshing},\"groups\":[{}],\"hidden\":[{}],\"total\":{total}{free},\"restoring\":{restoring}{}",
             groups.join(","),
             hidden.join(","),
             self.rest
@@ -165,7 +175,7 @@ impl Built {
         let groups: Vec<&str> = shown.iter().skip(offset).take(super::routes::PAGE).map(|g| g.json.as_str()).collect();
         let free = if self.has_free { format!(",\"free\":{}", shown.iter().map(|g| g.free).sum::<u64>()) } else { String::new() };
         let body = format!(
-            "{{\"offset\":{offset},\"refreshing\":{refreshing},\"groups\":[{}],\"hidden\":[{}],\"total\":{}{free}{}",
+            "{{\"offset\":{offset},\"refreshing\":{refreshing},\"groups\":[{}],\"hidden\":[{}],\"total\":{}{free},\"restoring\":false{}",
             groups.join(","),
             hidden.join(","),
             shown.len(),
@@ -422,7 +432,14 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
     };
     let Some(ok) = allowed(app, me, owner).await else { return crate::error(500, "server error") };
     // `refreshing` stays in the answer's shape; an older answer is never served (round 3).
-    built.page(offset, false, &ok)
+    // Card 332 S6c: asked now, outside the kept answer (a flag in it would go stale).
+    let restoring = super::routes::off({
+        let app = app.clone();
+        move || super::service(&app.store).is_some_and(|svc| svc.with_db(super::decisions_ix::restoring))
+    })
+    .await
+    .unwrap_or(false);
+    built.page(offset, false, &ok, restoring)
 }
 
 #[cfg(test)]
@@ -441,7 +458,7 @@ mod unit {
 
     fn body(b: &Built, allowed: &[&str]) -> Value {
         let allowed: Arc<HashSet<String>> = Arc::new(allowed.iter().map(|s| s.to_string()).collect());
-        let r = b.page(0, true, &allowed);
+        let r = b.page(0, true, &allowed, false);
         let bytes = futures_body(r);
         serde_json::from_slice(&bytes).unwrap()
     }

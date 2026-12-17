@@ -56,6 +56,13 @@ fn any_waits(c: &Connection) -> rusqlite::Result<bool> {
     c.prepare_cached("SELECT EXISTS(SELECT 1 FROM decision_line WHERE applied = 0)")?.query_row([], |r| r.get(0))
 }
 
+/// Card 332 S6c: whether choices taken in from the decisions file still wait to be applied (the
+/// People, Look-alikes and Exact copies replies say `"restoring"` while this is true). A read only,
+/// for a notice line: an index that can't be read says false (nothing is decided on it).
+pub fn restoring(ix: &super::index::Index) -> bool {
+    any_waits(ix.conn()).unwrap_or(false)
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
