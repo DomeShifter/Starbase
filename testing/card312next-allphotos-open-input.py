@@ -57,7 +57,7 @@ INIT_JS = r"""
   }
   try {
     new PerformanceObserver((l) => { for (const e of l.getEntries()) {
-      if (e.name.includes("/api/photos")) {
+      if (e.name.includes("/api/")) {
         W.api.push({u: e.name.split("/api/")[1], s: e.startTime, e: e.responseEnd, b: e.transferSize});
         if (e.name.includes("months=1")) requestAnimationFrame(() => { W.months_frame = performance.now(); });
       }
@@ -156,7 +156,7 @@ def one_load(s, base, folder_check, delay_ms=0):
         "scrubber_ms": round(W["months_frame"]) if W.get("months_frame") else None,
         "first_tile_ms": round(first), "tile12_ms": round(t12),
         "first_tile_from_hook_ms": round(first - t_hook), "tile12_from_hook_ms": round(t12 - t_hook),
-        "api_tl": [f"{a['u'].split('&')[0][:34]} {round(a['s'])}-{round(a['e'])}" for a in sorted(api, key=lambda a: a["s"]) if "/thumb/" not in a["u"]][:14],
+        "api_tl": [f"{a['u'].split('&')[0][:30]} {round(a['s'])}-{round(a['e'])}" for a in sorted(api, key=lambda a: a["s"]) if "/thumb/" not in a["u"]][:30],
         "thumbs": n, "sizes": W["sizes"], "hook_at_ms": round(t_hook),
     }
     return r, W, t_hook
