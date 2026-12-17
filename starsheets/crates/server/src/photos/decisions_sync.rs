@@ -232,9 +232,7 @@ impl super::Photos {
                     // it's made before any of the file's lines go in (the move then reuses it).
                     if let Err(e) = self.backed_up() {
                         st.tried = true;
-                        return Synced::Waits(format!(
-                            "Photos keeps using the index: the copy of the index before the decisions move failed ({e})"
-                        ));
+                        return Synced::Waits(format!("Photos keeps using the index: the copy of the index before the decisions move failed ({e})"));
                     }
                     if let Err(e) = self.take_in_and_apply(&lines) {
                         return Synced::Outage(e);
