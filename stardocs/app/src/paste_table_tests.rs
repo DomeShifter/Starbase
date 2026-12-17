@@ -47,7 +47,7 @@ fn table_text(rows: usize, cols: usize) -> String {
 fn window(tag: &str, with_link: bool, clip: &Clip) -> Harness<'static, Win> {
     let c = clip.clone();
     let services = Services { clipboard_html: Some(Box::new(move || c.borrow().clone())), ..Services::default() };
-    let (app, link) = if with_link {
+    let (mut app, link) = if with_link {
         let dir = temp_dir(tag);
         let folders = Folders { documents: dir.join("home/Documents/Starbase"), data: dir.join("home/data") };
         let link = Link::new(Box::new(LocalFile::new_in(folders.documents.clone())), folders);
@@ -98,13 +98,11 @@ fn steps(h: &mut Harness<'static, Win>, n: usize) {
 /// Press `key` with `mods` and the browser's paste event with `text` in the same frame, as a
 /// Ctrl+V does (the key first, then the paste), then let go.
 fn press_paste(h: &mut Harness<'static, Win>, key: Key, mods: Modifiers, text: &str) {
-    h.input_mut().modifiers = mods;
     h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: mods });
     h.input_mut().events.push(Event::Paste(text.into()));
     steps(h, 1);
     h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: mods });
     steps(h, 4);
-    h.input_mut().modifiers = Modifiers::NONE;
     steps(h, 2);
 }
 
