@@ -185,6 +185,16 @@ def remote(testn, photos):
             r = s.pg.request.post(f"{s.base}/api/files?folder=ada&name={n}&as_is=1", data=open(n, "rb").read())
             assert r.ok, f"upload {n}: {r.status} {r.text()[:200]}"
             ids[k] = r.json().get("id")
+        # Idempotent: earlier notebooks of that name (and "(2)", "(3)" copies) go to the Bin first.
+        rows = s.pg.request.get(f"{s.base}/api/notes").json().get("rows", [])
+        for row in rows:
+            if str(row.get("name", "")).startswith("Compose snippets") and row.get("id"):
+                d = s.pg.request.delete(f"{s.base}/api/notes/{row['id']}")
+                print("binned earlier notebook:", row.get("name"), d.status)
+        # Spelling marks off for the shots (the homelab words would be underlined red).
+        sp = s.pg.request.post(f"{s.base}/api/me/settings", data=json.dumps({"changes": {"spell": {"v": {"on": False}}}}),
+                               headers={"Content-Type": "application/json"})
+        print("spelling off:", sp.status, sp.text()[:120])
         r = s.pg.request.post(f"{s.base}/api/notes", data=json.dumps({"name": "Compose snippets", "request": f"rm370-{int(time.time())}"}))
         assert r.ok, f"new notebook: {r.status} {r.text()[:200]}"
         ids["notes"] = r.json()["id"]
