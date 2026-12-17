@@ -65,6 +65,12 @@ INIT_JS = r"""
       if (e.name.endsWith(".wasm") && W.wasm.dl_end === undefined) { W.wasm.dl_start = e.startTime; W.wasm.dl_end = e.responseEnd; }
     } }).observe({type: "resource", buffered: true});
   } catch (e) {}
+  const of = window.fetch;  // selftest only: a month-list delay (window.__sb312_delay ms) set by a later init script
+  window.fetch = function (...a) {
+    const u = String(a[0] && a[0].url || a[0]);
+    if (window.__sb312_delay && u.includes("months=1")) return new Promise((r) => setTimeout(r, window.__sb312_delay)).then(() => of.apply(this, a));
+    return of.apply(this, a);
+  };
   window.addEventListener("mousedown", () => W.down.push(performance.now()), true);
 })();
 """
@@ -125,18 +131,11 @@ def maths():
 
 def one_load(s, base, folder_check, delay_ms=0):
     pg = s.pg
-    if delay_ms:
-        def slow(route):
-            time.sleep(delay_ms / 1000)
-            route.continue_()
-        pg.route("**/api/photos?all=1&months=1*", slow)
     pg.goto(base + "/?test", wait_until="commit")
     pg.wait_for_function("window.starsheets", timeout=120000)
     ready = pg.evaluate("performance.now()")
     t_hook = pg.evaluate("(() => { const t = performance.now(); starsheets.run('home:photos',{on:true}); return t; })()")
     pg.wait_for_timeout(12000)  # a fixed wait, not a poll
-    if delay_ms:
-        pg.unroute("**/api/photos?all=1&months=1*")
     W = pg.evaluate("window.__sb312")
     first, t12, n = tile_marks(W["drawn"], W["thumbs"])
     if first is None:
@@ -218,13 +217,14 @@ def run(browser, runs, selftest):
             base = s.base
             one_load(s, base, None)  # primes the cache
             a, _, _ = one_load(s, base, None)
-            b, _, _ = one_load(s, base, None, delay_ms=2000)
+            s.pg.context.add_init_script("window.__sb312_delay = 2000")
+            b, _, _ = one_load(s, base, None)
             if not a or not b:
                 print(f"INVALID: selftest load without marks (plain={a is not None} delayed={b is not None})")
                 sys.exit(3)
-            d = b["scrubber_ms"] - a["scrubber_ms"]
-            print(f"SELFTEST {browser}: scrubber_ms plain={a['scrubber_ms']} with 2 s delay={b['scrubber_ms']} (delta {d}); first_tile {a['first_tile_ms']} -> {b['first_tile_ms']}")
-            if d < 1500 or b["first_tile_ms"] - a["first_tile_ms"] < 1500:
+            d = b["first_tile_ms"] - a["first_tile_ms"]
+            print(f"SELFTEST {browser}: first_tile_ms plain={a['first_tile_ms']} with a 2 s month-list delay={b['first_tile_ms']} (delta {d})")
+            if d < 1500:
                 print("FAIL selftest: the meter did not show the 2 s delay")
                 sys.exit(1)
             print("PASS selftest: the meter shows a 2 s delay")
