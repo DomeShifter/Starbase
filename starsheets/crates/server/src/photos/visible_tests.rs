@@ -1,0 +1,298 @@
+//! Card 345 (R4) slice 1: the conformance test of the one "which pictures can I see" rule
+//! ([`crate::photos::visible::Visible`]). For each person (the server owner, a viewer, someone
+//! with a folder switched on only for a share) the set behind every library screen, read through
+//! its HTTP route, must equal [`Visible::library`]. A screen that does not yet is pinned as it is
+//! today, with an `#[ignore]` twin naming the divergence (cards/345-ar.md) that its slice turns on.
+//!
+//! The world: ada (owner), bob and cara each have Photos on for their own `Pics`. ada shares
+//! `ada/Pics` with bob by name, and `ada/ForCara` (outside her Photos) with cara, so it is switched
+//! on only for that share (card 292). Every folder holds `u1..u3.jpg` and an exact pair `d1.jpg` =
+//! `d2.jpg`, all at one time and place (one moment each); contents differ between folders. Every content has one face.
+//!
+//! No timing assertions; waits are bounded loops for the background reader.
+
+use super::http::{Got, get, send};
+use super::*;
+use crate::photos::faces::{self, Found};
+use crate::photos::visible::Visible;
+use crate::sharing::Access;
+use crate::{Shared, auth};
+use std::collections::BTreeSet;
+
+const FOLDERS: [&str; 4] = ["ada/Pics", "bob/Pics", "cara/Pics", "ada/ForCara"];
+const WHO: [&str; 3] = ["ada", "bob", "cara"];
+const OFF: &str = "ada/Off/o.jpg";
+
+struct World {
+    app: Shared,
+    svc: Arc<Photos>,
+    root: std::path::PathBuf,
+    /// path -> file id
+    ids: HashMap<String, String>,
+}
+
+impl World {
+    fn user(&self, who: &str) -> auth::User {
+        auth::users(&self.app.store).into_iter().find(|u| u.username == who).unwrap_or_else(|| panic!("no user {who}"))
+    }
+    fn access(&self, who: &str) -> Access {
+        Access::new(&self.app.store, true, Some(&self.user(who)))
+    }
+    fn path_of(&self, id: &str) -> String {
+        self.ids.iter().find(|(_, i)| i.as_str() == id).map(|(p, _)| p.clone()).unwrap_or_else(|| panic!("no id {id}"))
+    }
+    /// The rule's library, as paths.
+    fn library(&self, who: &str) -> BTreeSet<String> {
+        Visible::library(&self.app, &self.access(who), &self.svc).into_iter().map(|s| s.1).collect()
+    }
+    /// The paths of every known file id that appears anywhere under `v`.
+    fn paths_in(&self, v: &Value) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        walk(v, &mut |s| {
+            if self.ids.values().any(|i| i == s) {
+                out.insert(self.path_of(s));
+            }
+        });
+        out
+    }
+}
+
+fn walk(v: &Value, f: &mut impl FnMut(&str)) {
+    match v {
+        Value::String(s) => f(s),
+        Value::Array(a) => a.iter().for_each(|x| walk(x, f)),
+        Value::Object(o) => o.values().for_each(|x| walk(x, f)),
+        _ => {}
+    }
+}
+
+/// One content per picture: an exact pair `d1`/`d2` stands for one content `d`.
+fn contents(paths: &BTreeSet<String>) -> BTreeSet<String> {
+    paths.iter().map(|p| p.replace("/d1.jpg", "/d.jpg").replace("/d2.jpg", "/d.jpg")).collect()
+}
+
+fn pairs(paths: &BTreeSet<String>) -> BTreeSet<String> {
+    paths.iter().filter(|p| p.ends_with("/d1.jpg") || p.ends_with("/d2.jpg")).cloned().collect()
+}
+
+fn set(paths: &[&str]) -> BTreeSet<String> {
+    paths.iter().map(|p| p.to_string()).collect()
+}
+
+/// A folder's five pictures (Moments needs at least `events::MIN_PICS` in one moment).
+fn five(folder: &str) -> Vec<String> {
+    ["u1.jpg", "u2.jpg", "u3.jpg", "d1.jpg", "d2.jpg"].iter().map(|n| format!("{folder}/{n}")).collect()
+}
+
+async fn ok(app: &Shared, uri: &str, who: &str) -> Value {
+    let g: Got = get(app, uri, Some(who), &[]).await;
+    assert_eq!(g.status, 200, "{who} {uri}: {}", g.json);
+    g.json
+}
+
+async fn world(what: &str) -> World {
+    let root = tmp(what);
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    // The first account is the server's owner.
+    for (u, n) in [("ada", "Ada"), ("bob", "Bob"), ("cara", "Cara")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    let gps = Some(((51, 30, 0), 'N', (0, 7, 0), 'W'));
+    for (i, f) in FOLDERS.iter().enumerate() {
+        let w = 40 + i as u32 * 8;
+        // One time and place for all: each person's library is one moment.
+        let pic = |h: u32| with_exif(&jpeg(&halves(w, h)), &exif_block(1, "2024:07:14 18:30:05", gps));
+        let d = pic(50);
+        for (n, b) in [("u1.jpg", &pic(30)), ("u2.jpg", &pic(34)), ("u3.jpg", &pic(38)), ("d1.jpg", &d), ("d2.jpg", &d)] {
+            let p = format!("{f}/{n}");
+            std::fs::create_dir_all(s.full(&p).parent().unwrap()).unwrap();
+            std::fs::write(s.full(&p), b).unwrap();
+        }
+    }
+    // A picture of ada's in a folder Photos is off for (card 275: Photos does not show it).
+    std::fs::create_dir_all(s.full(OFF).parent().unwrap()).unwrap();
+    std::fs::write(s.full(OFF), jpeg(&halves(90, 30))).unwrap();
+    let ids = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let _ = s.synced_folders().unwrap();
+    let app: Shared = Arc::new(crate::App::for_test(s).build());
+    for who in WHO {
+        let g = send(&app, "POST", &format!("/api/photos/enable?folder={who}/Pics"), Some(who), &[], "").await;
+        assert_eq!(g.status, 200, "{who}: {}", g.json);
+    }
+    // Shared through the route the app uses (it switches ada/ForCara on for cara's share).
+    for (path, who) in [("ada%2FPics", "bob"), ("ada%2FForCara", "cara")] {
+        let body = json!({"people": {who: "view"}}).to_string();
+        let r = send(&app, "POST", &format!("/api/folders/sharing?path={path}"), Some("ada"), &[], &body).await;
+        assert!(r.status < 300, "share {path}: {} {}", r.status, r.json);
+    }
+    let svc = service(&app.store).unwrap();
+    // Every picture read (ada/ForCara too, for cara), and its thumbnail known.
+    let all: Vec<String> = FOLDERS.iter().flat_map(|f| five(f)).collect();
+    let t = Instant::now();
+    loop {
+        super::testkit::settle_async(&svc).await;
+        let thumbs: HashSet<String> = svc.with_db(faces::thumb_paths).unwrap_or_default().into_iter().map(|(_, p)| p).collect();
+        if all.iter().all(|p| svc.row(p).is_some_and(|r| r.state == State::Ready) && thumbs.contains(p)) {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(90), "never read: {:?}", all.iter().filter(|p| svc.row(p).is_none()).collect::<Vec<_>>());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // One face per content, nothing alike, never grouped: each is its own People entry.
+    let model = svc.face_model().to_string();
+    let mut thumbs: Vec<String> = svc.with_db(faces::thumb_paths).unwrap().into_iter().map(|(t, _)| t).collect();
+    thumbs.sort();
+    thumbs.dedup();
+    for (i, th) in thumbs.iter().enumerate() {
+        let a = i as f32 * 0.7;
+        let e = vec![a.cos(), a.sin(), 0.0, 0.0];
+        let f = Found { x: 0.1, y: 0.1, w: 0.2, h: 0.2, score: 0.95, px: 80.0, emb: e };
+        svc.with_db(|ix| faces::keep(ix, th, &model, &[f])).unwrap();
+    }
+    World { app, svc, root, ids }
+}
+
+/// What each screen counts for `who`, as paths (Look-alikes: how many contents it checks).
+struct Screens {
+    all_photos: BTreeSet<String>,
+    total: u64,
+    moments: BTreeSet<String>,
+    places: BTreeSet<String>,
+    people: BTreeSet<String>,
+    duplicates: BTreeSet<String>,
+    lookalikes: u64,
+}
+
+async fn screens(w: &World, who: &str) -> Screens {
+    let app = &w.app;
+    let all = ok(app, "/api/photos?all=1", who).await;
+    let total = ok(app, "/api/photos?counts=1", who).await["total"].as_u64().expect("a total");
+    // Moments lists each moment with a cover: every picture is read from each opened moment.
+    let mut moments = BTreeSet::new();
+    for ev in ok(app, "/api/photos/events", who).await["events"].as_array().cloned().unwrap_or_default() {
+        let id = ev["id"].as_str().expect("a moment id").to_string();
+        let one = ok(app, &format!("/api/photos/events?event={}", id.replace(' ', "%20")), who).await;
+        moments.extend(w.paths_in(&one["photos"]));
+    }
+    let places = w.paths_in(&ok(app, "/api/photos/places?all=1", who).await["photos"]);
+    let people = ok(app, "/api/photos/people", who).await;
+    // Duplicates: bounded wait for the exact-copy groups (read after the pictures).
+    let t = Instant::now();
+    let dups = loop {
+        let d = ok(app, "/api/photos/duplicates", who).await;
+        let n = d["total"].as_u64().unwrap_or(0);
+        if n as usize == pairs(&w.library(who)).len() / 2 || t.elapsed() > Duration::from_secs(30) {
+            break d;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let t = Instant::now();
+    let looks = loop {
+        let l = ok(app, "/api/photos/lookalikes", who).await;
+        if l["enabled"] == true || t.elapsed() > Duration::from_secs(30) {
+            break l;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    Screens {
+        all_photos: w.paths_in(&all["photos"]),
+        total,
+        moments,
+        places,
+        people: w.paths_in(&json!([people["groups"], people["people"]])),
+        duplicates: w.paths_in(&dups["groups"]),
+        lookalikes: looks["checking"]["total"].as_u64().unwrap_or_else(|| panic!("{who}: no checking total: {looks}")),
+    }
+}
+
+/// The screens that already agree with the rule, for every person.
+fn agree(who: &str, lib: &BTreeSet<String>, s: &Screens) {
+    assert_eq!(&s.all_photos, lib, "{who}: All photos");
+    assert_eq!(s.total, lib.len() as u64, "{who}: All photos total");
+    assert_eq!(&s.moments, lib, "{who}: Moments");
+    // Every picture is placed and each person may know the place of their own library.
+    assert_eq!(&s.places, lib, "{who}: Places");
+    // People lists one picture per content (its cover).
+    assert_eq!(contents(&s.people), contents(lib), "{who}: People");
+}
+
+#[tokio::test]
+async fn each_screen_counts_the_same_library_for_owner_viewer_and_share_only() {
+    let w = world("visible-s1").await;
+    // Positive controls: the rule's set is what card 292 / 316 decided, never empty.
+    let ada = w.library("ada");
+    assert!(five("ada/Pics").iter().all(|p| ada.contains(p)), "the owner's own pictures: {ada:?}");
+    assert!(!ada.iter().any(|p| p.starts_with("ada/ForCara/")), "switched on only for a share: in nobody's library: {ada:?}");
+    assert!(!ada.contains(OFF), "Photos is off for its folder: not shown, not in the library");
+    assert_eq!(w.library("bob"), five("bob/Pics").into_iter().collect(), "the viewer: his own, never ada's shared by name");
+    assert_eq!(w.library("cara"), five("cara/Pics").into_iter().collect(), "share-only: her own, never ada/ForCara");
+    for who in WHO {
+        let lib = w.library(who);
+        let s = screens(&w, who).await;
+        agree(who, &lib, &s);
+        if who == "bob" {
+            // Divergence 1 (slice 4, waits on James's Q1): Duplicates and Look-alikes also count
+            // the pictures shared with bob by name. Pinned exactly as it is today.
+            let shared: BTreeSet<String> = five("ada/Pics").into_iter().collect();
+            let wider: BTreeSet<String> = lib.union(&shared).cloned().collect();
+            assert_eq!(s.duplicates, pairs(&wider), "bob: Duplicates today = library + shared by name");
+            assert_eq!(s.lookalikes, contents(&wider).len() as u64, "bob: Look-alikes today = library + shared by name");
+        } else {
+            assert_eq!(s.duplicates, pairs(&lib), "{who}: Duplicates");
+            assert_eq!(s.lookalikes, contents(&lib).len() as u64, "{who}: Look-alikes");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+/// Divergence 1, turned on by slice 4 (after James's Q1): a viewer's Duplicates and Look-alikes
+/// count only his library, like All photos.
+#[tokio::test]
+#[ignore = "divergence 1, slice 4"]
+async fn duplicates_and_lookalikes_count_only_the_library_for_a_viewer_with_a_folder_shared_by_name() {
+    let w = world("visible-s1-d1").await;
+    let lib = w.library("bob");
+    let s = screens(&w, "bob").await;
+    assert_eq!(s.duplicates, pairs(&lib), "bob: Duplicates");
+    assert_eq!(s.lookalikes, contents(&lib).len() as u64, "bob: Look-alikes");
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[tokio::test]
+async fn openable_is_wider_than_library_only_by_shared_by_name_and_albums() {
+    let w = world("visible-s1-open").await;
+    let share_only = w.svc.share_only();
+    let shows = w.svc.shows();
+    for who in WHO {
+        let acc = w.access(who);
+        let lib = w.library(who);
+        let open: BTreeSet<String> = acc.file_paths.keys().filter_map(|id| Visible::openable(&w.app, &acc, id)).map(|s| s.1).collect();
+        assert!(lib.is_subset(&open), "{who}: every library picture opens: {lib:?} vs {open:?}");
+        let extra: BTreeSet<String> = open.difference(&lib).cloned().collect();
+        for p in &extra {
+            assert!(
+                acc.shared_with_me_by_name(p) || share_only(p) || !shows(p),
+                "{who}: {p} opens but is neither shared by name, share-only nor outside what Photos shows"
+            );
+        }
+        // Positive controls: the difference is really there for each role.
+        let want: BTreeSet<String> = match who {
+            "bob" => five("ada/Pics").into_iter().collect(),
+            "cara" => five("ada/ForCara").into_iter().collect(),
+            // The owner: her folder on only for cara's share, and her picture Photos is off for.
+            _ => five("ada/ForCara").into_iter().chain([OFF.to_string()]).collect(),
+        };
+        assert_eq!(extra, want, "{who}: openable minus library");
+    }
+    // Albums open what is openable: bob's album holds ada's picture shared with him by name, and
+    // opens it, while his All photos leaves it out.
+    let shared = w.ids["ada/Pics/u1.jpg"].clone();
+    let g = send(&w.app, "POST", "/api/photos/albums", Some("bob"), &[], &json!({"name": "Trip"}).to_string()).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let url = format!("/api/photos/albums/{}", g.json["id"].as_str().unwrap());
+    let g = send(&w.app, "POST", &format!("{url}/add"), Some("bob"), &[], &json!({"files": [shared]}).to_string()).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(w.paths_in(&ok(&w.app, &url, "bob").await["photos"]), set(&["ada/Pics/u1.jpg"]), "the album opens it");
+    assert!(!w.paths_in(&ok(&w.app, "/api/photos?all=1", "bob").await["photos"]).contains("ada/Pics/u1.jpg"), "All photos leaves it out");
+    let _ = std::fs::remove_dir_all(&w.root);
+}

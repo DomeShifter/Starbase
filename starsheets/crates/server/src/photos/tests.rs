@@ -786,6 +786,8 @@ mod tags_api_tests;
 mod tilehash_tests;
 #[path = "vis_cache_tests.rs"]
 mod vis_cache_tests;
+#[path = "visible_tests.rs"]
+mod visible_tests;
 
 mod http {
     use super::*;

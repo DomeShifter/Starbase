@@ -106,6 +106,7 @@ pub mod tilehash;
 pub mod tiles;
 pub mod video;
 mod vis_cache;
+mod visible;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek};
