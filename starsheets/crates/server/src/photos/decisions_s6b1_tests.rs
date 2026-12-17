@@ -15,16 +15,16 @@ use crate::photos::decisions_sync::{SyncState, Synced, settle_left};
 
 type Ph = std::sync::Arc<super::Photos>;
 
-fn now_s() -> u64 {
+pub(super) fn now_s() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
 }
 
-fn sql(ph: &Ph, s: &str) {
+pub(super) fn sql(ph: &Ph, s: &str) {
     ph.with_db(|ix| ix.conn().execute_batch(s)).unwrap();
 }
 
 /// One round of `st`: (lines sent, lines taken in, leftover lines settled).
-fn round_of(ph: &Ph, st: &mut SyncState) -> (usize, usize, usize) {
+pub(super) fn round_of(ph: &Ph, st: &mut SyncState) -> (usize, usize, usize) {
     match ph.decisions_sync(st) {
         Synced::Sent { sent, foreign, settled } => (sent, foreign, settled),
         other => panic!("expected lines sent: {other:?}"),
@@ -32,53 +32,53 @@ fn round_of(ph: &Ph, st: &mut SyncState) -> (usize, usize, usize) {
 }
 
 /// The first round after a start.
-fn start(ph: &Ph) -> (usize, usize, usize) {
+pub(super) fn start(ph: &Ph) -> (usize, usize, usize) {
     round_of(ph, &mut SyncState::default())
 }
 
-fn file_lines(ph: &Ph) -> Vec<Line> {
+pub(super) fn file_lines(ph: &Ph) -> Vec<Line> {
     match parse(&std::fs::read(ph.meta.join(FILE)).unwrap()).unwrap() {
         Read::Lines { lines, .. } => lines,
         other => panic!("{other:?}"),
     }
 }
 
-fn file_head(ph: &Ph, k: &str) -> Option<Line> {
+pub(super) fn file_head(ph: &Ph, k: &str) -> Option<Line> {
     heads(&file_lines(ph)).remove(k)
 }
 
-fn append_to_file(ph: &Ph, l: &Line) {
+pub(super) fn append_to_file(ph: &Ph, l: &Line) {
     let path = ph.meta.join(FILE);
     let mut text = std::fs::read(&path).unwrap();
     text.extend_from_slice(format!("\n{}", serde_json::to_string(l).unwrap()).as_bytes());
     std::fs::write(&path, text).unwrap();
 }
 
-fn ada_name(ph: &Ph, person: i64) -> Option<String> {
+pub(super) fn ada_name(ph: &Ph, person: i64) -> Option<String> {
     ph.with_db(|ix| ix.conn().query_row("SELECT name FROM person_names WHERE person = ?1 AND user = 'ada'", [person], |r| r.get(0)).ok())
 }
 
-fn sid_of(ph: &Ph, person: i64) -> String {
+pub(super) fn sid_of(ph: &Ph, person: i64) -> String {
     ph.with_db(|ix| decisions_ix::sid(ix.conn(), person)).unwrap()
 }
 
-fn hidden(ph: &Ph, f: i64) -> i64 {
+pub(super) fn hidden(ph: &Ph, f: i64) -> i64 {
     ph.with_db(|ix| ix.conn().query_row("SELECT hidden FROM faces WHERE id = ?1", [f], |r| r.get(0))).unwrap()
 }
 
-fn index_lines(ph: &Ph) -> i64 {
+pub(super) fn index_lines(ph: &Ph) -> i64 {
     ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM decision_line", [], |r| r.get(0))).unwrap()
 }
 
 /// The index's head of `k`.
-fn ix_head(ph: &Ph, k: &str) -> Line {
+pub(super) fn ix_head(ph: &Ph, k: &str) -> Line {
     let mut all = ph.with_db(|ix| decisions_ix::lines(ix.conn(), k)).unwrap();
     all.extend(ph.with_db(|ix| decisions_ix::lines(ix.conn(), "reset:faces")).unwrap());
     heads(&all).remove(k).unwrap()
 }
 
 /// The library moved to its file, every index line sent.
-async fn moved(what: &str) -> Lib {
+pub(super) async fn moved(what: &str) -> Lib {
     let l = library(what, true).await;
     assert!(matches!(l.ph.decisions_sync(&mut SyncState::default()), Synced::Moved(Moved::Done(_))));
     assert_eq!(start(&l.ph), (0, 0, 0));
@@ -87,14 +87,14 @@ async fn moved(what: &str) -> Lib {
 
 const TABLES: [&str; 6] = ["decision_line", "person_names", "person_sid", "face_not", "people", "faces"];
 
-fn snapshot(ph: &Ph) {
+pub(super) fn snapshot(ph: &Ph) {
     for t in TABLES {
         sql(ph, &format!("CREATE TABLE snap_{t} AS SELECT * FROM {t};"));
     }
 }
 
 /// The index put back from the snapshot (an older copy restored at start).
-fn put_back(ph: &Ph) {
+pub(super) fn put_back(ph: &Ph) {
     for t in TABLES {
         sql(ph, &format!("DELETE FROM {t}; INSERT INTO {t} SELECT * FROM snap_{t}; DROP TABLE snap_{t};"));
     }
