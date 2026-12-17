@@ -58,9 +58,16 @@ fn any_waits(c: &Connection) -> rusqlite::Result<bool> {
 
 /// Card 332 S6c: whether choices taken in from the decisions file still wait to be applied (the
 /// People, Look-alikes and Exact copies replies say `"restoring"` while this is true). A read only,
-/// for a notice line: an index that can't be read says false (nothing is decided on it).
+/// for a notice line (only lines whose face is here, or not tried yet: one whose face is gone doesn't count): an index that can't be read says false (nothing is decided on it).
 pub fn restoring(ix: &super::index::Index) -> bool {
-    any_waits(ix.conn()).unwrap_or(false)
+    // A line parked in `decision_wait` has no face here now: it waits for the face and holds nothing up.
+    ix.conn()
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM decision_line d WHERE d.applied = 0
+             AND NOT EXISTS(SELECT 1 FROM decision_wait w WHERE w.k = d.k))",
+        )
+        .and_then(|mut st| st.query_row([], |r| r.get(0)))
+        .unwrap_or(false)
 }
 
 fn now() -> u64 {

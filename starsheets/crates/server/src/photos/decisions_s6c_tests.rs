@@ -50,10 +50,10 @@ async fn decisions_s6c_flag_is_true_with_a_waiting_choice_and_false_after_apply(
     assert_eq!(flags(&l.app).await, all(false), "applied: the notice is gone");
 }
 
-/// A line whose face is not here waits (kept for when the face comes back): that keeps the flag up,
-/// and the flag is read-only (asking for it changes no line).
+/// A line whose face is not here waits (kept for when the face comes back) but no longer holds the
+/// flag up once tried; and the flag is read-only (asking for it changes no line).
 #[tokio::test]
-async fn decisions_s6c_a_choice_still_waiting_for_its_face_keeps_the_flag_and_reads_write_nothing() {
+async fn decisions_s6c_a_choice_waiting_for_a_missing_face_does_not_hold_the_flag_and_reads_write_nothing() {
     let l = moved("s6c-wait").await;
     let ph = l.ph.clone();
     let k = "face:ffffffffffffffff".to_string();
@@ -64,6 +64,6 @@ async fn decisions_s6c_a_choice_still_waiting_for_its_face_keeps_the_flag_and_re
     let before = count();
     assert_eq!(flags(&l.app).await, all(true));
     ph.with_db(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000)).unwrap();
-    assert_eq!(flags(&l.app).await, all(true), "its face is not here: still waiting, still said");
+    assert_eq!(flags(&l.app).await, all(false), "its face is not here: it waits for the face, the notice is gone");
     assert_eq!(count(), before, "reading the flag writes no line");
 }
