@@ -884,3 +884,42 @@ fn everything_tied_shows_no_ticks() {
     // Positive control: the scene itself has ticks.
     assert!(ticks(&Model::build(&scene(), true).unwrap()) > 0);
 }
+
+/// Card 368 S3a: the server's REAL answer once file size is asked 5th (two re-saves: a.jpg has a
+/// place and is 1,200 bytes, b.jpg is 1,300 bytes and the best). The server's route test of the
+/// same name (lookalike_order_tests.rs) fails when this file is not what it sends.
+const ORDER_S3A: &str = include_str!("lookalikes_order_s3a.json");
+
+/// Old tabs (spec M5): today's app, given the answer in the new order, numbers each row by its
+/// place and names it by its id, and says a.jpg lost at check 5, file size.
+#[test]
+fn todays_app_names_every_row_of_the_new_answer_correctly() {
+    let real: Vec<Json> = serde_json::from_str(ORDER_S3A).unwrap();
+    let by = |n: &str| real.iter().find(|c| c["name"] == n).unwrap_or_else(|| panic!("no {n} in the server's answer"));
+    let mut cols = scene_cols();
+    cols.truncate(2);
+    // Column 1 is the kept best (b.jpg), column 2 goes to the Bin (a.jpg).
+    for (col, n) in cols.iter_mut().zip(["b.jpg", "a.jpg"]) {
+        (col.cells, col.decided) = (by(n)["cells"].clone(), by(n)["decided_by"].clone());
+    }
+    let m = Model::build(&group_of(&cols), true).expect("the app models nothing from the server's answer");
+    let got: Vec<(u8, u8, &str)> = m.rows.iter().map(|r| (r.pos, r.check, r.name)).collect();
+    let want = vec![
+        (1, 1, "yours"),
+        (2, 2, "picture size"),
+        (3, 3, "quality"),
+        (4, 4, "original"),
+        (5, 9, "file size"),
+        (6, 5, "people and rating"),
+        (7, 6, "place"),
+        (8, 7, "title and notes"),
+        (9, 8, "folder"),
+        (10, 10, "oldest"),
+    ];
+    assert_eq!(got, want);
+    assert_eq!((m.columns[1].lost_at, m.columns[1].lost_pos), (Some(9), Some(5)), "lost at check 5, file size");
+    assert_eq!((cell(&m, 9, 0).mark, cell(&m, 9, 1).mark), (Mark::Best, Mark::LostHere));
+    assert_eq!((cell(&m, 9, 0).value["bytes"].clone(), cell(&m, 9, 1).value["bytes"].clone()), (json!(1300), json!(1200)));
+    // The place is a.jpg's alone and no longer decides: no "lost here" on that row.
+    assert!(marks(&m, 6).iter().all(|k| *k != Mark::LostHere), "{:?}", marks(&m, 6));
+}
