@@ -386,7 +386,13 @@ pub fn note_faces(c: &Connection, ids: &[i64], by: &str) -> rusqlite::Result<usi
         if v.is_null() && c.query_row("SELECT fk FROM faces WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))?.is_none() {
             continue;
         }
-        let k = format!("face:{}", face_fk(c, id)?);
+        let fk = face_fk(c, id)?;
+        // Its stored `fk` now means another face (an `alias` leads there): a line under it would
+        // be that face's choice, so none is written (data review #1151).
+        if match_fk(c, &fk)? != Some(id) {
+            continue; // s6b3-aliased
+        }
+        let k = format!("face:{fk}");
         let (held, floor) = face_held(c, id)?;
         n += usize::from(note_if_over(c, &k, v, by, &cl, Some((&held, floor)))?);
     }
@@ -496,6 +502,11 @@ pub fn note_reset(c: &Connection, by: &str) -> rusqlite::Result<usize> {
         .collect::<rusqlite::Result<_>>()?;
     if !ids.is_empty() {
         note(c, "reset:faces", json!({"clears": ids}), by)?;
+        // Choices from the file still waiting are cleared too: never applied later (#1151).
+        c.execute(
+            "UPDATE decision_line SET applied = 1 WHERE applied = 0 AND (k LIKE 'face:%' OR k LIKE 'name:%' OR k LIKE 'cover:%' OR k LIKE 'merge:%')",
+            [],
+        )?; // s6b3-reset-waiting
     }
     Ok(ids.len())
 }
@@ -514,6 +525,11 @@ pub fn note_forget(c: &Connection, user: &str, faces: &[i64], waiting: &[String]
     keys.dedup();
     let mut n = 0;
     for k in keys {
+        // A choice from the file still waiting is cancelled too: superseded, then its removal
+        // noted (else a face coming back would get it again; data review #1151).
+        if waits(c, &k)? {
+            supersede(c, &k)?; // s6b3-forget-waiting
+        }
         n += usize::from(note_if(c, &k, Value::Null, by, &cl)?);
     }
     Ok(n)
