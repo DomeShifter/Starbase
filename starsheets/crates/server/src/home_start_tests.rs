@@ -28,8 +28,7 @@ fn setup(spaces: bool, sign_in: bool) -> (Shared, [String; 3]) {
 async fn both(app: &Shared, cookie: &str) -> (u16, Value, u16, Value) {
     let files = send(app, "10.31.2.5", "GET", "/api/files", cookie, &[], vec![]).await;
     let start = send(app, "10.31.2.5", "GET", "/api/home-start", cookie, &[], vec![]).await;
-    let picked: serde_json::Map<String, Value> =
-        FIELDS.iter().filter_map(|k| files.json.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
+    let picked: serde_json::Map<String, Value> = FIELDS.iter().filter_map(|k| files.json.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
     (files.status, Value::Object(picked), start.status, start.json)
 }
 
