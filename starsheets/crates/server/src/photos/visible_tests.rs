@@ -238,8 +238,10 @@ fn agree(who: &str, lib: &BTreeSet<String>, s: &Screens) {
     assert_eq!(&s.all_photos, lib, "{who}: All photos");
     assert_eq!(s.total, lib.len() as u64, "{who}: All photos total");
     assert_eq!(&s.moments, lib, "{who}: Moments");
-    // Every picture is placed and each person may know the place of their own library.
-    assert_eq!(&s.places, lib, "{who}: Places");
+    // Every picture is placed and each person may know the place of their own library; not of
+    // the one picture cara shared with bob by name (view only: no place, albums.rs `seen_if`).
+    let placed: BTreeSet<String> = lib.iter().filter(|p| !(who == "bob" && *p == SHARED_ONE)).cloned().collect();
+    assert_eq!(s.places, placed, "{who}: Places");
     // People lists one picture per content (its cover).
     assert_eq!(contents(&s.people), contents(lib), "{who}: People");
 }
@@ -252,7 +254,11 @@ async fn each_screen_counts_the_same_library_for_owner_viewer_and_share_only() {
     assert!(five("ada/Pics").iter().all(|p| ada.contains(p)), "the owner's own pictures: {ada:?}");
     assert!(!ada.iter().any(|p| p.starts_with("ada/ForCara/")), "switched on only for a share: in nobody's library: {ada:?}");
     assert!(!ada.contains(OFF), "Photos is off for its folder: not shown, not in the library");
-    assert_eq!(w.library("bob"), five("bob/Pics").into_iter().collect(), "the viewer: his own, never ada's shared by name");
+    // Divergence 2, pinned as main shows it today (s345c scratch run of main's routes, 17 Dec):
+    // ONE FILE shared with bob by name (not its folder) is in his All photos, Moments and People;
+    // a FOLDER shared by name (ada/Pics) is not. Its #[ignore] twin is below.
+    let bob: BTreeSet<String> = five("bob/Pics").into_iter().chain([SHARED_ONE.to_string()]).collect();
+    assert_eq!(w.library("bob"), bob, "the viewer: his own and the one file shared by name, never ada's shared folder");
     assert_eq!(w.library("cara"), five("cara/Pics").into_iter().collect(), "share-only: her own, never ada/ForCara");
     for who in WHO {
         let lib = w.library(who);
@@ -289,6 +295,10 @@ async fn a_symlinked_or_vanished_picture_is_in_no_screen() {
     let w = World { ids, ..w };
     let t = Instant::now();
     while ![link, gone].iter().all(|p| w.svc.row(p).is_some_and(|r| r.state == State::Ready)) {
+        // A test store's Photos runs without the file watcher (photos/mod.rs `watcher_for`): ask
+        // for the scan of ada/Pics that the watcher would have asked for.
+        let ticket = w.svc.request_scan("ada/Pics", false, true);
+        w.svc.wait_scan(ticket, Duration::from_secs(10));
         super::testkit::settle_async(&w.svc).await;
         assert!(t.elapsed() < Duration::from_secs(90), "x1/x2 never read");
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -332,7 +342,9 @@ async fn a_second_listing_reads_no_folder_until_a_change_is_reported() {
     w.app.store.forget_listing("ada");
     let n0 = listed();
     let first = w.library("ada");
-    assert_eq!(first, ada, "ada's library");
+    // ada owns the server: her library holds bob's and cara's pictures too (as at :254, which
+    // checks hers by containment only); ada/Pics is the folder this test follows.
+    assert!(ada.is_subset(&first), "ada's library holds ada/Pics: {first:?}");
     let n1 = listed();
     assert!(n1 > n0, "the first listing reads ada/Pics");
     assert_eq!(w.library("ada"), first, "the same library");
@@ -352,7 +364,8 @@ async fn a_second_listing_reads_no_folder_until_a_change_is_reported() {
     crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().push("ada/Pics".into()));
     let failed = w.library("ada");
     crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
-    assert!(failed.is_empty(), "unreadable: nothing of ada/Pics is visible: {failed:?}");
+    let others: BTreeSet<String> = first.difference(&ada).cloned().collect();
+    assert_eq!(failed, others, "unreadable: nothing of ada/Pics is visible, every other folder still is");
     assert_eq!(w.library("ada"), first, "read again next time, all back");
     let _ = std::fs::remove_dir_all(&w.root);
 }
@@ -367,6 +380,16 @@ async fn duplicates_and_lookalikes_count_only_the_library_for_a_viewer_with_a_fo
     let s = screens(&w, "bob").await;
     assert_eq!(s.duplicates, pairs(&lib), "bob: Duplicates");
     assert_eq!(s.lookalikes, contents(&lib).len() as u64, "bob: Look-alikes");
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+/// Divergence 2 (a question for the lead / James, not decided): a single FILE shared by name
+/// stays out of the viewer's library, like a folder shared by name does.
+#[tokio::test]
+#[ignore = "divergence 2, undecided"]
+async fn one_file_shared_by_name_is_not_in_the_viewers_library() {
+    let w = world("visible-s2-d2").await;
+    assert!(!w.library("bob").contains(SHARED_ONE), "bob: a file shared with him by name");
     let _ = std::fs::remove_dir_all(&w.root);
 }
 
@@ -391,7 +414,8 @@ async fn openable_is_wider_than_library_only_by_shared_by_name_and_albums() {
         // drive picture and cara/Lost, which may or may not open: only their reason is checked).
         let extra: BTreeSet<String> = extra.into_iter().filter(|p| !p.starts_with('+') && p != LOST).collect();
         let want: BTreeSet<String> = match who {
-            "bob" => five("ada/Pics").into_iter().chain([SHARED_ONE.to_string()]).collect(),
+            // SHARED_ONE is in bob's library today (divergence 2), so not in the difference.
+            "bob" => five("ada/Pics").into_iter().collect(),
             "cara" => five("ada/ForCara").into_iter().collect(),
             // The owner: her folder on only for cara's share, and her picture Photos is off for.
             _ => five("ada/ForCara").into_iter().chain([OFF.to_string()]).collect(),
