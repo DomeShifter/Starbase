@@ -45,9 +45,12 @@ def run(base, testn):
                     assert rs, "no page rect in the hook state"
                     s.click_xy(rs[0][0] + rs[0][2] / 2, rs[0][1] + 500); time.sleep(0.8)
 
-                def click_word(w):  # a REAL pointer click in the middle of word `w`
-                    t = text(); i = t.find(w); assert i >= 0, f"{w!r} not in {t!r}"
-                    s.hook("select.range", anchor={"block": 0, "off": i + 1}, focus={"block": 0, "off": i + 1}); time.sleep(0.6)
+                sugg = lambda: s.hook("review.trackedSuggestions") or []  # noqa: E731  (the page text hides removed words)
+
+                def click_word(w):  # a REAL pointer click in the middle of the added ("new", first) or removed ("old") word
+                    g = sugg(); assert g, "no suggestion to click"
+                    i = g[0]["start"]["off"] + (1 if w == "new" else 4)
+                    s.hook("select.range", anchor={"block": 0, "off": i}, focus={"block": 0, "off": i}); time.sleep(0.6)
                     c = s.snapshot("caret"); assert c, "no caret in the hook state"
                     s.click_xy(c["x"] + 2, c["y"] + c["h"] / 2); time.sleep(1.0)
 
@@ -56,7 +59,7 @@ def run(base, testn):
                 focus_page()
                 s.hook("select.text", text="old"); time.sleep(0.4)
                 subprocess.run(["xdotool", "type", "--delay", "60", "new"]); time.sleep(1.2)
-                res["typed-over-in-suggesting-mode"] = "new" in text() and "old" in text()
+                g = sugg(); res["typed-over-in-suggesting-mode"] = len(g) == 1 and (g[0]["kind"], g[0]["old"], g[0]["new"]) == ("replace", "old", "new")
                 res["no-card-while-typing"] = card() is None
                 print(f"  [{tag}] text={text()!r} card={card()}", flush=True)
                 s.key("Left", settle=0.6); s.key("Left", settle=0.6)
@@ -76,10 +79,10 @@ def run(base, testn):
                 assert w > 0, "the card reports no tick"
                 s.click_xy(x + w / 2, y + h / 2); time.sleep(1.2)
                 print(f"  [{tag}] after tick: text={text()!r} card={card()}", flush=True)
-                res["tick-keeps-new-drops-old"] = "old" not in text() and "new" in text()
+                res["tick-keeps-new-drops-old"] = "new" in text() and "old" not in text() and not sugg()
                 res["card-closed-after-tick"] = card() is None
                 s.key("ctrl+z", settle=1.2)
-                res["undo-brings-it-back"] = "old" in text() and "new" in text()
+                res["undo-brings-it-back"] = len(sugg()) == 1
                 # Wait for the save so the commenter sees the suggestion.
                 s.wait_for(lambda: s.snapshot("shell.saved") == "saved", secs=30)
                 # Smoke: click into the page, type, wheel-scroll.
@@ -98,7 +101,7 @@ def run(base, testn):
                 # The commenter: same file, same click, a read-only card.
                 s.sign_in(bob, bpw)
                 s.open("docs", path=url); time.sleep(4)
-                res["commenter-sees-the-suggestion"] = "old" in text() and "new" in text()
+                res["commenter-sees-the-suggestion"] = len(sugg()) == 1
                 click_word("old")
                 c = card()
                 res["commenter-card-read-only"] = bool(c) and c.get("line") == LINE and c.get("buttons") is False
