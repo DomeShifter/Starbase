@@ -118,7 +118,7 @@ async fn world(what: &str) -> World {
     std::fs::write(s.full(OFF), jpeg(&halves(90, 30))).unwrap();
     std::fs::create_dir_all(s.full(LOST).parent().unwrap()).unwrap();
     std::fs::write(s.full(LOST), jpeg(&halves(92, 30))).unwrap();
-    let ids = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let _ = s.synced_folders().unwrap();
     let app: Shared = Arc::new(crate::App::for_test(s).build());
     for who in WHO {
@@ -302,6 +302,10 @@ async fn a_symlinked_or_vanished_picture_is_in_no_screen() {
     std::os::unix::fs::symlink("u1.jpg", w.app.store.full(link)).unwrap();
     std::fs::remove_file(w.app.store.full(gone)).unwrap();
     assert!(w.svc.row(link).is_some() && w.svc.row(gone).is_some(), "the index still has both");
+    // The file watcher's report of both (its reader is held, so the test makes the report the
+    // Photos service makes): the kept listing of ada/Pics is read again.
+    w.app.store.forget_listing(link);
+    w.app.store.forget_listing(gone);
     let acc = w.access("ada");
     assert!(acc.file_paths.values().any(|p| p == link) && acc.file_paths.values().any(|p| p == gone), "the file list still has both");
     let lib = w.library("ada");
@@ -310,6 +314,46 @@ async fn a_symlinked_or_vanished_picture_is_in_no_screen() {
     assert!(Visible::openable(&w.app, &acc, &w.ids[link]).is_none() && Visible::openable(&w.app, &acc, &w.ids[gone]).is_none(), "neither opens");
     let s = screens(&w, "ada").await;
     agree("ada", &lib, &s);
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+/// Card 345 S2 speed (photo folders sit on a network share): each folder's listing is kept, so a
+/// second request reads no folder; a watcher report re-reads that folder only, a write to the file
+/// ids re-reads all, and a folder that can't be read shows none of its pictures and is not kept.
+#[tokio::test]
+async fn a_second_listing_reads_no_folder_until_a_change_is_reported() {
+    let w = world("visible-s2-kept").await;
+    // No reader or scan changes anything from here on (no id write while counting).
+    super::testkit::settle_async(&w.svc).await;
+    hold_index_lag(&w.app.store.root);
+    let listed = || crate::store::tests::LISTED.with(|n| n.get());
+    let ada: BTreeSet<String> = five("ada/Pics").into_iter().collect();
+    // The first listing after a change reads (positive control), then the cache serves.
+    w.app.store.forget_listing("ada");
+    let n0 = listed();
+    let first = w.library("ada");
+    assert_eq!(first, ada, "ada's library");
+    let n1 = listed();
+    assert!(n1 > n0, "the first listing reads ada/Pics");
+    assert_eq!(w.library("ada"), first, "the same library");
+    assert_eq!(listed(), n1, "a second listing reads no folder");
+    // A watcher report of one picture: its folder only is read again.
+    w.app.store.forget_listing("ada/Pics/u2.jpg");
+    assert_eq!(w.library("ada"), first);
+    assert_eq!(listed(), n1 + 1, "only ada/Pics is read again");
+    // A write to the file ids (a new picture): every kept listing is dropped.
+    std::fs::write(w.app.store.full("ada/Pics/new.txt"), "x").unwrap();
+    let _ = w.app.store.synced_index().unwrap();
+    let n2 = listed();
+    assert_eq!(w.library("ada"), first);
+    assert!(listed() > n2, "after an id write the folders are read again");
+    // A folder that can't be read: none of its pictures, and the failure is not kept.
+    w.app.store.forget_listing("ada/Pics");
+    crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().push("ada/Pics".into()));
+    let failed = w.library("ada");
+    crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
+    assert!(failed.is_empty(), "unreadable: nothing of ada/Pics is visible: {failed:?}");
+    assert_eq!(w.library("ada"), first, "read again next time, all back");
     let _ = std::fs::remove_dir_all(&w.root);
 }
 

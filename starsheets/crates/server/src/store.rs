@@ -151,6 +151,19 @@ fn writable_missing((since, writable): (Map<String, Value>, bool)) -> io::Result
 /// ([`Store::ids_gen`]); a `Store` is made more than once for one folder, so it lives here.
 static IDS_GEN: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = std::sync::LazyLock::new(Default::default);
 
+/// Card 345 S2: per store folder, the folder listings the one Photos rule keeps
+/// ([`Store::listing`]), so a request over a network share reads no folder it read before.
+static LISTINGS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, Listings>>> = std::sync::LazyLock::new(Default::default);
+
+#[derive(Default)]
+struct Listings {
+    /// The [`Store::ids_gen`] these listings belong to: any write to the file ids drops them all.
+    generation: u64,
+    /// Bumped by every watcher report: a listing read across one is not kept.
+    epoch: u64,
+    folders: HashMap<String, std::sync::Arc<BTreeSet<String>>>,
+}
+
 /// How long ids under a folder that suddenly lists empty are held ([`Store::held_missing`]).
 const MISSING_HOLD_SECS: f64 = 7.0 * 24.0 * 3600.0;
 /// missing.json's value for an id whose missing-since was lost with a damaged record (card 177
@@ -2879,22 +2892,67 @@ impl Store {
     /// [`Self::safe_file`] for many snapshot paths at once (card 345 S2, the per-FILE check of the
     /// one Photos rule): the file must still be a plain file in its folder now, never a link and
     /// never gone since the snapshot. Each folder is read ONCE (`read_dir`, whose entries carry
-    /// their own type), kept in `dirs`, so 19k pictures cost one listing per folder, never one
-    /// `lstat` each (card 187). A folder that can't be read (any error, a NAS hiccup) shows none
-    /// of its files: unknown is never visible.
-    pub fn safe_files_in(&self, relpath: &str, dirs: &mut std::collections::HashMap<String, Option<BTreeSet<String>>>) -> bool {
+    /// their own type), so 19k pictures cost one listing per folder, never one `lstat` each
+    /// (card 187), and the listing is KEPT across requests ([`Self::listing`]): a second request
+    /// reads no folder. `dirs` is this call's memo (no lock per picture). A folder that can't be
+    /// read (any error, a NAS hiccup) shows none of its files: unknown is never visible.
+    pub fn safe_files_in(&self, relpath: &str, dirs: &mut HashMap<String, Option<std::sync::Arc<BTreeSet<String>>>>) -> bool {
         if relpath.split('/').any(|p| p.is_empty() || p.starts_with('.')) || (!self.spaces && crate::mounts::private_path(relpath)) {
             return false;
         }
         let parent = parent_of(relpath);
         let name = relpath.rsplit('/').next().unwrap_or(relpath);
-        let files = dirs.entry(parent).or_insert_with_key(|parent| self.plain_files(parent));
+        let files = dirs.entry(parent).or_insert_with_key(|parent| self.listing(parent));
         files.as_ref().is_some_and(|f| f.contains(name))
+    }
+
+    /// A folder's plain files, kept per snapshot generation ([`Self::ids_gen`]: any write to the
+    /// file ids drops every kept listing of this store) until the file watcher reports a change in
+    /// or above the folder ([`Self::forget_listing`]). A listing read while such a report came in
+    /// is used once and not kept; a failed one is never kept (the next request tries again).
+    pub fn listing(&self, folder: &str) -> Option<std::sync::Arc<BTreeSet<String>>> {
+        let generation = self.ids_gen();
+        let epoch = {
+            let mut all = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = all.entry(self.root.clone()).or_default();
+            if kept.generation != generation {
+                *kept = Listings { generation, ..Listings::default() };
+            }
+            if let Some(hit) = kept.folders.get(folder) {
+                return Some(hit.clone());
+            }
+            kept.epoch
+        };
+        let fresh = std::sync::Arc::new(self.plain_files(folder)?);
+        let mut all = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = all.entry(self.root.clone()).or_default();
+        if kept.generation == generation && kept.epoch == epoch {
+            kept.folders.insert(folder.to_string(), fresh.clone());
+        }
+        Some(fresh)
+    }
+
+    /// The file watcher saw `relpath` change (a file or a folder): the kept listings of its
+    /// folder, of itself and of every folder below it are read again next time.
+    pub fn forget_listing(&self, relpath: &str) {
+        let mut all = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(kept) = all.get_mut(&self.root) {
+            let parent = parent_of(relpath);
+            kept.folders.retain(|f, _| *f != parent && !(f == relpath || f.starts_with(&format!("{relpath}/")) || relpath.is_empty()));
+            kept.epoch += 1;
+        }
     }
 
     /// The plain files directly in `folder` (reached without a link), from one listing; None
     /// when it can't be listed (or the listing breaks off part way).
     fn plain_files(&self, folder: &str) -> Option<BTreeSet<String>> {
+        #[cfg(test)]
+        {
+            tests::LISTED.with(|n| n.set(n.get() + 1));
+            if tests::READ_DIR_FAILS.with(|f| f.borrow().iter().any(|d| d == folder)) {
+                return None;
+            }
+        }
         if !self.no_links(folder) {
             return None;
         }
@@ -5679,6 +5737,8 @@ pub(crate) mod tests {
     }
 
     thread_local! {
+        /// How many folder listings [`Store::listing`] read in this test thread (card 345 S2).
+        pub(crate) static LISTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// Folders whose `read_dir` fails in this test thread (walk_dir's test seam).
         pub(crate) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         /// Store paths whose `symlink_metadata` fails in this test thread ([`Store::lstat`]'s seam).

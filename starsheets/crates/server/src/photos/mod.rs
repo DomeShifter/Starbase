@@ -1927,6 +1927,8 @@ impl Photos {
                 continue; // .starsheets (our own cache too), bins, hidden files
             }
             let rel = rel.join("/");
+            // Card 345 S2: the one Photos rule's kept listing of this folder is read again.
+            self.store.forget_listing(&rel);
             let is_file = std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file());
             scopes.push((crate::store::parent_of(&rel), false));
             if !is_file {
