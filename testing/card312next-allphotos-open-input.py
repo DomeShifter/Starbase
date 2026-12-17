@@ -16,8 +16,8 @@ Then (cold loads only): a REAL click on the scrubber at the year five years back
 Then the Look-alikes tab -> look_first_ms = first preview drawn after the tab was opened, look_reply_ms = api/photos/lookalikes reply end.
 Server side (lock wait, total_ms per request) comes from `docker logs` of the test server: card312next-serverlog.py, run by the lead tool.
 
-Run (kit, test server 38 seeded by SEED_PHOTOS=100k):  SLOT=s312n SB_CARD=312 SBK_BROWSER=firefox starbase-browser-kit run c312next testing/card312next-allphotos-open-input.py
-  env: RUNS=5 (cold and warm each), SELFTEST=1 (one warm load without and one with a 2 s delay on the month list: the meter must show it)
+Run (kit, test server 38 seeded by SEED_PHOTOS=100k):  TESTN=38 SBK_SKIP_UP=1 SLOT=s312n SB_CARD=312 starbase-browser-kit run c312next testing/card312next-allphotos-open-input.py --browser firefox
+  args: --runs 5 (cold and warm each) --browser firefox|chromium (default both) --selftest (one warm load without and one with a 2 s delay on the month list: the meter must show it)
   python3 testing/card312next-allphotos-open-input.py --maths     (no browser: median/IQR/derive maths)
 0 loads measured = FAIL (exit 1); a missing mark = INVALID (exit 3), never a pass."""
 import json
@@ -134,7 +134,7 @@ def one_load(s, base, folder_check, delay_ms=0):
     pg.wait_for_function("window.starsheets", timeout=120000)
     ready = pg.evaluate("performance.now()")
     t_hook = pg.evaluate("(() => { const t = performance.now(); starsheets.run('home:photos',{on:true}); return t; })()")
-    pg.wait_for_timeout(7000)  # a fixed wait, not a poll
+    pg.wait_for_timeout(12000)  # a fixed wait, not a poll
     if delay_ms:
         pg.unroute("**/api/photos?all=1&months=1*")
     W = pg.evaluate("window.__sb312")
@@ -179,8 +179,15 @@ def jump_and_looks(s, browser, wrong):
     f, k, n = tile_marks(W["drawn"], W["thumbs"], 12, after=W["down"][-1])
     out.update(jump_year=top - 5, jump_first_ms=round(f) if f is not None else None, jump_12_ms=round(k) if k is not None else None, jump_uploads=n)
     # Look-alikes
-    t = pg.evaluate("(() => { const t = performance.now(); starsheets.run('home:photos:tab',{tab:'lookalikes'}); return t; })()")
-    pg.wait_for_timeout(6000)
+    s.hook("home:photos:tab", tab="lookalikes")  # opens Duplicates; the Look-alikes sub-tab is clicked below (real click, mousedown = zero)
+    pg.wait_for_timeout(3000)
+    tab = next((k for k in (s.snapshot("targets") or {}) if k.startswith("tab:Look-alikes")), None)
+    if not tab:
+        raise RuntimeError("INVALID: no tab:Look-alikes target after opening Duplicates")
+    nd = len(pg.evaluate("window.__sb312.down"))
+    s.click_text(tab)
+    pg.wait_for_timeout(8000)
+    t = pg.evaluate("window.__sb312.down")[nd]
     W = pg.evaluate("window.__sb312")
     lk = [a for a in W["api"] if "lookalikes" in a["u"] and a["s"] >= t - 5]
     f, k, n = tile_marks(W["drawn"], W["thumbs"], 12, after=t)
@@ -258,12 +265,17 @@ def run(browser, runs, selftest):
     return rows
 
 
+def arg(name, default=None):
+    """kit jobs get no env: options come as arguments (--runs N --browser firefox|chromium --selftest)"""
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
+
+
 def main():
     if "--maths" in sys.argv:
         maths()
-    runs = int(os.environ.get("SBK_RUNS") or os.environ.get("RUNS", "5"))
-    selftest = (os.environ.get("SBK_SELFTEST") or os.environ.get("SELFTEST")) == "1"
-    browsers = [os.environ["SBK_BROWSER"]] if os.environ.get("SBK_BROWSER") else ["firefox", "chromium"]
+    runs = int(arg("--runs", "5"))
+    selftest = "--selftest" in sys.argv
+    browsers = [arg("--browser")] if arg("--browser") else ["firefox", "chromium"]
     allrows = []
     for b in browsers:
         allrows += run(b, runs, selftest)
