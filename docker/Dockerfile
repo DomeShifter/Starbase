@@ -15,6 +15,8 @@ RUN useradd -u 1000 -M -s /usr/sbin/nologin starbase && mkdir -p /data /backups 
 COPY --chmod=755 server-bin/${TARGETARCH}/starsheets-server /usr/local/bin/starsheets-server
 COPY site/ /site/
 ENV STORE=/data SITE=/site PORT=8080 LOCATION="the server"
+# glibc arenas: holds memory flat (measured 742 MB vs 1.34 GB at 100k pictures); a MALLOC_ARENA_MAX the user sets still wins.
+ENV MALLOC_ARENA_MAX=2
 EXPOSE 8080
 VOLUME /data
 USER starbase
