@@ -156,15 +156,18 @@ async fn world(what: &str) -> World {
     assert!(svc.covers(LOST) && !svc.shows()(LOST), "cara/Lost: on, outside every library");
     // Every picture read (ada/ForCara too, for cara), and its thumbnail known.
     // cara/Lost too: the owner's Look-alikes counts it (pinned in the conformance test).
-    let all: Vec<String> = FOLDERS.iter().flat_map(|f| five(f)).chain([LOST.to_string()]).collect();
+    // (Read only: it is in no library, so it has no face thumbnail to wait for.)
+    let all: Vec<String> = FOLDERS.iter().flat_map(|f| five(f)).collect();
     let t = Instant::now();
     loop {
         super::testkit::settle_async(&svc).await;
         let thumbs: HashSet<String> = svc.with_db(faces::thumb_paths).unwrap_or_default().into_iter().map(|(_, p)| p).collect();
-        if all.iter().all(|p| svc.row(p).is_some_and(|r| r.state == State::Ready) && thumbs.contains(p)) {
+        let ready = |p: &str| svc.row(p).is_some_and(|r| r.state == State::Ready);
+        if all.iter().all(|p| ready(p) && thumbs.contains(p)) && ready(LOST) {
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(90), "never read: {:?}", all.iter().filter(|p| svc.row(p).is_none()).collect::<Vec<_>>());
+        let late: Vec<&String> = all.iter().filter(|p| !ready(p) || !thumbs.contains(*p)).collect();
+        assert!(t.elapsed() < Duration::from_secs(90), "never read: {late:?}, cara/Lost ready: {}", ready(LOST));
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     // One face per content, nothing alike, never grouped: each is its own People entry.
