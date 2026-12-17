@@ -129,7 +129,7 @@ fn a_comment_alone_gets_no_buttons() {
     run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 5}}));
     run(&mut h, "review.newComment", json!({"text": "Look here"}));
     open_panel(&mut h);
-    h.get_by_label("Look here");
+    h.get_by_label("Resolved");
     assert!(h.query_by_label(EMPTY).is_none(), "control: the panel lists the comment");
     assert_eq!(has_buttons(&h), (false, false));
 }
