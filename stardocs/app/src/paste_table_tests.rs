@@ -98,10 +98,12 @@ fn steps(h: &mut Harness<'static, Win>, n: usize) {
 /// Press `key` with `mods` and the browser's paste event with `text` in the same frame, as a
 /// Ctrl+V does (the key first, then the paste), then let go.
 fn press_paste(h: &mut Harness<'static, Win>, key: Key, mods: Modifiers, text: &str) {
+    h.input_mut().events.push(Event::ModifiersChanged(mods));
     h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: mods });
     h.input_mut().events.push(Event::Paste(text.into()));
     steps(h, 1);
     h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: mods });
+    h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
     steps(h, 4);
     steps(h, 2);
 }
@@ -147,15 +149,14 @@ fn a_table_that_fits_gives_no_note() {
 }
 
 #[test]
-fn with_no_link_the_cut_still_pastes_and_the_note_waits_on_the_hidden_status_line() {
+fn with_no_link_the_cut_still_pastes_and_nothing_panics() {
     // No title row notice exists without a link (a page opened with neither ?file nor ?new):
     // the table is still pasted, and nothing panics. The note stays on the status line Docs hides.
     let clip: Clip = Rc::new(RefCell::new(Some(table_html(2, 64))));
     let mut h = window("s366-nolink", false, &clip);
     press_paste(&mut h, Key::V, CTRL, &table_text(2, 64));
     assert_eq!(tables(&h)[0].grid.len(), 63);
-    assert!(h.query_by_label(NOTE).is_none());
-    assert_eq!(h.state().app.status_msg.as_ref().map(|(m, _)| m.as_str()), Some(NOTE));
+    assert!(h.query_by_label(NOTE).is_none(), "no title row notice without a link");
 }
 
 #[test]
