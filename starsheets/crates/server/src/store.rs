@@ -3375,11 +3375,24 @@ impl Store {
             // Under the lock no hold is half done; every hold that overlaps the walk ends before
             // the apply below can take the lock, and each bumps inside it, so the count moves.
             // Waits only for the current holder, never for a walk.
-            let before = {
+            // Card 312 S5: the saved id maps are taken in the same hold (shared copies, no tree
+            // work), so the usual case (the walk matches them) is worked out WITHOUT the lock.
+            let (before, saved_files, saved_folders) = {
                 let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-                self.ids_gen()
+                (self.ids_gen(), self.raw_index(), self.spaces.then(|| self.raw_folders()))
             };
-            let (files, folders, complete) = self.walk_checked();
+            let (mut files, mut folders, complete) = self.walk_checked();
+            let ready = self.list_unchanged(&saved_files, saved_folders.as_deref(), &files, &folders);
+            let quick = ready.then(|| {
+                // What `list_apply` answers when it changes nothing (and nothing is held).
+                if !self.spaces {
+                    files.retain(|path| !crate::mounts::private_path(path));
+                    folders.retain(|path| !crate::mounts::private_path(path));
+                }
+                let ids = saved_files.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
+                let folder_ids = saved_folders.as_deref().cloned();
+                ListSnap { files: std::mem::take(&mut files), folders: std::mem::take(&mut folders), ids, folder_ids }
+            });
             let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
             if self.ids_gen() != before {
                 if snap::timing() {
@@ -3387,7 +3400,14 @@ impl Store {
                 }
                 continue;
             }
-            return self.list_apply(&mut self.load_index(), files, folders, complete);
+            // No write to the ids since the maps were read (the count, read under the lock both
+            // times) and nothing held or unreadable in missing.json: the apply would save and
+            // drop nothing, so its answer is the one worked out above.
+            return match quick {
+                Some(s) if self.nothing_held() => Ok(s),
+                Some(ListSnap { files, folders, .. }) => self.list_apply(&mut self.load_index(), files, folders, complete),
+                None => self.list_apply(&mut self.load_index(), files, folders, complete),
+            };
         }
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
         self.list_snapshot(&mut self.load_index())
@@ -3402,6 +3422,28 @@ impl Store {
 
     fn ids_written(&self) {
         *IDS_GEN.lock().unwrap_or_else(|e| e.into_inner()).entry(self.root.clone()).or_default() += 1;
+    }
+
+    /// Card 312 S5 (no lock needed): whether a walk's `files` and `folders` match the saved id
+    /// maps so `reconcile` would add no id and drop none: every walked path has an id, and every
+    /// saved id's path was walked or sits in an extra folder (never walked, always kept). With
+    /// that, `reconcile` never asks the disk (its `still` check is not reached). Folder ids
+    /// count only with `spaces`, as in [`Self::list_apply`]. No = the full apply, as before.
+    fn list_unchanged(&self, saved_files: &Index, saved_folders: Option<&Index>, files: &[String], folders: &[String]) -> bool {
+        let same = |ids: &Index, walked: &[String]| {
+            let present: std::collections::HashSet<&str> = walked.iter().map(String::as_str).collect();
+            let known: std::collections::HashSet<&str> = ids.values().map(String::as_str).collect();
+            ids.values().all(|p| present.contains(p.as_str()) || crate::mounts::private_path(p)) && present.iter().all(|p| known.contains(p))
+        };
+        same(saved_files, files) && saved_folders.is_none_or(|f| same(f, folders))
+    }
+
+    /// Card 312 S5 (under the store lock): missing.json reads and holds nothing, so
+    /// [`Self::held_missing`] would hold, re-attach and save nothing and no id is held. An
+    /// unreadable record is NOT nothing (fail closed: the full apply refuses as before).
+    fn nothing_held(&self) -> bool {
+        let (m, writable) = self.load_missing();
+        writable && m.is_empty()
     }
 
     /// Step 1 of the list after its walk: bring the ids in line (under the store lock).
