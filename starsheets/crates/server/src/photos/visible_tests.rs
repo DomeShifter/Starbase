@@ -274,7 +274,10 @@ async fn each_screen_counts_the_same_library_for_owner_viewer_and_share_only() {
             let shared: BTreeSet<String> = five("ada/Pics").into_iter().collect();
             let wider: BTreeSet<String> = lib.union(&shared).cloned().collect();
             assert_eq!(s.duplicates, pairs(&wider), "bob: Duplicates today = library + shared by name");
-            assert_eq!(s.lookalikes, contents(&wider).len() as u64, "bob: Look-alikes today = library + shared by name");
+            // Look-alikes goes by FOLDER (routes.rs `library`: the parent's role), so the one file
+            // cara shared with bob by name (in his library, divergence 2) is not in it today.
+            let by_folder: BTreeSet<String> = wider.iter().filter(|p| *p != SHARED_ONE).cloned().collect();
+            assert_eq!(s.lookalikes, contents(&by_folder).len() as u64, "bob: Look-alikes today = his folder + ada's shared folder");
         } else {
             assert_eq!(s.duplicates, pairs(&lib), "{who}: Duplicates");
             // Divergence 4, pinned as today (Look-alikes is unchanged in slice 2): its pictures
