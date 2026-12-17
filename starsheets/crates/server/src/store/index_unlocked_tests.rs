@@ -195,3 +195,47 @@ fn a_fold_between_the_write_and_the_rename_is_not_overwritten() {
     assert!(!walk_temp(&store).exists(), "no temp left behind");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// (5) Two writers, one temp name: a second walk starts while the first holds its flushed temp.
+/// It waits for the first to finish (one walk's temp at a time), so the temp the first renames is
+/// the one it flushed; then it runs and adds what it found.
+#[test]
+fn a_second_walk_never_writes_over_the_first_walks_temp() {
+    in_time(two_walks);
+}
+
+fn two_walks() {
+    let (dir, store) = new_store("1b-e");
+    fs::write(dir.join("a.xlsx"), b"a").unwrap();
+    store.synced_index().unwrap();
+    fs::write(dir.join("new.xlsx"), b"n").unwrap();
+    let lock = leaked_lock();
+    let same = Arc::new(std::sync::Mutex::new(None::<bool>));
+    let second = Arc::new(std::sync::Mutex::new(None::<std::thread::JoinHandle<io::Result<bool>>>));
+    {
+        let (store, dir, same, second) = (store.clone(), dir.clone(), same.clone(), second.clone());
+        MID_MERGE.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                let mut s = same.lock().unwrap();
+                if s.is_some() {
+                    return;
+                }
+                let before = fs::read(walk_temp(&store)).unwrap();
+                fs::write(dir.join("new2.xlsx"), b"m").unwrap();
+                let other = store.clone();
+                *second.lock().unwrap() = Some(std::thread::spawn(move || other.rewalk_unlocked(lock)));
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                *s = Some(fs::read(walk_temp(&store)).ok() == Some(before));
+            }))
+        });
+    }
+    let first = store.rewalk_unlocked(lock);
+    clear_hooks();
+    let second = second.lock().unwrap().take().expect("the second walk started").join().unwrap();
+    assert_eq!(*same.lock().unwrap(), Some(true), "the first walk's temp was left alone while it waited for the lock");
+    assert!(first.unwrap() && second.unwrap(), "each walk applied what it found");
+    let ix = read_back(&store);
+    assert!(["a.xlsx", "new.xlsx", "new2.xlsx"].iter().all(|p| id_of(&ix, p).is_some()), "every file has an id");
+    assert!(!walk_temp(&store).exists(), "no temp left behind");
+    let _ = fs::remove_dir_all(&dir);
+}
