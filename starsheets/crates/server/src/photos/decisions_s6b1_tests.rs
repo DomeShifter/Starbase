@@ -11,7 +11,7 @@ use super::*;
 use crate::photos::decisions::{Line, Read, heads, new_id, parse};
 use crate::photos::decisions_ix;
 use crate::photos::decisions_move::{FILE, Moved};
-use crate::photos::decisions_sync::{SyncState, Synced};
+use crate::photos::decisions_sync::{SyncState, Synced, settle_left};
 
 type Ph = std::sync::Arc<super::Photos>;
 
@@ -271,4 +271,20 @@ async fn decisions_s6b1_nothing_happens_when_file_and_index_agree() {
     assert_eq!(index_lines(&ph), lines, "no line written");
     let after: i64 = ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM person_names", [], |r| r.get(0))).unwrap();
     assert_eq!(after, names);
+}
+
+/// The log's "still have no line" count leaves out merge records made before card 332 (they never
+/// get a line, so they are never "tried again"); a chosen picture whose face is away counts.
+#[tokio::test]
+async fn decisions_s6b1_still_count_leaves_out_old_merges() {
+    let l = moved("s6b1-still").await;
+    let ph = l.ph.clone();
+    let left = |ph: &Ph| ph.with_db(|ix| settle_left(ix.conn())).unwrap();
+    assert_eq!(left(&ph), (0, 0), "control: nothing left");
+    sql(&ph, &format!("INSERT INTO merges(at, user, person, kept) VALUES(7, 'ada', {}, '{{}}');", l.xan));
+    assert_eq!(left(&ph), (0, 0), "a merge from before card 332 is not counted");
+    let f = l.face;
+    // Ada's chosen picture of Xan is this face: away now, so it waits.
+    sql(&ph, &format!("DELETE FROM faces WHERE id = {f};"));
+    assert_eq!(left(&ph), (0, 1), "control: a chosen picture whose face is away is counted");
 }

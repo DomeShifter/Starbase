@@ -159,9 +159,11 @@ fn mark_sent(c: &Connection, lines: &[Line]) -> rusqlite::Result<()> {
 }
 
 /// The leftover settle: [`settle_all`] in one transaction (choices the tables hold whose line is
-/// missing or says something else get one; a choice still waiting is never noted over). The number
-/// of lines written; logs them, and how many choices still have no line (tried at the next start).
-fn settle_left(c: &Connection) -> rusqlite::Result<usize> {
+/// missing or says something else get one; a choice still waiting is never noted over). (lines
+/// written, choices still without a line); logs both. The second count leaves out merge records
+/// (made before card 332, or cleared by "Delete all face data"): they never get a line, so they are
+/// not "tried again" (their result is in the face and name lines; Undo reads the index record).
+pub(super) fn settle_left(c: &Connection) -> rusqlite::Result<(usize, usize)> {
     let top = "SELECT COALESCE(MAX(rowid), 0) FROM decision_line";
     let before: i64 = c.query_row(top, [], |r| r.get(0))?;
     let tx = c.unchecked_transaction()?;
@@ -172,10 +174,11 @@ fn settle_left(c: &Connection) -> rusqlite::Result<usize> {
     if n > 0 {
         eprintln!("Photos: {n} choices in the index got their line now (made by an older build, or left without one before)");
     }
-    if !skipped.is_empty() {
-        eprintln!("Photos: {} choices still have no line, tried again at the next start (first: {})", skipped.len(), skipped[0]);
+    let still: Vec<&String> = skipped.iter().filter(|s| !s.starts_with("merge #")).collect();
+    if let Some(first) = still.first() {
+        eprintln!("Photos: {} choices still have no line, tried again at the next start (first: {first})", still.len());
     }
-    Ok(n)
+    Ok((n, still.len()))
 }
 
 impl super::Photos {
@@ -334,7 +337,7 @@ impl super::Photos {
         // without one before (its face away). Failed: the whole file is read again next round.
         let settled = if all {
             match self.with_db(|ix| settle_left(ix.conn())) {
-                Ok(n) => n,
+                Ok((n, _)) => n,
                 Err(e) => {
                     st.file = None;
                     return Synced::Outage(format!("can't give the index's choices their lines: {e}"));
