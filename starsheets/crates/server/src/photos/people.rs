@@ -412,6 +412,8 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize, qwant: usize)
     v["groups_total"] = json!(groups_total);
     v["questions"] = Value::Array(questions);
     v["questions_total"] = json!(questions_total);
+    // Card 332 S6c: choices from the decisions file still being put back (one notice line).
+    v["restoring"] = json!(s.with_db(super::decisions_ix::restoring));
     Ok(v)
 }
 
