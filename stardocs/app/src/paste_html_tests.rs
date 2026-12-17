@@ -160,6 +160,7 @@ fn s1a_slot_is_emptied_at_the_frame_end() {
     clip::offer_paste_html(SHEETS_PLAIN, SHEETS_HTML);
     crate::pasting::offer_html_slot(&ctx, Some(SHEETS_PLAIN));
     assert_eq!(engine_html(&h).as_deref(), Some(SHEETS_HTML));
+    assert_eq!(engine_html(&h), None, "taken once");
     // A copy nobody took does not wait for the next paste.
     clip::offer_paste_html(SHEETS_PLAIN, SHEETS_HTML);
     crate::pasting::offer_html_slot(&ctx, Some(SHEETS_PLAIN));
