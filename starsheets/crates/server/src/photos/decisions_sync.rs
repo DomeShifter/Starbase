@@ -87,6 +87,8 @@ pub enum Step {
     Appended,
     /// One batch of the file's lines taken in, the rest not yet.
     TakenIn,
+    /// The leftover settle's lines written in its transaction, not yet committed.
+    Settled,
 }
 
 #[cfg(test)]
@@ -168,6 +170,8 @@ pub(super) fn settle_left(c: &Connection) -> rusqlite::Result<(usize, usize)> {
     let before: i64 = c.query_row(top, [], |r| r.get(0))?;
     let tx = c.unchecked_transaction()?;
     let skipped = settle_all(&tx)?;
+    // A failure here drops the transaction: none of its lines are kept.
+    at(Step::Settled).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
     tx.commit()?;
     let n: i64 = c.query_row("SELECT COUNT(*) FROM decision_line WHERE rowid > ?1", [before], |r| r.get(0))?;
     let n = usize::try_from(n).unwrap_or(0);

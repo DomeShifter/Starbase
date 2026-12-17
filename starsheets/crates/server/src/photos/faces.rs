@@ -543,6 +543,8 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
                 c.execute("DELETE FROM faces WHERE id = ?1", [l.0])?;
             }
         }
+        // Choices from the decisions file waiting for these faces are theirs now (card 332).
+        super::decisions_apply::arrived(c, thumb)?; // s6b3-keep
         c.execute("INSERT OR REPLACE INTO faces_done(thumb, model, detect) VALUES(?1, ?2, ?3)", params![thumb, model, DETECT_VERSION])?;
         Ok(())
     })();
@@ -592,6 +594,9 @@ pub fn add_new(ix: &Index, thumb: &str, model: &str, found: &[Found]) -> rusqlit
             )?;
             have.push(bx);
             n += 1;
+        }
+        if n > 0 {
+            super::decisions_apply::arrived(c, thumb)?; // s6b3-add
         }
         c.execute(
             "INSERT INTO faces_done(thumb, model, detect) VALUES(?1, ?2, ?3) ON CONFLICT(thumb, model) DO UPDATE SET detect = excluded.detect",

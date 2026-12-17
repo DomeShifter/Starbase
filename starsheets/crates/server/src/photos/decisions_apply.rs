@@ -63,6 +63,40 @@ pub fn apply_batch(c: &Connection, after: &str, n: usize) -> rusqlite::Result<Op
     Ok(Some(last))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `true` = [`arrived`] fails after applying (tests: the caller's savepoint must undo it all).
+    pub static ARRIVE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Card 332 S6b-3: faces of thumbnail `thumb` just came into the index (`faces::keep`,
+/// `faces::add_new`, inside their savepoint): the choices taken in from the file that wait under
+/// that thumbnail (`decision_wait`) and still wait to be applied go into the tables now, with
+/// the same code and the same newest-wins value a sync round uses (so this is never more than
+/// the next round would do, only sooner). A choice whose face still isn't found keeps waiting;
+/// a key with nothing left to apply is left alone. The number applied.
+pub fn arrived(c: &Connection, thumb: &str) -> rusqlite::Result<usize> {
+    let keys: Vec<String> = c
+        .prepare_cached(
+            "SELECT w.k FROM decision_wait w WHERE w.thumb = ?1
+             AND EXISTS(SELECT 1 FROM decision_line d WHERE d.k = w.k AND d.applied = 0) ORDER BY w.k",
+        )?
+        .query_map([thumb], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut n = 0;
+    for k in keys {
+        if apply_key(c, &k)? {
+            c.execute("UPDATE decision_line SET applied = 1 WHERE k = ?1 AND applied = 0", [&k])?; // s6b3-applied
+            n += 1;
+        }
+    }
+    #[cfg(test)]
+    if ARRIVE_FAILS.with(std::cell::Cell::get) {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(n)
+}
+
 /// A face line's value (`face:<fk>`); `deny_unknown_fields`: nothing else, no text.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

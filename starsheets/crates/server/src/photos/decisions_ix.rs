@@ -100,13 +100,19 @@ pub fn insert(c: &Connection, l: &Line, in_file: bool) -> rusqlite::Result<bool>
 /// that nothing replaces yet. Run inside the writer's own savepoint, so the change and its line
 /// are kept together or not at all.
 pub fn note(c: &Connection, k: &str, v: serde_json::Value, by: &str) -> rusqlite::Result<Line> {
+    note_after(c, k, v, by, 0)
+}
+
+/// [`note`], its time also at least `floor` (a face's line: after every line of every `fk` that
+/// means the face, so it holds the face, as [`face_value`] reads it).
+fn note_after(c: &Connection, k: &str, v: serde_json::Value, by: &str, floor: u64) -> rusqlite::Result<Line> {
     let all = lines(c, k)?;
     let replaced: std::collections::HashSet<&str> = all.iter().flat_map(|l| l.prev.iter().map(String::as_str)).collect();
     let mut prev: Vec<String> = all.iter().filter(|l| !replaced.contains(l.id.as_str())).map(|l| l.id.clone()).collect();
     prev.sort();
     // Never behind the newest line of `k` (one from a clock ahead, or taken in from the file): a
     // choice made now is the newest by time too, not only by `prev` (data review #1134).
-    let after = all.iter().map(|l| l.at.saturating_add(1)).max().unwrap_or(0);
+    let after = all.iter().map(|l| l.at.saturating_add(1)).max().unwrap_or(0).max(floor);
     let l = Line { id: new_id(), k: k.into(), prev, at: now().max(after), by: by.into(), v };
     insert(c, &l, false)?;
     Ok(l)
@@ -293,6 +299,13 @@ fn current(c: &Connection, k: &str, cleared: &HashSet<String>) -> rusqlite::Resu
 
 /// Notes `k` = `now` unless that is its value already. True when a line was written.
 fn note_if(c: &Connection, k: &str, now: Value, by: &str, cleared: &HashSet<String>) -> rusqlite::Result<bool> {
+    note_if_over(c, k, now, by, cleared, None)
+}
+
+/// [`note_if`] for a face's key: `face` = (what the face reads as now across every `fk` that means
+/// it, the time after its newest line). Its value only on this key isn't enough to skip: another
+/// `fk`'s newer line could say otherwise.
+fn note_if_over(c: &Connection, k: &str, now: Value, by: &str, cleared: &HashSet<String>, face: Option<(&Value, u64)>) -> rusqlite::Result<bool> {
     if waits(c, k)? {
         // The tables still hold what they held before the file's choice came in: this writer
         // changed nothing here, so the file's choice stays to be applied (never written over).
@@ -302,10 +315,10 @@ fn note_if(c: &Connection, k: &str, now: Value, by: &str, cleared: &HashSet<Stri
         // Changed now: a choice made now is the newest; the waiting one is superseded.
         supersede(c, k)?;
     }
-    if current(c, k, cleared)? == now {
+    if current(c, k, cleared)? == now && face.is_none_or(|(held, _)| *held == now) {
         return Ok(false);
     }
-    note(c, k, now, by)?;
+    note_after(c, k, now, by, face.map_or(0, |f| f.1))?;
     Ok(true)
 }
 
@@ -373,10 +386,30 @@ pub fn note_faces(c: &Connection, ids: &[i64], by: &str) -> rusqlite::Result<usi
         if v.is_null() && c.query_row("SELECT fk FROM faces WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))?.is_none() {
             continue;
         }
-        let k = format!("face:{}", face_fk(c, id)?);
-        n += usize::from(note_if(c, &k, v, by, &cl)?);
+        let fk = face_fk(c, id)?;
+        // Its stored `fk` now means another face (an `alias` leads there): a line under it would
+        // be that face's choice, so none is written (data review #1151).
+        if match_fk(c, &fk)? != Some(id) {
+            continue; // s6b3-aliased
+        }
+        let k = format!("face:{fk}");
+        let (held, floor) = face_held(c, id)?;
+        n += usize::from(note_if_over(c, &k, v, by, &cl, Some((&held, floor)))?);
     }
     Ok(n)
+}
+
+/// What face `id` reads as now ([`face_value`]: the newest head across every `fk` that means it;
+/// `null` when none), and the time just after the newest line of any of those `fk`s (a line from
+/// a clock ahead under another `fk` included, card 332 #1147 review).
+fn face_held(c: &Connection, id: i64) -> rusqlite::Result<(Value, u64)> {
+    let mut floor = 0;
+    for f in fks_of(c, id)? {
+        for l in lines(c, &format!("face:{f}"))? {
+            floor = floor.max(l.at.saturating_add(1));
+        }
+    }
+    Ok((face_value(c, id)?.map_or(Value::Null, |l| l.v), floor))
 }
 
 /// The `fk`s meaning face `id` whose lines wait to be applied.
@@ -469,6 +502,11 @@ pub fn note_reset(c: &Connection, by: &str) -> rusqlite::Result<usize> {
         .collect::<rusqlite::Result<_>>()?;
     if !ids.is_empty() {
         note(c, "reset:faces", json!({"clears": ids}), by)?;
+        // Choices from the file still waiting are cleared too: never applied later (#1151).
+        c.execute(
+            "UPDATE decision_line SET applied = 1 WHERE applied = 0 AND (k LIKE 'face:%' OR k LIKE 'name:%' OR k LIKE 'cover:%' OR k LIKE 'merge:%')",
+            [],
+        )?; // s6b3-reset-waiting
     }
     Ok(ids.len())
 }
@@ -487,6 +525,11 @@ pub fn note_forget(c: &Connection, user: &str, faces: &[i64], waiting: &[String]
     keys.dedup();
     let mut n = 0;
     for k in keys {
+        // A choice from the file still waiting is cancelled too: superseded, then its removal
+        // noted (else a face coming back would get it again; data review #1151).
+        if waits(c, &k)? {
+            supersede(c, &k)?; // s6b3-forget-waiting
+        }
         n += usize::from(note_if(c, &k, Value::Null, by, &cl)?);
     }
     Ok(n)
