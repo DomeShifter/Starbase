@@ -25,6 +25,8 @@ mod dispatch;
 mod dupcard;
 mod dups;
 mod empty;
+#[cfg(test)]
+mod fetch_tests;
 mod hashtile;
 #[cfg(test)]
 mod hashtile_tests;
