@@ -46,13 +46,9 @@ pub(super) fn set_side(app: &Shared, path: &str, set: &[(&'static str, &'static 
     std::fs::write(app.store.full(&format!("{path}.xmp")), b).unwrap();
 }
 
-/// People named in a file's own XMP, as the marks reader stored them.
-fn tag(app: &Shared, thumbs: &HashMap<String, String>, path: &str, names: &[&str]) {
-    service(&app.store).unwrap().with_db(|ix| {
-        let q = "UPDATE lookalike_shot SET people = ?2 WHERE thumb = ?1";
-        assert_eq!(ix.conn().execute(q, rusqlite::params![thumbs[path], json!(names).to_string()]).unwrap(), 1);
-    });
-}
+/// People named in a file's own XMP, as the marks reader stored them (card 335 J: the shared
+/// helper, which first checks the marks worker has nothing left to read).
+use super::lookalike_v3_tests::tag_people as tag;
 
 /// The "No people tags" check's names for `name` in `user`'s group (the same reader as the page).
 async fn names_in_answer(app: &Shared, user: &str, name: &str) -> Vec<String> {

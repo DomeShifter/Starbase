@@ -181,8 +181,21 @@ pub(super) fn settle_marks(app: &Shared) {
 
 /// Records final pairs (as the worker does, at the current check version), over any the worker
 /// wrote itself.
+///
+/// Card 335 J: each picture's marks are stored BEFORE its pair exists, and right after the pairs
+/// are written nothing in them is left for the marks worker to read: a worker that reads a
+/// picture late would write its own (empty) marks over what a test put in the index.
 pub(super) fn pairs(app: &Shared, thumbs: &HashMap<String, String>, list: &[(&str, &str, &str)]) {
     service(&app.store).unwrap().with_db(|ix| {
+        let mut done = std::collections::HashSet::new();
+        for (x, y, _) in list {
+            for path in [x, y] {
+                if done.insert(thumbs[*path].clone()) {
+                    let bytes = std::fs::read(app.store.full(path)).unwrap();
+                    store_marks(ix, &thumbs[*path], path, &bytes);
+                }
+            }
+        }
         for (x, y, why) in list {
             let (ta, tb) = (thumbs[*x].clone(), thumbs[*y].clone());
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
@@ -193,8 +206,33 @@ pub(super) fn pairs(app: &Shared, thumbs: &HashMap<String, String>, list: &[(&st
                 )
                 .unwrap();
         }
+        let ts: Vec<&str> = list.iter().flat_map(|(x, y, _)| [thumbs[*x].as_str(), thumbs[*y].as_str()]).collect();
+        assert!(left_to_read(ix, &ts).is_empty(), "the marks worker still has pictures to read");
     });
     settle_marks(app);
+}
+
+/// Stores a file's marks as the marks worker would after reading `bytes` (the whole file).
+pub(super) fn store_marks(ix: &super::index::Index, thumb: &str, path: &str, bytes: &[u8]) {
+    let m = super::copy_marks::copy_marks(bytes);
+    super::lookalike::marks_save(ix, thumb, &m, super::copy_marks::edited_name(path), true).unwrap();
+}
+
+/// Which of `thumbs` the marks worker would still read (confirmed pair, marks missing or old).
+pub(super) fn left_to_read(ix: &super::index::Index, thumbs: &[&str]) -> Vec<String> {
+    let stale = super::lookalike::marks_stale(ix, 100_000).unwrap();
+    stale.into_iter().map(|(t, _, _)| t).filter(|t| thumbs.contains(&t.as_str())).collect()
+}
+
+/// Writes the people a file's own XMP would name into the index's marks of `path`, once the
+/// marks worker has nothing left to read for it (else its late save would erase them).
+pub(super) fn tag_people(app: &Shared, thumbs: &HashMap<String, String>, path: &str, names: &[&str]) {
+    service(&app.store).unwrap().with_db(|ix| {
+        let t = &thumbs[path];
+        assert!(left_to_read(ix, &[t.as_str()]).is_empty(), "{path}: the marks worker would read it late and erase the names");
+        let q = "UPDATE lookalike_shot SET people = ?2 WHERE thumb = ?1";
+        assert_eq!(ix.conn().execute(q, rusqlite::params![t, json!(names).to_string()]).unwrap(), 1);
+    });
 }
 
 /// Card 185: `list` as the library's whole set of pairs, once the look-alike worker is done.
@@ -234,9 +272,25 @@ pub(super) fn meta(app: &Shared, path: &str, taken: Option<&str>, place: Option<
     });
 }
 
+/// The Look-alikes answer once checking has read every picture the person sees
+/// (`checking.done == total`): before that the groups are legitimately empty (card 335 J, an
+/// unstamped-Keep test read `done 1 of 2` and found no group).
+pub(super) async fn checked_lookalikes(app: &Shared, user: &str, url: &str) -> super::http::Got {
+    let t = Instant::now();
+    loop {
+        let g = get(app, url, Some(user), &[]).await;
+        let c = &g.json["checking"];
+        if g.status != 200 || (c["done"].is_u64() && c["done"] == c["total"]) {
+            return g;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "checking never finished: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// The group holding `name`, as `user` sees it, and each photo by name.
 pub(super) async fn group(app: &Shared, user: &str, name: &str) -> (serde_json::Value, HashMap<String, serde_json::Value>) {
-    let g = get(app, "/api/photos/lookalikes", Some(user), &[]).await;
+    let g = checked_lookalikes(app, user, "/api/photos/lookalikes").await;
     assert_eq!(g.status, 200, "{}", g.json);
     let has = |g: &&serde_json::Value| g["photos"].as_array().into_iter().flatten().any(|p| p["name"] == name);
     let g0 = g.json["groups"].as_array().into_iter().flatten().find(has).cloned().unwrap_or(serde_json::Value::Null);
