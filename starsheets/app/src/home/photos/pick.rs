@@ -789,6 +789,9 @@ impl PhotoMode {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn take_picker_month(&mut self, _m: &str, _v: &Json) {}
+
     fn note_ui(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some(note) = self.pick.note.clone() else { return };
         let action = if note.undo { Some("Undo") } else { note.album.as_ref().map(|_| "Open album") };
