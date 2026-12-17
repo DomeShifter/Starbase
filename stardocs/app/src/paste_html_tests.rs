@@ -140,7 +140,8 @@ fn s1a_prompt_path_gives_a_table() {
 fn s1a_ctrl_shift_v_stays_plain() {
     let mut h = window(1400.0);
     clip::offer_paste_html(SHEETS_PLAIN, SHEETS_HTML);
-    h.input_mut().modifiers = Modifiers { command: true, shift: true, ..Default::default() };
+    let modifiers = Modifiers { command: true, shift: true, ..Default::default() };
+    h.input_mut().events.push(Event::Key { key: egui::Key::V, physical_key: None, pressed: true, repeat: false, modifiers });
     paste(&mut h, SHEETS_PLAIN);
     assert_eq!(tables(&h), 0, "no formatted copy for Ctrl+Shift+V");
     assert!(body_text(&mut h).contains("alpha"));
