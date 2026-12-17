@@ -215,6 +215,7 @@ fn space_and_enter_inside_a_suggestion_open_no_card() {
     let over = point_after(&mut h, old + 1);
     h.input_mut().events.push(Event::PointerMoved(over));
     steps(&mut h, 2);
+    assert!(h.state().app.canvas.focused, "the page has the keyboard focus, so Space and Enter are keyboard clicks for egui");
     for (key, text) in [(egui::Key::Space, Some(" ")), (egui::Key::Enter, None)] {
         let before = body_text(&mut h);
         h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
