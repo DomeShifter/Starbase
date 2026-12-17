@@ -342,11 +342,8 @@ fn docs_and_slides_only_drawable_characters() {
     let files = docs_slides_files();
     assert!(files.iter().any(|(n, _)| n.ends_with("stardocs/app/src/emoji.rs")), "the emoji picker source is missing: the scan is blind");
     assert!(files.iter().any(|(n, _)| n.starts_with("slides/")), "no Slides source found: the scan is blind");
-    let mut has = font_check_with(&[
-        "stardocs/app/fonts/Arimo-Regular.ttf",
-        "stardocs/app/fonts/NotoEmoji-Regular.ttf",
-        "slides/app/fonts/Inter-Regular.ttf",
-    ]);
+    let mut has =
+        font_check_with(&["stardocs/app/fonts/Arimo-Regular.ttf", "stardocs/app/fonts/NotoEmoji-Regular.ttf", "slides/app/fonts/Inter-Regular.ttf"]);
     assert!(has('a') && !has('\u{10FFFF}'), "the font check is blind: it must draw 'a' and not U+10FFFF");
     // positive control: an emoji the picker offers and the bundled emoji font draws
     assert!(has('\u{1F44D}'), "the font check is blind: the thumbs up must be drawable");
