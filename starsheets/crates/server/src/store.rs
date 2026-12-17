@@ -128,6 +128,20 @@ fn reconcile(ids: &mut Index, found: &[String], still: impl Fn(&str) -> bool) ->
     changed
 }
 
+/// The background walk's merge, worked out without the store lock ([`Store::plan_merge`],
+/// card 344 S1): what to save (`None` = unchanged).
+struct WalkMerge {
+    since: Option<Map<String, Value>>,
+    files: Option<Index>,
+    folders: Option<Index>,
+}
+
+/// missing.json as [`Store::load_missing`] read it, for a walk that may change it. Fail closed:
+/// no walk drops or re-attaches ids while the record cannot be read.
+fn writable_missing((since, writable): (Map<String, Value>, bool)) -> io::Result<Map<String, Value>> {
+    if writable { Ok(since) } else { Err(io::Error::other("missing.json could not be read; ids are kept as they are")) }
+}
+
 /// Card 312 S1: per store folder, how many writes to its id maps there have been
 /// ([`Store::ids_gen`]); a `Store` is made more than once for one folder, so it lives here.
 static IDS_GEN: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = std::sync::LazyLock::new(Default::default);
@@ -2207,53 +2221,118 @@ impl Store {
     }
 
     /// The background walk (card 187): `files` and `folders` come from a [`Self::walk`] made
-    /// WITHOUT the store lock (it is slow on a network share); this part runs under the lock and
-    /// only applies differences that are still true now, each checked again on disk, so a walk
+    /// WITHOUT the store lock (it is slow on a network share). Call under the store lock: only
+    /// differences that are still true now are applied, each checked again on disk, so a walk
     /// that raced a move or an upload never undoes it. Returns whether anything changed.
-    /// `complete` as in [`Self::reconcile_files`]: after a partial walk nothing drops. Each
-    /// difference is checked again on disk; a check that fails with anything but "not found"
-    /// leaves that path as it is (only a real "not found" counts as gone).
+    /// `complete` as in [`Self::reconcile_files`]: after a partial walk nothing drops. A check
+    /// that fails with anything but "not found" leaves that path as it is (only a real "not
+    /// found" counts as gone). [`Self::rewalk_unlocked`] does the same with the checks outside
+    /// the lock (the background walk, card 344); this one is for callers already holding it.
     pub fn rewalk_merge(&self, files: &[String], folders: &[String], complete: bool) -> io::Result<bool> {
-        let mut index = self.load_index();
-        let walked: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+        let since = if complete { Some(self.load_missing_writable()?) } else { None };
+        let merge = self.plan_merge(self.load_index(), self.load_folders(), since, files, folders, complete)?;
+        self.apply_merge(merge)
+    }
+
+    /// Card 344 S1: the background walk WITHOUT holding `lock` (the store lock) for its disk
+    /// work. The walk AND every re-check of a difference (one `lstat` each, plus the held-id
+    /// checks) used to run under the lock: 1 to 4 s at 100k files, spikes of 113 s on a busy
+    /// disk, while every request waited. Now, as the file list does (card 312 S1):
+    /// 1. under the lock: the id-map count ([`Self::ids_gen`]), copies of the id maps and of
+    ///    missing.json (read before the count: a repair of missing.json bumps it);
+    /// 2. no lock: the walk, then the merge worked out on the copies ([`Self::plan_merge`]);
+    /// 3. under the lock: applied only if the count has not moved, i.e. no write to the id maps
+    ///    or missing.json landed since step 1. Otherwise it is thrown away and done once more
+    ///    (a fresh walk); if that is overtaken too, this round is DROPPED (`Ok(false)`, one log
+    ///    line) and the next round runs as usual. A stale merge is never applied.
+    ///
+    /// Still under the lock in step 3, and only when something changed: the writes themselves
+    /// (missing.json, the id maps), the same calls as before.
+    pub fn rewalk_unlocked(&self, lock: &crate::lockstat::TimedMutex) -> io::Result<bool> {
+        for _ in 0..2 {
+            let (before, index, ids, missing) = {
+                let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let (index, ids, missing) = (self.raw_index(), self.raw_folders(), self.load_missing());
+                (self.ids_gen(), index, ids, missing)
+            };
+            let (files, folders, complete) = self.walk_checked();
+            let since = if complete { Some(writable_missing(missing)?) } else { None };
+            let merge = self.plan_merge((*index).clone(), (*ids).clone(), since, &files, &folders, complete)?;
+            #[cfg(test)]
+            rewalk_unlocked_tests::mid_merge();
+            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if self.ids_gen() != before {
+                if snap::timing() {
+                    eprintln!("background walk: a write to the ids came in meanwhile, walked again");
+                }
+                continue;
+            }
+            return self.apply_merge(merge);
+        }
+        eprintln!("background walk: the ids changed during both tries; this round is dropped, the next one runs as usual");
+        Ok(false)
+    }
+
+    /// The background walk's merge worked out on copies (card 344 S1): `index`/`ids` are the file
+    /// and folder id maps WITH held ids, `since` missing.json (only after a complete walk). Only
+    /// reads the disk; nothing is saved, so it runs without the store lock. The rules are the
+    /// ones [`Self::rewalk_merge`] always had (card 177: held ids, reborn ids, a partial walk
+    /// drops nothing, each difference re-checked, Unknown keeps). The file and folder passes
+    /// touch only their own missing.json keys ("f:"/"d:"), so one copy serves both.
+    fn plan_merge(
+        &self,
+        mut index: Index,
+        mut ids: Index,
+        mut since: Option<Map<String, Value>>,
+        files: &[String],
+        folders: &[String],
+        complete: bool,
+    ) -> io::Result<WalkMerge> {
         let now_is = |p: &str, dir: bool| match probe(self.lstat(p)) {
             Probe::Present(m) => Some(if dir { m.is_dir() } else { m.is_file() }),
             Probe::Absent => Some(false),
             Probe::Unknown(_) => None,
         };
-        let still = |p: &str, walked: &BTreeSet<&str>, held: &BTreeSet<String>, dir: bool| {
-            let found = walked.contains(p);
-            (found || (complete && !held.contains(p))) && now_is(p, dir) == Some(found)
+        let before = since.clone();
+        let mut side = |map: &mut Index, found: &[String], kind: char| -> io::Result<bool> {
+            let dir = kind == 'd';
+            let walked: BTreeSet<&str> = found.iter().map(String::as_str).collect();
+            let (held, reborn) = match since.as_mut() {
+                Some(s) => self.held_missing_in(map, &walked, kind, s)?,
+                None => Default::default(),
+            };
+            map.retain(|id, _| !reborn.contains(id));
+            let still = |p: &str| {
+                let found = walked.contains(p);
+                (found || (complete && !held.contains(p))) && now_is(p, dir) == Some(found)
+            };
+            Ok(!reborn.is_empty() | reconcile(map, found, still))
         };
-        let (held, reborn) = if complete { self.held_missing(&index, &walked, 'f')? } else { Default::default() };
-        index.retain(|id, _| !reborn.contains(id));
-        let mut changed = !reborn.is_empty() | reconcile(&mut index, files, |p| still(p, &walked, &held, false));
-        if changed {
-            self.save_index(&index)?;
-            self.clear_gone_keys(&index, 'f')?;
-        }
-        {
-            let mut ids = self.load_folders();
-            let walked: BTreeSet<&str> = folders.iter().map(String::as_str).collect();
-            let (held, reborn) = if complete { self.held_missing(&ids, &walked, 'd')? } else { Default::default() };
-            ids.retain(|id, _| !reborn.contains(id));
-            let c = !reborn.is_empty() | reconcile(&mut ids, folders, |p| still(p, &walked, &held, true));
-            if c {
-                self.save_folders(&ids)?;
-                self.clear_gone_keys(&ids, 'd')?;
-            }
-            changed |= c;
-        }
-        Ok(changed)
+        let files_changed = side(&mut index, files, 'f')?;
+        let folders_changed = side(&mut ids, folders, 'd')?;
+        Ok(WalkMerge {
+            since: since.filter(|s| Some(s) != before.as_ref()),
+            files: files_changed.then_some(index),
+            folders: folders_changed.then_some(ids),
+        })
     }
 
-    /// Fail-first stub (card 344 S1): today's background walk, merged under the lock.
-    #[cfg(test)]
-    pub(crate) fn rewalk_unlocked(&self, lock: &crate::lockstat::TimedMutex) -> io::Result<bool> {
-        let (files, folders, complete) = self.walk_checked();
-        rewalk_unlocked_tests::mid_merge();
-        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.rewalk_merge(&files, &folders, complete)
+    /// Saves a [`WalkMerge`] (under the store lock), in the order the merge always saved:
+    /// missing.json first (a new hold hides its id before any map changes), then each map
+    /// followed by dropping the keys of ids it no longer has (never before its save).
+    fn apply_merge(&self, merge: WalkMerge) -> io::Result<bool> {
+        if let Some(since) = &merge.since {
+            self.save_missing(since)?;
+        }
+        if let Some(index) = &merge.files {
+            self.save_index(index)?;
+            self.clear_gone_keys(index, 'f')?;
+        }
+        if let Some(ids) = &merge.folders {
+            self.save_folders(ids)?;
+            self.clear_gone_keys(ids, 'd')?;
+        }
+        Ok(merge.files.is_some() || merge.folders.is_some())
     }
 
     /// Gives ids to `paths` that are files on disk now but have none yet (card 187): Photos
@@ -2401,12 +2480,29 @@ impl Store {
     /// Cost: one `lstat` per ancestor + one listing per empty folder, only for ids a full walk
     /// did not find, and one `lstat` per held id that is back.
     fn held_missing(&self, ids: &Index, present: &BTreeSet<&str>, kind: char) -> io::Result<(BTreeSet<String>, BTreeSet<String>)> {
-        let (mut since, writable) = self.load_missing();
-        if !writable {
-            // Fail closed: no walk drops or re-attaches ids while the record cannot be read.
-            return Err(io::Error::other("missing.json could not be read; ids are kept as they are"));
-        }
+        let mut since = self.load_missing_writable()?;
         let before = since.clone();
+        let out = self.held_missing_in(ids, present, kind, &mut since)?;
+        if since != before {
+            self.save_missing(&since)?;
+        }
+        Ok(out)
+    }
+
+    /// missing.json for a walk that may change it ([`writable_missing`]).
+    fn load_missing_writable(&self) -> io::Result<Map<String, Value>> {
+        writable_missing(self.load_missing())
+    }
+
+    /// [`Self::held_missing`] on a copy of missing.json (`since`, updated in place, not saved):
+    /// only disk checks, so the background walk (card 344) runs it WITHOUT the store lock.
+    fn held_missing_in(
+        &self,
+        ids: &Index,
+        present: &BTreeSet<&str>,
+        kind: char,
+        since: &mut Map<String, Value>,
+    ) -> io::Result<(BTreeSet<String>, BTreeSet<String>)> {
         let (t, mut empty, mut held, mut reborn) = (clock(), BTreeMap::<String, bool>::new(), BTreeSet::new(), BTreeSet::new());
         since.retain(|k, _| !k.strip_prefix(&format!("{kind}:")).is_some_and(|id| !ids.contains_key(id)));
         for (id, path) in ids {
@@ -2435,9 +2531,6 @@ impl Store {
                 held.insert(path.clone());
             }
             // Expired: the key stays (the id stays hidden) until the saved map drops the id.
-        }
-        if since != before {
-            self.save_missing(&since)?;
         }
         Ok((held, reborn))
     }
