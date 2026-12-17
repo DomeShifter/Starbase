@@ -101,6 +101,9 @@ mod shell_tests;
 // Card 359: deleting all of a comment's text deletes the comment (and its replies).
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod comment_delete_tests;
+// Card 360: the suggestion card in the margin (click a suggestion, tick or cross).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod suggestion_card_tests;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {

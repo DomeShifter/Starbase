@@ -242,6 +242,8 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
         "bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action })),
         "balloons": balloons,
         "paneCards": pane_cards,
+        // The suggestion card open beside the page (card 360): null when closed.
+        "suggestionCard": app.canvas.suggestion.as_ref().map(|c| json!({ "author": c.author, "line": c.line, "buttons": c.buttons, "rect": r4(&c.rect), "accept": r4(&c.accept_rect), "reject": r4(&c.reject_rect) })),
         "selectedText": app.session.selected_text(),
         // The comment drawn as active (its text highlighted): the clicked card, else the one at the caret.
         "shownComment": app.canvas.balloon.or_else(|| wordcraft_engine::cmd::review::comment_range_at_caret(&app.session)),
