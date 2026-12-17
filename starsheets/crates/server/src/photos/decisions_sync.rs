@@ -51,6 +51,9 @@ pub enum Synced {
         sent: usize,
         #[cfg_attr(not(test), expect(dead_code, reason = "tests count the lines taken in; taking in logs its own line"))]
         foreign: usize,
+        /// Lines the leftover settle wrote now (S6b-1; the settle logs its own line).
+        #[cfg_attr(not(test), expect(dead_code, reason = "tests count the leftover lines; the settle logs its own line"))]
+        settled: usize,
     },
     /// The NAS or the index couldn't be read or written: nothing written, tried again next round.
     Outage(String),
@@ -322,6 +325,6 @@ impl super::Photos {
         if let Err(e) = self.with_db(|ix| mark_sent(ix.conn(), &lines)) {
             return Synced::Outage(format!("can't note the lines as sent: {e}"));
         }
-        Synced::Sent { sent, foreign: taken }
+        Synced::Sent { sent, foreign: taken, settled: 0 }
     }
 }
