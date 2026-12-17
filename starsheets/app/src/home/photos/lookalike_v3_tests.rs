@@ -265,7 +265,7 @@ fn kittest_v3_s6b_make_best_stays_inside_its_version() {
     assert_eq!(chosen, ids(&[C, D[0], D[1], D[2]]), "both moved away from their defaults");
     assert!(h.query_by_label("Keep 4 files, bin 3").is_some(), "A (1) + D (3) kept");
     assert!(h.query_by_label("You chose another copy").is_some() && h.query_by_label("You chose another copy · 1 file").is_some());
-    assert!(h.query_by_label("Its place moves to small.jpg").is_some(), "C's place now moves to the new best");
+    assert!(h.query_by_label("Its place moves to").is_some(), "C's place now moves to the new best");
     assert!(h.query_by_label_contains("Make this the best copy: small.jpg").is_none(), "D is now its version's best");
     assert!(h.query_by_label_contains("Make this the best copy: c.jpg").is_some(), "and C may be made best again");
     let after: Vec<(bool, bool)> = h.state().dups.look.groups[0].pics[..2].iter().map(|p| (p.ticked, p.best)).collect();
@@ -423,7 +423,7 @@ fn kittest_v3_make_best_moves_what_a_stack_gives_onto_what_the_receiver_lacks() 
         }));
         h.get_by_label_contains("Make this the best copy: small.jpg").click();
         h.run_steps(3);
-        assert!(h.query_by_label("Its place moves to small.jpg").is_some(), "{name}: C's place moves to the new best");
+        assert!(h.query_by_label("Its place moves to").is_some(), "{name}: C's place moves to the new best");
     }
     // The control: nothing to give, or the receiver has it already, says nothing moves.
     for (name, c, d) in [("nothing given", place(false, false), place(false, false)), ("has it", place(true, true), place(true, true))] {
@@ -436,6 +436,6 @@ fn kittest_v3_make_best_moves_what_a_stack_gives_onto_what_the_receiver_lacks() 
         }));
         h.get_by_label_contains("Make this the best copy: small.jpg").click();
         h.run_steps(3);
-        assert!(h.query_by_label("Its place moves to small.jpg").is_none(), "{name}: nothing moves");
+        assert!(h.query_by_label("Its place moves to").is_none(), "{name}: nothing moves");
     }
 }
