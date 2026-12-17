@@ -74,7 +74,8 @@ fn click_on_removed_or_added_text_shows_the_same_replace_card() {
     assert!(card(&mut h).is_null(), "no card before a click");
     let (old, new) = offsets(&mut h);
     for start in [old, new] {
-        click_at(&mut h, egui::pos2(5.0, 5.0));
+        let plain = point_after(&mut h, 2);
+        click_at(&mut h, plain);
         assert!(card(&mut h).is_null());
         click_word(&mut h, start);
         let c = card(&mut h);
