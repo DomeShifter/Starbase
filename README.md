@@ -30,7 +30,7 @@
 > app is not released yet.
 
 <p align="center">
-  <img src="docs/images/hero.png" alt="Starbase Drive, the home screen, with the app switcher open" width="800">
+  <img src="docs/images/hero.png" alt="Starbase Drive, the home screen, with a homelab spreadsheet, runbook, board and slide deck" width="800">
 </p>
 
 ## Why Starbase

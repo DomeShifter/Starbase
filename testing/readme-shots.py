@@ -25,15 +25,15 @@ NAMES = {"xlsx": "Homelab.xlsx", "docx": "Restore runbook.docx", "pptx": "Why se
          "kanban": "Homelab projects.kanban", "notes": "Compose snippets.notes"}
 RD = "/tmp/rm370-shots"  # /tmp exists and is writable on both browser boxes (CT105 and the FW16 container)
 
-# Host, role, address, disks, disk health, watts (all invented; RFC 5737 addresses)
-HOSTS = [("pve1", "Proxmox host", "192.0.2.10", "2 x 2 TB NVMe", "Good", 65),
-         ("pve2", "Proxmox host", "192.0.2.11", "1 x 1 TB NVMe", "Good", 38),
-         ("nas", "File server (ZFS)", "192.0.2.20", "4 x 8 TB HDD", "Watch", 48),
-         ("backup", "Off-site backups", "198.51.100.30", "2 x 4 TB HDD", "Good", 12),
-         ("pi-dns", "DNS and ad blocking", "192.0.2.53", "32 GB SD card", "Replace", 3),
-         ("router", "Firewall", "192.0.2.1", "64 GB SSD", "Good", 15),
-         ("switch", "10 GbE switch", "192.0.2.2", "-", "Good", 22),
-         ("ups", "Battery backup", "192.0.2.3", "-", "Good", 9)]
+# Host, role, CPU, disks, disk health, watts (all invented; whole numbers only, so the shot reads the same in every number format)
+HOSTS = [("pve1", "Proxmox host", "8 cores", "2 x 2 TB NVMe", "Good", 65),
+         ("pve2", "Proxmox host", "4 cores", "1 x 1 TB NVMe", "Good", 38),
+         ("nas", "File server (ZFS)", "4 cores", "4 x 8 TB HDD", "Watch", 48),
+         ("backup", "Off-site backups", "2 cores", "2 x 4 TB HDD", "Good", 12),
+         ("pi-dns", "DNS and ad blocking", "4 cores (ARM)", "32 GB SD card", "Replace", 3),
+         ("router", "Firewall", "4 cores", "64 GB SSD", "Good", 15),
+         ("switch", "10 GbE switch", "-", "-", "Good", 22),
+         ("ups", "Battery backup", "-", "-", "Good", 9)]
 
 
 def make_files(d):
@@ -43,18 +43,18 @@ def make_files(d):
     from openpyxl.styles import Font, PatternFill
     from openpyxl.worksheet.datavalidation import DataValidation
     wb = Workbook(); ws = wb.active; ws.title = "Servers"
-    ws.append(["Host", "Role", "Address", "Disks", "Disk health", "Watts", "kWh a year", "Cost a year"])
-    for i, (h, role, ip, disks, health, w) in enumerate(HOSTS, start=2):
-        ws.append([h, role, ip, disks, health, w, f"=F{i}*24*365/1000", f"=G{i}*$K$2"])
+    ws.append(["Host", "Role", "CPU", "Disks", "Disk health", "Watts", "kWh a year", "Cost a year"])
+    for i, (h, role, cpu, disks, health, w) in enumerate(HOSTS, start=2):
+        ws.append([h, role, cpu, disks, health, w, f"=F{i}*24*365/1000", f"=ROUND(G{i}*$K$2/100,0)"])
     n = len(HOSTS) + 1
     ws.append(["Total", "", "", "", "", f"=SUM(F2:F{n})", f"=SUM(G2:G{n})", f"=SUM(H2:H{n})"])
-    ws["J2"], ws["K2"] = "Price per kWh", 0.28
+    ws["J2"], ws["K2"] = "Pence per kWh", 28
     for c in list(ws[1]) + list(ws[n + 1]) + [ws["J2"]]: c.font = Font(bold=True)
     for row in ws.iter_rows(min_row=2, max_row=n + 1, min_col=8, max_col=8):
-        for c in row: c.number_format = "#,##0.00"
+        for c in row: c.number_format = "#,##0"
     for row in ws.iter_rows(min_row=2, max_row=n + 1, min_col=7, max_col=7):
         for c in row: c.number_format = "#,##0"
-    widths = {"A": 10, "B": 20, "C": 15, "D": 15, "E": 12, "F": 8, "G": 12, "H": 12, "J": 14, "K": 8}
+    widths = {"A": 10, "B": 20, "C": 15, "D": 15, "E": 12, "F": 8, "G": 12, "H": 12, "J": 15, "K": 8}
     for col, w in widths.items(): ws.column_dimensions[col].width = w
     for word, colour in (("Good", "C8E6C9"), ("Watch", "FFE0B2"), ("Replace", "F4C7C3")):
         ws.conditional_formatting.add(f"E2:E{n}", CellIsRule(operator="equal", formula=[f'"{word}"'], fill=PatternFill("solid", fgColor=colour)))
@@ -125,11 +125,10 @@ def make_files(d):
     card = lambda t, label="", due="", items=(), done=0: {"title": t, "number": next(num), "description": "", "label": label, "due": due,
                                                           "checklist": [[i < done, x] for i, x in enumerate(items)]}
     board = {"numbering": True, "last_number": 0, "archive": [], "columns": [
-        {"name": "Ideas", "limit": None, "cards": [card("Try a second Proxmox node for failover", "Compute"),
-                                                   card("Solar panel power graphs", "Power")]},
         {"name": "To do", "limit": None, "colour": [187, 222, 251], "cards": [
             card("Replace the SD card in pi-dns", "Hardware", "2027-01-09", ("Order a USB SSD", "Clone the card", "Swap and test")),
-            card("Test a restore from the off-site copy", "Backups", "2027-01-16")]},
+            card("Test a restore from the off-site copy", "Backups", "2027-01-16"),
+            card("Try a second Proxmox node for failover", "Compute"), card("Power graphs for every host", "Power")]},
         {"name": "In progress", "limit": 3, "colour": [255, 224, 178], "cards": [
             card("Move the media library to the new pool", "Storage", "2026-12-28", ("Copy files", "Check counts", "Switch the share"), 2),
             card("VLAN for smart-home devices", "Network", items=("Create VLAN 30", "Firewall rules", "Move devices"), done=1)]},
@@ -157,21 +156,51 @@ def remote(testn, photos):
     out = "readme"
     with Session("chromium", testn=testn, outdir=out, theme="light") as s:
         s.sign_in("ada"); s.open("drive")
+        # Numbers written the English (UK) way: other tests on a shared server may have left ada on "1.234,56".
+        fm = s.pg.request.get(f"{s.base}/api/me/settings").json().get("settings", {}).get("sheets.formats") or {}
+        print("sheets.formats was:", json.dumps(fm)[:300])
+        v = fm.get("v")
+        if isinstance(v, dict) and (v.get("separators") or v.get("locale")):
+            v = {**v, "separators": 0, "locale": 0}
+            r = s.pg.request.post(f"{s.base}/api/me/settings", data=json.dumps({"changes": {"sheets.formats": {"v": v}}}),
+                                  headers={"Content-Type": "application/json"})
+            print("sheets.formats reset:", r.status, r.text()[:200])
+        # A re-run on the same server: earlier copies of the demo files (and the seed's sample files) go to the Bin first,
+        # so the Drive shot shows one of each.
+        stems = tuple(n.rsplit(".", 1)[0] for n in NAMES.values()) + ("Sample deck", "Sample doc", "Savings")
+        if os.path.exists("photo_names.json"):
+            stems += tuple(json.load(open("photo_names.json")))  # pictures an older run put in My files
+        files = s.pg.request.get(f"{s.base}/api/files").json().get("files", [])
+        print("a file entry:", {k: files[0].get(k) for k in ("name", "folder", "owner")} if files else None)
+        old = [f["id"] for f in files if f.get("folder") in ("ada", "", None) and f.get("name", "").startswith(stems)]
+        if old:
+            r = s.pg.request.post(f"{s.base}/api/files/batch", data=json.dumps({"op": "bin", "ids": old}),
+                                  headers={"Content-Type": "application/json"}, timeout=90000)
+            print("binned earlier copies:", len(old), r.status, r.text()[:200])
+            time.sleep(3)
         ids = {}
         for k, n in NAMES.items():
+            if k == "notes":
+                continue  # notebooks live in Notes' own store (card 311), not in Drive: made below through api/notes
             r = s.pg.request.post(f"{s.base}/api/files?folder=ada&name={n}&as_is=1", data=open(n, "rb").read())
             assert r.ok, f"upload {n}: {r.status} {r.text()[:200]}"
             ids[k] = r.json().get("id")
-        print("uploaded", ids)
-        nb = s.pg.request.get(f"{s.base}/api/notes/{ids['notes']}")
-        print("notes api:", nb.status, len((nb.json() if nb.ok else {}).get("notes", [])), "notes")
-        s.open("drive"); time.sleep(4); s.click_text("bar:logo"); time.sleep(1.5); s.shot("hero")
-        s.key("Escape")
-        s.open("drive", path=f"/?file={ids['xlsx']}&test"); time.sleep(5); s.shot("sheets")
-        s.open("docs", path=f"/docs/?file={ids['docx']}&test"); time.sleep(5); s.shot("docs")
-        s.open("slides", path=f"/slides/?file={ids['pptx']}&test"); time.sleep(4); s.key("Escape"); s.pg.mouse.click(640, 400); time.sleep(8); s.shot("slides")
-        s.open("drive", path=f"/?board={ids['kanban']}&test"); time.sleep(5); s.pg.mouse.move(1270, 790); time.sleep(1); s.shot("kanban")
-        s.open("drive", path=f"/?notes={ids['notes']}&test"); time.sleep(5); s.pg.mouse.move(1270, 790); time.sleep(1); s.shot("notes")
+        r = s.pg.request.post(f"{s.base}/api/notes", data=json.dumps({"name": "Compose snippets", "request": f"rm370-{int(time.time())}"}))
+        assert r.ok, f"new notebook: {r.status} {r.text()[:200]}"
+        ids["notes"] = r.json()["id"]
+        cur = s.pg.request.get(f"{s.base}/api/notes/{ids['notes']}")
+        book = json.load(open(NAMES["notes"])); book = {**cur.json(), "labels": book["labels"], "notes": book["notes"]}
+        put = s.pg.request.put(f"{s.base}/api/notes/{ids['notes']}", data=json.dumps(book),
+                               headers={"If-Match": cur.headers.get("etag", "").strip('"')})
+        assert put.status == 200, f"notebook save: {put.status} {put.text()[:200]}"
+        print("made", ids)
+        s.open("drive", path=f"/?file={ids['xlsx']}&test"); time.sleep(14); s.shot("sheets")
+        s.open("docs", path=f"/docs/?file={ids['docx']}&test"); time.sleep(10); s.shot("docs")
+        s.open("slides", path=f"/slides/?file={ids['pptx']}&test"); time.sleep(4); s.key("Escape"); s.pg.mouse.click(1200, 650); time.sleep(8); s.shot("slides")
+        s.open("drive", path=f"/?board={ids['kanban']}&test"); time.sleep(6); s.pg.mouse.move(1270, 790); time.sleep(1); s.shot("kanban")
+        s.open("drive", path=f"/?notes={ids['notes']}&test"); time.sleep(6); s.pg.mouse.move(1270, 790); time.sleep(1); s.shot("notes")
+        # Drive last, so the files opened above show their own preview pictures on the tiles.
+        s.open("drive"); time.sleep(6); s.pg.mouse.move(1270, 790); time.sleep(1); s.shot("hero")
     if not photos:
         return
     with Session("chromium", testn=testn, outdir=out, theme="dark") as s:
@@ -179,7 +208,7 @@ def remote(testn, photos):
         names = json.load(open("photo_names.json"))
         for i, nm in enumerate(names):
             f = f"photo_{i:02d}.jpg"
-            s.pg.request.post(f"{s.base}/api/files?folder=ada&name={nm}&as_is=1", data=open(f, "rb").read())
+            s.pg.request.post(f"{s.base}/api/files?folder=ada/Photos&name={nm}&as_is=1", data=open(f, "rb").read())
         s.open("drive", tab="photos"); s.hook("home:photos:enable"); time.sleep(16); s.pg.mouse.move(1100, 30); time.sleep(1.5); s.shot("photos")
 
 
@@ -198,7 +227,7 @@ if __name__ == "__main__":
             extra = {f"photo_{i:02d}.jpg": open(p, "rb").read() for i, p in enumerate(pics)}
             extra["photo_names.json"] = json.dumps([os.path.basename(p) for p in pics]).encode()
             argv.append("--photos")
-        starbase_ui.ct(f"mkdir -p {RD} && /opt/pw/bin/pip install -q --target {RD}/lib openpyxl python-docx python-pptx")
+        starbase_ui.ct(f"mkdir -p {RD} && /opt/pw/bin/python -m pip install -q --target {RD}/lib openpyxl python-docx python-pptx")
         rc = starbase_ui.ship_and_run(__file__, argv, rd=RD, pyname="shots.py", extra=extra,
                                       shots_to=os.path.expanduser("~/.cache/starbase-shots/rm370"), shots_dir="readme")
         sys.exit(rc)
