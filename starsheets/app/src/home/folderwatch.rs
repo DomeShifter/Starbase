@@ -110,8 +110,25 @@ impl Home {
             self.ask_lazy(ctx, path, "");
             return;
         }
-        // My files folders only come with the whole list: read it again, quietly (no Loading
-        // state, no storage bar). Reading one folder alone for My files = spec step 6 / 26-B.
+        self.relist_quiet(ctx);
+    }
+
+    /// My files folders only come with the whole list: read it again, quietly (no Loading
+    /// state, no storage bar). Reading one folder alone for My files = spec step 6 / 26-B.
+    /// Only a wish here: the read goes out once per frame, and never while another list read is
+    /// out (card 346: changes that arrive together make one read, not one each).
+    pub(super) fn relist_quiet(&mut self, ctx: &egui::Context) {
+        self.list_flight.quiet = true;
+        ctx.request_repaint();
+    }
+
+    /// Sends the wished quiet read, if no list read is out; otherwise it waits for the answer.
+    pub(super) fn flush_quiet_relist(&mut self, ctx: &egui::Context) {
+        if !self.list_flight.quiet || self.list_flight.out {
+            return;
+        }
+        self.list_flight.quiet = false;
+        self.list_flight.out = true;
         super::call(&self.store, &self.inbox, ctx, super::Method::Get, "api/files".into(), None, |b| {
             super::Reply::Listed(serde_json::from_slice(&b).unwrap_or_default())
         });

@@ -516,6 +516,21 @@ pub struct Home {
     /// the spreadsheet windows, other programs and other people).
     #[cfg(not(target_arch = "wasm32"))]
     listed_at: f64,
+    /// The whole-list reads in flight and waiting (card 346: at most one asked, one queued).
+    list_flight: ListFlight,
+}
+
+/// Card 346: the whole file list is asked for once at a time. While one read is out, a new wish
+/// for a fresh list only sets a flag; one more read runs when the answer lands, so the list is
+/// still fresh after the last change, but fifty replies make two reads, not fifty.
+#[derive(Default)]
+struct ListFlight {
+    /// A `api/files` read is out.
+    out: bool,
+    /// A full refresh (list, drives, storage) was wanted meanwhile.
+    full: bool,
+    /// A quiet list read (another person's change in a folder I look at) was wanted meanwhile.
+    quiet: bool,
 }
 
 /// How often the desktop's Drive lists the files again (ms).
@@ -882,7 +897,14 @@ impl Home {
         Home { store, ..Default::default() }
     }
 
+    /// Asks for a fresh list, drives and storage. One read at a time: while one is out the wish is
+    /// queued (once) and runs when the answer lands.
     fn refresh(&mut self, ctx: &egui::Context) {
+        if self.list_flight.out {
+            self.list_flight.full = true;
+            return;
+        }
+        self.list_flight.out = true;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.listed_at = gridcraft_ui_egui::monotonic_ms();
@@ -894,6 +916,14 @@ impl Home {
         }
         self.load_drives(ctx);
         self.load_storage(ctx);
+    }
+
+    /// The list read is over (answered or failed): runs the one queued read, if any.
+    fn list_flight_done(&mut self, ctx: &egui::Context) {
+        self.list_flight.out = false;
+        if std::mem::take(&mut self.list_flight.full) {
+            self.refresh(ctx);
+        }
     }
 
     /// Takes the Photos folder list: every available folder besides the main one. With more than
@@ -2219,6 +2249,7 @@ impl Home {
                 Reply::Started(v) => self.take_start(ctx, v),
                 Reply::Listed(v) => {
                     self.take_list(v);
+                    self.list_flight_done(ctx);
                     if self.accounts {
                         // The first refresh() asked before `accounts` was known and load_drives skipped it.
                         self.load_drives(ctx);
@@ -2385,18 +2416,19 @@ impl Home {
                         self.load_failed = Some(e.clone());
                     }
                     self.loading = false;
+                    // Not asked again by itself: a failed read only runs a read that was already queued.
+                    self.list_flight_done(ctx);
                     // An empty error is "please sign in" (the sign-in box or a renewal follows):
                     // asking again would only get 401 again, over and over.
                     if !e.is_empty() && !list_failed {
+                        // No list read after a failed request (card 346): the error is shown, the list
+                        // stays as it is; a burst of failures used to ask for the whole list each time.
                         self.error = Some(e);
-                        // The desktop lists again by itself a little later (a server that can't
-                        // be reached isn't asked again and again).
-                        #[cfg(target_arch = "wasm32")]
-                        self.refresh(ctx);
                     }
                 }
             }
         }
+        self.flush_quiet_relist(ctx);
         let folder = self.photo_folder();
         let scope_root = self.photo_library.as_ref().and_then(|root| root.as_deref());
         if self.photos.shell.scope_root.as_deref() != scope_root {
