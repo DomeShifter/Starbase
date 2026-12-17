@@ -1136,7 +1136,7 @@ async fn s11_compare_cells_are_against_the_columns_own_version_best() {
 /// appears in her group, its cells or its folders.
 #[tokio::test]
 async fn s11_compare_cells_follow_photos_access_per_role_and_locked() {
-    use super::lookalike_v3_tests::{app_with, group, meta, only_pairs};
+    use super::lookalike_v3_tests::{app_with, group, meta, only_pairs, tag_people};
     let f = [("ben/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42)), ("cy/C/x.jpg", (60, 45)), ("dan/D/z.jpg", (40, 30))];
     let (app, th) = app_with("s11-privacy", &["ada", "ben", "cy", "dan"], &f).await;
     // The sharing route finds folders by the store's synced ids (as lookalike_cache_tests do).
@@ -1154,10 +1154,7 @@ async fn s11_compare_cells_follow_photos_access_per_role_and_locked() {
     // r906 M2: the worker's own pairs go, only `all` decides the groups (the worker pairs every
     // two of these pictures, and as the server owner Ada would otherwise get extra copies).
     only_pairs(&app, &th, &all).await;
-    service(&app.store).unwrap().with_db(|ix| {
-        let q = "UPDATE lookalike_shot SET people = ?2 WHERE thumb = ?1";
-        assert_eq!(ix.conn().execute(q, rusqlite::params![th["ben/T/a.jpg"], json!(["Grandma Rose"]).to_string()]).unwrap(), 1);
-    });
+    tag_people(&app, &th, "ben/T/a.jpg", &["Grandma Rose"]);
     // The group as `user` sees it once it holds `want` copies (the answer may be refreshing).
     let wait = |user: &'static str, name: &'static str, want: &'static [&'static str]| {
         let app = app.clone();
@@ -1428,15 +1425,12 @@ async fn r1031_details_date_ignores_an_edit_shared_copys_date() {
 #[tokio::test]
 async fn r1031_ben_keep_names_never_reach_a_stranger_with_an_identical_copy() {
     use super::lookalike_keep_moves_tests::{KEEP, binned, body, ids_of, side_of};
-    use super::lookalike_v3_tests::{app_with, group, only_pairs};
+    use super::lookalike_v3_tests::{app_with, group, only_pairs, tag_people};
     let f = [("ben/T/a.jpg", (80, 60)), ("ben/T/b.jpg", (72, 54)), ("dan/D/a.jpg", (80, 60)), ("dan/D/c.jpg", (64, 48))];
     let (app, th) = app_with("r1031-leak", &["ada", "ben", "dan"], &f).await;
     assert_eq!(th["ben/T/a.jpg"], th["dan/D/a.jpg"], "setup: identical pictures share a thumbnail key");
     only_pairs(&app, &th, &[("ben/T/a.jpg", "ben/T/b.jpg", "saved"), ("dan/D/a.jpg", "dan/D/c.jpg", "colours")]).await;
-    service(&app.store).unwrap().with_db(|ix| {
-        let q = "UPDATE lookalike_shot SET people = ?2 WHERE thumb = ?1";
-        assert_eq!(ix.conn().execute(q, rusqlite::params![th["ben/T/b.jpg"], json!(["Grandma Rose"]).to_string()]).unwrap(), 1);
-    });
+    tag_people(&app, &th, "ben/T/b.jpg", &["Grandma Rose"]);
     let ids = ids_of(&app);
     let (g, _) = group(&app, "ben", "a.jpg").await;
     let r = send(&app, "POST", KEEP, Some("ben"), &[], &body(&g, &[&ids["ben/T/b.jpg"]], &[])).await;
