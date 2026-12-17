@@ -352,13 +352,14 @@ async fn a_stack_whose_second_file_has_the_date_says_the_receiver_has_none() {
     let b = &ids["ada/m2at/b.jpg"];
     give_date(&app, &paths[&files[1]], "2020-01-01T00:00:00");
     give_date(&app, &paths[b], DATE);
+    // Before Keep: the page against the disk as it is now.
+    has_is_the_receivers_own(&app, &paths, &group(&app, "ada", "a.jpg").await.1);
     let (p, status, r) = keep_matches_arriving(&app, "ada", "a.jpg").await;
     let v = &p["a.jpg"]["v3"];
     assert_eq!(v["receiver"], json!(files[0]), "{v}");
     assert_eq!(v["has"], json!({"date": false, "place": false, "camera": false}), "the receiver's own, not the stack's: {v}");
     assert_eq!(v["gives"], json!({"date": true, "place": false, "camera": false}), "what any file of the stack has: {v}");
     assert_eq!(v["arriving"], json!([{"field": "date", "from": b}]), "{v}");
-    has_is_the_receivers_own(&app, &paths, &p);
     assert_eq!((status, binned(&r)), (200, vec![b.clone()]), "{r}");
     assert_eq!(prop(&app, &paths[&files[0]], EXIF, "DateTimeOriginal").as_deref(), Some(DATE), "Keep wrote what the page showed");
     assert_eq!(prop(&app, &paths[&files[1]], EXIF, "DateTimeOriginal").as_deref(), Some("2020-01-01T00:00:00"));
@@ -373,12 +374,13 @@ async fn a_stack_whose_receiver_has_the_date_says_so_and_nothing_arrives() {
     let b = &ids["ada/m2bt/b.jpg"];
     give_date(&app, &paths[&files[0]], "2020-01-01T00:00:00");
     give_date(&app, &paths[b], DATE);
+    // Before Keep: the page against the disk as it is now.
+    has_is_the_receivers_own(&app, &paths, &group(&app, "ada", "a.jpg").await.1);
     let (p, status, r) = keep_matches_arriving(&app, "ada", "a.jpg").await;
     let v = &p["a.jpg"]["v3"];
     assert_eq!(v["receiver"], json!(files[0]), "{v}");
     assert_eq!(v["has"], json!({"date": true, "place": false, "camera": false}), "{v}");
     assert_eq!(v["arriving"], json!([]), "{v}");
-    has_is_the_receivers_own(&app, &paths, &p);
     assert_eq!((status, binned(&r)), (200, vec![b.clone()]), "{r}");
     assert_eq!(prop(&app, &paths[&files[0]], EXIF, "DateTimeOriginal").as_deref(), Some("2020-01-01T00:00:00"), "never replaced");
     assert_eq!(details_now(&app, &paths[&files[1]]), [false, false, false]);
@@ -394,13 +396,14 @@ async fn a_stack_whose_first_file_is_read_only_has_what_its_next_file_has() {
     give_date(&app, &paths[&files[0]], "2020-01-01T00:00:00");
     give_date(&app, &paths[b], DATE);
     super::edits::set_read_only(super::index::split(&paths[&files[0]]).0);
+    // Before Keep: the page against the disk as it is now.
+    has_is_the_receivers_own(&app, &paths, &group(&app, "ada", "a.jpg").await.1);
     let (p, status, r) = keep_matches_arriving(&app, "ada", "a.jpg").await;
     let v = &p["a.jpg"]["v3"];
     assert_eq!(v["receiver"], json!(files[1]), "the first file can't be written: {v}");
     assert_eq!(v["has"], json!({"date": false, "place": false, "camera": false}), "the receiver's own: {v}");
     assert_eq!(v["gives"], json!({"date": true, "place": false, "camera": false}), "{v}");
     assert_eq!(v["arriving"], json!([{"field": "date", "from": b}]), "{v}");
-    has_is_the_receivers_own(&app, &paths, &p);
     assert_eq!((status, binned(&r)), (200, vec![b.clone()]), "{r}");
     assert_eq!(prop(&app, &paths[&files[1]], EXIF, "DateTimeOriginal").as_deref(), Some(DATE));
     assert_eq!(prop(&app, &paths[&files[0]], EXIF, "DateTimeOriginal").as_deref(), Some("2020-01-01T00:00:00"), "the read-only file is untouched");
