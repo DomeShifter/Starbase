@@ -99,9 +99,6 @@ pub(in crate::home) struct Dups {
     /// The first page could not be loaded (card 331 B11): say so, never "empty".
     pub failed: bool,
     pub enabled: bool,
-    /// The server is still putting back choices from the decisions file (card 332 S6c); the
-    /// newest reply says.
-    pub restoring: bool,
     pub wasted: u64,
     /// Held behind an Rc: drawing takes a cheap handle, not a copy of every group each frame.
     pub groups: Rc<Vec<Group>>,
@@ -122,14 +119,6 @@ pub(in crate::home) struct Dups {
     pub keep_all_undo: Option<(String, Vec<String>, f64)>,
     /// "Keep best in N groups" asked: the confirm box is open.
     pub confirm_many: bool,
-}
-
-/// Card 332 S6c: the one notice line People, Exact copies and Look-alikes show while the server
-/// says (`"restoring": true`) it is still putting back choices from the decisions file. Target
-/// `<page>:restoring`.
-pub(super) fn restoring_line(ui: &mut Ui, ctx: &egui::Context, page: &str) {
-    let r = ui.label(RichText::new("Putting back your People choices…").size(house::NOTE).color(theme::text_dim()));
-    house::target(ctx, &format!("{page}:restoring"), r.rect);
 }
 
 pub(super) fn human(b: u64) -> String {
@@ -199,7 +188,6 @@ impl Dups {
         }
         (self.loaded, self.failed) = (true, false);
         self.enabled = v["enabled"].as_bool().unwrap_or(false);
-        self.restoring = v["restoring"].as_bool() == Some(true);
         self.wasted = v["wasted"].as_u64().unwrap_or(0);
         // Card 319 S10: the list page this answer is for (the server remembers its stamps per page).
         let at = (v["offset"].as_u64().unwrap_or(0) as usize, v["hidden_offset"].as_u64().unwrap_or(0) as usize);
@@ -383,7 +371,7 @@ impl Dups {
     #[cfg(target_arch = "wasm32")]
     pub fn test_state(&self) -> Json {
         serde_json::json!({
-            "loaded": self.loaded, "enabled": self.enabled, "restoring": self.restoring, "wasted": self.wasted, "tab": self.tab, "look": self.look.test_state(),
+            "loaded": self.loaded, "enabled": self.enabled, "wasted": self.wasted, "tab": self.tab, "look": self.look.test_state(),
             "total": self.page.total, "sent": self.page.sent, "more": self.page.more(), "viewer_saved": self.saved_pics.is_some(),
             // Card 319 S10: the Exact groups as the page draws them (ticks, tally, the v3 Keep body).
             "exact": self.exact.iter().map(|g| serde_json::json!({
@@ -481,11 +469,6 @@ impl PhotoMode {
         ];
         house::tabs(ui, &mut self.dups.tab, &[labels[0].as_str(), labels[1].as_str()]);
         ui.add_space(house::S);
-        // Card 332 S6c: the open tab's reply says choices are still being put back.
-        if if self.dups.tab == 1 { self.dups.look.restoring } else { self.dups.restoring } {
-            restoring_line(ui, &ctx, if self.dups.tab == 1 { "looks" } else { "exact" });
-            ui.add_space(house::S);
-        }
         if self.dups.tab == 1 {
             self.looks_ui(ui, store);
             return;
@@ -1175,9 +1158,6 @@ pub(super) mod tests {
 #[cfg(test)]
 #[path = "lookalikes_header_tests.rs"]
 mod header_tests;
-#[cfg(test)]
-#[path = "dups_restoring_tests.rs"]
-mod restoring_tests;
 #[cfg(test)]
 #[path = "lookalikes_tile_tests.rs"]
 mod tile_tests;
