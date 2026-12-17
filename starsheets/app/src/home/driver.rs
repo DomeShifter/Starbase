@@ -272,8 +272,7 @@ impl Driver {
         let h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
             |ui, home: &mut Home| {
                 // As web.rs runs it: answers are applied in logic, before the frame.
-                home.logic(ui.ctx());
-                home.ui(ui);
+                home.frame_for_test(ui);
             },
             home,
         );
