@@ -230,7 +230,8 @@ fn an_open_suggestion_card_respects_hidden_comments() {
     run(&mut h, "select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 0}}));
     steps(&mut h, 3);
     let comment_ids = |h: &Harness<'static, Win>| h.state().app.canvas.balloon_rects.iter().filter(|(id, _)| *id != u32::MAX).count();
-    let (old, _) = offsets(&mut h);
+    // Offsets from the suggestion itself: the comment's marks sit in the paragraph text.
+    let old = suggestions(&mut h)[0]["start"]["off"].as_u64().unwrap() as usize + 3;
     click_word(&mut h, old);
     let (txt, sg) = (body_text(&mut h), suggestions(&mut h));
     let dbg = format!("old={old} text={txt:?} sel={:?} sugg={sg} rects={:?} card={:?}", h.state().app.session.sel, h.state().app.canvas.balloon_rects, h.state().app.canvas.suggestion);
