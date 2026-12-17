@@ -96,7 +96,7 @@ impl Action {
             Action::Edit => ("edit", "✏"),
             Action::Remove => ("close", "×"),
             Action::Delete => ("delete", "🗑"),
-            Action::More => ("more_vert", "⋮"),
+            Action::More => ("more_vert", "…"),
         }
     }
 

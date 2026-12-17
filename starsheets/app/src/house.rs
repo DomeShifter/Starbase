@@ -1285,7 +1285,7 @@ pub fn select(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[
                     ui.painter().text(
                         row.rect.left_center() + vec2(L, 0.0),
                         egui::Align2::LEFT_CENTER,
-                        "✓",
+                        "✔",
                         egui::FontId::proportional(16.0),
                         theme::text(),
                     );
