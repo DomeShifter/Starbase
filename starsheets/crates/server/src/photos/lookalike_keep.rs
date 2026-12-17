@@ -99,10 +99,11 @@ pub fn side_print(edited: bool, bytes: Option<&[u8]>) -> String {
 /// default, reason and Hard reason: a late date read changes a default, so it changes the stamp);
 /// first 16 hex characters. S5b ("v3b", rule 4 of 11 Dec): also where its details move, what
 /// arrives on it and from which column, and what it has, so a page made under the old rule 4
-/// (or showing other arrivals) never matches and its Keep gets 409.
+/// (or showing other arrivals) never matches and its Keep gets 409. Card 368 SH ("v3c"): `has`
+/// is the receiver file's own, so a page whose `has` came from the whole stack never matches.
 pub fn stamp(user: &str, g: &GroupSnap) -> String {
     let mut h = Sha256::new();
-    h.update(b"v3b\0");
+    h.update(b"v3c\0");
     h.update(user.as_bytes());
     h.update([0]);
     h.update(g.best.as_bytes());
