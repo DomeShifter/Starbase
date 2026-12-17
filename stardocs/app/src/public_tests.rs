@@ -228,5 +228,29 @@ fn a_document_with_a_comment_shows_it_with_its_author_and_no_reply_box() {
 fn a_document_without_comments_has_no_comments_pane() {
     let h = open(true);
     assert!(h.query_by_label("Comments").is_none());
-    assert!(h.query_all_by_label_contains("No comments yet").next().is_none());
+    assert!(h.query_all_by_label_contains("No comments or suggestions yet").next().is_none());
+}
+
+/// A Word file with one suggestion by "Bob Example": "old" typed over by "new" in Suggesting mode.
+fn docx_with_suggestion() -> Vec<u8> {
+    let mut app = WordApp::new(wordcraft_engine::Session::new(wordcraft_engine::blank_document(&Default::default())), Services::default());
+    app.run("text.insert", json!({ "text": "Keep old words" })).unwrap();
+    app.session.author = "Bob Example".into();
+    app.run("review.trackChanges", json!({"value": true})).unwrap();
+    app.run("select.range", json!({"anchor": {"block": 0, "off": 5}, "focus": {"block": 0, "off": 8}})).unwrap();
+    app.run("text.insert", json!({ "text": "new" })).unwrap();
+    wordcraft_engine::io::save_bytes_with("fixture.docx", &app.session.doc, None, &Default::default()).unwrap()
+}
+
+/// Card 360 S3: a public link lists a document's suggestions in the Comments panel, with who and
+/// what, and no tick or cross: a visitor can change nothing.
+#[test]
+fn a_public_link_lists_suggestions_without_buttons() {
+    let mut h = open_with(false, docx_with_suggestion());
+    assert!(h.state().app.session.view.comments_pane, "a document with only suggestions opens the panel");
+    let rows = h.state_mut().app.canvas.pane_suggestion_rows.clone();
+    assert_eq!(rows.len(), 1, "one row for the replace: {rows:?}");
+    assert_eq!((rows[0].author.as_str(), rows[0].line.as_str(), rows[0].buttons), ("Bob Example", "Replace: old with new", false));
+    assert!(h.query_by_label("Accept").is_none() && h.query_by_label("Reject").is_none(), "no tick or cross");
+    assert!(h.query_all_by_label_contains("No comments or suggestions yet").next().is_none());
 }

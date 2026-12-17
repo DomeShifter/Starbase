@@ -258,7 +258,7 @@ fn entry<'a>(h: &'a Harness<'static, Win>, label: &str) -> egui_kittest::Node<'a
 }
 
 /// Opens `path` one menu level at a time ("Format", "Table", …), clicking the last entry too.
-fn menu(h: &mut Harness<'static, Win>, path: &[&str]) {
+pub(crate) fn menu(h: &mut Harness<'static, Win>, path: &[&str]) {
     click(h, path[0]);
     for label in &path[1..] {
         entry(h, label).click();
@@ -1468,14 +1468,14 @@ fn comments_open_in_the_shared_side_panel() {
     assert_eq!(st["commentsPanel"]["open"], true);
     assert_eq!(st["commentsPanel"]["pushed"], true, "a wide window pushes the page aside");
     assert!(st["commentsPanel"]["width"].as_f64().unwrap() >= 280.0);
-    h.get_by_label("No comments yet");
+    h.get_by_label("No comments or suggestions yet");
     h.get_by_label("Add a comment");
     // A comment replaces the empty state and keeps its actions.
     type_text(&mut h, "Some words");
     run(&mut h, "select.all", json!({}));
     run(&mut h, "review.newComment", json!({"text": "Look here"}));
     steps(&mut h, 4);
-    assert!(h.query_by_label("No comments yet").is_none());
+    assert!(h.query_by_label("No comments or suggestions yet").is_none());
     for label in ["Resolve", "More options"] {
         assert!(h.query_all(By::new().label(label)).next().is_some(), "the panel shows {label}");
     }

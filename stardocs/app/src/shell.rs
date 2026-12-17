@@ -544,6 +544,8 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Sep,
             Toggle("Suggesting (track changes)", "review.trackChanges", "trackChanges", ""),
             Toggle("Synonyms on double-click", "stardocs.synonyms", "stardocs.synonyms", ""),
+            // Card 360 S3: the findable way in: the Comments panel lists every suggestion with its tick and cross.
+            Cmd("Review suggestions", "view.commentsPane", r#"{"value":true}"#, ""),
             Sub(
                 "Review suggested edits",
                 &[
@@ -1677,7 +1679,7 @@ impl Shell {
                 c.add_space(8.0);
             }
             if !app.comments_body(c) {
-                starbase_design::ui::empty_state(c, look, "No comments yet", "Select some text, then add a comment.", None);
+                starbase_design::ui::empty_state(c, look, "No comments or suggestions yet", "Select some text, then add a comment.", None);
             }
         });
         if add {
