@@ -30,7 +30,8 @@ fn make_best(h: &mut H, name: &str) {
 }
 
 fn target(h: &H, name: &str) -> egui::Rect {
-    crate::house::target_rect(&h.ctx, name).unwrap_or_else(|| panic!("no target {name}"))
+    let two = |j: Json| egui::vec2(j[name][0].as_f64().unwrap_or_else(|| panic!("{name} was not drawn")) as f32, j[name][1].as_f64().unwrap() as f32);
+    egui::Rect::from_center_size(two(crate::house::targets(&h.ctx)).to_pos2(), two(crate::house::target_sizes(&h.ctx)))
 }
 
 /// The file the details move to is the line under "Its place moves to", never the same line.
