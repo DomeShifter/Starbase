@@ -658,6 +658,8 @@ pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
 #[cfg(test)]
+mod list_apply_tests;
+#[cfg(test)]
 mod list_unlocked_tests;
 pub(crate) mod purge;
 #[cfg(test)]
@@ -3404,6 +3406,8 @@ impl Store {
 
     /// Step 1 of the list after its walk: bring the ids in line (under the store lock).
     fn list_apply(&self, index: &mut Index, mut files: Vec<String>, mut folders: Vec<String>, complete: bool) -> R<ListSnap> {
+        #[cfg(test)]
+        tests::note_apply(&self.root, files.len());
         self.reconcile_files(index, &files, complete, "list")?;
         let folder_ids = if self.spaces {
             let mut ids = self.load_folders();
@@ -4439,6 +4443,19 @@ pub(crate) mod tests {
     /// Card 312 S1: store folders whose next walk (in any thread) takes this long after reading
     /// the tree, as a slow network share does; each entry is used once.
     pub(crate) static SLOW_WALK: std::sync::Mutex<Vec<(PathBuf, std::time::Duration)>> = std::sync::Mutex::new(Vec::new());
+
+    /// Card 312 S5: per store folder, how many walked files the full list has brought in line
+    /// UNDER the store lock (`list_apply`); a list whose walk matches the saved ids adds none.
+    pub(crate) static APPLIED: std::sync::Mutex<Vec<(PathBuf, usize)>> = std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn note_apply(root: &Path, files: usize) {
+        APPLIED.lock().unwrap_or_else(|e| e.into_inner()).push((root.to_path_buf(), files));
+    }
+
+    /// Walked files brought in line under the lock so far for store folder `root`.
+    pub(crate) fn applied(root: &Path) -> usize {
+        APPLIED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(r, _)| r == root).map(|(_, n)| n).sum()
+    }
 
     pub(super) fn slow_walk(root: &Path) {
         let wait = {
