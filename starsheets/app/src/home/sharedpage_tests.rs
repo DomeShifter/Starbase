@@ -29,7 +29,7 @@ fn screen(home: Home) -> Harness<'static, Home> {
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
         |ui, h: &mut Home| {
             ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-            h.ui(ui)
+            h.frame_for_test(ui)
         },
         home,
     );
@@ -112,6 +112,9 @@ fn kittest_card316_s2_heading_count_is_the_page_count() {
 #[test]
 fn kittest_card316_s2_empty_loading_and_unavailable_states() {
     let mut empty = Home::default();
+    // The page's states are set by hand, so the first frame's boot (a fresh list request that
+    // would replace them) is marked done: before card 335 H logic never ran here at all.
+    empty.booted = true;
     empty.take_list(json!({
         "space": "bob", "admin": false, "files": [], "folders": ["bob"],
         "folder_info": {"bob": {"id": "f5", "owner": "bob"}},
@@ -122,6 +125,7 @@ fn kittest_card316_s2_empty_loading_and_unavailable_states() {
     let _ = h.get_by_label("Nothing is shared with you yet");
 
     let mut loading = Home::default();
+    loading.booted = true;
     loading.accounts = true;
     loading.space = "bob".into();
     loading.navigate(View::Shared(None));
@@ -130,6 +134,7 @@ fn kittest_card316_s2_empty_loading_and_unavailable_states() {
     let _ = h.get_by_label_contains("what\u{2019}s shared with you\u{2026}");
 
     let mut failed = Home::default();
+    failed.booted = true;
     failed.accounts = true;
     failed.space = "bob".into();
     failed.navigate(View::Shared(None));

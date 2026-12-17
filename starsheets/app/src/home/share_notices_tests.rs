@@ -87,7 +87,7 @@ fn rec_home() -> (Rc<Rec>, egui_kittest::Harness<'static, Home>) {
         |ui, home: &mut Home| {
             // The app shell draws the message bar each frame (before the home's notice code reads its clicks).
             message_bar::show_editor(ui.ctx());
-            home.ui(ui);
+            home.frame_for_test(ui);
         },
         home,
     );
@@ -165,8 +165,10 @@ fn kittest_share_notice_an_unknown_kind_is_never_opened() {
     let ctx = h.ctx.clone();
     let n = parse(&serde_json::from_str(r#"{"notices":[{"item":"future","key":"x1","name":"Thing","by":"Bo"}]}"#).unwrap());
     assert!(!starbase_design::ui::share_notice::drive_can_open(&n[0]), "no Open is offered for it");
+    // The home's own boot (logic now runs every frame) already chose a page; a forced Open must not move it.
+    let before = h.state().view.clone();
     h.state_mut().share_notice_acted(&ctx, Action::Open(n[0].clone()));
-    assert!(rec.opened.borrow().is_empty() && h.state().view.is_none(), "even a forced Open opens nothing");
+    assert!(rec.opened.borrow().is_empty() && h.state().view == before, "even a forced Open opens nothing");
 }
 
 #[test]
