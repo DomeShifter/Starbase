@@ -43,7 +43,7 @@ fn decided(r: &Ranking, i: usize) -> Option<Check> {
 }
 
 fn cell(r: &Ranking, i: usize, c: Check) -> &Cell {
-    &r.per[i].cells[c as usize - 1]
+    r.per[i].cells.iter().find(|x| x.check == c).expect("every check has a cell")
 }
 
 #[test]
@@ -351,4 +351,60 @@ fn only_saved_again_is_tickable() {
     ] {
         assert!(!tickable(r, c), "{r} {c}");
     }
+}
+
+/// Card 368 S3a (James 17 Dec): two re-saves of one size; A records a place, B is 4% bigger and
+/// their save quality can't be read (not recorded, or not read yet). The bigger file is the
+/// better-looking copy, so B is the best: file size is asked before the place.
+#[test]
+fn a_bigger_file_beats_a_place_when_quality_cannot_be_read() {
+    for quality in [Fact::None, Fact::Unread] {
+        let (mut a, mut b) = (v("a"), v("b"));
+        (a.place, a.size, a.quality) = (Fact::Rec((51.5, -0.1)), 5_000 * KB, quality.clone());
+        (b.size, b.quality) = (5_200 * KB, quality.clone());
+        assert_eq!(compare(&a, &b), Pair { winner: Win::B, check: Some(Check::Size), branch: Branch::Resave }, "{quality:?}");
+        let r = rank(&[a, b], None);
+        assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::Size)), "{quality:?}");
+        assert_eq!(cell(&r, 0, Check::Size).outcome, "lost");
+        assert_eq!(cell(&r, 0, Check::Place).outcome, "better", "the place A has is still shown as better");
+        assert_eq!(reason_line(&r), "Less compressed");
+    }
+    // A gap under 2% is no difference: the place decides as before.
+    let (mut a, mut b) = (v("a"), v("b"));
+    (a.place, a.quality, b.quality, b.size) = (Fact::Rec((51.5, -0.1)), Fact::None, Fact::None, 5_050 * KB);
+    let r = rank(&[a, b], None);
+    assert_eq!((r.best, decided(&r, 1)), (0, Some(Check::Place)));
+}
+
+/// Card 368 S3a (James Q2, "After camera original"): the camera original stays ahead of file
+/// size. A is the camera original; B was saved by an editor and is 10% bigger.
+#[test]
+fn camera_original_still_beats_a_bigger_file() {
+    let (mut a, mut b) = (v("a"), v("b"));
+    (b.original, b.size) = (lightroom(), 5_500 * KB);
+    assert_eq!(compare(&a, &b), Pair { winner: Win::A, check: Some(Check::Original), branch: Branch::Resave });
+    // Also with a place on the bigger one, and whichever comes first.
+    b.place = Fact::Rec((51.5, -0.1));
+    a.oldest_s += 60;
+    let r = rank(&[b, a], None);
+    assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::Original)));
+    assert_eq!(cell(&r, 0, Check::Size).outcome, "better", "the bigger file is still shown as better");
+}
+
+/// Card 368 S3a (M5): only the ORDER of the lists changed (camera original 4th, file size 5th);
+/// every check keeps its id, and same-picture pairs still never ask quality or file size.
+#[test]
+fn the_lists_are_in_the_new_order_and_every_check_keeps_its_id() {
+    let ids = |l: &[Check]| l.iter().map(|c| c.id()).collect::<Vec<u8>>();
+    assert_eq!(ids(&ALL), vec![1, 2, 3, 4, 9, 5, 6, 7, 8, 10]);
+    assert_eq!(ids(&RESAVE), vec![1, 2, 3, 4, 9, 6, 7, 8, 10]);
+    assert_eq!(ids(&SAME), vec![1, 2, 5, 6, 7, 8, 10]);
+    assert_eq!((Check::Size.id(), Check::Size.lost_key(), Check::Original.id()), (9, "lost.smaller_file", 4));
+}
+
+/// Card 368 S3a (M4): the order needs no new comparing of the library, so the look-alike
+/// check version is not raised (raising it re-compares every pair of every library).
+#[test]
+fn check_version_is_still_4() {
+    assert_eq!(super::lookalike::CHECK_VERSION, 4);
 }

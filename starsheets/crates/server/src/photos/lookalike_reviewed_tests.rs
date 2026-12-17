@@ -15,18 +15,40 @@ use serde_json::{Value, json};
 const KEEPALL: &str = "/api/photos/lookalikes/keepall";
 const A: &str = "ada/T/a.jpg";
 const B: &str = "ada/T/b.jpg";
-const PLACE: Option<(f64, f64)> = Some((51.5, -0.1));
+pub(super) const PLACE: Option<(f64, f64)> = Some((51.5, -0.1));
 
 /// Two pictures of the same size that are not the same picture data: nothing before "Has the
 /// place" tells them apart, so a place on one of them decides the best copy.
+/// Both files are 1,200 bytes (card 368 S3a: a file 2% bigger would decide before the place).
 fn twins() -> [Vec<u8>; 2] {
+    twins_of(1200, 1200)
+}
+
+/// [`twins`] with a.jpg `a_len` bytes and b.jpg `b_len` bytes long.
+pub(super) fn twins_of(a_len: usize, b_len: usize) -> [Vec<u8>; 2] {
     let mut b = halves(80, 60);
     for x in 60..76 {
         for y in 40..56 {
             b.put_pixel(x, y, image::Rgb([0, 200, 0]));
         }
     }
-    [jpeg(&halves(80, 60)), jpeg(&b)]
+    [padded(jpeg(&halves(80, 60)), a_len), padded(jpeg(&b), b_len)]
+}
+
+/// A JPEG made exactly `len` bytes long by a comment block (after its first header block): the
+/// picture, its size in pixels and its save quality are untouched.
+fn padded(mut jpeg: Vec<u8>, len: usize) -> Vec<u8> {
+    let add = len
+        .checked_sub(jpeg.len())
+        .filter(|n| (4..60_000).contains(n))
+        .unwrap_or_else(|| panic!("a {} byte JPEG can't be made {len} bytes", jpeg.len()));
+    let at = if jpeg[2..4] == [0xFF, 0xE0] { 4 + usize::from(u16::from_be_bytes([jpeg[4], jpeg[5]])) } else { 2 };
+    let mut block = vec![0xFF, 0xFE];
+    block.extend(((add - 2) as u16).to_be_bytes());
+    block.resize(add, b' ');
+    jpeg.splice(at..at, block);
+    assert_eq!(jpeg.len(), len);
+    jpeg
 }
 
 /// ada's library: a.jpg and b.jpg, one Look-alikes group.
@@ -38,17 +60,17 @@ async fn two(what: &str, users: &[&str]) -> Shared {
 }
 
 /// The group holding `name` as ada's page lists it now (Null: not listed) and its photos by name.
-async fn listed(app: &Shared, name: &str) -> (Value, HashMap<String, Value>) {
+pub(super) async fn listed(app: &Shared, name: &str) -> (Value, HashMap<String, Value>) {
     super::lookalike_cache::changed(&app.store.root);
     group(app, "ada", name).await
 }
 
-async fn keep_all(app: &Shared, g: &Value) {
+pub(super) async fn keep_all(app: &Shared, g: &Value) {
     let k = send(app, "POST", KEEPALL, Some("ada"), &[], &json!({"key": g["key"], "stamp": g["stamp"]}).to_string()).await;
     assert_eq!((k.status, k.json["binned"].clone()), (200, json!(0)), "Keep all refused: {}", k.json);
 }
 
-async fn undo(app: &Shared, key: &Value) {
+pub(super) async fn undo(app: &Shared, key: &Value) {
     let k = send(app, "POST", KEEPALL, Some("ada"), &[], &json!({"key": key, "on": false}).to_string()).await;
     assert_eq!(k.status, 200, "Undo refused: {}", k.json);
 }
@@ -57,7 +79,7 @@ fn marks(app: &Shared, user: &str) -> usize {
     service(&app.store).unwrap().with_db(|ix| kept_by(ix, user, KeptBy::Lookalike).unwrap()).values().map(|s| s.len()).sum()
 }
 
-fn best_of(p: &HashMap<String, Value>) -> String {
+pub(super) fn best_of(p: &HashMap<String, Value>) -> String {
     let best: Vec<&String> = p.iter().filter(|(_, v)| v["best"] == true).map(|(n, _)| n).collect();
     assert_eq!(best.len(), 1, "one best copy: {p:?}");
     best[0].clone()

@@ -1,0 +1,121 @@
+//! Card 368 S3a (spec P2, M4-M6; James 17 Dec + Q2): the best-copy checks in the new order,
+//! camera original 4th and file size 5th, through the real HTTP routes. Only the order of the
+//! lists changed: every check keeps its id, so an open tab of today's app still names each row.
+//!
+//! The scene: a.jpg and b.jpg are two re-saves of one size in pixels and one save quality.
+//! a.jpg records a place and is 1,200 bytes; b.jpg records none and is 1,300 bytes (8% bigger).
+//! Under the old order the place decided (a.jpg); now the bigger file does (b.jpg).
+
+use super::http::get;
+use super::lookalike_reviewed_tests::{PLACE, best_of, keep_all, listed, twins_of, undo};
+use super::lookalike_v3_tests::{app_with_bytes, meta, only_pairs};
+use super::*;
+use crate::Shared;
+use serde_json::{Value, json};
+
+const A: &str = "ada/T/a.jpg";
+const B: &str = "ada/T/b.jpg";
+/// The check ids in the order James chose (spec P2).
+const ORDER: [u64; 10] = [1, 2, 3, 4, 9, 5, 6, 7, 8, 10];
+/// The answer of this scene as the fixed server sent it, in the app's folder: the app's own test
+/// of the same name reads it with today's parsing code (compare_model_tests.rs).
+const APP_FIXTURE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/src/home/photos/lookalikes_order_s3a.json"));
+
+/// ada's library (see the file's top) and each file's thumbnail key. Both files were saved at
+/// the same second, so "oldest file" decides nothing and the answer is the same on every run.
+async fn scene(what: &str) -> (Shared, HashMap<String, String>) {
+    let [a, b] = twins_of(1200, 1300);
+    let saved = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    let (app, th) = app_with_bytes(what, &["ada"], &[(A, a), (B, b)], Some(saved)).await;
+    only_pairs(&app, &th, &[(A, B, "saved")]).await;
+    meta(&app, A, None, PLACE, None);
+    (app, th)
+}
+
+fn ids(cells: &Value) -> Vec<u64> {
+    cells.as_array().into_iter().flatten().filter_map(|c| c["check"].as_u64()).collect()
+}
+
+/// The "camera notes kept" mark of one picture as stored (what "camera original" is read from).
+fn notes(app: &Shared, thumb: &str) -> Option<bool> {
+    service(&app.store)
+        .unwrap()
+        .with_db(|ix| ix.conn().query_row("SELECT notes FROM lookalike_shot WHERE thumb = ?1", [thumb], |r| r.get(0)).unwrap())
+}
+
+fn set_notes(app: &Shared, thumb: &str, to: Option<bool>) {
+    let n = service(&app.store)
+        .unwrap()
+        .with_db(|ix| ix.conn().execute("UPDATE lookalike_shot SET notes = ?2 WHERE thumb = ?1", rusqlite::params![thumb, to]).unwrap());
+    assert_eq!(n, 1, "no stored marks for {thumb}");
+}
+
+/// M5: the cells of every copy (the Compare table's and the old group-best ones) and the rule
+/// panel's lists come in the new order, each check under the id it always had.
+#[tokio::test]
+async fn the_answer_lists_checks_in_the_new_order_with_the_old_ids() {
+    let (app, _) = scene("lk-order-ids").await;
+    let (g, p) = listed(&app, "a.jpg").await;
+    assert_eq!((p["a.jpg"]["size"].clone(), p["b.jpg"]["size"].clone()), (json!(1200), json!(1300)), "setup: {g}");
+    for n in ["a.jpg", "b.jpg"] {
+        assert_eq!(ids(&p[n]["v3"]["cells"]), ORDER, "{n} v3: {g}");
+        assert_eq!(ids(&p[n]["version"]["cells"]), ORDER, "{n} version: {g}");
+    }
+    // The bigger file is the best; a.jpg lost at file size, still check 9, with its old words.
+    assert_eq!(best_of(&p), "b.jpg", "{g}");
+    assert_eq!(p["a.jpg"]["v3"]["decided_by"]["check"], json!(9), "{g}");
+    assert_eq!(p["a.jpg"]["v3"]["decided_by"]["mine"]["bytes"], json!(1200), "{g}");
+    assert_eq!(p["a.jpg"]["version"]["why"]["key"], json!("lost.smaller_file"), "{g}");
+    let cell = |n: &str, check: u64| p[n]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(check)).cloned().unwrap();
+    assert_eq!((cell("a.jpg", 9)["outcome"].clone(), cell("a.jpg", 6)["outcome"].clone()), (json!("lost"), json!("better")), "{g}");
+    assert_eq!(cell("a.jpg", 6)["value"]["lat"], json!(51.5), "check 6 is still the place: {g}");
+    // The rule panel: re-saved pairs ask file size 5th; same-picture pairs are as before.
+    let all = get(&app, "/api/photos/lookalikes", Some("ada"), &[]).await;
+    assert_eq!(all.json["rule"], json!({"same": [1, 2, 5, 6, 7, 8, 10], "resave": [1, 2, 3, 4, 9, 6, 7, 8, 10]}), "{}", all.json["rule"]);
+}
+
+/// Old tabs: today's app reads this very answer and names every row (the app's test of the same
+/// name parses the file compared here). What the app needs to model a column at all is checked
+/// here too: all 10 ids, each once.
+#[tokio::test]
+async fn todays_app_names_every_row_of_the_new_answer_correctly() {
+    let (app, _) = scene("lk-order-app").await;
+    let (g, p) = listed(&app, "a.jpg").await;
+    let real: Vec<Value> =
+        ["a.jpg", "b.jpg"].iter().map(|n| json!({"name": n, "cells": p[*n]["v3"]["cells"], "decided_by": p[*n]["v3"]["decided_by"]})).collect();
+    for c in &real {
+        let mut seen = ids(&c["cells"]);
+        seen.sort();
+        assert_eq!(seen, (1..=10).collect::<Vec<u64>>(), "the app models nothing without all 10 checks: {g}");
+    }
+    let real = Value::Array(real);
+    let fixture: Value = serde_json::from_str(APP_FIXTURE).expect("lookalikes_order_s3a.json is not JSON");
+    assert_eq!(real, fixture, "the app's fixture is not the server's answer. The server's answer:\n{real}\n");
+}
+
+/// M6: ada reviewed the group ("Keep all") while a.jpg was the best copy. The new order makes
+/// b.jpg the best, which changes the group's key: the group stays hidden, because the mark is
+/// held by its files (SK). While she reviews it a.jpg is the best under either order: it is the
+/// camera original then (notes kept; b.jpg's are stripped), which beats a bigger file.
+#[tokio::test]
+async fn a_reviewed_group_whose_best_changes_under_the_new_order_stays_hidden() {
+    let (app, th) = scene("lk-order-reviewed").await;
+    let was = (notes(&app, &th[A]), notes(&app, &th[B]));
+    set_notes(&app, &th[A], Some(true));
+    set_notes(&app, &th[B], Some(false));
+    let (g, p) = listed(&app, "a.jpg").await;
+    assert_eq!((best_of(&p).as_str(), g["files_n"].clone()), ("a.jpg", json!(2)), "{g}");
+    keep_all(&app, &g).await;
+    assert!(listed(&app, "a.jpg").await.0.is_null(), "Keep all did not hide the group");
+    // Neither is a camera original any more: only the order of file size and place decides.
+    set_notes(&app, &th[A], was.0);
+    set_notes(&app, &th[B], was.1);
+    assert!(listed(&app, "a.jpg").await.0.is_null(), "a reviewed group showed again because the new order changed its best copy");
+    assert!(app.store.full(A).exists() && app.store.full(B).exists());
+    // Positive control: without the mark the same read lists it, b.jpg the best under a new key.
+    undo(&app, &g["key"]).await;
+    let (g2, p2) = listed(&app, "a.jpg").await;
+    assert!(!g2.is_null(), "Undo did not show the group again");
+    assert_eq!(best_of(&p2), "b.jpg", "the bigger file is not the best: {g2}");
+    assert_ne!(g2["key"], g["key"], "the test never changed the group's key: {g2}");
+}
