@@ -42,7 +42,10 @@ pub fn applied_flag(c: &Connection) -> rusqlite::Result<()> {
     if has == 0 {
         c.execute_batch("ALTER TABLE decision_line ADD COLUMN applied INTEGER NOT NULL DEFAULT 1;")?;
     }
-    c.execute_batch("CREATE INDEX IF NOT EXISTS decision_line_waiting ON decision_line(k) WHERE applied = 0;")
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS decision_line_waiting ON decision_line(k) WHERE applied = 0;
+         CREATE INDEX IF NOT EXISTS decision_wait_k ON decision_wait(k);",
+    )
 }
 
 /// Whether `k` has a line taken in from the file whose choice isn't applied yet: no writer notes
@@ -54,6 +57,33 @@ pub fn waits(c: &Connection, k: &str) -> rusqlite::Result<bool> {
 /// Whether any line waits to be applied (a cheap check before the per-face one).
 fn any_waits(c: &Connection) -> rusqlite::Result<bool> {
     c.prepare_cached("SELECT EXISTS(SELECT 1 FROM decision_line WHERE applied = 0)")?.query_row([], |r| r.get(0))
+}
+
+/// Card 332 S6c: whether choices taken in from the decisions file still wait to be applied (the
+/// People, Look-alikes and Exact copies replies say `"restoring"` while this is true). A read only,
+/// for a notice line (only lines whose face is here, or not tried yet: one whose face is gone doesn't count): an index that can't be read says false (nothing is decided on it).
+pub fn restoring(ix: &super::index::Index) -> bool {
+    // A line parked in `decision_wait` has no face here now: it waits for the face and holds nothing
+    // up. So does an `alias:X` whose `face:X` is parked, and a `reset:faces` that clears a parked key
+    // (the rest of it is applied each round; it waits on the parked face).
+    ix.conn()
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM decision_line d WHERE d.applied = 0
+             AND NOT EXISTS(SELECT 1 FROM decision_wait w WHERE w.k = d.k)
+             AND NOT (d.k LIKE 'alias:%' AND EXISTS(SELECT 1 FROM decision_wait w WHERE w.k = 'face:' || substr(d.k, 7)))
+             AND NOT (d.k = 'reset:faces'
+                 AND EXISTS(SELECT 1 FROM decision_line x WHERE x.id IN (SELECT j.value FROM json_each(d.line, '$.v.clears') j)
+                            AND EXISTS(SELECT 1 FROM decision_wait w WHERE w.k = x.k))))",
+        )
+        .and_then(|mut st| st.query_row([], |r| r.get(0)))
+        .unwrap_or(false)
+}
+
+/// Parks `k` under the thumbnail of `fk` (its face isn't here): applied when that face arrives.
+pub fn park(c: &Connection, k: &str, fk: &str) -> rusqlite::Result<()> {
+    let thumb = parse_fk(&resolve(c, fk)?).map_or(String::new(), |p| p.1.to_string());
+    c.execute("INSERT OR IGNORE INTO decision_wait(thumb, k) VALUES(?1, ?2)", params![thumb, k])?;
+    Ok(())
 }
 
 fn now() -> u64 {

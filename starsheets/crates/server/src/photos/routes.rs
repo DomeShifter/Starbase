@@ -471,7 +471,7 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 let kept = super::dups_keep::kept_all(ix, &user)?;
                 let l = super::dups_page::list(ix, |folder, path| svc.covers(folder) && !share_only(path), &ids, &kept, &who, (offset, h_off))?;
                 let any = ix.any_row(|path| ids.contains_key(path), |folder, path| svc.covers(folder) && !share_only(path))?;
-                Ok::<_, rusqlite::Error>((l, any))
+                Ok::<_, rusqlite::Error>((l, any, super::decisions_ix::restoring(ix)))
             })
         })
     })
@@ -480,7 +480,7 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         return error(503, super::not_set_up());
     };
     // Card 331 B11: a database error is a 503, never an empty "kept" list that shows every group.
-    let (listing, any) = match read {
+    let (listing, any, restoring) = match read {
         Ok(x) => x,
         Err(e) => {
             eprintln!("duplicates: database read failed: {e}");
@@ -549,7 +549,7 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     super::lookalike_keep::remember(&snap_owner, snaps.take());
     send_json(
         &json!({ "enabled": enabled, "wasted": wasted, "total": total, "offset": offset, "groups": page, "hidden": hidden,
-            "hidden_total": hidden_total, "hidden_offset": h_off }),
+            "hidden_total": hidden_total, "hidden_offset": h_off, "restoring": restoring }),
         200,
     )
 }
