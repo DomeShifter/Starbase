@@ -1,13 +1,16 @@
 //! Card 332 S6a-2: the decisions sync thread. Each minute, under one file lock (taken before the
 //! index lock, never the other way round; the index lock only briefly, never around NAS I/O):
-//! - **Not moved yet** (`decisions_moved` unset): the gated move only when there is no decisions
-//!   file, or every line in it is already in the index (a crash after the move's rename). A file
-//!   holding lines the index lacks is left untouched and Photos stays on the index: S6b brings
-//!   those lines in together with applying them. A refused or failed move waits for the next start.
-//! - **Moved**: the index's lines the file lacks are appended by id, then marked sent. When the
-//!   file changed under us (replaced, shrunk, written by someone else) every line is checked again,
-//!   not only the unsent ones. Lines in the file the index lacks stay untouched (S6b). A missing
-//!   file with a readable settings folder runs the gated move again (never a bare create).
+//! - **Not moved yet** (`decisions_moved` unset): a readable decisions file's lines the index
+//!   lacks (an index lost or put back from an older copy) are taken in and applied first (S6b-2),
+//!   then the gated move. A file with unreadable lines is left untouched and Photos stays on the
+//!   index. A refused or failed move waits for the next start.
+//! - **Moved**: when the file was read (first round, or it changed under us: replaced, shrunk,
+//!   written by someone else) its lines the index lacks are taken in and applied, and every index
+//!   line is checked again, not only the unsent ones; then the index's lines the file lacks are
+//!   appended by id and marked sent. Choices still waiting (their face isn't there) are tried each
+//!   round. A missing file with a readable settings folder runs the gated move again (never a
+//!   bare create).
+//! - Taking in and applying run in batches of [`BATCH`] under the index lock, let go between them.
 //! - Any NAS or index error = outage: nothing written, tried again next minute, one log line.
 //!
 //! Readers pick the newest line per key by `(at, id)` ([`super::decisions::heads`]), never by its
@@ -21,6 +24,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension};
 
 use super::decisions::{Decisions, Line, Opened, Read, parse};
+use super::decisions_apply::{BATCH, apply_batch, take_in};
 use super::decisions_move::{FILE, Moved};
 
 /// One writer of the decisions file at a time (lock order: this, then the index lock).
@@ -33,8 +37,6 @@ pub struct SyncState {
     file: Option<Decisions>,
     /// The move was tried in this process: a refused or failed one waits for the next start.
     tried: bool,
-    /// Lines in the file the index doesn't hold (counted when the file was last read in full).
-    foreign: usize,
 }
 
 /// How a round ended.
@@ -43,10 +45,11 @@ pub enum Synced {
     Moved(Moved),
     /// Photos stays on the index for now; the file is left as it is.
     Waits(String),
-    /// Lines appended now; lines in the file the index doesn't hold (left for S6b).
+    /// Lines appended now; lines of the file taken into the index now.
     Sent {
         #[cfg_attr(not(test), expect(dead_code, reason = "tests count the lines each round sends; not logged each minute"))]
         sent: usize,
+        #[cfg_attr(not(test), expect(dead_code, reason = "tests count the lines taken in; taking in logs its own line"))]
         foreign: usize,
     },
     /// The NAS or the index couldn't be read or written: nothing written, tried again next round.
@@ -61,15 +64,11 @@ impl Synced {
             Synced::Moved(Moved::Done(_)) => "decisions go to their own file from now on".into(),
             Synced::Moved(_) => String::new(),
             Synced::Waits(w) => w.clone(),
-            Synced::Sent { foreign: 0, .. } => String::new(),
-            Synced::Sent { foreign, .. } => format!("{}; they are left in the file as they are", not_yet(*foreign)),
+            // Taking lines in logs its own line.
+            Synced::Sent { .. } => String::new(),
             Synced::Outage(e) => format!("the decisions file can't be reached, tried again each minute: {e}"),
         }
     }
-}
-
-fn not_yet(n: usize) -> String {
-    format!("the decisions file has {n} choices the index doesn't have yet; they are applied when the next update arrives")
 }
 
 /// The points a test can crash at.
@@ -79,6 +78,8 @@ pub enum Step {
     Read,
     /// Appended and synced, not yet marked sent.
     Appended,
+    /// One batch of the file's lines taken in, the rest not yet.
+    TakenIn,
 }
 
 #[cfg(test)]
@@ -90,6 +91,11 @@ thread_local! {
 /// A settings folder whose NAS writes hang (tests), until set back to `None`.
 #[cfg(test)]
 pub static NAS_BLOCK: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// A settings folder whose apply waits after each batch (tests; `.1` = a batch got there),
+/// until set back to `None`.
+#[cfg(test)]
+pub static BATCH_HOLD: Mutex<Option<(std::path::PathBuf, bool)>> = Mutex::new(None);
 
 fn at(step: Step) -> Result<(), String> {
     #[cfg(test)]
@@ -104,6 +110,19 @@ fn at(step: Step) -> Result<(), String> {
 fn nas(meta: &Path) {
     #[cfg(test)]
     while NAS_BLOCK.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(meta) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = meta;
+}
+
+/// Between two apply batches (no lock held): a test can hold the round here.
+fn between(meta: &Path) {
+    #[cfg(test)]
+    loop {
+        match BATCH_HOLD.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            Some((p, got)) if p == meta => *got = true,
+            _ => break,
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
     let _ = meta;
@@ -152,6 +171,37 @@ impl super::Photos {
         }
     }
 
+    /// Takes the file's `lines` the index lacks into it, then applies every waiting choice; both
+    /// in batches, the index lock let go between them. The number taken in (logged when any).
+    fn take_in_and_apply(&self, lines: &[Line]) -> Result<usize, String> {
+        let ids = self.with_db(|ix| index_ids(ix.conn())).map_err(|e| format!("can't read the index's lines: {e}"))?;
+        let fresh: Vec<Line> = lines.iter().filter(|l| !ids.contains(&l.id)).cloned().collect();
+        let mut n = 0;
+        for chunk in fresh.chunks(BATCH) {
+            n += self.with_db(|ix| take_in(ix.conn(), chunk)).map_err(|e| format!("can't take the decisions file's lines in: {e}"))?;
+            at(Step::TakenIn)?;
+        }
+        if n > 0 {
+            eprintln!("Photos: took {n} choices from the decisions file into the index");
+        }
+        self.apply_waiting()?;
+        Ok(n)
+    }
+
+    /// Applies every choice taken in and not applied yet, [`BATCH`] keys per hold of the index lock.
+    /// Choices whose face isn't there stay waiting for a later round.
+    fn apply_waiting(&self) -> Result<(), String> {
+        let mut after = String::new();
+        loop {
+            match self.with_db(|ix| apply_batch(ix.conn(), &after, BATCH)) {
+                Ok(Some(last)) => after = last,
+                Ok(None) => return Ok(()),
+                Err(e) => return Err(format!("can't apply the decisions file's choices: {e}")),
+            }
+            between(&self.meta);
+        }
+    }
+
     /// One round (see the module notes).
     pub fn decisions_sync(&self, st: &mut SyncState) -> Synced {
         let _one = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -167,6 +217,7 @@ impl super::Photos {
         if st.tried {
             return Synced::Waits("Photos keeps using the index: the decisions move is tried again at the next start".into());
         }
+        nas(&self.meta);
         let bytes = match std::fs::read(path) {
             Ok(b) => Some(b),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -177,13 +228,14 @@ impl super::Photos {
             match parse(&b) {
                 Ok(Read::Missing) => {}
                 Ok(Read::Lines { lines, skipped: 0 }) => {
-                    let ids = match self.with_db(|ix| index_ids(ix.conn())) {
-                        Ok(i) => i,
-                        Err(e) => return Synced::Outage(format!("can't read the index's lines: {e}")),
-                    };
-                    let foreign = lines.iter().filter(|l| !ids.contains(&l.id)).count();
-                    if foreign > 0 {
-                        return Synced::Waits(format!("Photos keeps using the index: {}", not_yet(foreign)));
+                    // The copy of the index from before the move is of the index as it was, so
+                    // it's made before any of the file's lines go in (the move then reuses it).
+                    if let Err(e) = self.backed_up() {
+                        st.tried = true;
+                        return Synced::Waits(format!("Photos keeps using the index: the copy of the index before the decisions move failed ({e})"));
+                    }
+                    if let Err(e) = self.take_in_and_apply(&lines) {
+                        return Synced::Outage(e);
                     }
                 }
                 Ok(Read::Lines { skipped, .. }) => return keep(format!("{skipped} lines of the decisions file can't be read")),
@@ -211,18 +263,19 @@ impl super::Photos {
             Err(e) => return Synced::Outage(format!("can't read {FILE}: {e}")),
             Ok(_) => {}
         }
-        let all = match st.file.as_mut() {
+        nas(&self.meta);
+        let read = match st.file.as_mut() {
             Some(d) => match d.reload_if_changed() {
-                Ok(changed) => changed.is_some(),
+                Ok(changed) => changed,
                 Err(e) => {
                     st.file = None;
                     return Synced::Outage(format!("can't read {FILE} again: {e}"));
                 }
             },
             None => match Decisions::open(path) {
-                Ok(Opened::Ready(d, _)) => {
+                Ok(Opened::Ready(d, lines)) => {
                     st.file = Some(d);
-                    true
+                    Some(lines)
                 }
                 Ok(Opened::Newer(f)) => {
                     return Synced::Waits(format!("Photos keeps the decisions in the index: the decisions file is in a newer format ({f})"));
@@ -230,18 +283,28 @@ impl super::Photos {
                 Err(e) => return Synced::Outage(format!("can't read {FILE}: {e}")),
             },
         };
+        let all = read.is_some();
         let Some(d) = st.file.as_mut() else { return Synced::Outage("no file".into()) };
         if !d.has_header() {
             st.file = None;
             return Synced::Waits("Photos keeps the decisions in the index: the decisions file has no header line; it is left as it is".into());
         }
+        let taken = match &read {
+            Some(lines) => self.take_in_and_apply(lines),
+            None => self.apply_waiting().map(|()| 0),
+        };
+        let taken = match taken {
+            Ok(n) => n,
+            Err(e) => {
+                // Read the whole file again next round: lines not taken in yet are in no reload.
+                st.file = None;
+                return Synced::Outage(e);
+            }
+        };
         let lines = match self.with_db(|ix| unsent(ix.conn(), all)) {
             Ok(l) => l,
             Err(e) => return Synced::Outage(format!("can't read the index's lines: {e}")),
         };
-        if all {
-            st.foreign = d.len() - lines.iter().filter(|l| d.has(&l.id)).count();
-        }
         if let Err(e) = at(Step::Read) {
             return Synced::Outage(e);
         }
@@ -259,6 +322,6 @@ impl super::Photos {
         if let Err(e) = self.with_db(|ix| mark_sent(ix.conn(), &lines)) {
             return Synced::Outage(format!("can't note the lines as sent: {e}"));
         }
-        Synced::Sent { sent, foreign: st.foreign }
+        Synced::Sent { sent, foreign: taken }
     }
 }
