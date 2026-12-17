@@ -8,7 +8,7 @@
 
 use super::http::get;
 use super::lookalike_reviewed_tests::{PLACE, best_of, keep_all, listed, twins_of, undo};
-use super::lookalike_v3_tests::{app_with_bytes, meta, only_pairs};
+use super::lookalike_v3_tests::{app_with_bytes, meta, only_pairs, pairs};
 use super::*;
 use crate::Shared;
 use serde_json::{Value, json};
@@ -26,8 +26,22 @@ const APP_FIXTURE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../
 async fn scene(what: &str) -> (Shared, HashMap<String, String>) {
     let [a, b] = twins_of(1200, 1300);
     let saved = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
-    let (app, th) = app_with_bytes(what, &["ada"], &[(A, a), (B, b)], Some(saved)).await;
-    only_pairs(&app, &th, &[(A, B, "saved")]).await;
+    let (app, th) = app_with_bytes(what, &["ada"], &[(A, a.clone()), (B, b.clone())], Some(saved)).await;
+    // The worker is done and no pair is left: it has no marks to read.
+    only_pairs(&app, &th, &[]).await;
+    // Both files' marks are stored BEFORE their pair exists, by the worker's own two calls
+    // (`shot_of`). A pair whose marks are missing sends the worker to read them in the
+    // background, and it stores what it read whenever it gets there: after `set_notes` under
+    // load, which put both back to "no camera notes" (1 run in 20, 17 Dec).
+    let svc = service(&app.store).unwrap();
+    for (path, bytes) in [(A, &a), (B, &b)] {
+        let m = crate::photos::copy_marks::copy_marks(bytes);
+        let edited = crate::photos::copy_marks::edited_name(path);
+        svc.with_db(|ix| crate::photos::lookalike::marks_save(ix, &th[path], &m, edited, true)).unwrap();
+    }
+    pairs(&app, &th, &[(A, B, "saved")]);
+    let unread = svc.with_db(|ix| crate::photos::lookalike::marks_stale(ix, 10)).unwrap();
+    assert!(unread.is_empty(), "the worker would read marks behind the test: {unread:?}");
     meta(&app, A, None, PLACE, None);
     (app, th)
 }
