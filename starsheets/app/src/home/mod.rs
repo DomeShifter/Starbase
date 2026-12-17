@@ -61,6 +61,8 @@ mod notes;
 mod photo_edit;
 #[cfg(test)]
 mod photo_tree_tests;
+#[cfg(test)]
+mod photos_first_tests;
 mod photos;
 mod share_notices;
 #[cfg(test)]
