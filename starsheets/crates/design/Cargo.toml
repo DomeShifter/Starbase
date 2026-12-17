@@ -13,6 +13,7 @@ publish = false
 [dependencies]
 # The editors' New popup (card 293) offers the real template list.
 starbase-templates = { path = "../templates" }
+starbase-clipboard = { path = "../clipboard" }
 egui = { workspace = true, optional = true }
 # The New popup's template pictures (card 293 step 7): small PNGs decoded once.
 png = { version = "0.18", optional = true }

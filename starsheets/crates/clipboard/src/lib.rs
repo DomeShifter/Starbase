@@ -300,12 +300,45 @@ pub fn install_html_paste() {
     let Some(w) = web_sys::window() else { return };
     let on = Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(|e: web_sys::ClipboardEvent| {
         let Some(d) = e.clipboard_data() else { return };
-        let html = d.get_data("text/html").unwrap_or_default();
+        let html = html_within_cap(&d).unwrap_or_default();
         let plain = d.get_data("text/plain").unwrap_or_default();
         PASTE_HTML.with(|c| *c.borrow_mut() = if html.is_empty() { None } else { Some((plain, html)) });
     });
     let _ = w.add_event_listener_with_callback_and_bool("paste", on.as_ref().unchecked_ref(), true);
     on.forget();
+}
+
+/// The most HTML (UTF-16 units, as the browser counts) one paste carries into the app; a bigger
+/// copy is skipped and its plain text pastes (a huge page would only be copied and scanned).
+pub const MAX_PASTE_HTML: u32 = 8 * 1024 * 1024;
+
+/// Whether an HTML copy of `units` UTF-16 units is small enough to take.
+pub fn html_fits(units: u32) -> bool {
+    units > 0 && units <= MAX_PASTE_HTML
+}
+
+/// The event's `text/html`, measured on the JavaScript side first so an oversize copy never
+/// reaches wasm memory. `None` when empty, over the cap or unreadable.
+#[cfg(target_arch = "wasm32")]
+fn html_within_cap(d: &web_sys::DataTransfer) -> Option<String> {
+    use wasm_bindgen::JsCast;
+    let get = js_sys::Reflect::get(d, &"getData".into()).ok()?.dyn_into::<js_sys::Function>().ok()?;
+    let text = get.call1(d, &"text/html".into()).ok()?.dyn_into::<js_sys::JsString>().ok()?;
+    if !html_fits(text.length()) {
+        return None;
+    }
+    text.as_string()
+}
+
+/// Test seam (every target): what the paste listener would store for a paste carrying `html`.
+pub fn offer_paste_html(plain: &str, html: &str) {
+    PASTE_HTML.with(|c| *c.borrow_mut() = if html.is_empty() { None } else { Some((plain.to_string(), html.to_string())) });
+}
+
+/// The same text for a paste check: line ends as eframe's paste turns them (CRLF to LF) and the
+/// outer blanks ignored, since Excel and Word on Windows send CRLF and a trailing newline.
+pub fn same_text(a: &str, b: &str) -> bool {
+    a.replace("\r\n", "\n").trim() == b.replace("\r\n", "\n").trim()
 }
 
 /// The (plain, html) of the last paste that had HTML, once.
@@ -356,6 +389,9 @@ pub fn copy(text: &str, html: Option<&str>) -> bool {
     let _ = w.remove_event_listener_with_callback_and_bool("copy", once.as_ref().unchecked_ref(), true);
     note_copy(ran && filled.get(), text)
 }
+
+#[cfg(test)]
+mod same_text_tests;
 
 #[cfg(test)]
 mod tests {

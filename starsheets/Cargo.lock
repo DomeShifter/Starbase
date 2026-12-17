@@ -9196,6 +9196,7 @@ name = "starbase-clipboard"
 version = "0.4.0"
 dependencies = [
  "arboard",
+ "js-sys",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -9230,6 +9231,7 @@ dependencies = [
  "png 0.18.1",
  "pulldown-cmark",
  "serde_json",
+ "starbase-clipboard",
  "starbase-savestate",
  "starbase-templates",
  "wasm-bindgen",
