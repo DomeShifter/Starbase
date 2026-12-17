@@ -30,7 +30,7 @@ from pathlib import Path
 
 INIT_JS = r"""
 (() => {
-  const W = window.__sb312 = {drawn: [], api: [], wasm: {}, down: [], looks_at: null};
+  const W = window.__sb312 = {drawn: [], api: [], wasm: {}, down: [], looks_at: null, sizes: {}, thumbs: []};
   const wrap = (proto) => {
     if (!proto) return;
     for (const [name, wi, hi] of [["texImage2D", 3, 4], ["texSubImage2D", 4, 5]]) {
@@ -39,8 +39,8 @@ INIT_JS = r"""
       proto[name] = function (...a) {
         const r = orig.apply(this, a);
         const w = a[wi], h = a[hi];
-        if (typeof w === "number" && typeof h === "number" && w >= 64 && w <= 512 && h >= 64 && h <= 512)
-          requestAnimationFrame(() => W.drawn.push(performance.now()));
+        if (typeof w === "number" && typeof h === "number" && w >= 4 && w <= 512 && h >= 4 && h <= 512) {
+          requestAnimationFrame(() => W.drawn.push(performance.now())); const k = w + "x" + h; W.sizes[k] = (W.sizes[k] || 0) + 1; }
         return r;
       };
     }
@@ -61,7 +61,8 @@ INIT_JS = r"""
         W.api.push({u: e.name.split("/api/")[1], s: e.startTime, e: e.responseEnd, b: e.transferSize});
         if (e.name.includes("months=1")) requestAnimationFrame(() => { W.months_frame = performance.now(); });
       }
-      if (e.name.endsWith(".wasm")) { W.wasm.dl_start = e.startTime; W.wasm.dl_end = e.responseEnd; }
+      if (e.name.includes("/api/photos/thumb/")) W.thumbs.push(e.responseEnd);
+      if (e.name.endsWith(".wasm") && W.wasm.dl_end === undefined) { W.wasm.dl_start = e.startTime; W.wasm.dl_end = e.responseEnd; }
     } }).observe({type: "resource", buffered: true});
   } catch (e) {}
   window.addEventListener("mousedown", () => W.down.push(performance.now()), true);
@@ -89,6 +90,20 @@ def derive(drawn, hook_ms, k=12, after=None):
     return (d[0] - z if d else None), (d[min(k, len(d)) - 1] - z if len(d) >= 1 else None), len(d)
 
 
+def tile_marks(drawn, thumbs, k=12, after=None):
+    """A preview counts as drawn at the first uploaded frame at or after its thumb reply (the 8x8 seed pictures make an upload
+    SIZE filter useless). Returns (1st, kth, n) ms since 0 (or since `after`); thumb replies before `after` are ignored."""
+    z = after if after is not None else 0
+    t = sorted(x for x in thumbs if x >= z)
+    d = sorted(drawn)
+    out = []
+    for x in t[:k]:
+        nxt = next((y for y in d if y >= x), None)
+        if nxt is not None:
+            out.append(nxt - z)
+    return (out[0] if out else None), (out[-1] if out else None), len(t)
+
+
 def maths():
     bad = 0
 
@@ -101,6 +116,8 @@ def maths():
     eq("quartiles of 8", (q(list(range(1, 9)), 25), q(list(range(1, 9)), 75)), (2, 6))
     eq("derive since 0", derive([300, 350, 400], 0, 2), (300, 350, 3))
     eq("derive after a click", derive([100, 900, 950, 1000], 0, 2, after=800), (100, 150, 3))
+    eq("tile marks", tile_marks([110, 220, 330], [100, 200, 300], 2), (10, 20, 3))
+    eq("tile marks after", tile_marks([110, 920, 1030], [100, 900, 1000], 2, after=800), (120, 230, 2))
     eq("derive no marks", derive([], 0, 3), (None, None, 0))
     print(f"CARD312NEXT MATHS {'PASS' if not bad else 'FAIL'}")
     sys.exit(1 if bad else 0)
@@ -121,7 +138,7 @@ def one_load(s, base, folder_check, delay_ms=0):
     if delay_ms:
         pg.unroute("**/api/photos?all=1&months=1*")
     W = pg.evaluate("window.__sb312")
-    first, t12, n = derive(W["drawn"], t_hook)
+    first, t12, n = tile_marks(W["drawn"], W["thumbs"])
     if first is None:
         return None, W, t_hook
     api = W["api"]
@@ -135,7 +152,7 @@ def one_load(s, base, folder_check, delay_ms=0):
         "scrubber_ms": round(W["months_frame"]) if W.get("months_frame") else None,
         "first_tile_ms": round(first), "tile12_ms": round(t12),
         "first_tile_from_hook_ms": round(first - t_hook), "tile12_from_hook_ms": round(t12 - t_hook),
-        "uploads": n, "hook_at_ms": round(t_hook),
+        "thumbs": n, "sizes": W["sizes"], "hook_at_ms": round(t_hook),
     }
     return r, W, t_hook
 
@@ -159,14 +176,14 @@ def jump_and_looks(s, browser, wrong):
     W = pg.evaluate("window.__sb312")
     if not W["down"]:
         raise RuntimeError("INVALID: the scrubber click never reached the page (no mousedown mark)")
-    f, k, n = derive(W["drawn"], 0, 12, after=W["down"][-1])
+    f, k, n = tile_marks(W["drawn"], W["thumbs"], 12, after=W["down"][-1])
     out.update(jump_year=top - 5, jump_first_ms=round(f) if f is not None else None, jump_12_ms=round(k) if k is not None else None, jump_uploads=n)
     # Look-alikes
     t = pg.evaluate("(() => { const t = performance.now(); starsheets.run('home:photos:tab',{tab:'lookalikes'}); return t; })()")
     pg.wait_for_timeout(6000)
     W = pg.evaluate("window.__sb312")
     lk = [a for a in W["api"] if "lookalikes" in a["u"] and a["s"] >= t - 5]
-    f, k, n = derive(W["drawn"], 0, 12, after=t)
+    f, k, n = tile_marks(W["drawn"], W["thumbs"], 12, after=t)
     look = (s.snapshot("home.photos.dups.look") or {})
     out.update(look_first_ms=round(f) if f is not None else None, look_reply_ms=round(lk[0]["e"] - t) if lk else None,
                look_groups=len(look.get("groups") or []), look_uploads=n)
@@ -244,8 +261,8 @@ def run(browser, runs, selftest):
 def main():
     if "--maths" in sys.argv:
         maths()
-    runs = int(os.environ.get("RUNS", "5"))
-    selftest = os.environ.get("SELFTEST") == "1"
+    runs = int(os.environ.get("SBK_RUNS") or os.environ.get("RUNS", "5"))
+    selftest = (os.environ.get("SBK_SELFTEST") or os.environ.get("SELFTEST")) == "1"
     browsers = [os.environ["SBK_BROWSER"]] if os.environ.get("SBK_BROWSER") else ["firefox", "chromium"]
     allrows = []
     for b in browsers:
