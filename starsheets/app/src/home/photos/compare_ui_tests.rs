@@ -671,11 +671,13 @@ fn kittest_the_boxes_stay_one_height_whichever_line_wraps_more() {
             let part = |n: &str| drawn(&h.ctx, n).unwrap_or_else(|| panic!("{n} drawn"));
             let (keep, bin) = (part("look:cmp:keepbox"), part("look:cmp:binbox"));
             let line_in = |b: egui::Rect, words: &str| {
-                let l: Vec<egui::Rect> = h.query_all_by_label_contains(words).map(|n| n.rect()).filter(|r| b.contains_rect(*r)).collect();
+                let l: Vec<egui::Rect> = h.query_all_by_label(words).map(|n| n.rect()).filter(|r| b.contains_rect(*r)).collect();
                 assert_eq!(l.len(), 1, "at {width}: one line with '{words}' inside its box {b:?}");
                 l[0].height()
             };
-            let (kl, bl) = (line_in(keep, "best copy"), line_in(bin, "you can restore"));
+            // The boxes' own lines, word for word (the page behind uses some of the same words).
+            let (_, keep_line, _, bin_line) = super::box_words(&Model::build(&g, false).unwrap());
+            let (kl, bl) = (line_in(keep, &keep_line), line_in(bin, &bin_line));
             keep_more += (kl > bl + 1.0) as u32;
             bin_more += (bl > kl + 1.0) as u32;
             assert!((keep.height() - bin.height()).abs() < 0.5, "at {width}: one height (lines {kl} and {bl} tall): {keep:?} {bin:?}");
