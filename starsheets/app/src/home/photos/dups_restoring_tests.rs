@@ -27,7 +27,7 @@ fn people_page(p: PhotoMode) -> egui_kittest::Harness<'static, PhotoMode> {
         .build_ui_state(move |ui, p: &mut PhotoMode| p.people_ui(ui, &store), p);
     crate::fonts::install();
     h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
-    gridcraft_ui_egui::theme::install(&h.ctx);
+    crate::theme::install(&h.ctx);
     h.run_steps(3);
     h
 }
