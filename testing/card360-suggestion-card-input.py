@@ -6,7 +6,7 @@ gone), Ctrl+Z brings it back; typing and caret keys open no card. Then bob, a CO
 clicks the same text and gets the card WITHOUT tick or cross.
 Run through the browser kit (SBK_BASE / SBK_BROWSER), chromium main path + smoke.
 Hook state read: suggestionCard {author, line, buttons, rect, accept, reject} (null when closed), text, caret {x,y,h},
-shell.pageRects, shell.saved. Seeding uses only /api/users, /api/drives (+members), /api/new and hook commands
+shell.pageRects, shell.saved. Seeding uses only /api/users, /api/new, /api/files/<id>/sharing and hook commands
 the test server runs (text.insert, select.range, review.trackChanges). Missing data FAILS."""
 import json, os, secrets, subprocess, sys, time
 from urllib.parse import quote
@@ -32,12 +32,9 @@ def run(base, testn):
                 bob, bpw = "bobk" + secrets.token_hex(3), "sbk-" + secrets.token_hex(6)
                 r = api("post", "/api/users", headers=JH, data=json.dumps({"username": bob, "name": "Bobk", "password": bpw}))
                 assert r.status in (200, 201), f"create user {r.status}"
-                did = api("post", "/api/drives", headers=JH, data=json.dumps({"name": s.unique("c360 drive")})).json()["id"]
-                d = api("get", f"/api/drives/{did}").json()
-                ms = [[m["username"], m["role"]] for m in d["members"]] + [[bob, "commenter"]]
-                r = api("put", f"/api/drives/{did}/members", headers=JH, data=json.dumps({"members": ms, "version": d["version"]}))
-                assert r.status == 200, f"members {r.status}"
-                fid = api("post", f"/api/new?kind=doc&name={quote(s.unique('c360-doc'))}&folder={quote('+' + did)}&token=t{secrets.token_hex(4)}").json()["id"]
+                fid = api("post", f"/api/new?kind=doc&name={quote(s.unique('c360-doc'))}&token=t{secrets.token_hex(4)}").json()["id"]
+                r = api("post", f"/api/files/{fid}/sharing", headers=JH, data=json.dumps({"people": {bob: "comment"}}))
+                assert r.status == 200, f"sharing {r.status} {r.text()[:120]}"
                 url = f"/docs/?file={fid}&test"
                 s.open("docs", path=url); time.sleep(3)
                 text = lambda: (s.snapshot("text") or "")  # noqa: E731
