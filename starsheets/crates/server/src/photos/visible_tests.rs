@@ -145,29 +145,31 @@ async fn world(what: &str) -> World {
     let _ = send(&app, "POST", &format!("/api/photos/enable?folder=%2B{}", &drive_pic[1..drive_pic.len() - 6]), Some("ada"), &[], "").await;
     let g = send(&app, "POST", &format!("/api/photos/enable?folder={}", &LOST[..9]), Some("cara"), &[], "").await;
     assert_eq!(g.status, 200, "cara/Lost on: {}", g.json);
+    // Read cara/Lost BEFORE "Only these folders" hides it: the reader leaves a picture no library
+    // shows Pending (17 Dec: read or not depended on which came first, so the owner's Look-alikes
+    // count did too). Test stores have no watcher (mod.rs `watcher_for`): ask for the scan.
+    let svc = service(&app.store).unwrap();
+    let ready = |p: &str| svc.row(p).is_some_and(|r| r.state == State::Ready);
+    let t = Instant::now();
+    while !ready(LOST) {
+        let ticket = svc.request_scan(&LOST[..9], false, true);
+        svc.wait_scan(ticket, Duration::from_secs(10));
+        super::testkit::settle_async(&svc).await;
+        assert!(t.elapsed() < Duration::from_secs(90), "cara/Lost never read: {:?}", svc.row(LOST).map(|r| r.state));
+    }
     let g = send(&app, "POST", "/api/library-paths/photos-mode", Some("cara"), &[], &json!({"mode": "only"}).to_string()).await;
     assert_eq!(g.status, 200, "cara: only these folders: {}", g.json);
     let g = send(&app, "POST", "/api/library-paths/photos-only", Some("cara"), &[], &json!({"path": "cara/Pics"}).to_string()).await;
     assert_eq!(g.status, 200, "cara picks cara/Pics: {}", g.json);
     let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     assert!(ids.contains_key(&drive_pic), "the drive picture has an id");
-    let svc = service(&app.store).unwrap();
-    // Positive controls of the setup: Photos is on for cara/Lost but it shows it in no library.
+    // Positive controls of the setup: Photos is on for cara/Lost but it shows it in no library,
+    // and it was read (the owner's Look-alikes counts it, pinned in the conformance test).
     assert!(svc.covers(LOST) && !svc.shows()(LOST), "cara/Lost: on, outside every library");
     // Every picture read (ada/ForCara too, for cara), and its thumbnail known.
-    // cara/Lost too: the owner's Look-alikes counts it (pinned in the conformance test).
-    // (Read only: it is in no library, so it has no face thumbnail to wait for.)
     let all: Vec<String> = FOLDERS.iter().flat_map(|f| five(f)).collect();
     let t = Instant::now();
-    let ready = |p: &str| svc.row(p).is_some_and(|r| r.state == State::Ready);
     loop {
-        // Only the enable request's scan finds cara/Lost, and it can race the "Only these folders"
-        // switch that follows; test stores have no watcher (mod.rs `watcher_for`) and no walk to
-        // catch it later. Ask for its scan, as the watcher would, until it is read.
-        if !ready(LOST) {
-            let ticket = svc.request_scan(&LOST[..9], false, true);
-            svc.wait_scan(ticket, Duration::from_secs(10));
-        }
         super::testkit::settle_async(&svc).await;
         let thumbs: HashSet<String> = svc.with_db(faces::thumb_paths).unwrap_or_default().into_iter().map(|(_, p)| p).collect();
         if all.iter().all(|p| ready(p) && thumbs.contains(p)) && ready(LOST) {
