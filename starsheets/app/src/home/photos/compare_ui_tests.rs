@@ -571,31 +571,39 @@ fn kittest_heading_lines_fit_the_heading() {
 }
 
 #[test]
-fn kittest_a_heading_grows_to_hold_a_title_of_several_lines() {
-    // A narrow window: columns at their least width, where S1's B title "Not the camera
-    // original" needs two lines, so its three heading parts no longer fit the usual 68 px.
-    let g = scene_s1(&NEW_ORDER);
-    let m = Model::build(&g, false).unwrap();
-    let title = head_words(&g, &m.columns[1], low_version(&m)).0;
-    let (h, _) = open_group(652.0, g.clone());
-    let head = col_rect(&h, 1);
-    let line = |w: &str| {
-        let r = head_labels(&h, 1, w);
-        assert_eq!(r.len(), 1, "one '{w}' line in B's heading");
-        r[0]
-    };
-    let lines = [line(&title), line("2 files \u{b7} Bin"), line("lost at check 4")];
-    assert!(lines[0].height() > lines[1].height() * 1.5, "the case is real: the title wraps: {lines:?}");
-    let text: f32 = lines.iter().map(|r| r.height()).sum();
-    assert!(text > 68.0 - 12.0, "the case is real: the lines need more than the usual heading: {text}");
-    assert!(head.height() >= text + 12.0 - 0.5, "the heading is as tall as its lines and margins: {head:?} for {text}");
-    for r in lines {
-        assert!(head.contains_rect(r), "every line inside the heading: {r:?} in {head:?}");
+fn kittest_a_heading_grows_to_hold_a_note_of_several_lines() {
+    // A copy the server keeps for a reason (its word "second_name") has a note under its title,
+    // a sentence of several lines beside the picture: more than the usual 68 px heading holds.
+    for width in [1280.0, 652.0] {
+        let mut g = scene_s1(&NEW_ORDER);
+        g.pics[1].v3.as_mut().expect("the page has versions").hard = Some("second_name".into());
+        let m = Model::build(&g, false).unwrap();
+        let (title, _, note) = head_words(&g, &m.columns[1], low_version(&m));
+        let note = note.expect("a kept-for-a-reason copy has its note");
+        let (h, _) = open_group(width, g.clone());
+        let head = col_rect(&h, 1);
+        let line = |w: &str| {
+            let r = head_labels(&h, 1, w);
+            assert_eq!(r.len(), 1, "at {width}: one '{w}' line in B's heading");
+            r[0]
+        };
+        let lines = [line(&title), line(&note)];
+        assert!(lines[1].height() > lines[0].height() * 2.5, "at {width}: the case is real, the note takes three lines or more: {lines:?}");
+        // The heading holds its words: at least the picture's top margin down to the note's end.
+        let text = lines[1].bottom() - lines[0].top();
+        assert!(text > 68.0, "at {width}: the case is real, the words alone are taller than the usual heading: {text}");
+        assert!(head.height() >= text + 6.0, "at {width}: the heading is as tall as its words and margin: {head:?} for {text}");
+        for r in lines {
+            assert!(head.contains_rect(r), "at {width}: every line inside the heading: {r:?} in {head:?}");
+        }
+        // Every column's heading is that tall, and the rows start under it.
+        assert_eq!(col_rect(&h, 0).height(), head.height(), "at {width}: one heading height for the table");
+        let first = drawn(&h.ctx, &format!("look:cmp:cell:{}:1", m.rows[0].check)).expect("B's first check cell");
+        assert!(
+            first.top() >= head.bottom() && first.top() >= lines[1].bottom(),
+            "at {width}: the rows start under the heading's words: {first:?} vs {head:?}"
+        );
     }
-    // Every column's heading is that tall, and the rows start under it.
-    assert_eq!(col_rect(&h, 0).height(), head.height(), "one heading height for the table");
-    let first = drawn(&h.ctx, &format!("look:cmp:cell:{}:1", m.rows[0].check)).expect("B's first check cell");
-    assert!(first.top() >= head.bottom() && first.top() >= lines[2].bottom(), "the rows start under the heading's words: {first:?} vs {head:?}");
 }
 
 #[test]
