@@ -107,6 +107,9 @@ mod suggestion_card_tests;
 // Card 360 S3: the suggestions in the Comments panel.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod suggestion_panel_tests;
+// Card 360 S4: Accept all / Reject all in the Comments panel header.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod suggestion_settle_all_tests;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
