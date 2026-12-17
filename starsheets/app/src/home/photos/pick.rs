@@ -1045,7 +1045,7 @@ pub(super) fn check(painter: &egui::Painter, rect: Rect, on: bool, show: bool) {
     let c = box_rect(rect).center();
     painter.circle(c, 10.0, if on { super::super::ACCENT } else { Color32::from_black_alpha(60) }, egui::Stroke::new(1.5, Color32::WHITE));
     if on {
-        painter.text(c, egui::Align2::CENTER_CENTER, "✓", egui::FontId::proportional(14.0), Color32::WHITE);
+        painter.text(c, egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(14.0), Color32::WHITE);
     }
 }
 

@@ -286,7 +286,7 @@ fn header(ui: &mut Ui, author: &str, tag: Option<&str>, controls: bool) -> (bool
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let more = ui
-                .add(egui::Button::new(RichText::new("⋮").size(18.0).color(theme::text_dim())).frame_when_inactive(false))
+                .add(egui::Button::new(RichText::new("…").size(18.0).color(theme::text_dim())).frame_when_inactive(false))
                 .on_hover_text("More options");
             egui::Popup::menu(&more).id(egui::Id::unique("starsheets_comment_more")).show(|ui| {
                 crate::shell::menu_style_width(ui, 160.0);
@@ -299,7 +299,7 @@ fn header(ui: &mut Ui, author: &str, tag: Option<&str>, controls: bool) -> (bool
                     ui.close();
                 }
             });
-            let (label, tip) = if tag.is_some() { ("↺", "Re-open") } else { ("✓", "Mark as resolved and hide discussion") };
+            let (label, tip) = if tag.is_some() { ("↺", "Re-open") } else { ("✔", "Mark as resolved and hide discussion") };
             tick =
                 ui.add(egui::Button::new(RichText::new(label).size(18.0).color(house::BLUE)).frame_when_inactive(false)).on_hover_text(tip).clicked();
         });
