@@ -160,7 +160,7 @@ fn card_body(ui: &mut egui::Ui, s: &Suggestion, close: &mut bool, fill: &mut boo
     ui.horizontal(|ui| {
         ui.label(RichText::new("Smart Fill").size(house::LABEL).strong().color(theme::text()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            *close = ui.add(Button::new(RichText::new("✕").size(14.0)).frame(false)).on_hover_text("Dismiss").clicked();
+            *close = ui.add(Button::new(RichText::new("×").size(14.0)).frame(false)).on_hover_text("Dismiss").clicked();
         });
     });
     let n = s.cells.len();
