@@ -348,14 +348,15 @@ async fn a_symlinked_or_vanished_picture_is_in_no_screen() {
 }
 
 /// Card 345 S2 speed (photo folders sit on a network share): each folder's listing is kept, so a
-/// second request reads no folder; a watcher report re-reads that folder only, a write to the file
-/// ids re-reads all, and a folder that can't be read shows none of its pictures and is not kept.
+/// second request reads no folder. Read again: a folder the file watcher reports (only that one),
+/// one whose snapshot gained a name since (an upload: only that folder), all after a full rescan
+/// or once 10 minutes passed; a listing read while a report came in is not kept, and a
+/// folder that can't be read shows none of its pictures and is not kept (data review #1200).
 #[tokio::test]
 async fn a_second_listing_reads_no_folder_until_a_change_is_reported() {
     let w = world("visible-s2-kept").await;
-    // No reader or scan changes anything from here on (no id write while counting).
     super::testkit::settle_async(&w.svc).await;
-    hold_index_lag(&w.app.store.root);
+    // LISTED counts this thread's listings only: background readers never move it.
     let listed = || crate::store::tests::LISTED.with(|n| n.get());
     let ada: BTreeSet<String> = five("ada/Pics").into_iter().collect();
     // The first listing after a change reads (positive control), then the cache serves.
@@ -365,28 +366,56 @@ async fn a_second_listing_reads_no_folder_until_a_change_is_reported() {
     // ada owns the server: her library holds bob's and cara's pictures too (as at :254, which
     // checks hers by containment only); ada/Pics is the folder this test follows.
     assert!(ada.is_subset(&first), "ada's library holds ada/Pics: {first:?}");
-    let n1 = listed();
-    assert!(n1 > n0, "the first listing reads ada/Pics");
+    let n = listed();
+    assert!(n > n0, "the first listing reads ada/Pics");
     assert_eq!(w.library("ada"), first, "the same library");
-    assert_eq!(listed(), n1, "a second listing reads no folder");
-    // A watcher report of one picture: its folder only is read again.
-    w.app.store.forget_listing("ada/Pics/u2.jpg");
+    assert_eq!(listed(), n, "a second listing reads no folder");
+    // The watcher's report, through the Photos service (`settle`): its folder only is read again.
+    w.svc.dirty.lock().unwrap().insert(w.app.store.full("ada/Pics/u2.jpg"));
+    w.svc.settle();
     assert_eq!(w.library("ada"), first);
-    assert_eq!(listed(), n1 + 1, "only ada/Pics is read again");
-    // A write to the file ids (a new picture): every kept listing is dropped.
-    std::fs::write(w.app.store.full("ada/Pics/new.txt"), "x").unwrap();
+    assert_eq!(listed(), n + 1, "a watcher report: only ada/Pics is read again");
+    // No reader or scan changes anything from here on.
+    hold_index_lag(&w.app.store.root);
+    // A report that comes in WHILE a folder is read: that listing is used once, not kept.
+    w.app.store.forget_listing("ada/Pics");
+    crate::store::tests::REPORT_DURING_LISTING.with(|r| *r.borrow_mut() = Some("ada/Pics/u3.jpg".into()));
+    let n = listed();
+    assert_eq!(w.library("ada"), first);
+    assert_eq!(w.library("ada"), first);
+    assert_eq!(listed(), n + 2, "a listing read across a report is read again next time");
+    // An upload in ada/Pics (a new id there): ada/Pics is read again, no other folder.
+    std::fs::write(w.app.store.full("ada/Pics/new.jpg"), jpeg(&halves(98, 30))).unwrap();
     let _ = w.app.store.synced_index().unwrap();
-    let n2 = listed();
-    assert_eq!(w.library("ada"), first);
-    assert!(listed() > n2, "after an id write the folders are read again");
+    let n = listed();
+    let grown = w.library("ada");
+    assert!(grown.contains("ada/Pics/new.jpg"), "the upload is visible at once: {grown:?}");
+    assert_eq!(listed(), n + 1, "an upload in ada/Pics re-reads ada/Pics only, never bob/Pics");
+    assert_eq!(w.library("ada"), grown);
+    assert_eq!(listed(), n + 1, "then nothing again");
+    // Max age: a kept listing is read again after 10 minutes (a wrong "missing" heals itself).
+    crate::store::tests::LISTING_SKEW_SECS.with(|s| s.set(9 * 60));
+    assert_eq!(w.library("ada"), grown);
+    assert_eq!(listed(), n + 1, "9 minutes: still kept");
+    crate::store::tests::LISTING_SKEW_SECS.with(|s| s.set(11 * 60));
+    assert_eq!(w.library("ada"), grown);
+    let m = listed();
+    assert!(m > n + 1, "11 minutes: read again");
+    crate::store::tests::LISTING_SKEW_SECS.with(|s| s.set(0));
+    // A full rescan drops every kept listing.
+    let _ = w.library("ada");
+    let m = listed();
+    w.svc.full_scan();
+    assert_eq!(w.library("ada"), grown);
+    assert!(listed() > m, "after a full rescan the folders are read again");
     // A folder that can't be read: none of its pictures, and the failure is not kept.
     w.app.store.forget_listing("ada/Pics");
     crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().push("ada/Pics".into()));
     let failed = w.library("ada");
     crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
-    let others: BTreeSet<String> = first.difference(&ada).cloned().collect();
+    let others: BTreeSet<String> = grown.iter().filter(|p| !p.starts_with("ada/Pics/")).cloned().collect();
     assert_eq!(failed, others, "unreadable: nothing of ada/Pics is visible, every other folder still is");
-    assert_eq!(w.library("ada"), first, "read again next time, all back");
+    assert_eq!(w.library("ada"), grown, "read again next time, all back");
     let _ = std::fs::remove_dir_all(&w.root);
 }
 
