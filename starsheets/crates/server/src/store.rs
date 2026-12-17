@@ -128,6 +128,11 @@ fn reconcile(ids: &mut Index, found: &[String], still: impl Fn(&str) -> bool) ->
     changed
 }
 
+/// Card 344 S1 (review r1 SHOULD): dropped background-walk rounds in a row, per store folder,
+/// and how many may be dropped before one round runs under the store lock.
+static REWALK_DROPS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u32>>> = std::sync::LazyLock::new(Default::default);
+const REWALK_MAX_DROPS: u32 = 3;
+
 /// The background walk's merge, worked out without the store lock ([`Store::plan_merge`],
 /// card 344 S1): what to save (`None` = unchanged).
 struct WalkMerge {
@@ -1628,6 +1633,7 @@ impl Store {
         if old.trusted && !js.is_empty() {
             // Fold first: the lines it replays go into the file before any journal moves.
             bytes = serde_json::to_vec_pretty(&Value::Object(old.map.clone()))?;
+            self.id_map_write(path);
             let tmp = beside(path, ".tmp");
             write_synced(&tmp, &bytes)?;
             snap::forget(path);
@@ -1654,6 +1660,7 @@ impl Store {
     /// Once the server is stopping ([`Self::fold_journals_at_stop`]) the line is written whole.
     pub(crate) fn append_json(&self, path: &Path, key: &str, value: &Value) -> io::Result<bool> {
         use std::io::Write;
+        self.id_map_write(path);
         fs::create_dir_all(self.meta())?;
         if STOPPED.lock().unwrap_or_else(|e| e.into_inner()).contains(&self.meta()) {
             let mut m = self.load_json(path);
@@ -1693,7 +1700,21 @@ impl Store {
         self.write_json(path, data)
     }
 
+    /// Card 344 S1 (data review r1 MUST): every write of an id map (file ids, folder ids, held
+    /// ids and its copy) moves [`Self::ids_gen`], whoever writes it, so the background walk never
+    /// applies a merge one of them overtook. Called by every writer of a whole file or a journal
+    /// line ([`Self::write_json`], [`Self::append_json`], the fold before a journal starts), so a
+    /// caller that writes an id map straight through `save_json` (`spaces::rewrite_paths` on an
+    /// account removal or the first-owner move) cannot forget it. Before the write: the count is
+    /// read under the store lock, where these writes are.
+    fn id_map_write(&self, path: &Path) {
+        if [self.index_path(), self.folders_path(), self.missing_path(), self.missing_bak_path()].iter().any(|p| p == path) {
+            self.ids_written();
+        }
+    }
+
     fn write_json(&self, path: &Path, data: &Value) -> io::Result<()> {
+        self.id_map_write(path);
         fs::create_dir_all(self.meta())?;
         // Refused earlier: only once it reads cleanly again (mended by hand). The copy in memory
         // is dropped, so the caller's next try starts from the file.
@@ -2245,10 +2266,26 @@ impl Store {
     ///    or missing.json landed since step 1. Otherwise it is thrown away and done once more
     ///    (a fresh walk); if that is overtaken too, this round is DROPPED (`Ok(false)`, one log
     ///    line) and the next round runs as usual. A stale merge is never applied.
+    /// 4. After [`REWALK_MAX_DROPS`] dropped rounds in a row (ids written all the time), the next
+    ///    round is done the old way, walk and merge under the lock (review r1 SHOULD), so files
+    ///    put in by hand still get their ids on a busy server.
     ///
     /// Still under the lock in step 3, and only when something changed: the writes themselves
     /// (missing.json, the id maps), the same calls as before.
     pub fn rewalk_unlocked(&self, lock: &crate::lockstat::TimedMutex) -> io::Result<bool> {
+        let drops = |set: Option<u32>| {
+            let mut all = REWALK_DROPS.lock().unwrap_or_else(|e| e.into_inner());
+            let n = all.entry(self.root.clone()).or_default();
+            *n = set.unwrap_or(*n);
+            *n
+        };
+        if drops(None) >= REWALK_MAX_DROPS {
+            drops(Some(0));
+            eprintln!("background walk: {REWALK_MAX_DROPS} rounds in a row were dropped; this one runs under the lock");
+            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (files, folders, complete) = self.walk_checked();
+            return self.rewalk_merge(&files, &folders, complete);
+        }
         for _ in 0..2 {
             let (before, index, ids, missing) = {
                 let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2267,9 +2304,12 @@ impl Store {
                 }
                 continue;
             }
+            drops(Some(0));
             return self.apply_merge(merge);
         }
-        eprintln!("background walk: the ids changed during both tries; this round is dropped, the next one runs as usual");
+        let n = drops(None) + 1;
+        drops(Some(n));
+        eprintln!("background walk: the ids changed during both tries; this round is dropped ({n} in a row)");
         Ok(false)
     }
 

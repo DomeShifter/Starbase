@@ -52,6 +52,22 @@ fn new_store(tag: &str) -> (PathBuf, Arc<Store>) {
     (dir.clone(), Arc::new(Store { root: dir, keep: 3, spaces: false }))
 }
 
+/// Runs a race test on its own thread and fails it (instead of hanging the run) if it has not
+/// finished in 60 s: a lock taken twice would otherwise wait forever (review r1 SHOULD).
+fn in_time(body: fn()) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t = std::thread::spawn(move || {
+        body();
+        let _ = tx.send(());
+    });
+    match rx.recv_timeout(Duration::from_secs(60)) {
+        Ok(()) => t.join().unwrap(),
+        // The body panicked (its assertion is the failure): pass it on.
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::panic::resume_unwind(t.join().unwrap_err()),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("race test did not finish in 60 s (a lock taken twice?)"),
+    }
+}
+
 fn leaked_lock() -> &'static TimedMutex {
     Box::leak(Box::new(TimedMutex::new()))
 }
@@ -169,6 +185,10 @@ async fn a_large_walk_holds_the_store_lock_under_100_ms() {
 /// place gets no new id, and the hand-added file still gets its id in this same round.
 #[test]
 fn a_user_move_during_the_merge_survives() {
+    in_time(user_move_race);
+}
+
+fn user_move_race() {
     let (dir, store) = new_store("c");
     fs::create_dir_all(dir.join("Dest")).unwrap();
     fs::write(dir.join("a.xlsx"), b"a").unwrap();
@@ -203,6 +223,10 @@ fn a_user_move_during_the_merge_survives() {
 /// user write stands, and the next round, left alone, does the work.
 #[test]
 fn a_merge_overtaken_on_every_try_is_dropped_for_this_round() {
+    in_time(overtaken_every_try);
+}
+
+fn overtaken_every_try() {
     let (dir, store) = new_store("d");
     fs::create_dir_all(dir.join("Dest")).unwrap();
     fs::create_dir_all(dir.join("B")).unwrap();
@@ -261,5 +285,98 @@ fn a_partial_walk_drops_no_id_on_the_unlocked_path() {
     assert!(store.rewalk_unlocked(lock).unwrap());
     assert!(!store.load_index().contains_key(&b), "full walk drops the deleted file");
     assert!(store.load_index().contains_key(&a));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// (6) Review r1 MUST: an account removal (`spaces::retire`) lands mid-merge. It moves the
+/// person's folder and rewrites the id maps straight through `save_json` (`rewrite_paths`),
+/// which never moved the count: the stale merge was applied and the person's ids went back to
+/// the old place (versions, shares and comments lost). Every id-map write now moves the count.
+/// A file added and taken away again by hand gives the merge something to save, while the
+/// removal's own `synced_index` finds nothing new (so only `rewrite_paths` writes the ids).
+#[test]
+fn an_account_removal_during_the_merge_keeps_every_id() {
+    in_time(retire_race);
+}
+
+fn retire_race() {
+    let dir = std::env::temp_dir().join(format!("starsheets-344f-{}", random_hex(6)));
+    fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(Store { root: dir.clone(), keep: 3, spaces: true });
+    crate::auth::add(&store, "boss", "Boss", "bosspassword").unwrap();
+    crate::auth::add(&store, "ann", "Ann", "annpassword").unwrap();
+    crate::spaces::migrate(&store).unwrap();
+    fs::create_dir_all(dir.join("ann/Team")).unwrap();
+    fs::write(dir.join("ann/Team/Plan.xlsx"), b"p").unwrap();
+    fs::create_dir_all(dir.join("boss")).unwrap();
+    store.synced_folders().unwrap();
+    let plan = id_of(&store.synced_index().unwrap(), "ann/Team/Plan.xlsx").unwrap();
+    let team = id_of(&store.synced_folders().unwrap(), "ann/Team").unwrap();
+    fs::write(dir.join("boss/blip.xlsx"), b"b").unwrap();
+    let lock = leaked_lock();
+    let calls = Arc::new(AtomicUsize::new(0));
+    {
+        let (store, calls, dir) = (store.clone(), calls.clone(), dir.clone());
+        MID_MERGE.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                if calls.fetch_add(1, SeqCst) == 0 {
+                    fs::remove_file(dir.join("boss/blip.xlsx")).unwrap();
+                    let _g = lock.lock().unwrap();
+                    crate::auth::remove(&store, "ann").unwrap();
+                    assert_eq!(crate::spaces::retire(&store, "ann").unwrap().as_deref(), Some("boss/Removed – ann"));
+                }
+            }))
+        });
+    }
+    let r = store.rewalk_unlocked(lock);
+    clear_hooks();
+    assert!(r.is_ok(), "{r:?}");
+    assert!(calls.load(SeqCst) >= 1, "the removal landed mid-merge");
+    let moved = "boss/Removed – ann/Team/Plan.xlsx";
+    assert!(dir.join(moved).is_file(), "positive control: the removal moved the file");
+    let ix = store.load_index();
+    assert_eq!(ix.get(&plan).map(String::as_str), Some(moved), "the file keeps its id at its new place");
+    assert_eq!(id_of(&ix, "ann/Team/Plan.xlsx"), None, "no id left at the old place");
+    assert_eq!(store.load_folders().get(&team).map(String::as_str), Some("boss/Removed – ann/Team"), "the folder keeps its id");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// (7) Review r1 SHOULD: ids written all the time drop round after round; after
+/// REWALK_MAX_DROPS dropped rounds the next one runs under the lock and applies.
+#[test]
+fn after_three_dropped_rounds_the_next_one_merges_under_the_lock() {
+    in_time(three_drops);
+}
+
+fn three_drops() {
+    let (dir, store) = new_store("g");
+    fs::create_dir_all(dir.join("Dest")).unwrap();
+    fs::create_dir_all(dir.join("B")).unwrap();
+    fs::write(dir.join("a.xlsx"), b"a").unwrap();
+    store.synced_folders().unwrap();
+    let a = id_of(&store.synced_index().unwrap(), "a.xlsx").unwrap();
+    fs::write(dir.join("new.xlsx"), b"n").unwrap();
+    let lock = leaked_lock();
+    let calls = Arc::new(AtomicUsize::new(0));
+    {
+        let (store, a, calls) = (store.clone(), a.clone(), calls.clone());
+        MID_MERGE.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                let n = calls.fetch_add(1, SeqCst);
+                user_move(&store, lock, &a, if n.is_multiple_of(2) { "Dest" } else { "B" });
+            }))
+        });
+    }
+    for round in 1..=REWALK_MAX_DROPS {
+        assert!(!store.rewalk_unlocked(lock).unwrap(), "round {round} dropped");
+        assert_eq!(id_of(&store.load_index(), "new.xlsx"), None);
+    }
+    let before = calls.load(SeqCst);
+    assert!(store.rewalk_unlocked(lock).unwrap(), "the round after the drops applies");
+    clear_hooks();
+    assert_eq!(calls.load(SeqCst), before, "that round ran under the lock (no write could land)");
+    let ix = store.load_index();
+    assert!(id_of(&ix, "new.xlsx").is_some(), "the new file got its id");
+    assert_eq!(ix.get(&a).map(String::as_str), Some("B/a.xlsx"), "the last user move stands (6 moves, last to B)");
     let _ = fs::remove_dir_all(&dir);
 }
