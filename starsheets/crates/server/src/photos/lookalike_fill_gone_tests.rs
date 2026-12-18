@@ -99,16 +99,13 @@ async fn giver_gone(what: &str, how: Gone) {
                 let r = keep_fill(&app, "ada", &g, &[&id(&p, "c.jpg")]).await;
                 if broken {
                     refused_whole(&app, &r, &[MINE], &[MINE, LESSER], &format!("{how:?}"));
-                    // Ben's file is on the disk as the page saw it; only ada's right to read it
-                    // went. The refusal is for that giver, by name: it was not left out of the
-                    // plan and the Keep refused for some later difference.
+                    // ada owns the server, so she can still read Ben's file once he stops sharing
+                    // it (as everywhere in Starbase); what she may do with it is no longer what
+                    // the page showed, and that refuses, for Ben's copy by name. (Someone who is
+                    // not the server's owner: `s2_a_giver_a_viewer_can_no_longer_read_refuses`.)
                     if matches!(how, Gone::Unshared) {
                         let why = r.json["changed"].as_str().unwrap_or("");
-                        assert!(
-                            why.contains(&ben_id) && why.contains("can't be read"),
-                            "the giver that can't be read refuses, never skipped: {}",
-                            r.json
-                        );
+                        assert!(why.contains(&ben_id) && why.contains("who may change"), "refused for Ben's copy: {}", r.json);
                     }
                 } else {
                     assert_eq!(r.status, 200, "control: {}", r.json);
@@ -132,6 +129,41 @@ async fn s2_giver_moved_refuses() {
 #[tokio::test]
 async fn s2_ben_stops_sharing_refuses() {
     giver_gone("lk-gone-unshared", Gone::Unshared).await;
+}
+
+/// S2 / D2 with a caller who is not the server's owner: ada's copy gives its date to Ben's kept
+/// copy. ada stops sharing her folder after Ben's page was made, so Ben can no longer read the
+/// giver: his whole Keep is refused for that copy, by name. It is never left out of the plan
+/// (which would let the Keep go on, or refuse only for some later difference). Control: the
+/// same scene, still shared, writes ada's date.
+#[tokio::test]
+async fn s2_a_giver_a_viewer_can_no_longer_read_refuses() {
+    let (a, e, adas) = ("ben/T/a.jpg", "ben/T/e.jpg", "ada/V/b.jpg");
+    for broken in [false, true] {
+        let name = if broken { "lk-gone-viewer-gone" } else { "lk-gone-viewer-there" };
+        let (app, th) = app_with(name, &["ada", "ben"], &[(a, (80, 60)), (e, (72, 54)), (adas, (64, 48))]).await;
+        super::hold_index_lag(&app.store.root);
+        pairs(&app, &th, &[(a, e, "saved"), (a, adas, "saved"), (e, adas, "saved")]);
+        share(&app, "ada/V", "ben", true);
+        give(&app, adas, OLD);
+        let adas_id = ids_of(&app)[adas].clone();
+        let before = (std::fs::read(app.store.full(adas)).unwrap(), side_of(&app, adas));
+        let (g, p) = fresh(&app, "ben", "a.jpg").await;
+        assert_eq!(v3(&p, "a.jpg", "plan")["added"], json!([date_from(&p, "b.jpg", OLD, None)]), "setup: {g}");
+        if broken {
+            share(&app, "ada/V", "ben", false);
+        }
+        let r = keep_fill(&app, "ben", &g, &[&id(&p, "e.jpg")]).await;
+        if broken {
+            refused_whole(&app, &r, &[a], &[a, e], "ada stops sharing with Ben");
+            let why = r.json["changed"].as_str().unwrap_or("");
+            assert!(why.contains(&adas_id) && why.contains("can't be read"), "refused for the giver he can't read: {}", r.json);
+        } else {
+            assert_eq!((r.status, binned(&r.json)), (200, vec![id(&p, "e.jpg")]), "control: {}", r.json);
+            assert_eq!(date_of(&app, a).as_deref(), Some(OLD), "control: ada's date is written");
+        }
+        assert_eq!((std::fs::read(app.store.full(adas)).unwrap(), side_of(&app, adas)), before, "ada's files are byte-identical");
+    }
 }
 
 #[tokio::test]
