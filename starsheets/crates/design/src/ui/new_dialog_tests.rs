@@ -281,8 +281,7 @@ fn keys_on_a_card_pick_it_and_arrows_move_between_cards() {
 fn bad_names_clash_and_view_only_show_the_right_line() {
     for look in LOOKS {
         let long = "x".repeat(201);
-        let max = NewKind::Document.max_name();
-        assert_eq!(max + ".docx".len() + 5, SERVER_NAME_MAX, "the ending and a clash number always fit the server's cut");
+        let max = starbase_templates::names::MAX_NAME;
         let cases = [
             ("", "Type a name".to_string()),
             ("a/b", "A name can't contain / or \\".to_string()),
@@ -562,5 +561,20 @@ fn check_blurb(s: &egui::Shape, blurb: &str, card: egui::Rect, whole: bool, foun
         }
         egui::Shape::Vec(v) => v.iter().for_each(|s| check_blurb(s, blurb, card, whole, found)),
         _ => {}
+    }
+}
+
+/// Card 340 slice 1: the popup refuses exactly what the server refuses, in the server's words
+/// (it used to cut at 145 and word it differently).
+#[test]
+fn the_popup_uses_the_shared_naming_rules() {
+    use starbase_templates::names;
+    for kind in NewKind::ALL {
+        assert!(name_problem(kind, &"x".repeat(names::MAX_NAME)).is_none(), "{kind:?}: 200 characters fit, as on the server");
+        let long = "x".repeat(names::MAX_NAME + 1);
+        assert_eq!(name_problem(kind, &long).as_deref(), names::problem(&long), "{kind:?}");
+        assert_eq!(name_problem(kind, "a\nb").as_deref(), names::problem("a\nb"), "{kind:?}: control characters too");
+        assert_eq!(kind.ending(), names::ending(kind.api()).unwrap(), "{kind:?}: one ending");
+        assert_eq!(kind.default_name(), names::default_stem(kind.api()), "{kind:?}: one default name");
     }
 }

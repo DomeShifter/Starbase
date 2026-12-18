@@ -16,11 +16,6 @@ use super::{
 use crate::current::{space, text};
 use egui::{Color32, CornerRadius, FontId, Frame, Key, Margin, Rect, RichText, Sense, Stroke, Ui, vec2};
 
-/// The server keeps at most this many characters of a whole name, ending included
-/// (`clean_name`, server store.rs). The popup caps the name below it so the ending is never cut.
-pub const SERVER_NAME_MAX: usize = 150;
-/// Room kept for the server's clash number (" (12)").
-const CLASH_ROOM: usize = 5;
 /// After this many seconds of Creating the popup says it is still trying.
 pub const SLOW_AFTER: f64 = 8.0;
 /// The host gives up on the request after this many seconds and calls [`NewState::failed`].
@@ -59,14 +54,9 @@ impl NewKind {
         }
     }
 
+    /// The kind's default name: the shared one (`starbase_templates::names`).
     pub fn default_name(self) -> &'static str {
-        match self {
-            NewKind::Board => "Untitled board",
-            NewKind::Notebook => "Untitled notebook",
-            NewKind::Document => "Untitled document",
-            NewKind::Spreadsheet => "Untitled spreadsheet",
-            NewKind::Presentation => "Untitled presentation",
-        }
+        starbase_templates::names::default_stem(self.api())
     }
 
     /// `kind=` in `api/new`.
@@ -80,20 +70,9 @@ impl NewKind {
         }
     }
 
-    /// The ending the server adds.
+    /// The ending the server adds: the shared one (`starbase_templates::names`).
     pub fn ending(self) -> &'static str {
-        match self {
-            NewKind::Board => ".kanban",
-            NewKind::Notebook => ".notes",
-            NewKind::Document => ".docx",
-            NewKind::Spreadsheet => ".xlsx",
-            NewKind::Presentation => ".pptx",
-        }
-    }
-
-    /// Longest name the popup allows: the server's cut minus the ending and room for " (n)".
-    pub fn max_name(self) -> usize {
-        SERVER_NAME_MAX - self.ending().len() - CLASH_ROOM
+        starbase_templates::names::ending(self.api()).unwrap_or("")
     }
 }
 
@@ -323,17 +302,9 @@ impl NewState {
 }
 
 /// "Type a name", "A name can't contain / or \", "That name is too long (N characters at most)".
-pub fn name_problem(kind: NewKind, name: &str) -> Option<String> {
-    let t = name.trim();
-    if t.is_empty() {
-        Some("Type a name".into())
-    } else if t.contains(['/', '\\']) {
-        Some("A name can't contain / or \\".into())
-    } else if t.chars().count() > kind.max_name() {
-        Some(format!("That name is too long ({} characters at most)", kind.max_name()))
-    } else {
-        None
-    }
+pub fn name_problem(_kind: NewKind, name: &str) -> Option<String> {
+    // The server's own rule and words (card 340): the popup refuses exactly what the server would.
+    starbase_templates::names::problem(name).map(str::to_string)
 }
 
 /// The name as the server stores it: `: * ? " < > |` become "-", direction marks go, leading dots

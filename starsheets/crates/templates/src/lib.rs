@@ -6,6 +6,10 @@
 //! [`upload_name`] and [`bytes`]. The web app only needs the list, so the file bytes sit behind
 //! [`bytes`] and stay out of it.
 
+pub mod names;
+#[cfg(test)]
+mod names_tests;
+
 /// Which app a template opens in (the gallery's groups).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
