@@ -170,3 +170,30 @@ async fn the_kept_files_details_file_is_read_once_per_answer() {
     assert_eq!((reads(B) - read_b) as u64, built, "b.jpg's details file: reads in {built} working(s)-out");
     untouched(&app, &[&a, B]);
 }
+
+/// The one read keeps both answers it replaced, failing closed: a kept file whose details file
+/// can't be read (here: a link where the details file should be, never followed) can't take
+/// details (no receiver, nothing shown arriving) AND its date counts as typed (never touched).
+/// The date that can't reach it keeps its own copy. (Control: the same scene before the link.)
+#[tokio::test]
+async fn a_details_file_that_cannot_be_read_takes_nothing_and_counts_as_typed() {
+    let (app, a, _) = two("s368p-unreadable", "ada/Link368p").await;
+    meta(&app, &a, None, None, None);
+    meta(&app, B, Some(OLD), None, None);
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    assert_eq!(v3(&p, "a.jpg", "receiver"), p["a.jpg"]["id"], "control: a.jpg can take details: {g}");
+    let plan = v3(&p, "a.jpg", "plan");
+    assert_eq!((plan["added"].clone(), plan["typed"].clone()), (json!([date_from(&p, "b.jpg", OLD, None)]), json!(false)), "control: {g}");
+
+    let side = app.store.full(&format!("{a}.xmp"));
+    std::os::unix::fs::symlink(app.store.full(B), &side).unwrap();
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    assert_eq!((v3(&p, "a.jpg", "default"), v3(&p, "a.jpg", "receiver")), (json!("keep"), Value::Null), "{g}");
+    let plan = v3(&p, "a.jpg", "plan");
+    assert_eq!((plan["added"].clone(), plan["replaced"].clone(), plan["typed"].clone()), (json!([]), Value::Null, json!(true)), "{g}");
+    assert_eq!((v3(&p, "b.jpg", "default"), v3(&p, "b.jpg", "default_reason")), (json!("keep"), json!("holds:date")), "{g}");
+    // Nothing was written: the link is still a link, and both pictures are there.
+    assert!(side.symlink_metadata().unwrap().file_type().is_symlink(), "the link was replaced");
+    assert!(app.store.full(&a).is_file() && app.store.full(B).is_file());
+    untouched(&app, &[B]);
+}
