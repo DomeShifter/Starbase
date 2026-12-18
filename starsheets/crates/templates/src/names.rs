@@ -9,26 +9,48 @@ pub const MAX_NAME: usize = 200;
 /// so 200 accented letters (2 bytes each) are refused with the same words, not a failed write.
 pub const MAX_BYTES: usize = 240;
 
+
 /// The ending (with its dot) a kind of `api/new` gets; `None` for a kind that does not exist.
 pub fn ending(kind: &str) -> Option<&'static str> {
-    let _ = kind;
-    None
+    Some(match kind {
+        "doc" => ".docx",
+        "sheet" => ".xlsx",
+        "slides" => ".pptx",
+        "board" => ".kanban",
+        "notes" => ".notes",
+        _ => return None,
+    })
 }
 
 /// What a name with nothing usable in it ("." or "..") becomes.
 pub fn default_stem(kind: &str) -> &'static str {
-    let _ = kind;
-    ""
+    match kind {
+        "doc" => "Untitled document",
+        "sheet" => "Untitled spreadsheet",
+        "slides" => "Untitled presentation",
+        "board" => "Untitled board",
+        _ => "Untitled notebook",
+    }
 }
 
-/// The name the file is made under (before its ending).
+/// The name the file is made under (before its ending): the store trims leading dots and spaces
+/// off a file name, so "." or ".." (which would leave a file called just "docx") get the kind's
+/// default name instead.
 pub fn stem_for(kind: &str, name: &str) -> String {
-    let _ = kind;
-    name.to_string()
+    let s = name.trim().trim_start_matches(['.', ' ']);
+    if s.is_empty() { default_stem(kind).to_string() } else { name.trim().to_string() }
 }
 
 /// The popup's words for a name it would not send; `None` = the name is fine.
 pub fn problem(name: &str) -> Option<&'static str> {
-    let _ = name;
-    None
+    let name = name.trim();
+    if name.is_empty() {
+        Some("Type a name")
+    } else if name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+        Some("A name can't contain / or \\")
+    } else if name.chars().count() > MAX_NAME || name.len() > MAX_BYTES {
+        Some("That name is too long (200 characters at most)")
+    } else {
+        None
+    }
 }

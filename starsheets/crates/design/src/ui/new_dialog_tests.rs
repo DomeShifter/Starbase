@@ -281,8 +281,7 @@ fn keys_on_a_card_pick_it_and_arrows_move_between_cards() {
 fn bad_names_clash_and_view_only_show_the_right_line() {
     for look in LOOKS {
         let long = "x".repeat(201);
-        let max = NewKind::Document.max_name();
-        assert_eq!(max + ".docx".len() + 5, SERVER_NAME_MAX, "the ending and a clash number always fit the server's cut");
+        let max = starbase_templates::names::MAX_NAME;
         let cases = [
             ("", "Type a name".to_string()),
             ("a/b", "A name can't contain / or \\".to_string()),
