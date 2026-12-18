@@ -52,7 +52,9 @@ async fn p5_a_file_read_after_the_page_loaded_refuses_the_keep() {
     let read: Read = service(&app.store).unwrap().with_db(|ix| {
         ix.conn().query_row("SELECT taken, make, model FROM photos WHERE path = ?1", [b], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
     });
-    assert_eq!(read.0.as_deref(), Some(OLD), "setup: the reader read b.jpg's own date");
+    // The date as the reader stored it (with the time zone it gives a picture's own date).
+    let own = read.0.clone().unwrap_or_default();
+    assert!(own.starts_with(OLD), "setup: the reader read b.jpg's own date: {own}");
     set(&(None, None, None));
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!((v3(&p, "b.jpg", "default"), v3(&p, "a.jpg", "plan")["added"].clone()), (json!("bin"), json!([])), "setup: nothing shown: {g}");
@@ -62,10 +64,10 @@ async fn p5_a_file_read_after_the_page_loaded_refuses_the_keep() {
     set(&read);
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     let added = v3(&p, "a.jpg", "plan")["added"].clone();
-    assert!(added.as_array().is_some_and(|l| l.contains(&date_from(&p, "b.jpg", OLD, None))), "control setup: the date is shown: {g}");
+    assert!(added.as_array().is_some_and(|l| l.contains(&date_from(&p, "b.jpg", &own, None))), "control setup: the date is shown: {g}");
     let r = keep_fill(&app, "ada", &g, &[&id(&p, "b.jpg")]).await;
     assert_eq!((r.status, binned(&r.json)), (200, vec![id(&p, "b.jpg")]), "control: {}", r.json);
-    assert_eq!(date_of(&app, a).as_deref(), Some(OLD), "control: the shown date is written");
+    assert_eq!(date_of(&app, a), Some(own), "control: the shown date is written");
 }
 
 /// M9, E7: a copy still being read gives nothing, even the earliest date; it is never binned.
@@ -142,7 +144,7 @@ async fn p5_values_in_the_body_are_never_written() {
     for kept in ["ada/T/a.jpg", "ada/T/c.jpg"] {
         assert_eq!(date_of(&app, kept).as_deref(), Some(OLD), "{kept}: the date the server read from b.jpg");
         let side = String::from_utf8_lossy(&side_of(&app, kept).unwrap()).to_string();
-        assert!(!side.contains("1999"), "{kept}: a value from the body was written: {side}");
+        assert!(!side.contains(forged), "{kept}: a value from the body was written: {side}");
     }
 }
 
