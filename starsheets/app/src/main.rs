@@ -80,6 +80,8 @@ mod live;
 mod liveline;
 #[cfg(not(target_arch = "wasm32"))]
 mod localstore;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod localstore_names_tests;
 mod menuactions;
 mod merge;
 mod messages;

@@ -564,3 +564,18 @@ fn check_blurb(s: &egui::Shape, blurb: &str, card: egui::Rect, whole: bool, foun
         _ => {}
     }
 }
+
+/// Card 340 slice 1: the popup refuses exactly what the server refuses, in the server's words
+/// (it used to cut at 145 and word it differently).
+#[test]
+fn the_popup_uses_the_shared_naming_rules() {
+    use starbase_templates::names;
+    for kind in NewKind::ALL {
+        assert!(name_problem(kind, &"x".repeat(names::MAX_NAME)).is_none(), "{kind:?}: 200 characters fit, as on the server");
+        let long = "x".repeat(names::MAX_NAME + 1);
+        assert_eq!(name_problem(kind, &long).as_deref(), names::problem(&long), "{kind:?}");
+        assert_eq!(name_problem(kind, "a\nb").as_deref(), names::problem("a\nb"), "{kind:?}: control characters too");
+        assert_eq!(kind.ending(), names::ending(kind.api()).unwrap(), "{kind:?}: one ending");
+        assert_eq!(kind.default_name(), names::default_stem(kind.api()), "{kind:?}: one default name");
+    }
+}
