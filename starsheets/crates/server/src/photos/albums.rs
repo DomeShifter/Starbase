@@ -29,6 +29,7 @@ use serde_json::{Map, Value, json};
 
 use super::index::Row;
 use super::routes::{mark_stars, photo_json, stars_of};
+use super::visible::Visible;
 use super::{media_of, service};
 use crate::{App, Shared, auth, blocking, error, send_json, sharing};
 
@@ -147,9 +148,14 @@ pub(super) type Seen = (String, String, bool);
 pub(super) type Pic = (String, Row, bool);
 
 pub(super) fn seen(a: &App, acc: &sharing::Access, id: &str) -> Option<Seen> {
+    seen_if(acc, id, |p| a.store.safe_file(p).is_some(), a)
+}
+
+/// [`seen`] with the file's own check (`safe`) given by the caller: [`seen`] looks at the file,
+/// [`seen_in`] at its folder only, the one Photos rule (card 345) at its folder's listing.
+pub(super) fn seen_if(acc: &sharing::Access, id: &str, safe: impl FnOnce(&str) -> bool, a: &App) -> Option<Seen> {
     let path = acc.file_paths.get(id)?;
-    if !acc.photo_allowed(&a.store, path) || media_of(path).is_none() || acc.file_role(id) < sharing::Role::View || a.store.safe_file(path).is_none()
-    {
+    if !acc.photo_allowed(&a.store, path) || media_of(path).is_none() || acc.file_role(id) < sharing::Role::View || !safe(path) {
         return None;
     }
     let gps = acc.file_role(id) >= sharing::Role::Edit && acc.folder_listed(&crate::store::parent_of(path));
@@ -166,16 +172,7 @@ pub(super) fn addable(a: &App, acc: &sharing::Access, id: &str) -> bool {
 /// cost 19k walks down their folders, and no per-file call is made: the type is the snapshot's
 /// (`acc.file_paths`). Only for ids taken from the snapshot (card 187).
 pub(super) fn seen_in(a: &App, acc: &sharing::Access, id: &str, dirs: &mut std::collections::HashMap<String, bool>) -> Option<Seen> {
-    let path = acc.file_paths.get(id)?;
-    if !acc.photo_allowed(&a.store, path)
-        || media_of(path).is_none()
-        || acc.file_role(id) < sharing::Role::View
-        || !a.store.safe_listed_in(path, dirs)
-    {
-        return None;
-    }
-    let gps = acc.file_role(id) >= sharing::Role::Edit && acc.folder_listed(&crate::store::parent_of(path));
-    Some((id.to_string(), path.clone(), gps))
+    seen_if(acc, id, |p| a.store.safe_listed_in(p, dirs), a)
 }
 
 /// Pictures as the listing shows them, newest first, and how many are still being read.
@@ -454,13 +451,9 @@ async fn places(app: &Shared, me: Option<auth::User>, place: Option<String>, all
     let mine = crate::lockstat::spawn_blocking(move || {
         let a = &*a;
         let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
-        // My library only (card 292): not what others shared with me, nor folders on only for a share.
-        let share_only = service(&a.store).map(|s| s.share_only());
-        acc.file_paths
-            .keys()
-            .filter_map(|id| seen(a, &acc, id))
-            .filter(|s| s.2 && acc.photo_in_library(&a.store, &s.1) && !share_only.as_ref().is_some_and(|f| f(&s.1)))
-            .collect::<Vec<Seen>>()
+        // The one Photos rule (card 345 S2): my library only, and only where I may know the place.
+        let lib = service(&a.store).map(|svc| Visible::library(a, &acc, &svc)).unwrap_or_default();
+        lib.into_iter().filter(|s| s.2).collect::<Vec<Seen>>()
     })
     .await
     .unwrap_or_default();
