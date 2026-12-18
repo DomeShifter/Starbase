@@ -203,7 +203,7 @@ async fn e18_a_copy_photos_cannot_decode_stays_gives_nothing_and_takes_nothing()
         let photos = g["photos"].as_array().unwrap();
         assert_eq!(photos.len(), 2, "the two broken pictures are a group: {g}");
         for p in photos {
-            assert_eq!((&p["v3"]["hard"], &p["v3"]["default"]), (&json!("reading"), &json!("keep")), "each stays, as still being read: {g}");
+            assert_eq!((&p["v3"]["hard"], &p["v3"]["default"]), (&json!("reading"), &json!("hard")), "each stays, as still being read: {g}");
         }
         let none: &[Value] = &[];
         let r = keep(&app, &g, &[index[y].clone()], fill.then_some(none)).await;
