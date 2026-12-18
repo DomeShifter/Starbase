@@ -86,6 +86,10 @@ fn read() {
     });
 }
 
+/// TESTS-FIRST STUB (replaced by the fix commit): does nothing.
+#[cfg(test)]
+pub(crate) fn read_done(_got: Option<(String, Option<String>)>) {}
+
 /// A copy or cut through our own menus: remember it even when the text is the same as before.
 pub fn copied() {
     COPIED.with(|c| *c.borrow_mut() = true);
