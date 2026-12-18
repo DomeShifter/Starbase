@@ -486,9 +486,29 @@ fn build(a: &App, svc: &Photos, me: Option<&auth::User>, stars: HashSet<String>,
         // The one Photos rule (card 345 S2): my library, each folder listed once (card 187).
         let mine = Visible::library(a, &acc, svc);
         t.seen_ms = t0.elapsed().as_millis();
+        #[cfg(test)]
+        mid_build(&a.store.root);
         mine
     };
     entry_of(svc, mine, stars, perm, t)
+}
+
+/// Tests (card 344 S4): a change to run once in the next list build for the store at this root,
+/// after who may see what was read and before the list is kept (a change racing the build).
+#[cfg(test)]
+type MidBuild = Vec<(std::path::PathBuf, Box<dyn FnOnce() + Send>)>;
+#[cfg(test)]
+static MID_BUILD: LazyLock<Mutex<MidBuild>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn mid_build(root: &std::path::Path) {
+    let f = {
+        let mut all = MID_BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter().position(|(r, _)| r == root).map(|i| all.remove(i).1)
+    };
+    if let Some(f) = f {
+        f();
+    }
 }
 
 fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t: &mut Timing) -> Entry {
@@ -1207,6 +1227,9 @@ mod text_tests {
         assert!(e.bytes < 4 * 1000, "kept text is small: {}", e.bytes);
     }
 }
+#[cfg(test)]
+#[path = "library_unlocked_tests.rs"]
+mod library_unlocked_tests;
 #[cfg(test)]
 #[path = "search_size_tests.rs"]
 mod search_size_tests;
