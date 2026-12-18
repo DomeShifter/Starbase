@@ -6337,7 +6337,7 @@ mod tests {
     /// Card 189: many files to the Bin as one job, through the real router as a non-owner. Ann's
     /// Card 189: a big Bin job runs in chunks with the store lock let go in between, so other
     /// requests (here: the file list) still answer quickly while it runs.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn other_requests_answer_quickly_during_a_big_bin_job() {
         let (app, ip, boss) = owned().await;
         let mut ids = Vec::new();
@@ -6345,28 +6345,56 @@ mod tests {
             let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i:04}.txt&as_is=1"), &boss, &[], b"b".to_vec()).await;
             ids.push(r.json["id"].as_str().unwrap().to_string());
         }
-        let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &boss, json!({"op": "bin", "ids": ids})).await;
-        assert_eq!(started.status, 202, "{}", started.json);
-        let job = started.json["job"].as_str().unwrap().to_string();
-        // No time bound (a busy build machine slows everything, and failed every bound tried). The
-        // proof is structural: a list that was asked while the job ran must be ANSWERED while the
-        // job is still running. A job holding the store lock for its whole run makes every list
-        // wait for the end, so the job reads "done" the moment the list answers and nothing counts.
-        let mut answered_while_running = 0;
-        for _ in 0..3000 {
-            assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
+        // The job parks after its first chunk, store lock let go (a test hook in spawn_batch), so
+        // the check below does not depend on how fast the machine runs the job.
+        store::pause_jobs_after_chunk(&app.store);
+        // Every request runs on a plain thread with its own runtime and this thread waits on a
+        // channel with a deadline: a request stuck on the store lock (a job holding it) blocks
+        // that thread only, never this deadline. The job is released before any assertion so the
+        // stuck thread can end and no job stays parked.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (a, i, b) = (app.clone(), ip.clone(), boss.clone());
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async {
+                let started = post(&a, &i, "/api/files/batch?refused=%7B%7D", &b, json!({"op": "bin", "ids": ids})).await;
+                let job = started.json["job"].as_str().unwrap_or("").to_string();
+                let _ = tx.send((started.status, job.clone(), None));
+                // Wait for the event (parked), not for a time.
+                while !store::job_is_parked(&a.store) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                // Parked and part-way: a file list must be ANSWERED now.
+                let list = send(&a, &i, "GET", "/api/files", &b, &[], vec![]).await;
+                let status = send(&a, &i, "GET", &format!("/api/files/batch/{job}"), &b, &[], vec![]).await.json;
+                let _ = tx.send((list.status, job, Some(status)));
+            });
+        });
+        let wait = |what: &str| {
+            let got = rx.recv_timeout(std::time::Duration::from_secs(60));
+            if got.is_err() {
+                store::release_jobs(&app.store);
+            }
+            got.unwrap_or_else(|_| panic!("no answer in 60 s ({what}): the job holds the store lock between chunks"))
+        };
+        let (st, job, _) = wait("starting the job");
+        assert_eq!(st, 202);
+        let (st, _, status) = wait("file list while the job is parked");
+        store::release_jobs(&app.store);
+        let (list_status, status) = (st, status.unwrap());
+        assert_eq!(list_status, 200);
+        assert_eq!(status["state"], json!("running"), "{status}");
+        // Released: the job runs to its end.
+        for _ in 0..12000 {
             let status = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &boss, &[], vec![]).await.json;
             if status["state"] != json!("running") {
                 assert_eq!(status["state"], json!("done"), "{status}");
-                break;
+                let _ = std::fs::remove_dir_all(&app.store.root);
+                return;
             }
-            answered_while_running += 1;
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        assert!(
-            answered_while_running >= 2,
-            "the file list answered only {answered_while_running} times while the job was still running (a job holding the store lock throughout gives 0)"
-        );
+        panic!("the job never finished after release");
     }
 
     /// Card 177: when a big move job ends, everyone's kept file list is dropped. The owner (who
