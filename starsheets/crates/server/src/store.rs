@@ -688,6 +688,8 @@ pub(crate) mod purge;
 #[cfg(test)]
 mod purge_tests;
 #[cfg(test)]
+mod purge_unlocked_tests;
+#[cfg(test)]
 mod rewalk_unlocked_tests;
 mod snap;
 mod transfer;

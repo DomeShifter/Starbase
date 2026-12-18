@@ -38,6 +38,12 @@ pub(crate) static PURGE_REACHED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync
 /// Tombstones being deleted right now (by the job or a Delete forever thread).
 static REMOVING: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
+/// Tests: forgets the "being deleted" notes under `root`, as a restart does.
+#[cfg(test)]
+pub(crate) fn unmark_under(root: &Path) {
+    REMOVING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| !p.starts_with(root));
+}
+
 /// Notes a tombstone as being deleted (so nothing else starts on it).
 pub(crate) fn mark(p: &Path) {
     REMOVING.lock().unwrap_or_else(|e| e.into_inner()).insert(p.to_path_buf());
@@ -141,9 +147,14 @@ impl Store {
 
     /// One run of the hourly clean-up at server time `now_s` (tests pass a fake time).
     pub fn purge_bins(&self, now_s: i64) -> PurgeRun {
+        self.purge_bins_with(now_s, &LOCK)
+    }
+
+    /// [`Self::purge_bins`] with `lock` as the store lock (tests pass their own).
+    pub(crate) fn purge_bins_with(&self, now_s: i64, lock: &crate::lockstat::TimedMutex) -> PurgeRun {
         let mut run = PurgeRun::default();
         {
-            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut st = self.purge_status();
             let last = st.get("last_run").and_then(Value::as_i64);
             st.insert("last_run".into(), json!(now_s));
@@ -169,7 +180,7 @@ impl Store {
         // Card 303 S3: deleted shared drives, past the same clock guard. Their Bin records first
         // (a delete a crash cut short), then the tombstones over 30 days old by their own date.
         {
-            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
             crate::drives::finish_deletes(self);
         }
         run.failed.extend(crate::drives::purge_deleted(self, now_s));
@@ -193,8 +204,12 @@ impl Store {
                 for (d, why) in &listing.unavailable {
                     run.failed.push((format!("bin {}", d.display()), format!("unavailable ({why}); skipped this run")));
                 }
+                #[cfg(test)]
+                if super::purge_unlocked_tests::point("planned") {
+                    return run;
+                }
                 let more = {
-                    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
                     let mut bins = self.load_json(&self.bin_index_path());
                     let (where_, mut changed) = self.bin_tidy(&space, &mut bins, now_s, &listing);
                     let mut todo = Vec::new();
@@ -253,11 +268,19 @@ impl Store {
                             }
                         }
                     }
+                    #[cfg(test)]
+                    if super::purge_unlocked_tests::point("renamed") {
+                        return run;
+                    }
                     if changed && let Err(e) = self.save_json(&self.bin_index_path(), &Value::Object(bins)) {
                         run.failed.push(("bin.json".into(), e.to_string()));
                     }
                     more
                 };
+                #[cfg(test)]
+                if super::purge_unlocked_tests::point("written") {
+                    return run;
+                }
                 // The deleting itself: without the store lock, at idle disk priority.
                 let done = std::thread::spawn(move || {
                     idle_io();
