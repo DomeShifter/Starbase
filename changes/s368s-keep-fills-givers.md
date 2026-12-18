@@ -1,0 +1,2 @@
+### Changed
+- Photos > Look-alikes (tests only, nothing changes in the app): the Keep that fills missing details is now also proven to refuse whole when a copy that would give a detail was deleted, moved, binned by its owner or can no longer be read by the person, to take nothing from a copy still being read, to fill sixty copies whole or not at all, and to write a kept stack of sixty identical files in one file (card 368).
