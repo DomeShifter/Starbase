@@ -287,6 +287,8 @@ pub fn install_copy_bridge() {
 thread_local! {
     /// (plain text, html) of the last paste event that carried HTML (card 171 slice 5).
     static PASTE_HTML: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    /// The plain text of the last paste whose HTML was over the cap (card 366 S3).
+    static PASTE_HTML_DROPPED: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Rich paste (card 171 slice 5): notes keep the look of pasted web/mail/Docs text. A capture-phase
@@ -300,8 +302,10 @@ pub fn install_html_paste() {
     let Some(w) = web_sys::window() else { return };
     let on = Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(|e: web_sys::ClipboardEvent| {
         let Some(d) = e.clipboard_data() else { return };
-        let html = html_within_cap(&d).unwrap_or_default();
+        let (html, too_big) = html_within_cap(&d);
+        let html = html.unwrap_or_default();
         let plain = d.get_data("text/plain").unwrap_or_default();
+        PASTE_HTML_DROPPED.with(|c| *c.borrow_mut() = too_big.then(|| plain.clone()));
         PASTE_HTML.with(|c| *c.borrow_mut() = if html.is_empty() { None } else { Some((plain, html)) });
     });
     let _ = w.add_event_listener_with_callback_and_bool("paste", on.as_ref().unchecked_ref(), true);
@@ -318,16 +322,21 @@ pub fn html_fits(units: u32) -> bool {
 }
 
 /// The event's `text/html`, measured on the JavaScript side first so an oversize copy never
-/// reaches wasm memory. `None` when empty, over the cap or unreadable.
+/// reaches wasm memory: (the HTML, or `None` when empty, over the cap or unreadable; whether it
+/// was left out for being over the cap).
 #[cfg(target_arch = "wasm32")]
-fn html_within_cap(d: &web_sys::DataTransfer) -> Option<String> {
+fn html_within_cap(d: &web_sys::DataTransfer) -> (Option<String>, bool) {
     use wasm_bindgen::JsCast;
-    let get = js_sys::Reflect::get(d, &"getData".into()).ok()?.dyn_into::<js_sys::Function>().ok()?;
-    let text = get.call1(d, &"text/html".into()).ok()?.dyn_into::<js_sys::JsString>().ok()?;
+    let text = js_sys::Reflect::get(d, &"getData".into())
+        .ok()
+        .and_then(|g| g.dyn_into::<js_sys::Function>().ok())
+        .and_then(|get| get.call1(d, &"text/html".into()).ok())
+        .and_then(|t| t.dyn_into::<js_sys::JsString>().ok());
+    let Some(text) = text else { return (None, false) };
     if !html_fits(text.length()) {
-        return None;
+        return (None, text.length() > MAX_PASTE_HTML);
     }
-    text.as_string()
+    (text.as_string(), false)
 }
 
 /// Test seam (every target): what the paste listener would store for a paste carrying `html`.
@@ -339,6 +348,17 @@ pub fn offer_paste_html(plain: &str, html: &str) {
 /// outer blanks ignored, since Excel and Word on Windows send CRLF and a trailing newline.
 pub fn same_text(a: &str, b: &str) -> bool {
     a.replace("\r\n", "\n").trim() == b.replace("\r\n", "\n").trim()
+}
+
+/// Test seam (every target): what the paste listener stores for a paste whose HTML was over the
+/// cap and was left out (its plain text is `plain`).
+pub fn offer_paste_html_dropped(plain: &str) {
+    PASTE_HTML_DROPPED.with(|c| *c.borrow_mut() = Some(plain.to_string()));
+}
+
+/// The plain text of the last paste whose HTML was left out for its size, once.
+pub fn take_paste_html_dropped() -> Option<String> {
+    PASTE_HTML_DROPPED.with(|c| c.borrow_mut().take())
 }
 
 /// The (plain, html) of the last paste that had HTML, once.
