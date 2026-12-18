@@ -81,7 +81,12 @@ pub(super) fn put(key: String, gen_at_start: u64, epoch: u64, old: Option<(Insta
 /// older than `TTL`, so an addition can neither make a stale answer look current nor make an
 /// answer live longer than its first check.
 #[allow(clippy::type_complexity)]
-fn add_in_place(key: &str, epoch: u64, old: Option<Arc<Memo>>, new: Vec<(String, Option<Seen>)>) -> Result<(), (Option<Arc<Memo>>, Vec<(String, Option<Seen>)>)> {
+fn add_in_place(
+    key: &str,
+    epoch: u64,
+    old: Option<Arc<Memo>>,
+    new: Vec<(String, Option<Seen>)>,
+) -> Result<(), (Option<Arc<Memo>>, Vec<(String, Option<Seen>)>)> {
     let Some(old) = old else { return Err((None, new)) };
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = cache.get_mut(key) else { return Err((Some(old), new)) };
