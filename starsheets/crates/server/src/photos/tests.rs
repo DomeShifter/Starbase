@@ -708,6 +708,8 @@ mod forget_tests;
 mod guard_341_tests;
 #[path = "have_tests.rs"]
 mod have_tests;
+#[path = "index_tmp_race_tests.rs"]
+mod index_tmp_race_tests;
 #[path = "info_tests.rs"]
 mod info_tests;
 #[path = "keep_merge_tests.rs"]
@@ -718,6 +720,8 @@ mod library_tests;
 mod locked_tests;
 #[path = "lookalike_cache_tests.rs"]
 mod lookalike_cache_tests;
+#[path = "lookalike_fill_date_tests.rs"]
+mod lookalike_fill_date_tests;
 #[path = "lookalike_fill_exact_tests.rs"]
 mod lookalike_fill_exact_tests;
 #[path = "lookalike_fill_fresh_tests.rs"]

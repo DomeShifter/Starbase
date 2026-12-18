@@ -40,7 +40,7 @@ const NOT_ADDED: &str = "Couldn't add the details to the kept copy. Nothing was 
 /// The most copies one Keep reads.
 pub(super) const MAX_COPIES: usize = 50;
 /// How much of each copy is read for its EXIF.
-const MAX_READ: u64 = 32 << 20;
+pub(super) const MAX_READ: u64 = 32 << 20;
 
 /// The details that count for one copy (sidecar first, then the file).
 #[derive(Clone, Debug, Default, PartialEq)]

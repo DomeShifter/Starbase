@@ -121,7 +121,7 @@ async fn a_counts_poll_does_not_build_the_list() {
     // After an add and after a delete the numbers follow (and the stamp moves, so the kept tally is not stale).
     let put = |p: &str, b: &[u8]| std::fs::write(app.store.full(p), b).unwrap();
     put("ann/Other/o2.jpg", &jpeg(&halves(90, 20)));
-    app.store.synced_index().unwrap();
+    super::index_tmp_race_tests::synced(&app.store);
     let t = Instant::now();
     loop {
         let c = get(&app, "/api/photos?counts=1", Some("ann"), &[]).await;
@@ -133,7 +133,7 @@ async fn a_counts_poll_does_not_build_the_list() {
     }
     assert_counts_match_list(&app, "after add").await;
     std::fs::remove_file(app.store.full("ann/Trip/p1.jpg")).unwrap();
-    app.store.synced_index().unwrap();
+    super::index_tmp_race_tests::synced(&app.store);
     let t = Instant::now();
     loop {
         let c = get(&app, "/api/photos?counts=1", Some("ann"), &[]).await;

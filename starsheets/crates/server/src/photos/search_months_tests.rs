@@ -95,7 +95,7 @@ async fn search_favourites_and_select_all_equal_the_old_way_and_never_leak() {
     // A second picture in March and one in December, so a month holds hits and non-hits.
     super::months_tests::put(&app.store, "ann/Trip/other.jpg", &jpeg(&halves(47, 20)), 1_710_072_000 + 86_400);
     super::months_tests::put(&app.store, "ann/Trip/spare.jpg", &jpeg(&halves(48, 20)), 1_702_641_600 + 86_400);
-    app.store.synced_index().unwrap();
+    super::index_tmp_race_tests::synced(&app.store);
     let full = settled(&app, "ann", 6).await;
     let pic = |name: &str| full.json["photos"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["id"].as_str().unwrap().to_string();
     let (early, dec, late) = (pic("early.jpg"), pic("dec.jpg"), pic("late.jpg"));
@@ -111,7 +111,7 @@ async fn search_favourites_and_select_all_equal_the_old_way_and_never_leak() {
     let g = send(&app, "POST", "/api/photos/locked/add", Some("ann"), &[], &json!({"files": [dec]}).to_string()).await;
     assert_eq!(g.status, 200, "lock: {}", g.json);
     std::fs::remove_file(app.store.full("ann/Trip/late.jpg")).unwrap();
-    app.store.synced_index().unwrap();
+    super::index_tmp_race_tests::synced(&app.store);
     let full = read_all(&app, "ann").await;
     let kept: BTreeSet<String> = ids(&full).into_iter().collect();
     assert!(!kept.contains(&dec) && !kept.contains(&late), "the old list already leaves Locked and deleted out");
@@ -188,7 +188,7 @@ async fn r1012_viewer_and_owner_never_get_locked_or_private_by_search() {
     }
     let g = send(&app, "POST", "/api/photos/locked/add", Some("ann"), &[], &json!({"files": [dec]}).to_string()).await;
     assert_eq!(g.status, 200, "lock: {}", g.json);
-    s.synced_index().unwrap();
+    super::index_tmp_race_tests::synced(s);
     let mut checked = 0;
     for who in ["bob", "ada"] {
         let _ = read_all(&app, "bob").await;
@@ -219,7 +219,7 @@ async fn r1012_search_keeps_timeline_order() {
     settled(&app, "ann", 4).await;
     super::months_tests::put(&app.store, "ann/Trip/other.jpg", &jpeg(&halves(47, 20)), 1_710_072_000 + 86_400);
     super::months_tests::put(&app.store, "ann/Trip/spare.jpg", &jpeg(&halves(48, 20)), 1_702_641_600 + 86_400);
-    app.store.synced_index().unwrap();
+    super::index_tmp_race_tests::synced(&app.store);
     settled(&app, "ann", 6).await;
     let plain = get(&app, "/api/photos?all=1&months=1&tz=0", Some("ann"), &[]).await;
     let pm: Vec<String> = plain.json["months"].as_array().unwrap().iter().map(|m| m["m"].as_str().unwrap().to_string()).collect();

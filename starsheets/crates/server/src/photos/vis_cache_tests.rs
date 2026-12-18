@@ -539,11 +539,11 @@ fn steady(mut body: impl FnMut(u64) -> bool) {
 fn adding_pictures_to_a_remembered_answer_keeps_it_in_place_and_keeps_the_old_ones() {
     steady(|g| {
         let key = format!("vc341-inplace-{g}-{:?}", std::thread::current().id());
-        super::vis_cache::put(key.clone(), g, None, memo_of(50));
-        let Some(old) = super::vis_cache::get(&key) else { return false };
+        super::vis_cache::put(key.clone(), g, 0, None, memo_of(50));
+        let Some(old) = super::vis_cache::get(&key, 0) else { return false };
         let (at, ptr) = (old.0, Arc::as_ptr(&old.1) as usize);
-        super::vis_cache::put(key.clone(), g, Some(old), vec![("new".into(), seen(999)), ("none".into(), None)]);
-        let Some((at2, m)) = super::vis_cache::get(&key) else { return false };
+        super::vis_cache::put(key.clone(), g, 0, Some(old), vec![("new".into(), seen(999)), ("none".into(), None)]);
+        let Some((at2, m)) = super::vis_cache::get(&key, 0) else { return false };
         assert_eq!(m.len(), 52, "every old picture is kept and both new ones added");
         assert_eq!(m.get("f7"), Some(&seen(7)));
         assert_eq!(m.get("new"), Some(&seen(999)));
@@ -558,13 +558,13 @@ fn adding_pictures_to_a_remembered_answer_keeps_it_in_place_and_keeps_the_old_on
 fn a_reader_holding_the_answer_never_sees_a_later_addition() {
     steady(|g| {
         let key = format!("vc341-snap-{g}-{:?}", std::thread::current().id());
-        super::vis_cache::put(key.clone(), g, None, memo_of(10));
-        let Some(old) = super::vis_cache::get(&key) else { return false };
+        super::vis_cache::put(key.clone(), g, 0, None, memo_of(10));
+        let Some(old) = super::vis_cache::get(&key, 0) else { return false };
         let reader = old.1.clone(); // another request still using the answer
-        super::vis_cache::put(key.clone(), g, Some(old), vec![("late".into(), seen(1))]);
+        super::vis_cache::put(key.clone(), g, 0, Some(old), vec![("late".into(), seen(1))]);
         assert_eq!(reader.len(), 10, "the reader's snapshot is unchanged");
         assert!(!reader.contains_key("late"));
-        let Some((_, now)) = super::vis_cache::get(&key) else { return false };
+        let Some((_, now)) = super::vis_cache::get(&key, 0) else { return false };
         assert_eq!(now.len(), 11);
         assert!(now.contains_key("late"));
         true
@@ -575,8 +575,8 @@ fn a_reader_holding_the_answer_never_sees_a_later_addition() {
 fn an_answer_worked_out_under_an_older_count_is_thrown_away() {
     let key = format!("vc341-stale-{:?}", std::thread::current().id());
     let g = crate::listcache::vis_start();
-    super::vis_cache::put(key.clone(), g.wrapping_sub(1), None, memo_of(3));
-    assert!(super::vis_cache::get(&key).is_none());
+    super::vis_cache::put(key.clone(), g.wrapping_sub(1), 0, None, memo_of(3));
+    assert!(super::vis_cache::get(&key, 0).is_none());
 }
 
 /// 100k pictures: `cargo test --release -- --ignored vc341_timing --nocapture`
@@ -587,10 +587,10 @@ fn vc341_timing_100k() {
     for round in 0..12 {
         steady(|g| {
             let key = format!("vc341-time-{g}-{round}");
-            super::vis_cache::put(key.clone(), g, None, memo_of(100_000));
-            let Some(old) = super::vis_cache::get(&key) else { return false };
+            super::vis_cache::put(key.clone(), g, 0, None, memo_of(100_000));
+            let Some(old) = super::vis_cache::get(&key, 0) else { return false };
             let t = std::time::Instant::now();
-            super::vis_cache::put(key, g, Some(old), vec![("new".into(), seen(1))]);
+            super::vis_cache::put(key, g, 0, Some(old), vec![("new".into(), seen(1))]);
             ms.push(t.elapsed().as_secs_f64() * 1000.0);
             true
         });
@@ -606,11 +606,11 @@ fn an_answer_from_before_a_count_change_is_never_given_out_nor_extended_for_anyo
     let mut done = false;
     for _ in 0..50 {
         let g = crate::listcache::vis_start();
-        super::vis_cache::put(key.clone(), g, None, memo_of(5));
-        let Some(old) = super::vis_cache::get(&key) else { continue };
+        super::vis_cache::put(key.clone(), g, 0, None, memo_of(5));
+        let Some(old) = super::vis_cache::get(&key, 0) else { continue };
         crate::listcache::changed();
-        super::vis_cache::put(key.clone(), g, Some(old), vec![("late".into(), seen(1))]);
-        assert!(super::vis_cache::get(&key).is_none(), "an answer kept under an older count is never used again");
+        super::vis_cache::put(key.clone(), g, 0, Some(old), vec![("late".into(), seen(1))]);
+        assert!(super::vis_cache::get(&key, 0).is_none(), "an answer kept under an older count is never used again");
         done = true;
         break;
     }
@@ -626,16 +626,16 @@ fn an_answer_from_before_a_count_change_is_never_given_out_nor_extended_for_anyo
 fn an_entry_replaced_between_get_and_put_is_copied_with_the_old_start_time_and_the_new_pictures() {
     steady(|g| {
         let key = format!("vc341-replaced-{g}-{:?}", std::thread::current().id());
-        super::vis_cache::put(key.clone(), g, None, memo_of(10));
-        let Some(old) = super::vis_cache::get(&key) else { return false };
+        super::vis_cache::put(key.clone(), g, 0, None, memo_of(10));
+        let Some(old) = super::vis_cache::get(&key, 0) else { return false };
         std::thread::sleep(std::time::Duration::from_millis(20));
         // Another request replaces the entry meanwhile (a different answer, a later start time).
-        super::vis_cache::put(key.clone(), g, None, vec![("other".into(), seen(5))]);
-        let Some((replaced_at, _)) = super::vis_cache::get(&key) else { return false };
+        super::vis_cache::put(key.clone(), g, 0, None, vec![("other".into(), seen(5))]);
+        let Some((replaced_at, _)) = super::vis_cache::get(&key, 0) else { return false };
         assert!(replaced_at > old.0, "the replacement starts later");
         let first_at = old.0;
-        super::vis_cache::put(key.clone(), g, Some(old), vec![("new".into(), seen(99))]);
-        let Some((at, m)) = super::vis_cache::get(&key) else { return false };
+        super::vis_cache::put(key.clone(), g, 0, Some(old), vec![("new".into(), seen(99))]);
+        let Some((at, m)) = super::vis_cache::get(&key, 0) else { return false };
         assert_eq!(at, first_at, "the copy keeps the old answer's start time");
         assert_eq!(m.len(), 11, "the old answer's 10 pictures plus the new one");
         assert_eq!(m.get("new"), Some(&seen(99)));
@@ -651,12 +651,48 @@ fn an_entry_replaced_between_get_and_put_is_copied_with_the_old_start_time_and_t
 fn an_in_place_addition_to_an_expired_answer_leaves_it_expired() {
     steady(|g| {
         let key = format!("vc341-ttl-{g}-{:?}", std::thread::current().id());
-        super::vis_cache::put(key.clone(), g, None, memo_of(5));
-        let Some(old) = super::vis_cache::get(&key) else { return false };
+        super::vis_cache::put(key.clone(), g, 0, None, memo_of(5));
+        let Some(old) = super::vis_cache::get(&key, 0) else { return false };
         // The answer is 31 s old: past the 30 s memory (`get` was just before it).
         super::vis_cache::backdate(&key, std::time::Duration::from_secs(31));
-        super::vis_cache::put(key.clone(), g, Some(old), vec![("late".into(), seen(1))]);
-        assert!(super::vis_cache::get(&key).is_none(), "an addition made an expired answer fresh again");
+        super::vis_cache::put(key.clone(), g, 0, Some(old), vec![("late".into(), seen(1))]);
+        assert!(super::vis_cache::get(&key, 0).is_none(), "an addition made an expired answer fresh again");
         true
+    });
+}
+
+/// Card 345 S3 review: a file watcher report must REPLACE an account's People answer, never add
+/// another one next to it (up to 64 big answers piled up when the count was part of the key).
+#[tokio::test]
+async fn watcher_reports_leave_one_people_answer_per_account() {
+    let (app, root, _) = one_picture("vis-epoch-one", &[[1.0, 0.0, 0.0, 0.0]], false).await;
+    let under = app.store.root.display().to_string();
+    assert_eq!(shown(&app, "ada").await, 1);
+    for _ in 0..5 {
+        app.store.forget_listing("ada");
+        assert_eq!(shown(&app, "ada").await, 1);
+        assert_eq!(shown(&app, "bob").await, 0);
+    }
+    let n = super::vis_cache::entries_under(&under);
+    assert!(n <= 2, "one answer per account (ada, bob), found {n}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Card 345 S3 review: an answer kept under an older listing count is a miss and is replaced by
+/// the next put; the newer one is served; a put made under an older count never wins.
+#[test]
+fn an_answer_kept_under_another_listing_count_is_never_served() {
+    steady(|g| {
+        let key = format!("vc345-epoch-{g}-{:?}", std::thread::current().id());
+        super::vis_cache::put(key.clone(), g, 7, None, memo_of(3));
+        if super::vis_cache::get(&key, 7).is_none() || super::vis_cache::get(&key, 8).is_some() {
+            return false;
+        }
+        assert!(super::vis_cache::get(&key, 6).is_none(), "an older count is a miss too");
+        super::vis_cache::put(key.clone(), g, 8, None, memo_of(5));
+        let Some((_, m)) = super::vis_cache::get(&key, 8) else { return false };
+        assert_eq!(m.len(), 5, "replaced, not added beside");
+        assert!(super::vis_cache::get(&key, 7).is_none(), "the old count is gone");
+        super::vis_cache::entries_under(&key) == 1
     });
 }

@@ -344,6 +344,49 @@ async fn a_symlinked_or_vanished_picture_is_in_no_screen() {
     let _ = std::fs::remove_dir_all(&w.root);
 }
 
+/// Every picture People may use for `who` (its kept view, `people::visible`), as paths.
+fn people_set(w: &World, who: &str) -> BTreeSet<String> {
+    super::people::visible(&w.app, &w.svc, &Some(w.user(who))).into_values().flatten().map(|s| s.1).collect()
+}
+
+/// Card 345 slice 3: People's pictures ARE the library (every picture here has a face), for the
+/// owner, a viewer and someone with a folder on only for a share, and they stay the library
+/// across a change on disk the file watcher has not reported yet (both keep the folder's listing)
+/// and after it reports it (both drop the picture at once, People's remembered answer too).
+#[tokio::test]
+async fn people_is_the_library_before_and_after_a_change_on_disk() {
+    let w = world("visible-s3-people").await;
+    for who in WHO {
+        let lib = w.library(who);
+        assert!(!lib.is_empty(), "{who}: a library to compare");
+        assert_eq!(people_set(&w, who), lib, "{who}: People's pictures are the library");
+        assert_eq!(people_set(&w, who), lib, "{who}: and again, from People's remembered answer");
+    }
+    // No reader or scan changes anything from here on; ada's answers are remembered and kept.
+    hold_index_lag(&w.app.store.root);
+    let before = w.library("ada");
+    assert_eq!(people_set(&w, "ada"), before);
+    let (link, gone) = ("ada/Pics/u2.jpg", "ada/Pics/u3.jpg");
+    std::fs::remove_file(w.app.store.full(link)).unwrap();
+    std::os::unix::fs::symlink("u1.jpg", w.app.store.full(link)).unwrap();
+    std::fs::remove_file(w.app.store.full(gone)).unwrap();
+    // An unrelated change (a share anywhere): People works its answer out again.
+    crate::listcache::changed();
+    // Not reported yet: the library still lists both from the kept listing; People agrees.
+    let lib = w.library("ada");
+    assert_eq!(lib, before, "unreported: the kept listing still has both");
+    assert_eq!(people_set(&w, "ada"), lib, "unreported: People is the library");
+    // The watcher's report of both: they leave the library and People on the next request.
+    w.app.store.forget_listing(link);
+    w.app.store.forget_listing(gone);
+    let lib = w.library("ada");
+    assert!(!lib.contains(link) && !lib.contains(gone) && lib.len() == before.len() - 2, "reported: both gone, nothing else: {lib:?}");
+    assert_eq!(people_set(&w, "ada"), lib, "reported: People is the library on the next request");
+    let people = ok(&w.app, "/api/photos/people", "ada").await;
+    assert_eq!(contents(&w.paths_in(&json!([people["groups"], people["people"]]))), contents(&lib), "the People screen too");
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
 /// Card 345 S2 speed (photo folders sit on a network share): each folder's listing is kept, so a
 /// second request reads no folder. Read again: a folder the file watcher reports (only that one),
 /// one whose snapshot gained a name since (an upload: only that folder), all after a full rescan
