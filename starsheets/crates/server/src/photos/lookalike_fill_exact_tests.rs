@@ -185,10 +185,10 @@ async fn e18_identical_heic_pictures_and_videos_are_not_on_exact_copies() {
 
 /// E18, second half: two identical pictures Photos hashed but cannot decode (a broken JPEG)
 /// ARE an Exact copies group, each a copy "still being read". Keep leaves a ticked one where it
-/// is, with and without the flag (the same answer both times), and with the flag the one that
-/// has a date gives nothing and the one without takes nothing.
+/// is, with and without the flag: today's answer both times (409 "Nothing was binned: 1 copy
+/// left: kept: reading.", given before any detail is looked at), and nothing is written.
 #[tokio::test]
-async fn e18_a_copy_photos_cannot_decode_stays_gives_nothing_and_takes_nothing() {
+async fn e18_two_broken_pictures_are_a_group_and_keep_leaves_both() {
     let (ok, x, y) = ("ada/G/fine.jpg", "ada/G/broken.jpg", "ada/H/broken.jpg");
     let (app, _) = app_with_bytes("fill-exact-broken", &["ada"], &[(ok, jpeg(&halves(60, 40)))], None).await;
     let broken: &[u8] = b"\xFF\xD8\xFF\xE0 this was a picture once";
@@ -207,7 +207,9 @@ async fn e18_a_copy_photos_cannot_decode_stays_gives_nothing_and_takes_nothing()
         }
         let none: &[Value] = &[];
         let r = keep(&app, &g, &[index[y].clone()], fill.then_some(none)).await;
-        assert_eq!((r.status, binned(&r.json)), (200, vec![]), "fill {fill}: Keep answers as today and bins nothing: {}", r.json);
+        let said = r.json["error"].as_str().unwrap_or_default();
+        assert_eq!((r.status, said), (409, "Nothing was binned: 1 copy left: kept: reading."), "fill {fill}: Keep answers as today: {}", r.json);
+        assert_eq!(binned(&r.json), Vec::<String>::new(), "fill {fill}: {}", r.json);
         let why: Vec<&str> =
             r.json["skipped"].as_array().into_iter().flatten().filter(|s| s["id"] == json!(index[y])).filter_map(|s| s["why"].as_str()).collect();
         assert_eq!(why, vec!["kept: reading"], "fill {fill}: the ticked copy stays and the answer says why: {}", r.json);
@@ -218,4 +220,42 @@ async fn e18_a_copy_photos_cannot_decode_stays_gives_nothing_and_takes_nothing()
     }
     assert_eq!(answers[0], answers[1], "the flag changes nothing for a group Photos cannot decode");
     assert_eq!(undo_records(&app), 0, "nothing was written, so there is nothing to undo");
+}
+
+/// E18 where it can matter: a group of broken pictures never gets as far as its details (the
+/// test above), so here one copy of three identical good pictures is one the index holds as
+/// "could not be decoded" (hashed, state failed). B has the only date, A is kept without one, C
+/// goes. Control (B read as usual): B's date arrives on A. B not decodable: the page shows it
+/// as "reading", it gives nothing, A takes nothing, C is binned as today, B is untouched.
+#[tokio::test]
+async fn e18_a_copy_photos_cannot_decode_stays_gives_nothing_and_takes_nothing() {
+    let bytes = jpeg(&halves(60, 40));
+    let path = |d: &str| format!("ada/{d}/q.jpg");
+    for undecodable in [false, true] {
+        let paths: Vec<String> = DIRS.map(path).to_vec();
+        let files: Vec<(&str, Vec<u8>)> = paths.iter().map(|p| (p.as_str(), bytes.clone())).collect();
+        let (app, _) = app_with_bytes(if undecodable { "fill-exact-mixed-failed" } else { "fill-exact-mixed" }, &["ada"], &files, None).await;
+        super::hold_index_lag(&app.store.root);
+        let index = ids(&app);
+        let id = |d: &str| index[&path(d)].clone();
+        give(&app, &path("B"), OLD);
+        if undecodable {
+            let failed = State::Failed as i64;
+            let n = service(&app.store)
+                .unwrap()
+                .with_db(|ix| ix.conn().execute("UPDATE photos SET state = ?2 WHERE path = ?1", rusqlite::params![path("B"), failed]));
+            assert_eq!(n.unwrap(), 1, "setup: B is held as not decodable");
+        }
+        let b_before = side_of(&app, &path("B"));
+        let g = exact(&app, &id("A")).await;
+        let hard = g["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(id("B"))).map(|p| p["v3"]["hard"].clone());
+        assert_eq!(hard, Some(if undecodable { json!("reading") } else { Value::Null }), "setup: how the page shows B: {g}");
+        let shown = if undecodable { vec![] } else { vec![json!({"to": id("A"), "field": "date", "from": id("B")})] };
+        let r = keep(&app, &g, &[id("C")], Some(&shown)).await;
+        assert_eq!((r.status, binned(&r.json)), (200, vec![id("C")]), "undecodable {undecodable}: C is binned as today: {}", r.json);
+        let want = if undecodable { None } else { Some(OLD) };
+        assert_eq!(date_of(&app, &path("A")).as_deref(), want, "undecodable {undecodable}: what A took from B");
+        assert_eq!(side_of(&app, &path("B")), b_before, "undecodable {undecodable}: B's details file is untouched");
+        assert!(app.store.full(&path("B")).is_file(), "undecodable {undecodable}: B stays");
+    }
 }
