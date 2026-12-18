@@ -677,6 +677,8 @@ pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
 #[cfg(test)]
+mod index_unlocked_tests;
+#[cfg(test)]
 mod list_apply_tests;
 #[cfg(test)]
 mod list_unlocked_tests;
@@ -1105,6 +1107,40 @@ fn side_gen(path: &Path) -> Option<u64> {
     }
 }
 
+/// The generation a whole write of the map `data` at `path` records inside it: `None` when the
+/// map is not journaled. A journaled map (card 276) records it so the file and the generation
+/// whose journal it already holds change in the one rename.
+fn journal_gen(path: &Path, data: &Value) -> Option<u64> {
+    match read_side(path) {
+        Side::Some(s) if data.is_object() => Some(s.generation),
+        _ => None,
+    }
+}
+
+/// The exact bytes a whole write of `data` puts on disk ([`journal_gen`] inside, if any).
+fn map_bytes(journaled: Option<u64>, data: &Value) -> Vec<u8> {
+    let bytes = match (journaled, data) {
+        (Some(n), Value::Object(m)) => {
+            let mut m = m.clone();
+            m.insert(GEN_KEY.into(), json!(n + 1));
+            serde_json::to_vec_pretty(&Value::Object(m))
+        }
+        _ => serde_json::to_vec_pretty(data),
+    };
+    bytes.unwrap_or_default()
+}
+
+/// Card 344 S1b: a whole write of index.json flushed to `tmp` WITHOUT the store lock (the
+/// background walk), holding `bytes`. Only [`Store::write_json_with`] may rename it in.
+struct Prepared {
+    tmp: PathBuf,
+    bytes: Vec<u8>,
+}
+
+/// One background walk per process prepares a temp at a time: the walk's own temp name is
+/// never shared by two writers. Taken before the store lock, never while holding it.
+static WALK_TEMP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Writes `<file>.gen` (temp file flushed to disk, then renamed over).
 fn write_side(path: &Path, s: &SideGen) -> io::Result<()> {
     let mut text = format!("{}\n", s.generation);
@@ -1146,6 +1182,8 @@ pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(path);
         return Err(e);
     }
+    #[cfg(test)]
+    index_unlocked_tests::on_sync(path);
     event("sync tmp");
     Ok(())
 }
@@ -1685,7 +1723,13 @@ impl Store {
     }
 
     pub fn save_json(&self, path: &Path, data: &Value) -> io::Result<()> {
-        self.write_json(path, data)?;
+        self.save_json_with(path, data, None)
+    }
+
+    /// [`Self::save_json`] that may rename a temp the background walk flushed before taking the
+    /// store lock ([`Self::write_json_with`]).
+    fn save_json_with(&self, path: &Path, data: &Value, pre: Option<Prepared>) -> io::Result<()> {
+        self.write_json_with(path, data, pre)?;
         #[cfg(test)]
         SAVES.with(|c| c.set(c.get() + 1));
         // After the rename: a view built between a bump and the rename would hold the old file.
@@ -1714,6 +1758,15 @@ impl Store {
     }
 
     fn write_json(&self, path: &Path, data: &Value) -> io::Result<()> {
+        self.write_json_with(path, data, None)
+    }
+
+    /// Card 344 S1b: `pre` is a temp already flushed WITHOUT the store lock
+    /// ([`Self::prepare_walk_index`]). It is renamed in only if it holds exactly the bytes this
+    /// write works out now, under the lock (same generation, same held-id clashes, same map);
+    /// otherwise it is thrown away and the file is written here as always. Every other step (the
+    /// refusals, `.gen`, the rename, the journals) is the same either way.
+    fn write_json_with(&self, path: &Path, data: &Value, pre: Option<Prepared>) -> io::Result<()> {
         self.id_map_write(path);
         fs::create_dir_all(self.meta())?;
         // Refused earlier: only once it reads cleanly again (mended by hand). The copy in memory
@@ -1741,27 +1794,24 @@ impl Store {
                 )));
             }
         }
-        let tmp = beside(path, ".tmp");
-        // A journaled map (card 276) records its generation inside the file, so the file and the
-        // generation whose journal it already holds change in the one rename.
-        let journaled = match read_side(path) {
-            Side::Some(s) if data.is_object() => Some(s.generation),
-            _ => None,
-        };
+        let journaled = journal_gen(path, data);
         let old = journaled.map(|_| self.load_full(path));
         if old.as_ref().is_some_and(|o| o.refused) {
             return Err(io::Error::other(format!("{} is damaged with journal lines beside it; refusing to overwrite it", path.display())));
         }
-        let bytes = match (journaled, data) {
-            (Some(n), Value::Object(m)) => {
-                let mut m = m.clone();
-                m.insert(GEN_KEY.into(), json!(n + 1));
-                serde_json::to_vec_pretty(&Value::Object(m))
+        let bytes = map_bytes(journaled, data);
+        let tmp = match pre {
+            // Flushed before the lock was taken, and exactly what is written now.
+            Some(p) if p.bytes == bytes => p.tmp,
+            other => {
+                if let Some(p) = other {
+                    remove_any(&p.tmp);
+                }
+                let tmp = beside(path, ".tmp");
+                write_synced(&tmp, &bytes)?;
+                tmp
             }
-            _ => serde_json::to_vec_pretty(data),
         };
-        let bytes = bytes.unwrap_or_default();
-        write_synced(&tmp, &bytes)?;
         // From here an error leaves no `.tmp` behind (a later load could take it for a whole
         // write a crash cut off).
         let undo = |e: io::Error| {
@@ -1882,10 +1932,16 @@ impl Store {
     /// Every write of the file ids goes through here: a held id at a path another id now has
     /// (an upload, a new file, a move, copy or restore into it) is dropped first (card 177 r3).
     fn save_index(&self, index: &Index) -> io::Result<()> {
+        self.save_index_with(index, None)
+    }
+
+    /// [`Self::save_index`] that may rename the background walk's flushed temp
+    /// ([`Self::prepare_walk_index`]) if it holds exactly what is written now.
+    fn save_index_with(&self, index: &Index, pre: Option<Prepared>) -> io::Result<()> {
         self.ids_written();
         let path = self.index_path();
         let index = self.drop_held_clashes(index, 'f')?;
-        self.save_json(&path, &json!(&*index))?;
+        self.save_json_with(&path, &json!(&*index), pre)?;
         snap::put(&path, index.into_owned());
         Ok(())
     }
@@ -2252,7 +2308,24 @@ impl Store {
     pub fn rewalk_merge(&self, files: &[String], folders: &[String], complete: bool) -> io::Result<bool> {
         let since = if complete { Some(self.load_missing_writable()?) } else { None };
         let merge = self.plan_merge(self.load_index(), self.load_folders(), since, files, folders, complete)?;
-        self.apply_merge(merge)
+        self.apply_merge(merge, None)
+    }
+
+    /// Card 344 S1b: writes the merged file ids to the walk's own temp `tmp` and flushes it to
+    /// disk WITHOUT the store lock (one such flush took 2.7 s under it on a busy disk). The bytes
+    /// are what a save would write as things stand now; under the lock
+    /// [`Self::write_json_with`] renames it in only if they are still exactly that. A failed
+    /// write just means no temp: the save then writes under the lock as before.
+    fn prepare_walk_index(&self, index: &Index, tmp: &Path) -> Option<Prepared> {
+        let data = json!(index);
+        let bytes = map_bytes(journal_gen(&self.index_path(), &data), &data);
+        match write_synced(tmp, &bytes) {
+            Ok(()) => Some(Prepared { tmp: tmp.to_path_buf(), bytes }),
+            Err(e) => {
+                eprintln!("background walk: could not write {} ({e}); saving under the lock instead", tmp.display());
+                None
+            }
+        }
     }
 
     /// Card 344 S1: the background walk WITHOUT holding `lock` (the store lock) for its disk
@@ -2271,7 +2344,10 @@ impl Store {
     ///    put in by hand still get their ids on a busy server.
     ///
     /// Still under the lock in step 3, and only when something changed: the writes themselves
-    /// (missing.json, the id maps), the same calls as before.
+    /// (missing.json, the id maps), the same calls as before. Card 344 S1b: the new file ids are
+    /// written to the walk's own temp (`index.json.walk`) and flushed in step 2; step 3 renames
+    /// it in only when the count has not moved and its bytes are exactly what the save works
+    /// out under the lock ([`Self::write_json_with`]). Crash-safety table: PR notes of S1b.
     pub fn rewalk_unlocked(&self, lock: &crate::lockstat::TimedMutex) -> io::Result<bool> {
         let drops = |set: Option<u32>| {
             let mut all = REWALK_DROPS.lock().unwrap_or_else(|e| e.into_inner());
@@ -2286,6 +2362,9 @@ impl Store {
             let (files, folders, complete) = self.walk_checked();
             return self.rewalk_merge(&files, &folders, complete);
         }
+        // Card 344 S1b: the walk's own temp, one walk at a time (taken before the store lock).
+        let _walk = WALK_TEMP.lock().unwrap_or_else(|e| e.into_inner());
+        let walk_tmp = beside(&self.index_path(), ".walk");
         for _ in 0..2 {
             let (before, index, ids, missing) = {
                 let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2295,6 +2374,7 @@ impl Store {
             let (files, folders, complete) = self.walk_checked();
             let since = if complete { Some(writable_missing(missing)?) } else { None };
             let merge = self.plan_merge((*index).clone(), (*ids).clone(), since, &files, &folders, complete)?;
+            let pre = merge.files.as_ref().and_then(|ix| self.prepare_walk_index(ix, &walk_tmp));
             #[cfg(test)]
             rewalk_unlocked_tests::mid_merge();
             let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2302,10 +2382,15 @@ impl Store {
                 if snap::timing() {
                     eprintln!("background walk: a write to the ids came in meanwhile, walked again");
                 }
+                // Never renamed over a newer file: the temp goes with the merge.
+                remove_any(&walk_tmp);
                 continue;
             }
             drops(Some(0));
-            return self.apply_merge(merge);
+            let applied = self.apply_merge(merge, pre);
+            // Renamed in (gone already) or not used (an error, other bytes): never left behind.
+            remove_any(&walk_tmp);
+            return applied;
         }
         let n = drops(None) + 1;
         drops(Some(n));
@@ -2360,12 +2445,13 @@ impl Store {
     /// Saves a [`WalkMerge`] (under the store lock), in the order the merge always saved:
     /// missing.json first (a new hold hides its id before any map changes), then each map
     /// followed by dropping the keys of ids it no longer has (never before its save).
-    fn apply_merge(&self, merge: WalkMerge) -> io::Result<bool> {
+    /// `pre`: the walk's temp of the new file ids, flushed without the lock (card 344 S1b).
+    fn apply_merge(&self, merge: WalkMerge, pre: Option<Prepared>) -> io::Result<bool> {
         if let Some(since) = &merge.since {
             self.save_missing(since)?;
         }
         if let Some(index) = &merge.files {
-            self.save_index(index)?;
+            self.save_index_with(index, pre)?;
             self.clear_gone_keys(index, 'f')?;
         }
         if let Some(ids) = &merge.folders {
