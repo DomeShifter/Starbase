@@ -521,8 +521,8 @@ struct Giver {
     cols: Vec<arrive::ColAll>,
 }
 
-/// Review r906 L1/M1: a column's receiver (its first file that is mine AND I may edit, the same
-/// `lookalike_arrive::receiver` Keep uses): its id, its row, and its folder shared with others.
+/// Review r906 L1/M1: a column's receiver (card 368 S8-2, D5: the stack's one file,
+/// `stack_keeper`, when it can take details: what Keep writes): its id and its row.
 #[derive(Clone, Debug, Default)]
 struct Recv {
     id: Option<String>,
@@ -914,7 +914,6 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                     arrive::Can { own, may_edit, writable }
                 })
                 .collect();
-            let at = arrive::receiver(cans.iter().copied());
             // Card 368 S3b-B: the same files as the giver rule reads them, values from the index
             // (as `has` and `gives` are). Card 368 S8-1: of a stack, the disk entry of each file
             // that can take details (mine, I may edit it, its folder takes a write and its
@@ -934,6 +933,10 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                     g
                 })
                 .collect();
+            // Card 368 S8-2 (D5): the receiver is the stack's ONE file (`stack_keeper`) when it can
+            // take details, the file the giver plan writes and the one Keep keeps, so "kept" and
+            // "written" are never two files (was: the first file that can take details).
+            let at = arrive::stack_keeper(&files).filter(|&i| arrive::receiver([files[i].can]) == Some(0));
             // Only the file that would be kept can be written: its details file, as read above
             // when it is mine and editable (someone else's kept file is read here, once).
             let typed = arrive::stack_keeper(&files).is_some_and(|i| {
