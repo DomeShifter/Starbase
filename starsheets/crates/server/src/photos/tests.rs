@@ -718,6 +718,8 @@ mod library_tests;
 mod locked_tests;
 #[path = "lookalike_cache_tests.rs"]
 mod lookalike_cache_tests;
+#[path = "lookalike_fill_date_tests.rs"]
+mod lookalike_fill_date_tests;
 #[path = "lookalike_fill_fresh_tests.rs"]
 mod lookalike_fill_fresh_tests;
 #[path = "lookalike_fill_tests.rs"]
