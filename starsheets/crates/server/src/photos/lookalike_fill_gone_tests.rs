@@ -99,6 +99,17 @@ async fn giver_gone(what: &str, how: Gone) {
                 let r = keep_fill(&app, "ada", &g, &[&id(&p, "c.jpg")]).await;
                 if broken {
                     refused_whole(&app, &r, &[MINE], &[MINE, LESSER], &format!("{how:?}"));
+                    // Ben's file is on the disk as the page saw it; only ada's right to read it
+                    // went. The refusal is for that giver, by name: it was not left out of the
+                    // plan and the Keep refused for some later difference.
+                    if matches!(how, Gone::Unshared) {
+                        let why = r.json["changed"].as_str().unwrap_or("");
+                        assert!(
+                            why.contains(&ben_id) && why.contains("can't be read"),
+                            "the giver that can't be read refuses, never skipped: {}",
+                            r.json
+                        );
+                    }
                 } else {
                     assert_eq!(r.status, 200, "control: {}", r.json);
                     assert_eq!(date_of(&app, MINE).as_deref(), Some(OLD), "control: Ben's date is written");
