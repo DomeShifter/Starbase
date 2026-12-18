@@ -166,7 +166,9 @@ struct App {
     /// Card 380: a test App's own temporary folder, deleted when the App goes (after Drop below
     /// has stopped its Photos service; fields drop after `drop()`, this one last). Errors on the
     /// way out are ignored (a file still open on Windows). The shipped server has no such field.
+    /// Never read: it is kept only so that dropping it deletes the folder.
     #[cfg(test)]
+    #[allow(dead_code)]
     tmp: Option<tempfile::TempDir>,
 }
 

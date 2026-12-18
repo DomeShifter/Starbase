@@ -15,7 +15,7 @@ use axum::body::Body;
 use serde_json::{Value, json};
 
 use crate::listcache;
-use crate::store::{self, Store};
+use crate::store::Store;
 
 struct W {
     app: crate::Shared,
