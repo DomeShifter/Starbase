@@ -13,7 +13,7 @@ type SyncHook = Box<dyn Fn(&Path)>;
 
 thread_local! {
     /// Runs on every [`write_synced`] (a file's data flushed to disk) in this test thread.
-    static ON_SYNC: RefCell<Option<SyncHook>> = const { RefCell::new(None) };
+    pub(super) static ON_SYNC: RefCell<Option<SyncHook>> = const { RefCell::new(None) };
 }
 
 pub(super) fn on_sync(path: &Path) {
