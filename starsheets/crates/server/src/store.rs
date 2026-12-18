@@ -719,6 +719,8 @@ pub(crate) mod purge;
 #[cfg(test)]
 mod purge_tests;
 #[cfg(test)]
+mod purge_unlocked_tests;
+#[cfg(test)]
 mod rewalk_unlocked_tests;
 mod snap;
 mod transfer;
@@ -1179,6 +1181,10 @@ static WALK_TEMP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static FOLD_TEMP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Timer folds dropped because their file was written to during both tries (logged).
 static FOLD_DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Card 344 S3: timer folds dropped in a row, per file, and how many may be dropped before one
+/// round folds that file under the locks ([`Store::fold_one_unlocked`]).
+static FOLD_IN_ROW: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u32>>> = std::sync::LazyLock::new(Default::default);
+const FOLD_MAX_DROPS: u32 = 3;
 
 /// Card 344 S2: whole writes and journal lines of each map file so far in this process, counted
 /// by [`Store::id_map_write`] (which every writer calls before writing, under the lock it holds).
@@ -1989,9 +1995,31 @@ impl Store {
     /// journal clean-up ([`Self::fold_commit`]). Otherwise the temp goes and the fold is done
     /// once more; overtaken again = this round is dropped (logged): the lines stay in the journal,
     /// read as always, and the next tick folds them. Callers hold [`FOLD_TEMP`] and no lock.
+    ///
+    /// Card 344 S3 (from the #1205 review): after [`FOLD_MAX_DROPS`] dropped rounds in a row for
+    /// this file (written to all the time), the next round folds it under the locks the old way,
+    /// so its journal never grows for ever; then the count starts again.
     fn fold_one_unlocked(&self, path: &Path, lock: &crate::lockstat::TimedMutex) -> io::Result<bool> {
         let locks = || (lock.lock().unwrap_or_else(|e| e.into_inner()), crate::spaces::CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
         let tmp = beside(path, ".fold");
+        let in_row = |set: Option<u32>| {
+            let mut all = FOLD_IN_ROW.lock().unwrap_or_else(|e| e.into_inner());
+            let n = all.entry(path.to_path_buf()).or_default();
+            *n = set.unwrap_or(*n);
+            *n
+        };
+        if in_row(None) >= FOLD_MAX_DROPS {
+            in_row(Some(0));
+            eprintln!("journal fold: {} was dropped {FOLD_MAX_DROPS} rounds in a row; this one runs under the locks", path.display());
+            let _l = locks();
+            let old = self.load_full(path);
+            if old.refused {
+                eprintln!("Not folding {}: it is damaged (see above).", path.display());
+                return Ok(false);
+            }
+            write_synced(&tmp, &serde_json::to_vec_pretty(&Value::Object(old.map.clone()))?)?;
+            return self.fold_commit(path, &tmp, &old);
+        }
         for _ in 0..2 {
             let seen = {
                 let _l = locks();
@@ -2012,8 +2040,10 @@ impl Store {
                 remove_any(&tmp);
                 continue;
             }
+            in_row(Some(0));
             return self.fold_commit(path, &tmp, &old);
         }
+        in_row(Some(in_row(None) + 1));
         let n = FOLD_DROPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         eprintln!("journal fold: {} was written to during both tries; this round is dropped ({n} so far)", path.display());
         Ok(false)
@@ -4917,8 +4947,11 @@ impl Store {
     /// Deletes something in a bin for good, with the versions of the files in it. Under the
     /// store lock it is only renamed aside (hidden, instant); the deleting runs on its own thread.
     fn forget(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<()> {
-        let aside = self.forget_aside(bin, space, name, bins)?;
+        let (aside, versions) = self.forget_aside(bin, space, name, bins)?;
         std::thread::spawn(move || {
+            versions.into_iter().for_each(|v| {
+                purge::remove_aside(v);
+            });
             purge::remove_aside(aside);
         });
         Ok(())
@@ -4926,23 +4959,42 @@ impl Store {
 
     /// The part of [`Self::forget`] under the store lock: the item is renamed to a hidden
     /// `.purging-…` tombstone (instant; it is no longer in the Bin, so it can't be put back), its
-    /// record and its files' versions go. Returns the tombstone, which the caller deletes. A
+    /// record goes. Its files' version folders are renamed to hidden `.purging-…` tombstones in
+    /// the versions folder here, under the lock (card 344 S3 data review r1: the record naming
+    /// them is gone, so a crash before the off-lock delete must leave something the hourly job
+    /// finds; the item's own tombstone may be on another disk, a share). Returns the item's
+    /// tombstone and the version tombstones, which the caller deletes WITHOUT the store lock. A
     /// tombstone that can't be deleted stays and is retried by the hourly job.
-    fn forget_aside(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<PathBuf> {
+    fn forget_aside(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<(PathBuf, Vec<PathBuf>)> {
         let aside = bin.join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6)));
         fs::rename(bin.join(name), &aside)?;
         purge::mark(&aside);
         let _ = fs::remove_file(binned_sidecar(bin, name));
+        let mut versions = Vec::new();
         if let Some(info) = bins.remove(&self.bin_key(space, name))
             && let Some(ids) = info.get("files").and_then(Value::as_object)
         {
             for id in ids.values().filter_map(Value::as_str) {
-                let _ = fs::remove_dir_all(self.versions().join(id));
+                let (v, t) = (self.versions().join(id), self.versions().join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6))));
+                let moved = fs::rename(&v, &t);
+                match moved {
+                    Ok(()) => {
+                        purge::mark(&t);
+                        versions.push(t);
+                    }
+                    // No versions kept for this file: nothing to delete.
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    // Not movable: deleted off the lock as it is (a crash first leaves it).
+                    Err(e) => {
+                        eprintln!("bin: could not set aside {} ({e}); deleting it as it is", v.display());
+                        versions.push(v);
+                    }
+                }
                 crate::thumbs::forget(self, id);
                 crate::commenting::forget_file(self, id);
             }
         }
-        Ok(aside)
+        Ok((aside, versions))
     }
 }
 
