@@ -60,15 +60,24 @@ async fn stack_of_two(what: &str, x: &str, y: &str) -> (Shared, HashMap<String, 
 /// file that wins is the SECOND by path, so only its own step can choose it.
 #[tokio::test]
 async fn q1_the_one_file_is_stack_keepers_and_is_the_receiver() {
-    // (what, x, y, x older, star x, star y, x's folder read-only, which stays)
-    let rows: [(&str, &str, &str, bool, bool, bool, bool, usize); 5] = [
-        ("1 can take details", "ada/S8a1/a.jpg", "ada/S8b1/a.jpg", true, true, false, true, 1),
-        ("2 starred", "ada/S8a2/a.jpg", "ada/S8b2/a.jpg", true, false, true, false, 1),
-        ("3 sorted folder", "ada/S8a3 unsorted/a.jpg", "ada/S8b3/a.jpg", true, false, false, false, 1),
-        ("4 oldest", "ada/S8a4/a.jpg", "ada/S8b4/a.jpg", false, false, false, false, 1),
-        ("5 first by path", "ada/S8a5/a.jpg", "ada/S8b5/a.jpg", false, false, false, false, 0),
+    /// One row: x older, star x, star y, x's folder read-only, which file stays (0 = x, 1 = y).
+    struct Row {
+        what: &'static str,
+        x: &'static str,
+        y: &'static str,
+        flags: [bool; 4],
+        stays: usize,
+    }
+    let row = |what, x, y, flags, stays| Row { what, x, y, flags, stays };
+    let rows = [
+        row("1 can take details", "ada/S8a1/a.jpg", "ada/S8b1/a.jpg", [true, true, false, true], 1),
+        row("2 starred", "ada/S8a2/a.jpg", "ada/S8b2/a.jpg", [true, false, true, false], 1),
+        row("3 sorted folder", "ada/S8a3 unsorted/a.jpg", "ada/S8b3/a.jpg", [true, false, false, false], 1),
+        row("4 oldest", "ada/S8a4/a.jpg", "ada/S8b4/a.jpg", [false, false, false, false], 1),
+        row("5 first by path", "ada/S8a5/a.jpg", "ada/S8b5/a.jpg", [false, false, false, false], 0),
     ];
-    for (n, (what, x, y, x_older, star_x, star_y, ro, stays)) in rows.into_iter().enumerate() {
+    for (n, r) in rows.into_iter().enumerate() {
+        let Row { what, x, y, flags: [x_older, star_x, star_y, ro], stays } = r;
         let (app, ids) = stack_of_two(&format!("lk-one-step{n}"), x, y).await;
         let (tx, ty) = match (n, x_older) {
             (4, _) => (1000, 1000),
