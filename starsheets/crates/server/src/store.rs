@@ -200,6 +200,13 @@ fn last_good_missing(path: &Path) -> Option<Map<String, Value>> {
     MISSING_LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()).get(path).cloned()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Card 344 S5, tests: how many times [`Store::give_extra_ids`] on this thread copied the
+    /// index and built the set of every path (the part that grows with the server).
+    pub(crate) static EXTRA_ID_SETS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Tests: a server that just started (no missing.json read yet).
 #[cfg(test)]
 fn forget_missing(path: &Path) {
@@ -3333,6 +3340,8 @@ impl Store {
         }
         let mut index = self.load_index();
         let mut known: BTreeSet<String> = index.values().cloned().collect();
+        #[cfg(test)]
+        EXTRA_ID_SETS.with(|n| n.set(n.get() + 1));
         let mut changed = false;
         for path in paths {
             if crate::mounts::private_path(path) && !known.contains(path) && self.safe_file(path).is_some() {

@@ -1077,7 +1077,10 @@ pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> H
         let _g = a.lock.lock().unwrap_or_else(|e| e.into_inner());
         let acc = access(a, me);
         let mut dirs = HashMap::new();
-        acc.file_paths.iter().filter(|(_, p)| acc.shared_with_me_by_name(p)).filter_map(|(id, _)| seen_in(a, &acc, id, &mut dirs)).collect()
+        let mine = acc.file_paths.iter().filter(|(_, p)| acc.shared_with_me_by_name(p)).filter_map(|(id, _)| seen_in(a, &acc, id, &mut dirs)).collect();
+        #[cfg(test)]
+        mid_shared(&a.store.root);
+        mine
     };
     if mine.is_empty() {
         return HashMap::new();
@@ -1102,6 +1105,28 @@ pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> H
     }
     out
 }
+
+/// Card 344 S5 test hook: per store folder, run once at the end of a shared-counts build's picture
+/// checks (to read whether the store lock is held, or to change a share mid-build).
+#[cfg(test)]
+type MidShared = (std::path::PathBuf, Box<dyn FnOnce() + Send>);
+#[cfg(test)]
+static MID_SHARED: LazyLock<Mutex<Vec<MidShared>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn mid_shared(root: &std::path::Path) {
+    let f = {
+        let mut all = MID_SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter().position(|(r, _)| r == root).map(|i| all.remove(i).1)
+    };
+    if let Some(f) = f {
+        f();
+    }
+}
+
+#[cfg(test)]
+#[path = "shared_counts_unlocked_tests.rs"]
+mod shared_counts_unlocked_tests;
 
 #[cfg(test)]
 #[path = "month_index_tests.rs"]
