@@ -60,7 +60,7 @@ struct Live {
 }
 
 /// `what` changed since the page (said in the reply, for the log; the words stay the group's).
-fn changed(what: &str) -> Response<Body> {
+pub(super) fn changed(what: &str) -> Response<Body> {
     send_json(&json!({"error": super::super::lookalike_keep::CHANGED, "reload": true, "changed": what}), 409)
 }
 
@@ -249,12 +249,19 @@ pub struct Moved {
 
 /// Rule 8 + rule 9 (iii)-(vi) for the files about to be binned (`ids`, `(file, rated)`). Err:
 /// nothing binned.
+///
+/// Card 368 S4a-1: `fill` (`Some(the request's "shown" list)` for a Keep with `"fill": 2`)
+/// takes the date, place and camera from the giver rule's plan instead (`keep_fill.rs`: every
+/// kept copy's one file, from any copy, checked against the disk and the page); everything else
+/// (the undo record first, all or nothing, text, labels, people, rating, stars, albums, Undo) is
+/// this same code. `None`: today's Keep, unchanged.
 pub fn run(
     a: &App,
     me: Option<&auth::User>,
     g: &GroupSnap,
     ids: &mut [(super::super::lookalike_keep::FileSnap, bool)],
     protect: &super::super::dups_keep::Protect,
+    fill: Option<&Value>,
 ) -> Result<Moved, Response<Body>> {
     let who = super::super::dups_keep::album_key(me).to_string();
     let rank = |id: &str| g.v3.iter().position(|c| c.files.iter().any(|x| x == id)).unwrap_or(usize::MAX);
@@ -271,7 +278,13 @@ pub fn run(
     // Review r906: the page's own functions decide the target and what arrives (L1, L2), on the
     // columns as they are now; a moment photo moves nothing (M2). The place moves into a shared
     // folder too (James 2026-12-12: "Copy the location.").
-    let lv = live(a, me, g, &going, &dups, protect)?;
+    let (lv, gives) = match fill {
+        Some(shown) => {
+            let f = super::fill::live(a, me, g, &going, protect, shown)?;
+            (Live { cols: f.cols, bin: f.bin, recv: f.recv }, Some(f.gives))
+        }
+        None => (live(a, me, g, &going, &dups, protect)?, None),
+    };
     let col_of = |id: &str| g.v3.iter().position(|c| c.files.iter().any(|x| x == id));
     let arr = arrive::arriving(&lv.cols, &lv.bin);
     let mut targets: Vec<(usize, Target)> = Vec::new();
@@ -287,6 +300,14 @@ pub fn run(
         match targets.iter_mut().find(|x| x.0 == t) {
             Some(x) => x.1.from.push(id.clone()),
             None => targets.push((t, Target { id: rid, from: vec![id.clone()] })),
+        }
+    }
+    // Card 368 S4a-1: a kept copy that receives a detail is written too when no binned copy
+    // moves onto it (a kept copy or someone else's gives).
+    for (t, _) in gives.iter().flatten().enumerate().filter(|(_, list)| !list.is_empty()) {
+        if !targets.iter().any(|x| x.0 == t) {
+            let rid = lv.recv[t].as_ref().map(|r| r.0.clone()).ok_or_else(fail)?;
+            targets.push((t, Target { id: rid, from: Vec::new() }));
         }
     }
     let keep_id = super::new_keep_id();
@@ -306,9 +327,16 @@ pub fn run(
             from.push((d.clone(), n, r));
             paths.push(o.path.clone());
         }
+        // Card 368 S4a-1, a filling Keep: exactly the plan's arrivals for this column, each value
+        // as `keep_fill::live` read it from its giver now. A junk date or half a place of the
+        // kept copy's own is written over (the rule lists it as arriving); Undo puts it back.
+        for x in gives.iter().flat_map(|gv| &gv[*tk]) {
+            take(x.field, &mut p.new, &x.d);
+            p.added.push(Added { field: x.field, from: x.from.clone(), replaced: false, count: 1 });
+        }
         // Date, place and camera: exactly what `arriving` lists for this column (the page's
         // list), each from the first binned file of the named column that has it.
-        for x in &arr[*tk] {
+        for x in arr[*tk].iter().filter(|_| gives.is_none()) {
             let field = match x.field {
                 arrive::Field::Date => Field::Date,
                 arrive::Field::Place => Field::Place,

@@ -243,7 +243,7 @@ pub(super) fn exact_v3(store: &crate::store::Store, key: &str, cols: &[ExactCol]
         }
     }
     let best = cols.first().map(|c| c.id.clone()).unwrap_or_default();
-    (out, GroupSnap { key: key.to_string(), best, versions, files, v3: snap_cols, marks: Vec::new() })
+    (out, GroupSnap { key: key.to_string(), best, versions, files, v3: snap_cols, marks: Vec::new(), fill: Vec::new() })
 }
 
 /// Which Keep-all a mark belongs to: Exact copies (`x:<group key>`) or Look-alikes (card 319

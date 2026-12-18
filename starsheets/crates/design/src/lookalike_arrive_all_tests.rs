@@ -263,16 +263,26 @@ fn e32_a_binned_copy_earlier_than_both_kept_replaces_both() {
     assert!(moves_from_all(&p, 0).is_empty(), "a kept copy that gives nothing moves nothing");
 }
 
-/// Spec S9: "any part recorded" counts as has. Half a place, or a make without a model, is
-/// never filled over; a date the kept copy has is never filled over either.
+/// Spec S9: a make without a model is never filled over; a date the kept copy has is never
+/// filled over either. Lead, 18 Dec 06:05Z: half a place (a latitude, a longitude or a height
+/// alone) is NO place: a giver's whole place fills it.
 #[test]
-fn s9_half_a_place_is_never_replaced() {
+fn s9_part_of_a_camera_is_never_replaced_and_half_a_place_is_filled() {
     let mut half = file("a.jpg");
     half.vals.lat = Some(52.1);
     half.vals.make = Some("Canon".to_string());
     let full = file("b.jpg").date(OLD).place(52.12345, -2.23456).cam("Fuji");
+    let p = plan(&[one(0, 0, half.clone()), one(0, 0, full.clone())], &[false, true]);
+    assert_eq!(p.added[0], vec![give(Field::Date, 1), give(Field::Place, 1)], "the camera it has part of is not filled; its half place is");
+    for (lat, lon, alt) in [(None, Some(-2.2), None), (None, None, Some(120.0)), (Some(52.1), None, Some(120.0))] {
+        (half.vals.lat, half.vals.lon, half.vals.alt) = (lat, lon, alt);
+        let p = plan(&[one(0, 0, half.clone()), one(0, 0, full.clone())], &[false, true]);
+        assert!(p.added[0].contains(&give(Field::Place, 1)), "half a place is filled: {lat:?} {lon:?} {alt:?}");
+    }
+    // Control: a whole place of its own is never filled over.
+    (half.vals.lat, half.vals.lon, half.vals.alt) = (Some(52.1), Some(-2.2), None);
     let p = plan(&[one(0, 0, half), one(0, 0, full.clone())], &[false, true]);
-    assert_eq!(p.added[0], vec![give(Field::Date, 1)], "the date is the control: only it arrives");
+    assert_eq!(p.added[0], vec![give(Field::Date, 1)], "a whole place stays");
     // A date it has: a kept giver's earlier one is neither added nor written over it.
     let p = plan(&[one(0, 0, file("a.jpg").date(LATE)), one(0, 0, full)], &[false, false]);
     assert_eq!(p.added[0], vec![give(Field::Place, 1), give(Field::Camera, 1)]);
