@@ -9,7 +9,6 @@ pub const MAX_NAME: usize = 200;
 /// so 200 accented letters (2 bytes each) are refused with the same words, not a failed write.
 pub const MAX_BYTES: usize = 240;
 
-
 /// The ending (with its dot) a kind of `api/new` gets; `None` for a kind that does not exist.
 pub fn ending(kind: &str) -> Option<&'static str> {
     Some(match kind {
