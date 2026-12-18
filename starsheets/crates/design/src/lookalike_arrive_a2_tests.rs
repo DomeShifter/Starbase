@@ -247,3 +247,21 @@ fn lost_with_bin_half_a_place_is_not_held() {
     assert!(!lost(placed(None, Some(-0.1), None)), "a longitude alone");
     assert!(!lost(placed(None, None, Some(12.0))), "a height alone");
 }
+
+/// Lead, 18 Dec 06:05Z: a kept copy with half a place has NO place, so a binned copy's whole
+/// place that can't be given to it (the kept copy can't be written) is lost with its copy:
+/// never lose the only whole place. Control: a kept copy with a whole place keeps it safe.
+#[test]
+fn lost_with_bin_a_whole_place_beside_a_kept_half_place_is_lost() {
+    let kept = |lon: Option<f64>| {
+        let mut f = file("a.jpg");
+        f.can.writable = false;
+        (f.vals.lat, f.vals.lon) = (Some(51.5), lon);
+        f
+    };
+    let mut whole = file("b.jpg");
+    (whole.vals.lat, whole.vals.lon) = (Some(51.5), Some(-0.1));
+    let lost = |k: File| lost_with_bin(&[one(k), one(whole.clone())], &[false, true], NOW)[1].place;
+    assert!(!lost(kept(Some(-0.1))), "control: the kept copy has a whole place");
+    assert!(lost(kept(None)), "the kept copy has only a latitude");
+}

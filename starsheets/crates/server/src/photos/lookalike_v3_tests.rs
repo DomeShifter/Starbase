@@ -51,7 +51,7 @@ fn the_stamp_covers_the_v3_defaults() {
         receiver: Some("d".into()),
         moment: false,
     };
-    let g = |v3: Vec<ColSnap>| GroupSnap { key: "k".into(), best: "a".into(), versions: vec![], files: vec![], v3, marks: vec![] };
+    let g = |v3: Vec<ColSnap>| GroupSnap { key: "k".into(), best: "a".into(), versions: vec![], files: vec![], v3, marks: vec![], fill: vec![] };
     assert_ne!(stamp("u", &g(vec![c("bin", "lesser")])), stamp("u", &g(vec![c("keep", "moves:date")])));
     assert_ne!(stamp("u", &g(vec![c("bin", "lesser")])), stamp("u", &g(vec![])));
     // S5b: the new fields too. A page made under the old rule 4 (D kept, "adds the date") never
