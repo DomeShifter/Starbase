@@ -1,0 +1,1 @@
+- Look-alikes: the server now works out, for every group, which missing dates, places and cameras Keep would copy onto the copies you keep and which earlier date would replace a later one (a preview only: nothing is written yet and the page does not show it yet). A copy whose date cannot be written onto a kept copy in a read-only folder is now set to Keep by default.
