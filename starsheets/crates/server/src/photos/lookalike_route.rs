@@ -833,9 +833,12 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     // (it may keep a copy, never bin one) and their column gives and receives nothing.
     let mut blind: HashSet<String> = HashSet::new();
     let grouped: HashSet<usize> = shown.iter().chain(&shown_same).chain(&hidden).chain(&hidden_same).flat_map(|&(a, b)| [a, b]).collect();
+    // Read off the async threads (card 368 S4a-5): a picture may be read up to 32 MB.
+    let to_read: Vec<Row> = grouped.iter().flat_map(|&u| units[u].rows.iter().cloned()).collect();
+    let own = super::real_taken::saved_only_all(&store, to_read).await;
     for u in grouped {
         for r in &mut units[u].rows {
-            match super::real_taken::saved_only(&store.store, r) {
+            match super::real_taken::of(&own, &r.path) {
                 Some(true) => r.meta.taken = None,
                 Some(false) => {}
                 None => drop(blind.insert(r.path.clone())),
