@@ -9,7 +9,7 @@
 use super::http::send;
 use super::lookalike_fill_tests::{NEW, date_of, fill_body, four_held, give, id, keep_fill, shown};
 use super::lookalike_giver_tests::{OLD, date_from, fresh, v3};
-use super::lookalike_keep_moves_tests::{KEEP, binned, side_of};
+use super::lookalike_keep_moves_tests::{EXIF, KEEP, binned, set_side, side_of};
 use super::lookalike_v3_tests::{app_with_bytes, meta, pairs};
 use super::*;
 use crate::Shared;
@@ -67,6 +67,31 @@ async fn p5_a_file_read_after_the_page_loaded_refuses_the_keep() {
     let r = keep_fill(&app, "ada", &g, &[&id(&p, "b.jpg")]).await;
     assert_eq!((r.status, binned(&r.json)), (200, vec![id(&p, "b.jpg")]), "control: {}", r.json);
     assert_eq!(date_of(&app, a), Some(own), "control: the shown date is written");
+}
+
+/// M9: a detail the page never showed refuses the Keep also when nothing would be written:
+/// both kept copies have a date of their own, and b.jpg's details file holds a date the index
+/// (so the page) does not know. Binning b.jpg would bin a date he never saw. Control: once the
+/// page knows the date, the same Keep goes through.
+#[tokio::test]
+async fn p5_a_detail_the_page_never_showed_refuses_even_when_nothing_would_arrive() {
+    let app = four_held("lk-fresh-unseen").await;
+    give(&app, "ada/T/a.jpg", NEW);
+    give(&app, "ada/T/c.jpg", NEW);
+    set_side(&app, "ada/T/b.jpg", &[(EXIF, "exif", "DateTimeOriginal", OLD)]);
+    let kept = (side_of(&app, "ada/T/a.jpg"), side_of(&app, "ada/T/c.jpg"));
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    assert_eq!(shown(&g), Vec::<Value>::new(), "setup: nothing is shown arriving: {g}");
+    let (b, d) = (id(&p, "b.jpg"), id(&p, "d.jpg"));
+    let r = keep_fill(&app, "ada", &g, &[&b, &d]).await;
+    refused_whole(&app, &r, &[], &["ada/T/b.jpg", "ada/T/d.jpg"], "a date the page never showed, nothing to write");
+    assert_eq!((side_of(&app, "ada/T/a.jpg"), side_of(&app, "ada/T/c.jpg")), kept, "the kept copies' details files are untouched");
+    meta(&app, "ada/T/b.jpg", Some(OLD), None, None);
+    let (g, _) = fresh(&app, "ada", "a.jpg").await;
+    assert_eq!(shown(&g), Vec::<Value>::new(), "control setup: still nothing arrives: {g}");
+    let r = keep_fill(&app, "ada", &g, &[&b, &d]).await;
+    assert_eq!(r.status, 200, "control: {}", r.json);
+    assert!(binned(&r.json).contains(&b), "control: b.jpg is binned once the page knows its date: {}", r.json);
 }
 
 /// M9: the page showed b.jpg giving one date (the index's) while its details file holds

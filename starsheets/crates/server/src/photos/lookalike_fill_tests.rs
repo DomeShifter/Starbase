@@ -191,7 +191,17 @@ async fn p5_a_typed_date_is_never_replaced_and_half_a_place_is_filled() {
     assert_eq!(date_of(&app, "ada/T/a.jpg").as_deref(), Some(NEW), "a.jpg keeps the date in its details file");
     assert!(prop(&app, "ada/T/a.jpg", EXIF, "GPSLongitude").is_some(), "a.jpg had half a place and gets the whole place");
     assert_eq!(undo(&app, "ada", &r.json).await.status, 200);
-    assert_eq!(side_of(&app, "ada/T/a.jpg"), a_before, "Undo puts a.jpg's own date and half place back, byte for byte");
+    // Every value is back exactly; the details file's own layout is the writer's (the latitude
+    // was taken out and put back), so the values are compared, not the bytes.
+    let values = |b: &Option<Vec<u8>>| {
+        let mut v = sidecar::simple_values(b.as_deref().unwrap()).unwrap();
+        v.sort();
+        v
+    };
+    let after = side_of(&app, "ada/T/a.jpg");
+    assert_eq!(values(&after), values(&a_before), "Undo puts a.jpg's own date and half place back exactly");
+    assert_eq!(prop(&app, "ada/T/a.jpg", EXIF, "GPSLongitude"), None, "the place that arrived is gone again");
+    assert_eq!(prop(&app, "ada/T/a.jpg", EXIF, "GPSLatitude").as_deref(), Some(lat));
 }
 
 /// E6 (James Q3, "facts only"): Ben's copy gives its date. Ben's picture and details file are
@@ -365,7 +375,11 @@ async fn p5_undo_of_an_older_keep_leaves_the_file_and_says_left() {
     let app = four_held("lk-fill-undo-old").await;
     give(&app, "ada/T/b.jpg", OLD);
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
-    let first = keep_fill(&app, "ada", &g, &[&id(&p, "b.jpg")]).await;
+    // Only b.jpg is ticked, so d.jpg stays and takes the date too: the page draws that arrival
+    // for these ticks, and the app sends what it drew.
+    let mut drawn = shown(&g);
+    drawn.push(json!({"to": id(&p, "d.jpg"), "field": "date", "from": id(&p, "b.jpg")}));
+    let first = send(&app, "POST", KEEP, Some("ada"), &[], &fill_body(&g, &[&id(&p, "b.jpg")], &drawn)).await;
     assert_eq!(first.status, 200, "{}", first.json);
     assert_eq!(date_of(&app, "ada/T/c.jpg").as_deref(), Some(OLD), "setup: the first Keep filled c.jpg");
     // A second Keep moves d.jpg's camera onto the same files.
