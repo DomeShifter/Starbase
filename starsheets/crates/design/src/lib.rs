@@ -697,6 +697,9 @@ pub mod header;
 pub mod headerfit;
 /// Card 319 v3 S5b: what arrives on each kept copy (rule 8 target order), pure.
 pub mod lookalike_arrive;
+/// Card 368 S3b-A2: the three lead decisions of 17 Dec on the giver rule, table tests.
+#[cfg(test)]
+mod lookalike_arrive_a2_tests;
 /// Card 368 S3b: the giver rule's table tests (`lookalike_arrive::arriving_all`).
 #[cfg(test)]
 mod lookalike_arrive_all_tests;
