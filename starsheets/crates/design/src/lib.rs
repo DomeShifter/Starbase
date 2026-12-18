@@ -697,6 +697,12 @@ pub mod header;
 pub mod headerfit;
 /// Card 319 v3 S5b: what arrives on each kept copy (rule 8 target order), pure.
 pub mod lookalike_arrive;
+/// Card 368 S3b-A2: the three lead decisions of 17 Dec on the giver rule, table tests.
+#[cfg(test)]
+mod lookalike_arrive_a2_tests;
+/// Card 368 S3b: the giver rule's table tests (`lookalike_arrive::arriving_all`).
+#[cfg(test)]
+mod lookalike_arrive_all_tests;
 /// Card 319: may Keep bin a Look-alikes copy; the server's Keep check and the app's tick box.
 pub mod lookalike_rule;
 /// Card 319 v3: Look-alikes versions (stars around each best copy), pure.
@@ -713,6 +719,8 @@ pub mod shot;
 /// The details bar at the bottom of a document app (card #238).
 #[cfg(feature = "egui")]
 pub mod status_bar;
+/// Taken dates and places as the detail rules read them (earlier, same moment, how exact).
+pub mod taken;
 #[cfg(feature = "egui")]
 pub mod topbar;
 /// "Is the person typing?": every app asks it before Escape closes anything (card 167).

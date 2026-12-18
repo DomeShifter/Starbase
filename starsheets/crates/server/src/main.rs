@@ -3287,6 +3287,10 @@ async fn handle_paths(State(app): State<Shared>, req: Request) -> Response<Body>
     // Look-alikes answers of this server folder; a GET never does.
     let writes = parts.first().is_some_and(|a| a == "api") && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
     let root = writes.then(|| app.store.root.clone());
+    // Card 346 S3: who the request is for (with accounts), so a change drops only the kept lists
+    // it can change (listcache::scope_of; no person = every list).
+    let me = req.extensions().get::<Me>().and_then(|m| m.0.as_ref()).map(|u| u.username.clone());
+    let method = req.method().as_str().to_string();
     let out = handle_inner(State(app), req).await;
     if let Some(root) = root {
         photos::lookalike_cache::changed(&root);
@@ -3295,7 +3299,7 @@ async fn handle_paths(State(app): State<Shared>, req: Request) -> Response<Body>
         if listcache::keeps_visibility(&parts[1..]) {
             listcache::changed_not_visibility();
         } else {
-            listcache::changed();
+            listcache::touched(listcache::scope_of(&method, &parts[1..], me.as_deref()));
         }
     }
     out

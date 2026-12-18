@@ -29,6 +29,7 @@ use super::lookalike::{self, SAME, TIER_IDENTICAL};
 use super::routes::{off, photo_json, stars_of, tag};
 use super::service;
 use crate::{Shared, auth, blocking, error, send_json, sharing};
+use starbase_design::lookalike_arrive as arrive;
 use starbase_design::lookalike_rule as rule;
 use starbase_design::lookalike_versions as lv;
 
@@ -408,6 +409,68 @@ struct V3Ctx<'a> {
     unchecked: &'a [bool],
     facts: &'a [ColFact],
     recv: &'a [Recv],
+    stacks: &'a [Stack],
+    /// The present time (UTC, `YYYY-MM-DDTHH:MM:SS`): a date after it is no date (E29).
+    now: &'a str,
+}
+
+/// Card 368 S3b-B: one column's files as the giver rule reads them (`arrive::File`, in the order
+/// the page shows them), each file's id, and whether the date of the file that would be kept is
+/// typed ([`typed_date`]).
+struct Stack {
+    ids: Vec<String>,
+    files: Vec<arrive::File>,
+    typed: bool,
+}
+
+/// E30: the date of the picture at `path` stands in its details file. Starbase cannot tell a
+/// date the person typed (in any program) from another date written there, so every such date
+/// counts as typed: never replaced, never filled over. A date read from the picture itself is
+/// not typed. A details file that can't be read counts as typed too: what can't be checked is
+/// never touched.
+///
+/// `file` is the picture's details file as `edits::details_file` read it (card 368 S3c: the
+/// same read that says whether the file can take details; it is not read a second time).
+fn typed_date(file: &super::edits::DetailsFile) -> bool {
+    file.side.as_ref().is_none_or(|side| side.as_ref().is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()))
+}
+
+/// E14 (James Q5), the read-only answer, for the default ticks `bin`: per column, the details
+/// of its own that can reach no kept copy of mine BECAUSE a kept copy of mine can't be written
+/// (its folder is read-only, or I may not edit it). Two cases, both worked out by the shared
+/// rule: a detail that goes to the Bin with the column and that no kept copy of mine has or
+/// receives (`lost_with_bin`); and an earlier date that would replace such a kept copy's later
+/// one could it be written. Every kept copy can be written: nothing is held.
+fn held_details(cols: &[arrive::ColAll], bin: &[bool], now: &str) -> Vec<rule::Details> {
+    let plan = arrive::arriving_all(cols, bin, now);
+    let takes = |f: &arrive::File| arrive::receiver([f.can]) == Some(0);
+    let blocked = |t: usize| !cols[t].moment && plan.keeper[t].is_some_and(|k| !takes(&cols[t].files[k]));
+    let any_blocked = (0..cols.len()).any(blocked);
+    if !any_blocked {
+        return vec![rule::Details::default(); cols.len()];
+    }
+    let mut out = arrive::lost_with_bin(cols, bin, now);
+    // The same rule over the same columns, the blocked copies taken as writable: what it would
+    // replace there is what can't be written.
+    let mut open = cols.to_vec();
+    for t in (0..cols.len()).filter(|&t| blocked(t)) {
+        for f in open[t].files.iter_mut().filter(|f| f.can.own) {
+            f.can = arrive::Can { own: true, may_edit: true, writable: true };
+        }
+    }
+    let wish = arrive::arriving_all(&open, bin, now);
+    for t in (0..cols.len()).filter(|&t| blocked(t)) {
+        if let Some(g) = wish.replaced[t].filter(|g| bin.get(g.from) == Some(&true)) {
+            out[g.from].date = true;
+        }
+    }
+    out
+}
+
+/// Card 368 S3b-B: what Keep WOULD do under the default ticks (`arrive::arriving_all`), for the
+/// answer's preview. Nothing reads it to write a file yet.
+struct Giver {
+    plan: arrive::Plan,
 }
 
 /// Review r906 L1/M1: a column's receiver (its first file that is mine AND I may edit, the same
@@ -423,7 +486,7 @@ type ColFact = (String, Option<String>, bool, String, i64, bool, Option<String>)
 
 /// Card 319 v3 S3: each column's version and default (spec rules 2-4 and 6). A column stands
 /// for its first file (as the old buckets do): one whose first file is not mine is a Hard keep.
-fn v3_of(c: &V3Ctx) -> bc::V3All {
+fn v3_of(c: &V3Ctx) -> (bc::V3All, Giver) {
     let n = c.us.len();
     let at: HashMap<usize, usize> = c.us.iter().enumerate().map(|(k, &u)| (u, k)).collect();
     let mut edges = Vec::new();
@@ -495,7 +558,26 @@ fn v3_of(c: &V3Ctx) -> bc::V3All {
                 }
             })
             .collect();
-    bc::v3_answer(&cols, &edges)
+    // Card 368 S3b-B: the same columns as the giver rule reads them. A column still being read,
+    // with a details file that could not be read, or not compared yet gives nothing and
+    // receives nothing (E7), whoever owns it.
+    let quiet = |k: usize| unread(&c.vs[k]) || c.unchecked[k] || !(n < 2 || edges.iter().any(|e| e.0 == k || e.1 == k));
+    let all = |out: &[bc::V3Out]| -> Vec<arrive::ColAll> {
+        (0..n)
+            .map(|k| arrive::ColAll {
+                version: out[k].version,
+                version_best: out[k].best,
+                moment: cols[k].moment_photo,
+                unread: quiet(k),
+                typed: c.stacks[k].typed,
+                files: c.stacks[k].files.clone(),
+            })
+            .collect()
+    };
+    let bins = |out: &[bc::V3Out]| out.iter().map(|o| o.bucket == rule::Bucket::Bin).collect::<Vec<bool>>();
+    let v3 = bc::v3_answer_held(&cols, &edges, &|out| held_details(&all(out), &bins(out), c.now));
+    let plan = arrive::arriving_all(&all(&v3.out), &bins(&v3.out), c.now);
+    (v3, Giver { plan })
 }
 
 /// One distinct picture: its rows (same content; the first stands for it) and thumbnail keys.
@@ -526,6 +608,10 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let who = user.clone();
     let snap_owner = super::lookalike_keep::owner(&app.store.root, &user);
+    // Card 368 S3b-B: the present time for the giver rule (a date after it is no date, E29).
+    // A clock that can't be read gives 1970: every date is then "in the future" and none is used.
+    let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let now_text = bc::iso(now_secs).trim_end_matches('Z').to_string();
     let store = app.clone();
     let a = app.clone();
     type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool, HashMap<String, bc::ShotMarks>, Kept);
@@ -744,16 +830,59 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
         let mut facts = Vec::with_capacity(us.len());
         let mut unchecked = Vec::with_capacity(us.len());
         let mut recv = Vec::with_capacity(us.len());
+        let mut stacks: Vec<Stack> = Vec::with_capacity(us.len());
         for &u in &us {
             // Review r906 L1 + M3: the column's receiver, over the files the page shows (ColSnap.files
             // order): mine, editable, and its folder writable with its sidecar readable (the
             // folder is opened only for a file that is mine and editable).
             let shown: Vec<(usize, &Row)> = units[u].rows.iter().enumerate().filter(|(_, f)| ids.contains_key(&f.path)).collect();
-            let at = starbase_design::lookalike_arrive::receiver(shown.iter().map(|(_, f)| {
-                let (own, may_edit) = (super::dups_keep::theirs(&who, &f.path).is_none(), bin.contains(&ids[&f.path]));
-                let writable = own && may_edit && super::edits::receivable(&store.store, &f.path);
-                starbase_design::lookalike_arrive::Can { own, may_edit, writable }
-            }));
+            // Card 368 S3c: each details file read here is kept, so the kept file's is read once.
+            let mut sides: Vec<Option<super::edits::DetailsFile>> = Vec::with_capacity(shown.len());
+            let cans: Vec<arrive::Can> = shown
+                .iter()
+                .map(|(_, f)| {
+                    let (own, may_edit) = (super::dups_keep::theirs(&who, &f.path).is_none(), bin.contains(&ids[&f.path]));
+                    let side = (own && may_edit).then(|| super::edits::details_file(&store.store, &f.path));
+                    let writable = side.as_ref().is_some_and(|s| s.writable);
+                    sides.push(side);
+                    arrive::Can { own, may_edit, writable }
+                })
+                .collect();
+            let at = arrive::receiver(cans.iter().copied());
+            // Card 368 S3b-B: the same files as the giver rule reads them, values from the index
+            // (as `has` and `gives` are). `entry` (the disk entry) is not read on the page: not
+            // known, so the rule sends no identical file to the Bin (slice S8 reads it).
+            let files: Vec<arrive::File> = shown
+                .iter()
+                .zip(&cans)
+                .map(|((_, f), can)| {
+                    let fid = &ids[&f.path];
+                    arrive::File {
+                        path: f.path.clone(),
+                        can: *can,
+                        may_bin: bin.contains(fid),
+                        entry: None,
+                        marked: albums.contains(fid) || stars_on.contains(&format!("f:{fid}")),
+                        sorted: bc::folder_kind(&f.path) == bc::FolderKind::Sorted,
+                        time: f.mtime_ns,
+                        vals: arrive::Vals {
+                            taken: f.meta.taken.clone(),
+                            lat: f.meta.lat,
+                            lon: f.meta.lon,
+                            alt: f.meta.alt,
+                            make: f.meta.make.clone(),
+                            model: f.meta.model.clone(),
+                        },
+                    }
+                })
+                .collect();
+            // Only the file that would be kept can be written: its details file, as read above
+            // when it is mine and editable (someone else's kept file is read here, once).
+            let typed = arrive::stack_keeper(&files).is_some_and(|i| {
+                let side = sides[i].take().unwrap_or_else(|| super::edits::details_file(&store.store, &files[i].path));
+                typed_date(&side)
+            });
+            stacks.push(Stack { ids: shown.iter().map(|(_, f)| ids[&f.path].clone()).collect(), files, typed });
             recv.push(match at.map(|k| shown[k]) {
                 Some((row, f)) => Recv { id: Some(ids[&f.path].clone()), row: Some(row) },
                 None => Recv::default(),
@@ -796,7 +925,9 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
         let vs: Vec<Version> = us.iter().map(|&u| ranks[u].clone()).collect();
         let rk = bc::rank(&vs, Some(0));
         let decided = bc::decide(&rk, &vs, &guards);
-        let v3 = v3_of(&V3Ctx {
+        let (v3, giver) = v3_of(&V3Ctx {
+            stacks: &stacks,
+            now: &now_text,
             units: &units,
             us: &us,
             vs: &vs,
@@ -1005,9 +1136,35 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                     (!c.is_empty()).then(|| Value::from(c))
                 }),
             });
+            // Card 368 S3b-B: a PREVIEW of what Keep would do with this copy under the default
+            // ticks, from the shared giver rule (`arriving_all`): the one file that would be
+            // written, the missing details that would arrive on it, the earlier date that would
+            // replace its later one. Nothing writes from it in this slice. A giver that is
+            // someone else's is named by its column and file id only (ids the answer already
+            // carries), never by a folder (D3).
+            let file_id = |col: usize, file: usize| stacks[col].ids[file].clone();
+            let give = |g: &arrive::Give, was: Option<&str>| {
+                let mut j = json!({"field": g.field.id(), "from": facts[g.from].0, "file": file_id(g.from, g.file)});
+                if g.field == arrive::Field::Date {
+                    j["value"] = json!(stacks[g.from].files[g.file].vals.taken);
+                }
+                if let Some(w) = was {
+                    j["was"] = json!(w);
+                }
+                j
+            };
+            let keeper = giver.plan.keeper[k];
+            let own_date = keeper.and_then(|i| stacks[k].files[i].vals.taken.as_deref());
+            let v3_plan = json!({
+                "keeper": keeper.map(|i| file_id(k, i)),
+                "goes": giver.plan.stack_bin[k].iter().map(|&i| file_id(k, i)).collect::<Vec<_>>(),
+                "added": giver.plan.added[k].iter().map(|g| give(g, None)).collect::<Vec<_>>(),
+                "replaced": giver.plan.replaced[k].map(|g| give(&g, own_date)),
+                "typed": stacks[k].typed,
+            });
             j["v3"] = json!({
                 "version": o.version, "version_best": facts[o.best].0, "default": o.bucket.as_str(),
-                "default_reason": bc::why_id(o.why), "hard": hard, "moves_to": moves_to, "mine": v3.cols[k].mine,
+                "default_reason": bc::reason_id(&o), "hard": hard, "plan": v3_plan, "moves_to": moves_to, "mine": v3.cols[k].mine,
                 "arriving": arriving.iter().map(|(f, from)| json!({"field": f, "from": from})).collect::<Vec<_>>(),
                 "has": {"date": has.date, "place": has.place, "camera": has.camera},
                 "gives": {"date": v3.cols[k].details.date, "place": v3.cols[k].details.place, "camera": v3.cols[k].details.camera},
@@ -1020,7 +1177,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 version: o.version,
                 version_best: facts[o.best].0.clone(),
                 default: o.bucket.as_str(),
-                reason: bc::why_id(o.why),
+                reason: bc::reason_id(&o),
                 hard,
                 moves_to,
                 arriving,

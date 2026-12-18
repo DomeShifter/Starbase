@@ -12,6 +12,7 @@
 //! - a moment photo (a different picture) never gives and never receives (rule 8).
 
 use crate::lookalike_rule::Details;
+use crate::taken::{decimals, earlier, moment, same_moment};
 
 /// One of the details a lesser copy can carry over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -139,6 +140,322 @@ pub fn moves_from(arr: &[Vec<Arrival>], c: usize) -> (Details, Option<usize>) {
         }
     }
     (d, to)
+}
+
+// ---- Card 368 S3b: the giver rule of Look-alikes v3 (James's answers of 17 Dec), pure and not
+// yet used by anything that writes: `arriving` above stays Keep's rule until S4a.
+
+/// What one file has recorded: the values themselves, not only yes or no.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Vals {
+    /// The taken date as the details store it (`YYYY-MM-DDTHH:MM:SS[+HH:MM]`).
+    pub taken: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub alt: Option<f64>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+}
+
+impl Vals {
+    /// "Any part recorded" counts as has (spec S9): half a place, or a make without a model, is
+    /// a value of the file's own and is never filled or replaced.
+    pub fn has(&self, f: Field) -> bool {
+        match f {
+            Field::Date => self.taken.is_some(),
+            Field::Place => self.lat.is_some() || self.lon.is_some() || self.alt.is_some(),
+            Field::Camera => self.make.is_some() || self.model.is_some(),
+        }
+    }
+    pub fn flags(&self) -> Details {
+        Details { date: self.has(Field::Date), place: self.has(Field::Place), camera: self.has(Field::Camera) }
+    }
+}
+
+/// One file of a column (a column is a stack of identical files).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct File {
+    /// Its path: the last tie-break, so the order the files arrive in never decides.
+    pub path: String,
+    pub can: Can,
+    /// I may send it to the Bin.
+    pub may_bin: bool,
+    /// Its disk entry; `None` = not known. Two names of one disk entry are one file: the second
+    /// name is never binned, and neither is a file whose entry is not known.
+    pub entry: Option<u64>,
+    /// Starred or in an album.
+    pub marked: bool,
+    /// In a sorted folder (the best-copy "Folder" check).
+    pub sorted: bool,
+    /// The file's own time; smaller is older.
+    pub time: i64,
+    pub vals: Vals,
+}
+
+/// One column of a group as [`arriving_all`] reads it, in the answer's order (best-ranked first).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ColAll {
+    pub version: usize,
+    /// The column index of its version's best copy.
+    pub version_best: usize,
+    /// The moment photo itself ([`Col::moment`]).
+    pub moment: bool,
+    /// Still being read: what it records is not known yet, so it gives nothing, receives nothing
+    /// and none of its files goes to the Bin.
+    pub unread: bool,
+    /// Its date was typed by the person: never replaced (E30).
+    pub typed: bool,
+    pub files: Vec<File>,
+}
+
+impl ColAll {
+    /// The same column as [`arriving`] reads it.
+    pub fn as_col(&self) -> Col {
+        let recv = stack_keeper(&self.files).filter(|&k| takes(&self.files[k]));
+        let any = |f: Field| self.files.iter().any(|x| x.vals.has(f));
+        Col {
+            version: self.version,
+            version_best: self.version_best,
+            mine: recv.is_some(),
+            details: Details { date: any(Field::Date), place: any(Field::Place), camera: any(Field::Camera) },
+            has: recv.map(|k| self.files[k].vals.flags()).unwrap_or_default(),
+            moment: self.moment,
+        }
+    }
+}
+
+/// One detail arriving on a kept column: from which column, and which file of its stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Give {
+    pub field: Field,
+    pub from: usize,
+    pub file: usize,
+}
+
+/// What Keep would do with the details and the identical files, per column.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// A kept column's one file ([`stack_keeper`]): the file that stays and the only one written.
+    pub keeper: Vec<Option<usize>>,
+    /// A kept column's other identical files of mine: they go to the Bin (P13).
+    pub stack_bin: Vec<Vec<usize>>,
+    /// Missing details that arrive on a kept column's one file (P5, value chosen by P5a).
+    pub added: Vec<Vec<Give>>,
+    /// The earlier date that replaces a kept column's later one (P14).
+    pub replaced: Vec<Option<Give>>,
+}
+
+/// One detail of a column on its way to a kept column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Move {
+    pub to: usize,
+    pub field: Field,
+    /// It replaces the kept copy's later date (P14) instead of filling a gap.
+    pub replace: bool,
+}
+
+/// The dates a camera writes when its clock was never set (E29).
+const UNSET_CLOCKS: [&str; 3] = ["1970-01-01T00:00:00", "1980-01-01T00:00:00", "2000-01-01T00:00:00"];
+
+/// The furthest a place's clock runs ahead of UTC (14 hours), in seconds.
+const ZONE_MAX: i64 = 14 * 3600;
+
+/// E29: a date that may be copied: it reads, it is not a camera's never-set clock (or year 0)
+/// and it is not in the future. `now` is the present time in the same form, in UTC. A date
+/// with a zone is in the future when its moment is after now; a date without a zone may have
+/// been written anywhere, so it is in the future only later than now + 14 hours (lead, 17 Dec).
+/// When `now` does not read, no date is usable.
+pub fn usable_date(s: &str, now: &str) -> bool {
+    let (Some((local, zone)), Some((at, _))) = (moment(s), moment(now)) else { return false };
+    let unset = s.starts_with("0000") || UNSET_CLOCKS.iter().any(|u| s.starts_with(u));
+    let future = match zone {
+        Some(z) => local - z > at,
+        None => local > at + ZONE_MAX,
+    };
+    !unset && !future
+}
+
+/// The date a kept file has of its own (lead, 17 Dec): one the person typed, whatever it looks
+/// like, or one that is usable ([`usable_date`]). A never-set clock, a date in the future and
+/// text that does not read are no date: the file counts as lacking one, so it is filled and
+/// keeps nobody else's date safe.
+fn own_date<'a>(f: &'a File, typed: bool, now: &str) -> Option<&'a str> {
+    f.vals.taken.as_deref().filter(|d| typed || usable_date(d, now))
+}
+
+/// The date was written with a zone.
+fn zoned(d: &str) -> bool {
+    moment(d).is_some_and(|m| m.1.is_some())
+}
+
+/// The file can take details: the one definition, [`receiver`].
+fn takes(f: &File) -> bool {
+    receiver([f.can]) == Some(0)
+}
+
+/// The file really goes when its column, or its stack, sends it to the Bin: mine, and I may.
+fn goes(f: &File) -> bool {
+    f.can.own && f.may_bin
+}
+
+/// P13: `f` goes when its stack keeps `one`: only a different disk entry, both known.
+fn leaves_stack(f: &File, one: &File) -> bool {
+    goes(f) && matches!((f.entry, one.entry), (Some(a), Some(b)) if a != b)
+}
+
+/// How exact a place is, as the merge ranks places: a height recorded first, then the decimal
+/// places it was written with.
+fn place_score(v: &Vals) -> (bool, usize) {
+    (v.alt.is_some(), decimals(v.lat.unwrap_or(0.0)) + decimals(v.lon.unwrap_or(0.0)))
+}
+
+/// Both dates are written on the same calendar day.
+fn same_day(a: &str, b: &str) -> bool {
+    a.get(..10) == b.get(..10)
+}
+
+/// The first of `list` (given in tie order) that no later one beats.
+fn pick<T: Copy>(list: impl Iterator<Item = T>, better: impl Fn(T, T) -> bool) -> Option<T> {
+    list.reduce(|best, x| if better(x, best) { x } else { best })
+}
+
+/// P13: the one file a kept stack keeps, and the only one written. Only a file in my own space;
+/// the first difference decides: (1) it can take details, (2) starred or in an album, (3) in a
+/// sorted folder, (4) the oldest, (5) the first by path. No file of mine: none.
+pub fn stack_keeper(files: &[File]) -> Option<usize> {
+    let his = |f: &File| f.can.own;
+    let key = |i: usize| {
+        let f = &files[i];
+        let cannot = !takes(f);
+        (cannot, !f.marked, !f.sorted, f.time, &f.path)
+    };
+    (0..files.len()).filter(|&i| his(&files[i])).min_by(|&a, &b| key(a).cmp(&key(b)))
+}
+
+/// P5, P5a, P13 and P14 for one group under the ticks `bin` (true = binned), pure: the page and
+/// Keep are to work it out with this same code. Per kept column: its one file, its other
+/// identical files that go, the missing details that arrive on the one file and the earlier
+/// date that replaces its later one.
+///
+/// - **Who receives:** a kept column's one file, when it can take details. Never someone else's
+///   file, a column still being read, or a column the ticks do not cover.
+/// - **Who gives a missing detail (P5):** any file of the group, kept or binned, mine or not,
+///   and the other files of the receiver's own stack. Never a column still being read; a moment
+///   photo neither gives to nor gets from another column.
+/// - **Which value (P5a):** the earliest usable date ([`usable_date`]; at the same moment a date
+///   with a zone beats one without); the most exact place (a place needs both halves to be
+///   given); a camera with make and model before a make or model alone, and within each the
+///   camera of the copy the date came from, else the best-ranked copy's. A tie: my own file
+///   first, then the best-ranked column, then the path.
+/// - **Has:** any part recorded ([`Vals::has`]): never filled. The date is the exception (lead,
+///   17 Dec): a kept file's own date that is a never-set clock, in the future or unreadable is
+///   no date (`own_date`): it is filled (in `added`, never `replaced`), so whoever writes must
+///   write over it. A date the person typed always counts and is never touched.
+/// - **Replace (P14):** only the date, only from a file that really goes to the Bin, only when
+///   it is usable, earlier, not on the same written day, and the kept date was not typed.
+pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
+    let mut keeper = Vec::with_capacity(cols.len());
+    let mut stack_bin: Vec<Vec<usize>> = Vec::with_capacity(cols.len());
+    for (c, col) in cols.iter().enumerate() {
+        let one = if bin.get(c) == Some(&false) && !col.unread { stack_keeper(&col.files) } else { None };
+        stack_bin
+            .push(one.map_or_else(Vec::new, |k| (0..col.files.len()).filter(|&i| i != k && leaves_stack(&col.files[i], &col.files[k])).collect()));
+        keeper.push(one);
+    }
+    let at = |(c, i): (usize, usize)| &cols[c].files[i];
+    let gives = |c: usize| bin.get(c).is_some() && !cols[c].unread;
+    // Every file that may give, in tie order.
+    let mut all: Vec<(usize, usize)> = (0..cols.len()).filter(|&c| gives(c)).flat_map(|c| (0..cols[c].files.len()).map(move |i| (c, i))).collect();
+    all.sort_by(|&a, &b| (!at(a).can.own, a.0, &at(a).path).cmp(&(!at(b).can.own, b.0, &at(b).path)));
+    let going = |(c, i): (usize, usize)| if bin.get(c) == Some(&true) { !cols[c].unread && goes(at((c, i))) } else { stack_bin[c].contains(&i) };
+    let dated = |s: (usize, usize)| at(s).vals.taken.as_deref().filter(|d| usable_date(d, now));
+    // Earlier wins; at the same moment a date with a zone beats one without (the merge's rule).
+    let sooner = |a: (usize, usize), b: (usize, usize)| {
+        let zone_wins = |x: &str, y: &str| same_moment(x, y) && zoned(x) && !zoned(y);
+        matches!((dated(a), dated(b)), (Some(x), Some(y)) if earlier(x, y) || zone_wins(x, y))
+    };
+    let finer = |a: (usize, usize), b: (usize, usize)| place_score(&at(a).vals) > place_score(&at(b).vals);
+    let placed = |s: (usize, usize)| at(s).vals.lat.is_some() && at(s).vals.lon.is_some();
+    let cam = |s: (usize, usize)| at(s).vals.has(Field::Camera);
+    // A whole camera: make and model.
+    let whole = |s: (usize, usize)| at(s).vals.make.is_some() && at(s).vals.model.is_some();
+    let give = |field: Field, s: Option<(usize, usize)>| s.map(|(from, file)| Give { field, from, file });
+    let mut added = vec![Vec::new(); cols.len()];
+    let mut replaced = vec![None; cols.len()];
+    for (t, col) in cols.iter().enumerate() {
+        let Some(k) = keeper[t] else { continue };
+        let me = &col.files[k];
+        if !takes(me) {
+            continue;
+        }
+        let typed = col.typed;
+        let srcs: Vec<(usize, usize)> =
+            all.iter().copied().filter(|&(c, i)| (c, i) != (t, k) && (c == t || !(col.moment || cols[c].moment))).collect();
+        let mine = own_date(me, typed, now);
+        let lacks = |f: Field| if f == Field::Date { mine.is_none() } else { !me.vals.has(f) };
+        let date_from = if lacks(Field::Date) { pick(srcs.iter().copied().filter(|&s| dated(s).is_some()), sooner) } else { None };
+        let place_from = if lacks(Field::Place) { pick(srcs.iter().copied().filter(|&s| placed(s)), finer) } else { None };
+        let swap = mine.filter(|_| !typed).and_then(|mine| {
+            let may = |s: (usize, usize)| {
+                let leaves = going(s);
+                leaves && dated(s).is_some_and(|g| earlier(g, mine) && !same_day(g, mine))
+            };
+            pick(srcs.iter().copied().filter(|&s| may(s)), sooner)
+        });
+        let camera_from = if lacks(Field::Camera) {
+            let best_ranked = |ok: &dyn Fn((usize, usize)) -> bool| {
+                srcs.iter().copied().filter(|&s| ok(s)).min_by(|&a, &b| (a.0, &at(a).path).cmp(&(b.0, &at(b).path)))
+            };
+            // A whole camera before a part of one; within each, the date's copy first.
+            let dates = date_from.or(swap);
+            let whole_from = dates.filter(|&s| whole(s)).or_else(|| best_ranked(&whole));
+            whole_from.or_else(|| dates.filter(|&s| cam(s))).or_else(|| best_ranked(&cam))
+        } else {
+            None
+        };
+        added[t] = [give(Field::Date, date_from), give(Field::Place, place_from), give(Field::Camera, camera_from)].into_iter().flatten().collect();
+        replaced[t] = give(Field::Date, swap);
+    }
+    Plan { keeper, stack_bin, added, replaced }
+}
+
+/// P12: per column, what it holds that goes to the Bin with it and reaches no kept copy of
+/// mine: no kept column's one file has that detail or receives it. A moment photo that stays is
+/// a different picture and does not count; a column still being read is never binned. A date
+/// counts as held only when it could be given ([`usable_date`], the giver's own test): a
+/// never-set clock, a date in the future or text that does not read is no date, so it is not
+/// lost with its copy (card 368 S3c). A place counts as held only when it could be given too:
+/// both halves (the giver's own test). A latitude, a longitude or a height alone is never
+/// given, so holding its copy back would save nothing (card 368 S4a-0).
+pub fn lost_with_bin(cols: &[ColAll], bin: &[bool], now: &str) -> Vec<Details> {
+    let plan = arriving_all(cols, bin, now);
+    let safe = |f: Field| {
+        cols.iter().enumerate().any(|(t, col)| {
+            let has = plan.keeper[t].is_some_and(|k| {
+                let one = &col.files[k];
+                if f == Field::Date { own_date(one, col.typed, now).is_some() } else { one.vals.has(f) }
+            });
+            !col.moment && (has || plan.added[t].iter().any(|g| g.field == f))
+        })
+    };
+    let holds = |x: &File, f: Field| match f {
+        Field::Date => x.vals.taken.as_deref().is_some_and(|d| usable_date(d, now)),
+        Field::Place => x.vals.lat.is_some() && x.vals.lon.is_some(),
+        Field::Camera => x.vals.has(f),
+    };
+    let lost = |c: usize, f: Field| bin.get(c) == Some(&true) && !cols[c].unread && cols[c].files.iter().any(|x| goes(x) && holds(x, f)) && !safe(f);
+    (0..cols.len()).map(|c| Details { date: lost(c, Field::Date), place: lost(c, Field::Place), camera: lost(c, Field::Camera) }).collect()
+}
+
+/// Everything of column `c` that arrives on another column under `plan` (its reason "its date
+/// moves to <kept>"), fills first, then the replace, per receiving column.
+pub fn moves_from_all(plan: &Plan, c: usize) -> Vec<Move> {
+    let mut out = Vec::new();
+    for (to, list) in plan.added.iter().enumerate().filter(|(to, _)| *to != c) {
+        out.extend(list.iter().filter(|g| g.from == c).map(|g| Move { to, field: g.field, replace: false }));
+        out.extend(plan.replaced.get(to).copied().flatten().filter(|g| g.from == c).map(|g| Move { to, field: g.field, replace: true }));
+    }
+    out
 }
 
 #[cfg(test)]
