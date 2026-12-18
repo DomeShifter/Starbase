@@ -35,8 +35,9 @@ impl Visible {
         acc.file_paths
             .keys()
             .filter_map(|id| seen_if(acc, id, |p| a.store.safe_files_in(p, &mut dirs), a))
-            // Card 316 decision 4 / 303 1b: mine only, never shared with me by name, never a drive.
-            .filter(|s| acc.photo_in_library(&a.store, &s.1))
+            // Card 316 decision 4 / 303 1b: mine only, never a drive, never shared with me by name
+            // (its folder, or the file itself: card 345 S2b, only in Shared with me).
+            .filter(|s| acc.photo_file_in_library(&a.store, &s.0, &s.1))
             .filter(|s| !share_only(&s.1))
             // Card 275: moved outside every folder Photos shows: kept, hidden.
             .filter(|s| shows(&s.1))
