@@ -9,9 +9,9 @@
 //! and the Keep is refused whole ("This group changed", nothing written, nothing binned) when:
 //! a file, its picture or its details file can't be read (never "it records nothing"; spec D2);
 //! a file's rights, star or album, or what it records (a date, a whole place, a camera) are not
-//! what the page showed (M9); the plan worked out from the disk under this Keep's ticks is not
-//! the plan the page's own values give; a value that would be written is not the value the
-//! page showed; or the arrivals the app says it drew (`shown`) are not exactly the server's.
+//! what the page showed (M9); a value that would be written is not the value the page showed;
+//! or the arrivals the app says it drew (`shown`) are not exactly the plan worked out from the
+//! disk under this Keep's ticks.
 //! No value of the request is ever written. A giver that is not mine is named by its owner
 //! only, never by its folder (M3).
 
@@ -113,20 +113,16 @@ pub(super) fn live(
             files.push(f);
             looks.push(Some((fid.clone(), l, d)));
         }
-        // A date in the kept file's details file counts as typed (`lookalike_route::typed_date`).
-        let side_date = |k: usize| looks[k].as_ref().and_then(|x| x.1.bytes()).is_some_and(|b| super::super::sidecar_meta::read(b).taken.is_some());
-        let typed = arrive::stack_keeper(&files).is_some_and(side_date);
-        // Its version, moment and "still being read" are the page's own.
-        cols.push(arrive::ColAll { files, typed, ..page.clone() });
+        // Its version, moment and "still being read" are the page's own, and so is "its date
+        // was typed" (a date in the kept file's details file: `verify_v3` has just proved every
+        // details file of the group is byte for byte the one the page read).
+        cols.push(arrive::ColAll { files, ..page.clone() });
         read.push(looks);
     }
+    // The plan for THIS Keep's ticks, from the disk. Further down it must be exactly what the
+    // app drew, or nothing is written.
     let bin: Vec<bool> = g.v3.iter().map(|c| c.files.iter().any(|f| going.contains(f.as_str()))).collect();
-    let now = super::super::lookalike_route::now_utc();
-    let plan = arrive::arriving_all(&cols, &bin, &now);
-    let page = arrive::arriving_all(&g.fill, &bin, &now);
-    if (&plan.keeper, &plan.added) != (&page.keeper, &page.added) {
-        return Err(changed("what Keep would fill"));
-    }
+    let plan = arrive::arriving_all(&cols, &bin, &super::super::lookalike_route::now_utc());
     let mut mine: Vec<(String, String, String)> = Vec::new();
     let mut gives: Vec<Vec<Give>> = Vec::with_capacity(cols.len());
     for (t, list) in plan.added.iter().enumerate() {
