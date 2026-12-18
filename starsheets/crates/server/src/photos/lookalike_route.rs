@@ -429,6 +429,8 @@ struct Stack {
 /// not typed. A details file that can't be read counts as typed too: what can't be checked is
 /// never touched.
 fn typed_date(store: &crate::store::Store, path: &str) -> bool {
+    #[cfg(test)]
+    super::edits::count_details_read(&store.root, path);
     super::lookalike_keep::read_side(store, path).is_none_or(|side| side.is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()))
 }
 

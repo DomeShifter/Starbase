@@ -15,9 +15,9 @@ use super::*;
 use crate::Shared;
 use serde_json::{Value, json};
 
-const B: &str = "ada/T/b.jpg";
+pub(super) const B: &str = "ada/T/b.jpg";
 /// The original's date, and the date of a later re-save.
-const OLD: &str = "2013-05-16T10:00:00";
+pub(super) const OLD: &str = "2013-05-16T10:00:00";
 const NEW: &str = "2019-06-03T10:00:00";
 
 /// ada's a.jpg in `dir_a` (the bigger picture: the best copy, kept by default) and b.jpg in
@@ -32,17 +32,17 @@ async fn two(what: &str, dir_a: &str) -> (Shared, String) {
 }
 
 /// The group holding `name` as `user` sees it now (never a cached answer).
-async fn fresh(app: &Shared, user: &str, name: &str) -> (Value, HashMap<String, Value>) {
+pub(super) async fn fresh(app: &Shared, user: &str, name: &str) -> (Value, HashMap<String, Value>) {
     super::lookalike_cache::changed(&app.store.root);
     group(app, user, name).await
 }
 
-fn v3(p: &HashMap<String, Value>, name: &str, field: &str) -> Value {
+pub(super) fn v3(p: &HashMap<String, Value>, name: &str, field: &str) -> Value {
     p[name]["v3"][field].clone()
 }
 
 /// One date on its way: from which copy (its first file here), the date, and the date it replaces.
-fn date_from(p: &HashMap<String, Value>, name: &str, value: &str, was: Option<&str>) -> Value {
+pub(super) fn date_from(p: &HashMap<String, Value>, name: &str, value: &str, was: Option<&str>) -> Value {
     let mut j = json!({"field": "date", "from": p[name]["id"], "file": p[name]["id"], "value": value});
     if let Some(w) = was {
         j["was"] = json!(w);
@@ -51,7 +51,7 @@ fn date_from(p: &HashMap<String, Value>, name: &str, value: &str, was: Option<&s
 }
 
 /// Nothing was written: both pictures are where they were and neither has a details file.
-fn untouched(app: &Shared, paths: &[&str]) {
+pub(super) fn untouched(app: &Shared, paths: &[&str]) {
     for p in paths {
         assert!(app.store.full(p).is_file(), "{p} is gone");
         assert!(!app.store.full(&format!("{p}.xmp")).exists(), "a details file was written for {p}");

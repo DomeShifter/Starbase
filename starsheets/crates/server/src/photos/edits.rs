@@ -114,8 +114,28 @@ fn read_only_of(dir: &Folder, folder: &str) -> Option<&'static str> {
 pub(super) fn receivable(st: &store::Store, path: &str) -> bool {
     let (folder, name) = (store::parent_of(path), store::base_of(path));
     let Some(dir) = Folder::open(st, &folder) else { return false };
-    read_only_of(&dir, &folder).is_none() && dir.read(&sidecar::name_for(&name)).is_ok()
+    read_only_of(&dir, &folder).is_none() && {
+        #[cfg(test)]
+        count_details_read(&st.root, path);
+        dir.read(&sidecar::name_for(&name)).is_ok()
+    }
 }
+
+/// Tests only (card 368 S3c): the Look-alikes page read the details file of the picture at
+/// `path` (a store path) of the library at `root` to learn what it may promise.
+#[cfg(test)]
+pub(super) fn count_details_read(root: &std::path::Path, path: &str) {
+    DETAILS_READS.lock().unwrap_or_else(|e| e.into_inner()).push((root.to_path_buf(), path.to_string()));
+}
+
+/// Tests only: how many such reads there were so far.
+#[cfg(test)]
+pub(super) fn details_reads(root: &std::path::Path, path: &str) -> usize {
+    DETAILS_READS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|r| r.0 == root && r.1 == path).count()
+}
+
+#[cfg(test)]
+static DETAILS_READS: std::sync::Mutex<Vec<(std::path::PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
 
 /// Tests only: this folder (a store path) acts as read-only storage. Tests may run as root, where
 /// a permission bit never stops a write.

@@ -525,6 +525,25 @@ fn lost_with_bin_he_ticked_the_only_writable_copy() {
     assert_eq!(lost_with_bin(&[one(0, 0, file("a.jpg").locked()), one(0, 0, file("b.jpg").ben().date(OLD))], &[false, true], NOW), vec![none, none]);
 }
 
+/// Card 368 S3c (data review of #1208): a date that is no date (a camera's never-set clock, a
+/// date in the future, text that does not read: the rule's own `usable_date`) is never given,
+/// so it is not lost with its copy either. Its place still is.
+#[test]
+fn lost_with_bin_a_date_that_is_no_date_is_not_lost() {
+    let lost = |date: &str| {
+        lost_with_bin(&[one(0, 0, file("a.jpg").locked()), one(0, 0, file("b.jpg").date(date).place(52.5, -2.5))], &[false, true], NOW)[1]
+    };
+    assert_eq!(lost(OLD), Details { date: true, place: true, camera: false }, "control: a real date is lost");
+    for junk in
+        ["1970-01-01T00:00:00", "1980-01-01T00:00:00", "2000-01-01T00:00:00", "0000-00-00T00:00:00", "2099-01-01T10:00:00", "not a date at all"]
+    {
+        assert_eq!(lost(junk), Details { date: false, place: true, camera: false }, "{junk}");
+    }
+    // Both edges of "future" for a date without a zone: 14 hours after now still counts, later does not.
+    assert!(lost("2026-12-18T02:00:00").date, "now + 14 h is a date");
+    assert!(!lost("2026-12-18T02:00:01").date, "later than now + 14 h is no date");
+}
+
 /// P12: only moment photos stay: a different picture's date does not stand in for the one going.
 #[test]
 fn lost_with_bin_only_moment_photos_stay() {
