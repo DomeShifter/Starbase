@@ -247,6 +247,13 @@ pub(in crate::home) struct Picker {
     pub listing: bool,
     /// After a failed request: not asked again before this time (s), so a down server is not hammered.
     pub retry_at: f64,
+    /// Failed requests in a row: each doubles the pause (3, 6, 12 .. 60 s); a request that works resets it.
+    pub fails: u32,
+}
+
+/// The pause after the `fails`th failed picker request in a row: 3 s, doubled each time, at most 60 s.
+fn retry_pause(fails: u32) -> f64 {
+    (3.0 * f64::from(1u32 << fails.min(5))).min(60.0)
 }
 
 /// The note at the bottom; `album` gives it an "Open album" button.
@@ -834,8 +841,10 @@ impl PhotoMode {
             Some(_) => return,
         }
         p.loading = false;
-        p.retry_at = ctx.input(|i| i.time) + 3.0;
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(3.0));
+        let pause = retry_pause(p.fails);
+        p.fails = p.fails.saturating_add(1);
+        p.retry_at = ctx.input(|i| i.time) + pause;
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(pause));
         self.loading = false;
         self.error = Some(e);
     }
@@ -847,6 +856,7 @@ impl PhotoMode {
             p.months = v["months"].as_array().into_iter().flatten().map(|m| m["m"].as_str().unwrap_or("").to_string()).collect();
             p.listing = false;
             p.listed = true;
+            p.fails = 0;
             p.loading = !p.months.is_empty();
             self.picker_more(ctx, store, &mut p);
         }
@@ -860,6 +870,7 @@ impl PhotoMode {
         {
             p.asking = None;
             p.loading = false;
+            p.fails = 0;
             p.pics.extend(Self::parse_pics(v));
         }
     }

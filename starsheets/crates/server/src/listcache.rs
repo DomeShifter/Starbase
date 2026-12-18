@@ -50,6 +50,86 @@ pub fn changed_not_visibility() {
     GEN.fetch_add(1, Ordering::SeqCst);
 }
 
+/// What one finished request may have changed (card 346 S3). Anything not named here is [`All`]:
+/// when in doubt every kept answer goes.
+///
+/// [`All`]: Touched::All
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touched<'a> {
+    /// Anything: every kept answer goes ([`changed`]).
+    All,
+    /// Only this person's own marks on files (stars, Recent): only their answers go.
+    Mine(&'a str),
+    /// One file's name or content (file `id`), staying in its folder, so who may see it is the
+    /// same: only the whole lists that show it go, and every storage total and every other query.
+    File(&'a str),
+}
+
+/// Drops the kept answers `t` may have changed. The others are kept: they are moved on to the
+/// new count under the same lock as the count moves, so an answer still being worked out (started
+/// under the old count) is never kept by it, and an answer already out of date stays out of date.
+pub fn touched(t: Touched) {
+    if let Touched::File(id) = t
+        && (id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+    {
+        return changed();
+    }
+    if t == Touched::All {
+        return changed();
+    }
+    VIS.fetch_add(1, Ordering::SeqCst);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let old = GEN.fetch_add(1, Ordering::SeqCst);
+    // A file no up-to-date list shows: nothing tells who can see it (a name the walk skips, or
+    // lists not kept): every answer goes.
+    if let Touched::File(id) = t
+        && !cache.iter().any(|(k, (g, _, b))| *g >= old && whole_list(k).is_some() && shows(b, id))
+    {
+        return;
+    }
+    for (k, (g, _, b)) in cache.iter_mut() {
+        if *g >= old && !may_hold(k, b, t) {
+            *g = old + 1;
+        }
+    }
+}
+
+/// What a finished `method` request to `/api/<p>` by `me` may have changed (no person: [`Touched::All`]).
+/// A star and opening a file (Recent) are the person's own marks; a rename and a save change one
+/// file in its own folder. Anything else (moves, deletes, uploads, shares, folders...) is All.
+pub fn scope_of<'a>(method: &str, p: &'a [String], me: Option<&'a str>) -> Touched<'a> {
+    let Some(me) = me else { return Touched::All };
+    match (method, p) {
+        ("POST", [f, _, s]) if f == "files" && s == "star" => Touched::Mine(me),
+        ("GET", [f, _]) if f == "files" => Touched::Mine(me),
+        ("POST", [f, id, s]) if f == "files" && s == "rename" => Touched::File(id),
+        ("PUT", [f, id]) if f == "files" && id != "uploads" => Touched::File(id),
+        _ => Touched::All,
+    }
+}
+
+/// The person of a key for the whole list (`files`, no query); None for any other key.
+fn whole_list(key: &str) -> Option<&str> {
+    let mut parts = key.split('\u{0}');
+    let (_root, _outside, viewer, what, query) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    (parts.next().is_none() && what == "files" && query == "[]").then_some(viewer)
+}
+
+/// Whether the list bytes hold the file id (as a JSON string).
+fn shows(b: &[u8], id: &str) -> bool {
+    let quoted = format!("\"{id}\"");
+    b.windows(quoted.len()).any(|w| w == quoted.as_bytes())
+}
+
+/// Whether the kept answer under `key` may show what `t` changed (unsure: yes).
+fn may_hold(key: &str, b: &[u8], t: Touched) -> bool {
+    match t {
+        Touched::All => true,
+        Touched::Mine(me) => key.split('\u{0}').nth(2).is_none_or(|viewer| viewer == me),
+        Touched::File(id) => whole_list(key).is_none() || shows(b, id),
+    }
+}
+
 /// Whether a (non-GET) request leaves who may see each picture alone: People's own saves under
 /// `/api/photos/people/` (names, merges, faces moved or marked) only touch the faces database.
 pub fn keeps_visibility(p: &[String]) -> bool {
@@ -217,3 +297,7 @@ impl Drop for Turn {
 #[cfg(test)]
 #[path = "listcache_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "listcache_scope_tests.rs"]
+mod scope_tests;

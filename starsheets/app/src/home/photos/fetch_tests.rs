@@ -23,6 +23,10 @@ struct Lib {
     held: RefCell<Vec<(Done, Vec<u8>)>>,
     /// The next this-many month requests fail (the network answer is an error).
     fail_months: std::cell::Cell<u32>,
+    /// The next this-many months LIST requests fail (card 346 S3: the server is down).
+    fail_list: std::cell::Cell<u32>,
+    /// The clock time of every months LIST request.
+    list_at: RefCell<Vec<f64>>,
 }
 
 impl Lib {
@@ -42,6 +46,8 @@ impl Lib {
             hold: Default::default(),
             held: Default::default(),
             fail_months: Default::default(),
+            fail_list: Default::default(),
+            list_at: Default::default(),
         }
     }
     fn sorted(&self) -> Vec<(String, String, bool)> {
@@ -67,9 +73,17 @@ impl Lib {
 }
 
 impl Store for Lib {
-    fn call(&self, _: &egui::Context, _: Method, url: &str, _: Option<Vec<u8>>, done: Done) {
+    fn call(&self, ctx: &egui::Context, _: Method, url: &str, _: Option<Vec<u8>>, done: Done) {
         self.urls.borrow_mut().push(url.to_string());
         let all = self.sorted();
+        if url.starts_with("api/photos?all=1&months=1") {
+            self.list_at.borrow_mut().push(ctx.input(|i| i.time));
+            if self.fail_list.get() > 0 {
+                self.fail_list.set(self.fail_list.get() - 1);
+                done(Err("the file server can't be reached".into()));
+                return;
+            }
+        }
         if url.contains("&month=") && self.fail_months.get() > 0 {
             self.fail_months.set(self.fail_months.get() - 1);
             done(Err("the file server can't be reached".into()));
@@ -382,4 +396,60 @@ fn kittest_picker_asks_the_no_date_month() {
     assert_eq!(r.lib.months_asked(from), ["2023-12", ""], "No date is asked after the dated months");
     assert!(r.lib.lib_urls(from).iter().any(|u| u.starts_with("api/photos?all=1&month=&tz=")), "{:?}", r.lib.lib_urls(from));
     assert_eq!(r.picker_ids().last().map(String::as_str), Some("undated1"), "shown last");
+}
+
+/// Card 346 S3 (#1188 review): the months LIST fails: the error shows, "Loading" goes, nothing is
+/// asked every frame; after the pause the list is asked again and the grid fills.
+#[test]
+fn kittest_picker_a_failed_months_list_is_asked_again() {
+    let mut r = Rig::new(Lib::new(3, 5));
+    r.frames(6);
+    r.lib.fail_list.set(1);
+    let from = r.open_picker();
+    r.frames(12);
+    assert_eq!(r.lib.list_at.borrow().len(), 1, "asked once, not again every frame");
+    assert!(r.pm.error.is_some(), "the error is shown");
+    assert!(r.pm.pick.picker.as_ref().is_some_and(|p| !p.loading && !p.listing && !p.listed), "no Loading for ever, no flag left set");
+    assert!(r.lib.months_asked(from).is_empty(), "no month is asked without the list");
+    r.t += 3.5;
+    r.frames(20);
+    assert_eq!(r.lib.list_at.borrow().len(), 2, "the list is asked again after the pause");
+    assert_eq!(r.lib.months_asked(from), ["2023-12", "2023-11", "2023-10"]);
+    let want: Vec<String> = r.lib.sorted().into_iter().map(|p| p.0).collect();
+    assert_eq!(r.picker_ids(), want, "the grid filled");
+}
+
+/// Card 346 S3 (#1188 review): while the server is down the picker waits 3, 6, 12 .. 60 s between
+/// tries (fake clock), and starts again at 3 s once a request has worked.
+#[test]
+fn kittest_picker_retry_backs_off_while_the_server_is_down() {
+    let mut r = Rig::new(Lib::new(3, 5));
+    r.frames(6);
+    r.lib.fail_list.set(8);
+    r.open_picker();
+    // About 5 minutes of frames, a quarter of a second apart.
+    for _ in 0..1300 {
+        r.t += 0.234;
+        r.frame();
+    }
+    let at = r.lib.list_at.borrow().clone();
+    let gaps: Vec<f64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+    let want = [3.0, 6.0, 12.0, 24.0, 48.0, 60.0, 60.0, 60.0];
+    assert_eq!(gaps.len(), want.len(), "eight failures, then the list arrived: {gaps:?}");
+    for (g, w) in gaps.iter().zip(want) {
+        assert!(*g >= w && *g < w + 0.6, "waited {g:.2} s where {w} s was due: {gaps:?}");
+    }
+    assert!(r.pm.pick.picker.as_ref().is_some_and(|p| p.listed), "the list arrived once the server was back");
+    // A later failure waits 3 s again, not 60.
+    let from = r.lib.urls.borrow().len();
+    r.lib.fail_months.set(1);
+    r.pm.pick.picker.as_mut().unwrap().next = 1;
+    r.pm.pick.picker.as_mut().unwrap().pics.clear();
+    let first = r.lib.months_asked(from).len();
+    assert_eq!(first, 0);
+    for _ in 0..30 {
+        r.t += 0.234;
+        r.frame();
+    }
+    assert!(r.lib.months_asked(from).len() >= 2, "the failed month was asked again within about 3 s: {:?}", r.lib.months_asked(from));
 }
