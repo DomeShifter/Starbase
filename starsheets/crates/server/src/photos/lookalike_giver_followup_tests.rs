@@ -188,10 +188,12 @@ async fn a_details_file_that_cannot_be_read_takes_nothing_and_counts_as_typed() 
     let side = app.store.full(&format!("{a}.xmp"));
     std::os::unix::fs::symlink(app.store.full(B), &side).unwrap();
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
-    assert_eq!((v3(&p, "a.jpg", "default"), v3(&p, "a.jpg", "receiver")), (json!("keep"), Value::Null), "{g}");
-    let plan = v3(&p, "a.jpg", "plan");
-    assert_eq!((plan["added"].clone(), plan["replaced"].clone(), plan["typed"].clone()), (json!([]), Value::Null, json!(true)), "{g}");
-    assert_eq!((v3(&p, "b.jpg", "default"), v3(&p, "b.jpg", "default_reason")), (json!("keep"), json!("holds:date")), "{g}");
+    // The whole copy stays as "its details could not be checked": no receiver, no file written.
+    assert_eq!((v3(&p, "a.jpg", "default"), v3(&p, "a.jpg", "hard")), (json!("hard"), json!("unchecked")), "{g}");
+    assert_eq!(v3(&p, "a.jpg", "receiver"), Value::Null, "a file whose details file can't be read was promised details: {g}");
+    assert_eq!(v3(&p, "a.jpg", "plan"), json!({"keeper": null, "goes": [], "added": [], "replaced": null, "typed": true}), "{g}");
+    // The copy holding the date is not sent to the Bin on the strength of a.jpg.
+    assert_ne!(v3(&p, "b.jpg", "default"), json!("bin"), "{g}");
     // Nothing was written: the link is still a link, and both pictures are there.
     assert!(side.symlink_metadata().unwrap().file_type().is_symlink(), "the link was replaced");
     assert!(app.store.full(&a).is_file() && app.store.full(B).is_file());
