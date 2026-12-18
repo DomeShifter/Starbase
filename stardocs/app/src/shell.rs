@@ -1213,8 +1213,11 @@ pub fn caret_off_object(app: &mut WordApp) {
 /// the editor's 63 columns, [`wordcraft_ui_egui::CUT_COLUMNS_NOTE`]; a copy too big for its formatting) is taken from it here, once, for
 /// the title row's notice (`Link::news`). Nothing else on the status line is forwarded.
 pub fn take_paste_note(app: &mut WordApp) -> Option<String> {
+    if let Some(note) = crate::pasting::take_note() {
+        return Some(note);
+    }
     match &app.status_msg {
-        Some((m, _)) if m == wordcraft_ui_egui::CUT_COLUMNS_NOTE || m == crate::pasting::TOO_BIG_NOTE => app.status_msg.take().map(|(m, _)| m),
+        Some((m, _)) if m == wordcraft_ui_egui::CUT_COLUMNS_NOTE => app.status_msg.take().map(|(m, _)| m),
         _ => None,
     }
 }

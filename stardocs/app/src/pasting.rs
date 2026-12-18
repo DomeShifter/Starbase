@@ -26,6 +26,9 @@ thread_local! {
     /// The newest menu Paste's read (its ticket): an answer to an older one is dropped, and so is
     /// one that comes after a newer paste of any kind ([`begin_read`], [`supersede`]).
     static LATEST: RefCell<u64> = const { RefCell::new(0) };
+    /// A note for the title row, kept until the window takes it ([`take_note`]): the status line is
+    /// overwritten by later messages.
+    static NOTE: RefCell<Option<&'static str>> = const { RefCell::new(None) };
     /// The page's formatted copy for the paste of this frame (see [`offer_html_slot`]).
     static HTML_SLOT: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The window's context, to wake it when the read finishes.
@@ -266,8 +269,13 @@ pub(crate) fn paste_late(app: &mut WordApp, ctx: &egui::Context, late: Option<St
         app.status(e);
     }
     if too_big {
-        app.status(TOO_BIG_NOTE);
+        NOTE.with(|n| *n.borrow_mut() = Some(TOO_BIG_NOTE));
     }
+}
+
+/// The note a paste left for the title row, once.
+pub fn take_note() -> Option<String> {
+    NOTE.with(|n| n.borrow_mut().take()).map(str::to_string)
 }
 
 /// The note when a paste's formatted copy was over the size cap and only its text was pasted. Docs
