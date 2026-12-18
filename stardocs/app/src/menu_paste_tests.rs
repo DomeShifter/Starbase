@@ -93,3 +93,12 @@ fn s2_html_of_an_old_copy_is_not_used_for_other_text() {
     assert_eq!(tables(&h), 0, "the html belongs to other text, so it is dropped");
     assert!(body_text(&mut h).contains("plain words"));
 }
+
+#[test]
+fn s2_an_empty_read_shows_the_note_like_a_refusal() {
+    let mut h = window(1400.0);
+    crate::pasting::read_done(Some((String::new(), None)));
+    steps(&mut h, 2);
+    assert!(clip::prompt_shown());
+    assert_eq!(tables(&h), 0);
+}

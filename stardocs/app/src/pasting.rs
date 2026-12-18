@@ -22,7 +22,6 @@ thread_local! {
     /// when it copied the same text again.
     static COPIED: RefCell<bool> = const { RefCell::new(false) };
     /// The clipboard's text read for a menu Paste (https), waiting to be pasted.
-    #[cfg(target_arch = "wasm32")]
     static READ: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The page's formatted copy for the paste of this frame (see [`offer_html_slot`]).
     static HTML_SLOT: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -67,28 +66,81 @@ pub fn paste_by(app: &mut WordApp, route: PasteRoute) -> Result<Value, String> {
     }
 }
 
-/// Starts the page's clipboard read (https); a refused or empty read shows the prompt.
+/// Starts the page's clipboard read (https): `navigator.clipboard.read()` for the HTML and the
+/// text; a browser without it (Firefox before 127) gives the text only. A refused or empty read
+/// shows the prompt ([`read_done`]).
 #[cfg(target_arch = "wasm32")]
 fn read() {
     let Some(w) = web_sys::window() else {
-        clip::show_prompt();
+        read_done(None);
         return;
     };
-    let promise = w.navigator().clipboard().read_text();
+    let clipboard = w.navigator().clipboard();
     wasm_bindgen_futures::spawn_local(async move {
-        match wasm_bindgen_futures::JsFuture::from(promise).await.ok().and_then(|v| v.as_string()).filter(|t| !t.is_empty()) {
-            Some(text) => READ.with(|r| *r.borrow_mut() = Some(text)),
-            None => clip::show_prompt(),
-        }
+        read_done(read_clipboard(&clipboard).await);
         if let Some(ctx) = CTX.with(|c| c.borrow().clone()) {
             ctx.request_repaint();
         }
     });
 }
 
-/// TESTS-FIRST STUB (replaced by the fix commit): does nothing.
-#[cfg(test)]
-pub(crate) fn read_done(_got: Option<(String, Option<String>)>) {}
+/// (plain, html) from the clipboard; `None` when refused, failed or empty. Written with
+/// `Reflect` calls so it needs no unstable web-sys types.
+#[cfg(target_arch = "wasm32")]
+async fn read_clipboard(clipboard: &web_sys::Clipboard) -> Option<(String, Option<String>)> {
+    use js_sys::{Array, Function, Promise, Reflect};
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+    let call = |target: &wasm_bindgen::JsValue, name: &str, arg: Option<&wasm_bindgen::JsValue>| -> Option<Promise> {
+        let f = Reflect::get(target, &name.into()).ok()?.dyn_into::<Function>().ok()?;
+        let r = match arg {
+            Some(a) => f.call1(target, a),
+            None => f.call0(target),
+        };
+        r.ok()?.dyn_into::<Promise>().ok()
+    };
+    let target: &wasm_bindgen::JsValue = clipboard.as_ref();
+    let Some(read) = call(target, "read", None) else {
+        // No clipboard.read(): the text alone.
+        let text = JsFuture::from(clipboard.read_text()).await.ok()?.as_string().filter(|t| !t.is_empty())?;
+        return Some((text, None));
+    };
+    let items: Array = JsFuture::from(read).await.ok()?.dyn_into().ok()?;
+    let (mut plain, mut html) = (None, None);
+    for item in items.iter() {
+        let types: Array = Reflect::get(&item, &"types".into()).ok()?.dyn_into().ok()?;
+        for t in types.iter().filter_map(|t| t.as_string()) {
+            if t != "text/plain" && t != "text/html" {
+                continue;
+            }
+            let blob = JsFuture::from(call(&item, "getType", Some(&t.as_str().into()))?).await.ok()?;
+            // An oversize copy never reaches wasm memory: its plain text pastes (as for Ctrl+V).
+            let size = Reflect::get(&blob, &"size".into()).ok()?.as_f64()?;
+            if t == "text/html" && !clip::html_fits(size as u32) {
+                continue;
+            }
+            let text = JsFuture::from(call(&blob, "text", None)?).await.ok()?.as_string()?;
+            if t == "text/plain" { plain = Some(text) } else { html = Some(text).filter(|h| !h.is_empty()) }
+        }
+    }
+    plain.map(|p| (p, html))
+}
+
+/// The end of a menu Paste's clipboard read: `Some((plain, html))` is what the clipboard holds
+/// (HTML only when it has some), `None` a refused, failed or empty read. The text waits for the
+/// next frame, which pastes it exactly as Ctrl+V's text is (`paste_late`); its formatted copy is
+/// offered the way the Ctrl+V listener offers it, so both give the same document. A refusal
+/// shows the "Press Ctrl+V now" note, never nothing.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+pub(crate) fn read_done(got: Option<(String, Option<String>)>) {
+    match got.filter(|(plain, _)| !plain.is_empty()) {
+        Some((plain, html)) => {
+            clip::offer_paste_html(&plain, html.as_deref().unwrap_or_default());
+            READ.with(|r| *r.borrow_mut() = Some(plain));
+        }
+        None => clip::show_prompt(),
+    }
+}
 
 /// A copy or cut through our own menus: remember it even when the text is the same as before.
 pub fn copied() {
@@ -102,15 +154,16 @@ pub fn frame(app: &mut WordApp, ctx: &egui::Context) {
     #[cfg(target_arch = "wasm32")]
     CTX.with(|c| *c.borrow_mut() = Some(ctx.clone()));
     // A paste that comes without a Paste event: a finished clipboard read, or the prompt's Ctrl+V.
+    let read = READ.with(|r| r.borrow_mut().take());
     #[cfg(target_arch = "wasm32")]
     let late = {
         clip::suppress_prompt(false);
         let caught = clip::take_prompt_paste();
         clip::suppress_prompt(caught.is_some());
-        READ.with(|r| r.borrow_mut().take()).or(caught)
+        read.or(caught)
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let late = None;
+    let late = read;
     paste_late(app, ctx, late);
     if clip::prompt_shown() {
         let pasted = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
