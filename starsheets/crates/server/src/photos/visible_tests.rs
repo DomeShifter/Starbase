@@ -227,14 +227,7 @@ async fn screens(w: &World, who: &str) -> Screens {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
-    let t = Instant::now();
-    let looks = loop {
-        let l = ok(app, "/api/photos/lookalikes", who).await;
-        if l["enabled"] == true || t.elapsed() > Duration::from_secs(30) {
-            break l;
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    };
+    let looks = looks_ready(app, who).await;
     Screens {
         all_photos: w.paths_in(&all["photos"]),
         total,
@@ -243,6 +236,18 @@ async fn screens(w: &World, who: &str) -> Screens {
         people: w.paths_in(&json!([people["groups"], people["people"]])),
         duplicates: w.paths_in(&dups["groups"]),
         lookalikes: looks["checking"]["total"].as_u64().unwrap_or_else(|| panic!("{who}: no checking total: {looks}")),
+    }
+}
+
+/// Look-alikes for `who`, asked until it is on (bounded wait for the background reader).
+async fn looks_ready(app: &Shared, who: &str) -> Value {
+    let t = Instant::now();
+    loop {
+        let l = ok(app, "/api/photos/lookalikes", who).await;
+        if l["enabled"] == true || t.elapsed() > Duration::from_secs(30) {
+            return l;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
 
@@ -275,23 +280,11 @@ async fn each_screen_counts_the_same_library_for_owner_viewer_and_share_only() {
         let lib = w.library(who);
         let s = screens(&w, who).await;
         agree(who, &lib, &s);
-        if who == "bob" {
-            // Divergence 1 (slice 4, waits on James's Q1): Duplicates and Look-alikes also count
-            // the pictures shared with bob by name. Pinned exactly as it is today.
-            let shared: BTreeSet<String> = five("ada/Pics").into_iter().collect();
-            let wider: BTreeSet<String> = lib.union(&shared).cloned().collect();
-            assert_eq!(s.duplicates, pairs(&wider), "bob: Duplicates today = library + shared by name");
-            // Look-alikes goes by FOLDER (routes.rs `library`: the parent's role), so the one file
-            // cara shared with bob by name is not in it.
-            assert_eq!(s.lookalikes, contents(&wider).len() as u64, "bob: Look-alikes today = his folder + ada's shared folder");
-        } else {
-            assert_eq!(s.duplicates, pairs(&lib), "{who}: Duplicates");
-            // Divergence 4, pinned as today (Look-alikes is unchanged in slice 2): its pictures
-            // are the folders Photos is ON for (routes.rs `library_rows`: covers, not shows), so
-            // the owner's count also has cara/Lost, on but outside every library.
-            let lost = u64::from(who == "ada");
-            assert_eq!(s.lookalikes, contents(&lib).len() as u64 + lost, "{who}: Look-alikes (owner: + cara/Lost)");
-        }
+        // Slice 4 (divergences 1 and 4 closed): Duplicates and Look-alikes count the library too.
+        // Never ada's folder shared with bob by name (James 18 Dec: only in Shared with me), and
+        // never cara/Lost, on for Photos but outside every library, in the owner's count.
+        assert_eq!(s.duplicates, pairs(&lib), "{who}: Duplicates");
+        assert_eq!(s.lookalikes, contents(&lib).len() as u64, "{who}: Look-alikes");
     }
     let _ = std::fs::remove_dir_all(&w.root);
 }
@@ -459,17 +452,81 @@ async fn a_second_listing_reads_no_folder_until_a_change_is_reported() {
     let _ = std::fs::remove_dir_all(&w.root);
 }
 
-/// Divergence 1, turned on by slice 4 (after James's Q1): a viewer's Duplicates and Look-alikes
-/// count only his library, like All photos.
+/// Duplicates for `who` as paths, asked until it equals `want` (the exact-copy groups are read
+/// after the pictures) or 30 s pass; the last answer is returned either way.
+async fn dups_until(w: &World, who: &str, want: &BTreeSet<String>) -> BTreeSet<String> {
+    let t = Instant::now();
+    loop {
+        let got = w.paths_in(&ok(&w.app, "/api/photos/duplicates", who).await["groups"]);
+        if &got == want || t.elapsed() > Duration::from_secs(30) {
+            return got;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Card 345 slice 4: Duplicates and Look-alikes follow the library across a change on disk the
+/// watcher has not reported yet (both keep the folder's listing) and after it reports it (the
+/// copy leaves Duplicates at once, so it can never be proposed as "goes"), and every People,
+/// Duplicates and Look-alikes request of one account keeps ONE remembered answer (vis_cache.rs).
 #[tokio::test]
-#[ignore = "divergence 1, slice 4"]
-async fn duplicates_and_lookalikes_count_only_the_library_for_a_viewer_with_a_folder_shared_by_name() {
-    let w = world("visible-s1-d1").await;
-    let lib = w.library("bob");
-    let s = screens(&w, "bob").await;
-    assert_eq!(s.duplicates, pairs(&lib), "bob: Duplicates");
-    assert_eq!(s.lookalikes, contents(&lib).len() as u64, "bob: Look-alikes");
+async fn duplicates_and_lookalikes_follow_the_library_after_a_watcher_report_with_one_answer_per_account() {
+    let w = world("visible-s4-dups").await;
+    let under = w.app.store.root.display().to_string();
+    let lib = w.library("ada");
+    let want = pairs(&lib);
+    assert!(want.contains("ada/Pics/d2.jpg"), "positive control: ada's pair is listed: {want:?}");
+    assert_eq!(dups_until(&w, "ada", &want).await, want, "ada: Duplicates is the library");
+    // No reader or scan changes anything from here on: the index keeps the row.
+    hold_index_lag(&w.app.store.root);
+    let link = "ada/Pics/d2.jpg";
+    std::fs::remove_file(w.app.store.full(link)).unwrap();
+    std::os::unix::fs::symlink("d1.jpg", w.app.store.full(link)).unwrap();
+    crate::listcache::changed();
+    assert_eq!(w.library("ada"), lib, "unreported: the kept listing still has it");
+    assert_eq!(dups_until(&w, "ada", &want).await, want, "unreported: Duplicates is the library");
+    // The watcher's report: the link leaves the library, and the pair (one copy left) Duplicates.
+    w.app.store.forget_listing(link);
+    let lib = w.library("ada");
+    assert!(!lib.contains(link) && lib.contains("ada/Pics/d1.jpg"), "reported: the link left the library only: {lib:?}");
+    let want: BTreeSet<String> = pairs(&lib).into_iter().filter(|p| !p.starts_with("ada/Pics/")).collect();
+    assert_eq!(dups_until(&w, "ada", &want).await, want, "reported: the pair left Duplicates on the next request");
+    // More reports, each screen asked after each: one remembered answer for ada, never one each.
+    for _ in 0..4 {
+        w.app.store.forget_listing("ada");
+        let _ = ok(&w.app, "/api/photos/people", "ada").await;
+        assert_eq!(dups_until(&w, "ada", &want).await, want);
+        // Look-alikes asks the same remembered answer (its page filter, lookalike_cache.rs).
+        let _ = ok(&w.app, "/api/photos/lookalikes", "ada").await;
+    }
+    assert_eq!(super::vis_cache::entries_under(&under), 1, "one remembered answer for the one account that asked");
     let _ = std::fs::remove_dir_all(&w.root);
+}
+
+/// Card 345 S4: a kept Look-alikes answer (nothing indexed changed, so it is not worked out
+/// again) loses, on the next page, a stack holding a picture that left the library: here a copy
+/// that became a link, once the watcher reports it. Never shown, so never proposed as "goes".
+#[tokio::test]
+async fn a_kept_lookalikes_answer_drops_a_stack_whose_picture_left_the_library() {
+    let (app, _) = super::lookalike_cache_tests::two("visible-s4-kept-looks").await;
+    let me = super::lookalike_keep::owner(&app.store.root, "ben");
+    let first = ok(&app, "/api/photos/lookalikes", "ben").await;
+    // Positive control: Ben's pair is a stack.
+    assert_eq!(super::lookalike_cache_tests::names(&first, false), ["a.jpg", "b.jpg"], "{first}");
+    hold_index_lag(&app.store.root);
+    let link = "ben/T/b.jpg";
+    std::fs::remove_file(app.store.full(link)).unwrap();
+    std::os::unix::fs::symlink("a.jpg", app.store.full(link)).unwrap();
+    // Unreported: the kept listing still has b.jpg, so the stack stays.
+    let j = ok(&app, "/api/photos/lookalikes", "ben").await;
+    assert_eq!(super::lookalike_cache_tests::names(&j, false), ["a.jpg", "b.jpg"], "unreported: {j}");
+    let n = super::lookalike_cache::computes(&me);
+    // The watcher's report: the kept answer is served (not worked out again) without the stack.
+    app.store.forget_listing(link);
+    let j = ok(&app, "/api/photos/lookalikes", "ben").await;
+    assert_eq!(super::lookalike_cache::computes(&me), n, "served from the kept answer (the page filter is what is tested)");
+    assert!(super::lookalike_cache_tests::names(&j, true).is_empty(), "reported: the stack with the link is gone: {j}");
+    let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
 /// All photos, Moments, Places and People for `who`, as paths, read through their routes.
@@ -527,6 +584,18 @@ async fn a_picture_shared_by_name_shows_only_in_shared_with_me() {
             let got = if screen == "People" { contents(&got) } else { got };
             assert_eq!(got, want, "{who}: {screen} is the library");
             assert!(got.is_disjoint(&named), "{who}: {screen} shows a picture shared by name");
+        }
+        // Slice 4: Duplicates and Look-alikes too (bob: ada's shared folder holds an exact pair).
+        let dups = dups_until(&w, who, &pairs(&lib)).await;
+        assert_eq!(dups, pairs(&lib), "{who}: Duplicates is the library");
+        assert!(dups.is_disjoint(&named), "{who}: Duplicates shows a picture shared by name");
+        // dan has no Photos folder: one answer, never "enabled".
+        let l = if who == "dan" { ok(&w.app, "/api/photos/lookalikes", who).await } else { looks_ready(&w.app, who).await };
+        let looks = w.paths_in(&l["groups"]);
+        assert!(looks.is_subset(&lib) && looks.is_disjoint(&named), "{who}: Look-alikes outside the library: {looks:?}");
+        if who != "dan" {
+            let n = l["checking"]["total"].as_u64().unwrap_or_else(|| panic!("{who}: no checking total: {l}"));
+            assert_eq!(n, contents(&lib).len() as u64, "{who}: Look-alikes checks the library only");
         }
     }
     for who in ["bob", "dan"] {
