@@ -217,3 +217,7 @@ impl Drop for Turn {
 #[cfg(test)]
 #[path = "listcache_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "listcache_scope_tests.rs"]
+mod scope_tests;
