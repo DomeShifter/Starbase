@@ -180,7 +180,10 @@ async fn with_bens_twin(what: &str, role: crate::sharing::Role) -> (Shared, Hash
         };
         crate::sharing::set(&app.store, crate::sharing::Item::Folder(&id), &s).unwrap();
     }
-    { let ids = ids_of(&app); (app, ids) }
+    {
+        let ids = ids_of(&app);
+        (app, ids)
+    }
 }
 
 /// E19 (page side), seen by ada and by Ben: Ben's identical file stays and is never the one file
