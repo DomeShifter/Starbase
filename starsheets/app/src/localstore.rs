@@ -811,36 +811,25 @@ pub(crate) fn answer(root: &Path, data: &Path, method: Method, url: &str, body: 
     if let (Method::Post, ["api", "new"]) = (method, parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice()) {
         use starbase_templates::Kind;
         let qs = |k: &str| q.get(k).cloned().unwrap_or_default();
-        let (ending, kind): (&str, Option<Kind>) = match qs("kind").as_str() {
-            "doc" => (".docx", Some(Kind::Document)),
-            "sheet" => (".xlsx", Some(Kind::Spreadsheet)),
-            "slides" => (".pptx", Some(Kind::Presentation)),
-            "board" => (".kanban", None),
-            "notes" => (".notes", None),
-            _ => return refuse(400, "Choose what to make"),
+        let kind_word = qs("kind");
+        let Some(ending) = starbase_templates::names::ending(&kind_word) else { return refuse(400, "Choose what to make") };
+        let kind: Option<Kind> = match kind_word.as_str() {
+            "doc" => Some(Kind::Document),
+            "sheet" => Some(Kind::Spreadsheet),
+            "slides" => Some(Kind::Presentation),
+            _ => None,
         };
+        // The one shared rule (card 340): the server's refusals and words, and its default name.
         let name = qs("name");
-        let mut stem = name.trim();
-        if stem.is_empty() {
-            return refuse(400, "Type a name");
+        if let Some(words) = starbase_templates::names::problem(&name) {
+            return refuse(400, words);
         }
-        // "." or ".." would leave a file called just "docx": the kind's default name instead.
-        if stem.trim_start_matches(['.', ' ']).is_empty() {
-            stem = match ending {
-                ".docx" => "Untitled document",
-                ".xlsx" => "Untitled spreadsheet",
-                ".pptx" => "Untitled presentation",
-                ".kanban" => "Untitled board",
-                _ => "Untitled notebook",
-            };
-        }
-        if stem.contains(['/', '\\']) || stem.chars().any(char::is_control) {
-            return refuse(400, "A name can't contain / or \\");
-        }
+        let stem = starbase_templates::names::stem_for(&kind_word, &name);
+        let stem = stem.as_str();
         let template = qs("template");
         let bytes: &[u8] = match (template.as_str(), kind) {
             ("", Some(k)) => starbase_templates::blank(k),
-            ("", None) if ending == ".kanban" => starbase_templates::BLANK_BOARD.as_bytes(),
+            ("", None) if kind_word == "board" => starbase_templates::BLANK_BOARD.as_bytes(),
             ("", None) => starbase_templates::BLANK_NOTEBOOK.as_bytes(),
             (key, k) => match starbase_templates::find(key) {
                 Some(t) if Some(t.kind) == k => starbase_templates::bytes(t.key).unwrap_or_default(),

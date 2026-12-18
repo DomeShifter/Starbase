@@ -22,11 +22,6 @@ use crate::{Shared, error, me_of, please_sign_in};
 const KEEP: Duration = Duration::from_secs(600);
 /// How many tokens are remembered per person (the oldest go first).
 const PER_USER: usize = 64;
-/// The longest name (before the ending), in characters.
-const MAX_NAME: usize = 200;
-/// A file name on disk holds at most 255 bytes: leave room for the ending and a " (2)" number,
-/// so 200 accented letters (2 bytes each) are refused with the same words, not a failed write.
-const MAX_BYTES: usize = 240;
 /// How long a second request with a token waits for the first one to finish.
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -43,37 +38,6 @@ struct Seen {
 }
 
 static TOKENS: LazyLock<Mutex<HashMap<String, VecDeque<Seen>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// The ending a kind's file gets.
-fn ending(kind: &str) -> Option<&'static str> {
-    Some(match kind {
-        "doc" => "docx",
-        "sheet" => "xlsx",
-        "slides" => "pptx",
-        "board" => "kanban",
-        "notes" => "notes",
-        _ => return None,
-    })
-}
-
-/// What a name with nothing usable in it ("." or "..") becomes.
-fn default_stem(kind: &str) -> &'static str {
-    match kind {
-        "doc" => "Untitled document",
-        "sheet" => "Untitled spreadsheet",
-        "slides" => "Untitled presentation",
-        "board" => "Untitled board",
-        _ => "Untitled notebook",
-    }
-}
-
-/// The name the file is made under (before its ending): the store trims leading dots and spaces
-/// off a file name, so "." or ".." (which would leave a file called just "docx") get the kind's
-/// default name instead.
-fn stem_for(kind: &str, name: &str) -> String {
-    let s = name.trim().trim_start_matches(['.', ' ']);
-    if s.is_empty() { default_stem(kind).to_string() } else { name.trim().to_string() }
-}
 
 /// The file's first bytes: the template's copy, or the kind's blank.
 fn bytes_for(kind: &str, template: Option<&str>) -> Result<&'static [u8], Response<Body>> {
@@ -94,20 +58,6 @@ fn bytes_for(kind: &str, template: Option<&str>) -> Result<&'static [u8], Respon
             "notes" => starbase_templates::BLANK_NOTEBOOK.as_bytes(),
             _ => starbase_templates::blank(want.ok_or_else(|| error(400, "Choose what to make"))?),
         }),
-    }
-}
-
-/// The popup's words for a name it would not send.
-pub(crate) fn name_problem(name: &str) -> Option<&'static str> {
-    let name = name.trim();
-    if name.is_empty() {
-        Some("Type a name")
-    } else if name.contains(['/', '\\']) || name.chars().any(char::is_control) {
-        Some("A name can't contain / or \\")
-    } else if name.chars().count() > MAX_NAME || name.len() > MAX_BYTES {
-        Some("That name is too long (200 characters at most)")
-    } else {
-        None
     }
 }
 
@@ -173,8 +123,8 @@ pub(crate) async fn handle(app: Shared, req: Request) -> Response<Body> {
     let who = me.map(|u| u.username).unwrap_or_default();
     let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
     let kind = get("kind");
-    let Some(ext) = ending(kind) else { return error(400, "Choose what to make") };
-    if let Some(words) = name_problem(get("name")) {
+    let Some(ext) = starbase_templates::names::ending(kind) else { return error(400, "Choose what to make") };
+    if let Some(words) = starbase_templates::names::problem(get("name")) {
         return error(400, words);
     }
     let token = get("token").trim();
@@ -208,7 +158,7 @@ pub(crate) async fn handle(app: Shared, req: Request) -> Response<Body> {
         }
     }
     let folder = get("folder").to_string();
-    let name = format!("{}.{ext}", stem_for(kind, get("name")));
+    let name = format!("{}{ext}", starbase_templates::names::stem_for(kind, get("name")));
     let enc = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let mut uri = format!("/api/files?as_is=1&name={}", enc(&name));
     if !folder.is_empty() {

@@ -213,3 +213,26 @@ async fn a_name_of_only_dots_gets_the_default_name() {
         assert!(got.rsplit_once('.').is_some_and(|(_, e)| e == want.rsplit_once('.').unwrap().1), "{name:?} keeps its ending: {got:?}");
     }
 }
+
+/// Card 340 slice 1: the route answers every name exactly as the shared table does (words, and
+/// the ending of each kind), so the server cannot drift from the popup or this computer's files.
+#[tokio::test]
+async fn the_route_follows_the_shared_naming_table() {
+    use starbase_templates::names;
+    let (app, ip, boss) = owned().await;
+    let home = owner(&app);
+    let long = "x".repeat(names::MAX_NAME + 1);
+    let accents = "é".repeat(names::MAX_BYTES / 2 + 1);
+    for (i, name) in ["", "a/b", "a\\b", long.as_str(), accents.as_str()].into_iter().enumerate() {
+        let want = names::problem(name).expect("a refused name");
+        let g = new(&app, &ip, &boss, "doc", name, &home, "", &format!("bad{i}")).await;
+        assert_eq!((g.status, g.json["error"].as_str()), (400, Some(want)), "{name:.20?}");
+    }
+    let edge = "x".repeat(names::MAX_NAME);
+    assert_eq!(new(&app, &ip, &boss, "doc", &edge, &home, "", "edge").await.status, 201, "200 characters fit");
+    for (i, kind) in ["doc", "sheet", "slides", "board"].into_iter().enumerate() {
+        let g = new(&app, &ip, &boss, kind, "Parity", &home, "", &format!("par{i}")).await;
+        let want = format!("Parity{}", names::ending(kind).unwrap());
+        assert_eq!(g.json["name"].as_str(), Some(want.as_str()), "{kind}");
+    }
+}
