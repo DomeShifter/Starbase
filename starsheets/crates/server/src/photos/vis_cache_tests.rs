@@ -23,7 +23,7 @@ fn picture_id(app: &Shared) -> String {
 }
 
 #[tokio::test]
-async fn one_account_never_sees_anothers_pictures_through_the_memory_and_sharing_shows_at_once() {
+async fn one_account_never_sees_anothers_pictures_through_the_memory_nor_through_a_share_by_name() {
     let (app, root, _) = one_picture("vis-share", &[[1.0, 0.0, 0.0, 0.0]], false).await;
     let id = picture_id(&app);
     // Ada's answer is remembered; Bob asking next is never given it.
@@ -34,14 +34,14 @@ async fn one_account_never_sees_anothers_pictures_through_the_memory_and_sharing
     let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
     let entry = l["groups"][0]["id"].as_str().unwrap().to_string();
     assert_eq!(get(&app, &format!("/api/photos/people/{entry}"), Some("bob"), &[]).await.status, 404);
-    // Shared with Bob: he sees it on his very next request (his answer was remembered as "none").
+    // Shared with Bob by name: still not in his People (card 345 S2b, James 18 Dec: a picture
+    // shared by name shows only in Shared with me), on his next request and after People's
+    // own saves (naming); Ada keeps it throughout.
     let g = post(&app, &format!("/api/files/{id}/sharing"), "ada", json!({"people": {"bob": "view"}})).await;
     assert_eq!(g.status, 200, "{}", g.json);
-    assert_eq!(shown(&app, "bob").await, 1);
-    assert_eq!(get(&app, &format!("/api/photos/people/{entry}"), Some("bob"), &[]).await.status, 200);
-    // People's own saves (naming) keep the memory: Bob still sees it, Ada too.
+    assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (1, 0));
     assert_eq!(post(&app, &format!("/api/photos/people/{entry}/name"), "ada", json!({"name": "Sally"})).await.status, 200);
-    assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (1, 1));
+    assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (1, 0));
     // Unshared: gone for Bob at once, still Ada's.
     let g = post(&app, &format!("/api/files/{id}/sharing"), "ada", json!({"people": {"bob": "remove"}})).await;
     assert_eq!(g.status, 200, "{}", g.json);

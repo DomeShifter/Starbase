@@ -23,11 +23,12 @@ async fn progress_counts_only_pictures_the_account_can_see() {
     assert_eq!(counts(&app, "ada").await, [(1, 1), (1, 1)]);
     // Bob has no pictures: never Ada's totals.
     assert_eq!(counts(&app, "bob").await, [(0, 0), (0, 0)]);
-    // Shared with Bob: exactly that one.
+    // Shared with Bob by name: still not his to count (card 345 S2b, James 18 Dec: a picture
+    // shared by name shows only in Shared with me, never in People).
     let id = app.store.index().iter().find(|(_, p)| *p == "ada/Pics/x.jpg").map(|(id, _)| id.clone()).unwrap();
     let g = send(&app, "POST", &format!("/api/files/{id}/sharing"), Some("ada"), &[], &json!({"people": {"bob": "view"}}).to_string()).await;
     assert_eq!(g.status, 200, "{}", g.json);
-    assert_eq!(counts(&app, "bob").await, [(1, 1), (1, 1)]);
+    assert_eq!(counts(&app, "bob").await, [(0, 0), (0, 0)]);
     assert_eq!(counts(&app, "ada").await, [(1, 1), (1, 1)]);
     let _ = std::fs::remove_dir_all(root);
 }
