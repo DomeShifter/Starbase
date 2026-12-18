@@ -62,7 +62,7 @@ def put_on_clipboard(ctx, base):
 
 def fresh_doc(s, p):
     now = int(time.time() * 1000)
-    r = p.request.post(s.base + f"/api/new?kind=docs&name=c366m-{now}&folder=&token=c366m{now}")
+    r = p.request.post(s.base + f"/api/new?kind=doc&name=c366m-{now}&folder=&token=c366m{now}")
     assert r.status == 201, f"api/new answered {r.status}: {r.text()[:200]}"
     p.goto(s.base + "/docs/?file=" + r.json()["id"] + "&test", wait_until="commit")
     state(p)
