@@ -255,7 +255,7 @@ async fn q1_with_fill_a_file_that_goes_decides_the_camera_and_page_and_keep_agre
     give(&app, y, OLD);
     meta(&app, y, Some(OLD), None, Some("Ycam"));
     set_side(&app, z, &[(TIFF, "tiff", "Make", "Zcam"), (TIFF, "tiff", "Model", "Z1")]);
-    meta(&app, z, None, None, Some("Zcam"));
+    meta(&app, z, Some("2019-06-03T10:00:00"), None, Some("Zcam"));
     let ids = ids_of(&app);
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     let plan = v3(&p, "a.jpg", "plan");
