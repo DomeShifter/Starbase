@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 const CHANGED: &str = "This group changed";
 
 /// The Keep was refused whole: the group's own words, and no file in `kept` has a details file.
-fn refused_whole(app: &Shared, r: &super::http::Got, kept: &[&str], still_there: &[&str], what: &str) {
+pub(super) fn refused_whole(app: &Shared, r: &super::http::Got, kept: &[&str], still_there: &[&str], what: &str) {
     assert_eq!(r.status, 409, "{what}: {}", r.json);
     assert!(r.json["error"].as_str().unwrap_or("").contains(CHANGED), "{what}: {}", r.json);
     for k in kept {
@@ -27,6 +27,35 @@ fn refused_whole(app: &Shared, r: &super::http::Got, kept: &[&str], still_there:
     for f in still_there {
         assert!(app.store.full(f).is_file(), "{what}: {f} was binned by a refused Keep");
     }
+    // Card 368 S4a-3 (carried from the S4a-2 review): it left nothing to undo and nothing in
+    // the Bin. Every scene calls this before any Keep of its library went through, so there is
+    // no record at all; `p5_exact_group_fills...` shows the same two reads see a Keep that did.
+    assert_eq!(undo_records(app), 0, "{what}: a refused Keep left an undo record");
+    let bin = bin_text(app);
+    for f in kept.iter().chain(still_there) {
+        assert!(!bin.contains(&format!("\"{f}\"")), "{what}: {f} is in the Bin's records after a refused Keep: {bin}");
+    }
+}
+
+/// How many Keeps can be undone in this library, whoever made them: the records of every
+/// `keep-undo-*.json`. A records folder or file that can't be read fails the test, it never
+/// counts as "none".
+pub(super) fn undo_records(app: &Shared) -> usize {
+    let mut n = 0;
+    for e in std::fs::read_dir(app.store.meta()).expect("the library's records folder") {
+        let p = e.expect("an entry of the records folder").path();
+        let name = p.file_name().and_then(|f| f.to_str()).unwrap_or_default().to_string();
+        if name.starts_with("keep-undo-") && name.ends_with(".json") {
+            let v: Value = serde_json::from_slice(&std::fs::read(&p).expect("an undo file")).expect("an undo file is JSON");
+            n += v["records"].as_array().expect("an undo file lists its records").len();
+        }
+    }
+    n
+}
+
+/// The Bin's records as saved (every space), as text: a binned file's own path stands in it.
+pub(super) fn bin_text(app: &Shared) -> String {
+    Value::Object(app.store.test_bin_records()).to_string()
 }
 
 /// M9: the page was made before b.jpg's date was read (the index has none), so it showed
