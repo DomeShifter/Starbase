@@ -6348,35 +6348,41 @@ mod tests {
         // The job parks after its first chunk, store lock let go (a test hook in spawn_batch), so
         // the check below does not depend on how fast the machine runs the job.
         store::pause_jobs_after_chunk(&app.store);
-        let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &boss, json!({"op": "bin", "ids": ids})).await;
-        assert_eq!(started.status, 202, "{}", started.json);
-        let job = started.json["job"].as_str().unwrap().to_string();
-        // Wait for the event (parked), not for a time.
-        let waited = std::time::Instant::now();
-        while !store::job_is_parked(&app.store) {
-            assert!(waited.elapsed() < std::time::Duration::from_secs(60), "the job never reached its first pause");
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        // The job is part-way (reads "running") and parked: a file list must be ANSWERED now. A job
-        // holding the store lock across its chunks would leave this request waiting (60 s limit).
-        // The requests run on a plain thread with its own runtime: a request stuck on the store
-        // lock blocks that thread only, and this thread's deadline (outside any runtime worker)
-        // still fires. The job is released before the assertion so the stuck thread can end.
+        // Every request runs on a plain thread with its own runtime and this thread waits on a
+        // channel with a deadline: a request stuck on the store lock (a job holding it) blocks
+        // that thread only, never this deadline. The job is released before any assertion so the
+        // stuck thread can end and no job stays parked.
         let (tx, rx) = std::sync::mpsc::channel();
-        let (a, i, b, j) = (app.clone(), ip.clone(), boss.clone(), job.clone());
+        let (a, i, b) = (app.clone(), ip.clone(), boss.clone());
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            let out = rt.block_on(async {
+            rt.block_on(async {
+                let started = post(&a, &i, "/api/files/batch?refused=%7B%7D", &b, json!({"op": "bin", "ids": ids})).await;
+                let job = started.json["job"].as_str().unwrap_or("").to_string();
+                let _ = tx.send((started.status, job.clone(), None));
+                // Wait for the event (parked), not for a time.
+                while !store::job_is_parked(&a.store) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                // Parked and part-way: a file list must be ANSWERED now.
                 let list = send(&a, &i, "GET", "/api/files", &b, &[], vec![]).await;
-                let status = send(&a, &i, "GET", &format!("/api/files/batch/{j}"), &b, &[], vec![]).await.json;
-                (list, status)
+                let status = send(&a, &i, "GET", &format!("/api/files/batch/{job}"), &b, &[], vec![]).await.json;
+                let _ = tx.send((list.status, job, Some(status)));
             });
-            let _ = tx.send(out);
         });
-        let both = rx.recv_timeout(std::time::Duration::from_secs(60));
+        let wait = |what: &str| {
+            let got = rx.recv_timeout(std::time::Duration::from_secs(60));
+            if got.is_err() {
+                store::release_jobs(&app.store);
+            }
+            got.unwrap_or_else(|_| panic!("no answer in 60 s ({what}): the job holds the store lock between chunks"))
+        };
+        let (st, job, _) = wait("starting the job");
+        assert_eq!(st, 202);
+        let (st, _, status) = wait("file list while the job is parked");
         store::release_jobs(&app.store);
-        let (list, status) = both.expect("no answer in 60 s: the job holds the store lock between chunks");
-        assert_eq!(list.status, 200);
+        let (list_status, status) = (st, status.unwrap());
+        assert_eq!(list_status, 200);
         assert_eq!(status["state"], json!("running"), "{status}");
         // Released: the job runs to its end.
         for _ in 0..12000 {
