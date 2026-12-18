@@ -210,6 +210,12 @@ async fn someone_elses_copy_gives_a_date_and_is_never_changed() {
     let (app, th) = app_with("lk-giver-ben", &["ada", "ben"], &[(ben, (80, 60)), (mine, (64, 48)), (lesser, (56, 42))]).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(ben, mine, "saved"), (ben, lesser, "saved"), (mine, lesser, "saved")]);
+    // Each may view the other's folder, so each sees the other's copy in the group.
+    for (folder, with) in [("ben/T", "ada"), ("ada/M", "ben")] {
+        let id = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == folder).unwrap().0;
+        let view = crate::sharing::Share { people: vec![(with.into(), crate::sharing::Role::View)], ..Default::default() };
+        crate::sharing::set(&app.store, crate::sharing::Item::Folder(&id), &view).unwrap();
+    }
     let none = json!({"keeper": null, "goes": [], "added": [], "replaced": null, "typed": false});
     // Ben's copy and ada's kept copy have the later date, ada's binned copy the earlier one:
     // only ada's kept copy is shown changing.
