@@ -421,7 +421,12 @@ pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
 
 /// P12: per column, what it holds that goes to the Bin with it and reaches no kept copy of
 /// mine: no kept column's one file has that detail or receives it. A moment photo that stays is
-/// a different picture and does not count; a column still being read is never binned.
+/// a different picture and does not count; a column still being read is never binned. A date
+/// counts as held only when it could be given ([`usable_date`], the giver's own test): a
+/// never-set clock, a date in the future or text that does not read is no date, so it is not
+/// lost with its copy (card 368 S3c). A place counts as held only when it could be given too:
+/// both halves (the giver's own test). A latitude, a longitude or a height alone is never
+/// given, so holding its copy back would save nothing (card 368 S4a-0).
 pub fn lost_with_bin(cols: &[ColAll], bin: &[bool], now: &str) -> Vec<Details> {
     let plan = arriving_all(cols, bin, now);
     let safe = |f: Field| {
@@ -433,8 +438,12 @@ pub fn lost_with_bin(cols: &[ColAll], bin: &[bool], now: &str) -> Vec<Details> {
             !col.moment && (has || plan.added[t].iter().any(|g| g.field == f))
         })
     };
-    let lost =
-        |c: usize, f: Field| bin.get(c) == Some(&true) && !cols[c].unread && cols[c].files.iter().any(|x| goes(x) && x.vals.has(f)) && !safe(f);
+    let holds = |x: &File, f: Field| match f {
+        Field::Date => x.vals.taken.as_deref().is_some_and(|d| usable_date(d, now)),
+        Field::Place => x.vals.lat.is_some() && x.vals.lon.is_some(),
+        Field::Camera => x.vals.has(f),
+    };
+    let lost = |c: usize, f: Field| bin.get(c) == Some(&true) && !cols[c].unread && cols[c].files.iter().any(|x| goes(x) && holds(x, f)) && !safe(f);
     (0..cols.len()).map(|c| Details { date: lost(c, Field::Date), place: lost(c, Field::Place), camera: lost(c, Field::Camera) }).collect()
 }
 

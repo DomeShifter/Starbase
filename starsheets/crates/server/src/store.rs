@@ -151,6 +151,37 @@ fn writable_missing((since, writable): (Map<String, Value>, bool)) -> io::Result
 /// ([`Store::ids_gen`]); a `Store` is made more than once for one folder, so it lives here.
 static IDS_GEN: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = std::sync::LazyLock::new(Default::default);
 
+/// Card 345 S2: per store folder, the folder listings the one Photos rule keeps
+/// ([`Store::listing`]), so a request over a network share reads no folder it read before.
+static LISTINGS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, Listings>>> = std::sync::LazyLock::new(Default::default);
+
+#[derive(Default)]
+struct Listings {
+    /// Bumped by every watcher report and full rescan: a listing read across one is not kept.
+    epoch: u64,
+    folders: HashMap<String, std::sync::Arc<Listed>>,
+}
+
+/// One kept folder listing (card 345 S2): its plain files, the [`Store::ids_gen`] when it was
+/// read (a snapshot name it lacks is looked for again only after the ids changed) and when.
+pub struct Listed {
+    pub files: BTreeSet<String>,
+    generation: u64,
+    at: std::time::Instant,
+}
+
+/// A kept listing is read again after this long, so a wrong "missing" (a file caught mid
+/// temp-then-rename, a remount) heals by itself even with no watcher report (data review #1200).
+const LISTING_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Now, for the listing cache's age (tests move it on with `tests::LISTING_SKEW_SECS`).
+fn listing_now() -> std::time::Instant {
+    let now = std::time::Instant::now();
+    #[cfg(test)]
+    let now = now + std::time::Duration::from_secs(tests::LISTING_SKEW_SECS.with(|s| s.get()));
+    now
+}
+
 /// How long ids under a folder that suddenly lists empty are held ([`Store::held_missing`]).
 const MISSING_HOLD_SECS: f64 = 7.0 * 24.0 * 3600.0;
 /// missing.json's value for an id whose missing-since was lost with a damaged record (card 177
@@ -688,6 +719,8 @@ pub(crate) mod purge;
 #[cfg(test)]
 mod purge_tests;
 #[cfg(test)]
+mod purge_unlocked_tests;
+#[cfg(test)]
 mod rewalk_unlocked_tests;
 mod snap;
 mod transfer;
@@ -1150,6 +1183,10 @@ static WALK_TEMP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static FOLD_TEMP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Timer folds dropped because their file was written to during both tries (logged).
 static FOLD_DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Card 344 S3: timer folds dropped in a row, per file, and how many may be dropped before one
+/// round folds that file under the locks ([`Store::fold_one_unlocked`]).
+static FOLD_IN_ROW: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u32>>> = std::sync::LazyLock::new(Default::default);
+const FOLD_MAX_DROPS: u32 = 3;
 
 /// Card 344 S2: whole writes and journal lines of each map file so far in this process, counted
 /// by [`Store::id_map_write`] (which every writer calls before writing, under the lock it holds).
@@ -1960,9 +1997,31 @@ impl Store {
     /// journal clean-up ([`Self::fold_commit`]). Otherwise the temp goes and the fold is done
     /// once more; overtaken again = this round is dropped (logged): the lines stay in the journal,
     /// read as always, and the next tick folds them. Callers hold [`FOLD_TEMP`] and no lock.
+    ///
+    /// Card 344 S3 (from the #1205 review): after [`FOLD_MAX_DROPS`] dropped rounds in a row for
+    /// this file (written to all the time), the next round folds it under the locks the old way,
+    /// so its journal never grows for ever; then the count starts again.
     fn fold_one_unlocked(&self, path: &Path, lock: &crate::lockstat::TimedMutex) -> io::Result<bool> {
         let locks = || (lock.lock().unwrap_or_else(|e| e.into_inner()), crate::spaces::CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
         let tmp = beside(path, ".fold");
+        let in_row = |set: Option<u32>| {
+            let mut all = FOLD_IN_ROW.lock().unwrap_or_else(|e| e.into_inner());
+            let n = all.entry(path.to_path_buf()).or_default();
+            *n = set.unwrap_or(*n);
+            *n
+        };
+        if in_row(None) >= FOLD_MAX_DROPS {
+            in_row(Some(0));
+            eprintln!("journal fold: {} was dropped {FOLD_MAX_DROPS} rounds in a row; this one runs under the locks", path.display());
+            let _l = locks();
+            let old = self.load_full(path);
+            if old.refused {
+                eprintln!("Not folding {}: it is damaged (see above).", path.display());
+                return Ok(false);
+            }
+            write_synced(&tmp, &serde_json::to_vec_pretty(&Value::Object(old.map.clone()))?)?;
+            return self.fold_commit(path, &tmp, &old);
+        }
         for _ in 0..2 {
             let seen = {
                 let _l = locks();
@@ -1983,8 +2042,10 @@ impl Store {
                 remove_any(&tmp);
                 continue;
             }
+            in_row(Some(0));
             return self.fold_commit(path, &tmp, &old);
         }
+        in_row(Some(in_row(None) + 1));
         let n = FOLD_DROPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         eprintln!("journal fold: {} was written to during both tries; this round is dropped ({n} so far)", path.display());
         Ok(false)
@@ -3071,6 +3132,109 @@ impl Store {
         let c = self.no_links(&parent) && !(!self.spaces && crate::mounts::private_path(relpath));
         dirs.insert(parent, c);
         c
+    }
+
+    /// [`Self::safe_file`] for many snapshot paths at once (card 345 S2, the per-FILE check of the
+    /// one Photos rule): the file must still be a plain file in its folder now, never a link and
+    /// never gone since the snapshot. Each folder is read ONCE (`read_dir`, whose entries carry
+    /// their own type), so 19k pictures cost one listing per folder, never one `lstat` each
+    /// (card 187), and the listing is KEPT across requests ([`Self::listing`]): a second request
+    /// reads no folder. `dirs` is this call's memo (no lock per picture). A folder that can't be
+    /// read (any error, a NAS hiccup) shows none of its files: unknown is never visible.
+    pub fn safe_files_in(&self, relpath: &str, dirs: &mut HashMap<String, Option<std::sync::Arc<Listed>>>) -> bool {
+        if relpath.split('/').any(|p| p.is_empty() || p.starts_with('.')) || (!self.spaces && crate::mounts::private_path(relpath)) {
+            return false;
+        }
+        let parent = parent_of(relpath);
+        let name = relpath.rsplit('/').next().unwrap_or(relpath);
+        let kept = dirs.entry(parent.clone()).or_insert_with(|| self.listing(&parent, None));
+        let Some((has, generation)) = kept.as_ref().map(|l| (l.files.contains(name), l.generation)) else {
+            return false;
+        };
+        // A snapshot name the listing lacks: if the ids changed since it was read (a new picture
+        // there), read THIS folder again, once; never any other folder.
+        if has || generation == self.ids_gen() {
+            return has;
+        }
+        let again = self.listing(&parent, Some(generation));
+        let found = again.as_ref().is_some_and(|l| l.files.contains(name));
+        *kept = again;
+        found
+    }
+
+    /// A folder's plain files, kept per folder until the file watcher reports a change in or
+    /// above it ([`Self::forget_listing`]), a full rescan ends ([`Self::forget_all_listings`]),
+    /// it is [`LISTING_MAX_AGE`] old, or (`stale`) the caller found it older than the ids it
+    /// needs. A write in another folder never drops it. A listing read while a report came in is
+    /// used once and not kept; a failed one is never kept (the next request tries again).
+    pub fn listing(&self, folder: &str, stale: Option<u64>) -> Option<std::sync::Arc<Listed>> {
+        let epoch = {
+            let mut all = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = all.entry(self.root.clone()).or_default();
+            if let Some(hit) = kept.folders.get(folder) {
+                let young = listing_now().saturating_duration_since(hit.at) < LISTING_MAX_AGE;
+                if young && stale != Some(hit.generation) {
+                    return Some(hit.clone());
+                }
+                kept.folders.remove(folder);
+            }
+            kept.epoch
+        };
+        // The ids before the read: a name added after it is looked for again.
+        let generation = self.ids_gen();
+        let fresh = std::sync::Arc::new(Listed { files: self.plain_files(folder)?, generation, at: listing_now() });
+        let mut all = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = all.entry(self.root.clone()).or_default();
+        if kept.epoch == epoch {
+            kept.folders.insert(folder.to_string(), fresh.clone());
+        }
+        Some(fresh)
+    }
+
+    /// The file watcher saw `relpath` change (a file or a folder): the kept listings of its
+    /// folder, of itself and of every folder below it are read again next time.
+    pub fn forget_listing(&self, relpath: &str) {
+        let mut all = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(kept) = all.get_mut(&self.root) {
+            let parent = parent_of(relpath);
+            kept.folders.retain(|f, _| *f != parent && !(f == relpath || f.starts_with(&format!("{relpath}/")) || relpath.is_empty()));
+            kept.epoch += 1;
+        }
+    }
+
+    /// A full rescan ended: every kept listing of this store is read again next time.
+    pub fn forget_all_listings(&self) {
+        self.forget_listing("");
+    }
+
+    /// The plain files directly in `folder` (reached without a link), from one listing; None
+    /// when it can't be listed (or the listing breaks off part way).
+    fn plain_files(&self, folder: &str) -> Option<BTreeSet<String>> {
+        #[cfg(test)]
+        {
+            tests::LISTED.with(|n| n.set(n.get() + 1));
+            if tests::READ_DIR_FAILS.with(|f| f.borrow().iter().any(|d| d == folder)) {
+                return None;
+            }
+            if let Some(r) = tests::REPORT_DURING_LISTING.with(|r| r.borrow_mut().take()) {
+                self.forget_listing(&r);
+            }
+        }
+        if !self.no_links(folder) {
+            return None;
+        }
+        let mut out = BTreeSet::new();
+        for e in fs::read_dir(self.full(folder)).ok()? {
+            // An entry whose type can't be read is unknown: left out (not visible), the rest kept.
+            // A name that is not UTF-8 is no snapshot path either.
+            let e = e.ok()?;
+            if e.file_type().is_ok_and(|t| t.is_file())
+                && let Ok(n) = e.file_name().into_string()
+            {
+                out.insert(n);
+            }
+        }
+        Some(out)
     }
 
     /// The file at `relpath` on disk, if it is a plain file reached without any symbolic link
@@ -4785,8 +4949,11 @@ impl Store {
     /// Deletes something in a bin for good, with the versions of the files in it. Under the
     /// store lock it is only renamed aside (hidden, instant); the deleting runs on its own thread.
     fn forget(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<()> {
-        let aside = self.forget_aside(bin, space, name, bins)?;
+        let (aside, versions) = self.forget_aside(bin, space, name, bins)?;
         std::thread::spawn(move || {
+            versions.into_iter().for_each(|v| {
+                purge::remove_aside(v);
+            });
             purge::remove_aside(aside);
         });
         Ok(())
@@ -4794,23 +4961,42 @@ impl Store {
 
     /// The part of [`Self::forget`] under the store lock: the item is renamed to a hidden
     /// `.purging-…` tombstone (instant; it is no longer in the Bin, so it can't be put back), its
-    /// record and its files' versions go. Returns the tombstone, which the caller deletes. A
+    /// record goes. Its files' version folders are renamed to hidden `.purging-…` tombstones in
+    /// the versions folder here, under the lock (card 344 S3 data review r1: the record naming
+    /// them is gone, so a crash before the off-lock delete must leave something the hourly job
+    /// finds; the item's own tombstone may be on another disk, a share). Returns the item's
+    /// tombstone and the version tombstones, which the caller deletes WITHOUT the store lock. A
     /// tombstone that can't be deleted stays and is retried by the hourly job.
-    fn forget_aside(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<PathBuf> {
+    fn forget_aside(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<(PathBuf, Vec<PathBuf>)> {
         let aside = bin.join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6)));
         fs::rename(bin.join(name), &aside)?;
         purge::mark(&aside);
         let _ = fs::remove_file(binned_sidecar(bin, name));
+        let mut versions = Vec::new();
         if let Some(info) = bins.remove(&self.bin_key(space, name))
             && let Some(ids) = info.get("files").and_then(Value::as_object)
         {
             for id in ids.values().filter_map(Value::as_str) {
-                let _ = fs::remove_dir_all(self.versions().join(id));
+                let (v, t) = (self.versions().join(id), self.versions().join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6))));
+                let moved = fs::rename(&v, &t);
+                match moved {
+                    Ok(()) => {
+                        purge::mark(&t);
+                        versions.push(t);
+                    }
+                    // No versions kept for this file: nothing to delete.
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    // Not movable: deleted off the lock as it is (a crash first leaves it).
+                    Err(e) => {
+                        eprintln!("bin: could not set aside {} ({e}); deleting it as it is", v.display());
+                        versions.push(v);
+                    }
+                }
                 crate::thumbs::forget(self, id);
                 crate::commenting::forget_file(self, id);
             }
         }
-        Ok(aside)
+        Ok((aside, versions))
     }
 }
 
@@ -5840,6 +6026,12 @@ pub(crate) mod tests {
     }
 
     thread_local! {
+        /// How many folder listings [`Store::listing`] read in this test thread (card 345 S2).
+        pub(crate) static LISTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// Seconds the listing cache's clock is moved on in this test thread (its max age).
+        pub(crate) static LISTING_SKEW_SECS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        /// A watcher report made WHILE the next listing is read (the epoch race), then cleared.
+        pub(crate) static REPORT_DURING_LISTING: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
         /// Folders whose `read_dir` fails in this test thread (walk_dir's test seam).
         pub(crate) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         /// Store paths whose `symlink_metadata` fails in this test thread ([`Store::lstat`]'s seam).

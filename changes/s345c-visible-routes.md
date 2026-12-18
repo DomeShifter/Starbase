@@ -1,0 +1,2 @@
+### Changed
+- Photos: All photos, Moments and Places now use the one "which pictures can I see" rule (card 345, step 2). The rule checks each picture file itself, not only its folder: a picture that has been replaced by a link, or deleted since the file list was last taken, no longer appears in All photos (Moments, Places and People already left these out). Nothing else that these screens show changes.
