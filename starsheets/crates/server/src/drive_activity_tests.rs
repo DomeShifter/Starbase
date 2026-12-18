@@ -216,7 +216,7 @@ async fn the_feed_goes_with_the_drive_and_orphans_are_purged() {
 
 #[test]
 fn the_feed_keeps_500_lines_and_a_year_and_cuts_names_on_a_character() {
-    let root = std::env::temp_dir().join(format!("drive-activity-{}", store::random_hex(6)));
+    let root = crate::testapp::temp_folder("drive-activity");
     std::fs::create_dir_all(&root).unwrap();
     let store = Store { root, keep: 3, spaces: true };
     let id = "abc123";
@@ -236,7 +236,7 @@ fn the_feed_keeps_500_lines_and_a_year_and_cuts_names_on_a_character() {
 
 #[test]
 fn a_wrong_clock_never_empties_the_feed_and_a_stray_tmp_goes() {
-    let root = std::env::temp_dir().join(format!("drive-activity-{}", store::random_hex(6)));
+    let root = crate::testapp::temp_folder("drive-activity");
     std::fs::create_dir_all(&root).unwrap();
     let store = Store { root, keep: 3, spaces: true };
     let id = "abc124";

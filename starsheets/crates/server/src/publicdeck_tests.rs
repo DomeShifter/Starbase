@@ -7,7 +7,7 @@ use std::io::Write;
 use serde_json::json;
 
 use crate::publiclink::{grant_in, serve, unlock, update};
-use crate::store::{Store, random_hex};
+use crate::store::Store;
 
 const NS: &str = r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
 const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -57,7 +57,7 @@ fn deck() -> Vec<u8> {
 
 /// A store with Talk.pptx and a public link to it set by `public`: (store, token).
 fn linked(public: serde_json::Value) -> (Store, String) {
-    let dir = std::env::temp_dir().join(format!("starsheets-publicdeck-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-publicdeck");
     std::fs::create_dir_all(&dir).unwrap();
     let st = Store { root: dir.clone(), keep: 3, spaces: false };
     std::fs::create_dir_all(st.meta()).unwrap();

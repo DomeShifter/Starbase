@@ -74,7 +74,7 @@ async fn a_slow_walk_does_not_hold_up_the_photo_list() {
 /// place, and no new id is made for the old place.
 #[test]
 fn a_move_during_the_walk_is_not_undone_by_the_stale_walk() {
-    let dir = std::env::temp_dir().join(format!("starsheets-s1move-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-s1move");
     fs::create_dir_all(dir.join("Dest")).unwrap();
     fs::write(dir.join("a.xlsx"), b"a").unwrap();
     let store = Arc::new(Store { root: dir.clone(), keep: 3, spaces: false });
@@ -110,7 +110,7 @@ fn a_move_during_the_walk_is_not_undone_by_the_stale_walk() {
 /// keeps its files' ids (a partial walk drops nothing).
 #[test]
 fn an_unreadable_folder_during_the_unlocked_list_drops_no_id() {
-    let dir = std::env::temp_dir().join(format!("starsheets-s1fail-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-s1fail");
     fs::create_dir_all(dir.join("Work")).unwrap();
     fs::write(dir.join("Work/a.xlsx"), b"a").unwrap();
     fs::write(dir.join("b.xlsx"), b"b").unwrap();
@@ -163,7 +163,7 @@ fn one_id_each(store: &Store, id: &str, at: &str, gone: &str, when: &str) {
 /// new id there.
 #[test]
 fn a_list_interleaved_with_a_move_and_its_undo_never_makes_a_second_id() {
-    let dir = std::env::temp_dir().join(format!("starsheets-s1hold-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-s1hold");
     fs::create_dir_all(dir.join("Dest")).unwrap();
     fs::write(dir.join("a.xlsx"), b"a").unwrap();
     let store = Arc::new(Store { root: dir.clone(), keep: 3, spaces: false });
@@ -217,7 +217,7 @@ fn a_list_interleaved_with_a_move_and_its_undo_never_makes_a_second_id() {
 /// request's numbers; the two short holds (count read, apply) are each measured as a take.
 #[tokio::test]
 async fn the_off_lock_walk_is_not_counted_as_lock_hold() {
-    let dir = std::env::temp_dir().join(format!("starsheets-s1stat-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-s1stat");
     fs::create_dir_all(dir.join("Work")).unwrap();
     fs::write(dir.join("Work/a.xlsx"), b"a").unwrap();
     let store = Arc::new(Store { root: dir.clone(), keep: 3, spaces: false });

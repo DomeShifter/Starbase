@@ -101,7 +101,7 @@ fn call(store: &Store, method: &str, url: &str) -> (u16, Value) {
 
 /// A/Big (Plan.xlsx + `n` small files in sub/), B, C.
 fn fixture(n: usize) -> (PathBuf, Store) {
-    let dir = std::env::temp_dir().join(format!("starsheets-xfer-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-xfer");
     fs::create_dir_all(dir.join("A/Big/sub")).unwrap();
     fs::create_dir_all(dir.join("B")).unwrap();
     fs::create_dir_all(dir.join("C")).unwrap();

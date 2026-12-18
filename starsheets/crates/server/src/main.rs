@@ -95,6 +95,8 @@ mod storemove_tests;
 mod summary;
 #[cfg(test)]
 mod testapp;
+#[cfg(test)]
+mod testapp_tests;
 mod thumbs;
 mod twostep;
 #[cfg(test)]
@@ -161,6 +163,13 @@ struct App {
     imports: imports::ImportIndex,
     /// Single sign-on through the owner's identity provider (STARBASE_OIDC_ISSUER set).
     oidc: Option<Arc<oidc::Oidc>>,
+    /// Card 380: a test App's own temporary folder, deleted when the App goes (after Drop below
+    /// has stopped its Photos service; fields drop after `drop()`, this one last). Errors on the
+    /// way out are ignored (a file still open on Windows). The shipped server has no such field.
+    /// Never read: it is kept only so that dropping it deletes the folder.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    tmp: Option<tempfile::TempDir>,
 }
 
 /// Card 185: an App that goes away takes its Photos service (threads, file watcher) with it.
@@ -4129,6 +4138,8 @@ async fn serve() {
         rooms: live::Rooms::default(),
         imports: import_index,
         oidc,
+        #[cfg(test)]
+        tmp: None,
     });
     if let Err(e) = std::fs::create_dir_all(app.store.meta()) {
         eprintln!("Can't use the folder {}: {e}", app.store.root.display());
@@ -4933,7 +4944,7 @@ mod tests {
     #[tokio::test]
     async fn only_the_owner_deletes_a_backup_in_plain_words() {
         let (app, ip, boss) = owned().await;
-        let to = std::env::temp_dir().join(format!("starbase-c212-route-{}", crate::store::random_hex(4)));
+        let to = crate::testapp::temp_folder("starbase-c212-route");
         let key = backup::new_key();
         backup::prepare(to.to_str().unwrap(), &key).unwrap();
         backup::update(&app.base, |s| {
@@ -5757,7 +5768,7 @@ mod tests {
     #[tokio::test]
     async fn a_second_app_in_a_folder_of_the_site() {
         // The Starbase image: StarSheets at the top of SITE, StarDocs in SITE/docs.
-        let site = std::env::temp_dir().join(format!("starsheets-site-{}", store::random_hex(6)));
+        let site = crate::testapp::temp_folder("starsheets-site");
         std::fs::create_dir_all(site.join("docs")).unwrap();
         std::fs::write(site.join("index.html"), b"sheets").unwrap();
         std::fs::write(site.join("docs/index.html"), b"docs").unwrap();
@@ -6248,7 +6259,8 @@ mod tests {
         assert_eq!((g.status, g.json["folder"].as_str()), (201, Some("boss")));
         assert!(!g.json["name"].as_str().unwrap().contains('/'));
         assert_eq!(send(&app, &ip, "POST", &format!("{}&folder=..%2Fx", up("a.txt")), &boss, &[], vec![]).await.status, 400);
-        let outside = std::env::temp_dir().join(format!("starsheets-outside-{}", store::random_hex(4)));
+        // A file outside the store (the path itself is a file, inside a folder of its own).
+        let outside = crate::testapp::temp_folder("starsheets-outside").join("secret.txt");
         std::fs::write(&outside, b"secret").unwrap();
         std::os::unix::fs::symlink(&outside, app.store.full("boss/link.txt")).unwrap();
         // Links are never followed, even inside the store: not to StarSheets' own data, not into

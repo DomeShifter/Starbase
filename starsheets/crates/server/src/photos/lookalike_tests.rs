@@ -274,7 +274,7 @@ pub(super) fn add_photo(ix: &Index, n: usize, thumb: &str) {
 /// hashes again, and the sweep forgets pictures that went.
 #[test]
 fn backfill_resumes_after_a_restart_and_sweep_forgets() {
-    let dir = std::env::temp_dir().join(format!("lookalike-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("lookalike");
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("index.db");
     let mut keys = Vec::new();
@@ -324,7 +324,7 @@ fn backfill_resumes_after_a_restart_and_sweep_forgets() {
 
 #[test]
 fn a_missing_thumbnail_is_marked_and_skipped() {
-    let dir = std::env::temp_dir().join(format!("lookalike-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("lookalike");
     std::fs::create_dir_all(&dir).unwrap();
     let ix = Index::open(&dir.join("index.db")).unwrap();
     add_photo(&ix, 0, &format!("{:064x}", 99));
@@ -343,7 +343,7 @@ fn grey_sketch_of_a_tiny_picture_does_not_panic() {
 /// A library like the 18k bench's: `groups` generated scenes, each saved `per` times with
 /// different EXIF (so different files, the same sketch give or take a bit or two).
 pub(super) fn bench_like(groups: u64, per: u64) -> (std::path::PathBuf, Index) {
-    let dir = std::env::temp_dir().join(format!("lookalike-bench-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("lookalike-bench");
     std::fs::create_dir_all(&dir).unwrap();
     let ix = Index::open(&dir.join("index.db")).unwrap();
     let mut r = Rng(7);
@@ -621,7 +621,7 @@ fn resaves_stay_saved_and_a_small_colour_shift_is_colours() {
 #[test]
 fn a_saved_label_from_the_old_threshold_is_judged_again() {
     const BEFORE_6_255: i64 = 3;
-    let dir = std::env::temp_dir().join(format!("lookalike-s1-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("lookalike-s1");
     std::fs::create_dir_all(&dir).unwrap();
     let ix = Index::open(&dir.join("index.db")).unwrap();
     let (a, b) = (format!("{:064x}", 1), format!("{:064x}", 2));

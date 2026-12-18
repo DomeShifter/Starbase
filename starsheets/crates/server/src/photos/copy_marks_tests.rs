@@ -147,7 +147,7 @@ fn edited_names() {
 #[test]
 fn backfill_queue_lists_stale_pair_pictures_once() {
     use super::lookalike::{SAME, decide, marks_save, marks_stale};
-    let dir = std::env::temp_dir().join(format!("copymarks-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("copymarks");
     std::fs::create_dir_all(&dir).unwrap();
     let ix = super::index::Index::open(&dir.join("index.db")).unwrap();
     let t = |n: u32| format!("{n:064x}");
@@ -180,7 +180,7 @@ fn backfill_queue_lists_stale_pair_pictures_once() {
 fn backfill_read_error_leaves_the_row_and_retries() {
     use super::lookalike::{MARKS_TRIES, SAME, backfill_marks_batch, decide, marks_stale};
     use std::sync::Mutex;
-    let dir = std::env::temp_dir().join(format!("copymarks-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("copymarks");
     std::fs::create_dir_all(&dir).unwrap();
     let ix = super::index::Index::open(&dir.join("index.db")).unwrap();
     let t = |n: u32| format!("{n:064x}");
@@ -239,7 +239,7 @@ fn capped_header_without_picture_data_is_read_whole() {
     assert!(header_complete(&[0xFF, 0xD8, 0xFF, 0xE1, 0, 4, 1, 2, 0xFF, 0xDA, 0, 2]));
     assert!(!header_complete(&[0xFF, 0xD8, 0xFF, 0xE1, 0x40, 0, 1, 2]), "cut inside the EXIF");
     assert!(!header_complete(b"\x89PNG...."), "not a JPEG");
-    let dir = std::env::temp_dir().join(format!("copymarks-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("copymarks");
     std::fs::create_dir_all(&dir).unwrap();
     let ix = super::index::Index::open(&dir.join("index.db")).unwrap();
     let t = |n: u32| format!("{n:064x}");

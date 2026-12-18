@@ -99,7 +99,7 @@ fn js(v: Value) -> Vec<u8> {
 /// A server with boss (owner), ann (commenter on Letter.docx and Sums.xlsx) and vic (viewer):
 /// (app, boss, ann, vic, the document's id, the spreadsheet's id).
 async fn setup() -> (Shared, String, String, String, String, String) {
-    let dir = std::env::temp_dir().join(format!("starsheets-commenting-{}", store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-commenting");
     std::fs::create_dir_all(&dir).unwrap();
     let st = store::Store { root: dir.clone(), keep: 3, spaces: true };
     std::fs::create_dir_all(st.meta()).unwrap();

@@ -9390,6 +9390,7 @@ dependencies = [
  "starbase-templates",
  "starsheets-sync",
  "subtle",
+ "tempfile",
  "thumbhash",
  "tiny-skia",
  "tokenizers",

@@ -71,7 +71,7 @@ async fn twelve_at_once_build_once() {
 async fn the_list_stays_right_through_upload_move_and_delete() {
     use axum::http::header;
     use tower::ServiceExt;
-    let dir = std::env::temp_dir().join(unique("starsheets-listcache"));
+    let dir = crate::testapp::temp_folder("starsheets-listcache");
     std::fs::create_dir_all(&dir).unwrap();
     let s = Store { root: dir.clone(), keep: 2, spaces: true };
     std::fs::create_dir_all(s.meta()).unwrap();
@@ -151,7 +151,7 @@ where
 
 /// A server folder with Ann's files, signed in as Ann (the same set-up as above, for the tests below).
 fn rig(tag: &str, files: &[&str]) -> (std::path::PathBuf, crate::Shared, String) {
-    let dir = std::env::temp_dir().join(unique(tag));
+    let dir = crate::testapp::temp_folder(tag);
     std::fs::create_dir_all(&dir).unwrap();
     let s = Store { root: dir.clone(), keep: 2, spaces: true };
     std::fs::create_dir_all(s.meta()).unwrap();

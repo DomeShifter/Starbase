@@ -88,7 +88,7 @@ mod tests {
     use std::fs;
 
     fn store() -> Store {
-        let dir = std::env::temp_dir().join(format!("starsheets-findpath-{}", store::random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-findpath");
         fs::create_dir_all(&dir).unwrap();
         let s = Store { root: dir, keep: 2, spaces: true };
         fs::create_dir_all(s.meta()).unwrap();

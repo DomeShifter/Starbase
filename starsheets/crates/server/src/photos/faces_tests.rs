@@ -191,7 +191,7 @@ fn found(e: Vec<f32>) -> Found {
 }
 
 fn index() -> std::sync::Mutex<Index> {
-    let dir = std::env::temp_dir().join(format!("starbase-faces-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("starbase-faces");
     std::fs::create_dir_all(&dir).unwrap();
     std::sync::Mutex::new(Index::open(&dir.join("index.sqlite")).unwrap())
 }

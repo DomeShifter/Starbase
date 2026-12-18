@@ -1693,7 +1693,7 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!("starbase-mounts-{}", store::random_hex(6)));
+            let root = crate::testapp::temp_folder("starbase-mounts");
             fs::create_dir_all(&root).unwrap();
             let store = Store { root, keep: 2, spaces: true };
             let ann = auth::add_hashed(&store, "ann", "Ann", String::new()).unwrap();

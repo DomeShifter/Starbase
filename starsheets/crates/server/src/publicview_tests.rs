@@ -18,7 +18,7 @@ const SLIDES_DOWNLOAD: bool = true;
 
 /// A web-app folder with the three apps' pages (as the Starbase image has them).
 fn site() -> std::path::PathBuf {
-    let site = std::env::temp_dir().join(format!("starsheets-pvsite-{}", random_hex(6)));
+    let site = crate::testapp::temp_folder("starsheets-pvsite");
     for dir in ["", "docs", "slides"] {
         std::fs::create_dir_all(site.join(dir)).unwrap();
         std::fs::write(site.join(dir).join("index.html"), format!("app {dir}")).unwrap();

@@ -15,7 +15,7 @@ impl Drop for Tmp {
     }
 }
 fn tempdir() -> Tmp {
-    let p = std::env::temp_dir().join(format!("cs-test-{}", crate::store::random_hex(8)));
+    let p = crate::testapp::temp_folder("cs-test");
     fs::create_dir_all(&p).unwrap();
     Tmp(fs::canonicalize(p).unwrap())
 }

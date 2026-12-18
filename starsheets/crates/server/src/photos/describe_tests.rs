@@ -6,7 +6,7 @@ use super::index::Index;
 use super::tags::{self, FINGERPRINT_LEN};
 
 fn index() -> Index {
-    let dir = std::env::temp_dir().join(format!("starbase-describe-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("starbase-describe");
     std::fs::create_dir_all(&dir).unwrap();
     Index::open(&dir.join("index.sqlite")).unwrap()
 }

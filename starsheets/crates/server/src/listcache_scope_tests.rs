@@ -15,7 +15,7 @@ use axum::body::Body;
 use serde_json::{Value, json};
 
 use crate::listcache;
-use crate::store::{self, Store};
+use crate::store::Store;
 
 struct W {
     app: crate::Shared,
@@ -30,7 +30,7 @@ fn enc(s: &str) -> String {
 impl W {
     /// A server folder owned by boss, with ada, bob and carol (none of them the owner) and `files`.
     fn new(tag: &str, files: &[&str]) -> W {
-        let root = std::env::temp_dir().join(format!("{tag}-{}", store::random_hex(6)));
+        let root = crate::testapp::temp_folder(tag);
         std::fs::create_dir_all(&root).unwrap();
         let s = Store { root: root.clone(), keep: 2, spaces: true };
         std::fs::create_dir_all(s.meta()).unwrap();

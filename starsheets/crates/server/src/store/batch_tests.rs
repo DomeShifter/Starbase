@@ -5,7 +5,7 @@ use super::*;
 /// A library of `n` small pictures in ann's space; returns the store and every picture's id in
 /// path order.
 fn library(n: usize) -> (PathBuf, Store, Vec<String>) {
-    let dir = std::env::temp_dir().join(format!("starsheets-batch-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-batch");
     let root = dir.join("a");
     for i in 0..n {
         let folder = root.join(format!("ann/Pics/{:03}", i / 1000));

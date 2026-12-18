@@ -47,9 +47,8 @@ pub(super) fn lagging(root: &Path) -> bool {
 }
 
 pub(super) fn tmp(what: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("starbase-photos-{what}-{}", crate::store::random_hex(6)));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    // Card 380: deleted when the test ends.
+    crate::testapp::temp_folder(&format!("starbase-photos-{what}"))
 }
 
 /// A picture `w` × `h`: the left half red, the right half blue.

@@ -618,7 +618,7 @@ mod tests {
     use crate::auth;
 
     fn store() -> Store {
-        let dir = std::env::temp_dir().join(format!("starsheets-spaces-{}", crate::store::random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-spaces");
         fs::create_dir_all(&dir).unwrap();
         Store { root: dir, keep: 2, spaces: true }
     }

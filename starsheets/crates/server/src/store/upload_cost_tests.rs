@@ -5,7 +5,7 @@ use super::*;
 
 /// A store whose id list and changed.json already hold `n` entries (as a big library has).
 fn big(n: usize) -> (PathBuf, Store) {
-    let dir = std::env::temp_dir().join(format!("starsheets-upcost-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-upcost");
     let root = dir.join("a");
     fs::create_dir_all(root.join("ann/Up")).unwrap();
     let store = Store { root, keep: 3, spaces: true };
@@ -121,7 +121,7 @@ fn a_crash_mid_burst_loses_no_id_and_lists_none_twice() {
 /// the old journal is removed. The next load must not replay X->A over X->B.
 #[test]
 fn a_crash_after_a_whole_write_does_not_replay_old_lines_over_newer_values() {
-    let dir = std::env::temp_dir().join(format!("starsheets-upgen-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-upgen");
     let store = Store { root: dir.join("a"), keep: 3, spaces: true };
     let path = store.meta().join("changed.json");
     store.append_json(&path, "X", &json!("A")).unwrap();
@@ -146,7 +146,7 @@ fn a_crash_after_a_whole_write_does_not_replay_old_lines_over_newer_values() {
 /// A crash between starting the next generation and renaming the whole file loses no line.
 #[test]
 fn a_crash_before_the_rename_loses_no_line() {
-    let dir = std::env::temp_dir().join(format!("starsheets-upgen-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-upgen");
     let store = Store { root: dir.join("a"), keep: 3, spaces: true };
     let path = store.meta().join("changed.json");
     store.append_json(&path, "X", &json!("A")).unwrap();
@@ -161,7 +161,7 @@ fn a_crash_before_the_rename_loses_no_line() {
 /// A file written by main (no generation, no journal) loads unchanged and starts generation 0.
 #[test]
 fn a_file_from_main_loads_unchanged_and_upgrades() {
-    let dir = std::env::temp_dir().join(format!("starsheets-upgen-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-upgen");
     let store = Store { root: dir.join("a"), keep: 3, spaces: true };
     let path = store.meta().join("index.json");
     fs::create_dir_all(store.meta()).unwrap();
@@ -185,7 +185,7 @@ fn a_file_from_main_loads_unchanged_and_upgrades() {
 }
 
 fn fresh(tag: &str) -> (PathBuf, Store, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("starsheets-up{tag}-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder(&format!("starsheets-up{tag}"));
     let store = Store { root: dir.join("a"), keep: 3, spaces: true };
     let path = store.meta().join("changed.json");
     (dir, store, path)

@@ -47,7 +47,7 @@ pub(super) fn id_of(ix: &Index, p: &str) -> Option<String> {
 }
 
 pub(super) fn new_store(tag: &str) -> (PathBuf, Arc<Store>) {
-    let dir = std::env::temp_dir().join(format!("starsheets-344{tag}-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder(&format!("starsheets-344{tag}"));
     fs::create_dir_all(&dir).unwrap();
     (dir.clone(), Arc::new(Store { root: dir, keep: 3, spaces: false }))
 }
@@ -300,7 +300,7 @@ fn an_account_removal_during_the_merge_keeps_every_id() {
 }
 
 fn retire_race() {
-    let dir = std::env::temp_dir().join(format!("starsheets-344f-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-344f");
     fs::create_dir_all(&dir).unwrap();
     let store = Arc::new(Store { root: dir.clone(), keep: 3, spaces: true });
     crate::auth::add(&store, "boss", "Boss", "bosspassword").unwrap();

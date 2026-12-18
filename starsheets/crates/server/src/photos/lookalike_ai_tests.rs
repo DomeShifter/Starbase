@@ -241,7 +241,7 @@ fn pair(i: usize, j: usize, tier: i64, verdict: i64) -> (String, String, i64, i6
 /// and keeps verdicts; deleting fingerprints takes unchecked AI suspects with them.
 #[test]
 fn ai_neighbours_become_suspects() {
-    let dir = std::env::temp_dir().join(format!("lookalike-ai-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("lookalike-ai");
     std::fs::create_dir_all(&dir).unwrap();
     let ix = Index::open(&dir.join("index.db")).unwrap();
     let mut r = Rng(42);

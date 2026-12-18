@@ -1766,7 +1766,7 @@ pub(crate) mod tests {
     }
 
     fn app_named(auth: bool, file_name: &str) -> (Shared, String, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("starsheets-live-{}", crate::store::random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-live");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(file_name), "a,b\n1,2\n").unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
@@ -2405,7 +2405,7 @@ pub(crate) mod tests {
     /// saved on (someone who added Sheet2 early saw an empty Sheet2 on every reopen).
     #[test]
     fn the_file_is_saved_open_where_the_last_change_was() {
-        let dir = std::env::temp_dir().join(format!("starsheets-live-{}", crate::store::random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-live");
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Session::new();
         s.execute("file.new", json!({})).unwrap();
@@ -2440,7 +2440,7 @@ pub(crate) mod tests {
     #[test]
     fn imports_are_back_when_the_file_is_opened_again() {
         use gridcraft_engine::core::{CellRef, Value};
-        let dir = std::env::temp_dir().join(format!("starsheets-live-{}", crate::store::random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-live");
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Session::new();
         s.execute("file.new", json!({})).unwrap();
