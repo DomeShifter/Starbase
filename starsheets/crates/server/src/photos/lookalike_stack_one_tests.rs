@@ -49,7 +49,10 @@ async fn stack_of_two(what: &str, x: &str, y: &str) -> (Shared, HashMap<String, 
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(x, b, "saved"), (y, b, "saved")]);
     meta(&app, b, Some(OLD), None, None);
-    { let ids = ids_of(&app); (app, ids) }
+    {
+        let ids = ids_of(&app);
+        (app, ids)
+    }
 }
 
 /// P13, the five steps, one row each: the file that stays is `stack_keeper`'s, every step decided
