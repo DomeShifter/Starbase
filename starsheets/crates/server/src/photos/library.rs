@@ -148,12 +148,6 @@ pub fn perm_key(store: &crate::store::Store) -> u64 {
     sharing::access_gen(&store.root)
 }
 
-/// Who may see what: card 187's kept view (no Locked pictures in the library list).
-fn access(a: &App, me: Option<&auth::User>) -> std::sync::Arc<sharing::Access> {
-    super::give_mount_ids(&a.store);
-    sharing::Access::cached(&a.store, a.auth, me, false)
-}
-
 /// One listed picture, kept small: its reply row (stars and AI tags in) as JSON text plus the
 /// few fields the list sorts, stacks and compares on. A parsed row costs ~15x more (19,110
 /// pictures: ~110 MB parsed, ~10 MB as text), which pushed a test server past its limit (OOM).
