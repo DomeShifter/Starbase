@@ -49,6 +49,43 @@ async fn one_account_never_sees_anothers_pictures_through_the_memory_nor_through
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A share change still shows on the very next request (the remembered answer is dropped): Bob
+/// shares his OWN picture with Ada (the server's owner) by name, so it leaves her People at once
+/// (card 265: there she gets only the share's role; card 345 S2b: shared by name = only in
+/// Shared with me); unshared, it is back at once. Bob keeps his own throughout.
+#[tokio::test]
+async fn a_share_change_shows_in_people_on_the_next_request() {
+    let (app, root, model) = one_picture("vis-share-own", &[[1.0, 0.0, 0.0, 0.0]], false).await;
+    let y = "bob/Pics/y.jpg";
+    std::fs::create_dir_all(app.store.full(y).parent().unwrap()).unwrap();
+    std::fs::write(app.store.full(y), jpeg(&halves(70, 44))).unwrap();
+    let _ = app.store.synced_index().unwrap();
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=bob/Pics", Some("bob"), &[], "").await.status, 200);
+    let ph = service(&app.store).unwrap();
+    let t = Instant::now();
+    let thumb = loop {
+        if let Some((th, _)) = ph.with_db(faces::thumb_paths).unwrap_or_default().into_iter().find(|(_, p)| p == y) {
+            break th;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "bob's picture never read");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let f = faces::Found { x: 0.1, y: 0.1, w: 0.2, h: 0.2, score: 0.95, px: 80.0, emb: vec![0.0, 1.0, 0.0, 0.0] };
+    ph.with_db(|ix| faces::keep(ix, &thumb, &model, &[f])).unwrap();
+    let id = app.store.index().iter().find(|(_, p)| *p == y).map(|(id, _)| id.clone()).expect("y.jpg has an id");
+    // Remembered first: Ada (owner) sees both pictures, Bob his own.
+    for _ in 0..2 {
+        assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (2, 1));
+    }
+    let g = post(&app, &format!("/api/files/{id}/sharing"), "bob", json!({"people": {"ada": "view"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (1, 1), "shared with Ada by name: out of her People at once");
+    let g = post(&app, &format!("/api/files/{id}/sharing"), "bob", json!({"people": {"ada": "remove"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (2, 1), "unshared: back in her People at once");
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[tokio::test]
 async fn a_picture_moved_out_of_the_library_or_binned_leaves_people_on_the_next_request() {
     let (app, root, _) = one_picture("vis-move", &[[1.0, 0.0, 0.0, 0.0]], false).await;
