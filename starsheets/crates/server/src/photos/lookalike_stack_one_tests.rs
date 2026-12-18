@@ -148,7 +148,10 @@ async fn q1_a_moment_photos_stack_also_keeps_one_file() {
     let (a, b, m1, m2) = ("ada/T/a.jpg", "ada/T/b.jpg", "ada/M1/m.jpg", "ada/M2/m.jpg");
     let (app, th) = app_with("lk-one-moment", &["ada"], &[(a, (80, 60)), (b, (72, 54)), (m1, (64, 48)), (m2, (64, 48))]).await;
     super::hold_index_lag(&app.store.root);
-    pairs(&app, &th, &[(a, b, "saved"), (a, m1, "moment"), (a, m2, "moment")]);
+    // Every pair of the three pictures is set, b and m included: a pair left out is checked by
+    // the background reader, whose verdict ("saved", these are scaled copies) would make m an
+    // ordinary copy on some runs (s368v-chain7: 5 of 10).
+    pairs(&app, &th, &[(a, b, "saved"), (a, m1, "moment"), (a, m2, "moment"), (b, m1, "moment")]);
     let ids = ids_of(&app);
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!(v3(&p, "m.jpg", "moment"), json!(true), "setup: m.jpg is a moment photo: {g}");
