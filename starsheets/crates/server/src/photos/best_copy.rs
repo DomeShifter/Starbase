@@ -744,6 +744,9 @@ pub struct V3Out {
     pub why: rule::Why,
     /// S5b: a default-binned column whose details move: the kept column they arrive on.
     pub moves_to: Option<usize>,
+    /// Card 368 S3b-B (E14): a lesser copy kept by default because these details of its own can
+    /// reach no kept copy of mine (the kept copy can't be written). Nothing set: not such a copy.
+    pub holds: rule::Details,
 }
 
 /// S5b: a group's v3 answer: each column's default, what arrives on each kept column under the
@@ -761,7 +764,20 @@ pub struct V3All {
 /// reason names only the fields that really arrive from it (a higher-ranked binned copy with the
 /// same field gives it instead).
 pub fn v3_answer(cols: &[V3In], edges: &[(usize, usize, lv::Pair)]) -> V3All {
+    v3_answer_held(cols, edges, &|_| Vec::new())
+}
+
+/// [`v3_answer`] with the read-only answer (card 368 S3b-B, E14): `held` reads the defaults and
+/// says, per column, which details of its own could reach no kept copy of mine. A column binned
+/// by default that holds one is kept by default instead (it only ever keeps more); the arrivals
+/// and every other column's reason are worked out after that, so they match the defaults sent.
+pub fn v3_answer_held(cols: &[V3In], edges: &[(usize, usize, lv::Pair)], held: &dyn Fn(&[V3Out]) -> Vec<rule::Details>) -> V3All {
     let mut out = v3_columns(cols, edges);
+    for (k, d) in held(&out).into_iter().enumerate().filter(|(_, d)| d.any()) {
+        if let Some(o) = out.get_mut(k).filter(|o| o.bucket == rule::Bucket::Bin) {
+            (o.bucket, o.why, o.holds) = (rule::Bucket::Keep, rule::Why::Lesser, d);
+        }
+    }
     let acols: Vec<arrive::Col> = cols
         .iter()
         .zip(&out)
@@ -792,7 +808,17 @@ pub fn v3_columns(cols: &[V3In], edges: &[(usize, usize, lv::Pair)]) -> Vec<V3Ou
         .map(|c| lv::Col { key: &c.key, rank: (c.pos + if c.hard.is_some() { n } else { 0 }) as u32, moment: c.moment, alone: c.alone })
         .collect();
     let es: Vec<lv::Edge> = edges.iter().map(|&(a, b, pair)| lv::Edge { a: &cols[a].key, b: &cols[b].key, pair, done: true }).collect();
-    let mut out = vec![V3Out { version: 0, best: 0, bucket: rule::Bucket::Hard, why: rule::Why::Hard(rule::Hard::NotCompared), moves_to: None }; n];
+    let mut out = vec![
+        V3Out {
+            version: 0,
+            best: 0,
+            bucket: rule::Bucket::Hard,
+            why: rule::Why::Hard(rule::Hard::NotCompared),
+            moves_to: None,
+            holds: rule::Details::default()
+        };
+        n
+    ];
     for (vi, v) in lv::versions(&vc, &es).iter().enumerate() {
         for &m in &v.members {
             let f = rule::Facts {
@@ -807,7 +833,7 @@ pub fn v3_columns(cols: &[V3In], edges: &[(usize, usize, lv::Pair)]) -> Vec<V3Ou
                 best: cols[v.best].has,
             };
             let (bucket, why) = rule::default_bucket(f);
-            out[m] = V3Out { version: vi, best: v.best, bucket, why, moves_to: None };
+            out[m] = V3Out { version: vi, best: v.best, bucket, why, moves_to: None, holds: rule::Details::default() };
         }
     }
     out
@@ -829,14 +855,23 @@ pub fn hard_id(h: rule::Hard) -> &'static str {
 /// the fields that move from it to the kept copy ("moves:date+place"; the answer's `moves_to`
 /// names that copy).
 pub fn why_id(w: rule::Why) -> String {
+    let fields = |d: rule::Details| {
+        [(d.date, "date"), (d.place, "place"), (d.camera, "camera")].iter().filter(|x| x.0).map(|x| x.1).collect::<Vec<_>>().join("+")
+    };
     match w {
         rule::Why::Hard(_) => "hard".into(),
         rule::Why::Moment => "moment".into(),
         rule::Why::Best => "best".into(),
         rule::Why::Lesser => "lesser".into(),
-        rule::Why::Moves(d) => {
-            let f: Vec<&str> = [(d.date, "date"), (d.place, "place"), (d.camera, "camera")].iter().filter(|x| x.0).map(|x| x.1).collect();
-            format!("moves:{}", f.join("+"))
-        }
+        rule::Why::Moves(d) => format!("moves:{}", fields(d)),
     }
+}
+
+/// A column's default reason as the answer sends it: [`why_id`], or (card 368 S3b-B, E14)
+/// "holds:" and the details that keep a lesser copy by default ("holds:date").
+pub fn reason_id(o: &V3Out) -> String {
+    if !o.holds.any() {
+        return why_id(o.why);
+    }
+    why_id(rule::Why::Moves(o.holds)).replacen("moves:", "holds:", 1)
 }
