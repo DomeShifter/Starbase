@@ -489,6 +489,9 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     };
     let enabled = lib.has_root || any;
     let (wasted, total) = (listing.wasted, listing.total);
+    // Card 368 S4a-5: whether each copy's date is only its saved date, read off the async threads.
+    let rows = listing.groups.iter().chain(&listing.hidden).flat_map(|g| g.rows.iter().cloned()).collect();
+    let own = super::real_taken::saved_only_all(app, rows).await;
     // Card 319 S9 (rule 15): each group's v3 answer and stamp, remembered per list page.
     let snaps = std::cell::RefCell::new(HashMap::new());
     let snap_owner = super::dups_keep::exact_owner(&super::lookalike_keep::owner(&app.store.root, &me_name), offset, h_off);
@@ -503,7 +506,7 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 super::dups_keep::ExactCol { row: r, can_bin: may_edit && !theirs, id, theirs, may_edit, marked }
             })
             .collect();
-        let (v3, snap) = super::dups_keep::exact_v3(&app.store, tag(&h), &cols);
+        let (v3, snap) = super::dups_keep::exact_v3(&app.store, tag(&h), &cols, &own);
         let stamp = super::lookalike_keep::stamp(&snap_owner, &snap);
         snaps.borrow_mut().insert(stamp.clone(), snap);
         let photos: Vec<Value> = v
