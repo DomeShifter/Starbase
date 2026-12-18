@@ -12,7 +12,7 @@
 //! - a moment photo (a different picture) never gives and never receives (rule 8).
 
 use crate::lookalike_rule::Details;
-use crate::taken::{decimals, earlier, moment};
+use crate::taken::{decimals, earlier, moment, same_moment};
 
 /// One of the details a lesser copy can carry over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -257,14 +257,35 @@ pub struct Move {
 /// The dates a camera writes when its clock was never set (E29).
 const UNSET_CLOCKS: [&str; 3] = ["1970-01-01T00:00:00", "1980-01-01T00:00:00", "2000-01-01T00:00:00"];
 
+/// The furthest a place's clock runs ahead of UTC (14 hours), in seconds.
+const ZONE_MAX: i64 = 14 * 3600;
+
 /// E29: a date that may be copied: it reads, it is not a camera's never-set clock (or year 0)
-/// and it is not in the future. `now` is the present time in the same form, in UTC; a date
-/// without a zone is read as UTC here. When `now` does not read, no date is usable.
+/// and it is not in the future. `now` is the present time in the same form, in UTC. A date
+/// with a zone is in the future when its moment is after now; a date without a zone may have
+/// been written anywhere, so it is in the future only later than now + 14 hours (lead, 17 Dec).
+/// When `now` does not read, no date is usable.
 pub fn usable_date(s: &str, now: &str) -> bool {
     let (Some((local, zone)), Some((at, _))) = (moment(s), moment(now)) else { return false };
     let unset = s.starts_with("0000") || UNSET_CLOCKS.iter().any(|u| s.starts_with(u));
-    let when = local - zone.unwrap_or(0);
-    !unset && when <= at
+    let future = match zone {
+        Some(z) => local - z > at,
+        None => local > at + ZONE_MAX,
+    };
+    !unset && !future
+}
+
+/// The date a kept file has of its own (lead, 17 Dec): one the person typed, whatever it looks
+/// like, or one that is usable ([`usable_date`]). A never-set clock, a date in the future and
+/// text that does not read are no date: the file counts as lacking one, so it is filled and
+/// keeps nobody else's date safe.
+fn own_date<'a>(f: &'a File, typed: bool, now: &str) -> Option<&'a str> {
+    f.vals.taken.as_deref().filter(|d| typed || usable_date(d, now))
+}
+
+/// The date was written with a zone.
+fn zoned(d: &str) -> bool {
+    moment(d).is_some_and(|m| m.1.is_some())
 }
 
 /// The file can take details: the one definition, [`receiver`].
@@ -321,10 +342,15 @@ pub fn stack_keeper(files: &[File]) -> Option<usize> {
 /// - **Who gives a missing detail (P5):** any file of the group, kept or binned, mine or not,
 ///   and the other files of the receiver's own stack. Never a column still being read; a moment
 ///   photo neither gives to nor gets from another column.
-/// - **Which value (P5a):** the earliest usable date ([`usable_date`]); the most exact place (a
-///   place needs both halves to be given); the camera of the copy the date came from, else the
-///   best-ranked copy's. A tie: my own file first, then the best-ranked column, then the path.
-/// - **Has:** any part recorded ([`Vals::has`]): never filled.
+/// - **Which value (P5a):** the earliest usable date ([`usable_date`]; at the same moment a date
+///   with a zone beats one without); the most exact place (a place needs both halves to be
+///   given); a camera with make and model before a make or model alone, and within each the
+///   camera of the copy the date came from, else the best-ranked copy's. A tie: my own file
+///   first, then the best-ranked column, then the path.
+/// - **Has:** any part recorded ([`Vals::has`]): never filled. The date is the exception (lead,
+///   17 Dec): a kept file's own date that is a never-set clock, in the future or unreadable is
+///   no date (`own_date`): it is filled (in `added`, never `replaced`), so whoever writes must
+///   write over it. A date the person typed always counts and is never touched.
 /// - **Replace (P14):** only the date, only from a file that really goes to the Bin, only when
 ///   it is usable, earlier, not on the same written day, and the kept date was not typed.
 pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
@@ -343,10 +369,16 @@ pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
     all.sort_by(|&a, &b| (!at(a).can.own, a.0, &at(a).path).cmp(&(!at(b).can.own, b.0, &at(b).path)));
     let going = |(c, i): (usize, usize)| if bin.get(c) == Some(&true) { !cols[c].unread && goes(at((c, i))) } else { stack_bin[c].contains(&i) };
     let dated = |s: (usize, usize)| at(s).vals.taken.as_deref().filter(|d| usable_date(d, now));
-    let sooner = |a: (usize, usize), b: (usize, usize)| matches!((dated(a), dated(b)), (Some(x), Some(y)) if earlier(x, y));
+    // Earlier wins; at the same moment a date with a zone beats one without (the merge's rule).
+    let sooner = |a: (usize, usize), b: (usize, usize)| {
+        let zone_wins = |x: &str, y: &str| same_moment(x, y) && zoned(x) && !zoned(y);
+        matches!((dated(a), dated(b)), (Some(x), Some(y)) if earlier(x, y) || zone_wins(x, y))
+    };
     let finer = |a: (usize, usize), b: (usize, usize)| place_score(&at(a).vals) > place_score(&at(b).vals);
     let placed = |s: (usize, usize)| at(s).vals.lat.is_some() && at(s).vals.lon.is_some();
     let cam = |s: (usize, usize)| at(s).vals.has(Field::Camera);
+    // A whole camera: make and model.
+    let whole = |s: (usize, usize)| at(s).vals.make.is_some() && at(s).vals.model.is_some();
     let give = |field: Field, s: Option<(usize, usize)>| s.map(|(from, file)| Give { field, from, file });
     let mut added = vec![Vec::new(); cols.len()];
     let mut replaced = vec![None; cols.len()];
@@ -359,10 +391,11 @@ pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
         let typed = col.typed;
         let srcs: Vec<(usize, usize)> =
             all.iter().copied().filter(|&(c, i)| (c, i) != (t, k) && (c == t || !(col.moment || cols[c].moment))).collect();
-        let lacks = |f: Field| !me.vals.has(f);
+        let mine = own_date(me, typed, now);
+        let lacks = |f: Field| if f == Field::Date { mine.is_none() } else { !me.vals.has(f) };
         let date_from = if lacks(Field::Date) { pick(srcs.iter().copied().filter(|&s| dated(s).is_some()), sooner) } else { None };
         let place_from = if lacks(Field::Place) { pick(srcs.iter().copied().filter(|&s| placed(s)), finer) } else { None };
-        let swap = me.vals.taken.as_deref().filter(|_| !typed).and_then(|mine| {
+        let swap = mine.filter(|_| !typed).and_then(|mine| {
             let may = |s: (usize, usize)| {
                 let leaves = going(s);
                 leaves && dated(s).is_some_and(|g| earlier(g, mine) && !same_day(g, mine))
@@ -370,8 +403,13 @@ pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
             pick(srcs.iter().copied().filter(|&s| may(s)), sooner)
         });
         let camera_from = if lacks(Field::Camera) {
-            let best_ranked = || srcs.iter().copied().filter(|&s| cam(s)).min_by(|&a, &b| (a.0, &at(a).path).cmp(&(b.0, &at(b).path)));
-            date_from.or(swap).filter(|&s| cam(s)).or_else(best_ranked)
+            let best_ranked = |ok: &dyn Fn((usize, usize)) -> bool| {
+                srcs.iter().copied().filter(|&s| ok(s)).min_by(|&a, &b| (a.0, &at(a).path).cmp(&(b.0, &at(b).path)))
+            };
+            // A whole camera before a part of one; within each, the date's copy first.
+            let dates = date_from.or(swap);
+            let whole_from = dates.filter(|&s| whole(s)).or_else(|| best_ranked(&whole));
+            whole_from.or_else(|| dates.filter(|&s| cam(s))).or_else(|| best_ranked(&cam))
         } else {
             None
         };
@@ -388,7 +426,10 @@ pub fn lost_with_bin(cols: &[ColAll], bin: &[bool], now: &str) -> Vec<Details> {
     let plan = arriving_all(cols, bin, now);
     let safe = |f: Field| {
         cols.iter().enumerate().any(|(t, col)| {
-            let has = plan.keeper[t].is_some_and(|k| col.files[k].vals.has(f));
+            let has = plan.keeper[t].is_some_and(|k| {
+                let one = &col.files[k];
+                if f == Field::Date { own_date(one, col.typed, now).is_some() } else { one.vals.has(f) }
+            });
             !col.moment && (has || plan.added[t].iter().any(|g| g.field == f))
         })
     };
