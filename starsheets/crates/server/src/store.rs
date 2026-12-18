@@ -4815,7 +4815,9 @@ impl Store {
     fn forget(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<()> {
         let (aside, versions) = self.forget_aside(bin, space, name, bins)?;
         std::thread::spawn(move || {
-            versions.iter().for_each(|v| remove_any(v));
+            versions.into_iter().for_each(|v| {
+                purge::remove_aside(v);
+            });
             purge::remove_aside(aside);
         });
         Ok(())
@@ -4823,8 +4825,11 @@ impl Store {
 
     /// The part of [`Self::forget`] under the store lock: the item is renamed to a hidden
     /// `.purging-…` tombstone (instant; it is no longer in the Bin, so it can't be put back), its
-    /// record goes. Returns the tombstone and its files' version folders, which the caller
-    /// deletes WITHOUT the store lock (card 344 S3; nothing names those ids any more). A
+    /// record goes. Its files' version folders are renamed to hidden `.purging-…` tombstones in
+    /// the versions folder here, under the lock (card 344 S3 data review r1: the record naming
+    /// them is gone, so a crash before the off-lock delete must leave something the hourly job
+    /// finds; the item's own tombstone may be on another disk, a share). Returns the item's
+    /// tombstone and the version tombstones, which the caller deletes WITHOUT the store lock. A
     /// tombstone that can't be deleted stays and is retried by the hourly job.
     fn forget_aside(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<(PathBuf, Vec<PathBuf>)> {
         let aside = bin.join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6)));
@@ -4836,7 +4841,21 @@ impl Store {
             && let Some(ids) = info.get("files").and_then(Value::as_object)
         {
             for id in ids.values().filter_map(Value::as_str) {
-                versions.push(self.versions().join(id));
+                let (v, t) = (self.versions().join(id), self.versions().join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6))));
+                let moved = fs::rename(&v, &t);
+                match moved {
+                    Ok(()) => {
+                        purge::mark(&t);
+                        versions.push(t);
+                    }
+                    // No versions kept for this file: nothing to delete.
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    // Not movable: deleted off the lock as it is (a crash first leaves it).
+                    Err(e) => {
+                        eprintln!("bin: could not set aside {} ({e}); deleting it as it is", v.display());
+                        versions.push(v);
+                    }
+                }
                 crate::thumbs::forget(self, id);
                 crate::commenting::forget_file(self, id);
             }

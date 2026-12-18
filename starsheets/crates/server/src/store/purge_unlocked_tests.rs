@@ -364,3 +364,34 @@ fn two_runs() {
     assert!(records(&store).is_empty() && !purge_temp(&store).exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// (9) Data review r1: a crash after the item became a tombstone and bin.json was written, before
+/// the off-lock delete. Its record (the only thing naming its version folders) is gone, so the
+/// versions were set aside as hidden tombstones under the lock: the next run frees them too.
+#[test]
+fn a_crash_before_the_delete_frees_the_old_versions_next_run() {
+    let t = now() as i64;
+    let (dir, store) = binned("-i", &[("old.txt", 40), ("young.txt", 3)], t);
+    let id = "c3c3c3c3c3c3";
+    let mut bins = records(&store);
+    bins["ann/old.txt"]["files"] = json!({ "old.txt": id });
+    store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+    fs::create_dir_all(store.versions().join(id)).unwrap();
+    fs::write(store.versions().join(id).join("1.xlsx"), b"v1").unwrap();
+    let hidden = |store: &Store| {
+        fs::read_dir(store.versions()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".purging-")).count()
+    };
+    let lock = leaked_lock();
+    set_point(|at| at == "written");
+    store.purge_bins_with(t, lock);
+    clear();
+    assert!(!records(&store).contains_key("ann/old.txt"), "its record is gone");
+    assert!(!store.versions().join(id).exists(), "the versions are no longer under the file's id");
+    assert_eq!(hidden(&store), 1, "they wait, set aside, for the delete");
+    super::purge::unmark_under(&dir);
+    store.purge_bins_with(t + 600, lock);
+    assert_eq!(hidden(&store), 0, "the next run frees the old versions");
+    assert_eq!(tombstones(&dir), 0, "and the item");
+    assert!(in_bin(&dir, "young.txt") && records(&store).contains_key("ann/young.txt"));
+    let _ = fs::remove_dir_all(&dir);
+}

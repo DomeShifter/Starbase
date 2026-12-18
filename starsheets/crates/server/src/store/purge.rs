@@ -272,7 +272,9 @@ impl Store {
                 //    lock, at idle disk priority.
                 let done = std::thread::spawn(move || {
                     idle_io();
-                    versions.iter().for_each(|v| remove_any(v));
+                    versions.into_iter().for_each(|v| {
+                        remove_aside(v);
+                    });
                     asides.into_iter().map(|(what, p)| (what, p.clone(), remove_aside(p))).collect::<Vec<_>>()
                 })
                 .join()
@@ -288,6 +290,26 @@ impl Store {
                 if !more {
                     break;
                 }
+            }
+        }
+        // Version tombstones a crash, restart or failed delete left behind (their records are
+        // gone, so only their hidden names find them): deleted again, off the lock, idle.
+        let left: Vec<PathBuf> = fs::read_dir(self.versions())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".purging-")) && !removing(p))
+            .collect();
+        let done = std::thread::spawn(move || {
+            idle_io();
+            left.into_iter().map(|p| (p.clone(), remove_aside(p))).collect::<Vec<_>>()
+        })
+        .join()
+        .unwrap_or_default();
+        for (p, gone) in done {
+            if !gone {
+                run.failed.push(("old versions".into(), format!("{} is still there; retried next run", p.display())));
             }
         }
         run
