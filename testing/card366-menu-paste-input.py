@@ -11,7 +11,7 @@ localhost forward, which is a secure context, so navigator.clipboard.read() exis
 3. Refused read: the same menu paste in a third document with clipboard.read() rejecting (NotAllowedError) must show the
    "Press Ctrl+V now" card (hook field pastePromptShown), and that card's Ctrl+V then pastes the same document.
 Exit 1 on any FAIL."""
-import json, sys
+import json, sys, time
 
 from starbase_browser import session
 
@@ -61,7 +61,10 @@ def put_on_clipboard(ctx, base):
 
 
 def fresh_doc(s, p):
-    p.goto(s.base + "/docs/?new=1&test", wait_until="commit")
+    now = int(time.time() * 1000)
+    r = p.request.post(s.base + f"/api/new?kind=docs&name=c366m-{now}&folder=&token=c366m{now}")
+    assert r.status == 201, f"api/new answered {r.status}: {r.text()[:200]}"
+    p.goto(s.base + "/docs/?file=" + r.json()["id"] + "&test", wait_until="commit")
     state(p)
     p.mouse.click(650, 450)
     p.wait_for_timeout(400)
