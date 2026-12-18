@@ -1,17 +1,16 @@
-//! Card 368 S4a, the freshness half (spec M9, D2, S2, S7, E7): a filling Keep (`"fill": 2`)
-//! writes only what the page showed. The server works the plan out again from the disk under
-//! the person's Keep lock and refuses the WHOLE Keep with "This group changed" (nothing written,
-//! nothing binned) when a copy's details are not what the page showed, when its own arrivals
-//! differ from the list the app sent, or when a giver is gone, moved or no longer shared. Every
-//! refusal test first runs the same scene unbroken (the positive control: the same reads see
-//! the date arrive). Through the real HTTP route.
+//! Card 368 S4a-1, the freshness half (spec M9, D2): a filling Keep (`"fill": 2`) writes only
+//! what the page showed. The server works the plan out again from the disk under the person's
+//! Keep lock and refuses the WHOLE Keep with "This group changed" (nothing written, nothing
+//! binned) when a copy's details are not what the page showed, or when its own arrivals differ
+//! from the list the app sent. Every refusal test also runs the same scene unbroken (the
+//! positive control: the same reads see the date arrive). Through the real HTTP route.
+//! (Givers that go away, a copy still being read and sixty copies are slice S4a-2.)
 
 use super::http::send;
-use super::lookalike_fill_tests::{LESSER, MINE, NEW, date_of, fill_body, four_held, give, id, keep_fill, shown, with_ben};
-use super::lookalike_giver_followup_tests::still_reading;
+use super::lookalike_fill_tests::{NEW, date_of, fill_body, four_held, give, id, keep_fill, shown};
 use super::lookalike_giver_tests::{OLD, date_from, fresh, v3};
-use super::lookalike_keep_moves_tests::{KEEP, binned, four, ids_of, side_of};
-use super::lookalike_v3_tests::{app_with, app_with_bytes, pairs};
+use super::lookalike_keep_moves_tests::{KEEP, binned, side_of};
+use super::lookalike_v3_tests::{app_with_bytes, meta, pairs};
 use super::*;
 use crate::Shared;
 use serde_json::{Value, json};
@@ -70,21 +69,23 @@ async fn p5_a_file_read_after_the_page_loaded_refuses_the_keep() {
     assert_eq!(date_of(&app, a), Some(own), "control: the shown date is written");
 }
 
-/// M9, E7: a copy still being read gives nothing, even the earliest date; it is never binned.
+/// M9: the page showed b.jpg giving one date (the index's) while its details file holds
+/// another: the value Keep would write is not the value shown, so the Keep is refused. Control:
+/// once the page shows the date that is on the disk, the same Keep writes it.
 #[tokio::test]
-async fn p5_a_column_still_being_read_gives_nothing() {
-    let (app, th, _) = four("lk-fresh-reading", &["ada"], "ada/T").await;
-    super::hold_index_lag(&app.store.root);
-    give(&app, "ada/T/b.jpg", NEW);
-    give(&app, "ada/T/d.jpg", OLD);
-    still_reading(&app, &th["ada/T/d.jpg"]);
+async fn p5_a_date_the_page_showed_differently_refuses_the_keep() {
+    let app = four_held("lk-fresh-value").await;
+    give(&app, "ada/T/b.jpg", OLD);
+    meta(&app, "ada/T/b.jpg", Some(NEW), None, None);
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
-    assert_eq!((v3(&p, "d.jpg", "default"), v3(&p, "d.jpg", "hard")), (json!("hard"), json!("reading")), "setup: {g}");
+    assert_eq!(v3(&p, "a.jpg", "plan")["added"], json!([date_from(&p, "b.jpg", NEW, None)]), "setup: the page shows the index's date: {g}");
     let r = keep_fill(&app, "ada", &g, &[&id(&p, "b.jpg"), &id(&p, "d.jpg")]).await;
-    assert_eq!((r.status, binned(&r.json)), (200, vec![id(&p, "b.jpg")]), "{}", r.json);
-    assert_eq!(date_of(&app, "ada/T/c.jpg").as_deref(), Some(NEW), "c.jpg takes b.jpg's date, not the unread copy's earlier one");
-    assert_eq!(date_of(&app, "ada/T/a.jpg").as_deref(), Some(NEW));
-    assert!(app.store.full("ada/T/d.jpg").is_file(), "a copy still being read stays");
+    refused_whole(&app, &r, &["ada/T/a.jpg", "ada/T/c.jpg"], &["ada/T/b.jpg", "ada/T/d.jpg"], "another date than the page showed");
+    meta(&app, "ada/T/b.jpg", Some(OLD), None, None);
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    let r = keep_fill(&app, "ada", &g, &[&id(&p, "b.jpg"), &id(&p, "d.jpg")]).await;
+    assert_eq!(r.status, 200, "control: {}", r.json);
+    assert_eq!(date_of(&app, "ada/T/a.jpg").as_deref(), Some(OLD), "control: the date shown is the date written");
 }
 
 /// D2: the app's list of the arrivals it showed must equal the server's own, or the Keep is
@@ -106,20 +107,46 @@ async fn p5_the_apps_shown_arrivals_must_match_or_it_is_refused() {
         ("the wrong receiver", vec![arrival(&a, "date", &b), arrival(&d, "date", &b)]),
         ("the wrong detail", vec![arrival(&a, "place", &b), arrival(&c, "date", &b)]),
         ("one arrival too many", [right.clone(), vec![arrival(&a, "camera", &b)]].concat()),
+        ("one arrival twice", [right.clone(), right[..1].to_vec()].concat()),
     ];
     for (what, list) in &wrong {
         let r = send(&app, "POST", KEEP, Some("ada"), &[], &fill_body(&g, &[&b, &d], list)).await;
         refused_whole(&app, &r, &["ada/T/a.jpg", "ada/T/c.jpg"], &["ada/T/b.jpg", "ada/T/d.jpg"], what);
     }
-    // A body with the flag and no list at all is refused too.
-    let no_list = json!({"lookalike": {"key": g["key"], "stamp": g["stamp"]}, "bin": [b, d], "chosen": [], "fill": 2});
-    let r = send(&app, "POST", KEEP, Some("ada"), &[], &no_list.to_string()).await;
-    refused_whole(&app, &r, &["ada/T/a.jpg", "ada/T/c.jpg"], &["ada/T/b.jpg", "ada/T/d.jpg"], "no shown list");
+    // A body with the flag and no list at all is refused too, and so is a list that is no list.
+    for (what, list) in [("no shown list", Value::Null), ("a shown list that is no list", json!("all")), ("an entry that is no arrival", json!([7, 8]))] {
+        let mut body = json!({"lookalike": {"key": g["key"], "stamp": g["stamp"]}, "bin": [b, d], "chosen": [], "fill": 2});
+        if !list.is_null() {
+            body["shown"] = list;
+        }
+        let r = send(&app, "POST", KEEP, Some("ada"), &[], &body.to_string()).await;
+        refused_whole(&app, &r, &["ada/T/a.jpg", "ada/T/c.jpg"], &["ada/T/b.jpg", "ada/T/d.jpg"], what);
+    }
     // Control: the right list (a refusal changed nothing, so the page's stamp still holds).
     let (g, _) = fresh(&app, "ada", "a.jpg").await;
     let r = send(&app, "POST", KEEP, Some("ada"), &[], &fill_body(&g, &[&b, &d], &right)).await;
     assert_eq!((r.status, binned(&r.json).len()), (200, 2), "control: {}", r.json);
     assert_eq!((date_of(&app, "ada/T/a.jpg").as_deref(), date_of(&app, "ada/T/c.jpg").as_deref()), (Some(OLD), Some(OLD)), "control");
+}
+
+/// Lead, 18 Dec (open point 1): a `fill` the server does not know is never carried out as less
+/// than the page showed. 3 (replace, slice S9) and anything else that is not "today's Keep" or
+/// 2 is refused whole. Control: the same body with 2 fills.
+#[tokio::test]
+async fn p5_a_fill_the_server_does_not_know_is_refused() {
+    let app = four_held("lk-fresh-fill3").await;
+    give(&app, "ada/T/b.jpg", OLD);
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    let (b, d) = (id(&p, "b.jpg"), id(&p, "d.jpg"));
+    for flag in [json!(3), json!(4), json!("2"), json!(2.5), json!([2]), json!({"fill": 2})] {
+        let mut body: Value = serde_json::from_str(&fill_body(&g, &[&b, &d], &shown(&g))).unwrap();
+        body["fill"] = flag.clone();
+        let r = send(&app, "POST", KEEP, Some("ada"), &[], &body.to_string()).await;
+        refused_whole(&app, &r, &["ada/T/a.jpg", "ada/T/c.jpg"], &["ada/T/b.jpg", "ada/T/d.jpg"], &format!("fill: {flag}"));
+    }
+    let r = keep_fill(&app, "ada", &g, &[&b, &d]).await;
+    assert_eq!((r.status, binned(&r.json).len()), (200, 2), "control: {}", r.json);
+    assert_eq!(date_of(&app, "ada/T/a.jpg").as_deref(), Some(OLD), "control: fill 2 fills");
 }
 
 /// D2, checklist class 4: a value in the body is never written: every value comes from the
@@ -145,135 +172,5 @@ async fn p5_values_in_the_body_are_never_written() {
         assert_eq!(date_of(&app, kept).as_deref(), Some(OLD), "{kept}: the date the server read from b.jpg");
         let side = String::from_utf8_lossy(&side_of(&app, kept).unwrap()).to_string();
         assert!(!side.contains(forged), "{kept}: a value from the body was written: {side}");
-    }
-}
-
-/// How the giver goes away between the page and the Keep (spec S2).
-#[derive(Clone, Copy, Debug)]
-enum Gone {
-    Deleted,
-    Moved,
-    Unshared,
-    BenBins,
-}
-
-/// S2: the scene is run twice. Unbroken (control): the giver's date is written. Broken after
-/// the page was made: the whole Keep is refused, never carried out without the giver.
-async fn giver_gone(what: &str, how: Gone) {
-    for broken in [false, true] {
-        let name = format!("{what}-{}", if broken { "gone" } else { "there" });
-        match how {
-            // ada's kept copy c.jpg gives its date to her kept copy a.jpg.
-            Gone::Deleted | Gone::Moved => {
-                let app = four_held(&name).await;
-                give(&app, "ada/T/c.jpg", OLD);
-                let (g, p) = fresh(&app, "ada", "a.jpg").await;
-                assert_eq!(v3(&p, "a.jpg", "plan")["added"], json!([date_from(&p, "c.jpg", OLD, None)]), "setup: {g}");
-                if broken {
-                    for f in ["ada/T/c.jpg", "ada/T/c.jpg.xmp"] {
-                        match how {
-                            Gone::Deleted => std::fs::remove_file(app.store.full(f)).unwrap(),
-                            _ => {
-                                std::fs::create_dir_all(app.store.full("ada/Elsewhere")).unwrap();
-                                std::fs::rename(app.store.full(f), app.store.full(&f.replace("/T/", "/Elsewhere/"))).unwrap();
-                            }
-                        }
-                    }
-                }
-                let r = keep_fill(&app, "ada", &g, &[&id(&p, "b.jpg"), &id(&p, "d.jpg")]).await;
-                if broken {
-                    refused_whole(&app, &r, &["ada/T/a.jpg"], &["ada/T/a.jpg", "ada/T/b.jpg", "ada/T/d.jpg"], &format!("{how:?}"));
-                } else {
-                    assert_eq!(r.status, 200, "control: {}", r.json);
-                    assert_eq!(date_of(&app, "ada/T/a.jpg").as_deref(), Some(OLD), "control: the giver's date is written");
-                }
-            }
-            // Ben's copy gives its date to ada's kept copy.
-            Gone::Unshared | Gone::BenBins => {
-                let (app, ben) = with_ben(&name, "ben/T").await;
-                give(&app, &ben, OLD);
-                let ben_id = ids_of(&app)[&ben].clone();
-                let (g, p) = fresh(&app, "ada", "b.jpg").await;
-                assert_eq!(v3(&p, "b.jpg", "plan")["added"], json!([date_from(&p, "a.jpg", OLD, None)]), "setup: {g}");
-                if broken {
-                    match how {
-                        Gone::Unshared => super::lookalike_fill_tests::share(&app, "ben/T", "ada", false),
-                        _ => {
-                            let del = send(&app, "DELETE", &format!("/api/files/{ben_id}"), Some("ben"), &[], "").await;
-                            assert_eq!(del.status, 200, "setup: Ben bins his copy: {}", del.json);
-                            assert!(!app.store.full(&ben).exists(), "setup: Ben's copy is in his Bin");
-                        }
-                    }
-                }
-                let r = keep_fill(&app, "ada", &g, &[&id(&p, "c.jpg")]).await;
-                if broken {
-                    refused_whole(&app, &r, &[MINE], &[MINE, LESSER], &format!("{how:?}"));
-                } else {
-                    assert_eq!(r.status, 200, "control: {}", r.json);
-                    assert_eq!(date_of(&app, MINE).as_deref(), Some(OLD), "control: Ben's date is written");
-                }
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn s2_giver_deleted_refuses() {
-    giver_gone("lk-fresh-deleted", Gone::Deleted).await;
-}
-
-#[tokio::test]
-async fn s2_giver_moved_refuses() {
-    giver_gone("lk-fresh-moved", Gone::Moved).await;
-}
-
-#[tokio::test]
-async fn s2_ben_stops_sharing_refuses() {
-    giver_gone("lk-fresh-unshared", Gone::Unshared).await;
-}
-
-#[tokio::test]
-async fn s2_ben_bins_his_copy_refuses() {
-    giver_gone("lk-fresh-benbins", Gone::BenBins).await;
-}
-
-/// S7: sixty copies (thirty versions, each a best and its re-save). One re-save has the only
-/// date: all thirty kept copies get it, or (one write fails) none does and nothing is binned.
-#[tokio::test]
-async fn p5_sixty_columns_fill_whole_or_refuse_whole() {
-    let best = |i: usize| format!("ada/T/k{i:02}.jpg");
-    let less = |i: usize| format!("ada/T/l{i:02}.jpg");
-    for fail in [false, true] {
-        let names: Vec<(String, (u32, u32))> = (0..30).flat_map(|i| [(best(i), (100 + 2 * i as u32, 80)), (less(i), (40 + i as u32, 30))]).collect();
-        let files: Vec<(&str, (u32, u32))> = names.iter().map(|(n, s)| (n.as_str(), *s)).collect();
-        let (app, th) = app_with(if fail { "lk-fresh-sixty-fail" } else { "lk-fresh-sixty" }, &["ada"], &files).await;
-        super::hold_index_lag(&app.store.root);
-        let mut links: Vec<(String, String, &str)> = Vec::new();
-        for i in 0..names.len() {
-            for j in i + 1..names.len() {
-                let same_version = i / 2 == j / 2;
-                links.push((names[i].0.clone(), names[j].0.clone(), if same_version { "saved" } else { "colours" }));
-            }
-        }
-        let links: Vec<(&str, &str, &str)> = links.iter().map(|(x, y, k)| (x.as_str(), y.as_str(), *k)).collect();
-        pairs(&app, &th, &links);
-        give(&app, &less(0), OLD);
-        if fail {
-            keep_merge::fail_write(&app.store.full(&best(29)).to_string_lossy());
-        }
-        let (g, _) = fresh(&app, "ada", "k00.jpg").await;
-        assert_eq!(g["photos"].as_array().map(Vec::len), Some(60), "setup: one group of sixty copies: {g}");
-        assert_eq!(shown(&g).len(), 30, "setup: the date is shown arriving on thirty kept copies: {g}");
-        let ids = ids_of(&app);
-        let bin: Vec<&str> = (0..30).map(|i| ids[&less(i)].as_str()).collect();
-        let r = keep_fill(&app, "ada", &g, &bin).await;
-        let dated = (0..30).filter(|&i| date_of(&app, &best(i)).as_deref() == Some(OLD)).count();
-        let left = (0..30).filter(|&i| app.store.full(&less(i)).is_file()).count();
-        if fail {
-            assert_eq!((r.status, dated, left), (409, 0, 30), "refused whole: no copy written, none binned: {}", r.json);
-            assert!((0..30).all(|i| side_of(&app, &best(i)).is_none()), "a details file was left behind");
-        } else {
-            assert_eq!((r.status, dated, left), (200, 30, 0), "whole: every kept copy has the date: {}", r.json);
-        }
     }
 }

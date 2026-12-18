@@ -161,10 +161,12 @@ async fn p5_a_kept_copy_gives_and_is_not_changed() {
     assert!(c_before.is_some() && app.store.full("ada/T/c.jpg").is_file());
 }
 
-/// E4, S9: a value the kept copy has is never replaced: a date in its details file (typed), and
-/// half a place. Control: the other kept copy, which has neither, gets both.
+/// E4: a date the kept copy has in its details file (typed) is never replaced. Lead, 18 Dec
+/// 06:05Z: a kept copy with only half a place counts as having NO place: a giver's whole place
+/// fills it, and Undo puts the half back exactly. Control: the other kept copy, which has
+/// neither, gets both.
 #[tokio::test]
-async fn p5_never_replaces_a_value_the_kept_copy_has() {
+async fn p5_a_typed_date_is_never_replaced_and_half_a_place_is_filled() {
     let app = four_held("lk-fill-has").await;
     let (lat, lon) = ("51,30.0000N", "0,7.0000W");
     set_side(&app, "ada/T/a.jpg", &[(EXIF, "exif", "DateTimeOriginal", NEW), (EXIF, "exif", "GPSLatitude", lat)]);
@@ -180,12 +182,16 @@ async fn p5_never_replaces_a_value_the_kept_copy_has() {
     meta(&app, "ada/T/b.jpg", Some(OLD), Some((51.5, -0.116_666_7)), None);
     let a_before = side_of(&app, "ada/T/a.jpg");
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
-    assert_eq!(v3(&p, "a.jpg", "plan")["added"], json!([]), "setup: nothing is shown arriving on a.jpg: {g}");
+    let place = json!([{"field": "place", "from": p["b.jpg"]["id"], "file": p["b.jpg"]["id"]}]);
+    assert_eq!(v3(&p, "a.jpg", "plan")["added"], place, "setup: only the place is shown arriving on a.jpg: {g}");
     let r = keep_fill(&app, "ada", &g, &[&id(&p, "b.jpg"), &id(&p, "d.jpg")]).await;
     assert_eq!(r.status, 200, "{}", r.json);
     assert_eq!(date_of(&app, "ada/T/c.jpg").as_deref(), Some(OLD), "control: c.jpg had no date and gets it");
     assert!(prop(&app, "ada/T/c.jpg", EXIF, "GPSLongitude").is_some(), "control: c.jpg had no place and gets it");
-    assert_eq!(side_of(&app, "ada/T/a.jpg"), a_before, "a.jpg keeps its own date and its half place, byte for byte");
+    assert_eq!(date_of(&app, "ada/T/a.jpg").as_deref(), Some(NEW), "a.jpg keeps the date in its details file");
+    assert!(prop(&app, "ada/T/a.jpg", EXIF, "GPSLongitude").is_some(), "a.jpg had half a place and gets the whole place");
+    assert_eq!(undo(&app, "ada", &r.json).await.status, 200);
+    assert_eq!(side_of(&app, "ada/T/a.jpg"), a_before, "Undo puts a.jpg's own date and half place back, byte for byte");
 }
 
 /// E6 (James Q3, "facts only"): Ben's copy gives its date. Ben's picture and details file are
