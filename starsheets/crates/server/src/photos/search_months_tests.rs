@@ -188,7 +188,7 @@ async fn r1012_viewer_and_owner_never_get_locked_or_private_by_search() {
     }
     let g = send(&app, "POST", "/api/photos/locked/add", Some("ann"), &[], &json!({"files": [dec]}).to_string()).await;
     assert_eq!(g.status, 200, "lock: {}", g.json);
-    super::index_tmp_race_tests::synced(&s);
+    super::index_tmp_race_tests::synced(s);
     let mut checked = 0;
     for who in ["bob", "ada"] {
         let _ = read_all(&app, "bob").await;
