@@ -9,6 +9,8 @@
 //!
 //! Still shared between test Apps (later slices): the store lock (`store::LOCK`) and the
 //! process-wide caches.
+use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::{App, Shared, live, oidc, store};
@@ -56,9 +58,10 @@ impl TestApp {
         self
     }
 
+    /// Card 380: the folder belongs to the App and is deleted when the last copy of it goes.
     pub(crate) fn build(self) -> Shared {
-        let dir = std::env::temp_dir().join(format!("starsheets-{}-{}", self.name, store::random_hex(6)));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::Builder::new().prefix(&format!("starsheets-{}-", self.name)).tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let store = store::Store { root: dir.clone(), keep: 3, spaces: self.auth };
         std::fs::create_dir_all(store.meta()).unwrap();
         if self.background {
@@ -74,8 +77,30 @@ impl TestApp {
             rooms: live::Rooms::default(),
             imports: Default::default(),
             oidc: self.oidc.map(|c| Arc::new(oidc::Oidc::new(c))),
+            tmp: Some(tmp),
         })
     }
+}
+
+thread_local! {
+    /// Card 380: the folders `temp_folder` made on this thread, deleted when the thread ends.
+    static FOLDERS: RefCell<Vec<tempfile::TempDir>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Card 380: a fresh temporary folder (`<prefix>-<random>`) for a test that only needs a path.
+/// It is deleted when the thread that asked for it ends (each test runs on a thread of its own),
+/// so a test needs no clean-up of its own. Errors while deleting are ignored. Ask for it on the
+/// test's own thread, not on a short-lived thread whose folder the test still uses afterwards.
+pub(crate) fn temp_folder(prefix: &str) -> PathBuf {
+    let dir = tempfile::Builder::new().prefix(&format!("{prefix}-")).tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let mut dir = Some(dir);
+    let _ = FOLDERS.try_with(|f| f.borrow_mut().push(dir.take().expect("set above")));
+    if let Some(d) = dir {
+        // The thread is already shutting down: nothing will delete it later, keep it as before.
+        let _ = d.keep();
+    }
+    path
 }
 
 /// Card 335: an App around a store a test already built (its own folder, `keep`, `spaces`).
@@ -132,6 +157,7 @@ impl AppBuilder {
             rooms: live::Rooms::default(),
             imports: Default::default(),
             oidc: None,
+            tmp: None,
         }
     }
 }

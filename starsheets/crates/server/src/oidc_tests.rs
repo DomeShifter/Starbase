@@ -772,7 +772,7 @@ fn settings_groups_and_pages() {
 
 #[test]
 fn usernames_from_the_provider() {
-    let dir = std::env::temp_dir().join(format!("starsheets-oidc-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-oidc");
     std::fs::create_dir_all(&dir).unwrap();
     let s = Store { root: dir, keep: 2, spaces: false };
     assert_eq!(auth::free_username(&s, "Ann Smith"), "ann-smith");

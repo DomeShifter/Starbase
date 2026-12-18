@@ -3,7 +3,7 @@ use serde_json::json;
 use std::path::PathBuf;
 
 fn dir() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("starbase-decisions-{}", crate::store::random_hex(6)));
+    let d = crate::testapp::temp_folder("starbase-decisions");
     std::fs::create_dir_all(&d).unwrap();
     d
 }

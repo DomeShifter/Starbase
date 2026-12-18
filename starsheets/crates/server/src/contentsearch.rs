@@ -235,7 +235,7 @@ mod tests {
 
     #[test]
     fn text_comes_out_of_each_kind_of_file() {
-        let dir = std::env::temp_dir().join(format!("starsheets-cs-{}", store::random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-cs");
         std::fs::create_dir_all(&dir).unwrap();
         // A word split over two runs is still one word.
         docx(&dir.join("a.docx"), &["The kan", "garoo jumped"]);

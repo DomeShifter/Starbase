@@ -149,7 +149,7 @@ fn thumbnail_keys_follow_the_edits() {
 
 #[test]
 fn files_are_never_reached_through_links() {
-    let root = std::env::temp_dir().join(format!("starbase-sidecar-{}", crate::store::random_hex(6)));
+    let root = crate::testapp::temp_folder("starbase-sidecar");
     std::fs::create_dir_all(root.join("ann/Trip")).unwrap();
     std::fs::create_dir_all(root.join("bob")).unwrap();
     let s = Store { root: root.clone(), keep: 3, spaces: true };

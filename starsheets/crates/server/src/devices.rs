@@ -342,7 +342,7 @@ mod tests {
     use super::*;
 
     fn store() -> Store {
-        let dir = std::env::temp_dir().join(format!("starsheets-devices-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-devices");
         std::fs::create_dir_all(&dir).unwrap();
         let s = Store { root: dir, keep: 2, spaces: false };
         std::fs::create_dir_all(s.meta()).unwrap();

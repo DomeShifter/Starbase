@@ -57,7 +57,7 @@ fn deck() -> Vec<u8> {
 
 /// A store with Talk.pptx and a public link to it set by `public`: (store, token).
 fn linked(public: serde_json::Value) -> (Store, String) {
-    let dir = std::env::temp_dir().join(format!("starsheets-publicdeck-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-publicdeck");
     std::fs::create_dir_all(&dir).unwrap();
     let st = Store { root: dir.clone(), keep: 3, spaces: false };
     std::fs::create_dir_all(st.meta()).unwrap();

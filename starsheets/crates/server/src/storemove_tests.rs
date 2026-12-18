@@ -8,7 +8,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 fn base() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("starsheets-move-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-move");
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

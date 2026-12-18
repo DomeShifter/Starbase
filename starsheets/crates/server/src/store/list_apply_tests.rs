@@ -12,7 +12,7 @@ fn id_of(ix: &Index, p: &str) -> Option<String> {
 }
 
 fn tree(tag: &str, spaces: bool) -> Store {
-    let dir = std::env::temp_dir().join(format!("starsheets-s5{tag}-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder(&format!("starsheets-s5{tag}"));
     fs::create_dir_all(dir.join("Work/Old")).unwrap();
     for f in ["a.xlsx", "Work/b.xlsx", "Work/Old/c.xlsx"] {
         fs::write(dir.join(f), b"x").unwrap();

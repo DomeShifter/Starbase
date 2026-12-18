@@ -6,7 +6,7 @@ const DAY: i64 = 86400;
 
 /// A store with spaces and ann's files `names` (each "x" bytes) already in her Bin.
 fn binned(names: &[&str]) -> (PathBuf, Store) {
-    let dir = std::env::temp_dir().join(format!("starsheets-purge-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-purge");
     fs::create_dir_all(dir.join("ann")).unwrap();
     let store = Store { root: dir.clone(), keep: 3, spaces: true };
     for n in names {
@@ -178,7 +178,7 @@ fn an_item_being_put_back_is_skipped() {
 
 #[test]
 fn an_unmounted_server_folder_purges_nothing_and_keeps_its_records() {
-    let dir = std::env::temp_dir().join(format!("starsheets-purge-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-purge");
     let store = Store { root: dir.clone(), keep: 3, spaces: true };
     let library = dir.join("ann").join(crate::mounts::DIRECTORY).join("Library");
     fs::create_dir_all(&library).unwrap();
@@ -259,7 +259,7 @@ fn an_item_that_cant_be_removed_stays_as_a_tombstone_and_is_retried() {
 
 /// A fresh store with spaces and an empty `ann` folder, plus a folder outside it.
 fn bare() -> (PathBuf, Store, PathBuf) {
-    let base = std::env::temp_dir().join(format!("starsheets-purge-{}", random_hex(6)));
+    let base = crate::testapp::temp_folder("starsheets-purge");
     let dir = base.join("root");
     fs::create_dir_all(dir.join("ann")).unwrap();
     fs::create_dir_all(base.join("outside")).unwrap();
@@ -341,7 +341,7 @@ fn a_bin_that_cant_be_listed_is_unavailable_not_empty() {
 
 #[test]
 fn an_item_is_deleted_only_from_the_bin_its_record_names() {
-    let dir = std::env::temp_dir().join(format!("starsheets-purge-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-purge");
     let store = Store { root: dir.clone(), keep: 3, spaces: true };
     let library = dir.join("ann").join(crate::mounts::DIRECTORY).join("Library");
     fs::create_dir_all(&library).unwrap();
@@ -361,7 +361,7 @@ fn an_item_is_deleted_only_from_the_bin_its_record_names() {
 
 /// ann's server folder "Library" with `nas.txt` binned into its hidden Bin, 40 days ago.
 fn share_binned() -> (PathBuf, Store, PathBuf, i64) {
-    let dir = std::env::temp_dir().join(format!("starsheets-purge-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-purge");
     let store = Store { root: dir.clone(), keep: 3, spaces: true };
     let library = dir.join("ann").join(crate::mounts::DIRECTORY).join("Library");
     fs::create_dir_all(&library).unwrap();

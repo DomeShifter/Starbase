@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::channel;
 
 fn two_pictures() -> (Mutex<super::index::Index>, String, String) {
-    let dir = std::env::temp_dir().join(format!("setuprace-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("setuprace");
     std::fs::create_dir_all(&dir).unwrap();
     let ix = super::index::Index::open(&dir.join("index.db")).unwrap();
     let t = |n: u32| format!("{n:064x}");

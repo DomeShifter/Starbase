@@ -889,7 +889,7 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("starbase-backup-test-{name}-{}", crate::store::random_hex(4)));
+        let d = crate::testapp::temp_folder(&format!("starbase-backup-test-{name}"));
         std::fs::create_dir_all(&d).unwrap();
         d
     }

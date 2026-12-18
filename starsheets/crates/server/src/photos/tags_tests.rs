@@ -6,7 +6,7 @@ use super::ml::{self, Purpose};
 use super::tags::{self, FINGERPRINT_LEN, MAX_TAGS, TAG_CUTOFF, TAGS_VERSION};
 
 fn index() -> Index {
-    let dir = std::env::temp_dir().join(format!("starbase-tags-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("starbase-tags");
     std::fs::create_dir_all(&dir).unwrap();
     Index::open(&dir.join("index.sqlite")).unwrap()
 }
@@ -67,7 +67,7 @@ fn a_fresh_index_has_the_tables_and_tags_are_off() {
 
 #[test]
 fn an_older_index_gains_the_tables_and_keeps_its_data() {
-    let dir = std::env::temp_dir().join(format!("starbase-tags-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("starbase-tags");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("index.sqlite");
     {

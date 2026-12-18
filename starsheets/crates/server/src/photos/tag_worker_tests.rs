@@ -11,7 +11,7 @@ use super::tags::{self, FINGERPRINT_LEN, MAX_TAGS, TAG_CUTOFF};
 const MODEL: &str = "siglip2-light";
 
 fn dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("starbase-tag-worker-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("starbase-tag-worker");
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

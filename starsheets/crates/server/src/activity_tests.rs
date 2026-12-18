@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 
 fn store() -> (std::path::PathBuf, Store) {
-    let dir = std::env::temp_dir().join(format!("starsheets-activity-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-activity");
     let root = dir.join("a");
     fs::create_dir_all(&root).unwrap();
     (dir, Store { root, keep: 3, spaces: true })

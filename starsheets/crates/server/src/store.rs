@@ -5059,7 +5059,7 @@ pub(crate) mod tests {
         assert_eq!(count_active_notes(br#"{"format":0,"notes":[]}"#), None, "not a notebook");
         assert_eq!(count_active_notes(b"not json"), None);
         assert!(is_notebook("ada/Home.notes") && is_notebook("ada/Home.NOTES") && !is_notebook("ada/notes.txt"));
-        let dir = std::env::temp_dir().join(format!("card125-count-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("card125-count");
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("Home.notes");
         fs::write(&file, book).unwrap();
@@ -5076,7 +5076,7 @@ pub(crate) mod tests {
     /// file's size and version.
     #[test]
     fn list_rows_skips_a_row_whose_id_moved_since_the_walk() {
-        let dir = std::env::temp_dir().join(format!("card273b-rows-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("card273b-rows");
         let s = Store { root: dir.clone(), keep: 2, spaces: true };
         fs::create_dir_all(s.meta()).unwrap();
         fs::create_dir_all(s.full("ann")).unwrap();
@@ -5157,7 +5157,7 @@ pub(crate) mod tests {
 
     #[test]
     fn card293_long_names_through_the_routes_keep_their_ending_and_never_overwrite() {
-        let dir = std::env::temp_dir().join(format!("starsheets-293-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-293");
         fs::create_dir_all(&dir).unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
         let long = format!("{}.docx", "L".repeat(200));
@@ -5197,7 +5197,7 @@ pub(crate) mod tests {
 
     #[test]
     fn card293_write_file_leaves_no_temp_file_and_keeps_the_old_one_on_failure() {
-        let dir = std::env::temp_dir().join(format!("starsheets-293w-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-293w");
         fs::create_dir_all(&dir).unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
         let path = dir.join("a.docx");
@@ -5240,7 +5240,7 @@ pub(crate) mod tests {
     /// that; named versions stay; past the cap the most crowded go first.
     #[test]
     fn versions_are_thinned_like_google_docs() {
-        let dir = std::env::temp_dir().join(format!("starsheets-thin-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-thin");
         fs::create_dir_all(&dir).unwrap();
         let now = 100 * DAY;
         let mut meta = Map::new();
@@ -5284,7 +5284,7 @@ pub(crate) mod tests {
     fn thin_drops_the_oldest_of_a_burst_across_a_second_boundary() {
         // Seven saves in about a second, the clock ticking over after the third (parity.py's
         // "version order" check, which failed now and then in CI): the newest two stay.
-        let dir = std::env::temp_dir().join(format!("starsheets-burst-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-burst");
         fs::create_dir_all(&dir).unwrap();
         let now = 100 * DAY;
         let mut meta = Map::new();
@@ -5300,7 +5300,7 @@ pub(crate) mod tests {
 
     #[test]
     fn keep_version_names_docx_versions_and_carries_the_current_name() {
-        let dir = std::env::temp_dir().join(format!("starsheets-keep-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-keep");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("Letter.docx"), b"one").unwrap();
         let store = Store { root: dir.clone(), keep: 5, spaces: false };
@@ -5328,7 +5328,7 @@ pub(crate) mod tests {
             w.write_all(format!("<document><body>{ps}</body></document>").as_bytes()).unwrap();
             w.finish().unwrap().into_inner()
         };
-        let dir = std::env::temp_dir().join(format!("starsheets-sum-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-sum");
         fs::create_dir_all(&dir).unwrap();
         let f = dir.join("Letter.docx");
         fs::write(&f, doc("<p><t>One</t></p>")).unwrap();
@@ -5348,7 +5348,7 @@ pub(crate) mod tests {
 
     #[test]
     fn version_numbers_only_go_up_after_pruning_restore_and_moves() {
-        let dir = std::env::temp_dir().join(format!("starsheets-num-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-num");
         fs::create_dir_all(&dir).unwrap();
         let f = dir.join("a.xlsx");
         fs::write(&f, b"0").unwrap();
@@ -5378,7 +5378,7 @@ pub(crate) mod tests {
 
     #[test]
     fn version_numbers_start_after_the_highest_for_files_from_before_numbering() {
-        let dir = std::env::temp_dir().join(format!("starsheets-mig-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-mig");
         fs::create_dir_all(&dir).unwrap();
         let f = dir.join("a.xlsx");
         fs::write(&f, b"x").unwrap();
@@ -5398,7 +5398,7 @@ pub(crate) mod tests {
 
     #[test]
     fn path_of_follows_a_file_moved_outside_starsheets() {
-        let dir = std::env::temp_dir().join(format!("starsheets-store-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-store");
         fs::create_dir_all(dir.join("old")).unwrap();
         fs::write(dir.join("old/a.xlsx"), b"x").unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
@@ -5428,7 +5428,7 @@ pub(crate) mod tests {
     }
 
     fn undo_store() -> (PathBuf, Store, String) {
-        let dir = std::env::temp_dir().join(format!("starsheets-undo-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-undo");
         fs::create_dir_all(dir.join("A")).unwrap();
         fs::create_dir_all(dir.join("B")).unwrap();
         fs::write(dir.join("A/a.xlsx"), b"x").unwrap();
@@ -5441,7 +5441,7 @@ pub(crate) mod tests {
     fn card125_full_file_list_carries_the_notebook_count() {
         // The Notes side menu reads the full "GET files" list (not the lazy folder one): measured
         // 2026-12-03, the count only reached the lazy list, so every notebook showed none.
-        let dir = std::env::temp_dir().join(format!("card125-list-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("card125-list");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("Home.notes"), br#"{"format":1,"notes":[{"id":"a"},{"id":"b","state":"archived"},{"id":"c"}]}"#).unwrap();
         fs::write(dir.join("a.xlsx"), b"x").unwrap();
@@ -5457,7 +5457,7 @@ pub(crate) mod tests {
 
     #[test]
     fn storage_counts_own_files_and_the_bin_separately() {
-        let dir = std::env::temp_dir().join(format!("starsheets-stor-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-stor");
         fs::create_dir_all(dir.join("ann/docs")).unwrap();
         fs::create_dir_all(dir.join("ann/.bin")).unwrap();
         fs::create_dir_all(dir.join("bob")).unwrap();
@@ -5500,7 +5500,7 @@ pub(crate) mod tests {
 
     #[test]
     fn private_bin_restore_waits_for_the_original_mount() {
-        let dir = std::env::temp_dir().join(format!("starsheets-private-bin-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-private-bin");
         let store = Store { root: dir.clone(), keep: 3, spaces: true };
         let library = dir.join("ann").join(crate::mounts::DIRECTORY).join("Library");
         fs::create_dir_all(&library).unwrap();
@@ -5517,7 +5517,7 @@ pub(crate) mod tests {
 
     /// A store with ann's server folder "Library" holding folder "Big" (300 files).
     fn share_store() -> (PathBuf, Store, PathBuf, String) {
-        let dir = std::env::temp_dir().join(format!("starsheets-share-bin-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-share-bin");
         let store = Store { root: dir.clone(), keep: 3, spaces: true };
         let library = dir.join("ann").join(crate::mounts::DIRECTORY).join("Library");
         fs::create_dir_all(library.join("Big/sub")).unwrap();
@@ -5561,7 +5561,7 @@ pub(crate) mod tests {
     /// ann's files a0..a{n-1} in Pics, a folder Pics/Sub with a file, and Other/a0.txt (same
     /// name: its Bin name gets " (2)"), ids given; then the same store copied (same ids).
     fn twin_stores(n: usize) -> (PathBuf, Store, Store, Vec<String>) {
-        let dir = std::env::temp_dir().join(format!("starsheets-bin-many-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-bin-many");
         let a = dir.join("a");
         fs::create_dir_all(a.join("ann/Pics/Sub")).unwrap();
         fs::create_dir_all(a.join("ann/Other")).unwrap();
@@ -5993,7 +5993,7 @@ pub(crate) mod tests {
 
     #[test]
     fn sidecars_never_replace_or_follow_and_moves_are_all_or_nothing() {
-        let dir = std::env::temp_dir().join(format!("starsheets-side-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-side");
         fs::create_dir_all(dir.join("to")).unwrap();
         let (pic, side) = (dir.join("a.jpg"), dir.join("a.jpg.xmp"));
         fs::write(&pic, b"picture").unwrap();
@@ -6028,7 +6028,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_name_whose_sidecar_exists_counts_as_taken() {
-        let dir = std::env::temp_dir().join(format!("starsheets-claim-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-claim");
         fs::create_dir_all(dir.join("f")).unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
         fs::write(dir.join("f/p.jpg.xmp"), b"theirs").unwrap();
@@ -6066,7 +6066,7 @@ pub(crate) mod tests {
     /// folder is back the same files get NEW ids, orphaning stars, shares, links and comments.
     #[test]
     fn unreadable_folder_during_a_sync_keeps_ids_beneath_it() {
-        let dir = std::env::temp_dir().join(format!("starsheets-walkfail-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-walkfail");
         fs::create_dir_all(dir.join("Work/Deep")).unwrap();
         fs::create_dir_all(dir.join("Other")).unwrap();
         fs::write(dir.join("Work/a.xlsx"), b"a").unwrap();
@@ -6093,7 +6093,7 @@ pub(crate) mod tests {
 
     /// Work/a.xlsx, Work/Deep/b.xlsx, Other/c.xlsx with ids (and folder ids) from one full walk.
     fn walkfail_store() -> (PathBuf, Store, Index, Index) {
-        let dir = std::env::temp_dir().join(format!("starsheets-walkfail-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-walkfail");
         fs::create_dir_all(dir.join("Work/Deep")).unwrap();
         fs::create_dir_all(dir.join("Other")).unwrap();
         fs::write(dir.join("Work/a.xlsx"), b"a").unwrap();
@@ -6293,7 +6293,7 @@ pub(crate) mod tests {
     /// Solo/a.txt (Solo's only file) and Top.txt with ids and a public link on a.txt; a.txt is
     /// then deleted outside and a full walk holds its id (seen missing 10 s ago).
     fn held_solo() -> (PathBuf, Store, String, String) {
-        let dir = std::env::temp_dir().join(format!("starsheets-held-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-held");
         fs::create_dir_all(dir.join("Solo")).unwrap();
         fs::write(dir.join("Solo/a.txt"), b"old").unwrap();
         fs::write(dir.join("Top.txt"), b"t").unwrap();
@@ -6495,7 +6495,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_folder_replaced_by_a_file_never_stalls_the_walk() {
-        let dir = std::env::temp_dir().join(format!("starsheets-notdir-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-notdir");
         fs::create_dir_all(dir.join("A/B")).unwrap();
         fs::write(dir.join("A/B/c.txt"), b"c").unwrap();
         fs::write(dir.join("Top.txt"), b"t").unwrap();
@@ -6517,7 +6517,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_damaged_record_with_a_folder_replaced_by_a_file_is_repaired() {
-        let dir = std::env::temp_dir().join(format!("starsheets-notdir-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-notdir");
         fs::create_dir_all(dir.join("A/B")).unwrap();
         fs::write(dir.join("A/B/c.txt"), b"c").unwrap();
         fs::write(dir.join("Top.txt"), b"t").unwrap();
@@ -6682,7 +6682,7 @@ pub(crate) mod tests {
     /// left for an id that exists nowhere (crash after the map save, before the clear) goes too.
     #[test]
     fn held_ids_older_than_seven_days_drop_with_their_keys_and_younger_ones_stay() {
-        let dir = std::env::temp_dir().join(format!("starsheets-heldage-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-heldage");
         for d in ["Old", "Young", "Pad"] {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
@@ -6761,7 +6761,7 @@ pub(crate) mod tests {
     /// the held folder id and the held ids below it are dropped.
     #[test]
     fn a_new_folder_at_a_held_folder_path_gets_a_new_id() {
-        let dir = std::env::temp_dir().join(format!("starsheets-heldf-{}", random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-heldf");
         fs::create_dir_all(dir.join("Box/Sub")).unwrap();
         fs::write(dir.join("Box/Sub/b.txt"), b"b").unwrap();
         fs::write(dir.join("Top.txt"), b"t").unwrap();
