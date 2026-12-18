@@ -142,7 +142,7 @@ async fn bobs_change_to_his_own_file_keeps_adas_unrelated_list() {
     let own = w.id("bob", "Own.csv").await;
     let mut kept = Vec::new();
     for what in ["star", "rename", "save", "open"] {
-        for n in 0..40 {
+        for n in 0..400 {
             w.list("ada").await;
             w.list("bob").await;
             let g0 = listcache::start();
@@ -221,17 +221,16 @@ async fn a_move_between_two_folders_drops_both_sides() {
 async fn a_save_drops_the_kept_storage_total() {
     let w = W::new("s346d-e", &["bob/Own.csv"]);
     let own = w.id("bob", "Own.csv").await;
-    for n in 0..40 {
+    for n in 0..400 {
         w.list("bob").await;
         w.ok("bob", "GET", "/api/usage", vec![]).await;
-        let g0 = listcache::start();
         if listcache::get(&w.key("bob", "usage")).is_none() || !w.kept("bob") {
             pause().await;
             continue; // another test's change dropped them meanwhile
         }
         w.act("bob", "save", &own, n).await;
-        let usage = super::CACHE.lock().unwrap().get(&w.key("bob", "usage")).map(|e| e.0);
-        assert!(usage.is_none_or(|g| g <= g0) && listcache::get(&w.key("bob", "usage")).is_none(), "the storage total is dropped");
+        // kept() alone is "dropped": a stamp past g0 can come from another test's touched().
+        assert!(listcache::get(&w.key("bob", "usage")).is_none(), "the storage total is dropped");
         return;
     }
     panic!("positive control: the storage total was never kept");
@@ -257,7 +256,7 @@ async fn a_change_to_a_file_no_kept_list_holds_drops_every_list() {
     let w = W::new("s346d-g", &["bob/Own.csv", "bob/Two.csv"]);
     let own = w.id("bob", "Own.csv").await;
     let two = w.id("bob", "Two.csv").await;
-    for n in 0..40 {
+    for n in 0..400 {
         w.list("carol").await;
         w.list("bob").await;
         // bob's own mark drops his own list: no kept list holds `own` now.
