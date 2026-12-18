@@ -186,7 +186,6 @@ async fn q1_the_shown_list_must_match_or_it_is_refused() {
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     let (one, other) = one_and_other(&p, &paths, &g);
     let b = id(&p, "b.jpg");
-    let k = |s: String| async move { send(&app, "POST", KEEP, Some("ada"), &[], &s).await };
     let mut bad = vec![one_body(&g, &[&b], &[]), one_body(&g, &[&b], &[json!(id_of_path(&paths, &one))])];
     let mut v: Value = serde_json::from_str(&one_body(&g, &[&b], &goes_of(&g))).unwrap();
     v.as_object_mut().unwrap().remove("fill");
@@ -195,7 +194,7 @@ async fn q1_the_shown_list_must_match_or_it_is_refused() {
     v["one"] = json!(2);
     bad.push(v.to_string());
     for s in bad {
-        let r = k(s.clone()).await;
+        let r = send(&app, "POST", KEEP, Some("ada"), &[], &s).await;
         assert_eq!(r.status, 409, "{s}: {}", r.json);
         assert!(app.store.full(&other).is_file() && app.store.full("ada/Tb/b.jpg").is_file(), "nothing binned: {s}");
         assert_eq!(side_of(&app, &one), None, "nothing written: {s}");
