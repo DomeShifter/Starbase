@@ -1071,17 +1071,21 @@ pub(super) fn shared_counts_kept(a: &App, svc: &Arc<Photos>, me: Option<&auth::U
 
 /// How many pictures each folder shared with me by name holds (card 292): not in my library,
 /// so not in the kept list; counted from those folders' own index rows, RAW pairs stacked as
-/// the list does. Only that cheap pass runs under the store lock.
+/// the list does. Card 344 S5: only the ids for extra folders are given under the store lock;
+/// who may see what and every picture's check run with it FREE (51 ms held per count at 100,000
+/// files before). [`shared_counts_kept`] reads its number BEFORE calling this, so a change
+/// racing the count is counted again by the next poll.
 pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> HashMap<String, u64> {
-    let mine: Vec<Seen> = {
+    {
         let _g = a.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let acc = access(a, me);
-        let mut dirs = HashMap::new();
-        let mine = acc.file_paths.iter().filter(|(_, p)| acc.shared_with_me_by_name(p)).filter_map(|(id, _)| seen_in(a, &acc, id, &mut dirs)).collect();
-        #[cfg(test)]
-        mid_shared(&a.store.root);
-        mine
-    };
+        super::give_mount_ids(&a.store);
+    }
+    let who = sharing::Access::cached(&a.store, a.auth, me, false);
+    let mut dirs = HashMap::new();
+    let mine: Vec<Seen> =
+        who.file_paths.iter().filter(|(_, p)| who.shared_with_me_by_name(p)).filter_map(|(id, _)| seen_in(a, &who, id, &mut dirs)).collect();
+    #[cfg(test)]
+    mid_shared(&a.store.root);
     if mine.is_empty() {
         return HashMap::new();
     }

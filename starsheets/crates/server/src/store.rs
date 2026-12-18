@@ -3334,8 +3334,10 @@ impl Store {
     /// `walk` never goes there, and a Drive listing of the folder (`lazy_listing`) is what
     /// normally hands them out, so without this no Photos list would show them until someone
     /// opened the folder in Drive. Files already with an id keep it. Call under the store lock.
+    /// Card 344 S5: with no paths (most servers, after every scan) it returns at once: copying
+    /// the index and a set of every path took ~34 ms at 100,000 files, all under the lock.
     pub fn give_extra_ids(&self, paths: &[String]) -> io::Result<()> {
-        if !self.spaces {
+        if !self.spaces || paths.is_empty() {
             return Ok(());
         }
         let mut index = self.load_index();
