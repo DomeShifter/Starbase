@@ -121,6 +121,11 @@ impl W {
     }
 }
 
+/// Between tries of a KEPT check: lets a burst of other tests' changes pass.
+async fn pause() {
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+}
+
 fn names(v: &Value) -> Vec<String> {
     v["files"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str().map(str::to_string)).collect()
 }
@@ -142,6 +147,7 @@ async fn bobs_change_to_his_own_file_keeps_adas_unrelated_list() {
             w.list("bob").await;
             let g0 = listcache::start();
             if !(w.kept("ada") && w.kept("bob")) {
+                pause().await;
                 continue; // another test's change dropped them meanwhile
             }
             w.act("bob", what, &own, n).await;
@@ -150,6 +156,7 @@ async fn bobs_change_to_his_own_file_keeps_adas_unrelated_list() {
                 kept.push(what);
                 break;
             }
+            pause().await;
         }
     }
     assert_eq!(kept, ["star", "rename", "save", "open"], "ada's list was kept through each of bob's own changes");
@@ -213,13 +220,17 @@ async fn a_move_between_two_folders_drops_both_sides() {
 async fn a_save_drops_the_kept_storage_total() {
     let w = W::new("s346d-e", &["bob/Own.csv"]);
     let own = w.id("bob", "Own.csv").await;
-    for n in 0..10 {
+    for n in 0..40 {
+        w.list("bob").await;
         w.ok("bob", "GET", "/api/usage", vec![]).await;
-        if listcache::get(&w.key("bob", "usage")).is_none() {
-            continue;
+        let g0 = listcache::start();
+        if listcache::get(&w.key("bob", "usage")).is_none() || !w.kept("bob") {
+            pause().await;
+            continue; // another test's change dropped them meanwhile
         }
         w.act("bob", "save", &own, n).await;
-        assert!(listcache::get(&w.key("bob", "usage")).is_none(), "the storage total is dropped");
+        let usage = super::CACHE.lock().unwrap().get(&w.key("bob", "usage")).map(|e| e.0);
+        assert!(usage.is_none_or(|g| g <= g0) && listcache::get(&w.key("bob", "usage")).is_none(), "the storage total is dropped");
         return;
     }
     panic!("positive control: the storage total was never kept");
@@ -253,6 +264,7 @@ async fn a_change_to_a_file_no_kept_list_holds_drops_every_list() {
         assert!(!w.kept("bob"));
         let g0 = listcache::start();
         if !w.kept("carol") {
+            pause().await;
             continue; // positive control: carol's list must be kept before the rename
         }
         w.act("bob", "rename", &own, n).await;
