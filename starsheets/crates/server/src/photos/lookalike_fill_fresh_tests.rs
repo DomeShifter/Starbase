@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 const CHANGED: &str = "This group changed";
 
 /// The Keep was refused whole: the group's own words, and no file in `kept` has a details file.
-fn refused_whole(app: &Shared, r: &super::http::Got, kept: &[&str], still_there: &[&str], what: &str) {
+pub(super) fn refused_whole(app: &Shared, r: &super::http::Got, kept: &[&str], still_there: &[&str], what: &str) {
     assert_eq!(r.status, 409, "{what}: {}", r.json);
     assert!(r.json["error"].as_str().unwrap_or("").contains(CHANGED), "{what}: {}", r.json);
     for k in kept {
