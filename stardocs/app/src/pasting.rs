@@ -72,12 +72,12 @@ pub fn paste_by(app: &mut WordApp, route: PasteRoute) -> Result<Value, String> {
 #[cfg(target_arch = "wasm32")]
 fn read() {
     let Some(w) = web_sys::window() else {
-        read_done(None);
+        read_done(0, None);
         return;
     };
     let clipboard = w.navigator().clipboard();
     wasm_bindgen_futures::spawn_local(async move {
-        read_done(read_clipboard(&clipboard).await);
+        read_done(0, read_clipboard(&clipboard).await);
         if let Some(ctx) = CTX.with(|c| c.borrow().clone()) {
             ctx.request_repaint();
         }
@@ -132,7 +132,7 @@ async fn read_clipboard(clipboard: &web_sys::Clipboard) -> Option<(String, Optio
 /// offered the way the Ctrl+V listener offers it, so both give the same document. A refusal
 /// shows the "Press Ctrl+V now" note, never nothing.
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
-pub(crate) fn read_done(got: Option<(String, Option<String>)>) {
+pub(crate) fn read_done(_ticket: u64, got: Option<(String, Option<String>)>) {
     match got.filter(|(plain, _)| !plain.is_empty()) {
         Some((plain, html)) => {
             clip::offer_paste_html(&plain, html.as_deref().unwrap_or_default());
@@ -140,6 +140,12 @@ pub(crate) fn read_done(got: Option<(String, Option<String>)>) {
         }
         None => clip::show_prompt(),
     }
+}
+
+/// Test stand-in until the fix: every read has ticket 0.
+#[cfg(test)]
+pub(crate) fn begin_read() -> u64 {
+    0
 }
 
 /// A copy or cut through our own menus: remember it even when the text is the same as before.

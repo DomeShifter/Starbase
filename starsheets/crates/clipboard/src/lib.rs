@@ -287,6 +287,8 @@ pub fn install_copy_bridge() {
 thread_local! {
     /// (plain text, html) of the last paste event that carried HTML (card 171 slice 5).
     static PASTE_HTML: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    /// The plain text of the last paste whose HTML was over the cap (card 366 S3).
+    static PASTE_HTML_DROPPED: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Rich paste (card 171 slice 5): notes keep the look of pasted web/mail/Docs text. A capture-phase
@@ -339,6 +341,17 @@ pub fn offer_paste_html(plain: &str, html: &str) {
 /// outer blanks ignored, since Excel and Word on Windows send CRLF and a trailing newline.
 pub fn same_text(a: &str, b: &str) -> bool {
     a.replace("\r\n", "\n").trim() == b.replace("\r\n", "\n").trim()
+}
+
+/// Test seam (every target): what the paste listener stores for a paste whose HTML was over the
+/// cap and was left out (its plain text is `plain`).
+pub fn offer_paste_html_dropped(plain: &str) {
+    PASTE_HTML_DROPPED.with(|c| *c.borrow_mut() = Some(plain.to_string()));
+}
+
+/// The plain text of the last paste whose HTML was left out for its size, once.
+pub fn take_paste_html_dropped() -> Option<String> {
+    PASTE_HTML_DROPPED.with(|c| c.borrow_mut().take())
 }
 
 /// The (plain, html) of the last paste that had HTML, once.
