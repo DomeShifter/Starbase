@@ -136,7 +136,12 @@ pub(super) struct ExactCol<'r> {
 /// with details the best lacks is binned and they move), 6 and 8 (`best_copy::v3_answer`, the
 /// same code Look-alikes uses); a copy with a Starbase edit shows a different picture, so it is
 /// its own version (rule 2) and kept. Returns each copy's `v3` part and the group's snapshot.
-pub(super) fn exact_v3(store: &crate::store::Store, key: &str, cols: &[ExactCol]) -> (Vec<Value>, super::lookalike_keep::GroupSnap) {
+pub(super) fn exact_v3(
+    store: &crate::store::Store,
+    key: &str,
+    cols: &[ExactCol],
+    own: &HashMap<String, Option<bool>>,
+) -> (Vec<Value>, super::lookalike_keep::GroupSnap) {
     use super::best_copy as bc;
     use super::lookalike_keep::{ColSnap, FileSnap, GroupSnap};
     use starbase_design::lookalike_arrive as arrive;
@@ -152,8 +157,21 @@ pub(super) fn exact_v3(store: &crate::store::Store, key: &str, cols: &[ExactCol]
     // Card 368 S4a-3: each copy as the giver rule reads it (one file per column), its "gives
     // nothing, takes nothing" and its "date was typed", for a filling Keep (`keep_fill.rs`).
     let mut given: Vec<(arrive::File, bool, bool)> = Vec::with_capacity(cols.len());
+    // Card 368 S4a-4: ONE date source for this page and Keep, as on Look-alikes: a date that
+    // is only the file's saved date is no date here (`real_taken`). A copy that can't be read
+    // to tell keeps the index's date and gives nothing and receives nothing (`blind`).
+    let mut rows: Vec<Row> = cols.iter().map(|c| c.row.clone()).collect();
+    let mut blind = vec![false; rows.len()];
+    // `own`: `real_taken::saved_only_all` of the page's rows, read off the async threads.
+    for (r, b) in rows.iter_mut().zip(&mut blind) {
+        match super::real_taken::of(own, &r.path) {
+            Some(true) => r.meta.taken = None,
+            Some(false) => {}
+            None => *b = true,
+        }
+    }
     for (k, c) in cols.iter().enumerate() {
-        let r = c.row;
+        let r = &rows[k];
         // The receiver is the copy itself: mine, binnable (may edit) and its folder takes a write.
         // Its details file is read once, for every copy: whether it can take details, and
         // whether its date stands there (typed, never filled over; unreadable counts as typed).
@@ -161,7 +179,7 @@ pub(super) fn exact_v3(store: &crate::store::Store, key: &str, cols: &[ExactCol]
         let writable = c.can_bin && side.writable;
         // E18 / E7: a copy Photos has not read or could not decode (a broken picture), or whose
         // details file can't be read, gives nothing and receives nothing, whoever owns it.
-        let unread = r.state != super::index::State::Ready || side.side.is_none();
+        let unread = r.state != super::index::State::Ready || side.side.is_none() || blind[k];
         let can = arrive::Can { own: !c.theirs, may_edit: c.may_edit, writable };
         given.push((super::lookalike_route::giver_file(r, can, c.may_edit, c.marked), unread, super::lookalike_route::typed_date(&side)));
         let hard = if c.theirs {

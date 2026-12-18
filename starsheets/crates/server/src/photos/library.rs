@@ -148,12 +148,6 @@ pub fn perm_key(store: &crate::store::Store) -> u64 {
     sharing::access_gen(&store.root)
 }
 
-/// Who may see what: card 187's kept view (no Locked pictures in the library list).
-fn access(a: &App, me: Option<&auth::User>) -> std::sync::Arc<sharing::Access> {
-    super::give_mount_ids(&a.store);
-    sharing::Access::cached(&a.store, a.auth, me, false)
-}
-
 /// One listed picture, kept small: its reply row (stars and AI tags in) as JSON text plus the
 /// few fields the list sorts, stacks and compares on. A parsed row costs ~15x more (19,110
 /// pictures: ~110 MB parsed, ~10 MB as text), which pushed a test server past its limit (OOM).
@@ -1096,14 +1090,21 @@ pub(super) fn shared_counts_kept(a: &App, svc: &Arc<Photos>, me: Option<&auth::U
 
 /// How many pictures each folder shared with me by name holds (card 292): not in my library,
 /// so not in the kept list; counted from those folders' own index rows, RAW pairs stacked as
-/// the list does. Only that cheap pass runs under the store lock.
+/// the list does. Card 344 S5: only the ids for extra folders are given under the store lock;
+/// who may see what and every picture's check run with it FREE (51 ms held per count at 100,000
+/// files before). [`shared_counts_kept`] reads its number BEFORE calling this, so a change
+/// racing the count is counted again by the next poll.
 pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> HashMap<String, u64> {
-    let mine: Vec<Seen> = {
+    {
         let _g = a.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let acc = access(a, me);
-        let mut dirs = HashMap::new();
-        acc.file_paths.iter().filter(|(_, p)| acc.shared_with_me_by_name(p)).filter_map(|(id, _)| seen_in(a, &acc, id, &mut dirs)).collect()
-    };
+        super::give_mount_ids(&a.store);
+    }
+    let who = sharing::Access::cached(&a.store, a.auth, me, false);
+    let mut dirs = HashMap::new();
+    let mine: Vec<Seen> =
+        who.file_paths.iter().filter(|(_, p)| who.shared_with_me_by_name(p)).filter_map(|(id, _)| seen_in(a, &who, id, &mut dirs)).collect();
+    #[cfg(test)]
+    mid_shared(&a.store.root);
     if mine.is_empty() {
         return HashMap::new();
     }
@@ -1127,6 +1128,28 @@ pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> H
     }
     out
 }
+
+/// Card 344 S5 test hook: per store folder, run once at the end of a shared-counts build's picture
+/// checks (to read whether the store lock is held, or to change a share mid-build).
+#[cfg(test)]
+type MidShared = (std::path::PathBuf, Box<dyn FnOnce() + Send>);
+#[cfg(test)]
+static MID_SHARED: LazyLock<Mutex<Vec<MidShared>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn mid_shared(root: &std::path::Path) {
+    let f = {
+        let mut all = MID_SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter().position(|(r, _)| r == root).map(|i| all.remove(i).1)
+    };
+    if let Some(f) = f {
+        f();
+    }
+}
+
+#[cfg(test)]
+#[path = "shared_counts_unlocked_tests.rs"]
+mod shared_counts_unlocked_tests;
 
 #[cfg(test)]
 #[path = "month_index_tests.rs"]

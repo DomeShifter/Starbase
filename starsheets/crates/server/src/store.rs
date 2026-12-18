@@ -200,6 +200,13 @@ fn last_good_missing(path: &Path) -> Option<Map<String, Value>> {
     MISSING_LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()).get(path).cloned()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Card 344 S5, tests: how many times [`Store::give_extra_ids`] on this thread copied the
+    /// index and built the set of every path (the part that grows with the server).
+    pub(crate) static EXTRA_ID_SETS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Tests: a server that just started (no missing.json read yet).
 #[cfg(test)]
 fn forget_missing(path: &Path) {
@@ -3202,6 +3209,12 @@ impl Store {
         }
     }
 
+    /// How many times a kept listing of this store was dropped ([`Self::forget_listing`]): an
+    /// answer worked out from older listings is not used again (People's memory, card 345 S3).
+    pub fn listing_epoch(&self) -> u64 {
+        LISTINGS.lock().unwrap_or_else(|e| e.into_inner()).get(&self.root).map_or(0, |k| k.epoch)
+    }
+
     /// A full rescan ended: every kept listing of this store is read again next time.
     pub fn forget_all_listings(&self) {
         self.forget_listing("");
@@ -3327,12 +3340,16 @@ impl Store {
     /// `walk` never goes there, and a Drive listing of the folder (`lazy_listing`) is what
     /// normally hands them out, so without this no Photos list would show them until someone
     /// opened the folder in Drive. Files already with an id keep it. Call under the store lock.
+    /// Card 344 S5: with no paths (most servers, after every scan) it returns at once: copying
+    /// the index and a set of every path took ~34 ms at 100,000 files, all under the lock.
     pub fn give_extra_ids(&self, paths: &[String]) -> io::Result<()> {
-        if !self.spaces {
+        if !self.spaces || paths.is_empty() {
             return Ok(());
         }
         let mut index = self.load_index();
         let mut known: BTreeSet<String> = index.values().cloned().collect();
+        #[cfg(test)]
+        EXTRA_ID_SETS.with(|n| n.set(n.get() + 1));
         let mut changed = false;
         for path in paths {
             if crate::mounts::private_path(path) && !known.contains(path) && self.safe_file(path).is_some() {
