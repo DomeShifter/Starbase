@@ -771,6 +771,20 @@ impl Access {
         !self.in_drive(path) && crate::mounts::photo_allows(self.photo_root(store), path) && !self.shared_with_me_by_name(path)
     }
 
+    /// [`Access::photo_in_library`] for the picture `id` at `path`: also never a file shared with
+    /// me by name on its own (card 345 slice 2b, James 18 Dec: pictures shared with you by name
+    /// appear only in Shared with me, never in All photos, Moments, Places, People, Duplicates
+    /// or Look-alikes). Opening it stays allowed ([`Access::photo_allowed`], `file_role`).
+    pub fn photo_file_in_library(&self, store: &Store, id: &str, path: &str) -> bool {
+        self.photo_in_library(store, path) && !self.file_shared_with_me_by_name(id, path)
+    }
+
+    /// The file `id` (at `path`, outside my own space) carries a share naming me.
+    pub(crate) fn file_shared_with_me_by_name(&self, id: &str, path: &str) -> bool {
+        let me = self.me();
+        !me.is_empty() && crate::store::space_of(path) != me && self.role_from(self.files.get(id).cloned().into_iter(), true) > Role::None
+    }
+
     /// A folder (or file) outside my own space that a share naming me covers.
     pub(crate) fn shared_with_me_by_name(&self, path: &str) -> bool {
         let me = self.me();

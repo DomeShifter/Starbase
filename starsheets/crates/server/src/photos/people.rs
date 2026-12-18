@@ -272,7 +272,8 @@ pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vi
         let v = match old.as_ref().and_then(|(_, m)| m.get(*id)) {
             Some(v) => v.clone(),
             None => {
-                let v = seen(a, &acc, id).filter(|s| acc.photo_in_library(&a.store, &s.1));
+                // Card 345 S2b: never a picture shared with me by name (only in Shared with me).
+                let v = seen(a, &acc, id).filter(|s| acc.photo_file_in_library(&a.store, id, &s.1));
                 new.push((id.to_string(), v.clone()));
                 v
             }

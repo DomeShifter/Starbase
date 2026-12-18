@@ -4,8 +4,8 @@ updates:
     directory: /
     schedule:
       interval: monthly
-  - package-ecosystem: cargo
-    directory: /starsheets
-    schedule:
-      interval: monthly
-    open-pull-requests-limit: 3
+  # No cargo entry for /starsheets: its Cargo.toml has path dependencies on upstream/gridcraft/...,
+  # which starsheets/scripts/fetch-upstream.sh fetches at build time and which are not in the repo,
+  # so Dependabot cannot resolve the workspace and every cargo run failed (2026-11-24 and 2026-12-01).
+  # Engine updates are made by bumping starsheets/upstream.pin and running
+  # packaging/linux/flatpak/pin-engines.sh instead.
