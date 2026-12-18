@@ -428,8 +428,11 @@ struct Stack {
 /// counts as typed: never replaced, never filled over. A date read from the picture itself is
 /// not typed. A details file that can't be read counts as typed too: what can't be checked is
 /// never touched.
-fn typed_date(store: &crate::store::Store, path: &str) -> bool {
-    super::lookalike_keep::read_side(store, path).is_none_or(|side| side.is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()))
+///
+/// `file` is the picture's details file as `edits::details_file` read it (card 368 S3c: the
+/// same read that says whether the file can take details; it is not read a second time).
+fn typed_date(file: &super::edits::DetailsFile) -> bool {
+    file.side.as_ref().is_none_or(|side| side.as_ref().is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()))
 }
 
 /// E14 (James Q5), the read-only answer, for the default ticks `bin`: per column, the details
@@ -833,11 +836,15 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             // order): mine, editable, and its folder writable with its sidecar readable (the
             // folder is opened only for a file that is mine and editable).
             let shown: Vec<(usize, &Row)> = units[u].rows.iter().enumerate().filter(|(_, f)| ids.contains_key(&f.path)).collect();
+            // Card 368 S3c: each details file read here is kept, so the kept file's is read once.
+            let mut sides: Vec<Option<super::edits::DetailsFile>> = Vec::with_capacity(shown.len());
             let cans: Vec<arrive::Can> = shown
                 .iter()
                 .map(|(_, f)| {
                     let (own, may_edit) = (super::dups_keep::theirs(&who, &f.path).is_none(), bin.contains(&ids[&f.path]));
-                    let writable = own && may_edit && super::edits::receivable(&store.store, &f.path);
+                    let side = (own && may_edit).then(|| super::edits::details_file(&store.store, &f.path));
+                    let writable = side.as_ref().is_some_and(|s| s.writable);
+                    sides.push(side);
                     arrive::Can { own, may_edit, writable }
                 })
                 .collect();
@@ -869,8 +876,12 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                     }
                 })
                 .collect();
-            // One details file read per column: only the file that would be kept can be written.
-            let typed = arrive::stack_keeper(&files).is_some_and(|i| typed_date(&store.store, &files[i].path));
+            // Only the file that would be kept can be written: its details file, as read above
+            // when it is mine and editable (someone else's kept file is read here, once).
+            let typed = arrive::stack_keeper(&files).is_some_and(|i| {
+                let side = sides[i].take().unwrap_or_else(|| super::edits::details_file(&store.store, &files[i].path));
+                typed_date(&side)
+            });
             stacks.push(Stack { ids: shown.iter().map(|(_, f)| ids[&f.path].clone()).collect(), files, typed });
             recv.push(match at.map(|k| shown[k]) {
                 Some((row, f)) => Recv { id: Some(ids[&f.path].clone()), row: Some(row) },
