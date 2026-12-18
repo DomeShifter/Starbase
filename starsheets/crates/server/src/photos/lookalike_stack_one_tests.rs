@@ -88,7 +88,11 @@ async fn q1_the_one_file_is_stack_keepers_and_is_the_receiver() {
         let (one, other) = if stays == 0 { (x, y) } else { (y, x) };
         let plan = v3(&p, "a.jpg", "plan");
         assert_eq!(plan["keeper"], json!(ids[one]), "{what}: the one file: {plan}");
-        assert_eq!(plan["added"].as_array().map(|a| a.iter().map(|g| g["field"].clone()).collect::<Vec<_>>()), Some(vec![json!("date")]), "{what}: b.jpg's date arrives on the one file: {plan}");
+        assert_eq!(
+            plan["added"].as_array().map(|a| a.iter().map(|g| g["field"].clone()).collect::<Vec<_>>()),
+            Some(vec![json!("date")]),
+            "{what}: b.jpg's date arrives on the one file: {plan}"
+        );
         // The file that can't take details (row 1, a read-only folder) can't be binned either: it stays.
         let gone = if ro { "stays" } else { "goes" };
         assert_eq!(words(&stack(&p, "a.jpg"), &ids, &[one, other]), vec![json!("one"), json!(gone)], "{what}: {g}");
@@ -149,7 +153,9 @@ async fn q1_a_stack_still_being_read_is_untouched() {
     let (app, ids) = stack_of_two("lk-one-reading", x, y).await;
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!(words(&stack(&p, "a.jpg"), &ids, &[x, y]), vec![json!("one"), json!("goes")], "control: {g}");
-    let thumb = service(&app.store).unwrap().with_db(|ix| ix.conn().query_row("SELECT COALESCE(thumb, hash) FROM photos WHERE path = ?1", [x], |r| r.get::<_, String>(0)).unwrap());
+    let thumb = service(&app.store)
+        .unwrap()
+        .with_db(|ix| ix.conn().query_row("SELECT COALESCE(thumb, hash) FROM photos WHERE path = ?1", [x], |r| r.get::<_, String>(0)).unwrap());
     still_reading(&app, &thumb);
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!(words(&stack(&p, "a.jpg"), &ids, &[x, y]), vec![Value::Null, Value::Null], "{g}");
@@ -165,7 +171,10 @@ async fn with_bens_twin(what: &str, role: crate::sharing::Role) -> (Shared, Hash
     pairs(&app, &th, &[(a1, b, "saved"), (a2, b, "saved"), (bn, b, "saved")]);
     for (folder, with) in [("ben/B", "ada"), ("ada/A1", "ben"), ("ada/A2", "ben"), ("ada/Tb", "ben")] {
         let id = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == folder).unwrap().0;
-        let s = crate::sharing::Share { people: vec![(with.into(), if folder == "ben/B" { role } else { crate::sharing::Role::View })], ..Default::default() };
+        let s = crate::sharing::Share {
+            people: vec![(with.into(), if folder == "ben/B" { role } else { crate::sharing::Role::View })],
+            ..Default::default()
+        };
         crate::sharing::set(&app.store, crate::sharing::Item::Folder(&id), &s).unwrap();
     }
     (app, ids_of(&app))
