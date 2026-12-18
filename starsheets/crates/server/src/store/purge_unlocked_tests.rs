@@ -302,3 +302,42 @@ fn an_unreadable_bin_record_deletes_nothing() {
     assert!(path.is_dir() && fs::read_dir(&path).unwrap().next().is_none(), "nothing written over it");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// (8) Two clean-ups of one store at once never share the temp: the second waits until the
+/// first is done (its plan, with one more item due, would otherwise overwrite the first's flushed
+/// temp before the first renames it in).
+#[test]
+fn a_second_clean_up_waits_for_the_first() {
+    in_time(two_runs);
+}
+
+fn two_runs() {
+    let t = now() as i64;
+    let (dir, store) = binned("-h", &[("old.txt", 40), ("mid.txt", 29)], t);
+    let lock = leaked_lock();
+    type Second = Arc<std::sync::Mutex<Option<std::thread::JoinHandle<PurgeRun>>>>;
+    let second: Second = Arc::default();
+    let waited = Arc::new(std::sync::Mutex::new(None::<bool>));
+    {
+        let (store, second, waited) = (store.clone(), second.clone(), waited.clone());
+        set_point(move |at| {
+            if at == "planned" && second.lock().unwrap().is_none() {
+                let bytes = fs::read(purge_temp(&store)).expect("the first run's temp is flushed");
+                let s2 = store.clone();
+                let h = std::thread::spawn(move || s2.purge_bins_with(t + 2 * DAY - 600, lock));
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                *waited.lock().unwrap() = Some(!h.is_finished() && fs::read(purge_temp(&store)).ok() == Some(bytes));
+                *second.lock().unwrap() = Some(h);
+            }
+            false
+        });
+    }
+    let first = store.purge_bins_with(t, lock);
+    clear();
+    let later = second.lock().unwrap().take().expect("the second run started").join().unwrap();
+    assert_eq!(*waited.lock().unwrap(), Some(true), "the second run waited and left the first's temp alone");
+    assert_eq!(first.purged, vec!["ann/old.txt".to_string()], "{first:?}");
+    assert_eq!(later.purged, vec!["ann/mid.txt".to_string()], "{later:?}");
+    assert!(records(&store).is_empty() && !purge_temp(&store).exists());
+    let _ = fs::remove_dir_all(&dir);
+}
