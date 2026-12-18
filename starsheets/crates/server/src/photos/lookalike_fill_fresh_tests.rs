@@ -11,7 +11,7 @@ use super::lookalike_fill_tests::{LESSER, MINE, NEW, date_of, fill_body, four_he
 use super::lookalike_giver_followup_tests::still_reading;
 use super::lookalike_giver_tests::{OLD, date_from, fresh, v3};
 use super::lookalike_keep_moves_tests::{KEEP, binned, four, ids_of, side_of};
-use super::lookalike_v3_tests::{app_with, app_with_bytes, meta, pairs};
+use super::lookalike_v3_tests::{app_with, app_with_bytes, pairs};
 use super::*;
 use crate::Shared;
 use serde_json::{Value, json};
@@ -40,15 +40,29 @@ async fn p5_a_file_read_after_the_page_loaded_refuses_the_keep() {
     let (app, th) = app_with_bytes("lk-fresh-late", &["ada"], &[(a, jpeg(&halves(80, 60))), (b, dated)], None).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(a, b, "saved")]);
-    meta(&app, b, None, None, None);
+    // What the reader stored for b.jpg (its date, and the camera the same EXIF names), then
+    // the index as it was before b.jpg was read: none of it.
+    type Read = (Option<String>, Option<String>, Option<String>);
+    let set = |v: &Read| {
+        service(&app.store).unwrap().with_db(|ix| {
+            let q = "UPDATE photos SET taken = ?2, make = ?3, model = ?4 WHERE path = ?1";
+            assert_eq!(ix.conn().execute(q, rusqlite::params![b, v.0, v.1, v.2]).unwrap(), 1);
+        });
+    };
+    let read: Read = service(&app.store).unwrap().with_db(|ix| {
+        ix.conn().query_row("SELECT taken, make, model FROM photos WHERE path = ?1", [b], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+    });
+    assert_eq!(read.0.as_deref(), Some(OLD), "setup: the reader read b.jpg's own date");
+    set(&(None, None, None));
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
-    assert_eq!((v3(&p, "b.jpg", "default"), v3(&p, "a.jpg", "plan")["added"].clone()), (json!("bin"), json!([])), "setup: no date shown: {g}");
+    assert_eq!((v3(&p, "b.jpg", "default"), v3(&p, "a.jpg", "plan")["added"].clone()), (json!("bin"), json!([])), "setup: nothing shown: {g}");
     let r = keep_fill(&app, "ada", &g, &[&id(&p, "b.jpg")]).await;
     refused_whole(&app, &r, &[a], &[a, b], "a date the page never showed");
-    // Control: the page has read the date and shows it arriving.
-    meta(&app, b, Some(OLD), None, None);
+    // Control: the page has read b.jpg and shows its date arriving.
+    set(&read);
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
-    assert_eq!(v3(&p, "a.jpg", "plan")["added"], json!([date_from(&p, "b.jpg", OLD, None)]), "control setup: {g}");
+    let added = v3(&p, "a.jpg", "plan")["added"].clone();
+    assert!(added.as_array().is_some_and(|l| l.contains(&date_from(&p, "b.jpg", OLD, None))), "control setup: the date is shown: {g}");
     let r = keep_fill(&app, "ada", &g, &[&id(&p, "b.jpg")]).await;
     assert_eq!((r.status, binned(&r.json)), (200, vec![id(&p, "b.jpg")]), "control: {}", r.json);
     assert_eq!(date_of(&app, a).as_deref(), Some(OLD), "control: the shown date is written");
