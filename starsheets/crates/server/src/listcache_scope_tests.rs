@@ -137,8 +137,11 @@ async fn bobs_change_to_his_own_file_keeps_adas_unrelated_list() {
             if !(w.kept("ada") && w.kept("bob")) {
                 continue; // another test's change dropped them meanwhile
             }
+            let g0 = listcache::start();
             w.act("bob", what, &own, n).await;
             assert!(!w.kept("bob"), "{what}: bob's own list is dropped");
+            let entry = super::CACHE.lock().unwrap().get(&w.key("ada", "files")).map(|e| e.0);
+            eprintln!("s346d-diag {what} n={n} g0={g0} now={} ada_entry={entry:?}", listcache::start());
             if w.kept("ada") {
                 kept.push(what);
                 break;
@@ -181,7 +184,7 @@ async fn a_share_given_or_taken_away_drops_the_grantees_list() {
     w.share("bob", "bob/Work", json!({"ada": "view"})).await;
     assert!(!w.kept("ada"), "given: ada's list is dropped");
     assert!(row(&w.list("ada").await, &plan).is_some(), "the shared file shows");
-    w.share("bob", "bob/Work", json!({})).await;
+    w.share("bob", "bob/Work", json!({"ada": "remove"})).await;
     assert!(!w.kept("ada"), "taken away: ada's list is dropped");
     assert!(row(&w.list("ada").await, &plan).is_none(), "the file is gone from ada's list");
 }
