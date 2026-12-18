@@ -84,49 +84,100 @@ fn whole_jpeg_header(head: &[u8]) -> bool {
     false
 }
 
-/// Reads the file. None: it could not be opened or read (not known, never "no date").
-fn read(st: &Store, path: &str) -> Option<Own> {
+/// What the first `HEAD` bytes tell is all the file tells: a whole JPEG header, a file no
+/// longer than that, or (any other picture: RAW, TIFF, PNG, HEIC) a real taken date found there.
+/// A real date found in part of a file is in the whole file too; NOT finding one in part of it
+/// proves nothing, so then the file is read on (card 368 S4a-5: a 25 MB RAW whose details
+/// stand at its start is no longer read whole).
+fn first_part_tells(head: &[u8], len: u64, own: &Own) -> bool {
+    whole_jpeg_header(head) || len <= HEAD || own.real.is_some()
+}
+
+fn own_of(buf: &[u8]) -> Own {
+    Own { real: decode::exif_meta_real(buf).taken, any: decode::exif_meta(buf).taken }
+}
+
+/// A file's size and modified time, in the index's units.
+type Stat = (u64, i64);
+
+/// The open file's size and time.
+fn stat(f: &std::fs::File) -> Option<Stat> {
+    let m = f.metadata().ok()?;
+    Some((m.len(), super::mtime_ns(&m)))
+}
+
+/// Reads the file: what it records, and its size and time before and after the read (both
+/// must be the row's for the answer to be kept). None: it could not be opened or read (not
+/// known, never "no date").
+fn read(st: &Store, path: &str) -> Option<(Own, Stat, Stat)> {
     #[cfg(test)]
     READS.lock().unwrap_or_else(|e| e.into_inner()).push((st.root.clone(), path.to_string()));
     let mut f = st.open_safe(path)?;
+    let before = stat(&f)?;
     let mut buf = Vec::new();
     (&mut f).take(HEAD).read_to_end(&mut buf).ok()?;
     #[cfg(test)]
     count_bytes(st, path, buf.len());
-    if !whole_jpeg_header(&buf) {
-        // Anything else is read as Keep reads it (`keep_merge::exif_of`).
+    let mut own = own_of(&buf);
+    if !first_part_tells(&buf, before.0, &own) {
+        // Read on as Keep reads it (`keep_merge::exif_of`).
         f.seek(SeekFrom::Start(0)).ok()?;
         buf.clear();
         (&mut f).take(super::keep_merge::MAX_READ).read_to_end(&mut buf).ok()?;
         #[cfg(test)]
         count_bytes(st, path, buf.len());
+        own = own_of(&buf);
     }
-    Some(Own { real: decode::exif_meta_real(&buf).taken, any: decode::exif_meta(&buf).taken })
+    Some((own, before, stat(&f)?))
 }
 
 fn own(st: &Store, r: &Row) -> Option<Own> {
     let key = (st.root.clone(), r.path.clone());
+    let row = (r.size, r.mtime_ns);
     if let Some((size, time, own)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
-        && (*size, *time) == (r.size, r.mtime_ns)
+        && (*size, *time) == row
     {
         return Some(own.clone());
     }
     // Read outside the lock. A file that can't be read is never kept: it is asked again.
-    let own = read(st, &r.path)?;
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    if kept.len() >= MAX_FILES {
-        kept.clear();
+    let (own, before, after) = read(st, &r.path)?;
+    // The file read is the one the row describes (card 368 S4a-5): else the answer is the disk's
+    // now, but it is not kept under the row's size and time, which may describe the file again
+    // later (a restore that keeps its time) while the answer would not.
+    if before == row && after == row {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.len() >= MAX_FILES {
+            kept.clear();
+        }
+        kept.insert(key, (r.size, r.mtime_ns, own.clone()));
     }
-    kept.insert(key, (r.size, r.mtime_ns, own.clone()));
     Some(own)
 }
 
 /// The index's date of `r` is only the date its file was last saved: the file records no real
-/// taken date, and its saved date is the date the index holds. (A date from the picture's
-/// details file wins in the index and is always a real one: it is then not the file's saved
-/// date.) A row without a date is not read. None: the file can't be read, so it is not known.
+/// taken date, its saved date is the date the index holds, and no date was typed for it. A
+/// date in the picture's details file (typed, or filled by an earlier Keep) wins in the index
+/// and is the copy's date whatever its value, also the same as the saved date (card 368
+/// S4a-5). A row without a date is not read. None: the file or its details file can't be read,
+/// so it is not known.
 pub(super) fn saved_only(st: &Store, r: &Row) -> Option<bool> {
     let Some(date) = r.meta.taken.as_deref() else { return Some(false) };
     let own = own(st, r)?;
-    Some(own.real.is_none() && own.any.as_deref() == Some(date))
+    if own.real.is_some() || own.any.as_deref() != Some(date) {
+        return Some(false);
+    }
+    let side = super::edits::details_file(st, &r.path).side?;
+    Some(!side.is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()))
+}
+
+/// `saved_only` of every row, read off the async threads (a picture may be read up to 32 MB).
+/// A row whose answer is missing (the read failed as a whole) is not known: None.
+pub(super) async fn saved_only_all(app: &crate::Shared, rows: Vec<Row>) -> HashMap<String, Option<bool>> {
+    let a = app.clone();
+    super::routes::off(move || rows.iter().map(|r| (r.path.clone(), saved_only(&a.store, r))).collect()).await.unwrap_or_default()
+}
+
+/// The answer for `path` in `all` (`saved_only_all`): missing is not known.
+pub(super) fn of(all: &HashMap<String, Option<bool>>, path: &str) -> Option<bool> {
+    all.get(path).copied().flatten()
 }
