@@ -10,6 +10,9 @@ localhost forward, which is a secure context, so navigator.clipboard.read() exis
    2 rows x 3 columns, bold kept, the heading words present.
 3. Refused read: the same menu paste in a third document with clipboard.read() rejecting (NotAllowedError) must show the
    "Press Ctrl+V now" card (hook field pastePromptShown), and that card's Ctrl+V then pastes the same document.
+4. Stylesheet-styled HTML (Chromium only; slice 3, the #1217 review's carried case): an Excel-like copy whose look is in a
+   <style> sheet (a class hides a word, a class makes cells bold) is put on the clipboard with clipboard.write(); Edit > Paste
+   and Ctrl+V must give the same document: one 2x2 table, bold from the class, the class-hidden word in neither.
 Exit 1 on any FAIL."""
 import json, os, sys, time
 
@@ -58,6 +61,25 @@ def put_on_clipboard(ctx, base):
     q.keyboard.press("Control+c")
     q.wait_for_timeout(400)
     q.close()
+
+
+STYLED_HIDDEN = "SECRETHIDDENWORD"
+STYLED_HTML = ("<html><head><style>.xlhide{display:none} .xl65{font-weight:700} td{border:.5pt solid windowtext}</style></head><body>"
+               "<table border=0 cellpadding=0 cellspacing=0><col width=64><col width=64>"
+               "<tr><td class=xl65>Head A</td><td class=xl65>Head B</td></tr>"
+               f"<tr><td>cell one<span class=xlhide>{STYLED_HIDDEN}</span></td><td>cell two</td></tr></table></body></html>")
+STYLED_PLAIN = "Head A\tHead B\ncell one\tcell two"
+
+
+def put_styled_on_clipboard(ctx, base):
+    """The styled copy on the clipboard through the async API (a page's own copy would carry inline styles, not a sheet)."""
+    q = ctx.new_page()
+    q.goto(base + "/robots.txt", wait_until="commit")
+    done = q.evaluate("""async ([h, t]) => { try { window.focus();
+      await navigator.clipboard.write([new ClipboardItem({'text/html': new Blob([h], {type: 'text/html'}), 'text/plain': new Blob([t], {type: 'text/plain'})})]);
+      return 'ok'; } catch (e) { return 'ERR ' + e; } }""", [STYLED_HTML, STYLED_PLAIN])
+    q.close()
+    return done
 
 
 def fresh_doc(s, p):
@@ -132,6 +154,23 @@ def run():
         t3, text3 = shape(p)
         check(t3 == t2 and text3 == text2, "the card's Ctrl+V pastes the same document", (t3, text3))
         check(wait_for(lambda st: st.get("pastePromptShown") is False, p) is True, "the card closes after the paste")
+
+        if not ff:
+            put = put_styled_on_clipboard(s.ctx, s.base)
+            check(put == "ok", "the styled copy is on the clipboard", put)
+            fresh_doc(s, p)
+            menu_paste(p)
+            t4, text4 = shape(p)
+            s.shot("card366m-styled-menu")
+            fresh_doc(s, p)
+            p.keyboard.press("Control+v")
+            t5, text5 = shape(p)
+            check(bool(t5) and len(t5) == 1 and (t5[0]["rows"], t5[0]["cols"]) == (2, 2), "positive control: Ctrl+V gives one 2x2 table", t5)
+            check(bool(t4) and len(t4) == 1 and (t4[0]["rows"], t4[0]["cols"]) == (2, 2), "Edit > Paste gives one 2x2 table", t4)
+            check(bool(t4) and t4[0].get("bold") is True, "the sheet's bold class is kept by Edit > Paste", t4)
+            check("cell one" in text4 and STYLED_HIDDEN not in text4, "the class-hidden word is not pasted by Edit > Paste", text4)
+            check(STYLED_HIDDEN not in text5, "the class-hidden word is not pasted by Ctrl+V", text5)
+            check(t4 == t5 and text4 == text5, "the styled copy gives the same document from the menu and Ctrl+V", (t4, text4, t5, text5))
 
 
 if __name__ == "__main__":
