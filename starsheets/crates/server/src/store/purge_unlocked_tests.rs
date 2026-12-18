@@ -292,14 +292,37 @@ fn an_unreadable_bin_record_deletes_nothing() {
     let t = now() as i64;
     let (dir, store) = binned("-g", &[("old.txt", 40)], t);
     let path = store.bin_index_path();
+    let saved = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
     fs::create_dir_all(&path).unwrap();
     snap::forget(&path);
-    let run = store.purge_bins_with(t, leaked_lock());
+    // Every flush of new bin records (the plan's temp or a save's), counted.
+    let flushes = Arc::new(AtomicUsize::new(0));
+    {
+        let (flushes, data) = (flushes.clone(), [beside(&path, ".tmp"), purge_temp(&store)]);
+        ON_SYNC.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |p: &Path| {
+                if data.iter().any(|d| d == p) {
+                    flushes.fetch_add(1, SeqCst);
+                }
+            }))
+        });
+    }
+    let lock = leaked_lock();
+    let run = store.purge_bins_with(t, lock);
     assert!(run.purged.is_empty(), "{run:?}");
     assert!(run.failed.iter().any(|(what, _)| what == "bin.json"), "reported: {run:?}");
     assert!(in_bin(&dir, "old.txt") && tombstones(&dir) == 0);
     assert!(path.is_dir() && fs::read_dir(&path).unwrap().next().is_none(), "nothing written over it");
+    assert_eq!(flushes.load(SeqCst), 0, "no bin records planned from the unreadable file");
+    // Positive control, same meter: readable again, the next run plans, flushes and deletes.
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, saved).unwrap();
+    snap::forget(&path);
+    let run = store.purge_bins_with(t + 60, lock);
+    clear();
+    assert_eq!(run.purged, vec!["ann/old.txt".to_string()], "{run:?}");
+    assert!(flushes.load(SeqCst) >= 1, "the meter sees a planned flush");
     let _ = fs::remove_dir_all(&dir);
 }
 
