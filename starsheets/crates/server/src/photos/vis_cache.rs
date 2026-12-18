@@ -27,8 +27,10 @@ pub(super) type Memo = HashMap<String, Option<Seen>>;
 type Entry = (u64, Instant, Arc<Memo>);
 static CACHE: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Default::default);
 
+/// Card 345 S3: the key also holds the store's listing count, so a file watcher report (a kept
+/// folder listing dropped) starts a fresh answer: People never keeps what the library dropped.
 pub(super) fn key(a: &crate::App, me: &Option<crate::auth::User>) -> String {
-    format!("{}\u{0}{}\u{0}{}", a.store.root.display(), a.auth, me.as_ref().map_or("", |u| u.username.as_str()))
+    format!("{}\u{0}{}\u{0}{}\u{0}{}", a.store.root.display(), a.auth, me.as_ref().map_or("", |u| u.username.as_str()), a.store.listing_epoch())
 }
 
 /// What this account was last given, if nothing has changed since (and it is fresh).

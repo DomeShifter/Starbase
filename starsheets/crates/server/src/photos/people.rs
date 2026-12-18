@@ -260,20 +260,14 @@ pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vi
     let old = super::vis_cache::get(&key);
     let mut new = Vec::new();
     let mut out: Vis = HashMap::new();
-    let shows = s.shows();
-    // Card 292: folders on only for a share, and what others shared with me, are not my People.
-    let share_only = s.share_only();
+    // Card 345 S3: People's pictures are the library, by the one rule (visible.rs).
+    let mut check = super::visible::Visible::library_check(a, &acc, s);
     for (thumb, path) in s.with_db(faces::thumb_paths).unwrap_or_default() {
-        // Moved outside every folder Photos shows: kept, hidden (card 275).
-        if !shows(&path) || share_only(&path) {
-            continue;
-        }
         let Some(id) = by_path.get(path.as_str()) else { continue };
         let v = match old.as_ref().and_then(|(_, m)| m.get(*id)) {
             Some(v) => v.clone(),
             None => {
-                // Card 345 S2b: never a picture shared with me by name (only in Shared with me).
-                let v = seen(a, &acc, id).filter(|s| acc.photo_file_in_library(&a.store, id, &s.1));
+                let v = check.has(id);
                 new.push((id.to_string(), v.clone()));
                 v
             }
