@@ -97,7 +97,8 @@ impl W {
     }
 
     async fn share(&self, owner: &str, folder: &str, people: Value) {
-        self.ok(owner, "POST", &format!("/api/folders/sharing?path={}", enc(folder)), serde_json::to_vec(&json!({ "people": people })).unwrap()).await;
+        self.ok(owner, "POST", &format!("/api/folders/sharing?path={}", enc(folder)), serde_json::to_vec(&json!({ "people": people })).unwrap())
+            .await;
     }
 
     /// A change by `who` to file `id` (the `n`th try picks a new name or content).
