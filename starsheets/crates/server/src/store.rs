@@ -677,6 +677,8 @@ pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
 #[cfg(test)]
+mod fold_unlocked_tests;
+#[cfg(test)]
 mod index_unlocked_tests;
 #[cfg(test)]
 mod list_apply_tests;
@@ -1904,12 +1906,19 @@ impl Store {
     /// for `age`, takes both write locks and folds every journal in ([`Self::fold_journals`]).
     /// The server calls it every few seconds with [`FOLD_AGE`]. Returns the files folded.
     pub fn fold_if_due(&self, age: std::time::Duration) -> io::Result<usize> {
+        self.fold_if_due_with(age, &LOCK)
+    }
+
+    /// [`Self::fold_if_due`] with `lock` as the store lock (tests pass their own).
+    pub(crate) fn fold_if_due_with(&self, age: std::time::Duration, lock: &crate::lockstat::TimedMutex) -> io::Result<usize> {
         let meta = self.meta();
         let due = PENDING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(p, (_, t))| p.starts_with(&meta) && t.elapsed() >= age);
         if !due {
             return Ok(0);
         }
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(test)]
+        fold_unlocked_tests::mid_fold(&self.index_path());
+        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
         let _c = crate::spaces::CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         self.fold_journals()
     }
