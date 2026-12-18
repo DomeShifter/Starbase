@@ -208,7 +208,8 @@ async fn e18_a_copy_photos_cannot_decode_stays_gives_nothing_and_takes_nothing()
         let none: &[Value] = &[];
         let r = keep(&app, &g, &[index[y].clone()], fill.then_some(none)).await;
         assert_eq!((r.status, binned(&r.json)), (200, vec![]), "fill {fill}: Keep answers as today and bins nothing: {}", r.json);
-        let why: Vec<&str> = r.json["skipped"].as_array().into_iter().flatten().filter(|s| s["id"] == json!(index[y])).filter_map(|s| s["why"].as_str()).collect();
+        let why: Vec<&str> =
+            r.json["skipped"].as_array().into_iter().flatten().filter(|s| s["id"] == json!(index[y])).filter_map(|s| s["why"].as_str()).collect();
         assert_eq!(why, vec!["kept: reading"], "fill {fill}: the ticked copy stays and the answer says why: {}", r.json);
         answers.push((r.status, r.json["skipped"].clone(), r.json["binned"].clone()));
         assert!(app.store.full(x).is_file() && app.store.full(y).is_file(), "fill {fill}: both files are where they were");
