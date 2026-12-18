@@ -431,8 +431,31 @@ struct Stack {
 ///
 /// `file` is the picture's details file as `edits::details_file` read it (card 368 S3c: the
 /// same read that says whether the file can take details; it is not read a second time).
-fn typed_date(file: &super::edits::DetailsFile) -> bool {
+pub(super) fn typed_date(file: &super::edits::DetailsFile) -> bool {
     file.side.as_ref().is_none_or(|side| side.as_ref().is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()))
+}
+
+/// One file as the giver rule reads it on a page (Look-alikes and, card 368 S4a-3, Exact
+/// copies): its values from the index, as the page shows them. `entry` (the disk entry) is not
+/// read on a page: not known, so the rule sends no identical file to the Bin (slice S8).
+pub(super) fn giver_file(f: &Row, can: arrive::Can, may_bin: bool, marked: bool) -> arrive::File {
+    arrive::File {
+        path: f.path.clone(),
+        can,
+        may_bin,
+        entry: None,
+        marked,
+        sorted: bc::folder_kind(&f.path) == bc::FolderKind::Sorted,
+        time: f.mtime_ns,
+        vals: arrive::Vals {
+            taken: f.meta.taken.clone(),
+            lat: f.meta.lat,
+            lon: f.meta.lon,
+            alt: f.meta.alt,
+            make: f.meta.make.clone(),
+            model: f.meta.model.clone(),
+        },
+    }
 }
 
 /// E14 (James Q5), the read-only answer, for the default ticks `bin`: per column, the details
@@ -865,23 +888,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 .zip(&cans)
                 .map(|((_, f), can)| {
                     let fid = &ids[&f.path];
-                    arrive::File {
-                        path: f.path.clone(),
-                        can: *can,
-                        may_bin: bin.contains(fid),
-                        entry: None,
-                        marked: albums.contains(fid) || stars_on.contains(&format!("f:{fid}")),
-                        sorted: bc::folder_kind(&f.path) == bc::FolderKind::Sorted,
-                        time: f.mtime_ns,
-                        vals: arrive::Vals {
-                            taken: f.meta.taken.clone(),
-                            lat: f.meta.lat,
-                            lon: f.meta.lon,
-                            alt: f.meta.alt,
-                            make: f.meta.make.clone(),
-                            model: f.meta.model.clone(),
-                        },
-                    }
+                    giver_file(f, *can, bin.contains(fid), albums.contains(fid) || stars_on.contains(&format!("f:{fid}")))
                 })
                 .collect();
             // Only the file that would be kept can be written: its details file, as read above
