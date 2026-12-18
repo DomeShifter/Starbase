@@ -6259,7 +6259,8 @@ mod tests {
         assert_eq!((g.status, g.json["folder"].as_str()), (201, Some("boss")));
         assert!(!g.json["name"].as_str().unwrap().contains('/'));
         assert_eq!(send(&app, &ip, "POST", &format!("{}&folder=..%2Fx", up("a.txt")), &boss, &[], vec![]).await.status, 400);
-        let outside = crate::testapp::temp_folder("starsheets-outside");
+        // A file outside the store (the path itself is a file, inside a folder of its own).
+        let outside = crate::testapp::temp_folder("starsheets-outside").join("secret.txt");
         std::fs::write(&outside, b"secret").unwrap();
         std::os::unix::fs::symlink(&outside, app.store.full("boss/link.txt")).unwrap();
         // Links are never followed, even inside the store: not to StarSheets' own data, not into
