@@ -475,21 +475,26 @@ pub struct Timing {
 }
 
 /// Builds a person's list from scratch: who may see what, one read of the index, the rows.
-/// Only the first part holds the store lock; the index work after it doesn't.
+/// Card 344 S4: only giving ids to pictures in extra folders holds the store lock (it writes the
+/// id map, at most once per finished scan). Who may see what is read from the kept view and
+/// every picture is checked WITHOUT the lock, as Moments does (events.rs): at 100k pictures that
+/// work held the lock 103-231 ms per first list. `perm` was read BEFORE this read (`with_current`)
+/// and the list is kept under it: a change racing the build leaves the list under the old
+/// number, so the next request builds it again and never answers from it as current.
 fn build(a: &App, svc: &Photos, me: Option<&auth::User>, stars: HashSet<String>, perm: u64, t: &mut Timing) -> Entry {
-    let mine: Vec<Seen> = {
+    {
         let _g = a.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let t0 = Instant::now();
-        let acc = access(a, me);
-        t.access_ms = t0.elapsed().as_millis();
-        let t0 = Instant::now();
-        // The one Photos rule (card 345 S2): my library, each folder listed once (card 187).
-        let mine = Visible::library(a, &acc, svc);
-        t.seen_ms = t0.elapsed().as_millis();
-        #[cfg(test)]
-        mid_build(&a.store.root);
-        mine
-    };
+        super::give_mount_ids(&a.store);
+    }
+    let t0 = Instant::now();
+    let acc = sharing::Access::cached(&a.store, a.auth, me, false);
+    t.access_ms = t0.elapsed().as_millis();
+    let t0 = Instant::now();
+    // The one Photos rule (card 345 S2): my library, each folder listed once (card 187).
+    let mine: Vec<Seen> = Visible::library(a, &acc, svc);
+    t.seen_ms = t0.elapsed().as_millis();
+    #[cfg(test)]
+    mid_build(&a.store.root);
     entry_of(svc, mine, stars, perm, t)
 }
 
