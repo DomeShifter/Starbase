@@ -215,7 +215,7 @@ fn snippet(text: &str, needle: &[char]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{auth, sharing, store};
+    use crate::{auth, sharing};
     use std::io::Write;
 
     fn zipped(path: &std::path::Path, parts: &[(&str, &str)]) {

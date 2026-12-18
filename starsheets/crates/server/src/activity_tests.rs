@@ -1,7 +1,7 @@
 //! Card 331 B14: the activity log is replaced whole; a failed write leaves the old log intact.
 
 use super::activity;
-use super::store::{Store, random_hex};
+use super::store::Store;
 use std::fs;
 use std::io;
 

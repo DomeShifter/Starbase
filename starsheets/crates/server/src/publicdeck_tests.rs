@@ -7,7 +7,7 @@ use std::io::Write;
 use serde_json::json;
 
 use crate::publiclink::{grant_in, serve, unlock, update};
-use crate::store::{Store, random_hex};
+use crate::store::Store;
 
 const NS: &str = r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
 const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
