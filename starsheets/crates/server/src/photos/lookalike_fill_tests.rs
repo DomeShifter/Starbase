@@ -382,9 +382,11 @@ async fn p5_undo_of_an_older_keep_leaves_the_file_and_says_left() {
     let first = send(&app, "POST", KEEP, Some("ada"), &[], &fill_body(&g, &[&id(&p, "b.jpg")], &drawn)).await;
     assert_eq!(first.status, 200, "{}", first.json);
     assert_eq!(date_of(&app, "ada/T/c.jpg").as_deref(), Some(OLD), "setup: the first Keep filled c.jpg");
-    // A second Keep moves d.jpg's camera onto the same files.
+    assert_eq!(date_of(&app, "ada/T/d.jpg").as_deref(), Some(OLD), "setup: the first Keep filled d.jpg too");
+    // A second Keep moves d.jpg's camera onto the same files. The index row keeps the date the
+    // first Keep gave d.jpg (`meta` sets every column): the page must show what the disk holds.
     set_side(&app, "ada/T/d.jpg", &[(TIFF, "tiff", "Make", "Canon")]);
-    meta(&app, "ada/T/d.jpg", None, None, Some("Canon"));
+    meta(&app, "ada/T/d.jpg", Some(OLD), None, Some("Canon"));
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     let second = keep_fill(&app, "ada", &g, &[&id(&p, "d.jpg")]).await;
     assert_eq!(second.status, 200, "{}", second.json);
