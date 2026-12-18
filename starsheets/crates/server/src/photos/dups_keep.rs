@@ -125,6 +125,10 @@ pub(super) struct ExactCol<'r> {
     /// Mine (my own space) and I may bin it.
     pub can_bin: bool,
     pub theirs: bool,
+    /// I may edit it, whoever owns it (card 368 S4a-3: what a filling Keep checks again).
+    pub may_edit: bool,
+    /// Starred or in an album of mine.
+    pub marked: bool,
 }
 
 /// Card 319 S9 (rule 15): an Exact group as ONE version, each copy its own column (best first,
@@ -135,6 +139,7 @@ pub(super) struct ExactCol<'r> {
 pub(super) fn exact_v3(store: &crate::store::Store, key: &str, cols: &[ExactCol]) -> (Vec<Value>, super::lookalike_keep::GroupSnap) {
     use super::best_copy as bc;
     use super::lookalike_keep::{ColSnap, FileSnap, GroupSnap};
+    use starbase_design::lookalike_arrive as arrive;
     use starbase_design::lookalike_rule as rule;
     use starbase_design::lookalike_versions::Pair;
     let of = |r: &Row| rule::Details {
@@ -144,10 +149,21 @@ pub(super) fn exact_v3(store: &crate::store::Store, key: &str, cols: &[ExactCol]
     };
     let mut ins = Vec::with_capacity(cols.len());
     let mut recv = Vec::with_capacity(cols.len());
+    // Card 368 S4a-3: each copy as the giver rule reads it (one file per column), its "gives
+    // nothing, takes nothing" and its "date was typed", for a filling Keep (`keep_fill.rs`).
+    let mut given: Vec<(arrive::File, bool, bool)> = Vec::with_capacity(cols.len());
     for (k, c) in cols.iter().enumerate() {
         let r = c.row;
         // The receiver is the copy itself: mine, binnable (may edit) and its folder takes a write.
-        let writable = c.can_bin && super::edits::receivable(store, &r.path);
+        // Its details file is read once, for every copy: whether it can take details, and
+        // whether its date stands there (typed, never filled over; unreadable counts as typed).
+        let side = super::edits::details_file(store, &r.path);
+        let writable = c.can_bin && side.writable;
+        // E18 / E7: a copy Photos has not read or could not decode (a broken picture), or whose
+        // details file can't be read, gives nothing and receives nothing, whoever owns it.
+        let unread = r.state != super::index::State::Ready || side.side.is_none();
+        let can = arrive::Can { own: !c.theirs, may_edit: c.may_edit, writable };
+        given.push((super::lookalike_route::giver_file(r, can, c.may_edit, c.marked), unread, super::lookalike_route::typed_date(&side)));
         let hard = if c.theirs {
             Some(rule::Hard::NotMine)
         } else if !c.can_bin {
@@ -243,7 +259,20 @@ pub(super) fn exact_v3(store: &crate::store::Store, key: &str, cols: &[ExactCol]
         }
     }
     let best = cols.first().map(|c| c.id.clone()).unwrap_or_default();
-    (out, GroupSnap { key: key.to_string(), best, versions, files, v3: snap_cols, marks: Vec::new(), fill: Vec::new() })
+    // Card 368 S4a-3: the columns a filling Keep works its plan out from and compares with the
+    // disk. No moment photos here; a copy's version is the one the answer above gave it.
+    let plan_cols = given.into_iter().zip(&v3.out);
+    let fill = plan_cols
+        .map(|((file, unread, typed), o)| arrive::ColAll {
+            version: o.version,
+            version_best: o.best,
+            moment: false,
+            unread,
+            typed,
+            files: vec![file],
+        })
+        .collect();
+    (out, GroupSnap { key: key.to_string(), best, versions, files, v3: snap_cols, marks: Vec::new(), fill })
 }
 
 /// Which Keep-all a mark belongs to: Exact copies (`x:<group key>`) or Look-alikes (card 319

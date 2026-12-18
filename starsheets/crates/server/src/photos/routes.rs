@@ -499,7 +499,8 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             .map(|r| {
                 let theirs = super::dups_keep::theirs(&me_name, &r.path).is_some();
                 let id = lib.ids[&r.path].clone();
-                super::dups_keep::ExactCol { row: r, can_bin: lib.bin.contains(&id) && !theirs, id, theirs }
+                let (may_edit, marked) = (lib.bin.contains(&id), protect.why(&id).is_some());
+                super::dups_keep::ExactCol { row: r, can_bin: may_edit && !theirs, id, theirs, may_edit, marked }
             })
             .collect();
         let (v3, snap) = super::dups_keep::exact_v3(&app.store, tag(&h), &cols);
