@@ -35,6 +35,14 @@ pub(crate) static PURGE_HELD: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::M
 #[cfg(test)]
 pub(crate) static PURGE_REACHED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
+/// Card 344 S3: per store folder, the clean-up writing its temp (`bin.json.purge`) right now:
+/// one at a time, so a run never renames another run's half-written bytes. Taken before the
+/// store lock, never while holding it.
+type OneAtATime = std::sync::Arc<std::sync::Mutex<()>>;
+static PURGE_TEMP: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, OneAtATime>>> = std::sync::LazyLock::new(Default::default);
+/// Clean-up batches dropped because bin.json was written to during both tries (logged).
+static PURGE_DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Tombstones being deleted right now (by the job or a Delete forever thread).
 static REMOVING: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
@@ -185,10 +193,15 @@ impl Store {
         }
         run.failed.extend(crate::drives::purge_deleted(self, now_s));
         let too_old = now_s - BIN_DAYS * 86400;
-        for space in self.purge_spaces() {
+        let path = self.bin_index_path();
+        let tmp = beside(&path, ".purge");
+        // Card 344 S3: one clean-up per store folder at a time writes its temp (taken before the
+        // store lock, never while holding it).
+        let one = PURGE_TEMP.lock().unwrap_or_else(|e| e.into_inner()).entry(self.root.clone()).or_default().clone();
+        let _one = one.lock().unwrap_or_else(|e| e.into_inner());
+        'spaces: for space in self.purge_spaces() {
             let mut skip: BTreeSet<String> = BTreeSet::new();
             loop {
-                let mut asides: Vec<(String, PathBuf)> = Vec::new();
                 // The slow part, reading the bin folders (server folders may be network shares),
                 // runs WITHOUT the store lock, with a time limit per share: a hung share is skipped
                 // as unavailable (nothing in it deleted, none of its records dropped).
@@ -204,86 +217,62 @@ impl Store {
                 for (d, why) in &listing.unavailable {
                     run.failed.push((format!("bin {}", d.display()), format!("unavailable ({why}); skipped this run")));
                 }
-                #[cfg(test)]
-                if super::purge_unlocked_tests::point("planned") {
-                    return run;
-                }
-                let more = {
-                    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    let mut bins = self.load_json(&self.bin_index_path());
-                    let (where_, mut changed) = self.bin_tidy(&space, &mut bins, now_s, &listing);
-                    let mut todo = Vec::new();
-                    let mut wrong = Vec::new();
-                    for name in where_.keys().filter(|n| !skip.contains(*n)) {
-                        let Some(info) = bins.get_mut(&self.bin_key(&space, name)) else { continue };
-                        if info.get("restoring").is_some() {
-                            continue;
+                let mut committed = None;
+                for _ in 0..2 {
+                    // 1. Under the store lock, a moment: bin.json's write count (every whole
+                    //    write moves it, [`Store::id_map_write`]).
+                    let before = {
+                        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        map_writes(&path)
+                    };
+                    // 2. No lock: bin.json read (unreadable = this space is skipped: planned from
+                    //    nothing, every item would be re-dated and every record dropped), tidied,
+                    //    the expired items picked, the records as they will be written to the
+                    //    temp and flushed.
+                    let bins = match self.try_load_json(&path) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            run.failed.push(("bin.json".into(), format!("{e}; nothing deleted from this space this run")));
+                            continue 'spaces;
                         }
-                        let Some(deleted) = info.get("deleted").and_then(Value::as_i64) else { continue };
-                        if deleted < EARLIEST {
-                            // A date from a clock that was wrong: counted from now instead.
-                            info["deleted"] = json!(now_s);
-                            info["first_seen"] = json!(true);
-                            changed = true;
-                        } else if deleted < too_old {
-                            if where_[name] != self.record_bin(&space, info) {
-                                // A different item with this name sits in another of the space's
-                                // bins: never deleted on this record's date.
-                                wrong.push(name.clone());
-                                run.failed.push((
-                                    self.bin_key(&space, name),
-                                    format!("skipped: the item named so is in {}, not in the bin its record names", where_[name].display()),
-                                ));
-                                continue;
-                            }
-                            todo.push(name.clone());
-                        }
+                    };
+                    let plan = self.plan_batch(&space, bins, now_s, too_old, &listing, &skip);
+                    let mut after = plan.bins.clone();
+                    for name in &plan.todo {
+                        after.remove(&self.bin_key(&space, name));
                     }
-                    skip.extend(wrong);
-                    let more = todo.len() > BATCH;
-                    todo.truncate(BATCH);
-                    for name in &todo {
-                        skip.insert(name.clone());
-                        // Re-checked under the lock: still the same item (same inode) in the same
-                        // bin as when listed; its record was just read under the lock above.
-                        let listed_ino = listing.where_.get(name).map(|(_, i)| *i);
-                        if fs::symlink_metadata(where_[name].join(name)).is_err() || Some(super::item_ino(&where_[name].join(name))) != listed_ino {
-                            continue;
-                        }
-                        match self.forget_aside(&where_[name], &space, name, &mut bins) {
-                            Ok(aside) => {
-                                changed = true;
-                                asides.push((self.bin_key(&space, name), aside));
-                            }
-                            Err(e) => run.failed.push((self.bin_key(&space, name), e.to_string())),
-                        }
-                    }
-                    // Tombstones an earlier run (or a Delete forever) couldn't delete: tried again.
-                    if !more {
-                        for t in &listing.tombs {
-                            let n = t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            if fs::symlink_metadata(t).is_ok() && !removing(t) && !asides.iter().any(|(_, a)| a == t) {
-                                mark(t);
-                                asides.push((format!("tombstone {n}"), t.clone()));
-                            }
-                        }
-                    }
+                    let pre = (plan.changed || !plan.todo.is_empty()).then(|| self.prepare_bins(after, &tmp)).flatten();
                     #[cfg(test)]
-                    if super::purge_unlocked_tests::point("renamed") {
+                    if super::purge_unlocked_tests::point("planned") {
                         return run;
                     }
-                    if changed && let Err(e) = self.save_json(&self.bin_index_path(), &Value::Object(bins)) {
-                        run.failed.push(("bin.json".into(), e.to_string()));
+                    // 3. Under the store lock: only if nothing wrote bin.json since the read.
+                    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if map_writes(&path) != before {
+                        // Never renamed over a newer bin.json: the temp goes with this plan.
+                        remove_any(&tmp);
+                        continue;
                     }
-                    more
+                    committed = Some(self.commit_batch(&space, plan, &listing, pre, &mut skip, &mut run));
+                    // Renamed in (gone already) or not used (an error, other bytes): never left.
+                    remove_any(&tmp);
+                    break;
+                }
+                let Some((asides, versions, more)) = committed else {
+                    let n = PURGE_DROPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    eprintln!("bin clean-up: bin.json was written to during both tries; space '{space}' is left for the next run ({n} so far)");
+                    run.failed.push(("bin.json".into(), format!("written to during both tries; space '{space}' is tried again next run")));
+                    continue 'spaces;
                 };
                 #[cfg(test)]
                 if super::purge_unlocked_tests::point("written") {
                     return run;
                 }
-                // The deleting itself: without the store lock, at idle disk priority.
+                // 4. The deleting itself (the items and their old versions): without the store
+                //    lock, at idle disk priority.
                 let done = std::thread::spawn(move || {
                     idle_io();
+                    versions.iter().for_each(|v| remove_any(v));
                     asides.into_iter().map(|(what, p)| (what, p.clone(), remove_aside(p))).collect::<Vec<_>>()
                 })
                 .join()
@@ -303,4 +292,119 @@ impl Store {
         }
         run
     }
+
+    /// Card 344 S3: one batch of the clean-up worked out on `bins` (read WITHOUT the store lock):
+    /// the Bin records tidied ([`Self::bin_tidy`]), the expired items picked (at most [`BATCH`]),
+    /// the ones whose record names another bin set aside. Nothing is deleted or saved here.
+    fn plan_batch(&self, space: &str, mut bins: Map<String, Value>, now_s: i64, too_old: i64, listing: &BinListing, skip: &BTreeSet<String>) -> BatchPlan {
+        let (where_, mut changed) = self.bin_tidy(space, &mut bins, now_s, listing);
+        let mut todo = Vec::new();
+        let mut wrong = Vec::new();
+        for name in where_.keys().filter(|n| !skip.contains(*n)) {
+            let Some(info) = bins.get_mut(&self.bin_key(space, name)) else { continue };
+            if info.get("restoring").is_some() {
+                continue;
+            }
+            let Some(deleted) = info.get("deleted").and_then(Value::as_i64) else { continue };
+            if deleted < EARLIEST {
+                // A date from a clock that was wrong: counted from now instead.
+                info["deleted"] = json!(now_s);
+                info["first_seen"] = json!(true);
+                changed = true;
+            } else if deleted < too_old {
+                if where_[name] != self.record_bin(space, info) {
+                    // A different item with this name sits in another of the space's bins: never
+                    // deleted on this record's date.
+                    wrong.push(name.clone());
+                    continue;
+                }
+                todo.push(name.clone());
+            }
+        }
+        let more = todo.len() > BATCH;
+        todo.truncate(BATCH);
+        BatchPlan { bins, where_, changed, todo, wrong, more }
+    }
+
+    /// Card 344 S3: writes bin.json as `after` to the clean-up's temp `tmp` and flushes it
+    /// WITHOUT the store lock. [`Self::write_json_with`] renames it in only if it holds exactly
+    /// the bytes worked out under the lock; a failed write just means none (saved there instead).
+    fn prepare_bins(&self, after: Map<String, Value>, tmp: &Path) -> Option<Prepared> {
+        let data = Value::Object(after);
+        let bytes = map_bytes(journal_gen(&self.bin_index_path(), &data), &data);
+        match write_synced(tmp, &bytes) {
+            Ok(()) => Some(Prepared { tmp: tmp.to_path_buf(), bytes }),
+            Err(e) => {
+                eprintln!("bin clean-up: could not write {} ({e}); saving under the lock instead", tmp.display());
+                None
+            }
+        }
+    }
+
+    /// Card 344 S3: a batch's locked step, called under the store lock and only when bin.json is
+    /// unchanged since `plan` read it. Each picked item is re-checked (still the same item, same
+    /// inode, in the same bin as listed: something renamed by hand writes no record), renamed to
+    /// its tombstone and its record dropped; then bin.json is saved (the flushed `pre` if its
+    /// bytes are exactly these). Returns the tombstones, the version folders to delete, and
+    /// whether more items wait.
+    fn commit_batch(&self, space: &str, plan: BatchPlan, listing: &BinListing, pre: Option<Prepared>, skip: &mut BTreeSet<String>, run: &mut PurgeRun) -> Committed {
+        let BatchPlan { mut bins, where_, mut changed, todo, wrong, more } = plan;
+        for name in wrong {
+            run.failed.push((self.bin_key(space, &name), format!("skipped: the item named so is in {}, not in the bin its record names", where_[&name].display())));
+            skip.insert(name);
+        }
+        let mut asides: Vec<(String, PathBuf)> = Vec::new();
+        let mut versions = Vec::new();
+        for name in &todo {
+            skip.insert(name.clone());
+            let listed_ino = listing.where_.get(name).map(|(_, i)| *i);
+            if fs::symlink_metadata(where_[name].join(name)).is_err() || Some(super::item_ino(&where_[name].join(name))) != listed_ino {
+                continue;
+            }
+            match self.forget_aside(&where_[name], space, name, &mut bins) {
+                Ok((aside, old)) => {
+                    changed = true;
+                    asides.push((self.bin_key(space, name), aside));
+                    versions.extend(old);
+                }
+                Err(e) => run.failed.push((self.bin_key(space, name), e.to_string())),
+            }
+        }
+        // Tombstones an earlier run (or a Delete forever) couldn't delete: tried again.
+        if !more {
+            for t in &listing.tombs {
+                let n = t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if fs::symlink_metadata(t).is_ok() && !removing(t) && !asides.iter().any(|(_, a)| a == t) {
+                    mark(t);
+                    asides.push((format!("tombstone {n}"), t.clone()));
+                }
+            }
+        }
+        #[cfg(test)]
+        if super::purge_unlocked_tests::point("renamed") {
+            return (Vec::new(), Vec::new(), false);
+        }
+        if changed {
+            if let Err(e) = self.save_json_with(&self.bin_index_path(), &Value::Object(bins), pre) {
+                run.failed.push(("bin.json".into(), e.to_string()));
+            }
+        } else if let Some(p) = pre {
+            remove_any(&p.tmp);
+        }
+        (asides, versions, more)
+    }
 }
+
+/// A clean-up batch worked out without the store lock ([`Store::plan_batch`]).
+struct BatchPlan {
+    bins: Map<String, Value>,
+    where_: BTreeMap<String, PathBuf>,
+    changed: bool,
+    todo: Vec<String>,
+    wrong: Vec<String>,
+    more: bool,
+}
+
+/// What a batch's locked step left to delete: tombstones (with what each was), version folders,
+/// and whether more items wait ([`Store::commit_batch`]).
+type Committed = (Vec<(String, PathBuf)>, Vec<PathBuf>, bool);
