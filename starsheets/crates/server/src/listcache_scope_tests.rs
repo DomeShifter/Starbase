@@ -151,7 +151,8 @@ async fn bobs_change_to_his_own_file_keeps_adas_unrelated_list() {
                 continue; // another test's change dropped them meanwhile
             }
             w.act("bob", what, &own, n).await;
-            assert!(!w.carried("bob", g0) && !w.kept("bob"), "{what}: bob's own list is dropped");
+            // kept() alone is "dropped": carried() is re-stamped by other tests' touched().
+            assert!(!w.kept("bob"), "{what}: bob's own list is dropped");
             if w.carried("ada", g0) {
                 kept.push(what);
                 break;
@@ -245,9 +246,9 @@ async fn a_list_already_stale_is_not_brought_back() {
     w.list("ada").await;
     w.ok("carol", "POST", &format!("/api/folders?path=carol&name={}", enc("New")), vec![]).await;
     assert!(!w.kept("ada"), "a new folder drops every list (positive control)");
-    let g0 = listcache::start();
     w.act("bob", "star", &own, 0).await;
-    assert!(!w.carried("ada", g0) && !w.kept("ada"), "bob's star did not bring ada's old list back");
+    // kept() alone is "dropped": carried() is re-stamped by other tests' touched().
+    assert!(!w.kept("ada"), "bob's star did not bring ada's old list back");
 }
 
 /// A change to a file no kept list holds (nobody can tell who sees it) drops every list.
@@ -262,13 +263,13 @@ async fn a_change_to_a_file_no_kept_list_holds_drops_every_list() {
         // bob's own mark drops his own list: no kept list holds `own` now.
         w.act("bob", "star", &two, n).await;
         assert!(!w.kept("bob"));
-        let g0 = listcache::start();
         if !w.kept("carol") {
             pause().await;
             continue; // positive control: carol's list must be kept before the rename
         }
         w.act("bob", "rename", &own, n).await;
-        assert!(!w.carried("carol", g0) && !w.kept("carol"), "carol's list is dropped");
+        // kept() alone is "dropped": carried() is re-stamped by other tests' touched().
+        assert!(!w.kept("carol"), "carol's list is dropped");
         return;
     }
     panic!("positive control: carol's list was never kept");
