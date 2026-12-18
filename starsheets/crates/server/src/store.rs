@@ -730,6 +730,8 @@ mod uploads;
 #[cfg(test)]
 mod uploads_tests;
 pub(crate) use batch::moves::move_items as batch_move_items;
+#[cfg(test)]
+pub(crate) use batch::{job_is_parked, pause_jobs_after_chunk, release_jobs};
 
 /// The hidden Bin at the top of a server folder (a NAS share mounted at
 /// `<account>/starbase-mounts/<name>`): binning inside a share is a rename on the share's own
