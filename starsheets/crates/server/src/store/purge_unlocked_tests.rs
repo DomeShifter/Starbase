@@ -315,7 +315,7 @@ fn two_runs() {
     let t = now() as i64;
     let (dir, store) = binned("-h", &[("old.txt", 40), ("mid.txt", 29)], t);
     let lock = leaked_lock();
-    type Second = Arc<std::sync::Mutex<Option<std::thread::JoinHandle<PurgeRun>>>>;
+    type Second = Arc<std::sync::Mutex<Option<std::thread::JoinHandle<super::purge::PurgeRun>>>>;
     let second: Second = Arc::default();
     let waited = Arc::new(std::sync::Mutex::new(None::<bool>));
     {
