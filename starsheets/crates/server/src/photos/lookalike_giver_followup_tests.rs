@@ -33,7 +33,7 @@ async fn two(what: &str, dir_a: &str) -> (Shared, String, HashMap<String, String
 /// The picture `thumb` is "still being read": its marks are not stored yet, as before the marks
 /// worker has got to it. The worker is told it failed on it often enough to leave it alone, so
 /// the state stays for the whole test. Returns the marks version to put back with [`read_again`].
-fn still_reading(app: &Shared, thumb: &str) -> Option<i64> {
+pub(super) fn still_reading(app: &Shared, thumb: &str) -> Option<i64> {
     let svc = service(&app.store).unwrap();
     svc.marks_tries.lock().unwrap_or_else(|e| e.into_inner()).insert(thumb.to_string(), super::lookalike::MARKS_TRIES);
     svc.with_db(|ix| {
