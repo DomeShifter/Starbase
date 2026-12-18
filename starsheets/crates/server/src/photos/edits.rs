@@ -108,15 +108,12 @@ fn read_only_of(dir: &Folder, folder: &str) -> Option<&'static str> {
     dir.read_only()
 }
 
-/// Review r906 M3: the file at `path` can take details (`lookalike_arrive::Can::writable`): its
-/// folder opens and takes a write, and its sidecar can be read. The same facts Keep's `look`
-/// reads (`read_only` None and `disk` Ok), so the page never promises a receiver Keep refuses.
-pub(super) fn receivable(st: &store::Store, path: &str) -> bool {
-    details_file(st, path).writable
-}
-
-/// Card 368 S3c: the ONE read of a picture's details file for the Look-alikes page: whether the
-/// file can take details (exactly [`receivable`]'s answer) and the details file as it was read.
+/// Card 368 S3c: the ONE read of a picture's details file for the Look-alikes and Exact copies
+/// pages: whether the file can take details and the details file as it was read.
+///
+/// Review r906 M3, `writable` (`lookalike_arrive::Can::writable`): its folder opens and takes a
+/// write, and its sidecar can be read. The same facts Keep's `look` reads (`read_only` None and
+/// `disk` Ok), so the page never promises a receiver Keep refuses.
 pub(super) struct DetailsFile {
     /// The folder opens and takes a write, and the details file could be read.
     pub writable: bool,

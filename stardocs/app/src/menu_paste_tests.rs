@@ -30,7 +30,7 @@ fn ctrl_v(h: &mut Harness<'static, Win>, plain: &str, html: &str) {
 }
 
 fn menu(h: &mut Harness<'static, Win>, plain: &str, html: Option<&str>) {
-    crate::pasting::read_done(Some((plain.to_string(), html.map(str::to_string))));
+    crate::pasting::read_done(crate::pasting::begin_read(), Some((plain.to_string(), html.map(str::to_string))));
     steps(h, 3);
 }
 
@@ -64,7 +64,7 @@ fn s2_menu_paste_without_html_is_plain_text_like_ctrl_v() {
 fn s2_refused_read_shows_the_ctrl_v_note_and_pastes_nothing() {
     let mut h = window(1400.0);
     assert!(!clip::prompt_shown(), "positive control: no note before");
-    crate::pasting::read_done(None);
+    crate::pasting::read_done(crate::pasting::begin_read(), None);
     steps(&mut h, 2);
     assert!(clip::prompt_shown(), "the refusal shows 'Press Ctrl+V now', never nothing");
     assert_eq!(tables(&h), 0);
@@ -99,7 +99,7 @@ fn s2_an_old_formatted_copy_is_not_used_for_a_plain_menu_paste() {
 #[test]
 fn s2_an_empty_read_shows_the_note_like_a_refusal() {
     let mut h = window(1400.0);
-    crate::pasting::read_done(Some((String::new(), None)));
+    crate::pasting::read_done(crate::pasting::begin_read(), Some((String::new(), None)));
     steps(&mut h, 2);
     assert!(clip::prompt_shown());
     assert_eq!(tables(&h), 0);

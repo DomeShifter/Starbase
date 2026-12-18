@@ -720,8 +720,12 @@ mod locked_tests;
 mod lookalike_cache_tests;
 #[path = "lookalike_fill_date_tests.rs"]
 mod lookalike_fill_date_tests;
+#[path = "lookalike_fill_exact_tests.rs"]
+mod lookalike_fill_exact_tests;
 #[path = "lookalike_fill_fresh_tests.rs"]
 mod lookalike_fill_fresh_tests;
+#[path = "lookalike_fill_gone_tests.rs"]
+mod lookalike_fill_gone_tests;
 #[path = "lookalike_fill_tests.rs"]
 mod lookalike_fill_tests;
 #[path = "lookalike_giver_followup_tests.rs"]
