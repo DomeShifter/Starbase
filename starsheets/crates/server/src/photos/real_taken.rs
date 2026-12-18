@@ -49,6 +49,20 @@ pub(super) fn reads(root: &std::path::Path, path: &str) -> usize {
     READS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|r| r.0 == root && r.1 == path).count()
 }
 
+#[cfg(test)]
+static BYTES: Mutex<Vec<(Key, u64)>> = Mutex::new(Vec::new());
+
+/// Tests only: how many bytes of the picture at `path` were read for its date, all reads added.
+#[cfg(test)]
+pub(super) fn bytes_read(root: &std::path::Path, path: &str) -> u64 {
+    BYTES.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|r| r.0.0 == root && r.0.1 == path).map(|r| r.1).sum()
+}
+
+#[cfg(test)]
+fn count_bytes(st: &Store, path: &str, n: usize) {
+    BYTES.lock().unwrap_or_else(|e| e.into_inner()).push(((st.root.clone(), path.to_string()), n as u64));
+}
+
 /// `head` holds a whole JPEG header: every part up to where the picture data starts. Then what
 /// the details reader finds in `head` is what it finds in the whole file.
 fn whole_jpeg_header(head: &[u8]) -> bool {
@@ -77,11 +91,15 @@ fn read(st: &Store, path: &str) -> Option<Own> {
     let mut f = st.open_safe(path)?;
     let mut buf = Vec::new();
     (&mut f).take(HEAD).read_to_end(&mut buf).ok()?;
+    #[cfg(test)]
+    count_bytes(st, path, buf.len());
     if !whole_jpeg_header(&buf) {
         // Anything else is read as Keep reads it (`keep_merge::exif_of`).
         f.seek(SeekFrom::Start(0)).ok()?;
         buf.clear();
         (&mut f).take(super::keep_merge::MAX_READ).read_to_end(&mut buf).ok()?;
+        #[cfg(test)]
+        count_bytes(st, path, buf.len());
     }
     Some(Own { real: decode::exif_meta_real(&buf).taken, any: decode::exif_meta(&buf).taken })
 }
