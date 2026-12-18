@@ -58,6 +58,11 @@ pub struct ColSnap {
     pub receiver: Option<String>,
     /// Review r906 M2: a moment photo (moves nothing, receives nothing).
     pub moment: bool,
+    /// Card 368 S8-1 (P13): the one file a kept stack keeps (`stack_keeper`; None: binned by its
+    /// tick, still being read, or no file of mine) ...
+    pub one: Option<String>,
+    /// ... and its identical files of mine that would go to the Bin, as the page showed them.
+    pub goes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +115,9 @@ pub fn side_print(edited: bool, bytes: Option<&[u8]>) -> String {
 /// is the receiver file's own, so a page whose `has` came from the whole stack never matches.
 pub fn stamp(user: &str, g: &GroupSnap) -> String {
     let mut h = Sha256::new();
-    h.update(b"v3c\0");
+    // Card 368 S8-1: "v3d" (was "v3c"): the one file of each stack and its files that go are
+    // part of what the page showed, so a page made before they were is never taken for this one.
+    h.update(b"v3d\0");
     h.update(user.as_bytes());
     h.update([0]);
     h.update(g.best.as_bytes());
@@ -123,6 +130,7 @@ pub fn stamp(user: &str, g: &GroupSnap) -> String {
             format!("\x02{:?}\0{:?}\0{}{}{}", c.moves_to, c.arriving, u8::from(c.has.date), u8::from(c.has.place), u8::from(c.has.camera)).as_bytes(),
         );
         h.update(format!("\x03{:?}\0{:?}\0{}\0{}", c.gives, c.receiver, c.moment, c.files.len()).as_bytes());
+        h.update(format!("\x04{:?}\0{:?}", c.one, c.goes).as_bytes());
     }
     hex::encode(h.finalize())[..16].to_string()
 }

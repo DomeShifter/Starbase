@@ -255,6 +255,9 @@ pub(super) fn exact_v3(
             gives,
             receiver: recv[k].clone(),
             moment: false,
+            // Each Exact copies tile is one file: no stack of its own (card 368 S8-1).
+            one: None,
+            goes: vec![],
         });
         let r = c.row;
         files.push(FileSnap {

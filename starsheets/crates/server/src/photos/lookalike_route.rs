@@ -461,6 +461,18 @@ pub(super) fn giver_file(f: &Row, can: arrive::Can, may_bin: bool, marked: bool)
     }
 }
 
+/// Card 368 S8-1: the disk entry of the file at `path` (a store path), as one number: two names
+/// of one entry give the same number. `None` when it can't be read (any error): not known, so
+/// the file never goes (P13).
+pub(super) fn disk_entry(st: &crate::store::Store, path: &str) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(st.full(path)).ok()?;
+    let mut h = std::hash::DefaultHasher::new();
+    (m.dev(), m.ino()).hash(&mut h);
+    Some(h.finish())
+}
+
 /// E14 (James Q5), the read-only answer, for the default ticks `bin`: per column, the details
 /// of its own that can reach no kept copy of mine BECAUSE a kept copy of mine can't be written
 /// (its folder is read-only, or I may not edit it). Two cases, both worked out by the shared
@@ -904,14 +916,22 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 .collect();
             let at = arrive::receiver(cans.iter().copied());
             // Card 368 S3b-B: the same files as the giver rule reads them, values from the index
-            // (as `has` and `gives` are). `entry` (the disk entry) is not read on the page: not
-            // known, so the rule sends no identical file to the Bin (slice S8 reads it).
+            // (as `has` and `gives` are). Card 368 S8-1: of a stack, the disk entry of each file
+            // that can take details (mine, I may edit it, its folder takes a write and its
+            // details file reads: what binning it needs too) is read, so the rule can name the
+            // identical files that go (P13). Any other file's entry stays unknown, and a file
+            // whose entry is not known never goes.
+            let many = shown.len() > 1;
             let files: Vec<arrive::File> = shown
                 .iter()
                 .zip(&cans)
                 .map(|((_, f), can)| {
                     let fid = &ids[&f.path];
-                    giver_file(f, *can, bin.contains(fid), albums.contains(fid) || stars_on.contains(&format!("f:{fid}")))
+                    let mut g = giver_file(f, *can, bin.contains(fid), albums.contains(fid) || stars_on.contains(&format!("f:{fid}")));
+                    if many && arrive::receiver([*can]) == Some(0) {
+                        g.entry = disk_entry(&store.store, &f.path);
+                    }
+                    g
                 })
                 .collect();
             // Only the file that would be kept can be written: its details file, as read above
@@ -1017,6 +1037,18 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             if ticked {
                 free += size;
             }
+            // Card 368 S8-1 (P13, James Q1): of a kept stack, each file is the ONE file it keeps,
+            // an identical file of mine that goes, or a file that stays whatever happens; the
+            // giver rule's own plan, so the page says exactly what it works out. A copy binned
+            // by its tick, still being read or with no file of mine says nothing.
+            let one = giver.plan.keeper[k].map(|i| stacks[k].ids[i].as_str());
+            let going: HashSet<&str> = giver.plan.stack_bin[k].iter().map(|&i| stacks[k].ids[i].as_str()).collect();
+            let in_stack = |fid: &str| match one {
+                None => Value::Null,
+                Some(o) if o == fid => json!("one"),
+                Some(_) if going.contains(fid) => json!("goes"),
+                Some(_) => json!("stays"),
+            };
             // Every file of this version and its bucket (a ticked version's files I may not bin stay).
             let mut files = Vec::new();
             // Card 319 S11 (critic B2): this column's files per folder, UNCAPPED counts (design F
@@ -1074,7 +1106,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                     why: wn.clone(),
                 });
                 if files.len() < 200 {
-                    files.push(json!({"id": fid, "name": f.name, "folder": shown, "size": f.size, "saved": bc::iso(f.mtime_ns.div_euclid(1_000_000_000)), "bucket": fb.id(), "stay": fstay, "owner": owner}));
+                    files.push(json!({"id": fid, "name": f.name, "folder": shown, "size": f.size, "saved": bc::iso(f.mtime_ns.div_euclid(1_000_000_000)), "bucket": fb.id(), "stay": fstay, "owner": owner, "stack": in_stack(fid)}));
                 }
             }
             let mut j = photo_json(r, id, *can_bin);
@@ -1224,6 +1256,8 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 gives: v3.cols[k].details,
                 receiver: recv[k].id.clone(),
                 moment: v3.cols[k].moment,
+                one: one.map(str::to_string),
+                goes: giver.plan.stack_bin[k].iter().map(|&i| stacks[k].ids[i].clone()).collect(),
             });
             pics.push(j);
         }
