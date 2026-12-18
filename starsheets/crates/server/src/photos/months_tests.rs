@@ -162,7 +162,7 @@ async fn an_add_and_a_delete_move_the_right_month() {
     settled(&app, "ann", 4).await;
     let (_, before) = months(&app, "ann", 0).await;
     put(&app.store, "ann/Trip/dec2.jpg", &jpeg(&halves(46, 20)), MID_DEC + 5 * 86_400);
-    app.store.synced_index().unwrap();
+    super::index_tmp_race_tests::synced(&app.store);
     settled(&app, "ann", 5).await;
     let (m, after) = months(&app, "ann", 0).await;
     assert_ne!(before["gen"], after["gen"], "the stamp moves on an add");
@@ -170,7 +170,7 @@ async fn an_add_and_a_delete_move_the_right_month() {
     let g = get(&app, "/api/photos?all=1&month=2023-12&tz=0", Some("ann"), &[]).await;
     assert!(g.json["photos"].as_array().unwrap().iter().any(|p| p["name"] == "dec2.jpg"), "{}", g.json);
     std::fs::remove_file(app.store.full("ann/Trip/early.jpg")).unwrap();
-    app.store.synced_index().unwrap();
+    super::index_tmp_race_tests::synced(&app.store);
     settled(&app, "ann", 4).await;
     let (m, _) = months(&app, "ann", 0).await;
     assert_eq!(m, vec![("2024-03".to_string(), 2), ("2023-12".to_string(), 2)], "the delete empties April");
