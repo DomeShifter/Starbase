@@ -249,6 +249,8 @@ fn toggle(a: &App, owner: bool, b: &Value) -> Answer {
 pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vis {
     // Read before the sharing snapshot, so a change made meanwhile throws this answer away.
     let at_start = crate::listcache::vis_start();
+    // Read before the answer is worked out too: a report that comes in meanwhile throws it away.
+    let epoch = a.store.listing_epoch();
     // Card 312 S2b: the kept view (built again the moment a share, account, id or settings file
     // changes), not a fresh build per call: each people request (a Hide of many groups sends one
     // per group) no longer builds the whole view again under the store lock.
@@ -257,23 +259,17 @@ pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vi
     // Each picture's check is remembered per account until something changes who may see what
     // (card 257, vis_cache.rs); the count is read before anything is checked.
     let key = super::vis_cache::key(a, me);
-    let old = super::vis_cache::get(&key);
+    let old = super::vis_cache::get(&key, epoch);
     let mut new = Vec::new();
     let mut out: Vis = HashMap::new();
-    let shows = s.shows();
-    // Card 292: folders on only for a share, and what others shared with me, are not my People.
-    let share_only = s.share_only();
+    // Card 345 S3: People's pictures are the library, by the one rule (visible.rs).
+    let mut check = super::visible::Visible::library_check(a, &acc, s);
     for (thumb, path) in s.with_db(faces::thumb_paths).unwrap_or_default() {
-        // Moved outside every folder Photos shows: kept, hidden (card 275).
-        if !shows(&path) || share_only(&path) {
-            continue;
-        }
         let Some(id) = by_path.get(path.as_str()) else { continue };
         let v = match old.as_ref().and_then(|(_, m)| m.get(*id)) {
             Some(v) => v.clone(),
             None => {
-                // Card 345 S2b: never a picture shared with me by name (only in Shared with me).
-                let v = seen(a, &acc, id).filter(|s| acc.photo_file_in_library(&a.store, id, &s.1));
+                let v = check.has(id);
                 new.push((id.to_string(), v.clone()));
                 v
             }
@@ -283,7 +279,7 @@ pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vi
         }
     }
     if old.is_none() || !new.is_empty() {
-        super::vis_cache::put(key, at_start, old, new);
+        super::vis_cache::put(key, at_start, epoch, old, new);
     }
     out
 }
