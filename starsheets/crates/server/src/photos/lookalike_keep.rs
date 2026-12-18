@@ -72,6 +72,11 @@ pub struct GroupSnap {
     /// Card 319 v3 S4: the person's "Not duplicates" marks between two of the group's thumbnails
     /// when the answer was made (sorted); a v3 Keep refuses if they changed since.
     pub marks: Vec<(String, String)>,
+    /// Card 368 S4a-1: each column as the giver rule read it for this answer (one per `v3`
+    /// column, its files in `ColSnap::files` order): what the page's plan was worked out from.
+    /// A filling Keep works the plan out again from the disk and refuses when it differs.
+    /// Empty: the answer has no plan (Exact copies), so a filling Keep is refused.
+    pub fill: Vec<starbase_design::lookalike_arrive::ColAll>,
 }
 
 /// The sidecar of the picture at `path`, read the safe way (no links followed). Tri-state (r887c
@@ -103,7 +108,10 @@ pub fn side_print(edited: bool, bytes: Option<&[u8]>) -> String {
 /// is the receiver file's own, so a page whose `has` came from the whole stack never matches.
 pub fn stamp(user: &str, g: &GroupSnap) -> String {
     let mut h = Sha256::new();
-    h.update(b"v3c\0");
+    // Card 368 S4a-1 ("v3d"): the giver rule's inputs too, so a page from before them (or one
+    // that drew its plan from other values) never matches.
+    h.update(b"v3d\0");
+    h.update(format!("{:?}\0", g.fill).as_bytes());
     h.update(user.as_bytes());
     h.update([0]);
     h.update(g.best.as_bytes());

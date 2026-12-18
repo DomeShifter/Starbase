@@ -114,7 +114,9 @@ async fn p5_the_apps_shown_arrivals_must_match_or_it_is_refused() {
         refused_whole(&app, &r, &["ada/T/a.jpg", "ada/T/c.jpg"], &["ada/T/b.jpg", "ada/T/d.jpg"], what);
     }
     // A body with the flag and no list at all is refused too, and so is a list that is no list.
-    for (what, list) in [("no shown list", Value::Null), ("a shown list that is no list", json!("all")), ("an entry that is no arrival", json!([7, 8]))] {
+    for (what, list) in
+        [("no shown list", Value::Null), ("a shown list that is no list", json!("all")), ("an entry that is no arrival", json!([7, 8]))]
+    {
         let mut body = json!({"lookalike": {"key": g["key"], "stamp": g["stamp"]}, "bin": [b, d], "chosen": [], "fill": 2});
         if !list.is_null() {
             body["shown"] = list;

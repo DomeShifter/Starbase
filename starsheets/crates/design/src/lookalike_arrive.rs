@@ -158,8 +158,8 @@ pub struct Vals {
 }
 
 impl Vals {
-    /// "Any part recorded" counts as has (spec S9): half a place, or a make without a model, is
-    /// a value of the file's own and is never filled or replaced.
+    /// "Any part recorded" (spec S9): a make without a model is a value of the file's own and
+    /// is never filled or replaced. For a place the giver rule asks [`Vals::placed`] instead.
     pub fn has(&self, f: Field) -> bool {
         match f {
             Field::Date => self.taken.is_some(),
@@ -169,6 +169,16 @@ impl Vals {
     }
     pub fn flags(&self) -> Details {
         Details { date: self.has(Field::Date), place: self.has(Field::Place), camera: self.has(Field::Camera) }
+    }
+    /// A whole place: both halves. What a giver needs, and (lead, 18 Dec) what a kept file
+    /// needs to count as having a place: half a place is no place and is filled.
+    pub fn placed(&self) -> bool {
+        self.lat.is_some() && self.lon.is_some()
+    }
+    /// What a kept file has of its own, as the giver rule and Keep's page check read it: a
+    /// date, a WHOLE place, any part of a camera.
+    pub fn holds(&self) -> Details {
+        Details { date: self.has(Field::Date), place: self.placed(), camera: self.has(Field::Camera) }
     }
 }
 
@@ -347,7 +357,9 @@ pub fn stack_keeper(files: &[File]) -> Option<usize> {
 ///   given); a camera with make and model before a make or model alone, and within each the
 ///   camera of the copy the date came from, else the best-ranked copy's. A tie: my own file
 ///   first, then the best-ranked column, then the path.
-/// - **Has:** any part recorded ([`Vals::has`]): never filled. The date is the exception (lead,
+/// - **Has:** any part of a camera recorded ([`Vals::has`]): never filled. A place counts only
+///   whole ([`Vals::placed`]; lead, 18 Dec): half a place is filled by a whole one, and
+///   whoever writes must write over the half. The date is an exception too (lead,
 ///   17 Dec): a kept file's own date that is a never-set clock, in the future or unreadable is
 ///   no date (`own_date`): it is filled (in `added`, never `replaced`), so whoever writes must
 ///   write over it. A date the person typed always counts and is never touched.
@@ -375,7 +387,7 @@ pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
         matches!((dated(a), dated(b)), (Some(x), Some(y)) if earlier(x, y) || zone_wins(x, y))
     };
     let finer = |a: (usize, usize), b: (usize, usize)| place_score(&at(a).vals) > place_score(&at(b).vals);
-    let placed = |s: (usize, usize)| at(s).vals.lat.is_some() && at(s).vals.lon.is_some();
+    let placed = |s: (usize, usize)| at(s).vals.placed();
     let cam = |s: (usize, usize)| at(s).vals.has(Field::Camera);
     // A whole camera: make and model.
     let whole = |s: (usize, usize)| at(s).vals.make.is_some() && at(s).vals.model.is_some();
@@ -392,7 +404,11 @@ pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
         let srcs: Vec<(usize, usize)> =
             all.iter().copied().filter(|&(c, i)| (c, i) != (t, k) && (c == t || !(col.moment || cols[c].moment))).collect();
         let mine = own_date(me, typed, now);
-        let lacks = |f: Field| if f == Field::Date { mine.is_none() } else { !me.vals.has(f) };
+        let lacks = |f: Field| match f {
+            Field::Date => mine.is_none(),
+            Field::Place => !me.vals.placed(),
+            Field::Camera => !me.vals.has(f),
+        };
         let date_from = if lacks(Field::Date) { pick(srcs.iter().copied().filter(|&s| dated(s).is_some()), sooner) } else { None };
         let place_from = if lacks(Field::Place) { pick(srcs.iter().copied().filter(|&s| placed(s)), finer) } else { None };
         let swap = mine.filter(|_| !typed).and_then(|mine| {
@@ -431,7 +447,11 @@ pub fn lost_with_bin(cols: &[ColAll], bin: &[bool], now: &str) -> Vec<Details> {
         cols.iter().enumerate().any(|(t, col)| {
             let has = plan.keeper[t].is_some_and(|k| {
                 let one = &col.files[k];
-                if f == Field::Date { own_date(one, col.typed, now).is_some() } else { one.vals.has(f) }
+                match f {
+                    Field::Date => own_date(one, col.typed, now).is_some(),
+                    Field::Place => one.vals.placed(),
+                    Field::Camera => one.vals.has(f),
+                }
             });
             !col.moment && (has || plan.added[t].iter().any(|g| g.field == f))
         })
