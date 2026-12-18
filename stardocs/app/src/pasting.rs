@@ -23,6 +23,12 @@ thread_local! {
     static COPIED: RefCell<bool> = const { RefCell::new(false) };
     /// The clipboard's text read for a menu Paste (https), waiting to be pasted.
     static READ: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The newest menu Paste's read (its ticket): an answer to an older one is dropped, and so is
+    /// one that comes after a newer paste of any kind ([`begin_read`], [`supersede`]).
+    static LATEST: RefCell<u64> = const { RefCell::new(0) };
+    /// A note for the title row, kept until the window takes it ([`take_note`]): the status line is
+    /// overwritten by later messages.
+    static NOTE: RefCell<Option<&'static str>> = const { RefCell::new(None) };
     /// The page's formatted copy for the paste of this frame (see [`offer_html_slot`]).
     static HTML_SLOT: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The window's context, to wake it when the read finishes.
@@ -51,7 +57,10 @@ pub fn menu_paste(app: &mut WordApp) -> Option<Result<Value, String>> {
 pub fn paste_by(app: &mut WordApp, route: PasteRoute) -> Result<Value, String> {
     match route {
         // The engine pastes its own copy (with formatting) when the text matches it.
-        PasteRoute::Own(text) => app.run("edit.paste", json!({ "text": text })),
+        PasteRoute::Own(text) => {
+            supersede();
+            app.run("edit.paste", json!({ "text": text }))
+        }
         PasteRoute::Read => {
             #[cfg(target_arch = "wasm32")]
             read();
@@ -60,6 +69,7 @@ pub fn paste_by(app: &mut WordApp, route: PasteRoute) -> Result<Value, String> {
             Ok(json!({ "pending": "clipboardRead" }))
         }
         PasteRoute::Prompt => {
+            supersede();
             clip::show_prompt();
             Ok(json!({ "pending": "pasteKey" }))
         }
@@ -72,12 +82,13 @@ pub fn paste_by(app: &mut WordApp, route: PasteRoute) -> Result<Value, String> {
 #[cfg(target_arch = "wasm32")]
 fn read() {
     let Some(w) = web_sys::window() else {
-        read_done(None);
+        read_done(begin_read(), None);
         return;
     };
     let clipboard = w.navigator().clipboard();
+    let ticket = begin_read();
     wasm_bindgen_futures::spawn_local(async move {
-        read_done(read_clipboard(&clipboard).await);
+        read_done(ticket, read_clipboard(&clipboard).await);
         if let Some(ctx) = CTX.with(|c| c.borrow().clone()) {
             ctx.request_repaint();
         }
@@ -106,7 +117,7 @@ async fn read_clipboard(clipboard: &web_sys::Clipboard) -> Option<(String, Optio
         return Some((text, None));
     };
     let items: Array = JsFuture::from(read).await.ok()?.dyn_into().ok()?;
-    let (mut plain, mut html) = (None, None);
+    let (mut plain, mut html, mut too_big) = (None, None, false);
     for item in items.iter() {
         let types: Array = Reflect::get(&item, &"types".into()).ok()?.dyn_into().ok()?;
         for t in types.iter().filter_map(|t| t.as_string()) {
@@ -114,14 +125,23 @@ async fn read_clipboard(clipboard: &web_sys::Clipboard) -> Option<(String, Optio
                 continue;
             }
             let blob = JsFuture::from(call(&item, "getType", Some(&t.as_str().into()))?).await.ok()?;
-            // An oversize copy never reaches wasm memory: its plain text pastes (as for Ctrl+V).
-            let size = Reflect::get(&blob, &"size".into()).ok()?.as_f64()?;
-            if t == "text/html" && !clip::html_fits(size as u32) {
-                continue;
+            let text = JsFuture::from(call(&blob, "text", None)?).await.ok()?;
+            if t == "text/plain" {
+                plain = Some(text.as_string()?);
+            } else {
+                // Counted in UTF-16 units on the JavaScript side, as Ctrl+V's listener counts, so an
+                // oversize copy never reaches wasm memory: its plain text pastes, with a note.
+                let units = text.dyn_ref::<js_sys::JsString>()?.length();
+                if clip::html_fits(units) {
+                    html = Some(text.as_string()?);
+                } else if units > 0 {
+                    too_big = true;
+                }
             }
-            let text = JsFuture::from(call(&blob, "text", None)?).await.ok()?.as_string()?;
-            if t == "text/plain" { plain = Some(text) } else { html = Some(text).filter(|h| !h.is_empty()) }
         }
+    }
+    if let (true, Some(p)) = (too_big, &plain) {
+        clip::offer_paste_html_dropped(p);
     }
     plain.map(|p| (p, html))
 }
@@ -132,14 +152,48 @@ async fn read_clipboard(clipboard: &web_sys::Clipboard) -> Option<(String, Optio
 /// offered the way the Ctrl+V listener offers it, so both give the same document. A refusal
 /// shows the "Press Ctrl+V now" note, never nothing.
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
-pub(crate) fn read_done(got: Option<(String, Option<String>)>) {
+pub(crate) fn read_done(ticket: u64, got: Option<(String, Option<String>)>) {
+    if LATEST.with(|l| *l.borrow()) != ticket {
+        return;
+    }
     match got.filter(|(plain, _)| !plain.is_empty()) {
         Some((plain, html)) => {
+            // Over the cap the plain text pastes alone, and the note says why (as for Ctrl+V).
+            let html = html.filter(|h| {
+                let fits = html_fits(h);
+                if !fits {
+                    clip::offer_paste_html_dropped(&plain);
+                }
+                fits
+            });
             clip::offer_paste_html(&plain, html.as_deref().unwrap_or_default());
             READ.with(|r| *r.borrow_mut() = Some(plain));
         }
         None => clip::show_prompt(),
     }
+}
+
+/// A menu Paste starts a read: its ticket. Only the newest ticket's answer is pasted, so two
+/// Pastes while one waits paste once, and a late answer after a newer paste is dropped.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+pub(crate) fn begin_read() -> u64 {
+    LATEST.with(|l| {
+        let mut l = l.borrow_mut();
+        *l += 1;
+        *l
+    })
+}
+
+/// Another paste (Ctrl+V, a paste of Docs' own copy, the prompt's key) happened: a read still
+/// waiting is for an older Paste and is dropped when it answers.
+fn supersede() {
+    LATEST.with(|l| *l.borrow_mut() += 1);
+}
+
+/// Whether a formatted copy is within the cap, counted in UTF-16 units as Ctrl+V's listener does.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+fn html_fits(html: &str) -> bool {
+    clip::html_fits(u32::try_from(html.encode_utf16().count()).unwrap_or(u32::MAX))
 }
 
 /// A copy or cut through our own menus: remember it even when the text is the same as before.
@@ -164,6 +218,10 @@ pub fn frame(app: &mut WordApp, ctx: &egui::Context) {
     };
     #[cfg(not(target_arch = "wasm32"))]
     let late = read;
+    // A Ctrl+V (a Paste event) is newer than a menu Paste still waiting for its read.
+    if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
+        supersede();
+    }
     paste_late(app, ctx, late);
     if clip::prompt_shown() {
         let pasted = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
@@ -180,28 +238,49 @@ pub fn frame(app: &mut WordApp, ctx: &egui::Context) {
 /// carried; it is used only when its plain text is the text being pasted (a Paste event this
 /// frame, or `late`), and never after Ctrl+Shift+V (plain). Anything else is dropped, so an old
 /// copy never shows up in a later plain paste.
-pub(crate) fn offer_html_slot(ctx: &egui::Context, late: Option<&str>) {
-    let Some((plain, html)) = clip::take_paste_html() else { return };
+pub(crate) fn offer_html_slot(ctx: &egui::Context, late: Option<&str>) -> bool {
+    let dropped = clip::take_paste_html_dropped();
+    let Some((plain, html)) = clip::take_paste_html() else {
+        return dropped.is_some_and(|plain| paste_is(ctx, late, &plain));
+    };
     // Ctrl+Shift+V pastes plain text: the shift is held, or the key press itself says so.
     let plain_key = ctx.input(|i| {
         let ctrl_shift = |m: &egui::Modifiers| m.command && m.shift;
         ctrl_shift(&i.modifiers)
             || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if ctrl_shift(modifiers)))
     });
-    let matches = |t: &str| clip::same_text(&plain, t);
-    let belongs = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(t) if matches(t)))) || late.is_some_and(matches);
+    let belongs = paste_is(ctx, late, &plain);
     HTML_SLOT.with(|s| *s.borrow_mut() = (belongs && !plain_key).then_some(html));
+    false
+}
+
+/// Whether this frame pastes `plain`: a Paste event with that text, or the `late` text.
+fn paste_is(ctx: &egui::Context, late: Option<&str>, plain: &str) -> bool {
+    let matches = |t: &str| clip::same_text(plain, t);
+    ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(t) if matches(t)))) || late.is_some_and(matches)
 }
 
 /// Pastes a text that came without a Paste event (`late`), after offering the formatted copy.
 pub(crate) fn paste_late(app: &mut WordApp, ctx: &egui::Context, late: Option<String>) {
-    offer_html_slot(ctx, late.as_deref());
+    let too_big = offer_html_slot(ctx, late.as_deref());
     if let Some(text) = late
         && let Err(e) = app.run("edit.paste", json!({ "text": text }))
     {
         app.status(e);
     }
+    if too_big {
+        NOTE.with(|n| *n.borrow_mut() = Some(TOO_BIG_NOTE));
+    }
 }
+
+/// The note a paste left for the title row, once.
+pub fn take_note() -> Option<String> {
+    NOTE.with(|n| n.borrow_mut().take()).map(str::to_string)
+}
+
+/// The note when a paste's formatted copy was over the size cap and only its text was pasted. Docs
+/// hides WordCraft's status line, so [`crate::shell::take_paste_note`] shows it in the title row.
+pub const TOO_BIG_NOTE: &str = "Pasted without its formatting: the copy was too big";
 
 /// The body's tables for the test hook (`tables`): rows, columns, whether a run is bold and the
 /// link targets. Built here so the kittests and the browser kit read the same answer.
