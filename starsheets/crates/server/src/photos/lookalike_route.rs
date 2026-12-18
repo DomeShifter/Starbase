@@ -421,6 +421,9 @@ struct Stack {
     ids: Vec<String>,
     files: Vec<arrive::File>,
     typed: bool,
+    /// One of its pictures could not be read to tell a real taken date from a saved one
+    /// (card 368 S4a-4): the column gives nothing and receives nothing.
+    unread: bool,
 }
 
 /// E30: the date of the picture at `path` stands in its details file. Starbase cannot tell a
@@ -594,7 +597,7 @@ fn v3_of(c: &V3Ctx) -> (bc::V3All, Giver) {
     // Card 368 S3b-B: the same columns as the giver rule reads them. A column still being read,
     // with a details file that could not be read, or not compared yet gives nothing and
     // receives nothing (E7), whoever owns it.
-    let quiet = |k: usize| unread(&c.vs[k]) || c.unchecked[k] || !(n < 2 || edges.iter().any(|e| e.0 == k || e.1 == k));
+    let quiet = |k: usize| unread(&c.vs[k]) || c.stacks[k].unread || c.unchecked[k] || !(n < 2 || edges.iter().any(|e| e.0 == k || e.1 == k));
     let all = |out: &[bc::V3Out]| -> Vec<arrive::ColAll> {
         (0..n)
             .map(|k| arrive::ColAll {
@@ -822,6 +825,23 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
         }
         if gone.contains(&sorted(&ta, &tb)) { hidden.push(k) } else { shown.push(k) }
     }
+    // Card 368 S4a-4: ONE date source for this page and Keep. The index also holds the date a
+    // picture was last SAVED when it records no taken date; Keep never reads that one. So for
+    // every picture of a group (never the whole library) a date that is only the saved date
+    // is no date here either: taken out of the row before anything below reads it.
+    // `blind`: pictures that could not be read to tell. Their date stays as the index has it
+    // (it may keep a copy, never bin one) and their column gives and receives nothing.
+    let mut blind: HashSet<String> = HashSet::new();
+    let grouped: HashSet<usize> = shown.iter().chain(&shown_same).chain(&hidden).chain(&hidden_same).flat_map(|&(a, b)| [a, b]).collect();
+    for u in grouped {
+        for r in &mut units[u].rows {
+            match super::real_taken::saved_only(&store.store, r) {
+                Some(true) => r.meta.taken = None,
+                Some(false) => {}
+                None => drop(blind.insert(r.path.clone())),
+            }
+        }
+    }
     let ranks: Vec<Version> = units
         .iter()
         .map(|u| {
@@ -897,7 +917,8 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 let side = sides[i].take().unwrap_or_else(|| super::edits::details_file(&store.store, &files[i].path));
                 typed_date(&side)
             });
-            stacks.push(Stack { ids: shown.iter().map(|(_, f)| ids[&f.path].clone()).collect(), files, typed });
+            let unread = shown.iter().any(|(_, f)| blind.contains(&f.path));
+            stacks.push(Stack { ids: shown.iter().map(|(_, f)| ids[&f.path].clone()).collect(), files, typed, unread });
             recv.push(match at.map(|k| shown[k]) {
                 Some((row, f)) => Recv { id: Some(ids[&f.path].clone()), row: Some(row) },
                 None => Recv::default(),
