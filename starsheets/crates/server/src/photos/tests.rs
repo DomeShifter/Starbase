@@ -757,6 +757,8 @@ mod lookalike_route_tests;
 mod lookalike_setup_race_tests;
 #[path = "lookalike_stack_one_tests.rs"]
 mod lookalike_stack_one_tests;
+#[path = "lookalike_keep_one_tests.rs"]
+mod lookalike_keep_one_tests;
 #[path = "lookalike_sweep_tests.rs"]
 mod lookalike_sweep_tests;
 #[path = "lookalike_v3_tests.rs"]
