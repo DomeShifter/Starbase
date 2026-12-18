@@ -219,3 +219,11 @@ fn bench337_photos_tree_100k_photos_2k_folders() {
     let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(frames);
     println!("BENCH337 photos tree, 100k photos in 2k folders: {ms:.2} ms per frame (avg of {frames}, test profile), builds {}", builds(&h));
 }
+
+/// Card 335 slice L: the Photos menu harness runs `Home::logic` like the real driver (a harness
+/// that drew `photo_left_ui` alone never booted the screen).
+#[test]
+fn kittest_tree335l_menu_harness_runs_logic() {
+    let h = menu(photos_account(5, 1));
+    assert!(h.state().booted, "logic ran in the menu harness");
+}

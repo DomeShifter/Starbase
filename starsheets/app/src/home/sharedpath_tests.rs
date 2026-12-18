@@ -97,3 +97,17 @@ fn the_owner_dialog_names_the_real_owner_and_is_not_asked_inside_the_share() {
     let _ = h.get_by_label_contains("Move \u{201c}mine.txt\u{201d} into Ada's folder? Ada will own it");
     assert!(h.query_by_label_contains("~f").is_none(), "no ~id in the dialog");
 }
+
+/// Card 335 slice L: the owner-dialog harness runs `Home::logic` like the real driver.
+#[test]
+fn the_owner_dialog_harness_runs_logic() {
+    let mut b = bob();
+    let ctx = egui::Context::default();
+    b.send_to(&ctx, vec![Item::File("b1".into())], SHOWN.into(), true);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(800.0, 500.0))
+        .build_ui_state(|ui, home: &mut Home| home.frame_for_test_with(ui, |h, ui| h.pending_move_ui(ui.ctx())), b);
+    h.run();
+    assert!(h.state().booted, "logic ran in the dialog harness");
+    let _ = h.get_by_label_contains("Ada will own it");
+}
