@@ -112,13 +112,28 @@ fn read_only_of(dir: &Folder, folder: &str) -> Option<&'static str> {
 /// folder opens and takes a write, and its sidecar can be read. The same facts Keep's `look`
 /// reads (`read_only` None and `disk` Ok), so the page never promises a receiver Keep refuses.
 pub(super) fn receivable(st: &store::Store, path: &str) -> bool {
+    details_file(st, path).writable
+}
+
+/// Card 368 S3c: the ONE read of a picture's details file for the Look-alikes page: whether the
+/// file can take details (exactly [`receivable`]'s answer) and the details file as it was read.
+pub(super) struct DetailsFile {
+    /// The folder opens and takes a write, and the details file could be read.
+    pub writable: bool,
+    /// `Some(None)` = it has none, `Some(Some(_))` = read, `None` = the folder or the details
+    /// file could not be read (never "it has none").
+    pub side: Option<Option<sidecar::OnDisk>>,
+}
+
+/// Reads it: one folder open, one details-file read. A folder that does not open or a details
+/// file that can't be read is not writable and not known.
+pub(super) fn details_file(st: &store::Store, path: &str) -> DetailsFile {
     let (folder, name) = (store::parent_of(path), store::base_of(path));
-    let Some(dir) = Folder::open(st, &folder) else { return false };
-    read_only_of(&dir, &folder).is_none() && {
-        #[cfg(test)]
-        count_details_read(&st.root, path);
-        dir.read(&sidecar::name_for(&name)).is_ok()
-    }
+    let Some(dir) = Folder::open(st, &folder) else { return DetailsFile { writable: false, side: None } };
+    #[cfg(test)]
+    count_details_read(&st.root, path);
+    let side = dir.read(&sidecar::name_for(&name)).ok();
+    DetailsFile { writable: read_only_of(&dir, &folder).is_none() && side.is_some(), side }
 }
 
 /// Tests only (card 368 S3c): the Look-alikes page read the details file of the picture at
