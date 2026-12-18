@@ -23,7 +23,7 @@ const SAVED: &str = "2019-06-03T10:00:00";
 const OLD_EXIF: &str = "2013:05:16 10:00:00";
 
 /// `jpeg` with an EXIF block that holds ONLY the saved date (DateTime): no taken date.
-fn saved_only(jpeg: &[u8], date: &str) -> Vec<u8> {
+pub(super) fn saved_only(jpeg: &[u8], date: &str) -> Vec<u8> {
     assert_eq!(date.len(), 19, "an EXIF date");
     let mut tiff = vec![b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x32, 0, 2, 0, 0, 0, 20, 0, 0, 0, 26, 0, 0, 0, 0];
     tiff.extend(date.as_bytes());
