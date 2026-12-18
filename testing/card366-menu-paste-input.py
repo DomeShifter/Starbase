@@ -2,7 +2,7 @@
 """Card 366 slice 2 (list E: the browser's clipboard.read()): Edit > Paste gives the same document as Ctrl+V.
 
 Run:  SLOT=<slot> ~/.claude/tools/starbase-browser-kit run card366m testing/card366-menu-paste-input.py
-Chromium only (Firefox asks the person to confirm each clipboard.read()). The test server is reached through the kit's
+Chromium runs everything; Firefox (which asks the person to confirm each clipboard.read()) runs the Ctrl+V and refusal parts. The test server is reached through the kit's
 localhost forward, which is a secure context, so navigator.clipboard.read() exists.
 1. The page puts a REAL rich copy on the clipboard (a heading, bold words, a 3-column table): a selected element + a real Ctrl+C.
 2. Document 1: Edit menu > Paste (clipboard-read granted). Document 2: Ctrl+V. The test hook's `tables` (built by
@@ -11,7 +11,7 @@ localhost forward, which is a secure context, so navigator.clipboard.read() exis
 3. Refused read: the same menu paste in a third document with clipboard.read() rejecting (NotAllowedError) must show the
    "Press Ctrl+V now" card (hook field pastePromptShown), and that card's Ctrl+V then pastes the same document.
 Exit 1 on any FAIL."""
-import json, sys, time
+import json, os, sys, time
 
 from starbase_browser import session
 
@@ -94,16 +94,19 @@ def shape(p):
 
 
 def run():
-    with session(browser="chromium") as s:
+    with session() as s:
         p = s.page
-        s.ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=s.base)
+        ff = os.environ.get("SBK_BROWSER") == "firefox"  # Firefox asks the person to confirm each clipboard.read(): only the Ctrl+V and refusal parts run
+        if not ff:
+            s.ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=s.base)
         put_on_clipboard(s.ctx, s.base)
 
-        fresh_doc(s, p)
-        check(state(p).get("tables") == [], "document 1 starts with no table", state(p).get("tables"))
-        menu_paste(p)
-        t1, text1 = shape(p)
-        s.shot("card366m-menu")
+        if not ff:
+            fresh_doc(s, p)
+            check(state(p).get("tables") == [], "document 1 starts with no table", state(p).get("tables"))
+            menu_paste(p)
+            t1, text1 = shape(p)
+            s.shot("card366m-menu")
 
         fresh_doc(s, p)
         p.keyboard.press("Control+v")
@@ -111,10 +114,11 @@ def run():
         s.shot("card366m-ctrlv")
 
         check(bool(t2) and len(t2) == 1 and (t2[0]["rows"], t2[0]["cols"]) == (2, 3), "positive control: Ctrl+V gives one 2x3 table", t2)
-        check(bool(t1) and len(t1) == 1 and (t1[0]["rows"], t1[0]["cols"]) == (2, 3), "Edit > Paste gives one 2x3 table", t1)
-        check(bool(t1) and t1[0].get("bold") is True, "Edit > Paste keeps bold", t1)
-        check("Quarterly heading" in text1 and "bold words" in text1, "Edit > Paste keeps the heading and bold words", text1)
-        check(t1 == t2 and text1 == text2, "Edit > Paste and Ctrl+V give the same document", (t1, text1, t2, text2))
+        if not ff:
+            check(bool(t1) and len(t1) == 1 and (t1[0]["rows"], t1[0]["cols"]) == (2, 3), "Edit > Paste gives one 2x3 table", t1)
+            check(bool(t1) and t1[0].get("bold") is True, "Edit > Paste keeps bold", t1)
+            check("Quarterly heading" in text1 and "bold words" in text1, "Edit > Paste keeps the heading and bold words", text1)
+            check(t1 == t2 and text1 == text2, "Edit > Paste and Ctrl+V give the same document", (t1, text1, t2, text2))
 
         # Refused read: clipboard.read() rejects; the note shows, then Ctrl+V on the card pastes the same document.
         fresh_doc(s, p)
