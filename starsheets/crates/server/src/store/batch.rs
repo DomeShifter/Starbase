@@ -109,6 +109,31 @@ thread_local! {
     pub(crate) static STOP_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
+/// Test only: stores (by root) whose job parks after each chunk, lock let go, until released.
+#[cfg(test)]
+static PAUSE_AFTER_CHUNK: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+/// Test only: stores (by root) whose job is parked right now (the event a test waits for).
+#[cfg(test)]
+static PARKED: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+
+/// Test only: park the store's jobs after a chunk (without the store lock) until `release_jobs`.
+#[cfg(test)]
+pub(crate) fn pause_jobs_after_chunk(store: &Store) {
+    PAUSE_AFTER_CHUNK.lock().unwrap_or_else(|e| e.into_inner()).insert(store.root.clone());
+}
+
+/// Test only: whether a job of this store is parked after a chunk.
+#[cfg(test)]
+pub(crate) fn job_is_parked(store: &Store) -> bool {
+    PARKED.lock().unwrap_or_else(|e| e.into_inner()).contains(&store.root)
+}
+
+/// Test only: let the parked job (and any later chunk) carry on.
+#[cfg(test)]
+pub(crate) fn release_jobs(store: &Store) {
+    PAUSE_AFTER_CHUNK.lock().unwrap_or_else(|e| e.into_inner()).remove(&store.root);
+}
+
 fn s<'a>(rec: &'a Value, k: &str) -> &'a str {
     rec[k].as_str().unwrap_or("")
 }
@@ -454,6 +479,14 @@ impl Store {
                 };
                 if !matches!(step, Ok(true)) {
                     break;
+                }
+                #[cfg(test)]
+                if PAUSE_AFTER_CHUNK.lock().unwrap_or_else(|e| e.into_inner()).contains(&store.root) {
+                    PARKED.lock().unwrap_or_else(|e| e.into_inner()).insert(store.root.clone());
+                    while PAUSE_AFTER_CHUNK.lock().unwrap_or_else(|e| e.into_inner()).contains(&store.root) {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    PARKED.lock().unwrap_or_else(|e| e.into_inner()).remove(&store.root);
                 }
                 let waiting = store.batches().get(&id).is_some_and(|r| r["waiting"] == json!(true));
                 std::thread::sleep(if waiting { moves::WAIT_FOR_TRANSFER } else { BETWEEN_CHUNKS });

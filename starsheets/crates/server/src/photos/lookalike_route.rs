@@ -467,10 +467,20 @@ fn held_details(cols: &[arrive::ColAll], bin: &[bool], now: &str) -> Vec<rule::D
     out
 }
 
+/// Card 368 S3b-B: the present time for the giver rule (UTC, `YYYY-MM-DDTHH:MM:SS`; a date
+/// after it is no date, E29), for the page and for a filling Keep. A clock that can't be read
+/// gives 1970: every date is then "in the future" and none is used.
+pub(super) fn now_utc() -> String {
+    let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    bc::iso(now_secs).trim_end_matches('Z').to_string()
+}
+
 /// Card 368 S3b-B: what Keep WOULD do under the default ticks (`arrive::arriving_all`), for the
-/// answer's preview. Nothing reads it to write a file yet.
+/// answer's preview, and (card 368 S4a-1) the columns it was worked out from: they go into the
+/// group's snapshot, where a filling Keep compares them with the disk.
 struct Giver {
     plan: arrive::Plan,
+    cols: Vec<arrive::ColAll>,
 }
 
 /// Review r906 L1/M1: a column's receiver (its first file that is mine AND I may edit, the same
@@ -576,8 +586,9 @@ fn v3_of(c: &V3Ctx) -> (bc::V3All, Giver) {
     };
     let bins = |out: &[bc::V3Out]| out.iter().map(|o| o.bucket == rule::Bucket::Bin).collect::<Vec<bool>>();
     let v3 = bc::v3_answer_held(&cols, &edges, &|out| held_details(&all(out), &bins(out), c.now));
-    let plan = arrive::arriving_all(&all(&v3.out), &bins(&v3.out), c.now);
-    (v3, Giver { plan })
+    let cols = all(&v3.out);
+    let plan = arrive::arriving_all(&cols, &bins(&v3.out), c.now);
+    (v3, Giver { plan, cols })
 }
 
 /// One distinct picture: its rows (same content; the first stands for it) and thumbnail keys.
@@ -608,10 +619,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let who = user.clone();
     let snap_owner = super::lookalike_keep::owner(&app.store.root, &user);
-    // Card 368 S3b-B: the present time for the giver rule (a date after it is no date, E29).
-    // A clock that can't be read gives 1970: every date is then "in the future" and none is used.
-    let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let now_text = bc::iso(now_secs).trim_end_matches('Z').to_string();
+    let now_text = now_utc();
     let store = app.clone();
     let a = app.clone();
     type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool, HashMap<String, bc::ShotMarks>, Kept);
@@ -1197,6 +1205,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             files: snap_files,
             v3: snap_cols,
             marks,
+            fill: giver.cols.clone(),
         };
         let stamp = super::lookalike_keep::stamp(&snap_owner, &snap);
         snaps.borrow_mut().insert(stamp.clone(), snap);
