@@ -677,6 +677,8 @@ pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
 #[cfg(test)]
+mod fold_unlocked_tests;
+#[cfg(test)]
 mod index_unlocked_tests;
 #[cfg(test)]
 mod list_apply_tests;
@@ -1140,6 +1142,32 @@ struct Prepared {
 /// One background walk per process prepares a temp at a time: the walk's own temp name is
 /// never shared by two writers. Taken before the store lock, never while holding it.
 static WALK_TEMP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Card 344 S2: one timer fold per process writes its temps (`<file>.fold`) at a time. Taken
+/// before the write locks, never while holding them ([`Store::fold_if_due`]).
+static FOLD_TEMP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Timer folds dropped because their file was written to during both tries (logged).
+static FOLD_DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Card 344 S2: whole writes and journal lines of each map file so far in this process, counted
+/// by [`Store::id_map_write`] (which every writer calls before writing, under the lock it holds).
+static MAP_WRITES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = std::sync::LazyLock::new(Default::default);
+
+/// What a timer fold compares under the locks ([`Store::fold_seen`]).
+type FoldSeen = (u64, Option<(u64, Option<SystemTime>)>, Option<Vec<u8>>);
+
+fn map_writes(path: &Path) -> u64 {
+    MAP_WRITES.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied().unwrap_or(0)
+}
+
+/// The timer fold's rename (tests: it fails, as a crash right at it leaves things).
+fn fold_rename(tmp: &Path, path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if fold_unlocked_tests::FAIL_RENAME.with(|f| f.get()) {
+        return Err(io::Error::other("injected: the fold's rename failed"));
+    }
+    fs::rename(tmp, path)
+}
 
 /// Writes `<file>.gen` (temp file flushed to disk, then renamed over).
 fn write_side(path: &Path, s: &SideGen) -> io::Result<()> {
@@ -1752,6 +1780,8 @@ impl Store {
     /// account removal or the first-owner move) cannot forget it. Before the write: the count is
     /// read under the store lock, where these writes are.
     fn id_map_write(&self, path: &Path) {
+        // Card 344 S2: every map file's own count, for the timer fold ([`Self::fold_one_unlocked`]).
+        *MAP_WRITES.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_default() += 1;
         if [self.index_path(), self.folders_path(), self.missing_path(), self.missing_bak_path()].iter().any(|p| p == path) {
             self.ids_written();
         }
@@ -1863,10 +1893,7 @@ impl Store {
     /// vouch for, so they are not replayed, and are set aside, not deleted).
     pub fn fold_journals(&self) -> io::Result<usize> {
         let mut folded = 0;
-        let Ok(dir) = fs::read_dir(self.meta()) else { return Ok(0) };
-        let bases: Vec<PathBuf> =
-            dir.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".gen")).map(|b| self.meta().join(b))).collect();
-        for path in bases {
+        for path in self.journaled_files() {
             let old = self.load_full(&path);
             if old.refused {
                 eprintln!("Not folding {}: it is damaged (see above).", path.display());
@@ -1874,21 +1901,91 @@ impl Store {
             }
             let tmp = beside(&path, ".tmp");
             write_synced(&tmp, &serde_json::to_vec_pretty(&Value::Object(old.map.clone()))?)?;
-            snap::forget(&path);
-            fs::rename(&tmp, &path).inspect_err(|_| remove_any(&tmp))?;
-            sync_dir(&self.meta());
-            snap::changed(&path);
-            #[cfg(test)]
-            if CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.get()) {
-                continue;
+            if self.fold_commit(&path, &tmp, &old)? {
+                folded += 1;
             }
-            Self::settle_journals(&path, &old, u64::MAX);
-            remove_any(&beside(&path, ".gen"));
-            CHECKED.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
-            PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
-            folded += 1;
         }
         Ok(folded)
+    }
+
+    /// The map files with a journal record (`<file>.gen`) in this store's meta folder.
+    fn journaled_files(&self) -> Vec<PathBuf> {
+        let Ok(dir) = fs::read_dir(self.meta()) else { return Vec::new() };
+        dir.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".gen")).map(|b| self.meta().join(b))).collect()
+    }
+
+    /// A fold's last steps, under both write locks: `tmp` (flushed, holding every line `old`
+    /// read) renamed over `path`, the rename flushed, and only then the journals `old` read and
+    /// `.gen` removed. False when a test's crash point stopped it before the journals went.
+    fn fold_commit(&self, path: &Path, tmp: &Path, old: &Loaded) -> io::Result<bool> {
+        let settle = || Self::settle_journals(path, old, u64::MAX);
+        snap::forget(path);
+        fold_rename(tmp, path).inspect_err(|_| remove_any(tmp))?;
+        sync_dir(&self.meta());
+        snap::changed(path);
+        #[cfg(test)]
+        if CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.get()) {
+            return Ok(false);
+        }
+        settle();
+        remove_any(&beside(path, ".gen"));
+        CHECKED.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+        PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+        Ok(true)
+    }
+
+    /// What the timer fold compares under both write locks: the writes to `path` so far (every
+    /// whole write and journal line, [`Self::id_map_write`]), its size and time, and its `.gen`
+    /// record. `None` = could not be read (not "absent"): the fold is not used.
+    fn fold_seen(&self, path: &Path) -> Option<FoldSeen> {
+        let stamp = match fs::metadata(path) {
+            Ok(m) => Some((m.len(), m.modified().ok())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        let side = match fs::read(beside(path, ".gen")) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        Some((map_writes(path), stamp, side))
+    }
+
+    /// Card 344 S2: folds `path`'s journal WITHOUT the store lock for the slow part. Under both
+    /// write locks: what [`Self::fold_seen`] says. No lock: the file and its journals read, the
+    /// whole map written to `<file>.fold` and flushed. Under both locks again: only if nothing
+    /// wrote the file or a line to it since (same count, size, time, `.gen`), the rename and the
+    /// journal clean-up ([`Self::fold_commit`]). Otherwise the temp goes and the fold is done
+    /// once more; overtaken again = this round is dropped (logged): the lines stay in the journal,
+    /// read as always, and the next tick folds them. Callers hold [`FOLD_TEMP`] and no lock.
+    fn fold_one_unlocked(&self, path: &Path, lock: &crate::lockstat::TimedMutex) -> io::Result<bool> {
+        let locks = || (lock.lock().unwrap_or_else(|e| e.into_inner()), crate::spaces::CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        let tmp = beside(path, ".fold");
+        for _ in 0..2 {
+            let seen = {
+                let _l = locks();
+                self.fold_seen(path)
+            };
+            let old = self.load_full(path);
+            if old.refused {
+                eprintln!("Not folding {}: it is damaged (see above).", path.display());
+                return Ok(false);
+            }
+            write_synced(&tmp, &serde_json::to_vec_pretty(&Value::Object(old.map.clone()))?)?;
+            #[cfg(test)]
+            fold_unlocked_tests::mid_fold(path);
+            let _l = locks();
+            let same = seen.is_some() && self.fold_seen(path) == seen;
+            if !same {
+                // Never renamed over a newer state: the temp goes with this read.
+                remove_any(&tmp);
+                continue;
+            }
+            return self.fold_commit(path, &tmp, &old);
+        }
+        let n = FOLD_DROPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        eprintln!("journal fold: {} was written to during both tries; this round is dropped ({n} so far)", path.display());
+        Ok(false)
     }
 
     /// The last fold on a clean stop: background writers (live edits, photo exports) may still
@@ -1901,17 +1998,29 @@ impl Store {
     }
 
     /// The timer half of the bounded window: when any of this store's journals has held a line
-    /// for `age`, takes both write locks and folds every journal in ([`Self::fold_journals`]).
-    /// The server calls it every few seconds with [`FOLD_AGE`]. Returns the files folded.
+    /// for `age`, folds every journal in, the slow part without the write locks (card 344 S2,
+    /// [`Self::fold_one_unlocked`]). The server calls it every few seconds with [`FOLD_AGE`].
+    /// Returns the files folded.
     pub fn fold_if_due(&self, age: std::time::Duration) -> io::Result<usize> {
+        self.fold_if_due_with(age, &LOCK)
+    }
+
+    /// [`Self::fold_if_due`] with `lock` as the store lock (tests pass their own).
+    pub(crate) fn fold_if_due_with(&self, age: std::time::Duration, lock: &crate::lockstat::TimedMutex) -> io::Result<usize> {
         let meta = self.meta();
         let due = PENDING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(p, (_, t))| p.starts_with(&meta) && t.elapsed() >= age);
         if !due {
             return Ok(0);
         }
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _c = crate::spaces::CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        self.fold_journals()
+        // One fold's temps at a time (taken before the locks, never while holding them).
+        let _fold = FOLD_TEMP.lock().unwrap_or_else(|e| e.into_inner());
+        let mut folded = 0;
+        for path in self.journaled_files() {
+            if self.fold_one_unlocked(&path, lock)? {
+                folded += 1;
+            }
+        }
+        Ok(folded)
     }
 
     fn read_ids(&self, path: &Path) -> Index {
