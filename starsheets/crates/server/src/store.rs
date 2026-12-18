@@ -3209,6 +3209,12 @@ impl Store {
         }
     }
 
+    /// How many times a kept listing of this store was dropped ([`Self::forget_listing`]): an
+    /// answer worked out from older listings is not used again (People's memory, card 345 S3).
+    pub fn listing_epoch(&self) -> u64 {
+        LISTINGS.lock().unwrap_or_else(|e| e.into_inner()).get(&self.root).map_or(0, |k| k.epoch)
+    }
+
     /// A full rescan ended: every kept listing of this store is read again next time.
     pub fn forget_all_listings(&self) {
         self.forget_listing("");
