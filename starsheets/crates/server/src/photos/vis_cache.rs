@@ -104,3 +104,9 @@ pub(super) fn backdate(key: &str, by: Duration) {
         entry.1 = entry.1.checked_sub(by).expect("the clock is older than the backdating");
     }
 }
+
+/// Test hook (card 345 S3 review): how many entries are kept for stores under `root`.
+#[cfg(test)]
+pub(super) fn entries_under(root: &str) -> usize {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).keys().filter(|k| k.starts_with(root)).count()
+}

@@ -660,3 +660,20 @@ fn an_in_place_addition_to_an_expired_answer_leaves_it_expired() {
         true
     });
 }
+
+/// Card 345 S3 review: a file watcher report must REPLACE an account's People answer, never add
+/// another one next to it (up to 64 big answers piled up when the count was part of the key).
+#[tokio::test]
+async fn watcher_reports_leave_one_people_answer_per_account() {
+    let (app, root, _) = one_picture("vis-epoch-one", &[[1.0, 0.0, 0.0, 0.0]], false).await;
+    let under = app.store.root.display().to_string();
+    assert_eq!(shown(&app, "ada").await, 1);
+    for _ in 0..5 {
+        app.store.forget_listing("ada");
+        assert_eq!(shown(&app, "ada").await, 1);
+        assert_eq!(shown(&app, "bob").await, 0);
+    }
+    let n = super::vis_cache::entries_under(&under);
+    assert!(n <= 2, "one answer per account (ada, bob), found {n}");
+    let _ = std::fs::remove_dir_all(root);
+}
