@@ -563,3 +563,15 @@ fn lost_with_bin_only_moment_photos_stay() {
     cols[0].moment = true;
     assert_eq!(lost_with_bin(&cols, &[false, true], NOW), vec![none, Details { date: true, place: false, camera: false }]);
 }
+
+/// Card 368 S8-1, E25: two names of one disk entry are never binned, also when neither is the
+/// one file (binning both names would take the picture away). Another identical file of mine
+/// with its own entry still goes (the positive control in the same stack).
+#[test]
+fn two_names_of_one_entry_never_go_even_when_neither_is_the_one_file() {
+    let kept = file("a.jpg").star();
+    let twin = file("b.jpg");
+    let files = vec![kept, twin.clone(), File { entry: twin.entry, ..file("c.jpg") }, file("d.jpg")];
+    let p = plan(&[col(0, 0, files)], &[false]);
+    assert_eq!((p.keeper[0], p.stack_bin[0].clone()), (Some(0), vec![3]));
+}

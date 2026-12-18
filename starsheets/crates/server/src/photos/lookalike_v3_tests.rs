@@ -50,6 +50,8 @@ fn the_stamp_covers_the_v3_defaults() {
         gives: Details::default(),
         receiver: Some("d".into()),
         moment: false,
+        one: None,
+        goes: vec![],
     };
     let g = |v3: Vec<ColSnap>| GroupSnap { key: "k".into(), best: "a".into(), versions: vec![], files: vec![], v3, marks: vec![], fill: vec![] };
     assert_ne!(stamp("u", &g(vec![c("bin", "lesser")])), stamp("u", &g(vec![c("keep", "moves:date")])));
@@ -69,6 +71,9 @@ fn the_stamp_covers_the_v3_defaults() {
     assert_ne!(with(&|x| x.receiver = None), base, "receiver");
     assert_ne!(with(&|x| x.gives.place = true), base, "gives");
     assert_ne!(with(&|x| x.moment = true), base, "moment");
+    // Card 368 S8-1: the one file of a stack and the files that go.
+    assert_ne!(with(&|x| x.one = Some("d".into())), base, "one");
+    assert_ne!(with(&|x| x.goes = vec!["e".into()]), base, "goes");
     assert_ne!(with(&|x| x.arriving = vec![("place", "e".into())]), with(&|x| x.arriving = vec![("date", "e".into())]), "which field");
 }
 

@@ -308,9 +308,12 @@ fn goes(f: &File) -> bool {
     f.can.own && f.may_bin
 }
 
-/// P13: `f` goes when its stack keeps `one`: only a different disk entry, both known.
-fn leaves_stack(f: &File, one: &File) -> bool {
-    goes(f) && matches!((f.entry, one.entry), (Some(a), Some(b)) if a != b)
+/// P13: file `i` of `files` goes when the stack keeps file `one`: both disk entries known, and no
+/// other file of the stack is the same entry (E25: two names of one entry never go, also when
+/// neither is the one file: binning both would take the picture away).
+fn leaves_stack(files: &[File], i: usize, one: usize) -> bool {
+    let f = &files[i];
+    goes(f) && f.entry.is_some() && files[one].entry.is_some() && files.iter().enumerate().all(|(j, x)| j == i || x.entry != f.entry)
 }
 
 /// How exact a place is, as the merge ranks places: a height recorded first, then the decimal
@@ -370,8 +373,7 @@ pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
     let mut stack_bin: Vec<Vec<usize>> = Vec::with_capacity(cols.len());
     for (c, col) in cols.iter().enumerate() {
         let one = if bin.get(c) == Some(&false) && !col.unread { stack_keeper(&col.files) } else { None };
-        stack_bin
-            .push(one.map_or_else(Vec::new, |k| (0..col.files.len()).filter(|&i| i != k && leaves_stack(&col.files[i], &col.files[k])).collect()));
+        stack_bin.push(one.map_or_else(Vec::new, |k| (0..col.files.len()).filter(|&i| i != k && leaves_stack(&col.files, i, k)).collect()));
         keeper.push(one);
     }
     let at = |(c, i): (usize, usize)| &cols[c].files[i];
