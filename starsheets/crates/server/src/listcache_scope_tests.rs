@@ -104,7 +104,7 @@ impl W {
     /// A change by `who` to file `id` (the `n`th try picks a new name or content).
     async fn act(&self, who: &str, what: &str, id: &str, n: usize) {
         match what {
-            "star" => self.ok(who, "POST", &format!("/api/files/{id}/star"), serde_json::to_vec(&json!({ "on": n % 2 == 0 })).unwrap()).await,
+            "star" => self.ok(who, "POST", &format!("/api/files/{id}/star"), serde_json::to_vec(&json!({ "on": n.is_multiple_of(2) })).unwrap()).await,
             "rename" => self.ok(who, "POST", &format!("/api/files/{id}/rename?name=Own{n}.csv"), vec![]).await,
             "save" => self.ok(who, "PUT", &format!("/api/files/{id}"), format!("a,b,{n}\n").into_bytes()).await,
             "open" => self.ok(who, "GET", &format!("/api/files/{id}"), vec![]).await,
