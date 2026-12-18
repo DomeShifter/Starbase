@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn takes_a_documents_picture() {
-        let dir = std::env::temp_dir().join(format!("starsheets-thumbs-{}", crate::store::random_hex(6)));
+        let dir = crate::testapp::temp_folder("starsheets-thumbs");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Letter.docx"), b"doc").unwrap();
         std::fs::write(dir.join("a.xlsx"), b"sheet").unwrap();

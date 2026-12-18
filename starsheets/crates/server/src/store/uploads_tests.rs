@@ -5,7 +5,7 @@ use super::uploads::{CHECK_LEN, CRASH_AT, FREE_BYTES, MAX_UPLOAD_BYTES, NO_HARD_
 use super::*;
 
 fn store() -> (PathBuf, Store) {
-    let dir = std::env::temp_dir().join(format!("starsheets-pieces-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-pieces");
     let root = dir.join("a");
     fs::create_dir_all(root.join("ann/Up")).unwrap();
     let store = Store { root, keep: 3, spaces: true };

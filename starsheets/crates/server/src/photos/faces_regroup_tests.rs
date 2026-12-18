@@ -27,7 +27,7 @@ fn emb(c: usize, k: usize, dim: usize) -> Vec<f32> {
 }
 
 fn index() -> Mutex<Index> {
-    let dir = std::env::temp_dir().join(format!("starbase-regroup-{}", crate::store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("starbase-regroup");
     std::fs::create_dir_all(&dir).unwrap();
     Mutex::new(Index::open(&dir.join("index.sqlite")).unwrap())
 }

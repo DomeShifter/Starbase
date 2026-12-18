@@ -1,12 +1,12 @@
 //! Card 331 B14: the activity log is replaced whole; a failed write leaves the old log intact.
 
 use super::activity;
-use super::store::{Store, random_hex};
+use super::store::Store;
 use std::fs;
 use std::io;
 
 fn store() -> (std::path::PathBuf, Store) {
-    let dir = std::env::temp_dir().join(format!("starsheets-activity-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-activity");
     let root = dir.join("a");
     fs::create_dir_all(&root).unwrap();
     (dir, Store { root, keep: 3, spaces: true })

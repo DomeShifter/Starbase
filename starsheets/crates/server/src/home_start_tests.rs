@@ -10,7 +10,7 @@ const FIELDS: [&str; 4] = ["space", "admin", "my_files_library", "photo_library"
 /// A store (people's own folders on or off) with owner ann, plain users bob and vic, and the app
 /// around it (sign-in on or off). Sessions: (ann, bob, vic) cookies, empty without sign-in.
 fn setup(spaces: bool, sign_in: bool) -> (Shared, [String; 3]) {
-    let dir = std::env::temp_dir().join(format!("starsheets-homestart-{}", store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-homestart");
     std::fs::create_dir_all(&dir).unwrap();
     let s = store::Store { root: dir.clone(), keep: 2, spaces };
     std::fs::create_dir_all(s.meta()).unwrap();

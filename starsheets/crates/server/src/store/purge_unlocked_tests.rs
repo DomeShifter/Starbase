@@ -47,7 +47,7 @@ fn clear() {
 
 /// A store with spaces and ann's files `names` already in her Bin, each binned `days` ago.
 fn binned(tag: &str, items: &[(&str, i64)], t: i64) -> (PathBuf, Arc<Store>) {
-    let dir = std::env::temp_dir().join(format!("starsheets-344s3{tag}-{}", random_hex(6)));
+    let dir = crate::testapp::temp_folder(&format!("starsheets-344s3{tag}"));
     fs::create_dir_all(dir.join("ann")).unwrap();
     let store = Arc::new(Store { root: dir.clone(), keep: 3, spaces: true });
     for (n, _) in items {

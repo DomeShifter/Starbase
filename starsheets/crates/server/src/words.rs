@@ -111,7 +111,7 @@ mod tests {
     use super::*;
 
     fn store() -> Store {
-        let dir = std::env::temp_dir().join(format!("words-test-{}", crate::store::random_hex(8)));
+        let dir = crate::testapp::temp_folder("words-test");
         fs::create_dir_all(&dir).unwrap();
         Store { root: dir, keep: 3, spaces: true }
     }

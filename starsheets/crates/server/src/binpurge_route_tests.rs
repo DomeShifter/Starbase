@@ -5,7 +5,7 @@ use tower::ServiceExt;
 
 /// A store with spaces, owner ann and plain user bob, and the app around it.
 fn setup() -> (std::path::PathBuf, Shared, String, String) {
-    let dir = std::env::temp_dir().join(format!("starsheets-binpurge-{}", store::random_hex(6)));
+    let dir = crate::testapp::temp_folder("starsheets-binpurge");
     std::fs::create_dir_all(&dir).unwrap();
     let s = store::Store { root: dir.clone(), keep: 2, spaces: true };
     std::fs::create_dir_all(s.meta()).unwrap();

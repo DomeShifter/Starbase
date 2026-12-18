@@ -904,7 +904,7 @@ mod tests {
     /// details are saved, forgotten when the file changes; the listing reads them back.
     #[test]
     fn labels_follow_the_sidecar() {
-        let dir = std::env::temp_dir().join(format!("starbase-photo-index-{}", crate::store::random_hex(6)));
+        let dir = crate::testapp::temp_folder("starbase-photo-index");
         std::fs::create_dir_all(&dir).unwrap();
         let ix = Index::open(&dir.join("index.sqlite")).unwrap();
         let labels = |ix: &Index| ix.get("ann/a.jpg").unwrap().unwrap().labels;
@@ -925,7 +925,7 @@ mod tests {
     /// with "Include subfolders" exactly like a home folder: Holiday 4 + Beach 3 = 7.
     #[test]
     fn server_folders_include_their_subfolders() {
-        let dir = std::env::temp_dir().join(format!("starbase-photo-index-{}", crate::store::random_hex(6)));
+        let dir = crate::testapp::temp_folder("starbase-photo-index");
         std::fs::create_dir_all(&dir).unwrap();
         let ix = Index::open(&dir.join("index.sqlite")).unwrap();
         let media = format!("ann/{}/Media", crate::mounts::DIRECTORY);
@@ -946,7 +946,7 @@ mod tests {
 
     #[test]
     fn rows_follow_the_files() {
-        let dir = std::env::temp_dir().join(format!("starbase-photo-index-{}", crate::store::random_hex(6)));
+        let dir = crate::testapp::temp_folder("starbase-photo-index");
         std::fs::create_dir_all(&dir).unwrap();
         let ix = Index::open(&dir.join("index.sqlite")).unwrap();
         assert!(ix.found("ann/Trip/a.jpg", 10, 1, "image/jpeg", true).unwrap(), "new: waits");
@@ -1005,7 +1005,7 @@ mod tests {
     /// with the same columns, and a table that already has them (stepped down by hand) is kept.
     #[test]
     fn schema_16_upgrade_is_repeatable_and_matches_a_fresh_index() {
-        let dir = std::env::temp_dir().join(format!("starbase-photo-index-{}", crate::store::random_hex(6)));
+        let dir = crate::testapp::temp_folder("starbase-photo-index");
         std::fs::create_dir_all(&dir).unwrap();
         let fresh = Index::open(&dir.join("fresh.sqlite")).unwrap();
         let want = shot_columns(&fresh);
@@ -1040,7 +1040,7 @@ mod tests {
     /// the columns as "not read yet", and the details then survive a reopen (a restart).
     #[test]
     fn video_details_upgrade_and_survive_a_restart() {
-        let dir = std::env::temp_dir().join(format!("starbase-photo-index-{}", crate::store::random_hex(6)));
+        let dir = crate::testapp::temp_folder("starbase-photo-index");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("index.sqlite");
         let ix = Index::open(&path).unwrap();
