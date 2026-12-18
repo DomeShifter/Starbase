@@ -14,8 +14,9 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use super::albums::{Seen, cover, place_name, rows_of, seen};
+use super::albums::{cover, place_name, rows_of};
 use super::routes::{mark_stars, photo_json, stars_of};
+use super::visible::Visible;
 use crate::{Shared, auth, error, send_json, sharing};
 
 pub const GAP_SECS: i64 = 6 * 3600;
@@ -112,13 +113,8 @@ pub async fn events(app: &Shared, me: Option<auth::User>, which: Option<String>)
     let mine = crate::lockstat::spawn_blocking(move || {
         let a = &*a;
         let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
-        // My library only (card 292): not what others shared with me, nor folders on only for a share.
-        let share_only = super::service(&a.store).map(|s| s.share_only());
-        acc.file_paths
-            .keys()
-            .filter_map(|id| seen(a, &acc, id))
-            .filter(|s| acc.photo_in_library(&a.store, &s.1) && !share_only.as_ref().is_some_and(|f| f(&s.1)))
-            .collect::<Vec<Seen>>()
+        // The one Photos rule (card 345 S2): my library only. Photos off: nothing to list.
+        super::service(&a.store).map(|svc| Visible::library(a, &acc, &svc)).unwrap_or_default()
     })
     .await
     .unwrap_or_default();

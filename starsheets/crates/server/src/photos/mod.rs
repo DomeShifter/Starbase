@@ -1927,6 +1927,8 @@ impl Photos {
                 continue; // .starsheets (our own cache too), bins, hidden files
             }
             let rel = rel.join("/");
+            // Card 345 S2: the one Photos rule's kept listing of this folder is read again.
+            self.store.forget_listing(&rel);
             let is_file = std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file());
             scopes.push((crate::store::parent_of(&rel), false));
             if !is_file {
@@ -2015,6 +2017,9 @@ impl Photos {
         self.follow_libraries();
         let on: Vec<(String, bool)> = self.enabled.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|f| (f.clone(), true)).collect();
         let found = if on.is_empty() { 0 } else { self.scan(&on) };
+        // Card 345 S2 (data review #1200): every kept folder listing is read again after a full
+        // rescan, so a file a listing missed (mid-rename, a remount) shows again by itself.
+        self.store.forget_all_listings();
         *self.last_scan.lock().unwrap_or_else(|e| e.into_inner()) = Some((started, t.elapsed().as_secs_f64(), found));
         self.scanning.store(false, Ordering::Relaxed);
         self.clear_unused();
