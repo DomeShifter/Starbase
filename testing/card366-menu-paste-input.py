@@ -31,7 +31,7 @@ def check(ok, what, d=""):
 
 
 def state(p):
-    p.wait_for_function("window.stardocs && window.stardocs.readyAt", timeout=120_000)
+    p.wait_for_function("window.stardocs && window.stardocs.state", timeout=120_000)
     got = json.loads(p.evaluate("async () => await stardocs.wait(stardocs.state())"))
     assert "ok" in got, got
     return got["ok"]
