@@ -327,3 +327,52 @@ fn two_folds() {
     assert!([store.index_path(), changed(&store)].iter().any(|p| read_back(&store, p).contains_key("e8e8e8e8")), "the line added meanwhile was kept");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Card 344 S3 (carried from the #1205 review): a file written to all the time drops every
+/// timer fold. After 3 dropped rounds in a row the next round folds it under the locks, the old
+/// way, so its journal does not grow for ever; then the count starts again.
+#[test]
+fn a_fold_dropped_three_rounds_runs_under_the_lock_next() {
+    in_time(dropped_three_rounds);
+}
+
+fn dropped_three_rounds() {
+    let lock = leaked_lock();
+    let (dir, store) = new_store("3-f");
+    fs::write(dir.join("a.xlsx"), b"a").unwrap();
+    store.synced_index().unwrap();
+    let ix = store.index_path();
+    {
+        let _g = lock.lock().unwrap();
+        store.append_json(&ix, "e0e0e0e0", &json!("b.xlsx")).unwrap();
+    }
+    let n = Arc::new(AtomicUsize::new(0));
+    {
+        let (store, n) = (store.clone(), n.clone());
+        MID_FOLD.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |p: &Path| {
+                let i = n.fetch_add(1, SeqCst);
+                let _g = lock.lock().unwrap();
+                store.append_json(p, &format!("{:08x}", 0xa000 + i), &json!("x.xlsx")).unwrap();
+            }))
+        });
+    }
+    for round in 0..3 {
+        assert_eq!(store.fold_if_due_with(Duration::ZERO, lock).unwrap(), 0, "round {round} dropped");
+    }
+    assert_eq!(n.load(SeqCst), 6, "two tries per dropped round");
+    let folded = store.fold_if_due_with(Duration::ZERO, lock);
+    assert_eq!(folded.unwrap(), 1, "the fourth round folds under the lock");
+    assert_eq!(n.load(SeqCst), 6, "no off-lock try in that round");
+    assert!(journals(&ix).is_empty() && !fold_temp(&ix).exists(), "journal folded, no temp");
+    let m = read_back(&store, &ix);
+    assert!(m.contains_key("e0e0e0e0") && (0..6).all(|i| m.contains_key(&format!("{:08x}", 0xa000 + i))), "every line in the file");
+    // The count starts again: the next busy round is tried off the lock first.
+    {
+        let _g = lock.lock().unwrap();
+        store.append_json(&ix, "e1e1e1e1", &json!("c.xlsx")).unwrap();
+    }
+    assert_eq!(store.fold_if_due_with(Duration::ZERO, lock).unwrap(), 0, "dropped again, off the lock");
+    clear();
+    let _ = fs::remove_dir_all(&dir);
+}
