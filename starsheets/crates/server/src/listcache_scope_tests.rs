@@ -30,7 +30,7 @@ fn enc(s: &str) -> String {
 impl W {
     /// A server folder owned by boss, with ada, bob and carol (none of them the owner) and `files`.
     fn new(tag: &str, files: &[&str]) -> W {
-        let root = crate::testapp::temp_folder(&format!("{tag}"));
+        let root = crate::testapp::temp_folder(tag);
         std::fs::create_dir_all(&root).unwrap();
         let s = Store { root: root.clone(), keep: 2, spaces: true };
         std::fs::create_dir_all(s.meta()).unwrap();
