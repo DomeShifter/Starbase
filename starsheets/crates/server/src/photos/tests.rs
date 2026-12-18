@@ -708,6 +708,8 @@ mod forget_tests;
 mod guard_341_tests;
 #[path = "have_tests.rs"]
 mod have_tests;
+#[path = "index_tmp_race_tests.rs"]
+mod index_tmp_race_tests;
 #[path = "info_tests.rs"]
 mod info_tests;
 #[path = "keep_merge_tests.rs"]
