@@ -296,7 +296,15 @@ impl Store {
     /// Card 344 S3: one batch of the clean-up worked out on `bins` (read WITHOUT the store lock):
     /// the Bin records tidied ([`Self::bin_tidy`]), the expired items picked (at most [`BATCH`]),
     /// the ones whose record names another bin set aside. Nothing is deleted or saved here.
-    fn plan_batch(&self, space: &str, mut bins: Map<String, Value>, now_s: i64, too_old: i64, listing: &BinListing, skip: &BTreeSet<String>) -> BatchPlan {
+    fn plan_batch(
+        &self,
+        space: &str,
+        mut bins: Map<String, Value>,
+        now_s: i64,
+        too_old: i64,
+        listing: &BinListing,
+        skip: &BTreeSet<String>,
+    ) -> BatchPlan {
         let (where_, mut changed) = self.bin_tidy(space, &mut bins, now_s, listing);
         let mut todo = Vec::new();
         let mut wrong = Vec::new();
@@ -347,10 +355,21 @@ impl Store {
     /// its tombstone and its record dropped; then bin.json is saved (the flushed `pre` if its
     /// bytes are exactly these). Returns the tombstones, the version folders to delete, and
     /// whether more items wait.
-    fn commit_batch(&self, space: &str, plan: BatchPlan, listing: &BinListing, pre: Option<Prepared>, skip: &mut BTreeSet<String>, run: &mut PurgeRun) -> Committed {
+    fn commit_batch(
+        &self,
+        space: &str,
+        plan: BatchPlan,
+        listing: &BinListing,
+        pre: Option<Prepared>,
+        skip: &mut BTreeSet<String>,
+        run: &mut PurgeRun,
+    ) -> Committed {
         let BatchPlan { mut bins, where_, mut changed, todo, wrong, more } = plan;
         for name in wrong {
-            run.failed.push((self.bin_key(space, &name), format!("skipped: the item named so is in {}, not in the bin its record names", where_[&name].display())));
+            run.failed.push((
+                self.bin_key(space, &name),
+                format!("skipped: the item named so is in {}, not in the bin its record names", where_[&name].display()),
+            ));
             skip.insert(name);
         }
         let mut asides: Vec<(String, PathBuf)> = Vec::new();
