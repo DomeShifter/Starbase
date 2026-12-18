@@ -225,7 +225,8 @@ async fn q6_a_stack_kept_on_purpose_in_exact_copies_still_keeps_one_file() {
     let (app, paths) = scene("lk-one-q6", "ada/Q1/a.jpg", "ada/Q2/a.jpg").await;
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     let (_, other) = one_and_other(&p, &paths, &g);
-    let files: Vec<String> = p["a.jpg"]["version"]["files"].as_array().into_iter().flatten().filter_map(|f| f["id"].as_str().map(str::to_string)).collect();
+    let files: Vec<String> =
+        p["a.jpg"]["version"]["files"].as_array().into_iter().flatten().filter_map(|f| f["id"].as_str().map(str::to_string)).collect();
     service(&app.store).unwrap().with_db(|ix| dups_keep::write_kept(ix, "ada", dups_keep::KeptBy::Exact, "q6-key", &files, true).unwrap());
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!(goes_of(&g).len(), 1, "setup: still one file going: {g}");
