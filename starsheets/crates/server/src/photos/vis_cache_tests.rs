@@ -575,7 +575,7 @@ fn a_reader_holding_the_answer_never_sees_a_later_addition() {
 fn an_answer_worked_out_under_an_older_count_is_thrown_away() {
     let key = format!("vc341-stale-{:?}", std::thread::current().id());
     let g = crate::listcache::vis_start();
-    super::vis_cache::put(key.clone(), g.wrapping_sub(1), None, memo_of(3));
+    super::vis_cache::put(key.clone(), g.wrapping_sub(1), 0, None, memo_of(3));
     assert!(super::vis_cache::get(&key, 0).is_none());
 }
 
@@ -590,7 +590,7 @@ fn vc341_timing_100k() {
             super::vis_cache::put(key.clone(), g, 0, None, memo_of(100_000));
             let Some(old) = super::vis_cache::get(&key, 0) else { return false };
             let t = std::time::Instant::now();
-            super::vis_cache::put(key, g, Some(old), vec![("new".into(), seen(1))]);
+            super::vis_cache::put(key, g, 0, Some(old), vec![("new".into(), seen(1))]);
             ms.push(t.elapsed().as_secs_f64() * 1000.0);
             true
         });
