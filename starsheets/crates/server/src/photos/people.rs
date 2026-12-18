@@ -249,6 +249,8 @@ fn toggle(a: &App, owner: bool, b: &Value) -> Answer {
 pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vis {
     // Read before the sharing snapshot, so a change made meanwhile throws this answer away.
     let at_start = crate::listcache::vis_start();
+    // Read before the answer is worked out too: a report that comes in meanwhile throws it away.
+    let epoch = a.store.listing_epoch();
     // Card 312 S2b: the kept view (built again the moment a share, account, id or settings file
     // changes), not a fresh build per call: each people request (a Hide of many groups sends one
     // per group) no longer builds the whole view again under the store lock.
@@ -257,7 +259,7 @@ pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vi
     // Each picture's check is remembered per account until something changes who may see what
     // (card 257, vis_cache.rs); the count is read before anything is checked.
     let key = super::vis_cache::key(a, me);
-    let old = super::vis_cache::get(&key);
+    let old = super::vis_cache::get(&key, epoch);
     let mut new = Vec::new();
     let mut out: Vis = HashMap::new();
     // Card 345 S3: People's pictures are the library, by the one rule (visible.rs).
@@ -277,7 +279,7 @@ pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vi
         }
     }
     if old.is_none() || !new.is_empty() {
-        super::vis_cache::put(key, at_start, old, new);
+        super::vis_cache::put(key, at_start, epoch, old, new);
     }
     out
 }

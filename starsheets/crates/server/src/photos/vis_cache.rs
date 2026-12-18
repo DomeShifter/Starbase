@@ -24,24 +24,26 @@ const MAX_ACCOUNTS: usize = 64;
 
 /// Each picture (file id) checked: what I may see of it, or None.
 pub(super) type Memo = HashMap<String, Option<Seen>>;
-type Entry = (u64, Instant, Arc<Memo>);
+/// (visibility count, listing epoch, first checked at, the answer).
+type Entry = (u64, u64, Instant, Arc<Memo>);
 static CACHE: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Default::default);
 
-/// Card 345 S3: the key also holds the store's listing count, so a file watcher report (a kept
-/// folder listing dropped) starts a fresh answer: People never keeps what the library dropped.
+/// Card 345 S3: the entry holds the store's listing count (`epoch`, NOT part of the key: a file
+/// watcher report must replace an account's answer, never pile a new one up beside it). An answer
+/// kept under another count is a miss, so People never keeps what the library dropped.
 pub(super) fn key(a: &crate::App, me: &Option<crate::auth::User>) -> String {
-    format!("{}\u{0}{}\u{0}{}\u{0}{}", a.store.root.display(), a.auth, me.as_ref().map_or("", |u| u.username.as_str()), a.store.listing_epoch())
+    format!("{}\u{0}{}\u{0}{}", a.store.root.display(), a.auth, me.as_ref().map_or("", |u| u.username.as_str()))
 }
 
 /// What this account was last given, if nothing has changed since (and it is fresh).
-pub(super) fn get(key: &str) -> Option<(Instant, Arc<Memo>)> {
+pub(super) fn get(key: &str, epoch: u64) -> Option<(Instant, Arc<Memo>)> {
     let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let (g, at, m) = cache.get(key)?;
-    (*g == crate::listcache::vis_start() && at.elapsed() < TTL).then(|| (*at, m.clone()))
+    let (g, ep, at, m) = cache.get(key)?;
+    (*g == crate::listcache::vis_start() && *ep == epoch && at.elapsed() < TTL).then(|| (*at, m.clone()))
 }
 
 /// Keeps `old` (made at `at`) plus `new`, worked out under count `gen_at_start`.
-pub(super) fn put(key: String, gen_at_start: u64, old: Option<(Instant, Arc<Memo>)>, new: Vec<(String, Option<Seen>)>) {
+pub(super) fn put(key: String, gen_at_start: u64, epoch: u64, old: Option<(Instant, Arc<Memo>)>, new: Vec<(String, Option<Seen>)>) {
     if gen_at_start != crate::listcache::vis_start() {
         return;
     }
@@ -53,7 +55,7 @@ pub(super) fn put(key: String, gen_at_start: u64, old: Option<(Instant, Arc<Memo
     // Card 341: the answer is remembered once and shared (Arc). When nobody else is reading it,
     // the new pictures are added to that same map under the lock (a few inserts); copying the
     // whole map (100k entries) on every addition made each request cost more as the library grew.
-    let (old_arc, new) = match add_in_place(&key, old_arc, new) {
+    let (old_arc, new) = match add_in_place(&key, epoch, old_arc, new) {
         Ok(()) => return,
         Err(back) => back,
     };
@@ -63,36 +65,36 @@ pub(super) fn put(key: String, gen_at_start: u64, old: Option<(Instant, Arc<Memo
     memo.extend(new);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= MAX_ACCOUNTS && !cache.contains_key(&key) {
-        cache.retain(|_, (g, t, _)| *g == gen_at_start && t.elapsed() < TTL);
+        cache.retain(|_, (g, ep, t, _)| *g == gen_at_start && *ep == epoch && t.elapsed() < TTL);
         if cache.len() >= MAX_ACCOUNTS {
             cache.clear();
         }
     }
-    cache.insert(key, (gen_at_start, at, Arc::new(memo)));
+    cache.insert(key, (gen_at_start, epoch, at, Arc::new(memo)));
 }
 
 /// Adds `new` to the answer kept for `key` when `old` is exactly that answer (the same Arc, so
 /// it was given out under the current count: `put` has just checked it) and no reader holds it. Otherwise hands everything back untouched.
 ///
 /// Safety rule: this must never change the entry's stored count or start time (`entry.0`,
-/// `entry.1`). `get` rejects any entry whose count is not the current one or whose start time is
+/// `entry.2`; its listing epoch `entry.1` too). `get` rejects any entry whose count or epoch is not the current one or whose start time is
 /// older than `TTL`, so an addition can neither make a stale answer look current nor make an
 /// answer live longer than its first check.
 #[allow(clippy::type_complexity)]
-fn add_in_place(key: &str, old: Option<Arc<Memo>>, new: Vec<(String, Option<Seen>)>) -> Result<(), (Option<Arc<Memo>>, Vec<(String, Option<Seen>)>)> {
+fn add_in_place(key: &str, epoch: u64, old: Option<Arc<Memo>>, new: Vec<(String, Option<Seen>)>) -> Result<(), (Option<Arc<Memo>>, Vec<(String, Option<Seen>)>)> {
     let Some(old) = old else { return Err((None, new)) };
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = cache.get_mut(key) else { return Err((Some(old), new)) };
-    if !Arc::ptr_eq(&entry.2, &old) {
+    if entry.1 != epoch || !Arc::ptr_eq(&entry.3, &old) {
         return Err((Some(old), new));
     }
     drop(old); // the kept answer is now held by the cache alone, unless a reader has it
-    match Arc::get_mut(&mut entry.2) {
+    match Arc::get_mut(&mut entry.3) {
         Some(memo) => {
             memo.extend(new);
             Ok(())
         }
-        None => Err((Some(entry.2.clone()), new)),
+        None => Err((Some(entry.3.clone()), new)),
     }
 }
 
@@ -101,7 +103,7 @@ fn add_in_place(key: &str, old: Option<Arc<Memo>>, new: Vec<(String, Option<Seen
 pub(super) fn backdate(key: &str, by: Duration) {
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(entry) = cache.get_mut(key) {
-        entry.1 = entry.1.checked_sub(by).expect("the clock is older than the backdating");
+        entry.2 = entry.2.checked_sub(by).expect("the clock is older than the backdating");
     }
 }
 
