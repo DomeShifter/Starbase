@@ -242,7 +242,9 @@ async fn q6_a_stack_kept_on_purpose_in_exact_copies_still_keeps_one_file() {
 #[tokio::test]
 async fn q1_with_fill_a_file_that_goes_decides_the_camera_and_page_and_keep_agree() {
     let (x, z, y, b) = ("ada/C1/a.jpg", "ada/C2ro/a.jpg", "ada/C3/a.jpg", "ada/Tb/b.jpg");
-    let pic = with_exif(&jpeg(&halves(80, 60)), &exif_block(1, "2019:06:03 10:00:00", None));
+    // A date taken and no camera in the picture (`exif_block` would write one).
+    let at = "2019:06:03 10:00:00";
+    let pic = super::super::copy_marks_tests::with_exif(&jpeg(&halves(80, 60)), None, at, at, false);
     let files = [(x, pic.clone()), (z, pic.clone()), (y, pic.clone()), (b, jpeg(&halves(72, 54)))];
     let (app, th) = app_with_bytes("lk-one-camera", &["ada"], &files, None).await;
     super::hold_index_lag(&app.store.root);

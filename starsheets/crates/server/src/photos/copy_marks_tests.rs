@@ -66,7 +66,7 @@ fn with_app1(jpeg: &[u8], prefix: &[u8], body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn with_exif(jpeg: &[u8], software: Option<&str>, saved: &str, taken: &str, maker: bool) -> Vec<u8> {
+pub(super) fn with_exif(jpeg: &[u8], software: Option<&str>, saved: &str, taken: &str, maker: bool) -> Vec<u8> {
     let mut ifd0 = vec![];
     if let Some(s) = software {
         ifd0.push((0x0131, s));
