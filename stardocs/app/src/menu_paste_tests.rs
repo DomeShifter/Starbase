@@ -87,10 +87,12 @@ fn s2_a_read_that_never_answers_leaves_nothing_stuck() {
 }
 
 #[test]
-fn s2_html_of_an_old_copy_is_not_used_for_other_text() {
+fn s2_an_old_formatted_copy_is_not_used_for_a_plain_menu_paste() {
     let mut h = window(1400.0);
-    menu(&mut h, "plain words", Some(HTML));
-    assert_eq!(tables(&h), 0, "the html belongs to other text, so it is dropped");
+    // A formatted copy left by an earlier Ctrl+V that nobody took; the clipboard now holds plain text only.
+    clip::offer_paste_html(PLAIN, HTML);
+    menu(&mut h, "plain words", None);
+    assert_eq!(tables(&h), 0, "the old html is not used for other text");
     assert!(body_text(&mut h).contains("plain words"));
 }
 
