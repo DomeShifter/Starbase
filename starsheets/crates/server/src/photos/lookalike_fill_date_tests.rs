@@ -14,13 +14,13 @@ use super::*;
 use crate::Shared;
 use serde_json::{Value, json};
 
-const A: &str = "ada/T/a.jpg";
-const B: &str = "ada/T/b.jpg";
+pub(super) const A: &str = "ada/T/a.jpg";
+pub(super) const B: &str = "ada/T/b.jpg";
 /// When the kept copy was last saved, as EXIF writes it and as the index stores it.
-const SAVED_EXIF: &str = "2019:06:03 10:00:00";
-const SAVED: &str = "2019-06-03T10:00:00";
+pub(super) const SAVED_EXIF: &str = "2019:06:03 10:00:00";
+pub(super) const SAVED: &str = "2019-06-03T10:00:00";
 /// The lesser copy's real taken date, as EXIF writes it (`OLD`).
-const OLD_EXIF: &str = "2013:05:16 10:00:00";
+pub(super) const OLD_EXIF: &str = "2013:05:16 10:00:00";
 
 /// `jpeg` with an EXIF block that holds ONLY the saved date (DateTime): no taken date.
 pub(super) fn saved_only(jpeg: &[u8], date: &str) -> Vec<u8> {
@@ -32,17 +32,17 @@ pub(super) fn saved_only(jpeg: &[u8], date: &str) -> Vec<u8> {
 }
 
 /// `jpeg` with a real taken date (and the camera `exif_block` names).
-fn taken(jpeg: &[u8], date: &str) -> Vec<u8> {
+pub(super) fn taken(jpeg: &[u8], date: &str) -> Vec<u8> {
     with_exif(jpeg, &exif_block(1, date, None))
 }
 
-fn in_index(app: &Shared, path: &str) -> Option<String> {
+pub(super) fn in_index(app: &Shared, path: &str) -> Option<String> {
     service(&app.store).unwrap().with_db(|ix| ix.conn().query_row("SELECT taken FROM photos WHERE path = ?1", [path], |r| r.get(0)).unwrap())
 }
 
 /// a.jpg (the bigger picture: kept by default) and b.jpg (its re-save: binned by default), both
 /// ada's, read by the real reader; no reader re-reads behind the test.
-async fn two(what: &str, a: Vec<u8>, b: Vec<u8>) -> Shared {
+pub(super) async fn two(what: &str, a: Vec<u8>, b: Vec<u8>) -> Shared {
     let (app, th) = app_with_bytes(what, &["ada"], &[(A, a), (B, b)], None).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(A, B, "saved")]);
@@ -50,13 +50,13 @@ async fn two(what: &str, a: Vec<u8>, b: Vec<u8>) -> Shared {
 }
 
 /// The date the page shows for the copy `name` (its `v3.details.date`).
-fn page_date(p: &HashMap<String, Value>, name: &str) -> Value {
+pub(super) fn page_date(p: &HashMap<String, Value>, name: &str) -> Value {
     v3(p, name, "details")["date"].clone()
 }
 
 /// The dates the page shows arriving on the copy `name` (`v3.plan.added`, its date rows only:
 /// `exif_block` also names a camera, which arrives as it always did).
-fn dates_added(p: &HashMap<String, Value>, name: &str) -> Vec<Value> {
+pub(super) fn dates_added(p: &HashMap<String, Value>, name: &str) -> Vec<Value> {
     let added = v3(p, name, "plan")["added"].clone();
     added.as_array().expect("a plan").iter().filter(|a| a["field"] == "date").cloned().collect()
 }
@@ -190,7 +190,11 @@ async fn measure_the_date_read_of_3000_group_files() {
         .map(|i| {
             let path = format!("ada/T/m{i}.jpg");
             std::fs::hard_link(app.store.full("ada/T/big.jpg"), app.store.full(&path)).unwrap();
-            super::index::Row { path, size: big.len() as u64, ..row.clone() }
+            // The row as the index holds it: the file's own size and time (card 368 S4a-5: an
+            // answer is kept only for the file the row describes).
+            let m = std::fs::metadata(app.store.full(&path)).unwrap();
+            let mtime_ns = std::os::unix::fs::MetadataExt::mtime(&m) * 1_000_000_000 + std::os::unix::fs::MetadataExt::mtime_nsec(&m);
+            super::index::Row { path, size: m.len(), mtime_ns, ..row.clone() }
         })
         .collect();
     let run = || {

@@ -136,7 +136,12 @@ pub(super) struct ExactCol<'r> {
 /// with details the best lacks is binned and they move), 6 and 8 (`best_copy::v3_answer`, the
 /// same code Look-alikes uses); a copy with a Starbase edit shows a different picture, so it is
 /// its own version (rule 2) and kept. Returns each copy's `v3` part and the group's snapshot.
-pub(super) fn exact_v3(store: &crate::store::Store, key: &str, cols: &[ExactCol]) -> (Vec<Value>, super::lookalike_keep::GroupSnap) {
+pub(super) fn exact_v3(
+    store: &crate::store::Store,
+    key: &str,
+    cols: &[ExactCol],
+    own: &HashMap<String, Option<bool>>,
+) -> (Vec<Value>, super::lookalike_keep::GroupSnap) {
     use super::best_copy as bc;
     use super::lookalike_keep::{ColSnap, FileSnap, GroupSnap};
     use starbase_design::lookalike_arrive as arrive;
@@ -157,8 +162,9 @@ pub(super) fn exact_v3(store: &crate::store::Store, key: &str, cols: &[ExactCol]
     // to tell keeps the index's date and gives nothing and receives nothing (`blind`).
     let mut rows: Vec<Row> = cols.iter().map(|c| c.row.clone()).collect();
     let mut blind = vec![false; rows.len()];
+    // `own`: `real_taken::saved_only_all` of the page's rows, read off the async threads.
     for (r, b) in rows.iter_mut().zip(&mut blind) {
-        match super::real_taken::saved_only(store, r) {
+        match super::real_taken::of(own, &r.path) {
             Some(true) => r.meta.taken = None,
             Some(false) => {}
             None => *b = true,
