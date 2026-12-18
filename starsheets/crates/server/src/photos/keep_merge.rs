@@ -608,20 +608,29 @@ pub(super) type Done = Result<(Value, Option<(String, Side)>), Response<Body>>;
 #[path = "keep_moves.rs"]
 mod moves;
 
-/// A copy's details: its sidecar first, then the file's EXIF (a real taken date only).
+#[path = "keep_fill.rs"]
+mod fill;
+
+/// What the picture itself records (a real taken date only). None: the picture could not be
+/// opened or read, which is "not known", never "it records nothing" (card 368 S4a-1).
+fn exif_of(l: &Look) -> Option<decode::Meta> {
+    let mut f = l.file.as_ref()?.try_clone().ok()?;
+    f.seek(SeekFrom::Start(0)).ok()?;
+    let mut buf = Vec::new();
+    (&mut f).take(MAX_READ).read_to_end(&mut buf).ok()?;
+    Some(decode::exif_meta_real(&buf))
+}
+
+/// A copy's details: its sidecar first, then the file's EXIF (a real taken date only). A
+/// picture that can't be read counts as recording nothing here (today's Keep).
 fn copy_of(l: &Look, id: &str) -> Dup {
-    let mut meta = decode::Meta::default();
-    if let Some(f) = &l.file
-        && let Ok(mut f) = f.try_clone()
-        && f.seek(SeekFrom::Start(0)).is_ok()
-    {
-        let mut buf = Vec::new();
-        if (&mut f).take(MAX_READ).read_to_end(&mut buf).is_ok() {
-            meta = decode::exif_meta_real(&buf);
-        }
-    }
+    copy_with(l, id, &exif_of(l).unwrap_or_default())
+}
+
+/// [`copy_of`] with the picture's own details already read ([`exif_of`]).
+fn copy_with(l: &Look, id: &str, meta: &decode::Meta) -> Dup {
     let side = l.bytes();
-    let m = side.map(sidecar_meta::read).unwrap_or_default().apply(&meta);
+    let m = side.map(sidecar_meta::read).unwrap_or_default().apply(meta);
     let info = side.map(sidecar::read_info).unwrap_or_default();
     Dup {
         id: id.to_string(),
@@ -1096,7 +1105,17 @@ fn refresh_stale(svc: Option<&super::Photos>, stale: &std::cell::RefCell<Vec<Str
 /// back on Undo. A bin that fails leaves that file (`not_binned`).
 pub(super) fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Response<Body>> {
     let exact = v["exact"].is_object();
-    checked_v3(a, me, v, |ok, protect| keep_checked(a, me, ok, protect, exact))
+    // Card 368 S4a-1: `"fill": 2` = also fill each kept copy's missing date, place and camera
+    // from the plan the page showed (`keep_fill.rs`); `shown` is the app's list of what it
+    // drew. No flag, 1 or true = today's Keep. Anything else (3 = replace, until slice S9) is
+    // refused whole: a page must never get less than it showed.
+    let fill = match &v["fill"] {
+        Value::Null | Value::Bool(true) => None,
+        Value::Number(n) if n.as_u64() == Some(1) => None,
+        Value::Number(n) if n.as_u64() == Some(2) => Some(&v["shown"]),
+        _ => return Err(super::lookalike_keep::changed()),
+    };
+    checked_v3(a, me, v, |ok, protect| keep_checked(a, me, ok, protect, exact, fill))
 }
 
 /// Card 368 S6a (spec M10, D4): THE one locked check of a group, shared by Keep (`keep_v3`) and
@@ -1247,6 +1266,7 @@ fn keep_checked(
     ok: super::lookalike_keep::V3Ok,
     protect: &super::dups_keep::Protect,
     exact: bool,
+    fill: Option<&Value>,
 ) -> Result<Value, Response<Body>> {
     let super::lookalike_keep::V3Ok { group: g, mut bin, mut skipped } = ok;
     if exact {
@@ -1293,7 +1313,7 @@ fn keep_checked(
     // Card 319 v3 S5a + S5b (rules 8 and 9): move what the binned copies have onto the kept
     // copies first, all or nothing; only then bin. A bin that fails later leaves its moves
     // (harmless duplicates on the kept copy).
-    let moved = moves::run(a, me, &g, &mut ids, protect)?;
+    let moved = moves::run(a, me, &g, &mut ids, protect, fill)?;
     let left = super::dups_keep::left_say(&skipped);
     let (mut binned, mut not_binned) = (Vec::new(), Vec::new());
     for (f, _) in &ids {

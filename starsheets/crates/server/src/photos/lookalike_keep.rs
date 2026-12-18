@@ -72,6 +72,13 @@ pub struct GroupSnap {
     /// Card 319 v3 S4: the person's "Not duplicates" marks between two of the group's thumbnails
     /// when the answer was made (sorted); a v3 Keep refuses if they changed since.
     pub marks: Vec<(String, String)>,
+    /// Card 368 S4a-1: each column as the giver rule read it for this answer (one per `v3`
+    /// column, its files in `ColSnap::files` order): what the page's plan was worked out from.
+    /// A filling Keep reads every file again from the disk and refuses when one differs. Not in
+    /// the stamp: answers live in memory only, and a Keep is always checked against the NEWEST
+    /// answer's values, the disk and the arrivals the app says it drew.
+    /// Empty: the answer has no plan (Exact copies), so a filling Keep is refused.
+    pub fill: Vec<starbase_design::lookalike_arrive::ColAll>,
 }
 
 /// The sidecar of the picture at `path`, read the safe way (no links followed). Tri-state (r887c
