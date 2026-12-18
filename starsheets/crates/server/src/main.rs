@@ -6337,7 +6337,7 @@ mod tests {
     /// Card 189: many files to the Bin as one job, through the real router as a non-owner. Ann's
     /// Card 189: a big Bin job runs in chunks with the store lock let go in between, so other
     /// requests (here: the file list) still answer quickly while it runs.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn other_requests_answer_quickly_during_a_big_bin_job() {
         let (app, ip, boss) = owned().await;
         let mut ids = Vec::new();
@@ -6359,14 +6359,17 @@ mod tests {
         }
         // The job is part-way (reads "running") and parked: a file list must be ANSWERED now. A job
         // holding the store lock across its chunks would leave this request waiting (60 s limit).
-        let both = tokio::time::timeout(std::time::Duration::from_secs(60), async {
-            let list = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
-            let status = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &boss, &[], vec![]).await.json;
+        // Spawned, so a request stuck on the store lock blocks only its own worker thread and the
+        // timeout below still fires; the job is released on both paths so none stays parked.
+        let (a, i, b, j) = (app.clone(), ip.clone(), boss.clone(), job.clone());
+        let asked = tokio::spawn(async move {
+            let list = send(&a, &i, "GET", "/api/files", &b, &[], vec![]).await;
+            let status = send(&a, &i, "GET", &format!("/api/files/batch/{j}"), &b, &[], vec![]).await.json;
             (list, status)
-        })
-        .await;
+        });
+        let both = tokio::time::timeout(std::time::Duration::from_secs(60), asked).await;
         store::release_jobs(&app.store);
-        let (list, status) = both.expect("the file list did not answer while the job was parked: the job holds the store lock between chunks");
+        let (list, status) = both.expect("no answer in 60 s: the job holds the store lock between chunks").unwrap();
         assert_eq!(list.status, 200);
         assert_eq!(status["state"], json!("running"), "{status}");
         // Released: the job runs to its end.
