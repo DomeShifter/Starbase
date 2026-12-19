@@ -58,7 +58,7 @@ fn menu_text() -> String {
 #[test]
 fn s392_the_tick_box_is_in_settings_and_reflects_the_switch() {
     let mut h = harness(true);
-    h.run_steps(4);
+    h.run();
     assert!(h.query_by_label("Suggestions").is_some(), "the section title");
     assert!(h.query_by_label("Offers to fill the rest of a column when it sees a pattern.").is_some(), "the help line");
     assert_eq!(ticked(&h), true, "on by default");
@@ -70,17 +70,17 @@ fn s392_the_tick_box_is_in_settings_and_reflects_the_switch() {
 #[test]
 fn s392_unticking_hides_the_suggestion_and_flips_the_menu_wording() {
     let mut h = harness(true);
-    h.run_steps(4);
+    h.run();
     assert!(h.state().smart.shown.is_some(), "a pattern: Smart Fill offers the rest");
     assert_eq!(menu_text(), "Turn off Smart Fill suggestions");
     h.get_by_label(TICK).click();
-    h.run_steps(3);
+    h.run();
     assert!(smartfill::off(), "one switch");
     assert!(h.state().smart.shown.is_none(), "the card goes at once");
     assert_eq!(menu_text(), "Turn on Smart Fill suggestions");
     assert_eq!(ticked(&h), false);
     h.get_by_label(TICK).click();
-    h.run_steps(3);
+    h.run();
     assert!(!smartfill::off());
     assert!(h.state().smart.shown.is_some(), "ticked again: the suggestion is back");
     assert_eq!(menu_text(), "Turn off Smart Fill suggestions");
@@ -89,7 +89,7 @@ fn s392_unticking_hides_the_suggestion_and_flips_the_menu_wording() {
 #[test]
 fn s392_the_menu_item_flips_the_tick_box() {
     let mut h = harness(true);
-    h.run_steps(4);
+    h.run();
     // Tools > Suggestion controls > Turn off: the shell runs set_off(!off()).
     smartfill::set_off(!smartfill::off());
     h.run_steps(3);
