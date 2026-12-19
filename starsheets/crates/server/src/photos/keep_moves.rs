@@ -277,7 +277,7 @@ pub fn run(
     g: &GroupSnap,
     ids: &mut [(super::super::lookalike_keep::FileSnap, bool)],
     protect: &super::super::dups_keep::Protect,
-    fill: Option<&Value>,
+    fill: Option<(&Value, bool)>,
     one: Option<&Value>,
 ) -> Result<Moved, Response<Body>> {
     let who = super::super::dups_keep::album_key(me).to_string();
@@ -368,9 +368,14 @@ pub fn run(
         // Card 368 S4a-1, a filling Keep: exactly the plan's arrivals for this column, each value
         // as `keep_fill::live` read it from its giver now. A junk date or half a place of the
         // kept copy's own is written over (the rule lists it as arriving); Undo puts it back.
+        // Card 368 S9 (`"fill": 3`): a replaced date writes over the kept copy's own date, which
+        // the record keeps for Info; Undo puts the details file back as it was.
         for x in gives.iter().flat_map(|gv| &gv[*tk]) {
+            if x.replace {
+                p.was_date.clone_from(&p.new.taken);
+            }
             take(x.field, &mut p.new, &x.d);
-            p.added.push(Added { field: x.field, from: x.from.clone(), replaced: false, count: 1 });
+            p.added.push(Added { field: x.field, from: x.from.clone(), replaced: x.replace, count: 1 });
         }
         // Date, place and camera: exactly what `arriving` lists for this column (the page's
         // list), each from the first binned file of the named column that has it.
@@ -562,6 +567,9 @@ pub fn run(
     }
     let mut parts: Vec<String> = Vec::new();
     let order = [Field::Date, Field::Place, Field::Camera].into_iter().chain(TEXTS).chain([Field::Labels, Field::People, Field::Rating]);
+    // Card 368 S9: a replaced date has its own sentence, never "moved".
+    let changed_dates = words.iter().filter(|x| x.replaced && x.field == Field::Date).count();
+    words.retain(|x| !(x.replaced && x.field == Field::Date));
     for w in order {
         let count: usize = words.iter().filter(|x| x.field == w).map(|x| x.count).sum();
         if words.iter().any(|x| x.field == w) {
@@ -576,6 +584,9 @@ pub fn run(
         parts.push(n(album_rows.len(), "album"));
     }
     let mut say = if parts.is_empty() { String::new() } else { format!("Moved to the kept copy: {}.", parts.join(", ")) };
+    if changed_dates > 0 {
+        say = format!("{say} Date changed on {}.", n(changed_dates, "file")).trim().to_string();
+    }
     let others = other_albums(a, &who, &binned);
     if !others.is_empty() {
         say = format!("{say} {others}").trim().to_string();
