@@ -99,3 +99,69 @@ fn parse_reads_the_plans_date_giver_exactly() {
     assert_eq!(of(3), None, "a place is not a date");
     assert_eq!(of(0), None);
 }
+
+// ---- the page and Keep are ONE function: the design crate's `arriving_all` -------------------
+
+use starbase_design::lookalike_arrive::{Can, ColAll, File, Vals, arriving_all};
+
+fn dated(path: &str, date: &str, own: bool) -> File {
+    File {
+        path: path.to_string(),
+        can: Can { own, may_edit: own, writable: own },
+        may_bin: own,
+        entry: Some(7),
+        time: 100,
+        vals: Vals { taken: Some(date.to_string()), ..Vals::default() },
+        ..File::default()
+    }
+}
+
+/// James's group as the design crate reads it: A, B = version 1 (B goes to the Bin), C, D =
+/// version 2 (D goes). A's file is dated 2013, C's 2014; `own_a` = whether A's file is mine.
+fn design_cols(own_a: bool, apart: bool) -> Vec<ColAll> {
+    let col = |v: usize, best: usize, f: File| ColAll { version: v, version_best: best, files: vec![f], ..ColAll::default() };
+    let mut cols = vec![
+        col(0, 0, dated("a.jpg", "2013-05-16T10:00:00", own_a)),
+        col(0, 0, dated("b.jpg", "2019-06-03T18:00:00", true)),
+        col(1, 2, dated("c.jpg", "2014-06-09T10:00:00", true)),
+        col(1, 2, dated("d.jpg", "2019-06-03T18:00:00", true)),
+    ];
+    if apart {
+        cols[0].apart = vec![2];
+        cols[2].apart = vec![0];
+    }
+    cols
+}
+
+/// What `lookalike_route` writes into `v3.plan` from the design plan, column by column.
+fn server_plans(cols: &[ColAll]) -> Vec<(usize, Json)> {
+    let plan = arriving_all(cols, &[false, true, false, true], "2026-12-17T12:00:00");
+    let ids = ["A", "B", "C", "D"];
+    (0..cols.len())
+        .map(|k| {
+            let replaced = plan.replaced[k].map(|g| {
+                json!({"field": g.field.id(), "from": ids[g.from], "file": format!("{}-0-0", ids[g.from]), "value": cols[g.from].files[g.file].vals.taken, "was": cols[k].files[0].vals.taken})
+            });
+            (k, json!({"keeper": format!("{}-0-0", ids[k]), "goes": [], "added": [], "replaced": replaced, "typed": false}))
+        })
+        .collect()
+}
+
+/// The note appears on exactly the columns the design plan replaces: the same fixture, both
+/// readers. The control first (the replace happens), then every case where it must not.
+#[test]
+fn the_page_notes_exactly_what_the_design_plan_replaces() {
+    for (name, own_a, apart, noted) in [
+        ("control: my own kept file of version 1 gives", true, false, true),
+        ("someone else's file never gives", false, false, false),
+        ("a Not duplicates mark between the versions: nothing crosses", true, true, false),
+    ] {
+        let cols = design_cols(own_a, apart);
+        let plans = server_plans(&cols);
+        let replaces = plans.iter().filter(|(_, p)| !p["replaced"].is_null()).count();
+        assert_eq!(replaces, usize::from(noted), "{name}: the plan itself");
+        let r = row10(&scene_s1_plans(&plans));
+        assert_eq!(r.iter().filter(|c| c.1.is_some()).count(), replaces, "{name}: the page notes what the plan replaces");
+        assert_eq!(wins(&r), 2 - replaces, "{name}: a win only where the plan keeps the version's own date");
+    }
+}
