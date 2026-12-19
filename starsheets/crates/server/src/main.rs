@@ -15,6 +15,7 @@
 
 #[cfg(test)]
 mod access_sweep_tests;
+mod accounts;
 mod activity;
 #[cfg(test)]
 mod activity_tests;
@@ -93,6 +94,8 @@ mod role_first_tests;
 mod routes;
 #[cfg(test)]
 mod routes_tests;
+#[cfg(test)]
+mod session_route_tests;
 mod sharenotices;
 mod sharing;
 mod spaces;
@@ -539,7 +542,11 @@ async fn accounts(
     // Card 334 slice 2: worked out once for the request by `handle` (handle_inner passes it).
     let signed = !app.auth || me.is_some();
     let on = app.auth;
-    let secure = ask.secure;
+    // Card 336 S4a: sign-in, sign-up, sign-out, me, info and setup are answered by the handler
+    // their route-table row names (accounts/session.rs).
+    if routes::lookup(m, p).is_some_and(|r| r.owner == routes::Owner::Session) {
+        return accounts::session::route(app, me, m, p, headers, json, ask).await;
+    }
     Some(match (path.as_slice(), m) {
         (["library-folders"], "POST") => {
             let Some(user) = me else { return Some(error(401, "Sign in first.")) };
@@ -799,121 +806,6 @@ async fn accounts(
             .await
             .unwrap_or_else(|| error(500, "server error"))
         }
-        (["info"], "GET") => {
-            let setup = on && !auth::any_users(&app.store);
-            let s = auth::signup(&app.store);
-            let sso = app.oidc.as_ref().filter(|_| on).map(|o| {
-                let linked = me.as_ref().is_some_and(|u| auth::is_linked(&app.store, &u.username));
-                let password = me.as_ref().is_some_and(|u| auth::has_password(&app.store, &u.username));
-                // A session made through single sign-on that has ended: the app renews it at the
-                // provider without asking.
-                let renew = me.is_none() && cookie_token(headers).is_some_and(|t| auth::session_renewable(&app.store, &t));
-                // Signed in through single sign-on just now, with the provider asking who it was
-                // (an account with no password may then link another sign-in).
-                let fresh = cookie_token(headers)
-                    .and_then(|t| auth::fresh_sso_session_made(&app.store, &t))
-                    .is_some_and(|made| store::now() - made < LINK_FRESH_SECS);
-                // Seconds until this session (made through single sign-on) ends: the app renews it
-                // at the provider shortly before, at a quiet moment, so nothing is interrupted.
-                let expires_in = cookie_token(headers).and_then(|t| auth::sso_session_expires(&app.store, &t)).map(|e| (e - store::now()).max(0.0).floor());
-                json!({ "label": o.cfg.label, "only": o.cfg.only, "owner_group": o.cfg.owner_group.is_some(), "linked": linked, "password": password, "renew": renew, "fresh": fresh, "expires_in": expires_in })
-            });
-            let only = app.oidc.as_ref().is_some_and(|o| o.cfg.only);
-            let signup = on && !setup && s.on && !only;
-            send_json(
-                &json!({ "location": app.location, "auth": on, "signed_in": !on || me.is_some(), "setup": setup, "signup": signup, "signup_code": signup && !s.code.is_empty(), "user": me.as_ref().map(|u| u.json()), "two_step": me.as_ref().is_some_and(|u| twostep::is_on(&app.store, &u.username)), "appearance": me.as_ref().and_then(|u| spaces::appearance(&app.store, u)), "settings": me.as_ref().and_then(|u| spaces::settings(&app.store, u).ok()), "sso": sso }),
-                200,
-            )
-        }
-        (["setup"], "POST") => {
-            if !on {
-                return Some(error(400, "Sign-in is off on this server."));
-            }
-            if !LIMITS.take(&ip_key("setup", ask.ip), guard::SETUP_IP) {
-                return Some(too_many());
-            }
-            let (username, name, password, code) = (field(&json, "username"), field(&json, "name"), field(&json, "password"), field(&json, "code"));
-            let (u2, n2) = (username.clone(), name.clone());
-            let r = blocking(app, move |app| {
-                if auth::any_users(&app.store) {
-                    return Err((400, "This server already has an owner. Sign in instead.".to_string()));
-                }
-                if !same(code.trim().as_bytes(), auth::setup_code(&app.store).as_bytes()) {
-                    return Err((401, "That setup code isn't right.".to_string()));
-                }
-                auth::check_new(&app.store, &u2, &n2).map_err(|e| (400, e))
-            })
-            .await;
-            match r {
-                Some(Ok(())) => {}
-                Some(Err((401, why))) => return Some(wrong(401, &why).await),
-                Some(Err((code, why))) => return Some(error(code, &why)),
-                None => return Some(error(500, "server error")),
-            }
-            let hash = match slow(move || auth::hash_new(&password)).await {
-                Some(Ok(h)) => h,
-                Some(Err(why)) => return Some(error(400, &why)),
-                None => return Some(error(500, "server error")),
-            };
-            let r = blocking(app, move |app| {
-                if auth::any_users(&app.store) {
-                    return Err((400, "This server already has an owner. Sign in instead.".to_string()));
-                }
-                let user = auth::add_hashed(&app.store, &username, &name, hash).map_err(|e| (400, e))?;
-                let _ = std::fs::remove_file(app.store.meta().join("setup-code"));
-                // Files already in the folder become the new owner's.
-                spaces::migrate(&app.store).map_err(|e| (500, e.to_string()))?;
-                Ok(session_reply(app, &user, secure))
-            })
-            .await;
-            match r {
-                Some(Ok(resp)) => resp,
-                Some(Err((code, why))) => error(code, &why),
-                None => error(500, "server error"),
-            }
-        }
-        (["signup"], "POST") => {
-            if !on {
-                return Some(error(400, "Sign-in is off on this server."));
-            }
-            if app.oidc.as_ref().is_some_and(|o| o.cfg.only) {
-                return Some(error(403, "This server signs people in through single sign-on only."));
-            }
-            if !LIMITS.take(&ip_key("signup", ask.ip), guard::SIGNUP_IP) {
-                return Some(too_many());
-            }
-            let (username, name, password, code) = (field(&json, "username"), field(&json, "name"), field(&json, "password"), field(&json, "code"));
-            let (u2, n2) = (username.clone(), name.clone());
-            let r = blocking(app, move |app| {
-                auth::signup_allowed(&app.store, &code)?;
-                auth::check_new(&app.store, &u2, &n2).map_err(|e| (400, e))
-            })
-            .await;
-            match r {
-                Some(Ok(())) => {}
-                Some(Err((401, why))) => return Some(wrong(401, &why).await),
-                Some(Err((code, why))) => return Some(error(code, &why)),
-                None => return Some(error(500, "server error")),
-            }
-            let hash = match slow(move || auth::hash_new(&password)).await {
-                Some(Ok(h)) => h,
-                Some(Err(why)) => return Some(error(400, &why)),
-                None => return Some(error(500, "server error")),
-            };
-            let r = blocking(app, move |app| {
-                // Sign-up could have been turned off meanwhile.
-                auth::signup(&app.store).on.then_some(()).ok_or((403, "This server doesn't let people make their own account.".to_string()))?;
-                let user = auth::add_hashed(&app.store, &username, &name, hash).map_err(|e| (400, e))?;
-                let _ = spaces::ensure_space(&app.store, &user.username);
-                Ok(session_reply(app, &user, secure))
-            })
-            .await;
-            match r {
-                Some(Ok(resp)) => resp,
-                Some(Err((code, why))) => error(code, &why),
-                None => error(500, "server error"),
-            }
-        }
         (["link-preview", "settings"], "GET" | "POST") => {
             // Anyone signed in may read it (the card asks); only the owner changes it.
             let posting = m == "POST";
@@ -1002,74 +894,6 @@ async fn accounts(
                 Some(Err(why)) => error(400, &why),
                 None => error(500, "server error"),
             }
-        }
-        (["login"], "POST") => {
-            if !on {
-                return Some(send_json(&json!({ "ok": true }), 200));
-            }
-            let (username, password) = (field(&json, "username"), field(&json, "password"));
-            let user_key = format!("login-user:{}", username.trim().to_lowercase());
-            // Every try counts for the address; only wrong ones for the username.
-            if !LIMITS.can(&user_key, guard::LOGIN_USER) || !LIMITS.take(&ip_key("login", ask.ip), guard::LOGIN_IP) {
-                return Some(too_many());
-            }
-            let found = blocking(app, move |app| auth::login_hash(&app.store, &username)).await.flatten();
-            let (hash, user) = found.map_or((None, None), |(u, h)| (Some(h), Some(u)));
-            let right = slow(move || auth::verify(&password, hash.as_deref())).await.unwrap_or(false);
-            // STARBASE_OIDC_ONLY: passwords only for owners (a way in when the provider is down).
-            // A right password for anyone else gets exactly the answer a wrong one gets, so the
-            // sign-in box can't be used to check passwords.
-            let only = app.oidc.as_ref().is_some_and(|o| o.cfg.only);
-            let code = field(&json, "code");
-            match user.filter(|u| right && (u.owner || !only)) {
-                Some(user) => {
-                    // Two-step sign-in: a right password is not enough. No code yet is not a wrong
-                    // try (the sign-in box then asks for it); a wrong code counts like a wrong password.
-                    let who = user.username.clone();
-                    if blocking(app, move |app| twostep::is_on(&app.store, &who)).await.unwrap_or(false) {
-                        if code.trim().is_empty() {
-                            return Some(send_json(
-                                &json!({ "error": "Enter the 6-digit code from your authenticator app (or a backup code).", "two_step": true }),
-                                401,
-                            ));
-                        }
-                        let who = user.username.clone();
-                        if !blocking(app, move |app| twostep::check(&app.store, &who, &code)).await.unwrap_or(false) {
-                            LIMITS.take(&user_key, guard::LOGIN_USER);
-                            return Some(wrong(401, "That code isn't right.").await);
-                        }
-                    }
-                    blocking(app, move |app| session_reply(app, &user, secure)).await.unwrap_or_else(|| error(500, "server error"))
-                }
-                None => {
-                    LIMITS.take(&user_key, guard::LOGIN_USER);
-                    let why = if only {
-                        "That username or password isn't right. This server signs people in through single sign-on: use the button above."
-                    } else {
-                        "That username or password isn't right."
-                    };
-                    wrong(401, why).await
-                }
-            }
-        }
-        (["logout"], "POST") => {
-            let mut answer = json!({ "ok": true });
-            if let Some(t) = cookie_token(headers) {
-                let id_token = blocking(app, move |app| {
-                    let id_token = auth::session_id_token(&app.store, &t);
-                    auth::end_session(&app.store, &t);
-                    id_token
-                })
-                .await
-                .flatten();
-                // Signed in through single sign-on: sign out at the provider too, when it can.
-                if let (Some(id_token), Some(o)) = (id_token, app.oidc.clone())
-                    && let Ok(Some(url)) = crate::lockstat::spawn_blocking(move || o.logout_url(&id_token)).await
-                {
-                    answer["logout_url"] = json!(url);
-                }
-            }
-            cookie_reply("", 0, answer, secure)
         }
         (["me", "2fa", what], "POST") => {
             let Some(me) = me else { return Some(please_sign_in(app, headers)) };
@@ -1162,77 +986,6 @@ async fn accounts(
                 Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
                 Some(Err(why)) => error(400, &why),
                 None => error(500, "Could not save."),
-            }
-        }
-        (["me"], "POST") => {
-            let Some(me) = me else { return Some(please_sign_in(app, headers)) };
-            let mut new_hash = None;
-            // A save from older name/colour values (If-Match) is refused: the account was changed on another device.
-            if let Some(v) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok())
-                && (opt_field(&json, "name").is_some() || opt_field(&json, "colour").is_some())
-                && v.trim_matches('"') != me.version()
-            {
-                return Some(send_json(&json!({ "error": "Changed on another device", "user": me.json() }), 409));
-            }
-            if let Some(new_password) = opt_field(&json, "password") {
-                let user_key = format!("login-user:{}", me.username);
-                if !LIMITS.can(&user_key, guard::LOGIN_USER) {
-                    return Some(too_many());
-                }
-                let (current, who, token) = (field(&json, "current_password"), me.username.clone(), cookie_token(headers).unwrap_or_default());
-                let found = blocking(app, move |app| {
-                    let stored = auth::login_hash(&app.store, &who).map(|(_, h)| h).filter(|h| !h.is_empty());
-                    let fresh = auth::fresh_sso_session_made(&app.store, &token).is_some_and(|made| store::now() - made < LINK_FRESH_SECS);
-                    (stored, fresh)
-                })
-                .await;
-                let Some((stored, fresh)) = found else { return Some(error(500, "server error")) };
-                if stored.is_none() {
-                    // An account made through single sign-on has no password: setting its first
-                    // one needs a fresh sign-in at the provider (as linking another sign-in does),
-                    // so a stolen session can't add a password that outlives it.
-                    if !fresh {
-                        return Some(error(
-                            403,
-                            "To set a password, first confirm who you are at the sign-in service (Your profile › Confirm who you are), then set it within 10 minutes.",
-                        ));
-                    }
-                } else if !slow(move || auth::verify(&current, stored.as_deref())).await.unwrap_or(false) {
-                    LIMITS.take(&user_key, guard::LOGIN_USER);
-                    return Some(wrong(400, "Your current password isn't right.").await);
-                }
-                new_hash = match slow(move || auth::hash_new(&new_password)).await {
-                    Some(Ok(h)) => Some(h),
-                    Some(Err(why)) => return Some(error(400, &why)),
-                    None => return Some(error(500, "server error")),
-                };
-            }
-            let token = cookie_token(headers).unwrap_or_default();
-            let r = blocking(app, move |app| {
-                let changed_password = new_hash.is_some();
-                // A password changed in a session made through single sign-on keeps the link
-                // (whoever did it can sign in at the provider); otherwise the link goes, so
-                // someone who learned the old password and linked their own sign-in is cut off.
-                let via_sso = auth::sso_session_made(&app.store, &token).is_some();
-                auth::update_hashed(&app.store, &me.username, opt_field(&json, "name").as_deref(), opt_field(&json, "colour").as_deref(), new_hash)
-                    .and_then(|u| {
-                        if changed_password {
-                            if !via_sso {
-                                auth::drop_links(&app.store, &u.username)?;
-                            }
-                            auth::new_session(&app.store, &u.username).map(|t| (u, Some(t))).map_err(|e| e.to_string())
-                        } else {
-                            Ok((u, None))
-                        }
-                    })
-            })
-            .await;
-            match r {
-                // A new password signs out everywhere else; this tab gets a new session.
-                Some(Ok((u, Some(t)))) => cookie_reply(&t, auth::SESSION_DAYS * 86400, json!({ "ok": true, "user": u.json() }), secure),
-                Some(Ok((u, None))) => send_json(&json!({ "ok": true, "user": u.json() }), 200),
-                Some(Err(why)) => error(400, &why),
-                None => error(500, "server error"),
             }
         }
         (["users"], "GET") => {
@@ -2889,13 +2642,13 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         });
         Some(FileMarks {
             owner: store::space_of(folder).to_string(),
-            role: a.file_role(id).name(),
+            role: wire_role(a.file_role(id)),
             starred: starred.contains(&format!("f:{id}")),
             shared: a.file_shared(id),
             sharing,
-            changed_by: changed.get(id).cloned(),
-            opened: opened.get(id).cloned(),
-            mentioned_by: mentioned.get(id).and_then(|m| m.get("by")).cloned(),
+            changed_by: changed.get(id).and_then(Value::as_str).map(str::to_string),
+            opened: opened.get(id).and_then(Value::as_i64),
+            mentioned_by: mentioned.get(id).and_then(|m| m.get("by")).and_then(Value::as_str).map(str::to_string),
         })
     };
     // Rows: marked in place, never turned into values (card 364 slice 3).
@@ -2932,7 +2685,16 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         .iter()
         .map(|f| {
             let id = a.folder_ids.get(f).cloned().unwrap_or_default();
-            (f.clone(), json!({ "id": id, "owner": store::space_of(f), "role": a.folder_role(f).name(), "shared": a.folder_shared(f), "sharing": a.my_folder_share(f), "starred": starred.contains(&format!("d:{id}")), "colour": colours.get(&id).cloned().unwrap_or(json!("")) }))
+            let facts = starbase_api::FolderInfo {
+                colour: Some(colours.get(&id).and_then(Value::as_str).unwrap_or("").to_string()),
+                owner: Some(store::space_of(f).to_string()),
+                role: Some(wire_role(a.folder_role(f))),
+                shared: Some(a.folder_shared(f)),
+                sharing: a.my_folder_share(f),
+                starred: Some(starred.contains(&format!("d:{id}"))),
+                id: Some(id),
+            };
+            (f.clone(), serde_json::to_value(facts).unwrap_or(Value::Null))
         })
         .collect();
     let (shared_folders, shared_files) = a.shared_roots();
@@ -2989,13 +2751,19 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
 /// full list and on a folder listing's value.
 struct FileMarks {
     owner: String,
-    role: &'static str,
+    role: starbase_api::Role,
     starred: bool,
     shared: bool,
     sharing: Option<Value>,
-    changed_by: Option<Value>,
-    opened: Option<Value>,
-    mentioned_by: Option<Value>,
+    changed_by: Option<String>,
+    opened: Option<i64>,
+    mentioned_by: Option<String>,
+}
+
+/// The reply's role for what the server's access check says. No access never reaches a reply
+/// (the item is not listed); should it, it is the least a person can be: a viewer.
+fn wire_role(role: sharing::Role) -> starbase_api::Role {
+    role.shared().unwrap_or(starbase_api::Role::Viewer)
 }
 
 impl FileMarks {
@@ -3012,10 +2780,15 @@ impl FileMarks {
 
     fn onto_value(self, f: &mut Value) {
         f["owner"] = json!(self.owner);
-        f["role"] = json!(self.role);
+        f["role"] = json!(starbase_api::role_name(self.role));
         f["starred"] = json!(self.starred);
         f["shared"] = json!(self.shared);
-        let optional = [("sharing", self.sharing), ("changed_by", self.changed_by), ("opened", self.opened), ("mentioned_by", self.mentioned_by)];
+        let optional = [
+            ("sharing", self.sharing),
+            ("changed_by", self.changed_by.map(Value::from)),
+            ("opened", self.opened.map(Value::from)),
+            ("mentioned_by", self.mentioned_by.map(Value::from)),
+        ];
         for (k, x) in optional {
             if let Some(x) = x {
                 f[k] = x;
