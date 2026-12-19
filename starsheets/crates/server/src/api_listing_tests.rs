@@ -66,3 +66,45 @@ async fn the_real_file_list_reads_into_the_shared_reply_types() {
     ok(&o, "boss lists");
     assert_eq!(read(&o.json, "boss").admin, Some(true));
 }
+
+#[tokio::test]
+async fn the_rows_and_folder_facts_carry_the_roles_and_marks_the_server_decided() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let bob = account(&app, &ip, &boss, "bob").await;
+    ok(&send(&app, &ip, "POST", "/api/folders?path=ann&name=Box", &ann, &[], vec![]).await, "make folder");
+    let up = send(&app, &ip, "POST", "/api/files?name=Memo.txt&as_is=1&folder=ann%2FBox", &ann, &[], b"m".to_vec()).await;
+    ok(&up, "upload");
+    let file = up.json["id"].as_str().unwrap().to_string();
+    ok(&post(&app, &ip, &format!("/api/files/{file}/sharing"), &ann, json!({"people": {"bob": "comment"}})).await, "share file");
+    ok(&post(&app, &ip, "/api/folders/sharing?path=ann%2FBox", &ann, json!({"people": {"bob": "view"}})).await, "share folder");
+
+    // The words on the wire (not only what they read back as): the file's own sharing says "comment".
+    let b = send(&app, &ip, "GET", "/api/files", &bob, &[], vec![]).await;
+    ok(&b, "bob lists");
+    let row = b.json["files"].as_array().unwrap().iter().find(|f| f["id"] == json!(file)).expect("the shared file is listed for bob");
+    assert!(["comment", "view"].contains(&row["role"].as_str().unwrap()), "a role word the app reads: {row}");
+    assert_eq!(row["owner"], "ann");
+    let info = &b.json["folder_info"]["ann/Box"];
+    assert_eq!(info["role"], "view", "the folder facts carry bob's role word: {info}");
+    for key in ["colour", "id", "owner", "role", "shared", "sharing", "starred"] {
+        assert!(info.get(key).is_some(), "folder fact {key} is always written: {info}");
+    }
+    assert_eq!(info["colour"], "", "no colour set = the empty word, as before");
+
+    // Ann's own folder: owner, and a reader of her list reads every fact.
+    let a = send(&app, &ip, "GET", "/api/files", &ann, &[], vec![]).await;
+    let l = read(&a.json, "ann");
+    let mine = l.folder_info.get("ann/Box").expect("her folder's facts");
+    assert_eq!((mine.role, mine.owner.as_deref(), mine.shared), (Some(Role::Owner), Some("ann"), Some(true)));
+}
+
+#[test]
+fn no_access_never_reaches_a_reply_as_more_than_a_viewer() {
+    use crate::sharing::Role as Access;
+    assert_eq!(crate::wire_role(Access::None), Role::Viewer);
+    assert_eq!(
+        [Access::View, Access::Comment, Access::Edit, Access::Owner].map(crate::wire_role),
+        [Role::Viewer, Role::Commenter, Role::Editor, Role::Owner]
+    );
+}
