@@ -127,10 +127,7 @@ fn extra_folders_left_out_are_not_in_the_backup_and_the_status_says_so() {
     assert!(paths.iter().any(|p| p.ends_with("starbase-mounts/In/kept.txt")), "{paths:?}");
     assert!(!paths.iter().any(|p| p.contains("starbase-mounts/Out")), "{paths:?}");
     let folders = &load(&base)["last"]["folders"];
-    assert_eq!(
-        folders,
-        &json!([{ "account": "james", "name": "In", "included": true }, { "account": "james", "name": "Out", "included": false }])
-    );
+    assert_eq!(folders, &json!([{ "account": "james", "name": "In", "included": true }, { "account": "james", "name": "Out", "included": false }]));
     std::fs::remove_dir_all(&base).ok();
 }
 

@@ -69,8 +69,7 @@ fn my_shares_are_only_mine_and_only_while_shared() {
     let (plan, linked, public, private, q1) =
         (id("ann/Team/Plan.xlsx"), id("ann/Linked.xlsx"), id("ann/Public.xlsx"), id("ann/Private.xlsx"), id("boss/Q1.xlsx"));
     let team = s.synced_folders().unwrap().iter().find(|(_, p)| *p == "ann/Team").unwrap().0.clone();
-    sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &json!({"people": {"bob": "edit", "boss": "view"}}), sharing::Role::Owner)
-        .unwrap();
+    sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &json!({"people": {"bob": "edit", "boss": "view"}}), sharing::Role::Owner).unwrap();
     sharing::update(&s, Item::File(&linked), "ann/Linked.xlsx", &json!({"link": "comment"}), sharing::Role::Owner).unwrap();
     sharing::update(&s, Item::File(&public), "ann/Public.xlsx", &json!({"public": {"on": true}}), sharing::Role::Owner).unwrap();
     sharing::update(&s, Item::Folder(&team), "ann/Team", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
@@ -160,8 +159,7 @@ fn a_removed_account_leaves_nothing_to_a_new_one_of_the_same_name() {
     let (plan, q1) = (id("ann/Team/Plan.xlsx"), id("boss/Shared/Q1.xlsx"));
     let folders = s.synced_folders().unwrap();
     let shared = folders.iter().find(|(_, p)| *p == "boss/Shared").unwrap().0.clone();
-    sharing::update(&s, Item::File(&q1), "boss/Shared/Q1.xlsx", &json!({"people": {"bob": "edit", "ann": "view"}}), sharing::Role::Owner)
-        .unwrap();
+    sharing::update(&s, Item::File(&q1), "boss/Shared/Q1.xlsx", &json!({"people": {"bob": "edit", "ann": "view"}}), sharing::Role::Owner).unwrap();
     sharing::update(&s, Item::Folder(&shared), "boss/Shared", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
     set_star(&s, &bob, "f:x", true).unwrap();
 
@@ -546,8 +544,8 @@ fn the_zero_width_joiner_of_emoji_stays_in_the_author_name() {
     // Slice 2 review L-b: a joiner builds one emoji from several; direction marks still go.
     let s = store();
     let ann = person("ann");
-    let all = set(&s, &ann, json!({"author_name": {"v": "Ann \u{1F469}\u{200D}\u{1F4BB}\u{200E}\u{200F}\u{202A}\u{202E}\u{2066}\u{2069}"}}), 10)
-        .unwrap();
+    let all =
+        set(&s, &ann, json!({"author_name": {"v": "Ann \u{1F469}\u{200D}\u{1F4BB}\u{200E}\u{200F}\u{202A}\u{202E}\u{2066}\u{2069}"}}), 10).unwrap();
     assert_eq!(v(&all, "author_name"), json!("Ann \u{1F469}\u{200D}\u{1F4BB}"), "{all:?}");
 }
 
