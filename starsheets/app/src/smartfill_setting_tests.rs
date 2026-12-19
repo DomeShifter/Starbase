@@ -29,7 +29,7 @@ fn state() -> State {
 fn harness(open: bool) -> egui_kittest::Harness<'static, State> {
     smartfill::set_off(false);
     let mut first = open;
-    egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_accessibility_check(false).build_ui_state(
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_accessibility_check(false).build_ui_state(
         move |ui, s: &mut State| {
             let ctx = ui.ctx().clone();
             let ctx = &ctx;
@@ -40,7 +40,9 @@ fn harness(open: bool) -> egui_kittest::Harness<'static, State> {
             s.win.ui(&mut s.app, ctx);
         },
         state(),
-    )
+    );
+    h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+    h
 }
 
 /// Whether the tick box is ticked (as the page's accessibility tree says).
