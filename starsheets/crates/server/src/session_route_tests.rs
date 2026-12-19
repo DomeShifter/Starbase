@@ -18,11 +18,15 @@ async fn setup_info_login_me_and_logout_answer_through_their_rows() {
     let out = info(&app, &ip, "").await;
     assert_eq!((out.status, out.json["signed_in"].clone(), out.json["user"].clone()), (200, json!(false), Value::Null));
     assert_eq!(info(&app, &ip, &boss).await.json["user"]["username"], "boss");
-    // login: a wrong password fails and sets no cookie; the right one works.
-    let bad = post(&app, &ip, "/api/login", "", json!({"username": "boss", "password": "not-it"})).await;
+    // login: a wrong password fails and sets no cookie; the right one works. (Another person than
+    // "boss": the wrong-try limit is per username across the test process, and
+    // too_many_wrong_passwords counts boss's.)
+    let made = post(&app, &ip, "/api/users", &boss, json!({"username": "s336sess", "name": "Sess", "password": "s336sesspassword"})).await;
+    assert_eq!(made.status, 200, "{:?}", made.json);
+    let bad = post(&app, &ip, "/api/login", "", json!({"username": "s336sess", "password": "not-it"})).await;
     assert_eq!(bad.status, 401, "{:?}", bad.json);
     assert_eq!(cookie_of(&bad), "");
-    let good = post(&app, &ip, "/api/login", "", json!({"username": "boss", "password": "bosspassword"})).await;
+    let good = post(&app, &ip, "/api/login", "", json!({"username": "s336sess", "password": "s336sesspassword"})).await;
     assert_eq!(good.status, 200, "{:?}", good.json);
     let cookie = cookie_of(&good);
     assert!(!cookie.is_empty());
@@ -31,9 +35,9 @@ async fn setup_info_login_me_and_logout_answer_through_their_rows() {
     assert_eq!(post(&app, &ip, "/api/me", "", json!({"name": "Nope"})).await.status, 401);
     let stale = send(&app, &ip, "POST", "/api/me", &cookie, &[("if-match", "\"old\"")], br#"{"name":"Late"}"#.to_vec()).await;
     assert_eq!(stale.status, 409, "{:?}", stale.json);
-    assert_eq!(info(&app, &ip, &cookie).await.json["user"]["name"], "Boss", "the stale save changed nothing");
-    assert_eq!(post(&app, &ip, "/api/me", &cookie, json!({"name": "Boss Two"})).await.status, 200);
-    assert_eq!(info(&app, &ip, &cookie).await.json["user"]["name"], "Boss Two");
+    assert_eq!(info(&app, &ip, &cookie).await.json["user"]["name"], "Sess", "the stale save changed nothing");
+    assert_eq!(post(&app, &ip, "/api/me", &cookie, json!({"name": "Sess Two"})).await.status, 200);
+    assert_eq!(info(&app, &ip, &cookie).await.json["user"]["name"], "Sess Two");
     // logout: the session ends (the same cookie is then signed out).
     let bye = post(&app, &ip, "/api/logout", &cookie, json!({})).await;
     assert_eq!(bye.status, 200, "{:?}", bye.json);
