@@ -443,3 +443,29 @@ fn kittest_v3_make_best_moves_what_a_stack_gives_onto_what_the_receiver_lacks() 
 /// Card 368 S5a: the tile words (registered here, so dups.rs is as on main).
 #[path = "lookalike_tile_words_tests.rs"]
 mod tile_words_tests;
+
+#[test]
+fn s12_version_runs_name_each_stretch_of_one_version_and_a_split_one_continues() {
+    // James's group: A, B version 1; C, D version 2.
+    let g = super::compare_model::tests::scene();
+    let run = |l: &str, version: i64, first: usize, last: usize, continued: bool| super::lookalike_v3::VersionRun {
+        label: l.to_string(),
+        version,
+        first,
+        last,
+        continued,
+    };
+    let runs = g.version_runs(&[0, 1, 2, 3]);
+    assert_eq!(runs.len(), 2);
+    assert!(runs[0].label.starts_with("Version 1 \u{b7} ") && runs[1].label.starts_with("Version 2 \u{b7} "), "{runs:?}");
+    assert_eq!(runs[0], run(&runs[0].label, 0, 0, 1, false));
+    assert_eq!(runs[1], run(&runs[1].label, 1, 2, 3, false));
+    // Version 1 split by version 2 (A, C, B, D): four runs, the second of each continues.
+    let split = g.version_runs(&[0, 2, 1, 3]);
+    assert_eq!(
+        split.iter().map(|r| (r.version, r.first, r.last, r.continued)).collect::<Vec<_>>(),
+        vec![(0, 0, 0, false), (1, 1, 1, false), (0, 2, 2, true), (1, 3, 3, true)]
+    );
+    assert_eq!(split[2].label, runs[0].label, "a continued run keeps the whole label (the page shortens it)");
+    assert!(!split[2].label.contains("continued"));
+}

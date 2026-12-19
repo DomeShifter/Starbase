@@ -266,7 +266,10 @@ fn kittest_the_best_copy_stays_pinned_while_the_others_scroll() {
     let (mut h, _) = open_group(1280.0, scene_copies(6));
     let table = drawn(&h.ctx, "look:cmp:table").expect("the table");
     let (best, second) = (col_rect(&h, 0), col_rect(&h, 1));
-    assert!(best.left() < second.left() && (best.left() - table.left() - 188.0).abs() < 1.0, "the best copy is the first column: {best:?}");
+    assert!(
+        best.left() < second.left() && (best.left() - table.left() - 188.0 - super::GAP).abs() < 1.0,
+        "the best copy is the first column: {best:?}"
+    );
     let chip = drawn(&h.ctx, "look:cmp:more").expect("the more chip");
     h.get_by_label("2 more \u{203a}").click();
     let _ = chip;
@@ -519,7 +522,8 @@ fn kittest_the_continued_band_is_one_line_inside_its_band() {
         assert!(band.height() <= one_line + 0.5, "at {width}: one line: {band:?}");
         assert!(band.left() >= head.left() && band.right() <= head.right(), "at {width}: inside its column: {band:?} in {head:?}");
         assert!(band.top() >= table.top() && band.bottom() <= head.top(), "at {width}: above the heading, never on it: {band:?} vs {head:?}");
-        assert_eq!(drawn(&h.ctx, "look:cmp:band:1").map(|r| r.width().round()), Some(band.width().round()), "the band is a named part");
+        let named = drawn(&h.ctx, "look:cmp:band:1").expect("the band is a named part");
+        assert!(named.contains_rect(band.shrink(0.5)) && named.height() >= band.height(), "{named:?} holds {band:?}");
     }
 }
 
@@ -685,4 +689,83 @@ fn kittest_the_boxes_stay_one_height_whichever_line_wraps_more() {
         }
     }
     assert!(keep_more >= 1 && bin_more >= 1, "the case is real: Keep's line was the taller {keep_more} times, Bin's {bin_more} times");
+}
+
+// ---------------------------------------------------------------- card 368 S12 (versions as blocks)
+
+/// The version label over copy `ci` in `h`: the band label whose centre is over its band slice.
+fn band_label(h: &Shown, ci: usize, words: &str) -> bool {
+    let band = drawn(&h.ctx, &format!("look:cmp:band:{ci}")).unwrap_or_else(|| panic!("copy {ci} has a band"));
+    h.query_all_by_label(words).any(|n| band.x_range().contains(n.rect().left() + 1.0) && band.y_range().contains(n.rect().center().y))
+}
+
+fn blocks(h: &Shown, names: &[&str]) -> Vec<egui::Rect> {
+    names.iter().map(|n| drawn(&h.ctx, &format!("look:cmp:block:{n}")).unwrap_or_else(|| panic!("block {n} drawn"))).collect()
+}
+
+#[test]
+fn kittest_s12_every_column_sits_under_its_versions_band_in_its_own_block() {
+    let g = scene();
+    let runs = g.version_runs(&[0, 1, 2, 3]);
+    let (h, _) = open_group(1280.0, g.clone());
+    let [check, v1, v2] = blocks(&h, &["check", "0", "1"])[..] else { unreachable!() };
+    // Twelve px between neighbouring blocks, all pairs the same.
+    assert_eq!((v1.left() - check.right()).round(), super::GAP, "{check:?} {v1:?}");
+    assert_eq!((v2.left() - v1.right()).round(), super::GAP, "{v1:?} {v2:?}");
+    // The band names the version over EVERY column of it, the second ones too (James 19 Dec).
+    for (ci, run) in [(0, &runs[0]), (1, &runs[0]), (2, &runs[1]), (3, &runs[1])] {
+        let slice = drawn(&h.ctx, &format!("look:cmp:band:{ci}")).expect("a band over every column");
+        let block = if run.version == 0 { v1 } else { v2 };
+        assert!(block.contains_rect(slice.shrink(0.5)), "copy {ci}'s band lies in its version's block: {slice:?} in {block:?}");
+        assert!(slice.top() <= block.top() + 31.0 && slice.bottom() > block.top() + 20.0, "{slice:?}");
+    }
+    assert!(band_label(&h, 0, &runs[0].label) && band_label(&h, 2, &runs[1].label), "the whole labels, once per block");
+    assert_eq!(h.query_all_by_label(&runs[1].label).filter(|n| n.rect().top() > check.top() && n.rect().top() < check.top() + 30.0).count(), 1);
+    // Every row starts at the same y in every column, and every cell's words 10 px in.
+    let check_no = Model::build(&g, false).unwrap().rows[0].check;
+    let cells: Vec<egui::Rect> = (0..4).map(|ci| drawn(&h.ctx, &format!("look:cmp:cell:{check_no}:{ci}")).unwrap()).collect();
+    for (ci, c) in cells.iter().enumerate() {
+        assert_eq!(c.top(), cells[0].top(), "row top in copy {ci}");
+        assert_eq!(c.left(), col_rect(&h, ci).left() + 10.0, "copy {ci}'s words start 10 px in");
+    }
+}
+
+#[test]
+fn kittest_s12_a_version_with_more_columns_names_itself_over_each_and_cut_says_continued() {
+    let g = scene_copies(6);
+    let runs = g.version_runs(&[0, 1, 2, 3, 4, 5]);
+    assert_eq!(runs.iter().map(|r| (r.first, r.last)).collect::<Vec<_>>(), vec![(0, 1), (2, 5)]);
+    let (mut h, _) = open_group(1280.0, g.clone());
+    let whole = &runs[1].label;
+    // Four columns fit: version 2 shows C and D under its one whole band.
+    for ci in [2, 3] {
+        assert!(drawn(&h.ctx, &format!("look:cmp:band:{ci}")).is_some(), "copy {ci} has a band");
+    }
+    assert!(band_label(&h, 2, whole), "C: the version's whole label");
+    let short = format!("{} (continued)", whole.split(" \u{b7} ").next().unwrap());
+    assert_eq!(h.query_all_by_label(&short).count(), 1, "only the pinned version's continuation says continued, not version 2");
+    // Scrolled to the end: version 2's start is out of view, so its visible part says so, over
+    // the visible columns E and F as well.
+    h.get_by_label("2 more \u{203a}").click();
+    h.run_steps(6);
+    let sh = "Version 2 (continued)".to_string();
+    assert_eq!(h.query_all_by_label(&sh).count(), 1, "the cut version names itself again at its visible left edge");
+    for ci in [4, 5] {
+        let slice = drawn(&h.ctx, &format!("look:cmp:band:{ci}")).expect("a band over every visible column");
+        let b = drawn(&h.ctx, "look:cmp:block:1").unwrap();
+        assert!(b.contains_rect(slice.shrink(0.5)), "{slice:?} in {b:?}");
+    }
+    let label = h.query_all_by_label(&sh).next().unwrap().rect();
+    let block = drawn(&h.ctx, "look:cmp:block:1").unwrap();
+    assert!((label.left() - (block.left() + 8.0)).abs() < 2.0, "at the visible part's own left edge: {label:?} vs {block:?}");
+}
+
+#[test]
+fn kittest_s12_a_narrow_table_shows_one_column_and_continued_bands() {
+    let g = scene();
+    let (h, _) = open_group(640.0, g);
+    let t = drawn(&h.ctx, "look:cmp:table").unwrap();
+    assert!(t.width() < 700.0);
+    assert!(h.query_all_by_label("Version 1 (continued)").count() >= 1, "B, beside its pinned version-mate, still has the version over it");
+    assert!(drawn(&h.ctx, "look:cmp:band:1").is_some());
 }
