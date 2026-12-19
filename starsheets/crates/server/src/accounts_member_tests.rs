@@ -19,7 +19,7 @@ use crate::accounts_handover_tests::{METHODS, WORDS, fresh_ip, sign_in_boss};
 use crate::tests::{app, cookie_of, owned, post, send};
 use crate::user_once_tests::account;
 
-/// Sign `who` in again (the owner "boss" or the member "ann").
+/// Sign `who` in again (the owner "boss" or the member "mara").
 async fn sign_in(app: &crate::Shared, who: &str) -> String {
     if who == "boss" {
         return sign_in_boss(app).await;
@@ -60,11 +60,11 @@ fn shapes(w: &str) -> [(&'static str, String); 2] {
     [("bare", format!("/api/{w}")), ("longer", format!("/api/{w}/zz"))]
 }
 
-/// The member table: signed in as "ann", who is not the owner. GET POST PUT PATCH DELETE BREW.
+/// The member table: signed in as "mara" (a name of its own: the try limits per name are shared by every test), who is not the owner. GET POST PUT PATCH DELETE BREW.
 async fn member_table() -> String {
     let (on, ip, boss) = owned().await;
-    let ann = account(&on, &ip, &boss, "ann").await;
-    let mut who = Who { app: &on, name: "ann", cookie: ann };
+    let ann = account(&on, &ip, &boss, "mara").await;
+    let mut who = Who { app: &on, name: "mara", cookie: ann };
     let mut out = String::new();
     for w in WORDS {
         for (shape, uri) in shapes(w) {
@@ -80,9 +80,9 @@ async fn member_table() -> String {
 async fn head_options_table() -> String {
     let off = app(false);
     let (on, ip, boss_cookie) = owned().await;
-    let ann = account(&on, &ip, &boss_cookie, "ann").await;
-    let mut boss = Who { app: &on, name: "boss", cookie: sign_in_boss(&on).await };
-    let mut ann = Who { app: &on, name: "ann", cookie: ann };
+    let ann = account(&on, &ip, &boss_cookie, "mara").await;
+    let mut boss = Who { app: &on, name: "boss", cookie: boss_cookie.clone() };
+    let mut ann = Who { app: &on, name: "mara", cookie: ann };
     let mut local = Who { app: &off, name: "", cookie: String::new() };
     let mut out_ = Who { app: &on, name: "", cookie: String::new() };
     let mut out = String::new();
@@ -103,8 +103,8 @@ const BODIES: &[&[u8]] = &[br#"{"a":1}"#, br#"{"a":"#, b"plain words"];
 /// The body table: per word (bare), each of POST PUT PATCH DELETE x the three bodies, signed out
 /// and as the owner.
 async fn body_table() -> String {
-    let (on, _, _) = owned().await;
-    let mut boss = Who { app: &on, name: "boss", cookie: sign_in_boss(&on).await };
+    let (on, _, boss_cookie) = owned().await;
+    let mut boss = Who { app: &on, name: "boss", cookie: boss_cookie };
     let mut out_ = Who { app: &on, name: "", cookie: String::new() };
     let mut out = String::new();
     for w in WORDS {
