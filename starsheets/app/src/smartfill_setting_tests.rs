@@ -29,8 +29,10 @@ fn state() -> State {
 fn harness(open: bool) -> egui_kittest::Harness<'static, State> {
     smartfill::set_off(false);
     let mut first = open;
-    egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_accessibility_check(false).build_state(
-        move |ctx, s: &mut State| {
+    egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_accessibility_check(false).build_ui_state(
+        move |ui, s: &mut State| {
+            let ctx = ui.ctx().clone();
+            let ctx = &ctx;
             if std::mem::take(&mut first) {
                 ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::settings::REQUEST), true));
             }
@@ -39,6 +41,11 @@ fn harness(open: bool) -> egui_kittest::Harness<'static, State> {
         },
         state(),
     )
+}
+
+/// Whether the tick box is ticked (as the page's accessibility tree says).
+fn ticked(h: &egui_kittest::Harness<'static, State>) -> bool {
+    format!("{:?}", h.get_by_label(TICK).accesskit_node().toggled()) == "Some(True)"
 }
 
 fn menu_text() -> String {
@@ -51,10 +58,10 @@ fn s392_the_tick_box_is_in_settings_and_reflects_the_switch() {
     h.run_steps(4);
     assert!(h.query_by_label("Suggestions").is_some(), "the section title");
     assert!(h.query_by_label("Offers to fill the rest of a column when it sees a pattern.").is_some(), "the help line");
-    assert_eq!(h.get_by_label(TICK).toggled(), Some(true), "on by default");
+    assert_eq!(ticked(&h), true, "on by default");
     smartfill::set_off(true);
     h.run_steps(2);
-    assert_eq!(h.get_by_label(TICK).toggled(), Some(false), "off in the Tools menu: unticked here");
+    assert_eq!(ticked(&h), false, "off in the Tools menu: unticked here");
 }
 
 #[test]
@@ -68,7 +75,7 @@ fn s392_unticking_hides_the_suggestion_and_flips_the_menu_wording() {
     assert!(smartfill::off(), "one switch");
     assert!(h.state().smart.shown.is_none(), "the card goes at once");
     assert_eq!(menu_text(), "Turn on Smart Fill suggestions");
-    assert_eq!(h.get_by_label(TICK).toggled(), Some(false));
+    assert_eq!(ticked(&h), false);
     h.get_by_label(TICK).click();
     h.run_steps(3);
     assert!(!smartfill::off());
@@ -83,11 +90,11 @@ fn s392_the_menu_item_flips_the_tick_box() {
     // Tools > Suggestion controls > Turn off: the shell runs set_off(!off()).
     smartfill::set_off(!smartfill::off());
     h.run_steps(3);
-    assert_eq!(h.get_by_label(TICK).toggled(), Some(false));
+    assert_eq!(ticked(&h), false);
     assert!(h.state().smart.shown.is_none());
     smartfill::set_off(!smartfill::off());
     h.run_steps(3);
-    assert_eq!(h.get_by_label(TICK).toggled(), Some(true));
+    assert_eq!(ticked(&h), true);
     assert!(h.state().smart.shown.is_some());
 }
 
