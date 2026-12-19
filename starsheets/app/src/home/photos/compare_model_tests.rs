@@ -40,6 +40,13 @@ struct Col {
     decided: Json,
     details: Json,
     arriving: Json,
+    /// `v3.plan` as the server sends it (card 368 S12-C reads `plan.replaced`).
+    plan: Json,
+}
+
+/// The server's `v3.plan` of a column with nothing to replace (keys as `lookalike_route` writes them).
+fn no_plan() -> Json {
+    json!({"keeper": null, "goes": [], "added": [], "replaced": null, "typed": false})
 }
 
 fn none() -> (Json, &'static str, &'static str) {
@@ -111,6 +118,7 @@ fn scene_cols() -> Vec<Col> {
             decided: Json::Null,
             details: no.clone(),
             arriving: json!([{"field": "date", "from": "B"}]),
+            plan: no_plan(),
         },
         Col {
             id: "B",
@@ -125,6 +133,7 @@ fn scene_cols() -> Vec<Col> {
             decided: json!({"check": 5, "mine": {"names": null, "rating": null}, "best": people}),
             details: json!({"date": "2024-05-01T10:00:00", "place": null, "camera": null}),
             arriving: json!([]),
+            plan: no_plan(),
         },
         Col {
             id: "C",
@@ -139,6 +148,7 @@ fn scene_cols() -> Vec<Col> {
             decided: Json::Null,
             details: no.clone(),
             arriving: json!([]),
+            plan: no_plan(),
         },
         Col {
             id: "D",
@@ -153,6 +163,7 @@ fn scene_cols() -> Vec<Col> {
             decided: json!({"check": 2, "mine": [56, 42], "best": [64, 48]}),
             details: no,
             arriving: json!([]),
+            plan: no_plan(),
         },
     ]
 }
@@ -183,7 +194,7 @@ fn photo(c: &Col, base: &Json) -> Json {
     p["v3"] = json!({
         "version": c.version, "version_best": if c.best { c.id } else { "" }, "default": if c.bin { "bin" } else { "keep" },
         "default_reason": if c.best { "best" } else { "lesser" }, "hard": null, "moves_to": null, "mine": true,
-        "arriving": c.arriving, "has": {"date": false, "place": false, "camera": false},
+        "arriving": c.arriving, "plan": c.plan, "has": {"date": false, "place": false, "camera": false},
         "gives": {"date": false, "place": false, "camera": false}, "receiver": "A", "moment": false,
         "cells": c.cells, "decided_by": c.decided, "folders": folders, "details": c.details,
     });
@@ -247,6 +258,7 @@ pub(in crate::home) fn scene_copies(n: usize) -> LGroup {
             decided: d.decided.clone(),
             details: d.details.clone(),
             arriving: json!([]),
+            plan: no_plan(),
         };
         cols.push(col);
     }
@@ -709,6 +721,19 @@ fn in_order(cells: &Json, order: &[u8]) -> Json {
 /// day 48 s later. C: version 2's best (not a camera original either). D: Bin, 10.5% smaller
 /// than C (lost at file size, id 9), saved later. `order` = the order the server lists the checks.
 pub(in crate::home) fn scene_s1(order: &[u8]) -> LGroup {
+    group_of(&s1_cols(order))
+}
+
+/// [`scene_s1`] with some columns' `v3.plan` replaced (column index, plan as the server sends it).
+pub(in crate::home) fn scene_s1_plans(plans: &[(usize, Json)]) -> LGroup {
+    let mut cols = s1_cols(&NEW_ORDER);
+    for (i, p) in plans {
+        cols[*i].plan = p.clone();
+    }
+    group_of(&cols)
+}
+
+fn s1_cols(order: &[u8]) -> Vec<Col> {
     let mut cols = scene_cols();
     let day = |t: &str| json!(t);
     set(&mut cols[0].cells, 4, original(true), "rec", "best");
@@ -731,7 +756,7 @@ pub(in crate::home) fn scene_s1(order: &[u8]) -> LGroup {
     for c in &mut cols {
         c.cells = in_order(&c.cells, order);
     }
-    group_of(&cols)
+    cols
 }
 
 /// Card 368 S2's scene, in James's order. A: version 1's best, the camera original. B (2 files,
@@ -826,6 +851,7 @@ fn a_tick_only_where_the_versions_columns_differ() {
         decided: cols[1].decided.clone(),
         details: cols[1].details.clone(),
         arriving: json!([]),
+        plan: no_plan(),
     };
     set(&mut cols[0].cells, 9, size(5_000_000, 0), "rec", "best");
     set(&mut cols[1].cells, 9, size(5_100_000, 20), "rec", "better");

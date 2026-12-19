@@ -83,8 +83,13 @@ pub(in crate::home) fn check_words(n: u8) -> (&'static str, &'static str) {
         7 => ("Title and notes", "having them wins"),
         8 => ("Folder", "sorted beats Unsorted, Downloads, exports"),
         9 => ("File size", "saved again only; bigger by 2% or more wins"),
-        _ => ("Oldest file", "saved first wins"),
+        _ => ("Oldest file", "saved first wins, across all versions"),
     }
+}
+
+/// The green line under a kept copy that gets another version's date taken (`version` counts from 0).
+pub(in crate::home) fn date_note(version: i64) -> String {
+    format!("gets the date of Version {}", version + 1)
 }
 
 /// The server's lost key for a check (the card's own reason words, `lost_words`).
@@ -512,6 +517,12 @@ fn draw_column(
         } else if !sub.is_empty() {
             label(&mut v, &sub, house::NOTE, look.dim);
         }
+        // Card 368 S12-C: the kept copy's date comes from another version's copy (the server's
+        // plan, the same one Keep runs), so this version has no win of its own on this row.
+        if let Some(n) = cell.gets_date_of {
+            let note = label(&mut v, &date_note(n), house::NOTE, house::GREEN);
+            house::target(ui.ctx(), &format!("look:cmp:note:{}:{ci}", row.check), note.rect);
+        }
         y += ROW_H;
     }
 }
@@ -700,9 +711,9 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, thumbs: 
     ui.horizontal(|ui| {
         let sw = starbase_design::ui::section_head::toggle_switch_width(ui, "Show all 10 checks");
         let intro = if view.show_all {
-            "Each version keeps its own best copy. A tick and \u{201c}wins\u{201d} mark the copy that wins that check inside its version; a quiet \u{201c}same\u{201d} shows where a version\u{2019}s copies are equal on a check another version wins. The outlined cell is where a Bin copy lost. Showing all 10 checks."
+            "Each version keeps its own best copy. Checks 2\u{2013}9 are compared inside each version; Oldest file across all versions, because the earliest date is copied onto every kept copy. A tick and \u{201c}wins\u{201d} mark the winner; \u{201c}same\u{201d} means that version\u{2019}s copies are equal on this check. The outlined cell is where a Bin copy lost. Showing all 10 checks."
         } else {
-            "Each version keeps its own best copy. A tick and \u{201c}wins\u{201d} mark the copy that wins that check inside its version; a quiet \u{201c}same\u{201d} shows where a version\u{2019}s copies are equal on a check another version wins. The outlined cell is where a Bin copy lost. Showing only the checks where the copies differ."
+            "Each version keeps its own best copy. Checks 2\u{2013}9 are compared inside each version; Oldest file across all versions, because the earliest date is copied onto every kept copy. A tick and \u{201c}wins\u{201d} mark the winner; \u{201c}same\u{201d} means that version\u{2019}s copies are equal on this check. The outlined cell is where a Bin copy lost. Showing only the checks where the copies differ."
         };
         ui.allocate_ui(vec2(ui.available_width() - sw - house::L, 0.0), |ui| label(ui, intro, house::NOTE, look.dim));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1200,6 +1211,9 @@ pub(in crate::home) fn folder_table(ui: &mut Ui, folders: &[FolderRow], agree: b
     row(ui, &format!("All {}", fw(nf)), sum(|f| f.files), agree.then(|| (sum(|f| f.keep), sum(|f| f.bin))), true);
 }
 
+#[cfg(test)]
+#[path = "compare_oldest_ui_tests.rs"]
+mod oldest_ui_tests;
 #[cfg(test)]
 #[path = "compare_ui_tests.rs"]
 mod tests;
