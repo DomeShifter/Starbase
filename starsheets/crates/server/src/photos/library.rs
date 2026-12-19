@@ -390,6 +390,72 @@ pub fn kept_size() -> (usize, usize) {
     (all.len(), all.values().filter_map(|e| e.try_lock().ok().map(|e| e.bytes)).sum())
 }
 
+/// Tests (card 364 S2): full list builds per (library, person), and a size multiplier per
+/// library so a small fake library counts as a big one against [`CAP_BYTES`].
+#[cfg(test)]
+static BUILDS: LazyLock<Mutex<HashMap<Key, u64>>> = LazyLock::new(Default::default);
+#[cfg(test)]
+static SCALE: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(Default::default);
+/// Tests: libraries whose next index read for a list fails (taken out as it is used).
+#[cfg(test)]
+static FAIL_ROWS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Default::default);
+
+/// Tests: how many times `username`'s full list was built from scratch.
+#[cfg(test)]
+pub(super) fn builds(svc: &Arc<Photos>, username: &str) -> u64 {
+    BUILDS.lock().unwrap_or_else(|e| e.into_inner()).get(&(Arc::as_ptr(svc) as usize, username.to_string())).copied().unwrap_or(0)
+}
+
+/// Tests: every kept list of this library counts `times` its size against the cap.
+#[cfg(test)]
+pub(super) fn count_as(svc: &Arc<Photos>, times: usize) {
+    SCALE.lock().unwrap_or_else(|e| e.into_inner()).insert(Arc::as_ptr(svc) as usize, times);
+}
+
+/// Tests: the next list read of this library's index fails.
+#[cfg(test)]
+pub(super) fn fail_next_rows(svc: &Arc<Photos>) {
+    FAIL_ROWS.lock().unwrap_or_else(|e| e.into_inner()).insert(Arc::as_ptr(svc) as usize);
+}
+
+#[cfg(test)]
+fn take_fail_rows(svc: &Photos) -> bool {
+    FAIL_ROWS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(svc as *const Photos as usize))
+}
+
+/// Tests: notes a build and applies the library's size multiplier.
+#[cfg(test)]
+fn test_note(key: &Key, e: &mut Entry, built: bool) {
+    if built {
+        *BUILDS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default() += 1;
+    }
+    if let Some(&x) = SCALE.lock().unwrap_or_else(|e| e.into_inner()).get(&key.0) {
+        e.measure();
+        e.bytes *= x;
+    }
+}
+
+/// Tests: runs eviction over made-up lists (name, bytes, idle seconds, in use = locked) for a
+/// request by `me`, on a map of its own; returns the names kept, sorted.
+#[cfg(test)]
+pub(super) fn evict_case(lists: &[(&str, usize, u64, bool)], me: &str) -> Vec<String> {
+    let mut all: HashMap<Key, Arc<Mutex<Entry>>> = HashMap::new();
+    for (name, bytes, idle, _) in lists {
+        let mut e = Entry::empty();
+        e.bytes = *bytes;
+        e.used = Instant::now().checked_sub(Duration::from_secs(*idle)).unwrap_or_else(Instant::now);
+        all.insert((1, name.to_string()), Arc::new(Mutex::new(e)));
+    }
+    let held: Vec<Arc<Mutex<Entry>>> = lists.iter().filter(|l| l.3).map(|l| all[&(1, l.0.to_string())].clone()).collect();
+    let guards: Vec<_> = held.iter().map(|e| e.lock().unwrap()).collect();
+    let _ = me;
+    evict(&mut all);
+    drop(guards);
+    let mut kept: Vec<String> = all.into_keys().map(|k| k.1).collect();
+    kept.sort();
+    kept
+}
+
 /// Puts each picture's AI words in (`"ai"`), or takes stale ones out. Only while AI tags are on.
 fn add_tags(svc: &Photos, vals: &mut [&mut Value]) {
     if !svc.tags_on() {
@@ -515,6 +581,8 @@ fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t:
     // The journal number is read under the index lock with the rows: a write after it is
     // in the next poll's changes, never lost between them.
     let (n, rows) = svc.with_db(|ix| (svc.journal().now(), ix.in_folder("", true).unwrap_or_default()));
+    #[cfg(test)]
+    let rows = if take_fail_rows(svc) { Vec::new() } else { rows };
     t.rows_ms = t0.elapsed().as_millis();
     let t0 = Instant::now();
     let seen: HashMap<String, (String, bool)> = mine.into_iter().map(|(id, path, gps)| (path, (id, gps))).collect();
@@ -988,6 +1056,8 @@ fn with_current<R>(
         *e = Entry::empty();
         *e = build(a, svc, me, stars, perm, &mut t);
     }
+    #[cfg(test)]
+    test_note(&key_of(svc, me), &mut e, !hit);
     e.used = Instant::now();
     let r = f(&mut e);
     (r, t, hit)
