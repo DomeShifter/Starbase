@@ -1,0 +1,1 @@
+Compare details: where another version has a winner on a row, a version whose counted copies are all equal now shows a quiet "same" (dim, no tick) where "wins" would be, and the intro sentence says so (card 368 S12 A2, James 19 Dec point 3).
