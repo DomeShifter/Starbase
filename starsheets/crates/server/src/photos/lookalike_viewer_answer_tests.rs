@@ -50,11 +50,6 @@ fn normal(v: &Value, ids: &HashMap<String, String>) -> Value {
 }
 
 pub(super) async fn viewer_scene(what: &str) -> (Shared, HashMap<String, String>) {
-    viewer_scene_at(what, "view").await
-}
-
-/// The same scene, Ben's folder shared with Dan at `level` ("remove": Dan may edit and bin there).
-pub(super) async fn viewer_scene_at(what: &str, level: &str) -> (Shared, HashMap<String, String>) {
     let f = [("ben/T/a.jpg", (80, 60)), ("ben/T/b.jpg", (72, 54)), ("dan/D/d.jpg", (80, 60)), ("dan/D/e.jpg", (64, 48))];
     let (app, th) = app_with(what, &["ada", "ben", "dan"], &f).await;
     only_pairs(&app, &th, &[("ben/T/a.jpg", "ben/T/b.jpg", "saved"), ("dan/D/d.jpg", "dan/D/e.jpg", "colours")]).await;
@@ -62,7 +57,7 @@ pub(super) async fn viewer_scene_at(what: &str, level: &str) -> (Shared, HashMap
     set_side(&app, "dan/D/d.jpg", &[(EXIF, "exif", "DateTimeOriginal", "2019:02:02 02:02:02")]);
     std::os::unix::fs::symlink(app.store.full("ben/T/b.jpg"), app.store.full("ben/T/a.jpg.xmp")).unwrap();
     let _ = app.store.synced_folders();
-    let ok = send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"dan": level}}).to_string()).await;
+    let ok = send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"dan": "view"}}).to_string()).await;
     assert_eq!(ok.status, 200, "{}", ok.json);
     (app, th)
 }

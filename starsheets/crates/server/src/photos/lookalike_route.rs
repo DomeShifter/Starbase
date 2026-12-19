@@ -924,7 +924,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 .iter()
                 .map(|(_, f)| {
                     let (own, may_edit) = (super::dups_keep::theirs(&who, &f.path).is_none(), bin.contains(&ids[&f.path]));
-                    let side = (own && may_edit).then(|| sides_read.details(&store.store, &f.path));
+                    let side = (own && may_edit).then(|| sides_read.details(&store.store, &f.path, "details"));
                     let writable = side.as_ref().is_some_and(|s| s.writable);
                     sides.push(side);
                     arrive::Can { own, may_edit, writable }
@@ -963,7 +963,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             // Only the file that would be kept can be written: its details file, as read above
             // when it is mine and editable (someone else's kept file is read here, once).
             let typed = arrive::stack_keeper(&files).is_some_and(|i| {
-                let side = sides[i].take().unwrap_or_else(|| sides_read.details(&store.store, &files[i].path));
+                let side = sides[i].take().unwrap_or_else(|| sides_read.details(&store.store, &files[i].path, "keeper"));
                 typed_date(&side)
             });
             let unread = shown.iter().any(|(_, f)| blind.contains(&f.path));

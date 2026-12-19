@@ -7,7 +7,7 @@ use super::lookalike_date_read_tests::{png, row_for, saved_tiff};
 use super::lookalike_fill_date_tests::{SAVED, SAVED_EXIF, two};
 use super::lookalike_keep_moves_tests::{EXIF, set_side};
 use super::lookalike_v3_tests::app_with;
-use super::lookalike_viewer_answer_tests::{dans_answer, viewer_scene, viewer_scene_at};
+use super::lookalike_viewer_answer_tests::{dans_answer, viewer_scene};
 use super::real_taken::{hook as dates, saved_only_all_lanes};
 use super::*;
 
@@ -40,7 +40,7 @@ async fn facts_match_the_old_reads() {
     let st = &app.store;
     let mut seen = Vec::new();
     for p in &paths {
-        let (new, old) = (facts.details(st, p), super::edits::details_file(st, p));
+        let (new, old) = (facts.details(st, p, "details"), super::edits::details_file(st, p));
         let bytes = |s: &Option<Option<super::sidecar::OnDisk>>| s.as_ref().map(|s| s.as_ref().map(|d| d.bytes.clone()));
         assert_eq!((new.writable, bytes(&new.side)), (old.writable, bytes(&old.side)), "details of {p}");
         assert_eq!(facts.hold(st, p), super::dups_keep::sidecar_hold(st, p), "hold of {p}");
@@ -84,23 +84,42 @@ async fn another_persons_files_are_judged_only_where_they_were_read_before() {
     assert_eq!(n("ben/T/a.jpg", "details"), 0, "Ben's a.jpg is not Dan's and not the kept file of its stack");
 }
 
-/// Dan may edit and bin in Ben's folder (a "remove" share) and sees Ben's pair: the pair is NOT his
-/// own, so no hold is used for it and no details file is read for the whole stack beyond the one
-/// kept file (mutants: `own && may_edit` dropped at the details call, `can_bin` dropped at the hold
-/// call: each read would count for Ben's files). Positive control: Dan's own stack uses both.
+/// Dan may edit and bin in Ben's folder (a "remove" share) and sees Ben's copy in his group, but
+/// that copy is not his own: no hold is used for it, and its details file is read only as the
+/// kept file of its stack, if at all (mutants: `own && may_edit` dropped at the details call,
+/// `can_bin` dropped at the hold call: each read would count for Ben's file). Positive control:
+/// Dan's own copies' facts are used in the same build.
 #[tokio::test]
 async fn another_persons_files_dan_may_edit_are_still_not_his_to_hold_or_detail() {
-    let (app, _) = viewer_scene_at("s390b-gates-edit", "remove").await;
-    let answer = dans_answer(&app).await;
+    let f = [("ben/T/a.jpg", (80, 60)), ("dan/D/b.jpg", (64, 48)), ("dan/D/c.jpg", (56, 42))];
+    let (app, th) = app_with("s390b-gates-edit", &["ada", "ben", "dan"], &f).await;
+    super::lookalike_v3_tests::only_pairs(
+        &app,
+        &th,
+        &[("ben/T/a.jpg", "dan/D/b.jpg", "colours"), ("ben/T/a.jpg", "dan/D/c.jpg", "colours"), ("dan/D/b.jpg", "dan/D/c.jpg", "colours")],
+    )
+    .await;
+    set_side(&app, "ben/T/a.jpg", &[(EXIF, "exif", "DateTimeOriginal", "2020:03:03 03:03:03")]);
+    let _ = app.store.synced_folders();
+    let ok = super::http::send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], r#"{"people":{"dan":"remove"}}"#).await;
+    assert_eq!(ok.status, 200, "{}", ok.json);
+    let t = std::time::Instant::now();
+    let answer = loop {
+        let r = super::http::get(&app, "/api/photos/lookalikes", Some("dan"), &[]).await;
+        if r.status == 200 && r.json["refreshing"] != serde_json::json!(true) && r.json.to_string().contains("c.jpg") {
+            break r.json.to_string();
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(30), "dan never fresh: {}", r.json);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
     let root = &app.store.root;
     let n = |p: &str, k: &str| hook::uses(root, p, k);
-    assert!(answer.to_string().contains("ben/T/b.jpg") || answer.to_string().contains("b.jpg"), "setup: Dan sees Ben's pair: {answer}");
-    assert!(n("dan/D/d.jpg", "details") >= 1 && n("dan/D/e.jpg", "hold") >= 1, "control: Dan's own facts were used");
-    for p in ["ben/T/a.jpg", "ben/T/b.jpg"] {
-        assert_eq!(n(p, "hold"), 0, "the hold of Ben's {p}: not Dan's to bin");
-    }
-    let ben = n("ben/T/a.jpg", "details") + n("ben/T/b.jpg", "details");
-    assert_eq!(ben, 1, "only the kept file of Ben's stack has its details read, once");
+    assert!(answer.contains("\"a.jpg\""), "setup: Ben's copy is in Dan's group: {answer}");
+    assert!(n("dan/D/b.jpg", "hold") >= 1 && n("dan/D/c.jpg", "hold") >= 1, "control: Dan's own holds were used");
+    assert!(n("dan/D/b.jpg", "details") + n("dan/D/c.jpg", "details") >= 1, "control: Dan's own details were used at the page's call");
+    assert_eq!(n("ben/T/a.jpg", "hold"), 0, "the hold of Ben's copy: not Dan's to bin");
+    assert_eq!(n("ben/T/a.jpg", "details"), 0, "Ben's copy is not Dan's own: no details read at the page's own-and-editable call");
+    assert!(n("ben/T/a.jpg", "keeper") <= 1, "Ben's details are read only as the stack's kept file, once");
 }
 
 /// The date stage asks for a details file only for a picture whose date is only its saved one
@@ -110,7 +129,7 @@ async fn the_date_stage_reads_a_details_file_only_for_a_saved_only_date() {
     let app = two("s390b-datesite", jpeg(&halves(80, 60)), jpeg(&halves(72, 54))).await;
     let rows = set(&app, "d", 8);
     let (_, _) = saved_only_all_lanes(&app, rows.clone(), 8).await;
-    let n = |p: &str| hook::uses(&app.store.root, p, "details");
+    let n = |p: &str| hook::uses(&app.store.root, p, "date");
     let used: Vec<usize> = rows.iter().map(|r| n(&r.path)).collect();
     // kinds 0 a real date (not asked), 1 only a saved date (asked once), 2 no date (not asked), 3 gone (not asked)
     assert_eq!(used, [0, 1, 0, 0, 1, 0, 0, 1], "uses of the details file per picture");

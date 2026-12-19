@@ -108,9 +108,10 @@ impl Facts {
         }
     }
 
-    /// `edits::details_file` of `path`.
-    pub(super) fn details(&self, st: &Store, path: &str) -> super::edits::DetailsFile {
-        self.with(st, path, "details", |s| match s {
+    /// `edits::details_file` of `path`. `site` names the call site (tests count uses per site:
+    /// "details" the page's own-and-editable files, "keeper" the stack keeper, "date" the date stage).
+    pub(super) fn details(&self, st: &Store, path: &str, site: &'static str) -> super::edits::DetailsFile {
+        self.with(st, path, site, |s| match s {
             Side::NoFolder => super::edits::DetailsFile { writable: false, side: None },
             Side::Opened { read, room } => {
                 let side = read.as_ref().ok().map(|d| d.as_ref().map(|d| OnDisk { bytes: d.bytes.clone(), stat: d.stat.clone() }));
