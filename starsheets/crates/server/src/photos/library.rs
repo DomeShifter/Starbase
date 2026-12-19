@@ -591,7 +591,7 @@ pub struct Timing {
 /// work held the lock 103-231 ms per first list. `perm` was read BEFORE this read (`with_current`)
 /// and the list is kept under it: a change racing the build leaves the list under the old
 /// number, so the next request builds it again and never answers from it as current.
-fn build(a: &App, svc: &Photos, me: Option<&auth::User>, stars: HashSet<String>, perm: u64, t: &mut Timing) -> Entry {
+fn build(a: &App, svc: &Photos, me: Option<&auth::User>, stars: HashSet<String>, perm: u64, t: &mut Timing) -> Result<Entry, Unreadable> {
     {
         let _g = a.lock.lock().unwrap_or_else(|e| e.into_inner());
         super::give_mount_ids(&a.store);
@@ -631,7 +631,7 @@ fn mid_build(root: &std::path::Path) {
     }
 }
 
-fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t: &mut Timing) -> Entry {
+fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t: &mut Timing) -> Result<Entry, Unreadable> {
     let t0 = Instant::now();
     // Who may see what, made first: `mine` is gone before any row is read (card 364 S2).
     let seen: HashMap<String, (String, bool)> = mine.into_iter().map(|(id, path, gps)| (path, (id, gps))).collect();
@@ -656,10 +656,10 @@ fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t:
         let rows = match got {
             Ok(rows) => rows,
             Err(err) => {
-                // Fails closed: an empty list that is NOT kept (`boot` 0), so the next
-                // request reads again instead of answering from a half or empty read.
+                // Fails closed: nothing is kept (the slot stays `boot` 0), so the next request
+                // reads again, and this one answers 503, never a half or empty list (card 364 4c-2).
                 eprintln!("Photos: couldn't read the index for a list: {err}");
-                return Entry::empty();
+                return Err(Unreadable);
             }
         };
         let Some(last) = rows.last().map(|r| r.id) else { break };
@@ -699,10 +699,22 @@ fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t:
         listed: Default::default(),
     };
     e.measure();
-    e
+    Ok(e)
 }
 
-/// Brings a kept list up to the journal's present. `false` = it can't be (too far behind).
+/// The index could not be read for a kept-list reply (card 364 slice 4c-2): the reply is
+/// [`unreadable`] (503), never an empty list that looks like "no pictures".
+#[derive(Debug)]
+pub(super) struct Unreadable;
+
+/// The reply for [`Unreadable`]: 503 with the usual error body (the app shows its error and
+/// keeps what it showed).
+pub(super) fn unreadable() -> Response<Body> {
+    error(503, "Photos couldn't read its index just now. Try again shortly.")
+}
+
+/// Brings a kept list up to the journal's present. `false` = it can't be (too far behind, or
+/// the changed rows could not be read: the list is then built again, never trimmed by a guess).
 fn refresh(svc: &Photos, e: &mut Entry, stars: HashSet<String>) -> bool {
     let j = svc.journal().clone();
     if stars != e.stars {
@@ -726,10 +738,18 @@ fn refresh(svc: &Photos, e: &mut Entry, stars: HashSet<String>) -> bool {
             let c = j.since(e.n)?;
             Some((rows_by_id(ix, &c.rows), c))
         });
-        // Tests: a failed read gives what a failed read gives today (no rows).
         #[cfg(test)]
-        let got = if take_fail_by_id(svc) { got.map(|(_, c)| (Vec::new(), c)) } else { got };
+        let got = if take_fail_by_id(svc) { got.map(|(_, c)| (Err(rusqlite::Error::InvalidQuery), c)) } else { got };
         let Some((rows, c)) = got else { return false };
+        // Card 364 slice 4c-2: a row that could not be read is not gone. Refused: the list is
+        // built again from the whole index (or that read fails and the reply is 503).
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(err) => {
+                eprintln!("Photos: couldn't read changed rows for a kept list: {err}");
+                return false;
+            }
+        };
         let mut fresh: HashSet<i64> = HashSet::new();
         let mut batch = Vec::new();
         let mut found: HashMap<i64, Row> = rows.into_iter().map(|r| (r.id, r)).collect();
@@ -768,17 +788,18 @@ fn refresh(svc: &Photos, e: &mut Entry, stars: HashSet<String>) -> bool {
     true
 }
 
-/// The rows with these rowids, in one query per 500.
-fn rows_by_id(ix: &super::index::Index, ids: &[i64]) -> Vec<Row> {
+/// The rows with these rowids, in one query per 500. Any failed read (a chunk, or one row of
+/// it) is an error, never a shorter list: a missing row reads as "gone" (card 364 slice 4c-2).
+fn rows_by_id(ix: &super::index::Index, ids: &[i64]) -> rusqlite::Result<Vec<Row>> {
     let mut out = Vec::with_capacity(ids.len());
     for chunk in ids.chunks(500) {
         let marks = vec!["?"; chunk.len()].join(",");
-        let Ok(mut st) = ix.conn().prepare(&format!("SELECT {COLUMNS} FROM photos WHERE id IN ({marks})")) else { continue };
-        if let Ok(rows) = st.query_map(rusqlite::params_from_iter(chunk.iter()), row) {
-            out.extend(rows.flatten());
+        let mut st = ix.conn().prepare(&format!("SELECT {COLUMNS} FROM photos WHERE id IN ({marks})"))?;
+        for r in st.query_map(rusqlite::params_from_iter(chunk.iter()), row)? {
+            out.push(r?);
         }
     }
-    out
+    Ok(out)
 }
 
 /// The full list as JSON text: sorted as the folder listing sorts ((key, path), each made once),
@@ -1055,7 +1076,7 @@ pub(super) fn answer(
     (sort, desc): (&str, bool),
     since: Option<&str>,
     filt: &Filter,
-) -> (Reply, Timing, bool) {
+) -> Result<(Reply, Timing, bool), Unreadable> {
     let ((stamp, changes, text), t, hit) = with_current(a, svc, me, stars, |e| {
         let stamp = gen_of(e);
         // A narrowed list is always sent whole (the app's `since` follows the unfiltered list).
@@ -1065,14 +1086,14 @@ pub(super) fn answer(
             return (stamp, Some(c), None);
         }
         (stamp, None, Some(if filt.none() { full_json(e, sort, desc) } else { rows_json(e, sort, desc, |p| filt.keeps(p)) }))
-    });
+    })?;
     if let Some((changed, removed)) = changes {
-        return (Reply::Changes { stamp, changed, removed }, t, hit);
+        return Ok((Reply::Changes { stamp, changed, removed }, t, hit));
     }
     let (text, n) = text.unwrap_or_default();
     let photos =
         serde_json::value::RawValue::from_string(text).unwrap_or_else(|_| serde_json::value::RawValue::from_string("[]".into()).expect("[] is JSON"));
-    (Reply::Full { stamp, photos, n }, t, hit)
+    Ok((Reply::Full { stamp, photos, n }, t, hit))
 }
 
 /// Card 312 P3 `api/photos?all=1&months=1&tz=`: the stamp and the rows per timeline month.
@@ -1083,20 +1104,26 @@ pub(super) fn months(
     stars: HashSet<String>,
     tz: i64,
     filt: &Filter,
-) -> (String, Vec<(String, u64)>) {
-    with_current(a, svc, me, stars, |e| (gen_of(e), if filt.none() { month_counts_kept(e, tz) } else { month_counts_filtered(e, tz, filt) })).0
+) -> Result<(String, Vec<(String, u64)>), Unreadable> {
+    Ok(with_current(a, svc, me, stars, |e| (gen_of(e), if filt.none() { month_counts_kept(e, tz) } else { month_counts_filtered(e, tz, filt) }))?.0)
 }
 
 /// Card 312 P3.4 `api/photos?all=1&ids=1&tz=&fav=&q=`: the ids of every row that passes (Select all), in list order, with the stamp.
-pub(super) fn row_ids(a: &App, svc: &Arc<Photos>, me: Option<&auth::User>, stars: HashSet<String>, filt: &Filter) -> (String, Vec<String>) {
-    with_current(a, svc, me, stars, |e| {
+pub(super) fn row_ids(
+    a: &App,
+    svc: &Arc<Photos>,
+    me: Option<&auth::User>,
+    stars: HashSet<String>,
+    filt: &Filter,
+) -> Result<(String, Vec<String>), Unreadable> {
+    Ok(with_current(a, svc, me, stars, |e| {
         let all = sorted(e, "taken", true);
         let pics: Vec<&Pic> = all.iter().map(|(_, p)| *p).collect();
         let (_, hidden) = stack_ix(&pics);
         let ids = pics.iter().enumerate().filter(|(i, p)| !hidden.contains(i) && filt.keeps(p)).map(|(_, p)| p.id.to_string()).collect();
         (gen_of(e), ids)
-    })
-    .0
+    })?
+    .0)
 }
 
 /// Card 312 P3 `api/photos?all=1&month=YYYY-MM&tz=`: the stamp and one month's rows ("" = No date), as JSON text.
@@ -1107,12 +1134,12 @@ pub(super) fn month_rows(
     stars: HashSet<String>,
     q: (&str, bool, &str, i64),
     filt: &Filter,
-) -> (String, Box<serde_json::value::RawValue>, usize) {
+) -> Result<(String, Box<serde_json::value::RawValue>, usize), Unreadable> {
     let (sort, desc, month, tz) = q;
-    let (stamp, (text, n)) = with_current(a, svc, me, stars, |e| (gen_of(e), month_json(e, sort, desc, month, tz, filt))).0;
+    let (stamp, (text, n)) = with_current(a, svc, me, stars, |e| (gen_of(e), month_json(e, sort, desc, month, tz, filt)))?.0;
     let raw =
         serde_json::value::RawValue::from_string(text).unwrap_or_else(|_| serde_json::value::RawValue::from_string("[]".into()).expect("[] is JSON"));
-    (stamp, raw, n)
+    Ok((stamp, raw, n))
 }
 
 /// The kept list for `me`, up to date (built when missing or out of date), handed to `f` under its lock.
@@ -1123,7 +1150,7 @@ fn with_current<R>(
     me: Option<&auth::User>,
     stars: HashSet<String>,
     f: impl FnOnce(&mut Entry) -> R,
-) -> (R, Timing, bool) {
+) -> Result<(R, Timing, bool), Unreadable> {
     let key = key_of(svc, me);
     let perm = perm_key(&a.store);
     // One slot per person, made first: a second request waits for the first one's build
@@ -1143,16 +1170,20 @@ fn with_current<R>(
         _ => "refresh refused (stars or journal too far behind)",
     };
     let hit = e.boot != 0 && e.boot == svc.journal().boot() && e.perm == perm && refresh(svc, &mut e, stars.clone());
-    if !hit {
+    let built = if hit {
+        Ok(())
+    } else {
         // The old list goes before the new one is built: never two in memory at once (card 188 OOM).
         *e = Entry::empty();
-        *e = build(a, svc, me, stars, perm, &mut t);
-    }
+        // A failed read leaves the slot empty (`boot` 0: the next request builds again).
+        build(a, svc, me, stars, perm, &mut t).map(|b| *e = b)
+    };
     #[cfg(test)]
     test_note(&key_of(svc, me), &mut e, (!hit).then_some(why));
+    built?;
     e.used = Instant::now();
     let r = f(&mut e);
-    (r, t, hit)
+    Ok((r, t, hit))
 }
 
 /// Test hook (card 312): how many times `me`'s kept list was written out as JSON.
@@ -1177,7 +1208,7 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let got = crate::lockstat::spawn_blocking(move || {
         let svc = service(&a.store)?;
         // Card 312: answered from the kept list's counts (kept per stamp), never by writing the list out.
-        let ((tally, stamp), _, _) = with_current(&a, &svc, me.as_ref(), stars, |e| {
+        let Ok(((tally, stamp), _, _)) = with_current(&a, &svc, me.as_ref(), stars, |e| {
             let stamp = gen_of(e);
             if !e.tally.as_ref().is_some_and(|(g, _)| *g == stamp) {
                 let mut folders: HashMap<String, u64> = HashMap::new();
@@ -1193,7 +1224,10 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
                 e.tally = Some((stamp.clone(), Tally { folders, fav, total }));
             }
             (e.tally.as_ref().map(|(_, t)| t.clone()).expect("just set"), stamp)
-        });
+        }) else {
+            // Card 364 slice 4c-2: a failed read is 503, never counts of 0.
+            return Some(Err(Unreadable));
+        };
         // Counted outside the kept list's lock (it takes the store lock itself).
         let shared = shared_counts_kept(&a, &svc, me.as_ref());
         let Tally { mut folders, fav, total } = tally;
@@ -1203,11 +1237,12 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         for (f, n) in shared {
             *folders.entry(f).or_default() += n;
         }
-        Some(json!({"folders": folders, "favourites": fav, "total": total, "gen": stamp, "waiting": waiting(&svc), "shared_folders": apart}))
+        Some(Ok(json!({"folders": folders, "favourites": fav, "total": total, "gen": stamp, "waiting": waiting(&svc), "shared_folders": apart})))
     })
     .await;
     match got {
-        Ok(Some(v)) => send_json(&v, 200),
+        Ok(Some(Ok(v))) => send_json(&v, 200),
+        Ok(Some(Err(Unreadable))) => unreadable(),
         Ok(None) => send_json(&json!({"folders": {}, "favourites": 0, "total": 0, "waiting": 0}), 200),
         Err(_) => error(500, "server error"),
     }

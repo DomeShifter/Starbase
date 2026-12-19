@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::json;
 
-use super::library::{self, Reply};
+use super::library::{self, Reply, Unreadable};
 use super::routes::stars_of;
 use crate::{Shared, auth, error, send_json};
 
@@ -22,14 +22,23 @@ pub(super) async fn list_all(app: &Shared, q: (&str, bool, Option<String>), filt
     let got = crate::lockstat::spawn_blocking(move || {
         let svc = super::service(&a.store)?;
         let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
-        let (reply, t, hit) = library::answer(&a, &svc, me.as_ref(), stars, (&sort, desc), since.as_deref(), &filt);
+        let (reply, t, hit) = match library::answer(&a, &svc, me.as_ref(), stars, (&sort, desc), since.as_deref(), &filt) {
+            Ok(got) => got,
+            Err(e) => return Some(Err(e)),
+        };
         // Folders shared with me aren't in this list (card 292), but the side menu counts its
         // rows from it: their counts come beside it.
         let shared = library::shared_counts(&a, &svc, me.as_ref());
-        Some((reply, t, hit, library::waiting(&svc), user, shared))
+        Some(Ok((reply, t, hit, library::waiting(&svc), user, shared)))
     })
     .await;
     let Ok(got) = got else { return error(500, "server error") };
+    // Card 364 slice 4c-2: a failed index read is 503, never an empty list.
+    let got = match got {
+        Some(Err(Unreadable)) => return library::unreadable(),
+        Some(Ok(got)) => Some(got),
+        None => None,
+    };
     let Some((reply, t, hit, waiting, user, shared)) = got else {
         return send_json(
             &json!({"folder": "", "sub": true, "all": true, "role": "view", "enabled": true, "can_enable": false, "can_disable": false, "photos": [], "waiting": 0, "repaired": super::repair_note(&app.store)}),
@@ -111,12 +120,12 @@ pub(super) async fn months_all(app: &Shared, tz: i64, filt: library::Filter, me:
     let a = app.clone();
     let got = crate::lockstat::spawn_blocking(move || {
         let svc = super::service(&a.store)?;
-        let (stamp, months) = library::months(&a, &svc, me.as_ref(), stars, tz, &filt);
-        Some((stamp, months, library::waiting(&svc)))
+        Some(library::months(&a, &svc, me.as_ref(), stars, tz, &filt).map(|(stamp, months)| (stamp, months, library::waiting(&svc))))
     })
     .await;
     match got {
-        Ok(Some((stamp, months, waiting))) => {
+        Ok(Some(Err(Unreadable))) => library::unreadable(),
+        Ok(Some(Ok((stamp, months, waiting)))) => {
             let total: u64 = months.iter().map(|m| m.1).sum();
             let months: Vec<serde_json::Value> = months.into_iter().map(|(m, n)| json!({"m": m, "n": n})).collect();
             send_json(&json!({"all": true, "gen": stamp, "months": months, "total": total, "waiting": waiting}), 200)
@@ -146,7 +155,8 @@ pub(super) async fn month_all(app: &Shared, q: (&str, bool, String, i64), filt: 
         photos: Box<serde_json::value::RawValue>,
     }
     match got {
-        Ok(Some((stamp, photos, _))) => {
+        Ok(Some(Err(Unreadable))) => library::unreadable(),
+        Ok(Some(Ok((stamp, photos, _)))) => {
             crate::send_json_bytes(serde_json::to_vec(&Month { all: true, stamp, month: asked, photos }).unwrap_or_default(), 200)
         }
         Ok(None) => send_json(&json!({"all": true, "photos": []}), 200),
@@ -164,7 +174,8 @@ pub(super) async fn ids_all(app: &Shared, filt: library::Filter, me: Option<auth
     })
     .await;
     match got {
-        Ok(Some((stamp, ids))) => send_json(&json!({"all": true, "gen": stamp, "ids": ids, "total": ids.len()}), 200),
+        Ok(Some(Err(Unreadable))) => library::unreadable(),
+        Ok(Some(Ok((stamp, ids)))) => send_json(&json!({"all": true, "gen": stamp, "ids": ids, "total": ids.len()}), 200),
         Ok(None) => send_json(&json!({"all": true, "ids": [], "total": 0}), 200),
         Err(_) => error(500, "server error"),
     }
