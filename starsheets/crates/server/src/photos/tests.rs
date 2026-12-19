@@ -705,6 +705,8 @@ mod edits_tests;
 mod exact_v3_tests;
 #[path = "export_tests.rs"]
 mod export_tests;
+#[path = "file_facts_tests.rs"]
+mod file_facts_tests;
 #[path = "forget_speed_tests.rs"]
 mod forget_speed_tests;
 #[path = "forget_tests.rs"]
@@ -783,6 +785,8 @@ mod lookalike_stack_one_tests;
 mod lookalike_sweep_tests;
 #[path = "lookalike_v3_tests.rs"]
 mod lookalike_v3_tests;
+#[path = "lookalike_viewer_answer_tests.rs"]
+mod lookalike_viewer_answer_tests;
 #[path = "months_tests.rs"]
 mod months_tests;
 #[path = "newer_index_tests.rs"]
