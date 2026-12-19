@@ -1,0 +1,177 @@
+//! Card 368 S12-B (James 19 Dec, "Date taken only": Keep copies the group's earliest date the
+//! photo was TAKEN onto every version's kept copy; file save times on disk are never changed):
+//! with `"fill": 3` a kept copy's later date is replaced by the earlier date of a KEPT copy of
+//! another version too, not only of a copy that goes to the Bin. Every test goes through the
+//! real HTTP route; the dates sit in the pictures themselves (a date in a details file counts as
+//! typed and is never replaced).
+
+use super::http::send;
+use super::lookalike_fill_date_tests::{in_index, taken};
+use super::lookalike_fill_fresh_tests::refused_whole;
+use super::lookalike_fill_replace_tests::{body3, keep3};
+use super::lookalike_fill_tests::{NEW, date_of, id, share, undo};
+use super::lookalike_giver_tests::{OLD, date_from, fresh, v3};
+use super::lookalike_keep_moves_tests::{KEEP, binned, side_of};
+use super::lookalike_v3_tests::{app_with_bytes, pairs};
+use super::*;
+use crate::Shared;
+use serde_json::{Value, json};
+
+const A: &str = "ada/T/a.jpg";
+const B: &str = "ada/T/b.jpg";
+const C: &str = "ada/T/c.jpg";
+const D: &str = "ada/T/d.jpg";
+const OLD_EXIF: &str = "2013:05:16 10:00:00";
+const NEW_EXIF: &str = "2019:06:03 10:00:00";
+
+/// A picture `w` x `h`, with `date` taken in the picture itself (and the camera `taken` names).
+fn pic(w: u32, h: u32, date: Option<&str>) -> Vec<u8> {
+    let j = jpeg(&halves(w, h));
+    date.map_or(j.clone(), |d| taken(&j, d))
+}
+
+/// Version 1 = a.jpg (best, kept by default) + b.jpg (its re-save, binned); version 2 = c.jpg
+/// (a's colours changed: best, kept) + d.jpg (its re-save, binned). a and c carry `a` and `c`,
+/// the re-saves no date. No reader re-reads behind the test.
+async fn versions(what: &str, a: &str, c: &str) -> (Shared, Value, HashMap<String, Value>) {
+    let files = [(A, pic(80, 60, Some(a))), (B, pic(72, 54, None)), (C, pic(64, 48, Some(c))), (D, pic(56, 42, None))];
+    let (app, th) = app_with_bytes(what, &["ada"], &files, None).await;
+    super::hold_index_lag(&app.store.root);
+    pairs(&app, &th, &[(A, B, "saved"), (A, C, "colours"), (A, D, "colours"), (B, C, "colours"), (B, D, "colours"), (C, D, "saved")]);
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    let defaults = ["a.jpg", "b.jpg", "c.jpg", "d.jpg"].map(|n| v3(&p, n, "default"));
+    assert_eq!(defaults, [json!("keep"), json!("bin"), json!("keep"), json!("bin")], "setup: which copy is kept is unchanged: {g}");
+    assert_ne!(v3(&p, "a.jpg", "version"), v3(&p, "c.jpg", "version"), "setup: two versions: {g}");
+    (app, g, p)
+}
+
+fn bins(p: &HashMap<String, Value>) -> [String; 2] {
+    [id(p, "b.jpg"), id(p, "d.jpg")]
+}
+
+/// Version 1's kept copy has the earlier date: Version 2's kept copy gets it (Info keeps the
+/// date it was, the toast says Date changed), Version 1's copy is not touched, no picture file
+/// and no file time is written; Undo puts Version 2's old date back and touches nothing else.
+#[tokio::test]
+async fn s12_version_1s_earlier_date_replaces_version_2s() {
+    let (app, g, p) = versions("lk-s12-v1", OLD_EXIF, NEW_EXIF).await;
+    let (old, new) = (in_index(&app, A).unwrap_or_default(), in_index(&app, C).unwrap_or_default());
+    assert!(old.starts_with(OLD) && new.starts_with(NEW), "setup: {old} {new}");
+    assert_eq!(v3(&p, "c.jpg", "plan")["replaced"], date_from(&p, "a.jpg", &old, Some(&new)), "the page shows it: {g}");
+    assert_eq!(v3(&p, "a.jpg", "plan")["replaced"], Value::Null, "one winner: {g}");
+    let pictures: Vec<(Vec<u8>, std::time::SystemTime)> = [A, C]
+        .iter()
+        .map(|f| (std::fs::read(app.store.full(f)).unwrap(), std::fs::metadata(app.store.full(f)).unwrap().modified().unwrap()))
+        .collect();
+    let [b, d] = bins(&p);
+    let r = keep3(&app, &g, &[&b, &d]).await;
+    assert_eq!((r.status, binned(&r.json).len()), (200, 2), "{}", r.json);
+    assert_eq!(date_of(&app, C), Some(old.clone()), "Version 2's kept copy gets Version 1's date");
+    assert_eq!(side_of(&app, A), None, "Version 1's kept copy is never written");
+    assert!(in_index(&app, C).unwrap_or_default().starts_with(OLD), "the photo moves to May 2013 in Photos");
+    let after: Vec<(Vec<u8>, std::time::SystemTime)> = [A, C]
+        .iter()
+        .map(|f| (std::fs::read(app.store.full(f)).unwrap(), std::fs::metadata(app.store.full(f)).unwrap().modified().unwrap()))
+        .collect();
+    assert_eq!(after, pictures, "the pictures and their file times are never written");
+    assert!(r.json["say"].as_str().unwrap_or("").contains("Date changed on 1 file."), "{}", r.json);
+    let info = get_info(&app, &id(&p, "c.jpg")).await;
+    assert_eq!(info["details_added"]["date"]["was"], json!(new), "Info says what it was: {info}");
+    let u = undo(&app, "ada", &r.json).await;
+    assert_eq!(u.status, 200, "{}", u.json);
+    assert_eq!((side_of(&app, C), side_of(&app, A)), (None, None), "Undo takes the date out again, and only it");
+    assert!(in_index(&app, C).unwrap_or_default().starts_with(NEW), "the photo is back in June 2019");
+    assert!(app.store.full(B).is_file() && app.store.full(D).is_file(), "Undo brings the binned copies back");
+}
+
+async fn get_info(app: &Shared, id: &str) -> Value {
+    super::http::get(app, &format!("/api/photos/info/{id}"), Some("ada"), &[]).await.json
+}
+
+/// The other way round: Version 2's own date is earlier, so Version 1's kept copy gets it.
+#[tokio::test]
+async fn s12_version_2s_earlier_date_replaces_version_1s() {
+    let (app, g, p) = versions("lk-s12-v2", NEW_EXIF, OLD_EXIF).await;
+    let old = in_index(&app, C).unwrap_or_default();
+    assert_eq!(v3(&p, "c.jpg", "plan")["replaced"], Value::Null, "one winner: {g}");
+    let [b, d] = bins(&p);
+    let r = keep3(&app, &g, &[&b, &d]).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(date_of(&app, A), Some(old), "Version 1's kept copy gets Version 2's date");
+    assert_eq!(side_of(&app, C), None, "Version 2's kept copy is never written");
+}
+
+/// A kept copy of the SAME version never gives a replacing date: b.jpg kept beside a.jpg with an
+/// earlier date replaces nothing on a.jpg (it does on c.jpg, the other version: the control).
+/// A page that showed the same-version replace is refused whole.
+#[tokio::test]
+async fn s12_a_kept_copy_of_the_same_version_never_replaces() {
+    let files = [(A, pic(80, 60, Some(NEW_EXIF))), (B, pic(72, 54, Some(OLD_EXIF))), (C, pic(64, 48, Some(NEW_EXIF))), (D, pic(56, 42, None))];
+    let (app, th) = app_with_bytes("lk-s12-same", &["ada"], &files, None).await;
+    super::hold_index_lag(&app.store.root);
+    pairs(&app, &th, &[(A, B, "saved"), (A, C, "colours"), (A, D, "colours"), (B, C, "colours"), (B, D, "colours"), (C, D, "saved")]);
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    let old = in_index(&app, B).unwrap_or_default();
+    let (keeper_a, keeper_c) = (v3(&p, "a.jpg", "plan")["keeper"].clone(), v3(&p, "c.jpg", "plan")["keeper"].clone());
+    let was = in_index(&app, A).unwrap_or_default();
+    // Keep b.jpg too: only d.jpg goes. What the page shows for those ticks: c.jpg's date from b.
+    let d = id(&p, "d.jpg");
+    let to_c = json!({"to": keeper_c, "field": "date", "from": id(&p, "b.jpg"), "replace": true, "was": was});
+    let to_a = json!({"to": keeper_a, "field": "date", "from": id(&p, "b.jpg"), "replace": true, "was": was});
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body3(&g, &[&d], &[to_c.clone(), to_a], 3)).await;
+    refused_whole(&app, &r, &[A, C], &[B, D], "a replace from a kept copy of the same version");
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body3(&g, &[&d], &[to_c], 3)).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![d]), "{}", r.json);
+    assert_eq!(date_of(&app, C), Some(old), "control: the other version's kept copy gets b's date");
+    assert_eq!(side_of(&app, A), None, "a.jpg keeps its own date: b.jpg is of its own version");
+}
+
+/// The giver's date changed on the disk after the page read it: Keep is refused whole, nothing
+/// written and nothing binned.
+#[tokio::test]
+async fn s12_a_givers_date_changed_on_disk_refuses_the_keep() {
+    let (app, g, p) = versions("lk-s12-disk", OLD_EXIF, NEW_EXIF).await;
+    std::fs::write(app.store.full(A), pic(80, 60, Some("2011:02:03 10:00:00"))).unwrap();
+    let [b, d] = bins(&p);
+    let r = keep3(&app, &g, &[&b, &d]).await;
+    refused_whole(&app, &r, &[A, C], &[B, D], "the giver's date changed");
+}
+
+/// Someone else's kept copy of another version gives its earlier date (Ben's copy is never
+/// written); with the dates the other way round nothing of Ben's receives.
+#[tokio::test]
+async fn s12_someone_elses_kept_copy_gives_and_never_gets() {
+    const BEN: &str = "ben/T/c.jpg";
+    for (n, (mine, his)) in [(NEW_EXIF, OLD_EXIF), (OLD_EXIF, NEW_EXIF)].into_iter().enumerate() {
+        let files = [(A, pic(80, 60, Some(mine))), (B, pic(72, 54, None)), (BEN, pic(64, 48, Some(his)))];
+        let (app, th) = app_with_bytes(&format!("lk-s12-ben{n}"), &["ada", "ben"], &files, None).await;
+        super::hold_index_lag(&app.store.root);
+        pairs(&app, &th, &[(A, B, "saved"), (A, BEN, "colours"), (B, BEN, "colours")]);
+        share(&app, "ben/T", "ada", true);
+        share(&app, "ada/T", "ben", true);
+        let ben_before = (std::fs::read(app.store.full(BEN)).unwrap(), side_of(&app, BEN));
+        let (g, p) = fresh(&app, "ada", "a.jpg").await;
+        assert_eq!(v3(&p, "c.jpg", "default"), json!("hard"), "setup: Ben's copy stays: {g}");
+        assert_eq!(v3(&p, "c.jpg", "plan")["keeper"], Value::Null, "Ben's copy never receives: {g}");
+        let b = id(&p, "b.jpg");
+        let r = keep3(&app, &g, &[&b]).await;
+        assert_eq!((r.status, binned(&r.json)), (200, vec![b]), "{n}: {}", r.json);
+        if n == 0 {
+            assert_eq!(v3(&p, "a.jpg", "plan")["replaced"]["from"], p["c.jpg"]["id"], "the page shows Ben's date: {g}");
+            assert!(date_of(&app, A).unwrap_or_default().starts_with(OLD), "Ben's earlier date replaces mine");
+        } else {
+            assert_eq!(side_of(&app, A), None, "{n}: my earlier date stays");
+        }
+        assert_eq!((std::fs::read(app.store.full(BEN)).unwrap(), side_of(&app, BEN)), ben_before, "{n}: Ben's copy is never written");
+    }
+}
+
+/// `"fill": 2` never replaces from a kept copy (the S9 switch): the first test is the control.
+#[tokio::test]
+async fn s12_fill_2_never_replaces_from_a_kept_copy() {
+    let (app, g, p) = versions("lk-s12-fill2", OLD_EXIF, NEW_EXIF).await;
+    let [b, d] = bins(&p);
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body3(&g, &[&b, &d], &super::lookalike_fill_tests::shown(&g), 2)).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(side_of(&app, C), None, "fill 2 replaced a date");
+}
