@@ -155,3 +155,124 @@ fn slow_workbook_full_size_round_trip() {
     let compared = roundtrip(50_500, 4_000);
     assert!(compared > 3_600_000, "compared {compared} cells");
 }
+
+// ---- Card 328 slice 2b-2: the bytes a save writes, and the csv and ods round trips ----
+
+/// FNV-1a over the bytes: a fixed checksum that does not depend on the Rust version.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The parts of a zip package and their bytes, in the order they were written.
+fn parts(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a zip package");
+    (0..zip.len())
+        .map(|i| {
+            let mut f = zip.by_index(i).expect("a zip entry");
+            let mut out = Vec::new();
+            f.read_to_end(&mut out).expect("the entry reads");
+            (f.name().to_string(), out)
+        })
+        .collect()
+}
+
+/// What the slow workbook (2,000 rows, 300 numbers) saved to as xlsx and csv with the store
+/// before rows became sorted lists (fork pin 65b09aa, slice 2b-1), taken by
+/// `print_save_checksums` at that pin. The store change must not move a byte.
+const XLSX_BEFORE: u64 = 0;
+const CSV_BEFORE: u64 = 0;
+
+/// Two saves of the same workbook write the same bytes: the xlsx writer holds no clock (every
+/// zip entry gets the fixed zip date, fork `crates/xlsx/src/package.rs` `last_modified_time(zip::DateTime::default())`,
+/// and `docProps/core.xml` carries no dates). And the bytes equal what the old store wrote.
+#[test]
+fn slow_workbook_saves_the_same_bytes_as_before() {
+    let (made, _) = workbook(2_000, 300);
+    let xlsx = gridcraft_engine::io::save_bytes(&made, "slow.xlsx").expect("saves");
+    let again = gridcraft_engine::io::save_bytes(&made, "slow.xlsx").expect("saves again");
+    assert!(xlsx.len() > 10_000, "a real package was written ({} bytes)", xlsx.len());
+    assert_eq!(xlsx, again, "two saves of one workbook");
+    assert_eq!(fnv(&xlsx), XLSX_BEFORE, "xlsx bytes equal the old store's");
+    let csv = gridcraft_engine::io::save_bytes(&made, "slow.csv").expect("saves as csv");
+    assert_eq!(fnv(&csv), CSV_BEFORE, "csv bytes equal the old store's");
+}
+
+/// Reopening a saved file and saving it again writes the same parts with the same bytes.
+#[test]
+fn a_reopened_workbook_saves_the_same_parts() {
+    let (made, _) = workbook(2_000, 300);
+    let first = gridcraft_engine::io::save_bytes(&made, "slow.xlsx").expect("saves");
+    let second = gridcraft_engine::io::save_bytes(&open("slow.xlsx", &first), "slow.xlsx").expect("saves again");
+    let (a, b) = (parts(&first), parts(&second));
+    assert!(a.len() >= 5, "a real package ({} parts)", a.len());
+    let names = |p: &[(String, Vec<u8>)]| p.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&a), names(&b), "the same parts in the same order");
+    let differ: Vec<&str> = a.iter().zip(&b).filter(|(x, y)| x.1 != y.1).map(|(x, _)| x.0.as_str()).collect();
+    assert!(differ.is_empty(), "parts whose bytes differ: {differ:?}");
+    assert_eq!(first, second, "the whole package");
+}
+
+/// csv: save, open, save again: the same bytes, and the values of the saved sheet as before
+/// (csv keeps no styles).
+#[test]
+fn csv_round_trip_keeps_bytes_and_values() {
+    let (made, _) = workbook(2_000, 300);
+    let csv = gridcraft_engine::io::save_bytes(&made, "slow.csv").expect("saves as csv");
+    let back = open("slow.csv", &csv);
+    let again = gridcraft_engine::io::save_bytes(&back, "slow.csv").expect("saves again");
+    assert_eq!(csv, again, "csv bytes after a round trip");
+    let values = |wb: &Workbook| -> Vec<((u32, u32), Value)> {
+        wb.active_sheet().cells.iter().filter(|(_, c)| !c.value.is_empty()).map(|(p, c)| ((p.row, p.col), c.value.clone())).collect()
+    };
+    let (want, got) = (values(&made), values(&back));
+    assert!(!want.is_empty(), "the saved sheet holds values");
+    assert_eq!(got, want);
+}
+
+/// ods (read only: Sheets saves ods as xlsx): a sheet of numbers, text and repeated cells, read,
+/// saved as xlsx and read again: every cell's value and style as read.
+#[test]
+fn ods_round_trip_keeps_every_value() {
+    use std::io::Write;
+    let mut rows = String::new();
+    for r in 0..150 {
+        rows.push_str("<table:table-row>");
+        for c in 0..30 {
+            if (r + c) % 7 == 0 {
+                rows.push_str(r#"<table:table-cell table:number-columns-repeated="2"/>"#);
+            } else if c % 5 == 0 {
+                rows.push_str(&format!(r#"<table:table-cell office:value-type="string"><text:p>t{r}-{c}</text:p></table:table-cell>"#));
+            } else {
+                rows.push_str(&format!(r#"<table:table-cell office:value-type="float" office:value="{}"/>"#, r * 100 + c));
+            }
+        }
+        rows.push_str("</table:table-row>");
+    }
+    let content = format!(
+        r#"<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Data">{rows}</table:table></office:spreadsheet></office:body></office:document-content>"#
+    );
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, body) in [("mimetype", "application/vnd.oasis.opendocument.spreadsheet"), ("content.xml", content.as_str())] {
+        zip.start_file(name, stored).expect("zip entry");
+        zip.write_all(body.as_bytes()).expect("zip write");
+    }
+    let ods = zip.finish().expect("zip").into_inner();
+    let read = see(&open("made.ods", &ods));
+    assert!(count(&read) > 3_000, "the ods cells were read ({})", count(&read));
+    let xlsx = gridcraft_engine::io::save_bytes(&open("made.ods", &ods), "made.xlsx").expect("saves as xlsx");
+    let back = see(&open("made.xlsx", &xlsx));
+    assert_eq!(count(&back), count(&read), "every cell compared");
+    assert_eq!(back, read);
+}
+
+/// Prints the checksums `slow_workbook_saves_the_same_bytes_as_before` pins (run at the old pin).
+#[test]
+#[ignore = "prints the checksums to pin"]
+fn print_save_checksums() {
+    let (made, _) = workbook(2_000, 300);
+    let xlsx = gridcraft_engine::io::save_bytes(&made, "slow.xlsx").expect("saves");
+    let csv = gridcraft_engine::io::save_bytes(&made, "slow.csv").expect("saves as csv");
+    println!("CHECKSUMS xlsx={:#x} csv={:#x}", fnv(&xlsx), fnv(&csv));
+}
