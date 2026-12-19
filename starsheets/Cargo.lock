@@ -9333,6 +9333,7 @@ dependencies = [
  "log",
  "png 0.18.1",
  "pulldown-cmark",
+ "quick-xml 0.41.0",
  "regex",
  "rfd",
  "serde",
