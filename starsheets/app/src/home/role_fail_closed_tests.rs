@@ -39,7 +39,7 @@ fn open_menu(role: Value, name: &str) -> Driver {
 
 fn live(d: &Driver, label: &str) -> bool {
     assert!(d.home().menu_rects.iter().any(|(l, _)| l == label), "the menu has {label}: {:?}", d.home().menu_rects);
-    !d.h.get_by_label_contains(label).accesskit_node().is_disabled()
+    !d.h.get_all_by_label_contains(label).last().expect("the menu row").accesskit_node().is_disabled()
 }
 
 const CHANGES: [&str; 4] = ["Rename", "Cut", "Move to bin", "Share\u{2026}"];
