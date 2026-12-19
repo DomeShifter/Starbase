@@ -461,7 +461,6 @@ fn library_rows() {
     // Not the same request: another method (or a longer path) is still the family's.
     for (m, p) in [
         ("GET", &["library-folders"][..]),
-        ("DELETE", &["library-paths"]),
         ("POST", &["library-roots"]),
         ("PUT", &["server-folders", "x"]),
         ("POST", &["home-start"]),
@@ -471,6 +470,28 @@ fn library_rows() {
         ("PUT", &["bin-purge"]),
     ] {
         assert_eq!(owner(m, p), family, "{m} /api/{}: the family row", p.join("/"));
+    }
+    // Every method per path against the OLD accounts() arm patterns (origin/main): the library row
+    // takes exactly the methods the arm listed (library-paths includes DELETE: the arm answered it
+    // with 404 after the sign-in check), the family row keeps the rest.
+    let old_arms: &[(&[&str], &[&str])] = &[
+        (&["library-folders"], &["POST"]),
+        (&["library-paths"], &["GET", "POST", "PATCH", "DELETE"]),
+        (&["library-paths", "drive", "x"], &["GET", "POST", "PATCH", "DELETE"]),
+        (&["server-folders"], &["GET", "POST", "DELETE"]),
+        (&["server-folders", "notice"], &["GET", "POST", "DELETE"]),
+        (&["home-start"], &["GET"]),
+        (&["library-roots"], &["GET", "PUT"]),
+        (&["link-preview", "settings"], &["GET", "POST"]),
+        (&["link-preview"], &["GET"]),
+        (&["link-preview", "image"], &["GET"]),
+        (&["bin-purge"], &["GET", "POST"]),
+    ];
+    for (p, takes) in old_arms {
+        for m in METHODS {
+            let want = if takes.contains(m) { &library } else { &family };
+            assert_eq!(&owner(m, p), want, "{m} /api/{}: as the old arm", p.join("/"));
+        }
     }
     // Avatar and words: every method, own rows; a new picture takes the avatar body.
     for m in METHODS {
