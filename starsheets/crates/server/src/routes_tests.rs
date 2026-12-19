@@ -343,6 +343,14 @@ fn answered_words() -> Vec<(String, &'static str)> {
     for w in after(item(include_str!("accounts/people.rs"), "pub(crate) async fn route(", "\n}\n"), "\n        ([\"") {
         out.push((w, "accounts/people.rs"));
     }
+    // Card 336 S4b-3a: single sign-on and desktop-app sign-in moved to accounts/sso.rs and
+    // accounts/device_api.rs (their arms sit in `sso()` and `device_api()`).
+    for w in after(item(include_str!("accounts/sso.rs"), "async fn sso(", "\n}\n"), "\n        ([\"") {
+        out.push((w, "accounts/sso.rs"));
+    }
+    for w in after(item(include_str!("accounts/device_api.rs"), "async fn device_api(", "\n}\n"), "\n        ([\"") {
+        out.push((w, "accounts/device_api.rs"));
+    }
     let route = item(store, "    pub fn route(&self, method", "\n    }\n");
     for w in after(route, "Some(\"").into_iter().chain(after(route, "p[0] == \"")) {
         out.push((w, "Store::route"));
@@ -377,7 +385,8 @@ fn every_answered_word_has_a_row() {
         ("avatar", "accounts/library.rs"),
         ("users", "accounts/people.rs"),
         ("signup", "accounts/people.rs"),
-        ("oidc", "accounts"),
+        ("oidc", "accounts/sso.rs"),
+        ("devices", "accounts/device_api.rs"),
         ("folders", "Store::route"),
         ("transfers", "Store::route"),
         ("grammar", "grammar.rs"),
@@ -433,7 +442,7 @@ fn session_rows() {
     assert_eq!(owner("GET", &["me", "settings"]), people);
     assert_eq!(owner("GET", &["signup", "settings"]), people);
     assert_eq!(owner("POST", &["me", "2fa", "start"]), people);
-    assert_eq!(owner("GET", &["devices", "code"]), family);
+    assert_eq!(owner("GET", &["devices", "code"]), Some("Devices".to_string()));
 }
 
 /// Card 336 S2 review: a thumbnail put on `files/uploads/thumb` is the per-file media route (the
@@ -519,7 +528,7 @@ fn library_rows() {
     // Their neighbours are not taken.
     assert_eq!(owner("GET", &["users"]), Some("People".to_string()));
     assert_eq!(owner("POST", &["signup", "settings"]), Some("People".to_string()));
-    assert_eq!(owner("GET", &["devices", "code"]), family);
+    assert_eq!(owner("GET", &["devices", "code"]), Some("Devices".to_string()));
 }
 
 /// Card 336 S4b-2: each people arm has its own row (owner People, read before sign-in, small body),
@@ -572,6 +581,51 @@ fn people_rows() {
     // single sign-on with the family row.
     assert_eq!(owner("POST", &["me"]), Some("Session".to_string()));
     assert_eq!(owner("POST", &["signup"]), Some("Session".to_string()));
-    assert_eq!(owner("GET", &["devices", "code"]), family);
-    assert_eq!(owner("GET", &["oidc", "login"]), family);
+    assert_eq!(owner("GET", &["devices", "code"]), Some("Devices".to_string()));
+    assert_eq!(owner("GET", &["oidc", "login"]), Some("Sso".to_string()));
+}
+
+/// Card 336 S4b-3a: single sign-on and desktop-app sign-in each have a row per arm (owner Sso /
+/// Devices, read before sign-in, small body) exactly as wide as the old `sso()` / `device_api()` arm,
+/// and a Rest row after them that keeps every other method and longer path with the same handler (its
+/// last arm answered 404). Positive control: a word that is in neither is not theirs.
+#[test]
+fn sso_and_devices_rows() {
+    let owner = |m: &str, p: &[&str]| routes::lookup(m, &words(p)).map(|r| format!("{:?}", r.owner));
+    let (sso, dev) = (Some("Sso".to_string()), Some("Devices".to_string()));
+    for m in METHODS {
+        // Every method and every longer path under oidc/ and devices/ is the handler's.
+        for p in [&["oidc"][..], &["oidc", "x"], &["oidc", "login", "x"], &["oidc", "x", "y", "z"]] {
+            assert_eq!(owner(m, p), sso, "{m} /api/{}", p.join("/"));
+            let r = routes::lookup(m, &words(p)).unwrap();
+            assert_eq!((r.sign_in, r.body), (SignIn::Before, Kind::Small), "{m} /api/{}", p.join("/"));
+        }
+        for p in [&["devices", "x"][..], &["devices", "start", "x"], &["devices", "x", "y", "z"]] {
+            assert_eq!(owner(m, p), dev, "{m} /api/{}", p.join("/"));
+            let r = routes::lookup(m, &words(p)).unwrap();
+            assert_eq!((r.sign_in, r.body), (SignIn::Before, Kind::Small), "{m} /api/{}", p.join("/"));
+        }
+        assert_eq!(owner(m, &["devices"]), dev, "{m} /api/devices");
+    }
+    for (m, p) in [
+        ("GET", &["oidc", "login"][..]),
+        ("POST", &["oidc", "link"]),
+        ("GET", &["oidc", "callback"]),
+        ("POST", &["oidc", "unlink"]),
+        ("POST", &["devices", "start"]),
+        ("POST", &["devices", "poll"]),
+        ("GET", &["devices", "code"]),
+        ("POST", &["devices", "approve"]),
+        ("GET", &["devices"]),
+        ("DELETE", &["devices"]),
+    ] {
+        let want = if p[0] == "oidc" { &sso } else { &dev };
+        assert_eq!(&owner(m, p), want, "{m} /api/{}", p.join("/"));
+        // The narrow row (not the Rest row after it) answers: it is the first one that matches.
+        let r = routes::lookup(m, &words(p)).unwrap();
+        assert!(!r.path.iter().any(|s| matches!(s, Seg::Rest)), "{m} /api/{}: the arm's own row", p.join("/"));
+    }
+    // Positive control: other families are not taken.
+    assert_eq!(owner("GET", &["users"]), Some("People".to_string()));
+    assert_ne!(owner("GET", &["connect"]), sso);
 }
