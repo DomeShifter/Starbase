@@ -407,6 +407,13 @@ fn a_hung_share_is_skipped_without_holding_the_store_lock() {
     let free = crate::store::lock_comes(&LOCK);
     let gave_up_first = crate::store::GAVE_UP.lock().unwrap().contains(&share_bin);
     crate::store::GIVE_UP_WHEN_TOLD.lock().unwrap().remove(&share_bin);
+    // Told to give up, the job ends at once; a deadline turns a told-branch that stopped working into a
+    // failed run instead of a hung one.
+    let waited = std::time::Instant::now();
+    while !job.is_finished() {
+        assert!(waited.elapsed() < std::time::Duration::from_secs(120), "the job never gave up on the hung share although told to");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let run = job.join().unwrap();
     HANGING.lock().unwrap().remove(&share_bin);
     assert!(free, "the store lock never came while the job was inside the hung share: it held the lock while listing");

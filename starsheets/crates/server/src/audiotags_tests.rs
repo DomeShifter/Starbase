@@ -114,20 +114,40 @@ async fn routes() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// Card 384: counts and virtual time, never a wall-clock bar (19 Dec: a starved busy child ran only
+/// 1.149 s against a 2 s bar). `playable::script` answers every progress read and every 50 ms nap on
+/// this thread, so a loaded box changes nothing: the give-up point is a POLL COUNT.
 #[test]
 fn probe_wait_gives_up_only_when_nothing_moves() {
-    use crate::playable::wait_progress;
+    use crate::playable::{script, wait_progress};
     use std::time::Duration;
     let spawn = |sh: &str| Command::new("sh").args(["-c", sh]).spawn().unwrap();
-    // A quick child finishes well within the stall time.
+    // A quick child finishes within the stall time (real child, real clock; stall 5 s is far away).
     assert_eq!(wait_progress(&mut spawn("exit 0"), Duration::from_secs(5), Duration::from_secs(60)), Ok(true));
     assert_eq!(wait_progress(&mut spawn("exit 3"), Duration::from_secs(5), Duration::from_secs(60)), Ok(false));
-    // One that only sleeps (no CPU, no reads) is given up on after the stall time.
-    let t = std::time::Instant::now();
-    assert!(wait_progress(&mut spawn("sleep 30"), Duration::from_millis(600), Duration::from_secs(60)).is_err());
-    assert!(t.elapsed() < Duration::from_secs(10));
-    // One that keeps working is not, until the overall limit.
-    let t = std::time::Instant::now();
-    assert!(wait_progress(&mut spawn("while :; do :; done"), Duration::from_millis(600), Duration::from_secs(2)).is_err());
-    assert!(t.elapsed() >= Duration::from_secs(2), "busy child outlived the stall time: {:?}", t.elapsed());
+    // A reply to every poll with a fresh number is progress; a script that is asked far too often means
+    // the wait never gave up (the mutant), so it fails here instead of hanging.
+    let moving = |upto: usize| {
+        move |n: usize| {
+            assert!(n < 5000, "never gave up");
+            Some((n.min(upto) as u64, 0))
+        }
+    };
+    let stall = Duration::from_millis(600); // 12 naps of 50 ms
+    let run = |child: &mut std::process::Child, upto: usize, stall: Duration, limit: Duration| {
+        let (r, polls, took) = script::run(moving(upto), || wait_progress(child, stall, limit));
+        assert!(child.try_wait().unwrap().is_some(), "a child given up on is killed and reaped");
+        (r.is_err(), polls, took)
+    };
+    // Nothing moves from the first read (a sleeping child: no CPU, no reads): given up after exactly the
+    // stall time, 12 naps after the one read that saw the (unchanging) numbers.
+    let (gave_up, polls, took) = run(&mut spawn("sleep 30"), 0, stall, Duration::from_secs(60));
+    assert_eq!((gave_up, polls, took), (true, 13, Duration::from_millis(600)), "nothing moves: given up after the stall time");
+    // It keeps moving for 100 reads (5 s of virtual time, far more than the stall time): not given up
+    // while it moves, then given up the stall time after the LAST change.
+    let (gave_up, polls, took) = run(&mut spawn("sleep 30"), 100, stall, Duration::from_secs(60));
+    assert_eq!((gave_up, polls, took), (true, 112, Duration::from_millis(5550)), "moving: given up only after it stopped moving");
+    // Always moving: only the overall limit ends it (2 s = 40 naps after the first read).
+    let (gave_up, polls, took) = run(&mut spawn("sleep 30"), usize::MAX, stall, Duration::from_secs(2));
+    assert_eq!((gave_up, polls, took), (true, 41, Duration::from_secs(2)), "always moving: the overall limit ends it");
 }
