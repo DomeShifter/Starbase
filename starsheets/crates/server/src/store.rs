@@ -733,6 +733,8 @@ mod fold_unlocked_tests;
 #[cfg(test)]
 mod index_unlocked_tests;
 #[cfg(test)]
+mod kinds_tests;
+#[cfg(test)]
 mod list_apply_tests;
 #[cfg(test)]
 mod list_unlocked_tests;
