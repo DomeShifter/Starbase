@@ -132,9 +132,9 @@ async fn both(app: &Shared, who: &str, after: usize, limit: usize) -> (Value, Va
     .unwrap();
     let g2 = crate::blocking(app, move |a| gather(a, me, after)).await.unwrap();
     let a2 = app.clone();
-    let old = crate::lockstat::spawn_blocking(move || build(&a2, g1, after, limit, |svc, _| index_of(svc))).await.unwrap();
+    let old = crate::lockstat::spawn_blocking(move || build(&a2, g1, after, limit, |svc, _| Ok(index_of(svc)))).await.unwrap().unwrap();
     let a2 = app.clone();
-    let new = crate::lockstat::spawn_blocking(move || build(&a2, g2, after, limit, |svc, paths| index_for(svc, paths))).await.unwrap();
+    let new = crate::lockstat::spawn_blocking(move || build(&a2, g2, after, limit, |svc, paths| index_for(svc, paths))).await.unwrap().unwrap();
     (old, new)
 }
 

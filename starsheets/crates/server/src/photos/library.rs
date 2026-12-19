@@ -430,7 +430,7 @@ pub(super) fn fail_next_rows(svc: &Arc<Photos>) {
 }
 
 #[cfg(test)]
-fn take_fail_rows(svc: &Photos) -> bool {
+pub(super) fn take_fail_rows(svc: &Photos) -> bool {
     FAIL_ROWS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(svc as *const Photos as usize))
 }
 
@@ -1229,7 +1229,8 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
             return Some(Err(Unreadable));
         };
         // Counted outside the kept list's lock (it takes the store lock itself).
-        let shared = shared_counts_kept(&a, &svc, me.as_ref());
+        // Card 364 slice 4c-1: a failed read of the shared folders is 503 too, never counts of 0.
+        let Ok(shared) = shared_counts_kept(&a, &svc, me.as_ref()) else { return Some(Err(Unreadable)) };
         let Tally { mut folders, fav, total } = tally;
         // Folders shared with me: their own rows count them, the total (All photos) does not.
         // Also sent apart (card 312 P3: the timeline by months takes the side menu's numbers from here).
@@ -1264,25 +1265,27 @@ pub(super) fn shared_recounts(svc: &Arc<Photos>, username: &str) -> u64 {
 
 /// [`shared_counts`], recounted only when the generation moved. The generation is read BEFORE counting, so
 /// a change that lands meanwhile makes the kept answer older than the journal and the next poll recounts.
-pub(super) fn shared_counts_kept(a: &App, svc: &Arc<Photos>, me: Option<&auth::User>) -> HashMap<String, u64> {
+/// Card 364 slice 4c-1: a count whose index read failed is [`Unreadable`] and is NOT kept (the old kept
+/// answer, for an older generation, is not served either: it is stale), so wrong numbers never stay.
+pub(super) fn shared_counts_kept(a: &App, svc: &Arc<Photos>, me: Option<&auth::User>) -> Result<HashMap<String, u64>, Unreadable> {
     let key = key_of(svc, me);
     let gen_now = (perm_key(&a.store), svc.journal().boot(), svc.journal().now());
     if let Some((g, v)) = SHARED_KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
         && *g == gen_now
     {
-        return v.clone();
+        return Ok(v.clone());
     }
     #[cfg(test)]
     {
         *SHARED_RECOUNTS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default() += 1;
     }
-    let v = shared_counts(a, svc, me);
+    let v = shared_counts(a, svc, me)?;
     let mut all = SHARED_KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if all.len() > 256 {
         all.clear();
     }
     all.insert(key, (gen_now, v.clone()));
-    v
+    Ok(v)
 }
 
 /// How many pictures each folder shared with me by name holds (card 292): not in my library,
@@ -1291,7 +1294,7 @@ pub(super) fn shared_counts_kept(a: &App, svc: &Arc<Photos>, me: Option<&auth::U
 /// who may see what and every picture's check run with it FREE (51 ms held per count at 100,000
 /// files before). [`shared_counts_kept`] reads its number BEFORE calling this, so a change
 /// racing the count is counted again by the next poll.
-pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> HashMap<String, u64> {
+pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> Result<HashMap<String, u64>, Unreadable> {
     {
         let _g = a.lock.lock().unwrap_or_else(|e| e.into_inner());
         super::give_mount_ids(&a.store);
@@ -1303,14 +1306,14 @@ pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> H
     #[cfg(test)]
     mid_shared(&a.store.root);
     if mine.is_empty() {
-        return HashMap::new();
+        return Ok(HashMap::new());
     }
     let paths: HashMap<String, String> = mine.into_iter().map(|(id, p, _)| (p, id)).collect();
     let folders: HashSet<String> = paths.keys().map(|p| crate::store::parent_of(p)).collect();
     let none = HashSet::new();
     let mut pics = Vec::new();
     for f in folders {
-        for r in svc.rows(&f, false) {
+        for r in svc.try_rows(&f, false)? {
             if let Some(id) = paths.get(&r.path) {
                 let (path, v) = pic_of(svc, r, id, false, &none);
                 pics.push(Pic::new(path, &v));
@@ -1323,7 +1326,7 @@ pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> H
     for p in all.iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, p)| p) {
         *out.entry(p.folder.to_string()).or_default() += 1;
     }
-    out
+    Ok(out)
 }
 
 /// Card 344 S5 test hook: per store folder, run once at the end of a shared-counts build's picture
