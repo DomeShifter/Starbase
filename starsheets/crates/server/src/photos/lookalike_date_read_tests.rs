@@ -109,7 +109,7 @@ fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
 }
 
 /// A PNG whose EXIF block `tiff` stands after `pad` bytes of text (0: at its start).
-fn png(tiff: &[u8], pad: usize) -> Vec<u8> {
+pub(super) fn png(tiff: &[u8], pad: usize) -> Vec<u8> {
     let small = encoded(&image::DynamicImage::ImageRgb8(halves(16, 12)), image::ImageFormat::Png);
     let ihdr_end = 8 + 25;
     let mut out = small[..ihdr_end].to_vec();
@@ -124,7 +124,7 @@ fn png(tiff: &[u8], pad: usize) -> Vec<u8> {
 }
 
 /// A TIFF EXIF block with ONLY the saved date (DateTime), as `saved_only` puts in a JPEG.
-fn saved_tiff(date: &str) -> Vec<u8> {
+pub(super) fn saved_tiff(date: &str) -> Vec<u8> {
     let mut tiff = vec![b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x32, 0, 2, 0, 0, 0, 20, 0, 0, 0, 26, 0, 0, 0, 0];
     tiff.extend(date.as_bytes());
     tiff.push(0);
@@ -132,14 +132,14 @@ fn saved_tiff(date: &str) -> Vec<u8> {
 }
 
 /// A RAW-like picture: a TIFF whose details stand at its start, then `size` bytes in all.
-fn raw(date: &str, size: usize) -> Vec<u8> {
+pub(super) fn raw(date: &str, size: usize) -> Vec<u8> {
     let mut out = exif_block(1, date, None);
     out.resize(size, 0);
     out
 }
 
 /// The row of `path` as the index would hold it: a.jpg's row with that file's size and time.
-fn row_for(app: &Shared, path: &str, taken: &str) -> super::index::Row {
+pub(super) fn row_for(app: &Shared, path: &str, taken: &str) -> super::index::Row {
     let row = service(&app.store).unwrap().rows("", true).into_iter().find(|r| r.path == A).expect("a.jpg's row");
     let (size, mtime_ns) = stat(app, path);
     let mut r = super::index::Row { path: path.to_string(), size, mtime_ns, ..row };
