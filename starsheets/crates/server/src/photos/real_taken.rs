@@ -16,7 +16,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, LazyLock, Mutex};
+use std::time::Instant;
 
 use super::decode;
 use super::index::Row;
@@ -32,6 +34,94 @@ struct Own {
 
 /// A JPEG's details stand before its picture data, so this much of the file is read first.
 const HEAD: u64 = 256 << 10;
+/// Card 390 S1: how many files are read at the same time, across the whole server (the share is
+/// the NAS Jellyfin streams from, and memory is short: card 364). Never more than 16.
+const LANES: usize = 8;
+
+/// A counting gate: at most `LANES` lanes work at once, whoever started them.
+struct Gate(Mutex<usize>, Condvar);
+static GATE: Gate = Gate(Mutex::new(0), Condvar::new());
+/// Only one long read (up to `MAX_READ`, 32 MB) at a time: 8 of them would be 256 MB at once.
+static LONG: Mutex<()> = Mutex::new(());
+
+impl Gate {
+    fn enter(&self) {
+        let mut n = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= LANES {
+            n = self.1.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+    }
+    fn leave(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.1.notify_one();
+    }
+}
+
+/// What one row's work cost (for the `lookalikes stages` line).
+#[derive(Clone, Copy, Default)]
+struct Rd {
+    /// Answered from memory.
+    hit: bool,
+    /// The file was read (so it was not in memory).
+    read: bool,
+    /// Read on past the first part (the long read).
+    long: bool,
+    /// Could not be read.
+    fail: bool,
+    bytes: u64,
+    ms: u64,
+}
+
+/// What a whole `saved_only_all` did, for the one log line of a build.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Stats {
+    files: usize,
+    hits: usize,
+    misses: usize,
+    long: usize,
+    fail: usize,
+    bytes: u64,
+    read_ms: u64,
+    wall_ms: u64,
+    lanes: usize,
+    p50: u64,
+    p95: u64,
+    max: u64,
+}
+
+impl Stats {
+    fn of(rd: &[Rd], wall_ms: u64, lanes: usize) -> Stats {
+        let mut t: Vec<u64> = rd.iter().filter(|r| r.read).map(|r| r.ms).collect();
+        t.sort_unstable();
+        let at = |q: usize| t.get((t.len().saturating_sub(1) * q) / 100).copied().unwrap_or(0);
+        Stats {
+            files: rd.len(),
+            hits: rd.iter().filter(|r| r.hit).count(),
+            misses: t.len(),
+            long: rd.iter().filter(|r| r.long).count(),
+            fail: rd.iter().filter(|r| r.fail).count(),
+            bytes: rd.iter().map(|r| r.bytes).sum(),
+            read_ms: rd.iter().map(|r| r.ms).sum(),
+            wall_ms,
+            lanes,
+            p50: at(50),
+            p95: at(95),
+            max: t.last().copied().unwrap_or(0),
+        }
+    }
+
+    /// The date-read part of the stage line: no names, no paths. `E_overlap` near `E_lanes` =
+    /// the lanes overlap; near 1 = the share serves one read at a time.
+    pub(super) fn line(&self) -> String {
+        let overlap = self.read_ms as f64 / self.wall_ms.max(1) as f64;
+        format!(
+            "E_files={} E_hits={} E_misses={} E_long={} E_fail={} E_bytes={} E_read_ms={} E_overlap={overlap:.1} E_p50_ms={} E_p95_ms={} E_max_ms={} E_lanes={}",
+            self.files, self.hits, self.misses, self.long, self.fail, self.bytes, self.read_ms, self.p50, self.p95, self.max, self.lanes
+        )
+    }
+}
+
 /// Past this many files everything kept is dropped (and read again when asked).
 const MAX_FILES: usize = 400_000;
 
@@ -108,39 +198,58 @@ fn stat(f: &std::fs::File) -> Option<Stat> {
 
 /// Reads the file: what it records, and its size and time before and after the read (both
 /// must be the row's for the answer to be kept). None: it could not be opened or read (not
-/// known, never "no date").
-fn read(st: &Store, path: &str) -> Option<(Own, Stat, Stat)> {
+/// known, never "no date"). `rd` takes what the read cost.
+fn read(st: &Store, path: &str, rd: &mut Rd) -> Option<(Own, Stat, Stat)> {
     #[cfg(test)]
     READS.lock().unwrap_or_else(|e| e.into_inner()).push((st.root.clone(), path.to_string()));
+    #[cfg(test)]
+    let _flight = hook::begin(&st.root, 0);
     let mut f = st.open_safe(path)?;
     let before = stat(&f)?;
     let mut buf = Vec::new();
     (&mut f).take(HEAD).read_to_end(&mut buf).ok()?;
     #[cfg(test)]
     count_bytes(st, path, buf.len());
+    rd.bytes += buf.len() as u64;
     let mut own = own_of(&buf);
     if !first_part_tells(&buf, before.0, &own) {
-        // Read on as Keep reads it (`keep_merge::exif_of`).
+        // Read on as Keep reads it (`keep_merge::exif_of`): ONE such read at a time (card 390
+        // S1, review MUST 4), for memory: the first parts above stay in all lanes.
+        let _one = LONG.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(test)]
+        let _long = hook::begin(&st.root, 2);
+        rd.long = true;
         f.seek(SeekFrom::Start(0)).ok()?;
         buf.clear();
         (&mut f).take(super::keep_merge::MAX_READ).read_to_end(&mut buf).ok()?;
         #[cfg(test)]
-        count_bytes(st, path, buf.len());
+        {
+            count_bytes(st, path, buf.len());
+            hook::wait(&st.root, path);
+        }
+        rd.bytes += buf.len() as u64;
         own = own_of(&buf);
     }
+    #[cfg(test)]
+    hook::wait(&st.root, path);
     Some((own, before, stat(&f)?))
 }
 
-fn own(st: &Store, r: &Row) -> Option<Own> {
+fn own(st: &Store, r: &Row, rd: &mut Rd) -> Option<Own> {
     let key = (st.root.clone(), r.path.clone());
     let row = (r.size, r.mtime_ns);
     if let Some((size, time, own)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
         && (*size, *time) == row
     {
+        rd.hit = true;
         return Some(own.clone());
     }
     // Read outside the lock. A file that can't be read is never kept: it is asked again.
-    let (own, before, after) = read(st, &r.path)?;
+    rd.read = true;
+    let Some((own, before, after)) = read(st, &r.path, rd) else {
+        rd.fail = true;
+        return None;
+    };
     // The file read is the one the row describes (card 368 S4a-5): else the answer is the disk's
     // now, but it is not kept under the row's size and time, which may describe the file again
     // later (a restore that keeps its time) while the answer would not.
@@ -160,9 +269,14 @@ fn own(st: &Store, r: &Row) -> Option<Own> {
 /// and is the copy's date whatever its value, also the same as the saved date (card 368
 /// S4a-5). A row without a date is not read. None: the file or its details file can't be read,
 /// so it is not known.
+#[cfg(test)]
 pub(super) fn saved_only(st: &Store, r: &Row) -> Option<bool> {
+    saved_only_rd(st, r, &mut Rd::default())
+}
+
+fn saved_only_rd(st: &Store, r: &Row, rd: &mut Rd) -> Option<bool> {
     let Some(date) = r.meta.taken.as_deref() else { return Some(false) };
-    let own = own(st, r)?;
+    let own = own(st, r, rd)?;
     if own.real.is_some() || own.any.as_deref() != Some(date) {
         return Some(false);
     }
@@ -170,14 +284,128 @@ pub(super) fn saved_only(st: &Store, r: &Row) -> Option<bool> {
     Some(!side.is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()))
 }
 
-/// `saved_only` of every row, read off the async threads (a picture may be read up to 32 MB).
-/// A row whose answer is missing (the read failed as a whole) is not known: None.
-pub(super) async fn saved_only_all(app: &crate::Shared, rows: Vec<Row>) -> HashMap<String, Option<bool>> {
+/// `saved_only` of every row, in `lanes` lanes at once (card 390 S1: the share answers many
+/// reads at the same time), results placed BY ROW INDEX so the answer is the one a serial run
+/// gives whatever order the reads end in. `None`: a lane panicked, so none is known (as a
+/// panic in the one-by-one run).
+fn all_in_lanes(st: &Store, rows: &[Row], lanes: usize) -> Option<(Vec<Option<bool>>, Stats)> {
+    let t = Instant::now();
+    let next = AtomicUsize::new(0);
+    let lanes = lanes.clamp(1, 16).min(rows.len().max(1));
+    let work = || {
+        GATE.enter();
+        // `leave` runs also when a read panics: the permit is never lost.
+        struct Leave;
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                GATE.leave();
+            }
+        }
+        let _leave = Leave;
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(r) = rows.get(i) else { break };
+            let (t, mut rd) = (Instant::now(), Rd::default());
+            let a = saved_only_rd(st, r, &mut rd);
+            rd.ms = t.elapsed().as_millis() as u64;
+            done.push((i, a, rd));
+        }
+        done
+    };
+    let all: Vec<_> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..lanes).map(|_| s.spawn(work)).collect();
+        hs.into_iter().map(|h| h.join().ok()).collect::<Option<Vec<_>>>()
+    })?;
+    let mut out = vec![None; rows.len()];
+    let mut rds = vec![Rd::default(); rows.len()];
+    for (i, a, rd) in all.into_iter().flatten() {
+        (out[i], rds[i]) = (a, rd);
+    }
+    Some((out, Stats::of(&rds, t.elapsed().as_millis() as u64, lanes)))
+}
+
+/// `saved_only` of every row, read off the async threads (a picture may be read up to 32 MB),
+/// with what it cost. A row whose answer is missing (the read failed as a whole) is not known:
+/// None. Rows with the same path give the later row's answer, as before.
+pub(super) async fn saved_only_all_stats(app: &crate::Shared, rows: Vec<Row>) -> (HashMap<String, Option<bool>>, Stats) {
+    saved_only_all_lanes(app, rows, LANES).await
+}
+
+pub(super) async fn saved_only_all_lanes(app: &crate::Shared, rows: Vec<Row>, lanes: usize) -> (HashMap<String, Option<bool>>, Stats) {
     let a = app.clone();
-    super::routes::off(move || rows.iter().map(|r| (r.path.clone(), saved_only(&a.store, r))).collect()).await.unwrap_or_default()
+    let got = super::routes::off(move || {
+        let (answers, stats) = all_in_lanes(&a.store, &rows, lanes)?;
+        Some((rows.into_iter().map(|r| r.path).zip(answers).collect::<HashMap<_, _>>(), stats))
+    })
+    .await
+    .flatten();
+    got.unwrap_or_default()
+}
+
+/// `saved_only_all_stats` without the cost.
+pub(super) async fn saved_only_all(app: &crate::Shared, rows: Vec<Row>) -> HashMap<String, Option<bool>> {
+    saved_only_all_stats(app, rows).await.0
 }
 
 /// The answer for `path` in `all` (`saved_only_all`): missing is not known.
 pub(super) fn of(all: &HashMap<String, Option<bool>>, path: &str) -> Option<bool> {
     all.get(path).copied().flatten()
+}
+
+/// Tests only: what the date reads of a library did at the same time, and a pause to give a path.
+#[cfg(test)]
+pub(super) mod hook {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// Per library: (reads in flight now, most at once, long reads in flight now, most at once).
+    static FLIGHT: Mutex<Vec<(PathBuf, [usize; 4])>> = Mutex::new(Vec::new());
+    /// Per library and path: milliseconds the read waits before it ends (to finish out of order).
+    static PAUSE: Mutex<Vec<(PathBuf, HashMap<String, u64>)>> = Mutex::new(Vec::new());
+
+    pub(super) struct Flight(PathBuf, usize);
+    impl Drop for Flight {
+        fn drop(&mut self) {
+            let mut f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(e) = f.iter_mut().find(|e| e.0 == self.0) {
+                e.1[self.1] -= 1;
+            }
+        }
+    }
+
+    /// A read (kind 0) or a long read (kind 2) begins; the guard ends it.
+    pub(super) fn begin(root: &Path, kind: usize) -> Flight {
+        let mut f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        let at = f.iter().position(|e| e.0 == root).unwrap_or_else(|| {
+            f.push((root.to_path_buf(), [0; 4]));
+            f.len() - 1
+        });
+        let e = &mut f[at].1;
+        e[kind] += 1;
+        e[kind + 1] = e[kind + 1].max(e[kind]);
+        Flight(root.to_path_buf(), kind)
+    }
+
+    /// The most reads (`long`: long reads) that were in flight at once in the library at `root`.
+    pub(crate) fn most_at_once(root: &Path, long: bool) -> usize {
+        let f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        f.iter().find(|e| e.0 == root).map_or(0, |e| e.1[if long { 3 } else { 1 }])
+    }
+
+    pub(crate) fn pause(root: &Path, path: &str, ms: u64) {
+        let mut p = PAUSE.lock().unwrap_or_else(|e| e.into_inner());
+        match p.iter_mut().find(|e| e.0 == root) {
+            Some(e) => drop(e.1.insert(path.to_string(), ms)),
+            None => p.push((root.to_path_buf(), HashMap::from([(path.to_string(), ms)]))),
+        }
+    }
+
+    pub(super) fn wait(root: &Path, path: &str) {
+        let ms = PAUSE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.0 == root).and_then(|e| e.1.get(path).copied());
+        if let Some(ms) = ms {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
 }
