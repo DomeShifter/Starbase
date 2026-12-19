@@ -3030,7 +3030,12 @@ impl FileMarks {
         f["role"] = json!(starbase_api::role_name(self.role));
         f["starred"] = json!(self.starred);
         f["shared"] = json!(self.shared);
-        let optional = [("sharing", self.sharing), ("changed_by", self.changed_by.map(Value::from)), ("opened", self.opened.map(Value::from)), ("mentioned_by", self.mentioned_by.map(Value::from))];
+        let optional = [
+            ("sharing", self.sharing),
+            ("changed_by", self.changed_by.map(Value::from)),
+            ("opened", self.opened.map(Value::from)),
+            ("mentioned_by", self.mentioned_by.map(Value::from)),
+        ];
         for (k, x) in optional {
             if let Some(x) = x {
                 f[k] = x;
