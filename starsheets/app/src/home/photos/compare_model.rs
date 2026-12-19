@@ -188,6 +188,9 @@ pub(in crate::home) enum Mark {
     /// The tick and "wins" (card 368 rule P8, [`wins`]): this copy wins the row inside its
     /// version. Never on equal values, a lone copy or a value that is not a real one.
     Best,
+    /// The quiet "same" (card 368 S12 A2, [`same_marks`]): this copy's version was compared on a
+    /// row where another version has a winner, and its counted copies are all equal.
+    Same,
     /// A Bin column lost at this check (outlined, "lost here").
     LostHere,
     /// "Not recorded in this file".
@@ -416,6 +419,31 @@ fn wins(check: u8, cells: &[&CellData], cols: &[Column]) -> Vec<bool> {
     out
 }
 
+/// Card 368 S12 A2: which columns get the quiet "same" on one row. Only on a row where some
+/// column won ([`wins`]); then every column of a version that has at least two counted copies
+/// (as in [`wins`]), all with a recorded value and all called Best or Same by the server (the
+/// same verdict [`wins`] uses: "same" covers a file size within 2%, a quality within 2, a folder
+/// of the same kind), never by comparing the shown values. A lone counted copy, an unread, not
+/// recorded or unknown cell, or a version holding any copy the server calls worse or lost gets
+/// nothing (fail closed).
+fn same_marks(cells: &[&CellData], cols: &[Column], won: &[bool]) -> Vec<bool> {
+    let mut out = vec![false; cells.len()];
+    if !won.iter().any(|&w| w) {
+        return out;
+    }
+    let counts = |i: usize| !cols[i].moment && !cols[i].reworked && !matches!(cells[i].out, Out::Na | Out::Unknown);
+    for v in cols.iter().map(|c| c.version).collect::<std::collections::BTreeSet<i64>>() {
+        let of: Vec<usize> = (0..cols.len()).filter(|&i| cols[i].version == v && counts(i)).collect();
+        let equal = of.len() >= 2 && of.iter().all(|&i| cells[i].rec == Rec::Recorded && matches!(cells[i].out, Out::Best | Out::Same));
+        if equal {
+            for &i in &of {
+                out[i] = true;
+            }
+        }
+    }
+    out
+}
+
 /// P8 "real value": what may win a row. Not being his, not a camera original, having no people
 /// tags, place or notes, or sitting in an unsorted folder is never a win.
 fn real(check: u8, c: &CellData) -> bool {
@@ -457,7 +485,7 @@ fn row_order(g: &LGroup) -> Vec<u8> {
     if first.len() == 10 && g.pics.iter().all(|p| of(p) == first) { first } else { (1..=10).collect() }
 }
 
-fn mark(c: &CellData, col: &Column, wins: bool) -> Mark {
+fn mark(c: &CellData, col: &Column, wins: bool, same: bool) -> Mark {
     // A deciding cell is outlined even when the file does not record the value ("Not recorded"
     // is then said inside it: `Cell::rec`); a word the app does not know says nothing.
     let out = if col.reworked { Out::Na } else { c.out };
@@ -467,6 +495,7 @@ fn mark(c: &CellData, col: &Column, wins: bool) -> Mark {
         (Rec::NotRecorded, _) => Mark::NotRecorded,
         (Rec::Reading, _) => Mark::Reading,
         _ if wins => Mark::Best,
+        _ if same => Mark::Same,
         _ => Mark::Plain,
     }
 }
@@ -524,6 +553,7 @@ impl Model {
             let differs = keys.iter().any(|k| *k != keys[0]) || keys.iter().any(|k| k.0 == Rec::Reading || k.0 == Rec::Unknown);
             let decides = columns.iter().any(|c| c.lost_at == Some(n));
             let won = wins(n, &cells_of, &columns);
+            let sames = same_marks(&cells_of, &columns, &won);
             let bytes = |i: usize| cells_of[i].value["bytes"].as_u64();
             let day = |i: usize| cells_of[i].value.as_str().and_then(|t| t.get(..10));
             let cells = cells_of
@@ -535,7 +565,7 @@ impl Model {
                     let bigger = best.and_then(|b| bytes(col.index).zip(bytes(b.index))).filter(|(a, b)| n == 9 && a != b).map(|(a, b)| a > b);
                     let time = n == 10 && day(col.index).is_some() && (0..columns.len()).any(|j| j != col.index && day(j) == day(col.index));
                     Cell {
-                        mark: mark(c, col, won[col.index]),
+                        mark: mark(c, col, won[col.index], sames[col.index]),
                         rec: c.rec,
                         value: c.value.clone(),
                         bigger,
