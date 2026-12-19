@@ -1,0 +1,2 @@
+### Changed
+- Sheets (card 328, step 2a): no visible change. Adds a measurement of where the time goes when a big sheet with many formatting-only cells opens, a meter of how much the cell store holds, and tests that lock today's behaviour (saving as a GridCraft JSON workbook, inserting and deleting cells across part of a row, typing and pasting into formatted empty cells) before step 2b changes how those cells are kept in memory.
