@@ -309,3 +309,40 @@ fn print_save_checksums() {
     let csv = gridcraft_engine::io::save_bytes(&made, "slow.csv").expect("saves as csv");
     println!("CHECKSUMS xlsx={:#x} csv={:#x}", fnv(&xlsx), fnv(&csv));
 }
+
+// ---- Card 328 slice 2b-3: the reader's short-cut for formatting-only cells ----
+
+/// Formatting-only cells (a style, no value) in one row, in a scrambled column order and with the
+/// same style twice: after save and reopen each keeps its own style at its own place. The saved
+/// sheet is checked to hold them as bare `<c r=".." s=".."/>` cells (positive control: these are
+/// the cells the reader's short-cut takes), and the count compared is asserted.
+#[test]
+fn formatting_only_cells_keep_their_style_through_save_and_reopen() {
+    let mut wb = shape(30, 5);
+    let (a, b, c) = (
+        wb.styles.derive(StyleId::default(), |s| s.font.italic = true),
+        wb.styles.derive(StyleId::default(), |s| s.font.bold = true),
+        wb.styles.derive(StyleId::default(), |s| s.font.size = 16.0),
+    );
+    let sh = Arc::make_mut(&mut wb.sheets[0]);
+    let at = [((12, 40), c), ((12, 38), a), ((12, 39), b), ((12, 41), a), ((12, 37), b)];
+    for ((r, col), st) in at {
+        sh.cells.set(CellRef::new(r, col), Cell { style: st, ..Cell::default() });
+    }
+    let before = see(&wb);
+    let bytes = gridcraft_engine::io::save_bytes(&wb, "bare.xlsx").expect("saves");
+    let sheet_xml = String::from_utf8(parts(&bytes).into_iter().find(|p| p.0 == "xl/worksheets/sheet1.xml").expect("a sheet part").1).expect("utf-8");
+    for col in ["AL", "AM", "AN", "AO", "AP"] {
+        assert!(sheet_xml.contains(&format!("<c r=\"{col}13\" s=\"")), "{col}13 is written as a formatting-only cell");
+    }
+    let back = see(&open("bare.xlsx", &bytes));
+    assert_eq!(count(&back), count(&before), "every cell kept");
+    assert!(count(&back) > 1_000, "compared {} cells", count(&back));
+    for ((r, col), _) in at {
+        let find = |s: &Seen| s.sheets[0].cells.iter().find(|(p, ..)| *p == (r, col)).map(|(_, v, st)| (v.clone(), st.clone()));
+        let (want, got) = (find(&before), find(&back));
+        assert!(want.is_some(), "({r},{col}) is in the made workbook");
+        assert_eq!(got, want, "({r},{col}) kept its style");
+    }
+    assert_eq!(back, before);
+}
