@@ -44,7 +44,8 @@ fn a_version_that_gets_the_other_versions_date_has_no_win_of_its_own() {
 fn nothing_is_promised_unless_the_plan_names_a_kept_copy_of_another_version() {
     for (name, plans) in [
         ("a copy that goes to the Bin is not a kept giver", vec![(2, plan("date", "B"))]),
-        ("the same version", vec![(2, plan("date", "D"))]),
+        ("the same version, a copy that goes", vec![(2, plan("date", "D"))]),
+        ("the same version, a kept copy", vec![(2, plan("date", "C"))]),
         ("a copy the group does not have", vec![(2, plan("date", "Z"))]),
         ("not a date", vec![(2, plan("place", "A"))]),
         ("a Bin column never gets a note", vec![(3, plan("date", "A"))]),
