@@ -227,7 +227,8 @@ fn a_reopened_workbook_saves_the_same_parts() {
     assert_eq!(names(&a), names(&b), "the same parts in the same order");
     let differ: Vec<&str> = a.iter().zip(&b).filter(|(x, y)| x.1 != y.1).map(|(x, _)| x.0.as_str()).collect();
     assert_eq!(differ, ["xl/worksheets/sheet1.xml"], "only the sheet part differs, as with the old store");
-    let (sa, sb) = (&a.iter().find(|p| p.0 == "xl/worksheets/sheet1.xml").unwrap().1, &b.iter().find(|p| p.0 == "xl/worksheets/sheet1.xml").unwrap().1);
+    let (sa, sb) =
+        (&a.iter().find(|p| p.0 == "xl/worksheets/sheet1.xml").unwrap().1, &b.iter().find(|p| p.0 == "xl/worksheets/sheet1.xml").unwrap().1);
     assert_ne!(sa, sb, "the row heights are what differs (if this fails the writer changed: re-read the doc above)");
     assert!(sb.len() > sa.len() && sb.len() - sa.len() == 4 * " ht=\"19.09\"".len(), "four rows gained a height");
     assert_eq!(without_row_heights(sa), without_row_heights(sb), "with row heights stripped the sheet part is equal");
