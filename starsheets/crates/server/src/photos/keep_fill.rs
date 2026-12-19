@@ -48,6 +48,9 @@ pub(super) struct Fill {
     /// Card 368 S8-2 (`"one": 1`): each identical file of a kept stack that goes, with its
     /// column. Empty without the flag.
     pub stack: Vec<(usize, String)>,
+    /// Card 368 S10: what goes to the Bin with the ticked copies and reaches no kept copy of
+    /// mine (`{"from": copy id, "field"}`), exactly the list the page warned of.
+    pub lost: Vec<Value>,
 }
 
 fn field_of(f: arrive::Field) -> Field {
@@ -72,14 +75,15 @@ fn as_shown(field: Field, page: &arrive::Vals, disk: &Details) -> bool {
 
 /// Reads the group from the disk and checks it against the page (see the module text). `going`
 /// = the files this Keep bins; `shown` = the request's list of the arrivals the app drew, and
-/// whether this Keep replaces later dates (`"fill": 3`, card 368 S9).
+/// whether this Keep replaces later dates (`"fill": 3`, card 368 S9), and `warned` = the
+/// request's list of what the page warned goes to the Bin with the ticked copies (card 368 S10).
 pub(super) fn live(
     a: &App,
     me: Option<&auth::User>,
     g: &GroupSnap,
     going: &HashSet<&str>,
     protect: &super::super::dups_keep::Protect,
-    (shown, replace): (&Value, bool),
+    (shown, replace, warned): (&Value, bool, &Value),
     one: Option<&Value>,
 ) -> Result<Fill, Response<Body>> {
     if g.fill.is_empty() || g.fill.len() != g.v3.len() {
@@ -142,7 +146,31 @@ pub(super) fn live(
     // The plan for THIS Keep's ticks, from the disk. Further down it must be exactly what the
     // app drew, or nothing is written.
     let bin: Vec<bool> = g.v3.iter().map(|c| c.files.iter().any(|f| going.contains(f.as_str()))).collect();
-    let plan = arrive::arriving_all(&cols, &bin, &super::super::lookalike_route::now_utc());
+    let now = super::super::lookalike_route::now_utc();
+    let plan = arrive::arriving_all(&cols, &bin, &now);
+    // Card 368 S10 (P12, E14, M13; James Q5 "Keep that copy"): what these ticks take to the Bin
+    // and no kept copy of mine has or receives (a date whose kept copy is read-only, too), by
+    // the page's own rule, from the disk. The page must have warned of exactly this (amber
+    // "Its date goes to the Bin too"), or nothing is written or binned: a detail never goes to
+    // the Bin unwarned. No list = the page warned of nothing.
+    let lost = lost_list(g, &super::super::lookalike_route::lost_for_ticks(&cols, &bin, &now));
+    let mut theirs_lost: Vec<(String, String)> = Vec::new();
+    for w in warned.as_array().map_or(&[][..], Vec::as_slice) {
+        let (Some(from), Some(field)) = (w["from"].as_str(), w["field"].as_str()) else {
+            return Err(changed("the list of what the page warned goes to the Bin"));
+        };
+        theirs_lost.push((from.to_string(), field.to_string()));
+    }
+    if !(warned.is_null() || warned.is_array()) {
+        return Err(changed("the list of what the page warned goes to the Bin"));
+    }
+    let mut mine_lost: Vec<(String, String)> =
+        lost.iter().map(|l| (l["from"].as_str().unwrap_or_default().to_string(), l["field"].as_str().unwrap_or_default().to_string())).collect();
+    mine_lost.sort();
+    theirs_lost.sort();
+    if mine_lost != theirs_lost {
+        return Err(changed(&format!("what goes to the Bin with the copies: {mine_lost:?} now, {theirs_lost:?} on the page")));
+    }
     // (receiver file, field, giver copy, a replace, the kept copy's date it replaces)
     let mut mine: Vec<(String, String, String, bool, Option<String>)> = Vec::new();
     let mut gives: Vec<Vec<Give>> = Vec::with_capacity(cols.len());
@@ -232,5 +260,19 @@ pub(super) fn live(
         }
         recv.push(k.and_then(|k| looks[k].take()));
     }
-    Ok(Fill { cols: cols.iter().map(arrive::ColAll::as_col).collect(), bin, recv, gives, stack })
+    Ok(Fill { cols: cols.iter().map(arrive::ColAll::as_col).collect(), bin, recv, gives, stack, lost })
+}
+
+/// Card 368 S10: the per-column details `lost` as the reply names them: each column's id and
+/// the field, in column then field order.
+fn lost_list(g: &GroupSnap, lost: &[starbase_design::lookalike_rule::Details]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (c, d) in g.v3.iter().zip(lost) {
+        for (on, field) in [(d.date, "date"), (d.place, "place"), (d.camera, "camera")] {
+            if on {
+                out.push(serde_json::json!({"from": c.id, "field": field}));
+            }
+        }
+    }
+    out
 }
