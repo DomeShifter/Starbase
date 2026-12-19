@@ -98,7 +98,13 @@ pub enum Reply {
     Json(Value, u16),
     /// The full file list as rows, written straight into the reply's bytes (card 364 slice 3).
     List(Box<FileList>, u16),
-    File { data: Vec<u8>, name: String, version: String, folder: String, modified: i64 },
+    File {
+        data: Vec<u8>,
+        name: String,
+        version: String,
+        folder: String,
+        modified: i64,
+    },
 }
 
 fn ok(v: Value) -> R<Reply> {

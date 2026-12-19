@@ -77,11 +77,7 @@ fn the_rows_give_the_same_bytes_as_the_old_value_per_file() {
         assert_eq!(book["notes"], json!(2), "the notebook's active-note count is in its row");
         assert!(files.iter().find(|f| f["name"] == "Broken.notes").unwrap().get("notes").is_none());
         assert_eq!(v.get("folder_ids").is_some(), spaces, "folder ids only with spaces: {v}");
-        assert_eq!(
-            String::from_utf8_lossy(&old),
-            String::from_utf8_lossy(&new),
-            "spaces {spaces}: the new rows must give the old bytes exactly"
-        );
+        assert_eq!(String::from_utf8_lossy(&old), String::from_utf8_lossy(&new), "spaces {spaces}: the new rows must give the old bytes exactly");
         fs::remove_dir_all(&s.root).ok();
     }
 }
