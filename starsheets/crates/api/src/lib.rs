@@ -11,14 +11,14 @@
 use std::collections::HashMap;
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 pub use starbase_design::Role;
 
 /// `GET api/files` (the whole list) and its lazy part (`?folder=`, a folder's files and folders).
 /// Only `files` and `folders` are required at the top: a lazy part has no `folder_info`, and the
 /// desktop's local store (no accounts) sends no `space`, `admin` or roles.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct FilesListing {
     pub files: Vec<FileRow>,
     pub folders: Vec<String>,
@@ -31,58 +31,77 @@ pub struct FilesListing {
     pub admin: Option<bool>,
 }
 
-/// One file of a listing.
-#[derive(Clone, Debug, Deserialize)]
+/// One file of a listing. Fields are declared in sorted key order: the server writes this type
+/// straight into the reply, and the bytes are the ones the old `json!` rows gave (sorted keys).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct FileRow {
-    pub id: String,
-    pub name: String,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub changed_by: Option<String>,
     pub folder: String,
+    pub id: String,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub mentioned_by: Option<String>,
     /// Seconds since 1970.
     pub modified: i64,
-    pub size: u64,
-    pub version: String,
-    #[serde(default, deserialize_with = "lenient")]
+    pub name: String,
+    /// How many card notes a notebook file holds.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub notes: Option<u64>,
+    /// When the caller last opened it (seconds).
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub opened: Option<i64>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     /// Missing = the caller's own item; a word this build does not know = viewer (`Role::from_you`).
-    #[serde(default, deserialize_with = "role_word")]
+    #[serde(default, deserialize_with = "role_word", serialize_with = "role_out", skip_serializing_if = "Option::is_none")]
     pub role: Option<Role>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub starred: Option<bool>,
-    #[serde(default, deserialize_with = "lenient")]
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub shared: Option<bool>,
     /// The caller's own sharing of it (people, link, public link); read by the app's sharing model.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharing: Option<Value>,
-    /// When the caller last opened it (seconds).
-    #[serde(default, deserialize_with = "lenient")]
-    pub opened: Option<i64>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub changed_by: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub mentioned_by: Option<String>,
-    /// How many card notes a notebook file holds.
-    #[serde(default, deserialize_with = "lenient")]
-    pub notes: Option<u64>,
+    pub size: u64,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub starred: Option<bool>,
+    pub version: String,
 }
 
-/// One folder's facts in `folder_info`.
-#[derive(Clone, Debug, Default, Deserialize)]
+/// One folder's facts in `folder_info` (keys in sorted order, all always written).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct FolderInfo {
+    #[serde(default, deserialize_with = "lenient")]
+    pub colour: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub id: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub owner: Option<String>,
     /// Missing = the caller's own folder; an unknown word = viewer.
-    #[serde(default, deserialize_with = "role_word")]
+    #[serde(default, deserialize_with = "role_word", serialize_with = "role_out")]
     pub role: Option<Role>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub starred: Option<bool>,
     #[serde(default, deserialize_with = "lenient")]
     pub shared: Option<bool>,
     #[serde(default)]
     pub sharing: Option<Value>,
     #[serde(default, deserialize_with = "lenient")]
-    pub colour: Option<String>,
+    pub starred: Option<bool>,
+}
+
+/// The word the server writes for a role (the files' spelling the app reads back with
+/// `Role::from_you`): owner, edit, comment, view.
+pub fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Owner => "owner",
+        Role::Editor => "edit",
+        Role::Commenter => "comment",
+        Role::Viewer => "view",
+    }
+}
+
+fn role_out<S: Serializer>(role: &Option<Role>, s: S) -> Result<S::Ok, S::Error> {
+    match role {
+        Some(r) => s.serialize_str(role_name(*r)),
+        None => s.serialize_none(),
+    }
 }
 
 /// A role word as `Role::from_you` reads it: no word (or null) = None (own item); any word, known
@@ -108,3 +127,6 @@ fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Optio
     }
     Ok(serde_json::from_value(v).map_err(|e| log::debug!("file list: an optional field dropped: {e}")).ok())
 }
+
+#[cfg(test)]
+mod wire_tests;
