@@ -247,13 +247,13 @@ fn progress_of(pid: u32) -> Option<(u64, u64)> {
 /// without progress (it nice-19, idle-I/O, so a busy build machine can starve it for a while), or
 /// after `limit` in all. Killed when late. Ok(success).
 pub(crate) fn wait_progress(child: &mut std::process::Child, stall: Duration, limit: Duration) -> Result<bool, String> {
+    #[cfg(not(test))]
     let (start, mut seen, mut last) = (Instant::now(), None, Instant::now());
     #[cfg(test)]
-    let start = script::now().unwrap_or(start);
-    #[cfg(test)]
-    {
-        last = start;
-    }
+    let (start, mut seen, mut last) = {
+        let n = script::now().unwrap_or_else(Instant::now);
+        (n, None, n)
+    };
     loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) => return Ok(status.success()),
