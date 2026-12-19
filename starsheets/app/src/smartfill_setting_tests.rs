@@ -41,7 +41,9 @@ fn harness(open: bool) -> egui_kittest::Harness<'static, State> {
         },
         state(),
     );
+    crate::fonts::install();
     h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+    crate::theme::install(&h.ctx);
     h
 }
 
