@@ -403,6 +403,14 @@ impl super::Photos {
         } else {
             0
         };
+        // Card 332 S7 (spec §6): one line per whole-file read (each start) counting the choices
+        // still waiting for their face, per model. A count that can't be read is only not logged.
+        if all && let Ok(by) = self.with_db(|ix| super::decisions_ix::waiting_by_model(ix.conn())) {
+            let say = super::decisions_ix::waiting_line(&by);
+            if !say.is_empty() {
+                eprintln!("Photos: {say}");
+            }
+        }
         let lines = match self.with_db(|ix| unsent(ix.conn(), all)) {
             Ok(l) => l,
             Err(e) => return Synced::Outage(format!("can't read the index's lines: {e}")),
