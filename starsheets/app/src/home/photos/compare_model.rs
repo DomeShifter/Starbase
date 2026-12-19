@@ -746,8 +746,8 @@ fn details(g: &LGroup, columns: &[Column]) -> Vec<DetailRow> {
 }
 
 #[cfg(test)]
-#[path = "compare_model_tests.rs"]
-pub(in crate::home) mod tests;
-#[cfg(test)]
 #[path = "compare_oldest_tests.rs"]
 mod oldest_tests;
+#[cfg(test)]
+#[path = "compare_model_tests.rs"]
+pub(in crate::home) mod tests;

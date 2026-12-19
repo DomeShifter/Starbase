@@ -3,8 +3,8 @@
 //! `arriving_all`, the function Keep runs) has no win of its own there and says so. The scene is
 //! James's 17 Dec group (`scene_s1_plans`): A, B version 1 (B goes to the Bin), C, D version 2
 //! (D goes to the Bin). Every plan below is shaped as `lookalike_route` writes it.
-use super::super::lookalikes::LGroup;
 use super::super::compare_ui::date_note;
+use super::super::lookalikes::LGroup;
 use super::tests::scene_s1_plans;
 use super::*;
 use serde_json::{Value as Json, json};
@@ -83,7 +83,10 @@ fn a_missing_plan_keeps_todays_marks() {
 /// both keep their win and nobody gets a note.
 #[test]
 fn equal_earliest_dates_are_a_tie_with_two_wins_and_no_note() {
-    let r = row10(&scene_s1_plans(&[(0, json!({"keeper": "A-0-0", "goes": [], "added": [], "replaced": null, "typed": false})), (2, json!({"keeper": "C-0-0", "goes": [], "added": [], "replaced": null, "typed": false}))]));
+    let r = row10(&scene_s1_plans(&[
+        (0, json!({"keeper": "A-0-0", "goes": [], "added": [], "replaced": null, "typed": false})),
+        (2, json!({"keeper": "C-0-0", "goes": [], "added": [], "replaced": null, "typed": false})),
+    ]));
     assert_eq!(wins(&r), 2);
     assert!(r.iter().all(|c| c.1.is_none()));
 }
