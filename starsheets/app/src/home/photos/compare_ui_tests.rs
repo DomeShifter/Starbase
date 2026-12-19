@@ -899,6 +899,8 @@ fn kittest_s12_more_at_scroll_offset_zero_lands_on_a_column_edge() {
             }
         }
     }
+}
+
 /// Card 368 S12 A2: "same" is drawn dim where "wins" would be, on the same baseline, 8 px from
 /// the column's right edge, with no tick; James's group (scene) has two of them on picture size.
 #[test]
