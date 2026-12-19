@@ -4473,7 +4473,14 @@ impl Store {
     /// few minutes (only while its bin is there: an unmounted share keeps its records), and
     /// deletions a restart cut off are finished. Returns each item's bin, and whether `bins` changed.
     /// `sweep`: finish journalled forgets (the hourly job only, without the store lock).
-    fn bin_tidy(&self, space: &str, bins: &mut Map<String, Value>, now_s: i64, listing: &BinListing, sweep: bool) -> (BTreeMap<String, PathBuf>, bool) {
+    fn bin_tidy(
+        &self,
+        space: &str,
+        bins: &mut Map<String, Value>,
+        now_s: i64,
+        listing: &BinListing,
+        sweep: bool,
+    ) -> (BTreeMap<String, PathBuf>, bool) {
         let prefix = format!("{space}/");
         let mine = |k: &str| -> bool { if self.spaces { k.strip_prefix(&prefix).is_some_and(|r| !r.contains('/')) } else { !k.contains('/') } };
         let mut changed = false;
