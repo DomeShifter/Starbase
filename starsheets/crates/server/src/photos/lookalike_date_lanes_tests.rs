@@ -64,7 +64,8 @@ async fn parallel_date_reads_give_the_same_answers_as_one_by_one() {
     let (b, sb) = saved_only_all_lanes(&app, many.clone(), 8).await;
     let (a, b) = (answers(&a, &one), answers(&b, &many));
     assert_eq!(a, b, "8 lanes gave other answers than 1");
-    let want: Vec<Option<bool>> = (0..24).map(|i| [Some(false), Some(true), Some(false), Some(false), Some(true), None, Some(false), Some(true)][i % 8]).collect();
+    let want: Vec<Option<bool>> =
+        (0..24).map(|i| [Some(false), Some(true), Some(false), Some(false), Some(true), None, Some(false), Some(true)][i % 8]).collect();
     assert_eq!(a, want, "setup: the answers the files give");
     assert_eq!((sa.line().contains("E_lanes=1"), sb.line().contains("E_lanes=8")), (true, true), "{} / {}", sa.line(), sb.line());
 }

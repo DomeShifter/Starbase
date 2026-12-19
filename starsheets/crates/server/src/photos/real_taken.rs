@@ -196,63 +196,6 @@ fn stat(f: &std::fs::File) -> Option<Stat> {
     Some((m.len(), super::mtime_ns(&m)))
 }
 
-/// Tests only: what the date reads of a library did at the same time, and a pause to give a path.
-#[cfg(test)]
-pub(super) mod hook {
-    use std::collections::HashMap;
-    use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
-
-    /// Per library: (reads in flight now, most at once, long reads in flight now, most at once).
-    static FLIGHT: Mutex<Vec<(PathBuf, [usize; 4])>> = Mutex::new(Vec::new());
-    /// Per library and path: milliseconds the read waits before it ends (to finish out of order).
-    static PAUSE: Mutex<Vec<(PathBuf, HashMap<String, u64>)>> = Mutex::new(Vec::new());
-
-    pub(super) struct Flight(PathBuf, usize);
-    impl Drop for Flight {
-        fn drop(&mut self) {
-            let mut f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(e) = f.iter_mut().find(|e| e.0 == self.0) {
-                e.1[self.1] -= 1;
-            }
-        }
-    }
-
-    /// A read (kind 0) or a long read (kind 2) begins; the guard ends it.
-    pub(super) fn begin(root: &Path, kind: usize) -> Flight {
-        let mut f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        let at = f.iter().position(|e| e.0 == root).unwrap_or_else(|| {
-            f.push((root.to_path_buf(), [0; 4]));
-            f.len() - 1
-        });
-        let e = &mut f[at].1;
-        e[kind] += 1;
-        e[kind + 1] = e[kind + 1].max(e[kind]);
-        Flight(root.to_path_buf(), kind)
-    }
-
-    /// The most reads (`long`: long reads) that were in flight at once in the library at `root`.
-    pub(crate) fn most_at_once(root: &Path, long: bool) -> usize {
-        let f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        f.iter().find(|e| e.0 == root).map_or(0, |e| e.1[if long { 3 } else { 1 }])
-    }
-
-    pub(crate) fn pause(root: &Path, path: &str, ms: u64) {
-        let mut p = PAUSE.lock().unwrap_or_else(|e| e.into_inner());
-        match p.iter_mut().find(|e| e.0 == root) {
-            Some(e) => drop(e.1.insert(path.to_string(), ms)),
-            None => p.push((root.to_path_buf(), HashMap::from([(path.to_string(), ms)]))),
-        }
-    }
-
-    pub(super) fn wait(root: &Path, path: &str) {
-        let ms = PAUSE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.0 == root).and_then(|e| e.1.get(path).copied());
-        if let Some(ms) = ms {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
-        }
-    }
-}
-
 /// Reads the file: what it records, and its size and time before and after the read (both
 /// must be the row's for the answer to be kept). None: it could not be opened or read (not
 /// known, never "no date"). `rd` takes what the read cost.
@@ -326,6 +269,7 @@ fn own(st: &Store, r: &Row, rd: &mut Rd) -> Option<Own> {
 /// and is the copy's date whatever its value, also the same as the saved date (card 368
 /// S4a-5). A row without a date is not read. None: the file or its details file can't be read,
 /// so it is not known.
+#[cfg(test)]
 pub(super) fn saved_only(st: &Store, r: &Row) -> Option<bool> {
     saved_only_rd(st, r, &mut Rd::default())
 }
@@ -407,4 +351,61 @@ pub(super) async fn saved_only_all(app: &crate::Shared, rows: Vec<Row>) -> HashM
 /// The answer for `path` in `all` (`saved_only_all`): missing is not known.
 pub(super) fn of(all: &HashMap<String, Option<bool>>, path: &str) -> Option<bool> {
     all.get(path).copied().flatten()
+}
+
+/// Tests only: what the date reads of a library did at the same time, and a pause to give a path.
+#[cfg(test)]
+pub(super) mod hook {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// Per library: (reads in flight now, most at once, long reads in flight now, most at once).
+    static FLIGHT: Mutex<Vec<(PathBuf, [usize; 4])>> = Mutex::new(Vec::new());
+    /// Per library and path: milliseconds the read waits before it ends (to finish out of order).
+    static PAUSE: Mutex<Vec<(PathBuf, HashMap<String, u64>)>> = Mutex::new(Vec::new());
+
+    pub(super) struct Flight(PathBuf, usize);
+    impl Drop for Flight {
+        fn drop(&mut self) {
+            let mut f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(e) = f.iter_mut().find(|e| e.0 == self.0) {
+                e.1[self.1] -= 1;
+            }
+        }
+    }
+
+    /// A read (kind 0) or a long read (kind 2) begins; the guard ends it.
+    pub(super) fn begin(root: &Path, kind: usize) -> Flight {
+        let mut f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        let at = f.iter().position(|e| e.0 == root).unwrap_or_else(|| {
+            f.push((root.to_path_buf(), [0; 4]));
+            f.len() - 1
+        });
+        let e = &mut f[at].1;
+        e[kind] += 1;
+        e[kind + 1] = e[kind + 1].max(e[kind]);
+        Flight(root.to_path_buf(), kind)
+    }
+
+    /// The most reads (`long`: long reads) that were in flight at once in the library at `root`.
+    pub(crate) fn most_at_once(root: &Path, long: bool) -> usize {
+        let f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        f.iter().find(|e| e.0 == root).map_or(0, |e| e.1[if long { 3 } else { 1 }])
+    }
+
+    pub(crate) fn pause(root: &Path, path: &str, ms: u64) {
+        let mut p = PAUSE.lock().unwrap_or_else(|e| e.into_inner());
+        match p.iter_mut().find(|e| e.0 == root) {
+            Some(e) => drop(e.1.insert(path.to_string(), ms)),
+            None => p.push((root.to_path_buf(), HashMap::from([(path.to_string(), ms)]))),
+        }
+    }
+
+    pub(super) fn wait(root: &Path, path: &str) {
+        let ms = PAUSE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.0 == root).and_then(|e| e.1.get(path).copied());
+        if let Some(ms) = ms {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
 }
