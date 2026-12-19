@@ -96,6 +96,8 @@ fn qs<'a>(q: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
 /// What a request answers with.
 pub enum Reply {
     Json(Value, u16),
+    /// The full file list as rows, written straight into the reply's bytes (card 364 slice 3).
+    List(Box<FileList>, u16),
     File { data: Vec<u8>, name: String, version: String, folder: String, modified: i64 },
 }
 
@@ -716,6 +718,10 @@ mod binroles;
 pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
+mod file_list;
+#[cfg(test)]
+mod file_list_tests;
+pub use file_list::{FileList, FileRow};
 #[cfg(test)]
 mod fold_unlocked_tests;
 #[cfg(test)]
@@ -764,6 +770,32 @@ fn is_notebook(path: &str) -> bool {
 
 /// The biggest notebook the Notes app opens (25 MB); bigger files get no count.
 const NOTEBOOK_MAX: u64 = 25 * 1024 * 1024;
+
+/// One row of the full file list (card 364 slice 3: a struct, not a `Value` map per file); a
+/// notebook row gets "notes", its active-note count (card 125, Notes side menu).
+fn row_of(id: &str, path: &str, full: &Path, m: &fs::Metadata) -> FileRow {
+    let (modified, ns) = mtime(m);
+    let size = m.len();
+    let version = format!("{ns:x}-{size:x}");
+    let notes = if is_notebook(path) { notebook_count(full, &version, size) } else { None };
+    FileRow {
+        id: id.to_string(),
+        name: base_of(path),
+        folder: parent_of(path),
+        modified,
+        size,
+        version,
+        notes,
+        changed_by: None,
+        mentioned_by: None,
+        opened: None,
+        owner: None,
+        role: None,
+        shared: None,
+        sharing: None,
+        starred: None,
+    }
+}
 
 /// A notebook row gets "notes": its active-note count (Notes side menu).
 fn add_notebook_count(row: &mut Value, path: &str, full: &Path, version: &str, len: u64) {
@@ -2709,17 +2741,10 @@ impl Store {
 
     /// One file's row as the full list gives it (card 246: a file shared from someone's linked
     /// folder, which the walk never reaches, still shows in "Shared with me").
-    pub fn file_row(&self, id: &str, path: &str) -> Option<Value> {
+    pub fn file_row(&self, id: &str, path: &str) -> Option<FileRow> {
         let full = self.safe_file(path)?;
         let m = fs::metadata(&full).ok().filter(fs::Metadata::is_file)?;
-        let (secs, ns) = mtime(&m);
-        let version = format!("{ns:x}-{:x}", m.len());
-        let mut row = json!({
-            "id": id, "name": base_of(path), "folder": parent_of(path), "modified": secs,
-            "size": m.len(), "version": version,
-        });
-        add_notebook_count(&mut row, path, &full, &version, m.len());
-        Some(row)
+        Some(row_of(id, path, &full, &m))
     }
 
     /// Spreadsheet files and folders as paths relative to the store, skipping hidden ones.
@@ -4024,22 +4049,15 @@ impl Store {
 
     /// The full file list, step 2 (no lock needed): one row per file. A file removed since the
     /// walk is left out (the next list, after that change, is worked out again).
-    pub fn list_rows(&self, snap: ListSnap) -> Value {
+    pub fn list_rows(&self, snap: ListSnap) -> FileList {
         let ListSnap { files, folders, ids, folder_ids } = snap;
         let mut out = Vec::with_capacity(files.len());
         let mut kept_paths = Vec::with_capacity(files.len());
         for path in &files {
-            let Ok(m) = fs::metadata(self.full(path)) else { continue };
-            let (secs, ns) = mtime(&m);
-            let version = format!("{ns:x}-{:x}", m.len());
-            let mut row = json!({
-                "id": ids.get(path).map(|s| s.as_str()).unwrap_or(""),
-                "name": base_of(path), "folder": parent_of(path), "modified": secs,
-                "size": m.len(), "version": version,
-            });
+            let full = self.full(path);
+            let Ok(m) = fs::metadata(&full) else { continue };
             // card 125: the full list (Drive, Notes side menu) carries the count too, not only the lazy one
-            add_notebook_count(&mut row, path, &self.full(path), &version, m.len());
-            out.push(row);
+            out.push(row_of(ids.get(path).map(String::as_str).unwrap_or(""), path, &full, &m));
             kept_paths.push(path);
         }
         // Size and date were read after the lock was let go: a file renamed and another uploaded
@@ -4051,14 +4069,16 @@ impl Store {
         out.retain(|row| {
             let path = kept_paths[at];
             at += 1;
-            let id = row["id"].as_str().unwrap_or("");
-            id.is_empty() || now.get(id).is_some_and(|p| p == path)
+            row.id.is_empty() || now.get(&row.id).is_some_and(|p| p == path)
         });
+        drop(kept_paths);
+        let mut rest = Map::new();
+        rest.insert("folders".into(), json!(folders));
         if let Some(ids) = folder_ids {
             let by_path: HashMap<String, String> = ids.into_iter().map(|(id, path)| (path, id)).collect();
-            return json!({"files": out, "folders": folders, "folder_ids": by_path});
+            rest.insert("folder_ids".into(), json!(by_path));
         }
-        json!({"files": out, "folders": folders})
+        FileList { files: out, rest }
     }
 
     fn route_files(
@@ -4082,7 +4102,8 @@ impl Store {
         }
         if p.len() == 1 && method == "GET" {
             let snap = self.list_snapshot(index)?;
-            return ok(self.list_rows(snap));
+            // Not the server's route (main.rs answers /api/files with the rows' bytes): a value here.
+            return ok(self.list_rows(snap).to_value());
         }
         if p.len() == 1 && method == "POST" {
             let folder = rel(qs(q, "folder"))?;
@@ -5306,7 +5327,7 @@ pub(crate) mod tests {
         idx.insert(old_id.clone(), "ann/b.txt".into());
         idx.insert("newid".into(), "ann/a.txt".into());
         s.save_index(&idx).unwrap();
-        let rows = s.list_rows(snap);
+        let rows = s.list_rows(snap).to_value();
         let files = rows["files"].as_array().unwrap();
         assert!(
             !files.iter().any(|f| f["id"] == old_id.as_str() && f["name"] == "a.txt"),

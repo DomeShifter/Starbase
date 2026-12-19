@@ -21,7 +21,7 @@ fn tree(tag: &str, spaces: bool) -> Store {
 }
 
 fn names(store: &Store, s: ListSnap) -> Vec<(String, String)> {
-    let v = store.list_rows(s);
+    let v = store.list_rows(s).to_value();
     let mut out: Vec<(String, String)> = v["files"]
         .as_array()
         .unwrap()
