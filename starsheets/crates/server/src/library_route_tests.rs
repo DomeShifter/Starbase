@@ -70,7 +70,8 @@ async fn avatar_and_words_answer_every_method_themselves() {
 #[tokio::test]
 async fn link_preview_settings_and_bin_purge_are_for_the_owner() {
     let (app, ip, boss) = owned().await;
-    let made = send(&app, &ip, "POST", "/api/users", &boss, &[], br#"{"username":"s336sam","name":"Sam","password":"s336sampassword"}"#.to_vec()).await;
+    let made =
+        send(&app, &ip, "POST", "/api/users", &boss, &[], br#"{"username":"s336sam","name":"Sam","password":"s336sampassword"}"#.to_vec()).await;
     assert_eq!(made.status, 200, "{:?}", made.json);
     let login = send(&app, &ip, "POST", "/api/login", "", &[], br#"{"username":"s336sam","password":"s336sampassword"}"#.to_vec()).await;
     let sam = super::tests::cookie_of(&login);
