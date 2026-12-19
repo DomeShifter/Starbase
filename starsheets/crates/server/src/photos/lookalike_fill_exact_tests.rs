@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 const DIRS: [&str; 3] = ["A", "B", "C"];
 
 /// The Exact copies group holding file `id`, as ada sees it now (None: no such group).
-async fn exact_of(app: &Shared, id: &str) -> Option<Value> {
+pub(super) async fn exact_of(app: &Shared, id: &str) -> Option<Value> {
     super::lookalike_cache::changed(&app.store.root);
     let g = get(app, "/api/photos/duplicates", Some("ada"), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);

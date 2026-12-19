@@ -53,8 +53,9 @@ pub struct ColSnap {
     pub has: starbase_design::lookalike_rule::Details,
     /// Review r906: what any of its files has recorded (what it gives when binned).
     pub gives: starbase_design::lookalike_rule::Details,
-    /// Review r906 L1/L3: its receiver, the first file that is mine AND I may edit (None: not
-    /// mine). Keep works it out again and refuses (409) when it differs.
+    /// Review r906 L1/L3: its receiver (card 368 S8-2, D5: the stack's one file, `stack_keeper`,
+    /// when it can take details; None: none can). Keep works it out again and refuses (409) when
+    /// it differs.
     pub receiver: Option<String>,
     /// Review r906 M2: a moment photo (moves nothing, receives nothing).
     pub moment: bool,
@@ -117,7 +118,9 @@ pub fn stamp(user: &str, g: &GroupSnap) -> String {
     let mut h = Sha256::new();
     // Card 368 S8-1: "v3d" (was "v3c"): the one file of each stack and its files that go are
     // part of what the page showed, so a page made before they were is never taken for this one.
-    h.update(b"v3d\0");
+    // Card 368 S8-2 (D5): "v3e": the receiver is now the stack's one file, so a page whose
+    // receiver was the first editable file is never taken for this one.
+    h.update(b"v3e\0");
     h.update(user.as_bytes());
     h.update([0]);
     h.update(g.best.as_bytes());
