@@ -33,6 +33,8 @@ fn harness(open: bool) -> egui_kittest::Harness<'static, State> {
         move |ui, s: &mut State| {
             let ctx = ui.ctx().clone();
             let ctx = &ctx;
+            // The test fonts lack a few of the app's arrows: draw them as boxes.
+            ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
             if std::mem::take(&mut first) {
                 ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::settings::REQUEST), true));
             }
@@ -41,9 +43,6 @@ fn harness(open: bool) -> egui_kittest::Harness<'static, State> {
         },
         state(),
     );
-    crate::fonts::install();
-    h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
-    crate::theme::install(&h.ctx);
     h
 }
 
