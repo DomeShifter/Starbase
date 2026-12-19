@@ -1120,12 +1120,13 @@ pub(super) fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Val
     // from the plan the page showed (`keep_fill.rs`); `shown` is the app's list of what it
     // drew. Card 368 S9: `"fill": 3` = the same, and an earlier date on a copy this Keep bins
     // replaces a kept copy's later one (James Q4; the bool). No flag, 1 or true = today's Keep.
-    // Anything else is refused whole: a page must never get less than it showed.
+    // Anything else is refused whole: a page must never get less than it showed. Card 368 S10:
+    // `lost` = what the page warned goes to the Bin with the ticked copies (`keep_fill.rs`).
     let fill = match &v["fill"] {
         Value::Null | Value::Bool(true) => None,
         Value::Number(n) if n.as_u64() == Some(1) => None,
-        Value::Number(n) if n.as_u64() == Some(2) => Some((&v["shown"], false)),
-        Value::Number(n) if n.as_u64() == Some(3) => Some((&v["shown"], true)),
+        Value::Number(n) if n.as_u64() == Some(2) => Some((&v["shown"], false, &v["lost"])),
+        Value::Number(n) if n.as_u64() == Some(3) => Some((&v["shown"], true, &v["lost"])),
         _ => return Err(super::lookalike_keep::changed()),
     };
     // Card 368 S8-2 (D5): `"one": 1` = each kept stack keeps its one file and its identical files
@@ -1287,7 +1288,7 @@ fn keep_checked(
     ok: super::lookalike_keep::V3Ok,
     protect: &super::dups_keep::Protect,
     exact: bool,
-    fill: Option<(&Value, bool)>,
+    fill: Option<(&Value, bool, &Value)>,
     one: Option<&Value>,
 ) -> Result<Value, Response<Body>> {
     let super::lookalike_keep::V3Ok { group: g, mut bin, mut skipped } = ok;
@@ -1346,7 +1347,14 @@ fn keep_checked(
             Err(why) => not_binned.push(json!({"id": id, "error": why})),
         }
     }
-    Ok(json!({"binned": binned, "not_binned": not_binned, "skipped": skipped, "left_say": left, "keep_id": moved.keep_id, "say": moved.say}))
+    let mut reply =
+        json!({"binned": binned, "not_binned": not_binned, "skipped": skipped, "left_say": left, "keep_id": moved.keep_id, "say": moved.say});
+    // Card 368 S10: a filling Keep names what went to the Bin with the copies (the list the
+    // page warned of, checked against the disk).
+    if fill.is_some() {
+        reply["lost"] = json!(moved.lost);
+    }
+    Ok(reply)
 }
 
 /// Card 319 S9: Undo of one v3 Keep by its `keep_id` (Keep many's Undo, per group).
