@@ -646,10 +646,13 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     // The whole library (card 218): the open folder no longer limits it.
     let (lib, albums) = blocking(app, move |a| {
         super::give_mount_ids(&a.store);
+        let counts = super::visible::Visible::counts(a);
         let acc = sharing::Access::new(&a.store, a.auth, me2.as_ref());
         let who = me2.as_ref().map(|u| u.username.clone()).unwrap_or_default();
         let albums: HashSet<String> = super::albums::load_for(a, &who).iter().flat_map(super::albums::files_of).collect();
-        (super::routes::library(a, &acc), albums)
+        // Card 345 S4: only the pictures All photos counts (visible.rs): never proposed as "goes",
+        // never counted in a stack.
+        (super::visible::Visible::library_listing(a, &acc, &me2, counts), albums)
     })
     .await
     .ok_or(500u16)?;
