@@ -301,3 +301,12 @@ mod tests;
 #[cfg(test)]
 #[path = "listcache_scope_tests.rs"]
 mod scope_tests;
+
+/// Tests only (card 364 slice 3, tests first): per store root, (builds running now, most at
+/// once, pause per build in ms). Nothing counts builds yet.
+#[cfg(test)]
+pub static TEST_BUILDS: LazyLock<Mutex<HashMap<std::path::PathBuf, (i64, i64, u64)>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+#[path = "listcache_rows_tests.rs"]
+mod rows_tests;
