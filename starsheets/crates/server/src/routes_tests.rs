@@ -331,6 +331,10 @@ fn answered_words() -> Vec<(String, &'static str)> {
     for w in after(item(main, "async fn accounts(", "\n}\n"), "\n        ([\"") {
         out.push((w, "accounts"));
     }
+    // Card 336 S4a: the session arms (login, signup, ...) moved to accounts/session.rs.
+    for w in after(item(include_str!("accounts/session.rs"), "pub(crate) async fn route(", "\n}\n"), "\n        ([\"") {
+        out.push((w, "accounts/session.rs"));
+    }
     let route = item(store, "    pub fn route(&self, method", "\n    }\n");
     for w in after(route, "Some(\"").into_iter().chain(after(route, "p[0] == \"")) {
         out.push((w, "Store::route"));
@@ -361,7 +365,7 @@ fn every_answered_word_has_a_row() {
         ("connect", "handle_inner"),
         ("new", "handle_paths"),
         ("templates", "template_upload"),
-        ("login", "accounts"),
+        ("login", "accounts/session.rs"),
         ("avatar", "accounts"),
         ("folders", "Store::route"),
         ("transfers", "Store::route"),
@@ -394,4 +398,37 @@ fn store_rows_name_their_gate() {
         let has = ROUTES.iter().any(|r| r.owner == Owner::Store && r.gate.is_some() && starts_with(r, w));
         assert!(has, "/api/{w} reaches Store::route: it needs a store row with its gate");
     }
+}
+
+/// Card 336 S4a: each session arm has its own narrow row (owner Session, read before sign-in, small
+/// body); any other method or longer path stays with the accounts family row.
+#[test]
+fn session_rows() {
+    let owner = |m: &str, p: &[&str]| routes::lookup(m, &words(p)).map(|r| format!("{:?}", r.owner));
+    let session = Some("Session".to_string());
+    let family = Some("Accounts".to_string());
+    for (m, p) in [("GET", "info"), ("POST", "setup"), ("POST", "signup"), ("POST", "login"), ("POST", "logout"), ("POST", "me")] {
+        assert_eq!(owner(m, &[p]), session, "{m} /api/{p}: its own row");
+        let r = routes::lookup(m, &words(&[p])).unwrap();
+        assert_eq!((r.sign_in, r.body), (SignIn::Before, Kind::Small), "{m} /api/{p}");
+        // Not the same request: another method, or more words, is still the family's.
+        let other = if m == "GET" { "POST" } else { "GET" };
+        assert_eq!(owner(other, &[p]), family, "{other} /api/{p}: the family row");
+        assert_eq!(owner(m, &[p, "x"]), family, "{m} /api/{p}/x: the family row");
+    }
+    // Their neighbours are not taken: settings stay with accounts().
+    assert_eq!(owner("GET", &["me", "settings"]), family);
+    assert_eq!(owner("GET", &["signup", "settings"]), family);
+    assert_eq!(owner("POST", &["me", "2fa", "start"]), family);
+}
+
+/// Card 336 S2 review: a thumbnail put on `files/uploads/thumb` is the per-file media route (the
+/// word `uploads` is an id there), so it gets the small body limit, not the upload's file limit.
+#[test]
+fn a_put_on_uploads_thumb_gets_the_small_body_limit() {
+    let p = words(&["files", "uploads", "thumb"]);
+    assert_eq!(stage_body("PUT", &p), Kind::Small);
+    assert_eq!(routes::lookup("PUT", &p).map(|r| r.owner), Some(Owner::Media));
+    // Positive control: a real upload under the same first words does take a file.
+    assert_eq!(stage_body("PUT", &words(&["files", "uploads", "x"])), Kind::File);
 }

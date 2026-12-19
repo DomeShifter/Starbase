@@ -1,0 +1,288 @@
+//! Card 336 S4a: sign-in, sign-up, sign-out, who-am-I, server info and first-owner setup.
+//!
+//! These arms used to sit in `accounts()` (main.rs). They moved here unchanged; each has its own
+//! row in the route table (routes.rs, owner `Session`), and `accounts()` hands those rows here.
+//! A request that matches none of these arms gets `None`, exactly as it did from `accounts()`.
+
+use axum::body::Body;
+use axum::http::{HeaderMap, Response, header};
+use serde_json::{Value, json};
+
+use crate::guard::{self, LIMITS, ip_key};
+use crate::{
+    Ask, LINK_FRESH_SECS, Shared, auth, blocking, cookie_reply, cookie_token, error, field, opt_field, please_sign_in, same, send_json,
+    session_reply, slow, spaces, store, too_many, twostep, wrong,
+};
+
+/// `info`, `setup`, `signup`, `login`, `logout` and `me` (POST). `me` is the request's person.
+#[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
+pub(crate) async fn route(
+    app: &Shared,
+    me: Option<auth::User>,
+    m: &str,
+    p: &[String],
+    headers: &HeaderMap,
+    json: Value,
+    ask: Ask,
+) -> Option<Response<Body>> {
+    let path: Vec<&str> = p.iter().map(String::as_str).collect();
+    let on = app.auth;
+    let secure = ask.secure;
+    Some(match (path.as_slice(), m) {
+        (["info"], "GET") => {
+            let setup = on && !auth::any_users(&app.store);
+            let s = auth::signup(&app.store);
+            let sso = app.oidc.as_ref().filter(|_| on).map(|o| {
+                let linked = me.as_ref().is_some_and(|u| auth::is_linked(&app.store, &u.username));
+                let password = me.as_ref().is_some_and(|u| auth::has_password(&app.store, &u.username));
+                // A session made through single sign-on that has ended: the app renews it at the
+                // provider without asking.
+                let renew = me.is_none() && cookie_token(headers).is_some_and(|t| auth::session_renewable(&app.store, &t));
+                // Signed in through single sign-on just now, with the provider asking who it was
+                // (an account with no password may then link another sign-in).
+                let fresh = cookie_token(headers)
+                    .and_then(|t| auth::fresh_sso_session_made(&app.store, &t))
+                    .is_some_and(|made| store::now() - made < LINK_FRESH_SECS);
+                // Seconds until this session (made through single sign-on) ends: the app renews it
+                // at the provider shortly before, at a quiet moment, so nothing is interrupted.
+                let expires_in = cookie_token(headers).and_then(|t| auth::sso_session_expires(&app.store, &t)).map(|e| (e - store::now()).max(0.0).floor());
+                json!({ "label": o.cfg.label, "only": o.cfg.only, "owner_group": o.cfg.owner_group.is_some(), "linked": linked, "password": password, "renew": renew, "fresh": fresh, "expires_in": expires_in })
+            });
+            let only = app.oidc.as_ref().is_some_and(|o| o.cfg.only);
+            let signup = on && !setup && s.on && !only;
+            send_json(
+                &json!({ "location": app.location, "auth": on, "signed_in": !on || me.is_some(), "setup": setup, "signup": signup, "signup_code": signup && !s.code.is_empty(), "user": me.as_ref().map(|u| u.json()), "two_step": me.as_ref().is_some_and(|u| twostep::is_on(&app.store, &u.username)), "appearance": me.as_ref().and_then(|u| spaces::appearance(&app.store, u)), "settings": me.as_ref().and_then(|u| spaces::settings(&app.store, u).ok()), "sso": sso }),
+                200,
+            )
+        }
+        (["setup"], "POST") => {
+            if !on {
+                return Some(error(400, "Sign-in is off on this server."));
+            }
+            if !LIMITS.take(&ip_key("setup", ask.ip), guard::SETUP_IP) {
+                return Some(too_many());
+            }
+            let (username, name, password, code) = (field(&json, "username"), field(&json, "name"), field(&json, "password"), field(&json, "code"));
+            let (u2, n2) = (username.clone(), name.clone());
+            let r = blocking(app, move |app| {
+                if auth::any_users(&app.store) {
+                    return Err((400, "This server already has an owner. Sign in instead.".to_string()));
+                }
+                if !same(code.trim().as_bytes(), auth::setup_code(&app.store).as_bytes()) {
+                    return Err((401, "That setup code isn't right.".to_string()));
+                }
+                auth::check_new(&app.store, &u2, &n2).map_err(|e| (400, e))
+            })
+            .await;
+            match r {
+                Some(Ok(())) => {}
+                Some(Err((401, why))) => return Some(wrong(401, &why).await),
+                Some(Err((code, why))) => return Some(error(code, &why)),
+                None => return Some(error(500, "server error")),
+            }
+            let hash = match slow(move || auth::hash_new(&password)).await {
+                Some(Ok(h)) => h,
+                Some(Err(why)) => return Some(error(400, &why)),
+                None => return Some(error(500, "server error")),
+            };
+            let r = blocking(app, move |app| {
+                if auth::any_users(&app.store) {
+                    return Err((400, "This server already has an owner. Sign in instead.".to_string()));
+                }
+                let user = auth::add_hashed(&app.store, &username, &name, hash).map_err(|e| (400, e))?;
+                let _ = std::fs::remove_file(app.store.meta().join("setup-code"));
+                // Files already in the folder become the new owner's.
+                spaces::migrate(&app.store).map_err(|e| (500, e.to_string()))?;
+                Ok(session_reply(app, &user, secure))
+            })
+            .await;
+            match r {
+                Some(Ok(resp)) => resp,
+                Some(Err((code, why))) => error(code, &why),
+                None => error(500, "server error"),
+            }
+        }
+        (["signup"], "POST") => {
+            if !on {
+                return Some(error(400, "Sign-in is off on this server."));
+            }
+            if app.oidc.as_ref().is_some_and(|o| o.cfg.only) {
+                return Some(error(403, "This server signs people in through single sign-on only."));
+            }
+            if !LIMITS.take(&ip_key("signup", ask.ip), guard::SIGNUP_IP) {
+                return Some(too_many());
+            }
+            let (username, name, password, code) = (field(&json, "username"), field(&json, "name"), field(&json, "password"), field(&json, "code"));
+            let (u2, n2) = (username.clone(), name.clone());
+            let r = blocking(app, move |app| {
+                auth::signup_allowed(&app.store, &code)?;
+                auth::check_new(&app.store, &u2, &n2).map_err(|e| (400, e))
+            })
+            .await;
+            match r {
+                Some(Ok(())) => {}
+                Some(Err((401, why))) => return Some(wrong(401, &why).await),
+                Some(Err((code, why))) => return Some(error(code, &why)),
+                None => return Some(error(500, "server error")),
+            }
+            let hash = match slow(move || auth::hash_new(&password)).await {
+                Some(Ok(h)) => h,
+                Some(Err(why)) => return Some(error(400, &why)),
+                None => return Some(error(500, "server error")),
+            };
+            let r = blocking(app, move |app| {
+                // Sign-up could have been turned off meanwhile.
+                auth::signup(&app.store).on.then_some(()).ok_or((403, "This server doesn't let people make their own account.".to_string()))?;
+                let user = auth::add_hashed(&app.store, &username, &name, hash).map_err(|e| (400, e))?;
+                let _ = spaces::ensure_space(&app.store, &user.username);
+                Ok(session_reply(app, &user, secure))
+            })
+            .await;
+            match r {
+                Some(Ok(resp)) => resp,
+                Some(Err((code, why))) => error(code, &why),
+                None => error(500, "server error"),
+            }
+        }
+        (["login"], "POST") => {
+            if !on {
+                return Some(send_json(&json!({ "ok": true }), 200));
+            }
+            let (username, password) = (field(&json, "username"), field(&json, "password"));
+            let user_key = format!("login-user:{}", username.trim().to_lowercase());
+            // Every try counts for the address; only wrong ones for the username.
+            if !LIMITS.can(&user_key, guard::LOGIN_USER) || !LIMITS.take(&ip_key("login", ask.ip), guard::LOGIN_IP) {
+                return Some(too_many());
+            }
+            let found = blocking(app, move |app| auth::login_hash(&app.store, &username)).await.flatten();
+            let (hash, user) = found.map_or((None, None), |(u, h)| (Some(h), Some(u)));
+            let right = slow(move || auth::verify(&password, hash.as_deref())).await.unwrap_or(false);
+            // STARBASE_OIDC_ONLY: passwords only for owners (a way in when the provider is down).
+            // A right password for anyone else gets exactly the answer a wrong one gets, so the
+            // sign-in box can't be used to check passwords.
+            let only = app.oidc.as_ref().is_some_and(|o| o.cfg.only);
+            let code = field(&json, "code");
+            match user.filter(|u| right && (u.owner || !only)) {
+                Some(user) => {
+                    // Two-step sign-in: a right password is not enough. No code yet is not a wrong
+                    // try (the sign-in box then asks for it); a wrong code counts like a wrong password.
+                    let who = user.username.clone();
+                    if blocking(app, move |app| twostep::is_on(&app.store, &who)).await.unwrap_or(false) {
+                        if code.trim().is_empty() {
+                            return Some(send_json(
+                                &json!({ "error": "Enter the 6-digit code from your authenticator app (or a backup code).", "two_step": true }),
+                                401,
+                            ));
+                        }
+                        let who = user.username.clone();
+                        if !blocking(app, move |app| twostep::check(&app.store, &who, &code)).await.unwrap_or(false) {
+                            LIMITS.take(&user_key, guard::LOGIN_USER);
+                            return Some(wrong(401, "That code isn't right.").await);
+                        }
+                    }
+                    blocking(app, move |app| session_reply(app, &user, secure)).await.unwrap_or_else(|| error(500, "server error"))
+                }
+                None => {
+                    LIMITS.take(&user_key, guard::LOGIN_USER);
+                    let why = if only {
+                        "That username or password isn't right. This server signs people in through single sign-on: use the button above."
+                    } else {
+                        "That username or password isn't right."
+                    };
+                    wrong(401, why).await
+                }
+            }
+        }
+        (["logout"], "POST") => {
+            let mut answer = json!({ "ok": true });
+            if let Some(t) = cookie_token(headers) {
+                let id_token = blocking(app, move |app| {
+                    let id_token = auth::session_id_token(&app.store, &t);
+                    auth::end_session(&app.store, &t);
+                    id_token
+                })
+                .await
+                .flatten();
+                // Signed in through single sign-on: sign out at the provider too, when it can.
+                if let (Some(id_token), Some(o)) = (id_token, app.oidc.clone())
+                    && let Ok(Some(url)) = crate::lockstat::spawn_blocking(move || o.logout_url(&id_token)).await
+                {
+                    answer["logout_url"] = json!(url);
+                }
+            }
+            cookie_reply("", 0, answer, secure)
+        }
+        (["me"], "POST") => {
+            let Some(me) = me else { return Some(please_sign_in(app, headers)) };
+            let mut new_hash = None;
+            // A save from older name/colour values (If-Match) is refused: the account was changed on another device.
+            if let Some(v) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok())
+                && (opt_field(&json, "name").is_some() || opt_field(&json, "colour").is_some())
+                && v.trim_matches('"') != me.version()
+            {
+                return Some(send_json(&json!({ "error": "Changed on another device", "user": me.json() }), 409));
+            }
+            if let Some(new_password) = opt_field(&json, "password") {
+                let user_key = format!("login-user:{}", me.username);
+                if !LIMITS.can(&user_key, guard::LOGIN_USER) {
+                    return Some(too_many());
+                }
+                let (current, who, token) = (field(&json, "current_password"), me.username.clone(), cookie_token(headers).unwrap_or_default());
+                let found = blocking(app, move |app| {
+                    let stored = auth::login_hash(&app.store, &who).map(|(_, h)| h).filter(|h| !h.is_empty());
+                    let fresh = auth::fresh_sso_session_made(&app.store, &token).is_some_and(|made| store::now() - made < LINK_FRESH_SECS);
+                    (stored, fresh)
+                })
+                .await;
+                let Some((stored, fresh)) = found else { return Some(error(500, "server error")) };
+                if stored.is_none() {
+                    // An account made through single sign-on has no password: setting its first
+                    // one needs a fresh sign-in at the provider (as linking another sign-in does),
+                    // so a stolen session can't add a password that outlives it.
+                    if !fresh {
+                        return Some(error(
+                            403,
+                            "To set a password, first confirm who you are at the sign-in service (Your profile › Confirm who you are), then set it within 10 minutes.",
+                        ));
+                    }
+                } else if !slow(move || auth::verify(&current, stored.as_deref())).await.unwrap_or(false) {
+                    LIMITS.take(&user_key, guard::LOGIN_USER);
+                    return Some(wrong(400, "Your current password isn't right.").await);
+                }
+                new_hash = match slow(move || auth::hash_new(&new_password)).await {
+                    Some(Ok(h)) => Some(h),
+                    Some(Err(why)) => return Some(error(400, &why)),
+                    None => return Some(error(500, "server error")),
+                };
+            }
+            let token = cookie_token(headers).unwrap_or_default();
+            let r = blocking(app, move |app| {
+                let changed_password = new_hash.is_some();
+                // A password changed in a session made through single sign-on keeps the link
+                // (whoever did it can sign in at the provider); otherwise the link goes, so
+                // someone who learned the old password and linked their own sign-in is cut off.
+                let via_sso = auth::sso_session_made(&app.store, &token).is_some();
+                auth::update_hashed(&app.store, &me.username, opt_field(&json, "name").as_deref(), opt_field(&json, "colour").as_deref(), new_hash)
+                    .and_then(|u| {
+                        if changed_password {
+                            if !via_sso {
+                                auth::drop_links(&app.store, &u.username)?;
+                            }
+                            auth::new_session(&app.store, &u.username).map(|t| (u, Some(t))).map_err(|e| e.to_string())
+                        } else {
+                            Ok((u, None))
+                        }
+                    })
+            })
+            .await;
+            match r {
+                // A new password signs out everywhere else; this tab gets a new session.
+                Some(Ok((u, Some(t)))) => cookie_reply(&t, auth::SESSION_DAYS * 86400, json!({ "ok": true, "user": u.json() }), secure),
+                Some(Ok((u, None))) => send_json(&json!({ "ok": true, "user": u.json() }), 200),
+                Some(Err(why)) => error(400, &why),
+                None => error(500, "server error"),
+            }
+        }
+        _ => return None,
+    })
+}
