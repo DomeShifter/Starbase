@@ -117,9 +117,11 @@ async fn another_persons_copy_in_a_group_is_not_held_or_detailed_at_the_own_call
     assert!(n("ada/M/b.jpg", "details") + n("ada/M/c.jpg", "details") >= 1, "control: Ada's own details were used at the page's call");
     assert_eq!(n("ben/T/a.jpg", "hold"), 0, "the hold of Ben's copy: not Ada's to bin");
     assert_eq!(n("ben/T/a.jpg", "details"), 0, "Ben's copy is not Ada's own: no details read at the page's own-and-editable call");
-    // The keeper site (strict): Ben's file was not read at the details site, so the keeper site
-    // reads it, once; Ada's own files were read there, so it takes them from that read.
-    assert_eq!(n("ben/T/a.jpg", "keeper"), 1, "Ben's kept file is read once at the keeper site");
+    // The keeper site (strict): only my own file can be a stack's keeper, so Ben's is never read
+    // there; Ada's own files were read at the details site, so the keeper site takes them from
+    // that read and reads nothing (the fallback read there is for an own file she may not edit,
+    // which the page's library never gives: an own folder is always Edit).
+    assert_eq!(n("ben/T/a.jpg", "keeper"), 0, "Ben's file is never a keeper: never read there");
     for p in ["ada/M/b.jpg", "ada/M/c.jpg"] {
         assert_eq!((n(p, "details"), n(p, "keeper")), (1, 0), "{p}: read at the details site, taken from it at the keeper site");
     }
