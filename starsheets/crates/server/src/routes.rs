@@ -39,6 +39,8 @@ pub enum Owner {
     Templates,
     /// `accounts()` in main.rs (sign-in, people, settings, devices, single sign-on).
     Accounts,
+    /// Sign-in, sign-up, sign-out, who-am-I, server info and first-owner setup (accounts/session.rs).
+    Session,
     /// Settings > Storage (`storage()` in main.rs).
     Storage,
     /// How each storage folder hears about outside changes (owner only; dispatch.rs).
@@ -214,6 +216,14 @@ pub static ROUTES: &[Route] = &[
     // Accounts: these come before sign-in, with small bodies.
     // The first word alone decides "before sign-in", so each of these rows takes any words after
     // it (accounts() answers 404 to those, without a sign-in).
+    // Card 336 S4a: the session arms each have their own narrow row (accounts/session.rs); the
+    // family rows after them keep answering every other method and longer path as before.
+    row(GET, &[Lit("info")], Owner::Session, Before, Small),
+    row(POST, &[Lit("setup")], Owner::Session, Before, Small),
+    row(POST, &[Lit("signup")], Owner::Session, Before, Small),
+    row(POST, &[Lit("login")], Owner::Session, Before, Small),
+    row(POST, &[Lit("logout")], Owner::Session, Before, Small),
+    row(POST, &[Lit("me")], Owner::Session, Before, Small),
     row(ANY, &[Lit("info"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("setup"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("signup"), Rest], Accounts, Before, Small),
