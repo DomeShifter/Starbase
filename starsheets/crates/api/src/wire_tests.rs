@@ -64,3 +64,39 @@ fn a_folders_facts_are_written_in_sorted_order() {
         r#"{"colour":"blue","id":"62d0","owner":"bob","role":"owner","shared":false,"sharing":null,"starred":true}"#
     );
 }
+
+/// Card 347 slice 2: what each kind of role in a reply is read as (lenient per field: a role of
+/// the wrong kind is a viewer, never a refused list, never more).
+fn read_role(role: serde_json::Value) -> Option<Role> {
+    let mut v = serde_json::to_value(row()).unwrap();
+    v["role"] = role;
+    serde_json::from_value::<FileRow>(v).expect("a role of any kind still reads the row").role
+}
+
+#[test]
+fn an_unknown_or_malformed_role_reads_as_viewer_and_a_missing_one_as_none() {
+    // Positive control: the words the server writes.
+    assert_eq!(read_role(json!("owner")), Some(Role::Owner));
+    assert_eq!(read_role(json!("edit")), Some(Role::Editor));
+    assert_eq!(read_role(json!("view")), Some(Role::Viewer));
+    // Unknown words and values of the wrong kind: viewer.
+    for odd in [json!("superuser"), json!("EDIT"), json!(" owner"), json!("none"), json!(7), json!(true), json!(["owner"]), json!({"role": "owner"})]
+    {
+        assert_eq!(read_role(odd.clone()), Some(Role::Viewer), "{odd}");
+    }
+    // Missing or null: no word (the caller's own item; the app decides what that means).
+    assert_eq!(read_role(serde_json::Value::Null), None);
+    let mut v = serde_json::to_value(row()).unwrap();
+    v.as_object_mut().unwrap().remove("role");
+    assert_eq!(serde_json::from_value::<FileRow>(v).unwrap().role, None);
+}
+
+#[test]
+fn a_folders_unknown_or_malformed_role_reads_as_viewer() {
+    for (odd, want) in [(json!("owner"), Some(Role::Owner)), (json!("boss"), Some(Role::Viewer)), (json!(3), Some(Role::Viewer)), (json!(null), None)]
+    {
+        let info: FolderInfo = serde_json::from_value(json!({"role": odd, "colour": 5})).expect("reads");
+        assert_eq!(info.role, want, "{odd}");
+        assert_eq!(info.colour, None, "the wrong-kind colour drops only itself");
+    }
+}

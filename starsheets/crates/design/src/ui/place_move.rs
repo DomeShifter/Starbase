@@ -554,7 +554,7 @@ pub fn move_source(v: &Json) -> (Vec<MoveFolder>, Vec<(String, String)>) {
         .into_iter()
         .flatten()
         .filter_map(|x| x.as_str())
-        .filter(|t| folders.iter().find(|f| f.path == *t).is_some_and(|f| crate::Role::of_item(&f.role).can_edit()))
+        .filter(|t| folders.iter().find(|f| f.path == *t).is_some_and(|f| crate::Role::from_you(Some(&f.role)).can_edit()))
         .map(|t| (t.to_string(), format!("{} (shared by {})", name_of(t), name_of_user(&owner_of(t)))))
         .collect::<Vec<_>>();
     let admin = v["admin"].as_bool().unwrap_or(!accounts);
