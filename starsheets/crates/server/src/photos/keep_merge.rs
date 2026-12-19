@@ -1347,7 +1347,8 @@ fn keep_checked(
             Err(why) => not_binned.push(json!({"id": id, "error": why})),
         }
     }
-    let mut reply = json!({"binned": binned, "not_binned": not_binned, "skipped": skipped, "left_say": left, "keep_id": moved.keep_id, "say": moved.say});
+    let mut reply =
+        json!({"binned": binned, "not_binned": not_binned, "skipped": skipped, "left_say": left, "keep_id": moved.keep_id, "say": moved.say});
     // Card 368 S10: a filling Keep names what went to the Bin with the copies (the list the
     // page warned of, checked against the disk).
     if fill.is_some() {
