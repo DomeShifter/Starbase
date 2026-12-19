@@ -276,8 +276,7 @@ fn extra_folders_on_network_shares_default_out_of_backups_and_the_owner_can_swit
         (bob): {"nfs": "bob/starbase-mounts/Archive"}
     }));
     let root = fs::canonicalize(&f.store.root).unwrap();
-    let mut table =
-        f.table(&[("ann/starbase-mounts/Docs", "/docs"), ("ann/starbase-mounts/Media", "/media"), ("bob/starbase-mounts/Archive", "/a")]);
+    let mut table = f.table(&[("ann/starbase-mounts/Docs", "/docs"), ("ann/starbase-mounts/Media", "/media"), ("bob/starbase-mounts/Archive", "/a")]);
     table.get_mut(&root.join("ann/starbase-mounts/Docs")).unwrap().as_mut().unwrap().fstype = b"cifs".to_vec();
     table.get_mut(&root.join("bob/starbase-mounts/Archive")).unwrap().as_mut().unwrap().fstype = b"nfs4".to_vec();
     let seen = |table: &MountTable| -> Vec<(String, bool, &'static str)> {
@@ -442,11 +441,7 @@ fn version_one_lists_migrate_row_by_row_and_other_accounts_are_untouched() {
             "face_scope": "keep",
         }),
     );
-    assert_eq!(
-        paths(&f, &f.ann, Kind::Drive, &table),
-        [("d1".into(), "Media".into(), true)],
-        "own space and folders inside it dropped, mount kept"
-    );
+    assert_eq!(paths(&f, &f.ann, Kind::Drive, &table), [("d1".into(), "Media".into(), true)], "own space and folders inside it dropped, mount kept");
     assert_eq!(paths(&f, &f.ann, Kind::Photos, &table), [("p1".into(), String::new(), true)]);
     assert_eq!(photos_mode(&f.store, &f.ann), PhotosMode::All);
     assert!(library_paths_with(&f.store, &f.ann, Kind::PhotosOnly, &table).is_empty());
