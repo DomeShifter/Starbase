@@ -54,7 +54,9 @@ struct Rec {
 impl crate::store::Store for Rec {
     fn call(&self, _: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: crate::store::Done) {
         self.calls.borrow_mut().push((method, url.to_string(), body));
-        done(Ok((200, b"{}".to_vec())));
+        // The file list answers as the server's does (an empty Drive); the rest `{}`.
+        let reply: &[u8] = if url == "api/files" { br#"{"files":[],"folders":[]}"# } else { b"{}" };
+        done(Ok((200, reply.to_vec())));
     }
     fn has_photos(&self) -> bool {
         true

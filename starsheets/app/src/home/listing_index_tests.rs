@@ -89,15 +89,15 @@ fn odd_listing() -> Home {
     h.take_list(json!({
         "space": "ada", "admin": true,
         "files": [
-            {"id": "a1", "name": "one.txt", "folder": "ada", "owner": "ada"},
-            {"id": "a2", "name": "Two.txt", "folder": "ada/Beta", "owner": "ada"},
-            {"id": "a3", "name": "three.txt", "folder": "ada/Beta/deep", "owner": "ada"},
-            {"id": "a2", "name": "dup.txt", "folder": "ada/alpha", "owner": "ada"},
-            {"id": "s1", "name": "shared.txt", "folder": "~f9/Trip", "owner": "sam", "role": "view"},
-            {"id": "b1", "name": "bob.txt", "folder": "bob/x", "owner": "bob"},
+            {"id": "a1", "name": "one.txt", "folder": "ada", "owner": "ada", "modified": 1, "size": 1, "version": "1-1"},
+            {"id": "a2", "name": "Two.txt", "folder": "ada/Beta", "owner": "ada", "modified": 1, "size": 1, "version": "1-1"},
+            {"id": "a3", "name": "three.txt", "folder": "ada/Beta/deep", "owner": "ada", "modified": 1, "size": 1, "version": "1-1"},
+            {"id": "a2", "name": "dup.txt", "folder": "ada/alpha", "owner": "ada", "modified": 1, "size": 1, "version": "1-1"},
+            {"id": "s1", "name": "shared.txt", "folder": "~f9/Trip", "owner": "sam", "role": "view", "modified": 1, "size": 1, "version": "1-1"},
+            {"id": "b1", "name": "bob.txt", "folder": "bob/x", "owner": "bob", "modified": 1, "size": 1, "version": "1-1"},
         ],
         "folders": ["ada", "ada/Beta", "ada/alpha", "ada/Beta/deep", "ada/Beta", "ada/gamma", "~f9/Trip", "bob", "bob/x", ""],
-        "folder_info": {"ada/Beta": {"id": "fb", "owner": "ada", "colour": 3}, "~f9/Trip": {"id": "f9", "owner": "sam", "role": "view"}},
+        "folder_info": {"ada/Beta": {"id": "fb", "owner": "ada", "colour": ""}, "~f9/Trip": {"id": "f9", "owner": "sam", "role": "view"}},
         "shared": {"folders": ["~f9/Trip"], "files": ["s1"], "roles": {"~f9/Trip": "view"}},
         "people": [{"username": "sam", "name": "Sam"}, {"username": "bob", "name": "Bob"}],
     }));
@@ -157,8 +157,8 @@ fn kittest_index337_idle_frames_build_nothing_and_a_new_listing_shows() {
     // A listing from the server (live update): a file goes, one comes, a folder is renamed.
     let mut v = json!({ "space": "ada", "admin": true, "files": [], "folders": ["ada", "ada/big", "ada/Renamed"] });
     v["files"] = json!([
-        {"id": "new1", "name": "aaa-new.txt", "folder": "ada/big", "owner": "ada"},
-        {"id": "id1", "name": "f00001.txt", "folder": "ada/big", "owner": "ada"},
+        {"id": "new1", "name": "aaa-new.txt", "folder": "ada/big", "owner": "ada", "modified": 1, "size": 1, "version": "1-1"},
+        {"id": "id1", "name": "f00001.txt", "folder": "ada/big", "owner": "ada", "modified": 1, "size": 1, "version": "1-1"},
     ]);
     h.state_mut().take_list(v);
     h.run_steps(3);
@@ -233,7 +233,10 @@ fn kittest_index337_idle_frames_build_no_order() {
 }
 
 fn lazy_reply(names: &[(&str, &str)]) -> serde_json::Value {
-    let files: Vec<_> = names.iter().map(|(id, n)| json!({"id": id, "name": n, "folder": "ada/big", "owner": "ada", "role": "owner"})).collect();
+    let files: Vec<_> = names
+        .iter()
+        .map(|(id, n)| json!({"id": id, "name": n, "folder": "ada/big", "owner": "ada", "role": "owner", "modified": 1, "size": 1, "version": "1-1"}))
+        .collect();
     json!({"lazy": "ada/big", "files": files, "folders": []})
 }
 

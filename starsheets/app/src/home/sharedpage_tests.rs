@@ -13,8 +13,8 @@ fn bob() -> Home {
     h.take_list(json!({
         "space": "bob", "admin": false,
         "files": [
-            {"id": "b9", "name": "Budget.csv", "folder": "~f7", "owner": "ada", "role": "edit"},
-            {"id": "b1", "name": "mine.txt", "folder": "bob", "owner": "bob"},
+            {"id": "b9", "name": "Budget.csv", "folder": "~f7", "owner": "ada", "role": "edit", "modified": 1, "size": 1, "version": "1-1"},
+            {"id": "b1", "name": "mine.txt", "folder": "bob", "owner": "bob", "modified": 1, "size": 1, "version": "1-1"},
         ],
         "folders": ["bob", "sam/Reports"],
         "folder_info": {"bob": {"id": "f5", "owner": "bob"}, "sam/Reports": {"id": "f1", "owner": "sam", "role": "view"}},

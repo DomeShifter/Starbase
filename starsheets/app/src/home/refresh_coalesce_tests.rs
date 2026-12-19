@@ -19,8 +19,9 @@ fn lists(s: &FakeServer) -> usize {
 /// A Drive with `n` files in ada/X, as the server answers `GET api/files`.
 fn server(n: usize) -> Rc<FakeServer> {
     let s = FakeServer::new();
-    let rows: Vec<_> =
-        (0..n).map(|i| json!({"id": format!("f{i}"), "name": format!("File {i}.xlsx"), "folder": "ada/X", "size": 10, "modified": 1})).collect();
+    let rows: Vec<_> = (0..n)
+        .map(|i| json!({"id": format!("f{i}"), "name": format!("File {i}.xlsx"), "folder": "ada/X", "size": 10, "modified": 1, "version": "1-1"}))
+        .collect();
     s.on(Method::Get, "api/files", json!({"space": "ada", "files": rows, "folders": ["ada/X"]}));
     s
 }
@@ -113,7 +114,7 @@ fn shows(d: &Driver, name: &str) -> bool {
 }
 
 fn one_file(name: &str) -> serde_json::Value {
-    json!({"space": "ada", "files": [{"id": "f0", "name": name, "folder": "ada/X", "size": 10, "modified": 1}], "folders": ["ada/X"]})
+    json!({"space": "ada", "files": [{"id": "f0", "name": name, "folder": "ada/X", "size": 10, "modified": 1, "version": "1-1"}], "folders": ["ada/X"]})
 }
 
 #[test]
