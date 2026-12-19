@@ -70,8 +70,8 @@ fn seed(ph: &Ph, div: i64) {
                     CASE WHEN i > {auto} AND i % 7 = 0 THEN 3 + i % 2 ELSE 0 END FROM n;
              INSERT INTO person_names(person, user, name) SELECT p.id, u.u, u.u || '-' || p.id FROM people p,
                     (SELECT 'ada' AS u UNION SELECT 'bob' UNION SELECT 'cyd') u WHERE p.id > {P0};
-             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {fixes})
-             INSERT INTO face_not(face, person) SELECT (SELECT id FROM faces ORDER BY id LIMIT 1 OFFSET i - 1), {P0} + 1 + (i + 1) % {people} FROM n;
+             INSERT INTO face_not(face, person) SELECT id, {P0} + 1 + (i + 1) % {people}
+                    FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS i FROM faces) WHERE i <= {fixes};
              WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {pairs})
              INSERT INTO lookalike_dismissed(user, a, b) SELECT CASE i % 3 WHEN 0 THEN 'ada' WHEN 1 THEN 'bob' ELSE 'cyd' END, 'p' || i, 'q' || i FROM n;
              WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {groups})
