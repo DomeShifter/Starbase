@@ -234,6 +234,15 @@ fn router_words() -> BTreeMap<String, String> {
             }
         }
     }
+    // Card 336 S3: routes found through the route table (dispatch.rs) are named only in its rows,
+    // not in an `if p[0] == ..` line, so every literal word of every row counts as a route word.
+    for (i, r) in crate::routes::ROUTES.iter().enumerate() {
+        for s in r.path {
+            if let crate::routes::Seg::Lit(w) = s {
+                words.entry(w.to_string()).or_insert_with(|| format!("routes.rs ROUTES[{i}]"));
+            }
+        }
+    }
     words
 }
 
