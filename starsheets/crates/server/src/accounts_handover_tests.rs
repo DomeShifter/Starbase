@@ -291,12 +291,22 @@ async fn settings(app: &crate::Shared, cookie: &str) -> Value {
 #[tokio::test]
 async fn module_rows_still_need_sign_in() {
     let (app, _, boss) = owned().await;
-    for p in ["/api/drives", "/api/notes", "/api/backup"] {
-        let out = send(&app, &fresh_ip(), "GET", p, "", &[], vec![]).await;
-        assert_eq!(out.status, 401, "{p} signed out: {:?}", out.json);
+    // One request per module owner of the signed-in stage (Notes, Drives, Backup, ShareNotices,
+    // StorageWatch, AddSheets, Media): [method, path].
+    for (m, p) in [
+        ("GET", "/api/drives"),
+        ("GET", "/api/notes"),
+        ("GET", "/api/backup"),
+        ("GET", "/api/share-notices"),
+        ("GET", "/api/storage/watch"),
+        ("POST", "/api/files/nofile/add-sheets"),
+        ("GET", "/api/files/nofile/thumb"),
+    ] {
+        let out = send(&app, &fresh_ip(), m, p, "", &[], vec![]).await;
+        assert_eq!(out.status, 401, "{m} {p} signed out: {:?}", out.json);
         // Positive control: signed in, the module itself answers.
-        let signed = send(&app, &fresh_ip(), "GET", p, &boss, &[], vec![]).await;
-        assert_ne!(signed.status, 401, "{p} signed in: {:?}", signed.json);
+        let signed = send(&app, &fresh_ip(), m, p, &boss, &[], vec![]).await;
+        assert_ne!(signed.status, 401, "{m} {p} signed in: {:?}", signed.json);
     }
 }
 
