@@ -15,6 +15,7 @@ use super::lookalike_cache_tests::{names, two};
 use super::lookalike_keep::owner;
 use super::*;
 use crate::Shared;
+use crate::sharing::{self, Item, Role};
 use serde_json::{Value, json};
 
 const LOOKS: &str = "/api/photos/lookalikes";
@@ -87,7 +88,7 @@ async fn a_share_given_and_taken_back_changes_the_very_next_page() {
     assert!(!allowed_now(&app, user(&app, "ada")).await.contains(&b), "and from her set");
     assert!(allowed_builds(&ada) > n, "the set was worked out again");
     let fid = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ben/T").expect("ben/T").0;
-    crate::sharing::update(&app.store, crate::sharing::Item::Folder(&fid), "ben/T", &json!({"people": {"ada": "remove"}}), crate::sharing::Role::Owner).unwrap();
+    sharing::update(&app.store, Item::Folder(&fid), "ben/T", &json!({"people": {"ada": "remove"}}), Role::Owner).unwrap();
     assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "taken back: b.jpg back on the very next page");
 }
 
