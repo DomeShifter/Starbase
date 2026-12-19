@@ -9,7 +9,6 @@ use super::lookalike_keep_moves_tests::{EXIF, set_side};
 use super::lookalike_v3_tests::app_with;
 use super::lookalike_viewer_answer_tests::{dans_answer, viewer_scene};
 use super::real_taken::{hook as dates, saved_only_all_lanes};
-use super::*;
 
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 

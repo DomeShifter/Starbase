@@ -339,7 +339,7 @@ pub(super) fn in_lanes<T: Send>(n: usize, lanes: usize, f: impl Fn(usize) -> T +
         done
     };
     let all: Vec<_> = std::thread::scope(|s| {
-        let hs: Vec<_> = (0..lanes).map(|_| s.spawn(&work)).collect();
+        let hs: Vec<_> = (0..lanes).map(|_| s.spawn(work)).collect();
         hs.into_iter().map(|h| h.join().ok()).collect::<Option<Vec<_>>>()
     })?;
     let mut out: Vec<Option<T>> = (0..n).map(|_| None).collect();
