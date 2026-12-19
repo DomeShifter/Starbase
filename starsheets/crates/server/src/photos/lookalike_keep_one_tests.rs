@@ -256,6 +256,12 @@ async fn q1_with_fill_a_file_that_goes_decides_the_camera_and_page_and_keep_agre
     meta(&app, y, Some(OLD), None, Some("Ycam"));
     set_side(&app, z, &[(TIFF, "tiff", "Make", "Zcam"), (TIFF, "tiff", "Model", "Z1")]);
     meta(&app, z, Some("2019-06-03T10:00:00"), None, Some("Zcam"));
+    // The index holds the whole camera too, as the reader would have left it.
+    service(&app.store).unwrap().with_db(|ix| {
+        for (path, model) in [(y, "Y1"), (z, "Z1")] {
+            assert_eq!(ix.conn().execute("UPDATE photos SET model = ?2 WHERE path = ?1", [path, model]).unwrap(), 1, "setup");
+        }
+    });
     let ids = ids_of(&app);
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     let plan = v3(&p, "a.jpg", "plan");
