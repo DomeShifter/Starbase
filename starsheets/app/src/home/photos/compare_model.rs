@@ -421,9 +421,11 @@ fn wins(check: u8, cells: &[&CellData], cols: &[Column]) -> Vec<bool> {
 
 /// Card 368 S12 A2: which columns get the quiet "same" on one row. Only on a row where some
 /// column won ([`wins`]); then every column of a version that has at least two counted copies
-/// (as in [`wins`]), all with a recorded value, all equal as the table compares them ([`key`])
-/// and all called Best or Same by the server. A lone counted copy, an unread, not recorded or
-/// unknown cell, or a version holding any copy that differs gets nothing (fail closed).
+/// (as in [`wins`]), all with a recorded value and all called Best or Same by the server (the
+/// same verdict [`wins`] uses: "same" covers a file size within 2%, a quality within 2, a folder
+/// of the same kind), never by comparing the shown values. A lone counted copy, an unread, not
+/// recorded or unknown cell, or a version holding any copy the server calls worse or lost gets
+/// nothing (fail closed).
 fn same_marks(cells: &[&CellData], cols: &[Column], won: &[bool]) -> Vec<bool> {
     let mut out = vec![false; cells.len()];
     if !won.iter().any(|&w| w) {
@@ -432,9 +434,7 @@ fn same_marks(cells: &[&CellData], cols: &[Column], won: &[bool]) -> Vec<bool> {
     let counts = |i: usize| !cols[i].moment && !cols[i].reworked && !matches!(cells[i].out, Out::Na | Out::Unknown);
     for v in cols.iter().map(|c| c.version).collect::<std::collections::BTreeSet<i64>>() {
         let of: Vec<usize> = (0..cols.len()).filter(|&i| cols[i].version == v && counts(i)).collect();
-        let first = of.first().map(|&i| key(cells[i]));
-        let equal = of.len() >= 2
-            && of.iter().all(|&i| cells[i].rec == Rec::Recorded && matches!(cells[i].out, Out::Best | Out::Same) && Some(key(cells[i])) == first);
+        let equal = of.len() >= 2 && of.iter().all(|&i| cells[i].rec == Rec::Recorded && matches!(cells[i].out, Out::Best | Out::Same));
         if equal {
             for &i in &of {
                 out[i] = true;

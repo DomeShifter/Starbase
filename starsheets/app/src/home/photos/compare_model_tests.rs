@@ -977,14 +977,43 @@ fn an_unread_unrecorded_or_unknown_cell_never_says_same() {
             assert!(k[..2].iter().all(|x| *x != Mark::Same), "{word}: {k:?}");
         }
     }
-    // The server calls the pair equal but the values differ: not "same".
+    // The server calls the pair "same" although the shown values differ (a size within 2%): it says "same".
     let mut cols = scene_cols();
     set(&mut cols[1].cells, 2, json!([80, 61]), "rec", "same");
     let k = marks(&Model::build(&group_of(&cols), true).unwrap(), 2);
-    assert!(k[..2].iter().all(|x| *x != Mark::Same), "{k:?}");
+    assert_eq!((k[0], k[1]), (Mark::Same, Mark::Same), "{k:?}");
     // A copy the server calls lost or worse (one is better): not "same".
     let mut cols = scene_cols();
     set(&mut cols[1].cells, 2, json!([80, 60]), "rec", "worse");
     let k = marks(&Model::build(&group_of(&cols), true).unwrap(), 2);
+    assert!(k[..2].iter().all(|x| *x != Mark::Same), "{k:?}");
+}
+
+/// James's real group (19 Dec): File size V1 5.0 MB vs 5.1 MB and Folder 1 vs 2 folders are
+/// not equal as shown, but the server calls the pair Same, so both say "same" beside V2's win.
+#[test]
+fn same_follows_the_servers_verdict_not_the_shown_values() {
+    let mut cols = scene_cols();
+    let mb = 1_000_000u64;
+    set(&mut cols[0].cells, 9, size(5_000_000, 0), "rec", "best");
+    set(&mut cols[1].cells, 9, size(5_100_000, 0), "rec", "same");
+    set(&mut cols[2].cells, 9, size(6 * mb, 0), "rec", "better");
+    set(&mut cols[3].cells, 9, size(4 * mb, 0), "rec", "worse");
+    set(&mut cols[0].cells, 8, kind(1), "rec", "best");
+    set(&mut cols[1].cells, 8, kind(2), "rec", "same");
+    set(&mut cols[2].cells, 8, kind(1), "rec", "better");
+    set(&mut cols[3].cells, 8, kind(1), "rec", "worse");
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    for check in [9, 8] {
+        let k = marks(&m, check);
+        assert_eq!((k[0], k[1]), (Mark::Same, Mark::Same), "check {check}: {k:?}");
+        assert_eq!(k[2], Mark::Best, "check {check}: {k:?}");
+    }
+    // Picture size, save quality, people tags and oldest file keep their marks beside it.
+    assert_eq!(marks(&m, 2)[..2], [Mark::Same, Mark::Same]);
+    assert_eq!(marks(&m, 3)[..2], [Mark::Plain, Mark::Plain]);
+    // A copy the server calls worse in version 1: no "same" there.
+    set(&mut cols[1].cells, 9, size(5_100_000, 0), "rec", "worse");
+    let k = marks(&Model::build(&group_of(&cols), true).unwrap(), 9);
     assert!(k[..2].iter().all(|x| *x != Mark::Same), "{k:?}");
 }
