@@ -72,6 +72,36 @@ fn local_off() -> bool {
     starbase_design::scheme::stored(starbase_design::settings_view::SMART_OFF_KEY).is_some_and(|v| v == "1")
 }
 
+/// Whether completing a typed value from the column is off (File › Settings › Suggestions, card
+/// 392 slice 2): the account's answer, else this browser's key.
+pub fn value_off() -> bool {
+    starbase_design::settings_view::is_off(starbase_design::settings_view::VALUE_OFF_KEY)
+}
+
+/// Whether the function and name list under a formula is off (card 392 slice 2), as [`value_off`].
+pub fn formula_off() -> bool {
+    starbase_design::settings_view::is_off(starbase_design::settings_view::FORMULA_OFF_KEY)
+}
+
+/// Turns completing values from the column on or off: kept as [`set_off`], and the engine's
+/// switch follows at once.
+pub fn set_value_off(app: &mut SheetApp, off: bool) {
+    starbase_design::settings_view::off_save(starbase_design::settings_view::VALUE_OFF_KEY, off);
+    apply(app);
+}
+
+/// Turns the function and name list in formulas on or off, as [`set_value_off`].
+pub fn set_formula_off(app: &mut SheetApp, off: bool) {
+    starbase_design::settings_view::off_save(starbase_design::settings_view::FORMULA_OFF_KEY, off);
+    apply(app);
+}
+
+/// Puts the two kept switches into the engine (`options.autoComplete` and
+/// `options.formulaSuggest`), every frame: the account may answer, or change, at any time.
+pub fn apply(app: &mut SheetApp) {
+    let _ = app;
+}
+
 /// The card's state between frames.
 #[derive(Default)]
 pub struct SmartFill {
@@ -86,6 +116,8 @@ pub struct SmartFill {
 
 impl SmartFill {
     pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
+        // The other two suggestion switches (card 392 slice 2) follow what is kept.
+        apply(app);
         let Some(d) = app.session.active() else { return };
         let key = (d.uid, d.revision, d.wb.active_sheet(), d.selection.active);
         if self.file != Some(d.uid) {

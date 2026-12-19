@@ -45,6 +45,8 @@ mod slowsheet_profile_tests;
 mod smartfill_account_tests;
 #[cfg(test)]
 mod smartfill_setting_tests;
+#[cfg(test)]
+mod suggest_switches_tests;
 #[cfg(any(target_arch = "wasm32", test))]
 mod unload_guard;
 // The web app's "continue to" after sign-in; its check is also tested natively.

@@ -292,7 +292,7 @@ impl SettingsWindow {
                 }
                 house::gap(ui);
                 starbase_design::ui::section_title(ui, look, "Suggestions");
-                suggestions_tab(ui);
+                suggestions_tab(ui, app);
                 house::gap(ui);
                 starbase_design::ui::section_title(ui, look, "Style");
                 style_tab(ui, d);
@@ -439,16 +439,32 @@ fn spelling_tab(ui: &mut egui::Ui, new_word: &mut String, import: &mut String) {
     }
 }
 
-/// The Suggestions section (card 392): Smart Fill on or off. The same switch as Tools › Suggestion
-/// controls, kept on the account, and it applies straight away (Cancel doesn't undo it).
-fn suggestions_tab(ui: &mut egui::Ui) {
+/// The Suggestions section (card 392): Smart Fill on or off (the same switch as Tools › Suggestion
+/// controls), completing values from the column, and the function list in formulas. Each is kept
+/// on the account and applies straight away (Cancel doesn't undo it).
+fn suggestions_tab(ui: &mut egui::Ui, app: &mut SheetApp) {
     let mut on = !crate::smartfill::off();
     let r = house::checkbox(ui, &mut on, "Show Smart Fill suggestions");
     house::target(ui.ctx(), "settings:smartfill", r.rect);
     if on == crate::smartfill::off() {
         crate::smartfill::set_off(!on);
     }
-    house::note(ui, "Offers to fill the rest of a column when it sees a pattern. This choice applies straight away.");
+    house::note(ui, "Offers to fill the rest of a column when it sees a pattern.");
+    let mut on = !crate::smartfill::value_off();
+    let r = house::checkbox(ui, &mut on, "Complete what I type from the column");
+    house::target(ui.ctx(), "settings:valuecomplete", r.rect);
+    if on == crate::smartfill::value_off() {
+        crate::smartfill::set_value_off(app, !on);
+    }
+    house::note(ui, "Offers the rest of a word when what you type matches a value already in the column.");
+    let mut on = !crate::smartfill::formula_off();
+    let r = house::checkbox(ui, &mut on, "Suggest functions and names in formulas");
+    house::target(ui.ctx(), "settings:formulasuggest", r.rect);
+    if on == crate::smartfill::formula_off() {
+        crate::smartfill::set_formula_off(app, !on);
+    }
+    house::note(ui, "Shows matching functions and named ranges while you type a formula.");
+    house::note(ui, "These choices apply straight away.");
 }
 
 /// The Style tab: look-and-feel choices, kept in this browser.

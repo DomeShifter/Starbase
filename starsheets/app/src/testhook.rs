@@ -472,6 +472,9 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "grid": wb.active().map(|s| json!({ "rows": s.row_count(), "cols": s.col_count(), "sized": s.grid_rows.is_some() })),
         "filterView": crate::shell::filterviews::state(&*p.app),
         "smartFillOff": crate::smartfill::off(),
+        // Card 392 slice 2: the engine's two switches as File > Settings > Suggestions set them.
+        "valueComplete": p.app.ui.autocomplete,
+        "formulaSuggest": p.app.ui.formula_suggest,
         "smartFill": crate::smartfill::suggestion(p.app).map(|s| json!({
             "at": s.at.a1(),
             "cells": s.cells.iter().map(|(c, t)| json!([c.a1(), t])).collect::<Vec<_>>(),
