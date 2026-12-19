@@ -99,6 +99,8 @@ mod panel;
 mod reconnect_tests;
 #[cfg(test)]
 mod refresh_coalesce_tests;
+#[cfg(test)]
+mod role_fail_closed_tests;
 mod sharing;
 mod sidebar;
 #[cfg(target_arch = "wasm32")]
