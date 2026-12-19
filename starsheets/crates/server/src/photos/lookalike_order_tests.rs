@@ -144,13 +144,14 @@ async fn todays_app_names_every_row_of_the_new_answer_correctly() {
     assert_eq!(real, fixture, "the app's fixture is not the server's answer. The server's answer:\n{real}\n");
 }
 
-/// Card 390 S3a: the same answer (the app's fixture) with no stored date facts, with the facts
-/// the last build stored, and with facts for other sizes and times only (all ignored).
+/// Card 390 S3a: the same answer (the app's fixture) with no stored date facts and with facts
+/// for other sizes and times only (all ignored). This scene's pictures hold no date, so its
+/// builds store none: its "full" table is the empty one (the viewer scene has dated pictures).
 #[tokio::test]
 async fn the_answer_is_the_same_whatever_date_facts_are_stored() {
     let (app, _) = scene("lk-order-facts").await;
     let fixture: Value = serde_json::from_str(APP_FIXTURE).expect("lookalikes_order_s3a.json is not JSON");
-    for state in ["empty", "full", "other"] {
+    for state in ["empty", "other"] {
         super::date_facts_tests::facts_state(&app, state);
         let (g, p) = listed(&app, "a.jpg").await;
         let real: Vec<Value> =

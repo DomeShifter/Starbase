@@ -48,15 +48,21 @@ fn row(app: &Shared, path: &str) -> (i64, i64) {
 }
 
 /// Puts the stored facts in one of the three states the same answer is checked under: `empty`,
-/// `full` (as the last build left them: asserted not empty) or `other` (every fact for another
-/// size and time, so all are ignored).
+/// `full` (as the last build left them: asserted not empty, so only for scenes with dated
+/// pictures) or `other` (every fact, and one for every picture of the index that has none, for
+/// another size and time with a real date in it, so all are ignored).
 pub(super) fn facts_state(app: &Shared, state: &str) {
     match state {
         "empty" => drop(sql(app, |c| c.execute("DELETE FROM date_facts", []).unwrap())),
         "full" => assert!(count(app) > 0, "setup: the last build stored facts"),
         "other" => {
-            assert!(count(app) > 0, "setup: the last build stored facts");
-            sql(app, |c| c.execute("UPDATE date_facts SET size = size + 1, mtime_ns = mtime_ns + 7", []).unwrap());
+            sql(app, |c| {
+                c.execute("UPDATE date_facts SET size = size + 1, mtime_ns = mtime_ns + 7", []).unwrap();
+                let q = "INSERT OR IGNORE INTO date_facts(path, size, mtime_ns, reader, real, any)
+                    SELECT path, size + 1, mtime_ns + 7, ?1, '1999-09-09T09:09:09', '1999-09-09T09:09:09' FROM photos";
+                c.execute(q, [READER]).unwrap();
+            });
+            assert!(count(app) > 0, "setup: facts for other sizes and times");
         }
         _ => unreachable!("{state}"),
     }
