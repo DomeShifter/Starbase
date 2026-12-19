@@ -156,8 +156,14 @@ pub(super) fn reads(root: &std::path::Path, path: &str) -> usize {
     READS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|r| r.0 == root && r.1 == path).count()
 }
 
+/// Tests only: a restart, for the dates: what this process holds in memory is forgotten.
 #[cfg(test)]
-static BYTES: Mutex<Vec<(Key, u64)>> = Mutex::new(Vec::new());
+pub(super) fn restart() {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+#[cfg(test)]
+static BYTES:Mutex<Vec<(Key, u64)>> = Mutex::new(Vec::new());
 
 /// Tests only: how many bytes of the picture at `path` were read for its date, all reads added.
 #[cfg(test)]
