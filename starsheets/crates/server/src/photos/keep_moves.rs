@@ -261,6 +261,9 @@ pub struct Moved {
     /// Card 368 S8-2: the identical files of kept stacks that go to the Bin too (checked, their
     /// marks moved); empty without `"one": 1`.
     pub stack: Vec<String>,
+    /// Card 368 S10: what went to the Bin with the copies (`{"from", "field"}`, the list the page
+    /// warned of); empty without `"fill"`.
+    pub lost: Vec<Value>,
 }
 
 /// Rule 8 + rule 9 (iii)-(vi) for the files about to be binned (`ids`, `(file, rated)`). Err:
@@ -277,7 +280,7 @@ pub fn run(
     g: &GroupSnap,
     ids: &mut [(super::super::lookalike_keep::FileSnap, bool)],
     protect: &super::super::dups_keep::Protect,
-    fill: Option<(&Value, bool)>,
+    fill: Option<(&Value, bool, &Value)>,
     one: Option<&Value>,
 ) -> Result<Moved, Response<Body>> {
     let who = super::super::dups_keep::album_key(me).to_string();
@@ -295,12 +298,12 @@ pub fn run(
     // Review r906: the page's own functions decide the target and what arrives (L1, L2), on the
     // columns as they are now; a moment photo moves nothing (M2). The place moves into a shared
     // folder too (James 2026-12-12: "Copy the location.").
-    let (lv, gives, stack) = match fill {
+    let (lv, gives, stack, lost) = match fill {
         Some(shown) => {
             let f = super::fill::live(a, me, g, &going, protect, shown, one)?;
-            (Live { cols: f.cols, bin: f.bin, recv: f.recv }, Some(f.gives), f.stack)
+            (Live { cols: f.cols, bin: f.bin, recv: f.recv }, Some(f.gives), f.stack, f.lost)
         }
-        None => (live(a, me, g, &going, &dups, protect)?, None, Vec::new()),
+        None => (live(a, me, g, &going, &dups, protect)?, None, Vec::new(), Vec::new()),
     };
     let col_of = |id: &str| g.v3.iter().position(|c| c.files.iter().any(|x| x == id));
     let arr = arrive::arriving(&lv.cols, &lv.bin);
@@ -486,7 +489,7 @@ pub fn run(
         .map(|(id, l, _)| json!({"id": id, "before": l.bytes().map(|b| b64.encode(b))}))
         .collect();
     if written_targets.is_empty() && stars.is_empty() && album_rows.is_empty() {
-        return Ok(Moved { keep_id: None, say: other_albums(a, &who, &binned), stack });
+        return Ok(Moved { keep_id: None, say: other_albums(a, &who, &binned), stack, lost });
     }
     let mut list = records(a, &who);
     list.push(json!({"keep_id": keep_id, "targets": written_targets, "stars": stars, "albums": album_rows}));
@@ -591,7 +594,7 @@ pub fn run(
     if !others.is_empty() {
         say = format!("{say} {others}").trim().to_string();
     }
-    Ok(Moved { keep_id: Some(keep_id), say, stack })
+    Ok(Moved { keep_id: Some(keep_id), say, stack, lost })
 }
 
 fn index(a: &App, path: &str, side: &super::super::index::Side) {
