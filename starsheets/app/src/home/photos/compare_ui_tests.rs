@@ -785,7 +785,8 @@ fn kittest_s12_a_narrow_table_shows_one_column_and_continued_only_when_cut() {
     }
     let label = seen.expect("'(continued)' appears once the version is cut off on the left");
     let vl = col_rect(&h, 0).right();
-    let block = (1..).map(|n| drawn(&h.ctx, &format!("look:cmp:block:2:{n}"))).next().flatten().or_else(|| drawn(&h.ctx, "look:cmp:block:2")).unwrap();
+    let block =
+        (1..).map(|n| drawn(&h.ctx, &format!("look:cmp:block:2:{n}"))).next().flatten().or_else(|| drawn(&h.ctx, "look:cmp:block:2")).unwrap();
     assert!((label.left() - (vl + 8.0)).abs() < 2.0, "the label sits at the visible part's left edge: {label:?} vs {vl}");
     assert!(block.left() >= vl - 0.5, "the registered block is the visible part: {block:?}");
 }
@@ -823,7 +824,11 @@ fn kittest_s12_more_lands_on_a_copys_edge_with_the_twelve_px_gaps() {
                 let c = col_rect(&h, i);
                 let straddles_left = c.left() < vl - 1.0 && c.right() > vl + 1.0;
                 let straddles_right = c.left() < table.right() - 1.0 && c.right() > table.right() + 1.0;
-                assert!(!straddles_left && !straddles_right, "{copies} copies at {width}, after {clicks} clicks: copy {i} is cut: {c:?} in {vl}..{}", table.right());
+                assert!(
+                    !straddles_left && !straddles_right,
+                    "{copies} copies at {width}, after {clicks} clicks: copy {i} is cut: {c:?} in {vl}..{}",
+                    table.right()
+                );
             }
             // The gaps between neighbouring copies: 12 px at the version change (B|C), else none.
             for i in 1..copies - 1 {

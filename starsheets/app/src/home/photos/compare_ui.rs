@@ -777,11 +777,8 @@ fn band_text(ui: &mut Ui, top: f32, left: f32, right: f32, shown: &str, whole: &
         return;
     }
     let look = theme::look();
-    let mut l = child(
-        ui,
-        Rect::from_min_max(pos2(left + 8.0, top + 6.0), pos2(right - 8.0, top + BAND_H - 6.0)),
-        Layout::left_to_right(Align::Center),
-    );
+    let mut l =
+        child(ui, Rect::from_min_max(pos2(left + 8.0, top + 6.0), pos2(right - 8.0, top + BAND_H - 6.0)), Layout::left_to_right(Align::Center));
     l.add(Label::new(RichText::new(shown).size(house::NOTE).color(look.text)).truncate()).on_hover_text(whole);
 }
 
@@ -911,7 +908,10 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
     let joined = pr.last >= 1;
     let pinned_block = Rect::from_min_size(pos2(left + xs[0], rect.top()), vec2(col_w, h));
     let cols = [(pinned, pinned_block.left(), pinned_block.right())];
-    let pinned_vis = draw_block(ui, &Block { rect: pinned_block, band: true, text: if joined { String::new() } else { pr.label.clone() }, cols: &cols, joins: (false, joined) });
+    let pinned_vis = draw_block(
+        ui,
+        &Block { rect: pinned_block, band: true, text: if joined { String::new() } else { pr.label.clone() }, cols: &cols, joins: (false, joined) },
+    );
     draw_column(ui, g, m, pinned, &pr.label, pinned_block.left(), rect.top(), (col_w, head_h), low, thumbs[pinned]);
     if others.is_empty() {
         register_block(&ctx, &names[run_of(0)], pinned_vis);
@@ -947,7 +947,8 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
                 // Goes on from the pinned copy: no label of its own (the pinned piece's band spans it).
                 own_vis = draw_block(ui, &Block { rect: piece, band: true, text: String::new(), cols: &cols, joins: (true, false) });
             } else {
-                let vis = draw_block(ui, &Block { rect: piece, band: true, text: block_words(&r.label, r.continued), cols: &cols, joins: (false, false) });
+                let vis =
+                    draw_block(ui, &Block { rect: piece, band: true, text: block_words(&r.label, r.continued), cols: &cols, joins: (false, false) });
                 register_block(ui.ctx(), &names[ri], vis);
             }
         }
