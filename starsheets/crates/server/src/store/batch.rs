@@ -342,7 +342,9 @@ impl Store {
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
         let items = self.bin_items(&space);
-        let bins = self.load_json(&self.bin_index_path());
+        // Card 381 B (data review r2): unreadable = an error, nothing moves (an empty read would
+        // miss a leftover "forgetting" mark and the ids would never go back).
+        let bins = self.try_load_json(&self.bin_index_path())?;
         let mut planned: Vec<(String, PathBuf, String)> = Vec::new();
         let mut taken = BTreeSet::new();
         for name in names {
