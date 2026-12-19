@@ -109,7 +109,30 @@ fn merge_cleared(c: &Connection, mid: &str) -> rusqlite::Result<bool> {
 /// Lines for every decision in the tables whose line is missing or differs (the derivers S3/S4
 /// writers use). Run inside one transaction. Returns the items skipped (named).
 pub fn settle_all(c: &Connection) -> rusqlite::Result<Vec<String>> {
+    let (units, mut skipped) = settle_plan(c)?;
+    settle_units(c, &units, &mut skipped)?;
+    Ok(skipped.into_iter().collect())
+}
+
+/// One piece of the settle's work, named by key only: [`settle_units`] reads its value again in
+/// its own batch (a choice changed between two batches is noted as it is then, never as listed).
+#[derive(Debug)]
+pub enum Unit {
+    Face(i64),
+    Names(i64),
+    /// A `cover:<person>:<account>` setting.
+    Cover(String),
+    /// A "Not duplicates" pair (account, a, b).
+    Apart(String, String, String),
+    /// A Keep-all group (account, mark).
+    Keepall(String, String),
+}
+
+/// What the settle has to look at (a read only), and the items skipped from the start (named):
+/// accounts that can't be a key, merge records that never get a line.
+pub fn settle_plan(c: &Connection) -> rusqlite::Result<(Vec<Unit>, BTreeSet<String>)> {
     let mut skipped = BTreeSet::new();
+    let mut units = Vec::new();
     let has_ok: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'face_confirmed'", [], |r| r.get(0))?;
     let ok = if has_ok > 0 { " OR id IN (SELECT face FROM face_confirmed)" } else { "" };
     let faces: Vec<i64> = q(
@@ -120,47 +143,29 @@ pub fn settle_all(c: &Connection) -> rusqlite::Result<Vec<String>> {
         ),
         |r| r.get(0),
     )?;
-    dx::note_faces(c, &faces, "")?;
+    units.extend(faces.into_iter().map(Unit::Face));
     for p in q(c, "SELECT person FROM person_names UNION SELECT person FROM person_sid ORDER BY 1", |r| r.get::<_, i64>(0))? {
-        dx::note_names(c, p, "")?;
+        units.push(Unit::Names(p));
     }
     for u in q(c, "SELECT DISTINCT user FROM person_names ORDER BY user", |r| r.get::<_, String>(0))? {
         if odd(&u) {
             skipped.insert(format!("names of account {u:?}: an account name with ':' can't be a line key"));
         }
     }
-    for (k, v) in q(c, "SELECT k, v FROM settings WHERE k LIKE 'cover:%' ORDER BY k", two)? {
-        let Some((p, u, f)) = cover_of(&k, &v).filter(|x| !odd(&x.1)) else {
-            skipped.insert(format!("chosen picture {k}: the setting can't be keyed"));
-            continue;
-        };
-        match face_person(c, f)? {
-            Some(q) if q == Some(p) => {
-                dx::note_cover(c, p, &u, Some(f), &u)?;
-            }
-            Some(_) => {
-                // Someone else's face now: the People page shows the choice again once the face is
-                // back with this person (an Undo), so it waits; never a null line.
-                skipped.insert(format!("chosen picture {k}: its face is not this person's now (waits; never a removal)"));
-            }
-            None => {
-                skipped.insert(format!("chosen picture {k}: its face is not there now (waits; never a removal)"));
-            }
-        }
+    for k in q(c, "SELECT k FROM settings WHERE k LIKE 'cover:%' ORDER BY k", |r| r.get::<_, String>(0))? {
+        units.push(Unit::Cover(k));
     }
-    let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut groups = BTreeSet::new();
     for (u, a, b) in q(c, "SELECT user, a, b FROM lookalike_dismissed ORDER BY user, a, b", three)? {
         if odd(&u) {
             skipped.insert(format!("marks of account {u:?}: an account name with ':' can't be a line key"));
         } else if a.starts_with("x:") || a.starts_with("r:") {
-            groups.entry((u, a)).or_default().push(b);
+            groups.insert((u, a));
         } else {
-            dx::note_value(c, &format!("apart:{u}:{a}:{b}"), Value::Bool(true), &u)?;
+            units.push(Unit::Apart(u, a, b));
         }
     }
-    for ((u, a), ids) in groups {
-        dx::note_value(c, &format!("keepall:{u}:{a}"), Value::from(ids), &u)?;
-    }
+    units.extend(groups.into_iter().map(|(u, a)| Unit::Keepall(u, a)));
     for (id, _, _, k) in merge_records(c)? {
         if k.as_ref().is_none_or(|k| k.mid.is_empty()) {
             skipped.insert(format!("merge #{id}: made before card 332 (no line id); it stays in the index and Undo still works"));
@@ -170,7 +175,61 @@ pub fn settle_all(c: &Connection) -> rusqlite::Result<Vec<String>> {
             skipped.insert(format!("merge #{id}: its line was cleared by \"Delete all face data… Everyone\"; the record stays in the index"));
         }
     }
-    Ok(skipped.into_iter().collect())
+    Ok((units, skipped))
+}
+
+/// The settle's lines for `units`, each read again now (run inside the caller's transaction). A
+/// mark row or setting gone since the plan writes nothing (its writer noted the removal).
+pub fn settle_units(c: &Connection, units: &[Unit], skipped: &mut BTreeSet<String>) -> rusqlite::Result<()> {
+    let faces: Vec<i64> = units.iter().filter_map(|u| if let Unit::Face(f) = u { Some(*f) } else { None }).collect();
+    dx::note_faces(c, &faces, "")?;
+    for unit in units {
+        match unit {
+            Unit::Face(_) => {}
+            Unit::Names(p) => {
+                dx::note_names(c, *p, "")?;
+            }
+            Unit::Cover(k) => {
+                let Some(v) = c.query_row("SELECT v FROM settings WHERE k = ?1", [k], |r| r.get::<_, String>(0)).optional()? else { continue };
+                let Some((p, u, f)) = cover_of(k, &v).filter(|x| !odd(&x.1)) else {
+                    skipped.insert(format!("chosen picture {k}: the setting can't be keyed"));
+                    continue;
+                };
+                match face_person(c, f)? {
+                    Some(q) if q == Some(p) => {
+                        dx::note_cover(c, p, &u, Some(f), &u)?;
+                    }
+                    Some(_) => {
+                        // Someone else's face now: the People page shows the choice again once the
+                        // face is back with this person (an Undo), so it waits; never a null line.
+                        skipped.insert(format!("chosen picture {k}: its face is not this person's now (waits; never a removal)"));
+                    }
+                    None => {
+                        skipped.insert(format!("chosen picture {k}: its face is not there now (waits; never a removal)"));
+                    }
+                }
+            }
+            Unit::Apart(u, a, b) => {
+                let there = c
+                    .query_row("SELECT 1 FROM lookalike_dismissed WHERE user = ?1 AND a = ?2 AND b = ?3", [u, a, b], |_| Ok(()))
+                    .optional()?
+                    .is_some();
+                if there {
+                    dx::note_value(c, &format!("apart:{u}:{a}:{b}"), Value::Bool(true), u)?;
+                }
+            }
+            Unit::Keepall(u, a) => {
+                let ids: Vec<String> = c
+                    .prepare_cached("SELECT b FROM lookalike_dismissed WHERE user = ?1 AND a = ?2 ORDER BY b")?
+                    .query_map([u, a], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                if !ids.is_empty() {
+                    dx::note_value(c, &format!("keepall:{u}:{a}"), Value::from(ids), u)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The file text: the header, then every line in the index with a rowid above `since` (the move

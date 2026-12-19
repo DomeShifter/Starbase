@@ -7,20 +7,21 @@
 //! - **Moved**: when the file was read (first round, or it changed under us: replaced, shrunk,
 //!   written by someone else) its lines the index lacks are taken in and applied, and every index
 //!   line is checked again, not only the unsent ones; then the index's lines the file lacks are
-//!   appended by id and marked sent. Choices still waiting (their face isn't there) are tried each
-//!   round. A missing file with a readable settings folder runs the gated move again (never a
+//!   appended by id and marked sent. Choices still waiting are tried each round, except those
+//!   parked for a face that isn't there: those at each whole-file read, as their face comes, and
+//!   once every [`PARKED_EVERY`] rounds (card 332 S7: never a rescan of every waiting key a minute). A missing file with a readable settings folder runs the gated move again (never a
 //!   bare create).
 //! - **Leftover settle** (S6b-1): after a whole-file read whose lines are all taken in and
 //!   applied (each start, or the file changed), every choice the tables hold without its line gets
 //!   one: an older build's changes (an un-name as a removal), or a choice left without a line
 //!   before (its face away then). Never before the file's choices are in, never every minute.
-//! - Taking in and applying run in batches of [`BATCH`] under the index lock, let go between them.
+//! - Taking in, applying and the leftover settle run in batches of [`BATCH`] under the index lock, let go between them.
 //! - Any NAS or index error = outage: nothing written, tried again next minute, one log line.
 //!
 //! Readers pick the newest line per key by `(at, id)` ([`super::decisions::heads`]), never by its
 //! place in the file: after a restore the index can append lines older than the file's own.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,11 +30,15 @@ use rusqlite::{Connection, OptionalExtension};
 
 use super::decisions::{Decisions, Line, Opened, Read, parse};
 use super::decisions_apply::{BATCH, apply_batch, take_in};
-use super::decisions_move::{FILE, Moved, settle_all};
+use super::decisions_move::{FILE, Moved, Unit, settle_plan, settle_units};
 
 /// One writer of the decisions file at a time (lock order: this, then the index lock).
 static FILE_LOCK: Mutex<()> = Mutex::new(());
 const EVERY: Duration = Duration::from_secs(60);
+/// Choices parked for a face that isn't there (`decision_wait`) are applied as their face comes
+/// (`faces::keep` / `add_new`) and at each whole-file read; a plain round tries them again only
+/// once in this many rounds (an hour), not every minute (card 332 S7: 30k parked keys).
+pub const PARKED_EVERY: u32 = 60;
 
 /// What one round keeps for the next.
 #[derive(Default)]
@@ -41,6 +46,8 @@ pub struct SyncState {
     file: Option<Decisions>,
     /// The move was tried in this process: a refused or failed one waits for the next start.
     tried: bool,
+    /// Plain rounds since parked choices were last tried.
+    rounds: u32,
 }
 
 /// How a round ended.
@@ -160,29 +167,57 @@ fn mark_sent(c: &Connection, lines: &[Line]) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// The leftover settle: [`settle_all`] in one transaction (choices the tables hold whose line is
-/// missing or says something else get one; a choice still waiting is never noted over). (lines
-/// written, choices still without a line); logs both. The second count leaves out merge records
-/// (made before card 332, or cleared by "Delete all face data"): they never get a line, so they are
-/// not "tried again" (their result is in the face and name lines; Undo reads the index record).
-pub(super) fn settle_left(c: &Connection) -> rusqlite::Result<(usize, usize)> {
+#[cfg(test)]
+thread_local! {
+    /// Each hold of the index lock by the leftover settle on this thread: (units, how long).
+    pub static SETTLE_HOLDS: std::cell::RefCell<Vec<(usize, Duration)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One batch of the leftover settle: `units` in one transaction (a failure drops all of it).
+fn settle_batch(c: &Connection, units: &[Unit], skipped: &mut BTreeSet<String>) -> rusqlite::Result<usize> {
+    #[cfg(test)]
+    let t = std::time::Instant::now();
     let top = "SELECT COALESCE(MAX(rowid), 0) FROM decision_line";
     let before: i64 = c.query_row(top, [], |r| r.get(0))?;
     let tx = c.unchecked_transaction()?;
-    let skipped = settle_all(&tx)?;
-    // A failure here drops the transaction: none of its lines are kept.
+    settle_units(&tx, units, skipped)?;
+    // A failure here drops the transaction: none of this batch's lines are kept.
     at(Step::Settled).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
     tx.commit()?;
     let n: i64 = c.query_row("SELECT COUNT(*) FROM decision_line WHERE rowid > ?1", [before], |r| r.get(0))?;
-    let n = usize::try_from(n).unwrap_or(0);
-    if n > 0 {
-        eprintln!("Photos: {n} choices in the index got their line now (made by an older build, or left without one before)");
+    #[cfg(test)]
+    SETTLE_HOLDS.with(|h| h.borrow_mut().push((units.len(), t.elapsed())));
+    Ok(usize::try_from(n).unwrap_or(0))
+}
+
+impl super::Photos {
+    /// The leftover settle (choices the tables hold whose line is missing or says something else
+    /// get one; a choice still waiting is never noted over), [`BATCH`] units per hold of the index
+    /// lock, let go between batches: each batch reads its choices again, so a change made between
+    /// two batches is noted by its own writer and never written over. (lines written, choices still
+    /// without a line); logs both. The second count leaves out merge records (made before card
+    /// 332, or cleared by "Delete all face data"): they never get a line, so they are not "tried
+    /// again" (their result is in the face and name lines; Undo reads the index record). A failed
+    /// batch keeps the batches before it (their lines are true; the next full round settles the
+    /// rest, writing nothing twice).
+    pub(super) fn settle_left(&self) -> rusqlite::Result<(usize, usize)> {
+        let (units, mut skipped) = self.with_db(|ix| settle_plan(ix.conn()))?;
+        let mut n = 0;
+        for (i, chunk) in units.chunks(BATCH).enumerate() {
+            if i > 0 {
+                between(&self.meta);
+            }
+            n += self.with_db(|ix| settle_batch(ix.conn(), chunk, &mut skipped))?;
+        }
+        if n > 0 {
+            eprintln!("Photos: {n} choices in the index got their line now (made by an older build, or left without one before)");
+        }
+        let still: Vec<&String> = skipped.iter().filter(|s| !s.starts_with("merge #")).collect();
+        if let Some(first) = still.first() {
+            eprintln!("Photos: {} choices still have no line, tried again at the next start (first: {first})", still.len());
+        }
+        Ok((n, still.len()))
     }
-    let still: Vec<&String> = skipped.iter().filter(|s| !s.starts_with("merge #")).collect();
-    if let Some(first) = still.first() {
-        eprintln!("Photos: {} choices still have no line, tried again at the next start (first: {first})", still.len());
-    }
-    Ok((n, still.len()))
 }
 
 impl super::Photos {
@@ -218,16 +253,17 @@ impl super::Photos {
         if n > 0 {
             eprintln!("Photos: took {n} choices from the decisions file into the index");
         }
-        self.apply_waiting()?;
+        self.apply_waiting(true)?;
         Ok(n)
     }
 
-    /// Applies every choice taken in and not applied yet, [`BATCH`] keys per hold of the index lock.
-    /// Choices whose face isn't there stay waiting for a later round.
-    fn apply_waiting(&self) -> Result<(), String> {
+    /// Applies every choice taken in and not applied yet, [`BATCH`] keys per hold of the index lock
+    /// (`parked`: those parked for a face that isn't there too). Choices whose face isn't there
+    /// stay waiting for a later round.
+    fn apply_waiting(&self, parked: bool) -> Result<(), String> {
         let mut after = String::new();
         loop {
-            match self.with_db(|ix| apply_batch(ix.conn(), &after, BATCH)) {
+            match self.with_db(|ix| apply_batch(ix.conn(), &after, BATCH, parked)) {
                 Ok(Some(last)) => after = last,
                 Ok(None) => return Ok(()),
                 Err(e) => return Err(format!("can't apply the decisions file's choices: {e}")),
@@ -324,8 +360,18 @@ impl super::Photos {
             return Synced::Waits("Photos keeps the decisions in the index: the decisions file has no header line; it is left as it is".into());
         }
         let taken = match &read {
-            Some(lines) => self.take_in_and_apply(lines),
-            None => self.apply_waiting().map(|()| 0),
+            Some(lines) => {
+                st.rounds = 0;
+                self.take_in_and_apply(lines)
+            }
+            None => {
+                st.rounds += 1;
+                let parked = st.rounds >= PARKED_EVERY;
+                if parked {
+                    st.rounds = 0;
+                }
+                self.apply_waiting(parked).map(|()| 0)
+            }
         };
         let taken = match taken {
             Ok(n) => n,
@@ -340,7 +386,7 @@ impl super::Photos {
         // the tables hold without its line one now: an older build's changes, or a choice left
         // without one before (its face away). Failed: the whole file is read again next round.
         let settled = if all {
-            match self.with_db(|ix| settle_left(ix.conn())) {
+            match self.settle_left() {
                 Ok((n, _)) => n,
                 Err(e) => {
                     st.file = None;
