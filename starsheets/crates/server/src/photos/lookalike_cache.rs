@@ -53,11 +53,31 @@ struct Group {
     free: u64,
 }
 
+/// Card 390 S4a: never a file id. A group whose full id list the build did not give carries it, so
+/// no page shows that group (fail closed).
+const NO_IDS: &str = "\0no-ids";
+
 impl Group {
-    fn new(g: &Value) -> Group {
+    /// `full` (card 390 S4a): every file id of each group, by its `stamp`, from the build itself.
+    /// A version's `files` in the JSON stops at 200, so the ids read from the JSON alone miss the
+    /// rest of a bigger version and the page filter could not leave out a group holding a file
+    /// past the 200th that the person can no longer open. `None` only in tests (ids from the JSON).
+    fn new(g: &Value, full: Option<&HashMap<String, Vec<String>>>) -> Group {
         let list = |v: &Value, k: &str| v[k].as_array().cloned().unwrap_or_default();
-        let ids =
+        let shown: Vec<String> =
             list(g, "photos").iter().flat_map(|p| list(&p["version"], "files")).map(|f| f["id"].as_str().unwrap_or_default().to_string()).collect();
+        let ids = match full {
+            None => shown,
+            Some(full) => {
+                let all = g["stamp"].as_str().and_then(|s| full.get(s));
+                debug_assert!(all.is_none_or(|a| shown.iter().all(|i| a.contains(i))), "a group's shown files are all in its full id list");
+                let mut ids = all.cloned().unwrap_or_else(|| vec![NO_IDS.to_string()]);
+                ids.extend(shown);
+                ids.sort_unstable();
+                ids.dedup();
+                ids
+            }
+        };
         Group { json: g.to_string(), ids, free: g["free"].as_u64().unwrap_or(0) }
     }
 }
@@ -90,8 +110,19 @@ struct View {
 }
 
 impl Built {
-    /// `head` is a JSON object; its `hidden` groups, `total` and `free` are worked out per page.
+    /// Tests: a [`Built`] whose groups' ids are read from their JSON only (no `stamp` needed).
+    #[cfg(test)]
     pub fn new(head: &Value, groups: &[Value]) -> Built {
+        Built::of(head, groups, None)
+    }
+
+    /// `head` is a JSON object; its `hidden` groups, `total` and `free` are worked out per page.
+    /// `full`: every file id of each group (shown and hidden) by its `stamp` (see [`Group::new`]).
+    pub fn with_ids(head: &Value, groups: &[Value], full: &HashMap<String, Vec<String>>) -> Built {
+        Built::of(head, groups, Some(full))
+    }
+
+    fn of(head: &Value, groups: &[Value], full: Option<&HashMap<String, Vec<String>>>) -> Built {
         let mut head = head.as_object().cloned().unwrap_or_default();
         let hidden = head.remove("hidden").and_then(|h| h.as_array().cloned()).unwrap_or_default();
         head.remove("total");
@@ -100,8 +131,8 @@ impl Built {
         let rest = if rest.len() > 2 { format!(",{}", &rest[1..]) } else { "}".to_string() };
         Built {
             rest,
-            groups: groups.iter().map(Group::new).collect(),
-            hidden: hidden.iter().map(Group::new).collect(),
+            groups: groups.iter().map(|g| Group::new(g, full)).collect(),
+            hidden: hidden.iter().map(|g| Group::new(g, full)).collect(),
             has_free,
             view: Mutex::new(None),
         }
@@ -186,9 +217,10 @@ impl Built {
 }
 
 /// What the answer was worked out from (see the module notes): schema, server start, Look-alikes
-/// writes, `access_gen`, finished requests.
+/// writes, `access_gen`, finished requests, background walks that found a hand change (card 390
+/// S4a: counted apart from requests so the `served` line can say which one moved).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Gen([u64; 5]);
+struct Gen([u64; 6]);
 
 impl Gen {
     /// Who-may-see-what is the same as at `now`.
@@ -199,22 +231,54 @@ impl Gen {
     /// Worked out from a later library than `other` (same schema and server start; every count
     /// only grows, so at least as far on each and not the same).
     fn newer(&self, other: &Gen) -> bool {
-        self.0[..2] == other.0[..2] && self != other && (2..5).all(|i| self.0[i] >= other.0[i])
+        self.0[..2] == other.0[..2] && self != other && (2..6).all(|i| self.0[i] >= other.0[i])
     }
 }
 
-static REQUESTS: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
+/// Card 390 S4a: which parts of the generation moved since the kept answer, for the `served`
+/// line: `empty` (nothing kept: a server start, or dropped), `none` (served as kept), or the moved
+/// parts joined by `+` (`start` = schema or server start, `looks`, `access`, `requests`, `walk`).
+fn why(kept: Option<&Gen>, now: &Gen) -> String {
+    const NAMES: [&str; 6] = ["start", "start", "looks", "access", "requests", "walk"];
+    let Some(k) = kept else { return "empty".to_string() };
+    let mut moved: Vec<&str> = (0..6).filter(|&i| k.0[i] != now.0[i]).map(|i| NAMES[i]).collect();
+    moved.dedup();
+    if moved.is_empty() { "none".to_string() } else { moved.join("+") }
+}
+
+/// The line logged for every Look-alikes answer served (numbers and words only: no names, no
+/// paths). `built` = this request started its own working-out.
+fn served_line(waited_ms: u128, built: bool, why: &str, offset: usize) -> String {
+    format!("lookalikes served waited_ms={waited_ms} built={} why={why} offset={offset}", u8::from(built))
+}
+
+/// Per server folder: finished non-GET API requests, and background walks that found a change.
+static REQUESTS: LazyLock<Mutex<HashMap<PathBuf, [u64; 2]>>> = LazyLock::new(Default::default);
+
+fn bump(root: &Path, at: usize) {
+    REQUESTS.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_default()[at] += 1;
+}
 
 /// A non-GET API request on the server folder `root` has finished (main.rs `handle_paths`).
 pub fn changed(root: &Path) {
-    *REQUESTS.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_insert(0) += 1;
+    bump(root, 0);
+}
+
+/// The background walk found files added, moved or gone by hand on `root` (main.rs).
+pub fn walked(root: &Path) {
+    bump(root, 1);
+}
+
+/// `[requests, walks]` counted for `root` so far.
+fn counts(root: &Path) -> [u64; 2] {
+    REQUESTS.lock().unwrap_or_else(|e| e.into_inner()).get(root).copied().unwrap_or_default()
 }
 
 fn gen_now(app: &Shared) -> Option<Gen> {
     let svc = super::service(&app.store)?;
     let j = svc.journal();
-    let reqs = REQUESTS.lock().unwrap_or_else(|e| e.into_inner()).get(&app.store.root).copied().unwrap_or(0);
-    Some(Gen([SCHEMA, j.boot(), j.looks(), crate::sharing::access_gen(&app.store.root), reqs]))
+    let [reqs, walks] = counts(&app.store.root);
+    Some(Gen([SCHEMA, j.boot(), j.looks(), crate::sharing::access_gen(&app.store.root), reqs, walks]))
 }
 
 #[derive(Default)]
@@ -463,6 +527,8 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
     let owner = super::lookalike_keep::owner(&app.store.root, &user);
     // This request's own working-out (at most one).
     let mut ours: Option<tokio::task::JoinHandle<Result<Arc<Built>, u16>>> = None;
+    // Card 390 S4a: for the `served` line (what moved when this request came; did it build).
+    let (t0, mut moved, mut built) = (Instant::now(), None::<String>, false);
     let found = loop {
         let Some(now) = gen_now(app) else { return crate::error(503, super::not_set_up()) };
         if ours.as_ref().is_some_and(|h| h.is_finished())
@@ -476,6 +542,9 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
         {
             let mut all = slots();
             let s = all.entry(owner.clone()).or_insert_with(|| Slot { root: app.store.root.clone(), ..Slot::default() });
+            if moved.is_none() {
+                moved = Some(why(s.kept.as_ref().map(|(g, _)| g), &now));
+            }
             if let Some((g, b)) = &s.kept {
                 if *g == now {
                     let b = b.clone();
@@ -492,6 +561,7 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
             if !s.running && ours.is_none() {
                 s.running = true;
                 s.computes += 1;
+                built = true;
                 ours = Some(start(app, me.clone(), owner.clone(), now));
             }
         }
@@ -502,6 +572,7 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
         Err(503) => return crate::error(503, "Couldn't read the look-alikes. Try again."),
         Err(code) => return crate::error(code, "server error"),
     };
+    eprintln!("{}", served_line(t0.elapsed().as_millis(), built, moved.as_deref().unwrap_or("empty"), offset));
     let Some(ok) = allowed(app, me).await else { return crate::error(500, "server error") };
     // `refreshing` stays in the answer's shape; an older answer is never served (round 3).
     // Card 332 S6c: asked now, outside the kept answer (a flag in it would go stale).
@@ -517,6 +588,10 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
 #[cfg(test)]
 #[path = "lookalike_page_tests.rs"]
 mod page_tests;
+
+#[cfg(test)]
+#[path = "lookalike_served_tests.rs"]
+mod served_tests;
 
 #[cfg(test)]
 mod unit {
@@ -562,7 +637,7 @@ mod unit {
     }
 
     fn g(access: u64) -> Gen {
-        Gen([SCHEMA, 1, 1, access, 1])
+        Gen([SCHEMA, 1, 1, access, 1, 0])
     }
 
     fn one() -> Arc<Built> {
@@ -577,10 +652,10 @@ mod unit {
         let mut all = HashMap::new();
         let t0 = Instant::now();
         let newer = Arc::new(Built::new(&json!({"enabled": true, "n": 2}), &[]));
-        keep_in(&mut all, "a", r, Gen([SCHEMA, 1, 5, 1, 3]), newer.clone(), t0);
-        keep_in(&mut all, "a", r, Gen([SCHEMA, 1, 4, 1, 3]), one(), t0);
+        keep_in(&mut all, "a", r, Gen([SCHEMA, 1, 5, 1, 3, 0]), newer.clone(), t0);
+        keep_in(&mut all, "a", r, Gen([SCHEMA, 1, 4, 1, 3, 0]), one(), t0);
         let (g, b) = all["a"].kept.clone().unwrap();
-        assert_eq!(g, Gen([SCHEMA, 1, 5, 1, 3]));
+        assert_eq!(g, Gen([SCHEMA, 1, 5, 1, 3, 0]));
         assert!(Arc::ptr_eq(&b, &newer), "the newer answer stays");
         assert!(!all["a"].running);
     }

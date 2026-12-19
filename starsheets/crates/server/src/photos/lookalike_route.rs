@@ -728,7 +728,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     // (card 319 review round 2: Keep re-checks the same way, so the page never ticks what Keep refuses).
     let direct: HashMap<(String, String), (String, i64)> = pairs.iter().map(|(a, b, r, c, _)| (sorted(a, b), (r.clone(), *c))).collect();
     if !lib.has_root && !rows.iter().any(|r| ids.contains_key(&r.path)) {
-        return Ok(super::lookalike_cache::Built::new(&json!({ "enabled": false, "hidden": [], "total": 0 }), &[]));
+        return Ok(super::lookalike_cache::Built::with_ids(&json!({ "enabled": false, "hidden": [], "total": 0 }), &[], &HashMap::new()));
     }
     let stars_on = stars_of(app, me.as_ref()).await;
 
@@ -1352,6 +1352,10 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     laps.lap("H");
     let hidden: Vec<Value> = stars_with_sets(&ranks, &hidden, &hidden_same).iter().map(|(b, m)| group(*b, m, &all_hidden)).collect();
     laps.lap("G1");
+    // Card 390 S4a: every file id of each group (a version's `files` stops at 200), for the page
+    // filter that leaves out a group holding a file the person can't open now.
+    let full: HashMap<String, Vec<String>> =
+        snaps.borrow().iter().map(|(st, s)| (st.clone(), s.files.iter().map(|f| f.id.clone()).collect())).collect();
     super::lookalike_keep::remember(&snap_owner, snaps.take());
     let free: u64 = groups.iter().filter_map(|g| g["free"].as_u64()).sum();
     let total = groups.len();
@@ -1364,7 +1368,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
         "checking": { "done": done, "total": mine.len(), "waiting": waiting },
         "free": free, "total": total, "hidden": hidden, "rule": bc::rule_json(),
     });
-    let built = super::lookalike_cache::Built::new(&head, &groups);
+    let built = super::lookalike_cache::Built::with_ids(&head, &groups, &full);
     laps.lap("I");
     // Card 390 S1: where a build's time goes (read by hand on the live server; no names, no paths).
     eprintln!("{}", laps.line(units.len(), format!("{} {}", e_stats.line(), sides_read.line())));
