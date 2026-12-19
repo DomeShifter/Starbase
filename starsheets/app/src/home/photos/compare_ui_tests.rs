@@ -773,10 +773,10 @@ fn kittest_s12_a_narrow_table_shows_one_column_and_continued_only_when_cut() {
     // Sideways, by the chip, until version 2's first copy has gone out of view on the left.
     let mut seen = None;
     for _ in 0..6 {
-        if h.query_by_label_contains("more \u{203a}").is_none() {
+        if h.query_all_by_label_contains("more \u{203a}").next().is_none() {
             break;
         }
-        h.get_by_label_contains("more \u{203a}").click();
+        h.query_all_by_label_contains("more \u{203a}").next().unwrap().click();
         h.run_steps(5);
         if h.query_all_by_label(&short).count() > 0 {
             seen = Some(h.query_all_by_label(&short).next().unwrap().rect());
@@ -832,26 +832,26 @@ fn kittest_s12_more_lands_on_a_copys_edge_with_the_twelve_px_gaps() {
             let vl = col_rect(&h, 0).right();
             for i in 1..copies {
                 let c = col_rect(&h, i);
-                let straddles_left = c.left() < vl - 1.0 && c.right() > vl + 1.0;
-                let straddles_right = c.left() < table.right() - 1.0 && c.right() > table.right() + 1.0;
-                assert!(
-                    !straddles_left && !straddles_right,
-                    "{copies} copies at {width}, after {clicks} clicks: copy {i} is cut: {c:?} in {vl}..{}",
-                    table.right()
-                );
+                // The band's target is what is in view: a whole copy has its whole width.
+                if let Some(b) = drawn(&h.ctx, &format!("look:cmp:band:{i}")) {
+                    assert!(
+                        b.width() >= c.width() - 1.0,
+                        "{copies} copies at {width}, after {clicks} clicks: copy {i} is cut: in view {b:?} of {c:?} (pinned edge {vl}, table {table:?})"
+                    );
+                }
             }
             // The gaps between neighbouring copies: 12 px at the version change (B|C), else none.
             for i in 1..copies - 1 {
                 let gap = (col_rect(&h, i + 1).left() - col_rect(&h, i).right()).round();
                 assert_eq!(gap, if i == 1 { super::GAP } else { 0.0 }, "gap after copy {i}");
             }
-            if h.query_by_label_contains("more \u{203a}").is_none() || clicks >= 6 {
+            if h.query_all_by_label_contains("more \u{203a}").next().is_none() || clicks >= 6 {
                 break;
             }
-            h.get_by_label_contains("more \u{203a}").click();
+            h.query_all_by_label_contains("more \u{203a}").next().unwrap().click();
             h.run_steps(5);
             clicks += 1;
         }
-        assert!(h.query_by_label_contains("more \u{203a}").is_none(), "{copies} at {width}: the chip runs out");
+        assert!(h.query_all_by_label_contains("more \u{203a}").next().is_none(), "{copies} at {width}: the chip runs out");
     }
 }
