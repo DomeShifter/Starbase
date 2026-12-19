@@ -96,10 +96,18 @@ async fn a_100k_kept_list_is_not_rebuilt_full_size() {
 #[test]
 fn eviction_keeps_the_callers_list_and_lists_in_use() {
     // Over the cap on its own: the person asking keeps it (it is about to be used).
-    assert_eq!(library::evict_case(&[("ann", 400 * MB, 0, false)], "ann"), ["ann"]);
+    // Over the cap, the caller's list the OLDEST used: it is skipped and the next oldest
+    // (someone else's) goes instead.
+    assert_eq!(
+        library::evict_case(&[("ann", 300 * MB, 9, false), ("bob", 300 * MB, 5, false), ("cy", MB, 0, false)], "ann"),
+        ["ann", "cy"],
+        "the caller's oldest list was evicted instead of bob's"
+    );
+    // (Sized over the 512 MB cap, so only the guard keeps it.)
+    assert_eq!(library::evict_case(&[("ann", 600 * MB, 0, false)], "ann"), ["ann"]);
     assert_eq!(library::evict_case(&[("ann", MB, 700, false)], "ann"), ["ann"], "the caller's own idle list is refreshed, not dropped");
     // Someone else's list in use (locked) is never thrown away, even over the cap.
-    assert_eq!(library::evict_case(&[("ann", 400 * MB, 0, true), ("bob", MB, 0, false)], "bob"), ["ann", "bob"]);
+    assert_eq!(library::evict_case(&[("ann", 600 * MB, 0, true), ("bob", MB, 0, false)], "bob"), ["ann", "bob"]);
     // One 100k-size list (~100 MB) and a small one fit together.
     assert_eq!(library::evict_case(&[("ann", 100 * MB, 5, false), ("bob", MB, 0, false)], "bob"), ["ann", "bob"]);
     // Positive controls: an idle list over the cap that is not the caller's goes, oldest first...
