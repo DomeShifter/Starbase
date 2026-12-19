@@ -156,3 +156,78 @@ async fn decisions_s7_aliased_face_gets_a_fresh_fk_and_its_line() {
     start(&ph);
     assert_eq!(file_head(&ph, &format!("face:{mine}")).unwrap().v["mark"], json!(4), "his line reached the file");
 }
+
+/// The settle's plan is made, then (before its batch runs) Ada takes back her "Not duplicates"
+/// pair and her Keep-all group, and clears her chosen picture of Xan, each with its writer's
+/// line. The batch reads them again: it writes nothing over her choices.
+#[tokio::test]
+async fn decisions_s7_settle_rereads_what_changed_since_its_plan() {
+    use crate::photos::decisions_move::{settle_plan, settle_units};
+    let l = moved("s7-reread").await;
+    let ph = l.ph.clone();
+    let sid = super::decisions_s6b1_tests::sid_of(&ph, l.xan);
+    let keys = ["apart:ada:p1:p2".to_string(), "keepall:ada:x:00aa".to_string(), format!("cover:ada:{sid}")];
+    let value = |ph: &Ph, k: &str| ph.with_db(|ix| decisions_ix::value(ix.conn(), k)).unwrap();
+    for k in &keys {
+        assert!(!value(&ph, k).is_null(), "control: {k} has its line");
+    }
+    let (units, mut skipped) = ph.with_db(|ix| settle_plan(ix.conn())).unwrap();
+    ph.with_db(|ix| -> rusqlite::Result<()> {
+        let c = ix.conn();
+        c.execute_batch(&format!(
+            "DELETE FROM lookalike_dismissed WHERE user = 'ada' AND a IN ('p1', 'x:00aa'); DELETE FROM settings WHERE k = 'cover:{}:ada';",
+            l.xan
+        ))?;
+        decisions_ix::note_value(c, &keys[0], Value::Null, "ada")?;
+        decisions_ix::note_value(c, &keys[1], Value::Null, "ada")?;
+        decisions_ix::note_cover(c, l.xan, "ada", None, "ada")?;
+        Ok(())
+    })
+    .unwrap();
+    for k in &keys {
+        assert!(value(&ph, k).is_null(), "control: Ada's removal of {k} is its line");
+    }
+    ph.with_db(|ix| settle_units(ix.conn(), &units, &mut skipped)).unwrap();
+    for k in &keys {
+        assert!(value(&ph, k).is_null(), "the settle wrote nothing over Ada's removal of {k}");
+    }
+}
+
+/// A plain round leaves out an `alias:X` whose `face:X` is parked and a `reset:faces` that clears
+/// a parked key (it would apply every key it clears again each minute); a round that tries
+/// parked keys takes both (control).
+#[tokio::test]
+async fn decisions_s7_plain_round_skips_alias_and_reset_of_a_parked_face() {
+    use crate::photos::decisions::{Line, new_id};
+    use crate::photos::decisions_apply::apply_batch;
+    let l = moved("s7-alias-reset").await;
+    let ph = l.ph.clone();
+    let x = "m|s7away|0.1000,0.1000,0.2000,0.2000";
+    let mk = |k: &str, v: Value| Line { id: new_id(), k: k.into(), prev: Vec::new(), at: 1, by: String::new(), v };
+    let face = mk(&format!("face:{x}"), json!({"sid": null, "not": [], "mark": 3, "ok": false}));
+    let alias = mk(&format!("alias:{x}"), json!("m|s7away|0.1001,0.1000,0.2000,0.2000"));
+    let reset = mk("reset:faces", json!({"clears": [face.id.clone()]}));
+    ph.with_db(|ix| -> rusqlite::Result<()> {
+        let c = ix.conn();
+        for line in [&face, &alias, &reset] {
+            decisions_ix::insert(c, line, true)?;
+        }
+        c.execute("UPDATE decision_line SET applied = 0 WHERE id IN (?1, ?2, ?3)", [&face.id, &alias.id, &reset.id])?;
+        c.execute("INSERT INTO decision_wait(thumb, k) VALUES('s7away', ?1)", [&face.k])?;
+        Ok(())
+    })
+    .unwrap();
+    let tried = |parked: bool| {
+        TRIED.with(|t| t.borrow_mut().clear());
+        ph.with_db(|ix| apply_batch(ix.conn(), "", BATCH, parked)).unwrap();
+        TRIED.with(|t| t.borrow().clone())
+    };
+    let plain = tried(false);
+    for k in [&face.k, &alias.k, &reset.k] {
+        assert!(!plain.contains(k), "a plain round leaves out {k}: {plain:?}");
+    }
+    let all = tried(true);
+    for k in [&face.k, &alias.k, &reset.k] {
+        assert!(all.contains(k), "control: a round that tries parked keys takes {k}: {all:?}");
+    }
+}
