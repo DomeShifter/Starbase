@@ -6,12 +6,11 @@
 //! SHAPE (A1:AJ.. formatting-only cells, one style, widths-only columns, no row or column
 //! styles), never its data.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gridcraft_engine::Session;
-use gridcraft_engine::core::{CellRef, RangeRef, Value};
-use gridcraft_engine::model::{Cell, LineInfo, Sheet, StyleId, Workbook};
+use gridcraft_engine::core::{CellRef, RangeRef};
+use gridcraft_engine::model::{StyleId, Workbook};
 use serde_json::json;
 
 use crate::set_workbook_recalc;
@@ -58,29 +57,7 @@ fn save(wb: &Workbook) -> Vec<u8> {
 /// The slow sheet's shape: `Big` with A1:AJ`rows` formatting-only cells (row 1 one style, the
 /// rest another), columns with widths only; beside it a small `Data` sheet with formulas.
 fn slow_shape(rows: u32) -> Vec<u8> {
-    let mut wb = Workbook::new();
-    let head = wb.styles.derive(StyleId::default(), |s| s.font.bold = true);
-    let body = wb.styles.derive(StyleId::default(), |s| {
-        s.font.size = 9.0;
-        s.font.name = "Arial".into();
-    });
-    let mut big = Sheet::new("Big");
-    for r in 0..rows {
-        for c in 0..36 {
-            big.cells.set(CellRef::new(r, c), Cell { style: if r == 0 { head } else { body }, ..Cell::default() });
-        }
-    }
-    for c in 0..36 {
-        big.cols.insert(c, LineInfo { size: Some(100.0), custom: true, ..LineInfo::default() });
-    }
-    // First, so it is the sheet the sessions below work on.
-    wb.sheets.insert(0, Arc::new(big));
-    let data = Arc::make_mut(&mut wb.sheets[1]);
-    data.name = "Data".into();
-    for r in 0..200u32 {
-        data.cells.set(CellRef::new(r, 0), Cell { value: Value::Number(f64::from(r)), ..Cell::default() });
-    }
-    save(&wb)
+    save(&crate::slowsheet::shape(rows, 200))
 }
 
 /// A workbook made through commands: styled empties mixed with values and formulas, a merge,
