@@ -89,7 +89,8 @@ async fn head_options_table() -> String {
     for w in WORDS {
         for (shape, uri) in shapes(w) {
             let m = ["HEAD", "OPTIONS"];
-            let (a, b, c, d) = (local.line(&m, &uri, &[]).await, out_.line(&m, &uri, &[]).await, boss.line(&m, &uri, &[]).await, ann.line(&m, &uri, &[]).await);
+            let (a, b, c, d) =
+                (local.line(&m, &uri, &[]).await, out_.line(&m, &uri, &[]).await, boss.line(&m, &uri, &[]).await, ann.line(&m, &uri, &[]).await);
             writeln!(out, "{w:<22} {shape:<6} off{a} | out{b} | boss{c} | ann{d}").unwrap();
         }
     }
