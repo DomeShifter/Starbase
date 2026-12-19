@@ -73,9 +73,11 @@ fn s392_unticking_hides_the_suggestion_and_flips_the_menu_wording() {
     h.run();
     assert!(h.state().smart.shown.is_some(), "a pattern: Smart Fill offers the rest");
     assert_eq!(menu_text(), "Turn off Smart Fill suggestions");
-    h.get_by_label(TICK).click();
+    let n = h.get_by_label(TICK);
+    let before = format!("rect {:?} content {:?} scroll {:?}", n.rect(), h.ctx.content_rect(), h.query_by_label("General").map(|x| x.rect()));
+    n.click();
     h.run();
-    assert!(smartfill::off(), "one switch");
+    assert!(smartfill::off(), "one switch: {before}");
     assert!(h.state().smart.shown.is_none(), "the card goes at once");
     assert_eq!(menu_text(), "Turn on Smart Fill suggestions");
     assert_eq!(ticked(&h), false);
