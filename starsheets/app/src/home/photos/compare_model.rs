@@ -385,6 +385,9 @@ pub(in crate::home) const CHECKS: [(u8, &str); 10] = [
     (10, "oldest"),
 ];
 
+/// The checks that are measured values (picture size, file size, date taken): only they may say "same".
+const MEASURED: [u8; 3] = [2, 9, 10];
+
 /// A value as the table compares it: the file size by its bytes (its gap is against each
 /// column's own best), a people cell by what it shows, the rest as sent; with what was recorded.
 fn key(c: &CellData) -> (Rec, Json) {
@@ -553,7 +556,9 @@ impl Model {
             let differs = keys.iter().any(|k| *k != keys[0]) || keys.iter().any(|k| k.0 == Rec::Reading || k.0 == Rec::Unknown);
             let decides = columns.iter().any(|c| c.lost_at == Some(n));
             let won = wins(n, &cells_of, &columns);
-            let sames = same_marks(&cells_of, &columns, &won);
+            // Card 368 S13a: the quiet "same" is only for measured rows (picture size, file size,
+            // date taken); a row that states a fact in words never says it.
+            let sames = if MEASURED.contains(&n) { same_marks(&cells_of, &columns, &won) } else { vec![false; cells_of.len()] };
             let bytes = |i: usize| cells_of[i].value["bytes"].as_u64();
             let day = |i: usize| cells_of[i].value.as_str().and_then(|t| t.get(..10));
             let cells = cells_of
