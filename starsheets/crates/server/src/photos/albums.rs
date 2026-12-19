@@ -28,6 +28,7 @@ use axum::http::Response;
 use serde_json::{Map, Value, json};
 
 use super::index::Row;
+use super::library::{Unreadable, unreadable};
 use super::routes::{mark_stars, photo_json, stars_of};
 use super::visible::Visible;
 use super::{media_of, service};
@@ -175,14 +176,45 @@ pub(super) fn seen_in(a: &App, acc: &sharing::Access, id: &str, dirs: &mut std::
     seen_if(acc, id, |p| a.store.safe_listed_in(p, dirs), a)
 }
 
+/// The listed pictures (id, row, may-know-place) and how many are still being read.
+pub(super) type Listed = (Vec<(String, Row, bool)>, u64);
+
 /// Pictures as the listing shows them, newest first, and how many are still being read.
-pub(super) fn rows_of(a: &Shared, seen: Vec<Seen>) -> (Vec<(String, Row, bool)>, u64) {
-    let Some(svc) = service(&a.store) else { return (Vec::new(), 0) };
+/// Card 364 slice 4c-1: a failed index read is [`Unreadable`] (the page answers 503), never an
+/// empty list. Photos switched off is a real, empty answer.
+pub(super) fn rows_of(a: &Shared, seen: Vec<Seen>) -> Result<Listed, Unreadable> {
+    let Some(svc) = service(&a.store) else { return Ok((Vec::new(), 0)) };
     // Card 364 slice 4a: only the rows of the pictures shown (Places, Moments, Locked, an
     // album), never a map of the whole library per request.
-    let by_path = index_for(&svc, seen.iter().map(|s| s.1.as_str()));
+    let by_path = index_for(&svc, seen.iter().map(|s| s.1.as_str()))?;
     let (q, w) = svc.queued();
-    (rows_from(&by_path, seen), (q + w) as u64)
+    Ok((rows_from(&by_path, seen), (q + w) as u64))
+}
+
+/// Tests (card 364 slice 4c-1 review): the next first-stage task of this store's Albums, Places,
+/// Moments or Locked pages dies (panics), as a task that crashed would.
+#[cfg(test)]
+static DIE: LazyLock<std::sync::Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(super) fn die_next_first_stage(store: &crate::store::Store) {
+    DIE.lock().unwrap_or_else(|e| e.into_inner()).insert(store.root.display().to_string());
+}
+
+#[cfg(test)]
+pub(super) fn die_if_asked(store: &crate::store::Store) {
+    if DIE.lock().unwrap_or_else(|e| e.into_inner()).remove(&store.root.display().to_string()) {
+        panic!("test: the first-stage task dies");
+    }
+}
+
+/// The page's reply for a rows read that came back `Err`: 503 for a failed read, 500 for a task that died.
+pub(super) fn rows_reply<T>(got: Result<Result<T, Unreadable>, tokio::task::JoinError>) -> Result<T, Response<Body>> {
+    match got {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(Unreadable)) => Err(unreadable()),
+        Err(_) => Err(error(500, "server error")),
+    }
 }
 
 /// The Photos index by path, read once (card 188), so a page that lists many groups
@@ -197,10 +229,10 @@ pub(super) fn index_of(svc: &super::Photos) -> HashMap<String, Row> {
 
 /// [`index_of`] for only these paths (card 341, P2-24): the same rows with the same "shown in
 /// Photos" filter, but the cost follows the paths asked for, not the library.
-pub(super) fn index_for<'a>(svc: &super::Photos, paths: impl IntoIterator<Item = &'a str>) -> HashMap<String, Row> {
+pub(super) fn index_for<'a>(svc: &super::Photos, paths: impl IntoIterator<Item = &'a str>) -> Result<HashMap<String, Row>, Unreadable> {
     let shows = svc.shows();
     let want: Vec<&str> = paths.into_iter().collect::<HashSet<_>>().into_iter().collect();
-    svc.rows_of_paths(&want).into_iter().filter(|r| shows(&r.path)).map(|r| (r.path.clone(), r)).collect()
+    Ok(svc.rows_of_paths(&want)?.into_iter().filter(|r| shows(&r.path)).map(|r| (r.path.clone(), r)).collect())
 }
 
 /// `seen` pictures found in `by_path`, newest first, each path at most once.
@@ -286,8 +318,10 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     // Card 312 S2b: a read only (my albums file, the albums shared with me, the kept view), so it
     // runs WITHOUT the store lock; each picture's check no longer holds everyone's files up.
     let a = app.clone();
-    let got = crate::lockstat::spawn_blocking(move || {
+    let Ok(got) = crate::lockstat::spawn_blocking(move || {
         let a = &*a;
+        #[cfg(test)]
+        die_if_asked(&a.store);
         let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         let shared = super::shared_albums::shared_with_me(a, &me);
         // A hidden album (made to share a few pictures, card 127 step 10) stays off "My albums":
@@ -308,15 +342,21 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         (mine, shared)
     })
     .await
-    .unwrap_or_default();
+    else {
+        return error(500, "server error");
+    };
     let app = app.clone();
-    let (out, by_me, shared) = crate::lockstat::spawn_blocking(move || {
+    let got = crate::lockstat::spawn_blocking(move || -> Result<_, Unreadable> {
         let (mine, shared) = got;
         // Card 341: the index is read ONCE for every album on the page (it was read per album:
         // 30 albums at 100k photos meant 30 whole-index reads per page open). Card 364 slice 4a:
         // and only the rows of the pictures in these albums, never the whole library.
         let paths = mine.iter().flat_map(|m| &m.2).chain(shared.iter().flat_map(|s| &s.1)).map(|s| s.1.as_str());
-        let by_path = service(&app.store).map(|svc| index_for(&svc, paths)).unwrap_or_default();
+        // Card 364 slice 4c-1: a failed read is 503, never albums of 0 pictures. Photos off: no rows.
+        let by_path = match service(&app.store) {
+            Some(svc) => index_for(&svc, paths)?,
+            None => HashMap::new(),
+        };
         let (mut out, mut by_me) = (Vec::new(), Vec::new());
         for (id, name, vis, files, people, hidden) in mine {
             let rows = rows_from(&by_path, vis);
@@ -334,10 +374,13 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
                 card
             })
             .collect::<Vec<_>>();
-        (out, by_me, shared)
+        Ok((out, by_me, shared))
     })
-    .await
-    .unwrap_or_default();
+    .await;
+    let (out, by_me, shared) = match rows_reply(got) {
+        Ok(got) => got,
+        Err(e) => return e,
+    };
     send_json(&json!({"albums": out, "shared_by_me": by_me, "shared": shared}), 200)
 }
 
@@ -392,7 +435,10 @@ async fn open_album(app: &Shared, me: Option<auth::User>, id: String) -> Respons
         None => return error(500, "server error"),
     };
     let app = app.clone();
-    let (rows, waiting) = crate::lockstat::spawn_blocking(move || rows_of(&app, vis)).await.unwrap_or_default();
+    let (rows, waiting) = match rows_reply(crate::lockstat::spawn_blocking(move || rows_of(&app, vis)).await) {
+        Ok(got) => got,
+        Err(e) => return e,
+    };
     let mut photos: Vec<Value> = rows.iter().map(|(id, r, g)| photo_json(r, id, *g)).collect();
     mark_stars(&mut photos, &stars);
     send_json(&json!({"id": al["id"], "name": al["name"], "members": al["members"], "photos": photos, "waiting": waiting}), 200)
@@ -454,18 +500,22 @@ async fn places(app: &Shared, me: Option<auth::User>, place: Option<String>, all
     // Pictures whose position I may know: ids by path, from the kept view and WITHOUT the store
     // lock (card 312 S2b: a read only; each picture's check used to hold everyone's files up).
     let a = app.clone();
-    let mine = crate::lockstat::spawn_blocking(move || {
+    let Ok(mine) = crate::lockstat::spawn_blocking(move || {
         let a = &*a;
+        #[cfg(test)]
+        die_if_asked(&a.store);
         let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         // The one Photos rule (card 345 S2): my library only, and only where I may know the place.
         let lib = service(&a.store).map(|svc| Visible::library(a, &acc, &svc)).unwrap_or_default();
         lib.into_iter().filter(|s| s.2).collect::<Vec<Seen>>()
     })
     .await
-    .unwrap_or_default();
+    else {
+        return error(500, "server error");
+    };
     let app = app.clone();
-    let (groups, waiting) = crate::lockstat::spawn_blocking(move || {
-        let (rows, waiting) = rows_of(&app, mine);
+    let got = crate::lockstat::spawn_blocking(move || -> Result<_, Unreadable> {
+        let (rows, waiting) = rows_of(&app, mine)?;
         let mut cache: HashMap<(i64, i64), String> = HashMap::new();
         let mut groups: Vec<(String, Vec<Pic>)> = Vec::new();
         for x in rows {
@@ -477,10 +527,13 @@ async fn places(app: &Shared, me: Option<auth::User>, place: Option<String>, all
             }
         }
         groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
-        (groups, waiting)
+        Ok((groups, waiting))
     })
-    .await
-    .unwrap_or_default();
+    .await;
+    let (groups, waiting) = match rows_reply(got) {
+        Ok(got) => got,
+        Err(e) => return e,
+    };
     if all {
         let mut photos: Vec<Value> = groups.iter().flat_map(|g| g.1.iter()).map(|(id, r, gps)| photo_json(r, id, *gps)).collect();
         mark_stars(&mut photos, &stars);

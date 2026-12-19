@@ -1796,12 +1796,27 @@ impl Photos {
         rows
     }
 
-    /// The rows of just these paths (card 341, P2-24); a read error gives none, like [`Self::all_rows`].
-    pub fn rows_of_paths(&self, paths: &[&str]) -> Vec<index::Row> {
-        let rows = self.db().rows_of_paths(paths).unwrap_or_default();
+    /// The rows of just these paths (card 341, P2-24). Card 364 slice 4c-1: a failed read is
+    /// [`library::Unreadable`] (the page answers 503), never "no rows".
+    pub(in crate::photos) fn rows_of_paths(&self, paths: &[&str]) -> Result<Vec<index::Row>, library::Unreadable> {
+        #[cfg(test)]
+        if library::take_fail_rows(self) {
+            return Err(library::Unreadable);
+        }
+        let rows = self.db().rows_of_paths(paths).map_err(|_| library::Unreadable)?;
         #[cfg(test)]
         rows_read_add(&self.store.root, rows.len());
-        rows
+        Ok(rows)
+    }
+
+    /// [`Self::rows`] for a reply that must not act on a guess: a failed read is
+    /// [`library::Unreadable`] (card 364 slice 4c-1), never an empty folder.
+    pub(in crate::photos) fn try_rows(&self, folder: &str, deep: bool) -> Result<Vec<index::Row>, library::Unreadable> {
+        #[cfg(test)]
+        if library::take_fail_rows(self) {
+            return Err(library::Unreadable);
+        }
+        self.db().in_folder(folder, deep).map_err(|_| library::Unreadable)
     }
 
     pub fn row(&self, path: &str) -> Option<index::Row> {

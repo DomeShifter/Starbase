@@ -29,7 +29,7 @@ fn names(d: &Driver) -> Vec<String> {
 }
 
 fn role_of(d: &Driver, id: &str) -> Role {
-    Role::of_item(&d.home().files.iter().find(|f| f.id == id).expect("row listed").role)
+    Role::from_you(Some(&d.home().files.iter().find(|f| f.id == id).expect("row listed").role))
 }
 
 fn lists(s: &FakeServer) -> usize {
@@ -84,7 +84,7 @@ fn local_mode_lists_your_files_as_owner_and_admin() {
     assert!(d.home().admin, "no accounts: the computer's owner");
     assert!(role_of(&d, "Plan.xlsx").can_share(), "your own file: owner actions");
     let trips = d.home().folders.iter().find(|f| f.path == "Trips").expect("folder listed");
-    assert!(Role::of_item(&trips.role).can_share());
+    assert!(Role::from_you(Some(&trips.role)).can_share());
     assert!(d.home().error.is_none() && d.home().load_failed.is_none());
 }
 

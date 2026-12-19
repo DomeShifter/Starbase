@@ -14,7 +14,8 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use super::albums::{cover, place_name, rows_of};
+use super::albums::{cover, place_name, rows_of, rows_reply};
+use super::library::Unreadable;
 use super::routes::{mark_stars, photo_json, stars_of};
 use super::visible::Visible;
 use crate::{Shared, auth, error, send_json, sharing};
@@ -110,17 +111,21 @@ pub async fn events(app: &Shared, me: Option<auth::User>, which: Option<String>)
     // Card 312 S2b: which pictures I may see is read from the kept view, and each picture's
     // check (a look at the folder share) runs WITHOUT the store lock: nothing here is written.
     let a = app.clone();
-    let mine = crate::lockstat::spawn_blocking(move || {
+    let Ok(mine) = crate::lockstat::spawn_blocking(move || {
         let a = &*a;
+        #[cfg(test)]
+        super::albums::die_if_asked(&a.store);
         let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         // The one Photos rule (card 345 S2): my library only. Photos off: nothing to list.
         super::service(&a.store).map(|svc| Visible::library(a, &acc, &svc)).unwrap_or_default()
     })
     .await
-    .unwrap_or_default();
+    else {
+        return error(500, "server error");
+    };
     let app = app.clone();
-    let got = crate::lockstat::spawn_blocking(move || {
-        let (rows, waiting) = rows_of(&app, mine);
+    let got = crate::lockstat::spawn_blocking(move || -> Result<_, Unreadable> {
+        let (rows, waiting) = rows_of(&app, mine)?;
         // Oldest first; pictures without a capture time can't be placed in time.
         let mut rows: Vec<_> = rows
             .into_iter()
@@ -149,10 +154,14 @@ pub async fn events(app: &Shared, me: Option<auth::User>, which: Option<String>)
             out.push((first, nm, pics));
         }
         out.reverse();
-        (out, waiting)
+        Ok((out, waiting))
     })
-    .await
-    .unwrap_or_default();
+    .await;
+    // Card 364 slice 4c-1: a failed index read is 503, never "no moments".
+    let got = match rows_reply(got) {
+        Ok(got) => got,
+        Err(e) => return e,
+    };
     let (evs, waiting) = got;
     if let Some(id) = which {
         let Some(e) = evs.iter().find(|e| e.0 == id) else { return error(404, "no such event") };
