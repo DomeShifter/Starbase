@@ -102,6 +102,11 @@ pub fn arrived(c: &Connection, thumb: &str) -> rusqlite::Result<usize> {
     for k in keys {
         if apply_key(c, &k)? {
             c.execute("UPDATE decision_line SET applied = 1 WHERE k = ?1 AND applied = 0", [&k])?; // s6b3-applied
+            // An `alias:X` applies exactly what `face:X` does (`apply_key`): done now too, so it
+            // never reads "not applied" (and holds the restoring notice up) after its face came.
+            if let Some(rest) = k.strip_prefix("face:") {
+                c.execute("UPDATE decision_line SET applied = 1 WHERE k = ?1 AND applied = 0", [format!("alias:{rest}")])?; // s7-alias-done
+            }
             n += 1;
         }
     }

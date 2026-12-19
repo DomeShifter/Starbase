@@ -598,3 +598,36 @@ pub fn note_alias(c: &Connection, old: &str, new: &str, by: &str) -> rusqlite::R
     }
     note_if(c, &format!("alias:{old}"), Value::String(new.to_string()), by, &cleared(c)?)
 }
+
+/// Card 332 S7: choices taken in from the file that wait for their face (parked, not applied),
+/// counted per face model (`face:` keys; a chosen picture waiting for its face counts under
+/// "chosen pictures"). The start-up log line (spec §6); a changed face model leaves the old
+/// model's choices waiting, and this line says so.
+pub fn waiting_by_model(c: &Connection) -> rusqlite::Result<BTreeMap<String, usize>> {
+    let keys: Vec<String> = c
+        .prepare(
+            "SELECT DISTINCT w.k FROM decision_wait w
+             WHERE EXISTS(SELECT 1 FROM decision_line d WHERE d.k = w.k AND d.applied = 0) ORDER BY w.k",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = BTreeMap::new();
+    for k in keys {
+        let group = match k.strip_prefix("face:").and_then(parse_fk) {
+            Some((model, _, _)) => format!("model {model}"),
+            None => "chosen pictures".to_string(),
+        };
+        *out.entry(group).or_insert(0) += 1;
+    }
+    Ok(out)
+}
+
+/// The log line for [`waiting_by_model`] ("" when nothing waits).
+pub fn waiting_line(by: &BTreeMap<String, usize>) -> String {
+    let n: usize = by.values().sum();
+    if n == 0 {
+        return String::new();
+    }
+    let parts: Vec<String> = by.iter().map(|(g, c)| format!("{g}: {c}")).collect();
+    format!("{n} choices from the decisions file wait for their face to be found ({})", parts.join(", "))
+}
