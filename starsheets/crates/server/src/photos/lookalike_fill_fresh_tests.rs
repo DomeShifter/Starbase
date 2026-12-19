@@ -186,15 +186,15 @@ async fn p5_the_apps_shown_arrivals_must_match_or_it_is_refused() {
 }
 
 /// Lead, 18 Dec (open point 1): a `fill` the server does not know is never carried out as less
-/// than the page showed. 3 (replace, slice S9) and anything else that is not "today's Keep" or
-/// 2 is refused whole. Control: the same body with 2 fills.
+/// than the page showed. Anything that is not "today's Keep", 2 or (card 368 S9) 3 is refused
+/// whole. Control: the same body with 2 fills.
 #[tokio::test]
 async fn p5_a_fill_the_server_does_not_know_is_refused() {
     let app = four_held("lk-fresh-fill3").await;
     give(&app, "ada/T/b.jpg", OLD);
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     let (b, d) = (id(&p, "b.jpg"), id(&p, "d.jpg"));
-    for flag in [json!(3), json!(4), json!("2"), json!(2.5), json!([2]), json!({"fill": 2})] {
+    for flag in [json!(4), json!("3"), json!("2"), json!(2.5), json!([2]), json!({"fill": 2})] {
         let mut body: Value = serde_json::from_str(&fill_body(&g, &[&b, &d], &shown(&g))).unwrap();
         body["fill"] = flag.clone();
         let r = send(&app, "POST", KEEP, Some("ada"), &[], &body.to_string()).await;
