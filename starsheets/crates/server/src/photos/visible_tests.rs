@@ -556,9 +556,13 @@ async fn a_picture_shared_by_name_shows_only_in_shared_with_me() {
     // dan: no Photos folder of his own; cara shares the one picture with him too.
     auth::add(&w.app.store, "dan", "Dan", "danpassword").unwrap();
     let one = w.ids[SHARED_ONE].clone();
-    let body = json!({"people": {"bob": "view", "dan": "view"}}).to_string();
+    // The #1223 data review: the server's owner too, for one file AND for a folder shared with
+    // her by name (bob's Pics), on Duplicates and Look-alikes as everywhere.
+    let body = json!({"people": {"bob": "view", "dan": "view", "ada": "view"}}).to_string();
     let r = send(&w.app, "POST", &format!("/api/files/{one}/sharing"), Some("cara"), &[], &body).await;
-    assert_eq!(r.status, 200, "share one picture with bob and dan: {}", r.json);
+    assert_eq!(r.status, 200, "share one picture with bob, dan and ada: {}", r.json);
+    let r = send(&w.app, "POST", "/api/folders/sharing?path=bob%2FPics", Some("bob"), &[], &json!({"people": {"ada": "view"}}).to_string()).await;
+    assert!(r.status < 300, "bob shares his Pics with ada: {} {}", r.status, r.json);
     for who in ["ada", "bob", "cara", "dan"] {
         let acc = w.access(who);
         let me_space = |p: &str| crate::store::space_of(p) == who;
@@ -572,6 +576,7 @@ async fn a_picture_shared_by_name_shows_only_in_shared_with_me() {
         match who {
             "bob" => assert!(named.contains(SHARED_ONE) && five("ada/Pics").iter().all(|p| named.contains(p)), "bob: {named:?}"),
             "dan" => assert_eq!(named, set(&[SHARED_ONE]), "dan: the one picture"),
+            "ada" => assert!(named.contains(SHARED_ONE) && five("bob/Pics").iter().all(|p| named.contains(p)), "ada: {named:?}"),
             "cara" => assert!(five("ada/ForCara").iter().all(|p| named.contains(p)), "cara: {named:?}"),
             _ => {}
         }

@@ -178,19 +178,17 @@ async fn q1_a_stack_still_being_read_is_untouched() {
     untouched(&app, &[x, y]);
 }
 
-/// Three identical files: ada's two and Ben's, each folder shared with the other (View).
-async fn with_bens_twin(what: &str, role: crate::sharing::Role) -> (Shared, HashMap<String, String>) {
+/// Three identical files: ada's two and Ben's. Ben's folder is shared with nobody: ada owns the
+/// server, so it is in her library with full rights (she may even bin it), yet it is not hers.
+/// ada's folders are shared with Ben by name, so they are only in his Shared with me (card 345
+/// S4, James 19 Dec: a folder shared by name is in no one's Look-alikes).
+async fn with_bens_twin(what: &str) -> (Shared, HashMap<String, String>) {
     let (a1, a2, bn, b) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/B/a.jpg", "ada/Tb/b.jpg");
     let (app, th) = app_with(what, &["ada", "ben"], &[(a1, (80, 60)), (a2, (80, 60)), (bn, (80, 60)), (b, (72, 54))]).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(a1, b, "saved"), (a2, b, "saved"), (bn, b, "saved")]);
-    for (folder, with) in [("ben/B", "ada"), ("ada/A1", "ben"), ("ada/A2", "ben"), ("ada/Tb", "ben")] {
-        let id = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == folder).unwrap().0;
-        let s = crate::sharing::Share {
-            people: vec![(with.into(), if folder == "ben/B" { role } else { crate::sharing::Role::View })],
-            ..Default::default()
-        };
-        crate::sharing::set(&app.store, crate::sharing::Item::Folder(&id), &s).unwrap();
+    for folder in ["ada/A1", "ada/A2", "ada/Tb"] {
+        share(&app, folder, "ben", true);
     }
     {
         let ids = ids_of(&app);
@@ -199,26 +197,25 @@ async fn with_bens_twin(what: &str, role: crate::sharing::Role) -> (Shared, Hash
 }
 
 /// E19 (page side), seen by ada and by Ben: Ben's identical file stays and is never the one file
-/// in ada's view; in Ben's view his own file is the one file and ada's files stay.
+/// in ada's view; ada's files are in no group of Ben's (shared with him by name).
 #[tokio::test]
 async fn q1_bens_file_in_the_stack_stays_and_ben_never_sees_adas_going() {
     let (a1, a2, bn) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/B/a.jpg");
-    let (app, ids) = with_bens_twin("lk-one-ben", crate::sharing::Role::View).await;
+    let (app, ids) = with_bens_twin("lk-one-ben").await;
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!(words(&stack(&p, "a.jpg"), &ids, &[a1, a2, bn]), vec![json!("one"), json!("goes"), json!("stays")], "ada: {g}");
     assert_eq!(v3(&p, "a.jpg", "plan")["goes"], json!([ids[a2]]), "ada: {g}");
-    let (g, p) = fresh(&app, "ben", "a.jpg").await;
-    assert_eq!(words(&stack(&p, "a.jpg"), &ids, &[a1, a2, bn]), vec![json!("stays"), json!("stays"), json!("one")], "ben: {g}");
-    assert_eq!(v3(&p, "a.jpg", "plan")["goes"], json!([]), "ben: {g}");
+    // ada's read above holds all three (positive control for the same read as Ben).
+    assert_eq!(super::lookalike_giver_tests::held(&app, "ben", &[a1, a2, "ada/Tb/b.jpg"]).await, Vec::<String>::new(), "ben: ada's files");
     untouched(&app, &[a1, a2, bn]);
 }
 
-/// E20 (page side): a file shared with ada that she may even edit and bin is not hers: it stays.
+/// E20 (page side): a file of Ben's that ada (the owner) may even edit and bin is not hers: it stays.
 /// A stack of only Ben's files keeps every file and names no one file for ada.
 #[tokio::test]
 async fn q1_a_shared_file_stays_and_a_stack_of_only_bens_files_is_untouched() {
     let (a1, a2, bn) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/B/a.jpg");
-    let (app, ids) = with_bens_twin("lk-one-shared", crate::sharing::Role::Edit).await;
+    let (app, ids) = with_bens_twin("lk-one-shared").await;
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!(words(&stack(&p, "a.jpg"), &ids, &[a1, a2, bn]), vec![json!("one"), json!("goes"), json!("stays")], "{g}");
     untouched(&app, &[a1, a2, bn]);
@@ -227,8 +224,6 @@ async fn q1_a_shared_file_stays_and_a_stack_of_only_bens_files_is_untouched() {
     let (app, th) = app_with("lk-one-only-ben", &["ada", "ben"], &[(b1, (80, 60)), (b2, (80, 60)), (b, (72, 54))]).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(b1, b, "saved"), (b2, b, "saved")]);
-    share(&app, "ben/B1", "ada", true);
-    share(&app, "ben/B2", "ada", true);
     let ids = ids_of(&app);
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!(v3(&p, "a.jpg", "default"), json!("hard"), "setup: Ben's copy: {g}");

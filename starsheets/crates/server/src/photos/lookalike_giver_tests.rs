@@ -37,6 +37,18 @@ pub(super) async fn fresh(app: &Shared, user: &str, name: &str) -> (Value, HashM
     group(app, user, name).await
 }
 
+/// Which of `paths` are in any Look-alikes group `user` sees now (never a cached answer). Card
+/// 345 S4 (James 19 Dec): a picture shared with someone by name is only in their Shared with me,
+/// never in their Look-alikes. Callers read a positive control the same way.
+pub(super) async fn held(app: &Shared, user: &str, paths: &[&str]) -> Vec<String> {
+    super::lookalike_cache::changed(&app.store.root);
+    let ids = super::lookalike_keep_moves_tests::ids_of(app);
+    let g = super::lookalike_v3_tests::checked_lookalikes(app, user, "/api/photos/lookalikes").await;
+    assert_eq!(g.status, 200, "{user}: {}", g.json);
+    let groups = g.json["groups"].to_string();
+    paths.iter().filter(|p| groups.contains(&format!("\"{}\"", ids[**p]))).map(|p| p.to_string()).collect()
+}
+
 pub(super) fn v3(p: &HashMap<String, Value>, name: &str, field: &str) -> Value {
     p[name]["v3"][field].clone()
 }
@@ -203,19 +215,16 @@ async fn an_earlier_date_that_cannot_replace_a_read_only_kept_copys_keeps_its_ow
 }
 
 /// E6: someone else's copy may give a date; it never receives one, its date is never replaced
-/// and it is never the file written. Seen by ada (Ben's copy in her group) and by Ben (ada's).
+/// and it is never the file written. Seen by ada, the server's owner: Ben's folder is not shared,
+/// so it is in her library and Ben's copy is in her group. Ben's view: ada's folder is shared
+/// with him by name, so her copies are in no group of his (card 345 S4, James 19 Dec).
 #[tokio::test]
 async fn someone_elses_copy_gives_a_date_and_is_never_changed() {
     let (ben, mine, lesser) = ("ben/T/a.jpg", "ada/M/b.jpg", "ada/M/c.jpg");
     let (app, th) = app_with("lk-giver-ben", &["ada", "ben"], &[(ben, (80, 60)), (mine, (64, 48)), (lesser, (56, 42))]).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(ben, mine, "saved"), (ben, lesser, "saved"), (mine, lesser, "saved")]);
-    // Each may view the other's folder, so each sees the other's copy in the group.
-    for (folder, with) in [("ben/T", "ada"), ("ada/M", "ben")] {
-        let id = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == folder).unwrap().0;
-        let view = crate::sharing::Share { people: vec![(with.into(), crate::sharing::Role::View)], ..Default::default() };
-        crate::sharing::set(&app.store, crate::sharing::Item::Folder(&id), &view).unwrap();
-    }
+    super::lookalike_fill_tests::share(&app, "ada/M", "ben", true);
     let none = json!({"keeper": null, "goes": [], "added": [], "replaced": null, "typed": false});
     // Ben's copy and ada's kept copy have the later date, ada's binned copy the earlier one:
     // only ada's kept copy is shown changing.
@@ -238,11 +247,9 @@ async fn someone_elses_copy_gives_a_date_and_is_never_changed() {
     let (g, p) = fresh(&app, "ada", "b.jpg").await;
     assert_eq!(v3(&p, "b.jpg", "plan")["added"], json!([date_from(&p, "a.jpg", OLD, None)]), "Ben's copy gives: {g}");
     assert_eq!(v3(&p, "a.jpg", "plan"), none, "{g}");
-    // Ben's own view: his copy is the one that may change, ada's never.
-    meta(&app, ben, None, None, None);
-    meta(&app, mine, Some(OLD), None, None);
-    let (g, p) = fresh(&app, "ben", "a.jpg").await;
-    assert_eq!(v3(&p, "a.jpg", "plan")["added"], json!([date_from(&p, "b.jpg", OLD, None)]), "control: Ben's own copy is filled: {g}");
-    assert_eq!((v3(&p, "b.jpg", "plan"), v3(&p, "c.jpg", "plan")), (none.clone(), none), "ada's copies in Ben's view: {g}");
+    // Ben's own view: ada's copies are shared with him by name, so they are in no group of his
+    // (positive control: the same read as ada holds all three).
+    assert_eq!(held(&app, "ada", &[ben, mine, lesser]).await.len(), 3, "control: ada's read sees the three copies");
+    assert_eq!(held(&app, "ben", &[ben, mine, lesser]).await, Vec::<String>::new(), "ada's copies in Ben's Look-alikes");
     untouched(&app, &[ben, mine, lesser]);
 }

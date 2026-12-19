@@ -295,19 +295,19 @@ async fn e18_a_kept_copy_photos_cannot_decode_takes_nothing() {
 }
 
 /// Carried from the #1230 review (card 368 S4a-4): the flag on Exact copies with a second
-/// person. Ben's copy (in a folder ada may only view) has the only date; ada keeps A and bins
-/// C. A takes the date; Ben's picture and its details file are never changed or binned, and
-/// neither the answer nor A's details file names Ben's folder.
+/// person. Ben's copy (in his own folder, shared with nobody: ada owns the server, so it is in
+/// her library; card 345 S4, James 19 Dec: shared with her by name it would not be) has the
+/// only date; ada keeps A and bins C. A takes the date; Ben's picture and its details file are
+/// never changed or binned, and neither the answer nor A's details file names Ben's folder.
 #[tokio::test]
 async fn p5_exact_someone_elses_copy_only_gives_and_is_never_changed() {
-    use super::lookalike_fill_tests::{SECRET, share};
+    use super::lookalike_fill_tests::SECRET;
     let bytes = jpeg(&halves(60, 40));
     let ben_dir = format!("ben/{SECRET}");
     let (ben, a, c) = (format!("{ben_dir}/s.jpg"), "ada/A/s.jpg".to_string(), "ada/C/s.jpg".to_string());
     let files = [(ben.as_str(), bytes.clone()), (a.as_str(), bytes.clone()), (c.as_str(), bytes.clone())];
     let (app, _) = app_with_bytes("fill-exact-ben", &["ada", "ben"], &files, None).await;
     super::hold_index_lag(&app.store.root);
-    share(&app, &ben_dir, "ada", true);
     let index = ids(&app);
     give(&app, &ben, OLD);
     let ben_before = (std::fs::read(app.store.full(&ben)).unwrap(), side_of(&app, &ben));
