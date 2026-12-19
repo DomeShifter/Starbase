@@ -152,11 +152,83 @@ async fn a_failed_index_read_is_not_kept_and_the_next_request_builds_again() {
     let (app, svc) = big_library(2).await;
     assert_eq!(library::builds(&svc, "cy"), 0, "cy has not asked for a list yet");
     library::fail_next_rows(&svc);
-    assert_eq!(list_len(&app, "cy").await, 0, "the failed read answered with an empty list");
+    // Card 364 slice 4c-2: a failed read answers 503 with the usual error body, never an empty 200.
+    let g = get(&app, "/api/photos?all=1", Some("cy"), &[]).await;
+    assert_eq!(g.status, 503, "a failed index read answered {}: {}", g.status, g.json);
+    assert!(g.json["error"].as_str().is_some_and(|m| !m.is_empty()), "no error message: {}", g.json);
     assert_eq!(library::builds(&svc, "cy"), 1);
     // The next request does not answer from the failed read: it builds again and lists cy's picture.
     assert_eq!(list_len(&app, "cy").await, 1, "a failed read was kept as cy's list");
     assert_eq!(library::builds(&svc, "cy"), 2);
     assert_eq!(list_len(&app, "cy").await, 1);
     assert_eq!(library::builds(&svc, "cy"), 2, "positive control: a good list is kept");
+}
+
+/// Card 364 slice 4c-2: every reply made from the kept list (timeline months, one month, Select
+/// all's ids, the folder tree's counts) answers 503 on a failed index read, never an empty 200;
+/// the same request answers 200 with rows when the read works (before and after).
+#[tokio::test]
+async fn every_kept_list_reply_answers_503_on_a_failed_index_read() {
+    let (app, svc) = big_library(2).await;
+    // cy's one month, as the timeline asks it.
+    let m = get(&app, "/api/photos?all=1&months=1&tz=0", Some("cy"), &[]).await;
+    let month = m.json["months"][0]["m"].as_str().unwrap_or_else(|| panic!("no month: {}", m.json)).to_string();
+    let urls = [
+        "/api/photos?all=1&months=1&tz=0".to_string(),
+        format!("/api/photos?all=1&month={month}&tz=0"),
+        "/api/photos?all=1&ids=1".to_string(),
+        "/api/photos?counts=1".to_string(),
+    ];
+    for url in &urls {
+        // Positive control: the read works, the reply has cy's picture in it.
+        library::drop_kept(&svc);
+        let g = get(&app, url, Some("cy"), &[]).await;
+        assert_eq!(g.status, 200, "{url}: {}", g.json);
+        let rows = |v: &serde_json::Value| v["total"].as_u64().or_else(|| v["photos"].as_array().map(|a| a.len() as u64)).unwrap_or(0);
+        assert_eq!(rows(&g.json), 1, "{url}: positive control saw no rows: {}", g.json);
+        // The read fails: 503 with the usual error body.
+        library::drop_kept(&svc);
+        library::fail_next_rows(&svc);
+        let g = get(&app, url, Some("cy"), &[]).await;
+        assert_eq!(g.status, 503, "{url}: a failed index read answered {}: {}", g.status, g.json);
+        assert!(g.json["error"].as_str().is_some_and(|m| !m.is_empty()), "{url}: no error message: {}", g.json);
+        // The next try reads again and answers with the rows.
+        let g = get(&app, url, Some("cy"), &[]).await;
+        assert_eq!(g.status, 200, "{url}: {}", g.json);
+        assert_eq!(rows(&g.json), 1, "{url}: the failed read was kept: {}", g.json);
+    }
+}
+
+/// Card 364 slice 4c-2: a kept list brought up to date reads the changed rows by id. A row
+/// whose read FAILS is still there and must stay listed; a row really removed from the index goes.
+#[tokio::test]
+async fn a_failed_refresh_read_keeps_the_rows_a_removed_row_goes() {
+    let (app, svc) = big_library(3).await;
+    // Nothing here may be read again by the scanner mid-test.
+    super::hold_index_lag(&app.store.root);
+    let names = |v: &serde_json::Value| -> Vec<String> {
+        let mut n: Vec<String> = v["photos"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap_or_default().to_string()).collect();
+        n.sort();
+        n
+    };
+    let g = get(&app, "/api/photos?all=1", Some("ann"), &[]).await;
+    assert_eq!(names(&g.json), ["p0.jpg", "p1.jpg", "p2.jpg"]);
+    let built = library::builds(&svc, "ann");
+    // Positive control: p0 really leaves the index; the refresh drops it.
+    std::fs::remove_file(app.store.full("ann/Big/p0.jpg")).unwrap();
+    svc.db().remove("ann/Big/p0.jpg").unwrap();
+    let g = get(&app, "/api/photos?all=1", Some("ann"), &[]).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(names(&g.json), ["p1.jpg", "p2.jpg"], "positive control: a removed row is dropped");
+    assert_eq!(library::builds(&svc, "ann"), built, "positive control: the kept list was refreshed, not rebuilt");
+    // p1 changed (noted in the journal) and its read fails: it is still in the index, so it stays.
+    let p1 = svc.rows("ann/Big", false).into_iter().find(|r| r.path.ends_with("/p1.jpg")).unwrap();
+    svc.journal().note_photo(p1.id);
+    library::fail_next_by_id(&svc);
+    let g = get(&app, "/api/photos?all=1", Some("ann"), &[]).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(names(&g.json), ["p1.jpg", "p2.jpg"], "a row whose read failed was dropped as gone");
+    // And the list after that still has it.
+    let g = get(&app, "/api/photos?all=1", Some("ann"), &[]).await;
+    assert_eq!(names(&g.json), ["p1.jpg", "p2.jpg"]);
 }
