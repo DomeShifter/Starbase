@@ -130,11 +130,22 @@ async fn s12_a_kept_copy_of_the_same_version_never_replaces() {
 /// written and nothing binned.
 #[tokio::test]
 async fn s12_a_givers_date_changed_on_disk_refuses_the_keep() {
-    let (app, g, p) = versions("lk-s12-disk", OLD_EXIF, NEW_EXIF).await;
-    std::fs::write(app.store.full(A), pic(80, 60, Some("2011:02:03 10:00:00"))).unwrap();
-    let [b, d] = bins(&p);
-    let r = keep3(&app, &g, &[&b, &d]).await;
-    refused_whole(&app, &r, &[A, C], &[B, D], "the giver's date changed");
+    // Also a rewrite of the same size in the same clock tick: only Keep's own read of the
+    // giver's date sees it.
+    for (n, same_tick) in [false, true].into_iter().enumerate() {
+        let (app, g, p) = versions(&format!("lk-s12-disk{n}"), OLD_EXIF, NEW_EXIF).await;
+        let full = app.store.full(A);
+        let (size, when) = std::fs::metadata(&full).map(|m| (m.len(), m.modified().unwrap())).unwrap();
+        let other = pic(80, 60, Some("2011:02:03 10:00:00"));
+        assert_eq!(other.len() as u64, size, "setup: the same size");
+        std::fs::write(&full, other).unwrap();
+        if same_tick {
+            std::fs::File::options().write(true).open(&full).unwrap().set_modified(when).unwrap();
+        }
+        let [b, d] = bins(&p);
+        let r = keep3(&app, &g, &[&b, &d]).await;
+        refused_whole(&app, &r, &[A, C], &[B, D], &format!("the giver's date changed (same tick: {same_tick})"));
+    }
 }
 
 /// Someone else's kept copy of another version gives its earlier date (Ben's copy is never

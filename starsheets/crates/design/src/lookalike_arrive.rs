@@ -419,7 +419,7 @@ pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
         // its earlier date too, so every version's kept copy ends on the group's earliest date.
         // Never a kept copy of the same version, a moment photo or a column still being read
         // (`srcs` and `all` leave those out).
-        let other_kept = |c: usize| bin.get(c) == Some(&false) && cols[c].version != col.version && !cols[c].moment;
+        let other_kept = |c: usize| bin.get(c) == Some(&false) && cols[c].version != col.version;
         let swap = mine.filter(|_| !typed).and_then(|mine| {
             let may = |s: (usize, usize)| {
                 let leaves = going(s) || other_kept(s.0);

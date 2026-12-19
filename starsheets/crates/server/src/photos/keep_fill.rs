@@ -204,10 +204,11 @@ pub(super) fn live(
         let leaves = going.contains(gid.as_str()) || (one.is_some() && plan.stack_bin[x.from].contains(&x.file));
         // Card 368 S12-B (James 19 Dec, "Date taken only"): or it is a kept copy of ANOTHER
         // version (none of its files goes, read from the disk above like every other copy), so
-        // every version's kept copy ends on the group's earliest date taken. Nothing else stays
-        // and gives: a kept copy of the same version, a moment photo or a copy still being read
-        // is refused here.
-        let other_kept = !bin[x.from] && cols[x.from].version != cols[t].version && !cols[x.from].moment && !cols[x.from].unread;
+        // every version's kept copy ends on the group's earliest date taken. Nothing else that
+        // stays gives: a kept copy of the same version is refused here (the shared rule never
+        // plans one, and never plans a moment photo or a copy still being read: the version
+        // test is a guard, kept on purpose).
+        let other_kept = !bin[x.from] && cols[x.from].version != cols[t].version;
         if !leaves && !other_kept {
             return Err(changed(&format!("the date of {gid} would replace one, but {gid} stays")));
         }
