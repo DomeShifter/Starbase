@@ -496,6 +496,12 @@ fn draw_column(
             }
             house::target(ui.ctx(), &format!("look:cmp:wins:{}:{ci}", row.check), w.rect);
         }
+        if cell.mark == Mark::Same {
+            // Card 368 S12 A2: where "wins" would be, on the same baseline and right edge, dim, no tick.
+            let mut t = child(ui, r.shrink2(vec2(8.0, 5.0)), Layout::right_to_left(Align::Min));
+            let s = label(&mut t, "same", house::NOTE, look.dim);
+            house::target(ui.ctx(), &format!("look:cmp:same:{}:{ci}", row.check), s.rect);
+        }
         let (main, sub) = cell_words(row.check, cell, files);
         let mut v = child(ui, Rect::from_min_max(r.min + vec2(10.0, 8.0), r.max - vec2(58.0, 4.0)), Layout::top_down(Align::Min));
         let dim = matches!(cell.mark, Mark::NotRecorded | Mark::Reading) || cell.rec != Rec::Recorded;
@@ -698,9 +704,9 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, thumbs: 
     ui.horizontal(|ui| {
         let sw = starbase_design::ui::section_head::toggle_switch_width(ui, "Show all 10 checks");
         let intro = if view.show_all {
-            "Each version keeps its own best copy. A tick and \u{201c}wins\u{201d} mark the copy that wins that check inside its version; equal values get no mark. The outlined cell is where a Bin copy lost. Showing all 10 checks."
+            "Each version keeps its own best copy. A tick and \u{201c}wins\u{201d} mark the copy that wins that check inside its version; a quiet \u{201c}same\u{201d} shows where a version\u{2019}s copies are equal on a check another version wins. The outlined cell is where a Bin copy lost. Showing all 10 checks."
         } else {
-            "Each version keeps its own best copy. A tick and \u{201c}wins\u{201d} mark the copy that wins that check inside its version; equal values get no mark. The outlined cell is where a Bin copy lost. Showing only the checks where the copies differ."
+            "Each version keeps its own best copy. A tick and \u{201c}wins\u{201d} mark the copy that wins that check inside its version; a quiet \u{201c}same\u{201d} shows where a version\u{2019}s copies are equal on a check another version wins. The outlined cell is where a Bin copy lost. Showing only the checks where the copies differ."
         };
         ui.allocate_ui(vec2(ui.available_width() - sw - house::L, 0.0), |ui| label(ui, intro, house::NOTE, look.dim));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

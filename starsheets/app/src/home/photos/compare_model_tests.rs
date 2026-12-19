@@ -307,9 +307,9 @@ fn a_deciding_check_is_shown_even_when_its_values_match() {
 #[test]
 fn each_cell_says_wins_lost_here_or_not_recorded() {
     let m = Model::build(&scene(), true).unwrap();
-    // Picture size: A and B are equal (no mark, card 368 P8); C wins its version, D lost there.
+    // Picture size: A and B are equal (a quiet "same", card 368 S12 A2, as C wins); C wins its version, D lost there.
     let marks = |n: u8| -> Vec<Mark> { m.rows.iter().find(|r| r.check == n).unwrap().cells.iter().map(|c| c.mark).collect() };
-    assert_eq!(marks(2), vec![Mark::Plain, Mark::Plain, Mark::Best, Mark::LostHere]);
+    assert_eq!(marks(2), vec![Mark::Same, Mark::Same, Mark::Best, Mark::LostHere]);
     // People: only B lost (its version's best has Ann).
     assert_eq!(marks(5), vec![Mark::Best, Mark::LostHere, Mark::NotRecorded, Mark::NotRecorded]);
     // ... and B's outlined cell still says the file does not record it.
@@ -771,8 +771,8 @@ fn ticks(m: &Model) -> usize {
 #[test]
 fn not_the_camera_original_never_gets_a_tick() {
     let m = Model::build(&scene_s1(&NEW_ORDER), true).unwrap();
-    // A is the camera original and B is not: A wins, B is outlined. C and D are both not: no mark.
-    assert_eq!(marks(&m, 4), vec![Mark::Best, Mark::LostHere, Mark::Plain, Mark::Plain]);
+    // A is the camera original and B is not: A wins, B is outlined. C and D are both not: no tick, only the quiet same.
+    assert_eq!(marks(&m, 4), vec![Mark::Best, Mark::LostHere, Mark::Same, Mark::Same]);
 }
 
 #[test]
@@ -800,7 +800,7 @@ fn a_tick_only_where_the_versions_columns_differ() {
     // Two equal (picture size, A and B), two that differ (people: A has Ann, B lost), and a
     // check that does not count for the pair (quality: B "na").
     let m = Model::build(&scene(), true).unwrap();
-    assert_eq!(marks(&m, 2)[..2], [Mark::Plain, Mark::Plain]);
+    assert_eq!(marks(&m, 2)[..2], [Mark::Same, Mark::Same], "equal, and version 2 has a winner");
     assert_eq!(marks(&m, 5)[..2], [Mark::Best, Mark::LostHere]);
     assert_eq!(marks(&m, 3)[..2], [Mark::Plain, Mark::Plain]);
     // Three copies, 5.0 / 5.1 / 4 MB with the best copy on 5.0: only 5.1 wins.
@@ -922,4 +922,111 @@ fn todays_app_names_every_row_of_the_new_answer_correctly() {
     assert_eq!((cell(&m, 9, 0).value["bytes"].clone(), cell(&m, 9, 1).value["bytes"].clone()), (json!(1300), json!(1200)));
     // The place is a.jpg's alone and no longer decides: no "lost here" on that row.
     assert!(marks(&m, 6).iter().all(|k| *k != Mark::LostHere), "{:?}", marks(&m, 6));
+}
+
+// ---------------------------------------------------------------- card 368 S12 A2: the quiet "same"
+
+/// The scene with check 3 (save quality) changed on D so version 2 has a winner there: C 95
+/// against D 90, counted (the server calls D "worse").
+fn quality_scene() -> Vec<Col> {
+    let mut cols = scene_cols();
+    set(&mut cols[3].cells, 3, json!(90), "rec", "worse");
+    cols
+}
+
+/// James 19 Dec, point 3: version 2 has a "wins" for picture size, version 1 has none. Both
+/// version 1 copies are 80 x 60, so they say "same"; the row's winner and the lost cell stay.
+#[test]
+fn equal_copies_of_a_version_say_same_where_another_version_wins() {
+    let m = Model::build(&scene(), true).unwrap();
+    assert_eq!(marks(&m, 2), vec![Mark::Same, Mark::Same, Mark::Best, Mark::LostHere]);
+}
+
+/// Version 1 has one counted copy on save quality (B "does not count"): nothing to compare, no mark.
+#[test]
+fn a_version_with_one_counted_copy_gets_no_same() {
+    let m = Model::build(&group_of(&quality_scene()), true).unwrap();
+    assert_eq!(marks(&m, 3), vec![Mark::Plain, Mark::Plain, Mark::Best, Mark::Plain]);
+}
+
+/// A row nobody wins shows no "same" at all, in any scene.
+#[test]
+fn a_row_with_no_winner_has_no_same() {
+    for g in [scene(), scene_s1(&NEW_ORDER), scene_s2(), scene_own_date()] {
+        let m = Model::build(&g, true).unwrap();
+        for r in &m.rows {
+            if r.cells.iter().all(|c| c.mark != Mark::Best) {
+                assert!(r.cells.iter().all(|c| c.mark != Mark::Same), "row {} {:?}", r.check, r.cells.iter().map(|c| c.mark).collect::<Vec<_>>());
+            }
+        }
+    }
+}
+
+/// An unread, not recorded or unknown cell, or a copy that differs, never joins a "same".
+#[test]
+fn an_unread_unrecorded_or_unknown_cell_never_says_same() {
+    for (word, other) in [("unread", "rec"), ("none", "rec"), ("odd", "rec"), ("rec", "rec")] {
+        let mut cols = scene_cols();
+        set(&mut cols[1].cells, 2, json!([80, 60]), word, "same");
+        set(&mut cols[0].cells, 2, json!([80, 60]), other, "best");
+        let m = Model::build(&group_of(&cols), true).unwrap();
+        let k = marks(&m, 2);
+        if word == "rec" {
+            assert_eq!((k[0], k[1]), (Mark::Same, Mark::Same), "positive control");
+        } else {
+            assert!(k[..2].iter().all(|x| *x != Mark::Same), "{word}: {k:?}");
+        }
+    }
+    // The server calls the pair "same" although the shown values differ (a size within 2%): it says "same".
+    let mut cols = scene_cols();
+    set(&mut cols[1].cells, 2, json!([80, 61]), "rec", "same");
+    let k = marks(&Model::build(&group_of(&cols), true).unwrap(), 2);
+    assert_eq!((k[0], k[1]), (Mark::Same, Mark::Same), "{k:?}");
+    // A copy the server calls lost or worse (one is better): not "same".
+    let mut cols = scene_cols();
+    set(&mut cols[1].cells, 2, json!([80, 60]), "rec", "worse");
+    let k = marks(&Model::build(&group_of(&cols), true).unwrap(), 2);
+    assert!(k[..2].iter().all(|x| *x != Mark::Same), "{k:?}");
+}
+
+/// James's real group (19 Dec): File size V1 5.0 MB vs 5.1 MB and Folder 1 vs 2 folders are
+/// not equal as shown, but the server calls the pair Same, so both say "same" beside V2's win.
+#[test]
+fn same_follows_the_servers_verdict_not_the_shown_values() {
+    let mut cols = scene_cols();
+    let mb = 1_000_000u64;
+    set(&mut cols[0].cells, 9, size(5_000_000, 0), "rec", "best");
+    set(&mut cols[1].cells, 9, size(5_100_000, 0), "rec", "same");
+    set(&mut cols[2].cells, 9, size(6 * mb, 0), "rec", "better");
+    set(&mut cols[3].cells, 9, size(4 * mb, 0), "rec", "worse");
+    set(&mut cols[0].cells, 8, kind(1), "rec", "best");
+    set(&mut cols[1].cells, 8, kind(2), "rec", "same");
+    set(&mut cols[2].cells, 8, kind(1), "rec", "better");
+    set(&mut cols[3].cells, 8, kind(1), "rec", "worse");
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    for check in [9, 8] {
+        let k = marks(&m, check);
+        assert_eq!((k[0], k[1]), (Mark::Same, Mark::Same), "check {check}: {k:?}");
+        assert_eq!(k[2], Mark::Best, "check {check}: {k:?}");
+    }
+    // Picture size, save quality, people tags and oldest file keep their marks beside it.
+    assert_eq!(marks(&m, 2)[..2], [Mark::Same, Mark::Same]);
+    assert_eq!(marks(&m, 3)[..2], [Mark::Plain, Mark::Plain]);
+    // People tags: V1 wins/lost; V2's two copies hold the same people, so they say "same" (mockup).
+    let mut cols2 = cols.iter().map(|c| c.cells.clone()).collect::<Vec<_>>();
+    let ann = json!({"names": ["Ann"], "rating": null});
+    for (i, o) in [(2, "best"), (3, "same")] {
+        set(&mut cols2[i], 5, ann.clone(), "rec", o);
+    }
+    for (c, x) in cols.iter_mut().zip(cols2) {
+        c.cells = x;
+    }
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    assert_eq!(marks(&m, 5), vec![Mark::Best, Mark::LostHere, Mark::Same, Mark::Same]);
+    // Oldest file: one winner across the versions, no "same" beside it.
+    assert!(marks(&m, 10).iter().all(|x| *x != Mark::Same), "{:?}", marks(&m, 10));
+    // A copy the server calls worse in version 1: no "same" there.
+    set(&mut cols[1].cells, 9, size(5_100_000, 0), "rec", "worse");
+    let k = marks(&Model::build(&group_of(&cols), true).unwrap(), 9);
+    assert!(k[..2].iter().all(|x| *x != Mark::Same), "{k:?}");
 }
