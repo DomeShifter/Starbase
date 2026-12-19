@@ -26,6 +26,11 @@ fn user(app: &Shared, who: &str) -> Option<crate::auth::User> {
     u
 }
 
+/// The file id of `p` (the allowed set holds file ids; `two`'s map holds thumbnail keys).
+fn id(app: &Shared, p: &str) -> String {
+    app.store.synced_index().unwrap().into_iter().find(|(_, q)| q == p).unwrap_or_else(|| panic!("no id for {p}")).0
+}
+
 async fn page(app: &Shared, who: &str, offset: usize) -> Value {
     let r = get(app, &format!("{LOOKS}?offset={offset}"), Some(who), &[]).await;
     assert_eq!(r.status, 200, "{who}: {}", r.json);
@@ -76,7 +81,7 @@ async fn page_requests_of_two_people_build_each_allowed_set_once() {
 async fn a_share_given_and_taken_back_changes_the_very_next_page() {
     let (app, th) = two("lk-allowed-share").await;
     let ada = owner(&app.store.root, "ada");
-    let b = th["ben/T/b.jpg"].clone();
+    let (b, thumb) = (id(&app, "ben/T/b.jpg"), th["ben/T/b.jpg"].clone());
     assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "control: the owner sees ben's b.jpg");
     let _ = page(&app, "ada", 0).await;
     assert!(allowed_now(&app, user(&app, "ada")).await.contains(&b), "control: b.jpg is in ada's set");
@@ -84,7 +89,7 @@ async fn a_share_given_and_taken_back_changes_the_very_next_page() {
     let r = send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"ada": "view"}}).to_string()).await;
     assert_eq!(r.status, 200, "{}", r.json);
     let j = page(&app, "ada", 0).await;
-    assert!(bens(&j).is_empty() && !j.to_string().contains(&b), "shared by name: gone on the very next page: {j}");
+    assert!(bens(&j).is_empty() && !j.to_string().contains(&thumb), "shared by name: gone on the very next page: {j}");
     assert!(!allowed_now(&app, user(&app, "ada")).await.contains(&b), "and from her set");
     assert!(allowed_builds(&ada) > n, "the set was worked out again");
     let fid = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ben/T").expect("ben/T").0;
@@ -96,22 +101,22 @@ async fn a_share_given_and_taken_back_changes_the_very_next_page() {
 #[tokio::test]
 async fn a_picture_moved_to_locked_leaves_the_very_next_page() {
     let (app, th) = two("lk-allowed-locked").await;
-    let b = th["ben/T/b.jpg"].clone();
+    let (b, thumb) = (id(&app, "ben/T/b.jpg"), th["ben/T/b.jpg"].clone());
     assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "control");
     let _ = page(&app, "ben", 20).await;
     assert!(allowed_now(&app, user(&app, "ben")).await.contains(&b), "control: b.jpg is in ben's set");
     let r = send(&app, "POST", "/api/photos/locked/add", Some("ben"), &[], &json!({"files": [b]}).to_string()).await;
     assert_eq!(r.json["changed"], json!(1), "{}", r.json);
     let j = page(&app, "ben", 0).await;
-    assert!(!j.to_string().contains(&b), "a Locked picture on the very next page: {j}");
+    assert!(!j.to_string().contains(&thumb) && !names(&j, true).contains(&"b.jpg".to_string()), "a Locked picture on the very next page: {j}");
     assert!(!allowed_now(&app, user(&app, "ben")).await.contains(&b), "a Locked picture in ben's set");
 }
 
 /// (2c) A library folder switched off: Ben turns Photos off for his space; nothing of his is left.
 #[tokio::test]
 async fn a_library_folder_switched_off_empties_the_very_next_page() {
-    let (app, th) = two("lk-allowed-root").await;
-    let (a, b) = (th["ben/T/a.jpg"].clone(), th["ben/T/b.jpg"].clone());
+    let (app, _) = two("lk-allowed-root").await;
+    let (a, b) = (id(&app, "ben/T/a.jpg"), id(&app, "ben/T/b.jpg"));
     assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "control");
     let set = allowed_now(&app, user(&app, "ben")).await;
     assert!(set.contains(&a) && set.contains(&b), "control: ben's set");
@@ -129,9 +134,9 @@ async fn a_library_folder_switched_off_empties_the_very_next_page() {
 /// kept set used without its check (`allowed_never_invalidated`).
 #[tokio::test]
 async fn a_file_taken_out_of_the_library_leaves_the_next_page() {
-    let (app, th) = two("lk-allowed-gone").await;
+    let (app, _) = two("lk-allowed-gone").await;
     let ben = owner(&app.store.root, "ben");
-    let b = th["ben/T/b.jpg"].clone();
+    let b = id(&app, "ben/T/b.jpg");
     assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "control");
     hold_index_lag(&app.store.root);
     let _ = page(&app, "ben", 0).await;
