@@ -708,14 +708,14 @@ fn kittest_s12_every_column_sits_under_its_versions_band_in_its_own_block() {
     let g = scene();
     let runs = g.version_runs(&[0, 1, 2, 3]);
     let (h, _) = open_group(1280.0, g.clone());
-    let [check, v1, v2] = blocks(&h, &["check", "0", "1"])[..] else { unreachable!() };
+    let [check, v1, v2] = blocks(&h, &["check", "1", "2"])[..] else { unreachable!() };
     // Twelve px between neighbouring blocks, all pairs the same.
     assert_eq!((v1.left() - check.right()).round(), super::GAP, "{check:?} {v1:?}");
     assert_eq!((v2.left() - v1.right()).round(), super::GAP, "{v1:?} {v2:?}");
     // The band names the version over EVERY column of it, the second ones too (James 19 Dec).
     for (ci, run) in [(0, &runs[0]), (1, &runs[0]), (2, &runs[1]), (3, &runs[1])] {
         let slice = drawn(&h.ctx, &format!("look:cmp:band:{ci}")).expect("a band over every column");
-        let block = if run.version == 0 { v1 } else { v2 };
+        let block = if run.version == 1 { v1 } else { v2 };
         assert!(block.contains_rect(slice.shrink(0.5)), "copy {ci}'s band lies in its version's block: {slice:?} in {block:?}");
         assert!(slice.top() <= block.top() + 31.0 && slice.bottom() > block.top() + 20.0, "{slice:?}");
     }
@@ -743,20 +743,22 @@ fn kittest_s12_a_version_with_more_columns_names_itself_over_each_and_cut_says_c
     }
     assert!(band_label(&h, 2, whole), "C: the version's whole label");
     let short = format!("{} (continued)", whole.split(" \u{b7} ").next().unwrap());
-    assert_eq!(h.query_all_by_label(&short).count(), 1, "only the pinned version's continuation says continued, not version 2");
+    assert_eq!(h.query_all_by_label(&short).count(), 0, "C is in the version's first stretch: no continued yet");
+    let first_short = format!("{} (continued)", runs[0].label.split(" \u{b7} ").next().unwrap());
+    assert_eq!(h.query_all_by_label(&first_short).count(), 1, "B continues the pinned copy's version");
     // Scrolled to the end: version 2's start is out of view, so its visible part says so, over
     // the visible columns E and F as well.
     h.get_by_label("2 more \u{203a}").click();
     h.run_steps(6);
-    let sh = "Version 2 (continued)".to_string();
+    let sh = short.clone();
     assert_eq!(h.query_all_by_label(&sh).count(), 1, "the cut version names itself again at its visible left edge");
     for ci in [4, 5] {
         let slice = drawn(&h.ctx, &format!("look:cmp:band:{ci}")).expect("a band over every visible column");
-        let b = drawn(&h.ctx, "look:cmp:block:1").unwrap();
+        let b = drawn(&h.ctx, "look:cmp:block:2").unwrap();
         assert!(b.contains_rect(slice.shrink(0.5)), "{slice:?} in {b:?}");
     }
     let label = h.query_all_by_label(&sh).next().unwrap().rect();
-    let block = drawn(&h.ctx, "look:cmp:block:1").unwrap();
+    let block = drawn(&h.ctx, "look:cmp:block:2").unwrap();
     assert!((label.left() - (block.left() + 8.0)).abs() < 2.0, "at the visible part's own left edge: {label:?} vs {block:?}");
 }
 
@@ -766,6 +768,6 @@ fn kittest_s12_a_narrow_table_shows_one_column_and_continued_bands() {
     let (h, _) = open_group(640.0, g);
     let t = drawn(&h.ctx, "look:cmp:table").unwrap();
     assert!(t.width() < 700.0);
-    assert!(h.query_all_by_label("Version 1 (continued)").count() >= 1, "B, beside its pinned version-mate, still has the version over it");
+    assert!(h.query_all_by_label("Version 2 (continued)").count() >= 1, "B, beside its pinned version-mate, still has the version over it");
     assert!(drawn(&h.ctx, "look:cmp:band:1").is_some());
 }

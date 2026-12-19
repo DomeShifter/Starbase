@@ -457,14 +457,15 @@ fn s12_version_runs_name_each_stretch_of_one_version_and_a_split_one_continues()
     };
     let runs = g.version_runs(&[0, 1, 2, 3]);
     assert_eq!(runs.len(), 2);
-    assert!(runs[0].label.starts_with("Version 1 \u{b7} ") && runs[1].label.starts_with("Version 2 \u{b7} "), "{runs:?}");
-    assert_eq!(runs[0], run(&runs[0].label, 0, 0, 1, false));
-    assert_eq!(runs[1], run(&runs[1].label, 1, 2, 3, false));
+    // (the server numbers this scene's versions 1 and 2; the page shows them one higher)
+    assert!(runs[0].label.starts_with("Version 2 \u{b7} ") && runs[1].label.starts_with("Version 3 \u{b7} "), "{runs:?}");
+    assert_eq!(runs[0], run(&runs[0].label, 1, 0, 1, false));
+    assert_eq!(runs[1], run(&runs[1].label, 2, 2, 3, false));
     // Version 1 split by version 2 (A, C, B, D): four runs, the second of each continues.
     let split = g.version_runs(&[0, 2, 1, 3]);
     assert_eq!(
         split.iter().map(|r| (r.version, r.first, r.last, r.continued)).collect::<Vec<_>>(),
-        vec![(0, 0, 0, false), (1, 1, 1, false), (0, 2, 2, true), (1, 3, 3, true)]
+        vec![(1, 0, 0, false), (2, 1, 1, false), (1, 2, 2, true), (2, 3, 3, true)]
     );
     assert_eq!(split[2].label, runs[0].label, "a continued run keeps the whole label (the page shortens it)");
     assert!(!split[2].label.contains("continued"));
