@@ -11,9 +11,6 @@ use serde_json::json;
 
 use crate::{house, theme};
 
-/// The `localStorage` key that remembers "suggestions off".
-#[cfg(target_arch = "wasm32")]
-const OFF_KEY: &str = "starsheets.smartFillOff";
 /// Examples needed above the cell before a suggestion shows, as Sheets waits for a pattern.
 const EXAMPLES: u32 = 2;
 /// How many filled values the card shows.
@@ -56,36 +53,23 @@ pub fn accept(app: &mut SheetApp) {
     app.run_or_alert("data.flashFill", json!({ "range": at.a1() }));
 }
 
-/// Whether the suggestion card is turned off (Tools › Suggestion controls).
+/// Whether the suggestion card is turned off: Tools › Suggestion controls and the tick box in
+/// File › Settings are this one switch. It follows the account (card 392), else this browser's key.
 pub fn off() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        storage().and_then(|s| s.get_item(OFF_KEY).ok().flatten()).is_some_and(|v| v == "1")
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        OFF.with(std::cell::Cell::get)
+    match starbase_design::settings_view::smart_off_read() {
+        Some(account) => account.as_deref() == Some("1"),
+        None => local_off(),
     }
 }
 
-/// Turns the suggestion card on or off, remembered in this browser.
+/// Turns the suggestion card on or off: on the account when it answers, else in this browser.
 pub fn set_off(off: bool) {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(s) = storage() {
-        let _ = s.set_item(OFF_KEY, if off { "1" } else { "0" });
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    OFF.with(|c| c.set(off));
+    starbase_design::settings_view::smart_off_save(off);
 }
 
-#[cfg(target_arch = "wasm32")]
-fn storage() -> Option<web_sys::Storage> {
-    web_sys::window().and_then(|w| w.local_storage().ok().flatten())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-thread_local! {
-    static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// This browser's own answer, before the account answers (and with no account at all).
+fn local_off() -> bool {
+    starbase_design::scheme::stored(starbase_design::settings_view::SMART_OFF_KEY).is_some_and(|v| v == "1")
 }
 
 /// The card's state between frames.
@@ -94,7 +78,7 @@ pub struct SmartFill {
     /// What the suggestion was worked out from (file, revision, sheet, cell), so it is worked
     /// out again only when one of them changes.
     key: Option<(u64, u64, usize, CellRef)>,
-    shown: Option<Suggestion>,
+    pub(crate) shown: Option<Suggestion>,
     /// Columns closed with ✕ (sheet, column), until the file changes.
     dismissed: Vec<(usize, u32)>,
     file: Option<u64>,
@@ -109,9 +93,14 @@ impl SmartFill {
             self.dismissed.clear();
         }
         let sheet = key.2;
-        if self.key != Some(key) {
+        if off() {
+            // Turned off (here or in File > Settings): the card goes at once, and works the
+            // suggestion out again when it is turned back on.
+            self.shown = None;
+            self.key = None;
+        } else if self.key != Some(key) {
             self.key = Some(key);
-            self.shown = if off() { None } else { suggestion(app) };
+            self.shown = suggestion(app);
         }
         let Some(s) = self.shown.clone() else { return };
         if app.editor.is_some() || app.dialog.is_some() || self.dismissed.contains(&(sheet, s.at.col)) {

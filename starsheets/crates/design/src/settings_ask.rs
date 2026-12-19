@@ -90,6 +90,8 @@ pub const ROWS: &[Row] = &[
     // Slice 7b: Docs' default styles for new documents, Synonyms on double-click and the View
     // switches (old keys in `settings_view::KEYS`).
     Row { name: "docs.my_styles", label: "Docs: my default styles", default: || Value::Array(Vec::new()), words: styles_words },
+    // Card 392: Sheets' Smart Fill suggestions (old key `settings_view::SMART_OFF_KEY`).
+    Row { name: "sheets.smart_suggestions_off", label: "Sheets: Smart Fill suggestions", default: || Value::Bool(false), words: synonyms_words },
     Row { name: "docs.synonyms_off", label: "Docs: synonyms on double-click", default: || Value::Bool(false), words: synonyms_words },
     Row { name: "docs.flags", label: "Docs: details bar, pages and comments", default: || Value::from("words"), words: docs_flags_words },
 ];

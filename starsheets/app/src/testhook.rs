@@ -471,6 +471,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         // The sheet's grid size (rows × columns); `sized` false = Excel's full grid.
         "grid": wb.active().map(|s| json!({ "rows": s.row_count(), "cols": s.col_count(), "sized": s.grid_rows.is_some() })),
         "filterView": crate::shell::filterviews::state(&*p.app),
+        "smartFillOff": crate::smartfill::off(),
         "smartFill": crate::smartfill::suggestion(p.app).map(|s| json!({
             "at": s.at.a1(),
             "cells": s.cells.iter().map(|(c, t)| json!([c.a1(), t])).collect::<Vec<_>>(),
