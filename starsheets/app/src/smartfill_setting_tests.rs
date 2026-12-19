@@ -79,7 +79,11 @@ fn s392_the_tick_box_is_in_settings_and_reflects_the_switch() {
     assert!(!smartfill::off(), "suggestions are on until someone turns them off");
     let mut h = harness(true);
     h.run();
-    assert!(!smartfill::off(), "opening Settings changes nothing");
+    for frame in 0..6 {
+        assert!(!smartfill::off(), "opening Settings changes nothing (frame {frame})");
+        assert!(ticked(&h), "ticked, frame {frame}");
+        h.run_steps(1);
+    }
     assert!(h.query_by_label("Suggestions").is_some(), "the section title");
     assert!(h.query_by_label("Offers to fill the rest of a column when it sees a pattern.").is_some(), "the help line");
     assert_eq!(ticked(&h), true, "on by default");
