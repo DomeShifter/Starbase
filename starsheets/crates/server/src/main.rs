@@ -540,12 +540,11 @@ async fn accounts(
     body: &[u8],
     ask: Ask,
 ) -> Option<Response<Body>> {
-    use guard::{LIMITS, ip_key};
+    use guard::LIMITS;
     let path: Vec<&str> = p.iter().map(String::as_str).collect();
     let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     // Card 334 slice 2: worked out once for the request by `handle` (handle_inner passes it).
     let signed = !app.auth || me.is_some();
-    let on = app.auth;
     // Card 336 S4a: sign-in, sign-up, sign-out, me, info and setup are answered by the handler
     // their route-table row names (accounts/session.rs).
     if routes::lookup(m, p).is_some_and(|r| r.owner == routes::Owner::Session) {
