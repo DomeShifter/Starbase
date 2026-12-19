@@ -113,6 +113,11 @@ pub static NAS_BLOCK: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 #[cfg(test)]
 pub static BATCH_HOLD: Mutex<Option<(std::path::PathBuf, bool)>> = Mutex::new(None);
 
+/// The same for the gap between two leftover-settle batches (its own slot: a test holding one
+/// never clears or takes another test's hold of the other).
+#[cfg(test)]
+pub static SETTLE_HOLD: Mutex<Option<(std::path::PathBuf, bool)>> = Mutex::new(None);
+
 fn at(step: Step) -> Result<(), String> {
     #[cfg(test)]
     if CRASH.with(std::cell::Cell::get) == Some(step) {
@@ -131,17 +136,19 @@ fn nas(meta: &Path) {
     let _ = meta;
 }
 
-/// Between two apply batches (no lock held): a test can hold the round here.
-fn between(meta: &Path) {
+/// Between two apply batches, or two leftover-settle batches (`settle`; no lock held): a test can
+/// hold the round here.
+fn between(meta: &Path, settle: bool) {
     #[cfg(test)]
     loop {
-        match BATCH_HOLD.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        let hold = if settle { &SETTLE_HOLD } else { &BATCH_HOLD };
+        match hold.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             Some((p, got)) if p == meta => *got = true,
             _ => break,
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    let _ = meta;
+    let _ = (meta, settle);
 }
 
 fn moved(c: &Connection) -> rusqlite::Result<Option<String>> {
@@ -205,7 +212,7 @@ impl super::Photos {
         let mut n = 0;
         for (i, chunk) in units.chunks(BATCH).enumerate() {
             if i > 0 {
-                between(&self.meta);
+                between(&self.meta, true);
             }
             n += self.with_db(|ix| settle_batch(ix.conn(), chunk, &mut skipped))?;
         }
@@ -268,7 +275,7 @@ impl super::Photos {
                 Ok(None) => return Ok(()),
                 Err(e) => return Err(format!("can't apply the decisions file's choices: {e}")),
             }
-            between(&self.meta);
+            between(&self.meta, false);
         }
     }
 

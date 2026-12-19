@@ -8,7 +8,7 @@ use super::decisions_s6b3_tests::{parked, waiting, waits_for_its_face};
 use super::*;
 use crate::photos::decisions_apply::{BATCH, TRIED};
 use crate::photos::decisions_ix;
-use crate::photos::decisions_sync::{BATCH_HOLD, PARKED_EVERY, SETTLE_HOLDS, SyncState};
+use crate::photos::decisions_sync::{PARKED_EVERY, SETTLE_HOLD, SETTLE_HOLDS, SyncState};
 
 type Ph = std::sync::Arc<super::Photos>;
 
@@ -44,7 +44,7 @@ async fn decisions_s7_settle_in_batches_lets_a_writer_in_between() {
     let ph = l.ph.clone();
     let ids = older_marks(&ph, 2_500);
     let last = *ids.last().unwrap();
-    *BATCH_HOLD.lock().unwrap() = Some((ph.meta.clone(), false));
+    *SETTLE_HOLD.lock().unwrap() = Some((ph.meta.clone(), false));
     let round = {
         let ph = ph.clone();
         std::thread::spawn(move || {
@@ -53,7 +53,7 @@ async fn decisions_s7_settle_in_batches_lets_a_writer_in_between() {
             (r, SETTLE_HOLDS.with(|h| h.borrow().clone()))
         })
     };
-    let held = || BATCH_HOLD.lock().unwrap().as_ref().is_some_and(|h| h.1);
+    let held = || SETTLE_HOLD.lock().unwrap().as_ref().is_some_and(|h| h.1);
     let t0 = std::time::Instant::now();
     while !held() {
         assert!(t0.elapsed() < std::time::Duration::from_secs(60), "control: the round reached the gap between two batches");
@@ -72,7 +72,7 @@ async fn decisions_s7_settle_in_batches_lets_a_writer_in_between() {
     }
     let wrote = rx.recv_timeout(std::time::Duration::from_secs(10));
     let still_held = !round.is_finished();
-    *BATCH_HOLD.lock().unwrap() = None;
+    *SETTLE_HOLD.lock().unwrap() = None;
     assert_eq!(wrote.expect("the writer got the index lock between two batches").unwrap(), 1, "James's line");
     assert!(still_held, "control: the round was still waiting between its batches");
     let ((_, _, settled), holds) = round.join().unwrap();
