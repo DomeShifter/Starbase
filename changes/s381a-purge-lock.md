@@ -1,0 +1,1 @@
+- Bin clean-up (card 381 A): the hourly run no longer holds the store lock while it writes its status file or checks deleted shared drives on a slow NAS; a drive back meanwhile, or one that can't be read, keeps its Bin records and Activity; an unreadable status file pauses the clean-up.

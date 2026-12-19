@@ -195,11 +195,18 @@ pub(crate) fn remove(store: &Store, id: &str) {
 
 /// The hourly clean-up: a feed whose drive is neither there (`+<id>`) nor a tombstone (`keep`)
 /// goes. Reads the feed folder only; a name that isn't `<drive id>.jsonl` is left alone.
+#[cfg(test)]
 pub(crate) fn purge_orphans(store: &Store, keep: &dyn Fn(&str) -> bool) -> usize {
+    remove_orphans(store, orphans(store, keep))
+}
+
+/// Card 381 A: the feeds (and stray tmps) [`purge_orphans`] would remove, as (drive id, file).
+/// Needs no store lock; nothing is removed here.
+pub(crate) fn orphans(store: &Store, keep: &dyn Fn(&str) -> bool) -> Vec<(String, PathBuf)> {
     #[cfg(test)]
     crate::store::purge_lock_tests::disk("feeds");
-    let Ok(rd) = fs::read_dir(dir(store)) else { return 0 };
-    let mut n = 0;
+    let Ok(rd) = fs::read_dir(dir(store)) else { return Vec::new() };
+    let mut out = Vec::new();
     for e in rd.flatten() {
         let name = e.file_name();
         let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".jsonl.tmp").or_else(|| s.strip_suffix(".jsonl"))) else { continue };
@@ -207,13 +214,15 @@ pub(crate) fn purge_orphans(store: &Store, keep: &dyn Fn(&str) -> bool) -> usize
             continue;
         }
         // Unreadable is not "gone": only a drive folder that plainly isn't there counts.
-        let there = match fs::symlink_metadata(store.full(&format!("+{id}"))) {
-            Ok(_) => true,
-            Err(err) => err.kind() != io::ErrorKind::NotFound,
-        };
-        if !there && !keep(id) && fs::remove_file(e.path()).is_ok() {
-            n += 1;
+        if crate::drives::drive_gone(store, id) && !keep(id) {
+            out.push((id.to_string(), e.path()));
         }
     }
-    n
+    out
+}
+
+/// Removes the listed feeds, each only if its drive is STILL plainly not there (the hourly run
+/// lists without the store lock and calls this under it: a drive back meanwhile keeps its feed).
+pub(crate) fn remove_orphans(store: &Store, list: Vec<(String, PathBuf)>) -> usize {
+    list.into_iter().filter(|(id, p)| crate::drives::drive_gone(store, id) && fs::remove_file(p).is_ok()).count()
 }

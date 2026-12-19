@@ -145,14 +145,20 @@ fn a_drive_back_between_the_check_and_the_lock_keeps_its_records() {
     let (dir, store, lock) = fresh("-race", t);
     deleted_drive(&store, "abc333", t);
     deleted_drive(&store, "abc444", t);
+    // Two Activity feeds with neither a drive nor a tombstone: abc999's drive appears meanwhile
+    // (its feed stays), abc998's does not (control: its feed goes).
+    for id in ["abc998", "abc999"] {
+        crate::drive_activity::note_at(&store, id, t * 1000, json!({"by": "ann", "kind": "left"}));
+    }
     let stone = dir.join(format!("{}abc333-{t}", crate::drives::DELETED_PREFIX));
-    let back = dir.join("+abc333");
+    let (back, new) = (dir.join("+abc333"), dir.join("+abc999"));
     let fired = Arc::new(AtomicUsize::new(0));
     {
         let fired = fired.clone();
         set_disk(move |at| {
             if at == "listed" && fired.fetch_add(1, SeqCst) == 0 {
                 fs::rename(&stone, &back).unwrap();
+                fs::create_dir_all(&new).unwrap();
             }
             false
         });
@@ -164,6 +170,8 @@ fn a_drive_back_between_the_check_and_the_lock_keeps_its_records() {
     assert!(!has_records(&store, "abc444") && !feed(&store, "abc444"), "control: the gone drive is tidied");
     assert!(has_records(&store, "abc333"), "the drive that came back lost its Bin records");
     assert!(feed(&store, "abc333"), "the drive that came back lost its Activity");
+    assert!(!feed(&store, "abc998"), "control: an orphan feed goes");
+    assert!(feed(&store, "abc999"), "a feed whose drive appeared meanwhile was removed");
     let _ = fs::remove_dir_all(&dir);
 }
 

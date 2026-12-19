@@ -692,30 +692,53 @@ fn tombstones(store: &Store) -> Vec<(String, i64, PathBuf)> {
         .collect()
 }
 
-/// Finishes deletes a crash cut short: the Bin records of a deleted drive go. Caller holds the
-/// store lock (startup runs before serving).
-pub(crate) fn finish_deletes(store: &Store) -> usize {
-    let stones = tombstones(store);
-    let gone_ids: Vec<String> =
-        stones.iter().filter(|(id, _, _)| fs::symlink_metadata(store.full(&format!("+{id}"))).is_err()).map(|(id, _, _)| id.clone()).collect();
+/// Whether drive `id`'s folder is plainly not there. A folder that can't be read (a NAS hiccup)
+/// is NOT gone: nothing of it is dropped on that answer.
+pub(crate) fn drive_gone(store: &Store, id: &str) -> bool {
+    let r = fs::symlink_metadata(store.full(&format!("+{id}")));
     #[cfg(test)]
-    {
-        for id in &gone_ids {
-            crate::store::purge_lock_tests::disk(&format!("stat {id}"));
-        }
-        crate::store::purge_lock_tests::disk("listed");
-    }
+    let r = if crate::store::purge_lock_tests::disk(&format!("stat {id}")) { Err(io::Error::other("injected: unreadable (NAS hiccup)")) } else { r };
+    matches!(r, Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// What [`finish_deletes`] has to tidy, as read from the disk: deleted drives that are gone
+/// (tombstone there, `+<id>` plainly not), and Activity feeds of drives that are not there.
+struct Leftovers {
+    gone: Vec<String>,
+    feeds: Vec<(String, PathBuf)>,
+}
+
+/// Card 381 A: lists the tombstones and the feeds and checks each drive folder. Needs no store
+/// lock (the hourly run calls it without; a slow NAS held the lock 11.4 s here on 18 Dec).
+fn leftovers(store: &Store) -> Leftovers {
+    let stones = tombstones(store);
+    let gone = stones.iter().filter(|(id, _, _)| drive_gone(store, id)).map(|(id, _, _)| id.clone()).collect();
+    let feeds = crate::drive_activity::orphans(store, &|id| stones.iter().any(|(t, _, _)| t == id));
+    Leftovers { gone, feeds }
+}
+
+/// The tidy itself, under the store lock: every drive is checked AGAIN (one may be back since the
+/// listing): only a drive still plainly gone loses its Activity and its Bin records. bin.json
+/// that can't be read is left as it is.
+fn tidy(store: &Store, l: Leftovers) -> usize {
+    let gone: Vec<String> = l.gone.into_iter().filter(|id| drive_gone(store, id)).collect();
     // Slice 7b-B: a deleted drive's Activity goes with it; a feed with no drive and no tombstone too.
-    for id in &gone_ids {
+    for id in &gone {
         crate::drive_activity::remove(store, id);
     }
-    crate::drive_activity::purge_orphans(store, &|id| stones.iter().any(|(t, _, _)| t == id));
-    let gone: Vec<String> = gone_ids.iter().map(|id| format!("+{id}/")).collect();
+    crate::drive_activity::remove_orphans(store, l.feeds);
+    let gone: Vec<String> = gone.iter().map(|id| format!("+{id}/")).collect();
     if gone.is_empty() {
         return 0;
     }
     let path = store.meta().join("bin.json");
-    let mut bins = store.load_json(&path);
+    let mut bins = match store.try_load_json(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("shared drive: can't read the Bin records to tidy deleted drives ({e}); tried again next run");
+            return 0;
+        }
+    };
     let before = bins.len();
     bins.retain(|k, _| !gone.iter().any(|g| k.starts_with(g.as_str())));
     let n = before - bins.len();
@@ -726,6 +749,26 @@ pub(crate) fn finish_deletes(store: &Store) -> usize {
         return 0;
     }
     n
+}
+
+/// Finishes deletes a crash cut short: the Bin records of a deleted drive go. Caller holds the
+/// store lock (startup runs before serving).
+pub(crate) fn finish_deletes(store: &Store) -> usize {
+    tidy(store, leftovers(store))
+}
+
+/// [`finish_deletes`] for the hourly run (card 381 A), which does NOT hold the store lock: the
+/// listing and the checks run without it; `lock` (the store lock) is taken only when something
+/// is to be tidied, and [`tidy`] checks each drive again under it.
+pub(crate) fn finish_deletes_with(store: &Store, lock: &crate::lockstat::TimedMutex) -> usize {
+    let l = leftovers(store);
+    #[cfg(test)]
+    crate::store::purge_lock_tests::disk("listed");
+    if l.gone.is_empty() && l.feeds.is_empty() {
+        return 0;
+    }
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    tidy(store, l)
 }
 
 /// The hourly clean-up (after its clock guard passed): tombstones older than 30 days by the time
