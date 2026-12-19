@@ -948,5 +948,5 @@ fn zz_dump_scene_tmp() {
     g["stay_n"] = 0.into();
     g["lost_counts"] = json!({});
     let reply = json!({"enabled": true, "ai_tags": "on", "offset": 0, "total": 1, "free": 0, "groups": [g]});
-    std::fs::write("/tmp/s368n-scene.json", reply.to_string()).unwrap();
+    std::fs::write("/srv/build/s368n-scene.json", reply.to_string()).unwrap();
 }
