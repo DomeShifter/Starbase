@@ -790,7 +790,11 @@ fn draw_block(ui: &mut Ui, b: &Block) {
         let cut = b.rect.left() < vis.left() - 0.5 && !b.text.ends_with("(continued)");
         let text = if cut { block_words(&b.text, true) } else { b.text.clone() };
         // One line, cut with "…" (the whole label on hover) rather than wrapped.
-        let mut l = child(ui, Rect::from_min_max(pos2(vis.left() + 8.0, band.top() + 6.0), pos2(vis.right() - 8.0, band.bottom() - 6.0)), Layout::left_to_right(Align::Center));
+        let mut l = child(
+            ui,
+            Rect::from_min_max(pos2(vis.left() + 8.0, band.top() + 6.0), pos2(vis.right() - 8.0, band.bottom() - 6.0)),
+            Layout::left_to_right(Align::Center),
+        );
         l.add(Label::new(RichText::new(&text).size(house::NOTE).color(look.text)).truncate()).on_hover_text(&b.text);
     }
     for &(ci, l, r) in b.cols {
