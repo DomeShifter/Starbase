@@ -4590,7 +4590,9 @@ impl Store {
         // Every other record's ids (any space): that item may still be put back with them.
         for (k, i) in bins.iter() {
             if !gone.contains(k) {
-                keep.extend(i.get("files").and_then(Value::as_object).into_iter().flat_map(|m| m.values()).filter_map(Value::as_str).map(str::to_string));
+                keep.extend(
+                    i.get("files").and_then(Value::as_object).into_iter().flat_map(|m| m.values()).filter_map(Value::as_str).map(str::to_string),
+                );
             }
         }
         let mut changed = false;
