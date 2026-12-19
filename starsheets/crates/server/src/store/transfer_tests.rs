@@ -88,6 +88,7 @@ fn call_if(store: &Store, method: &str, url: &str, body: &[u8], if_match: Option
     let q: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
     match store.route(method, &p, &q, if_match, body) {
         Ok(Reply::Json(v, code)) => (code, v),
+        Ok(Reply::List(list, code)) => (code, list.to_value()),
         Ok(Reply::File { .. }) => (200, Value::Null),
         Err(b) => (b.code, json!({"error": b.msg})),
     }
