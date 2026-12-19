@@ -43,6 +43,9 @@ pub(super) struct Fill {
     pub bin: Vec<bool>,
     pub recv: Vec<Option<(String, Look, Dup)>>,
     pub gives: Vec<Vec<Give>>,
+    /// Card 368 S8-2 (`"one": 1`): each identical file of a kept stack that goes, with its
+    /// column. Empty without the flag.
+    pub stack: Vec<(usize, String)>,
 }
 
 fn field_of(f: arrive::Field) -> Field {
@@ -74,6 +77,7 @@ pub(super) fn live(
     going: &HashSet<&str>,
     protect: &super::super::dups_keep::Protect,
     shown: &Value,
+    one: Option<&Value>,
 ) -> Result<Fill, Response<Body>> {
     if g.fill.is_empty() || g.fill.len() != g.v3.len() {
         return Err(changed("this answer has no plan to fill from"));
@@ -84,6 +88,7 @@ pub(super) fn live(
         if c.files.len() != page.files.len() {
             return Err(changed(&format!("the files of {}", c.id)));
         }
+        let many = c.files.len() > 1;
         let (mut files, mut looks) = (Vec::new(), Vec::new());
         for (fid, pf) in c.files.iter().zip(&page.files) {
             // D2: a file that can't be read refuses the whole Keep; it is never skipped.
@@ -95,12 +100,24 @@ pub(super) fn live(
             let can = arrive::Can { own, may_edit: l.may_edit, writable: own && l.may_edit && l.read_only.is_none() };
             // Its path and its time are the page's (the path was compared above, the time by
             // `verify_v3`), so `sorted` and `time` are too.
+            // Card 368 S8-2 (P13): of a stack, the disk entry of each file that can take details
+            // is read NOW, as the page reads it (`lookalike_route::disk_entry`: any error = not
+            // known, and a file whose entry is not known never goes), so which identical files go
+            // and the plan they change (a date or camera of a file that goes) are the disk's.
+            // A file whose details file holds Starbase edits never goes (as on the page).
+            let edited = super::super::dups_keep::keep_reason(&l) == Some(super::super::dups_keep::EDITED);
+            let entry = if many && arrive::receiver([can]) == Some(0) && !edited {
+                super::super::lookalike_route::disk_entry(&a.store, &l.path)
+            } else {
+                None
+            };
             let f = arrive::File {
                 path: l.path.clone(),
                 can,
                 may_bin: l.may_edit,
                 marked: protect.why(fid).is_some(),
                 vals: vals_of(&d.d),
+                entry,
                 ..pf.clone()
             };
             if (f.can, f.may_bin, f.marked) != (pf.can, pf.may_bin, pf.marked) {
@@ -154,11 +171,32 @@ pub(super) fn live(
     if mine != theirs {
         return Err(changed("what the page showed arriving"));
     }
-    // Each column's one file, when it can take details (`ColAll::as_col`'s receiver).
+    // Card 368 S8-2 (D5): the identical files of a kept stack that go (`"one": 1`): exactly the
+    // list the app showed as going, or nothing is written. Compared only.
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    if let Some(app_goes) = one {
+        let mut theirs: Vec<&str> = Vec::new();
+        for x in app_goes.as_array().ok_or_else(|| changed("no list of the identical files that go"))? {
+            theirs.push(x.as_str().ok_or_else(|| changed("the list of the identical files that go"))?);
+        }
+        stack = plan.stack_bin.iter().enumerate().flat_map(|(t, list)| list.iter().map(move |&i| (t, g.v3[t].files[i].clone()))).collect();
+        let mut mine: Vec<&str> = stack.iter().map(|(_, id)| id.as_str()).collect();
+        mine.sort_unstable();
+        theirs.sort_unstable();
+        if mine != theirs {
+            return Err(changed(&format!("the identical files that go: {mine:?} now, {theirs:?} on the page")));
+        }
+    }
+    // Each column's one file, when it can take details (`ColAll::as_col`'s receiver). D5: it is
+    // the receiver the page showed.
     let mut recv = Vec::with_capacity(cols.len());
-    for (col, looks) in cols.iter().zip(&mut read) {
+    for ((col, looks), c) in cols.iter().zip(&mut read).zip(&g.v3) {
         let k = arrive::stack_keeper(&col.files).filter(|&k| arrive::receiver([col.files[k].can]) == Some(0));
+        // Unreachable by construction (the checks above refuse first): a guard, kept on purpose.
+        if k.map(|k| &c.files[k]) != c.receiver.as_ref() {
+            return Err(changed(&format!("the one file of {}", c.id)));
+        }
         recv.push(k.and_then(|k| looks[k].take()));
     }
-    Ok(Fill { cols: cols.iter().map(arrive::ColAll::as_col).collect(), bin, recv, gives })
+    Ok(Fill { cols: cols.iter().map(arrive::ColAll::as_col).collect(), bin, recv, gives, stack })
 }

@@ -36,7 +36,7 @@ fn age(app: &Shared, path: &str, secs: u64) {
     });
 }
 
-async fn star(app: &Shared, user: &str, id: &str) {
+pub(super) async fn star(app: &Shared, user: &str, id: &str) {
     let r = super::http::send(app, "POST", &format!("/api/files/{id}/star"), Some(user), &[], r#"{"on":true}"#).await;
     assert_eq!(r.status, 200, "setup: star {id}");
 }
