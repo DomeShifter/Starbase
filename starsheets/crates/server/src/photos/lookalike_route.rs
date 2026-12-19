@@ -923,7 +923,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             let many = shown.len() > 1;
             // Card 368 S8-2 (lead): a file whose details file holds Starbase edits never goes with
             // its stack (Keep's own rule, `dups_keep::keep_reason`): its entry stays unknown.
-            let edited: Vec<bool> = sides
+            let has_edits: Vec<bool> = sides
                 .iter()
                 .map(|s| matches!(s, Some(super::edits::DetailsFile { side: Some(Some(d)), .. }) if super::dups_keep::edited_or_rated(&d.bytes) == Some(super::dups_keep::EDITED)))
                 .collect();
@@ -934,7 +934,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 .map(|(i, ((_, f), can))| {
                     let fid = &ids[&f.path];
                     let mut g = giver_file(f, *can, bin.contains(fid), albums.contains(fid) || stars_on.contains(&format!("f:{fid}")));
-                    if many && arrive::receiver([*can]) == Some(0) && !edited[i] {
+                    if many && arrive::receiver([*can]) == Some(0) && !has_edits[i] {
                         g.entry = disk_entry(&store.store, &f.path);
                     }
                     g
