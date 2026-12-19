@@ -59,8 +59,8 @@ async fn facts_match_the_old_reads() {
     ];
     assert_eq!(seen, want, "setup: each file gives its own answer");
     let line = format!("{} ", facts.line());
-    // Today: one sidecar read per fact asked (3 per picture here = 18); now: 6 files gathered once each.
-    for f in ["G1_files=6 ", "G1_reads=5 ", "G1_fail=2 ", "G1_uses=18 ", "G1_late=0 ", "reads_saved=12"] {
+    // Today: one sidecar read per fact asked (4 per picture here = 24); now: 6 files gathered once each.
+    for f in ["G1_files=6 ", "G1_reads=5 ", "G1_fail=2 ", "G1_uses=24 ", "G1_late=0 ", "reads_saved=18"] {
         assert!(line.contains(f), "{f}: {line}");
     }
     // Gathered again: nothing is read twice.
