@@ -18,8 +18,13 @@ use serde_json::{Value, json};
 const FIXTURE: &str = include_str!("lookalikes_viewer_s390b.json");
 
 /// Fields that differ from run to run whatever the code: the clock, and the stamp (a hash over
-/// the file ids, which are new on every run). Ids are put back as the file's path.
-const BLANK: [&str; 3] = ["stamp", "saved", "built"];
+/// the file ids, which are new on every run), the files' times. Ids are put back as the file's
+/// path; a file time written out ("...Z", the oldest-file check's value) is blanked too.
+const BLANK: [&str; 5] = ["stamp", "saved", "built", "modified", "pid"];
+
+fn clock(s: &str) -> bool {
+    s.len() == 20 && s.ends_with('Z') && s.as_bytes()[10] == b'T'
+}
 
 fn normal(v: &Value, ids: &HashMap<String, String>) -> Value {
     let mut text = v.to_string();
@@ -36,6 +41,7 @@ fn normal(v: &Value, ids: &HashMap<String, String>) -> Value {
                 }
             }
             Value::Array(a) => a.iter_mut().for_each(blank),
+            Value::String(s) if clock(s) => *s = "-".into(),
             _ => {}
         }
     }

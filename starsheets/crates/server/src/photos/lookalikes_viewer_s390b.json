@@ -1,1 +1,643 @@
-null
+{
+ "ai_tags": "off",
+ "checking": {
+  "done": 3,
+  "total": 3,
+  "waiting": 0
+ },
+ "enabled": true,
+ "free": 0,
+ "groups": [
+  {
+   "bin_n": 0,
+   "files_n": 3,
+   "folders": [
+    {
+     "bin": 0,
+     "bytes": 869,
+     "files": 1,
+     "folder": "T",
+     "keep": 0,
+     "stay": 1
+    },
+    {
+     "bin": 0,
+     "bytes": 1650,
+     "files": 2,
+     "folder": "dan/D",
+     "keep": 1,
+     "stay": 1
+    }
+   ],
+   "folders_n": 2,
+   "free": 0,
+   "keep_n": 1,
+   "key": "be2ab41a8d6727ab",
+   "kind": "Edited or cropped copies",
+   "kind_id": "edited",
+   "lost_counts": {
+    "lost.not_yours": 1
+   },
+   "moments": 0,
+   "pairs": [
+    [
+     "d2b44c7e3eb9d5fc15388b1ed02ccdcaa813da6a4d9eef0f0f8b189e4dc40acf",
+     "be2ab41a8d6727aba91aaf0c0f44b471c61c22ec3e0e3501d271a24e56b7f60a"
+    ]
+   ],
+   "photos": [
+    {
+     "best": true,
+     "camera": null,
+     "can_bin": true,
+     "copies": [],
+     "copies_size": 0,
+     "duration": null,
+     "edited": false,
+     "error": null,
+     "folder": "dan/D",
+     "gps": null,
+     "height": 48,
+     "id": "<dan/D/e.jpg>",
+     "labels": [],
+     "media": "image/jpeg",
+     "modified": "-",
+     "name": "e.jpg",
+     "orientation": 1,
+     "pid": "-",
+     "pixels": [
+      64,
+      48
+     ],
+     "reason": "Your own copy",
+     "size": 781,
+     "state": "ready",
+     "taken": null,
+     "th": "FfYC9aiwuYR5eHd3h3eHiH93+IiI",
+     "ticked": false,
+     "v": "be2ab41a8d6727ab",
+     "v3": {
+      "arriving": [],
+      "cells": [
+       {
+        "check": 1,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": true
+       },
+       {
+        "check": 2,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": [
+         64,
+         48
+        ]
+       },
+       {
+        "check": 3,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": 95
+       },
+       {
+        "check": 4,
+        "outcome": "best",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 9,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": {
+         "bytes": 781,
+         "gap_pct_x10": 0
+        }
+       },
+       {
+        "check": 5,
+        "outcome": "best",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 6,
+        "outcome": "best",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 7,
+        "outcome": "best",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 8,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": {
+         "folders": 1,
+         "kind": "sorted"
+        }
+       },
+       {
+        "check": 10,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": "-"
+       }
+      ],
+      "decided_by": null,
+      "default": "keep",
+      "default_reason": "best",
+      "details": {
+       "camera": null,
+       "date": null,
+       "place": null
+      },
+      "folders": [
+       {
+        "bytes": 781,
+        "files": 1,
+        "folder": "dan/D",
+        "hard": 0,
+        "rows": [
+         {
+          "hard": false,
+          "id": "<dan/D/e.jpg>",
+          "modified": "-",
+          "name": "e.jpg",
+          "size": 781
+         }
+        ]
+       }
+      ],
+      "gives": {
+       "camera": false,
+       "date": false,
+       "place": false
+      },
+      "hard": null,
+      "has": {
+       "camera": false,
+       "date": false,
+       "place": false
+      },
+      "mine": true,
+      "moment": false,
+      "moves_to": null,
+      "plan": {
+       "added": [],
+       "goes": [],
+       "keeper": "<dan/D/e.jpg>",
+       "replaced": null,
+       "typed": false
+      },
+      "receiver": "<dan/D/e.jpg>",
+      "version": 0,
+      "version_best": "<dan/D/e.jpg>"
+     },
+     "version": {
+      "bucket": "keep",
+      "cells": [
+       {
+        "check": 1,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": true
+       },
+       {
+        "check": 2,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": [
+         64,
+         48
+        ]
+       },
+       {
+        "check": 3,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": 95
+       },
+       {
+        "check": 4,
+        "outcome": "best",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 9,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": {
+         "bytes": 781,
+         "gap_pct_x10": 0
+        }
+       },
+       {
+        "check": 5,
+        "outcome": "best",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 6,
+        "outcome": "best",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 7,
+        "outcome": "best",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 8,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": {
+         "folders": 1,
+         "kind": "sorted"
+        }
+       },
+       {
+        "check": 10,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": "-"
+       }
+      ],
+      "change": null,
+      "crop_pct": 0,
+      "decided_by": null,
+      "files": [
+       {
+        "bucket": "keep",
+        "folder": "dan/D",
+        "id": "<dan/D/e.jpg>",
+        "name": "e.jpg",
+        "owner": null,
+        "saved": "-",
+        "size": 781,
+        "stack": "one",
+        "stay": null
+       }
+      ],
+      "files_total": 1,
+      "kind": "best",
+      "stay": null,
+      "why": {
+       "checks": [
+        1
+       ],
+       "key": "kept",
+       "only": []
+      }
+     },
+     "where": "dan/D",
+     "why_not": null,
+     "width": 64
+    },
+    {
+     "best": false,
+     "camera": null,
+     "can_bin": false,
+     "copies": [
+      "<dan/D/d.jpg>"
+     ],
+     "copies_size": 869,
+     "duration": null,
+     "edited": true,
+     "error": null,
+     "folder": "T",
+     "gps": null,
+     "height": 60,
+     "id": "<ben/T/a.jpg>",
+     "labels": [],
+     "media": "image/jpeg",
+     "modified": "-",
+     "name": "a.jpg",
+     "orientation": 1,
+     "pid": "-",
+     "pixels": [
+      80,
+      60
+     ],
+     "reason": "Colours changed",
+     "size": 869,
+     "state": "ready",
+     "taken": null,
+     "th": "FfYC9aiAmKaId4eHh4d4d394+IeI",
+     "ticked": false,
+     "v": "d2b44c7e3eb9d5fc",
+     "v3": {
+      "arriving": [],
+      "cells": [
+       {
+        "check": 1,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": {
+         "owner": "belongs to ben",
+         "yours": false
+        }
+       },
+       {
+        "check": 2,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": [
+         80,
+         60
+        ]
+       },
+       {
+        "check": 3,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": 95
+       },
+       {
+        "check": 4,
+        "outcome": "best",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 9,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": {
+         "bytes": 869,
+         "gap_pct_x10": 0
+        }
+       },
+       {
+        "check": 5,
+        "outcome": "best",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 6,
+        "outcome": "best",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 7,
+        "outcome": "best",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 8,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": {
+         "folders": 2,
+         "kind": "sorted"
+        }
+       },
+       {
+        "check": 10,
+        "outcome": "best",
+        "recorded": "rec",
+        "value": "-"
+       }
+      ],
+      "decided_by": null,
+      "default": "hard",
+      "default_reason": "hard",
+      "details": {
+       "camera": null,
+       "date": null,
+       "place": null
+      },
+      "folders": [
+       {
+        "bytes": 869,
+        "files": 1,
+        "folder": "T",
+        "hard": 1,
+        "rows": [
+         {
+          "hard": true,
+          "id": "<ben/T/a.jpg>",
+          "modified": "-",
+          "name": "a.jpg",
+          "size": 869
+         }
+        ]
+       },
+       {
+        "bytes": 869,
+        "files": 1,
+        "folder": "dan/D",
+        "hard": 0,
+        "rows": [
+         {
+          "hard": false,
+          "id": "<dan/D/d.jpg>",
+          "modified": "-",
+          "name": "d.jpg",
+          "size": 869
+         }
+        ]
+       }
+      ],
+      "gives": {
+       "camera": false,
+       "date": false,
+       "place": false
+      },
+      "hard": "not_mine",
+      "has": {
+       "camera": false,
+       "date": false,
+       "place": false
+      },
+      "mine": true,
+      "moment": false,
+      "moves_to": null,
+      "plan": {
+       "added": [],
+       "goes": [],
+       "keeper": "<dan/D/d.jpg>",
+       "replaced": null,
+       "typed": true
+      },
+      "receiver": "<dan/D/d.jpg>",
+      "version": 1,
+      "version_best": "<ben/T/a.jpg>"
+     },
+     "version": {
+      "bucket": "stay",
+      "cells": [
+       {
+        "check": 1,
+        "outcome": "lost",
+        "recorded": "rec",
+        "value": {
+         "owner": "belongs to ben",
+         "yours": false
+        }
+       },
+       {
+        "check": 2,
+        "outcome": "better",
+        "recorded": "rec",
+        "value": [
+         80,
+         60
+        ]
+       },
+       {
+        "check": 3,
+        "outcome": "same",
+        "recorded": "rec",
+        "value": 95
+       },
+       {
+        "check": 4,
+        "outcome": "same",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 9,
+        "outcome": "better",
+        "recorded": "rec",
+        "value": {
+         "bytes": 869,
+         "gap_pct_x10": 112
+        }
+       },
+       {
+        "check": 5,
+        "outcome": "na",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 6,
+        "outcome": "same",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 7,
+        "outcome": "same",
+        "recorded": "none",
+        "value": null
+       },
+       {
+        "check": 8,
+        "outcome": "same",
+        "recorded": "rec",
+        "value": {
+         "folders": 2,
+         "kind": "sorted"
+        }
+       },
+       {
+        "check": 10,
+        "outcome": "same",
+        "recorded": "rec",
+        "value": "-"
+       }
+      ],
+      "change": "colours",
+      "crop_pct": 0,
+      "decided_by": {
+       "best": true,
+       "check": 1,
+       "mine": {
+        "owner": "belongs to ben",
+        "yours": false
+       }
+      },
+      "files": [
+       {
+        "bucket": "stay",
+        "folder": "T",
+        "id": "<ben/T/a.jpg>",
+        "name": "a.jpg",
+        "owner": "ben",
+        "saved": "-",
+        "size": 869,
+        "stack": "stays",
+        "stay": "theirs"
+       },
+       {
+        "bucket": "stay",
+        "folder": "dan/D",
+        "id": "<dan/D/d.jpg>",
+        "name": "d.jpg",
+        "owner": null,
+        "saved": "-",
+        "size": 869,
+        "stack": "one",
+        "stay": "theirs"
+       }
+      ],
+      "files_total": 2,
+      "kind": "changed",
+      "stay": "stay.theirs",
+      "why": {
+       "args": {
+        "best": true,
+        "check": 1,
+        "mine": {
+         "owner": "belongs to ben",
+         "yours": false
+        }
+       },
+       "better_on": null,
+       "key": "lost.not_yours"
+      }
+     },
+     "where": "T",
+     "why_not": "ben's file, so it is kept",
+     "width": 80
+    }
+   ],
+   "reading": false,
+   "stamp": "-",
+   "stay_n": 2,
+   "versions_n": 2
+  }
+ ],
+ "hidden": [],
+ "offset": 0,
+ "refreshing": false,
+ "restoring": false,
+ "rule": {
+  "resave": [
+   1,
+   2,
+   3,
+   4,
+   9,
+   6,
+   7,
+   8,
+   10
+  ],
+  "same": [
+   1,
+   2,
+   5,
+   6,
+   7,
+   8,
+   10
+  ]
+ },
+ "total": 1
+}
