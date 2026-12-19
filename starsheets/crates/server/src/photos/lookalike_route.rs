@@ -412,6 +412,8 @@ struct V3Ctx<'a> {
     stacks: &'a [Stack],
     /// The present time (UTC, `YYYY-MM-DDTHH:MM:SS`): a date after it is no date (E29).
     now: &'a str,
+    /// The group's "Not duplicates" marks (thumbnail keys): no date crosses one (card 368 S12-B).
+    marks: &'a [(String, String)],
 }
 
 /// Card 368 S3b-B: one column's files as the giver rule reads them (`arrive::File`, in the order
@@ -593,6 +595,21 @@ fn v3_of(c: &V3Ctx) -> (bc::V3All, Giver) {
     // with a details file that could not be read, or not compared yet gives nothing and
     // receives nothing (E7), whoever owns it.
     let quiet = |k: usize| unread(&c.vs[k]) || c.stacks[k].unread || c.unchecked[k] || !(n < 2 || edges.iter().any(|e| e.0 == k || e.1 == k));
+    // Card 368 S12-B data review (MUST 2): the columns each column carries a "Not duplicates"
+    // mark with, from any of its pictures' thumbnail keys, both ways round.
+    let thumbs = |k: usize| c.units[c.us[k]].thumbs.iter().map(String::as_str).collect::<HashSet<&str>>();
+    let apart = |k: usize| -> Vec<usize> {
+        let mine = thumbs(k);
+        (0..n)
+            .filter(|&o| o != k)
+            .filter(|&o| {
+                let theirs = thumbs(o);
+                c.marks.iter().any(|(a, b)| {
+                    (mine.contains(a.as_str()) && theirs.contains(b.as_str())) || (mine.contains(b.as_str()) && theirs.contains(a.as_str()))
+                })
+            })
+            .collect()
+    };
     let all = |out: &[bc::V3Out]| -> Vec<arrive::ColAll> {
         (0..n)
             .map(|k| arrive::ColAll {
@@ -602,6 +619,7 @@ fn v3_of(c: &V3Ctx) -> (bc::V3All, Giver) {
                 unread: quiet(k),
                 typed: c.stacks[k].typed,
                 files: c.stacks[k].files.clone(),
+                apart: apart(k),
             })
             .collect()
     };
@@ -993,6 +1011,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             unchecked: &unchecked,
             facts: &facts,
             recv: &recv,
+            marks: &marks,
         });
         let (mut free, mut bin_n, mut keep_n, mut stay_n, mut files_n) = (0u64, 0usize, 0usize, 0usize, 0usize);
         let (mut copies_n, mut moments_n) = (0usize, 0usize);
