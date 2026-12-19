@@ -95,7 +95,7 @@ fn open(name: &str, bytes: &[u8]) -> Workbook {
     let b64 = gridcraft_engine::io::base64_encode(bytes);
     s.execute("file.open", json!({ "name": name, "base64": b64 })).expect("the file opens");
     crate::from_host_recalc(&mut s);
-    s.active().expect("a document is open").wb.clone()
+    Workbook::clone(&s.active().expect("a document is open").wb)
 }
 
 /// before = after, for the slow workbook of `rows` rows and `data_rows` numbers; returns the
