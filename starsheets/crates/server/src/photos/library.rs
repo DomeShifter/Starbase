@@ -28,8 +28,9 @@ use crate::{App, Shared, auth, error, send_json, sharing};
 const RING: usize = 20_000;
 /// A kept list not asked for in this long is dropped.
 const IDLE: Duration = Duration::from_secs(600);
-/// All kept lists together stay under this (oldest-used dropped first).
-const CAP_BYTES: usize = 64 << 20;
+/// All kept lists together stay under this (oldest-used dropped first). Card 364 S2: one
+/// 100,000-picture list is ~55-100 MB, so the old 64 MB threw it away on every request.
+const CAP_BYTES: usize = 256 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Note {
@@ -357,10 +358,12 @@ fn key_of(svc: &Arc<Photos>, me: Option<&auth::User>) -> Key {
 }
 
 /// Drops lists unused for [`IDLE`], then the oldest-used until all fit in [`CAP_BYTES`].
-fn evict(all: &mut HashMap<Key, Arc<Mutex<Entry>>>) {
+/// Never `me`'s list (card 364 S2: the caller is about to use it; dropping it rebuilt a big
+/// library's list on every request) nor a list in use (locked: its holder keeps it alive anyway).
+fn evict(all: &mut HashMap<Key, Arc<Mutex<Entry>>>, me: &Key) {
     let mut sizes: Vec<(Key, Instant, usize)> = all.iter().filter_map(|(k, e)| e.try_lock().ok().map(|e| (k.clone(), e.used, e.bytes))).collect();
     sizes.retain(|(k, used, _)| {
-        let old = used.elapsed() > IDLE;
+        let old = k != me && used.elapsed() > IDLE;
         if old {
             all.remove(k);
         }
@@ -371,6 +374,9 @@ fn evict(all: &mut HashMap<Key, Arc<Mutex<Entry>>>) {
     for (k, _, b) in sizes {
         if total <= CAP_BYTES {
             break;
+        }
+        if &k == me {
+            continue;
         }
         all.remove(&k);
         total -= b;
@@ -448,8 +454,7 @@ pub(super) fn evict_case(lists: &[(&str, usize, u64, bool)], me: &str) -> Vec<St
     }
     let held: Vec<Arc<Mutex<Entry>>> = lists.iter().filter(|l| l.3).map(|l| all[&(1, l.0.to_string())].clone()).collect();
     let guards: Vec<_> = held.iter().map(|e| e.lock().unwrap()).collect();
-    let _ = me;
-    evict(&mut all);
+    evict(&mut all, &(1, me.to_string()));
     drop(guards);
     let mut kept: Vec<String> = all.into_keys().map(|k| k.1).collect();
     kept.sort();
@@ -578,28 +583,55 @@ fn mid_build(root: &std::path::Path) {
 
 fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t: &mut Timing) -> Entry {
     let t0 = Instant::now();
-    // The journal number is read under the index lock with the rows: a write after it is
-    // in the next poll's changes, never lost between them.
-    let (n, rows) = svc.with_db(|ix| (svc.journal().now(), ix.in_folder("", true).unwrap_or_default()));
-    #[cfg(test)]
-    let rows = if take_fail_rows(svc) { Vec::new() } else { rows };
-    t.rows_ms = t0.elapsed().as_millis();
-    let t0 = Instant::now();
+    // Who may see what, made first: `mine` is gone before any row is read (card 364 S2).
     let seen: HashMap<String, (String, bool)> = mine.into_iter().map(|(id, path, gps)| (path, (id, gps))).collect();
     let mut pics = HashMap::with_capacity(seen.len());
     let mut batch = Vec::with_capacity(BATCH);
     let mut tags = Duration::ZERO;
-    for r in rows {
-        if let Some((id, gps)) = seen.get(&r.path) {
-            batch.push((r.id, pic_of(svc, r, id, *gps, &stars)));
-            if batch.len() >= BATCH {
-                tags += keep(svc, &mut batch, &mut pics);
+    let mut reads = Duration::ZERO;
+    // The index a batch at a time, by id (never every row at once). The journal number is read
+    // under the index lock with the first batch: a write after it, to a row already read or
+    // still to come, is in the next poll's changes (a refresh reads that row again).
+    let mut n = None;
+    let mut after = i64::MIN;
+    loop {
+        let t1 = Instant::now();
+        let got = svc.with_db(|ix| {
+            n.get_or_insert_with(|| svc.journal().now());
+            ix.rows_after(after, BATCH)
+        });
+        #[cfg(test)]
+        let got = if take_fail_rows(svc) { Err(rusqlite::Error::InvalidQuery) } else { got };
+        reads += t1.elapsed();
+        let rows = match got {
+            Ok(rows) => rows,
+            Err(err) => {
+                // Fails closed: an empty list that is NOT kept (`boot` 0), so the next
+                // request reads again instead of answering from a half or empty read.
+                eprintln!("Photos: couldn't read the index for a list: {err}");
+                return Entry::empty();
+            }
+        };
+        let Some(last) = rows.last().map(|r| r.id) else { break };
+        let more = rows.len() >= BATCH;
+        for r in rows {
+            if let Some((id, gps)) = seen.get(&r.path) {
+                batch.push((r.id, pic_of(svc, r, id, *gps, &stars)));
+                if batch.len() >= BATCH {
+                    tags += keep(svc, &mut batch, &mut pics);
+                }
             }
         }
+        after = last;
+        if !more {
+            break;
+        }
     }
+    let n = n.unwrap_or_else(|| svc.journal().now());
     tags += keep(svc, &mut batch, &mut pics);
+    t.rows_ms = reads.as_millis();
     t.tags_ms = tags.as_millis();
-    t.json_ms = t0.elapsed().saturating_sub(tags).as_millis();
+    t.json_ms = t0.elapsed().saturating_sub(tags + reads).as_millis();
     let mut e = Entry {
         boot: svc.journal().boot(),
         perm,
@@ -1045,7 +1077,7 @@ fn with_current<R>(
     // instead of building its own (single flight).
     let slot = {
         let mut all = kept();
-        evict(&mut all);
+        evict(&mut all, &key);
         all.entry(key).or_insert_with(|| Arc::new(Mutex::new(Entry::empty()))).clone()
     };
     let mut t = Timing::default();

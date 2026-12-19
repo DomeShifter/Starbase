@@ -28,7 +28,9 @@ async fn big_library(n: usize) -> (Shared, Arc<Photos>) {
     }
     s.synced_index().unwrap();
     let app: Shared = Arc::new(crate::App::for_test(s).build());
-    for (who, folder) in [("ann", "ann/Big"), ("bob", "bob/Pics"), ("cy", "cy/Pics")] {
+    // Bob's and Cy's folders first, so ann's rows do not start at the first id (a list read
+    // that stopped after one batch would miss some of them).
+    for (who, folder) in [("bob", "bob/Pics"), ("cy", "cy/Pics"), ("ann", "ann/Big")] {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={folder}"), Some(who), &[], "").await.status, 200);
     }
     let svc = service(&app.store).unwrap();
@@ -87,6 +89,7 @@ async fn a_100k_kept_list_is_not_rebuilt_full_size() {
 fn eviction_keeps_the_callers_list_and_lists_in_use() {
     // Over the cap on its own: the person asking keeps it (it is about to be used).
     assert_eq!(library::evict_case(&[("ann", 400 * MB, 0, false)], "ann"), ["ann"]);
+    assert_eq!(library::evict_case(&[("ann", MB, 700, false)], "ann"), ["ann"], "the caller's own idle list is refreshed, not dropped");
     // Someone else's list in use (locked) is never thrown away, even over the cap.
     assert_eq!(library::evict_case(&[("ann", 400 * MB, 0, true), ("bob", MB, 0, false)], "bob"), ["ann", "bob"]);
     // One 100k-size list (~100 MB) and a small one fit together.
