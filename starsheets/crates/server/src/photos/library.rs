@@ -431,14 +431,28 @@ fn take_fail_rows(svc: &Photos) -> bool {
 
 /// Tests: notes a build and applies the library's size multiplier.
 #[cfg(test)]
-fn test_note(key: &Key, e: &mut Entry, built: bool) {
-    if built {
+fn test_note(key: &Key, e: &mut Entry, built: Option<&str>) {
+    if let Some(why) = built {
         *BUILDS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default() += 1;
+        let others = kept_size();
+        WHY.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), format!("last build: {why}; other kept lists then: {} totalling {} MB", others.0, others.1 >> 20));
     }
     if let Some(&x) = SCALE.lock().unwrap_or_else(|e| e.into_inner()).get(&key.0) {
         e.measure();
         e.bytes *= x;
     }
+}
+
+#[cfg(test)]
+static WHY: LazyLock<Mutex<HashMap<Key, String>>> = LazyLock::new(Default::default);
+
+/// Tests: why `username`'s list was last built, and its kept size now (for failure messages).
+#[cfg(test)]
+pub(super) fn build_why(svc: &Arc<Photos>, username: &str) -> String {
+    let key = (Arc::as_ptr(svc) as usize, username.to_string());
+    let size = kept().get(&key).and_then(|e| e.try_lock().ok().map(|e| e.bytes >> 20));
+    let why = WHY.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned().unwrap_or_default();
+    format!("{why}; its kept size now: {size:?} MB")
 }
 
 /// Tests: runs eviction over made-up lists (name, bytes, idle seconds, in use = locked) for a
@@ -1082,6 +1096,13 @@ fn with_current<R>(
     };
     let mut t = Timing::default();
     let mut e = slot.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(test)]
+    let why = match () {
+        _ if e.boot == 0 => "no kept list (new or evicted)",
+        _ if e.boot != svc.journal().boot() => "boot moved",
+        _ if e.perm != perm => "access number moved",
+        _ => "refresh refused (stars or journal too far behind)",
+    };
     let hit = e.boot != 0 && e.boot == svc.journal().boot() && e.perm == perm && refresh(svc, &mut e, stars.clone());
     if !hit {
         // The old list goes before the new one is built: never two in memory at once (card 188 OOM).
@@ -1089,7 +1110,7 @@ fn with_current<R>(
         *e = build(a, svc, me, stars, perm, &mut t);
     }
     #[cfg(test)]
-    test_note(&key_of(svc, me), &mut e, !hit);
+    test_note(&key_of(svc, me), &mut e, (!hit).then_some(why));
     e.used = Instant::now();
     let r = f(&mut e);
     (r, t, hit)

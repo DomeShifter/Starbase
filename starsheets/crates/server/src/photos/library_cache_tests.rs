@@ -65,12 +65,13 @@ async fn kept_list_is_not_rebuilt(n: usize, times: usize) {
     for _ in 0..3 {
         assert_eq!(list_len(&app, "ann").await, n);
     }
-    assert_eq!(library::builds(&svc, "ann"), built, "a 100k-size kept list was built again on the next request");
+    assert_eq!(library::builds(&svc, "ann"), built, "a 100k-size kept list was built again on the next request ({})", library::build_why(&svc, "ann"));
+    println!("ANN-KEPT {}", library::build_why(&svc, "ann"));
     // A second person's request (their own list built) leaves ann's list kept.
     assert_eq!(list_len(&app, "bob").await, 1);
     assert!(library::builds(&svc, "bob") >= 1, "positive control: bob's list was built");
     assert_eq!(list_len(&app, "ann").await, n);
-    assert_eq!(library::builds(&svc, "ann"), built, "bob's request threw ann's kept list away");
+    assert_eq!(library::builds(&svc, "ann"), built, "bob's request threw ann's kept list away ({})", library::build_why(&svc, "ann"));
 }
 
 #[tokio::test]
