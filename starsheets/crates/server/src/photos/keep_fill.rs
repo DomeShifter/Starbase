@@ -33,6 +33,8 @@ pub(super) struct Give {
     pub field: Field,
     pub from: String,
     pub d: Details,
+    /// Card 368 S9: a date that replaces the kept copy's own (`"fill": 3`), not a gap filled.
+    pub replace: bool,
 }
 
 /// The group as read from the disk now: its columns as rule 8 reads them (`arrive::Col`, for
@@ -69,14 +71,15 @@ fn as_shown(field: Field, page: &arrive::Vals, disk: &Details) -> bool {
 }
 
 /// Reads the group from the disk and checks it against the page (see the module text). `going`
-/// = the files this Keep bins; `shown` = the request's list of the arrivals the app drew.
+/// = the files this Keep bins; `shown` = the request's list of the arrivals the app drew, and
+/// whether this Keep replaces later dates (`"fill": 3`, card 368 S9).
 pub(super) fn live(
     a: &App,
     me: Option<&auth::User>,
     g: &GroupSnap,
     going: &HashSet<&str>,
     protect: &super::super::dups_keep::Protect,
-    shown: &Value,
+    (shown, replace): (&Value, bool),
     one: Option<&Value>,
 ) -> Result<Fill, Response<Body>> {
     if g.fill.is_empty() || g.fill.len() != g.v3.len() {
@@ -140,7 +143,8 @@ pub(super) fn live(
     // app drew, or nothing is written.
     let bin: Vec<bool> = g.v3.iter().map(|c| c.files.iter().any(|f| going.contains(f.as_str()))).collect();
     let plan = arrive::arriving_all(&cols, &bin, &super::super::lookalike_route::now_utc());
-    let mut mine: Vec<(String, String, String)> = Vec::new();
+    // (receiver file, field, giver copy, a replace, the kept copy's date it replaces)
+    let mut mine: Vec<(String, String, String, bool, Option<String>)> = Vec::new();
     let mut gives: Vec<Vec<Give>> = Vec::with_capacity(cols.len());
     for (t, list) in plan.added.iter().enumerate() {
         let mut out = Vec::with_capacity(list.len());
@@ -152,19 +156,49 @@ pub(super) fn live(
             }
             // M3: my own giver by its folder (as today); someone else's by the owner's name only.
             let from = if cols[x.from].files[x.file].can.own { d.folder.clone() } else { crate::store::space_of(&l.path).to_string() };
-            mine.push((g.v3[t].files[k].clone(), x.field.id().to_string(), g.v3[x.from].id.clone()));
-            out.push(Give { field, from, d: d.d.clone() });
+            mine.push((g.v3[t].files[k].clone(), x.field.id().to_string(), g.v3[x.from].id.clone(), false, None));
+            out.push(Give { field, from, d: d.d.clone(), replace: false });
         }
         gives.push(out);
     }
+    // Card 368 S9 (James Q4: "the earliest date is the most likely to be the correct date and
+    // keep that"; spec P14, D6): with `"fill": 3` the plan's earlier date of a copy that goes
+    // replaces the kept copy's later one. Refused whole unless: the giver really goes in THIS
+    // Keep (a ticked file, or with `"one": 1` an identical file that goes; the rule also counts
+    // a stack's identical files without the flag, which stay); the giver's date and the kept
+    // copy's own date, read from the disk now, are the ones the page showed. Without the flag
+    // nothing is replaced, and a page that showed a replace is refused below (D2).
+    for (t, r) in plan.replaced.iter().enumerate().filter(|_| replace) {
+        let Some(x) = r else { continue };
+        let (Some(k), true) = (plan.keeper[t], x.field == arrive::Field::Date) else { return Err(changed("a date to replace")) };
+        let (Some((gid, l, d)), Some((_, _, kept))) = (&read[x.from][x.file], &read[t][k]) else { return Err(changed("a giver")) };
+        let leaves = going.contains(gid.as_str()) || (one.is_some() && plan.stack_bin[x.from].contains(&x.file));
+        if !leaves {
+            return Err(changed(&format!("the date of {gid} would replace one, but {gid} stays")));
+        }
+        // Unreachable by construction (`verify_v3` has proved both files and their details files
+        // unchanged since the page read them, and the page reads a date from the file itself):
+        // a guard, kept on purpose. The "was" the app sends is compared with the disk below.
+        if !as_shown(Field::Date, &g.fill[x.from].files[x.file].vals, &d.d) || !as_shown(Field::Date, &g.fill[t].files[k].vals, &kept.d) {
+            return Err(changed(&format!("the date {gid} gives, or the date it replaces")));
+        }
+        let from = if cols[x.from].files[x.file].can.own { d.folder.clone() } else { crate::store::space_of(&l.path).to_string() };
+        mine.push((g.v3[t].files[k].clone(), x.field.id().to_string(), g.v3[x.from].id.clone(), true, kept.d.taken.clone()));
+        gives[t].push(Give { field: Field::Date, from, d: d.d.clone(), replace: true });
+    }
     // D2: what the app drew is exactly this. Compared only; nothing of it is written.
-    let mut theirs: Vec<(String, String, String)> = Vec::new();
+    let mut theirs: Vec<(String, String, String, bool, Option<String>)> = Vec::new();
     for s in shown.as_array().ok_or_else(|| changed("no list of what the page showed"))? {
         let part = |k: &str| s[k].as_str().map(str::to_string);
         let (Some(to), Some(field), Some(from)) = (part("to"), part("field"), part("from")) else {
             return Err(changed("the list of what the page showed"));
         };
-        theirs.push((to, field, from));
+        let swap = match &s["replace"] {
+            Value::Null | Value::Bool(false) => false,
+            Value::Bool(true) => true,
+            _ => return Err(changed("the list of what the page showed")),
+        };
+        theirs.push((to, field, from, swap, part("was")));
     }
     mine.sort();
     theirs.sort();

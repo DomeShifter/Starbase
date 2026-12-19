@@ -145,6 +145,8 @@ pub struct Plan {
     /// Card 319 v3 S5a: people names to add (Field::People) and the rating to set (Field::Rating).
     pub people: Vec<String>,
     pub rating: Option<i32>,
+    /// Card 368 S9: the kept copy's own date that a replaced date writes over (Info's "was").
+    pub was_date: Option<String>,
 }
 
 // ---------------------------------------------------------------- the rules
@@ -407,12 +409,17 @@ pub(super) fn fail_write(path: &str) {
 #[cfg(test)]
 static FAIL_WRITE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// What the Info panel shows: each detail added and where from (the last record wins).
+/// What the Info panel shows: each detail added and where from (the last record wins). Card 368
+/// S9: a date that replaced the picture's own date also says what it was.
 pub fn added_for_info(bytes: Option<&[u8]>) -> Value {
     let mut out = serde_json::Map::new();
     for r in records(bytes) {
         for f in r.fields {
-            out.insert(json!(f.field).as_str().unwrap_or("").to_string(), json!({ "from": f.from }));
+            let mut j = json!({ "from": f.from });
+            if let (Field::Date, Some(w)) = (f.field, &f.was) {
+                j["was"] = json!(w);
+            }
+            out.insert(json!(f.field).as_str().unwrap_or("").to_string(), j);
         }
     }
     Value::Object(out)
@@ -450,6 +457,10 @@ pub fn keep_bytes(old: Option<&[u8]>, plan: &Plan, id: &str) -> Result<Option<Ve
     let info_was = info.clone();
     for a in &plan.added {
         let mut f = RecField { field: a.field, from: a.from.clone(), props: vec![], was: None, now: None, labels: vec![] };
+        // Card 368 S9: a replaced date keeps the date it replaced, for Info ("was 3 Jun 2019").
+        if a.field == Field::Date && a.replaced {
+            f.was.clone_from(&plan.was_date);
+        }
         match a.field {
             Field::Date | Field::Place | Field::Camera | Field::Rating => {
                 let vals = if a.field == Field::Rating { vec![plan.rating.map(|r| r.to_string())] } else { values(a.field, &plan.new) };
@@ -1107,12 +1118,14 @@ pub(super) fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Val
     let exact = v["exact"].is_object();
     // Card 368 S4a-1: `"fill": 2` = also fill each kept copy's missing date, place and camera
     // from the plan the page showed (`keep_fill.rs`); `shown` is the app's list of what it
-    // drew. No flag, 1 or true = today's Keep. Anything else (3 = replace, until slice S9) is
-    // refused whole: a page must never get less than it showed.
+    // drew. Card 368 S9: `"fill": 3` = the same, and an earlier date on a copy this Keep bins
+    // replaces a kept copy's later one (James Q4; the bool). No flag, 1 or true = today's Keep.
+    // Anything else is refused whole: a page must never get less than it showed.
     let fill = match &v["fill"] {
         Value::Null | Value::Bool(true) => None,
         Value::Number(n) if n.as_u64() == Some(1) => None,
-        Value::Number(n) if n.as_u64() == Some(2) => Some(&v["shown"]),
+        Value::Number(n) if n.as_u64() == Some(2) => Some((&v["shown"], false)),
+        Value::Number(n) if n.as_u64() == Some(3) => Some((&v["shown"], true)),
         _ => return Err(super::lookalike_keep::changed()),
     };
     // Card 368 S8-2 (D5): `"one": 1` = each kept stack keeps its one file and its identical files
@@ -1274,7 +1287,7 @@ fn keep_checked(
     ok: super::lookalike_keep::V3Ok,
     protect: &super::dups_keep::Protect,
     exact: bool,
-    fill: Option<&Value>,
+    fill: Option<(&Value, bool)>,
     one: Option<&Value>,
 ) -> Result<Value, Response<Body>> {
     let super::lookalike_keep::V3Ok { group: g, mut bin, mut skipped } = ok;
