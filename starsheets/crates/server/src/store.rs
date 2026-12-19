@@ -4882,6 +4882,8 @@ impl Store {
             Back::To(target) => target,
         };
         self.move_back(bin, name, &target)?;
+        #[cfg(test)]
+        crash_point();
         self.put_ids_back(&info, &target, index)?;
         bins.remove(&key);
         self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;

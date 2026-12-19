@@ -88,13 +88,29 @@ fn recover(l: &Lib, t: i64) {
     assert_eq!(once, twice, "recovery is not idempotent");
 }
 
+/// POST bin/batch with op "forget" (the Bin page's "Delete forever" on picked items).
+fn forget_batch(store: &Store, name: &str) -> R<Reply> {
+    let body = serde_json::to_vec(&json!({"op": "forget", "names": [name]})).unwrap();
+    store.route_bin_with("POST", &["bin".into(), "batch".into()], &q(None), &mut store.load_index(), None, &body)
+}
+
 #[test]
 fn a_delete_forever_crash_after_every_step_leaves_one_whole_state() {
+    crash_table(delete_forever);
+}
+
+/// Data review MUST 4: the batch call's forget is journalled the same way.
+#[test]
+fn a_batch_forget_crash_after_every_step_leaves_one_whole_state() {
+    crash_table(forget_batch);
+}
+
+fn crash_table(forget: fn(&Store, &str) -> R<Reply>) {
     let mut steps = 0;
     for k in 1..20 {
         let l = lib();
         let hit = crashed_at(k, || {
-            let _ = delete_forever(&l.store, "Proj");
+            let _ = forget(&l.store, "Proj");
         });
         if !hit {
             assert!(!one_whole_state(&l, k), "no crash: the forget completed");
@@ -164,6 +180,9 @@ fn a_journalled_id_that_is_live_keeps_its_version_folder() {
     l.store.save_json(&l.store.bin_index_path(), &Value::Object(bins)).unwrap();
     recover(&l, t + 600);
     assert!(l.store.versions().join(&l.live).is_dir(), "a live file's history was deleted");
+    // Data review MUST 3: binned[0] is named by "ann/Proj", still in the Bin (restorable): kept too.
+    assert_eq!(version_dirs(&l), vec![true, true], "an id another Bin record names was swept");
+    assert!(l.store.load_json(&l.store.bin_index_path()).contains_key("ann/Proj"), "the restorable record went");
     assert!(!l.store.load_json(&l.store.bin_index_path()).contains_key("ann/Gone"), "journal record kept");
     let _ = fs::remove_dir_all(&l.dir);
 }
@@ -211,4 +230,35 @@ fn an_unreadable_bin_json_is_refused_never_read_as_empty() {
     assert!(delete_forever(&l.store, "Proj").is_ok(), "positive control");
     assert!(!l.dir.join("ann/.bin/Proj").exists());
     let _ = fs::remove_dir_all(&l.dir);
+}
+
+/// Data review MUST 1/2 (class 3): Delete forever cut off at step 1 (journal saved, nothing renamed),
+/// then the item is put back and that is cut off after its move (one put-back, and a restore-many
+/// chunk): the hourly job never takes the put-back item for a forgotten one.
+#[test]
+fn a_put_back_after_a_crash_at_step_1_keeps_the_history() {
+    for many in [false, true] {
+        let l = lib();
+        assert!(crashed_at(1, || {
+            let _ = delete_forever(&l.store, "Proj");
+        }));
+        let bins = l.store.load_json(&l.store.bin_index_path());
+        assert!(bins["ann/Proj"].get("forgetting").is_some(), "positive control: the journal was saved");
+        assert!(l.dir.join("ann/.bin/Proj").exists(), "positive control: nothing renamed yet");
+        if many {
+            let id = l.store.create_restore("ann", "ann", &[("Proj".to_string(), "ann/Proj".to_string())]).unwrap();
+            CRASH_AFTER_RECORD.with(|c| c.set(true));
+            assert!(!l.store.batch_step(&id).unwrap());
+            CRASH_AFTER_RECORD.with(|c| c.set(false));
+        } else {
+            assert!(crashed_at(1, || {
+                let _ = l.store.route_bin("POST", &["bin".into(), "restore".into()], &q(Some("Proj")), &mut l.store.load_index(), None);
+            }));
+        }
+        assert!(l.dir.join("ann/Proj/a.txt").is_file() && !l.dir.join("ann/.bin/Proj").exists(), "many={many}: not moved back");
+        recover(&l, now() as i64 + 600);
+        assert_eq!(version_dirs(&l), vec![true, true], "many={many}: a put-back item's history was deleted");
+        assert!(l.store.versions().join(&l.live).is_dir());
+        let _ = fs::remove_dir_all(&l.dir);
+    }
 }
