@@ -448,7 +448,7 @@ fn suggestions_tab(ui: &mut egui::Ui) {
     if on == crate::smartfill::off() {
         crate::smartfill::set_off(!on);
     }
-    house::note(ui, "Offers to fill the rest of a column when it sees a pattern.");
+    house::note(ui, "Offers to fill the rest of a column when it sees a pattern. This choice applies straight away.");
 }
 
 /// The Style tab: look-and-feel choices, kept in this browser.
