@@ -190,13 +190,13 @@ async fn poll_cost_100k_files() {
     let runs = 20;
     let t = Instant::now();
     for _ in 0..runs {
-        std::hint::black_box(library::shared_counts(&app, &svc, me.as_ref()));
+        std::hint::black_box(library::shared_counts(&app, &svc, me.as_ref()).unwrap());
     }
     let old = t.elapsed() / runs;
     counts(&app, "bob").await;
     let t = Instant::now();
     for _ in 0..runs {
-        std::hint::black_box(library::shared_counts_kept(&app, &svc, me.as_ref()));
+        std::hint::black_box(library::shared_counts_kept(&app, &svc, me.as_ref()).unwrap());
     }
     let new = t.elapsed() / runs;
     let t = Instant::now();

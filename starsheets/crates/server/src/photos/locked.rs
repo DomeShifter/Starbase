@@ -193,7 +193,11 @@ async fn list(app: &Shared, me: auth::User) -> Response<Body> {
     .await
     .unwrap_or_default();
     let app = app.clone();
-    let (rows, waiting) = crate::lockstat::spawn_blocking(move || super::albums::rows_of(&app, vis)).await.unwrap_or_default();
+    // Card 364 slice 4c-1: a failed index read is 503, never an empty Locked folder.
+    let (rows, waiting) = match super::albums::rows_reply(crate::lockstat::spawn_blocking(move || super::albums::rows_of(&app, vis)).await) {
+        Ok(got) => got,
+        Err(e) => return e,
+    };
     let mut photos: Vec<Value> = rows.iter().map(|(id, r, g)| photo_json(r, id, *g)).collect();
     mark_stars(&mut photos, &stars);
     send_json(&json!({ "unlocked": true, "photos": photos, "waiting": waiting }), 200)
