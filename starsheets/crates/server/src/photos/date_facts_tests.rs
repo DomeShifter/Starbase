@@ -184,8 +184,10 @@ async fn a_refused_keep_forgets_the_groups_facts() {
 
 /// Card 390 S3a-t (review): a refusal from the filling Keep's own disk read (`keep_fill::live`,
 /// after `verify_v3` passed) forgets the group's facts too. a.jpg is edited in place: the same
-/// path, the same size and the same modified time (one clock tick), another taken date. Its
-/// photos row is not touched, so no trigger forgets anything (checked before the Keep).
+/// path, the same size and the same modified time (one clock tick), now recording no taken date
+/// and no camera (`live` compares WHICH details a file records: M9). Padded after the picture's
+/// end to the old size. Its photos row is not touched, so no trigger forgets anything (checked
+/// before the Keep).
 #[tokio::test]
 async fn a_fill_refused_for_a_changed_picture_forgets_its_date_fact() {
     let app = dated("lk-facts-live").await;
@@ -193,8 +195,9 @@ async fn a_fill_refused_for_a_changed_picture_forgets_its_date_fact() {
     assert_eq!((fact(&app, A).is_some(), fact(&app, B).is_some()), (true, true), "setup: both stored");
     let full = app.store.full(A);
     let (size, when) = std::fs::metadata(&full).map(|m| (m.len(), m.modified().unwrap())).unwrap();
-    let other = taken(&jpeg(&halves(80, 60)), "2011:02:03 10:00:00");
-    assert_eq!(other.len() as u64, size, "setup: the same size");
+    let mut other = super::lookalike_fill_date_tests::saved_only(&jpeg(&halves(80, 60)), OLD_EXIF);
+    assert!(other.len() as u64 <= size, "setup: no bigger than the old file");
+    other.resize(size as usize, 0);
     std::fs::write(&full, other).unwrap();
     std::fs::File::options().write(true).open(&full).unwrap().set_modified(when).unwrap();
     assert_eq!((fact(&app, A).is_some(), fact(&app, B).is_some()), (true, true), "setup: the edit forgot nothing by itself");
