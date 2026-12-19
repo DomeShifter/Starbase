@@ -735,6 +735,8 @@ mod locked_tests;
 mod lookalike_allowed_tests;
 #[path = "lookalike_cache_tests.rs"]
 mod lookalike_cache_tests;
+#[path = "lookalike_cap_tests.rs"]
+mod lookalike_cap_tests;
 #[path = "lookalike_date_lanes_tests.rs"]
 mod lookalike_date_lanes_tests;
 #[path = "lookalike_date_read_tests.rs"]
