@@ -710,6 +710,8 @@ static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 mod batch;
+#[cfg(test)]
+mod bin_crash_tests;
 mod binroles;
 pub(crate) mod claims;
 #[cfg(test)]
@@ -815,6 +817,9 @@ pub(crate) fn count_active_notes(bytes: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 thread_local! {
+    /// Card 381 B tests: Delete forever / the hourly job crash (panic, nothing after it runs) at
+    /// their n-th step (1-based); 0 = never.
+    pub(crate) static CRASH_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Tests: pretend every Bin move crosses disks.
     static FORCE_CROSS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests: stop right after the Bin record is written, as a crash would.
@@ -831,6 +836,19 @@ thread_local! {
 #[cfg(test)]
 pub(crate) mod job_test {
     pub(crate) use super::transfer::tests::{MOVE_KILL_POINTS, move_as_job, move_killed_at, pause_next, resume_job, wait_job, wait_job_copying};
+}
+
+/// Card 381 B tests: one step of a Delete forever / clean-up; panics at the step [`CRASH_AT`] names.
+#[cfg(test)]
+fn crash_point() {
+    CRASH_AT.with(|c| match c.get() {
+        0 => {}
+        1 => {
+            c.set(0);
+            panic!("injected crash");
+        }
+        n => c.set(n - 1),
+    });
 }
 
 /// Tests through the HTTP routes (other threads, so not a thread-local): these Bin items count
@@ -4990,6 +5008,8 @@ impl Store {
         let aside = bin.join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6)));
         fs::rename(bin.join(name), &aside)?;
         purge::mark(&aside);
+        #[cfg(test)]
+        crash_point();
         let _ = fs::remove_file(binned_sidecar(bin, name));
         let mut versions = Vec::new();
         if let Some(info) = bins.remove(&self.bin_key(space, name))
@@ -5013,6 +5033,8 @@ impl Store {
                 }
                 crate::thumbs::forget(self, id);
                 crate::commenting::forget_file(self, id);
+                #[cfg(test)]
+                crash_point();
             }
         }
         Ok((aside, versions))
