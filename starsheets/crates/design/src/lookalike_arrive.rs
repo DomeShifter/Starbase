@@ -366,8 +366,10 @@ pub fn stack_keeper(files: &[File]) -> Option<usize> {
 ///   17 Dec): a kept file's own date that is a never-set clock, in the future or unreadable is
 ///   no date (`own_date`): it is filled (in `added`, never `replaced`), so whoever writes must
 ///   write over it. A date the person typed always counts and is never touched.
-/// - **Replace (P14):** only the date, only from a file that really goes to the Bin, only when
-///   it is usable, earlier, not on the same written day, and the kept date was not typed.
+/// - **Replace (P14):** only the date, only from a file that really goes to the Bin or from a
+///   kept copy of ANOTHER version (card 368 S12-B: one earliest date for every version's kept
+///   copy), only when it is usable, earlier, not on the same written day, and the kept date was
+///   not typed.
 pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
     let mut keeper = Vec::with_capacity(cols.len());
     let mut stack_bin: Vec<Vec<usize>> = Vec::with_capacity(cols.len());
@@ -413,9 +415,14 @@ pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
         };
         let date_from = if lacks(Field::Date) { pick(srcs.iter().copied().filter(|&s| dated(s).is_some()), sooner) } else { None };
         let place_from = if lacks(Field::Place) { pick(srcs.iter().copied().filter(|&s| placed(s)), finer) } else { None };
+        // Card 368 S12-B (James 19 Dec, "Date taken only"): a kept copy of ANOTHER version gives
+        // its earlier date too, so every version's kept copy ends on the group's earliest date.
+        // Never a kept copy of the same version, a moment photo or a column still being read
+        // (`srcs` and `all` leave those out).
+        let other_kept = |c: usize| bin.get(c) == Some(&false) && cols[c].version != col.version && !cols[c].moment;
         let swap = mine.filter(|_| !typed).and_then(|mine| {
             let may = |s: (usize, usize)| {
-                let leaves = going(s);
+                let leaves = going(s) || other_kept(s.0);
                 leaves && dated(s).is_some_and(|g| earlier(g, mine) && !same_day(g, mine))
             };
             pick(srcs.iter().copied().filter(|&s| may(s)), sooner)
