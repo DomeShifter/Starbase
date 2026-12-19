@@ -5275,6 +5275,7 @@ fn wait_listing<T>(key: &Path, rx: &std::sync::mpsc::Receiver<T>) -> Option<T> {
             return rx.try_recv().ok();
         }
     }
+    let _ = key;
     rx.recv_timeout(LIST_TIMEOUT).ok()
 }
 
