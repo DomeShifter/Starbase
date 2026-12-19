@@ -4,12 +4,12 @@
 use super::file_facts::{Facts, hook};
 use super::lookalike_date_lanes_tests::set;
 use super::lookalike_date_read_tests::{png, row_for, saved_tiff};
-use super::*;
 use super::lookalike_fill_date_tests::{SAVED, SAVED_EXIF, two};
 use super::lookalike_keep_moves_tests::{EXIF, set_side};
 use super::lookalike_v3_tests::app_with;
 use super::lookalike_viewer_answer_tests::{dans_answer, viewer_scene, viewer_scene_at};
 use super::real_taken::{hook as dates, saved_only_all_lanes};
+use super::*;
 
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 
@@ -89,7 +89,7 @@ async fn another_persons_files_are_judged_only_where_they_were_read_before() {
 /// kept file (mutants: `own && may_edit` dropped at the details call, `can_bin` dropped at the hold
 /// call: each read would count for Ben's files). Positive control: Dan's own stack uses both.
 #[tokio::test]
-async fn another_persons_files_Dan_may_edit_are_still_not_his_to_hold_or_detail() {
+async fn another_persons_files_dan_may_edit_are_still_not_his_to_hold_or_detail() {
     let (app, _) = viewer_scene_at("s390b-gates-edit", "remove").await;
     let answer = dans_answer(&app).await;
     let root = &app.store.root;
