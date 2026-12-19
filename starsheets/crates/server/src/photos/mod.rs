@@ -1786,7 +1786,9 @@ impl Photos {
         &self.journal
     }
 
-    /// Every row of the index, in one read (card 188).
+    /// Every row of the index, in one read (card 188). Tests only since card 364 slice 4a: the
+    /// pages read the rows of the pictures they show ([`Self::rows_of_paths`]).
+    #[cfg(test)]
     pub fn all_rows(&self) -> Vec<index::Row> {
         let rows = self.db().in_folder("", true).unwrap_or_default();
         #[cfg(test)]

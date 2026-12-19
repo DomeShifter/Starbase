@@ -178,7 +178,9 @@ pub(super) fn seen_in(a: &App, acc: &sharing::Access, id: &str, dirs: &mut std::
 /// Pictures as the listing shows them, newest first, and how many are still being read.
 pub(super) fn rows_of(a: &Shared, seen: Vec<Seen>) -> (Vec<(String, Row, bool)>, u64) {
     let Some(svc) = service(&a.store) else { return (Vec::new(), 0) };
-    let by_path = index_of(&svc);
+    // Card 364 slice 4a: only the rows of the pictures shown (Places, Moments, Locked, an
+    // album), never a map of the whole library per request.
+    let by_path = index_for(&svc, seen.iter().map(|s| s.1.as_str()));
     let (q, w) = svc.queued();
     (rows_from(&by_path, seen), (q + w) as u64)
 }
@@ -186,6 +188,8 @@ pub(super) fn rows_of(a: &Shared, seen: Vec<Seen>) -> (Vec<(String, Row, bool)>,
 /// The Photos index by path, read once (card 188), so a page that lists many groups
 /// (card 316: shared folders, albums and single photos) reads it once per request.
 /// Rows the Drive moved outside every folder Photos shows stay hidden (card 275).
+/// Card 364 slice 4a: the pages use [`index_for`]; this stays as the tests' reference.
+#[cfg(test)]
 pub(super) fn index_of(svc: &super::Photos) -> HashMap<String, Row> {
     let shows = svc.shows();
     svc.all_rows().into_iter().filter(|r| shows(&r.path)).map(|r| (r.path.clone(), r)).collect()
@@ -309,8 +313,10 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let (out, by_me, shared) = crate::lockstat::spawn_blocking(move || {
         let (mine, shared) = got;
         // Card 341: the index is read ONCE for every album on the page (it was read per album:
-        // 30 albums at 100k photos meant 30 whole-index reads per page open).
-        let by_path = service(&app.store).map(|svc| index_of(&svc)).unwrap_or_default();
+        // 30 albums at 100k photos meant 30 whole-index reads per page open). Card 364 slice 4a:
+        // and only the rows of the pictures in these albums, never the whole library.
+        let paths = mine.iter().flat_map(|m| &m.2).chain(shared.iter().flat_map(|s| &s.1)).map(|s| s.1.as_str());
+        let by_path = service(&app.store).map(|svc| index_for(&svc, paths)).unwrap_or_default();
         let (mut out, mut by_me) = (Vec::new(), Vec::new());
         for (id, name, vis, files, people, hidden) in mine {
             let rows = rows_from(&by_path, vis);
