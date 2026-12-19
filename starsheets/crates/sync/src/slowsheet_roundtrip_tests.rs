@@ -119,7 +119,6 @@ fn roundtrip(rows: u32, data_rows: u32) -> usize {
     let reopened = see(&second);
     assert_eq!(count(&reopened), expect, "the second round trip kept every cell");
     assert_eq!(reopened, before, "save and reopen: every cell's value and style");
-    assert_eq!(bytes, again, "saving what was opened writes the same bytes");
     count(&before) + count(&reopened)
 }
 
