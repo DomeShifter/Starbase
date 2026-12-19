@@ -8,6 +8,10 @@ use super::http::{Got, get, send};
 use super::*;
 use crate::{Shared, auth, sharing};
 
+/// The tests share one unlock state per user name for the whole process, so they run one after
+/// the other (each locks "rdann" again at its end); no other test file uses these user names.
+static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn post(app: &Shared, uri: &str, who: &str, body: Value) -> Got {
     send(app, "POST", uri, Some(who), &[], &body.to_string()).await
 }
@@ -77,6 +81,7 @@ fn listed(v: &Value) -> usize {
 /// with a failing read it answers 503 with the usual error body; the next try answers as before.
 #[tokio::test]
 async fn pages_that_list_from_index_rows_answer_503_on_a_failed_read_and_recover() {
+    let _one_at_a_time = GATE.lock().await;
     let (app, svc, album, _) = world(true).await;
     super::hold_index_lag(&app.store.root);
     // (who, url, how many pictures/cards the working read lists)
@@ -114,6 +119,7 @@ async fn pages_that_list_from_index_rows_answer_503_on_a_failed_read_and_recover
 /// is 503 on page one (the counts), and the card's count is the real number on the next try.
 #[tokio::test]
 async fn the_shared_page_never_shows_zero_counts_from_a_failed_read() {
+    let _one_at_a_time = GATE.lock().await;
     let (app, svc, _, _) = world(false).await;
     super::hold_index_lag(&app.store.root);
     let g = get(&app, "/api/photos/shared", Some("rdbob"), &[]).await;
@@ -131,6 +137,7 @@ async fn the_shared_page_never_shows_zero_counts_from_a_failed_read() {
 /// answers 503 and is NOT kept, so the next poll counts again and the numbers are right.
 #[tokio::test]
 async fn a_failed_shared_count_is_503_and_never_kept() {
+    let _one_at_a_time = GATE.lock().await;
     let (app, svc, _, _) = world(false).await;
     super::hold_index_lag(&app.store.root);
     // The folder is named by a stand-in for people it is shared with: compare the numbers.
@@ -156,6 +163,7 @@ async fn a_failed_shared_count_is_503_and_never_kept() {
 /// read) is rebuilt; when that rebuild fails too, the answer is 503, never the old or an empty list.
 #[tokio::test]
 async fn a_failed_refresh_followed_by_a_failed_rebuild_answers_503() {
+    let _one_at_a_time = GATE.lock().await;
     let (app, svc, _, _) = world(false).await;
     super::hold_index_lag(&app.store.root);
     for url in ["/api/photos?all=1", "/api/photos?counts=1"] {
@@ -179,6 +187,7 @@ async fn a_failed_refresh_followed_by_a_failed_rebuild_answers_503() {
 /// kept (nothing else to read), a failed read of the shared folders answers 503, never counts of 0.
 #[tokio::test]
 async fn the_all_photos_reply_answers_503_when_the_shared_counts_cannot_be_read() {
+    let _one_at_a_time = GATE.lock().await;
     let (app, svc, _, _) = world(false).await;
     super::hold_index_lag(&app.store.root);
     let g = get(&app, "/api/photos?all=1", Some("rdbob"), &[]).await;
@@ -197,6 +206,7 @@ async fn the_all_photos_reply_answers_503_when_the_shared_counts_cannot_be_read(
 /// answers 500 "server error", never an empty list; the next try lists the pictures again.
 #[tokio::test]
 async fn a_dead_first_stage_task_answers_500_not_an_empty_list() {
+    let _one_at_a_time = GATE.lock().await;
     let (app, _, _, _) = world(true).await;
     super::hold_index_lag(&app.store.root);
     for url in ["/api/photos/albums", "/api/photos/places", "/api/photos/events", "/api/photos/locked"] {
