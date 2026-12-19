@@ -41,6 +41,10 @@ pub enum Owner {
     Accounts,
     /// Sign-in, sign-up, sign-out, who-am-I, server info and first-owner setup (accounts/session.rs).
     Session,
+    /// Library and folders: which folders show in My files, Drive and Photos, server folders given
+    /// to accounts, home-screen start, link previews, Bin clean-up state, avatar, word list
+    /// (accounts/library.rs).
+    Library,
     /// Settings > Storage (`storage()` in main.rs).
     Storage,
     /// How each storage folder hears about outside changes (owner only; dispatch.rs).
@@ -204,7 +208,7 @@ const PUT: &[&str] = &["PUT"];
 const ANY: &[&str] = &[];
 
 use Body::{Avatar, File, Form, PhotosEdit, Small};
-use Owner::{Accounts, Photos};
+use Owner::{Accounts, Library, Photos};
 use SignIn::{Before, Needed, Open};
 
 /// Every route family, in the order they are tried.
@@ -236,15 +240,27 @@ pub static ROUTES: &[Route] = &[
     row(GET, &[Lit("storage"), Lit("watch")], Owner::StorageWatch, Before, Small),
     row(ANY, &[Lit("storage"), Rest], Owner::Storage, Before, Small),
     // Accounts' settings: signed in.
-    row(POST, &[Lit("avatar")], Accounts, Needed, Avatar),
-    row(ANY, &[Lit("avatar"), Rest], Accounts, Needed, Small),
-    row(ANY, &[Lit("words"), Rest], Accounts, Needed, Small),
+    // Card 336 S4b-1: the library and folders arms (accounts/library.rs). Avatar and words answer
+    // every method and path; the others have a narrow row per arm and the family row after it keeps
+    // answering every other method as before (accounts() has no arm for them: no route).
+    row(POST, &[Lit("avatar")], Library, Needed, Avatar),
+    row(ANY, &[Lit("avatar"), Rest], Library, Needed, Small),
+    row(ANY, &[Lit("words"), Rest], Library, Needed, Small),
+    row(POST, &[Lit("library-folders")], Library, Needed, Small),
     row(ANY, &[Lit("library-folders")], Accounts, Needed, Small),
+    row(&["GET", "POST", "PATCH", "DELETE"], &[Lit("library-paths"), Rest], Library, Needed, Small),
     row(ANY, &[Lit("library-paths"), Rest], Accounts, Needed, Small),
+    row(&["GET", "PUT"], &[Lit("library-roots")], Library, Needed, Small),
     row(ANY, &[Lit("library-roots")], Accounts, Needed, Small),
+    row(&["GET", "POST", "DELETE"], &[Lit("server-folders"), Rest], Library, Needed, Small),
     row(ANY, &[Lit("server-folders"), Rest], Accounts, Needed, Small),
+    row(GET, &[Lit("home-start")], Library, Needed, Small),
     row(ANY, &[Lit("home-start")], Accounts, Needed, Small),
+    row(&["GET", "POST"], &[Lit("link-preview"), Lit("settings")], Library, Needed, Small),
+    row(GET, &[Lit("link-preview")], Library, Needed, Small),
+    row(GET, &[Lit("link-preview"), Lit("image")], Library, Needed, Small),
     row(ANY, &[Lit("link-preview"), Rest], Accounts, Needed, Small),
+    row(&["GET", "POST"], &[Lit("bin-purge")], Library, Needed, Small),
     row(ANY, &[Lit("bin-purge")], Accounts, Needed, Small),
     // Modules with their own records.
     row(PUT, &[Lit("notes"), Any], Owner::Notes, Needed, File),
