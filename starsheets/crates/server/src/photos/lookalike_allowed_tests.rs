@@ -86,6 +86,8 @@ async fn a_share_given_and_taken_back_changes_the_very_next_page() {
     let _ = page(&app, "ada", 0).await;
     assert!(allowed_now(&app, user(&app, "ada")).await.contains(&b), "control: b.jpg is in ada's set");
     let n = allowed_builds(&ada);
+    // The folder ids the sharing route looks up (as guard_341_tests does).
+    let _ = (app.store.synced_index(), app.store.synced_folders());
     let r = send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"ada": "view"}}).to_string()).await;
     assert_eq!(r.status, 200, "{}", r.json);
     let j = page(&app, "ada", 0).await;
