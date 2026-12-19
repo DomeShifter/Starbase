@@ -2642,13 +2642,13 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         });
         Some(FileMarks {
             owner: store::space_of(folder).to_string(),
-            role: a.file_role(id).name(),
+            role: wire_role(a.file_role(id)),
             starred: starred.contains(&format!("f:{id}")),
             shared: a.file_shared(id),
             sharing,
-            changed_by: changed.get(id).cloned(),
-            opened: opened.get(id).cloned(),
-            mentioned_by: mentioned.get(id).and_then(|m| m.get("by")).cloned(),
+            changed_by: changed.get(id).and_then(Value::as_str).map(str::to_string),
+            opened: opened.get(id).and_then(Value::as_i64),
+            mentioned_by: mentioned.get(id).and_then(|m| m.get("by")).and_then(Value::as_str).map(str::to_string),
         })
     };
     // Rows: marked in place, never turned into values (card 364 slice 3).
@@ -2685,7 +2685,16 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         .iter()
         .map(|f| {
             let id = a.folder_ids.get(f).cloned().unwrap_or_default();
-            (f.clone(), json!({ "id": id, "owner": store::space_of(f), "role": a.folder_role(f).name(), "shared": a.folder_shared(f), "sharing": a.my_folder_share(f), "starred": starred.contains(&format!("d:{id}")), "colour": colours.get(&id).cloned().unwrap_or(json!("")) }))
+            let facts = starbase_api::FolderInfo {
+                colour: Some(colours.get(&id).and_then(Value::as_str).unwrap_or("").to_string()),
+                owner: Some(store::space_of(f).to_string()),
+                role: Some(wire_role(a.folder_role(f))),
+                shared: Some(a.folder_shared(f)),
+                sharing: a.my_folder_share(f),
+                starred: Some(starred.contains(&format!("d:{id}"))),
+                id: Some(id),
+            };
+            (f.clone(), serde_json::to_value(facts).unwrap_or(Value::Null))
         })
         .collect();
     let (shared_folders, shared_files) = a.shared_roots();
@@ -2742,13 +2751,19 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
 /// full list and on a folder listing's value.
 struct FileMarks {
     owner: String,
-    role: &'static str,
+    role: starbase_api::Role,
     starred: bool,
     shared: bool,
     sharing: Option<Value>,
-    changed_by: Option<Value>,
-    opened: Option<Value>,
-    mentioned_by: Option<Value>,
+    changed_by: Option<String>,
+    opened: Option<i64>,
+    mentioned_by: Option<String>,
+}
+
+/// The reply's role for what the server's access check says. No access never reaches a reply
+/// (the item is not listed); should it, it is the least a person can be: a viewer.
+fn wire_role(role: sharing::Role) -> starbase_api::Role {
+    role.shared().unwrap_or(starbase_api::Role::Viewer)
 }
 
 impl FileMarks {
@@ -2765,10 +2780,15 @@ impl FileMarks {
 
     fn onto_value(self, f: &mut Value) {
         f["owner"] = json!(self.owner);
-        f["role"] = json!(self.role);
+        f["role"] = json!(starbase_api::role_name(self.role));
         f["starred"] = json!(self.starred);
         f["shared"] = json!(self.shared);
-        let optional = [("sharing", self.sharing), ("changed_by", self.changed_by), ("opened", self.opened), ("mentioned_by", self.mentioned_by)];
+        let optional = [
+            ("sharing", self.sharing),
+            ("changed_by", self.changed_by.map(Value::from)),
+            ("opened", self.opened.map(Value::from)),
+            ("mentioned_by", self.mentioned_by.map(Value::from)),
+        ];
         for (k, x) in optional {
             if let Some(x) = x {
                 f[k] = x;

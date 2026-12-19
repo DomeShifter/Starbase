@@ -119,6 +119,8 @@ mod smartfill;
 mod spelling;
 mod spellprefs;
 mod store;
+#[cfg(test)]
+mod store_kinds_tests;
 mod tabicon;
 #[cfg(target_arch = "wasm32")]
 mod testhook;
