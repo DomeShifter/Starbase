@@ -30,12 +30,25 @@ pub fn take_in(c: &Connection, lines: &[Line]) -> rusqlite::Result<usize> {
 }
 
 /// Applies up to `n` waiting keys after `after` (in key order), all in one transaction. The last
-/// key looked at (the next batch starts after it), `None` when none is left.
-pub fn apply_batch(c: &Connection, after: &str, n: usize) -> rusqlite::Result<Option<String>> {
+/// key looked at (the next batch starts after it), `None` when none is left. `parked = false`
+/// leaves out keys parked for a face that isn't there (`decision_wait`; `arrived` applies them as
+/// the face comes), an `alias:X` whose `face:X` is parked, and a `reset:faces` that clears a
+/// parked key (it would apply every key it clears again): a plain round never rescans them all.
+pub fn apply_batch(c: &Connection, after: &str, n: usize, parked: bool) -> rusqlite::Result<Option<String>> {
     let keys: Vec<String> = c
-        .prepare_cached("SELECT DISTINCT k FROM decision_line WHERE applied = 0 AND k > ?1 ORDER BY k LIMIT ?2")?
-        .query_map(params![after, i64::try_from(n).unwrap_or(-1)], |r| r.get(0))?
+        .prepare_cached(
+            "SELECT DISTINCT d.k FROM decision_line d WHERE d.applied = 0 AND d.k > ?1 AND (?3 OR (
+                 NOT EXISTS(SELECT 1 FROM decision_wait w WHERE w.k = d.k)
+                 AND NOT (d.k LIKE 'alias:%' AND EXISTS(SELECT 1 FROM decision_wait w WHERE w.k = 'face:' || substr(d.k, 7)))
+                 AND NOT (d.k = 'reset:faces'
+                     AND EXISTS(SELECT 1 FROM decision_line x WHERE x.id IN (SELECT j.value FROM json_each(d.line, '$.v.clears') j)
+                                AND EXISTS(SELECT 1 FROM decision_wait w WHERE w.k = x.k)))))
+             ORDER BY d.k LIMIT ?2",
+        )?
+        .query_map(params![after, i64::try_from(n).unwrap_or(-1), parked], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
+    #[cfg(test)]
+    TRIED.with(|t| t.borrow_mut().extend(keys.iter().cloned()));
     let Some(last) = keys.last().cloned() else { return Ok(None) };
     let tx = c.unchecked_transaction()?;
     for k in &keys {
@@ -67,6 +80,8 @@ pub fn apply_batch(c: &Connection, after: &str, n: usize) -> rusqlite::Result<Op
 thread_local! {
     /// `true` = [`arrived`] fails after applying (tests: the caller's savepoint must undo it all).
     pub static ARRIVE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Every key [`apply_batch`] tried on this thread (tests: what a round rescans).
+    pub static TRIED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Card 332 S6b-3: faces of thumbnail `thumb` just came into the index (`faces::keep`,
