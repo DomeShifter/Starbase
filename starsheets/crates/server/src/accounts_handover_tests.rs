@@ -20,7 +20,7 @@ use crate::user_once_tests::{account, png, streaming, until_resolved};
 
 /// Every account-family path word (the rows owned by Accounts, Session, People, Library, Sso and
 /// Devices in routes.rs), after `/api/`.
-const WORDS: &[&str] = &[
+pub(crate) const WORDS: &[&str] = &[
     "info",
     "setup",
     "signup",
@@ -60,16 +60,16 @@ const WORDS: &[&str] = &[
 ];
 
 /// Every method, and one the server has never heard of.
-const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "BREW"];
+pub(crate) const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "BREW"];
 
 /// A fresh address per request, so no try limit (per address) changes a later answer.
-fn fresh_ip() -> String {
+pub(crate) fn fresh_ip() -> String {
     static N: AtomicU32 = AtomicU32::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     format!("10.236.{}.{}", (n / 250) % 250, n % 250 + 1)
 }
 
-async fn sign_in_boss(app: &crate::Shared) -> String {
+pub(crate) async fn sign_in_boss(app: &crate::Shared) -> String {
     let g = post(app, &fresh_ip(), "/api/login", "", json!({"username": "boss", "password": "bosspassword"})).await;
     assert_eq!(g.status, 200, "boss signs in: {:?}", g.json);
     cookie_of(&g)
