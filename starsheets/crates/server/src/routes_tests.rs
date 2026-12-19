@@ -432,3 +432,57 @@ fn a_put_on_uploads_thumb_gets_the_small_body_limit() {
     // Positive control: a real upload under the same first words does take a file.
     assert_eq!(stage_body("PUT", &words(&["files", "uploads", "x"])), Kind::File);
 }
+
+/// Card 336 S4b-1: each library/folders arm has its own row (owner Library, signed in, small body;
+/// a new avatar picture has the avatar body). Another method on a narrow arm stays with the
+/// accounts family row; avatar and words answer every method themselves.
+#[test]
+fn library_rows() {
+    let owner = |m: &str, p: &[&str]| routes::lookup(m, &words(p)).map(|r| format!("{:?}", r.owner));
+    let library = Some("Library".to_string());
+    let family = Some("Accounts".to_string());
+    let narrow: &[(&str, &[&str])] = &[
+        ("POST", &["library-folders"]),
+        ("GET", &["library-paths"]),
+        ("PATCH", &["library-paths", "drive", "x"]),
+        ("PUT", &["library-roots"]),
+        ("DELETE", &["server-folders", "notice"]),
+        ("GET", &["home-start"]),
+        ("POST", &["link-preview", "settings"]),
+        ("GET", &["link-preview"]),
+        ("GET", &["link-preview", "image"]),
+        ("POST", &["bin-purge"]),
+    ];
+    for (m, p) in narrow {
+        assert_eq!(owner(m, p), library, "{m} /api/{}: its own row", p.join("/"));
+        let r = routes::lookup(m, &words(p)).unwrap();
+        assert_eq!((r.sign_in, r.body), (SignIn::Needed, Kind::Small), "{m} /api/{}", p.join("/"));
+    }
+    // Not the same request: another method (or a longer path) is still the family's.
+    for (m, p) in [
+        ("GET", &["library-folders"][..]),
+        ("DELETE", &["library-paths"]),
+        ("POST", &["library-roots"]),
+        ("PUT", &["server-folders", "x"]),
+        ("POST", &["home-start"]),
+        ("DELETE", &["link-preview", "settings"]),
+        ("POST", &["link-preview"]),
+        ("GET", &["link-preview", "settings", "x"]),
+        ("PUT", &["bin-purge"]),
+    ] {
+        assert_eq!(owner(m, p), family, "{m} /api/{}: the family row", p.join("/"));
+    }
+    // Avatar and words: every method, own rows; a new picture takes the avatar body.
+    for m in METHODS {
+        assert_eq!(owner(m, &["avatar"]), library, "{m} /api/avatar");
+        assert_eq!(owner(m, &["avatar", "boss"]), library, "{m} /api/avatar/boss");
+        assert_eq!(owner(m, &["words"]), library, "{m} /api/words");
+        assert_eq!(owner(m, &["words", "import"]), library, "{m} /api/words/import");
+    }
+    assert_eq!(routes::lookup("POST", &words(&["avatar"])).map(|r| r.body), Some(Kind::Avatar));
+    assert_eq!(routes::lookup("GET", &words(&["avatar", "boss"])).map(|r| r.body), Some(Kind::Small));
+    // Their neighbours are not taken.
+    assert_eq!(owner("GET", &["users"]), family);
+    assert_eq!(owner("POST", &["signup", "settings"]), family);
+    assert_eq!(owner("GET", &["devices", "code"]), family);
+}
