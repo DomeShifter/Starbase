@@ -779,8 +779,8 @@ fn ticks(m: &Model) -> usize {
 #[test]
 fn not_the_camera_original_never_gets_a_tick() {
     let m = Model::build(&scene_s1(&NEW_ORDER), true).unwrap();
-    // A is the camera original and B is not: A wins, B is outlined. C and D are both not: no tick, only the quiet same.
-    assert_eq!(marks(&m, 4), vec![Mark::Best, Mark::LostHere, Mark::Same, Mark::Same]);
+    // A is the camera original and B is not: A wins, B is outlined. C and D are both not: no tick, and no "same" either (card 368 S13a: a fact in words).
+    assert_eq!(marks(&m, 4), vec![Mark::Best, Mark::LostHere, Mark::Plain, Mark::Plain]);
 }
 
 #[test]
@@ -1037,4 +1037,20 @@ fn same_follows_the_servers_verdict_not_the_shown_values() {
     set(&mut cols[1].cells, 9, size(5_100_000, 0), "rec", "worse");
     let k = marks(&Model::build(&group_of(&cols), true).unwrap(), 9);
     assert!(k[..2].iter().all(|x| *x != Mark::Same), "{k:?}");
+}
+
+/// Card 368 S13a (James 19 Dec): the quiet "same" is only on measured rows. Two copies that both
+/// say "Not the camera original" show none; equal file sizes (and picture sizes) still do.
+#[test]
+fn same_shows_only_on_measured_rows() {
+    let m = Model::build(&scene_s1(&NEW_ORDER), true).unwrap();
+    assert_eq!(marks(&m, 4)[2..], [Mark::Plain, Mark::Plain], "both not the camera original: no same");
+    let mut cols = scene_cols();
+    set(&mut cols[1].cells, 9, json!(size(869, 0)), "rec", "same");
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    assert_eq!(marks(&m, 9)[..2], [Mark::Same, Mark::Same], "equal file sizes: same");
+    assert_eq!(marks(&m, 2)[..2], [Mark::Same, Mark::Same], "equal picture sizes: same");
+    for r in m.rows.iter().filter(|r| ![2, 9, 10].contains(&r.check)) {
+        assert!(r.cells.iter().all(|c| c.mark != Mark::Same), "row {} says same", r.check);
+    }
 }
