@@ -181,7 +181,8 @@ fn inserting_and_deleting_cells_across_part_of_a_row_moves_only_those_rows() {
     x(&mut s, "home.insertCells", json!({"range": "C2:D4", "shift": "right"}));
     let mut want = shifted_right(&m0, 1, 3, 2, 2);
     let g3 = want.get_mut(&(2, 6)).unwrap();
-    g3.1 = Some("=E2".into());
+    assert_eq!(g3.1.as_deref(), Some("C2"), "the formula is stored without its '='");
+    g3.1 = Some("E2".into());
     same(&s, &want, "after insert C2:D4 right");
     assert_eq!(at(&s, "E2").unwrap().0, Value::Text("a".into()));
     assert_eq!(at(&s, "C2"), None, "the inserted cells hold nothing");
