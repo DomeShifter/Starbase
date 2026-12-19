@@ -679,6 +679,8 @@ pub(crate) static CRASH_AFTER_RENAME: std::sync::Mutex<std::collections::BTreeSe
 
 /// Deleted drives' ids (from their tombstone names) with the time in the name.
 fn tombstones(store: &Store) -> Vec<(String, i64, PathBuf)> {
+    #[cfg(test)]
+    crate::store::purge_lock_tests::disk("tombstones");
     let Ok(dir) = fs::read_dir(&store.root) else { return Vec::new() };
     dir.flatten()
         .filter_map(|e| {
@@ -696,6 +698,13 @@ pub(crate) fn finish_deletes(store: &Store) -> usize {
     let stones = tombstones(store);
     let gone_ids: Vec<String> =
         stones.iter().filter(|(id, _, _)| fs::symlink_metadata(store.full(&format!("+{id}"))).is_err()).map(|(id, _, _)| id.clone()).collect();
+    #[cfg(test)]
+    {
+        for id in &gone_ids {
+            crate::store::purge_lock_tests::disk(&format!("stat {id}"));
+        }
+        crate::store::purge_lock_tests::disk("listed");
+    }
     // Slice 7b-B: a deleted drive's Activity goes with it; a feed with no drive and no tombstone too.
     for id in &gone_ids {
         crate::drive_activity::remove(store, id);

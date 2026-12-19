@@ -196,6 +196,8 @@ pub(crate) fn remove(store: &Store, id: &str) {
 /// The hourly clean-up: a feed whose drive is neither there (`+<id>`) nor a tombstone (`keep`)
 /// goes. Reads the feed folder only; a name that isn't `<drive id>.jsonl` is left alone.
 pub(crate) fn purge_orphans(store: &Store, keep: &dyn Fn(&str) -> bool) -> usize {
+    #[cfg(test)]
+    crate::store::purge_lock_tests::disk("feeds");
     let Ok(rd) = fs::read_dir(dir(store)) else { return 0 };
     let mut n = 0;
     for e in rd.flatten() {
