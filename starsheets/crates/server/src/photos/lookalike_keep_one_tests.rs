@@ -148,6 +148,10 @@ async fn q1_an_edited_identical_file_stays_and_page_and_keep_agree() {
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     let (one, other) = one_and_other(&p, &paths, &g);
     super::lookalike_keep_moves_tests::edits_side(&app, &other, 20);
+    // The index has read the edit (as r887d_p2): an edit it has not read refuses any Keep (r887c).
+    service(&app.store).unwrap().with_db(|ix| {
+        assert_eq!(ix.conn().execute("UPDATE photos SET edits = 'probe' WHERE path = ?1", [&other]).unwrap(), 1, "setup");
+    });
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     let word = p["a.jpg"]["version"]["files"]
         .as_array()
