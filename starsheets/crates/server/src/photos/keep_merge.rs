@@ -1115,7 +1115,15 @@ pub(super) fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Val
         Value::Number(n) if n.as_u64() == Some(2) => Some(&v["shown"]),
         _ => return Err(super::lookalike_keep::changed()),
     };
-    checked_v3(a, me, v, |ok, protect| keep_checked(a, me, ok, protect, exact, fill))
+    // Card 368 S8-2 (D5): `"one": 1` = each kept stack keeps its one file and its identical files
+    // of mine that the page showed going (`goes`) go to the Bin too. Only with a filling Keep
+    // (the plan that names them); anything else is refused whole.
+    let one = match &v["one"] {
+        Value::Null => None,
+        Value::Number(n) if n.as_u64() == Some(1) && fill.is_some() && !exact => Some(&v["goes"]),
+        _ => return Err(super::lookalike_keep::changed()),
+    };
+    checked_v3(a, me, v, |ok, protect| keep_checked(a, me, ok, protect, exact, fill, one))
 }
 
 /// Card 368 S6a (spec M10, D4): THE one locked check of a group, shared by Keep (`keep_v3`) and
@@ -1267,6 +1275,7 @@ fn keep_checked(
     protect: &super::dups_keep::Protect,
     exact: bool,
     fill: Option<&Value>,
+    one: Option<&Value>,
 ) -> Result<Value, Response<Body>> {
     let super::lookalike_keep::V3Ok { group: g, mut bin, mut skipped } = ok;
     if exact {
@@ -1313,13 +1322,15 @@ fn keep_checked(
     // Card 319 v3 S5a + S5b (rules 8 and 9): move what the binned copies have onto the kept
     // copies first, all or nothing; only then bin. A bin that fails later leaves its moves
     // (harmless duplicates on the kept copy).
-    let moved = moves::run(a, me, &g, &mut ids, protect, fill)?;
+    let moved = moves::run(a, me, &g, &mut ids, protect, fill, one)?;
     let left = super::dups_keep::left_say(&skipped);
     let (mut binned, mut not_binned) = (Vec::new(), Vec::new());
-    for (f, _) in &ids {
-        match bin_one(a, &f.id) {
+    // Card 368 S8-2: the identical files of kept stacks go with the ticked copies, after the
+    // writes, in the same reply (one Undo brings them all back).
+    for id in ids.iter().map(|(f, _)| &f.id).chain(&moved.stack) {
+        match bin_one(a, id) {
             Ok(b) => binned.push(b),
-            Err(why) => not_binned.push(json!({"id": f.id, "error": why})),
+            Err(why) => not_binned.push(json!({"id": id, "error": why})),
         }
     }
     Ok(json!({"binned": binned, "not_binned": not_binned, "skipped": skipped, "left_say": left, "keep_id": moved.keep_id, "say": moved.say}))

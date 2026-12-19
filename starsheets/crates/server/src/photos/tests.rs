@@ -737,6 +737,8 @@ mod lookalike_giver_followup_tests;
 mod lookalike_giver_tests;
 #[path = "lookalike_keep_moves_tests.rs"]
 mod lookalike_keep_moves_tests;
+#[path = "lookalike_keep_one_tests.rs"]
+mod lookalike_keep_one_tests;
 #[path = "lookalike_keep_r906_tests.rs"]
 mod lookalike_keep_r906_tests;
 #[path = "lookalike_keep_s12_tests.rs"]

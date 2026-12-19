@@ -657,6 +657,21 @@ fn prove(a: &App, me: Option<&auth::User>, id: &str) -> Result<Proven, String> {
     }
 }
 
+/// Card 368 S8-2 (P13, D5): `other` may go beside the kept `one` only when both are proven now
+/// (`prove`: an index row up to date with the disk) with the same content hash, and `other` is
+/// not `one` under a second name (another disk entry). Err (why) for anything else, a read that
+/// fails included: never "the same".
+pub(super) fn prove_identical(a: &App, me: Option<&auth::User>, one: &str, other: &str) -> Result<(), String> {
+    let (k, f) = (prove(a, me, one)?, prove(a, me, other)?);
+    if k.hash != f.hash {
+        return Err("not the same file as the kept copy".into());
+    }
+    if k.file == f.file {
+        return Err(SECOND_NAME.into());
+    }
+    Ok(())
+}
+
 /// Card 319 S9: the byte proof on a v3 Exact copies Keep (as Clear many's). The kept side is the
 /// first copy of mine that stays, proven now (an index row up to date with the disk) with the
 /// group's own content hash; each copy to bin goes only when it is proven with that same hash,
