@@ -74,24 +74,37 @@ fn live(
 ) -> Result<Live, Response<Body>> {
     let det = |d: &Details| arrive_details(d);
     let mut out = Live { cols: Vec::new(), bin: Vec::new(), recv: Vec::new() };
-    for c in &g.v3 {
-        let mut recv = None;
+    for (k, c) in g.v3.iter().enumerate() {
+        // Each file as `lookalike_arrive::receiver` reads it: own space, may edit, and (M3) its
+        // folder takes a write and its sidecar reads: what `mine_ok` needs to write it, and what
+        // the page's `edits::receivable` reads. A file that is not mine or can't be read: no.
+        let mut looks: Vec<Option<Look>> = Vec::with_capacity(c.files.len());
+        let mut cans: Vec<arrive::Can> = Vec::with_capacity(c.files.len());
         for fid in &c.files {
-            let Some(f) = g.files.iter().find(|f| &f.id == fid) else { continue };
-            if protect.not_mine(&f.path).is_some() {
-                continue;
-            }
-            // `lookalike_arrive::receiver`: own space (checked above), may edit, and (M3) its
-            // folder takes a write and its sidecar reads: what `mine_ok` needs to write it, and
-            // what the page's `edits::receivable` reads.
-            if let Ok(l) = look(a, me, fid)
-                && arrive::receiver([arrive::Can { own: true, may_edit: l.may_edit, writable: l.read_only.is_none() && l.disk.is_ok() }]) == Some(0)
-            {
-                let d = copy_of(&l, fid);
-                recv = Some((fid.clone(), l, d));
-                break;
-            }
+            let mine = g.files.iter().find(|f| &f.id == fid).is_some_and(|f| protect.not_mine(&f.path).is_none());
+            let l = if mine { look(a, me, fid).ok() } else { None };
+            cans.push(l.as_ref().map_or_else(arrive::Can::default, |l| arrive::Can {
+                own: true,
+                may_edit: l.may_edit,
+                writable: l.read_only.is_none() && l.disk.is_ok(),
+            }));
+            looks.push(l);
         }
+        // Card 368 S8-2 (D5): the stack's one file when it can take details, as on the page
+        // (`stack_keeper` over the page's files with what may be done to them now). An answer
+        // with no plan (Exact copies: one file per column) takes its first file that can.
+        let at = match g.fill.get(k).filter(|p| p.files.len() == c.files.len()) {
+            Some(p) => {
+                let files: Vec<arrive::File> = p.files.iter().zip(&cans).map(|(f, can)| arrive::File { can: *can, ..f.clone() }).collect();
+                arrive::stack_keeper(&files).filter(|&i| arrive::receiver([files[i].can]) == Some(0))
+            }
+            None => arrive::receiver(cans.iter().copied()),
+        };
+        let recv = at.and_then(|i| {
+            let l = looks[i].take()?;
+            let d = copy_of(&l, &c.files[i]);
+            Some((c.files[i].clone(), l, d))
+        });
         if recv.as_ref().map(|r| &r.0) != c.receiver.as_ref() {
             return Err(changed(&format!("receiver of {}: {:?} now, {:?} on the page", c.id, recv.as_ref().map(|r| &r.0), c.receiver)));
         }
@@ -245,6 +258,9 @@ fn save_records(a: &App, who: &str, mut list: Vec<Value>) -> bool {
 pub struct Moved {
     pub keep_id: Option<String>,
     pub say: String,
+    /// Card 368 S8-2: the identical files of kept stacks that go to the Bin too (checked, their
+    /// marks moved); empty without `"one": 1`.
+    pub stack: Vec<String>,
 }
 
 /// Rule 8 + rule 9 (iii)-(vi) for the files about to be binned (`ids`, `(file, rated)`). Err:
@@ -262,6 +278,7 @@ pub fn run(
     ids: &mut [(super::super::lookalike_keep::FileSnap, bool)],
     protect: &super::super::dups_keep::Protect,
     fill: Option<&Value>,
+    one: Option<&Value>,
 ) -> Result<Moved, Response<Body>> {
     let who = super::super::dups_keep::album_key(me).to_string();
     let rank = |id: &str| g.v3.iter().position(|c| c.files.iter().any(|x| x == id)).unwrap_or(usize::MAX);
@@ -278,12 +295,12 @@ pub fn run(
     // Review r906: the page's own functions decide the target and what arrives (L1, L2), on the
     // columns as they are now; a moment photo moves nothing (M2). The place moves into a shared
     // folder too (James 2026-12-12: "Copy the location.").
-    let (lv, gives) = match fill {
+    let (lv, gives, stack) = match fill {
         Some(shown) => {
-            let f = super::fill::live(a, me, g, &going, protect, shown)?;
-            (Live { cols: f.cols, bin: f.bin, recv: f.recv }, Some(f.gives))
+            let f = super::fill::live(a, me, g, &going, protect, shown, one)?;
+            (Live { cols: f.cols, bin: f.bin, recv: f.recv }, Some(f.gives), f.stack)
         }
-        None => (live(a, me, g, &going, &dups, protect)?, None),
+        None => (live(a, me, g, &going, &dups, protect)?, None, Vec::new()),
     };
     let col_of = |id: &str| g.v3.iter().position(|c| c.files.iter().any(|x| x == id));
     let arr = arrive::arriving(&lv.cols, &lv.bin);
@@ -308,6 +325,27 @@ pub fn run(
         if !targets.iter().any(|x| x.0 == t) {
             let rid = lv.recv[t].as_ref().map(|r| r.0.clone()).ok_or_else(fail)?;
             targets.push((t, Target { id: rid, from: Vec::new() }));
+        }
+    }
+    // Card 368 S8-2 (P13, D5; James Q1 "Only one and only 1 is kept."): each identical file of a
+    // kept stack that goes is checked now, before anything is written: mine and I may bin it, its
+    // details file reads, and it is proven the same bytes as the one file and not the one file
+    // under a second name. Anything else refuses the whole Keep, nothing written or binned. Its
+    // details came in the plan (`gives`); its text, labels, people, rating, star and albums move
+    // onto the one file like a binned copy's, and it goes to the Bin after the writes.
+    for (t, id) in &stack {
+        let refuse = |why: &str| changed(&format!("identical file {id}: {why}"));
+        let rid = lv.recv[*t].as_ref().map(|r| r.0.clone()).ok_or_else(|| refuse("its stack has no one file"))?;
+        let o = look(a, me, id).map_err(|_| refuse("can't be read"))?;
+        if !mine_ok(&o, protect) || super::super::dups_keep::keep_reason(&o).is_some_and(|w| w != super::super::dups_keep::RATED) {
+            return Err(refuse("can't be binned, or its details file holds edits or can't be read"));
+        }
+        super::super::dups_keep::prove_identical(a, me, &rid, id).map_err(|w| refuse(&w))?;
+        let d = copy_of(&o, id);
+        read.push((id.clone(), o, d));
+        match targets.iter_mut().find(|x| x.0 == *t) {
+            Some(x) => x.1.from.push(id.clone()),
+            None => targets.push((*t, Target { id: rid, from: vec![id.clone()] })),
         }
     }
     let keep_id = super::new_keep_id();
@@ -403,7 +441,8 @@ pub fn run(
         }
         plans.push((t.id.clone(), look(a, me, &t.id).map_err(|_| fail())?, p));
     }
-    let binned: HashSet<String> = ids.iter().map(|(f, _)| f.id.clone()).collect();
+    let binned: HashSet<String> = ids.iter().map(|(f, _)| f.id.clone()).chain(stack.iter().map(|(_, id)| id.clone())).collect();
+    let stack: Vec<String> = stack.into_iter().map(|(_, id)| id).collect();
     let target_for = |id: &str| targets.iter().find(|t| t.1.from.iter().any(|x| x == id)).map(|t| t.1.id.clone());
     // Stars and albums: mine only (S5b).
     let starred: Vec<String> = match me {
@@ -442,7 +481,7 @@ pub fn run(
         .map(|(id, l, _)| json!({"id": id, "before": l.bytes().map(|b| b64.encode(b))}))
         .collect();
     if written_targets.is_empty() && stars.is_empty() && album_rows.is_empty() {
-        return Ok(Moved { keep_id: None, say: other_albums(a, &who, &binned) });
+        return Ok(Moved { keep_id: None, say: other_albums(a, &who, &binned), stack });
     }
     let mut list = records(a, &who);
     list.push(json!({"keep_id": keep_id, "targets": written_targets, "stars": stars, "albums": album_rows}));
@@ -541,7 +580,7 @@ pub fn run(
     if !others.is_empty() {
         say = format!("{say} {others}").trim().to_string();
     }
-    Ok(Moved { keep_id: Some(keep_id), say })
+    Ok(Moved { keep_id: Some(keep_id), say, stack })
 }
 
 fn index(a: &App, path: &str, side: &super::super::index::Side) {
