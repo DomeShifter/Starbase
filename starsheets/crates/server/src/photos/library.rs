@@ -29,8 +29,10 @@ const RING: usize = 20_000;
 /// A kept list not asked for in this long is dropped.
 const IDLE: Duration = Duration::from_secs(600);
 /// All kept lists together stay under this (oldest-used dropped first). Card 364 S2: one
-/// 100,000-picture list is ~55-100 MB, so the old 64 MB threw it away on every request.
-const CAP_BYTES: usize = 256 << 20;
+/// 100,000-picture list is ~55-100 MB, so the old 64 MB threw it away on every request. Sized
+/// for the design target, 100k pictures and 3 people taking turns (~285 MB): at 256 MB each
+/// turn evicted the next person's list and every request rebuilt. Peak measured 1.7 of 3 GB.
+const CAP_BYTES: usize = 512 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Note {
@@ -360,6 +362,8 @@ fn key_of(svc: &Arc<Photos>, me: Option<&auth::User>) -> Key {
 /// Drops lists unused for [`IDLE`], then the oldest-used until all fit in [`CAP_BYTES`].
 /// Never `me`'s list (card 364 S2: the caller is about to use it; dropping it rebuilt a big
 /// library's list on every request) nor a list in use (locked: its holder keeps it alive anyway).
+/// The cap counts the lists of `me`'s library (a server runs one; a test process runs many side
+/// by side, and their lists must not push each other out).
 fn evict(all: &mut HashMap<Key, Arc<Mutex<Entry>>>, me: &Key) {
     let mut sizes: Vec<(Key, Instant, usize)> = all.iter().filter_map(|(k, e)| e.try_lock().ok().map(|e| (k.clone(), e.used, e.bytes))).collect();
     sizes.retain(|(k, used, _)| {
@@ -367,7 +371,7 @@ fn evict(all: &mut HashMap<Key, Arc<Mutex<Entry>>>, me: &Key) {
         if old {
             all.remove(k);
         }
-        !old
+        !old && k.0 == me.0
     });
     sizes.sort_by_key(|s| s.1);
     let mut total: usize = sizes.iter().map(|s| s.2).sum();
@@ -383,10 +387,11 @@ fn evict(all: &mut HashMap<Key, Arc<Mutex<Entry>>>, me: &Key) {
     }
 }
 
-/// Throws every kept list away, as eviction does (tests).
+/// Throws this library's kept lists away, as eviction does (tests). Only this library's: other
+/// tests in the same process keep theirs (card 364 S2: a global clear rebuilt their lists).
 #[cfg(test)]
-pub fn drop_kept() {
-    kept().clear();
+pub fn drop_kept(svc: &Arc<Photos>) {
+    kept().retain(|k, _| k.0 != Arc::as_ptr(svc) as usize);
 }
 
 /// How many kept lists there are and their size together (tests).
@@ -446,29 +451,37 @@ fn test_note(key: &Key, e: &mut Entry, built: Option<&str>) {
 #[cfg(test)]
 static WHY: LazyLock<Mutex<HashMap<Key, String>>> = LazyLock::new(Default::default);
 
+/// Tests: the counted size of `username`'s kept list (None = not kept, or in use).
+#[cfg(test)]
+pub(super) fn kept_bytes(svc: &Arc<Photos>, username: &str) -> Option<usize> {
+    kept().get(&(Arc::as_ptr(svc) as usize, username.to_string())).and_then(|e| e.try_lock().ok().map(|e| e.bytes))
+}
+
 /// Tests: why `username`'s list was last built, and its kept size now (for failure messages).
 #[cfg(test)]
 pub(super) fn build_why(svc: &Arc<Photos>, username: &str) -> String {
     let key = (Arc::as_ptr(svc) as usize, username.to_string());
-    let size = kept().get(&key).and_then(|e| e.try_lock().ok().map(|e| e.bytes >> 20));
+    let size = kept_bytes(svc, username).map(|b| b >> 20);
     let why = WHY.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned().unwrap_or_default();
     format!("{why}; its kept size now: {size:?} MB")
 }
 
 /// Tests: runs eviction over made-up lists (name, bytes, idle seconds, in use = locked) for a
-/// request by `me`, on a map of its own; returns the names kept, sorted.
+/// request by `me`, on a map of its own; returns the names kept, sorted. A name starting
+/// "other-" is a list of another library.
 #[cfg(test)]
 pub(super) fn evict_case(lists: &[(&str, usize, u64, bool)], me: &str) -> Vec<String> {
+    let key = |name: &str| -> Key { (if name.starts_with("other-") { 2 } else { 1 }, name.to_string()) };
     let mut all: HashMap<Key, Arc<Mutex<Entry>>> = HashMap::new();
     for (name, bytes, idle, _) in lists {
         let mut e = Entry::empty();
         e.bytes = *bytes;
         e.used = Instant::now().checked_sub(Duration::from_secs(*idle)).unwrap_or_else(Instant::now);
-        all.insert((1, name.to_string()), Arc::new(Mutex::new(e)));
+        all.insert(key(name), Arc::new(Mutex::new(e)));
     }
-    let held: Vec<Arc<Mutex<Entry>>> = lists.iter().filter(|l| l.3).map(|l| all[&(1, l.0.to_string())].clone()).collect();
+    let held: Vec<Arc<Mutex<Entry>>> = lists.iter().filter(|l| l.3).map(|l| all[&key(l.0)].clone()).collect();
     let guards: Vec<_> = held.iter().map(|e| e.lock().unwrap()).collect();
-    evict(&mut all, &(1, me.to_string()));
+    evict(&mut all, &key(me));
     drop(guards);
     let mut kept: Vec<String> = all.into_keys().map(|k| k.1).collect();
     kept.sort();

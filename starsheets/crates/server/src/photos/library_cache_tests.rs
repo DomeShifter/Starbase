@@ -66,7 +66,9 @@ async fn kept_list_is_not_rebuilt(n: usize, times: usize) {
         assert_eq!(list_len(&app, "ann").await, n);
     }
     assert_eq!(library::builds(&svc, "ann"), built, "a 100k-size kept list was built again on the next request ({})", library::build_why(&svc, "ann"));
-    println!("ANN-KEPT {}", library::build_why(&svc, "ann"));
+    // The fake counts as a 100k list (measured ~55-100 MB on a real one), not as something tiny or huge.
+    let mb = library::kept_bytes(&svc, "ann").map(|b| b >> 20);
+    assert!(mb.is_some_and(|m| (20..=300).contains(&m)), "ann's kept list is {mb:?} MB ({})", library::build_why(&svc, "ann"));
     // A second person's request (their own list built) leaves ann's list kept.
     assert_eq!(list_len(&app, "bob").await, 1);
     assert!(library::builds(&svc, "bob") >= 1, "positive control: bob's list was built");
@@ -96,10 +98,32 @@ fn eviction_keeps_the_callers_list_and_lists_in_use() {
     // One 100k-size list (~100 MB) and a small one fit together.
     assert_eq!(library::evict_case(&[("ann", 100 * MB, 5, false), ("bob", MB, 0, false)], "bob"), ["ann", "bob"]);
     // Positive controls: an idle list over the cap that is not the caller's goes, oldest first...
-    assert_eq!(library::evict_case(&[("ann", 400 * MB, 5, false), ("bob", MB, 0, false)], "bob"), ["bob"]);
-    assert_eq!(library::evict_case(&[("ann", 200 * MB, 9, false), ("bob", 200 * MB, 5, false), ("cy", MB, 0, false)], "cy"), ["bob", "cy"]);
+    assert_eq!(library::evict_case(&[("ann", 600 * MB, 5, false), ("bob", MB, 0, false)], "bob"), ["bob"]);
+    assert_eq!(library::evict_case(&[("ann", 300 * MB, 9, false), ("bob", 300 * MB, 5, false), ("cy", MB, 0, false)], "cy"), ["bob", "cy"]);
     // ...and a list nobody asked for in over ten minutes goes too.
     assert_eq!(library::evict_case(&[("ann", MB, 700, false), ("bob", MB, 0, false)], "bob"), ["bob"]);
+}
+
+/// The design target: 100k pictures, three people taking turns (~95 MB each, ~285 MB). The
+/// third person's request keeps the other two lists, so a turn never forces a rebuild.
+#[test]
+fn three_people_with_100k_lists_taking_turns_keep_all_three() {
+    let three = [("ann", 95 * MB, 9, false), ("bob", 95 * MB, 5, false), ("cy", 95 * MB, 0, false)];
+    for me in ["ann", "bob", "cy"] {
+        assert_eq!(library::evict_case(&three, me), ["ann", "bob", "cy"], "{me}'s turn evicted a list");
+    }
+}
+
+/// Another library's lists (a test process runs many) do not count against this library's
+/// cap; an idle one is still dropped.
+#[test]
+fn another_librarys_lists_do_not_push_this_librarys_out() {
+    assert_eq!(
+        library::evict_case(&[("other-x", 900 * MB, 9, false), ("ann", 100 * MB, 5, false), ("bob", MB, 0, false)], "bob"),
+        ["ann", "bob", "other-x"]
+    );
+    // Positive control: an idle list of another library goes.
+    assert_eq!(library::evict_case(&[("other-x", MB, 700, false), ("bob", MB, 0, false)], "bob"), ["bob"]);
 }
 
 #[tokio::test]

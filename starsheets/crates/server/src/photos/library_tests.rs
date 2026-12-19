@@ -158,7 +158,7 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     let base = get(&app, "/api/photos?all=1", Some("ada"), &[]).await;
     let mut have = by_id(&base.json["photos"]);
     let stamp = base.json["gen"].as_str().unwrap().to_string();
-    library::drop_kept();
+    library::drop_kept(&svc);
     gone(&app, &svc, "ada/Pics/Old/c.jpg");
     let g = poll(&app, "ada", &stamp).await;
     assert_eq!(g.json["full"], true, "an evicted list can't send removals: {}", g.json);
