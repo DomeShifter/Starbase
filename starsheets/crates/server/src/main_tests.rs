@@ -422,12 +422,7 @@ async fn each_account_keeps_its_own_library_paths() {
     assert_eq!(send(&app, &ip, "GET", "/api/library-paths", "", &[], vec![]).await.status, 401);
     // Version 2: My files is never listed; Photos looks in all of it.
     let first = call("GET", "/api/library-paths".into(), ada.clone(), json!({})).await;
-    assert_eq!(
-        (first.json["drive"].as_array().map(Vec::len), first.json["photos"].as_array().map(Vec::len)),
-        (Some(0), Some(0)),
-        "{}",
-        first.json
-    );
+    assert_eq!((first.json["drive"].as_array().map(Vec::len), first.json["photos"].as_array().map(Vec::len)), (Some(0), Some(0)), "{}", first.json);
     assert_eq!(first.json["photos_mode"], "all");
     // Inside My files: refused with the exact sentence, for Drive and Photos' added list.
     for list in ["drive", "photos"] {
@@ -455,13 +450,9 @@ async fn each_account_keeps_its_own_library_paths() {
     assert_ne!(fine.status, 500);
     let still = call("GET", "/api/library-paths".into(), ada.clone(), json!({})).await;
     assert_eq!(still.json["photos_only"].as_array().map(Vec::len), Some(1), "a check never writes: {}", still.json);
-    let added = call(
-        "POST",
-        "/api/library-paths/photos-only".into(),
-        ada.clone(),
-        json!({"path": "ada/Pics", "label": "Pictures", "remove_inside": true}),
-    )
-    .await;
+    let added =
+        call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics", "label": "Pictures", "remove_inside": true}))
+            .await;
     assert_eq!(added.status, 200, "{:?}", added.json);
     assert_eq!((added.json["removed"][0]["id"].as_str(), added.json["removed"][0]["at"].as_u64()), (Some(trip_id.as_str()), Some(0)));
     let id = added.json["entry"]["id"].as_str().unwrap().to_string();
@@ -654,16 +645,13 @@ async fn settings_saved_from_older_values_get_409_with_the_current_ones() {
     let info = send(&app, &ip, "GET", "/api/info", &boss, &[], vec![]).await;
     let u1 = info.json["user"]["version"].as_str().unwrap().to_string();
     let origin = ("origin", "http://192.168.1.5:8080");
-    let a =
-        send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u1)], serde_json::to_vec(&json!({ "name": "Boss A" })).unwrap()).await;
+    let a = send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u1)], serde_json::to_vec(&json!({ "name": "Boss A" })).unwrap()).await;
     assert_eq!(a.status, 200, "{:?}", a.json);
-    let b =
-        send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u1)], serde_json::to_vec(&json!({ "name": "Boss B" })).unwrap()).await;
+    let b = send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u1)], serde_json::to_vec(&json!({ "name": "Boss B" })).unwrap()).await;
     assert_eq!(b.status, 409, "{:?}", b.json);
     assert_eq!(b.json["user"]["name"], "Boss A");
     let u2 = b.json["user"]["version"].as_str().unwrap().to_string();
-    let ok =
-        send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u2)], serde_json::to_vec(&json!({ "name": "Boss B" })).unwrap()).await;
+    let ok = send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u2)], serde_json::to_vec(&json!({ "name": "Boss B" })).unwrap()).await;
     assert_eq!(ok.status, 200);
 }
 
@@ -739,8 +727,8 @@ async fn setup_needs_the_code_and_storage_does_too() {
     let g = send(&app, &ip, "GET", &format!("/api/storage?code={code}"), "", &[], vec![]).await;
     assert_eq!(g.json["folders"], json!(["Elsewhere"]), "with the code: the folders");
     // Setup.
-    let g = post(&app, &ip, "/api/setup", "", json!({"code": "wrong-code-here", "username": "boss", "name": "Boss", "password": "bosspassword"}))
-        .await;
+    let g =
+        post(&app, &ip, "/api/setup", "", json!({"code": "wrong-code-here", "username": "boss", "name": "Boss", "password": "bosspassword"})).await;
     assert_eq!(g.status, 401);
     let long = "x".repeat(auth::MAX_PASSWORD + 1);
     let g = post(&app, &ip, "/api/setup", "", json!({"code": code, "username": "boss", "name": "Boss", "password": long})).await;
@@ -1039,10 +1027,8 @@ async fn nothing_is_read_before_sign_in() {
 #[tokio::test]
 async fn public_links_expire_hide_download_and_take_a_password() {
     let (app, ip, boss) = owned().await;
-    let id = send(&app, &ip, "POST", "/api/files?name=Pic.png&as_is=1", &boss, &[], b"PNGDATA".to_vec()).await.json["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let id =
+        send(&app, &ip, "POST", "/api/files?name=Pic.png&as_is=1", &boss, &[], b"PNGDATA".to_vec()).await.json["id"].as_str().unwrap().to_string();
     let sh = format!("/api/files/{id}/sharing");
     let g = post(&app, &ip, &sh, &boss, json!({"public": {"on": true, "expires": "2999-01-01", "no_download": true}})).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
@@ -1186,11 +1172,7 @@ async fn new_from_template_copies_into_the_folder() {
     let d = format!("/api/files/{id}/discard?version={}&name={}", enc(ver), enc(name));
     let r = send(&app, &ip, "POST", &d, &boss, &[], vec![]).await;
     assert_ne!(r.json["discarded"], true, "the discard route is gone: {}", r.status);
-    assert_eq!(
-        send(&app, &ip, "GET", &format!("/api/files/{id}"), &boss, &[], vec![]).await.status,
-        200,
-        "the untouched new file is still there"
-    );
+    assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{id}"), &boss, &[], vec![]).await.status, 200, "the untouched new file is still there");
     assert_eq!(send(&app, &ip, "GET", "/api/bin", &boss, &[], vec![]).await.json.as_array().map_or(0, Vec::len), 0, "and not in the bin");
     // The Drive opened without `dir` (no folder known yet): the copy goes to the person's
     // own top folder, never to a folder with an empty name.
@@ -1243,8 +1225,7 @@ async fn list_cache_never_stale_never_shared() {
     }
     let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
     let vic = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "vic", "password": "vicpassword"})).await);
-    let names =
-        |g: &Got| -> Vec<String> { g.json["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect() };
+    let names = |g: &Got| -> Vec<String> { g.json["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect() };
     let list = |who: String| {
         let (app, ip) = (app.clone(), ip.clone());
         async move { send(&app, &ip, "GET", "/api/files", &who, &[], vec![]).await }
@@ -1633,8 +1614,7 @@ async fn desktop_sign_in_needs_the_person_in_their_browser() {
     let (dc, uc) = start_device(&app, &ip, "Slow app").await;
     assert_eq!(approve(&app, &ip, &boss, &[SAME], &uc, true).await.status, 200);
     let g =
-        send(&app, &ip, "POST", "/api/me", &boss, &[SAME], body_of(json!({"current_password": "bosspassword", "password": "bossnewpassword"})))
-            .await;
+        send(&app, &ip, "POST", "/api/me", &boss, &[SAME], body_of(json!({"current_password": "bosspassword", "password": "bossnewpassword"}))).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
     let boss = cookie_of(&g);
     let g = poll_device(&app, &ip, &dc).await;
@@ -1655,8 +1635,8 @@ async fn desktop_sign_in_needs_the_person_in_their_browser() {
 #[tokio::test]
 async fn device_tokens_get_their_account_rights_and_no_more() {
     let (app, ip, boss) = owned().await;
-    let g = send(&app, &ip, "POST", "/api/users", &boss, &[SAME], body_of(json!({"username": "ann", "name": "Ann", "password": "annpassword"})))
-        .await;
+    let g =
+        send(&app, &ip, "POST", "/api/users", &boss, &[SAME], body_of(json!({"username": "ann", "name": "Ann", "password": "annpassword"}))).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
     let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
     let token = device_token(&app, &ip, &ann, "Ann's laptop").await;
@@ -1689,8 +1669,8 @@ async fn device_tokens_get_their_account_rights_and_no_more() {
     assert_eq!(send(&app, &ip, "DELETE", "/api/devices?id=this", "", &[("authorization", &t2)], vec![]).await.status, 200);
     assert_eq!(send(&app, &ip, "GET", "/api/files", "", &[("authorization", &t2)], vec![]).await.status, 401);
     let t3 = bearer(&device_token(&app, &ip, &ann, "Desk").await);
-    let g = send(&app, &ip, "POST", "/api/me", &ann, &[SAME], body_of(json!({"current_password": "annpassword", "password": "a new password"})))
-        .await;
+    let g =
+        send(&app, &ip, "POST", "/api/me", &ann, &[SAME], body_of(json!({"current_password": "annpassword", "password": "a new password"}))).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
     assert_eq!(send(&app, &ip, "GET", "/api/files", "", &[("authorization", &t3)], vec![]).await.status, 401);
     let _ = std::fs::remove_dir_all(&app.store.root);
@@ -1771,8 +1751,8 @@ async fn folder_changes_reach_only_tabs_that_watch_and_may_see_the_folder() {
     for name in ["X", "Y"] {
         assert_eq!(send(&app, &ip, "POST", &format!("/api/folders?name={name}"), &boss, &[SAME], vec![]).await.status, 201);
     }
-    let g = send(&app, &ip, "POST", "/api/users", &boss, &[SAME], body_of(json!({"username": "ann", "name": "Ann", "password": "annpassword"})))
-        .await;
+    let g =
+        send(&app, &ip, "POST", "/api/users", &boss, &[SAME], body_of(json!({"username": "ann", "name": "Ann", "password": "annpassword"}))).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
     let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
     let boss_token = device_token(&app, &ip, &boss, "Boss laptop").await;
