@@ -85,6 +85,9 @@ mod publicdeck;
 mod publiclink;
 #[cfg(test)]
 mod role_first_tests;
+mod routes;
+#[cfg(test)]
+mod routes_tests;
 mod sharenotices;
 mod sharing;
 mod spaces;
@@ -3160,6 +3163,24 @@ fn before_sign_in(p: &[String]) -> bool {
     matches!(p.first().map(String::as_str), Some("info" | "setup" | "signup" | "login" | "logout" | "me" | "users" | "storage" | "oidc" | "devices"))
 }
 
+/// Which body limit a request (past the public links) is read with. Card 336 S1: the route
+/// table's `body` column must give the same answer (routes_tests.rs).
+fn body_kind(m: &str, p: &[String]) -> routes::Body {
+    // Nothing big is read before we know who is asking: accounts and setup bodies are small.
+    if !before_sign_in(p) && takes_a_file(m, p) {
+        return routes::Body::File;
+    }
+    // Picture edits and exports: their own, smaller limit, before anything is buffered.
+    if p.len() == 3 && p[0] == "photos" && (p[1] == "edits" || p[1] == "export") {
+        return routes::Body::PhotosEdit;
+    }
+    // A new avatar: the picture as chosen (avatar.rs keeps only a small copy).
+    if m == "POST" && p.len() == 1 && p[0] == "avatar" {
+        return routes::Body::Avatar;
+    }
+    routes::Body::Small
+}
+
 /// Reads a request's body: at most `limit` bytes, within `wait`.
 async fn read_body(body: Body, headers: &HeaderMap, limit: u64, wait: Duration) -> Result<Bytes, Response<Body>> {
     let length: u64 = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -3490,7 +3511,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     if !early && app.auth && me.is_none() {
         return please_sign_in(&app, &headers);
     }
-    let body: Bytes = if !early && takes_a_file(&m, &p) {
+    let kind = body_kind(&m, &p);
+    let body: Bytes = if kind == routes::Body::File {
         let Ok(_turn) = BIG_AT_ONCE.acquire().await else { return error(503, "server busy") };
         let b = match read_body(body, &headers, MAX_BYTES, BIG_WAIT).await {
             Ok(b) => b,
@@ -3501,16 +3523,11 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         me = current_user(&app, &headers);
         b
     } else {
-        // Picture edits and exports: their own, smaller limit, before anything is buffered.
-        let photos = p.len() == 3 && p[0] == "photos" && (p[1] == "edits" || p[1] == "export");
-        // A new avatar: the picture as chosen (avatar.rs keeps only a small copy).
-        let avatar = m == "POST" && p.len() == 1 && p[0] == "avatar";
-        let limit = if photos {
-            photos::edits::MAX_BODY as u64
-        } else if avatar {
-            avatar::MAX_UPLOAD as u64
-        } else {
-            SMALL_BYTES
+        let avatar = kind == routes::Body::Avatar;
+        let limit = match kind {
+            routes::Body::PhotosEdit => photos::edits::MAX_BODY as u64,
+            routes::Body::Avatar => avatar::MAX_UPLOAD as u64,
+            _ => SMALL_BYTES,
         };
         let b = match read_body(body, &headers, limit, if avatar { BIG_WAIT } else { SMALL_WAIT }).await {
             Ok(b) => b,
