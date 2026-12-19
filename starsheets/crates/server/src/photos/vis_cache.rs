@@ -69,9 +69,17 @@ pub(super) fn put(key: String, gen_at_start: u64, epoch: u64, old: Option<(Insta
         if cache.len() >= MAX_ACCOUNTS {
             cache.clear();
         }
+        #[cfg(test)]
+        PUSHED_OUT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
     cache.insert(key, (gen_at_start, epoch, at, Arc::new(memo)));
 }
+
+/// Test hook: how many times a put found the cache full and dropped other accounts' answers. One
+/// test process shares this cache across every test's server folders (64 accounts in all), so a
+/// test that counts rebuilds must know when ANOTHER test pushed its answers out.
+#[cfg(test)]
+pub(super) static PUSHED_OUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Adds `new` to the answer kept for `key` when `old` is exactly that answer (the same Arc, so
 /// it was given out under the current count: `put` has just checked it) and no reader holds it. Otherwise hands everything back untouched.

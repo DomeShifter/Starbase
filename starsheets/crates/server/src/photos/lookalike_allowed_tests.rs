@@ -44,8 +44,10 @@ fn bens(j: &Value) -> Vec<String> {
 
 /// (1) Page requests with nothing changed in between work the set out once per person, two people
 /// asking in turn (the set is kept per person: one key for everyone makes them push each other
-/// out). Other tests in the same process move the visibility count (one count per process), so
-/// a round in which it moved is asked again; a round in which nothing moved must build nothing.
+/// out). Other tests in the same process move the visibility count (one count per process) and
+/// fill the remembered-answer cache (64 accounts shared by every test's server folder: a full
+/// cache drops this test's answers, CI s345g-chain11 runs 13/16/18), so a round in which either
+/// happened is asked again; a round in which neither happened must build nothing.
 #[tokio::test]
 async fn page_requests_of_two_people_build_each_allowed_set_once() {
     let (app, _) = two("lk-allowed-once").await;
@@ -53,9 +55,20 @@ async fn page_requests_of_two_people_build_each_allowed_set_once() {
     // Positive controls: each person's page shows what it should.
     assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "ben's own pair is a stack");
     assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "the owner sees ben's b.jpg");
-    for _ in 0..50 {
+    let pushed = || super::vis_cache::PUSHED_OUT.load(std::sync::atomic::Ordering::SeqCst);
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(120) {
         let _ = (page(&app, "ada", 0).await, page(&app, "ben", 0).await);
-        let at = (crate::listcache::vis_start(), app.store.listing_epoch());
+        let at = (crate::listcache::vis_start(), app.store.listing_epoch(), pushed());
+        // The remembered answers' 30 s TTL (vis_cache.rs, by design) must not run out inside the
+        // round either: only a round starting with both answers under 20 s old counts.
+        let young = |who: &str| {
+            let me = user(&app, who);
+            super::vis_cache::get(&super::vis_cache::key(&app, &me), at.1).is_some_and(|(t, _)| t.elapsed() < std::time::Duration::from_secs(20))
+        };
+        if !(young("ada") && young("ben")) {
+            continue;
+        }
         let before = (allowed_builds(&ada), allowed_builds(&ben));
         for i in 0..6 {
             let j = page(&app, "ada", (i % 2) * 20).await;
@@ -65,14 +78,14 @@ async fn page_requests_of_two_people_build_each_allowed_set_once() {
                 assert_eq!(names(&k, false), ["a.jpg", "b.jpg"], "ben's page {i}: {k}");
             }
         }
-        if (crate::listcache::vis_start(), app.store.listing_epoch()) == at {
+        if (crate::listcache::vis_start(), app.store.listing_epoch(), pushed()) == at {
             let after = (allowed_builds(&ada), allowed_builds(&ben));
             assert_eq!(after, before, "12 page requests with nothing changed built the library listing again");
             assert!(before.0 >= 1 && before.1 >= 1, "the counter counts: {before:?}");
             return;
         }
     }
-    panic!("the visibility count never stood still for 12 requests");
+    panic!("in 120 s the visibility count or the shared cache never stood still for 12 requests");
 }
 
 /// (2a) A share: Ben shares T with ada BY NAME (card 345 S4: it leaves her library), and later
