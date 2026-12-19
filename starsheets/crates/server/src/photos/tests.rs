@@ -717,6 +717,8 @@ mod index_tmp_race_tests;
 mod info_tests;
 #[path = "keep_merge_tests.rs"]
 mod keep_merge_tests;
+#[path = "library_cache_tests.rs"]
+mod library_cache_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
 #[path = "locked_tests.rs"]

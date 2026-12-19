@@ -653,6 +653,13 @@ impl Index {
         Ok(out)
     }
 
+    /// Up to `limit` pictures with an id above `after`, by id: the whole index a batch at a time
+    /// (card 364 S2: a 100k library's list no longer holds every row at once).
+    pub fn rows_after(&self, after: i64, limit: usize) -> rusqlite::Result<Vec<Row>> {
+        let mut s = self.conn.prepare_cached(&format!("SELECT {COLUMNS} FROM photos WHERE id > ?1 ORDER BY id LIMIT ?2"))?;
+        s.query_map(params![after, limit as i64], row)?.collect()
+    }
+
     /// The pictures in `folder` ("" = the top), and in every folder inside it with `deep`.
     pub fn in_folder(&self, folder: &str, deep: bool) -> rusqlite::Result<Vec<Row>> {
         if !deep {
