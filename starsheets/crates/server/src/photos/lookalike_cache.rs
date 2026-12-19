@@ -300,8 +300,11 @@ fn keep_in(all: &mut HashMap<String, Slot>, owner: &str, root: &Path, generation
     // The limits hold per server folder (a server has one; tests run many at once and must not
     // push each other's answers out).
     loop {
-        let held: Vec<(&String, usize, Option<Instant>, bool)> =
-            all.iter().filter(|(_, s)| s.root == root).filter_map(|(k, s)| s.kept.as_ref().map(|(_, b)| (k, b.bytes() + s.allowed.as_ref().map_or(0, |k| k.bytes), s.used, s.over))).collect();
+        let held: Vec<(&String, usize, Option<Instant>, bool)> = all
+            .iter()
+            .filter(|(_, s)| s.root == root)
+            .filter_map(|(k, s)| s.kept.as_ref().map(|(_, b)| (k, b.bytes() + s.allowed.as_ref().map_or(0, |k| k.bytes), s.used, s.over)))
+            .collect();
         let total: usize = held.iter().map(|h| h.1).sum();
         if held.len() <= MAX_ENTRIES && total <= CAP_BYTES {
             break;
