@@ -83,7 +83,10 @@ async fn kept_list_is_not_rebuilt(n: usize, times: usize) {
 
 #[tokio::test]
 async fn a_100k_size_kept_list_is_not_rebuilt_one_hundredth_scale() {
-    kept_list_is_not_rebuilt(1_000, 100).await;
+    // 2,500 x 40 = a 100k-size list (1/40 scale; the name is kept for the chain's mutant spec).
+    // 2,500 is over one 1,000-row read and not a multiple of it, so a build that stopped after
+    // one batch would lose rows and fail the count.
+    kept_list_is_not_rebuilt(2_500, 40).await;
 }
 
 /// Full size (run by hand: `-- --ignored a_100k_kept_list_is_not_rebuilt_full_size`).
