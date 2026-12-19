@@ -62,7 +62,7 @@ fn s392_account_the_switch_follows_the_person_to_another_computer() {
 
 #[test]
 fn s392_account_the_old_browser_key_is_offered_once_and_then_cleared() {
-    scheme::store(SMART_OFF_KEY, "1");
+    starbase_design::settings_view::smart_off_save(true);
     let here = here_with(scheme::stored);
     assert_eq!(here.get(NAME), Some(&json!(true)), "this browser's old off is offered to the question");
     // The question: the account has other choices and holds "on": it is asked about, once.
@@ -77,10 +77,10 @@ fn s392_account_the_old_browser_key_is_offered_once_and_then_cleared() {
     clear_here(&[NAME.to_string()]);
     assert_eq!(scheme::stored(SMART_OFF_KEY), None, "asked: cleared");
     // A brand-new account holds nothing: the defaults (James 11 Dec), never someone else's off.
-    scheme::store(SMART_OFF_KEY, "1");
+    starbase_design::settings_view::smart_off_save(true);
     let here = here_with(scheme::stored);
     let bob = read("bob", json!({}));
     let Step::Defaults(d) = plan_rows(&bob, &[], &here) else { panic!("defaults") };
     assert_eq!(d.get(NAME), Some(&json!(false)));
-    scheme::store(SMART_OFF_KEY, "0");
+    starbase_design::settings_view::smart_off_save(false);
 }
