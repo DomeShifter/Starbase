@@ -434,6 +434,22 @@ fn take_fail_rows(svc: &Photos) -> bool {
     FAIL_ROWS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(svc as *const Photos as usize))
 }
 
+/// Tests (card 364 slice 4c-2): libraries whose next read of changed rows by id (a kept list's
+/// refresh) fails (taken out as it is used).
+#[cfg(test)]
+static FAIL_BY_ID: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Default::default);
+
+/// Tests: the next refresh read of this library's changed rows fails.
+#[cfg(test)]
+pub(super) fn fail_next_by_id(svc: &Arc<Photos>) {
+    FAIL_BY_ID.lock().unwrap_or_else(|e| e.into_inner()).insert(Arc::as_ptr(svc) as usize);
+}
+
+#[cfg(test)]
+fn take_fail_by_id(svc: &Photos) -> bool {
+    FAIL_BY_ID.lock().unwrap_or_else(|e| e.into_inner()).remove(&(svc as *const Photos as usize))
+}
+
 /// Tests: notes a build and applies the library's size multiplier.
 #[cfg(test)]
 fn test_note(key: &Key, e: &mut Entry, built: Option<&str>) {
@@ -710,6 +726,9 @@ fn refresh(svc: &Photos, e: &mut Entry, stars: HashSet<String>) -> bool {
             let c = j.since(e.n)?;
             Some((rows_by_id(ix, &c.rows), c))
         });
+        // Tests: a failed read gives what a failed read gives today (no rows).
+        #[cfg(test)]
+        let got = if take_fail_by_id(svc) { got.map(|(_, c)| (Vec::new(), c)) } else { got };
         let Some((rows, c)) = got else { return false };
         let mut fresh: HashSet<i64> = HashSet::new();
         let mut batch = Vec::new();
