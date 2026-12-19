@@ -1,5 +1,6 @@
-//! Card 336 S1: the route table (routes.rs) agrees with the stages that still decide by hand,
-//! and every first path word the server answers has a row.
+//! Card 336: the route table (routes.rs) and the stages that read it (S2) give the same answers
+//! as the hand lists they replaced (kept below, frozen, as `legacy_*`), and every first path word
+//! the server answers has a row.
 use super::*;
 use crate::routes::{self, Body as Kind, Owner, ROUTES, Route, Seg, SignIn};
 
@@ -7,6 +8,184 @@ const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
 
 fn words(p: &[&str]) -> Vec<String> {
     p.iter().map(|s| s.to_string()).collect()
+}
+
+// What the server's stages decide today, through the code they really run.
+fn stage_before_sign_in(m: &str, p: &[String]) -> bool {
+    routes::before_sign_in(m, p)
+}
+fn stage_body(m: &str, p: &[String]) -> Kind {
+    routes::body(m, p)
+}
+fn stage_changes_list(m: &str, p: &[String]) -> bool {
+    listcache::may_change(m, p)
+}
+fn stage_label(m: &str, p: &[String]) -> String {
+    lockstat::route_label(m, &format!("/api/{}", p.join("/")))
+}
+
+// The hand lists the stages used before card 336 S2, frozen word for word: the table must keep
+// giving their answers (a behaviour-neutral move).
+fn legacy_takes_a_file(m: &str, p: &[String]) -> bool {
+    let p: Vec<&str> = p.iter().map(String::as_str).collect();
+    matches!(
+        (m, p.as_slice()),
+        ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]) | ("PUT", ["notes", _])
+    )
+}
+fn legacy_before_sign_in(p: &[String]) -> bool {
+    matches!(p.first().map(String::as_str), Some("info" | "setup" | "signup" | "login" | "logout" | "me" | "users" | "storage" | "oidc" | "devices"))
+}
+fn legacy_body_kind(m: &str, p: &[String]) -> Kind {
+    if !legacy_before_sign_in(p) && legacy_takes_a_file(m, p) {
+        return Kind::File;
+    }
+    if p.len() == 3 && p[0] == "photos" && (p[1] == "edits" || p[1] == "export") {
+        return Kind::PhotosEdit;
+    }
+    if m == "POST" && p.len() == 1 && p[0] == "avatar" {
+        return Kind::Avatar;
+    }
+    Kind::Small
+}
+fn legacy_may_change(method: &str, p: &[String]) -> bool {
+    method != "GET" || (p.first().is_some_and(|f| f == "files") && p.len() == 2)
+}
+const LEGACY_PHOTOS_ROUTES: &[&str] = &[
+    "albums",
+    "background",
+    "disable",
+    "duplicates",
+    "edits",
+    "enable",
+    "events",
+    "export",
+    "faces",
+    "have",
+    "info",
+    "lookalikes",
+    "people",
+    "places",
+    "rotate",
+    "scan",
+    "shared",
+    "status",
+    "tags",
+    "thumb",
+    "tiles",
+];
+fn legacy_label(method: &str, path: &str) -> String {
+    let mut seg = path.split('/').filter(|s| !s.is_empty());
+    let a = seg.next().unwrap_or("");
+    let b = seg.next().unwrap_or("");
+    match seg.next() {
+        Some(c) if a == "api" && b == "photos" && LEGACY_PHOTOS_ROUTES.contains(&c) => format!("{method} /{a}/{b}/{c}"),
+        _ => format!("{method} /{a}/{b}"),
+    }
+}
+
+/// Requests the frozen lists are compared on: every row's samples, each with odd words added
+/// after it, every word any row or the Photos list names, alone and with more after it, and words
+/// no row knows.
+fn probes() -> Vec<(&'static str, Vec<String>)> {
+    let mut paths: Vec<Vec<String>> = vec![vec![], words(&["no-such-route"]), words(&["no-such-route", "x"])];
+    for r in ROUTES {
+        for p in samples(r) {
+            for extra in [&[][..], &["x"][..], &["x", "y"][..], &["add-sheets"][..], &["raw"][..]] {
+                paths.push([p.clone(), words(extra)].concat());
+            }
+        }
+        for s in r.path {
+            if let Seg::Lit(w) = s {
+                paths.push(words(&[w]));
+                paths.push(words(&[w, "x"]));
+                paths.push(words(&["photos", w, "x"]));
+            }
+        }
+    }
+    for w in LEGACY_PHOTOS_ROUTES.iter().chain(&["locked", "secretname", "edits", "export"]) {
+        for tail in [&[][..], &["x"][..], &["x", "y"][..]] {
+            paths.push([words(&["photos", w]), words(tail)].concat());
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    let mut out = vec![];
+    for m in METHODS {
+        for p in &paths {
+            out.push((*m, p.clone()));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_stages_give_the_frozen_answers() {
+    let probes = probes();
+    assert!(probes.len() > 2000, "compared {} requests", probes.len());
+    let (mut early, mut files, mut edits, mut avatars, mut reads, mut words) = (0, 0, 0, 0, 0, 0);
+    for (m, p) in &probes {
+        let at = format!("{m} /api/{}", p.join("/"));
+        let want = legacy_before_sign_in(p);
+        early += usize::from(want);
+        assert_eq!(stage_before_sign_in(m, p), want, "{at}: before sign-in");
+        let want = legacy_body_kind(m, p);
+        files += usize::from(want == Kind::File);
+        edits += usize::from(want == Kind::PhotosEdit);
+        avatars += usize::from(want == Kind::Avatar);
+        // A public link (two words or more) is answered before the body stage and reads its own
+        // 4 KiB form; every other request gets the stage's limit.
+        let public = routes::lookup(m, p).is_some_and(|r| r.owner == Owner::Public);
+        assert!(!public || (p[0] == "public" && p.len() >= 2), "{at}: a public link row on a path handle_inner does not answer first");
+        assert_eq!(stage_body(m, p), if public { Kind::Form } else { want }, "{at}: body limit");
+        let want = legacy_may_change(m, p);
+        reads += usize::from(*m == "GET" && want);
+        assert_eq!(stage_changes_list(m, p), want, "{at}: list cache");
+        let path = format!("/api/{}", p.join("/"));
+        let want = legacy_label(m, &path);
+        words += usize::from(want.matches('/').count() == 3);
+        assert_eq!(stage_label(m, p), want, "{at}: lock log name");
+    }
+    // Positive controls: every kind of answer is among the probes.
+    for (n, what) in [
+        (early, "before sign-in"),
+        (files, "file"),
+        (edits, "photos edit"),
+        (avatars, "avatar"),
+        (reads, "GET that changes the list"),
+        (words, "Photos word"),
+    ] {
+        assert!(n > 0, "no probe gets {what}");
+    }
+}
+
+/// The text of `src` from `start` to the first `end` after it, or "" when `start` is gone.
+fn part<'a>(src: &'a str, start: &str, end: &str) -> &'a str {
+    let Some(at) = src.find(start) else { return "" };
+    let len = src[at..].find(end).unwrap_or(src.len() - at);
+    &src[at..at + len]
+}
+
+/// Card 336 S2: the stages read the table; the hand lists they used are gone, so a new endpoint
+/// is added in one place.
+#[test]
+fn the_stages_keep_no_hand_lists() {
+    let main = include_str!("main.rs");
+    let listcache = include_str!("listcache.rs");
+    let lockstat = include_str!("lockstat.rs");
+    for (src, start, end, hand_list) in [
+        (main, "fn before_sign_in(", "\n}\n", "Some(\"info\""),
+        (main, "fn takes_a_file(", "\n}\n", "(\"PUT\", [\"notes\", _])"),
+        (main, "fn body_kind(", "\n}\n", "== \"avatar\""),
+        (main, "fn body_kind(", "\n}\n", "\"edits\""),
+        (listcache, "pub fn may_change(", "\n}\n", "== \"files\""),
+        (lockstat, "pub fn route_label(", "\n}\n", "PHOTOS_ROUTES"),
+        (lockstat, "const PHOTOS_ROUTES", "];", "\"albums\""),
+    ] {
+        assert!(!part(src, start, end).contains(hand_list), "{start} still decides from its own list ({hand_list})");
+    }
+    // Positive control: the same reader finds a hand list that is still there (the gate's arms).
+    assert!(part(main, "async fn gate(", "\n}\n").contains("([\"bin\", ..], _)"), "the reader is blind");
 }
 
 /// Sample paths for a row: each word as written, an id for `Any`, nothing and one word for `Rest`.
@@ -55,7 +234,7 @@ fn rows_agree_with_before_sign_in() {
     let own = own_samples();
     assert!(own.len() > 100, "compared {} samples", own.len());
     for (r, m, p) in &own {
-        let want = before_sign_in(p);
+        let want = legacy_before_sign_in(p);
         assert_eq!(r.sign_in == SignIn::Before, want, "{m} /api/{}: before_sign_in says {want}, the row says {:?}", p.join("/"), r.sign_in);
     }
 }
@@ -70,8 +249,8 @@ fn rows_agree_with_the_body_limit() {
             continue;
         }
         compared += 1;
-        assert_eq!(r.body, body_kind(m, &p), "{m} /api/{}: body limit", p.join("/"));
-        let file = !before_sign_in(&p) && takes_a_file(m, &p);
+        assert_eq!(r.body, legacy_body_kind(m, &p), "{m} /api/{}: body limit", p.join("/"));
+        let file = !legacy_before_sign_in(&p) && legacy_takes_a_file(m, &p);
         assert_eq!(r.body == Kind::File, file, "{m} /api/{}: takes_a_file says {file}", p.join("/"));
     }
     assert!(compared > 100, "compared {compared} samples");
@@ -95,7 +274,7 @@ fn the_body_limit_names_each_kind() {
     ];
     for (m, p, want) in cases {
         let p = words(p);
-        assert_eq!(body_kind(m, &p), want, "{m} /api/{}", p.join("/"));
+        assert_eq!(stage_body(m, &p), want, "{m} /api/{}", p.join("/"));
         assert_eq!(routes::lookup(m, &p).map(|r| r.body), Some(want), "{m} /api/{}: the row", p.join("/"));
     }
 }
@@ -105,7 +284,7 @@ fn rows_agree_with_the_list_cache() {
     let own = own_samples();
     let mut reads_that_change = 0;
     for (r, m, p) in &own {
-        let want = listcache::may_change(m, p);
+        let want = legacy_may_change(m, p);
         reads_that_change += usize::from(*m == "GET" && want);
         assert_eq!(r.changes_list(m), want, "{m} /api/{}: may_change says {want}", p.join("/"));
     }
