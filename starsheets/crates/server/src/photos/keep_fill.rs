@@ -205,10 +205,10 @@ pub(super) fn live(
         // Card 368 S12-B (James 19 Dec, "Date taken only"): or it is a kept copy of ANOTHER
         // version (none of its files goes, read from the disk above like every other copy), so
         // every version's kept copy ends on the group's earliest date taken. Nothing else that
-        // stays gives: a kept copy of the same version is refused here (the shared rule never
-        // plans one, and never plans a moment photo or a copy still being read: the version
-        // test is a guard, kept on purpose).
-        let other_kept = !bin[x.from] && cols[x.from].version != cols[t].version;
+        // stays gives: the shared rule's own test (`kept_giver`: my own kept file of another
+        // version, no "Not duplicates" mark between them) is asked again here as a guard, on
+        // the columns read from the disk now (the shared rule never plans anything else).
+        let other_kept = arrive::kept_giver(&cols, &plan.keeper, &bin, t, (x.from, x.file));
         if !leaves && !other_kept {
             return Err(changed(&format!("the date of {gid} would replace one, but {gid} stays")));
         }
