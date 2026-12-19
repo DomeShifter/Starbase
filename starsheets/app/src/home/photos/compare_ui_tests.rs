@@ -831,7 +831,7 @@ fn order_others_groups_by_version_pinned_version_first() {
     let c = |v: &[i64]| v.iter().enumerate().map(|(i, &x)| (i, x, i % 2 == 1)).collect::<Vec<_>>();
     assert_eq!(super::order_others(&c(&[0, 1, 0]), 0, 0, false), vec![2, 1], "[v0,v1,v0] pinned v0");
     assert_eq!(super::order_others(&c(&[1, 0, 0]), 0, 1, false), vec![1, 2], "[v1,v0,v0] pinned v1 (index 0)");
-    assert_eq!(super::order_others(&c(&[1, 0, 0]), 0, 0, false), vec![2, 0], "[v1,v0,v0] pinned v0");
+    assert_eq!(super::order_others(&c(&[1, 0, 0]), 1, 0, false), vec![2, 0], "[v1,v0,v0] pinned v0");
     assert_eq!(super::order_others(&c(&[0, 2, 1, 2, 1, 0]), 0, 0, false), vec![5, 2, 4, 1, 3], "ascending versions, stable inside");
     // The chip filter applies first: only copies 1 and 3 pass.
     assert_eq!(super::order_others(&c(&[0, 1, 0, 1, 0]), 0, 0, true), vec![1, 3]);
