@@ -139,39 +139,33 @@ async fn photos_only_mode_keeps_a_named_share_and_its_cover_on_the_shared_page()
 const LOOKS: &str = "/api/photos/lookalikes";
 
 /// Mutant: the kept allowed-set not re-made when the permission view changes (`Arc::ptr_eq`
-/// removed in `lookalike_cache::allowed`). cy asks FIRST, so a set of only cy's pictures is kept;
-/// ben then shares T with cy (through the route) and cy must get ben's pictures. Then ben's share
-/// is taken back WITHOUT any request (the store call a request makes), and the next answer holds
-/// none of ben's pictures.
+/// removed in `lookalike_cache::allowed`). ada (the server's owner) asks FIRST, so a set holding
+/// ben's pictures is kept; ben then shares T with ada BY NAME (through the route), which takes it
+/// out of her library (card 345 S4, James 19 Dec), and ada must lose ben's pictures. Then ben's
+/// share is taken back WITHOUT any request (the store call a request makes), and the next answer
+/// holds ben's pictures again.
 #[tokio::test]
 async fn the_kept_allowed_set_follows_a_share_given_and_taken_back() {
     let (app, _) = two("g341-allowed-set").await;
-    let first = get(&app, LOOKS, Some("cy"), &[]).await.json;
-    assert_eq!(names(&first, true), ["c.jpg", "d.jpg"], "{first}");
-    let _ = (app.store.synced_index(), app.store.synced_folders());
-    let share = |what: &'static str| {
-        let app = app.clone();
-        async move {
-            let b = json!({"people": {"cy": what}}).to_string();
-            let g = super::http::send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &b).await;
-            assert_eq!(g.status, 200, "{}", g.json);
-        }
-    };
     let bens = |j: &Value| names(j, true).into_iter().filter(|n| n == "a.jpg" || n == "b.jpg").collect::<Vec<_>>();
-    share("view").await;
+    let first = get(&app, LOOKS, Some("ada"), &[]).await.json;
+    assert_eq!(bens(&first), ["a.jpg", "b.jpg"], "control: the owner sees ben's unshared pictures: {first}");
+    let _ = (app.store.synced_index(), app.store.synced_folders());
+    let b = json!({"people": {"ada": "view"}}).to_string();
+    let g = super::http::send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &b).await;
+    assert_eq!(g.status, 200, "{}", g.json);
     let t = Instant::now();
     loop {
-        let j = get(&app, LOOKS, Some("cy"), &[]).await.json;
-        if j["refreshing"] == json!(false) && !bens(&j).is_empty() {
+        let j = get(&app, LOOKS, Some("ada"), &[]).await.json;
+        if j["refreshing"] == json!(false) && bens(&j).is_empty() && names(&j, true).contains(&"c.jpg".to_string()) {
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(30), "ben's shared pictures never showed for cy: {j}");
+        assert!(t.elapsed() < Duration::from_secs(30), "ben's pictures shared with ada by name stayed in her Look-alikes: {j}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // Taken back below the routes: only the permission count tells the kept answer.
     let fid = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ben/T").expect("ben/T").0;
-    sharing::update(&app.store, Item::Folder(&fid), "ben/T", &json!({"people": {"cy": "remove"}}), Role::Owner).unwrap();
-    let j = get(&app, LOOKS, Some("cy"), &[]).await.json;
-    assert!(bens(&j).is_empty(), "cy still sees ben's pictures after the share was taken back: {j}");
-    assert_eq!(names(&j, true), ["c.jpg", "d.jpg"], "{j}");
+    sharing::update(&app.store, Item::Folder(&fid), "ben/T", &json!({"people": {"ada": "remove"}}), Role::Owner).unwrap();
+    let j = get(&app, LOOKS, Some("ada"), &[]).await.json;
+    assert_eq!(bens(&j), ["a.jpg", "b.jpg"], "ada never got ben's pictures back after the share was taken back: {j}");
 }
