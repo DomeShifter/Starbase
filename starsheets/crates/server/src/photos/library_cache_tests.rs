@@ -56,6 +56,8 @@ async fn list_len(app: &Shared, who: &str) -> usize {
 /// Ann's list, counted at the size of a 100,000-picture list (`n` x `times`), is built once and
 /// answers the next requests from what is kept.
 async fn kept_list_is_not_rebuilt(n: usize, times: usize) {
+    // Not in parallel with the store-lock timing test (library_unlocked_tests).
+    let _turn = library::TIMED_TURN.lock().await;
     let (app, svc) = big_library(n).await;
     // While the scanner added the rows they reached the kept list as journal changes; throw it
     // away so the list below is one build over the whole index (every 1,000-row read of it).

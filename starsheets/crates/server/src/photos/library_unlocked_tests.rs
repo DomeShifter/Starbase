@@ -71,7 +71,9 @@ fn world(what: &str) -> (Shared, Arc<Photos>) {
 /// checked all 20,000 (the kept list's "may see" set), so a build that skipped the work can't pass.
 #[tokio::test]
 async fn the_first_list_of_a_big_library_holds_the_store_lock_under_100_ms() {
-    let s = Store { root: tmp("s344e-big"), keep: 3, spaces: true };
+    // Not in parallel with the big kept-list tests (library_cache_tests, card 364 slice 2).
+    let _turn = super::TIMED_TURN.lock().await;
+    let s =Store { root: tmp("s344e-big"), keep: 3, spaces: true };
     auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
     auth::add(&s, "ann", "Ann", "annpassword").unwrap();
     std::fs::create_dir_all(s.full("ann/Pics")).unwrap();

@@ -599,6 +599,11 @@ type MidBuild = Vec<(std::path::PathBuf, Box<dyn FnOnce() + Send>)>;
 #[cfg(test)]
 static MID_BUILD: LazyLock<Mutex<MidBuild>> = LazyLock::new(Default::default);
 
+/// Tests only (card 364 slice 2): the store-lock timing test and the big kept-list tests take
+/// turns, so a 2,500-file build running in parallel never counts as lock hold in the timing test.
+#[cfg(test)]
+pub(crate) static TIMED_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 fn mid_build(root: &std::path::Path) {
     let f = {
