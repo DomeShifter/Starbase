@@ -227,8 +227,10 @@ async fn the_off_lock_walk_is_not_counted_as_lock_hold() {
     // 2.7 s (card 344 chain3), which this test then reported as "the walk counted as hold".
     store.synced_index().unwrap();
     let lock: &'static TimedMutex = Box::leak(Box::new(TimedMutex::new()));
-    // The bars are HALF the walk, not a few ms: a loaded box makes the two short holds slow, but
-    // a walk wrongly counted would show the whole 2000 ms.
+    // Card 384: no time bar. The walk sleeps 2000 ms, and the two takes (each wait + hold) and the
+    // walk follow one another inside `took`, so without overlap wait + hold + 2000 fits in `took`
+    // on any box, however slow its holds (all clocks truncate, so the sum can only come out
+    // smaller). A walk counted as wait or hold puts its 2000 ms in twice, and the sum overshoots.
     slow_next_walk(&dir, 2000);
     let ((ok, took), acc) = crate::lockstat::scope(async {
         let store = store.clone();
@@ -242,8 +244,11 @@ async fn the_off_lock_walk_is_not_counted_as_lock_hold() {
     .await;
     assert!(ok);
     assert!(took >= Duration::from_millis(2000), "the slow walk ran: {took:?}");
+    let (hold, wait, took_ms) = (acc.hold_ms(), acc.wait_ms(), took.as_millis() as u64);
+    assert!(
+        hold + wait + 2000 <= took_ms,
+        "the walk counted as lock hold or wait: hold {hold} ms + wait {wait} ms + walk 2000 ms > {took_ms} ms in all"
+    );
     assert_eq!(acc.takes(), 2, "count read + apply, each timed");
-    assert!(acc.hold_ms() < 1000, "the walk counted as hold: {} ms", acc.hold_ms());
-    assert!(acc.wait_ms() < 1000, "the walk counted as wait: {} ms", acc.wait_ms());
     let _ = fs::remove_dir_all(&dir);
 }

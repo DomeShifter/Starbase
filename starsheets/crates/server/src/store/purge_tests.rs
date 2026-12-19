@@ -391,8 +391,8 @@ fn a_hung_share_is_skipped_without_holding_the_store_lock() {
     crate::store::HANG_ENTERED.lock().unwrap().remove(&share_bin);
     crate::store::GAVE_UP.lock().unwrap().remove(&share_bin);
     HANGING.lock().unwrap().insert(share_bin.clone());
-    // A wide margin: the job gives up on the share only after 20 s, however loaded the box is.
-    crate::store::LIST_TIMEOUT_FOR.lock().unwrap().insert(share_bin.clone(), std::time::Duration::from_secs(20));
+    // Card 384: no clock gives up on the share; the job gives up only when this test says so.
+    crate::store::GIVE_UP_WHEN_TOLD.lock().unwrap().insert(share_bin.clone());
     let s2 = Store { root: dir.clone(), keep: 3, spaces: true };
     let job = std::thread::spawn(move || s2.purge_bins(t));
     // Wait for the job to be inside the hung share (an event, not a time), whatever the load.
@@ -401,19 +401,17 @@ fn a_hung_share_is_skipped_without_holding_the_store_lock() {
         assert!(waited.elapsed() < std::time::Duration::from_secs(120), "the job never reached the hung share");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    // The job is inside the hung listing and has not given up (both events). Take the store lock
-    // now, on this thread: it succeeds at once if the job holds none. A job that held the lock
-    // around the listing would make this wait until it gave up, and the check below would fail.
-    {
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(
-            !crate::store::GAVE_UP.lock().unwrap().contains(&share_bin),
-            "the store lock was only free after the job gave up on the share: it held the lock while listing"
-        );
-    }
+    // The job is inside the hung listing and can't give up until told (both events). The store
+    // lock comes to another thread only if the job holds none: a job holding it around the
+    // listing keeps it until told, so the lock never comes (60 s deadline, failed below).
+    let free = crate::store::lock_comes(&LOCK);
+    let gave_up_first = crate::store::GAVE_UP.lock().unwrap().contains(&share_bin);
+    crate::store::GIVE_UP_WHEN_TOLD.lock().unwrap().remove(&share_bin);
     let run = job.join().unwrap();
-    crate::store::LIST_TIMEOUT_FOR.lock().unwrap().remove(&share_bin);
     HANGING.lock().unwrap().remove(&share_bin);
+    assert!(free, "the store lock never came while the job was inside the hung share: it held the lock while listing");
+    assert!(!gave_up_first, "the job gave up on the share before the test told it to");
+    assert!(crate::store::GAVE_UP.lock().unwrap().contains(&share_bin), "the job gave up on the share once told");
     assert_eq!(run.purged, vec!["ann/own.txt".to_string()], "{run:?}");
     assert!(run.failed.iter().any(|(w, why)| w.contains(SHARE_BIN) && why.contains("unavailable")), "{run:?}");
     assert!(share_bin.join("nas.txt").exists(), "nothing deleted from the hung share");
