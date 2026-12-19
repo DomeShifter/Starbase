@@ -6,6 +6,9 @@
 //! [`upload_name`] and [`bytes`]. The web app only needs the list, so the file bytes sit behind
 //! [`bytes`] and stay out of it.
 
+pub mod kinds;
+#[cfg(test)]
+mod kinds_tests;
 pub mod names;
 #[cfg(test)]
 mod names_tests;

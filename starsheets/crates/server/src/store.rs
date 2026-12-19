@@ -34,36 +34,17 @@ fn stamped(store: &Store, mut rec: Value, who: &str) -> Value {
     rec
 }
 
-/// Files the apps edit (Sheets, Docs and Slides). Every other file is stored, listed, shared, moved and
-/// binned and versioned the same way, but is never opened in a live room: the Drive
-/// previews it (preview.rs) or downloads it.
-pub const EXTS: [&str; 8] = [".xlsx", ".xlsm", ".xls", ".csv", ".ods", ".docx", ".odt", ".pptx"];
-
-/// Documents (StarDocs) and presentations (Starbase Slides) rather than spreadsheets: stored,
-/// listed, shared and versioned like any file, but never opened in a live spreadsheet room or
-/// drawn as a sheet preview.
-pub const DOC_EXTS: [&str; 3] = [".docx", ".odt", ".pptx"];
-
-/// Whether a file name is a StarDocs document.
-pub fn is_doc(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    DOC_EXTS.iter().any(|x| lower.ends_with(x))
-}
+// Which files the apps open: the one table (card 340 slice 2) the server, Drive and the desktop
+// share. `is_editable`: Sheets, Docs and Slides files (every other file is stored, listed,
+// shared, moved, binned and versioned the same way, but never opened in a live room: the Drive
+// previews it (preview.rs) or downloads it). `is_doc`: documents and presentations, never opened
+// in a live spreadsheet room or drawn as a sheet preview. `is_board`: a Kanban board (its picture
+// is drawn by the server, as a sheet's is).
+pub use starbase_templates::kinds::{is_board, is_doc, is_editable};
 
 /// The biggest file of another type (photo, PDF, video...) that keeps versions: copies of bigger
 /// ones would eat the disk, so their old content goes to the bin instead.
 pub const MAX_VERSIONED_OTHER: u64 = 64 * 1024 * 1024;
-
-/// Whether a file is a Kanban board (its picture is drawn by the server, as a sheet's is).
-pub fn is_board(name: &str) -> bool {
-    name.to_lowercase().ends_with(".kanban")
-}
-
-/// Whether a file is one the apps edit (a spreadsheet, document or presentation).
-pub fn is_editable(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    EXTS.iter().any(|x| lower.ends_with(x))
-}
 
 /// A request that can't be done: (http status, message).
 #[derive(Debug)]
@@ -555,8 +536,9 @@ fn splitext(name: &str) -> (String, String) {
     (name.to_string(), String::new())
 }
 
+/// Whether an ending (".xlsx", one dot) is one the apps edit.
 fn is_sheet_ext(ext: &str) -> bool {
-    EXTS.contains(&ext.to_lowercase().as_str())
+    ext.starts_with('.') && !ext[1..].contains('.') && is_editable(ext)
 }
 
 pub fn split_name(name: &str) -> (String, String) {
