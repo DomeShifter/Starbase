@@ -948,5 +948,7 @@ fn zz_dump_scene_tmp() {
     g["stay_n"] = 0.into();
     g["lost_counts"] = json!({});
     let reply = json!({"enabled": true, "ai_tags": "on", "offset": 0, "total": 1, "free": 0, "groups": [g]});
-    panic!("\nDUMP {}\n", reply);
+    let t = reply.to_string();
+    let lines: Vec<String> = t.as_bytes().chunks(80).enumerate().map(|(i, c)| format!("CH{i:05} {}", String::from_utf8_lossy(c))).collect();
+    panic!("\n{}\n", lines.join("\n"));
 }
