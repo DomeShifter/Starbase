@@ -24,7 +24,10 @@ fn older_marks(ph: &Ph, n: usize) -> Vec<i64> {
              SELECT printf('s7%07d', i), '{model}', 0.1, 0.1, 0.2, 0.2, 0.9, 80.0, zeroblob(16), 3 FROM n;"
         ),
     );
-    ph.with_db(|ix| ix.conn().prepare("SELECT id FROM faces WHERE id > ?1 ORDER BY id")?.query_map([top], |r| r.get(0))?.collect()).unwrap()
+    ph.with_db(|ix| {
+        ix.conn().prepare("SELECT id FROM faces WHERE id > ?1 ORDER BY id")?.query_map([top], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()
+    })
+    .unwrap()
 }
 
 fn fk_of(ph: &Ph, f: i64) -> String {
