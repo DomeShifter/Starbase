@@ -481,12 +481,26 @@ pub(super) fn disk_entry(st: &crate::store::Store, path: &str) -> Option<u64> {
 /// one could it be written. Every kept copy can be written: nothing is held.
 fn held_details(cols: &[arrive::ColAll], bin: &[bool], now: &str) -> Vec<rule::Details> {
     let plan = arrive::arriving_all(cols, bin, now);
-    let takes = |f: &arrive::File| arrive::receiver([f.can]) == Some(0);
-    let blocked = |t: usize| !cols[t].moment && plan.keeper[t].is_some_and(|k| !takes(&cols[t].files[k]));
-    let any_blocked = (0..cols.len()).any(blocked);
-    if !any_blocked {
+    if !(0..cols.len()).any(|t| blocked(cols, &plan, t)) {
         return vec![rule::Details::default(); cols.len()];
     }
+    lost_for_ticks(cols, bin, now)
+}
+
+/// Column `t` is a kept copy of mine that can't be written: its one file can't take details.
+fn blocked(cols: &[arrive::ColAll], plan: &arrive::Plan, t: usize) -> bool {
+    let takes = |f: &arrive::File| arrive::receiver([f.can]) == Some(0);
+    !cols[t].moment && plan.keeper[t].is_some_and(|k| !takes(&cols[t].files[k]))
+}
+
+/// Card 368 S10 (P12, E14, M13): per column, what goes to the Bin with it under the ticks `bin`
+/// and reaches no kept copy of mine: `lost_with_bin` (the shared rule), and an earlier date
+/// that would replace a kept copy's later one were that copy not read-only (P14). The page
+/// warns of exactly this (amber); a filling Keep works it out again from the disk and refuses
+/// when the page's list differs, and names it in its reply.
+pub(super) fn lost_for_ticks(cols: &[arrive::ColAll], bin: &[bool], now: &str) -> Vec<rule::Details> {
+    let plan = arrive::arriving_all(cols, bin, now);
+    let blocked = |t: usize| blocked(cols, &plan, t);
     let mut out = arrive::lost_with_bin(cols, bin, now);
     // The same rule over the same columns, the blocked copies taken as writable: what it would
     // replace there is what can't be written.
