@@ -447,8 +447,8 @@ mod tile_words_tests;
 #[test]
 fn s12_version_runs_name_each_stretch_of_one_version_and_a_split_one_continues() {
     // James's group: A, B version 1; C, D version 2.
-    let g = super::compare_model::tests::scene();
-    let run = |l: &str, version: i64, first: usize, last: usize, continued: bool| super::lookalike_v3::VersionRun {
+    let g = super::super::compare_model::tests::scene();
+    let run = |l: &str, version: i64, first: usize, last: usize, continued: bool| super::super::lookalike_v3::VersionRun {
         label: l.to_string(),
         version,
         first,
