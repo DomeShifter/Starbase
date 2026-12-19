@@ -604,7 +604,9 @@ fn v3_of(c: &V3Ctx) -> (bc::V3All, Giver) {
             .filter(|&o| o != k)
             .filter(|&o| {
                 let theirs = thumbs(o);
-                c.marks.iter().any(|(a, b)| (mine.contains(a.as_str()) && theirs.contains(b.as_str())) || (mine.contains(b.as_str()) && theirs.contains(a.as_str())))
+                c.marks.iter().any(|(a, b)| {
+                    (mine.contains(a.as_str()) && theirs.contains(b.as_str())) || (mine.contains(b.as_str()) && theirs.contains(a.as_str()))
+                })
             })
             .collect()
     };
