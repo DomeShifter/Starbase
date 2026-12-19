@@ -705,6 +705,8 @@ mod edits_tests;
 mod exact_v3_tests;
 #[path = "export_tests.rs"]
 mod export_tests;
+#[path = "file_facts_tests.rs"]
+mod file_facts_tests;
 #[path = "forget_speed_tests.rs"]
 mod forget_speed_tests;
 #[path = "forget_tests.rs"]

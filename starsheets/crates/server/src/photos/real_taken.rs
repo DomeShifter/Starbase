@@ -71,6 +71,8 @@ struct Rd {
     fail: bool,
     bytes: u64,
     ms: u64,
+    /// Waited for the one long read at a time (part of `ms`).
+    long_wait_ms: u64,
 }
 
 /// What a whole `saved_only_all` did, for the one log line of a build.
@@ -83,6 +85,7 @@ pub(super) struct Stats {
     fail: usize,
     bytes: u64,
     read_ms: u64,
+    long_wait_ms: u64,
     wall_ms: u64,
     lanes: usize,
     p50: u64,
@@ -103,6 +106,7 @@ impl Stats {
             fail: rd.iter().filter(|r| r.fail).count(),
             bytes: rd.iter().map(|r| r.bytes).sum(),
             read_ms: rd.iter().map(|r| r.ms).sum(),
+            long_wait_ms: rd.iter().map(|r| r.long_wait_ms).sum(),
             wall_ms,
             lanes,
             p50: at(50),
@@ -112,12 +116,25 @@ impl Stats {
     }
 
     /// The date-read part of the stage line: no names, no paths. `E_overlap` near `E_lanes` =
-    /// the lanes overlap; near 1 = the share serves one read at a time.
+    /// the lanes overlap; near 1 = the share serves one read at a time. Card 390 S2 (slice 1
+    /// review): `E_read_ms` includes the time lanes waited for the one long read, so that wait is
+    /// given apart (`E_long_wait_ms`) and `E_overlap` is worked out without it.
     pub(super) fn line(&self) -> String {
-        let overlap = self.read_ms as f64 / self.wall_ms.max(1) as f64;
+        let overlap = self.read_ms.saturating_sub(self.long_wait_ms) as f64 / self.wall_ms.max(1) as f64;
         format!(
-            "E_files={} E_hits={} E_misses={} E_long={} E_fail={} E_bytes={} E_read_ms={} E_overlap={overlap:.1} E_p50_ms={} E_p95_ms={} E_max_ms={} E_lanes={}",
-            self.files, self.hits, self.misses, self.long, self.fail, self.bytes, self.read_ms, self.p50, self.p95, self.max, self.lanes
+            "E_files={} E_hits={} E_misses={} E_long={} E_fail={} E_bytes={} E_read_ms={} E_long_wait_ms={} E_overlap={overlap:.1} E_p50_ms={} E_p95_ms={} E_max_ms={} E_lanes={}",
+            self.files,
+            self.hits,
+            self.misses,
+            self.long,
+            self.fail,
+            self.bytes,
+            self.read_ms,
+            self.long_wait_ms,
+            self.p50,
+            self.p95,
+            self.max,
+            self.lanes
         )
     }
 }
@@ -204,6 +221,8 @@ fn read(st: &Store, path: &str, rd: &mut Rd) -> Option<(Own, Stat, Stat)> {
     READS.lock().unwrap_or_else(|e| e.into_inner()).push((st.root.clone(), path.to_string()));
     #[cfg(test)]
     let _flight = hook::begin(&st.root, 0);
+    #[cfg(test)]
+    hook::boom(&st.root, path);
     let mut f = st.open_safe(path)?;
     let before = stat(&f)?;
     let mut buf = Vec::new();
@@ -215,7 +234,9 @@ fn read(st: &Store, path: &str, rd: &mut Rd) -> Option<(Own, Stat, Stat)> {
     if !first_part_tells(&buf, before.0, &own) {
         // Read on as Keep reads it (`keep_merge::exif_of`): ONE such read at a time (card 390
         // S1, review MUST 4), for memory: the first parts above stay in all lanes.
+        let waited = Instant::now();
         let _one = LONG.lock().unwrap_or_else(|e| e.into_inner());
+        rd.long_wait_ms = waited.elapsed().as_millis() as u64;
         #[cfg(test)]
         let _long = hook::begin(&st.root, 2);
         rd.long = true;
@@ -229,7 +250,11 @@ fn read(st: &Store, path: &str, rd: &mut Rd) -> Option<(Own, Stat, Stat)> {
         }
         rd.bytes += buf.len() as u64;
         own = own_of(&buf);
+        // Slice 1 review (d): the up to 32 MB go when the long read ends, before the next one
+        // may start, not after the last stat below.
+        buf = Vec::new();
     }
+    drop(buf);
     #[cfg(test)]
     hook::wait(&st.root, path);
     Some((own, before, stat(&f)?))
@@ -271,27 +296,28 @@ fn own(st: &Store, r: &Row, rd: &mut Rd) -> Option<Own> {
 /// so it is not known.
 #[cfg(test)]
 pub(super) fn saved_only(st: &Store, r: &Row) -> Option<bool> {
-    saved_only_rd(st, r, &mut Rd::default())
+    saved_only_rd(st, r, &mut Rd::default(), &super::file_facts::Facts::default())
 }
 
-fn saved_only_rd(st: &Store, r: &Row, rd: &mut Rd) -> Option<bool> {
+/// Card 390 S2: the details file comes from the build's gathered `facts` (one read per build),
+/// asked for only where it was read before: a date that is only the saved one.
+fn saved_only_rd(st: &Store, r: &Row, rd: &mut Rd, facts: &super::file_facts::Facts) -> Option<bool> {
     let Some(date) = r.meta.taken.as_deref() else { return Some(false) };
     let own = own(st, r, rd)?;
     if own.real.is_some() || own.any.as_deref() != Some(date) {
         return Some(false);
     }
-    let side = super::edits::details_file(st, &r.path).side?;
+    let side = facts.details(st, &r.path).side?;
     Some(!side.is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()))
 }
 
-/// `saved_only` of every row, in `lanes` lanes at once (card 390 S1: the share answers many
-/// reads at the same time), results placed BY ROW INDEX so the answer is the one a serial run
-/// gives whatever order the reads end in. `None`: a lane panicked, so none is known (as a
-/// panic in the one-by-one run).
-fn all_in_lanes(st: &Store, rows: &[Row], lanes: usize) -> Option<(Vec<Option<bool>>, Stats)> {
-    let t = Instant::now();
+/// `f(0..n)` in `lanes` lanes at once, under the one server-wide cap (`GATE`: date reads and
+/// sidecar reads together never run more than `LANES` at once), results placed BY INDEX so the
+/// answer is the one a serial run gives whatever order the work ends in. `None`: a lane
+/// panicked, so none is known (as a panic in the one-by-one run); its permit is given back.
+pub(super) fn in_lanes<T: Send>(n: usize, lanes: usize, f: impl Fn(usize) -> T + Sync) -> Option<Vec<T>> {
     let next = AtomicUsize::new(0);
-    let lanes = lanes.clamp(1, 16).min(rows.len().max(1));
+    let lanes = lanes.clamp(1, 16).min(n.max(1));
     let work = || {
         GATE.enter();
         // `leave` runs also when a read panics: the permit is never lost.
@@ -305,48 +331,80 @@ fn all_in_lanes(st: &Store, rows: &[Row], lanes: usize) -> Option<(Vec<Option<bo
         let mut done = Vec::new();
         loop {
             let i = next.fetch_add(1, Ordering::Relaxed);
-            let Some(r) = rows.get(i) else { break };
-            let (t, mut rd) = (Instant::now(), Rd::default());
-            let a = saved_only_rd(st, r, &mut rd);
-            rd.ms = t.elapsed().as_millis() as u64;
-            done.push((i, a, rd));
+            if i >= n {
+                break;
+            }
+            done.push((i, f(i)));
         }
         done
     };
     let all: Vec<_> = std::thread::scope(|s| {
-        let hs: Vec<_> = (0..lanes).map(|_| s.spawn(work)).collect();
+        let hs: Vec<_> = (0..lanes).map(|_| s.spawn(&work)).collect();
         hs.into_iter().map(|h| h.join().ok()).collect::<Option<Vec<_>>>()
     })?;
-    let mut out = vec![None; rows.len()];
-    let mut rds = vec![Rd::default(); rows.len()];
-    for (i, a, rd) in all.into_iter().flatten() {
-        (out[i], rds[i]) = (a, rd);
+    let mut out: Vec<Option<T>> = (0..n).map(|_| None).collect();
+    for (i, t) in all.into_iter().flatten() {
+        out[i] = Some(t);
     }
-    Some((out, Stats::of(&rds, t.elapsed().as_millis() as u64, lanes)))
+    out.into_iter().collect()
+}
+
+/// `saved_only` of every row in `lanes` lanes (card 390 S1). `None`: a lane panicked.
+fn all_in_lanes(st: &Store, rows: &[Row], lanes: usize, facts: &super::file_facts::Facts) -> Option<(Vec<Option<bool>>, Stats)> {
+    let t = Instant::now();
+    let got = in_lanes(rows.len(), lanes, |i| {
+        let (t, mut rd) = (Instant::now(), Rd::default());
+        let a = saved_only_rd(st, &rows[i], &mut rd, facts);
+        rd.ms = t.elapsed().as_millis() as u64;
+        (a, rd)
+    })?;
+    let (out, rds): (Vec<Option<bool>>, Vec<Rd>) = got.into_iter().unzip();
+    Some((out, Stats::of(&rds, t.elapsed().as_millis() as u64, lanes.clamp(1, 16).min(rows.len().max(1)))))
 }
 
 /// `saved_only` of every row, read off the async threads (a picture may be read up to 32 MB),
 /// with what it cost. A row whose answer is missing (the read failed as a whole) is not known:
 /// None. Rows with the same path give the later row's answer, as before.
-pub(super) async fn saved_only_all_stats(app: &crate::Shared, rows: Vec<Row>) -> (HashMap<String, Option<bool>>, Stats) {
-    saved_only_all_lanes(app, rows, LANES).await
+#[cfg(test)]
+pub(super) async fn saved_only_all_lanes(app: &crate::Shared, rows: Vec<Row>, lanes: usize) -> (HashMap<String, Option<bool>>, Stats) {
+    let (all, stats, _) = dates_and_facts(app, rows, None, lanes).await;
+    (all, stats)
 }
 
-pub(super) async fn saved_only_all_lanes(app: &crate::Shared, rows: Vec<Row>, lanes: usize) -> (HashMap<String, Option<bool>>, Stats) {
+/// Card 390 S2: first, given `facts`, the details files of `rows` it does not hold yet (review
+/// SHOULD 5: off the async threads; `None`: none is gathered, each is read when asked), then `saved_only` of every row, both in the same lanes.
+/// The facts come back for the group loop; if the work fails as a whole they are empty, and each
+/// is read when asked, as before.
+pub(super) async fn dates_and_facts(
+    app: &crate::Shared,
+    rows: Vec<Row>,
+    facts: Option<super::file_facts::Facts>,
+    lanes: usize,
+) -> (HashMap<String, Option<bool>>, Stats, super::file_facts::Facts) {
     let a = app.clone();
     let got = super::routes::off(move || {
-        let (answers, stats) = all_in_lanes(&a.store, &rows, lanes)?;
-        Some((rows.into_iter().map(|r| r.path).zip(answers).collect::<HashMap<_, _>>(), stats))
+        let gather = facts.is_some();
+        let mut facts = facts.unwrap_or_default();
+        if gather {
+            let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
+            facts.gather(&a.store, &paths, lanes);
+        }
+        let dates = all_in_lanes(&a.store, &rows, lanes, &facts)
+            .map(|(answers, stats)| (rows.into_iter().map(|r| r.path).zip(answers).collect::<HashMap<_, _>>(), stats));
+        let (all, stats) = dates.unwrap_or_default();
+        (all, stats, facts)
     })
-    .await
-    .flatten();
+    .await;
     got.unwrap_or_default()
 }
 
-/// `saved_only_all_stats` without the cost.
+/// `dates_and_facts` of a page's rows in the server's lanes, without the cost and the facts.
 pub(super) async fn saved_only_all(app: &crate::Shared, rows: Vec<Row>) -> HashMap<String, Option<bool>> {
-    saved_only_all_stats(app, rows).await.0
+    dates_and_facts(app, rows, None, LANES).await.0
 }
+
+/// The lanes of a Look-alikes build.
+pub(super) const BUILD_LANES: usize = LANES;
 
 /// The answer for `path` in `all` (`saved_only_all`): missing is not known.
 pub(super) fn of(all: &HashMap<String, Option<bool>>, path: &str) -> Option<bool> {
@@ -400,6 +458,22 @@ pub(super) mod hook {
             Some(e) => drop(e.1.insert(path.to_string(), ms)),
             None => p.push((root.to_path_buf(), HashMap::from([(path.to_string(), ms)]))),
         }
+    }
+
+    /// Per library: paths whose read panics (a lane that dies mid-build).
+    static BOOM: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+    pub(crate) fn set_boom(root: &Path, path: &str, on: bool) {
+        let mut b = BOOM.lock().unwrap_or_else(|e| e.into_inner());
+        b.retain(|e| !(e.0 == root && e.1 == path));
+        if on {
+            b.push((root.to_path_buf(), path.to_string()));
+        }
+    }
+
+    pub(super) fn boom(root: &Path, path: &str) {
+        let hit = BOOM.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|e| e.0 == root && e.1 == path);
+        assert!(!hit, "test: the read of {path} panics");
     }
 
     pub(super) fn wait(root: &Path, path: &str) {

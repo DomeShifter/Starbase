@@ -663,7 +663,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     let now_text = now_utc();
     let store = app.clone();
     let a = app.clone();
-    type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool, HashMap<String, bc::ShotMarks>, Kept);
+    type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool, HashMap<String, bc::ShotMarks>, Kept, super::file_facts::Facts);
     // Card 331 B11: `Some(Err(_))` = the database could not be read (a 503, never "nothing to show").
     // Review r1031 B1: the files I may open (a View share included). Keep-record names are read
     // only from these: identical pictures share one marks entry, so a sidecar of a file I can't
@@ -686,22 +686,29 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
         // the "No people tags" check reads them together with the file's own (paired copies only).
         let mut marks = marks;
         let paired: HashSet<&str> = pairs.iter().flat_map(|p| [p.0.as_str(), p.1.as_str()]).collect();
-        for r in rows.iter().filter(|r| r.side.is_some() && may_open.contains(&r.path)) {
-            let Some(m) = r.thumb_key().filter(|t| paired.contains(t)).and_then(|t| marks.get_mut(t)) else { continue };
-            let side = super::sidecar::Folder::open(&a.store, &r.folder).and_then(|d| d.read(&super::sidecar::name_for(&r.name)).ok().flatten());
-            for n in super::keep_merge::keep_people(side.as_ref().map(|d| d.bytes.as_slice())) {
+        // Card 390 S2: these sidecars are read first, 8 at a time (the build's facts), with the
+        // same gate as the loop: only files I may open (review r1031 B1).
+        let people_of: Vec<&Row> = rows
+            .iter()
+            .filter(|r| r.side.is_some() && may_open.contains(&r.path) && r.thumb_key().is_some_and(|t| paired.contains(t) && marks.contains_key(t)))
+            .collect();
+        let mut facts = super::file_facts::Facts::default();
+        facts.gather(&a.store, &people_of.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), super::real_taken::BUILD_LANES);
+        for r in people_of {
+            let Some(m) = r.thumb_key().and_then(|t| marks.get_mut(t)) else { continue };
+            for n in facts.bytes(&a.store, &r.path, |s| super::keep_merge::keep_people(s.flatten())) {
                 let p = m.people.get_or_insert_with(Vec::new);
                 if !p.contains(&n) {
                     p.push(n);
                 }
             }
         }
-        Some(Ok((rows, pairs, gone, checked, ai, marks, kept)))
+        Some(Ok((rows, pairs, gone, checked, ai, marks, kept, facts)))
     })
     .await
     .flatten();
     laps.lap("B");
-    let (rows, pairs, gone, (hashed, waiting), ai, marks, kept) = match got.ok_or(500u16)? {
+    let (rows, pairs, gone, (hashed, waiting), ai, marks, kept, facts) = match got.ok_or(500u16)? {
         Ok(t) => t,
         Err(e) => {
             eprintln!("lookalikes: database read failed: {e}");
@@ -852,7 +859,9 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     // Read off the async threads (card 368 S4a-5): a picture may be read up to 32 MB.
     let to_read: Vec<Row> = grouped.iter().flat_map(|&u| units[u].rows.iter().cloned()).collect();
     laps.lap("D");
-    let (own, e_stats) = super::real_taken::saved_only_all_stats(&store, to_read).await;
+    // Card 390 S2: with them, each grouped picture's details file, once, 8 at a time (the
+    // stage B ones are not read again). Below, each place asks for it with its own gate.
+    let (own, e_stats, facts) = super::real_taken::dates_and_facts(&store, to_read, Some(facts), super::real_taken::BUILD_LANES).await;
     laps.lap("E");
     for u in grouped {
         for r in &mut units[u].rows {
@@ -915,7 +924,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 .iter()
                 .map(|(_, f)| {
                     let (own, may_edit) = (super::dups_keep::theirs(&who, &f.path).is_none(), bin.contains(&ids[&f.path]));
-                    let side = (own && may_edit).then(|| super::edits::details_file(&store.store, &f.path));
+                    let side = (own && may_edit).then(|| facts.details(&store.store, &f.path));
                     let writable = side.as_ref().is_some_and(|s| s.writable);
                     sides.push(side);
                     arrive::Can { own, may_edit, writable }
@@ -954,7 +963,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             // Only the file that would be kept can be written: its details file, as read above
             // when it is mine and editable (someone else's kept file is read here, once).
             let typed = arrive::stack_keeper(&files).is_some_and(|i| {
-                let side = sides[i].take().unwrap_or_else(|| super::edits::details_file(&store.store, &files[i].path));
+                let side = sides[i].take().unwrap_or_else(|| facts.details(&store.store, &files[i].path));
                 typed_date(&side)
             });
             let unread = shown.iter().any(|(_, f)| blind.contains(&f.path));
@@ -973,11 +982,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             let is_moment = moment(u);
             // Read only for a copy of mine (one sidecar read each); v3 needs it for every column.
             let held = if can_bin {
-                units[u]
-                    .rows
-                    .iter()
-                    .filter_map(|r| super::dups_keep::sidecar_hold(&store.store, &r.path))
-                    .min_by_key(|h| *h != super::dups_keep::UNCHECKED)
+                units[u].rows.iter().filter_map(|r| facts.hold(&store.store, &r.path)).min_by_key(|h| *h != super::dups_keep::UNCHECKED)
             } else {
                 None
             };
@@ -1116,8 +1121,9 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                     size: f.size,
                     mtime_ns: f.mtime_ns,
                     // r887c M3: "edited" as the index said (what this page judged on), bytes now.
-                    side: super::lookalike_keep::read_side(&store.store, &f.path)
-                        .map(|d| super::lookalike_keep::side_print(f.edits.is_some(), d.as_ref().map(|d| d.bytes.as_slice()))),
+                    // Card 390 S2: the bytes gathered for this build (Keep compares them with a
+                    // live read: a sidecar changed since gives 409).
+                    side: facts.bytes(&store.store, &f.path, |d| d.map(|d| super::lookalike_keep::side_print(f.edits.is_some(), d))),
                     bucket: fb.id(),
                     moment: *is_moment,
                     check,
@@ -1356,7 +1362,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     let built = super::lookalike_cache::Built::new(&head, &groups);
     laps.lap("I");
     // Card 390 S1: where a build's time goes (read by hand on the live server; no names, no paths).
-    eprintln!("{}", laps.line(units.len(), e_stats.line()));
+    eprintln!("{}", laps.line(units.len(), format!("{} {}", e_stats.line(), facts.line())));
     Ok(built)
 }
 
