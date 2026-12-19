@@ -146,6 +146,10 @@ async fn e14_bens_kept_copy_lacking_a_date_does_not_trigger_it() {
     let c = id(&p, "c.jpg");
     let r = keep3(&app, &g, &[&c], &[], &shown(&g), Some(&[lost_date(&p, "c.jpg")])).await;
     refused_whole(&app, &r, &[MINE], &[MINE, LESSER], "a warning about a date that is not lost");
+    // A warning that is not a list is never read as "warned of nothing", even when nothing is lost.
+    let body = json!({"lookalike": {"key": g["key"], "stamp": g["stamp"]}, "bin": [c], "chosen": [], "fill": 3, "shown": shown(&g), "lost": {}});
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body.to_string()).await;
+    refused_whole(&app, &r, &[MINE], &[MINE, LESSER], "a warning that is not a list");
     let r = keep_fill(&app, "ada", &g, &[&c]).await;
     assert_eq!((r.status, binned(&r.json)), (200, vec![c]), "{}", r.json);
     assert_eq!(r.json["lost"], json!([]), "{}", r.json);
