@@ -286,7 +286,11 @@ fn slowsheet_parse_profile() {
         drop(wb);
         let mut t: Vec<f64> = (0..RUNS).map(|_| open_ms("kind.xlsx", &b)).collect();
         let (med, lo, hi) = stats(&mut t);
-        println!("PARSE328 {label:<16} 100k cells: median {med:>7.1} ms  IQR {lo:.1}-{hi:.1}  = {:.0} ns per cell  ({} B file)", med * 1e6 / f64::from(N), b.len());
+        println!(
+            "PARSE328 {label:<16} 100k cells: median {med:>7.1} ms  IQR {lo:.1}-{hi:.1}  = {:.0} ns per cell  ({} B file)",
+            med * 1e6 / f64::from(N),
+            b.len()
+        );
         per_kind.push(med);
     }
     println!(
