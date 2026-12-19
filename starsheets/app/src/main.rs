@@ -37,6 +37,8 @@ mod house_targets_tests;
 mod house_words_tests;
 #[cfg(test)]
 mod rowwrapfit_tests;
+#[cfg(test)]
+mod slowsheet_profile_tests;
 #[cfg(any(target_arch = "wasm32", test))]
 mod unload_guard;
 // The web app's "continue to" after sign-in; its check is also tested natively.
@@ -117,6 +119,8 @@ mod smartfill;
 mod spelling;
 mod spellprefs;
 mod store;
+#[cfg(test)]
+mod store_kinds_tests;
 mod tabicon;
 #[cfg(target_arch = "wasm32")]
 mod testhook;

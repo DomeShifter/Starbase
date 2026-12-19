@@ -13,6 +13,8 @@ name = "starsheets-server"
 path = "src/main.rs"
 
 [dependencies]
+# Card 347: the file list is written from the same types the app reads it into.
+starbase-api = { path = "../api" }
 starbase-design = { path = "../design", features = ["settings"] }
 axum = { version = "0.8", features = ["ws"] }
 # Gzip for big JSON and text replies (the Photos list of a big library is MBs).
@@ -96,5 +98,3 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 rsa = { version = "0.9", features = ["getrandom"] }
 # Card 380: test folders that delete themselves when dropped (already in Cargo.lock).
 tempfile = "3"
-# Card 347: the real file list must read into the app's reply types.
-starbase-api = { path = "../api" }

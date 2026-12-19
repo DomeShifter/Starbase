@@ -945,9 +945,12 @@ pub fn keep_imports(s: &mut Session, now: &Workbook) -> bool {
 #[cfg(test)]
 mod bare_cells_tests;
 #[cfg(test)]
+mod store_lock_tests;
+#[cfg(test)]
 mod tests;
 
 pub mod clash;
+pub mod slowsheet;
 pub mod textmerge;
 
 #[cfg(feature = "thumbs")]

@@ -4,7 +4,7 @@
 //! C c.jpg (best of the other version, Keep), D small.jpg (Bin, 3 files, lost at picture size).
 use super::super::PhotoMode;
 use super::super::compare_model::{
-    Model,
+    Mark, Model,
     tests::{NEW_ORDER, scene, scene_412, scene_bens_file, scene_copies, scene_nothing_moves, scene_own_date, scene_s1, scene_s2, scene_split},
 };
 use super::super::lookalikes::LGroup;
@@ -392,7 +392,7 @@ fn kittest_the_word_best_is_never_in_a_cell() {
     assert_eq!(h.query_all_by_label("best").count(), 0, "\"best\" only ever means the best copy");
     assert!(h.query_all_by_label("wins").count() > 0, "the tick's word is \"wins\"");
     assert!(
-        h.query_by_label_contains("\u{201c}wins\u{201d} mark the copy that wins that check inside its version; equal values get no mark").is_some()
+        h.query_by_label_contains("\u{201c}wins\u{201d} mark the copy that wins that check inside its version; a quiet \u{201c}same\u{201d} shows where a version\u{2019}s copies are equal on a check another version wins").is_some()
     );
 }
 
@@ -899,4 +899,25 @@ fn kittest_s12_more_at_scroll_offset_zero_lands_on_a_column_edge() {
             }
         }
     }
+/// Card 368 S12 A2: "same" is drawn dim where "wins" would be, on the same baseline, 8 px from
+/// the column's right edge, with no tick; James's group (scene) has two of them on picture size.
+#[test]
+fn kittest_same_sits_where_wins_would_and_has_no_tick() {
+    let g = scene();
+    let h = open_all(g.clone());
+    let m = Model::build(&g, true).unwrap();
+    let row = m.rows.iter().find(|r| r.check == 2).unwrap();
+    let marks: Vec<Mark> = row.cells.iter().map(|c| c.mark).collect();
+    assert_eq!(marks, vec![Mark::Same, Mark::Same, Mark::Best, Mark::LostHere]);
+    assert_eq!(h.query_all_by_label("same").count(), 2, "only the two equal version-1 copies");
+    let wins = drawn(&h.ctx, "look:cmp:wins:2:2").expect("the winner draws wins");
+    for ci in 0..2 {
+        let s = drawn(&h.ctx, &format!("look:cmp:same:2:{ci}")).expect("same is drawn");
+        let col = col_rect(&h, ci);
+        assert!((col.right() - 8.0 - s.right()).abs() < 1.5, "8 px in: col {} same {}", col.right(), s.right());
+        assert!((s.center().y - wins.center().y).abs() < 1.0, "one baseline: same {s:?} wins {wins:?}");
+    }
+    assert!((col_rect(&h, 2).right() - 8.0 - wins.right()).abs() < 1.5, "wins is 8 px in too");
+    // A "same" cell has no wins label of its own.
+    assert!(drawn(&h.ctx, "look:cmp:wins:2:0").is_none() && drawn(&h.ctx, "look:cmp:wins:2:1").is_none());
 }

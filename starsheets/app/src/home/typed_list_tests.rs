@@ -177,11 +177,12 @@ fn an_optional_mark_of_the_wrong_kind_drops_only_that_mark() {
     let s = FakeServer::new();
     let mut good = server_reply("Mine.txt", "view");
     good["files"][0]["opened"] = json!(1796921000);
-    good["folder_info"]["bob"]["colour"] = json!("blue");
+    good["folder_info"]["bob"]["colour"] = json!(super::house::hex(super::house::FOLDER_COLOURS[0].1));
     s.on(Method::Get, "api/files", good);
     let d = Driver::drive(&s);
     assert_eq!(d.home().files.iter().find(|f| f.id == "b1").and_then(|f| f.opened), Some(1796921000));
     let blue = d.home().folders.iter().find(|f| f.path == "bob").expect("folder").colour;
+    assert_eq!(blue, Some(super::house::FOLDER_COLOURS[0].1), "positive control: a colour of the right kind is read");
     // Odd stored values: a colour saved as a number, an opened time saved as a word.
     let s = FakeServer::new();
     let mut odd = server_reply("Mine.txt", "view");
@@ -194,6 +195,6 @@ fn an_optional_mark_of_the_wrong_kind_drops_only_that_mark() {
     assert_eq!(d.home().files.iter().find(|f| f.id == "b1").and_then(|f| f.opened), None, "the odd opened time is absent");
     let bob = d.home().folders.iter().find(|f| f.path == "bob").expect("the folder is still listed");
     assert_eq!(bob.colour, super::house::folder_colour(""), "the odd colour is absent");
+    assert_ne!(blue, super::house::folder_colour(""), "the odd colour differs from the good one");
     assert_eq!(bob.id, "62d0cbcfad5e9b4f", "the rest of the folder's facts are kept");
-    let _ = blue;
 }
