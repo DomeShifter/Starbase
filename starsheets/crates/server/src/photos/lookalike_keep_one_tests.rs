@@ -277,6 +277,13 @@ async fn q1_keep_never_bins_two_names_for_one_disk_entry() {
     let ids = ids_of(&app);
     let star = super::lookalike_stack_one_tests::star;
     star(&app, "ada", &ids[w]).await;
+    // z's row holds x's time, as z will on disk once it is a second name of x's entry: the page's
+    // size and time of every file then still match the disk, so only Keep's own read of the disk
+    // entries can see that x and z became one entry.
+    service(&app.store).unwrap().with_db(|ix| {
+        let sql = "UPDATE photos SET mtime_ns = (SELECT mtime_ns FROM photos WHERE path = ?2) WHERE path = ?1";
+        assert_eq!(ix.conn().execute(sql, [z, x]).unwrap(), 1, "setup");
+    });
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     let mut goes = goes_of(&g);
     goes.sort_by_key(|v| v.to_string());
