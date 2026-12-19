@@ -160,8 +160,12 @@ async fn q1_an_edited_identical_file_stays_and_page_and_keep_agree() {
         .find(|f| f["id"] == json!(id_of_path(&paths, &other)))
         .map(|f| f["stack"].clone());
     assert_eq!((word, goes_of(&g)), (Some(json!("stays")), vec![]), "the page: the edited file stays: {g}");
-    let r = keep_one(&app, "ada", &g, &[&id(&p, "b.jpg")]).await;
-    assert_eq!((r.status, binned(&r.json)), (200, vec![id(&p, "b.jpg")]), "Keep agrees: {}", r.json);
+    // An edited file in the group makes b.jpg "kept by default": ticked on purpose here.
+    let b = id(&p, "b.jpg");
+    let mut v: Value = serde_json::from_str(&one_body(&g, &[&b], &goes_of(&g))).unwrap();
+    v["chosen"] = json!([b]);
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &v.to_string()).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![b]), "Keep agrees: {}", r.json);
     assert!(app.store.full(&other).is_file() && app.store.full(&one).is_file());
 }
 
