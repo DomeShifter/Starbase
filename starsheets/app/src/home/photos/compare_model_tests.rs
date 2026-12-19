@@ -931,3 +931,22 @@ fn todays_app_names_every_row_of_the_new_answer_correctly() {
     // The place is a.jpg's alone and no longer decides: no "lost here" on that row.
     assert!(marks(&m, 6).iter().all(|k| *k != Mark::LostHere), "{:?}", marks(&m, 6));
 }
+
+#[test]
+fn zz_dump_scene_tmp() {
+    let cols = scene_cols();
+    let all: Json = serde_json::from_str(SCENE_A).unwrap();
+    let mut g = all[0].clone();
+    let base = g["photos"][0].clone();
+    g["photos"] = Json::Array(cols.iter().map(|c| photo(c, &base)).collect());
+    let files: u64 = cols.iter().map(|c| c.files.iter().map(|f| f.1).sum::<u64>()).sum();
+    let bin: u64 = cols.iter().filter(|c| c.bin).map(|c| 1 + c.copies.len() as u64).sum();
+    g["versions_n"] = 2.into();
+    g["files_n"] = files.into();
+    g["keep_n"] = (files - bin).into();
+    g["bin_n"] = bin.into();
+    g["stay_n"] = 0.into();
+    g["lost_counts"] = json!({});
+    let reply = json!({"enabled": true, "ai_tags": "on", "offset": 0, "total": 1, "free": 0, "groups": [g]});
+    panic!("\nDUMP {}\n", reply);
+}
