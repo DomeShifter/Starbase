@@ -140,6 +140,27 @@ async fn q1_bens_file_in_the_stack_stays_and_ben_as_caller_never_bins_adas_file(
     assert!(!app.store.full(&format!("{bn}.xmp")).exists(), "Ben's file is never written");
 }
 
+/// Lead (S8-2 review): an identical file with Starbase edits stays, on the page AND in Keep, so
+/// the group can still be kept. Control: before the edit it was the file going.
+#[tokio::test]
+async fn q1_an_edited_identical_file_stays_and_page_and_keep_agree() {
+    let (app, paths) = scene("lk-one-edited", "ada/E1/a.jpg", "ada/E2/a.jpg").await;
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    let (one, other) = one_and_other(&p, &paths, &g);
+    super::lookalike_keep_moves_tests::edits_side(&app, &other, 20);
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    let word = p["a.jpg"]["version"]["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|f| f["id"] == json!(id_of_path(&paths, &other)))
+        .map(|f| f["stack"].clone());
+    assert_eq!((word, goes_of(&g)), (Some(json!("stays")), vec![]), "the page: the edited file stays: {g}");
+    let r = keep_one(&app, "ada", &g, &[&id(&p, "b.jpg")]).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![id(&p, "b.jpg")]), "Keep agrees: {}", r.json);
+    assert!(app.store.full(&other).is_file() && app.store.full(&one).is_file());
+}
+
 /// E22 (test 7): the rating of the identical file that goes moves to the one file.
 #[tokio::test]
 async fn q1_the_rating_of_a_file_that_goes_moves_to_the_one_file() {

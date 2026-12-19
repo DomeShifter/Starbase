@@ -104,7 +104,13 @@ pub(super) fn live(
             // is read NOW, as the page reads it (`lookalike_route::disk_entry`: any error = not
             // known, and a file whose entry is not known never goes), so which identical files go
             // and the plan they change (a date or camera of a file that goes) are the disk's.
-            let entry = if many && arrive::receiver([can]) == Some(0) { super::super::lookalike_route::disk_entry(&a.store, &l.path) } else { None };
+            // A file whose details file holds Starbase edits never goes (as on the page).
+            let edited = super::super::dups_keep::keep_reason(&l) == Some(super::super::dups_keep::EDITED);
+            let entry = if many && arrive::receiver([can]) == Some(0) && !edited {
+                super::super::lookalike_route::disk_entry(&a.store, &l.path)
+            } else {
+                None
+            };
             let f = arrive::File {
                 path: l.path.clone(),
                 can,
