@@ -14,7 +14,7 @@ async fn post(app: &Shared, uri: &str, who: &str, body: Value) -> Got {
 
 /// ann/Trip (a.jpg, b.jpg), turned on and shared with bob; an album "Trip" of a.jpg shared with
 /// bob; b.jpg is in ann's Locked folder (unlocked now). Waits until ann's list holds both.
-async fn world() -> (Shared, Arc<Photos>, String, String) {
+async fn world(moment: bool) -> (Shared, Arc<Photos>, String, String) {
     let s = Store { root: tmp("index-read-503"), keep: 3, spaces: true };
     for (u, n) in [("rdboss", "Boss"), ("rdann", "Ann"), ("rdbob", "Bob")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();
@@ -25,6 +25,12 @@ async fn world() -> (Shared, Arc<Photos>, String, String) {
     let b_jpg = with_exif(&jpeg(&halves(61, 40)), &exif_block(1, "2024:07:15 09:00:00", None));
     std::fs::write(s.full("rdann/Trip/a.jpg"), a_jpg).unwrap();
     std::fs::write(s.full("rdann/Trip/b.jpg"), b_jpg).unwrap();
+    // A Moment needs a run of pictures: four more minutes on the same day as a.jpg (5 listed in all).
+    let more = if moment { 4u32 } else { 0 };
+    for i in 0..more {
+        let p = with_exif(&jpeg(&halves(62 + i, 40)), &exif_block(1, &format!("2024:07:14 18:{}:00", 31 + i), None));
+        std::fs::write(s.full(&format!("rdann/Trip/m{i}.jpg")), p).unwrap();
+    }
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let app: Shared = Arc::new(crate::App::for_test(s).build());
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=rdann/Trip", Some("rdann"), &[], "").await.status, 200);
@@ -40,7 +46,7 @@ async fn world() -> (Shared, Arc<Photos>, String, String) {
     loop {
         let g = get(&app, "/api/photos?all=1", Some("rdann"), &[]).await;
         assert_eq!(g.status, 200, "{}", g.json);
-        if g.json["photos"].as_array().map(Vec::len) == Some(2) && g.json["waiting"] == 0 {
+        if g.json["photos"].as_array().map(Vec::len) == Some(2 + more as usize) && g.json["waiting"] == 0 {
             break;
         }
         assert!(t.elapsed() < Duration::from_secs(60), "not listed: {}", g.json);
@@ -71,7 +77,7 @@ fn listed(v: &Value) -> usize {
 /// with a failing read it answers 503 with the usual error body; the next try answers as before.
 #[tokio::test]
 async fn pages_that_list_from_index_rows_answer_503_on_a_failed_read_and_recover() {
-    let (app, svc, album, _) = world().await;
+    let (app, svc, album, _) = world(true).await;
     super::hold_index_lag(&app.store.root);
     // (who, url, how many pictures/cards the working read lists)
     let pages: Vec<(&str, String, usize)> = vec![
@@ -108,7 +114,7 @@ async fn pages_that_list_from_index_rows_answer_503_on_a_failed_read_and_recover
 /// is 503 on page one (the counts), and the card's count is the real number on the next try.
 #[tokio::test]
 async fn the_shared_page_never_shows_zero_counts_from_a_failed_read() {
-    let (app, svc, _, _) = world().await;
+    let (app, svc, _, _) = world(false).await;
     super::hold_index_lag(&app.store.root);
     let g = get(&app, "/api/photos/shared", Some("rdbob"), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);
@@ -125,7 +131,7 @@ async fn the_shared_page_never_shows_zero_counts_from_a_failed_read() {
 /// answers 503 and is NOT kept, so the next poll counts again and the numbers are right.
 #[tokio::test]
 async fn a_failed_shared_count_is_503_and_never_kept() {
-    let (app, svc, _, _) = world().await;
+    let (app, svc, _, _) = world(false).await;
     super::hold_index_lag(&app.store.root);
     // The folder is named by a stand-in for people it is shared with: compare the numbers.
     let counts = |g: &Got| g.json["shared_folders"].as_object().map(|m| m.values().cloned().collect::<Vec<_>>());
@@ -150,7 +156,7 @@ async fn a_failed_shared_count_is_503_and_never_kept() {
 /// read) is rebuilt; when that rebuild fails too, the answer is 503, never the old or an empty list.
 #[tokio::test]
 async fn a_failed_refresh_followed_by_a_failed_rebuild_answers_503() {
-    let (app, svc, _, _) = world().await;
+    let (app, svc, _, _) = world(false).await;
     super::hold_index_lag(&app.store.root);
     for url in ["/api/photos?all=1", "/api/photos?counts=1"] {
         let g = get(&app, url, Some("rdann"), &[]).await;
@@ -173,7 +179,7 @@ async fn a_failed_refresh_followed_by_a_failed_rebuild_answers_503() {
 /// kept (nothing else to read), a failed read of the shared folders answers 503, never counts of 0.
 #[tokio::test]
 async fn the_all_photos_reply_answers_503_when_the_shared_counts_cannot_be_read() {
-    let (app, svc, _, _) = world().await;
+    let (app, svc, _, _) = world(false).await;
     super::hold_index_lag(&app.store.root);
     let g = get(&app, "/api/photos?all=1", Some("rdbob"), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);
@@ -191,7 +197,7 @@ async fn the_all_photos_reply_answers_503_when_the_shared_counts_cannot_be_read(
 /// answers 500 "server error", never an empty list; the next try lists the pictures again.
 #[tokio::test]
 async fn a_dead_first_stage_task_answers_500_not_an_empty_list() {
-    let (app, _, _, _) = world().await;
+    let (app, _, _, _) = world(true).await;
     super::hold_index_lag(&app.store.root);
     for url in ["/api/photos/albums", "/api/photos/places", "/api/photos/events", "/api/photos/locked"] {
         let g = get(&app, url, Some("rdann"), &[]).await;
