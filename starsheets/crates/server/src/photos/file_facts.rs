@@ -4,11 +4,12 @@
 //! on the async threads.
 //!
 //! What is read is never more than a picture of the page's own rows (files the asking person may
-//! open). The bytes are held only for this build. Every place that used to read a sidecar now
+//! open). Only the facts worked out from each sidecar are held for this build, never its bytes
+//! (card 364: memory). Every place that used to read a sidecar now
 //! asks here, with ITS OWN gate unchanged (review MUST 5): a fact is used only where today's
 //! code would have read the file, with the meaning today's helper gave its read:
-//! `details` = `edits::details_file`, `hold` = `dups_keep::sidecar_hold`, `bytes` =
-//! `lookalike_keep::read_side` (and stage B's read). A path that was not gathered is read
+//! `details` = `edits::details_file`, `hold` = `dups_keep::sidecar_hold`, the print =
+//! `lookalike_keep::read_side` as Keep's snapshot print (`print`), stage B's read = `people`. A path that was not gathered is read
 //! there and then, as before (never guessed). A failed read keeps today's meaning: not known.
 
 use std::collections::HashMap;
@@ -16,22 +17,51 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use sha2::{Digest, Sha256};
+
 use super::sidecar::{self, Folder, OnDisk};
 use crate::store::Store;
 
-/// One picture's details file as one read found it.
-enum Side {
-    /// Its folder did not open (gone, a link, no access): not known.
-    NoFolder,
-    /// The folder opened. `read`: `Ok(None)` it has none, `Ok(Some)` its bytes, `Err` it could not
-    /// be read (not known, never "none"). `room`: the folder takes a write (`edits::read_only_of`).
-    Opened { read: Result<Option<OnDisk>, ()>, room: bool },
+/// What one picture's details file (sidecar) told, worked out in its lane. The bytes are dropped
+/// at once (card 364, memory: up to 256 KB each, for every grouped picture, for the whole build):
+/// only what a site asks for stays.
+struct Fact {
+    /// Its folder opened (else not known).
+    opened: bool,
+    /// It could be read (`false` with `opened`: not known, never "none").
+    read: bool,
+    /// The folder takes a write (`edits::read_only_of`).
+    room: bool,
+    /// It has a typed date (`sidecar_meta::read(..).taken`).
+    typed: bool,
+    /// A rating other than 0 (`dups_keep::rated`).
+    rated: bool,
+    /// Its sha256 (hex), the part of Keep's snapshot print; `None` it has none.
+    sha: Option<String>,
+    /// The people names its Keep records hold (only when the build asked for them).
+    people: Vec<String>,
+    /// The raw bytes kept. Always empty (mutant: kept); counted in `G1_kept_bytes`.
+    raw: Vec<u8>,
+}
+
+impl Fact {
+    fn size(&self) -> usize {
+        std::mem::size_of::<Fact>() + self.sha.as_ref().map_or(0, String::len) + self.people.iter().map(String::len).sum::<usize>() + self.raw.len()
+    }
+}
+
+/// `edits::details_file` as a build uses it: whether the folder takes a write and the file could
+/// be read, and its typed date (`None`: not known; `Some(false)`: it has none or no date).
+pub(super) struct Detail {
+    pub writable: bool,
+    pub typed: Option<bool>,
 }
 
 /// The sidecars of one build, by store path, and what gathering them cost.
 #[derive(Default)]
 pub(super) struct Facts {
-    map: HashMap<String, Side>,
+    map: HashMap<String, Fact>,
+    want_people: bool,
     files: usize,
     reads: usize,
     fail: usize,
@@ -45,13 +75,16 @@ pub(super) struct Facts {
     late: AtomicUsize,
 }
 
-/// Reads one picture's details file: one folder open, one read (today's helpers' two steps).
-fn read_one(st: &Store, path: &str, rooms: &Mutex<HashMap<String, bool>>) -> (Side, u64) {
+/// Reads one picture's details file: one folder open, one read (today's helpers' two steps), and
+/// works out its facts. Returns them with the bytes read.
+fn read_one(st: &Store, path: &str, rooms: &Mutex<HashMap<String, bool>>, people: bool) -> (Fact, u64) {
     let (folder, name) = super::index::split(path);
-    let Some(dir) = Folder::open(st, folder) else { return (Side::NoFolder, 0) };
+    let Some(dir) = Folder::open(st, folder) else {
+        return (Fact { opened: false, read: false, room: false, typed: false, rated: false, sha: None, people: Vec::new(), raw: Vec::new() }, 0);
+    };
     #[cfg(test)]
     super::edits::count_details_read(&st.root, path);
-    let read = dir.read(&sidecar::name_for(name)).map_err(|_| ());
+    let read: Result<Option<OnDisk>, ()> = dir.read(&sidecar::name_for(name)).map_err(|_| ());
     let bytes = read.as_ref().ok().and_then(|d| d.as_ref()).map_or(0, |d| d.bytes.len() as u64);
     // One write check per folder (`read_only_of`, as `details_file` asks it).
     let known = rooms.lock().unwrap_or_else(|e| e.into_inner()).get(folder).copied();
@@ -60,40 +93,59 @@ fn read_one(st: &Store, path: &str, rooms: &Mutex<HashMap<String, bool>>) -> (Si
         rooms.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_string(), room);
         room
     });
-    (Side::Opened { read, room }, bytes)
+    let d = read.as_ref().ok().and_then(|d| d.as_ref());
+    let raw: Vec<u8> = Vec::new();
+    let fact = Fact {
+        opened: true,
+        read: read.is_ok(),
+        room,
+        typed: d.is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()),
+        rated: d.is_some_and(|d| super::dups_keep::rated(&d.bytes)),
+        sha: d.map(|d| hex::encode(Sha256::digest(&d.bytes))),
+        people: if people { super::keep_merge::keep_people(d.map(|d| d.bytes.as_slice())) } else { Vec::new() },
+        raw,
+    };
+    (fact, bytes)
 }
 
 impl Facts {
+    /// A build that also wants the people names of the Keep records (stage B).
+    pub(super) fn with_people() -> Facts {
+        Facts { want_people: true, ..Facts::default() }
+    }
+
     /// Reads the details file of every path not gathered yet, in `lanes` lanes (the date reads'
-    /// server-wide cap). A lane that panics leaves its paths out: they are read when asked.
+    /// server-wide cap). If a lane panics NOTHING of this gather is kept (not only its own
+    /// paths): each fact is then read when asked.
     pub(super) fn gather(&mut self, st: &Store, paths: &[String], lanes: usize) {
         let t = Instant::now();
         let mut todo: Vec<&String> = paths.iter().filter(|p| !self.map.contains_key(p.as_str())).collect();
         todo.sort();
         todo.dedup();
         let rooms = Mutex::new(HashMap::new());
+        let people = self.want_people;
         let got = super::real_taken::in_lanes(todo.len(), lanes, |i| {
             let t = Instant::now();
-            let (side, bytes) = read_one(st, todo[i], &rooms);
-            (side, bytes, t.elapsed().as_millis() as u64)
+            let (fact, bytes) = read_one(st, todo[i], &rooms, people);
+            (fact, bytes, t.elapsed().as_millis() as u64)
         });
         self.wall_ms += t.elapsed().as_millis() as u64;
         self.lanes = self.lanes.max(lanes.clamp(1, 16).min(todo.len().max(1)));
         let Some(got) = got else { return };
-        for (path, (side, bytes, ms)) in todo.into_iter().zip(got) {
+        for (path, (fact, bytes, ms)) in todo.into_iter().zip(got) {
             self.files += 1;
-            match &side {
-                Side::Opened { read: Ok(_), .. } => self.reads += 1,
-                Side::Opened { read: Err(_), .. } => (self.reads, self.fail) = (self.reads + 1, self.fail + 1),
-                Side::NoFolder => self.fail += 1,
+            match (fact.opened, fact.read) {
+                (true, true) => self.reads += 1,
+                (true, false) => (self.reads, self.fail) = (self.reads + 1, self.fail + 1),
+                (false, _) => self.fail += 1,
             }
             (self.bytes, self.read_ms) = (self.bytes + bytes, self.read_ms + ms);
-            self.map.insert(path.clone(), side);
+            self.map.insert(path.clone(), fact);
         }
     }
 
     /// Runs `f` on the fact of `path`: gathered, else read now (as today's code did).
-    fn with<R>(&self, st: &Store, path: &str, kind: &'static str, f: impl FnOnce(&Side) -> R) -> R {
+    fn with<R>(&self, st: &Store, path: &str, kind: &'static str, f: impl FnOnce(&Fact) -> R) -> R {
         self.uses.fetch_add(1, Ordering::Relaxed);
         #[cfg(test)]
         hook::used(&st.root, path, kind);
@@ -103,40 +155,46 @@ impl Facts {
             Some(s) => f(s),
             None => {
                 self.late.fetch_add(1, Ordering::Relaxed);
-                f(&read_one(st, path, &Mutex::new(HashMap::new())).0)
+                f(&read_one(st, path, &Mutex::new(HashMap::new()), self.want_people).0)
             }
         }
     }
 
     /// `edits::details_file` of `path`. `site` names the call site (tests count uses per site:
     /// "details" the page's own-and-editable files, "keeper" the stack keeper, "date" the date stage).
-    pub(super) fn details(&self, st: &Store, path: &str, site: &'static str) -> super::edits::DetailsFile {
-        self.with(st, path, site, |s| match s {
-            Side::NoFolder => super::edits::DetailsFile { writable: false, side: None },
-            Side::Opened { read, room } => {
-                let side = read.as_ref().ok().map(|d| d.as_ref().map(|d| OnDisk { bytes: d.bytes.clone(), stat: d.stat.clone() }));
-                super::edits::DetailsFile { writable: *room && side.is_some(), side }
-            }
+    pub(super) fn details(&self, st: &Store, path: &str, site: &'static str) -> Detail {
+        self.with(st, path, site, |s| {
+            let known = s.opened && s.read;
+            Detail { writable: s.room && known, typed: known.then_some(s.typed) }
         })
     }
 
     /// `dups_keep::sidecar_hold` of `path`.
     pub(super) fn hold(&self, st: &Store, path: &str) -> Option<&'static str> {
-        use super::dups_keep::{RATED, UNCHECKED, rated};
-        self.with(st, path, "hold", |s| match s {
-            Side::NoFolder | Side::Opened { read: Err(_), .. } => Some(UNCHECKED),
-            Side::Opened { read: Ok(Some(d)), .. } => rated(&d.bytes).then_some(RATED),
-            Side::Opened { read: Ok(None), .. } => None,
-        })
+        use super::dups_keep::{RATED, UNCHECKED};
+        self.with(st, path, "hold", |s| if !s.opened || !s.read { Some(UNCHECKED) } else { s.rated.then_some(RATED) })
     }
 
-    /// `f` of the details file's bytes as `lookalike_keep::read_side` gives them: `None` not
-    /// known, `Some(None)` it has none.
-    pub(super) fn bytes<R>(&self, st: &Store, path: &str, f: impl FnOnce(Option<Option<&[u8]>>) -> R) -> R {
-        self.with(st, path, "bytes", |s| match s {
-            Side::NoFolder | Side::Opened { read: Err(_), .. } => f(None),
-            Side::Opened { read: Ok(d), .. } => f(Some(d.as_ref().map(|d| d.bytes.as_slice()))),
-        })
+    /// `lookalike_keep::side_print` of `path` as the page shows it (`None`: not known).
+    pub(super) fn print(&self, st: &Store, path: &str, edited: bool) -> Option<String> {
+        self.with(st, path, "print", |s| (s.opened && s.read).then(|| super::lookalike_keep::side_print_of(edited, s.sha.as_deref())))
+    }
+
+    /// `keep_merge::keep_people` of the Keep records of `path` (none when not known). The build
+    /// must have been made `with_people`.
+    pub(super) fn people(&self, st: &Store, path: &str) -> Vec<String> {
+        self.with(st, path, "people", |s| s.people.clone())
+    }
+
+    /// What the facts held on to, in bytes (sizes of the facts, not of the sidecars read).
+    fn kept_bytes(&self) -> usize {
+        self.map.values().map(Fact::size).sum()
+    }
+
+    /// Tests only: how many facts hold raw sidecar bytes.
+    #[cfg(test)]
+    pub(super) fn raw_buffers(&self) -> usize {
+        self.map.values().filter(|f| !f.raw.is_empty()).count()
     }
 
     /// The sidecar part of the `lookalikes stages` line (no names, no paths). `G1_overlap` near
@@ -146,13 +204,14 @@ impl Facts {
         let (uses, late) = (self.uses.load(Ordering::Relaxed), self.late.load(Ordering::Relaxed));
         let overlap = self.read_ms as f64 / self.wall_ms.max(1) as f64;
         format!(
-            "G1_files={} G1_reads={} G1_fail={} G1_bytes={} G1_read_ms={} G1_overlap={overlap:.1} G1_lanes={} G1_uses={uses} G1_late={late} reads_saved={}",
+            "G1_files={} G1_reads={} G1_fail={} G1_bytes={} G1_read_ms={} G1_overlap={overlap:.1} G1_lanes={} G1_uses={uses} G1_late={late} G1_kept_bytes={} reads_saved={}",
             self.files,
             self.reads,
             self.fail,
             self.bytes,
             self.read_ms,
             self.lanes,
+            self.kept_bytes(),
             uses as i64 - (self.files + late) as i64
         )
     }

@@ -41,12 +41,12 @@ async fn facts_match_the_old_reads() {
     let mut seen = Vec::new();
     for p in &paths {
         let (new, old) = (facts.details(st, p, "details"), super::edits::details_file(st, p));
-        let bytes = |s: &Option<Option<super::sidecar::OnDisk>>| s.as_ref().map(|s| s.as_ref().map(|d| d.bytes.clone()));
-        assert_eq!((new.writable, bytes(&new.side)), (old.writable, bytes(&old.side)), "details of {p}");
+        let typed = old.side.as_ref().map(|s| s.as_ref().is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()));
+        assert_eq!((new.writable, new.typed), (old.writable, typed), "details of {p}");
         assert_eq!(facts.hold(st, p), super::dups_keep::sidecar_hold(st, p), "hold of {p}");
-        let side = super::lookalike_keep::read_side(st, p).map(|s| s.map(|d| d.bytes));
-        assert_eq!(facts.bytes(st, p, |b| b.map(|b| b.map(<[u8]>::to_vec))), side, "bytes of {p}");
-        seen.push((old.writable, super::lookalike_route::typed_date(&old), facts.hold(st, p)));
+        let side = super::lookalike_keep::read_side(st, p).map(|s| super::lookalike_keep::side_print(true, s.as_ref().map(|d| d.bytes.as_slice())));
+        assert_eq!(facts.print(st, p, true), side, "print of {p}");
+        seen.push((old.writable, super::lookalike_route::typed_flag(new.typed), facts.hold(st, p)));
     }
     use super::dups_keep::{RATED, UNCHECKED};
     let want = [
@@ -63,6 +63,7 @@ async fn facts_match_the_old_reads() {
     for f in ["G1_files=6 ", "G1_reads=5 ", "G1_fail=2 ", "G1_uses=24 ", "G1_late=0 ", "reads_saved=18"] {
         assert!(line.contains(f), "{f}: {line}");
     }
+    assert_eq!(facts.raw_buffers(), 0, "no raw sidecar bytes are kept");
     // Gathered again: nothing is read twice.
     facts.gather(&app.store, &paths, 8);
     assert!(facts.line().contains("G1_files=6 "), "{}", facts.line());
@@ -116,7 +117,36 @@ async fn another_persons_copy_in_a_group_is_not_held_or_detailed_at_the_own_call
     assert!(n("ada/M/b.jpg", "details") + n("ada/M/c.jpg", "details") >= 1, "control: Ada's own details were used at the page's call");
     assert_eq!(n("ben/T/a.jpg", "hold"), 0, "the hold of Ben's copy: not Ada's to bin");
     assert_eq!(n("ben/T/a.jpg", "details"), 0, "Ben's copy is not Ada's own: no details read at the page's own-and-editable call");
-    assert!(n("ben/T/a.jpg", "keeper") <= 1, "Ben's details are read only as the stack's kept file, once");
+    // The keeper site (strict): Ben's file was not read at the details site, so the keeper site
+    // reads it, once; Ada's own files were read there, so it takes them from that read.
+    assert_eq!(n("ben/T/a.jpg", "keeper"), 1, "Ben's kept file is read once at the keeper site");
+    for p in ["ada/M/b.jpg", "ada/M/c.jpg"] {
+        assert_eq!((n(p, "details"), n(p, "keeper")), (1, 0), "{p}: read at the details site, taken from it at the keeper site");
+    }
+    // The snapshot print: every shown file once, whoever's it is.
+    for p in ["ben/T/a.jpg", "ada/M/b.jpg", "ada/M/c.jpg"] {
+        assert_eq!(n(p, "print"), 1, "the print of {p}");
+    }
+}
+
+/// Memory (card 364): a sidecar of 200 KB is read in its lane and its bytes are dropped there: the
+/// build holds facts only (mutant: the bytes are kept).
+#[tokio::test]
+async fn a_gather_keeps_no_raw_sidecar_bytes() {
+    let f = [("ada/F390m/a.jpg", (80, 60)), ("ada/F390m/b.jpg", (72, 54))];
+    let (app, _) = app_with("s390b-memory", &["ada"], &f).await;
+    let big = "x".repeat(200 << 10);
+    set_side(&app, "ada/F390m/a.jpg", &[(XMP, "xmp", "Label", big.as_str())]);
+    set_side(&app, "ada/F390m/b.jpg", &[(XMP, "xmp", "Rating", "2")]);
+    let paths: Vec<String> = f.iter().map(|(p, _)| p.to_string()).collect();
+    let mut facts = Facts::with_people();
+    facts.gather(&app.store, &paths, 8);
+    let line = facts.line();
+    let num = |k: &str| -> usize { line.split(k).nth(1).and_then(|t| t.split(' ').next()).and_then(|t| t.parse().ok()).expect(&line) };
+    assert!(num("G1_bytes=") >= 200 << 10, "setup: the big sidecar was read: {line}");
+    assert_eq!(facts.raw_buffers(), 0, "{line}");
+    assert!(num("G1_kept_bytes=") < 4096, "the facts are small: {line}");
+    assert_eq!(facts.hold(&app.store, "ada/F390m/b.jpg"), Some(super::dups_keep::RATED), "the facts still answer");
 }
 
 /// The date stage asks for a details file only for a picture whose date is only its saved one

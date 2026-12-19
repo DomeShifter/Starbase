@@ -101,8 +101,14 @@ pub fn read_side(store: &crate::store::Store, path: &str) -> Option<Option<super
 /// default on; at Keep: read from the sidecar now) and a sha256 of the sidecar's bytes. Content,
 /// never size and time: a same-size rewrite within one clock tick (network storage) differs too.
 pub fn side_print(edited: bool, bytes: Option<&[u8]>) -> String {
-    match bytes {
-        Some(b) => format!("{}:{}", u8::from(edited), hex::encode(Sha256::digest(b))),
+    side_print_of(edited, bytes.map(|b| hex::encode(Sha256::digest(b))).as_deref())
+}
+
+/// `side_print` of a sidecar whose sha256 (hex) was worked out already (card 390 S2: a Look-alikes
+/// build keeps the hash, not the bytes).
+pub fn side_print_of(edited: bool, sha_hex: Option<&str>) -> String {
+    match sha_hex {
+        Some(h) => format!("{}:{h}", u8::from(edited)),
         None => format!("{}:none", u8::from(edited)),
     }
 }

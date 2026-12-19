@@ -436,6 +436,11 @@ struct Stack {
 ///
 /// `file` is the picture's details file as `edits::details_file` read it (card 368 S3c: the
 /// same read that says whether the file can take details; it is not read a second time).
+/// [`typed_date`] from the worked-out fact (`None` = not known, which counts as typed).
+pub(super) fn typed_flag(typed: Option<bool>) -> bool {
+    typed.is_none_or(|t| t)
+}
+
 pub(super) fn typed_date(file: &super::edits::DetailsFile) -> bool {
     file.side.as_ref().is_none_or(|side| side.as_ref().is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()))
 }
@@ -692,11 +697,11 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             .iter()
             .filter(|r| r.side.is_some() && may_open.contains(&r.path) && r.thumb_key().is_some_and(|t| paired.contains(t) && marks.contains_key(t)))
             .collect();
-        let mut facts = super::file_facts::Facts::default();
+        let mut facts = super::file_facts::Facts::with_people();
         facts.gather(&a.store, &people_of.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), super::real_taken::BUILD_LANES);
         for r in people_of {
             let Some(m) = r.thumb_key().and_then(|t| marks.get_mut(t)) else { continue };
-            for n in facts.bytes(&a.store, &r.path, |s| super::keep_merge::keep_people(s.flatten())) {
+            for n in facts.people(&a.store, &r.path) {
                 let p = m.people.get_or_insert_with(Vec::new);
                 if !p.contains(&n) {
                     p.push(n);
@@ -919,7 +924,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             // folder is opened only for a file that is mine and editable).
             let shown: Vec<(usize, &Row)> = units[u].rows.iter().enumerate().filter(|(_, f)| ids.contains_key(&f.path)).collect();
             // Card 368 S3c: each details file read here is kept, so the kept file's is read once.
-            let mut sides: Vec<Option<super::edits::DetailsFile>> = Vec::with_capacity(shown.len());
+            let mut sides: Vec<Option<super::file_facts::Detail>> = Vec::with_capacity(shown.len());
             let cans: Vec<arrive::Can> = shown
                 .iter()
                 .map(|(_, f)| {
@@ -964,7 +969,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             // when it is mine and editable (someone else's kept file is read here, once).
             let typed = arrive::stack_keeper(&files).is_some_and(|i| {
                 let side = sides[i].take().unwrap_or_else(|| sides_read.details(&store.store, &files[i].path, "keeper"));
-                typed_date(&side)
+                typed_flag(side.typed)
             });
             let unread = shown.iter().any(|(_, f)| blind.contains(&f.path));
             stacks.push(Stack { ids: shown.iter().map(|(_, f)| ids[&f.path].clone()).collect(), files, typed, unread });
@@ -1123,7 +1128,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                     // r887c M3: "edited" as the index said (what this page judged on), bytes now.
                     // Card 390 S2: the bytes gathered for this build (Keep compares them with a
                     // live read: a sidecar changed since gives 409).
-                    side: sides_read.bytes(&store.store, &f.path, |d| d.map(|d| super::lookalike_keep::side_print(f.edits.is_some(), d))),
+                    side: sides_read.print(&store.store, &f.path, f.edits.is_some()),
                     bucket: fb.id(),
                     moment: *is_moment,
                     check,

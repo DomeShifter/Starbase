@@ -307,8 +307,8 @@ fn saved_only_rd(st: &Store, r: &Row, rd: &mut Rd, facts: &super::file_facts::Fa
     if own.real.is_some() || own.any.as_deref() != Some(date) {
         return Some(false);
     }
-    let side = facts.details(st, &r.path, "date").side?;
-    Some(!side.is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()))
+    let typed = facts.details(st, &r.path, "date").typed?;
+    Some(!typed)
 }
 
 /// `f(0..n)` in `lanes` lanes at once, under the one server-wide cap (`GATE`: date reads and
