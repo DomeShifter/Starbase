@@ -402,6 +402,8 @@ fn migrate(conn: &Connection, upto: i32) -> rusqlite::Result<()> {
     conn.execute_batch(&format!("CREATE INDEX IF NOT EXISTS {KEY_INDEX} ON photos(COALESCE(thumb, hash));"))?;
     // Card 332 S6b-2: the decision lines' `applied` flag, the same way (no schema step).
     super::decisions_ix::applied_flag(conn)?;
+    // Card 390 S3a: each picture's date fact for Look-alikes, the same way (no schema step).
+    super::date_facts::create(conn)?;
     Ok(())
 }
 
