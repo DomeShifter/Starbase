@@ -5,22 +5,18 @@
 use super::*;
 use serde_json::json;
 
-fn gen(parts: [u64; 6]) -> Gen {
-    Gen(parts)
-}
-
 #[test]
 fn why_names_every_part_that_moved() {
-    let k = gen([SCHEMA, 1, 10, 2, 5, 3]);
+    let k = Gen([SCHEMA, 1, 10, 2, 5, 3]);
     assert_eq!(why(None, &k), "empty", "nothing kept (a server start)");
     assert_eq!(why(Some(&k), &k), "none");
-    assert_eq!(why(Some(&k), &gen([SCHEMA, 1, 11, 2, 5, 3])), "looks");
-    assert_eq!(why(Some(&k), &gen([SCHEMA, 1, 10, 3, 5, 3])), "access");
-    assert_eq!(why(Some(&k), &gen([SCHEMA, 1, 10, 2, 6, 3])), "requests");
-    assert_eq!(why(Some(&k), &gen([SCHEMA, 1, 10, 2, 5, 4])), "walk");
-    assert_eq!(why(Some(&k), &gen([SCHEMA, 2, 10, 2, 5, 3])), "start");
-    assert_eq!(why(Some(&k), &gen([SCHEMA + 1, 2, 10, 2, 5, 3])), "start", "schema and server start are one word");
-    assert_eq!(why(Some(&k), &gen([SCHEMA, 1, 12, 2, 9, 3])), "looks+requests");
+    assert_eq!(why(Some(&k), &Gen([SCHEMA, 1, 11, 2, 5, 3])), "looks");
+    assert_eq!(why(Some(&k), &Gen([SCHEMA, 1, 10, 3, 5, 3])), "access");
+    assert_eq!(why(Some(&k), &Gen([SCHEMA, 1, 10, 2, 6, 3])), "requests");
+    assert_eq!(why(Some(&k), &Gen([SCHEMA, 1, 10, 2, 5, 4])), "walk");
+    assert_eq!(why(Some(&k), &Gen([SCHEMA, 2, 10, 2, 5, 3])), "start");
+    assert_eq!(why(Some(&k), &Gen([SCHEMA + 1, 2, 10, 2, 5, 3])), "start", "schema and server start are one word");
+    assert_eq!(why(Some(&k), &Gen([SCHEMA, 1, 12, 2, 9, 3])), "looks+requests");
 }
 
 #[test]
@@ -40,8 +36,8 @@ fn a_walk_and_a_request_are_counted_apart() {
     walked(root);
     walked(root);
     assert_eq!(counts(root), [1, 2]);
-    let before = gen([SCHEMA, 1, 1, 1, 1, 0]);
-    let after = gen([SCHEMA, 1, 1, 1, 1, 2]);
+    let before = Gen([SCHEMA, 1, 1, 1, 1, 0]);
+    let after = Gen([SCHEMA, 1, 1, 1, 1, 2]);
     assert!(after.newer(&before) && !before.newer(&after), "a walk alone makes a newer generation");
 }
 
