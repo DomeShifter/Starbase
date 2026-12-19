@@ -729,10 +729,10 @@ mod locked_tests;
 mod lookalike_cache_tests;
 #[path = "lookalike_date_read_tests.rs"]
 mod lookalike_date_read_tests;
-#[path = "lookalike_fill_date_tests.rs"]
-mod lookalike_fill_date_tests;
 #[path = "lookalike_fill_cross_tests.rs"]
 mod lookalike_fill_cross_tests;
+#[path = "lookalike_fill_date_tests.rs"]
+mod lookalike_fill_date_tests;
 #[path = "lookalike_fill_exact_tests.rs"]
 mod lookalike_fill_exact_tests;
 #[path = "lookalike_fill_fresh_tests.rs"]
