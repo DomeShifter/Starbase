@@ -19,15 +19,15 @@ use crate::photos::faces::Found;
 
 type Ph = std::sync::Arc<super::Photos>;
 
-fn line(k: &str, at: u64, v: Value) -> Line {
+pub(super) fn line(k: &str, at: u64, v: Value) -> Line {
     Line { id: new_id(), k: k.into(), prev: Vec::new(), at, by: String::new(), v }
 }
 
-fn waiting(ph: &Ph) -> i64 {
+pub(super) fn waiting(ph: &Ph) -> i64 {
     ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM decision_line WHERE applied = 0", [], |r| r.get(0))).unwrap()
 }
 
-fn parked(ph: &Ph, k: &str) -> i64 {
+pub(super) fn parked(ph: &Ph, k: &str) -> i64 {
     ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM decision_wait WHERE k = ?1", [k], |r| r.get(0))).unwrap()
 }
 
@@ -66,7 +66,7 @@ fn face_at(ph: &Ph, thumb: &str, found: &Found) -> i64 {
 /// The face is away; the file brings a newer choice for it ("not a face"). The round takes it in,
 /// it waits under the face's thumbnail, and the leftover settle writes nothing for it. (thumb,
 /// model, found, key, the file's line.)
-fn waits_for_its_face(l: &Lib, f: i64) -> (String, String, Found, String, Line) {
+pub(super) fn waits_for_its_face(l: &Lib, f: i64) -> (String, String, Found, String, Line) {
     let ph = &l.ph;
     let xan = sid_of(ph, l.xan);
     let (thumb, model, found, k) = take_away(ph, f);

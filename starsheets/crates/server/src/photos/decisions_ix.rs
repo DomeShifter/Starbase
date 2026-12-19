@@ -416,17 +416,42 @@ pub fn note_faces(c: &Connection, ids: &[i64], by: &str) -> rusqlite::Result<usi
         if v.is_null() && c.query_row("SELECT fk FROM faces WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))?.is_none() {
             continue;
         }
-        let fk = face_fk(c, id)?;
+        let mut fk = face_fk(c, id)?;
         // Its stored `fk` now means another face (an `alias` leads there): a line under it would
-        // be that face's choice, so none is written (data review #1151).
+        // be that face's choice (data review #1151), so the face gets a fresh `fk` of its own and
+        // its line goes there (card 332 S7). None free: no line, as before.
         if match_fk(c, &fk)? != Some(id) {
-            continue; // s6b3-aliased
+            let Some(f) = fresh_fk(c, id)? else { continue }; // s6b3-aliased
+            fk = f;
         }
         let k = format!("face:{fk}");
         let (held, floor) = face_held(c, id)?;
         n += usize::from(note_if_over(c, &k, v, by, &cl, Some((&held, floor)))?);
     }
     Ok(n)
+}
+
+/// Gives face `id` an `fk` nothing else uses (its own box, else that box moved by 0.0001 steps;
+/// no line or `alias` under it, no other face holding it) and keeps it as the face's stored `fk`.
+/// `None` when 16 tries find none free (nothing changed).
+fn fresh_fk(c: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
+    let (model, thumb, bx): (String, String, [f32; 4]) = c.query_row("SELECT model, thumb, x, y, w, h FROM faces WHERE id = ?1", [id], |r| {
+        Ok((r.get(0)?, r.get(1)?, [r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?]))
+    })?;
+    for step in 0..16u8 {
+        let x = bx[0] + f32::from(step) * 0.0001;
+        let cand = fk(&model, &thumb, [x, bx[1], bx[2], bx[3]]);
+        let used = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM decision_line WHERE k = ?1 OR k = ?2) OR EXISTS(SELECT 1 FROM faces WHERE fk = ?3 AND id != ?4)",
+            params![format!("face:{cand}"), format!("alias:{cand}"), cand, id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !used {
+            c.execute("UPDATE faces SET fk = ?1 WHERE id = ?2", params![cand, id])?;
+            return Ok(Some(cand));
+        }
+    }
+    Ok(None)
 }
 
 /// What face `id` reads as now ([`face_value`]: the newest head across every `fk` that means it;
