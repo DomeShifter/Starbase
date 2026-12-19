@@ -847,8 +847,7 @@ fn register_block(ctx: &egui::Context, name: &str, vis: Rect) {
 /// inside a version the arrival order stays. `cands` = (copy index, version, passes the chip
 /// filter); the filter applies first, only when a chip is on.
 fn order_others(cands: &[(usize, i64, bool)], pinned: usize, pinned_version: i64, chip_on: bool) -> Vec<usize> {
-    let mut v: Vec<(usize, i64)> =
-        cands.iter().filter(|c| c.0 != pinned && (!chip_on || c.2)).map(|c| (c.0, c.1)).collect();
+    let mut v: Vec<(usize, i64)> = cands.iter().filter(|c| c.0 != pinned && (!chip_on || c.2)).map(|c| (c.0, c.1)).collect();
     // Stable: ties keep their order. The pinned copy's version sorts before all others.
     v.sort_by_key(|&(_, ver)| (ver != pinned_version, ver));
     v.into_iter().map(|c| c.0).collect()
