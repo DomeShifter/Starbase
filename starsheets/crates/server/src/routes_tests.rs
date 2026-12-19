@@ -11,11 +11,11 @@ fn words(p: &[&str]) -> Vec<String> {
 }
 
 // What the server's stages decide today, through the code they really run.
-fn stage_before_sign_in(_m: &str, p: &[String]) -> bool {
-    before_sign_in(p)
+fn stage_before_sign_in(m: &str, p: &[String]) -> bool {
+    routes::before_sign_in(m, p)
 }
 fn stage_body(m: &str, p: &[String]) -> Kind {
-    body_kind(m, p)
+    routes::body(m, p)
 }
 fn stage_changes_list(m: &str, p: &[String]) -> bool {
     listcache::may_change(m, p)

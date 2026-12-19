@@ -1,14 +1,18 @@
 //! Card 336: the server's route table, one row per route family.
 //!
-//! Slice S1: the list only. `handle` (main.rs) still decides everything by hand; the agreement
-//! tests (routes_tests.rs) prove that each row gives the same answers as today's stages
-//! (`before_sign_in`, `takes_a_file`, the body limit, `listcache::may_change`), and the coverage
-//! test proves every first path word the server answers has a row. Later slices make the stages
-//! read this list instead of their own hand lists, so a new endpoint is added in one place.
+//! Slice S1 made the list; slice S2 makes the stages read it: the sign-in stage
+//! ([`before_sign_in`]), the body limit ([`body`]), the list cache ([`changes_list`]) and the
+//! lock log's route name ([`log_word`]) all look the request up here, so their old hand lists
+//! are gone. The agreement tests (routes_tests.rs) keep a frozen copy of those hand lists and
+//! prove the table still gives the same answers; the coverage test proves every first path word
+//! the server answers has a row.
 //!
 //! Rows are tried in order and the first that matches wins, so a narrow row comes before the
 //! family row it carves out of (`POST /api/avatar` before `/api/avatar/...`).
-// Card 336 S1: nothing outside the tests reads the rows yet (S2 makes the stages read them).
+//!
+//! A request with no row fails closed: it needs sign-in, gets the small body limit, and any
+//! non-GET still resets the list cache.
+// Card 336 S2: the owner and gate columns are read by the tests only until S3 and S5.
 #![cfg_attr(not(test), allow(dead_code))]
 
 /// One piece of a path pattern (the words after `/api/`).
@@ -144,6 +148,34 @@ pub fn lookup(method: &str, p: &[String]) -> Option<&'static Route> {
     ROUTES.iter().find(|r| r.matches(method, p))
 }
 
+/// Whether the request is read before the sign-in stage (accounts, single sign-on and, while
+/// setting up, storage). No row: no, it needs sign-in.
+pub fn before_sign_in(method: &str, p: &[String]) -> bool {
+    lookup(method, p).is_some_and(|r| r.sign_in == SignIn::Before)
+}
+
+/// Which body limit the request is read with (past the public links). No row: the small one.
+pub fn body(method: &str, p: &[String]) -> Body {
+    lookup(method, p).map_or(Body::Small, |r| r.body)
+}
+
+/// Whether the request can change what the Drive's file list shows (`listcache`). No row: any
+/// request but a GET can.
+pub fn changes_list(method: &str, p: &[String]) -> bool {
+    lookup(method, p).map_or(method != "GET", |r| r.changes_list(method))
+}
+
+/// The Photos route word the lock log may name after `/api/photos/` (card 312 S2b): the second
+/// word of the Photos row the request matches, so it is never a file name or id. None for any
+/// other request.
+pub fn log_word(method: &str, p: &[String]) -> Option<&'static str> {
+    let r = lookup(method, p)?;
+    match r.path {
+        [Lit("photos"), Lit(w), ..] if r.owner == Owner::Photos => Some(w),
+        _ => None,
+    }
+}
+
 use Seg::{Any, Lit, Rest};
 
 const fn row(methods: &'static [&'static str], path: &'static [Seg], owner: Owner, sign_in: SignIn, body: Body) -> Route {
@@ -156,6 +188,10 @@ const fn store(methods: &'static [&'static str], path: &'static [Seg], body: Bod
 
 const fn media(methods: &'static [&'static str], path: &'static [Seg]) -> Route {
     row(methods, path, Owner::Media, SignIn::Needed, Body::Small)
+}
+
+const fn photos(path: &'static [Seg]) -> Route {
+    row(ANY, path, Owner::Photos, Needed, Small)
 }
 
 const GET: &[&str] = &["GET"];
@@ -174,11 +210,13 @@ pub static ROUTES: &[Route] = &[
     row(&["GET", "HEAD", "POST"], &[Lit("public"), Any, Rest], Owner::Public, Open, Form),
     row(POST, &[Lit("new")], Owner::NewFile, Needed, Small),
     // Accounts: these come before sign-in, with small bodies.
-    row(ANY, &[Lit("info")], Accounts, Before, Small),
-    row(ANY, &[Lit("setup")], Accounts, Before, Small),
+    // The first word alone decides "before sign-in", so each of these rows takes any words after
+    // it (accounts() answers 404 to those, without a sign-in).
+    row(ANY, &[Lit("info"), Rest], Accounts, Before, Small),
+    row(ANY, &[Lit("setup"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("signup"), Rest], Accounts, Before, Small),
-    row(ANY, &[Lit("login")], Accounts, Before, Small),
-    row(ANY, &[Lit("logout")], Accounts, Before, Small),
+    row(ANY, &[Lit("login"), Rest], Accounts, Before, Small),
+    row(ANY, &[Lit("logout"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("me"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("users"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("oidc"), Rest], Accounts, Before, Small),
@@ -206,7 +244,30 @@ pub static ROUTES: &[Route] = &[
     row(ANY, &[Lit("photos"), Lit("edits"), Any], Photos, Needed, PhotosEdit),
     row(ANY, &[Lit("photos"), Lit("export"), Any], Photos, Needed, PhotosEdit),
     row(ANY, &[Lit("photos"), Lit("locked"), Rest], Owner::PhotosLocked, Needed, Small),
-    row(ANY, &[Lit("photos"), Rest], Photos, Needed, Small),
+    // Photos' own route words: the lock log names these after `/api/photos/` (`log_word`).
+    photos(&[Lit("photos"), Lit("albums"), Rest]),
+    photos(&[Lit("photos"), Lit("background"), Rest]),
+    photos(&[Lit("photos"), Lit("disable"), Rest]),
+    photos(&[Lit("photos"), Lit("duplicates"), Rest]),
+    photos(&[Lit("photos"), Lit("edits"), Rest]),
+    photos(&[Lit("photos"), Lit("enable"), Rest]),
+    photos(&[Lit("photos"), Lit("events"), Rest]),
+    photos(&[Lit("photos"), Lit("export"), Rest]),
+    photos(&[Lit("photos"), Lit("faces"), Rest]),
+    photos(&[Lit("photos"), Lit("have"), Rest]),
+    photos(&[Lit("photos"), Lit("info"), Rest]),
+    photos(&[Lit("photos"), Lit("lookalikes"), Rest]),
+    photos(&[Lit("photos"), Lit("people"), Rest]),
+    photos(&[Lit("photos"), Lit("places"), Rest]),
+    photos(&[Lit("photos"), Lit("rotate"), Rest]),
+    photos(&[Lit("photos"), Lit("scan"), Rest]),
+    photos(&[Lit("photos"), Lit("shared"), Rest]),
+    photos(&[Lit("photos"), Lit("status"), Rest]),
+    photos(&[Lit("photos"), Lit("tags"), Rest]),
+    photos(&[Lit("photos"), Lit("thumb"), Rest]),
+    photos(&[Lit("photos"), Lit("tiles"), Rest]),
+    // Any other Photos word: answered (or refused) by photos/routes.rs, never named in the log.
+    photos(&[Lit("photos"), Rest]),
     row(ANY, &[Lit("backup"), Rest], Owner::Backup, Needed, Small),
     // Per-file media and add-sheets, answered before the gate.
     row(POST, &[Lit("files"), Any, Lit("add-sheets")], Owner::AddSheets, Needed, File),

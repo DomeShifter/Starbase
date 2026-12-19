@@ -3129,17 +3129,6 @@ fn notes_reply(a: Option<notes::Answer>) -> Response<Body> {
     }
 }
 
-fn takes_a_file(m: &str, p: &[String]) -> bool {
-    let p: Vec<&str> = p.iter().map(String::as_str).collect();
-    // A piece of an upload (card 193) is at most this big too.
-    matches!(
-        (m, p.as_slice()),
-        ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]) | ("PUT", ["notes", _])
-    )
-}
-
-/// Paths answered before (or without) sign-in: accounts (single sign-on too) and, while
-/// setting up, storage.
 /// The request after "New from a template": `POST api/templates/<key>?folder=…` becomes
 /// `POST api/files?name=<name> (copy).<ext>&folder=…` with the template's file as the body.
 type Upload = (Vec<String>, HashMap<String, String>, Bytes);
@@ -3157,28 +3146,6 @@ fn template_upload(m: &str, p: Vec<String>, mut q: HashMap<String, String>, body
     q.insert("name".into(), starbase_templates::upload_name(t));
     q.remove("as_is");
     Ok((vec!["files".into()], q, Bytes::from_static(bytes)))
-}
-
-fn before_sign_in(p: &[String]) -> bool {
-    matches!(p.first().map(String::as_str), Some("info" | "setup" | "signup" | "login" | "logout" | "me" | "users" | "storage" | "oidc" | "devices"))
-}
-
-/// Which body limit a request (past the public links) is read with. Card 336 S1: the route
-/// table's `body` column must give the same answer (routes_tests.rs).
-fn body_kind(m: &str, p: &[String]) -> routes::Body {
-    // Nothing big is read before we know who is asking: accounts and setup bodies are small.
-    if !before_sign_in(p) && takes_a_file(m, p) {
-        return routes::Body::File;
-    }
-    // Picture edits and exports: their own, smaller limit, before anything is buffered.
-    if p.len() == 3 && p[0] == "photos" && (p[1] == "edits" || p[1] == "export") {
-        return routes::Body::PhotosEdit;
-    }
-    // A new avatar: the picture as chosen (avatar.rs keeps only a small copy).
-    if m == "POST" && p.len() == 1 && p[0] == "avatar" {
-        return routes::Body::Avatar;
-    }
-    routes::Body::Small
 }
 
 /// Reads a request's body: at most `limit` bytes, within `wait`.
@@ -3501,7 +3468,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let m = method.as_str().to_string();
     // Nothing is read (a body can be big) before we know who is asking: only the account and
     // setup requests come before sign-in, with small bodies.
-    let early = before_sign_in(&p);
+    let early = routes::before_sign_in(&m, &p);
     // Card 334 slice 2: the person `handle` worked out for this request (`Me`), not read again
     // by every check below.
     let mut me = match known_me {
@@ -3511,7 +3478,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     if !early && app.auth && me.is_none() {
         return please_sign_in(&app, &headers);
     }
-    let kind = body_kind(&m, &p);
+    let kind = routes::body(&m, &p);
     let body: Bytes = if kind == routes::Body::File {
         let Ok(_turn) = BIG_AT_ONCE.acquire().await else { return error(503, "server busy") };
         let b = match read_body(body, &headers, MAX_BYTES, BIG_WAIT).await {

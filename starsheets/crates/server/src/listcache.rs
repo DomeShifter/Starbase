@@ -141,9 +141,10 @@ pub fn vis_start() -> u64 {
     VIS.load(Ordering::SeqCst)
 }
 
-/// Whether a request of this kind can change what the list shows.
+/// Whether a request of this kind can change what the list shows: the route table's `lists`
+/// column (card 336 S2); a request with no row, any but a GET.
 pub fn may_change(method: &str, p: &[String]) -> bool {
-    method != "GET" || (p.first().is_some_and(|f| f == "files") && p.len() == 2)
+    crate::routes::changes_list(method, p)
 }
 
 /// Per store: how many times a folder in it changed outside the server (changesource.rs). It is
