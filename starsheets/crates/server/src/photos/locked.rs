@@ -185,15 +185,23 @@ async fn list(app: &Shared, me: auth::User) -> Response<Body> {
         return send_json(&json!({ "unlocked": false }), 200);
     }
     let stars = stars_of(app, Some(&me)).await;
-    let vis = blocking(app, move |a| {
+    let Some(vis) = blocking(app, move |a| {
+        #[cfg(test)]
+        super::albums::die_if_asked(&a.store);
         let acc = sharing::Access::with_locked(&a.store, a.auth, Some(&me));
         let mine: Vec<String> = all(&a.store).into_iter().filter(|(_, o)| *o == me.username).map(|(i, _)| i).collect();
         mine.iter().filter_map(|id| super::albums::seen(a, &acc, id)).collect::<Vec<_>>()
     })
     .await
-    .unwrap_or_default();
+    else {
+        return error(500, "server error");
+    };
     let app = app.clone();
-    let (rows, waiting) = crate::lockstat::spawn_blocking(move || super::albums::rows_of(&app, vis)).await.unwrap_or_default();
+    // Card 364 slice 4c-1: a failed index read is 503, never an empty Locked folder.
+    let (rows, waiting) = match super::albums::rows_reply(crate::lockstat::spawn_blocking(move || super::albums::rows_of(&app, vis)).await) {
+        Ok(got) => got,
+        Err(e) => return e,
+    };
     let mut photos: Vec<Value> = rows.iter().map(|(id, r, g)| photo_json(r, id, *g)).collect();
     mark_stars(&mut photos, &stars);
     send_json(&json!({ "unlocked": true, "photos": photos, "waiting": waiting }), 200)

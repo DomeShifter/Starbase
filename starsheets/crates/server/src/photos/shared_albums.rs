@@ -190,7 +190,11 @@ pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id
         None => return error(500, "server error"),
     };
     let app = app.clone();
-    let (rows, waiting) = crate::lockstat::spawn_blocking(move || rows_of(&app, vis)).await.unwrap_or_default();
+    // Card 364 slice 4c-1: a failed index read is 503, never an empty shared album.
+    let (rows, waiting) = match albums::rows_reply(crate::lockstat::spawn_blocking(move || rows_of(&app, vis)).await) {
+        Ok(got) => got,
+        Err(e) => return e,
+    };
     let mut photos: Vec<Value> = rows
         .iter()
         .map(|(id, r, g)| {
