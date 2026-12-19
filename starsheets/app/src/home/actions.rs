@@ -826,7 +826,7 @@ impl Home {
                 if self.accounts {
                     rows.push((
                         "Your access",
-                        match starbase_design::Role::of_item(&f.role) {
+                        match starbase_design::Role::from_you(Some(&f.role)) {
                             starbase_design::Role::Owner => "Owner",
                             starbase_design::Role::Editor => "Can edit",
                             starbase_design::Role::Commenter => "Can comment",
