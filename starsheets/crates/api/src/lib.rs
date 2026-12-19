@@ -4,11 +4,13 @@
 //! kind, fails to read, and the app shows an error instead of an empty screen.
 //!
 //! Rules for every type here: fields every producer always sends are required; the rest are
-//! `Option` (missing is not the same as empty); unknown fields are ignored (an older app against a
+//! `Option` (missing is not the same as empty), and an optional field of the wrong kind (an odd
+//! value in someone's stored marks) is dropped on its own (`lenient`), never the whole list; unknown fields are ignored (an older app against a
 //! newer server still reads the reply).
 
 use std::collections::HashMap;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 pub use starbase_design::Role;
@@ -39,53 +41,70 @@ pub struct FileRow {
     pub modified: i64,
     pub size: u64,
     pub version: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub owner: Option<String>,
     /// Missing = the caller's own item; a word this build does not know = viewer (`Role::from_you`).
     #[serde(default, deserialize_with = "role_word")]
     pub role: Option<Role>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub starred: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub shared: Option<bool>,
     /// The caller's own sharing of it (people, link, public link); read by the app's sharing model.
     #[serde(default)]
     pub sharing: Option<Value>,
     /// When the caller last opened it (seconds).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub opened: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub changed_by: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub mentioned_by: Option<String>,
     /// How many card notes a notebook file holds.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub notes: Option<u64>,
 }
 
 /// One folder's facts in `folder_info`.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct FolderInfo {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub owner: Option<String>,
     /// Missing = the caller's own folder; an unknown word = viewer.
     #[serde(default, deserialize_with = "role_word")]
     pub role: Option<Role>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub starred: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub shared: Option<bool>,
     #[serde(default)]
     pub sharing: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     pub colour: Option<String>,
 }
 
 /// A role word as `Role::from_you` reads it: no word (or null) = None (own item); any word, known
-/// or not, = Some (an unknown one is a viewer, never more). A role that is not a word fails.
+/// or not, = Some (an unknown one is a viewer, never more). A role that is not a word is a viewer.
 fn role_word<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Role>, D::Error> {
-    let word: Option<String> = Option::deserialize(d)?;
-    Ok(word.map(|w| Role::from_you(Some(&w))))
+    Ok(match Value::deserialize(d)? {
+        Value::Null => None,
+        Value::String(w) => Some(Role::from_you(Some(&w))),
+        other => {
+            log::debug!("file list: role {other} is not a word: viewer");
+            Some(Role::Viewer)
+        }
+    })
+}
+
+/// An optional field read on its own: missing, null or of the wrong kind = None (with a dev-log
+/// line), so one odd stored value (a colour saved as a number) drops only that mark, not the row
+/// or the list.
+fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    let v = Value::deserialize(d)?;
+    if v.is_null() {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value(v).map_err(|e| log::debug!("file list: an optional field dropped: {e}")).ok())
 }

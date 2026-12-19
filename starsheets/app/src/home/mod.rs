@@ -1088,14 +1088,18 @@ impl Home {
     }
 
     fn take_lazy(&mut self, v: Json) {
-        self.take_moving(&v);
         if let Some(f) = v["lazy_failed"].as_str() {
+            self.take_moving(&v);
             self.lazy_failed.insert(f.to_string());
             return;
         }
-        let Some(folder) = v["lazy"].as_str().map(str::to_string) else { return };
+        let Some(folder) = v["lazy"].as_str().map(str::to_string) else {
+            self.take_moving(&v);
+            return;
+        };
         // A part that does not read (card 347) is a failed read of that folder (Try again), with
-        // the reason in the message line; the rows already shown stay.
+        // the reason in the message line; the rows already shown stay, and nothing of it is
+        // taken (not its `moving` either).
         let (files, folders) = match parse_rows(&v) {
             Ok(rows) => rows,
             Err(e) => {
@@ -1104,6 +1108,7 @@ impl Home {
                 return;
             }
         };
+        self.take_moving(&v);
         self.lazy_failed.remove(&folder);
         self.lazy_done.insert(folder.clone());
         let searched = !v["q"].as_str().unwrap_or("").is_empty();

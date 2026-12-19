@@ -170,3 +170,30 @@ fn a_lazy_part_that_does_not_read_is_a_failed_folder_read() {
     assert!(!d.home().lazy_failed.contains(folder) && d.home().lazy_done.contains(folder), "a good part read again recovers");
     assert!(names(&d).contains(&"a.mp3".to_string()));
 }
+
+#[test]
+fn an_optional_mark_of_the_wrong_kind_drops_only_that_mark() {
+    // Positive control: the same marks of the right kind come through.
+    let s = FakeServer::new();
+    let mut good = server_reply("Mine.txt", "view");
+    good["files"][0]["opened"] = json!(1796921000);
+    good["folder_info"]["bob"]["colour"] = json!("blue");
+    s.on(Method::Get, "api/files", good);
+    let d = Driver::drive(&s);
+    assert_eq!(d.home().files.iter().find(|f| f.id == "b1").and_then(|f| f.opened), Some(1796921000));
+    let blue = d.home().folders.iter().find(|f| f.path == "bob").expect("folder").colour;
+    // Odd stored values: a colour saved as a number, an opened time saved as a word.
+    let s = FakeServer::new();
+    let mut odd = server_reply("Mine.txt", "view");
+    odd["files"][0]["opened"] = json!("x");
+    odd["folder_info"]["bob"]["colour"] = json!(3);
+    s.on(Method::Get, "api/files", odd);
+    let d = Driver::drive(&s);
+    assert_eq!(names(&d), ["Mine.txt", "Theirs.txt"], "every row is still shown");
+    assert!(d.home().load_failed.is_none() && d.home().error.is_none(), "no error for an odd mark");
+    assert_eq!(d.home().files.iter().find(|f| f.id == "b1").and_then(|f| f.opened), None, "the odd opened time is absent");
+    let bob = d.home().folders.iter().find(|f| f.path == "bob").expect("the folder is still listed");
+    assert_eq!(bob.colour, super::house::folder_colour(""), "the odd colour is absent");
+    assert_eq!(bob.id, "62d0cbcfad5e9b4f", "the rest of the folder's facts are kept");
+    let _ = blue;
+}

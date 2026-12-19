@@ -14,3 +14,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
 # The one role word reader (`Role::from_you`): unknown word = viewer, missing = own item.
 starbase-design = { path = "../design" }
+log = { workspace = true }
