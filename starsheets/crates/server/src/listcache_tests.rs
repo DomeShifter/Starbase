@@ -150,7 +150,7 @@ where
 }
 
 /// A server folder with Ann's files, signed in as Ann (the same set-up as above, for the tests below).
-fn rig(tag: &str, files: &[&str]) -> (std::path::PathBuf, crate::Shared, String) {
+pub(super) fn rig(tag: &str, files: &[&str]) -> (std::path::PathBuf, crate::Shared, String) {
     let dir = crate::testapp::temp_folder(tag);
     std::fs::create_dir_all(&dir).unwrap();
     let s = Store { root: dir.clone(), keep: 2, spaces: true };
@@ -166,7 +166,7 @@ fn rig(tag: &str, files: &[&str]) -> (std::path::PathBuf, crate::Shared, String)
     (dir, app, token)
 }
 
-async fn ask(app: &crate::Shared, token: &str, method: &str, uri: &str, body: Vec<u8>) -> (u16, Bytes) {
+pub(super) async fn ask(app: &crate::Shared, token: &str, method: &str, uri: &str, body: Vec<u8>) -> (u16, Bytes) {
     use axum::http::header;
     use tower::ServiceExt;
     let mut req = axum::http::Request::builder()

@@ -416,17 +416,42 @@ pub fn note_faces(c: &Connection, ids: &[i64], by: &str) -> rusqlite::Result<usi
         if v.is_null() && c.query_row("SELECT fk FROM faces WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))?.is_none() {
             continue;
         }
-        let fk = face_fk(c, id)?;
+        let mut fk = face_fk(c, id)?;
         // Its stored `fk` now means another face (an `alias` leads there): a line under it would
-        // be that face's choice, so none is written (data review #1151).
+        // be that face's choice (data review #1151), so the face gets a fresh `fk` of its own and
+        // its line goes there (card 332 S7). None free: no line, as before.
         if match_fk(c, &fk)? != Some(id) {
-            continue; // s6b3-aliased
+            let Some(f) = fresh_fk(c, id)? else { continue }; // s6b3-aliased
+            fk = f;
         }
         let k = format!("face:{fk}");
         let (held, floor) = face_held(c, id)?;
         n += usize::from(note_if_over(c, &k, v, by, &cl, Some((&held, floor)))?);
     }
     Ok(n)
+}
+
+/// Gives face `id` an `fk` nothing else uses (its own box, else that box moved by 0.0001 steps;
+/// no line or `alias` under it, no other face holding it) and keeps it as the face's stored `fk`.
+/// `None` when 16 tries find none free (nothing changed).
+fn fresh_fk(c: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
+    let (model, thumb, bx): (String, String, [f32; 4]) = c.query_row("SELECT model, thumb, x, y, w, h FROM faces WHERE id = ?1", [id], |r| {
+        Ok((r.get(0)?, r.get(1)?, [r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?]))
+    })?;
+    for step in 0..16u8 {
+        let x = bx[0] + f32::from(step) * 0.0001;
+        let cand = fk(&model, &thumb, [x, bx[1], bx[2], bx[3]]);
+        let used = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM decision_line WHERE k = ?1 OR k = ?2) OR EXISTS(SELECT 1 FROM faces WHERE fk = ?3 AND id != ?4)",
+            params![format!("face:{cand}"), format!("alias:{cand}"), cand, id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !used {
+            c.execute("UPDATE faces SET fk = ?1 WHERE id = ?2", params![cand, id])?;
+            return Ok(Some(cand));
+        }
+    }
+    Ok(None)
 }
 
 /// What face `id` reads as now ([`face_value`]: the newest head across every `fk` that means it;
@@ -572,4 +597,37 @@ pub fn note_alias(c: &Connection, old: &str, new: &str, by: &str) -> rusqlite::R
         return Ok(false);
     }
     note_if(c, &format!("alias:{old}"), Value::String(new.to_string()), by, &cleared(c)?)
+}
+
+/// Card 332 S7: choices taken in from the file that wait for their face (parked, not applied),
+/// counted per face model (`face:` keys; a chosen picture waiting for its face counts under
+/// "chosen pictures"). The start-up log line (spec §6); a changed face model leaves the old
+/// model's choices waiting, and this line says so.
+pub fn waiting_by_model(c: &Connection) -> rusqlite::Result<BTreeMap<String, usize>> {
+    let keys: Vec<String> = c
+        .prepare(
+            "SELECT DISTINCT w.k FROM decision_wait w
+             WHERE EXISTS(SELECT 1 FROM decision_line d WHERE d.k = w.k AND d.applied = 0) ORDER BY w.k",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = BTreeMap::new();
+    for k in keys {
+        let group = match k.strip_prefix("face:").and_then(parse_fk) {
+            Some((model, _, _)) => format!("model {model}"),
+            None => "chosen pictures".to_string(),
+        };
+        *out.entry(group).or_insert(0) += 1;
+    }
+    Ok(out)
+}
+
+/// The log line for [`waiting_by_model`] ("" when nothing waits).
+pub fn waiting_line(by: &BTreeMap<String, usize>) -> String {
+    let n: usize = by.values().sum();
+    if n == 0 {
+        return String::new();
+    }
+    let parts: Vec<String> = by.iter().map(|(g, c)| format!("{g}: {c}")).collect();
+    format!("{n} choices from the decisions file wait for their face to be found ({})", parts.join(", "))
 }

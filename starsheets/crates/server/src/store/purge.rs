@@ -17,6 +17,9 @@
 //!   dropped (so it can't be put back half-deleted); the deleting runs without the store lock at
 //!   idle disk priority. A tombstone that can't be deleted stays, is logged, and is retried by the
 //!   next run; one failing item never stops the others or the Bin page.
+//! - Card 381 A: the state file (bin-purge.json) is read and written under its own lock, never
+//!   the store lock; unreadable or unsaved = paused. Deleted shared drives are listed and checked
+//!   without the store lock; it is taken only to tidy a drive that is gone, checked again under it.
 use super::*;
 
 /// How often the job runs (main.rs `bin_purge_schedule`).
@@ -40,6 +43,11 @@ pub(crate) static PURGE_REACHED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync
 /// store lock, never while holding it.
 type OneAtATime = std::sync::Arc<std::sync::Mutex<()>>;
 static PURGE_TEMP: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, OneAtATime>>> = std::sync::LazyLock::new(Default::default);
+/// Card 381 A: per store folder, whoever reads and writes the clean-up's state (bin-purge.json)
+/// right now: the hourly run or the owner's Resume. The run holds it WITHOUT the store lock (on a
+/// slow NAS that write held the store lock 6.7 s on 18 Dec); never take the store lock while
+/// holding it (Resume comes under the store lock and then takes this).
+static PURGE_STATE: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, OneAtATime>>> = std::sync::LazyLock::new(Default::default);
 /// Clean-up batches dropped because bin.json was written to during both tries (logged).
 static PURGE_DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -119,15 +127,23 @@ impl Store {
         self.meta().join("bin-purge.json")
     }
 
+    /// This store folder's [`PURGE_STATE`] lock.
+    fn purge_state_lock(&self) -> OneAtATime {
+        PURGE_STATE.lock().unwrap_or_else(|e| e.into_inner()).entry(self.root.clone()).or_default().clone()
+    }
+
     /// The clean-up's state: `last_run`, and `paused` / `jump` when the clock guard stopped it.
     pub fn purge_status(&self) -> Map<String, Value> {
         self.load_json(&self.purge_state_path())
     }
 
     /// The owner resumes a clean-up the clock guard paused: the next run deletes normally.
-    /// The caller holds the store lock (like every store call; the route's `blocking()` does).
+    /// The caller holds the store lock (like every store call; the route's `blocking()` does);
+    /// the state file's own lock is taken after it. An unreadable state file is never written over.
     pub fn resume_purge(&self) -> io::Result<()> {
-        let mut st = self.purge_status();
+        let one = self.purge_state_lock();
+        let _one = one.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.try_load_json(&self.purge_state_path())?;
         st.remove("paused");
         st.remove("jump");
         st.insert("last_run".into(), json!(now() as i64));
@@ -162,8 +178,20 @@ impl Store {
     pub(crate) fn purge_bins_with(&self, now_s: i64, lock: &crate::lockstat::TimedMutex) -> PurgeRun {
         let mut run = PurgeRun::default();
         {
-            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let mut st = self.purge_status();
+            // Card 381 A: the state file's own lock, not the store lock (nothing else reads or
+            // writes it for a decision; the Bin page only shows it).
+            let one = self.purge_state_lock();
+            let _one = one.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = match self.try_load_json(&self.purge_state_path()) {
+                Ok(st) => st,
+                Err(e) => {
+                    // Unreadable is not "first run": the clock guard can't work, so nothing is
+                    // deleted and the file is not written over.
+                    run.failed.push(("bin-purge.json".into(), e.to_string()));
+                    run.paused = true;
+                    return run;
+                }
+            };
             let last = st.get("last_run").and_then(Value::as_i64);
             st.insert("last_run".into(), json!(now_s));
             match last {
@@ -187,14 +215,15 @@ impl Store {
         }
         // Card 303 S3: deleted shared drives, past the same clock guard. Their Bin records first
         // (a delete a crash cut short), then the tombstones over 30 days old by their own date.
-        {
-            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            crate::drives::finish_deletes(self);
-        }
+        // Card 381 A: listed and checked without the store lock; it is taken only when a drive is
+        // really gone, and each one is checked again under it.
+        crate::drives::finish_deletes_with(self, lock);
         run.failed.extend(crate::drives::purge_deleted(self, now_s));
         let too_old = now_s - BIN_DAYS * 86400;
         let path = self.bin_index_path();
         let tmp = beside(&path, ".purge");
+        // Card 381 B: the records after the renames (the journalled ones dropped).
+        let tmp2 = beside(&path, ".purge2");
         // Card 344 S3: one clean-up per store folder at a time writes its temp (taken before the
         // store lock, never while holding it).
         let one = PURGE_TEMP.lock().unwrap_or_else(|e| e.into_inner()).entry(self.root.clone()).or_default().clone();
@@ -237,11 +266,18 @@ impl Store {
                         }
                     };
                     let plan = self.plan_batch(&space, bins, now_s, too_old, &listing, &skip);
-                    let mut after = plan.bins.clone();
-                    for name in &plan.todo {
-                        after.remove(&self.bin_key(&space, name));
-                    }
-                    let pre = (plan.changed || !plan.todo.is_empty()).then(|| self.prepare_bins(after, &tmp)).flatten();
+                    // Card 381 B: the records as saved BEFORE the renames (picked ones marked).
+                    let after = plan.bins.clone();
+                    let pre = (plan.changed || !plan.todo.is_empty()).then(|| self.prepare_bins(after, &tmp, 0)).flatten();
+                    let pre2 = (!plan.todo.is_empty())
+                        .then(|| {
+                            let mut done = plan.bins.clone();
+                            for name in &plan.todo {
+                                done.remove(&self.bin_key(&space, name));
+                            }
+                            self.prepare_bins(done, &tmp2, 1)
+                        })
+                        .flatten();
                     #[cfg(test)]
                     if super::purge_unlocked_tests::point("planned") {
                         return run;
@@ -251,11 +287,13 @@ impl Store {
                     if map_writes(&path) != before {
                         // Never renamed over a newer bin.json: the temp goes with this plan.
                         remove_any(&tmp);
+                        remove_any(&tmp2);
                         continue;
                     }
-                    committed = Some(self.commit_batch(&space, plan, &listing, pre, &mut skip, &mut run));
+                    committed = Some(self.commit_batch(&space, plan, &listing, [pre, pre2], &mut skip, &mut run));
                     // Renamed in (gone already) or not used (an error, other bytes): never left.
                     remove_any(&tmp);
+                    remove_any(&tmp2);
                     break;
                 }
                 let Some((asides, versions, more)) = committed else {
@@ -353,15 +391,23 @@ impl Store {
         }
         let more = todo.len() > BATCH;
         todo.truncate(BATCH);
+        // Card 381 B: the picked items' records are journalled ("forgetting"): this bin.json is
+        // saved BEFORE any of them is renamed; [`Self::bin_tidy`] drops each with its versions.
+        for name in &todo {
+            if let Some(Value::Object(o)) = bins.get_mut(&self.bin_key(space, name)) {
+                o.insert("forgetting".into(), json!(super::BOOT.as_str()));
+            }
+        }
         BatchPlan { bins, where_, changed, todo, wrong, more }
     }
 
     /// Card 344 S3: writes bin.json as `after` to the clean-up's temp `tmp` and flushes it
     /// WITHOUT the store lock. [`Self::write_json_with`] renames it in only if it holds exactly
     /// the bytes worked out under the lock; a failed write just means none (saved there instead).
-    fn prepare_bins(&self, after: Map<String, Value>, tmp: &Path) -> Option<Prepared> {
+    /// `ahead`: whole writes of bin.json before this one renames in (card 381 B: the journal's).
+    fn prepare_bins(&self, after: Map<String, Value>, tmp: &Path, ahead: u64) -> Option<Prepared> {
         let data = Value::Object(after);
-        let bytes = map_bytes(journal_gen(&self.bin_index_path(), &data), &data);
+        let bytes = map_bytes(journal_gen(&self.bin_index_path(), &data).map(|g| g + ahead), &data);
         match write_synced(tmp, &bytes) {
             Ok(()) => Some(Prepared { tmp: tmp.to_path_buf(), bytes }),
             Err(e) => {
@@ -382,11 +428,27 @@ impl Store {
         space: &str,
         plan: BatchPlan,
         listing: &BinListing,
-        pre: Option<Prepared>,
+        [pre, pre2]: [Option<Prepared>; 2],
         skip: &mut BTreeSet<String>,
         run: &mut PurgeRun,
     ) -> Committed {
-        let BatchPlan { mut bins, where_, mut changed, todo, wrong, more } = plan;
+        let BatchPlan { mut bins, where_, changed, todo, wrong, more } = plan;
+        // Card 381 B: the journal (picked records marked "forgetting") saved BEFORE any rename;
+        // not saved = nothing renamed.
+        if changed || !todo.is_empty() {
+            if let Err(e) = self.save_json_with(&self.bin_index_path(), &Value::Object(bins.clone()), pre) {
+                run.failed.push(("bin.json".into(), format!("{e}; nothing deleted from this space this run")));
+                return (Vec::new(), Vec::new(), false);
+            }
+        } else if let Some(p) = pre {
+            remove_any(&p.tmp);
+        }
+        #[cfg(test)]
+        super::crash_point();
+        // Card 381 B (data review MUST 1): forgets a crash cut off are finished HERE, under the
+        // lock, on this bin.json (unchanged since read) and the item and live ids as they are now.
+        let swept = self.sweep_journalled(space, &mut bins, listing, &todo);
+        let mut forgot = false;
         for name in wrong {
             run.failed.push((
                 self.bin_key(space, &name),
@@ -400,15 +462,19 @@ impl Store {
             skip.insert(name.clone());
             let listed_ino = listing.where_.get(name).map(|(_, i)| *i);
             if fs::symlink_metadata(where_[name].join(name)).is_err() || Some(super::item_ino(&where_[name].join(name))) != listed_ino {
+                self.unjournal_forget(space, std::slice::from_ref(name), &mut bins);
                 continue;
             }
             match self.forget_aside(&where_[name], space, name, &mut bins) {
                 Ok((aside, old)) => {
-                    changed = true;
+                    forgot = true;
                     asides.push((self.bin_key(space, name), aside));
                     versions.extend(old);
                 }
-                Err(e) => run.failed.push((self.bin_key(space, name), e.to_string())),
+                Err(e) => {
+                    self.unjournal_forget(space, std::slice::from_ref(name), &mut bins);
+                    run.failed.push((self.bin_key(space, name), e.to_string()));
+                }
             }
         }
         // Tombstones an earlier run (or a Delete forever) couldn't delete: tried again.
@@ -425,11 +491,13 @@ impl Store {
         if super::purge_unlocked_tests::point("renamed") {
             return (Vec::new(), Vec::new(), false);
         }
-        if changed {
-            if let Err(e) = self.save_json_with(&self.bin_index_path(), &Value::Object(bins), pre) {
+        // The journalled records dropped (the flushed `pre2` when every picked item went). A failed
+        // save leaves them marked: the next run's tidy finishes them ([`Store::bin_tidy`]).
+        if forgot || swept {
+            if let Err(e) = self.save_json_with(&self.bin_index_path(), &Value::Object(bins), pre2) {
                 run.failed.push(("bin.json".into(), e.to_string()));
             }
-        } else if let Some(p) = pre {
+        } else if let Some(p) = pre2 {
             remove_any(&p.tmp);
         }
         (asides, versions, more)

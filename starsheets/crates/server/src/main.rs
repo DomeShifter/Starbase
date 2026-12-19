@@ -18,6 +18,8 @@ mod access_sweep_tests;
 mod activity;
 #[cfg(test)]
 mod activity_tests;
+#[cfg(test)]
+mod api_listing_tests;
 mod audiotags;
 mod auth;
 mod avatar;
@@ -85,6 +87,9 @@ mod publicdeck;
 mod publiclink;
 #[cfg(test)]
 mod role_first_tests;
+mod routes;
+#[cfg(test)]
+mod routes_tests;
 mod sharenotices;
 mod sharing;
 mod spaces;
@@ -238,6 +243,7 @@ fn error(code: u16, msg: &str) -> Response<Body> {
 fn reply(r: Result<Reply, Bad>) -> Response<Body> {
     match r {
         Ok(Reply::Json(v, code)) => send_json(&v, code),
+        Ok(Reply::List(list, code)) => send_json_bytes(list.to_bytes(), code),
         Ok(Reply::File { data, name, version, folder, modified }) => {
             let mut b = Response::builder()
                 .status(200)
@@ -2814,10 +2820,19 @@ async fn put_thumb(app: &Shared, me: Option<auth::User>, file: String, q: &HashM
 /// who owns each thing, their role, stars and when they last opened it, and the tops of "Shared
 /// with me".
 fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Reply, Bad>) -> Result<Reply, Bad> {
-    let Ok(Reply::Json(v, code)) = r else { return r };
     if !(p.len() == 1 && p[0] == "files" && m == "GET") {
-        return Ok(Reply::Json(v, code));
+        return r;
     }
+    // Card 364 slice 3: the full list comes as rows (`Reply::List`), a folder listing as a value;
+    // both get the same marks from `marks` below.
+    let (v, rows, code) = match r {
+        Ok(Reply::Json(v, code)) => (v, None, code),
+        Ok(Reply::List(list, code)) => {
+            let store::FileList { files, rest } = *list;
+            (Value::Object(rest), Some(files), code)
+        }
+        other => return other,
+    };
     let a = sharing::Access::new(&app.store, true, Some(me));
     let starred = spaces::starred(&app.store, me);
     let opened = spaces::opened(&app.store, me);
@@ -2830,10 +2845,13 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
     // card 246: a file shared with me from someone's linked folder is never in the walk; the full
     // list (not a folder listing) still carries its row, so "Shared with me" shows it.
     let mut v = v;
+    let mut rows = rows;
     if v.get("lazy").is_none() {
-        let have: std::collections::HashSet<String> =
-            v["files"].as_array().into_iter().flatten().filter_map(|f| f["id"].as_str().map(str::to_string)).collect();
-        let extra: Vec<Value> = a
+        let have: std::collections::HashSet<String> = match &rows {
+            Some(rows) => rows.iter().map(|f| f.id.clone()).collect(),
+            None => v["files"].as_array().into_iter().flatten().filter_map(|f| f["id"].as_str().map(str::to_string)).collect(),
+        };
+        let extra: Vec<store::FileRow> = a
             .shared_roots()
             .1
             .into_iter()
@@ -2842,16 +2860,50 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
                 a.file_paths.get(&id).filter(|p| mounts::private_path(p)).and_then(|p| {
                     // Its folder shows as the owner's space only: the linked folder's path stays hidden.
                     app.store.file_row(&id, p).map(|mut row| {
-                        row["folder"] = json!(store::space_of(p));
+                        row.folder = store::space_of(p).to_string();
                         row
                     })
                 })
             })
             .collect();
-        if let Some(list) = v["files"].as_array_mut() {
-            list.extend(extra);
+        match (&mut rows, v["files"].as_array_mut()) {
+            (Some(rows), _) => rows.extend(extra),
+            (None, Some(list)) => list.extend(extra.iter().map(|r| serde_json::to_value(r).unwrap_or(Value::Null))),
+            (None, None) => {}
         }
     }
+    // This person's marks on one file; None = not listed for them.
+    let marks = |id: &str, folder: &str| -> Option<FileMarks> {
+        if !a.file_listed(id) {
+            return None;
+        }
+        let sharing = a.my_file_share(id, public.contains(id)).map(|mut mine| {
+            if let Some((since, ends)) = public_days.get(id) {
+                mine["public_since"] = json!(since);
+                mine["public_ends"] = json!(ends);
+            }
+            mine
+        });
+        Some(FileMarks {
+            owner: store::space_of(folder).to_string(),
+            role: a.file_role(id).name(),
+            starred: starred.contains(&format!("f:{id}")),
+            shared: a.file_shared(id),
+            sharing,
+            changed_by: changed.get(id).cloned(),
+            opened: opened.get(id).cloned(),
+            mentioned_by: mentioned.get(id).and_then(|m| m.get("by")).cloned(),
+        })
+    };
+    // Rows: marked in place, never turned into values (card 364 slice 3).
+    let rows: Option<Vec<store::FileRow>> = rows.map(|rows| {
+        rows.into_iter()
+            .filter_map(|mut f| {
+                marks(&f.id, &f.folder)?.onto_row(&mut f);
+                Some(f)
+            })
+            .collect()
+    });
     // Taken, not copied: a 46k-file list is never held twice (card 273).
     let files: Vec<Value> = match v["files"].take() {
         Value::Array(a) => a,
@@ -2860,30 +2912,8 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
     .into_iter()
     .filter_map(|mut f| {
         let id = f["id"].as_str()?.to_string();
-        if !a.file_listed(&id) {
-            return None;
-        }
         let folder = f["folder"].as_str().unwrap_or("").to_string();
-        f["owner"] = json!(store::space_of(&folder));
-        f["role"] = json!(a.file_role(&id).name());
-        f["starred"] = json!(starred.contains(&format!("f:{id}")));
-        f["shared"] = json!(a.file_shared(&id));
-        if let Some(mine) = a.my_file_share(&id, public.contains(&id)) {
-            f["sharing"] = mine;
-            if let Some((since, ends)) = public_days.get(&id) {
-                f["sharing"]["public_since"] = json!(since);
-                f["sharing"]["public_ends"] = json!(ends);
-            }
-        }
-        if let Some(by) = changed.get(&id) {
-            f["changed_by"] = by.clone();
-        }
-        if let Some(t) = opened.get(&id) {
-            f["opened"] = t.clone();
-        }
-        if let Some(by) = mentioned.get(&id).and_then(|m| m.get("by")) {
-            f["mentioned_by"] = by.clone();
-        }
+        marks(&id, &folder)?.onto_value(&mut f);
         Some(f)
     })
     .collect();
@@ -2943,7 +2973,52 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
     for (k, x) in start_fields(&app.store, me) {
         result[k] = x;
     }
-    Ok(Reply::Json(result, code))
+    match (rows, result) {
+        (Some(files), Value::Object(mut rest)) => {
+            rest.remove("files");
+            Ok(Reply::List(Box::new(store::FileList { files, rest }), code))
+        }
+        (_, result) => Ok(Reply::Json(result, code)),
+    }
+}
+
+/// One person's marks on one file of the list (`after_files`): set the same way on a row of the
+/// full list and on a folder listing's value.
+struct FileMarks {
+    owner: String,
+    role: &'static str,
+    starred: bool,
+    shared: bool,
+    sharing: Option<Value>,
+    changed_by: Option<Value>,
+    opened: Option<Value>,
+    mentioned_by: Option<Value>,
+}
+
+impl FileMarks {
+    fn onto_row(self, f: &mut store::FileRow) {
+        f.owner = Some(self.owner);
+        f.role = Some(self.role);
+        f.starred = Some(self.starred);
+        f.shared = Some(self.shared);
+        f.sharing = self.sharing;
+        f.changed_by = self.changed_by;
+        f.opened = self.opened;
+        f.mentioned_by = self.mentioned_by;
+    }
+
+    fn onto_value(self, f: &mut Value) {
+        f["owner"] = json!(self.owner);
+        f["role"] = json!(self.role);
+        f["starred"] = json!(self.starred);
+        f["shared"] = json!(self.shared);
+        let optional = [("sharing", self.sharing), ("changed_by", self.changed_by), ("opened", self.opened), ("mentioned_by", self.mentioned_by)];
+        for (k, x) in optional {
+            if let Some(x) = x {
+                f[k] = x;
+            }
+        }
+    }
 }
 
 /// Card 312 S5b: the fields of the full file list that say whose space it is, whether they own the
@@ -3126,17 +3201,6 @@ fn notes_reply(a: Option<notes::Answer>) -> Response<Body> {
     }
 }
 
-fn takes_a_file(m: &str, p: &[String]) -> bool {
-    let p: Vec<&str> = p.iter().map(String::as_str).collect();
-    // A piece of an upload (card 193) is at most this big too.
-    matches!(
-        (m, p.as_slice()),
-        ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]) | ("PUT", ["notes", _])
-    )
-}
-
-/// Paths answered before (or without) sign-in: accounts (single sign-on too) and, while
-/// setting up, storage.
 /// The request after "New from a template": `POST api/templates/<key>?folder=…` becomes
 /// `POST api/files?name=<name> (copy).<ext>&folder=…` with the template's file as the body.
 type Upload = (Vec<String>, HashMap<String, String>, Bytes);
@@ -3154,10 +3218,6 @@ fn template_upload(m: &str, p: Vec<String>, mut q: HashMap<String, String>, body
     q.insert("name".into(), starbase_templates::upload_name(t));
     q.remove("as_is");
     Ok((vec!["files".into()], q, Bytes::from_static(bytes)))
-}
-
-fn before_sign_in(p: &[String]) -> bool {
-    matches!(p.first().map(String::as_str), Some("info" | "setup" | "signup" | "login" | "logout" | "me" | "users" | "storage" | "oidc" | "devices"))
 }
 
 /// Reads a request's body: at most `limit` bytes, within `wait`.
@@ -3480,7 +3540,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let m = method.as_str().to_string();
     // Nothing is read (a body can be big) before we know who is asking: only the account and
     // setup requests come before sign-in, with small bodies.
-    let early = before_sign_in(&p);
+    let early = routes::before_sign_in(&m, &p);
     // Card 334 slice 2: the person `handle` worked out for this request (`Me`), not read again
     // by every check below.
     let mut me = match known_me {
@@ -3490,7 +3550,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     if !early && app.auth && me.is_none() {
         return please_sign_in(&app, &headers);
     }
-    let body: Bytes = if !early && takes_a_file(&m, &p) {
+    let kind = routes::body(&m, &p);
+    let body: Bytes = if kind == routes::Body::File {
         let Ok(_turn) = BIG_AT_ONCE.acquire().await else { return error(503, "server busy") };
         let b = match read_body(body, &headers, MAX_BYTES, BIG_WAIT).await {
             Ok(b) => b,
@@ -3501,16 +3562,11 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         me = current_user(&app, &headers);
         b
     } else {
-        // Picture edits and exports: their own, smaller limit, before anything is buffered.
-        let photos = p.len() == 3 && p[0] == "photos" && (p[1] == "edits" || p[1] == "export");
-        // A new avatar: the picture as chosen (avatar.rs keeps only a small copy).
-        let avatar = m == "POST" && p.len() == 1 && p[0] == "avatar";
-        let limit = if photos {
-            photos::edits::MAX_BODY as u64
-        } else if avatar {
-            avatar::MAX_UPLOAD as u64
-        } else {
-            SMALL_BYTES
+        let avatar = kind == routes::Body::Avatar;
+        let limit = match kind {
+            routes::Body::PhotosEdit => photos::edits::MAX_BODY as u64,
+            routes::Body::Avatar => avatar::MAX_UPLOAD as u64,
+            _ => SMALL_BYTES,
         };
         let b = match read_body(body, &headers, limit, if avatar { BIG_WAIT } else { SMALL_WAIT }).await {
             Ok(b) => b,
@@ -3795,8 +3851,11 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             }
             // Card 312 S1: not even the walk does now; it is applied under the lock only if no
             // write to the ids came in meanwhile (Store::list_snapshot_unlocked).
+            // Card 364 slice 3: one whole-tree build at a time per store (the kept-list turn is per
+            // person); each build is rows written straight into the reply, no value per file.
+            let _one = listcache::whole_tree_turn(&app2.store.root);
             let snap = app2.store.list_snapshot_unlocked(app2.lock);
-            return snap.map(|s| Reply::Json(app2.store.list_rows(s), 200));
+            return snap.map(|s| Reply::List(Box::new(app2.store.list_rows(s)), 200));
         }
         // The Bin page: its bins (server folders may be slow shares) are listed before the store
         // lock, with a time limit per share, so a hung share never holds up everyone's files.
@@ -3911,8 +3970,13 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                     blocking(&app, move |app| after_files(app, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")))
                 };
             }
-            if let (Some(k), Ok(Reply::Json(v, 200))) = (&cache_key, &r) {
-                let b = axum::body::Bytes::from(serde_json::to_vec(v).unwrap_or_default());
+            let kept = match (&cache_key, &r) {
+                (Some(_), Ok(Reply::Json(v, 200))) => Some(serde_json::to_vec(v).unwrap_or_default()),
+                (Some(_), Ok(Reply::List(list, 200))) => Some(list.to_bytes()),
+                _ => None,
+            };
+            if let (Some(k), Some(b)) = (&cache_key, kept) {
+                let b = axum::body::Bytes::from(b);
                 let k = k.clone();
                 drop(r);
                 listcache::put(k, cache_gen, b.clone());

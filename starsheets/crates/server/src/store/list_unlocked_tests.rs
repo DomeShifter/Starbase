@@ -84,7 +84,7 @@ fn a_move_during_the_walk_is_not_undone_by_the_stale_walk() {
     slow_next_walk(&dir, 800);
     let list = {
         let store = store.clone();
-        std::thread::spawn(move || store.list_snapshot_unlocked(lock).map(|s| store.list_rows(s)))
+        std::thread::spawn(move || store.list_snapshot_unlocked(lock).map(|s| store.list_rows(s).to_value()))
     };
     while SLOW_WALK.lock().unwrap().iter().any(|(r, _)| r == &dir) {
         std::thread::sleep(Duration::from_millis(10));

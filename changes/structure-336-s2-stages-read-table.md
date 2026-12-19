@@ -1,0 +1,2 @@
+### Changed
+- Server structure (card 336, slice 2): the server's checks for "can this be asked before signing in", "how big may the request be", "can this change the file list" and "which Photos route word goes in the lock log" now all read the one list of endpoints instead of their own hand-written lists, which are deleted. A request the list does not know needs sign-in and gets the small size limit. Tests prove every answer is the same as before. No change in behaviour.

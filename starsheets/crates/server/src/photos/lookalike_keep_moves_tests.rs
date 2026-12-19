@@ -391,7 +391,7 @@ async fn r887b_copy_edited_since_the_page_loaded_is_not_binned_unchosen() {
     assert_eq!((r.status, r.json["error"].as_str()), (409, Some(super::lookalike_keep::CHANGED)), "{}", r.json);
 }
 
-fn edits_side(app: &Shared, path: &str, sat: i32) {
+pub(super) fn edits_side(app: &Shared, path: &str, sat: i32) {
     let e: super::model::Edits = serde_json::from_str(&format!(r#"{{"saturation": {sat}}}"#)).unwrap();
     let geo = super::sidecar::Geo { width: 72, height: 54, orientation: 1 };
     let super::sidecar::Merged::Write(x) = super::sidecar::merge(None, Some(&e), &geo).unwrap() else { panic!() };

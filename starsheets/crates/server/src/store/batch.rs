@@ -342,7 +342,9 @@ impl Store {
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
         let items = self.bin_items(&space);
-        let bins = self.load_json(&self.bin_index_path());
+        // Card 381 B (data review r2): unreadable = an error, nothing moves (an empty read would
+        // miss a leftover "forgetting" mark and the ids would never go back).
+        let bins = self.try_load_json(&self.bin_index_path())?;
         let mut planned: Vec<(String, PathBuf, String)> = Vec::new();
         let mut taken = BTreeSet::new();
         for name in names {
@@ -364,6 +366,16 @@ impl Store {
                 Err(b) => b.msg,
             };
             failed.insert(name.clone(), json!(why));
+        }
+        // Card 381 B (data review MUST 1): leftover "forgetting" marks of the items going back are
+        // cleared and saved BEFORE any move (read strictly: unreadable = nothing moves).
+        let keys: Vec<String> = planned.iter().map(|(n, _, _)| self.bin_key(&space, n)).collect();
+        if keys.iter().any(|k| bins.get(k).is_some_and(|i| i.get("forgetting").is_some())) {
+            let unmarked = self.try_load_json(&self.bin_index_path()).and_then(|mut fresh| self.unmark_put_back(&keys, &mut fresh));
+            if let Err(e) = unmarked {
+                planned.iter().for_each(|(_, _, t)| self.free_reserved(t));
+                return Err(e);
+            }
         }
         rec["pending"] = Value::Object(planned.iter().map(|(n, _, t)| (n.clone(), json!(t))).collect());
         rec["failed"] = Value::Object(failed.clone());
@@ -405,7 +417,8 @@ impl Store {
         if back.is_empty() {
             return Ok(());
         }
-        let mut bins = self.load_json(&self.bin_index_path());
+        // Card 381 B: unreadable = an error (redone next time), never every record written over.
+        let mut bins = self.try_load_json(&self.bin_index_path())?;
         let (mut files, mut folders_back) = (Vec::new(), Vec::new());
         for (name, target) in back {
             let info = bins.remove(&self.bin_key(space, name)).unwrap_or(json!({}));

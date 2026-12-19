@@ -1,6 +1,10 @@
 //! The photo index: one SQLite file beside the server's own state (never in people's folders).
 //!
-//! It is derived and disposable: deleting it only means every picture is read again. The schema
+//! It is derived, but not disposable on its own: people's People and Keep choices (names, faces
+//! put right, "not this person", covers, Not duplicates, Keep all) are kept as lines in the
+//! decisions file in the store's settings folder (card 332, `decisions*.rs`); the index holds a
+//! copy. Deleting the index means every picture is read again and those choices come back from
+//! the file as their faces are found (a choice whose face isn't found yet waits). The schema
 //! has a version (`PRAGMA user_version`) and steps from one version to the next in [`migrate`];
 //! each row has a stable integer `id` (kept when a file is renamed or moved), which the later
 //! tables for faces, places, tags and albums (Part 2) will point at.
@@ -647,6 +651,13 @@ impl Index {
             }
         }
         Ok(out)
+    }
+
+    /// Up to `limit` pictures with an id above `after`, by id: the whole index a batch at a time
+    /// (card 364 S2: a 100k library's list no longer holds every row at once).
+    pub fn rows_after(&self, after: i64, limit: usize) -> rusqlite::Result<Vec<Row>> {
+        let mut s = self.conn.prepare_cached(&format!("SELECT {COLUMNS} FROM photos WHERE id > ?1 ORDER BY id LIMIT ?2"))?;
+        s.query_map(params![after, limit as i64], row)?.collect()
     }
 
     /// The pictures in `folder` ("" = the top), and in every folder inside it with `deep`.

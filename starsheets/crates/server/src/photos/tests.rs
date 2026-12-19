@@ -657,6 +657,8 @@ mod key_index_tests;
 #[path = "watch_default_tests.rs"]
 mod watch_default_tests;
 
+#[path = "albums_rows_read_tests.rs"]
+mod albums_rows_read_tests;
 #[path = "albums_tests.rs"]
 mod albums_tests;
 #[path = "b11_b13_tests.rs"]
@@ -687,6 +689,10 @@ mod decisions_s6b3_tests;
 mod decisions_s6b_tests;
 #[path = "decisions_s6c_tests.rs"]
 mod decisions_s6c_tests;
+#[path = "decisions_s7_tests.rs"]
+mod decisions_s7_tests;
+#[path = "decisions_s7b_tests.rs"]
+mod decisions_s7b_tests;
 #[path = "dups_keep_tests.rs"]
 mod dups_keep_tests;
 #[path = "dups_page_tests.rs"]
@@ -713,6 +719,8 @@ mod index_tmp_race_tests;
 mod info_tests;
 #[path = "keep_merge_tests.rs"]
 mod keep_merge_tests;
+#[path = "library_cache_tests.rs"]
+mod library_cache_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
 #[path = "locked_tests.rs"]
@@ -729,6 +737,10 @@ mod lookalike_fill_exact_tests;
 mod lookalike_fill_fresh_tests;
 #[path = "lookalike_fill_gone_tests.rs"]
 mod lookalike_fill_gone_tests;
+#[path = "lookalike_fill_readonly_tests.rs"]
+mod lookalike_fill_readonly_tests;
+#[path = "lookalike_fill_replace_tests.rs"]
+mod lookalike_fill_replace_tests;
 #[path = "lookalike_fill_tests.rs"]
 mod lookalike_fill_tests;
 #[path = "lookalike_giver_followup_tests.rs"]
@@ -737,6 +749,8 @@ mod lookalike_giver_followup_tests;
 mod lookalike_giver_tests;
 #[path = "lookalike_keep_moves_tests.rs"]
 mod lookalike_keep_moves_tests;
+#[path = "lookalike_keep_one_tests.rs"]
+mod lookalike_keep_one_tests;
 #[path = "lookalike_keep_r906_tests.rs"]
 mod lookalike_keep_r906_tests;
 #[path = "lookalike_keep_s12_tests.rs"]

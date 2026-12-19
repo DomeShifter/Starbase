@@ -179,40 +179,16 @@ pub fn fields(a: &Acc) -> String {
     format!("wait_ms={} hold_ms={} locks={}{at}", a.wait_ms(), a.hold_ms(), a.takes())
 }
 
-/// Photos' own routes (`/api/photos/<word>`): the third segment is logged only when it is one of
-/// these words, so it can never be a file name or id.
-const PHOTOS_ROUTES: &[&str] = &[
-    "albums",
-    "background",
-    "disable",
-    "duplicates",
-    "edits",
-    "enable",
-    "events",
-    "export",
-    "faces",
-    "have",
-    "info",
-    "lookalikes",
-    "people",
-    "places",
-    "rotate",
-    "scan",
-    "shared",
-    "status",
-    "tags",
-    "thumb",
-    "tiles",
-];
-
-/// The route's short name for the log: its first two path segments (three for a Photos route
-/// word, card 312 S2b), never a file name.
+/// The route's short name for the log: its first two path segments, never a file name. A Photos
+/// route keeps its route word too (card 312 S2b): the word its row in the route table names
+/// (card 336 S2), so it is never a file name or id.
 pub fn route_label(method: &str, path: &str) -> String {
-    let mut seg = path.split('/').filter(|s| !s.is_empty());
-    let a = seg.next().unwrap_or("");
-    let b = seg.next().unwrap_or("");
-    match seg.next() {
-        Some(c) if a == "api" && b == "photos" && PHOTOS_ROUTES.contains(&c) => format!("{method} /{a}/{b}/{c}"),
+    let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let a = seg.first().copied().unwrap_or("");
+    let b = seg.get(1).copied().unwrap_or("");
+    let p: Vec<String> = seg.iter().skip(1).map(|s| s.to_string()).collect();
+    match crate::routes::log_word(method, &p) {
+        Some(c) if a == "api" && seg.get(2) == Some(&c) => format!("{method} /{a}/{b}/{c}"),
         _ => format!("{method} /{a}/{b}"),
     }
 }

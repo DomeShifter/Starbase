@@ -481,28 +481,11 @@ pub(super) fn disk_entry(st: &crate::store::Store, path: &str) -> Option<u64> {
 /// one could it be written. Every kept copy can be written: nothing is held.
 fn held_details(cols: &[arrive::ColAll], bin: &[bool], now: &str) -> Vec<rule::Details> {
     let plan = arrive::arriving_all(cols, bin, now);
-    let takes = |f: &arrive::File| arrive::receiver([f.can]) == Some(0);
-    let blocked = |t: usize| !cols[t].moment && plan.keeper[t].is_some_and(|k| !takes(&cols[t].files[k]));
-    let any_blocked = (0..cols.len()).any(blocked);
-    if !any_blocked {
+    if !(0..cols.len()).any(|t| arrive::blocked(cols, &plan, t)) {
         return vec![rule::Details::default(); cols.len()];
     }
-    let mut out = arrive::lost_with_bin(cols, bin, now);
-    // The same rule over the same columns, the blocked copies taken as writable: what it would
-    // replace there is what can't be written.
-    let mut open = cols.to_vec();
-    for t in (0..cols.len()).filter(|&t| blocked(t)) {
-        for f in open[t].files.iter_mut().filter(|f| f.can.own) {
-            f.can = arrive::Can { own: true, may_edit: true, writable: true };
-        }
-    }
-    let wish = arrive::arriving_all(&open, bin, now);
-    for t in (0..cols.len()).filter(|&t| blocked(t)) {
-        if let Some(g) = wish.replaced[t].filter(|g| bin.get(g.from) == Some(&true)) {
-            out[g.from].date = true;
-        }
-    }
-    out
+    // Card 368 S11: the shared rule (`lookalike_arrive::lost_for_ticks`), the page's and Keep's.
+    arrive::lost_for_ticks(cols, bin, now)
 }
 
 /// Card 368 S3b-B: the present time for the giver rule (UTC, `YYYY-MM-DDTHH:MM:SS`; a date
@@ -521,8 +504,8 @@ struct Giver {
     cols: Vec<arrive::ColAll>,
 }
 
-/// Review r906 L1/M1: a column's receiver (its first file that is mine AND I may edit, the same
-/// `lookalike_arrive::receiver` Keep uses): its id, its row, and its folder shared with others.
+/// Review r906 L1/M1: a column's receiver (card 368 S8-2, D5: the stack's one file,
+/// `stack_keeper`, when it can take details: what Keep writes): its id and its row.
 #[derive(Clone, Debug, Default)]
 struct Recv {
     id: Option<String>,
@@ -917,7 +900,6 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                     arrive::Can { own, may_edit, writable }
                 })
                 .collect();
-            let at = arrive::receiver(cans.iter().copied());
             // Card 368 S3b-B: the same files as the giver rule reads them, values from the index
             // (as `has` and `gives` are). Card 368 S8-1: of a stack, the disk entry of each file
             // that can take details (mine, I may edit it, its folder takes a write and its
@@ -925,18 +907,29 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             // identical files that go (P13). Any other file's entry stays unknown, and a file
             // whose entry is not known never goes.
             let many = shown.len() > 1;
+            // Card 368 S8-2 (lead): a file whose details file holds Starbase edits never goes with
+            // its stack (Keep's own rule, `dups_keep::keep_reason`): its entry stays unknown.
+            let has_edits: Vec<bool> = sides
+                .iter()
+                .map(|s| matches!(s, Some(super::edits::DetailsFile { side: Some(Some(d)), .. }) if super::dups_keep::edited_or_rated(&d.bytes) == Some(super::dups_keep::EDITED)))
+                .collect();
             let files: Vec<arrive::File> = shown
                 .iter()
                 .zip(&cans)
-                .map(|((_, f), can)| {
+                .enumerate()
+                .map(|(i, ((_, f), can))| {
                     let fid = &ids[&f.path];
                     let mut g = giver_file(f, *can, bin.contains(fid), albums.contains(fid) || stars_on.contains(&format!("f:{fid}")));
-                    if many && arrive::receiver([*can]) == Some(0) {
+                    if many && arrive::receiver([*can]) == Some(0) && !has_edits[i] {
                         g.entry = disk_entry(&store.store, &f.path);
                     }
                     g
                 })
                 .collect();
+            // Card 368 S8-2 (D5): the receiver is the stack's ONE file (`stack_keeper`) when it can
+            // take details, the file the giver plan writes and the one Keep keeps, so "kept" and
+            // "written" are never two files (was: the first file that can take details).
+            let at = arrive::stack_keeper(&files).filter(|&i| arrive::receiver([files[i].can]) == Some(0));
             // Only the file that would be kept can be written: its details file, as read above
             // when it is mine and editable (someone else's kept file is read here, once).
             let typed = arrive::stack_keeper(&files).is_some_and(|i| {

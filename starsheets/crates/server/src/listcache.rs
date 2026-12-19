@@ -141,9 +141,10 @@ pub fn vis_start() -> u64 {
     VIS.load(Ordering::SeqCst)
 }
 
-/// Whether a request of this kind can change what the list shows.
+/// Whether a request of this kind can change what the list shows: the route table's `lists`
+/// column (card 336 S2); a request with no row, any but a GET.
 pub fn may_change(method: &str, p: &[String]) -> bool {
-    method != "GET" || (p.first().is_some_and(|f| f == "files") && p.len() == 2)
+    crate::routes::changes_list(method, p)
 }
 
 /// Per store: how many times a folder in it changed outside the server (changesource.rs). It is
@@ -202,6 +203,10 @@ pub fn put(key: String, gen_at_start: u64, b: Bytes) {
     healed(&key);
     let now = GEN.load(Ordering::SeqCst);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    // Card 364 slice 3: answers past the few seconds are never given again ([`get_since`]): they
+    // go at every put, not only at MAX_ENTRIES (a 100k list is ~20 MB per person). One worked out
+    // before a change is still kept for its few seconds, for the requests already waiting on it.
+    cache.retain(|_, (_, at, _)| at.elapsed() < TTL);
     if cache.len() >= MAX_ENTRIES {
         cache.retain(|_, (g, at, _)| *g == now && at.elapsed() < TTL);
         if cache.len() >= MAX_ENTRIES {
@@ -229,6 +234,55 @@ pub async fn turn(key: &str) -> Turn {
     let mut t = Turn { key: key.to_string(), gate: gate.clone(), _guard: None };
     t._guard = Some(gate.lock_owned().await);
     t
+}
+
+/// Card 364 slice 3: one store's whole-tree list builds, one at a time. [`turn`] is per person
+/// (per key), so two people asking at once used to build two 100k lists side by side.
+static WHOLE_TREE: LazyLock<Mutex<HashMap<std::path::PathBuf, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
+
+/// Held (on a blocking thread) while one whole-tree list of the store at `root` is built.
+pub struct WholeTreeTurn {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    #[cfg(test)]
+    root: std::path::PathBuf,
+}
+
+pub fn whole_tree_turn(root: &std::path::Path) -> WholeTreeTurn {
+    let gate = WHOLE_TREE.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_default().clone();
+    let t = WholeTreeTurn {
+        _guard: gate.blocking_lock_owned(),
+        #[cfg(test)]
+        root: root.to_path_buf(),
+    };
+    #[cfg(test)]
+    test_building(&t.root, 1);
+    t
+}
+
+#[cfg(test)]
+impl Drop for WholeTreeTurn {
+    fn drop(&mut self) {
+        test_building(&self.root, -1);
+    }
+}
+
+/// Tests only: per store root, (builds running now, most at once, pause per build in ms).
+#[cfg(test)]
+type Builds = HashMap<std::path::PathBuf, (i64, i64, u64)>;
+#[cfg(test)]
+pub static TEST_BUILDS: LazyLock<Mutex<Builds>> = LazyLock::new(Default::default);
+#[cfg(test)]
+fn test_building(root: &std::path::Path, by: i64) {
+    let pause = {
+        let mut b = TEST_BUILDS.lock().unwrap();
+        let Some(e) = b.get_mut(root) else { return };
+        e.0 += by;
+        e.1 = e.1.max(e.0);
+        e.2
+    };
+    if by > 0 && pause > 0 {
+        std::thread::sleep(Duration::from_millis(pause));
+    }
 }
 
 /// How long a run of failed builds makes the requests that wait for the same list give up at once.
@@ -297,6 +351,10 @@ impl Drop for Turn {
 #[cfg(test)]
 #[path = "listcache_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "listcache_rows_tests.rs"]
+mod rows_tests;
 
 #[cfg(test)]
 #[path = "listcache_scope_tests.rs"]

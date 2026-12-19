@@ -351,7 +351,9 @@ fn every_body_id_read_is_counted() {
         ("backup.rs", 3),
         ("devices.rs", 1),
         ("drives.rs", 2),
-        ("main.rs", 11),
+        // 10: card 336 S2 deleted takes_a_file, whose path pattern `("POST", ["files"])` was counted
+        // as a `["files"]` read; it was a route pattern, never a body read.
+        ("main.rs", 10),
         // 7: card 355 S2 shared_notebook_name reads `["id"]` of the rows shared_rows built for the
         // caller from sharing::notebooks_for (only notebooks shared with them by name), never a body.
         ("notes.rs", 7),
@@ -391,7 +393,9 @@ fn every_body_id_read_is_counted() {
         // it, 6 -> 5). It only finds the path after the token lookup; no byte is read before the expiry,
         // password and View-only checks, which run on every request.
         ("publiclink.rs", 5),
-        ("store.rs", 1),
+        // (store.rs was 1: `row["id"]` in list_rows' retain, the id of a row the server's own walk
+        // built, never a request body. Card 364 slice 3 made rows a struct, so it reads `row.id` and
+        // the text pattern is gone; store/file_list.rs is scanned (the walk covers all of src/) and reads none.)
         ("store/batch.rs", 2),
         ("store/batch_move.rs", 3),
         ("store/transfer.rs", 2),

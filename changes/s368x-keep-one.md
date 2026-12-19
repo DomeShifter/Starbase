@@ -1,0 +1,3 @@
+### Changed
+- Photos > Look-alikes (nothing changes in the app yet: it does not send the new flag until a later slice): Keep can now keep ONE file of a stack of identical files. It bins exactly the identical files the page showed going, after their date, place, camera, rating, star and albums reached the one file; one Undo brings them back. A file that is someone else's, shared, a second name of the same file on disk, edited in Starbase or in a folder that can't be written always stays. If what the page showed no longer matches the disk, nothing is binned or written (card 368).
+- The file a Keep writes details to is now the stack's one file, the same file the page names; a page made before this change is refused as "This group changed".

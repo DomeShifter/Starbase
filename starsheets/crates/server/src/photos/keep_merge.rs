@@ -145,6 +145,8 @@ pub struct Plan {
     /// Card 319 v3 S5a: people names to add (Field::People) and the rating to set (Field::Rating).
     pub people: Vec<String>,
     pub rating: Option<i32>,
+    /// Card 368 S9: the kept copy's own date that a replaced date writes over (Info's "was").
+    pub was_date: Option<String>,
 }
 
 // ---------------------------------------------------------------- the rules
@@ -407,12 +409,17 @@ pub(super) fn fail_write(path: &str) {
 #[cfg(test)]
 static FAIL_WRITE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// What the Info panel shows: each detail added and where from (the last record wins).
+/// What the Info panel shows: each detail added and where from (the last record wins). Card 368
+/// S9: a date that replaced the picture's own date also says what it was.
 pub fn added_for_info(bytes: Option<&[u8]>) -> Value {
     let mut out = serde_json::Map::new();
     for r in records(bytes) {
         for f in r.fields {
-            out.insert(json!(f.field).as_str().unwrap_or("").to_string(), json!({ "from": f.from }));
+            let mut j = json!({ "from": f.from });
+            if let (Field::Date, Some(w)) = (f.field, &f.was) {
+                j["was"] = json!(w);
+            }
+            out.insert(json!(f.field).as_str().unwrap_or("").to_string(), j);
         }
     }
     Value::Object(out)
@@ -450,6 +457,10 @@ pub fn keep_bytes(old: Option<&[u8]>, plan: &Plan, id: &str) -> Result<Option<Ve
     let info_was = info.clone();
     for a in &plan.added {
         let mut f = RecField { field: a.field, from: a.from.clone(), props: vec![], was: None, now: None, labels: vec![] };
+        // Card 368 S9: a replaced date keeps the date it replaced, for Info ("was 3 Jun 2019").
+        if a.field == Field::Date && a.replaced {
+            f.was.clone_from(&plan.was_date);
+        }
         match a.field {
             Field::Date | Field::Place | Field::Camera | Field::Rating => {
                 let vals = if a.field == Field::Rating { vec![plan.rating.map(|r| r.to_string())] } else { values(a.field, &plan.new) };
@@ -1107,15 +1118,26 @@ pub(super) fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Val
     let exact = v["exact"].is_object();
     // Card 368 S4a-1: `"fill": 2` = also fill each kept copy's missing date, place and camera
     // from the plan the page showed (`keep_fill.rs`); `shown` is the app's list of what it
-    // drew. No flag, 1 or true = today's Keep. Anything else (3 = replace, until slice S9) is
-    // refused whole: a page must never get less than it showed.
+    // drew. Card 368 S9: `"fill": 3` = the same, and an earlier date on a copy this Keep bins
+    // replaces a kept copy's later one (James Q4; the bool). No flag, 1 or true = today's Keep.
+    // Anything else is refused whole: a page must never get less than it showed. Card 368 S10:
+    // `lost` = what the page warned goes to the Bin with the ticked copies (`keep_fill.rs`).
     let fill = match &v["fill"] {
         Value::Null | Value::Bool(true) => None,
         Value::Number(n) if n.as_u64() == Some(1) => None,
-        Value::Number(n) if n.as_u64() == Some(2) => Some(&v["shown"]),
+        Value::Number(n) if n.as_u64() == Some(2) => Some((&v["shown"], false, &v["lost"])),
+        Value::Number(n) if n.as_u64() == Some(3) => Some((&v["shown"], true, &v["lost"])),
         _ => return Err(super::lookalike_keep::changed()),
     };
-    checked_v3(a, me, v, |ok, protect| keep_checked(a, me, ok, protect, exact, fill))
+    // Card 368 S8-2 (D5): `"one": 1` = each kept stack keeps its one file and its identical files
+    // of mine that the page showed going (`goes`) go to the Bin too. Only with a filling Keep
+    // (the plan that names them); anything else is refused whole.
+    let one = match &v["one"] {
+        Value::Null => None,
+        Value::Number(n) if n.as_u64() == Some(1) && fill.is_some() && !exact => Some(&v["goes"]),
+        _ => return Err(super::lookalike_keep::changed()),
+    };
+    checked_v3(a, me, v, |ok, protect| keep_checked(a, me, ok, protect, exact, fill, one))
 }
 
 /// Card 368 S6a (spec M10, D4): THE one locked check of a group, shared by Keep (`keep_v3`) and
@@ -1266,7 +1288,8 @@ fn keep_checked(
     ok: super::lookalike_keep::V3Ok,
     protect: &super::dups_keep::Protect,
     exact: bool,
-    fill: Option<&Value>,
+    fill: Option<(&Value, bool, &Value)>,
+    one: Option<&Value>,
 ) -> Result<Value, Response<Body>> {
     let super::lookalike_keep::V3Ok { group: g, mut bin, mut skipped } = ok;
     if exact {
@@ -1313,16 +1336,25 @@ fn keep_checked(
     // Card 319 v3 S5a + S5b (rules 8 and 9): move what the binned copies have onto the kept
     // copies first, all or nothing; only then bin. A bin that fails later leaves its moves
     // (harmless duplicates on the kept copy).
-    let moved = moves::run(a, me, &g, &mut ids, protect, fill)?;
+    let moved = moves::run(a, me, &g, &mut ids, protect, fill, one)?;
     let left = super::dups_keep::left_say(&skipped);
     let (mut binned, mut not_binned) = (Vec::new(), Vec::new());
-    for (f, _) in &ids {
-        match bin_one(a, &f.id) {
+    // Card 368 S8-2: the identical files of kept stacks go with the ticked copies, after the
+    // writes, in the same reply (one Undo brings them all back).
+    for id in ids.iter().map(|(f, _)| &f.id).chain(&moved.stack) {
+        match bin_one(a, id) {
             Ok(b) => binned.push(b),
-            Err(why) => not_binned.push(json!({"id": f.id, "error": why})),
+            Err(why) => not_binned.push(json!({"id": id, "error": why})),
         }
     }
-    Ok(json!({"binned": binned, "not_binned": not_binned, "skipped": skipped, "left_say": left, "keep_id": moved.keep_id, "say": moved.say}))
+    let mut reply =
+        json!({"binned": binned, "not_binned": not_binned, "skipped": skipped, "left_say": left, "keep_id": moved.keep_id, "say": moved.say});
+    // Card 368 S10: a filling Keep names what went to the Bin with the copies (the list the
+    // page warned of, checked against the disk).
+    if fill.is_some() {
+        reply["lost"] = json!(moved.lost);
+    }
+    Ok(reply)
 }
 
 /// Card 319 S9: Undo of one v3 Keep by its `keep_id` (Keep many's Undo, per group).

@@ -464,6 +464,22 @@ pub struct Photos {
 
 static SERVICES: LazyLock<Mutex<HashMap<PathBuf, Arc<Photos>>>> = LazyLock::new(Default::default);
 
+/// Card 364 slice 4a (tests only): index rows read for the pages by [`Photos::all_rows`] and
+/// [`Photos::rows_of_paths`], per library, so a test counts what one request reads.
+#[cfg(test)]
+static ROWS_READ: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn rows_read_add(root: &Path, n: usize) {
+    *ROWS_READ.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_default() += n;
+}
+
+/// How many rows [`ROWS_READ`] has counted for this library so far.
+#[cfg(test)]
+pub fn rows_read(root: &Path) -> usize {
+    ROWS_READ.lock().unwrap_or_else(|e| e.into_inner()).get(root).copied().unwrap_or(0)
+}
+
 /// Pictures read only for a Drive tile: one at a time (each may use a child's memory budget).
 static DRIVE_READING: Mutex<()> = Mutex::new(());
 
@@ -1770,14 +1786,22 @@ impl Photos {
         &self.journal
     }
 
-    /// Every row of the index, in one read (card 188).
+    /// Every row of the index, in one read (card 188). Tests only since card 364 slice 4a: the
+    /// pages read the rows of the pictures they show ([`Self::rows_of_paths`]).
+    #[cfg(test)]
     pub fn all_rows(&self) -> Vec<index::Row> {
-        self.db().in_folder("", true).unwrap_or_default()
+        let rows = self.db().in_folder("", true).unwrap_or_default();
+        #[cfg(test)]
+        rows_read_add(&self.store.root, rows.len());
+        rows
     }
 
     /// The rows of just these paths (card 341, P2-24); a read error gives none, like [`Self::all_rows`].
     pub fn rows_of_paths(&self, paths: &[&str]) -> Vec<index::Row> {
-        self.db().rows_of_paths(paths).unwrap_or_default()
+        let rows = self.db().rows_of_paths(paths).unwrap_or_default();
+        #[cfg(test)]
+        rows_read_add(&self.store.root, rows.len());
+        rows
     }
 
     pub fn row(&self, path: &str) -> Option<index::Row> {
