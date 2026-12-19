@@ -835,7 +835,7 @@ fn order_others_groups_by_version_pinned_version_first() {
     assert_eq!(super::order_others(&c(&[0, 2, 1, 2, 1, 0]), 0, 0, false), vec![5, 2, 4, 1, 3], "ascending versions, stable inside");
     // The chip filter applies first: only copies 1 and 3 pass.
     assert_eq!(super::order_others(&c(&[0, 1, 0, 1, 0]), 0, 0, true), vec![1, 3]);
-    assert_eq!(super::order_others(&c(&[0, 2, 1, 0]), 0, 0, true), vec![1], "chip keeps only copy 1; pinned never listed");
+    assert_eq!(super::order_others(&c(&[0, 2, 1, 0]), 0, 0, true), vec![3, 1], "chip keeps copies 1 and 3; pinned version first");
 }
 
 #[test]
