@@ -643,6 +643,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
 /// The whole Look-alikes answer for `me`, every group (card 312 P2: lookalike_cache.rs keeps it
 /// and pages it). `None`: the server failed (500).
 pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super::lookalike_cache::Built, u16> {
+    let mut laps = Laps::new();
     let me2 = me.clone();
     // The whole library (card 218): the open folder no longer limits it.
     let (lib, albums) = blocking(app, move |a| {
@@ -657,6 +658,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     })
     .await
     .ok_or(500u16)?;
+    laps.lap("A");
     let (ids, bin) = (&lib.ids, &lib.bin);
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let who = user.clone();
@@ -701,6 +703,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     })
     .await
     .flatten();
+    laps.lap("B");
     let (rows, pairs, gone, (hashed, waiting), ai, marks, kept) = match got.ok_or(500u16)? {
         Ok(t) => t,
         Err(e) => {
@@ -851,7 +854,9 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     let grouped: HashSet<usize> = shown.iter().chain(&shown_same).chain(&hidden).chain(&hidden_same).flat_map(|&(a, b)| [a, b]).collect();
     // Read off the async threads (card 368 S4a-5): a picture may be read up to 32 MB.
     let to_read: Vec<Row> = grouped.iter().flat_map(|&u| units[u].rows.iter().cloned()).collect();
-    let own = super::real_taken::saved_only_all(&store, to_read).await;
+    laps.lap("D");
+    let (own, e_stats) = super::real_taken::saved_only_all_stats(&store, to_read).await;
+    laps.lap("E");
     for u in grouped {
         for r in &mut units[u].rows {
             match super::real_taken::of(&own, &r.path) {
@@ -876,6 +881,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             bc::version_of(&vin, r.thumb_key().and_then(|t| marks.get(t)))
         })
         .collect();
+    laps.lap("F");
     let snaps = std::cell::RefCell::new(HashMap::<String, super::lookalike_keep::GroupSnap>::new());
     // A member's reason: its own pair with the best copy, else its set's, else its identical link.
     let reason_of = |u: usize, best: usize| -> (String, i64) {
@@ -1324,6 +1330,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
     let all_shown: Vec<(usize, usize)> = shown.iter().chain(&shown_same).copied().collect();
     let all_hidden: Vec<(usize, usize)> = hidden.iter().chain(&hidden_same).copied().collect();
     let mut groups: Vec<Value> = stars_with_sets(&ranks, &shown, &shown_same).iter().map(|(b, m)| group(*b, m, &all_shown)).collect();
+    laps.lap("G0");
     // Card 319 S5c (rule 10): a group kept on purpose stays hidden while every file id in it is marked.
     // Card 368 SK: by one mark of mine that holds all its files, under any key (the key follows the
     // best copy). A group whose files can't be read here is shown.
@@ -1334,7 +1341,9 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
         !reviewed.hides(&ids)
     });
     groups.sort_by(|a, b| b["free"].as_u64().cmp(&a["free"].as_u64()).then(a["key"].as_str().cmp(&b["key"].as_str())));
+    laps.lap("H");
     let hidden: Vec<Value> = stars_with_sets(&ranks, &hidden, &hidden_same).iter().map(|(b, m)| group(*b, m, &all_hidden)).collect();
+    laps.lap("G1");
     super::lookalike_keep::remember(&snap_owner, snaps.take());
     let free: u64 = groups.iter().filter_map(|g| g["free"].as_u64()).sum();
     let total = groups.len();
@@ -1347,5 +1356,31 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
         "checking": { "done": done, "total": mine.len(), "waiting": waiting },
         "free": free, "total": total, "hidden": hidden, "rule": bc::rule_json(),
     });
-    Ok(super::lookalike_cache::Built::new(&head, &groups))
+    let built = super::lookalike_cache::Built::new(&head, &groups);
+    laps.lap("I");
+    // Card 390 S1: where a build's time goes (read by hand on the live server; no names, no paths).
+    eprintln!("{}", laps.line(units.len(), e_stats.line()));
+    Ok(built)
+}
+
+/// The stage timings of one `build`, in order: A library read, B the index read, D grouping,
+/// E the pictures' dates, F ranking, G0 the shown groups, H hiding what was kept on purpose,
+/// G1 the hidden groups, I the answer's text.
+struct Laps(std::time::Instant, std::time::Instant, Vec<(&'static str, u128)>);
+
+impl Laps {
+    fn new() -> Laps {
+        let now = std::time::Instant::now();
+        Laps(now, now, Vec::new())
+    }
+
+    fn lap(&mut self, name: &'static str) {
+        self.2.push((name, self.1.elapsed().as_millis()));
+        self.1 = std::time::Instant::now();
+    }
+
+    fn line(&self, units: usize, dates: String) -> String {
+        let stages: Vec<String> = self.2.iter().map(|(n, ms)| format!("{n}={ms}")).collect();
+        format!("lookalikes stages ms={} {} pictures={units} {dates}", self.0.elapsed().as_millis(), stages.join(" "))
+    }
 }
