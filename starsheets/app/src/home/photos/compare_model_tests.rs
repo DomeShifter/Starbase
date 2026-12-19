@@ -307,9 +307,9 @@ fn a_deciding_check_is_shown_even_when_its_values_match() {
 #[test]
 fn each_cell_says_wins_lost_here_or_not_recorded() {
     let m = Model::build(&scene(), true).unwrap();
-    // Picture size: A and B are equal (no mark, card 368 P8); C wins its version, D lost there.
+    // Picture size: A and B are equal (a quiet "same", card 368 S12 A2, as C wins); C wins its version, D lost there.
     let marks = |n: u8| -> Vec<Mark> { m.rows.iter().find(|r| r.check == n).unwrap().cells.iter().map(|c| c.mark).collect() };
-    assert_eq!(marks(2), vec![Mark::Plain, Mark::Plain, Mark::Best, Mark::LostHere]);
+    assert_eq!(marks(2), vec![Mark::Same, Mark::Same, Mark::Best, Mark::LostHere]);
     // People: only B lost (its version's best has Ann).
     assert_eq!(marks(5), vec![Mark::Best, Mark::LostHere, Mark::NotRecorded, Mark::NotRecorded]);
     // ... and B's outlined cell still says the file does not record it.
@@ -771,8 +771,8 @@ fn ticks(m: &Model) -> usize {
 #[test]
 fn not_the_camera_original_never_gets_a_tick() {
     let m = Model::build(&scene_s1(&NEW_ORDER), true).unwrap();
-    // A is the camera original and B is not: A wins, B is outlined. C and D are both not: no mark.
-    assert_eq!(marks(&m, 4), vec![Mark::Best, Mark::LostHere, Mark::Plain, Mark::Plain]);
+    // A is the camera original and B is not: A wins, B is outlined. C and D are both not: no tick, only the quiet same.
+    assert_eq!(marks(&m, 4), vec![Mark::Best, Mark::LostHere, Mark::Same, Mark::Same]);
 }
 
 #[test]
@@ -800,7 +800,7 @@ fn a_tick_only_where_the_versions_columns_differ() {
     // Two equal (picture size, A and B), two that differ (people: A has Ann, B lost), and a
     // check that does not count for the pair (quality: B "na").
     let m = Model::build(&scene(), true).unwrap();
-    assert_eq!(marks(&m, 2)[..2], [Mark::Plain, Mark::Plain]);
+    assert_eq!(marks(&m, 2)[..2], [Mark::Same, Mark::Same], "equal, and version 2 has a winner");
     assert_eq!(marks(&m, 5)[..2], [Mark::Best, Mark::LostHere]);
     assert_eq!(marks(&m, 3)[..2], [Mark::Plain, Mark::Plain]);
     // Three copies, 5.0 / 5.1 / 4 MB with the best copy on 5.0: only 5.1 wins.
