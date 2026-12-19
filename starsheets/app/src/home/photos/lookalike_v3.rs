@@ -229,6 +229,20 @@ fn version_kind(rep: &LPic, is_first: bool) -> &'static str {
     }
 }
 
+/// One stretch of neighbouring columns of one version, in the order shown (card 368 S12).
+#[derive(Clone, Debug, PartialEq)]
+pub struct VersionRun {
+    /// "Version 2 · Colours changed" (never with "(continued)").
+    pub label: String,
+    /// The version, 0-based.
+    pub version: i64,
+    /// First and last position in the order shown.
+    pub first: usize,
+    pub last: usize,
+    /// A run of this version came before this one (the version is split by another).
+    pub continued: bool,
+}
+
 impl LGroup {
     /// "Version 1 · Original colours" over the first column of each version in the order shown
     /// (`order` = indexes into `pics`); a version split by another repeats its label with
@@ -253,6 +267,30 @@ impl LGroup {
             prev = Some(v);
         }
         out
+    }
+    /// The runs of the order shown, one per stretch of neighbouring columns of one version
+    /// (card 368 S12): the version's label without "(continued)", its number, the first and last
+    /// position in `order`, and whether an earlier run already showed that version. Empty for a
+    /// page without versions.
+    pub fn version_runs(&self, order: &[usize]) -> Vec<VersionRun> {
+        if !self.is_v3() {
+            return Vec::new();
+        }
+        let labels = self.version_labels(order);
+        let ver = |i: usize| self.pics[i].v3.as_ref().map_or(0, |v| v.version);
+        let mut runs: Vec<VersionRun> = Vec::new();
+        for (k, &i) in order.iter().enumerate() {
+            match runs.last_mut() {
+                Some(r) if r.version == ver(i) => r.last = k,
+                _ => {
+                    let full = labels[i].clone().unwrap_or_default();
+                    let continued = full.ends_with(" (continued)");
+                    let label = full.trim_end_matches(" (continued)").to_string();
+                    runs.push(VersionRun { label, version: ver(i), first: k, last: k, continued });
+                }
+            }
+        }
+        runs
     }
     /// [`Self::version_labels`] for columns wrapped `per_row` to a row: the first column of a row
     /// whose version is the one the row above ended with has no label of its own, so it gets that

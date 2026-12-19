@@ -9,7 +9,7 @@ use egui::{Align, Color32, Label, Layout, Rect, RichText, Sense, Ui, UiBuilder, 
 use super::compare_model::{Cell, Column, DetailRow, FileRow, FolderRow, Mark, Model, Rec, Source, place_text};
 use super::dups::human;
 use super::keepdetails::when;
-use super::lookalike_v3::{hard_note, ids};
+use super::lookalike_v3::{VersionRun, hard_note, ids};
 use super::lookalikes::{LGroup, files_word, lost_words};
 use crate::house;
 use crate::theme;
@@ -42,6 +42,8 @@ pub(in crate::home) const MAX_W: f32 = 1060.0;
 pub(in crate::home) const FIT: usize = 4;
 const CHECK_W: f32 = 188.0;
 const BAND_H: f32 = 30.0;
+/// The space between two blocks of the table: the Check block and each version (card 368 S12).
+pub(in crate::home) const GAP: f32 = 12.0;
 /// A heading is at least this tall; it grows to fit its lines (card 368 S2).
 const HEAD_H: f32 = 68.0;
 const ROW_H: f32 = 64.0;
@@ -430,14 +432,8 @@ fn draw_column(
     let line = look.dim.gamma_multiply(0.35);
     let kept_fill = theme::rgb(starbase_design::deep_space::DARK.sel);
     let col = Rect::from_min_size(pos2(x, top), vec2(w, BAND_H + head_h + ROW_H * (m.rows.len() + 1) as f32));
-    ui.painter().vline(x, col.y_range(), egui::Stroke::new(1.0, line));
-    let band_r = Rect::from_min_size(col.min, vec2(w, BAND_H));
-    if !band.is_empty() {
-        // One line, cut with "…" (the whole label on hover) rather than wrapped onto the heading.
-        let mut b = child(ui, band_r.shrink2(vec2(8.0, 6.0)), Layout::left_to_right(Align::Center));
-        let r = b.add(Label::new(RichText::new(band_words(band)).size(house::NOTE).color(look.text)).truncate()).on_hover_text(band);
-        house::target(ui.ctx(), &format!("look:cmp:band:{ci}"), r.rect);
-    }
+    ui.painter().vline(x, (col.top() + BAND_H)..=col.bottom(), egui::Stroke::new(1.0, line));
+    // The band over the column is the version block's (`draw_block`); `band` is the version's label.
     let head = Rect::from_min_size(pos2(x, top + BAND_H), vec2(w, head_h));
     if !c.binned {
         ui.painter().rect_filled(head, 0.0, kept_fill);
@@ -753,6 +749,75 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, thumbs: 
     }
 }
 
+/// What the band over a block says: the version's whole label, or (for the visible part of a
+/// version that goes on from the left) its short "Version N (continued)".
+fn block_words(label: &str, continued: bool) -> String {
+    if continued { band_words(&format!("{label} (continued)")) } else { label.to_string() }
+}
+
+/// One block of the table (card 368 S12): the Check column or the visible part of a version.
+struct Block<'a> {
+    rect: Rect,
+    /// The band's words; empty = no band (the Check block).
+    text: String,
+    /// The copies in it: (copy, left, right), for their band targets.
+    cols: &'a [(usize, f32, f32)],
+    /// The left / right side goes on in a neighbouring piece of the same version (no rounding).
+    joins: (bool, bool),
+}
+
+/// Paint a block: its box, and a band over the top with its words at the left edge of what is
+/// visible (so a cut version still names itself, "(continued)" when its start is out of view).
+fn draw_block(ui: &mut Ui, b: &Block) {
+    let look = theme::look();
+    let (jl, jr) = b.joins;
+    let corner = |j: bool| if j { 0 } else { 8 };
+    let round = egui::CornerRadius { nw: corner(jl), sw: corner(jl), ne: corner(jr), se: corner(jr) };
+    let p = ui.painter();
+    p.rect_filled(b.rect, round, look.dim.gamma_multiply(0.08));
+    let stroke = egui::Stroke::new(1.0, look.dim.gamma_multiply(0.35));
+    if b.text.is_empty() {
+        p.rect_stroke(b.rect, round, stroke, egui::StrokeKind::Inside);
+        return;
+    }
+    let band = Rect::from_min_size(b.rect.min, vec2(b.rect.width(), BAND_H));
+    let top = egui::CornerRadius { nw: round.nw, ne: round.ne, sw: 0, se: 0 };
+    p.rect_filled(band, top, look.dim.gamma_multiply(0.14));
+    p.rect_stroke(b.rect, round, stroke, egui::StrokeKind::Inside);
+    p.hline(band.x_range(), band.bottom(), stroke);
+    let vis = b.rect.intersect(ui.clip_rect());
+    if vis.width() > 16.0 {
+        let cut = b.rect.left() < vis.left() - 0.5 && !b.text.ends_with("(continued)");
+        let text = if cut { block_words(&b.text, true) } else { b.text.clone() };
+        // One line, cut with "…" (the whole label on hover) rather than wrapped.
+        let mut l = child(ui, Rect::from_min_max(pos2(vis.left() + 8.0, band.top() + 6.0), pos2(vis.right() - 8.0, band.bottom() - 6.0)), Layout::left_to_right(Align::Center));
+        l.add(Label::new(RichText::new(&text).size(house::NOTE).color(look.text)).truncate()).on_hover_text(&b.text);
+    }
+    for &(ci, l, r) in b.cols {
+        let slice = Rect::from_min_max(pos2(l, band.top()), pos2(r, band.bottom())).intersect(vis);
+        if slice.width() > 0.0 {
+            house::target(ui.ctx(), &format!("look:cmp:band:{ci}"), slice);
+        }
+    }
+}
+
+/// Name each version's block as a whole (`look:cmp:block:{version}`, a later stretch of the same
+/// version `...:{version}:{n}`), as far as it is in view: `abs(k)` = where copy `k` of the order
+/// starts, `scroll_left` = the left edge of the scrolled copies.
+fn register_blocks(ctx: &egui::Context, runs: &[VersionRun], abs: impl Fn(usize) -> f32, col_w: f32, table: Rect, scroll_left: f32) {
+    let mut seen: std::collections::HashMap<i64, usize> = Default::default();
+    for r in runs {
+        let n = seen.entry(r.version).or_insert(0);
+        let name = if *n == 0 { format!("look:cmp:block:{}", r.version) } else { format!("look:cmp:block:{}:{n}", r.version) };
+        *n += 1;
+        let l = if r.first == 0 { abs(0) } else { abs(r.first).max(scroll_left) };
+        let rt = (abs(r.last) + col_w).min(table.right());
+        if rt > l {
+            house::target(ctx, &name, Rect::from_min_max(pos2(l, table.top()), pos2(rt, table.bottom())));
+        }
+    }
+}
+
 /// Section 1's table: the Check column and the best copy pinned, the other copies scroll sideways.
 fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i64, thumbs: &Thumbs) {
     let look = theme::look();
@@ -767,27 +832,34 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
         .collect();
     let mut order = vec![pinned];
     order.extend(&others);
-    let mut bands = g.version_labels(&order);
-    // The first scrolled column names its version again when it continues the pinned one.
-    if let Some(&f) = others.first()
-        && bands[f].is_none()
-    {
-        bands[f] = bands[pinned].clone().map(|l| format!("{l} (continued)"));
+    // Card 368 S12: each version is its own block (a band over every column of it).
+    let mut runs = g.version_runs(&order);
+    if runs.is_empty() {
+        runs.push(VersionRun { label: String::new(), version: 0, first: 0, last: order.len() - 1, continued: false });
     }
+    let run_of = |k: usize| runs.iter().position(|r| (r.first..=r.last).contains(&k)).unwrap_or(0);
     let w = ui.available_width();
     // As many copies side by side as stay MIN_COL_W wide (four at most); the rest scroll.
-    let room = (((w - CHECK_W) / MIN_COL_W).floor() as usize).clamp(1, FIT);
+    let room = (((w - CHECK_W - GAP) / MIN_COL_W).floor() as usize).clamp(1, FIT);
     let fit = (others.len() + 1).clamp(1, room);
-    let col_w = ((w - CHECK_W) / fit as f32).floor();
+    let gaps = 1 + (1..fit).filter(|&k| run_of(k) != run_of(k - 1)).count();
+    let col_w = ((w - CHECK_W - GAP * gaps as f32) / fit as f32).floor();
+    // Where each copy starts, from the right edge of the Check block (a GAP after it, and
+    // another GAP between two versions).
+    let mut xs = vec![GAP];
+    for k in 1..order.len() {
+        let gap = if run_of(k) != run_of(k - 1) { GAP } else { 0.0 };
+        xs.push(xs[k - 1] + col_w + gap);
+    }
     let head_h = head_height(ui, g, m, col_w, low);
     let h = BAND_H + head_h + ROW_H * (m.rows.len() + 1) as f32;
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     house::target(&ctx, "look:cmp:table", rect);
-    let p = ui.painter().clone();
-    p.rect_filled(rect, 8.0, look.dim.gamma_multiply(0.08));
-    p.rect_stroke(rect, 8.0, egui::Stroke::new(1.0, look.dim.gamma_multiply(0.35)), egui::StrokeKind::Inside);
     // The Check column.
     let x0 = rect.left();
+    let whole = Rect::from_min_size(rect.min, vec2(CHECK_W, h));
+    draw_block(ui, &Block { rect: whole, text: String::new(), cols: &[], joins: (false, false) });
+    house::target(&ctx, "look:cmp:block:check", whole);
     let mut y = rect.top() + BAND_H;
     let mut hc = child(ui, Rect::from_min_size(pos2(x0, y), vec2(CHECK_W, head_h)), Layout::centered_and_justified(egui::Direction::TopDown));
     label(&mut hc, "Check", house::NOTE, look.text);
@@ -805,38 +877,50 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
         y += ROW_H;
     }
     // The pinned best copy.
-    draw_column(ui, g, m, pinned, bands[pinned].as_deref().unwrap_or(""), x0 + CHECK_W, rect.top(), (col_w, head_h), low, thumbs[pinned]);
+    // The pinned best copy, in its version's block.
+    let left = x0 + CHECK_W;
+    let pr = &runs[run_of(0)];
+    let pinned_block = Rect::from_min_size(pos2(left + xs[0], rect.top()), vec2(col_w, h));
+    let cols = [(pinned, pinned_block.left(), pinned_block.right())];
+    let text = block_words(&pr.label, pr.continued);
+    draw_block(ui, &Block { rect: pinned_block, text, cols: &cols, joins: (false, pr.last >= 1) });
+    draw_column(ui, g, m, pinned, &pr.label, pinned_block.left(), rect.top(), (col_w, head_h), low, thumbs[pinned]);
     if others.is_empty() {
+        register_blocks(&ctx, &runs, |k| left + xs[k], col_w, rect, rect.left());
         return;
     }
-    // The others, sideways.
-    let right = Rect::from_min_max(pos2(x0 + CHECK_W + col_w, rect.top()), rect.max);
+    // The others, sideways. `rel(k)`: where copy `k` of the order starts in the scrolled content.
+    let rel = |k: usize| xs[k] - (xs[0] + col_w);
+    let right = Rect::from_min_max(pos2(left + xs[0] + col_w, rect.top()), rect.max);
     let mut sc = ui.new_child(UiBuilder::new().max_rect(right));
     let mut area = egui::ScrollArea::horizontal().id_salt(("look-cmp-x", gi)).auto_shrink([false, true]);
     if let Some(x) = view.scroll_to.take() {
         area = area.horizontal_scroll_offset(x);
     }
     // How far the copies are scrolled: the content's left edge against the visible area's.
+    let last = order.len() - 1;
     let shown = area.show(&mut sc, |ui| {
-        let (inner, _) = ui.allocate_exact_size(vec2(col_w * others.len() as f32, h), Sense::hover());
+        let (inner, _) = ui.allocate_exact_size(vec2(rel(last) + col_w, h), Sense::hover());
+        for (ri, r) in runs.iter().enumerate() {
+            if r.last < 1 {
+                continue;
+            }
+            let from = r.first.max(1);
+            let piece = Rect::from_min_max(pos2(inner.left() + rel(from), inner.top()), pos2(inner.left() + rel(r.last) + col_w, inner.bottom()));
+            let cols: Vec<(usize, f32, f32)> = (from..=r.last).map(|k| (order[k], inner.left() + rel(k), inner.left() + rel(k) + col_w)).collect();
+            // The run holding the pinned copy goes on from it; a cut one says so (`draw_block`).
+            let text = block_words(&r.label, r.continued || ri == run_of(0));
+            draw_block(ui, &Block { rect: piece, text, cols: &cols, joins: (ri == run_of(0), false) });
+        }
         for (k, &ci) in others.iter().enumerate() {
-            draw_column(
-                ui,
-                g,
-                m,
-                ci,
-                bands[ci].as_deref().unwrap_or(""),
-                inner.left() + k as f32 * col_w,
-                inner.top(),
-                (col_w, head_h),
-                low,
-                thumbs[ci],
-            );
+            let kk = k + 1;
+            draw_column(ui, g, m, ci, &runs[run_of(kk)].label, inner.left() + rel(kk), inner.top(), (col_w, head_h), low, thumbs[ci]);
         }
         inner.left()
     });
     let off = (right.left() - shown.inner).max(0.0);
-    let seen = ((off + right.width()) / col_w + 0.01).floor() as usize;
+    register_blocks(&ctx, &runs, |k| if k == 0 { left + xs[0] } else { right.left() + rel(k) - off }, col_w, rect, right.left());
+    let seen = (1..order.len()).filter(|&k| rel(k) + col_w <= off + right.width() + 0.5).count();
     let more = others.len().saturating_sub(seen);
     if more > 0 || others.len() >= room {
         ui.horizontal(|ui| {
@@ -848,7 +932,7 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
                         view.scroll_to = Some(off + right.width());
                     }
                 }
-                let first = (off / col_w).round() as usize;
+                let first = (1..=others.len()).filter(|&k| rel(k) + col_w / 2.0 <= off).count();
                 let n = seen.min(others.len()).saturating_sub(first);
                 label(ui, &format!("Showing {n} of {} copies beside the pinned best copy", others.len()), house::NOTE, look.dim);
             });
