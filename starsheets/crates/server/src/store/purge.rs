@@ -17,6 +17,9 @@
 //!   dropped (so it can't be put back half-deleted); the deleting runs without the store lock at
 //!   idle disk priority. A tombstone that can't be deleted stays, is logged, and is retried by the
 //!   next run; one failing item never stops the others or the Bin page.
+//! - Card 381 A: the state file (bin-purge.json) is read and written under its own lock, never
+//!   the store lock; unreadable or unsaved = paused. Deleted shared drives are listed and checked
+//!   without the store lock; it is taken only to tidy a drive that is gone, checked again under it.
 use super::*;
 
 /// How often the job runs (main.rs `bin_purge_schedule`).
@@ -40,6 +43,11 @@ pub(crate) static PURGE_REACHED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync
 /// store lock, never while holding it.
 type OneAtATime = std::sync::Arc<std::sync::Mutex<()>>;
 static PURGE_TEMP: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, OneAtATime>>> = std::sync::LazyLock::new(Default::default);
+/// Card 381 A: per store folder, whoever reads and writes the clean-up's state (bin-purge.json)
+/// right now: the hourly run or the owner's Resume. The run holds it WITHOUT the store lock (on a
+/// slow NAS that write held the store lock 6.7 s on 18 Dec); never take the store lock while
+/// holding it (Resume comes under the store lock and then takes this).
+static PURGE_STATE: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, OneAtATime>>> = std::sync::LazyLock::new(Default::default);
 /// Clean-up batches dropped because bin.json was written to during both tries (logged).
 static PURGE_DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -119,15 +127,23 @@ impl Store {
         self.meta().join("bin-purge.json")
     }
 
+    /// This store folder's [`PURGE_STATE`] lock.
+    fn purge_state_lock(&self) -> OneAtATime {
+        PURGE_STATE.lock().unwrap_or_else(|e| e.into_inner()).entry(self.root.clone()).or_default().clone()
+    }
+
     /// The clean-up's state: `last_run`, and `paused` / `jump` when the clock guard stopped it.
     pub fn purge_status(&self) -> Map<String, Value> {
         self.load_json(&self.purge_state_path())
     }
 
     /// The owner resumes a clean-up the clock guard paused: the next run deletes normally.
-    /// The caller holds the store lock (like every store call; the route's `blocking()` does).
+    /// The caller holds the store lock (like every store call; the route's `blocking()` does);
+    /// the state file's own lock is taken after it. An unreadable state file is never written over.
     pub fn resume_purge(&self) -> io::Result<()> {
-        let mut st = self.purge_status();
+        let one = self.purge_state_lock();
+        let _one = one.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.try_load_json(&self.purge_state_path())?;
         st.remove("paused");
         st.remove("jump");
         st.insert("last_run".into(), json!(now() as i64));
@@ -162,8 +178,20 @@ impl Store {
     pub(crate) fn purge_bins_with(&self, now_s: i64, lock: &crate::lockstat::TimedMutex) -> PurgeRun {
         let mut run = PurgeRun::default();
         {
-            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let mut st = self.purge_status();
+            // Card 381 A: the state file's own lock, not the store lock (nothing else reads or
+            // writes it for a decision; the Bin page only shows it).
+            let one = self.purge_state_lock();
+            let _one = one.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = match self.try_load_json(&self.purge_state_path()) {
+                Ok(st) => st,
+                Err(e) => {
+                    // Unreadable is not "first run": the clock guard can't work, so nothing is
+                    // deleted and the file is not written over.
+                    run.failed.push(("bin-purge.json".into(), e.to_string()));
+                    run.paused = true;
+                    return run;
+                }
+            };
             let last = st.get("last_run").and_then(Value::as_i64);
             st.insert("last_run".into(), json!(now_s));
             match last {
@@ -187,10 +215,9 @@ impl Store {
         }
         // Card 303 S3: deleted shared drives, past the same clock guard. Their Bin records first
         // (a delete a crash cut short), then the tombstones over 30 days old by their own date.
-        {
-            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            crate::drives::finish_deletes(self);
-        }
+        // Card 381 A: listed and checked without the store lock; it is taken only when a drive is
+        // really gone, and each one is checked again under it.
+        crate::drives::finish_deletes_with(self, lock);
         run.failed.extend(crate::drives::purge_deleted(self, now_s));
         let too_old = now_s - BIN_DAYS * 86400;
         let path = self.bin_index_path();

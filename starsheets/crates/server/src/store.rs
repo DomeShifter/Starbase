@@ -724,6 +724,8 @@ mod list_apply_tests;
 mod list_unlocked_tests;
 pub(crate) mod purge;
 #[cfg(test)]
+pub(crate) mod purge_lock_tests;
+#[cfg(test)]
 mod purge_tests;
 #[cfg(test)]
 mod purge_unlocked_tests;
