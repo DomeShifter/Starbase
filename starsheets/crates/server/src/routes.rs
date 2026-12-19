@@ -12,7 +12,7 @@
 //!
 //! A request with no row fails closed: it needs sign-in, gets the small body limit, and any
 //! non-GET still resets the list cache.
-// Card 336 S2: the owner and gate columns are read by the tests only until S3 and S5.
+// Card 336: the gate column is read by the tests only until S5 (S3: dispatch.rs reads the owner).
 #![cfg_attr(not(test), allow(dead_code))]
 
 /// One piece of a path pattern (the words after `/api/`).
@@ -41,6 +41,8 @@ pub enum Owner {
     Accounts,
     /// Settings > Storage (`storage()` in main.rs).
     Storage,
+    /// How each storage folder hears about outside changes (owner only; dispatch.rs).
+    StorageWatch,
     Notes,
     ShareNotices,
     Drives,
@@ -221,6 +223,7 @@ pub static ROUTES: &[Route] = &[
     row(ANY, &[Lit("users"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("oidc"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("devices"), Rest], Accounts, Before, Small),
+    row(GET, &[Lit("storage"), Lit("watch")], Owner::StorageWatch, Before, Small),
     row(ANY, &[Lit("storage"), Rest], Owner::Storage, Before, Small),
     // Accounts' settings: signed in.
     row(POST, &[Lit("avatar")], Accounts, Needed, Avatar),
@@ -268,7 +271,9 @@ pub static ROUTES: &[Route] = &[
     photos(&[Lit("photos"), Lit("tiles"), Rest]),
     // Any other Photos word: answered (or refused) by photos/routes.rs, never named in the log.
     photos(&[Lit("photos"), Rest]),
-    row(ANY, &[Lit("backup"), Rest], Owner::Backup, Needed, Small),
+    // Backup answers `backup` and `backup/<word>`; anything longer has no row (the store's 404).
+    row(ANY, &[Lit("backup")], Owner::Backup, Needed, Small),
+    row(ANY, &[Lit("backup"), Any], Owner::Backup, Needed, Small),
     // Per-file media and add-sheets, answered before the gate.
     row(POST, &[Lit("files"), Any, Lit("add-sheets")], Owner::AddSheets, Needed, File),
     media(&["GET", "PUT"], &[Lit("files"), Any, Lit("thumb")]),
