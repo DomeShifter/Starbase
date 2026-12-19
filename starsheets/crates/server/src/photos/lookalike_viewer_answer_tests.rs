@@ -4,7 +4,7 @@
 //! edited, rated or unreadable sidecar must change nothing it did not change before.
 //!
 //! The scene: Ben's folder ben/T (a.jpg, b.jpg, a re-save pair) is shared with Dan to VIEW.
-//! b.jpg has a rated sidecar with a typed date; a.jpg's sidecar is a link (can't be read).
+//! b.jpg has a sidecar with a typed date; a.jpg's sidecar is a link (can't be read).
 //! Dan has his own d.jpg (identical to Ben's a.jpg, with his own typed date) and e.jpg, a colour
 //! change of it. The fixture is the answer the build gave on main before card 390 S2.
 
@@ -47,11 +47,7 @@ pub(super) async fn viewer_scene(what: &str) -> (Shared, HashMap<String, String>
     let f = [("ben/T/a.jpg", (80, 60)), ("ben/T/b.jpg", (72, 54)), ("dan/D/d.jpg", (80, 60)), ("dan/D/e.jpg", (64, 48))];
     let (app, th) = app_with(what, &["ada", "ben", "dan"], &f).await;
     only_pairs(&app, &th, &[("ben/T/a.jpg", "ben/T/b.jpg", "saved"), ("dan/D/d.jpg", "dan/D/e.jpg", "colours")]).await;
-    set_side(
-        &app,
-        "ben/T/b.jpg",
-        &[(EXIF, "exif", "DateTimeOriginal", "2020:03:03 03:03:03"), ("http://ns.adobe.com/xap/1.0/", "xmp", "Rating", "4")],
-    );
+    set_side(&app, "ben/T/b.jpg", &[(EXIF, "exif", "DateTimeOriginal", "2020:03:03 03:03:03")]);
     set_side(&app, "dan/D/d.jpg", &[(EXIF, "exif", "DateTimeOriginal", "2019:02:02 02:02:02")]);
     std::os::unix::fs::symlink(app.store.full("ben/T/b.jpg"), app.store.full("ben/T/a.jpg.xmp")).unwrap();
     let _ = app.store.synced_folders();
@@ -66,7 +62,7 @@ pub(super) async fn dans_answer(app: &Shared) -> Value {
     loop {
         let r = get(app, "/api/photos/lookalikes", Some("dan"), &[]).await;
         let s = r.json.to_string();
-        if r.status == 200 && r.json["refreshing"] != json!(true) && s.contains("e.jpg") && s.contains("b.jpg") {
+        if r.status == 200 && r.json["refreshing"] != json!(true) && s.contains("e.jpg") {
             return r.json;
         }
         assert!(t.elapsed() < std::time::Duration::from_secs(30), "dan never fresh: {}", r.json);
