@@ -77,7 +77,30 @@ pub async fn route(app: &Shared, row: Option<&'static Route>, stage: Stage, r: R
         // paths) have no handler: they go on, so the sign-in check after this stage says 401 to
         // a signed-out person and a signed-in one reaches "no such route", as before.
         (Stage::Accounts, Owner::Accounts) => None,
-        (Stage::Accounts, _) => None,
+        // Every other owner is answered at the other stage, or by the store and photos code that
+        // follows (card 336 S4b-4: listed one by one, so a new `Owner` variant stops the build
+        // here until someone says at which stage it is answered).
+        (
+            Stage::Accounts,
+            Owner::Connect
+            | Owner::Public
+            | Owner::NewFile
+            | Owner::Templates
+            | Owner::Storage
+            | Owner::StorageWatch
+            | Owner::Notes
+            | Owner::ShareNotices
+            | Owner::Drives
+            | Owner::Grammar
+            | Owner::ContentSearch
+            | Owner::FindPath
+            | Owner::PhotosLocked
+            | Owner::Photos
+            | Owner::Backup
+            | Owner::AddSheets
+            | Owner::Media
+            | Owner::Store,
+        ) => None,
         (Stage::SignedIn, Owner::Notes) => Some(notes_http(app, r).await),
         (Stage::SignedIn, Owner::ShareNotices) => Some(share_notices(app, r).await),
         (Stage::SignedIn, Owner::Drives) => Some(drives_http(app, r).await),
@@ -85,7 +108,28 @@ pub async fn route(app: &Shared, row: Option<&'static Route>, stage: Stage, r: R
         (Stage::SignedIn, Owner::Backup) => Some(crate::backup_api(app, r.m, r.p, r.me.clone(), r.body, r.if_match()).await),
         (Stage::SignedIn, Owner::AddSheets) => Some(crate::add_sheets(app, r.me.clone(), r.id(), r.q, r.body.clone()).await),
         (Stage::SignedIn, Owner::Media) => media(app, r).await,
-        (Stage::SignedIn, _) => None,
+        // The account family was answered (or let go on) at the first stage; the rest is
+        // answered after this one.
+        (
+            Stage::SignedIn,
+            Owner::Connect
+            | Owner::Public
+            | Owner::NewFile
+            | Owner::Templates
+            | Owner::Accounts
+            | Owner::Session
+            | Owner::Library
+            | Owner::People
+            | Owner::Sso
+            | Owner::Devices
+            | Owner::Storage
+            | Owner::Grammar
+            | Owner::ContentSearch
+            | Owner::FindPath
+            | Owner::PhotosLocked
+            | Owner::Photos
+            | Owner::Store,
+        ) => None,
     }
 }
 

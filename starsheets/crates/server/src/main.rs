@@ -18,6 +18,8 @@ mod access_sweep_tests;
 mod accounts;
 #[cfg(test)]
 mod accounts_handover_tests;
+#[cfg(test)]
+mod accounts_member_tests;
 mod activity;
 #[cfg(test)]
 mod activity_tests;
