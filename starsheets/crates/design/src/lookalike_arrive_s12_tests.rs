@@ -118,18 +118,96 @@ fn s12_a_moment_photo_or_an_unread_copy_never_gives_or_gets() {
     assert_eq!(plan(&unread, &[false, false]).replaced, vec![None, None], "a copy still being read");
 }
 
-/// Someone else's kept copy of another version gives its date; it never receives one.
+/// Data review of b74cbff3, MUST 1: a kept copy of another version gives its date only when it
+/// is my OWN file that I keep. Someone else's copy (shared with me, or shared by name with edit
+/// rights) never gives and never receives. Control: my own copy of that version gives.
 #[test]
-fn s12_someone_elses_kept_copy_gives_and_never_gets() {
+fn s12_someone_elses_kept_copy_never_gives_or_gets() {
+    let mine = [one(0, 0, file("a.jpg", LATE)), one(1, 1, file("c.jpg", OLD))];
+    assert_eq!(plan(&mine, &[false, false]).replaced[0], date_from(1), "control: my own copy gives");
+    for can in [Can { own: false, may_edit: false, writable: true }, Can { own: false, may_edit: true, writable: true }] {
+        let mut ben = file("ben/c.jpg", OLD);
+        (ben.can, ben.may_bin) = (can, false);
+        let cols = [one(0, 0, file("a.jpg", LATE)), one(1, 1, ben.clone())];
+        let p = plan(&cols, &[false, false]);
+        assert_eq!((p.replaced[0], p.keeper[1], p.replaced[1]), (None, None, None), "{can:?}: {p:?}");
+        // Ben's copy later: nothing of his is written, mine keeps its own.
+        ben.vals.taken = Some(LATE.to_string());
+        let cols = [one(0, 0, file("a.jpg", OLD)), one(1, 1, ben)];
+        assert_eq!(plan(&cols, &[false, false]).replaced, vec![None, None], "{can:?}");
+    }
+}
+
+/// Data review of b74cbff3, MUST 1: Ada's read-only kept copy K (2019) and her lesser copy L
+/// going to the Bin (2016); Ben's shared copy of another version stays, dated 2013. The 2016
+/// date is still flagged as lost (the page warns and L's default turns to Keep, as on main):
+/// a date that is only in Ben's file never silences it. Intended change: when the earlier date
+/// is on my OWN kept copy of another version, it survives there, so L is not flagged.
+#[test]
+fn s12_a_date_only_in_someone_elses_file_never_silences_the_lost_flag() {
+    use crate::lookalike_rule::Details;
+    let (none, date) = (Details::default(), Details { date: true, ..Details::default() });
+    let mut k = file("a.jpg", LATE);
+    k.can.writable = false;
+    let ticks = [false, true, false];
     let mut ben = file("ben/c.jpg", OLD);
     (ben.can, ben.may_bin) = (Can { own: false, may_edit: false, writable: true }, false);
-    let cols = [one(0, 0, file("a.jpg", LATE)), one(1, 1, ben.clone())];
-    let p = plan(&cols, &[false, false]);
-    assert_eq!((p.replaced[0], p.keeper[1], p.replaced[1]), (date_from(1), None, None), "{p:?}");
-    // Ben's copy later: nothing of his is written, mine keeps its own.
-    ben.vals.taken = Some(LATE.to_string());
-    let cols = [one(0, 0, file("a.jpg", OLD)), one(1, 1, ben)];
-    assert_eq!(plan(&cols, &[false, false]).replaced, vec![None, None]);
+    let theirs = [one(0, 0, k.clone()), one(0, 0, file("l.jpg", MID)), one(1, 2, ben)];
+    assert_eq!(lost_for_ticks(&theirs, &ticks, NOW), vec![none, date, none], "Ben's date silences L's flag");
+    let mine = [one(0, 0, k), one(0, 0, file("l.jpg", MID)), one(1, 2, file("c.jpg", OLD))];
+    assert_eq!(lost_for_ticks(&mine, &ticks, NOW), vec![none, none, none], "intended: my own other version keeps the earlier date");
+}
+
+/// Data review of b74cbff3, MUST 2: A and B are marked "Not duplicates"; C links to both. No date
+/// moves between A and B, directly or through the versions they head; C, unmarked, still gets
+/// the earliest date. A mark written on one side only counts too, and a mark naming a column
+/// that is not in the group is a doubt: no kept copy gives across versions at all.
+#[test]
+fn s12_no_date_crosses_a_not_duplicates_mark() {
+    let abc = [one(0, 0, file("a.jpg", OLD)), one(1, 1, file("b.jpg", MID)), one(2, 2, file("c.jpg", LATE))];
+    let free = [false, false, false];
+    assert_eq!(plan(&abc, &free).replaced, vec![None, date_from(0), date_from(0)], "control: no mark");
+    let mut marked = abc.clone();
+    (marked[0].apart, marked[1].apart) = (vec![1], vec![0]);
+    assert_eq!(plan(&marked, &free).replaced, vec![None, None, date_from(0)], "A's date never reaches B");
+    let mut one_side = abc.clone();
+    one_side[1].apart = vec![0];
+    assert_eq!(plan(&one_side, &free).replaced, vec![None, None, date_from(0)], "a mark on B's side only");
+    // Through the versions they head: A2 is kept in A's version with the earliest date.
+    let heads = [one(0, 0, file("a.jpg", MID)), one(0, 0, file("a2.jpg", OLD)), one(1, 2, file("b.jpg", LATE)), one(2, 3, file("c.jpg", LATE))];
+    let kept = [false; 4];
+    assert_eq!(plan(&heads, &kept).replaced, vec![None, None, date_from(1), date_from(1)], "control: no mark");
+    let mut h = heads.clone();
+    h[0].apart = vec![2];
+    assert_eq!(plan(&h, &kept).replaced, vec![None, None, None, date_from(1)], "A2's date never reaches B through A");
+    let mut doubt = abc.clone();
+    doubt[0].apart = vec![9];
+    assert_eq!(plan(&doubt, &free).replaced, vec![None, None, None], "a mark that can't be placed: nothing given");
+}
+
+/// Reviewer SHOULD: the camera that arrives with `"fill": 2` is chosen as before this slice
+/// (the date's copy = an earlier copy that goes to the Bin), never because another version's kept
+/// copy could give the date: Keep with fill 2 never takes that date.
+#[test]
+fn s12_the_camera_still_follows_the_bin_copys_date() {
+    let cam = |mut f: File, m: &str| {
+        (f.vals.make, f.vals.model) = (Some(m.to_string()), Some(m.to_string()));
+        f
+    };
+    let cols = [one(0, 0, file("a.jpg", MID)), one(1, 1, cam(file("o.jpg", OLD), "O")), one(0, 0, cam(file("l.jpg", "2015-02-02T10:00:00"), "L"))];
+    let p = plan(&cols, &[false, false, true]);
+    assert_eq!(p.replaced[0], date_from(1), "with fill 3 the other version's date replaces: {p:?}");
+    assert_eq!(p.added[0], vec![Give { field: Field::Camera, from: 2, file: 0 }], "the camera of the Bin copy with the earlier date: {p:?}");
+}
+
+/// Reviewer SHOULD: a version with two kept copies, the earliest date on one of them. Its
+/// sibling never takes that date (same version); it takes the earliest date it may: the other
+/// version's. The other version takes the earliest of the group.
+#[test]
+fn s12_two_kept_copies_of_one_version_and_the_earliest_on_a_sibling() {
+    let cols = [one(0, 0, file("k1.jpg", LATE)), one(0, 0, file("k2.jpg", OLD)), one(1, 2, file("o.jpg", MID))];
+    let p = plan(&cols, &[false, false, false]);
+    assert_eq!(p.replaced, vec![date_from(2), None, date_from(1)], "{p:?}");
 }
 
 /// A kept giver stays, so its date never counts as going to the Bin: the page warns of nothing.

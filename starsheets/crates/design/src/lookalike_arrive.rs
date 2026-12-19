@@ -216,6 +216,9 @@ pub struct ColAll {
     /// Its date was typed by the person: never replaced (E30).
     pub typed: bool,
     pub files: Vec<File>,
+    /// The columns this one carries a "Not duplicates" mark with (card 368 S12-B data review:
+    /// no kept copy gives its date across a mark, directly or through the versions they head).
+    pub apart: Vec<usize>,
 }
 
 impl ColAll {

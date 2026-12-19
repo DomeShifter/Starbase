@@ -148,10 +148,11 @@ async fn s12_a_givers_date_changed_on_disk_refuses_the_keep() {
     }
 }
 
-/// Someone else's kept copy of another version gives its earlier date (Ben's copy is never
-/// written); with the dates the other way round nothing of Ben's receives.
+/// Data review of b74cbff3, MUST 1: someone else's kept copy of another version never gives
+/// its date (it stays in Ben's file, which Ben can delete) and never receives one; Ben's copy
+/// is never written.
 #[tokio::test]
-async fn s12_someone_elses_kept_copy_gives_and_never_gets() {
+async fn s12_someone_elses_kept_copy_never_gives_or_gets() {
     const BEN: &str = "ben/T/c.jpg";
     for (n, (mine, his)) in [(NEW_EXIF, OLD_EXIF), (OLD_EXIF, NEW_EXIF)].into_iter().enumerate() {
         let files = [(A, pic(80, 60, Some(mine))), (B, pic(72, 54, None)), (BEN, pic(64, 48, Some(his)))];
@@ -167,12 +168,8 @@ async fn s12_someone_elses_kept_copy_gives_and_never_gets() {
         let b = id(&p, "b.jpg");
         let r = keep3(&app, &g, &[&b]).await;
         assert_eq!((r.status, binned(&r.json)), (200, vec![b]), "{n}: {}", r.json);
-        if n == 0 {
-            assert_eq!(v3(&p, "a.jpg", "plan")["replaced"]["from"], p["c.jpg"]["id"], "the page shows Ben's date: {g}");
-            assert!(date_of(&app, A).unwrap_or_default().starts_with(OLD), "Ben's earlier date replaces mine");
-        } else {
-            assert_eq!(side_of(&app, A), None, "{n}: my earlier date stays");
-        }
+        assert_eq!(v3(&p, "a.jpg", "plan")["replaced"], Value::Null, "{n}: the page shows no date of Ben's: {g}");
+        assert_eq!(side_of(&app, A), None, "{n}: my own date stays");
         assert_eq!((std::fs::read(app.store.full(BEN)).unwrap(), side_of(&app, BEN)), ben_before, "{n}: Ben's copy is never written");
     }
 }
@@ -185,4 +182,33 @@ async fn s12_fill_2_never_replaces_from_a_kept_copy() {
     let r = send(&app, "POST", KEEP, Some("ada"), &[], &body3(&g, &[&b, &d], &super::lookalike_fill_tests::shown(&g), 2)).await;
     assert_eq!(r.status, 200, "{}", r.json);
     assert_eq!(side_of(&app, C), None, "fill 2 replaced a date");
+}
+
+/// Data review of b74cbff3, MUST 2: a.jpg and b.jpg are marked "Not duplicates"; c.jpg links to
+/// both and is the best copy (the largest: a group is the pictures linked to its best copy), so
+/// all three are one group of three versions, all kept. a.jpg's earlier date never
+/// reaches b.jpg (a picture James said is different), not on the page and not with `"fill": 3`;
+/// c.jpg, unmarked, still gets it (the control). d.jpg is a's re-save that goes to the Bin.
+#[tokio::test]
+async fn s12_no_date_crosses_a_not_duplicates_mark() {
+    let files = [(A, pic(80, 60, Some(OLD_EXIF))), (B, pic(72, 54, Some(NEW_EXIF))), (C, pic(96, 72, Some(NEW_EXIF))), (D, pic(56, 42, None))];
+    let (app, th) = app_with_bytes("lk-s12-apart", &["ada"], &files, None).await;
+    super::hold_index_lag(&app.store.root);
+    pairs(&app, &th, &[(A, B, "colours"), (A, C, "colours"), (B, C, "colours"), (A, D, "saved"), (B, D, "colours"), (C, D, "colours")]);
+    let m =
+        send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ada"), &[], &json!({"pairs": [[th[A].clone(), th[B].clone()]]}).to_string()).await;
+    assert_eq!(m.status, 200, "{}", m.json);
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    assert!(["a.jpg", "b.jpg", "c.jpg", "d.jpg"].iter().all(|n| p.contains_key(*n)), "setup: one group of four: {g}");
+    let versions: std::collections::HashSet<String> = ["a.jpg", "b.jpg", "c.jpg"].iter().map(|n| v3(&p, n, "version").to_string()).collect();
+    assert_eq!(versions.len(), 3, "setup: three versions: {g}");
+    assert_eq!(["a.jpg", "b.jpg", "c.jpg"].map(|n| v3(&p, n, "default")), [json!("keep"), json!("keep"), json!("keep")], "setup: all kept: {g}");
+    let old = in_index(&app, A).unwrap_or_default();
+    assert_eq!(v3(&p, "b.jpg", "plan")["replaced"], Value::Null, "the page shows no date crossing the mark: {g}");
+    assert_eq!(v3(&p, "c.jpg", "plan")["replaced"]["from"], p["a.jpg"]["id"], "control: c.jpg gets a's date: {g}");
+    let d = id(&p, "d.jpg");
+    let r = keep3(&app, &g, &[&d]).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![d]), "{}", r.json);
+    assert_eq!(side_of(&app, B), None, "b.jpg keeps its own date");
+    assert_eq!(date_of(&app, C), Some(old), "control: c.jpg gets a.jpg's date");
 }

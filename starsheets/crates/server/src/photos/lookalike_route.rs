@@ -602,6 +602,7 @@ fn v3_of(c: &V3Ctx) -> (bc::V3All, Giver) {
                 unread: quiet(k),
                 typed: c.stacks[k].typed,
                 files: c.stacks[k].files.clone(),
+                apart: Vec::new(),
             })
             .collect()
     };
