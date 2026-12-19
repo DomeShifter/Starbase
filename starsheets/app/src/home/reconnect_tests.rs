@@ -16,7 +16,11 @@ use crate::store::Method;
 /// as the static files do).
 fn server(commit: &Rc<RefCell<String>>) -> Rc<FakeServer> {
     let s = FakeServer::new();
-    s.on(Method::Get, "api/files", json!({"files": [{"id": "f1", "name": "Budget.xlsx", "folder": "", "size": 10, "modified": 1}], "folders": []}));
+    s.on(
+        Method::Get,
+        "api/files",
+        json!({"files": [{"id": "f1", "name": "Budget.xlsx", "folder": "", "size": 10, "modified": 1, "version": "1-1"}], "folders": []}),
+    );
     let c = commit.clone();
     s.on_fn(Method::Get, "build.json", move |_| Reply::Json(200, json!({"commit": *c.borrow()})));
     s.up_while_down("build.json");

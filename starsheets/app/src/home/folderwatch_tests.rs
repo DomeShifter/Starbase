@@ -17,8 +17,11 @@ fn server() -> (Rc<FakeServer>, Rc<RefCell<Vec<(String, String, String)>>>) {
     let files = Rc::new(RefCell::new(vec![("f1".to_string(), "Budget.xlsx".to_string(), "ada/X".to_string())]));
     let f = files.clone();
     s.on_fn(Method::Get, "api/files", move |_| {
-        let rows: Vec<_> =
-            f.borrow().iter().map(|(id, name, folder)| json!({"id": id, "name": name, "folder": folder, "size": 10, "modified": 1})).collect();
+        let rows: Vec<_> = f
+            .borrow()
+            .iter()
+            .map(|(id, name, folder)| json!({"id": id, "name": name, "folder": folder, "size": 10, "modified": 1, "version": "1-1"}))
+            .collect();
         Reply::Json(200, json!({"space": "ada", "files": rows, "folders": ["ada/X", "ada/Y"]}))
     });
     (s, files)

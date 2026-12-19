@@ -18,6 +18,8 @@ mod access_sweep_tests;
 mod activity;
 #[cfg(test)]
 mod activity_tests;
+#[cfg(test)]
+mod api_listing_tests;
 mod audiotags;
 mod auth;
 mod avatar;
@@ -31,6 +33,9 @@ mod commenting;
 mod compress;
 mod contentsearch;
 mod devices;
+mod dispatch;
+#[cfg(test)]
+mod dispatch_tests;
 mod docx_comments;
 mod drive_activity;
 #[cfg(test)]
@@ -3187,18 +3192,6 @@ fn accepted_encodings(headers: &HeaderMap) -> Vec<String> {
 
 /// Requests whose body can be a whole file (up to MAX_BYTES); every other body is small JSON.
 /// A Notes answer as a response: JSON, or a notebook's bytes with its version (ETag).
-fn notes_reply(a: Option<notes::Answer>) -> Response<Body> {
-    let Some(a) = a else { return error(500, "server error") };
-    let mut b = Response::builder().status(a.code).header(header::CACHE_CONTROL, "no-store");
-    if let Some(v) = &a.etag {
-        b = b.header(header::ETAG, format!("\"{v}\""));
-    }
-    match a.bytes {
-        Some(bytes) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(bytes)).unwrap(),
-        None => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(a.json.to_string())).unwrap(),
-    }
-}
-
 /// The request after "New from a template": `POST api/templates/<key>?folder=…` becomes
 /// `POST api/files?name=<name> (copy).<ext>&folder=…` with the template's file as the body.
 type Upload = (Vec<String>, HashMap<String, String>, Bytes);
@@ -3593,15 +3586,6 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     if app.auth && me.is_none() {
         return please_sign_in(&app, &headers);
     }
-    // How each storage folder hears about outside changes (Settings > Storage, card 26-A).
-    if m == "GET" && p.len() == 2 && p[0] == "storage" && p[1] == "watch" {
-        if app.auth && !me.as_ref().is_some_and(|u| u.owner) {
-            return error(403, "Only the owner of this server can see this.");
-        }
-        // Card 303: a drive's `+<id>` is for its members only, never in this list.
-        let roots: Vec<_> = changesource::status().into_iter().filter(|r| !sharing::drive_top(&r.label)).collect();
-        return send_json(&json!({ "roots": roots }), 200);
-    }
     // Card 303 sweep, in one place: reading a file in a shared drive one is not in (the server
     // owner too) answers exactly as an id with no file does: status, body and headers, every route.
     // Every method (review M1) and every route (review 4: photos info/edits/rotate/export missed
@@ -3624,46 +3608,10 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             Err(_) => return error(503, "the server is busy"),
         }
     }
-    // Notes' own store (card 311): never through Drive's routes.
-    if p.first().map(String::as_str) == Some("notes") {
-        let space = match (&me, app.auth) {
-            (Some(u), true) => u.username.clone(),
-            (None, true) => return please_sign_in(&app, &headers),
-            _ => String::new(),
-        };
-        let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
-        let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
-        let a = blocking(&app, move |a| notes::route(&a.store, &space, &m, &p, &q, if_match.as_deref(), &body)).await;
-        return notes_reply(a);
-    }
-    // Card 355 S2: "Ada shared Budget.xlsx with you" notices, the signed-in person's own only.
-    if p.len() == 1 && p[0] == "share-notices" {
-        let who = match (&me, app.auth) {
-            (Some(u), true) => u.clone(),
-            (None, true) => return please_sign_in(&app, &headers),
-            _ => return error(404, "There are no share notices without accounts."),
-        };
-        let (m, body) = (m.clone(), body.clone());
-        return blocking(&app, move |a| sharenotices::route(&a.store, &who, &m, &body))
-            .await
-            .unwrap_or_else(|| error(500, "Something went wrong. Please try again."));
-    }
-    // Shared drives (card 303): their own records; one "not available" answer for missing and not mine.
-    if p.first().map(String::as_str) == Some("drives") {
-        let who = match (&me, app.auth) {
-            (Some(u), true) => u.username.clone(),
-            _ => String::new(),
-        };
-        let changes = m != "GET";
-        let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
-        let resp = blocking(&app, move |a| drives::route(&a.store, &who, &m, &p, &q, &body))
-            .await
-            .unwrap_or_else(|| error(500, "Something went wrong. Please try again."));
-        // Card 303 8a (G1): members changed, someone left or the drive went: open live files check
-        // at once who may still edit (a demoted Editor gets the view-only file, a removed one goes).
-        if changes && resp.status().is_success() {
-            app.rooms.recheck_access();
-        }
+    // Card 336 S3: notes, share notices, drives, storage watch, backup, add-sheets and per-file
+    // media are answered by the handler their route-table row names (dispatch.rs).
+    let r = dispatch::Req { m: &m, p: &p, q: &q, me: me.clone(), headers: &headers, body: &body };
+    if let Some(resp) = dispatch::route(&app, routes::lookup(&m, &p), r).await {
         return resp;
     }
     // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
@@ -3704,19 +3652,6 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     if let Some(resp) = photos::routes::route(&app, &m, &p, &q, me.clone(), &headers, &body).await {
         return resp;
     }
-    if p.first().map(String::as_str) == Some("backup") && p.len() <= 2 {
-        return backup_api(&app, &m, &p, me, &body, headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string)).await;
-    }
-    if m == "POST" && p.len() == 3 && p[0] == "files" && p[2] == "add-sheets" {
-        return add_sheets(&app, me, p[1].clone(), &q, body).await;
-    }
-    if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "thumb" {
-        return thumb(&app, me, p[1].clone(), &headers, q.get("dark").is_some_and(|v| v == "1")).await;
-    }
-    if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "picture" {
-        let size = if q.get("size").is_some_and(|v| v == "256") { 256 } else { 1024 };
-        return picture(&app, me, p[1].clone(), size).await;
-    }
     if m == "PUT"
         && p.len() == 2
         && p[0] == "files"
@@ -3737,37 +3672,6 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             blocking(&app, move |a| activity::note(&a.store, &id, &who, "commented", "")).await;
         }
         return resp;
-    }
-    if m == "PUT" && p.len() == 3 && p[0] == "files" && p[2] == "thumb" {
-        return put_thumb(&app, me, p[1].clone(), &q, body).await;
-    }
-    // Files that aren't spreadsheets or documents: previews, and downloads streamed from disk
-    // (preview.rs says how they are kept safe).
-    if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "preview" {
-        return preview::preview(&app, me, p[1].clone(), &headers).await;
-    }
-    // A playable copy of a video the browser can't play as it is (playable.rs).
-    if (m == "GET" || m == "POST") && p.len() == 3 && p[0] == "files" && p[2] == "playable" {
-        return playable::route(&app, me, p[1].clone(), m == "POST").await;
-    }
-    // Tags and cover of a sound file (audiotags.rs).
-    if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "tags" {
-        return audiotags::tags(&app, me, p[1].clone()).await;
-    }
-    if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "cover" {
-        return audiotags::cover(&app, me, p[1].clone()).await;
-    }
-    if m == "GET" && p.len() == 4 && p[0] == "files" && p[2] == "playable" && p[3] == "raw" {
-        return playable::raw(&app, me, p[1].clone(), &headers).await;
-    }
-    if m == "GET" && p.len() == 1 && p[0] == "zip" {
-        return zipdl::zip(&app, me, &q).await;
-    }
-    if m == "POST" && p.len() == 1 && p[0] == "zip" {
-        return zipdl::zip_post(&app, me, &body).await;
-    }
-    if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "raw" {
-        return preview::raw(&app, me, p[1].clone(), &headers).await;
     }
     if m == "GET" && p.len() == 2 && p[0] == "files" && preview::is_other(&app, p[1].clone()).await {
         return preview::download(&app, me, p[1].clone(), &headers).await;

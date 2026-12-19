@@ -17,7 +17,7 @@ fn start() -> serde_json::Value {
 /// The file list the server gives ada (her own folder, one picture), with the same start fields.
 fn list() -> serde_json::Value {
     json!({
-        "files": [{"id": "p1", "name": "Beach.jpg", "folder": "ada", "size": 10, "modified": 1, "owner": "ada", "role": "owner"}],
+        "files": [{"id": "p1", "name": "Beach.jpg", "folder": "ada", "size": 10, "modified": 1, "owner": "ada", "role": "owner", "version": "1-1"}],
         "folders": ["ada"], "folder_info": {}, "admin": false, "space": "ada",
         "shared": {"roles": {}, "folders": [], "files": []}, "people": [], "moving": {}, "extra_folders": [],
     })
