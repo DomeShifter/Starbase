@@ -28,8 +28,11 @@ use crate::{App, Shared, auth, error, send_json, sharing};
 const RING: usize = 20_000;
 /// A kept list not asked for in this long is dropped.
 const IDLE: Duration = Duration::from_secs(600);
-/// All kept lists together stay under this (oldest-used dropped first).
-const CAP_BYTES: usize = 64 << 20;
+/// All kept lists together stay under this (oldest-used dropped first). Card 364 S2: one
+/// 100,000-picture list is ~55-100 MB, so the old 64 MB threw it away on every request. Sized
+/// for the design target, 100k pictures and 3 people taking turns (~285 MB): at 256 MB each
+/// turn evicted the next person's list and every request rebuilt. Peak measured 1.7 of 3 GB.
+const CAP_BYTES: usize = 512 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Note {
@@ -357,14 +360,18 @@ fn key_of(svc: &Arc<Photos>, me: Option<&auth::User>) -> Key {
 }
 
 /// Drops lists unused for [`IDLE`], then the oldest-used until all fit in [`CAP_BYTES`].
-fn evict(all: &mut HashMap<Key, Arc<Mutex<Entry>>>) {
+/// Never `me`'s list (card 364 S2: the caller is about to use it; dropping it rebuilt a big
+/// library's list on every request) nor a list in use (locked: its holder keeps it alive anyway).
+/// The cap counts the lists of `me`'s library (a server runs one; a test process runs many side
+/// by side, and their lists must not push each other out).
+fn evict(all: &mut HashMap<Key, Arc<Mutex<Entry>>>, me: &Key) {
     let mut sizes: Vec<(Key, Instant, usize)> = all.iter().filter_map(|(k, e)| e.try_lock().ok().map(|e| (k.clone(), e.used, e.bytes))).collect();
     sizes.retain(|(k, used, _)| {
-        let old = used.elapsed() > IDLE;
+        let old = k != me && used.elapsed() > IDLE;
         if old {
             all.remove(k);
         }
-        !old
+        !old && k.0 == me.0
     });
     sizes.sort_by_key(|s| s.1);
     let mut total: usize = sizes.iter().map(|s| s.2).sum();
@@ -372,15 +379,19 @@ fn evict(all: &mut HashMap<Key, Arc<Mutex<Entry>>>) {
         if total <= CAP_BYTES {
             break;
         }
+        if &k == me {
+            continue;
+        }
         all.remove(&k);
         total -= b;
     }
 }
 
-/// Throws every kept list away, as eviction does (tests).
+/// Throws this library's kept lists away, as eviction does (tests). Only this library's: other
+/// tests in the same process keep theirs (card 364 S2: a global clear rebuilt their lists).
 #[cfg(test)]
-pub fn drop_kept() {
-    kept().clear();
+pub fn drop_kept(svc: &Arc<Photos>) {
+    kept().retain(|k, _| k.0 != Arc::as_ptr(svc) as usize);
 }
 
 /// How many kept lists there are and their size together (tests).
@@ -388,6 +399,95 @@ pub fn drop_kept() {
 pub fn kept_size() -> (usize, usize) {
     let all = kept();
     (all.len(), all.values().filter_map(|e| e.try_lock().ok().map(|e| e.bytes)).sum())
+}
+
+/// Tests (card 364 S2): full list builds per (library, person), and a size multiplier per
+/// library so a small fake library counts as a big one against [`CAP_BYTES`].
+#[cfg(test)]
+static BUILDS: LazyLock<Mutex<HashMap<Key, u64>>> = LazyLock::new(Default::default);
+#[cfg(test)]
+static SCALE: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(Default::default);
+/// Tests: libraries whose next index read for a list fails (taken out as it is used).
+#[cfg(test)]
+static FAIL_ROWS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Default::default);
+
+/// Tests: how many times `username`'s full list was built from scratch.
+#[cfg(test)]
+pub(super) fn builds(svc: &Arc<Photos>, username: &str) -> u64 {
+    BUILDS.lock().unwrap_or_else(|e| e.into_inner()).get(&(Arc::as_ptr(svc) as usize, username.to_string())).copied().unwrap_or(0)
+}
+
+/// Tests: every kept list of this library counts `times` its size against the cap.
+#[cfg(test)]
+pub(super) fn count_as(svc: &Arc<Photos>, times: usize) {
+    SCALE.lock().unwrap_or_else(|e| e.into_inner()).insert(Arc::as_ptr(svc) as usize, times);
+}
+
+/// Tests: the next list read of this library's index fails.
+#[cfg(test)]
+pub(super) fn fail_next_rows(svc: &Arc<Photos>) {
+    FAIL_ROWS.lock().unwrap_or_else(|e| e.into_inner()).insert(Arc::as_ptr(svc) as usize);
+}
+
+#[cfg(test)]
+fn take_fail_rows(svc: &Photos) -> bool {
+    FAIL_ROWS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(svc as *const Photos as usize))
+}
+
+/// Tests: notes a build and applies the library's size multiplier.
+#[cfg(test)]
+fn test_note(key: &Key, e: &mut Entry, built: Option<&str>) {
+    if let Some(why) = built {
+        *BUILDS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default() += 1;
+        let others = kept_size();
+        WHY.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone(), format!("last build: {why}; other kept lists then: {} totalling {} MB", others.0, others.1 >> 20));
+    }
+    if let Some(&x) = SCALE.lock().unwrap_or_else(|e| e.into_inner()).get(&key.0) {
+        e.measure();
+        e.bytes *= x;
+    }
+}
+
+#[cfg(test)]
+static WHY: LazyLock<Mutex<HashMap<Key, String>>> = LazyLock::new(Default::default);
+
+/// Tests: the counted size of `username`'s kept list (None = not kept, or in use).
+#[cfg(test)]
+pub(super) fn kept_bytes(svc: &Arc<Photos>, username: &str) -> Option<usize> {
+    kept().get(&(Arc::as_ptr(svc) as usize, username.to_string())).and_then(|e| e.try_lock().ok().map(|e| e.bytes))
+}
+
+/// Tests: why `username`'s list was last built, and its kept size now (for failure messages).
+#[cfg(test)]
+pub(super) fn build_why(svc: &Arc<Photos>, username: &str) -> String {
+    let key = (Arc::as_ptr(svc) as usize, username.to_string());
+    let size = kept_bytes(svc, username).map(|b| b >> 20);
+    let why = WHY.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned().unwrap_or_default();
+    format!("{why}; its kept size now: {size:?} MB")
+}
+
+/// Tests: runs eviction over made-up lists (name, bytes, idle seconds, in use = locked) for a
+/// request by `me`, on a map of its own; returns the names kept, sorted. A name starting
+/// "other-" is a list of another library.
+#[cfg(test)]
+pub(super) fn evict_case(lists: &[(&str, usize, u64, bool)], me: &str) -> Vec<String> {
+    let key = |name: &str| -> Key { (if name.starts_with("other-") { 2 } else { 1 }, name.to_string()) };
+    let mut all: HashMap<Key, Arc<Mutex<Entry>>> = HashMap::new();
+    for (name, bytes, idle, _) in lists {
+        let mut e = Entry::empty();
+        e.bytes = *bytes;
+        e.used = Instant::now().checked_sub(Duration::from_secs(*idle)).unwrap_or_else(Instant::now);
+        all.insert(key(name), Arc::new(Mutex::new(e)));
+    }
+    let held: Vec<Arc<Mutex<Entry>>> = lists.iter().filter(|l| l.3).map(|l| all[&key(l.0)].clone()).collect();
+    let guards: Vec<_> = held.iter().map(|e| e.lock().unwrap()).collect();
+    evict(&mut all, &key(me));
+    drop(guards);
+    let mut kept: Vec<String> = all.into_keys().map(|k| k.1).collect();
+    kept.sort();
+    kept
 }
 
 /// Puts each picture's AI words in (`"ai"`), or takes stale ones out. Only while AI tags are on.
@@ -499,6 +599,11 @@ type MidBuild = Vec<(std::path::PathBuf, Box<dyn FnOnce() + Send>)>;
 #[cfg(test)]
 static MID_BUILD: LazyLock<Mutex<MidBuild>> = LazyLock::new(Default::default);
 
+/// Tests only (card 364 slice 2): the store-lock timing test and the big kept-list tests take
+/// turns, so a 2,500-file build running in parallel never counts as lock hold in the timing test.
+#[cfg(test)]
+pub(crate) static TIMED_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 fn mid_build(root: &std::path::Path) {
     let f = {
@@ -512,26 +617,55 @@ fn mid_build(root: &std::path::Path) {
 
 fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t: &mut Timing) -> Entry {
     let t0 = Instant::now();
-    // The journal number is read under the index lock with the rows: a write after it is
-    // in the next poll's changes, never lost between them.
-    let (n, rows) = svc.with_db(|ix| (svc.journal().now(), ix.in_folder("", true).unwrap_or_default()));
-    t.rows_ms = t0.elapsed().as_millis();
-    let t0 = Instant::now();
+    // Who may see what, made first: `mine` is gone before any row is read (card 364 S2).
     let seen: HashMap<String, (String, bool)> = mine.into_iter().map(|(id, path, gps)| (path, (id, gps))).collect();
     let mut pics = HashMap::with_capacity(seen.len());
     let mut batch = Vec::with_capacity(BATCH);
     let mut tags = Duration::ZERO;
-    for r in rows {
-        if let Some((id, gps)) = seen.get(&r.path) {
-            batch.push((r.id, pic_of(svc, r, id, *gps, &stars)));
-            if batch.len() >= BATCH {
-                tags += keep(svc, &mut batch, &mut pics);
+    let mut reads = Duration::ZERO;
+    // The index a batch at a time, by id (never every row at once). The journal number is read
+    // under the index lock with the first batch: a write after it, to a row already read or
+    // still to come, is in the next poll's changes (a refresh reads that row again).
+    let mut n = None;
+    let mut after = i64::MIN;
+    loop {
+        let t1 = Instant::now();
+        let got = svc.with_db(|ix| {
+            n.get_or_insert_with(|| svc.journal().now());
+            ix.rows_after(after, BATCH)
+        });
+        #[cfg(test)]
+        let got = if take_fail_rows(svc) { Err(rusqlite::Error::InvalidQuery) } else { got };
+        reads += t1.elapsed();
+        let rows = match got {
+            Ok(rows) => rows,
+            Err(err) => {
+                // Fails closed: an empty list that is NOT kept (`boot` 0), so the next
+                // request reads again instead of answering from a half or empty read.
+                eprintln!("Photos: couldn't read the index for a list: {err}");
+                return Entry::empty();
+            }
+        };
+        let Some(last) = rows.last().map(|r| r.id) else { break };
+        let more = rows.len() >= BATCH;
+        for r in rows {
+            if let Some((id, gps)) = seen.get(&r.path) {
+                batch.push((r.id, pic_of(svc, r, id, *gps, &stars)));
+                if batch.len() >= BATCH {
+                    tags += keep(svc, &mut batch, &mut pics);
+                }
             }
         }
+        after = last;
+        if !more {
+            break;
+        }
     }
+    let n = n.unwrap_or_else(|| svc.journal().now());
     tags += keep(svc, &mut batch, &mut pics);
+    t.rows_ms = reads.as_millis();
     t.tags_ms = tags.as_millis();
-    t.json_ms = t0.elapsed().saturating_sub(tags).as_millis();
+    t.json_ms = t0.elapsed().saturating_sub(tags + reads).as_millis();
     let mut e = Entry {
         boot: svc.journal().boot(),
         perm,
@@ -977,17 +1111,26 @@ fn with_current<R>(
     // instead of building its own (single flight).
     let slot = {
         let mut all = kept();
-        evict(&mut all);
+        evict(&mut all, &key);
         all.entry(key).or_insert_with(|| Arc::new(Mutex::new(Entry::empty()))).clone()
     };
     let mut t = Timing::default();
     let mut e = slot.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(test)]
+    let why = match () {
+        _ if e.boot == 0 => "no kept list (new or evicted)",
+        _ if e.boot != svc.journal().boot() => "boot moved",
+        _ if e.perm != perm => "access number moved",
+        _ => "refresh refused (stars or journal too far behind)",
+    };
     let hit = e.boot != 0 && e.boot == svc.journal().boot() && e.perm == perm && refresh(svc, &mut e, stars.clone());
     if !hit {
         // The old list goes before the new one is built: never two in memory at once (card 188 OOM).
         *e = Entry::empty();
         *e = build(a, svc, me, stars, perm, &mut t);
     }
+    #[cfg(test)]
+    test_note(&key_of(svc, me), &mut e, (!hit).then_some(why));
     e.used = Instant::now();
     let r = f(&mut e);
     (r, t, hit)

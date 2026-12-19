@@ -1,0 +1,2 @@
+### Fixed
+- Photos on a big library (around 100,000 pictures) no longer rebuilds its whole picture list on every visit (card 364, slice 2). The kept list now fits (cap 256 MB instead of 64 MB), a person's own list is never thrown away by their own next request, and building the list reads the index 1,000 rows at a time instead of all at once. If reading the index fails, the empty answer is not kept: the next visit tries again.
