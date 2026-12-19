@@ -45,6 +45,8 @@ pub enum Owner {
     /// to accounts, home-screen start, link previews, Bin clean-up state, avatar, word list
     /// (accounts/library.rs).
     Library,
+    /// Sign-up settings, two-step sign-in, a person's own settings and the people list (accounts/people.rs).
+    People,
     /// Settings > Storage (`storage()` in main.rs).
     Storage,
     /// How each storage folder hears about outside changes (owner only; dispatch.rs).
@@ -208,7 +210,7 @@ const PUT: &[&str] = &["PUT"];
 const ANY: &[&str] = &[];
 
 use Body::{Avatar, File, Form, PhotosEdit, Small};
-use Owner::{Accounts, Library, Photos};
+use Owner::{Accounts, Library, People, Photos};
 use SignIn::{Before, Needed, Open};
 
 /// Every route family, in the order they are tried.
@@ -228,6 +230,17 @@ pub static ROUTES: &[Route] = &[
     row(POST, &[Lit("login")], Owner::Session, Before, Small),
     row(POST, &[Lit("logout")], Owner::Session, Before, Small),
     row(POST, &[Lit("me")], Owner::Session, Before, Small),
+    // Card 336 S4b-2: the people arms (accounts/people.rs), each as wide as its old arm; the family
+    // rows below keep answering every other method and longer path as before.
+    row(&["GET", "POST"], &[Lit("signup"), Lit("settings")], People, Before, Small),
+    row(POST, &[Lit("me"), Lit("2fa"), Any], People, Before, Small),
+    row(&["DELETE"], &[Lit("users"), Lit("2fa")], People, Before, Small),
+    row(&["GET", "POST"], &[Lit("me"), Lit("settings")], People, Before, Small),
+    row(POST, &[Lit("me"), Lit("appearance")], People, Before, Small),
+    row(GET, &[Lit("users")], People, Before, Small),
+    row(&["DELETE"], &[Lit("users"), Lit("sso")], People, Before, Small),
+    row(&["POST", "DELETE"], &[Lit("users")], People, Before, Small),
+    row(&["POST", "DELETE"], &[Lit("users"), Lit("password")], People, Before, Small),
     row(ANY, &[Lit("info"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("setup"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("signup"), Rest], Accounts, Before, Small),
