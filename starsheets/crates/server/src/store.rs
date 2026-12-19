@@ -4782,7 +4782,7 @@ impl Store {
                     let here: Vec<String> = names.iter().filter(|n| present.contains(n) && !busy(&bins, n)).cloned().collect();
                     self.journal_forget(&space, &here, &mut bins)?;
                 }
-                for name in names.iter().cloned() {
+                for name in names.clone() {
                     let one: R<Value> = (|| {
                         if !seen.insert(name.clone()) {
                             return Err(Bad::new(409, "That name was sent twice."));
