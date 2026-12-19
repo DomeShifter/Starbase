@@ -189,7 +189,7 @@ fn kittest_the_dialog_settles_at_once_on_a_tall_window() {
 }
 
 /// Where a named part was drawn in the latest frame (`house::targets` + `target_sizes`).
-fn drawn(ctx: &egui::Context, name: &str) -> Option<egui::Rect> {
+pub(super) fn drawn(ctx: &egui::Context, name: &str) -> Option<egui::Rect> {
     let c = crate::house::targets(ctx).get(name).cloned()?;
     let s = crate::house::target_sizes(ctx).get(name).cloned()?;
     let (cx, cy, w, h) = (c[0].as_f64()? as f32, c[1].as_f64()? as f32, s[0].as_f64()? as f32, s[1].as_f64()? as f32);
@@ -246,7 +246,7 @@ fn kittest_section_three_unsure_says_it_is_worked_out_on_keep() {
 
 // A 6-copy group: four columns fit, the best copy stays pinned, the rest scroll.
 
-fn col_rect(h: &egui_kittest::Harness<'static, PhotoMode>, i: usize) -> egui::Rect {
+pub(super) fn col_rect(h: &egui_kittest::Harness<'static, PhotoMode>, i: usize) -> egui::Rect {
     drawn(&h.ctx, &format!("look:cmp:col:{i}")).unwrap_or_else(|| panic!("copy {i} drawn"))
 }
 
@@ -324,7 +324,7 @@ fn copy_heading_says(h: &egui_kittest::Harness<'static, PhotoMode>, ci: usize, w
     })
 }
 
-fn open_all(group: LGroup) -> egui_kittest::Harness<'static, PhotoMode> {
+pub(super) fn open_all(group: LGroup) -> egui_kittest::Harness<'static, PhotoMode> {
     let (mut h, _) = open_group(1280.0, group);
     h.get_by_label("Show all 10 checks").click();
     h.run_steps(3);
@@ -392,7 +392,7 @@ fn kittest_the_word_best_is_never_in_a_cell() {
     assert_eq!(h.query_all_by_label("best").count(), 0, "\"best\" only ever means the best copy");
     assert!(h.query_all_by_label("wins").count() > 0, "the tick's word is \"wins\"");
     assert!(
-        h.query_by_label_contains("\u{201c}wins\u{201d} mark the copy that wins that check inside its version; a quiet \u{201c}same\u{201d} shows where a version\u{2019}s copies are equal on a check another version wins").is_some()
+        h.query_by_label_contains("Oldest file across all versions, because the earliest date is copied onto every kept copy. A tick and \u{201c}wins\u{201d} mark the winner; \u{201c}same\u{201d} means that version\u{2019}s copies are equal on this check").is_some()
     );
 }
 

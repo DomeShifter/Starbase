@@ -87,6 +87,9 @@ pub(in crate::home) struct ColData {
     pub details: Option<DetailVals>,
     /// (field, from id): what arrives INTO this column when it is kept (`arriving`).
     pub arriving: Vec<(String, String)>,
+    /// The id of the copy whose earlier DATE this column's kept copy gets (the server's plan,
+    /// `plan.replaced` with field "date": the same function Keep runs; card 368 S12-C).
+    pub date_from: Option<String>,
 }
 
 fn rec(s: &str) -> Rec {
@@ -177,6 +180,7 @@ pub(in crate::home) fn parse(v3: &Json) -> ColData {
             .flatten()
             .filter_map(|a| Some((a["field"].as_str()?.to_string(), a["from"].as_str()?.to_string())))
             .collect(),
+        date_from: v3["plan"]["replaced"]["from"].as_str().filter(|_| v3["plan"]["replaced"]["field"].as_str() == Some("date")).map(str::to_string),
     }
 }
 
@@ -212,6 +216,9 @@ pub(in crate::home) struct Cell {
     pub bigger: Option<bool>,
     /// Oldest file only: another copy shows the same day, so the time is shown too.
     pub time: bool,
+    /// Oldest file only: this kept copy gets the date taken of another version's copy when Keep
+    /// runs (the server's plan, [`date_givers`]); the number is that version's.
+    pub gets_date_of: Option<i64>,
     /// The check counts for this pair (false: "does not count: same picture").
     pub counts: bool,
     /// The server's outcome for this cell is "same" (equal for this check). Any other word,
@@ -478,6 +485,25 @@ fn beats(check: u8, a: &Json, b: &Json) -> bool {
     }
 }
 
+/// Card 368 S12-C: per column, the column whose date taken its kept copy gets when Keep runs, from
+/// the server's plan (`plan.replaced`, worked out by the same design-crate function Keep runs,
+/// `arriving_all`). Nothing is promised (None, fail closed) unless: no tick was changed from the
+/// server's own and no version was reworked (the plan was worked out for those ticks); this
+/// column is kept, not a moment photo; the named giver is a kept column of ANOTHER version in
+/// this group (so never a copy that goes to the Bin, never someone else's file: the plan leaves
+/// those out, and a mark "Not duplicates" too).
+fn date_givers(g: &LGroup, columns: &[Column]) -> Vec<Option<usize>> {
+    let trusted = !g.pics.iter().any(|p| overridden(p) || p.v3.as_ref().is_some_and(|v| v.reworked));
+    columns
+        .iter()
+        .map(|c| {
+            let from = g.pics[c.index].v3.as_ref()?.compare.date_from.as_deref().filter(|_| trusted && !c.binned && !c.moment)?;
+            let giver = columns.iter().find(|x| x.id == from)?;
+            (!giver.binned && !giver.moment && giver.version != c.version).then_some(giver.index)
+        })
+        .collect()
+}
+
 /// The rows' order: the server's (the same in every column), else by id.
 fn row_order(g: &LGroup) -> Vec<u8> {
     let of = |p: &LPic| p.v3.as_ref().map(|v| v.compare.order.clone()).unwrap_or_default();
@@ -544,6 +570,7 @@ impl Model {
             })
             .collect();
         let data = |i: usize| &g.pics[i].v3.as_ref().expect("checked").compare;
+        let givers = date_givers(g, &columns);
         let mut all_rows: Vec<Row> = Vec::new();
         for (k, &n) in order.iter().enumerate() {
             let name = CHECKS.iter().find(|c| c.0 == n).map_or("", |c| c.1);
@@ -552,7 +579,18 @@ impl Model {
             // Still reading anywhere: unknown, so shown (never hidden as "the same").
             let differs = keys.iter().any(|k| *k != keys[0]) || keys.iter().any(|k| k.0 == Rec::Reading || k.0 == Rec::Unknown);
             let decides = columns.iter().any(|c| c.lost_at == Some(n));
-            let won = wins(n, &cells_of, &columns);
+            let mut won = wins(n, &cells_of, &columns);
+            // Card 368 S12-C: on the Oldest row a version whose kept copy gets another version's
+            // date has no win of its own: one winner on the page.
+            if n == 10 {
+                for c in &columns {
+                    if givers[c.index].is_some() {
+                        for x in columns.iter().filter(|x| x.version == c.version) {
+                            won[x.index] = false;
+                        }
+                    }
+                }
+            }
             let sames = same_marks(&cells_of, &columns, &won);
             let bytes = |i: usize| cells_of[i].value["bytes"].as_u64();
             let day = |i: usize| cells_of[i].value.as_str().and_then(|t| t.get(..10));
@@ -570,6 +608,7 @@ impl Model {
                         value: c.value.clone(),
                         bigger,
                         time,
+                        gets_date_of: givers[col.index].filter(|_| n == 10).map(|k| columns[k].version),
                         counts: c.out != Out::Na,
                         same: c.out == Out::Same,
                     }
@@ -709,3 +748,6 @@ fn details(g: &LGroup, columns: &[Column]) -> Vec<DetailRow> {
 #[cfg(test)]
 #[path = "compare_model_tests.rs"]
 pub(in crate::home) mod tests;
+#[cfg(test)]
+#[path = "compare_oldest_tests.rs"]
+mod oldest_tests;
