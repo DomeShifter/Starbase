@@ -536,9 +536,9 @@ fn splitext(name: &str) -> (String, String) {
     (name.to_string(), String::new())
 }
 
-/// Whether an ending (".xlsx", one dot) is one the apps edit.
+/// Whether an ending from [`splitext`] (".xlsx": one dot, or empty) is one the apps edit.
 fn is_sheet_ext(ext: &str) -> bool {
-    ext.starts_with('.') && !ext[1..].contains('.') && is_editable(ext)
+    is_editable(ext)
 }
 
 pub fn split_name(name: &str) -> (String, String) {
