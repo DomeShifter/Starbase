@@ -5255,17 +5255,40 @@ pub const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30)
 #[cfg(test)]
 pub const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Tests only: a longer limit for ONE bin folder (keyed by its path), so a test that must act while
-/// that share hangs gets a wide margin on a loaded box without touching any other test's folders.
+/// Tests only (card 384): bin folders (keyed by path) whose listing the clock never gives up on;
+/// the job gives up the moment the test removes the folder from here. A test that must act while
+/// a share hangs then depends on events only, never on how loaded the box is.
 #[cfg(test)]
-pub(crate) static LIST_TIMEOUT_FOR: std::sync::Mutex<BTreeMap<PathBuf, std::time::Duration>> = std::sync::Mutex::new(BTreeMap::new());
-fn list_timeout(key: &Path) -> std::time::Duration {
+pub(crate) static GIVE_UP_WHEN_TOLD: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// Waits for `key`'s listing: at most [`LIST_TIMEOUT`] (tests: until told, [`GIVE_UP_WHEN_TOLD`]).
+fn wait_listing<T>(key: &Path, rx: &std::sync::mpsc::Receiver<T>) -> Option<T> {
     #[cfg(test)]
-    if let Some(d) = LIST_TIMEOUT_FOR.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
-        return *d;
+    {
+        let told = || GIVE_UP_WHEN_TOLD.lock().unwrap_or_else(|e| e.into_inner()).contains(key);
+        if told() {
+            while told() {
+                if let Ok(r) = rx.recv_timeout(std::time::Duration::from_millis(5)) {
+                    return Some(r);
+                }
+            }
+            return rx.try_recv().ok();
+        }
     }
-    let _ = key;
-    LIST_TIMEOUT
+    rx.recv_timeout(LIST_TIMEOUT).ok()
+}
+
+/// Tests only (card 384): whether another thread gets `lock` within 60 s (a lock held by a job
+/// that only lets go when the test says so would never come: the deadline turns that into a
+/// failed assert instead of a hung run). A thread that never got it gets it once the holder lets go.
+#[cfg(test)]
+pub(crate) fn lock_comes(lock: &'static crate::lockstat::TimedMutex) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(60)).is_ok()
 }
 
 /// What listing a space's bins found ([`Store::list_space_bins`]).
@@ -5323,9 +5346,9 @@ fn timed<T: Send + 'static>(key: &Path, f: impl FnOnce() -> T + Send + 'static) 
         drop(hung);
         let _ = tx.send(r);
     });
-    match rx.recv_timeout(list_timeout(key)) {
-        Ok(r) => Some(r),
-        Err(_) => {
+    match wait_listing(key, &rx) {
+        Some(r) => Some(r),
+        None => {
             #[cfg(test)]
             GAVE_UP.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_path_buf());
             let mut hung = HUNG.lock().unwrap_or_else(|e| e.into_inner());
