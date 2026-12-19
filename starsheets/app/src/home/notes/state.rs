@@ -164,10 +164,10 @@ impl ShareUi {
             you: !me.is_empty() && p["username"].as_str() == Some(me),
         };
         let with: Vec<SharePerson> =
-            share["people"].as_array().into_iter().flatten().map(|p| person(p, Some(Role::of_item(p["role"].as_str().unwrap_or("view"))))).collect();
+            share["people"].as_array().into_iter().flatten().map(|p| person(p, Some(Role::or_viewer(p["role"].as_str())))).collect();
         let everyone = users.as_array().into_iter().flatten().map(|u| person(u, None)).collect();
         self.dialog.owner = with.first().map(|p| p.username.clone());
-        self.dialog.load(with, everyone, None, Role::of_item(share["you"].as_str().unwrap_or("view")));
+        self.dialog.load(with, everyone, None, Role::or_viewer(share["you"].as_str()));
     }
 }
 

@@ -396,7 +396,7 @@ pub fn join_path(place: &str, at: &str) -> String {
 
 /// Whether a role may add or change things.
 pub fn may_change(role: &str) -> bool {
-    crate::Role::of_item(role).can_edit()
+    crate::Role::from_you(Some(role)).can_edit()
 }
 
 /// The folders inside `full`, and why `full` itself can't be used (if it can't). A folder you can

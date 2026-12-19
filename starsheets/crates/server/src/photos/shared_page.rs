@@ -26,6 +26,7 @@ use axum::http::Response;
 use serde_json::{Value, json};
 
 use super::albums::{Seen, cover, index_for, rows_from, seen_in};
+use super::library::Unreadable;
 use super::{media_of, service};
 use crate::{Shared, auth, blocking, error, send_json, sharing, store};
 
@@ -76,7 +77,8 @@ pub async fn route(app: &Shared, q: &HashMap<String, String>, me: Option<auth::U
     let app = app.clone();
     let out = crate::lockstat::spawn_blocking(move || build(&app, g, after, limit, |svc, paths| index_for(svc, paths))).await;
     match out {
-        Ok(v) => send_json(&v, 200),
+        Ok(Ok(v)) => send_json(&v, 200),
+        Ok(Err(Unreadable)) => super::library::unreadable(),
         Err(_) => error(500, "server error"),
     }
 }
@@ -137,15 +139,16 @@ pub(super) fn build(
     g: Gathered,
     after: usize,
     limit: usize,
-    pick: impl Fn(&super::Photos, Vec<&str>) -> HashMap<String, super::index::Row>,
-) -> Value {
+    pick: impl Fn(&super::Photos, Vec<&str>) -> Result<HashMap<String, super::index::Row>, Unreadable>,
+) -> Result<Value, Unreadable> {
     let Gathered { folders, albums, singles, me } = g;
     let svc = service(&app.store);
     let first = after == 0;
     // How many pictures each shared folder holds, as the side menu counts them (card 292);
     // it takes the store lock itself, so it runs here, outside `blocking`.
     let counts = match (&svc, first && !folders.is_empty()) {
-        (Some(svc), true) => super::library::shared_counts(app, svc, me.as_ref()),
+        // Card 364 slice 4c-1: a failed read is 503 (`?`), never counts of 0 on the folder cards.
+        (Some(svc), true) => super::library::shared_counts(app, svc, me.as_ref())?,
         _ => HashMap::new(),
     };
     let total = singles.len();
@@ -153,17 +156,18 @@ pub(super) fn build(
     let next = (after + page.len() < total).then(|| (after + page.len()).to_string());
     // The index rows this answer shows, and no others: the page's pictures, and (first page only)
     // the pictures inside each folder and album card, for its cover and count.
-    let by_path = svc
-        .as_deref()
-        .map(|svc| {
+    // Card 364 slice 4c-1: a failed read is 503 (`?`), never a page of pictures with no details.
+    let by_path = match svc.as_deref() {
+        Some(svc) => {
             let mut need: Vec<&str> = page.iter().map(|s| s.path.as_str()).collect();
             if first {
                 need.extend(folders.iter().flat_map(|f| f.seen.iter()).map(|(_, p, _)| p.as_str()));
                 need.extend(albums.iter().flat_map(|(_, v)| v.iter()).map(|(_, p, _)| p.as_str()));
             }
-            pick(svc, need)
-        })
-        .unwrap_or_default();
+            pick(svc, need)?
+        }
+        None => HashMap::new(),
+    };
     let shows = svc.as_ref().map(|s| s.shows());
     let read = |p: &str| shows.as_ref().is_some_and(|f| f(p));
     let folders: Vec<Value> = if first {
@@ -213,5 +217,5 @@ pub(super) fn build(
                 "w": field("width"), "h": field("height"), "v": field("v")})
         })
         .collect();
-    json!({"folders": folders, "albums": albums, "photos": photos, "next": next})
+    Ok(json!({"folders": folders, "albums": albums, "photos": photos, "next": next}))
 }

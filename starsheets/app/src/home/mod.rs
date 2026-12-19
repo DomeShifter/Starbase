@@ -99,6 +99,8 @@ mod panel;
 mod reconnect_tests;
 #[cfg(test)]
 mod refresh_coalesce_tests;
+#[cfg(test)]
+mod role_fail_closed_tests;
 mod sharing;
 mod sidebar;
 #[cfg(target_arch = "wasm32")]
@@ -3001,7 +3003,7 @@ pub(crate) fn view_only_at(folders: &[(&str, &str)], files: &[(&str, &str)], pat
 }
 
 pub(crate) fn may_edit(role: &str) -> bool {
-    starbase_design::Role::of_item(role).can_edit()
+    starbase_design::Role::from_you(Some(role)).can_edit()
 }
 
 #[cfg(test)]

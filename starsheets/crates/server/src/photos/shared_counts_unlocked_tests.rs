@@ -68,7 +68,7 @@ fn the_shared_counts_are_built_with_the_store_lock_free() {
     let h2 = held.clone();
     MID_SHARED.lock().unwrap().push((app.store.root.clone(), Box::new(move || *h2.lock().unwrap() = Some(lock.is_held()))));
     let bob = user(&app, "bob");
-    let got = shared_counts(&app, &svc, Some(&bob));
+    let got = shared_counts(&app, &svc, Some(&bob)).unwrap();
     assert_eq!(counted(&got), vec![("ann/Shared".to_string(), 2)], "positive control: bob's shared folder was counted");
     assert_eq!(*held.lock().unwrap(), Some(false), "the shared counts' picture checks ran while the store lock was held (None = the hook never ran)");
     svc.stop();
@@ -93,10 +93,10 @@ fn a_share_given_during_the_count_is_in_the_next_answer() {
         }),
     ));
     let bob = user(&app, "bob");
-    let first = shared_counts_kept(&app, &svc, Some(&bob));
+    let first = shared_counts_kept(&app, &svc, Some(&bob)).unwrap();
     assert!(ran.load(std::sync::atomic::Ordering::SeqCst), "positive control: the share landed during the count");
     assert_eq!(counted(&first), vec![("ann/Shared".to_string(), 2)], "positive control: the count read who may see what before the change");
-    let next = shared_counts_kept(&app, &svc, Some(&bob));
+    let next = shared_counts_kept(&app, &svc, Some(&bob)).unwrap();
     assert_eq!(
         counted(&next),
         vec![("ann/Own".to_string(), 1), ("ann/Shared".to_string(), 2)],
@@ -107,7 +107,7 @@ fn a_share_given_during_the_count_is_in_the_next_answer() {
     let id = s.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Own").unwrap().0.clone();
     sharing::set(s, sharing::Item::Folder(&id), &sharing::Share { people: vec![], link: sharing::Role::None, ..Default::default() }).unwrap();
     assert_eq!(
-        counted(&shared_counts_kept(&app, &svc, Some(&bob))),
+        counted(&shared_counts_kept(&app, &svc, Some(&bob)).unwrap()),
         vec![("ann/Shared".to_string(), 2)],
         "a share taken away is gone from the next answer"
     );
@@ -122,7 +122,7 @@ fn each_person_counts_only_what_is_shared_with_them() {
     let (app, svc) = world("s344f-who");
     for (who, want) in [("bob", vec![("ann/Shared".to_string(), 2)]), ("ann", vec![]), ("boss", vec![])] {
         let me = user(&app, who);
-        assert_eq!(counted(&shared_counts(&app, &svc, Some(&me))), want, "{who}");
+        assert_eq!(counted(&shared_counts(&app, &svc, Some(&me)).unwrap()), want, "{who}");
     }
     svc.stop();
     let _ = std::fs::remove_dir_all(&app.store.root);
@@ -178,7 +178,7 @@ async fn s344f_measure() {
         let (took, acc) = crate::lockstat::scope(async move {
             crate::lockstat::spawn_blocking(move || {
                 let t0 = Instant::now();
-                std::hint::black_box(shared_counts(&a, &sv, Some(&me)));
+                std::hint::black_box(shared_counts(&a, &sv, Some(&me)).unwrap());
                 t0.elapsed()
             })
             .await
