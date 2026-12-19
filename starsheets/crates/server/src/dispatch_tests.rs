@@ -80,13 +80,20 @@ async fn put_files_uploads_thumb_gets_the_small_body_limit() {
 /// route that does not exist, as before the table.
 #[tokio::test]
 async fn a_backup_path_too_long_answers_as_no_route() {
-    let (app, ip, boss) = owned().await;
-    let none = get(&app, &ip, "/api/s336-nothing/a/b", &boss).await;
-    let long = get(&app, &ip, "/api/backup/a/b", &boss).await;
+    // For the owner, backup's own unknown-word answer and the store's are both 404 "not found",
+    // so the difference is pinned with a person who is not the owner: the backup handler refuses
+    // them (403, owner only), a route that does not exist answers 404.
+    let (app, ip, ann) = with_ann().await;
+    let none = get(&app, &ip, "/api/s336-nothing/a/b", &ann).await;
+    let long = get(&app, &ip, "/api/backup/a/b", &ann).await;
     assert_eq!((long.status, &long.json), (none.status, &none.json));
-    assert!(none.status >= 400, "{}", none.status);
-    // Positive control: `backup` itself is answered by the backup handler.
-    let b = get(&app, &ip, "/api/backup", &boss).await;
-    assert_eq!(b.status, 200, "{:?}", b.json);
-    assert_ne!(b.json, none.json);
+    assert_eq!(none.status, 404, "{:?}", none.json);
+    // Positive controls: `backup` and `backup/<word>` are answered by the backup handler.
+    for uri in ["/api/backup", "/api/backup/folder"] {
+        let b = get(&app, &ip, uri, &ann).await;
+        assert_eq!(b.status, 403, "{uri}: {:?}", b.json);
+        assert_ne!(b.json, none.json, "{uri}");
+    }
+    let (app, ip, boss) = owned().await;
+    assert_eq!(get(&app, &ip, "/api/backup", &boss).await.status, 200, "the owner reads the backup settings");
 }
