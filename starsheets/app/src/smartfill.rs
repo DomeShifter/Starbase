@@ -99,7 +99,8 @@ pub fn set_formula_off(app: &mut SheetApp, off: bool) {
 /// Puts the two kept switches into the engine (`options.autoComplete` and
 /// `options.formulaSuggest`), every frame: the account may answer, or change, at any time.
 pub fn apply(app: &mut SheetApp) {
-    let _ = app;
+    app.ui.autocomplete = !value_off();
+    app.ui.formula_suggest = !formula_off();
 }
 
 /// The card's state between frames.
