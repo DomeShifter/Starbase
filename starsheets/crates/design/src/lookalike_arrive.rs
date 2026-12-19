@@ -216,6 +216,9 @@ pub struct ColAll {
     /// Its date was typed by the person: never replaced (E30).
     pub typed: bool,
     pub files: Vec<File>,
+    /// The columns this one carries a "Not duplicates" mark with (card 368 S12-B data review:
+    /// no kept copy gives its date across a mark, directly or through the versions they head).
+    pub apart: Vec<usize>,
 }
 
 impl ColAll {
@@ -366,8 +369,10 @@ pub fn stack_keeper(files: &[File]) -> Option<usize> {
 ///   17 Dec): a kept file's own date that is a never-set clock, in the future or unreadable is
 ///   no date (`own_date`): it is filled (in `added`, never `replaced`), so whoever writes must
 ///   write over it. A date the person typed always counts and is never touched.
-/// - **Replace (P14):** only the date, only from a file that really goes to the Bin, only when
-///   it is usable, earlier, not on the same written day, and the kept date was not typed.
+/// - **Replace (P14):** only the date, only from a file that really goes to the Bin or from a
+///   kept copy of mine of ANOTHER version with no "Not duplicates" mark between them
+///   ([`kept_giver`]; card 368 S12-B: one earliest date for every version's kept copy), only when it is usable, earlier, not on the same written day, and the kept date was
+///   not typed.
 pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
     let mut keeper = Vec::with_capacity(cols.len());
     let mut stack_bin: Vec<Vec<usize>> = Vec::with_capacity(cols.len());
@@ -413,19 +418,26 @@ pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
         };
         let date_from = if lacks(Field::Date) { pick(srcs.iter().copied().filter(|&s| dated(s).is_some()), sooner) } else { None };
         let place_from = if lacks(Field::Place) { pick(srcs.iter().copied().filter(|&s| placed(s)), finer) } else { None };
-        let swap = mine.filter(|_| !typed).and_then(|mine| {
-            let may = |s: (usize, usize)| {
-                let leaves = going(s);
-                leaves && dated(s).is_some_and(|g| earlier(g, mine) && !same_day(g, mine))
-            };
-            pick(srcs.iter().copied().filter(|&s| may(s)), sooner)
-        });
+        // Card 368 S12-B (James 19 Dec, "Date taken only"): a kept copy of ANOTHER version gives
+        // its earlier date too, so every version's kept copy ends on the group's earliest date:
+        // only my own kept file, never across a "Not duplicates" mark ([`kept_giver`]). Never a
+        // moment photo or a column still being read (`srcs` and `all` leave those out).
+        let earlier_from = |ok: &dyn Fn((usize, usize)) -> bool| {
+            mine.filter(|_| !typed).and_then(|mine| {
+                let may = |s: (usize, usize)| ok(s) && dated(s).is_some_and(|g| earlier(g, mine) && !same_day(g, mine));
+                pick(srcs.iter().copied().filter(|&s| may(s)), sooner)
+            })
+        };
+        let swap = earlier_from(&|s| going(s) || kept_giver(cols, &keeper, bin, t, s));
+        // The replace as it was before S12-B (a copy that goes): the camera follows its date, so
+        // `"fill": 2`, which never replaces, picks the camera it always did (data review SHOULD).
+        let swap_bin = earlier_from(&|s| going(s));
         let camera_from = if lacks(Field::Camera) {
             let best_ranked = |ok: &dyn Fn((usize, usize)) -> bool| {
                 srcs.iter().copied().filter(|&s| ok(s)).min_by(|&a, &b| (a.0, &at(a).path).cmp(&(b.0, &at(b).path)))
             };
             // A whole camera before a part of one; within each, the date's copy first.
-            let dates = date_from.or(swap);
+            let dates = date_from.or(swap_bin);
             let whole_from = dates.filter(|&s| whole(s)).or_else(|| best_ranked(&whole));
             whole_from.or_else(|| dates.filter(|&s| cam(s))).or_else(|| best_ranked(&cam))
         } else {
@@ -435,6 +447,30 @@ pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
         replaced[t] = give(Field::Date, swap);
     }
     Plan { keeper, stack_bin, added, replaced }
+}
+
+/// Card 368 S12-B (data review of b74cbff3): file `file` of column `from`, which stays, may give
+/// its earlier date to column `to`'s kept copy. Every rule fails closed:
+/// - only a kept column of ANOTHER version, and only its one file ([`stack_keeper`]): my own
+///   file that I keep. Never someone else's file or one shared with me by name: a date only in
+///   their file could be deleted by them, so it never stands in for a copy of mine (MUST 1);
+/// - never across a "Not duplicates" mark ([`ColAll::apart`]) between the two columns or any two
+///   columns of their versions (MUST 2); a mark naming a column not in the group is a doubt:
+///   nothing is given at all.
+pub fn kept_giver(cols: &[ColAll], keeper: &[Option<usize>], bin: &[bool], to: usize, (from, file): (usize, usize)) -> bool {
+    let n = cols.len();
+    if from >= n || to >= n || cols.iter().any(|c| c.apart.iter().any(|&y| y >= n)) {
+        return false;
+    }
+    let (vf, vt) = (cols[from].version, cols[to].version);
+    let apart = cols.iter().enumerate().any(|(x, c)| {
+        c.apart.iter().any(|&y| {
+            let pair = (cols[x].version, cols[y].version);
+            pair == (vf, vt) || pair == (vt, vf)
+        })
+    });
+    let mine = keeper.get(from) == Some(&Some(file)) && cols[from].files.get(file).is_some_and(|f| f.can.own);
+    bin.get(from) == Some(&false) && vf != vt && mine && !apart
 }
 
 /// P12: per column, what it holds that goes to the Bin with it and reaches no kept copy of

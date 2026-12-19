@@ -703,6 +703,9 @@ mod lookalike_arrive_a2_tests;
 /// Card 368 S3b: the giver rule's table tests (`lookalike_arrive::arriving_all`).
 #[cfg(test)]
 mod lookalike_arrive_all_tests;
+/// Card 368 S12-B: every version's kept copy gets the group's earliest date taken.
+#[cfg(test)]
+mod lookalike_arrive_s12_tests;
 /// Card 368 S11: the shared `blocked` / `lost_for_ticks` rule (page and Keep), table tests.
 #[cfg(test)]
 mod lookalike_lost_ticks_tests;
