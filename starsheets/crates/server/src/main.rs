@@ -103,6 +103,8 @@ mod session_route_tests;
 mod sharenotices;
 mod sharing;
 mod spaces;
+#[cfg(test)]
+mod sso_devices_route_tests;
 mod store;
 mod storemove;
 #[cfg(test)]
@@ -526,9 +528,10 @@ pub(crate) async fn wrong(code: u16, why: &str) -> Response<Body> {
     error(code, why)
 }
 
-/// The account family's rows (`Owner::Accounts`, `Owner::Session`, `Owner::Library`, `Owner::People`):
-/// Session, Library and People rows are handed to accounts/session.rs, accounts/library.rs and
-/// accounts/people.rs first; what is left here is single sign-on and devices. `None` for other paths.
+/// The account family's rows (`Owner::Accounts`, `Session`, `Library`, `People`, `Sso`, `Devices`):
+/// the route table's row for the request names the handler (accounts/session.rs, library.rs,
+/// people.rs, sso.rs, device_api.rs); a request whose row is the family's own gets `None`. The row
+/// is looked up once and the handler chosen from it (card 336 S4b-3a review follow-up).
 /// Password hashes are made and checked outside the store lock (slow()); sign-in, sign-up and
 /// setup tries are limited per address and per username (guard.rs).
 #[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
@@ -542,208 +545,23 @@ async fn accounts(
     body: &[u8],
     ask: Ask,
 ) -> Option<Response<Body>> {
-    let path: Vec<&str> = p.iter().map(String::as_str).collect();
+    use routes::Owner;
+    let owner = routes::lookup(m, p).map(|r| r.owner);
+    if !matches!(owner, Some(Owner::Session | Owner::Library | Owner::People | Owner::Sso | Owner::Devices)) {
+        return None;
+    }
     let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    // Card 336 S4a: sign-in, sign-up, sign-out, me, info and setup are answered by the handler
-    // their route-table row names (accounts/session.rs).
-    if routes::lookup(m, p).is_some_and(|r| r.owner == routes::Owner::Session) {
-        return accounts::session::route(app, me, m, p, headers, json, ask).await;
-    }
-    // Card 336 S4b-1: the library and folders arms are answered the same way (accounts/library.rs).
-    if routes::lookup(m, p).is_some_and(|r| r.owner == routes::Owner::Library) {
-        return accounts::library::route(app, me, m, p, q, headers, body, json, ask).await;
-    }
-    // Card 336 S4b-2: sign-up settings, two-step, a person's settings and the people list too (accounts/people.rs).
-    if routes::lookup(m, p).is_some_and(|r| r.owner == routes::Owner::People) {
-        return accounts::people::route(app, me, m, p, q, headers, body, json).await;
-    }
-    Some(match (path.as_slice(), m) {
-        (["oidc", ..], _) => sso(app, me, &path, m, q, headers, &json, ask).await,
-        (["devices", ..], _) => device_api(app, me, &path, m, q, headers, &json, ask).await,
-        _ => return None,
-    })
-}
-
-// ---------------------------------------------------------------- single sign-on
-
-/// /api/oidc/login, /api/oidc/link, /api/oidc/callback and /api/oidc/unlink (oidc.rs). The
-/// browser comes to login and callback itself (links and redirects), so problems are shown by
-/// sending it back to StarSheets with `?sso=<what happened>`, which the sign-in box explains.
-/// `me`: the request's person, worked out once (card 334 slice 3).
-#[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
-async fn sso(
-    app: &Shared,
-    me: Option<auth::User>,
-    path: &[&str],
-    m: &str,
-    q: &HashMap<String, String>,
-    headers: &HeaderMap,
-    json: &Value,
-    ask: Ask,
-) -> Response<Body> {
-    use guard::{LIMITS, ip_key};
-    let Some(o) = app.oidc.clone().filter(|_| app.auth) else { return error(404, "Single sign-on isn't set up on this server.") };
-    let secure = ask.secure || o.cfg.https();
-    let who = |next: String| oidc::Start {
-        next,
-        from: ask.ip.map_or_else(|| "?".to_string(), guard::ip_prefix),
-        net: ask.ip.map_or_else(|| "?".to_string(), guard::ip_network),
-        ..Default::default()
-    };
-    let back = |next: &str, what: &str| see_other(&oidc::with_param(next, "sso", what), &[oidc_cookie("", 0, secure)]);
-    match (path, m) {
-        // ?silent=1: renewing an ended session without asking; ?fresh=1: the provider asks who
-        // it is again (oidc.rs, Start).
-        (["oidc", "login"], "GET") => {
-            let next = q.get("next").and_then(|n| oidc::safe_next(n)).unwrap_or_else(|| o.cfg.base_path());
-            if !LIMITS.take(&ip_key("oidc", ask.ip), guard::OIDC_IP) {
-                return back(&next, "busy");
-            }
-            let mut start = who(next.clone());
-            start.silent = q.get("silent").is_some_and(|v| v == "1");
-            start.fresh = !start.silent && q.get("fresh").is_some_and(|v| v == "1");
-            // The session being renewed: this request is a same-site navigation, so its cookie
-            // comes along (the provider's redirect back won't bring it).
-            start.renew = cookie_token(headers).filter(|_| start.silent);
-            let o2 = o.clone();
-            match crate::lockstat::spawn_blocking(move || o2.start(start)).await {
-                Ok(Ok((url, binding))) => see_other(&url, &[oidc_cookie(&binding, oidc::PENDING_FOR.as_secs(), secure)]),
-                Ok(Err(why)) => {
-                    eprintln!("Single sign-on: {why}");
-                    back(&next, "unreachable")
-                }
-                Err(_) => back(&next, "failed"),
-            }
-        }
-        // Linking the signed-in account: a POST (so guard.rs's cross-site checks apply) with the
-        // account's current password, or, for an account with no password, a fresh sign-in
-        // (?fresh=1) through single sign-on in the last LINK_FRESH_SECS. Answers where to send
-        // the browser.
-        (["oidc", "link"], "POST") => {
-            let Some(me) = me else { return please_sign_in(app, headers) };
-            let next = json.get("next").and_then(Value::as_str).and_then(oidc::safe_next).unwrap_or_else(|| o.cfg.base_path());
-            let user_key = format!("login-user:{}", me.username);
-            if !LIMITS.can(&user_key, guard::LOGIN_USER) || !LIMITS.take(&ip_key("oidc", ask.ip), guard::OIDC_IP) {
-                return too_many();
-            }
-            let (name, token) = (me.username.clone(), cookie_token(headers).unwrap_or_default());
-            let found = blocking(app, move |app| {
-                let hash = auth::login_hash(&app.store, &name).map(|(_, h)| h).filter(|h| !h.is_empty());
-                let fresh = auth::fresh_sso_session_made(&app.store, &token).is_some_and(|made| store::now() - made < LINK_FRESH_SECS);
-                (hash, fresh)
-            })
-            .await;
-            let Some((hash, fresh)) = found else { return error(500, "server error") };
-            match hash {
-                Some(h) => {
-                    let current = field(json, "current_password");
-                    if !slow(move || auth::verify(&current, Some(&h))).await.unwrap_or(false) {
-                        LIMITS.take(&user_key, guard::LOGIN_USER);
-                        return wrong(400, "Your current password isn't right.").await;
-                    }
-                }
-                None if !fresh => {
-                    return error(403, "To link a different sign-in, first confirm who you are at the sign-in service, then link within 10 minutes.");
-                }
-                None => {}
-            }
-            let mut start = who(next);
-            start.link = Some(me.username);
-            let o2 = o.clone();
-            match crate::lockstat::spawn_blocking(move || o2.start(start)).await {
-                Ok(Ok((url, binding))) => json_with_cookies(json!({ "url": url }), &[oidc_cookie(&binding, oidc::PENDING_FOR.as_secs(), secure)]),
-                Ok(Err(why)) => {
-                    eprintln!("Single sign-on: {why}");
-                    error(502, "The sign-in service couldn't be reached. Try again in a moment.")
-                }
-                Err(_) => error(500, "server error"),
-            }
-        }
-        (["oidc", "callback"], "GET") => {
-            let home = o.cfg.base_path();
-            if !LIMITS.take(&ip_key("oidc-back", ask.ip), guard::LOGIN_IP) {
-                return back(&home, "busy");
-            }
-            let state = q.get("state").cloned().unwrap_or_default();
-            // Over HTTPS only the __Host- cookie: a sibling site can set the plain one.
-            let binding = named_cookie(headers, if secure { oidc::HOST_COOKIE } else { oidc::COOKIE }).unwrap_or_default();
-            let Some(pending) = o.take(&state, &binding) else { return back(&home, "expired") };
-            // Renewing: the ended session goes, whatever the provider answers (a new one is
-            // made if it says yes).
-            if let Some(t) = pending.start.renew.clone() {
-                blocking(app, move |app| {
-                    if auth::session_user(&app.store, &t).is_none() {
-                        auth::end_session(&app.store, &t);
-                    }
-                })
-                .await;
-            }
-            if let Some(e) = q.get("error") {
-                // Renewing and the provider needs to ask something (signed out there, say): the
-                // sign-in box is shown.
-                let what = if pending.start.silent {
-                    "renew"
-                } else if e == "access_denied" {
-                    "denied"
-                } else {
-                    "failed"
-                };
-                return back(&pending.start.next, what);
-            }
-            let code = q.get("code").cloned().unwrap_or_default();
-            let o2 = o.clone();
-            let found = crate::lockstat::spawn_blocking(move || {
-                let r = o2.finish(&pending, &code);
-                (r, pending)
-            })
-            .await;
-            let (who, id_token, pending) = match found {
-                Ok((Ok((who, id_token)), pending)) => (who, id_token, pending),
-                Ok((Err(why), pending)) => {
-                    eprintln!("Single sign-on failed: {why}");
-                    return back(&pending.start.next, "failed");
-                }
-                Err(_) => return back(&home, "failed"),
-            };
-            let (next, link, fresh, renewed) =
-                (pending.start.next.clone(), pending.start.link.clone(), pending.start.fresh, pending.start.renew.clone());
-            let cfg = o.cfg.clone();
-            let r = blocking(app, move |app| {
-                let user = oidc::account(&app.store, &cfg, &who, link.as_deref())?;
-                let sso = auth::SsoSession { id_token: &id_token, secs: cfg.session_hours * 3600, fresh };
-                let token = auth::new_session_with(&app.store, &user.username, Some(sso)).map_err(|_| "failed")?;
-                // Renewed before it ended (the app does that at a quiet moment): the new session
-                // replaces it.
-                if let Some(t) = renewed {
-                    auth::end_session(&app.store, &t);
-                }
-                Ok(token)
-            })
-            .await;
-            match r {
-                Some(Ok(token)) => {
-                    let mut cookies = vec![oidc_cookie("", 0, secure)];
-                    cookies.extend(session_cookies(&token, auth::SESSION_DAYS * 86400, secure));
-                    see_other(&next, &cookies)
-                }
-                Some(Err(what)) => back(&next, what),
-                None => back(&next, "failed"),
-            }
-        }
-        (["oidc", "unlink"], "POST") => {
-            let Some(me) = me else { return please_sign_in(app, headers) };
-            // With STARBASE_OIDC_ONLY only owners may use passwords: anyone else unlinked
-            // couldn't sign in at all.
-            if o.cfg.only && !me.owner {
-                return error(400, "This server signs people in through single sign-on only, so your account must stay linked.");
-            }
-            match blocking(app, move |app| auth::unlink(&app.store, &me.username)).await {
-                Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
-                Some(Err(why)) => error(400, &why),
-                None => error(500, "server error"),
-            }
-        }
-        _ => error(404, "not found"),
+    match owner {
+        // Card 336 S4a: sign-in, sign-up, sign-out, me, info and setup (accounts/session.rs).
+        Some(Owner::Session) => accounts::session::route(app, me, m, p, headers, json, ask).await,
+        // Card 336 S4b-1: the library and folders arms (accounts/library.rs).
+        Some(Owner::Library) => accounts::library::route(app, me, m, p, q, headers, body, json, ask).await,
+        // Card 336 S4b-2: sign-up settings, two-step, a person's settings and the people list (accounts/people.rs).
+        Some(Owner::People) => accounts::people::route(app, me, m, p, q, headers, body, json).await,
+        // Card 336 S4b-3a: single sign-on and desktop-app sign-in (accounts/sso.rs, accounts/device_api.rs).
+        Some(Owner::Sso) => accounts::sso::route(app, me, m, p, q, headers, json, ask).await,
+        Some(Owner::Devices) => accounts::device_api::route(app, me, m, p, q, headers, json, ask).await,
+        _ => None,
     }
 }
 
@@ -751,177 +569,6 @@ async fn sso(
 
 /// The page a person opens to let a desktop app in (devices.rs).
 const CONNECT_PAGE: &str = include_str!("connect.html");
-
-/// The connect page's address as the person's browser reaches this server: STARBASE_PUBLIC_URL
-/// when set, else the address the app used. Never with the code in it: the person types the code
-/// the app shows, so a link someone else sends can't take them straight to "Allow".
-fn connect_url(headers: &HeaderMap, ask: Ask) -> String {
-    let base = setting("STARBASE_PUBLIC_URL").map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty()).unwrap_or_else(|| {
-        let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost");
-        format!("{}://{host}", if ask.secure { "https" } else { "http" })
-    });
-    format!("{base}/api/connect")
-}
-
-/// /api/devices…: desktop sign-in (start, poll; the connect page's code and approve) and the
-/// list of connected desktop apps (GET, DELETE). `me`: the request's person, worked out once
-/// (card 334 slice 3).
-#[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
-async fn device_api(
-    app: &Shared,
-    me: Option<auth::User>,
-    path: &[&str],
-    m: &str,
-    q: &HashMap<String, String>,
-    headers: &HeaderMap,
-    json: &Value,
-    ask: Ask,
-) -> Response<Body> {
-    use guard::{LIMITS, ip_key};
-    if !app.auth {
-        return error(400, "Sign-in is off on this server, so there is nothing to connect to: open files without signing in.");
-    }
-    match (path, m) {
-        (["devices", "start"], "POST") => {
-            if !LIMITS.take(&ip_key("device", ask.ip), guard::DEVICE_IP) {
-                return too_many();
-            }
-            let from = ask.ip.map_or_else(|| "?".to_string(), guard::ip_prefix);
-            match devices::WAITING.start(&field(json, "name"), &from, store::now()) {
-                Ok((device_code, user_code)) => send_json(
-                    &json!({
-                        "device_code": device_code,
-                        "user_code": devices::show_code(&user_code),
-                        "verify_url": connect_url(headers, ask),
-                        "expires_in": devices::CODE_SECS,
-                        "interval": devices::INTERVAL,
-                    }),
-                    200,
-                ),
-                Err(why) => error(429, why),
-            }
-        }
-        (["devices", "poll"], "POST") => {
-            if !LIMITS.take(&ip_key("device-poll", ask.ip), guard::DEVICE_POLL_IP) {
-                return send_json(&json!({ "error": "slow down", "status": "slow_down" }), 429);
-            }
-            match devices::WAITING.poll(&field(json, "device_code"), store::now()) {
-                devices::Poll::Waiting => send_json(&json!({ "status": "pending", "interval": devices::INTERVAL }), 200),
-                devices::Poll::Allowed(token) => {
-                    // Made when it was allowed: if the account's devices were removed since (a new
-                    // password, the account removed), it no longer works and isn't handed out.
-                    let user = blocking(app, move |app| {
-                        let username = devices::user_of(&app.store, &token)?;
-                        auth::users(&app.store).into_iter().find(|u| u.username == username).map(|u| (u, token))
-                    })
-                    .await
-                    .flatten();
-                    match user {
-                        Some((user, token)) => send_json(&json!({ "status": "ok", "token": token, "user": user.json() }), 200),
-                        None => send_json(&json!({ "status": "denied", "error": "The sign-in was cancelled on the server. Start again." }), 403),
-                    }
-                }
-                devices::Poll::Denied => send_json(&json!({ "status": "denied", "error": "The sign-in wasn't allowed." }), 403),
-                devices::Poll::Expired => send_json(&json!({ "status": "expired", "error": "The code ran out. Start again." }), 410),
-                devices::Poll::Unknown => send_json(&json!({ "status": "unknown", "error": "No such sign-in. Start again." }), 404),
-            }
-        }
-        // The connect page: what is asking (a signed-in browser session only).
-        (["devices", "code"], "GET") => {
-            let Some(me) = browser_only(me, headers) else { return please_sign_in(app, headers) };
-            let key = format!("device-code:{}", me.username);
-            if !LIMITS.can(&key, guard::DEVICE_CODE_USER) {
-                return too_many();
-            }
-            let code = q.get("code").cloned().unwrap_or_default();
-            match devices::WAITING.about(&code, store::now()) {
-                // Where the request came from and when, so a request someone else started (and
-                // sent the code for) stands out: another address than this browser's.
-                Some((name, from, made)) => {
-                    let here = ask.ip.map_or_else(|| "?".to_string(), guard::ip_prefix);
-                    send_json(
-                        &json!({
-                            "name": name,
-                            "code": devices::show_code(&devices::clean_code(&code)),
-                            "user": me.json(),
-                            "from": from,
-                            "same_place": from == here && from != "?",
-                            "secs_ago": (store::now() - made).max(0.0).floor(),
-                        }),
-                        200,
-                    )
-                }
-                None => {
-                    LIMITS.take(&key, guard::DEVICE_CODE_USER);
-                    wrong(404, "That code isn't right, or it has run out. Start again in the app.").await
-                }
-            }
-        }
-        // Allowing (or not) a desktop app: a browser session, from this server's own page (the
-        // Origin header must be there; guard.rs checks it is this site's).
-        (["devices", "approve"], "POST") => {
-            let Some(me) = browser_only(me, headers) else { return please_sign_in(app, headers) };
-            if !headers.contains_key(header::ORIGIN) {
-                return error(403, "Allow the app from the connect page in your browser.");
-            }
-            let key = format!("device-code:{}", me.username);
-            if !LIMITS.can(&key, guard::DEVICE_CODE_USER) {
-                return too_many();
-            }
-            let allow = json.get("allow").and_then(Value::as_bool).unwrap_or(false);
-            // Allowed from a single sign-on session: the device goes when those do.
-            let via_sso = cookie_token(headers).is_some_and(|t| auth::sso_session_made(&app.store, &t).is_some());
-            let (app2, who) = (app.clone(), me.username.clone());
-            let mint = move |name: &str| devices::new_token(&app2.store, &who, name, via_sso).ok();
-            match devices::WAITING.answer(&field(json, "code"), store::now(), allow.then_some(&mint as devices::Mint)) {
-                Ok(name) => {
-                    // Never the token itself.
-                    let (who, what) = (me.username.clone(), if allow { "allowed" } else { "refused" });
-                    blocking(app, move |a| log::note(&a.store, &format!("{who} {what} a desktop app ({name:?})"))).await;
-                    send_json(&json!({ "ok": true }), 200)
-                }
-                Err(why) => {
-                    LIMITS.take(&key, guard::DEVICE_CODE_USER);
-                    wrong(404, why).await
-                }
-            }
-        }
-        // Connected desktop apps: your own, or (the owner) someone else's (?username=).
-        (["devices"], "GET" | "DELETE") => {
-            let Some(me) = me else { return please_sign_in(app, headers) };
-            let who = q.get("username").cloned().filter(|u| !u.is_empty()).unwrap_or_else(|| me.username.clone());
-            if who != me.username && !me.owner {
-                return error(403, "Only the owner can do that.");
-            }
-            let current = guard::device_token(headers).map(|t| devices::hash(&t));
-            let token = guard::device_token(headers);
-            let (id, deleting) = (q.get("id").cloned().unwrap_or_default(), m == "DELETE");
-            let r = blocking(app, move |app| {
-                if !deleting {
-                    return Ok(Value::Array(devices::list(&app.store, &who, current.as_deref())));
-                }
-                // "this": the app disconnecting itself.
-                let gone = if id == "this" {
-                    token.is_some_and(|t| devices::remove_token(&app.store, &t).unwrap_or(false))
-                } else {
-                    devices::remove(&app.store, &who, &id).unwrap_or(false)
-                };
-                if !gone {
-                    return Err("There's no such device.");
-                }
-                log::note(&app.store, &format!("{} removed a desktop app of {who}", me.username));
-                Ok(json!({ "ok": true }))
-            })
-            .await;
-            match r {
-                Some(Ok(v)) => send_json(&v, 200),
-                Some(Err(why)) => error(404, why),
-                None => error(500, "server error"),
-            }
-        }
-        _ => error(404, "not found"),
-    }
-}
 
 // ---------------------------------------------------------------- sharing
 

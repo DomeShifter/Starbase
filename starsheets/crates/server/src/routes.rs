@@ -37,7 +37,7 @@ pub enum Owner {
     NewFile,
     /// New from a template: made as an upload of the template's file.
     Templates,
-    /// `accounts()` in main.rs (sign-in, people, settings, devices, single sign-on).
+    /// The rest of the account family: words that have a row but no handler of their own (`accounts()` in main.rs answers `None`).
     Accounts,
     /// Sign-in, sign-up, sign-out, who-am-I, server info and first-owner setup (accounts/session.rs).
     Session,
@@ -47,6 +47,10 @@ pub enum Owner {
     Library,
     /// Sign-up settings, two-step sign-in, a person's own settings and the people list (accounts/people.rs).
     People,
+    /// Single sign-on: login, link, callback, unlink (accounts/sso.rs).
+    Sso,
+    /// Desktop-app sign-in and the list of connected desktop apps (accounts/device_api.rs).
+    Devices,
     /// Settings > Storage (`storage()` in main.rs).
     Storage,
     /// How each storage folder hears about outside changes (owner only; dispatch.rs).
@@ -210,7 +214,7 @@ const PUT: &[&str] = &["PUT"];
 const ANY: &[&str] = &[];
 
 use Body::{Avatar, File, Form, PhotosEdit, Small};
-use Owner::{Accounts, Library, People, Photos};
+use Owner::{Accounts, Devices, Library, People, Photos, Sso};
 use SignIn::{Before, Needed, Open};
 
 /// Every route family, in the order they are tried.
@@ -248,8 +252,20 @@ pub static ROUTES: &[Route] = &[
     row(ANY, &[Lit("logout"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("me"), Rest], Accounts, Before, Small),
     row(ANY, &[Lit("users"), Rest], Accounts, Before, Small),
-    row(ANY, &[Lit("oidc"), Rest], Accounts, Before, Small),
-    row(ANY, &[Lit("devices"), Rest], Accounts, Before, Small),
+    // Card 336 S4b-3a: single sign-on and desktop-app sign-in (accounts/sso.rs, accounts/device_api.rs).
+    // Each arm has its own row; the Rest rows keep answering every other method and longer path with
+    // the same 404 the old `sso()` / `device_api()` gave (their last arm).
+    row(GET, &[Lit("oidc"), Lit("login")], Sso, Before, Small),
+    row(POST, &[Lit("oidc"), Lit("link")], Sso, Before, Small),
+    row(GET, &[Lit("oidc"), Lit("callback")], Sso, Before, Small),
+    row(POST, &[Lit("oidc"), Lit("unlink")], Sso, Before, Small),
+    row(ANY, &[Lit("oidc"), Rest], Sso, Before, Small),
+    row(POST, &[Lit("devices"), Lit("start")], Devices, Before, Small),
+    row(POST, &[Lit("devices"), Lit("poll")], Devices, Before, Small),
+    row(GET, &[Lit("devices"), Lit("code")], Devices, Before, Small),
+    row(POST, &[Lit("devices"), Lit("approve")], Devices, Before, Small),
+    row(&["GET", "DELETE"], &[Lit("devices")], Devices, Before, Small),
+    row(ANY, &[Lit("devices"), Rest], Devices, Before, Small),
     row(GET, &[Lit("storage"), Lit("watch")], Owner::StorageWatch, Before, Small),
     row(ANY, &[Lit("storage"), Rest], Owner::Storage, Before, Small),
     // Accounts' settings: signed in.
