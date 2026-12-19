@@ -193,7 +193,8 @@ pub(super) fn live(
     // keep that"; spec P14, D6): with `"fill": 3` the plan's earlier date of a copy that goes
     // replaces the kept copy's later one. Refused whole unless: the giver really goes in THIS
     // Keep (a ticked file, or with `"one": 1` an identical file that goes; the rule also counts
-    // a stack's identical files without the flag, which stay); the giver's date and the kept
+    // a stack's identical files without the flag, which stay) or is a kept copy of another
+    // version (card 368 S12-B); the giver's date and the kept
     // copy's own date, read from the disk now, are the ones the page showed. Without the flag
     // nothing is replaced, and a page that showed a replace is refused below (D2).
     for (t, r) in plan.replaced.iter().enumerate().filter(|_| replace) {
@@ -201,7 +202,14 @@ pub(super) fn live(
         let (Some(k), true) = (plan.keeper[t], x.field == arrive::Field::Date) else { return Err(changed("a date to replace")) };
         let (Some((gid, l, d)), Some((_, _, kept))) = (&read[x.from][x.file], &read[t][k]) else { return Err(changed("a giver")) };
         let leaves = going.contains(gid.as_str()) || (one.is_some() && plan.stack_bin[x.from].contains(&x.file));
-        if !leaves {
+        // Card 368 S12-B (James 19 Dec, "Date taken only"): or it is a kept copy of ANOTHER
+        // version (none of its files goes, read from the disk above like every other copy), so
+        // every version's kept copy ends on the group's earliest date taken. Nothing else that
+        // stays gives: the shared rule's own test (`kept_giver`: my own kept file of another
+        // version, no "Not duplicates" mark between them) is asked again here as a guard, on
+        // the columns read from the disk now (the shared rule never plans anything else).
+        let other_kept = arrive::kept_giver(&cols, &plan.keeper, &bin, t, (x.from, x.file));
+        if !leaves && !other_kept {
             return Err(changed(&format!("the date of {gid} would replace one, but {gid} stays")));
         }
         // Unreachable by construction (`verify_v3` has proved both files and their details files

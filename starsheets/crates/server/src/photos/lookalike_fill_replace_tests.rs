@@ -26,7 +26,7 @@ const OLD_EXIF: &str = "2013:05:16 10:00:00";
 
 /// Every arrival AND every replace the page shows under its default ticks: the list a Keep with
 /// `"fill": 3` sends back.
-fn shown3(g: &Value) -> Vec<Value> {
+pub(super) fn shown3(g: &Value) -> Vec<Value> {
     let mut out = shown(g);
     for p in g["photos"].as_array().into_iter().flatten() {
         let plan = &p["v3"]["plan"];
@@ -38,11 +38,11 @@ fn shown3(g: &Value) -> Vec<Value> {
     out
 }
 
-fn body3(g: &Value, bin: &[&str], shown: &[Value], fill: u64) -> String {
+pub(super) fn body3(g: &Value, bin: &[&str], shown: &[Value], fill: u64) -> String {
     json!({"lookalike": {"key": g["key"], "stamp": g["stamp"]}, "bin": bin, "chosen": [], "fill": fill, "shown": shown}).to_string()
 }
 
-async fn keep3(app: &Shared, g: &Value, bin: &[&str]) -> Got {
+pub(super) async fn keep3(app: &Shared, g: &Value, bin: &[&str]) -> Got {
     send(app, "POST", KEEP, Some("ada"), &[], &body3(g, bin, &shown3(g), 3)).await
 }
 
