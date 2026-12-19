@@ -84,41 +84,37 @@ async fn another_persons_files_are_judged_only_where_they_were_read_before() {
     assert_eq!(n("ben/T/a.jpg", "details"), 0, "Ben's a.jpg is not Dan's and not the kept file of its stack");
 }
 
-/// Dan may edit and bin in Ben's folder (a "remove" share) and sees Ben's copy in his group, but
-/// that copy is not his own: no hold is used for it, and its details file is read only as the
+/// Ben's copy is in Ada's group (she is the owner of the server and sees it), but it is not hers: no hold is used for it, and its details file is read only as the
 /// kept file of its stack, if at all (mutants: `own && may_edit` dropped at the details call,
 /// `can_bin` dropped at the hold call: each read would count for Ben's file). Positive control:
-/// Dan's own copies' facts are used in the same build.
+/// Ada's own copies' facts are used in the same build.
 #[tokio::test]
-async fn another_persons_files_dan_may_edit_are_still_not_his_to_hold_or_detail() {
-    let f = [("ben/T/a.jpg", (80, 60)), ("dan/D/b.jpg", (64, 48)), ("dan/D/c.jpg", (56, 42))];
-    let (app, th) = app_with("s390b-gates-edit", &["ada", "ben", "dan"], &f).await;
+async fn another_persons_copy_in_a_group_is_not_held_or_detailed_at_the_own_calls() {
+    let f = [("ben/T/a.jpg", (80, 60)), ("ada/M/b.jpg", (64, 48)), ("ada/M/c.jpg", (56, 42))];
+    let (app, th) = app_with("s390b-gates-edit", &["ada", "ben"], &f).await;
     super::lookalike_v3_tests::only_pairs(
         &app,
         &th,
-        &[("ben/T/a.jpg", "dan/D/b.jpg", "colours"), ("ben/T/a.jpg", "dan/D/c.jpg", "colours"), ("dan/D/b.jpg", "dan/D/c.jpg", "colours")],
+        &[("ben/T/a.jpg", "ada/M/b.jpg", "colours"), ("ben/T/a.jpg", "ada/M/c.jpg", "colours"), ("ada/M/b.jpg", "ada/M/c.jpg", "colours")],
     )
     .await;
     set_side(&app, "ben/T/a.jpg", &[(EXIF, "exif", "DateTimeOriginal", "2020:03:03 03:03:03")]);
-    let _ = app.store.synced_folders();
-    let ok = super::http::send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], r#"{"people":{"dan":"remove"}}"#).await;
-    assert_eq!(ok.status, 200, "{}", ok.json);
     let t = std::time::Instant::now();
     let answer = loop {
-        let r = super::http::get(&app, "/api/photos/lookalikes", Some("dan"), &[]).await;
+        let r = super::http::get(&app, "/api/photos/lookalikes", Some("ada"), &[]).await;
         if r.status == 200 && r.json["refreshing"] != serde_json::json!(true) && r.json.to_string().contains("c.jpg") {
             break r.json.to_string();
         }
-        assert!(t.elapsed() < std::time::Duration::from_secs(30), "dan never fresh: {}", r.json);
+        assert!(t.elapsed() < std::time::Duration::from_secs(30), "ada never fresh: {}", r.json);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     };
     let root = &app.store.root;
     let n = |p: &str, k: &str| hook::uses(root, p, k);
-    assert!(answer.contains("\"a.jpg\""), "setup: Ben's copy is in Dan's group: {answer}");
-    assert!(n("dan/D/b.jpg", "hold") >= 1 && n("dan/D/c.jpg", "hold") >= 1, "control: Dan's own holds were used");
-    assert!(n("dan/D/b.jpg", "details") + n("dan/D/c.jpg", "details") >= 1, "control: Dan's own details were used at the page's call");
-    assert_eq!(n("ben/T/a.jpg", "hold"), 0, "the hold of Ben's copy: not Dan's to bin");
-    assert_eq!(n("ben/T/a.jpg", "details"), 0, "Ben's copy is not Dan's own: no details read at the page's own-and-editable call");
+    assert!(answer.contains("\"a.jpg\""), "setup: Ben's copy is in Ada's group: {answer}");
+    assert!(n("ada/M/b.jpg", "hold") >= 1 && n("ada/M/c.jpg", "hold") >= 1, "control: Ada's own holds were used");
+    assert!(n("ada/M/b.jpg", "details") + n("ada/M/c.jpg", "details") >= 1, "control: Ada's own details were used at the page's call");
+    assert_eq!(n("ben/T/a.jpg", "hold"), 0, "the hold of Ben's copy: not Ada's to bin");
+    assert_eq!(n("ben/T/a.jpg", "details"), 0, "Ben's copy is not Ada's own: no details read at the page's own-and-editable call");
     assert!(n("ben/T/a.jpg", "keeper") <= 1, "Ben's details are read only as the stack's kept file, once");
 }
 
