@@ -57,6 +57,9 @@ async fn list_len(app: &Shared, who: &str) -> usize {
 /// answers the next requests from what is kept.
 async fn kept_list_is_not_rebuilt(n: usize, times: usize) {
     let (app, svc) = big_library(n).await;
+    // While the scanner added the rows they reached the kept list as journal changes; throw it
+    // away so the list below is one build over the whole index (every 1,000-row read of it).
+    library::drop_kept(&svc);
     library::count_as(&svc, times);
     // This request applies the size; the list is kept at 100k size from here on.
     assert_eq!(list_len(&app, "ann").await, n);
