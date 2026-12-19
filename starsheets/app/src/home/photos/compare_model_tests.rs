@@ -253,6 +253,14 @@ pub(in crate::home) fn scene_copies(n: usize) -> LGroup {
     group_of(&cols)
 }
 
+/// The scene with version 2's first copy between version 1's two (the order A, C, B, D): a
+/// version split by another (card 368 S12).
+pub(in crate::home) fn scene_split() -> LGroup {
+    let mut cols = scene_cols();
+    cols.swap(1, 2);
+    group_of(&cols)
+}
+
 /// 412 files in two folders (+ the scene's other files), only the first rows sent.
 pub(in crate::home) fn scene_412() -> LGroup {
     let mut cols = scene_cols();
