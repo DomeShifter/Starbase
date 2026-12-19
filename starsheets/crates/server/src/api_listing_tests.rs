@@ -85,7 +85,8 @@ async fn the_rows_and_folder_facts_carry_the_roles_and_marks_the_server_decided(
     let row = b.json["files"].as_array().unwrap().iter().find(|f| f["id"] == json!(file)).expect("the shared file is listed for bob");
     assert!(["comment", "view"].contains(&row["role"].as_str().unwrap()), "a role word the app reads: {row}");
     assert_eq!(row["owner"], "ann");
-    let info = &b.json["folder_info"]["ann/Box"];
+    let shown = b.json["shared"]["folders"][0].as_str().expect("the shared folder is listed for bob").to_string();
+    let info = &b.json["folder_info"][&shown];
     assert_eq!(info["role"], "view", "the folder facts carry bob's role word: {info}");
     for key in ["colour", "id", "owner", "role", "shared", "sharing", "starred"] {
         assert!(info.get(key).is_some(), "folder fact {key} is always written: {info}");
