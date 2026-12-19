@@ -471,7 +471,8 @@ fn rewalk_in_background(app: Shared) {
                     // built in that instant is only as old as the hand change it missed.
                     listcache::changed();
                     // Files added, moved or gone by hand: the kept Look-alikes answers too.
-                    photos::lookalike_cache::changed(&app.store.root);
+                    // Card 390 S4a: counted as a walk, apart from requests (the `served` line).
+                    photos::lookalike_cache::walked(&app.store.root);
                 }
                 Ok(false) => {}
                 Err(e) => eprintln!("background walk: {e}"),
