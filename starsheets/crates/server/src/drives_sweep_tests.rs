@@ -393,7 +393,9 @@ fn every_body_id_read_is_counted() {
         // it, 6 -> 5). It only finds the path after the token lookup; no byte is read before the expiry,
         // password and View-only checks, which run on every request.
         ("publiclink.rs", 5),
-        ("store.rs", 1),
+        // (store.rs was 1: `row["id"]` in list_rows' retain, the id of a row the server's own walk
+        // built, never a request body. Card 364 slice 3 made rows a struct, so it reads `row.id` and
+        // the text pattern is gone; store/file_list.rs is scanned (the walk covers all of src/) and reads none.)
         ("store/batch.rs", 2),
         ("store/batch_move.rs", 3),
         ("store/transfer.rs", 2),
