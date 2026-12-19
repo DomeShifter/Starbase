@@ -405,7 +405,8 @@ impl Store {
         if back.is_empty() {
             return Ok(());
         }
-        let mut bins = self.load_json(&self.bin_index_path());
+        // Card 381 B: unreadable = an error (redone next time), never every record written over.
+        let mut bins = self.try_load_json(&self.bin_index_path())?;
         let (mut files, mut folders_back) = (Vec::new(), Vec::new());
         for (name, target) in back {
             let info = bins.remove(&self.bin_key(space, name)).unwrap_or(json!({}));

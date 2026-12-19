@@ -3311,7 +3311,7 @@ impl Store {
         let space = if self.spaces { space_of(relpath) } else { "" };
         let rel_bin = self.bin_rel_for(relpath);
         let bin = self.plain_bin(&rel_bin)?;
-        let mut bins = self.load_json(&self.bin_index_path());
+        let mut bins = self.try_load_json(&self.bin_index_path())?;
         let name = base_of(relpath);
         let (stem, ext) = splitext(&name);
         let mut target = name;
@@ -3604,7 +3604,16 @@ impl Store {
             target: String,
             was_file: bool,
         }
-        let mut bins = self.load_json(&self.bin_index_path());
+        // Card 381 B: never every other record written over from an unreadable bin.json.
+        let mut bins = match self.try_load_json(&self.bin_index_path()) {
+            Ok(b) => b,
+            Err(e) => {
+                for &i in chunk {
+                    out[i] = Err(io::Error::new(e.kind(), e.to_string()));
+                }
+                return;
+            }
+        };
         let mut folders = self.load_folders();
         // Path -> id once per chunk: a file finds its id without a scan of the whole library.
         let file_of: HashMap<&str, &str> = index.iter().map(|(id, p)| (p.as_str(), id.as_str())).collect();
@@ -4463,7 +4472,8 @@ impl Store {
     /// now ("first seen", never its modified time), a record whose item never arrived goes after a
     /// few minutes (only while its bin is there: an unmounted share keeps its records), and
     /// deletions a restart cut off are finished. Returns each item's bin, and whether `bins` changed.
-    fn bin_tidy(&self, space: &str, bins: &mut Map<String, Value>, now_s: i64, listing: &BinListing) -> (BTreeMap<String, PathBuf>, bool) {
+    /// `sweep`: finish journalled forgets (the hourly job only, without the store lock).
+    fn bin_tidy(&self, space: &str, bins: &mut Map<String, Value>, now_s: i64, listing: &BinListing, sweep: bool) -> (BTreeMap<String, PathBuf>, bool) {
         let prefix = format!("{space}/");
         let mine = |k: &str| -> bool { if self.spaces { k.strip_prefix(&prefix).is_some_and(|r| !r.contains('/')) } else { !k.contains('/') } };
         let mut changed = false;
@@ -4516,10 +4526,14 @@ impl Store {
                     && !unreadable
                     && !where_.contains_key(&k[if self.spaces { prefix.len() } else { 0 }..])
                     && info.get("restoring").is_none()
+                    // Card 381 B: a journalled forget goes only with its versions (below).
+                    && info.get("forgetting").is_none()
                     && info.get("deleted").and_then(Value::as_i64).is_some_and(|d| d < now_s - 300)
                     && listing.listed.contains(&self.record_bin(space, info))
-                    // The listing was made before the lock: still missing now.
-                    && fs::symlink_metadata(self.record_bin(space, info).join(&k[if self.spaces { prefix.len() } else { 0 }..])).is_err()
+                    // The listing was made before the lock: still missing now (an error that
+                    // isn't "not found" proves nothing: kept).
+                    && fs::symlink_metadata(self.record_bin(space, info).join(&k[if self.spaces { prefix.len() } else { 0 }..]))
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -4527,7 +4541,106 @@ impl Store {
             bins.remove(&k);
             changed = true;
         }
+        // Card 381 B: a Delete forever journalled ("forgetting", saved before the item's rename)
+        // that a crash cut off. Item still there: the forget never started, the mark goes. Item
+        // surely gone (not found, its bin listed without error): its files' version folders are
+        // set aside (never an id the live file list or the held ids name), then the record goes.
+        // Anything unreadable keeps the record and every folder for the next run.
+        let marked: Vec<String> = bins.iter().filter(|(k, i)| mine(k) && i.get("forgetting").is_some()).map(|(k, _)| k.clone()).collect();
+        let mut live: Option<io::Result<BTreeSet<String>>> = None;
+        for k in marked {
+            let item_bin = self.record_bin(space, &bins[&k]);
+            match fs::symlink_metadata(item_bin.join(&k[if self.spaces { prefix.len() } else { 0 }..])) {
+                Ok(_) => {
+                    if let Some(o) = bins[&k].as_object_mut() {
+                        o.remove("forgetting");
+                    }
+                    changed = true;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound && sweep && !unreadable && listing.listed.contains(&item_bin) => {
+                    let Ok(live) = live.get_or_insert_with(|| self.live_ids()) else { continue };
+                    if self.sweep_versions(&bins[&k], live) {
+                        bins.remove(&k);
+                        changed = true;
+                    }
+                }
+                Err(_) => {}
+            }
+        }
         (where_, changed)
+    }
+
+    /// Card 381 B: every id a file may still be using: the file list's and the held (missing
+    /// for now) ones. An unreadable file list or held list is an error, never "none".
+    fn live_ids(&self) -> io::Result<BTreeSet<String>> {
+        let mut live: BTreeSet<String> = self.try_load_json(&self.index_path())?.into_iter().map(|(id, _)| id).collect();
+        live.extend(self.load_missing_writable()?.into_iter().map(|(id, _)| id));
+        Ok(live)
+    }
+
+    /// Card 381 B: sets aside the version folders of a journalled forget's files (the hourly job
+    /// deletes `.purging-…` folders there); `live` ids and anything that isn't one plain name are
+    /// never touched. True when every folder is gone (moved now, or not there).
+    fn sweep_versions(&self, info: &Value, live: &BTreeSet<String>) -> bool {
+        let mut all = true;
+        for id in info.get("files").and_then(Value::as_object).into_iter().flat_map(|m| m.values()).filter_map(Value::as_str) {
+            if live.contains(id) {
+                continue;
+            }
+            if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                all = false;
+                continue;
+            }
+            match fs::rename(self.versions().join(id), self.versions().join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6)))) {
+                Ok(()) => {}
+                // Never kept, or set aside before the crash.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    eprintln!("bin clean-up: could not set aside versions {id} ({e}); kept for the next run");
+                    all = false;
+                    continue;
+                }
+            }
+            crate::thumbs::forget(self, id);
+            crate::commenting::forget_file(self, id);
+            #[cfg(test)]
+            crash_point();
+        }
+        all
+    }
+
+    /// Card 381 B: journals a Delete forever: the Bin records of `names` are marked "forgetting"
+    /// and bin.json is saved BEFORE any of them is renamed, so a crash between an item's rename and
+    /// its versions' leaves a record the hourly job finishes ([`Self::bin_tidy`]). A failed save
+    /// is an error: nothing is renamed.
+    fn journal_forget(&self, space: &str, names: &[String], bins: &mut Map<String, Value>) -> io::Result<()> {
+        let mut any = false;
+        for n in names {
+            if let Some(Value::Object(o)) = bins.get_mut(&self.bin_key(space, n)) {
+                o.insert("forgetting".into(), json!(BOOT.as_str()));
+                any = true;
+            }
+        }
+        if any {
+            let record = Value::Object(std::mem::take(bins));
+            let saved = self.save_json(&self.bin_index_path(), &record);
+            if let Value::Object(m) = record {
+                *bins = m;
+            }
+            saved?;
+        }
+        #[cfg(test)]
+        crash_point();
+        Ok(())
+    }
+
+    /// The marks [`Self::journal_forget`] left on records of `names` that were not forgotten.
+    fn unjournal_forget(&self, space: &str, names: &[String], bins: &mut Map<String, Value>) {
+        for n in names {
+            if let Some(Value::Object(o)) = bins.get_mut(&self.bin_key(space, n)) {
+                o.remove("forgetting");
+            }
+        }
     }
 
     /// The Bin page's listing (GET /api/bin), made by the caller WITHOUT the store lock (bins on
@@ -4570,10 +4683,13 @@ impl Store {
         // puts back their own deletes, while they still have Edit (store/binroles.rs).
         let who = qs(q, "who").unwrap_or("");
         let binroles::BinWho { foreign, access, may_forget, drive } = self.bin_who(&space, who)?;
-        let mut bins = self.load_json(&self.bin_index_path());
+        // Card 381 B: an unreadable bin.json is an error, never an empty map (the tidy below would
+        // re-date every item and save over every record).
+        let mut bins = self.try_load_json(&self.bin_index_path())?;
         let now_s = now() as i64;
         let listing = listed.unwrap_or_else(|| self.list_space_bins(&space));
-        let (where_, changed) = self.bin_tidy(&space, &mut bins, now_s, &listing);
+        // No version sweep here: it stats every id of a forgotten item, too slow under the lock.
+        let (where_, changed) = self.bin_tidy(&space, &mut bins, now_s, &listing, false);
         if changed {
             self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
         }
@@ -4654,7 +4770,12 @@ impl Store {
                 let mut results = Vec::new();
                 let mut seen = BTreeSet::new();
                 let mut restored = Vec::new();
-                for name in names {
+                if op == "forget" {
+                    // Only items in the Bin now: a record whose item never arrived may be a live file's.
+                    let here: Vec<String> = names.iter().filter(|n| present.contains(n) && !busy(&bins, n)).cloned().collect();
+                    self.journal_forget(&space, &here, &mut bins)?;
+                }
+                for name in names.iter().cloned() {
                     let one: R<Value> = (|| {
                         if !seen.insert(name.clone()) {
                             return Err(Bad::new(409, "That name was sent twice."));
@@ -4688,6 +4809,7 @@ impl Store {
                     });
                 }
                 if op == "forget" {
+                    self.unjournal_forget(&space, &names, &mut bins);
                     self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
                 }
                 crate::drive_activity::note_items(self, qs(q, "who").unwrap_or(""), "restored", &restored);
@@ -4701,14 +4823,14 @@ impl Store {
                     Some(n) => vec![n.to_string()],
                     None => present.clone(),
                 };
-                for name in names {
-                    if !present.contains(&name) || name.contains('/') || busy(&bins, &name) {
-                        continue;
-                    }
-                    if let Err(e) = self.forget(&bin_of(&name), &space, &name, &mut bins) {
+                let names: Vec<String> = names.into_iter().filter(|n| present.contains(n) && !n.contains('/') && !busy(&bins, n)).collect();
+                self.journal_forget(&space, &names, &mut bins)?;
+                for name in &names {
+                    if let Err(e) = self.forget(&bin_of(name), &space, name, &mut bins) {
                         eprintln!("bin: couldn't delete {name}: {e}");
                     }
                 }
+                self.unjournal_forget(&space, &names, &mut bins);
                 self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
                 ok(json!({"ok": true}))
             }
@@ -4977,7 +5099,9 @@ impl Store {
         let aside = job.src.with_file_name(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6)));
         fs::rename(&job.src, &aside)?;
         let _ = fs::remove_file(&job.side);
-        let mut bins = self.load_json(&self.bin_index_path());
+        // Card 381 B: unreadable = the record stays (its tidy finds the item gone), never every
+        // other record written over.
+        let mut bins = self.try_load_json(&self.bin_index_path())?;
         bins.remove(&job.key);
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
         Ok(aside)

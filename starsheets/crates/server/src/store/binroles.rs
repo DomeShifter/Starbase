@@ -235,8 +235,8 @@ impl Store {
         }
         let who = qs(q, "who").unwrap_or("");
         let access = self.bin_who(&space, who)?.access;
-        let mut bins = self.load_json(&self.bin_index_path());
-        let (where_, _) = self.bin_tidy(&space, &mut bins, now() as i64, &listing);
+        let mut bins = self.try_load_json(&self.bin_index_path())?;
+        let (where_, _) = self.bin_tidy(&space, &mut bins, now() as i64, &listing, false);
         let rows = self.bin_rows(&space, who, q, &bins, &where_, access.as_ref());
         let names: Option<Vec<String>> = serde_json::from_slice::<Value>(body)
             .ok()
