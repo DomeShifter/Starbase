@@ -70,6 +70,12 @@ fn a_changed_tick_or_a_reworked_version_promises_nothing() {
     let mut g = scene_s1_plans(&[(2, plan("date", "A"))]);
     g.pics[2].v3.as_mut().unwrap().reworked = true;
     assert!(row10(&g).iter().all(|c| c.1.is_none()), "a reworked version: no note");
+    // A moment photo (a different picture that stays) neither gets nor gives a date.
+    for moment in [2, 0] {
+        let mut g = scene_s1_plans(&[(2, plan("date", "A"))]);
+        g.pics[moment].v3.as_mut().unwrap().moment = true;
+        assert!(row10(&g).iter().all(|c| c.1.is_none()), "a moment photo (column {moment}): no note");
+    }
 }
 
 /// An answer from a server that sends no plan at all (or a `null` one) keeps today's marks.
