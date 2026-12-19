@@ -21,7 +21,7 @@ fn kind_of(i: usize) -> usize {
 }
 
 /// Writes `n` files under `tag` and gives their rows, in order.
-fn set(app: &Shared, tag: &str, n: usize) -> Vec<super::index::Row> {
+pub(super) fn set(app: &Shared, tag: &str, n: usize) -> Vec<super::index::Row> {
     (0..n)
         .map(|i| {
             let path = format!("ada/T/{tag}{i}.{}", if kind_of(i) == 1 { "png" } else { "dng" });

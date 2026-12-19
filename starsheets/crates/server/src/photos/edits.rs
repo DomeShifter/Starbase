@@ -98,7 +98,7 @@ pub(super) fn look(a: &App, me: Option<&auth::User>, id: &str) -> Result<Look, R
 
 /// Why nothing can be written in `folder` (opened as `dir`), if so: what every edit and Keep
 /// (`look`) and the Look-alikes page (`receivable`) read, so they never disagree.
-fn read_only_of(dir: &Folder, folder: &str) -> Option<&'static str> {
+pub(super) fn read_only_of(dir: &Folder, folder: &str) -> Option<&'static str> {
     #[cfg(test)]
     if READ_ONLY.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|f| f == folder) {
         return Some("This folder is on read-only storage, so edits can't be saved here.");
