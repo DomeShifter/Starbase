@@ -187,7 +187,7 @@ async fn list(app: &Shared, me: auth::User) -> Response<Body> {
     let stars = stars_of(app, Some(&me)).await;
     let Some(vis) = blocking(app, move |a| {
         #[cfg(test)]
-        super::albums::die_if_asked(Some(&me.username));
+        super::albums::die_if_asked(&a.store);
         let acc = sharing::Access::with_locked(&a.store, a.auth, Some(&me));
         let mine: Vec<String> = all(&a.store).into_iter().filter(|(_, o)| *o == me.username).map(|(i, _)| i).collect();
         mine.iter().filter_map(|id| super::albums::seen(a, &acc, id)).collect::<Vec<_>>()

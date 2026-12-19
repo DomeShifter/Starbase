@@ -198,7 +198,7 @@ async fn a_dead_first_stage_task_answers_500_not_an_empty_list() {
         assert_eq!(g.status, 200, "{url}: positive control {}", g.json);
         let n = listed(&g.json);
         assert!(n > 0, "{url}: the control lists nothing: {}", g.json);
-        super::albums::die_next_first_stage("rdann");
+        super::albums::die_next_first_stage(&app.store);
         let g = get(&app, url, Some("rdann"), &[]).await;
         assert_eq!(g.status, 500, "{url}: a dead task answered {}: {}", g.status, g.json);
         let g = get(&app, url, Some("rdann"), &[]).await;

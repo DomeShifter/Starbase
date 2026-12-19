@@ -191,19 +191,19 @@ pub(super) fn rows_of(a: &Shared, seen: Vec<Seen>) -> Result<Listed, Unreadable>
     Ok((rows_from(&by_path, seen), (q + w) as u64))
 }
 
-/// Tests (card 364 slice 4c-1 review): the next first-stage task of these users' Albums, Places,
+/// Tests (card 364 slice 4c-1 review): the next first-stage task of this store's Albums, Places,
 /// Moments or Locked pages dies (panics), as a task that crashed would.
 #[cfg(test)]
 static DIE: LazyLock<std::sync::Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 #[cfg(test)]
-pub(super) fn die_next_first_stage(user: &str) {
-    DIE.lock().unwrap_or_else(|e| e.into_inner()).insert(user.to_string());
+pub(super) fn die_next_first_stage(store: &crate::store::Store) {
+    DIE.lock().unwrap_or_else(|e| e.into_inner()).insert(store.root.display().to_string());
 }
 
 #[cfg(test)]
-pub(super) fn die_if_asked(user: Option<&str>) {
-    if user.is_some_and(|u| DIE.lock().unwrap_or_else(|e| e.into_inner()).remove(u)) {
+pub(super) fn die_if_asked(store: &crate::store::Store) {
+    if DIE.lock().unwrap_or_else(|e| e.into_inner()).remove(&store.root.display().to_string()) {
         panic!("test: the first-stage task dies");
     }
 }
@@ -321,7 +321,7 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let Ok(got) = crate::lockstat::spawn_blocking(move || {
         let a = &*a;
         #[cfg(test)]
-        die_if_asked(me.as_ref().map(|u| u.username.as_str()));
+        die_if_asked(&a.store);
         let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         let shared = super::shared_albums::shared_with_me(a, &me);
         // A hidden album (made to share a few pictures, card 127 step 10) stays off "My albums":
@@ -503,7 +503,7 @@ async fn places(app: &Shared, me: Option<auth::User>, place: Option<String>, all
     let Ok(mine) = crate::lockstat::spawn_blocking(move || {
         let a = &*a;
         #[cfg(test)]
-        die_if_asked(me.as_ref().map(|u| u.username.as_str()));
+        die_if_asked(&a.store);
         let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         // The one Photos rule (card 345 S2): my library only, and only where I may know the place.
         let lib = service(&a.store).map(|svc| Visible::library(a, &acc, &svc)).unwrap_or_default();

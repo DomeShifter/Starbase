@@ -114,7 +114,7 @@ pub async fn events(app: &Shared, me: Option<auth::User>, which: Option<String>)
     let Ok(mine) = crate::lockstat::spawn_blocking(move || {
         let a = &*a;
         #[cfg(test)]
-        super::albums::die_if_asked(me.as_ref().map(|u| u.username.as_str()));
+        super::albums::die_if_asked(&a.store);
         let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         // The one Photos rule (card 345 S2): my library only. Photos off: nothing to list.
         super::service(&a.store).map(|svc| Visible::library(a, &acc, &svc)).unwrap_or_default()
