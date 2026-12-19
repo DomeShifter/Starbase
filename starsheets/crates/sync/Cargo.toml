@@ -21,6 +21,8 @@ png = { version = "0.18", optional = true }
 [dev-dependencies]
 # The xlsx reader with and without its fast path for formatting-only cells (bare_cells_tests.rs).
 gridcraft-xlsx = { workspace = true }
+# Reading saved xlsx parts and building an ods file in slowsheet_roundtrip_tests.rs (same version as the app's).
+zip = { version = "3", default-features = false, features = ["deflate"] }
 
 [features]
 thumbs = ["dep:tiny-skia", "dep:ab_glyph", "dep:png"]
