@@ -355,7 +355,9 @@ fn every_answered_word_has_a_row() {
     // Positive control: the reader sees words from each place it reads.
     for (w, from) in [
         ("files", "handle_inner"),
-        ("notes", "handle_inner"),
+        // (card 336 S3: notes, drives, backup and media are found through their rows now, so
+        // handle_inner no longer names them.)
+        ("public", "handle_inner"),
         ("connect", "handle_inner"),
         ("new", "handle_paths"),
         ("templates", "template_upload"),
