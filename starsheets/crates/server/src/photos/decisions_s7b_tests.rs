@@ -143,7 +143,7 @@ async fn decisions_s7b_t17_small_every_account_comes_back() {
 }
 
 #[tokio::test]
-#[ignore = "T17 full size: well over a minute in a debug build; run by hand (spec: sync < 10 s on CT105 debug)"]
+#[ignore = "T17 full size: well over a minute in a debug build; run by hand (spec: sync < 10 s on the build box, debug)"]
 async fn decisions_s7b_t17_full_every_account_comes_back_in_time() {
     let took = t17("s7b-t17-full", 1).await;
     assert!(took < Duration::from_secs(10), "sync took {took:?}");
