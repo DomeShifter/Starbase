@@ -291,6 +291,8 @@ pub(super) fn exact_v3(
             unread,
             typed,
             files: vec![file],
+            // Exact copies carry no "Not duplicates" marks.
+            apart: Vec::new(),
         })
         .collect();
     (out, GroupSnap { key: key.to_string(), best, versions, files, v3: snap_cols, marks: Vec::new(), fill })
