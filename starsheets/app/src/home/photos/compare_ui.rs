@@ -929,7 +929,7 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
     let pad = if end > right.width() + 0.5 { (rel(page_k) + right.width() - end).max(0.0) } else { 0.0 };
     // When the copies sit on a copy's left edge (where "N more" puts them), only whole copies are
     // in view: the spare room at the right (the gap that is not there any more) stays empty.
-    let off_key = egui::Id::new(("look-cmp-off", gi));
+    let off_key = egui::Id::new("look-cmp-off").with(gi);
     let off_then = ctx.data(|d| d.get_temp::<f32>(off_key)).unwrap_or(0.0);
     let on_edge = off_then < 0.5 || (1..=last).any(|k| (rel(k) - off_then).abs() < 0.5);
     let view_w = if on_edge {
