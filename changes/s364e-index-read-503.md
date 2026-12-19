@@ -1,0 +1,2 @@
+### Fixed
+- Photos: when the server can't read its picture index, All photos, the timeline months, Select all and the folder counts now answer "try again shortly" (503) instead of an empty list that looked like "no pictures" (card 364, slice 4c-2). A picture whose details could not be re-read while the list was brought up to date is no longer dropped from the list as if it had been deleted: the list is read again in full instead.

@@ -248,37 +248,25 @@ impl std::ops::Deref for Backend {
 
 /// Whether a file is a document (Starbase Docs) or a presentation (Starbase Slides) rather than
 /// a spreadsheet.
+/// The one table the server and the desktop share (card 340 slice 2, `starbase_templates::kinds`).
 pub fn is_doc(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    lower.ends_with(".docx") || lower.ends_with(".odt") || is_slides(name)
+    starbase_templates::kinds::is_doc(name)
 }
 
 /// Whether a file is a presentation (Starbase Slides, in the browser).
 pub fn is_slides(name: &str) -> bool {
-    name.to_lowercase().ends_with(".pptx")
+    starbase_templates::kinds::is_slides(name)
 }
 
 /// The desktop program that opens a file: Starbase Slides, Docs or Sheets.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "the desktop's; the web opens pages"))]
 pub fn program_for(name: &str) -> &'static str {
-    if is_slides(name) {
-        "starslides"
-    } else if is_doc(name) {
-        "stardocs"
-    } else {
-        "starsheets"
-    }
+    starbase_templates::kinds::program_for(name)
 }
 
-/// The app logo the home screen shows for a file: Slides, Docs or Sheets.
+/// The app logo the home screen shows for a file: Slides, Docs or Sheets (the program's own).
 pub fn app_icon(name: &str) -> &'static str {
-    if is_slides(name) {
-        "starslides"
-    } else if is_doc(name) {
-        "stardocs"
-    } else {
-        "starsheets"
-    }
+    starbase_templates::kinds::program_for(name)
 }
 
 /// Percent-encodes `s` for a URL query or path part, as JavaScript's `encodeURIComponent`.

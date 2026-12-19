@@ -28,7 +28,7 @@ fn user(app: &App, who: &str) -> auth::User {
 
 fn list(app: &App, svc: &Arc<Photos>, who: &str) -> (Reply, bool) {
     let me = user(app, who);
-    let (r, _, hit) = answer(app, svc, Some(&me), HashSet::new(), ("taken", true), None, &Filter::default());
+    let (r, _, hit) = answer(app, svc, Some(&me), HashSet::new(), ("taken", true), None, &Filter::default()).expect("the index read");
     (r, hit)
 }
 
@@ -95,7 +95,7 @@ async fn the_first_list_of_a_big_library_holds_the_store_lock_under_100_ms() {
     let ((took, t, hit), acc) = crate::lockstat::scope(async move {
         crate::lockstat::spawn_blocking(move || {
             let t0 = Instant::now();
-            let (_, t, hit) = answer(&a, &sv, Some(&me), HashSet::new(), ("taken", true), None, &Filter::default());
+            let (_, t, hit) = answer(&a, &sv, Some(&me), HashSet::new(), ("taken", true), None, &Filter::default()).expect("the index read");
             (t0.elapsed(), t, hit)
         })
         .await
