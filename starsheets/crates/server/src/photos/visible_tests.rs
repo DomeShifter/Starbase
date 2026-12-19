@@ -490,7 +490,12 @@ async fn duplicates_and_lookalikes_follow_the_library_after_a_watcher_report_wit
     let lib = w.library("ada");
     assert!(!lib.contains(link) && lib.contains("ada/Pics/d1.jpg"), "reported: the link left the library only: {lib:?}");
     let want: BTreeSet<String> = pairs(&lib).into_iter().filter(|p| !p.starts_with("ada/Pics/")).collect();
-    assert_eq!(dups_until(&w, "ada", &want).await, want, "reported: the pair left Duplicates on the next request");
+    // ONE request, never `dups_until`: the report moved only the listing epoch (no visibility
+    // count), and the kept answer's 30 s TTL (vis_cache.rs) equals the polling limit, so polling
+    // would wait out a stale answer and hide a key that ignores the epoch. The index is held and
+    // the groups were read above, so the next request is exact.
+    let got = w.paths_in(&ok(&w.app, "/api/photos/duplicates", "ada").await["groups"]);
+    assert_eq!(got, want, "reported: the pair left Duplicates on the very next request");
     // More reports, each screen asked after each: one remembered answer for ada, never one each.
     for _ in 0..4 {
         w.app.store.forget_listing("ada");
