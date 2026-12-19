@@ -121,9 +121,189 @@ async fn body_table() -> String {
     out
 }
 
-const MEMBER: &str = r#"@@MEMBER@@"#;
-const HEAD_OPTIONS: &str = r#"@@HEADOPT@@"#;
-const BODIES_PINNED: &str = r#"@@BODIES@@"#;
+const MEMBER: &str = r#"info                   bare   member 200 404 404 404 404 404
+info                   longer member 404 404 404 404 404 404
+setup                  bare   member 404 400 404 404 404 404
+setup                  longer member 404 404 404 404 404 404
+signup                 bare   member 404 403 404 404 404 404
+signup                 longer member 404 404 404 404 404 404
+login                  bare   member 404 401 404 404 404 404
+login                  longer member 404 404 404 404 404 404
+logout                 bare   member 404 200 404 404 404 404
+logout                 longer member 404 404 404 404 404 404
+me                     bare   member 404 200 404 404 404 404
+me                     longer member 404 404 404 404 404 404
+users                  bare   member 200 403 404 404 403 404
+users                  longer member 404 404 404 404 404 404
+signup/settings        bare   member 403 403 404 404 404 404
+signup/settings        longer member 404 404 404 404 404 404
+me/2fa                 bare   member 404 404 404 404 404 404
+me/2fa                 longer member 404 404 404 404 404 404
+me/2fa/on              bare   member 404 400 404 404 404 404
+me/2fa/on              longer member 404 404 404 404 404 404
+me/settings            bare   member 200 400 404 404 404 404
+me/settings            longer member 404 404 404 404 404 404
+me/appearance          bare   member 404 400 404 404 404 404
+me/appearance          longer member 404 404 404 404 404 404
+users/2fa              bare   member 404 404 404 404 403 404
+users/2fa              longer member 404 404 404 404 404 404
+users/sso              bare   member 404 404 404 404 403 404
+users/sso              longer member 404 404 404 404 404 404
+users/password         bare   member 404 403 404 404 403 404
+users/password         longer member 404 404 404 404 404 404
+oidc                   bare   member 404 404 404 404 404 404
+oidc                   longer member 404 404 404 404 404 404
+oidc/login             bare   member 404 404 404 404 404 404
+oidc/login             longer member 404 404 404 404 404 404
+oidc/link              bare   member 404 404 404 404 404 404
+oidc/link              longer member 404 404 404 404 404 404
+oidc/callback          bare   member 404 404 404 404 404 404
+oidc/callback          longer member 404 404 404 404 404 404
+oidc/unlink            bare   member 404 404 404 404 404 404
+oidc/unlink            longer member 404 404 404 404 404 404
+devices                bare   member 200 404 404 404 404 404
+devices                longer member 404 404 404 404 404 404
+devices/start          bare   member 404 200 404 404 404 404
+devices/start          longer member 404 404 404 404 404 404
+devices/poll           bare   member 404 404 404 404 404 404
+devices/poll           longer member 404 404 404 404 404 404
+devices/code           bare   member 404 404 404 404 404 404
+devices/code           longer member 404 404 404 404 404 404
+devices/approve        bare   member 404 403 404 404 404 404
+devices/approve        longer member 404 404 404 404 404 404
+avatar                 bare   member 405 400 405 405 200 405
+avatar                 longer member 404 405 405 405 405 405
+words                  bare   member 200 400 405 405 405 405
+words                  longer member 405 405 405 405 200 405
+library-folders        bare   member 404 400 404 404 404 404
+library-folders        longer member 404 404 404 404 404 404
+library-paths          bare   member 200 404 404 404 404 404
+library-paths          longer member 200 404 404 404 404 404
+library-roots          bare   member 200 404 400 404 404 404
+library-roots          longer member 404 404 404 404 404 404
+server-folders         bare   member 403 403 404 404 403 404
+server-folders         longer member 403 403 404 404 403 404
+home-start             bare   member 200 404 404 404 404 404
+home-start             longer member 404 404 404 404 404 404
+link-preview           bare   member 200 404 404 404 404 404
+link-preview           longer member 404 404 404 404 404 404
+link-preview/settings  bare   member 200 403 404 404 404 404
+link-preview/settings  longer member 404 404 404 404 404 404
+link-preview/image     bare   member 404 404 404 404 404 404
+link-preview/image     longer member 404 404 404 404 404 404
+bin-purge              bare   member 403 403 404 404 404 404
+bin-purge              longer member 404 404 404 404 404 404
+"#;
+const HEAD_OPTIONS: &str = r#"info                   bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+info                   longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+setup                  bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+setup                  longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+signup                 bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+signup                 longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+login                  bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+login                  longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+logout                 bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+logout                 longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+me                     bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+me                     longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+users                  bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+users                  longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+signup/settings        bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+signup/settings        longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+me/2fa                 bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+me/2fa                 longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+me/2fa/on              bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+me/2fa/on              longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+me/settings            bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+me/settings            longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+me/appearance          bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+me/appearance          longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+users/2fa              bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+users/2fa              longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+users/sso              bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+users/sso              longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+users/password         bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+users/password         longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+oidc                   bare   off 404 404 | out 404 404 | boss 404 404 | ann 404 404
+oidc                   longer off 404 404 | out 404 404 | boss 404 404 | ann 404 404
+oidc/login             bare   off 404 404 | out 404 404 | boss 404 404 | ann 404 404
+oidc/login             longer off 404 404 | out 404 404 | boss 404 404 | ann 404 404
+oidc/link              bare   off 404 404 | out 404 404 | boss 404 404 | ann 404 404
+oidc/link              longer off 404 404 | out 404 404 | boss 404 404 | ann 404 404
+oidc/callback          bare   off 404 404 | out 404 404 | boss 404 404 | ann 404 404
+oidc/callback          longer off 404 404 | out 404 404 | boss 404 404 | ann 404 404
+oidc/unlink            bare   off 404 404 | out 404 404 | boss 404 404 | ann 404 404
+oidc/unlink            longer off 404 404 | out 404 404 | boss 404 404 | ann 404 404
+devices                bare   off 400 400 | out 404 404 | boss 404 404 | ann 404 404
+devices                longer off 400 400 | out 404 404 | boss 404 404 | ann 404 404
+devices/start          bare   off 400 400 | out 404 404 | boss 404 404 | ann 404 404
+devices/start          longer off 400 400 | out 404 404 | boss 404 404 | ann 404 404
+devices/poll           bare   off 400 400 | out 404 404 | boss 404 404 | ann 404 404
+devices/poll           longer off 400 400 | out 404 404 | boss 404 404 | ann 404 404
+devices/code           bare   off 400 400 | out 404 404 | boss 404 404 | ann 404 404
+devices/code           longer off 400 400 | out 404 404 | boss 404 404 | ann 404 404
+devices/approve        bare   off 400 400 | out 404 404 | boss 404 404 | ann 404 404
+devices/approve        longer off 400 400 | out 404 404 | boss 404 404 | ann 404 404
+avatar                 bare   off 401 401 | out 401 401 | boss 405 405 | ann 405 405
+avatar                 longer off 401 401 | out 401 401 | boss 405 405 | ann 405 405
+words                  bare   off 401 401 | out 401 401 | boss 405 405 | ann 405 405
+words                  longer off 401 401 | out 401 401 | boss 405 405 | ann 405 405
+library-folders        bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+library-folders        longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+library-paths          bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+library-paths          longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+library-roots          bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+library-roots          longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+server-folders         bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+server-folders         longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+home-start             bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+home-start             longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+link-preview           bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+link-preview           longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+link-preview/settings  bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+link-preview/settings  longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+link-preview/image     bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+link-preview/image     longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+bin-purge              bare   off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+bin-purge              longer off 404 404 | out 401 401 | boss 404 404 | ann 404 404
+"#;
+const BODIES_PINNED: &str = r#"info                   out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+setup                  out 400 401 401 401, 400 401 401 401, 400 401 401 401, | in 400 404 404 404, 400 404 404 404, 400 404 404 404,
+signup                 out 403 401 401 401, 403 401 401 401, 403 401 401 401, | in 403 404 404 404, 403 404 404 404, 403 404 404 404,
+login                  out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 401 404 404 404, 401 404 404 404, 401 404 404 404,
+logout                 out 200 401 401 401, 200 401 401 401, 200 401 401 401, | in 200 404 404 404, 200 404 404 404, 200 404 404 404,
+me                     out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 200 404 404 404, 200 404 404 404, 200 404 404 404,
+users                  out 403 401 401 403, 403 401 401 403, 403 401 401 403, | in 400 404 404 400, 400 404 404 400, 400 404 404 400,
+signup/settings        out 403 401 401 401, 403 401 401 401, 403 401 401 401, | in 200 404 404 404, 200 404 404 404, 200 404 404 404,
+me/2fa                 out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+me/2fa/on              out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 400 404 404 404, 400 404 404 404, 400 404 404 404,
+me/settings            out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 400 404 404 404, 400 404 404 404, 400 404 404 404,
+me/appearance          out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 400 404 404 404, 400 404 404 404, 400 404 404 404,
+users/2fa              out 401 401 401 403, 401 401 401 403, 401 401 401 403, | in 404 404 404 400, 404 404 404 400, 404 404 404 400,
+users/sso              out 401 401 401 403, 401 401 401 403, 401 401 401 403, | in 404 404 404 400, 404 404 404 400, 404 404 404 400,
+users/password         out 403 401 401 403, 403 401 401 403, 403 401 401 403, | in 400 404 404 400, 400 404 404 400, 400 404 404 400,
+oidc                   out 404 404 404 404, 404 404 404 404, 404 404 404 404, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+oidc/login             out 404 404 404 404, 404 404 404 404, 404 404 404 404, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+oidc/link              out 404 404 404 404, 404 404 404 404, 404 404 404 404, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+oidc/callback          out 404 404 404 404, 404 404 404 404, 404 404 404 404, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+oidc/unlink            out 404 404 404 404, 404 404 404 404, 404 404 404 404, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+devices                out 404 404 404 401, 404 404 404 401, 404 404 404 401, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+devices/start          out 200 404 404 404, 200 404 404 404, 200 404 404 404, | in 200 404 404 404, 200 404 404 404, 200 404 404 404,
+devices/poll           out 404 404 404 404, 404 404 404 404, 404 404 404 404, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+devices/code           out 404 404 404 404, 404 404 404 404, 404 404 404 404, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+devices/approve        out 401 404 404 404, 401 404 404 404, 401 404 404 404, | in 403 404 404 404, 403 404 404 404, 403 404 404 404,
+avatar                 out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 400 405 405 200, 400 405 405 200, 400 405 405 200,
+words                  out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 400 405 405 405, 400 405 405 405, 400 405 405 405,
+library-folders        out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 400 404 404 404, 400 404 404 404, 400 404 404 404,
+library-paths          out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+library-roots          out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 404 400 404 404, 404 400 404 404, 404 400 404 404,
+server-folders         out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 400 404 404 400, 400 404 404 400, 400 404 404 400,
+home-start             out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+link-preview           out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+link-preview/settings  out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 200 404 404 404, 200 404 404 404, 200 404 404 404,
+link-preview/image     out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 404 404 404 404, 404 404 404 404, 404 404 404 404,
+bin-purge              out 401 401 401 401, 401 401 401 401, 401 401 401 401, | in 200 404 404 404, 200 404 404 404, 200 404 404 404,
+"#;
 
 /// A member (signed in, not the owner) gets the same answers as before the tidy.
 #[tokio::test]
