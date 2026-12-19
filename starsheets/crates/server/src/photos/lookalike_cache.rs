@@ -449,6 +449,14 @@ pub async fn allowed_now(app: &Shared, me: Option<auth::User>) -> HashSet<String
     allowed(app, me).await.map(|s| (*s).clone()).unwrap_or_default()
 }
 
+/// Tests (card 390 S4a): the first page of `owner`'s KEPT answer as served under `allowed`
+/// (nothing worked out again; None when nothing is kept).
+#[cfg(test)]
+pub fn kept_page(owner: &str, allowed: HashSet<String>) -> Option<Response<Body>> {
+    let b = slots().get(owner)?.kept.as_ref()?.1.clone();
+    Some(b.page(0, false, &Arc::new(allowed), false))
+}
+
 /// `GET /api/photos/lookalikes?offset=N`: the kept answer when it is current, else see above.
 pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Response<Body> {
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
