@@ -528,7 +528,7 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
     // This request's own working-out (at most one).
     let mut ours: Option<tokio::task::JoinHandle<Result<Arc<Built>, u16>>> = None;
     // Card 390 S4a: for the `served` line (what moved when this request came; did it build).
-    let (t0, mut moved, mut built) = (Instant::now(), None::<String>, false);
+    let (t0, mut moved, mut started) = (Instant::now(), None::<String>, false);
     let found = loop {
         let Some(now) = gen_now(app) else { return crate::error(503, super::not_set_up()) };
         if ours.as_ref().is_some_and(|h| h.is_finished())
@@ -561,7 +561,7 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
             if !s.running && ours.is_none() {
                 s.running = true;
                 s.computes += 1;
-                built = true;
+                started = true;
                 ours = Some(start(app, me.clone(), owner.clone(), now));
             }
         }
@@ -572,7 +572,7 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
         Err(503) => return crate::error(503, "Couldn't read the look-alikes. Try again."),
         Err(code) => return crate::error(code, "server error"),
     };
-    eprintln!("{}", served_line(t0.elapsed().as_millis(), built, moved.as_deref().unwrap_or("empty"), offset));
+    eprintln!("{}", served_line(t0.elapsed().as_millis(), started, moved.as_deref().unwrap_or("empty"), offset));
     let Some(ok) = allowed(app, me).await else { return crate::error(500, "server error") };
     // `refreshing` stays in the answer's shape; an older answer is never served (round 3).
     // Card 332 S6c: asked now, outside the kept answer (a flag in it would go stale).
