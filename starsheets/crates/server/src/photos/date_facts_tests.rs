@@ -83,6 +83,27 @@ async fn after_a_restart_the_second_build_reads_no_picture() {
     assert_eq!(reads(&app), first, "the second build after a restart read a picture again: {g}");
 }
 
+/// Requirement 5 on dated pictures (the fixture scenes' rows hold no date, so their builds store
+/// no fact): both copies' whole page values are the same with an empty table, the table the
+/// first build filled (answered without a read) and facts for other sizes and times only.
+#[tokio::test]
+async fn the_answer_is_the_same_with_empty_full_and_other_facts() {
+    let app = dated("lk-facts-same").await;
+    let page = |p: &std::collections::HashMap<String, serde_json::Value>| {
+        serde_json::json!([p["a.jpg"]["v3"], p["b.jpg"]["v3"], p["a.jpg"]["version"], p["b.jpg"]["version"]])
+    };
+    let mut seen = Vec::new();
+    for state in ["empty", "full", "other"] {
+        facts_state(&app, state);
+        let r = reads(&app);
+        let (_, p) = fresh(&app, "ada", "a.jpg").await;
+        assert_eq!(reads(&app) == r, state == "full", "{state}: read only when the facts can't answer");
+        assert!(!p["a.jpg"]["v3"]["details"]["date"].is_null(), "{state}: setup: a dated page");
+        seen.push(page(&p));
+    }
+    assert_eq!((&seen[1], &seen[2]), (&seen[0], &seen[0]), "the answer changed with the stored facts");
+}
+
 /// Review SHOULD 4: storing facts after a build does not move the Look-alikes counter, so the
 /// answer just made is not thrown away by its own facts (a loop of builds).
 #[tokio::test]

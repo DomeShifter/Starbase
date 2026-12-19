@@ -84,13 +84,15 @@ async fn a_viewers_whole_answer_is_the_one_before_the_sidecars_were_gathered() {
     assert_eq!(got, want, "Dan's answer changed. Now:\n{got}\n");
 }
 
-/// Card 390 S3a: the same whole answer with no stored date facts, with the facts the last build
-/// stored, and with facts for other sizes and times only (all ignored).
+/// Card 390 S3a: the same whole answer with no stored date facts and with facts for other sizes
+/// and times only (all ignored). This scene's index rows hold no date, so its builds store no
+/// fact: its "full" table is the empty one (a full table on dated pictures:
+/// `date_facts_tests::the_answer_is_the_same_with_empty_full_and_other_facts`).
 #[tokio::test]
 async fn a_viewers_whole_answer_is_the_same_whatever_date_facts_are_stored() {
     let (app, _) = viewer_scene("s390c-viewer").await;
     let want: Value = serde_json::from_str(FIXTURE).expect("lookalikes_viewer_s390b.json is not JSON");
-    for state in ["empty", "full", "other"] {
+    for state in ["empty", "other"] {
         super::date_facts_tests::facts_state(&app, state);
         let got = normal(&dans_answer(&app).await, &ids_of(&app));
         assert_eq!(got, want, "{state}: Dan's answer changed. Now:\n{got}\n");
