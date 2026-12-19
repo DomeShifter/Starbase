@@ -1012,11 +1012,11 @@ fn same_follows_the_servers_verdict_not_the_shown_values() {
     set(&mut cols[2].cells, 8, kind(1), "rec", "better");
     set(&mut cols[3].cells, 8, kind(1), "rec", "worse");
     let m = Model::build(&group_of(&cols), true).unwrap();
-    for check in [9, 8] {
-        let k = marks(&m, check);
-        assert_eq!((k[0], k[1]), (Mark::Same, Mark::Same), "check {check}: {k:?}");
-        assert_eq!(k[2], Mark::Best, "check {check}: {k:?}");
-    }
+    let k = marks(&m, 9);
+    assert_eq!((k[0], k[1]), (Mark::Same, Mark::Same), "{k:?}");
+    assert_eq!(k[2], Mark::Best, "{k:?}");
+    // Folder states a fact in words: no "same" there (card 368 S13a).
+    assert_eq!(marks(&m, 8)[..2], [Mark::Plain, Mark::Plain]);
     // Picture size, save quality, people tags and oldest file keep their marks beside it.
     assert_eq!(marks(&m, 2)[..2], [Mark::Same, Mark::Same]);
     assert_eq!(marks(&m, 3)[..2], [Mark::Plain, Mark::Plain]);
@@ -1030,7 +1030,7 @@ fn same_follows_the_servers_verdict_not_the_shown_values() {
         c.cells = x;
     }
     let m = Model::build(&group_of(&cols), true).unwrap();
-    assert_eq!(marks(&m, 5), vec![Mark::Best, Mark::LostHere, Mark::Same, Mark::Same]);
+    assert_eq!(marks(&m, 5), vec![Mark::Best, Mark::LostHere, Mark::Plain, Mark::Plain], "people is a fact in words: no same (card 368 S13a)");
     // Oldest file: one winner across the versions, no "same" beside it.
     assert!(marks(&m, 10).iter().all(|x| *x != Mark::Same), "{:?}", marks(&m, 10));
     // A copy the server calls worse in version 1: no "same" there.
@@ -1046,7 +1046,10 @@ fn same_shows_only_on_measured_rows() {
     let m = Model::build(&scene_s1(&NEW_ORDER), true).unwrap();
     assert_eq!(marks(&m, 4)[2..], [Mark::Plain, Mark::Plain], "both not the camera original: no same");
     let mut cols = scene_cols();
-    set(&mut cols[1].cells, 9, json!(size(869, 0)), "rec", "same");
+    set(&mut cols[0].cells, 9, size(5_000_000, 0), "rec", "best");
+    set(&mut cols[1].cells, 9, size(5_100_000, 0), "rec", "same");
+    set(&mut cols[2].cells, 9, size(6_000_000, 0), "rec", "better");
+    set(&mut cols[3].cells, 9, size(4_000_000, 0), "rec", "worse");
     let m = Model::build(&group_of(&cols), true).unwrap();
     assert_eq!(marks(&m, 9)[..2], [Mark::Same, Mark::Same], "equal file sizes: same");
     assert_eq!(marks(&m, 2)[..2], [Mark::Same, Mark::Same], "equal picture sizes: same");
