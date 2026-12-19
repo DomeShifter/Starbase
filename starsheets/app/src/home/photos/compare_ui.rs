@@ -927,7 +927,20 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
     let end = rel(last) + col_w;
     let page_k = (1..=last).find(|&k| end - rel(k) <= right.width() + 0.5).unwrap_or(last);
     let pad = if end > right.width() + 0.5 { (rel(page_k) + right.width() - end).max(0.0) } else { 0.0 };
-    let mut sc = ui.new_child(UiBuilder::new().max_rect(right));
+    // When the copies sit on a copy's left edge (where "N more" puts them), only whole copies are
+    // in view: the spare room at the right (the gap that is not there any more) stays empty.
+    let off_key = egui::Id::new(("look-cmp-off", gi));
+    let off_then = ctx.data(|d| d.get_temp::<f32>(off_key)).unwrap_or(0.0);
+    let on_edge = off_then < 0.5 || (1..=last).any(|k| (rel(k) - off_then).abs() < 0.5);
+    let view_w = if on_edge {
+        (1..=last)
+            .rev()
+            .find(|&k| rel(k) + col_w - off_then <= right.width() + 0.5)
+            .map_or(right.width(), |k| (rel(k) + col_w - off_then).min(right.width()))
+    } else {
+        right.width()
+    };
+    let mut sc = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(right.min, vec2(view_w, right.height()))));
     let mut area = egui::ScrollArea::horizontal().id_salt(("look-cmp-x", gi)).auto_shrink([false, true]);
     if let Some(x) = view.scroll_to.take() {
         area = area.horizontal_scroll_offset(x);
@@ -969,6 +982,10 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
         band_text(ui, rect.top(), whole.left(), whole.right(), &pr.label, &pr.label);
     }
     let off = (right.left() - inner_left).max(0.0);
+    if (off - off_then).abs() > 0.01 {
+        ctx.data_mut(|d| d.insert_temp(off_key, off));
+        ctx.request_repaint();
+    }
     let seen = (1..order.len()).filter(|&k| rel(k) + col_w <= off + right.width() + 0.5).count();
     let more = others.len().saturating_sub(seen);
     if more > 0 || others.len() >= room {

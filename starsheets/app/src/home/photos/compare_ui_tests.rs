@@ -783,6 +783,16 @@ fn kittest_s12_a_narrow_table_shows_one_column_and_continued_only_when_cut() {
             break;
         }
     }
+    if seen.is_none() {
+        let v: Vec<String> = h.query_all_by_label_contains("Version").map(|n| format!("{:?}", n.rect())).collect();
+        panic!(
+            "DBG {} {:?} {:?} {:?}",
+            h.query_by_label_contains("more").is_some(),
+            v,
+            drawn(&h.ctx, "look:cmp:table"),
+            (0..6).map(|i| drawn(&h.ctx, &format!("look:cmp:col:{i}"))).collect::<Vec<_>>()
+        );
+    }
     let label = seen.expect("'(continued)' appears once the version is cut off on the left");
     let vl = col_rect(&h, 0).right();
     let block =
