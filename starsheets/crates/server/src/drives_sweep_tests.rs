@@ -351,7 +351,9 @@ fn every_body_id_read_is_counted() {
         ("backup.rs", 3),
         ("devices.rs", 1),
         ("drives.rs", 2),
-        ("main.rs", 11),
+        // 10: card 336 S2 deleted takes_a_file, whose path pattern `("POST", ["files"])` was counted
+        // as a `["files"]` read; it was a route pattern, never a body read.
+        ("main.rs", 10),
         // 7: card 355 S2 shared_notebook_name reads `["id"]` of the rows shared_rows built for the
         // caller from sharing::notebooks_for (only notebooks shared with them by name), never a body.
         ("notes.rs", 7),
