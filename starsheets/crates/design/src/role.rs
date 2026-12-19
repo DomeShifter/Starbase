@@ -21,13 +21,27 @@ pub enum Role {
 }
 
 impl Role {
-    /// The role in a file's sharing reply (`you`). No word at all means the caller's own item
-    /// (owner); a word this build does not know is a viewer, never more (fail closed).
-    pub fn from_you(word: Option<&str>) -> Role {
+    /// THE one place a role word from the server becomes a role (card 347 slice 2): no word at
+    /// all (or an empty one) is `missing`, which the caller names because it differs by reply;
+    /// a word this build does not know is a viewer, never more (fail closed). Everything below
+    /// goes through here, so a mistake can only be made once.
+    pub fn read(word: Option<&str>, missing: Role) -> Role {
         match word {
-            None | Some("") => Role::Owner,
+            None | Some("") => missing,
             Some(w) => Role::parse(w).unwrap_or(Role::Viewer),
         }
+    }
+
+    /// A role in a file or folder listing or a file's sharing reply (`you`): the server leaves
+    /// the word out for your own items, so no word means owner (the server still checks every
+    /// change); an unknown word is a viewer.
+    pub fn from_you(word: Option<&str>) -> Role {
+        Role::read(word, Role::Owner)
+    }
+
+    /// A role from a share or album reply: a missing or unknown word means viewer.
+    pub fn or_viewer(word: Option<&str>) -> Role {
+        Role::read(word, Role::Viewer)
     }
 
     /// The name a shared drive gives this role (card 303): Manager, Editor or Viewer.
@@ -50,17 +64,6 @@ impl Role {
             "owner" | "manager" => Role::Owner,
             _ => return None,
         })
-    }
-
-    /// A role from a file or folder listing: the server leaves the word out for your own items,
-    /// so a missing or unknown word means owner (the server still checks every change).
-    pub fn of_item(word: &str) -> Role {
-        Role::parse(word).unwrap_or(Role::Owner)
-    }
-
-    /// A role from a share or album reply: a missing or unknown word means viewer.
-    pub fn or_viewer(word: Option<&str>) -> Role {
-        word.and_then(Role::parse).unwrap_or(Role::Viewer)
     }
 
     /// The file-sharing word the server uses ("view", "comment", "edit", "owner").
@@ -164,8 +167,10 @@ mod tests {
 
     #[test]
     fn defaults_and_words_round_trip() {
-        assert_eq!(Role::of_item(""), Owner, "own items carry no role word");
-        assert_eq!(Role::of_item("view"), Viewer);
+        assert_eq!(Role::from_you(Some("")), Owner, "own items carry no role word");
+        assert_eq!(Role::from_you(Some("view")), Viewer);
+        assert_eq!(Role::read(None, Editor), Editor, "no word: what the caller says it means");
+        assert_eq!(Role::read(Some("odd"), Owner), Viewer, "an unknown word is a viewer whatever missing means");
         assert_eq!(Role::or_viewer(None), Viewer);
         assert_eq!(Role::or_viewer(Some("odd")), Viewer);
         assert_eq!(Role::or_viewer(Some("manager")), Owner);
