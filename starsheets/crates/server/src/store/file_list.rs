@@ -9,36 +9,9 @@
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{Map, Value};
 
-/// One file of the full list. Fields in sorted key order (the order a `Value` map writes them);
-/// the per-person marks (`owner` ... `starred`) are set by the server's `after_files`.
-#[derive(serde::Serialize, Clone, Debug, PartialEq)]
-pub struct FileRow {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub changed_by: Option<Value>,
-    pub folder: String,
-    pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mentioned_by: Option<Value>,
-    pub modified: i64,
-    pub name: String,
-    /// A notebook's active-note count (card 125).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notes: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub opened: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub role: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub shared: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sharing: Option<Value>,
-    pub size: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub starred: Option<bool>,
-    pub version: String,
-}
+/// One file of the full list: the shared reply type (`starbase_api::FileRow`); the per-person
+/// marks (`owner` ... `starred`) are set by the server's `after_files`.
+pub use starbase_api::FileRow;
 
 /// The full list: its rows, plus every other key of the reply (`folders`, `folder_ids`, and after
 /// `after_files` the person's own fields). `rest` never holds "files".

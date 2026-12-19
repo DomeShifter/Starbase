@@ -783,7 +783,7 @@ fn row_of(id: &str, path: &str, full: &Path, m: &fs::Metadata) -> FileRow {
     let (modified, ns) = mtime(m);
     let size = m.len();
     let version = format!("{ns:x}-{size:x}");
-    let notes = if is_notebook(path) { notebook_count(full, &version, size) } else { None };
+    let notes = if is_notebook(path) { notebook_count(full, &version, size).map(|n| n as u64) } else { None };
     FileRow {
         id: id.to_string(),
         name: base_of(path),

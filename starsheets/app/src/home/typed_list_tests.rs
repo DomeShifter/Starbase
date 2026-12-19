@@ -194,6 +194,6 @@ fn an_optional_mark_of_the_wrong_kind_drops_only_that_mark() {
     assert_eq!(d.home().files.iter().find(|f| f.id == "b1").and_then(|f| f.opened), None, "the odd opened time is absent");
     let bob = d.home().folders.iter().find(|f| f.path == "bob").expect("the folder is still listed");
     assert_eq!(bob.colour, super::house::folder_colour(""), "the odd colour is absent");
+    assert_ne!(blue, super::house::folder_colour(""), "positive control: the good colour read as blue");
     assert_eq!(bob.id, "62d0cbcfad5e9b4f", "the rest of the folder's facts are kept");
-    let _ = blue;
 }
