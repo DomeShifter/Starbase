@@ -62,6 +62,7 @@ pub mod faces;
 mod faces_regroup_tests;
 #[cfg(test)]
 mod faces_tests;
+mod file_facts;
 pub mod forget;
 mod have;
 pub mod index;
