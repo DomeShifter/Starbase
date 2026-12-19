@@ -2,4 +2,5 @@
 //! S4a: session.rs (sign-in, sign-up, sign-out, who-am-I, info, first-owner setup).
 
 pub(crate) mod library;
+pub(crate) mod people;
 pub(crate) mod session;
