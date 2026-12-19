@@ -262,3 +262,46 @@ fn a_put_back_after_a_crash_at_step_1_keeps_the_history() {
         let _ = fs::remove_dir_all(&l.dir);
     }
 }
+
+/// Data review r2 MUST: bin.json unreadable when a restore-many chunk runs: nothing moves (an
+/// empty read would let the leftover mark through, the ids never reach index.json, and the
+/// sweep would later delete the put-back files' history). A store without spaces: there an
+/// empty record still finds the item's place, so the move would go ahead.
+#[test]
+fn a_restore_many_on_an_unreadable_bin_json_moves_nothing() {
+    let dir = crate::testapp::temp_folder("starsheets-bincrash-r2");
+    fs::create_dir_all(dir.join("Proj")).unwrap();
+    for f in ["Proj/a.txt", "Proj/b.txt"] {
+        fs::write(dir.join(f), b"one").unwrap();
+    }
+    let store = Store { root: dir.clone(), keep: 3, spaces: false };
+    let mut index = store.synced_index().unwrap();
+    let ids: Vec<String> =
+        ["Proj/a.txt", "Proj/b.txt"].iter().map(|p| index.iter().find(|(_, q)| q.as_str() == *p).map(|(id, _)| id.clone()).unwrap()).collect();
+    for (id, f) in ids.iter().zip(["Proj/a.txt", "Proj/b.txt"]) {
+        store.keep_version(id, &dir.join(f)).unwrap();
+    }
+    store.to_bin("Proj", &mut index).unwrap();
+    let kept = || ids.iter().map(|id| store.versions().join(id).is_dir()).collect::<Vec<_>>();
+    assert_eq!(kept(), vec![true, true]);
+    assert!(crashed_at(1, || {
+        let _ = delete_forever(&store, "Proj");
+    }));
+    assert!(store.load_json(&store.bin_index_path())["Proj"].get("forgetting").is_some(), "positive control: journal saved");
+    let id = store.create_restore("ann", "", &[("Proj".to_string(), "Proj".to_string())]).unwrap();
+    let path = store.bin_index_path();
+    let saved = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir_all(&path).unwrap();
+    let _ = store.batch_step(&id);
+    let moved = dir.join("Proj").exists();
+    fs::remove_dir_all(&path).unwrap();
+    fs::write(&path, saved).unwrap();
+    let t = now() as i64 + 600;
+    for at in [t - 3600, t, t + 3600] {
+        let _ = store.purge_bins(at);
+    }
+    assert_eq!(kept(), vec![true, true], "a put-back item's history was deleted (moved back: {moved})");
+    assert!(!moved && store.bin("").join("Proj").exists(), "moved back on an unreadable bin.json");
+    let _ = fs::remove_dir_all(&dir);
+}
