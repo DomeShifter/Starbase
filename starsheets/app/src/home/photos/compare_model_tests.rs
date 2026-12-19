@@ -923,3 +923,68 @@ fn todays_app_names_every_row_of_the_new_answer_correctly() {
     // The place is a.jpg's alone and no longer decides: no "lost here" on that row.
     assert!(marks(&m, 6).iter().all(|k| *k != Mark::LostHere), "{:?}", marks(&m, 6));
 }
+
+// ---------------------------------------------------------------- card 368 S12 A2: the quiet "same"
+
+/// The scene with check 3 (save quality) changed on D so version 2 has a winner there: C 95
+/// against D 90, counted (the server calls D "worse").
+fn quality_scene() -> Vec<Col> {
+    let mut cols = scene_cols();
+    set(&mut cols[3].cells, 3, json!(90), "rec", "worse");
+    cols
+}
+
+/// James 19 Dec, point 3: version 2 has a "wins" for picture size, version 1 has none. Both
+/// version 1 copies are 80 x 60, so they say "same"; the row's winner and the lost cell stay.
+#[test]
+fn equal_copies_of_a_version_say_same_where_another_version_wins() {
+    let m = Model::build(&scene(), true).unwrap();
+    assert_eq!(marks(&m, 2), vec![Mark::Same, Mark::Same, Mark::Best, Mark::LostHere]);
+}
+
+/// Version 1 has one counted copy on save quality (B "does not count"): nothing to compare, no mark.
+#[test]
+fn a_version_with_one_counted_copy_gets_no_same() {
+    let m = Model::build(&group_of(&quality_scene()), true).unwrap();
+    assert_eq!(marks(&m, 3), vec![Mark::Plain, Mark::Plain, Mark::Best, Mark::Plain]);
+}
+
+/// A row nobody wins shows no "same" at all, in any scene.
+#[test]
+fn a_row_with_no_winner_has_no_same() {
+    for g in [scene(), scene_s1(&NEW_ORDER), scene_s2(), scene_own_date()] {
+        let m = Model::build(&g, true).unwrap();
+        for r in &m.rows {
+            if r.cells.iter().all(|c| c.mark != Mark::Best) {
+                assert!(r.cells.iter().all(|c| c.mark != Mark::Same), "row {} {:?}", r.check, r.cells.iter().map(|c| c.mark).collect::<Vec<_>>());
+            }
+        }
+    }
+}
+
+/// An unread, not recorded or unknown cell, or a copy that differs, never joins a "same".
+#[test]
+fn an_unread_unrecorded_or_unknown_cell_never_says_same() {
+    for (word, other) in [("unread", "rec"), ("none", "rec"), ("odd", "rec"), ("rec", "rec")] {
+        let mut cols = scene_cols();
+        set(&mut cols[1].cells, 2, json!([80, 60]), word, "same");
+        set(&mut cols[0].cells, 2, json!([80, 60]), other, "best");
+        let m = Model::build(&group_of(&cols), true).unwrap();
+        let k = marks(&m, 2);
+        if word == "rec" {
+            assert_eq!((k[0], k[1]), (Mark::Same, Mark::Same), "positive control");
+        } else {
+            assert!(k[..2].iter().all(|x| *x != Mark::Same), "{word}: {k:?}");
+        }
+    }
+    // The server calls the pair equal but the values differ: not "same".
+    let mut cols = scene_cols();
+    set(&mut cols[1].cells, 2, json!([80, 61]), "rec", "same");
+    let k = marks(&Model::build(&group_of(&cols), true).unwrap(), 2);
+    assert!(k[..2].iter().all(|x| *x != Mark::Same), "{k:?}");
+    // A copy the server calls lost or worse (one is better): not "same".
+    let mut cols = scene_cols();
+    set(&mut cols[1].cells, 2, json!([80, 60]), "rec", "worse");
+    let k = marks(&Model::build(&group_of(&cols), true).unwrap(), 2);
+    assert!(k[..2].iter().all(|x| *x != Mark::Same), "{k:?}");
+}
