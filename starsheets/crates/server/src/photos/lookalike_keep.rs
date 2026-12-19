@@ -173,6 +173,13 @@ fn find(user: &str, stamp: &str) -> Option<GroupSnap> {
     s.get(user)?.iter().rev().find_map(|a| a.get(stamp).cloned())
 }
 
+/// Card 390 S3a: the files of the group a Keep body names (as `verify_v3` finds it), as the
+/// answer showed them; none when that answer is gone.
+pub fn paths_named(user: &str, v: &Value) -> Vec<String> {
+    let l = if v["exact"].is_object() { &v["exact"] } else { &v["lookalike"] };
+    l["stamp"].as_str().and_then(|st| find(user, st)).map(|g| g.files.into_iter().map(|f| f.path).collect()).unwrap_or_default()
+}
+
 /// The group a recent answer showed `user` under `stamp`. Tests only since card 368 S6a: Keep
 /// all now reads its group through `verify_v3`, like Keep.
 #[cfg(test)]

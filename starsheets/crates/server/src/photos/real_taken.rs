@@ -9,17 +9,21 @@
 //! `exif_meta_real` Keep uses. A saved date is then no date on the page, as it is in Keep.
 //!
 //! The answer is kept per file under its size and time as the index holds them, so working the
-//! page out again reads only files that changed. It holds two dates per file and nothing of
-//! any person; it is asked only about files the asking person may view (the page's own rows).
+//! page out again reads only files that changed. Card 390 S3a: it is kept in the photos index
+//! (`date_facts.rs`), not in memory, so a restart or a deploy reads nothing again. It holds two
+//! dates per file and nothing of any person; it is asked only about files the asking person may
+//! view (the page's own rows).
 //! Keep never reads it: Keep reads the disk and refuses what differs from the page.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
+#[cfg(test)]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex};
+use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
+use super::date_facts::{Fact, READER};
 use super::decode;
 use super::index::Row;
 use crate::store::Store;
@@ -61,8 +65,10 @@ impl Gate {
 /// What one row's work cost (for the `lookalikes stages` line).
 #[derive(Clone, Copy, Default)]
 struct Rd {
-    /// Answered from memory.
+    /// Answered without a read: from its stored fact (card 390 S3a).
     hit: bool,
+    /// A stored fact was there but its size, time or reader number was not the row's / today's.
+    stale: bool,
     /// The file was read (so it was not in memory).
     read: bool,
     /// Read on past the first part (the long read).
@@ -80,6 +86,9 @@ struct Rd {
 pub(super) struct Stats {
     files: usize,
     hits: usize,
+    stale: usize,
+    /// Facts written to the index after this run (0 when the write failed).
+    stored_new: usize,
     misses: usize,
     long: usize,
     fail: usize,
@@ -101,6 +110,8 @@ impl Stats {
         Stats {
             files: rd.len(),
             hits: rd.iter().filter(|r| r.hit).count(),
+            stale: rd.iter().filter(|r| r.stale).count(),
+            stored_new: 0,
             misses: t.len(),
             long: rd.iter().filter(|r| r.long).count(),
             fail: rd.iter().filter(|r| r.fail).count(),
@@ -115,16 +126,22 @@ impl Stats {
         }
     }
 
-    /// The date-read part of the stage line: no names, no paths. `E_overlap` near `E_lanes` =
+    /// The date-read part of the stage line: no names, no paths. Card 390 S3a: nothing is held in
+    /// memory any more, so `E_hits` (answered without a read) = `E_stored` (from the index's
+    /// stored facts); `E_stored_new` = facts written after this run, `E_stale` = stored facts
+    /// whose size, time or reader number did not match (read again). `E_overlap` near `E_lanes` =
     /// the lanes overlap; near 1 = the share serves one read at a time. Card 390 S2 (slice 1
     /// review): `E_read_ms` includes the time lanes waited for the one long read, so that wait is
     /// given apart (`E_long_wait_ms`) and `E_overlap` is worked out without it.
     pub(super) fn line(&self) -> String {
         let overlap = self.read_ms.saturating_sub(self.long_wait_ms) as f64 / self.wall_ms.max(1) as f64;
         format!(
-            "E_files={} E_hits={} E_misses={} E_long={} E_fail={} E_bytes={} E_read_ms={} E_long_wait_ms={} E_overlap={overlap:.1} E_p50_ms={} E_p95_ms={} E_max_ms={} E_lanes={}",
+            "E_files={} E_hits={} E_stored={} E_stored_new={} E_stale={} E_misses={} E_long={} E_fail={} E_bytes={} E_read_ms={} E_long_wait_ms={} E_overlap={overlap:.1} E_p50_ms={} E_p95_ms={} E_max_ms={} E_lanes={}",
             self.files,
             self.hits,
+            self.hits,
+            self.stored_new,
+            self.stale,
             self.misses,
             self.long,
             self.fail,
@@ -139,13 +156,11 @@ impl Stats {
     }
 }
 
-/// Past this many files everything kept is dropped (and read again when asked).
-const MAX_FILES: usize = 400_000;
-
+#[cfg(test)]
 type Key = (PathBuf, String);
-/// A file's size and time as the index held them when it was read, and what was read.
-type Entry = (u64, i64, Own);
-static KEPT: LazyLock<Mutex<HashMap<Key, Entry>>> = LazyLock::new(Default::default);
+
+/// Card 390 S3a: the facts stored in the index when a run began (`date_facts::load`), by path.
+type Stored = HashMap<String, Fact>;
 
 #[cfg(test)]
 static READS: Mutex<Vec<Key>> = Mutex::new(Vec::new());
@@ -156,14 +171,13 @@ pub(super) fn reads(root: &std::path::Path, path: &str) -> usize {
     READS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|r| r.0 == root && r.1 == path).count()
 }
 
-/// Tests only: a restart, for the dates: what this process holds in memory is forgotten.
+/// Tests only: a restart, for the dates. Since card 390 S3a nothing of them is held in memory
+/// (the facts live in the index), so there is nothing to forget; the restart scenes keep it.
 #[cfg(test)]
-pub(super) fn restart() {
-    KEPT.lock().unwrap_or_else(|e| e.into_inner()).clear();
-}
+pub(super) fn restart() {}
 
 #[cfg(test)]
-static BYTES:Mutex<Vec<(Key, u64)>> = Mutex::new(Vec::new());
+static BYTES: Mutex<Vec<(Key, u64)>> = Mutex::new(Vec::new());
 
 /// Tests only: how many bytes of the picture at `path` were read for its date, all reads added.
 #[cfg(test)]
@@ -266,30 +280,29 @@ fn read(st: &Store, path: &str, rd: &mut Rd) -> Option<(Own, Stat, Stat)> {
     Some((own, before, stat(&f)?))
 }
 
-fn own(st: &Store, r: &Row, rd: &mut Rd) -> Option<Own> {
-    let key = (st.root.clone(), r.path.clone());
-    let row = (r.size, r.mtime_ns);
-    if let Some((size, time, own)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
-        && (*size, *time) == row
-    {
-        rd.hit = true;
-        return Some(own.clone());
+/// What `r`'s picture records: from its stored fact when that fact was read with the row's size
+/// AND time under today's reader number (card 390 S3a), else read now. `new` takes a fact to
+/// store: only from a read that worked and whose file is the one the row describes.
+fn own(st: &Store, r: &Row, rd: &mut Rd, stored: &Stored, new: &mut Option<Fact>) -> Option<Own> {
+    if let Some(f) = stored.get(&r.path) {
+        if f.size == r.size && f.mtime_ns == r.mtime_ns && f.reader == READER {
+            rd.hit = true;
+            return Some(Own { real: f.real.clone(), any: f.any.clone() });
+        }
+        rd.stale = true;
     }
-    // Read outside the lock. A file that can't be read is never kept: it is asked again.
     rd.read = true;
+    let row = (r.size, r.mtime_ns);
+    // A file that can't be read is never stored: it is asked again.
     let Some((own, before, after)) = read(st, &r.path, rd) else {
         rd.fail = true;
         return None;
     };
-    // The file read is the one the row describes (card 368 S4a-5): else the answer is the disk's
-    // now, but it is not kept under the row's size and time, which may describe the file again
-    // later (a restore that keeps its time) while the answer would not.
+    // The file read is the one the row describes (card 368 S4a-5; review SHOULD 1): else the
+    // answer is the disk's now, but it is not stored under the row's size and time, which may
+    // describe the file again later (a restore that keeps its time) while the answer would not.
     if before == row && after == row {
-        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-        if kept.len() >= MAX_FILES {
-            kept.clear();
-        }
-        kept.insert(key, (r.size, r.mtime_ns, own.clone()));
+        *new = Some(Fact { size: r.size, mtime_ns: r.mtime_ns, reader: READER, real: own.real.clone(), any: own.any.clone() });
     }
     Some(own)
 }
@@ -302,14 +315,15 @@ fn own(st: &Store, r: &Row, rd: &mut Rd) -> Option<Own> {
 /// so it is not known.
 #[cfg(test)]
 pub(super) fn saved_only(st: &Store, r: &Row) -> Option<bool> {
-    saved_only_rd(st, r, &mut Rd::default(), &super::file_facts::Facts::default())
+    saved_only_rd(st, r, &mut Rd::default(), &super::file_facts::Facts::default(), (&Stored::new(), &mut None))
 }
 
 /// Card 390 S2: the details file comes from the build's gathered `facts` (one read per build),
-/// asked for only where it was read before: a date that is only the saved one.
-fn saved_only_rd(st: &Store, r: &Row, rd: &mut Rd, facts: &super::file_facts::Facts) -> Option<bool> {
+/// asked for only where it was read before: a date that is only the saved one. S3a: `dates` =
+/// the stored date facts and where a new one to store goes (`own`).
+fn saved_only_rd(st: &Store, r: &Row, rd: &mut Rd, facts: &super::file_facts::Facts, dates: (&Stored, &mut Option<Fact>)) -> Option<bool> {
     let Some(date) = r.meta.taken.as_deref() else { return Some(false) };
-    let own = own(st, r, rd)?;
+    let own = own(st, r, rd, dates.0, dates.1)?;
     if own.real.is_some() || own.any.as_deref() != Some(date) {
         return Some(false);
     }
@@ -355,17 +369,44 @@ pub(super) fn in_lanes<T: Send>(n: usize, lanes: usize, f: impl Fn(usize) -> T +
     out.into_iter().collect()
 }
 
-/// `saved_only` of every row in `lanes` lanes (card 390 S1). `None`: a lane panicked.
-fn all_in_lanes(st: &Store, rows: &[Row], lanes: usize, facts: &super::file_facts::Facts) -> Option<(Vec<Option<bool>>, Stats)> {
+/// `saved_only` of every row in `lanes` lanes (card 390 S1), answering from `stored` where it
+/// may, with the new facts to store (path, fact). `None`: a lane panicked (nothing is stored).
+type Lanes = (Vec<Option<bool>>, Stats, Vec<(String, Fact)>);
+fn all_in_lanes(st: &Store, rows: &[Row], lanes: usize, facts: &super::file_facts::Facts, stored: &Stored) -> Option<Lanes> {
     let t = Instant::now();
     let got = in_lanes(rows.len(), lanes, |i| {
-        let (t, mut rd) = (Instant::now(), Rd::default());
-        let a = saved_only_rd(st, &rows[i], &mut rd, facts);
+        let (t, mut rd, mut new) = (Instant::now(), Rd::default(), None);
+        let a = saved_only_rd(st, &rows[i], &mut rd, facts, (stored, &mut new));
         rd.ms = t.elapsed().as_millis() as u64;
-        (a, rd)
+        (a, rd, new.map(|f| (rows[i].path.clone(), f)))
     })?;
-    let (out, rds): (Vec<Option<bool>>, Vec<Rd>) = got.into_iter().unzip();
-    Some((out, Stats::of(&rds, t.elapsed().as_millis() as u64, lanes.clamp(1, 16).min(rows.len().max(1)))))
+    let (mut out, mut rds, mut new) = (Vec::with_capacity(rows.len()), Vec::with_capacity(rows.len()), Vec::new());
+    for (a, rd, n) in got {
+        out.push(a);
+        rds.push(rd);
+        new.extend(n);
+    }
+    Some((out, Stats::of(&rds, t.elapsed().as_millis() as u64, lanes.clamp(1, 16).min(rows.len().max(1))), new))
+}
+
+/// Card 390 S3a: the stored date facts, with the index held only for the one select (never
+/// across a file read). Not readable (or Photos off): none, so every picture is read as before.
+fn load_stored(svc: Option<&std::sync::Arc<super::Photos>>) -> Stored {
+    let Some(svc) = svc else { return Stored::new() };
+    svc.with_db(super::date_facts::load).unwrap_or_else(|e| {
+        eprintln!("photos: date facts not read ({e}); reading the pictures");
+        Stored::new()
+    })
+}
+
+/// Card 390 S3a: writes `new` in one transaction after the reads; how many. A failure only logs
+/// (the answer is the same; the next run reads those pictures again).
+fn store_new(svc: Option<&std::sync::Arc<super::Photos>>, new: &[(String, Fact)]) -> usize {
+    let Some(svc) = svc.filter(|_| !new.is_empty()) else { return 0 };
+    svc.with_db(|ix| super::date_facts::store(ix, new)).unwrap_or_else(|e| {
+        eprintln!("photos: date facts not stored ({e})");
+        0
+    })
 }
 
 /// `saved_only` of every row, read off the async threads (a picture may be read up to 32 MB),
@@ -395,8 +436,13 @@ pub(super) async fn dates_and_facts(
             let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
             facts.gather(&a.store, &paths, lanes);
         }
-        let dates = all_in_lanes(&a.store, &rows, lanes, &facts)
-            .map(|(answers, stats)| (rows.into_iter().map(|r| r.path).zip(answers).collect::<HashMap<_, _>>(), stats));
+        // Card 390 S3a: the stored date facts first; the new ones written after all reads.
+        let svc = super::service(&a.store);
+        let stored = load_stored(svc.as_ref());
+        let dates = all_in_lanes(&a.store, &rows, lanes, &facts, &stored).map(|(answers, mut stats, new)| {
+            stats.stored_new = store_new(svc.as_ref(), &new);
+            (rows.into_iter().map(|r| r.path).zip(answers).collect::<HashMap<_, _>>(), stats)
+        });
         let (all, stats) = dates.unwrap_or_default();
         (all, stats, facts)
     })
