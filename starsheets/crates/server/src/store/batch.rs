@@ -365,6 +365,16 @@ impl Store {
             };
             failed.insert(name.clone(), json!(why));
         }
+        // Card 381 B (data review MUST 1): leftover "forgetting" marks of the items going back are
+        // cleared and saved BEFORE any move (read strictly: unreadable = nothing moves).
+        let keys: Vec<String> = planned.iter().map(|(n, _, _)| self.bin_key(&space, n)).collect();
+        if keys.iter().any(|k| bins.get(k).is_some_and(|i| i.get("forgetting").is_some())) {
+            let unmarked = self.try_load_json(&self.bin_index_path()).and_then(|mut fresh| self.unmark_put_back(&keys, &mut fresh));
+            if let Err(e) = unmarked {
+                planned.iter().for_each(|(_, _, t)| self.free_reserved(t));
+                return Err(e);
+            }
+        }
         rec["pending"] = Value::Object(planned.iter().map(|(n, _, t)| (n.clone(), json!(t))).collect());
         rec["failed"] = Value::Object(failed.clone());
         rec["chunk"] = json!(true);

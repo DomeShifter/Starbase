@@ -365,7 +365,7 @@ impl Store {
         listing: &BinListing,
         skip: &BTreeSet<String>,
     ) -> BatchPlan {
-        let (where_, mut changed) = self.bin_tidy(space, &mut bins, now_s, listing, true);
+        let (where_, mut changed) = self.bin_tidy(space, &mut bins, now_s, listing);
         let mut todo = Vec::new();
         let mut wrong = Vec::new();
         for name in where_.keys().filter(|n| !skip.contains(*n)) {
@@ -445,6 +445,9 @@ impl Store {
         }
         #[cfg(test)]
         super::crash_point();
+        // Card 381 B (data review MUST 1): forgets a crash cut off are finished HERE, under the
+        // lock, on this bin.json (unchanged since read) and the item and live ids as they are now.
+        let swept = self.sweep_journalled(space, &mut bins, listing, &todo);
         let mut forgot = false;
         for name in wrong {
             run.failed.push((
@@ -490,7 +493,7 @@ impl Store {
         }
         // The journalled records dropped (the flushed `pre2` when every picked item went). A failed
         // save leaves them marked: the next run's tidy finishes them ([`Store::bin_tidy`]).
-        if forgot {
+        if forgot || swept {
             if let Err(e) = self.save_json_with(&self.bin_index_path(), &Value::Object(bins), pre2) {
                 run.failed.push(("bin.json".into(), e.to_string()));
             }

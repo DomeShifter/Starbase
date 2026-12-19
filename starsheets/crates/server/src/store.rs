@@ -4472,15 +4472,7 @@ impl Store {
     /// now ("first seen", never its modified time), a record whose item never arrived goes after a
     /// few minutes (only while its bin is there: an unmounted share keeps its records), and
     /// deletions a restart cut off are finished. Returns each item's bin, and whether `bins` changed.
-    /// `sweep`: finish journalled forgets (the hourly job only, without the store lock).
-    fn bin_tidy(
-        &self,
-        space: &str,
-        bins: &mut Map<String, Value>,
-        now_s: i64,
-        listing: &BinListing,
-        sweep: bool,
-    ) -> (BTreeMap<String, PathBuf>, bool) {
+    fn bin_tidy(&self, space: &str, bins: &mut Map<String, Value>, now_s: i64, listing: &BinListing) -> (BTreeMap<String, PathBuf>, bool) {
         let prefix = format!("{space}/");
         let mine = |k: &str| -> bool { if self.spaces { k.strip_prefix(&prefix).is_some_and(|r| !r.contains('/')) } else { !k.contains('/') } };
         let mut changed = false;
@@ -4549,32 +4541,66 @@ impl Store {
             changed = true;
         }
         // Card 381 B: a Delete forever journalled ("forgetting", saved before the item's rename)
-        // that a crash cut off. Item still there: the forget never started, the mark goes. Item
-        // surely gone (not found, its bin listed without error): its files' version folders are
-        // set aside (never an id the live file list or the held ids name), then the record goes.
-        // Anything unreadable keeps the record and every folder for the next run.
-        let marked: Vec<String> = bins.iter().filter(|(k, i)| mine(k) && i.get("forgetting").is_some()).map(|(k, _)| k.clone()).collect();
-        let mut live: Option<io::Result<BTreeSet<String>>> = None;
-        for k in marked {
-            let item_bin = self.record_bin(space, &bins[&k]);
-            match fs::symlink_metadata(item_bin.join(&k[if self.spaces { prefix.len() } else { 0 }..])) {
-                Ok(_) => {
-                    if let Some(o) = bins[&k].as_object_mut() {
+        // whose item is still there never started: the mark goes. One whose item is gone is
+        // finished by the hourly job under the store lock ([`Self::sweep_journalled`]).
+        for (k, info) in bins.iter_mut() {
+            if mine(k) && info.get("forgetting").is_some() {
+                let item_bin = self.record_bin(space, info);
+                if fs::symlink_metadata(item_bin.join(&k[if self.spaces { prefix.len() } else { 0 }..])).is_ok() {
+                    if let Some(o) = info.as_object_mut() {
                         o.remove("forgetting");
                     }
                     changed = true;
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound && sweep && !unreadable && listing.listed.contains(&item_bin) => {
-                    let Ok(live) = live.get_or_insert_with(|| self.live_ids()) else { continue };
-                    if self.sweep_versions(&bins[&k], live) {
-                        bins.remove(&k);
-                        changed = true;
-                    }
-                }
-                Err(_) => {}
             }
         }
         (where_, changed)
+    }
+
+    /// Card 381 B (data review MUST 1, 3): finishes Delete forevers a crash cut off. Called by the
+    /// hourly job UNDER the store lock, on bin.json as read (nobody wrote it since): a record still
+    /// marked "forgetting" (never one being put back, never one of `skip`, picked this batch)
+    /// whose item is surely gone now (not found, its bin listed without error) has its files'
+    /// version folders set aside, then goes. Never touched: an id the live file list or the held
+    /// ids name, or that any other Bin record names (that item may still be put back).
+    /// Anything unreadable keeps every record and folder. True when `bins` changed.
+    pub(crate) fn sweep_journalled(&self, space: &str, bins: &mut Map<String, Value>, listing: &BinListing, skip: &[String]) -> bool {
+        if !listing.unavailable.is_empty() {
+            return false;
+        }
+        let prefix = format!("{space}/");
+        let name_of = |k: &str| -> Option<String> {
+            let n = if self.spaces { k.strip_prefix(&prefix)? } else { k };
+            (!n.contains('/')).then(|| n.to_string())
+        };
+        let gone: Vec<String> = bins
+            .iter()
+            .filter(|(_, i)| i.get("forgetting").is_some() && i.get("restoring").is_none())
+            .filter_map(|(k, i)| {
+                let n = name_of(k).filter(|n| !skip.contains(n))?;
+                let item_bin = self.record_bin(space, i);
+                (listing.listed.contains(&item_bin) && fs::symlink_metadata(item_bin.join(&n)).is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
+                    .then(|| k.clone())
+            })
+            .collect();
+        if gone.is_empty() {
+            return false;
+        }
+        let Ok(mut keep) = self.live_ids() else { return false };
+        // Every other record's ids (any space): that item may still be put back with them.
+        for (k, i) in bins.iter() {
+            if !gone.contains(k) {
+                keep.extend(i.get("files").and_then(Value::as_object).into_iter().flat_map(|m| m.values()).filter_map(Value::as_str).map(str::to_string));
+            }
+        }
+        let mut changed = false;
+        for k in gone {
+            if self.sweep_versions(&bins[&k], &keep) {
+                bins.remove(&k);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Card 381 B: every id a file may still be using: the file list's and the held (missing
@@ -4641,6 +4667,29 @@ impl Store {
         Ok(())
     }
 
+    /// Card 381 B (data review MUST 1): a put-back of an item whose record is still journalled
+    /// (a Delete forever a crash cut off before its rename) clears the mark and saves bin.json
+    /// BEFORE anything moves: a crash after the move must never leave a marked record whose item
+    /// is gone, which the hourly job would finish by deleting the put-back files' history.
+    /// A failed save is an error: nothing moves.
+    pub(crate) fn unmark_put_back(&self, keys: &[String], bins: &mut Map<String, Value>) -> io::Result<()> {
+        let mut any = false;
+        for k in keys {
+            if let Some(Value::Object(o)) = bins.get_mut(k) {
+                any |= o.remove("forgetting").is_some();
+            }
+        }
+        if any {
+            let record = Value::Object(std::mem::take(bins));
+            let saved = self.save_json(&self.bin_index_path(), &record);
+            if let Value::Object(m) = record {
+                *bins = m;
+            }
+            saved?;
+        }
+        Ok(())
+    }
+
     /// The marks [`Self::journal_forget`] left on records of `names` that were not forgotten.
     fn unjournal_forget(&self, space: &str, names: &[String], bins: &mut Map<String, Value>) {
         for n in names {
@@ -4695,8 +4744,7 @@ impl Store {
         let mut bins = self.try_load_json(&self.bin_index_path())?;
         let now_s = now() as i64;
         let listing = listed.unwrap_or_else(|| self.list_space_bins(&space));
-        // No version sweep here: it stats every id of a forgotten item, too slow under the lock.
-        let (where_, changed) = self.bin_tidy(&space, &mut bins, now_s, &listing, false);
+        let (where_, changed) = self.bin_tidy(&space, &mut bins, now_s, &listing);
         if changed {
             self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
         }
@@ -4864,6 +4912,8 @@ impl Store {
         access: Option<&crate::sharing::Access>,
     ) -> R<Reply> {
         let key = self.bin_key(space, name);
+        // Card 381 B: a leftover "forgetting" mark goes (saved) before anything moves.
+        self.unmark_put_back(std::slice::from_ref(&key), bins)?;
         let info = bins.get(&key).cloned().unwrap_or(json!({}));
         let exact = qs(q, "exact") == Some("1");
         // A person who isn't the owner was told the place from the shared folder's name on.
