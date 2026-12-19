@@ -85,6 +85,8 @@ mod newfile;
 mod noapp_literal_tests;
 mod notes;
 mod oidc;
+#[cfg(test)]
+mod people_route_tests;
 mod photos;
 mod place;
 mod playable;
@@ -94,8 +96,6 @@ mod publiclink;
 #[cfg(test)]
 mod role_first_tests;
 mod routes;
-#[cfg(test)]
-mod people_route_tests;
 #[cfg(test)]
 mod routes_tests;
 #[cfg(test)]
