@@ -146,7 +146,10 @@ async fn todays_app_names_every_row_of_the_new_answer_correctly() {
 
 /// Card 390 S3a: the same answer (the app's fixture) with no stored date facts and with facts
 /// for other sizes and times only (all ignored). This scene's pictures hold no date, so its
-/// builds store none: its "full" table is the empty one (the viewer scene has dated pictures).
+/// builds store none: its "full" table is the empty one. Neither fixture scene (this one, the
+/// viewer's) has a dated row, so neither proves anything about facts that ARE used: the dated
+/// scene's whole answer is compared in `date_facts_tests::the_whole_dated_answer_is_the_same_
+/// byte_for_byte_whatever_facts_are_stored`.
 #[tokio::test]
 async fn the_answer_is_the_same_whatever_date_facts_are_stored() {
     let (app, _) = scene("lk-order-facts").await;
