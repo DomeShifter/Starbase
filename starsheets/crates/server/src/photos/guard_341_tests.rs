@@ -161,7 +161,9 @@ async fn the_kept_allowed_set_follows_a_share_given_and_taken_back() {
         // Both of ben's pictures are in ada's library: a.jpg is left out of the groups only.
         let me = crate::auth::users(&app.store).into_iter().find(|u| u.username == "ada");
         let acc = sharing::Access::new(&app.store, app.auth, me.as_ref());
-        let lib = super::visible::Visible::library_listing(&app, &acc, &me, super::visible::Visible::counts(&app));
+        // `routes::library` (also on main, so the fail-first build compiles): nothing is shared
+        // by name yet, so it lists what `Visible::library_listing` lists here.
+        let lib = super::routes::library(&app, &acc);
         assert!(lib.ids.contains_key("ben/T/a.jpg") && lib.ids.contains_key("ben/T/b.jpg"), "{:?}", lib.ids);
     }
     let _ = (app.store.synced_index(), app.store.synced_folders());
