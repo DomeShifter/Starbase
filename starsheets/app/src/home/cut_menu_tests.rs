@@ -13,7 +13,7 @@ fn drive() -> (std::rc::Rc<FakeServer>, Driver) {
         "api/files",
         json!({
             "space": "ada", "admin": false,
-            "files": [{"id": "f1", "name": "plan.txt", "folder": "ada", "owner": "ada", "size": 4, "modified": 1}],
+            "files": [{"id": "f1", "name": "plan.txt", "folder": "ada", "owner": "ada", "size": 4, "modified": 1, "version": "1-1"}],
             "folders": ["ada", "ada/Archive"],
             "folder_info": {"ada": {"id": "d0", "owner": "ada"}, "ada/Archive": {"id": "d1", "owner": "ada"}},
             "shared": {"folders": [], "files": [], "roles": {}},

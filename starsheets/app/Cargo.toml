@@ -17,6 +17,8 @@ gridcraft-ui-egui = { workspace = true }
 starbase-savestate = { path = "../crates/savestate" }
 starbase-design = { path = "../crates/design", features = ["egui", "note", "history-client", "settings"] }
 starbase-cmdsearch = { path = "../crates/cmdsearch" }
+# The server's reply shapes (card 347): the file list is read through them.
+starbase-api = { path = "../crates/api" }
 gridcraft-chart = { workspace = true }
 # SVG loader for the toolbar icons (resvg).
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
