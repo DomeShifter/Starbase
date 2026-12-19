@@ -28,7 +28,11 @@ pub(super) async fn list_all(app: &Shared, q: (&str, bool, Option<String>), filt
         };
         // Folders shared with me aren't in this list (card 292), but the side menu counts its
         // rows from it: their counts come beside it.
-        let shared = library::shared_counts(&a, &svc, me.as_ref());
+        // Card 364 slice 4c-1: a failed read of those folders is 503 too, never counts of 0.
+        let shared = match library::shared_counts(&a, &svc, me.as_ref()) {
+            Ok(s) => s,
+            Err(e) => return Some(Err(e)),
+        };
         Some(Ok((reply, t, hit, library::waiting(&svc), user, shared)))
     })
     .await;
