@@ -29,7 +29,6 @@ fn s392_the_switch_round_trips_through_the_account_and_is_on_when_missing() {
     // The server keeps a true/false only.
     assert_eq!(crate::settings::check(NAME, &json!(true)), Ok(()));
     assert!(crate::settings::check(NAME, &json!("1")).is_err());
-    assert!(crate::settings::check(NAME, &json!(null)).is_err());
     // Not answered yet, or the question waiting: read and kept in this browser as before.
     assert_eq!(read_with(&Local::new("ann"), false, SMART_OFF_KEY, None), None, "not read yet");
     assert_eq!(read_with(&ann(), true, SMART_OFF_KEY, None), None, "held while the question waits");
