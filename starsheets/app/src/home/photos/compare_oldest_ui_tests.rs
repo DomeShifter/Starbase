@@ -18,7 +18,8 @@ fn kittest_one_wins_on_the_oldest_row_and_the_other_version_says_where_its_date_
     assert_eq!(wins, vec![0], "only version 1's best copy wins the Oldest row");
     let notes: Vec<usize> = (0..4).filter(|ci| drawn(&h.ctx, &format!("look:cmp:note:10:{ci}")).is_some()).collect();
     assert_eq!(notes, vec![2], "only the kept copy that gets a date says so");
-    assert_eq!(h.query_all_by_label("gets the date of Version 1").count(), 1);
+    // The scene's first version is numbered 1 (the page prints it +1).
+    assert_eq!(h.query_all_by_label("gets the date of Version 2").count(), 1);
     assert!(h.query_by_label_contains("saved first wins, across all versions").is_some(), "the row's rule");
 }
 

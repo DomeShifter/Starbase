@@ -33,9 +33,10 @@ fn a_version_that_gets_the_other_versions_date_has_no_win_of_its_own() {
     let r = row10(&scene_s1_plans(&[(2, plan("date", "A"))]));
     assert_eq!(wins(&r), 1, "one winner on the page");
     assert_eq!(r[0].0, Mark::Best, "version 1's best copy wins");
-    assert_eq!(r[2].1, Some(0), "version 2's kept copy gets the date of version 1 (counted from 0)");
+    // The scene numbers its versions 1 and 2 as the server's `version` (the page prints it +1).
+    assert_eq!(r[2].1, Some(1), "the kept copy of the second version gets the date of the first (A's version)");
     assert_eq!(r.iter().filter(|c| c.1.is_some()).count(), 1, "the note is on that one cell");
-    assert_eq!(date_note(0), "gets the date of Version 1");
+    assert_eq!(date_note(1), "gets the date of Version 2", "the page counts the server's version +1");
 }
 
 /// The page promises only what the plan does: every doubt leaves each version its own winner.
