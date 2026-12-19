@@ -16,7 +16,7 @@ fn file(path: &str, date: &str) -> File {
         path: path.to_string(),
         can: Can { own: true, may_edit: true, writable: true },
         may_bin: true,
-        entry: Some(path.bytes().fold(7u64, |e, b| e * 131 + u64::from(b))),
+        entry: Some(path.bytes().fold(7u64, |e, b| e.wrapping_mul(131).wrapping_add(u64::from(b)))),
         time: 100,
         vals: Vals { taken: Some(date.to_string()), ..Vals::default() },
         ..File::default()
