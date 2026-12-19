@@ -563,48 +563,56 @@ fn in_extra(path: &str) -> bool {
     path.split('/').nth(1) == Some("starbase-mounts")
 }
 
-/// The file and folder rows of a files listing (the whole Drive, or one extra folder).
+/// What a file list reply that does not read says (card 347): the last good list stays on screen.
+const BAD_LIST: &str = "Couldn\u{2019}t read the server\u{2019}s file list.";
+
+/// The file and folder rows of a files listing (the whole Drive, or one extra folder), read
+/// through the shared reply types (card 347): a reply without the list's shape is an error
+/// (`BAD_LIST`), never an empty list. A missing role word is your own item (owner); a word this
+/// build does not know is a viewer.
 fn parse_rows(v: &Json) -> Result<(Vec<FileRow>, Vec<FolderRow>), String> {
-    let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
-    let files: Vec<FileRow> = v["files"]
-        .as_array()
+    let listing = <starbase_api::FilesListing as serde::Deserialize>::deserialize(v).map_err(|e| {
+        log::warn!("file list reply did not read: {e}");
+        BAD_LIST.to_string()
+    })?;
+    let role = |r: Option<starbase_design::Role>| r.unwrap_or(starbase_design::Role::Owner).word().to_string();
+    let share = |s: &Option<Json>| s.as_ref().and_then(sharing::MyShare::parse);
+    let files: Vec<FileRow> = listing
+        .files
         .into_iter()
-        .flatten()
         .map(|f| FileRow {
-            id: s(f, "id"),
-            name: s(f, "name"),
-            folder: s(f, "folder"),
-            modified: f["modified"].as_i64().unwrap_or(0),
-            size: f["size"].as_u64().unwrap_or(0),
-            version: s(f, "version"),
-            owner: s(f, "owner"),
-            role: f["role"].as_str().unwrap_or("owner").into(),
-            starred: f["starred"].as_bool().unwrap_or(false),
-            shared: f["shared"].as_bool().unwrap_or(false),
-            sharing: sharing::MyShare::parse(&f["sharing"]),
-            opened: f["opened"].as_i64(),
-            changed_by: s(f, "changed_by"),
-            mentioned_by: s(f, "mentioned_by"),
-            notes: f["notes"].as_u64().map(|n| n as usize),
+            sharing: share(&f.sharing),
+            role: role(f.role),
+            id: f.id,
+            name: f.name,
+            folder: f.folder,
+            modified: f.modified,
+            size: f.size,
+            version: f.version,
+            owner: f.owner.unwrap_or_default(),
+            starred: f.starred.unwrap_or(false),
+            shared: f.shared.unwrap_or(false),
+            opened: f.opened,
+            changed_by: f.changed_by.unwrap_or_default(),
+            mentioned_by: f.mentioned_by.unwrap_or_default(),
+            notes: f.notes.map(|n| n as usize),
         })
         .collect();
-    let info = v["folder_info"].as_object().cloned().unwrap_or_default();
-    let folders: Vec<FolderRow> = v["folders"]
-        .as_array()
+    let info = listing.folder_info;
+    let folders: Vec<FolderRow> = listing
+        .folders
         .into_iter()
-        .flatten()
-        .filter_map(|f| f.as_str())
         .map(|p| {
-            let i = info.get(p).cloned().unwrap_or_default();
+            let i = info.get(&p).cloned().unwrap_or_default();
             FolderRow {
-                path: p.into(),
-                id: s(&i, "id"),
-                owner: s(&i, "owner"),
-                role: i["role"].as_str().unwrap_or("owner").into(),
-                starred: i["starred"].as_bool().unwrap_or(false),
-                shared: i["shared"].as_bool().unwrap_or(false),
-                sharing: sharing::MyShare::parse(&i["sharing"]),
-                colour: house::folder_colour(i["colour"].as_str().unwrap_or("")),
+                id: i.id.unwrap_or_default(),
+                owner: i.owner.unwrap_or_default(),
+                role: role(i.role),
+                starred: i.starred.unwrap_or(false),
+                shared: i.shared.unwrap_or(false),
+                sharing: share(&i.sharing),
+                colour: house::folder_colour(i.colour.as_deref().unwrap_or("")),
+                path: p,
             }
         })
         .collect();
@@ -1086,13 +1094,22 @@ impl Home {
             return;
         }
         let Some(folder) = v["lazy"].as_str().map(str::to_string) else { return };
+        // A part that does not read (card 347) is a failed read of that folder (Try again), with
+        // the reason in the message line; the rows already shown stay.
+        let (files, folders) = match parse_rows(&v) {
+            Ok(rows) => rows,
+            Err(e) => {
+                self.lazy_failed.insert(folder);
+                self.error = Some(e);
+                return;
+            }
+        };
         self.lazy_failed.remove(&folder);
         self.lazy_done.insert(folder.clone());
         let searched = !v["q"].as_str().unwrap_or("").is_empty();
         if v["capped"].as_bool().unwrap_or(false) {
             self.lazy_capped.insert(v["q"].as_str().unwrap_or("").to_string());
         }
-        let (files, folders) = parse_rows(&v).unwrap_or_default();
         self.listing_gen += 1;
         if !searched {
             self.files.retain(|f| f.folder != folder);
@@ -1223,12 +1240,18 @@ impl Home {
     }
 
     fn take_list(&mut self, v: Json) {
+        // A list that does not read (card 347) is a failed read: the error page when nothing is
+        // shown yet, else the message line over the last good list; nothing of it is taken (not
+        // its rows, not whose space or admin).
+        let (files, folders) = match parse_rows(&v) {
+            Ok(rows) => rows,
+            Err(e) => return self.take_error(e),
+        };
         self.take_moving(&v);
         self.load_failed = None;
         self.loading = false;
         let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
         self.take_start_fields(&v);
-        let (files, folders) = parse_rows(&v).unwrap_or_default();
         // Rows read from extra folders aren't in the whole list: keep them; the folder shown is
         // read again (below).
         let kept_files: Vec<FileRow> = std::mem::take(&mut self.files).into_iter().filter(|f| in_extra(&f.folder)).collect();
