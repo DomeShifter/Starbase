@@ -1012,6 +1012,19 @@ fn same_follows_the_servers_verdict_not_the_shown_values() {
     // Picture size, save quality, people tags and oldest file keep their marks beside it.
     assert_eq!(marks(&m, 2)[..2], [Mark::Same, Mark::Same]);
     assert_eq!(marks(&m, 3)[..2], [Mark::Plain, Mark::Plain]);
+    // People tags: V1 wins/lost; V2's two copies hold the same people, so they say "same" (mockup).
+    let mut cols2 = cols.iter().map(|c| c.cells.clone()).collect::<Vec<_>>();
+    let ann = json!({"names": ["Ann"], "rating": null});
+    for (i, o) in [(2, "best"), (3, "same")] {
+        set(&mut cols2[i], 5, ann.clone(), "rec", o);
+    }
+    for (c, x) in cols.iter_mut().zip(cols2) {
+        c.cells = x;
+    }
+    let m = Model::build(&group_of(&cols), true).unwrap();
+    assert_eq!(marks(&m, 5), vec![Mark::Best, Mark::LostHere, Mark::Same, Mark::Same]);
+    // Oldest file: one winner across the versions, no "same" beside it.
+    assert!(marks(&m, 10).iter().all(|x| *x != Mark::Same), "{:?}", marks(&m, 10));
     // A copy the server calls worse in version 1: no "same" there.
     set(&mut cols[1].cells, 9, size(5_100_000, 0), "rec", "worse");
     let k = marks(&Model::build(&group_of(&cols), true).unwrap(), 9);
