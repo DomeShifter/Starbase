@@ -1,6 +1,6 @@
 //! Card 392: File > Settings has a tick box "Show Smart Fill suggestions", the same switch as
 //! Tools > Suggestion controls > "Turn off Smart Fill suggestions".
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use gridcraft_ui_egui::{Services, SheetApp};
 use serde_json::json;
 
