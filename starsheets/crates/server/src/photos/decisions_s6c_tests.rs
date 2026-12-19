@@ -46,7 +46,7 @@ async fn decisions_s6c_flag_is_true_with_a_waiting_choice_and_false_after_apply(
     // Another account sees the same notice (it is about the server, not a person's data).
     let bob = get(&l.app, "/api/photos/people", Some("bob"), &[]).await;
     assert_eq!(bob.json["restoring"].as_bool(), Some(true), "{}", bob.json);
-    ph.with_db(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000)).unwrap();
+    ph.with_db(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000, true)).unwrap();
     assert_eq!(flags(&l.app).await, all(false), "applied: the notice is gone");
 }
 
@@ -63,7 +63,7 @@ async fn decisions_s6c_a_choice_waiting_for_a_missing_face_does_not_hold_the_fla
     let count = || -> i64 { ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM decision_line", [], |r| r.get(0))).unwrap() };
     let before = count();
     assert_eq!(flags(&l.app).await, all(true));
-    ph.with_db(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000)).unwrap();
+    ph.with_db(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000, true)).unwrap();
     assert_eq!(flags(&l.app).await, all(false), "its face is not here: it waits for the face, the notice is gone");
     assert_eq!(count(), before, "reading the flag writes no line");
 }
@@ -74,7 +74,7 @@ fn gone_line(k: &str, v: Value) -> Line {
 
 fn take_and_apply(ph: &std::sync::Arc<super::Photos>, lines: &[Line]) {
     ph.with_db(|ix| decisions_apply::take_in(ix.conn(), lines)).unwrap();
-    ph.with_db(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000)).unwrap();
+    ph.with_db(|ix| decisions_apply::apply_batch(ix.conn(), "", 1_000, true)).unwrap();
 }
 
 const GONE: &str = "ffffffffffffffff";
