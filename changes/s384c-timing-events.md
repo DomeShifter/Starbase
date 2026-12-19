@@ -1,1 +1,2 @@
-Tests: the probe-wait and first-list lock tests count polls and events, not seconds (card 384 S2)
+### Changed
+- Tests: the audio-tag probe wait and the first-photo-list lock test now prove their point by counting polls and steps instead of seconds, so a busy build machine cannot make them fail (card 384).
