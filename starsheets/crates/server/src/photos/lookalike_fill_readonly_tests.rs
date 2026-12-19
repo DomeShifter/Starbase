@@ -41,7 +41,8 @@ async fn no_date_case(what: &str, ro: &str) -> (Shared, String, Value, HashMap<S
     assert!(in_index(&app, B).unwrap_or_default().starts_with(OLD), "setup: b.jpg's date was read");
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!((v3(&p, "a.jpg", "default"), v3(&p, "a.jpg", "receiver")), (json!("keep"), Value::Null), "setup: {g}");
-    assert_eq!((v3(&p, "b.jpg", "default"), v3(&p, "b.jpg", "default_reason")), (json!("keep"), json!("holds:date")), "setup: {g}");
+    // b.jpg's picture records the camera too (as `taken` writes it), which a.jpg lacks.
+    assert_eq!((v3(&p, "b.jpg", "default"), v3(&p, "b.jpg", "default_reason")), (json!("keep"), json!("holds:date+camera")), "setup: {g}");
     (app, a, g, p)
 }
 
@@ -57,6 +58,11 @@ async fn keep3(app: &Shared, g: &Value, bin: &[&str], chosen: &[&str], shown: &[
 
 fn lost_date(p: &HashMap<String, Value>, name: &str) -> Value {
     json!({"from": id(p, name), "field": "date"})
+}
+
+/// What b.jpg of `no_date_case` takes to the Bin: its date and its camera, in that order.
+fn lost_b(p: &HashMap<String, Value>) -> Vec<Value> {
+    vec![lost_date(p, "b.jpg"), json!({"from": id(p, "b.jpg"), "field": "camera"})]
 }
 
 /// E14 (James Q5): the copy holding the date stays when the page's default ticks are sent, also
@@ -88,13 +94,16 @@ async fn e14_ticked_anyway_goes_only_with_the_warning_and_the_reply_names_it() {
     let place = json!({"from": b, "field": "place"});
     let r = keep3(&app, &g, &[&b], &[&b], &[], Some(&[place])).await;
     refused_whole(&app, &r, &[&a], &[&a, B], "a warning about another detail");
-    let r = keep3(&app, &g, &[&b], &[&b], &[], Some(&[lost_date(&p, "b.jpg"), lost_date(&p, "b.jpg")])).await;
+    let r = keep3(&app, &g, &[&b], &[&b], &[], Some(&[lost_date(&p, "b.jpg")])).await;
+    refused_whole(&app, &r, &[&a], &[&a, B], "a warning about the date only");
+    let twice: Vec<Value> = lost_b(&p).into_iter().chain([lost_date(&p, "b.jpg")]).collect();
+    let r = keep3(&app, &g, &[&b], &[&b], &[], Some(&twice)).await;
     refused_whole(&app, &r, &[&a], &[&a, B], "the warning twice");
     let r = keep3(&app, &g, &[&b], &[&b], &[], Some(&[json!("date")])).await;
     refused_whole(&app, &r, &[&a], &[&a, B], "a warning that is not a list of details");
-    let r = keep3(&app, &g, &[&b], &[&b], &[], Some(&[lost_date(&p, "b.jpg")])).await;
+    let r = keep3(&app, &g, &[&b], &[&b], &[], Some(&lost_b(&p))).await;
     assert_eq!((r.status, binned(&r.json)), (200, vec![b.clone()]), "{}", r.json);
-    assert_eq!(r.json["lost"], json!([lost_date(&p, "b.jpg")]), "the reply names what went to the Bin: {}", r.json);
+    assert_eq!(r.json["lost"], json!(lost_b(&p)), "the reply names what went to the Bin: {}", r.json);
     assert!(!app.store.full(B).exists(), "b.jpg went to the Bin");
     assert_eq!(side_of(&app, &a), None, "the read-only kept copy was written");
     let u = undo(&app, "ada", &r.json).await;
