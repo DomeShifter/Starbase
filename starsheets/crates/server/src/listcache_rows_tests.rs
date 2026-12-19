@@ -70,7 +70,6 @@ async fn marked_rows_give_the_same_bytes_as_marked_values() {
     let (dir, app, ann) = rig("starsheets-s364c-marks", &["ann/Work/a.txt", "ann/Work/b.txt", "ann/Own/c.txt", "ann/Notes/Book.notes"]);
     std::fs::write(app.store.full("ann/Notes/Book.notes"), br#"{"format":1,"notes":[{},{}]}"#).unwrap();
     crate::auth::add(&app.store, "bob", "Bob", "bobpassword").unwrap();
-    let bob = crate::auth::new_session(&app.store, "bob").unwrap();
     let (_, list) = ask(&app, &ann, "GET", "/api/files", Vec::new()).await;
     let (a, c) = (id_of(&list, "a.txt"), id_of(&list, "c.txt"));
     let ok = |r: (u16, Bytes)| assert!(r.0 < 300, "{} {}", r.0, String::from_utf8_lossy(&r.1));

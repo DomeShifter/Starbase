@@ -2855,7 +2855,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
                 a.file_paths.get(&id).filter(|p| mounts::private_path(p)).and_then(|p| {
                     // Its folder shows as the owner's space only: the linked folder's path stays hidden.
                     app.store.file_row(&id, p).map(|mut row| {
-                        row.folder = store::space_of(p);
+                        row.folder = store::space_of(p).to_string();
                         row
                     })
                 })
