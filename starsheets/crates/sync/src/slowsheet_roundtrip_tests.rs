@@ -223,7 +223,7 @@ fn csv_round_trip_keeps_bytes_and_values() {
     let again = gridcraft_engine::io::save_bytes(&back, "slow.csv").expect("saves again");
     assert_eq!(csv, again, "csv bytes after a round trip");
     let values = |wb: &Workbook| -> Vec<((u32, u32), Value)> {
-        wb.active_sheet().cells.iter().filter(|(_, c)| !c.value.is_empty()).map(|(p, c)| ((p.row, p.col), c.value.clone())).collect()
+        wb.sheets[wb.active_sheet()].cells.iter().filter(|(_, c)| !c.value.is_empty()).map(|(p, c)| ((p.row, p.col), c.value.clone())).collect()
     };
     let (want, got) = (values(&made), values(&back));
     assert!(!want.is_empty(), "the saved sheet holds values");
