@@ -3,7 +3,7 @@
 //! start fields, link previews, the Bin clean-up state, a person's own picture and word list.
 //!
 //! These arms moved here unchanged; each family has its own row(s) in the route table (routes.rs,
-//! owner `Library`), and `accounts()` hands those rows here. A request that matches none of these
+//! owner `Library`), and `dispatch::route` hands those rows here (card 336 S4b-3b; it was `accounts()`). A request that matches none of these
 //! arms gets `None`, exactly as it did from `accounts()`.
 
 use axum::body::Body;

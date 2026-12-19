@@ -530,43 +530,6 @@ pub(crate) async fn wrong(code: u16, why: &str) -> Response<Body> {
     error(code, why)
 }
 
-/// The account family's rows (`Owner::Accounts`, `Session`, `Library`, `People`, `Sso`, `Devices`):
-/// the route table's row for the request names the handler (accounts/session.rs, library.rs,
-/// people.rs, sso.rs, device_api.rs); a request whose row is the family's own gets `None`. The row
-/// is looked up once and the handler chosen from it (card 336 S4b-3a review follow-up).
-/// Password hashes are made and checked outside the store lock (slow()); sign-in, sign-up and
-/// setup tries are limited per address and per username (guard.rs).
-#[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
-async fn accounts(
-    app: &Shared,
-    me: Option<auth::User>,
-    m: &str,
-    p: &[String],
-    q: &HashMap<String, String>,
-    headers: &HeaderMap,
-    body: &[u8],
-    ask: Ask,
-) -> Option<Response<Body>> {
-    use routes::Owner;
-    let owner = routes::lookup(m, p).map(|r| r.owner);
-    if !matches!(owner, Some(Owner::Session | Owner::Library | Owner::People | Owner::Sso | Owner::Devices)) {
-        return None;
-    }
-    let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    match owner {
-        // Card 336 S4a: sign-in, sign-up, sign-out, me, info and setup (accounts/session.rs).
-        Some(Owner::Session) => accounts::session::route(app, me, m, p, headers, json, ask).await,
-        // Card 336 S4b-1: the library and folders arms (accounts/library.rs).
-        Some(Owner::Library) => accounts::library::route(app, me, m, p, q, headers, body, json, ask).await,
-        // Card 336 S4b-2: sign-up settings, two-step, a person's settings and the people list (accounts/people.rs).
-        Some(Owner::People) => accounts::people::route(app, me, m, p, q, headers, body, json).await,
-        // Card 336 S4b-3a: single sign-on and desktop-app sign-in (accounts/sso.rs, accounts/device_api.rs).
-        Some(Owner::Sso) => accounts::sso::route(app, me, m, p, q, headers, json, ask).await,
-        Some(Owner::Devices) => accounts::device_api::route(app, me, m, p, q, headers, json, ask).await,
-        _ => None,
-    }
-}
-
 // ---------------------------------------------------------------- desktop apps
 
 /// The page a person opens to let a desktop app in (devices.rs).
@@ -2448,7 +2411,14 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         Ok(x) => x,
         Err(resp) => return resp,
     };
-    if let Some(resp) = accounts(&app, me.clone(), &m, &p, &q, &headers, &body, ask).await {
+    // Card 336 S4b-3b: the account family (sign-in, people, library, single sign-on, devices) is
+    // answered here by the handler its route-table row names (dispatch.rs, Stage::Accounts):
+    // after the body and the person judged again, before the sign-in check below (those arms
+    // answer signed-out people themselves). Password hashes are made and checked outside the
+    // store lock (slow()); sign-in, sign-up and setup tries are limited per address and per
+    // username (guard.rs).
+    let acc = dispatch::Req { m: &m, p: &p, q: &q, me: me.clone(), headers: &headers, body: &body, ask };
+    if let Some(resp) = dispatch::route(&app, routes::lookup(&m, &p), dispatch::Stage::Accounts, acc).await {
         return resp;
     }
     if p.first().map(String::as_str) == Some("storage") && p.len() == 1 && (m == "GET" || m == "POST") {
@@ -2481,8 +2451,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     }
     // Card 336 S3: notes, share notices, drives, storage watch, backup, add-sheets and per-file
     // media are answered by the handler their route-table row names (dispatch.rs).
-    let r = dispatch::Req { m: &m, p: &p, q: &q, me: me.clone(), headers: &headers, body: &body };
-    if let Some(resp) = dispatch::route(&app, routes::lookup(&m, &p), r).await {
+    let r = dispatch::Req { m: &m, p: &p, q: &q, me: me.clone(), headers: &headers, body: &body, ask };
+    if let Some(resp) = dispatch::route(&app, routes::lookup(&m, &p), dispatch::Stage::SignedIn, r).await {
         return resp;
     }
     // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
