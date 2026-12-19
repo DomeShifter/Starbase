@@ -20,7 +20,7 @@ use crate::user_once_tests::{account, png, streaming, until_resolved};
 
 /// Every account-family path word (the rows owned by Accounts, Session, People, Library, Sso and
 /// Devices in routes.rs), after `/api/`.
-const WORDS: &[&str] = &[
+pub(crate) const WORDS: &[&str] = &[
     "info",
     "setup",
     "signup",
@@ -60,16 +60,16 @@ const WORDS: &[&str] = &[
 ];
 
 /// Every method, and one the server has never heard of.
-const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "BREW"];
+pub(crate) const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "BREW"];
 
 /// A fresh address per request, so no try limit (per address) changes a later answer.
-fn fresh_ip() -> String {
+pub(crate) fn fresh_ip() -> String {
     static N: AtomicU32 = AtomicU32::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     format!("10.236.{}.{}", (n / 250) % 250, n % 250 + 1)
 }
 
-async fn sign_in_boss(app: &crate::Shared) -> String {
+pub(crate) async fn sign_in_boss(app: &crate::Shared) -> String {
     let g = post(app, &fresh_ip(), "/api/login", "", json!({"username": "boss", "password": "bosspassword"})).await;
     assert_eq!(g.status, 200, "boss signs in: {:?}", g.json);
     cookie_of(&g)
@@ -291,12 +291,22 @@ async fn settings(app: &crate::Shared, cookie: &str) -> Value {
 #[tokio::test]
 async fn module_rows_still_need_sign_in() {
     let (app, _, boss) = owned().await;
-    for p in ["/api/drives", "/api/notes", "/api/backup"] {
-        let out = send(&app, &fresh_ip(), "GET", p, "", &[], vec![]).await;
-        assert_eq!(out.status, 401, "{p} signed out: {:?}", out.json);
+    // One request per module owner of the signed-in stage (Notes, Drives, Backup, ShareNotices,
+    // StorageWatch, AddSheets, Media): [method, path].
+    for (m, p) in [
+        ("GET", "/api/drives"),
+        ("GET", "/api/notes"),
+        ("GET", "/api/backup"),
+        ("GET", "/api/share-notices"),
+        ("GET", "/api/storage/watch"),
+        ("POST", "/api/files/nofile/add-sheets"),
+        ("GET", "/api/files/nofile/thumb"),
+    ] {
+        let out = send(&app, &fresh_ip(), m, p, "", &[], vec![]).await;
+        assert_eq!(out.status, 401, "{m} {p} signed out: {:?}", out.json);
         // Positive control: signed in, the module itself answers.
-        let signed = send(&app, &fresh_ip(), "GET", p, &boss, &[], vec![]).await;
-        assert_ne!(signed.status, 401, "{p} signed in: {:?}", signed.json);
+        let signed = send(&app, &fresh_ip(), m, p, &boss, &[], vec![]).await;
+        assert_ne!(signed.status, 401, "{m} {p} signed in: {:?}", signed.json);
     }
 }
 
