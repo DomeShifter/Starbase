@@ -37,7 +37,9 @@ pub enum Owner {
     NewFile,
     /// New from a template: made as an upload of the template's file.
     Templates,
-    /// The rest of the account family: words that have a row but no handler of their own (`accounts()` in main.rs answers `None`).
+    /// The rest of the account family: words that have a row but no handler of their own
+    /// (`dispatch::route` answers `None`: a signed-out person gets the sign-in check's 401, a
+    /// signed-in one goes on to "no such route").
     Accounts,
     /// Sign-in, sign-up, sign-out, who-am-I, server info and first-owner setup (accounts/session.rs).
     Session,
@@ -225,7 +227,8 @@ pub static ROUTES: &[Route] = &[
     row(POST, &[Lit("new")], Owner::NewFile, Needed, Small),
     // Accounts: these come before sign-in, with small bodies.
     // The first word alone decides "before sign-in", so each of these rows takes any words after
-    // it (accounts() answers 404 to those, without a sign-in).
+    // it. Their own handler is none (card 336 S4b-3b: it never answered 404 itself): those
+    // requests go on, so signed out the sign-in check says 401 and signed in there is no route.
     // Card 336 S4a: the session arms each have their own narrow row (accounts/session.rs); the
     // family rows after them keep answering every other method and longer path as before.
     row(GET, &[Lit("info")], Owner::Session, Before, Small),
@@ -271,7 +274,7 @@ pub static ROUTES: &[Route] = &[
     // Accounts' settings: signed in.
     // Card 336 S4b-1: the library and folders arms (accounts/library.rs). Avatar and words answer
     // every method and path; the others have a narrow row per arm and the family row after it keeps
-    // answering every other method as before (accounts() has no arm for them: no route).
+    // answering every other method as before (accounts/library.rs has no arm for them: no route).
     row(POST, &[Lit("avatar")], Library, Needed, Avatar),
     row(ANY, &[Lit("avatar"), Rest], Library, Needed, Small),
     row(ANY, &[Lit("words"), Rest], Library, Needed, Small),

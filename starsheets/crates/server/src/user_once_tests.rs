@@ -23,7 +23,7 @@ fn routes(file: &str) -> Vec<String> {
     ]
 }
 
-async fn account(app: &crate::Shared, ip: &str, boss: &str, name: &str) -> String {
+pub(crate) async fn account(app: &crate::Shared, ip: &str, boss: &str, name: &str) -> String {
     let made = post(app, ip, "/api/users", boss, json!({"username": name, "name": name, "password": format!("{name}password1")})).await;
     assert_eq!(made.status, 200, "make {name}: {}", made.json);
     cookie_of(&post(app, ip, "/api/login", "", json!({"username": name, "password": format!("{name}password1")})).await)
@@ -140,7 +140,7 @@ async fn one_person_never_gets_anothers_files() {
 
 /// A request whose body arrives in two parts: the first part now, the rest only when the
 /// returned sender is used (dropping it ends the body). Through the real router.
-fn streaming(
+pub(crate) fn streaming(
     app: &crate::Shared,
     ip: &str,
     method: &str,
@@ -174,7 +174,7 @@ fn streaming(
 }
 
 /// Waits until the server has worked out who sent the streaming request (its `Me` is fixed).
-async fn until_resolved(cookie: &str, before: usize) {
+pub(crate) async fn until_resolved(cookie: &str, before: usize) {
     for _ in 0..500 {
         if resolves::of_cookie(cookie) > before {
             return;
@@ -184,7 +184,7 @@ async fn until_resolved(cookie: &str, before: usize) {
     panic!("the server never worked out who sent the request");
 }
 
-fn png() -> Vec<u8> {
+pub(crate) fn png() -> Vec<u8> {
     let img = image::RgbaImage::from_pixel(200, 200, image::Rgba([0, 160, 0, 255]));
     let mut out = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();

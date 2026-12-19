@@ -1,7 +1,7 @@
 //! Card 336 S4a: sign-in, sign-up, sign-out, who-am-I, server info and first-owner setup.
 //!
 //! These arms used to sit in `accounts()` (main.rs). They moved here unchanged; each has its own
-//! row in the route table (routes.rs, owner `Session`), and `accounts()` hands those rows here.
+//! row in the route table (routes.rs, owner `Session`), and `dispatch::route` hands those rows here (card 336 S4b-3b; it was `accounts()`).
 //! A request that matches none of these arms gets `None`, exactly as it did from `accounts()`.
 
 use axum::body::Body;

@@ -6,28 +6,36 @@
 //! `handle` does around a request (lock timing, path hiding, list-cache reset, body limit,
 //! sign-in) still runs: this is called from inside it.
 //!
-//! A request whose row is not a module row (store, accounts, photos, ...) gets `None` and goes on
+//! Card 336 S4b-3b: the account family (sign-in, people, library, single sign-on, devices) is
+//! handed over here too, earlier: [`Stage::Accounts`], before the second sign-in check, where
+//! `accounts()` in main.rs used to be.
+//!
+//! A request whose row is not a row of the stage (store, photos, ...) gets `None` and goes on
 //! exactly as before.
 
 use std::collections::HashMap;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Response, header};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::routes::{Owner, Route};
 use crate::{
-    Shared, audiotags, auth, blocking, changesource, drives, error, notes, playable, please_sign_in, preview, send_json, sharenotices, sharing, zipdl,
+    Ask, Shared, accounts, audiotags, auth, blocking, changesource, drives, error, notes, playable, please_sign_in, preview, send_json, sharenotices,
+    sharing, zipdl,
 };
 
-/// What one request carries into a module handler.
+/// What one request carries into a handler.
 pub struct Req<'a> {
     pub m: &'a str,
     pub p: &'a [String],
     pub q: &'a HashMap<String, String>,
+    /// The person judged AGAIN once a write's body has arrived (never the one from before it).
     pub me: Option<auth::User>,
     pub headers: &'a HeaderMap,
+    /// The raw body, as read with the row's limit.
     pub body: &'a Bytes,
+    pub ask: Ask,
 }
 
 impl Req<'_> {
@@ -41,18 +49,49 @@ impl Req<'_> {
     }
 }
 
-/// The module handler for `row`, or `None` when the row belongs to a stage further on.
-pub async fn route(app: &Shared, row: Option<&'static Route>, r: Req<'_>) -> Option<Response<Body>> {
-    Some(match row?.owner {
-        Owner::Notes => notes_http(app, r).await,
-        Owner::ShareNotices => share_notices(app, r).await,
-        Owner::Drives => drives_http(app, r).await,
-        Owner::StorageWatch => storage_watch(app, r),
-        Owner::Backup => crate::backup_api(app, r.m, r.p, r.me.clone(), r.body, r.if_match()).await,
-        Owner::AddSheets => crate::add_sheets(app, r.me.clone(), r.id(), r.q, r.body.clone()).await,
-        Owner::Media => return media(app, r).await,
-        _ => return None,
-    })
+/// Where in `handle_inner` the request is handed over (card 336 S4b-3b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// After the body is read, the person judged again on writes and templates made into
+    /// uploads; BEFORE the second sign-in check. Only the account family answers here: its arms
+    /// answer signed-out people themselves (sign-in, setup, single sign-on, ...).
+    Accounts,
+    /// Past the second sign-in check and the shared-drive id sweep: the module rows.
+    SignedIn,
+}
+
+/// The handler for `row` at `stage`, or `None` when the row belongs to another stage (or has no
+/// handler): the request then goes on exactly as before.
+pub async fn route(app: &Shared, row: Option<&'static Route>, stage: Stage, r: Req<'_>) -> Option<Response<Body>> {
+    let owner = row?.owner;
+    match (stage, owner) {
+        // Card 336 S4b-3b (was `accounts()` in main.rs): the account family. The body's JSON is
+        // read once, as Null when it is not JSON; library and people also get the raw body (an
+        // avatar picture, a settings save judged by its size).
+        (Stage::Accounts, Owner::Session) => accounts::session::route(app, r.me, r.m, r.p, r.headers, json_of(r.body), r.ask).await,
+        (Stage::Accounts, Owner::Library) => accounts::library::route(app, r.me, r.m, r.p, r.q, r.headers, r.body, json_of(r.body), r.ask).await,
+        (Stage::Accounts, Owner::People) => accounts::people::route(app, r.me, r.m, r.p, r.q, r.headers, r.body, json_of(r.body)).await,
+        (Stage::Accounts, Owner::Sso) => accounts::sso::route(app, r.me, r.m, r.p, r.q, r.headers, json_of(r.body), r.ask).await,
+        (Stage::Accounts, Owner::Devices) => accounts::device_api::route(app, r.me, r.m, r.p, r.q, r.headers, json_of(r.body), r.ask).await,
+        // The family's catch-all rows (info, setup, signup, login, logout, me, users + longer
+        // paths) have no handler: they go on, so the sign-in check after this stage says 401 to
+        // a signed-out person and a signed-in one reaches "no such route", as before.
+        (Stage::Accounts, Owner::Accounts) => None,
+        (Stage::Accounts, _) => None,
+        (Stage::SignedIn, Owner::Notes) => Some(notes_http(app, r).await),
+        (Stage::SignedIn, Owner::ShareNotices) => Some(share_notices(app, r).await),
+        (Stage::SignedIn, Owner::Drives) => Some(drives_http(app, r).await),
+        (Stage::SignedIn, Owner::StorageWatch) => Some(storage_watch(app, r)),
+        (Stage::SignedIn, Owner::Backup) => Some(crate::backup_api(app, r.m, r.p, r.me.clone(), r.body, r.if_match()).await),
+        (Stage::SignedIn, Owner::AddSheets) => Some(crate::add_sheets(app, r.me.clone(), r.id(), r.q, r.body.clone()).await),
+        (Stage::SignedIn, Owner::Media) => media(app, r).await,
+        (Stage::SignedIn, _) => None,
+    }
+}
+
+/// The body as JSON, Null when it is not JSON (as `accounts()` read it).
+fn json_of(body: &[u8]) -> Value {
+    serde_json::from_slice(body).unwrap_or(Value::Null)
 }
 
 /// Notes' own store (card 311): never through Drive's routes.
