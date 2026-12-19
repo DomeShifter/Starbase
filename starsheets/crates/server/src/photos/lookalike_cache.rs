@@ -228,6 +228,32 @@ struct Slot {
     /// Kept over the limits because every other answer was in use: dropped at the next keep.
     over: bool,
     computes: u64,
+    /// The ids this person may open, kept with the answer (see [`allowed`]); dropped with it and
+    /// counted in its bytes.
+    allowed: Option<AllowedKept>,
+}
+
+/// Review of #1321 (13 ms -> ~300 ms per page at 100k pictures): the set [`allowed`] worked out,
+/// with everything it was worked out from. Used again only while ALL of it is unchanged.
+struct AllowedKept {
+    /// The Access view (card 187) it was worked out under. `Weak`: holds no view in memory, and
+    /// its address is never reused while held; a view changed in place (`Arc::make_mut`, new ids)
+    /// moves to a new address, so it no longer matches.
+    acc: std::sync::Weak<crate::sharing::Access>,
+    /// `Visible::counts` (visibility count, listing epoch), read before the view.
+    counts: (u64, u64),
+    /// This person's remembered library answer (vis_cache.rs) it was read from: when it was first
+    /// checked and how many pictures it holds (any other answer, or one past its TTL: rebuilt).
+    memo: (Instant, usize),
+    ids: Arc<HashSet<String>>,
+    bytes: usize,
+}
+
+impl AllowedKept {
+    /// Still the answer [`allowed`] would work out now.
+    fn fresh(&self, acc: &Arc<crate::sharing::Access>, counts: (u64, u64), memo: Option<(Instant, usize)>) -> bool {
+        std::sync::Weak::ptr_eq(&self.acc, &Arc::downgrade(acc)) && self.counts == counts && memo == Some(self.memo)
+    }
 }
 
 static SLOTS: LazyLock<Mutex<HashMap<String, Slot>>> = LazyLock::new(Default::default);
@@ -262,7 +288,7 @@ fn keep_in(all: &mut HashMap<String, Slot>, owner: &str, root: &Path, generation
     }
     for s in all.values_mut().filter(|s| s.root == root) {
         if s.kept.as_ref().is_some_and(|(g, _)| g.0[3] < generation.0[3]) {
-            s.kept = None;
+            (s.kept, s.allowed) = (None, None);
         }
     }
     let s = all.entry(owner.to_string()).or_default();
@@ -275,7 +301,7 @@ fn keep_in(all: &mut HashMap<String, Slot>, owner: &str, root: &Path, generation
     // push each other's answers out).
     loop {
         let held: Vec<(&String, usize, Option<Instant>, bool)> =
-            all.iter().filter(|(_, s)| s.root == root).filter_map(|(k, s)| s.kept.as_ref().map(|(_, b)| (k, b.bytes(), s.used, s.over))).collect();
+            all.iter().filter(|(_, s)| s.root == root).filter_map(|(k, s)| s.kept.as_ref().map(|(_, b)| (k, b.bytes() + s.allowed.as_ref().map_or(0, |k| k.bytes), s.used, s.over))).collect();
         let total: usize = held.iter().map(|h| h.1).sum();
         if held.len() <= MAX_ENTRIES && total <= CAP_BYTES {
             break;
@@ -286,7 +312,7 @@ fn keep_in(all: &mut HashMap<String, Slot>, owner: &str, root: &Path, generation
         match victim {
             Some(k) => {
                 if let Some(s) = all.get_mut(&k) {
-                    (s.kept, s.over) = (None, false);
+                    (s.kept, s.over, s.allowed) = (None, false, None);
                 }
             }
             None => {
@@ -364,14 +390,60 @@ fn held(root: &Path) {
 /// account (vis_cache.rs, dropped on any visibility change or watcher report), so a page costs a
 /// pass over the library's ids, not a check of each file. A read only, so WITHOUT the store lock,
 /// as card 312 S2b's People list.
+///
+/// Review of #1321 (speed): the set is kept with the person's kept answer ([`AllowedKept`]) and
+/// used again only while the Access view, the visibility count, the listing epoch and the
+/// remembered library answer are all the ones it was worked out from; any share, Locked, account,
+/// library folder or mount change, any request that can change who sees a picture, and any
+/// watcher report moves one of them, so the very next page works it out again. No clock of its
+/// own (the remembered answer's TTL still applies). Kept per person: the key, the view and the
+/// remembered answer each belong to one person.
 async fn allowed(app: &Shared, me: Option<auth::User>) -> Option<Arc<HashSet<String>>> {
     let a = app.clone();
     super::routes::off(move || {
+        let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
+        let key = super::lookalike_keep::owner(&a.store.root, &user);
+        let vkey = super::vis_cache::key(&a, &me);
         let counts = super::visible::Visible::counts(&a);
         let acc = crate::sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
-        Arc::new(super::visible::Visible::library_listing(&a, &acc, &me, counts).ids.into_values().collect())
+        let memo = super::vis_cache::get(&vkey, counts.1).map(|(at, m)| (at, m.len()));
+        if let Some(k) = slots().get(&key).and_then(|s| s.allowed.as_ref())
+            && k.fresh(&acc, counts, memo)
+        {
+            return k.ids.clone();
+        }
+        #[cfg(test)]
+        {
+            *ALLOWED_BUILDS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_insert(0) += 1;
+        }
+        let ids: Arc<HashSet<String>> = Arc::new(super::visible::Visible::library_listing(&a, &acc, &me, counts).ids.into_values().collect());
+        // The remembered answer the listing just used (or added to). None (a change came
+        // meanwhile, or nothing could be kept): this set is used once, not kept.
+        if let Some(memo) = super::vis_cache::get(&vkey, counts.1).map(|(at, m)| (at, m.len()))
+            && let Some(s) = slots().get_mut(&key)
+            && s.kept.is_some()
+        {
+            let bytes = ids.iter().map(|i| i.len() + 48).sum::<usize>() + 64;
+            s.allowed = Some(AllowedKept { acc: Arc::downgrade(&acc), counts, memo, ids: ids.clone(), bytes });
+        }
+        ids
     })
     .await
+}
+
+/// Tests: how many times [`allowed`] worked the set out for `owner` (`lookalike_keep::owner`).
+#[cfg(test)]
+static ALLOWED_BUILDS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub fn allowed_builds(owner: &str) -> u64 {
+    ALLOWED_BUILDS.lock().unwrap_or_else(|e| e.into_inner()).get(owner).copied().unwrap_or(0)
+}
+
+/// Tests: the set a Look-alikes page for `me` is filtered by right now (through [`allowed`]).
+#[cfg(test)]
+pub async fn allowed_now(app: &Shared, me: Option<auth::User>) -> HashSet<String> {
+    allowed(app, me).await.map(|s| (*s).clone()).unwrap_or_default()
 }
 
 /// `GET /api/photos/lookalikes?offset=N`: the kept answer when it is current, else see above.
@@ -401,7 +473,7 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
                 }
                 if !g.same_access(&now) {
                     // Made before a change to who may see what: dropped at once (review r895).
-                    (s.kept, s.over) = (None, false);
+                    (s.kept, s.over, s.allowed) = (None, false, None);
                 }
             }
             // Someone else's working-out under way: wait for it (it may be current); once it is
