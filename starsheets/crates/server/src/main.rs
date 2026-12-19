@@ -2880,7 +2880,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
             mine
         });
         Some(FileMarks {
-            owner: store::space_of(folder),
+            owner: store::space_of(folder).to_string(),
             role: a.file_role(id).name(),
             starred: starred.contains(&format!("f:{id}")),
             shared: a.file_shared(id),
