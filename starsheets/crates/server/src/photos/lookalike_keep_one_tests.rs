@@ -102,14 +102,15 @@ fn id_of_path(paths: &HashMap<String, String>, path: &str) -> String {
     paths.iter().find(|(_, p)| *p == path).map(|(i, _)| i.clone()).unwrap_or_default()
 }
 
-/// Three identical files: ada's two and Ben's, Ben's folder shared with ada (View) and ada's
-/// with Ben; b.jpg is ada's re-save holding the date.
+/// Three identical files: ada's two and Ben's; b.jpg is ada's re-save holding the date. Ben's
+/// folder is shared with nobody (ada owns the server: it is in her library); ada's folders are
+/// shared with Ben by name, so they are only in his Shared with me (card 345 S4, James 19 Dec).
 async fn with_ben(what: &str) -> (Shared, HashMap<String, String>) {
     let (a1, a2, bn, b) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/B/a.jpg", "ada/Tb/b.jpg");
     let (app, th) = app_with(what, &["ada", "ben"], &[(a1, (80, 60)), (a2, (80, 60)), (bn, (80, 60)), (b, (72, 54))]).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(a1, b, "saved"), (a2, b, "saved"), (bn, b, "saved")]);
-    for (folder, with) in [("ben/B", "ada"), ("ada/A1", "ben"), ("ada/A2", "ben"), ("ada/Tb", "ben")] {
+    for (folder, with) in [("ada/A1", "ben"), ("ada/A2", "ben"), ("ada/Tb", "ben")] {
         share(&app, folder, with, true);
     }
     give(&app, b, OLD);
@@ -118,18 +119,17 @@ async fn with_ben(what: &str) -> (Shared, HashMap<String, String>) {
 }
 
 /// E19 (test 4), both ways round: ada's Keep bins her own identical file only; Ben's file stays
-/// byte-identical. Ben's Keep never bins a file of ada's.
+/// byte-identical. ada's files never reach Ben's Look-alikes (shared with him by name), so no
+/// Keep of his can name them.
 #[tokio::test]
 async fn q1_bens_file_in_the_stack_stays_and_ben_as_caller_never_bins_adas_file() {
     let (a1, a2, bn) = ("ada/A1/a.jpg", "ada/A2/a.jpg", "ben/B/a.jpg");
     let (app, ids) = with_ben("lk-one2-ben").await;
     let bens = std::fs::read(app.store.full(bn)).unwrap();
-    let (g, p) = fresh(&app, "ben", "a.jpg").await;
-    assert_eq!(goes_of(&g), Vec::<Value>::new(), "setup: nothing goes in Ben's view: {g}");
-    let bin: Vec<String> = ["b.jpg"].iter().filter(|n| v3(&p, n, "default") == json!("bin")).map(|n| id(&p, n)).collect();
-    let bin: Vec<&str> = bin.iter().map(String::as_str).collect();
-    let r = keep_one(&app, "ben", &g, &bin).await;
-    assert!(app.store.full(a1).is_file() && app.store.full(a2).is_file(), "Ben's Keep bins no file of ada's: {}", r.json);
+    let b = "ada/Tb/b.jpg";
+    // Positive control: the same read as ada holds all four files.
+    assert_eq!(super::lookalike_giver_tests::held(&app, "ada", &[a1, a2, bn, b]).await.len(), 4, "control: ada's read");
+    assert_eq!(super::lookalike_giver_tests::held(&app, "ben", &[a1, a2, b]).await, Vec::<String>::new(), "ada's files in Ben's Look-alikes");
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!(goes_of(&g), vec![json!(ids[a2])], "setup: {g}");
     let r = keep_one(&app, "ada", &g, &[&id(&p, "b.jpg")]).await;
