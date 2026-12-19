@@ -669,6 +669,8 @@ mod counts_gen_tests;
 mod counts_roles_tests;
 #[path = "counts_tests.rs"]
 mod counts_tests;
+#[path = "date_facts_tests.rs"]
+mod date_facts_tests;
 #[path = "decisions_move_tests.rs"]
 mod decisions_move_tests;
 #[path = "decisions_s3_tests.rs"]

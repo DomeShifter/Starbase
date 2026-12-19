@@ -1207,7 +1207,19 @@ fn checked_v3<R>(
     let env = lk::V3Env { now: &now, side: &side, mine: &mine, moment_pair: &moment_pair, marks: &marks };
     let checked = lk::verify_v3(&answers, v, &env);
     refresh_stale(svc.as_deref(), &stale);
-    then(checked?, &protect)
+    // Card 390 S3a (review MUST 2): a refused Keep (409: `verify_v3`, or `then`'s live checks,
+    // `keep_fill::live` among them) forgets the stored date facts of the group's pictures, so a
+    // wrong stored fact can never make the group fail for ever: the next page reads them again.
+    let paths = lk::paths_named(&answers, v);
+    let out = checked.and_then(|ok| then(ok, &protect));
+    if let Err(r) = &out
+        && r.status() == 409
+        && let Some(s) = &svc
+        && let Err(e) = s.with_db(|ix| super::date_facts::forget(ix, &paths))
+    {
+        eprintln!("photos: a refused Keep's date facts not forgotten ({e})");
+    }
+    out
 }
 
 /// Card 368 S6a: Look-alikes "Keep all" (`on`) and its Undo, under the person's Keep lock.
