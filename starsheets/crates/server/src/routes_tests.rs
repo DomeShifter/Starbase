@@ -427,10 +427,13 @@ fn session_rows() {
         assert_eq!(owner(other, &[p]), family, "{other} /api/{p}: the family row");
         assert_eq!(owner(m, &[p, "x"]), family, "{m} /api/{p}/x: the family row");
     }
-    // Their neighbours are not taken: settings stay with accounts().
-    assert_eq!(owner("GET", &["me", "settings"]), family);
-    assert_eq!(owner("GET", &["signup", "settings"]), family);
-    assert_eq!(owner("POST", &["me", "2fa", "start"]), family);
+    // Their neighbours are not taken: settings are not the session's (S4b-2: they have their own
+    // People rows, see `people_rows`; devices and single sign-on stay with accounts()).
+    let people = Some("People".to_string());
+    assert_eq!(owner("GET", &["me", "settings"]), people);
+    assert_eq!(owner("GET", &["signup", "settings"]), people);
+    assert_eq!(owner("POST", &["me", "2fa", "start"]), people);
+    assert_eq!(owner("GET", &["devices", "code"]), family);
 }
 
 /// Card 336 S2 review: a thumbnail put on `files/uploads/thumb` is the per-file media route (the
@@ -514,8 +517,8 @@ fn library_rows() {
     assert_eq!(routes::lookup("POST", &words(&["avatar"])).map(|r| r.body), Some(Kind::Avatar));
     assert_eq!(routes::lookup("GET", &words(&["avatar", "boss"])).map(|r| r.body), Some(Kind::Small));
     // Their neighbours are not taken.
-    assert_eq!(owner("GET", &["users"]), family);
-    assert_eq!(owner("POST", &["signup", "settings"]), family);
+    assert_eq!(owner("GET", &["users"]), Some("People".to_string()));
+    assert_eq!(owner("POST", &["signup", "settings"]), Some("People".to_string()));
     assert_eq!(owner("GET", &["devices", "code"]), family);
 }
 
