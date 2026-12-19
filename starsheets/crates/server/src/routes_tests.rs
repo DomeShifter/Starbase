@@ -133,7 +133,11 @@ fn the_stages_give_the_frozen_answers() {
         files += usize::from(want == Kind::File);
         edits += usize::from(want == Kind::PhotosEdit);
         avatars += usize::from(want == Kind::Avatar);
-        assert_eq!(stage_body(m, p), want, "{at}: body limit");
+        // A public link (two words or more) is answered before the body stage and reads its own
+        // 4 KiB form; every other request gets the stage's limit.
+        let public = routes::lookup(m, p).is_some_and(|r| r.owner == Owner::Public);
+        assert!(!public || (p[0] == "public" && p.len() >= 2), "{at}: a public link row on a path handle_inner does not answer first");
+        assert_eq!(stage_body(m, p), if public { Kind::Form } else { want }, "{at}: body limit");
         let want = legacy_may_change(m, p);
         reads += usize::from(*m == "GET" && want);
         assert_eq!(stage_changes_list(m, p), want, "{at}: list cache");
