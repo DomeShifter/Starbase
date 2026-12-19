@@ -327,10 +327,8 @@ fn answered_words() -> Vec<(String, &'static str)> {
     for w in after(item(main, "fn template_upload(", "\n}\n"), "!= Some(\"") {
         out.push((w, "template_upload"));
     }
-    // accounts(): its top-level arms only (deeper arms match words after the first).
-    for w in after(item(main, "async fn accounts(", "\n}\n"), "\n        ([\"") {
-        out.push((w, "accounts"));
-    }
+    // (Card 336 S4b-3b: `accounts()` in main.rs is gone; every account arm sits in accounts/*.rs,
+    // read below, and `dispatch::route` hands the rows over by owner, naming no words.)
     // Card 336 S4a: the session arms (login, signup, ...) moved to accounts/session.rs.
     for w in after(item(include_str!("accounts/session.rs"), "pub(crate) async fn route(", "\n}\n"), "\n        ([\"") {
         out.push((w, "accounts/session.rs"));

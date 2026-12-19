@@ -3,7 +3,7 @@
 //!
 //! The body moved here unchanged; each arm has its own row in the route table (routes.rs, owner
 //! `Sso`), and the family row after them keeps answering every other method and longer path with
-//! the same 404 `sso()` gave. `accounts()` hands those rows here.
+//! the same 404 `sso()` gave. `dispatch::route` hands those rows here (card 336 S4b-3b).
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Response};

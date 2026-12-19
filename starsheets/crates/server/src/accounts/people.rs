@@ -3,7 +3,7 @@
 //! remove, unlink single sign-on).
 //!
 //! These arms moved here unchanged; each has its own row in the route table (routes.rs, owner
-//! `People`), and `accounts()` hands those rows here. A request that matches none of these arms gets
+//! `People`), and `dispatch::route` hands those rows here (card 336 S4b-3b; it was `accounts()`). A request that matches none of these arms gets
 //! `None`, exactly as it did from `accounts()`.
 
 use axum::body::Body;
