@@ -9426,6 +9426,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tiny-skia",
+ "zip 3.0.0",
 ]
 
 [[package]]
