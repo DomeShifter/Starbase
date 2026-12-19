@@ -16,7 +16,9 @@ use axum::http::{HeaderMap, Response, header};
 use serde_json::json;
 
 use crate::routes::{Owner, Route};
-use crate::{Shared, auth, audiotags, blocking, changesource, drives, error, notes, playable, please_sign_in, preview, send_json, sharenotices, sharing, zipdl};
+use crate::{
+    Shared, audiotags, auth, blocking, changesource, drives, error, notes, playable, please_sign_in, preview, send_json, sharenotices, sharing, zipdl,
+};
 
 /// What one request carries into a module handler.
 pub struct Req<'a> {
