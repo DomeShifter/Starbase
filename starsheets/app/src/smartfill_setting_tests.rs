@@ -46,6 +46,26 @@ fn harness(open: bool) -> egui_kittest::Harness<'static, State> {
     h
 }
 
+/// Wheel-scrolls the Settings window (as a person does) until the tick box is on the screen.
+fn scroll_to_tick(h: &mut egui_kittest::Harness<'static, State>) {
+    for _ in 0..30 {
+        let r = h.get_by_label(TICK).rect();
+        if r.bottom() < 1100.0 {
+            return;
+        }
+        h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(450.0, 800.0)));
+        h.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            modifiers: Default::default(),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(2);
+    }
+    panic!("the tick box never scrolled into view");
+}
+
 /// Whether the tick box is ticked (as the page's accessibility tree says).
 fn ticked(h: &egui_kittest::Harness<'static, State>) -> bool {
     format!("{:?}", h.get_by_label(TICK).accesskit_node().toggled()) == "Some(True)"
@@ -73,14 +93,14 @@ fn s392_unticking_hides_the_suggestion_and_flips_the_menu_wording() {
     h.run();
     assert!(h.state().smart.shown.is_some(), "a pattern: Smart Fill offers the rest");
     assert_eq!(menu_text(), "Turn off Smart Fill suggestions");
-    let n = h.get_by_label(TICK);
-    let before = format!("rect {:?} content {:?} scroll {:?}", n.rect(), h.ctx.content_rect(), h.query_by_label("General").map(|x| x.rect()));
-    n.click();
+    scroll_to_tick(&mut h);
+    h.get_by_label(TICK).click();
     h.run();
-    assert!(smartfill::off(), "one switch: {before}");
+    assert!(smartfill::off(), "one switch");
     assert!(h.state().smart.shown.is_none(), "the card goes at once");
     assert_eq!(menu_text(), "Turn on Smart Fill suggestions");
     assert_eq!(ticked(&h), false);
+    scroll_to_tick(&mut h);
     h.get_by_label(TICK).click();
     h.run();
     assert!(!smartfill::off());
