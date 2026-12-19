@@ -111,6 +111,11 @@ async fn a_hung_share_doesnt_block_requests_while_the_job_runs() {
     let job = std::thread::spawn(move || a.store.purge_bins(t));
     // The job is stuck on the share's listing; the lock is free and a normal request answers.
     lock_free_while_hung(&app, &token, &share_bin).await;
+    let waited = std::time::Instant::now();
+    while !job.is_finished() {
+        assert!(waited.elapsed() < Duration::from_secs(120), "the job never gave up on the hung share although told to");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let run = job.join().unwrap();
     store::HANGING.lock().unwrap().remove(&share_bin);
     assert!(store::GAVE_UP.lock().unwrap().contains(&share_bin), "the job gave up on the share once told");
@@ -133,8 +138,13 @@ async fn the_bin_page_lists_a_hung_share_without_holding_the_store_lock() {
     let page = tokio::spawn(async move { ask(&a, &tk, "GET", "/api/bin").await });
     // The Bin page waits on the share; the store lock is free and other requests answer.
     lock_free_while_hung(&app, &token, &share_bin).await;
-    let (st, v) = page.await.unwrap();
+    // A deadline, so a told-branch that stopped working fails the run instead of hanging it.
+    let (st, v) = tokio::time::timeout(Duration::from_secs(120), page)
+        .await
+        .expect("the Bin page never answered although the listing was told to give up")
+        .unwrap();
     store::HANGING.lock().unwrap().remove(&share_bin);
+    assert!(store::GAVE_UP.lock().unwrap().contains(&share_bin), "the page's listing gave up on the share once told");
     assert_eq!(st, 200, "{v}");
     let names: Vec<&str> = v.as_array().unwrap().iter().filter_map(|i| i["name"].as_str()).collect();
     assert_eq!(names, vec!["own.txt"], "the hung share is left out, the page still answers");

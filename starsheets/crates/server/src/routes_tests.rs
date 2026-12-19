@@ -335,6 +335,10 @@ fn answered_words() -> Vec<(String, &'static str)> {
     for w in after(item(include_str!("accounts/session.rs"), "pub(crate) async fn route(", "\n}\n"), "\n        ([\"") {
         out.push((w, "accounts/session.rs"));
     }
+    // Card 336 S4b-1: the library and folders arms moved to accounts/library.rs.
+    for w in after(item(include_str!("accounts/library.rs"), "pub(crate) async fn route(", "\n}\n"), "\n        ([\"") {
+        out.push((w, "accounts/library.rs"));
+    }
     let route = item(store, "    pub fn route(&self, method", "\n    }\n");
     for w in after(route, "Some(\"").into_iter().chain(after(route, "p[0] == \"")) {
         out.push((w, "Store::route"));
@@ -366,7 +370,8 @@ fn every_answered_word_has_a_row() {
         ("new", "handle_paths"),
         ("templates", "template_upload"),
         ("login", "accounts/session.rs"),
-        ("avatar", "accounts"),
+        ("avatar", "accounts/library.rs"),
+        ("users", "accounts"),
         ("folders", "Store::route"),
         ("transfers", "Store::route"),
         ("grammar", "grammar.rs"),
@@ -431,4 +436,79 @@ fn a_put_on_uploads_thumb_gets_the_small_body_limit() {
     assert_eq!(routes::lookup("PUT", &p).map(|r| r.owner), Some(Owner::Media));
     // Positive control: a real upload under the same first words does take a file.
     assert_eq!(stage_body("PUT", &words(&["files", "uploads", "x"])), Kind::File);
+}
+
+/// Card 336 S4b-1: each library/folders arm has its own row (owner Library, signed in, small body;
+/// a new avatar picture has the avatar body). Another method on a narrow arm stays with the
+/// accounts family row; avatar and words answer every method themselves.
+#[test]
+fn library_rows() {
+    let owner = |m: &str, p: &[&str]| routes::lookup(m, &words(p)).map(|r| format!("{:?}", r.owner));
+    let library = Some("Library".to_string());
+    let family = Some("Accounts".to_string());
+    let narrow: &[(&str, &[&str])] = &[
+        ("POST", &["library-folders"]),
+        ("GET", &["library-paths"]),
+        ("PATCH", &["library-paths", "drive", "x"]),
+        ("PUT", &["library-roots"]),
+        ("DELETE", &["server-folders", "notice"]),
+        ("GET", &["home-start"]),
+        ("POST", &["link-preview", "settings"]),
+        ("GET", &["link-preview"]),
+        ("GET", &["link-preview", "image"]),
+        ("POST", &["bin-purge"]),
+    ];
+    for (m, p) in narrow {
+        assert_eq!(owner(m, p), library, "{m} /api/{}: its own row", p.join("/"));
+        let r = routes::lookup(m, &words(p)).unwrap();
+        assert_eq!((r.sign_in, r.body), (SignIn::Needed, Kind::Small), "{m} /api/{}", p.join("/"));
+    }
+    // Not the same request: another method (or a longer path) is still the family's.
+    for (m, p) in [
+        ("GET", &["library-folders"][..]),
+        ("POST", &["library-roots"]),
+        ("PUT", &["server-folders", "x"]),
+        ("POST", &["home-start"]),
+        ("DELETE", &["link-preview", "settings"]),
+        ("POST", &["link-preview"]),
+        ("GET", &["link-preview", "settings", "x"]),
+        ("PUT", &["bin-purge"]),
+    ] {
+        assert_eq!(owner(m, p), family, "{m} /api/{}: the family row", p.join("/"));
+    }
+    // Every method per path against the OLD accounts() arm patterns (origin/main): the library row
+    // takes exactly the methods the arm listed (library-paths includes DELETE: the arm answered it
+    // with 404 after the sign-in check), the family row keeps the rest.
+    let old_arms: &[(&[&str], &[&str])] = &[
+        (&["library-folders"], &["POST"]),
+        (&["library-paths"], &["GET", "POST", "PATCH", "DELETE"]),
+        (&["library-paths", "drive", "x"], &["GET", "POST", "PATCH", "DELETE"]),
+        (&["server-folders"], &["GET", "POST", "DELETE"]),
+        (&["server-folders", "notice"], &["GET", "POST", "DELETE"]),
+        (&["home-start"], &["GET"]),
+        (&["library-roots"], &["GET", "PUT"]),
+        (&["link-preview", "settings"], &["GET", "POST"]),
+        (&["link-preview"], &["GET"]),
+        (&["link-preview", "image"], &["GET"]),
+        (&["bin-purge"], &["GET", "POST"]),
+    ];
+    for (p, takes) in old_arms {
+        for m in METHODS {
+            let want = if takes.contains(m) { &library } else { &family };
+            assert_eq!(&owner(m, p), want, "{m} /api/{}: as the old arm", p.join("/"));
+        }
+    }
+    // Avatar and words: every method, own rows; a new picture takes the avatar body.
+    for m in METHODS {
+        assert_eq!(owner(m, &["avatar"]), library, "{m} /api/avatar");
+        assert_eq!(owner(m, &["avatar", "boss"]), library, "{m} /api/avatar/boss");
+        assert_eq!(owner(m, &["words"]), library, "{m} /api/words");
+        assert_eq!(owner(m, &["words", "import"]), library, "{m} /api/words/import");
+    }
+    assert_eq!(routes::lookup("POST", &words(&["avatar"])).map(|r| r.body), Some(Kind::Avatar));
+    assert_eq!(routes::lookup("GET", &words(&["avatar", "boss"])).map(|r| r.body), Some(Kind::Small));
+    // Their neighbours are not taken.
+    assert_eq!(owner("GET", &["users"]), family);
+    assert_eq!(owner("POST", &["signup", "settings"]), family);
+    assert_eq!(owner("GET", &["devices", "code"]), family);
 }

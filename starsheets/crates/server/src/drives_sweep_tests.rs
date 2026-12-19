@@ -348,12 +348,18 @@ fn body_id_reads() -> Vec<(String, usize)> {
 #[test]
 fn every_body_id_read_is_counted() {
     let pinned = [
+        // 1: card 336 S4b-1 moved the library-paths arm (accounts/library.rs, `json["id"]` for an
+        // Undo re-add) out of main.rs unchanged (main.rs 10 -> 9). It is a library-path entry id (the
+        // caller's own mounts list), not a file id: mounts::add_path_with_options finds the entry in
+        // the signed-in user's own list and a file is judged by sharing::Access as before.
+        ("accounts/library.rs", 1),
         ("backup.rs", 3),
         ("devices.rs", 1),
         ("drives.rs", 2),
         // 10: card 336 S2 deleted takes_a_file, whose path pattern `("POST", ["files"])` was counted
         // as a `["files"]` read; it was a route pattern, never a body read.
-        ("main.rs", 10),
+        // (S4b-1: 9, the library-paths arm's `["id"]` read is now in accounts/library.rs.)
+        ("main.rs", 9),
         // 7: card 355 S2 shared_notebook_name reads `["id"]` of the rows shared_rows built for the
         // caller from sharing::notebooks_for (only notebooks shared with them by name), never a body.
         ("notes.rs", 7),
