@@ -122,15 +122,17 @@ async fn another_persons_copy_in_a_group_is_not_held_or_detailed_at_the_own_call
     // that read and reads nothing (the fallback read there is for an own file she may not edit,
     // which the page's library never gives: an own folder is always Edit).
     assert_eq!(n("ben/T/a.jpg", "keeper"), 0, "Ben's file is never a keeper: never read there");
-    // The page may be built more than once (a refresh): the print is asked once per shown file per
-    // build, so its count is the number of builds, and every other count is exact per build.
-    let builds = n("ada/M/b.jpg", "print");
-    assert!(builds >= 1, "setup: the page was built");
-    for p in ["ben/T/a.jpg", "ada/M/b.jpg", "ada/M/c.jpg"] {
-        assert_eq!(n(p, "print"), builds, "the print of {p}: once per build");
-    }
+    // The page may be built more than once (a refresh), and a build may not show every file yet:
+    // a build that shows a file asks its print once, so every other count is exact against it.
+    assert!(n("ben/T/a.jpg", "print") >= 1, "setup: Ben's copy was shown, its print asked");
     for p in ["ada/M/b.jpg", "ada/M/c.jpg"] {
-        assert_eq!((n(p, "details"), n(p, "keeper")), (builds, 0), "{p}: read at the details site once per build, taken from it at the keeper site");
+        let shown = n(p, "print");
+        assert!(shown >= 1, "setup: {p} was shown");
+        assert_eq!(
+            (n(p, "details"), n(p, "keeper")),
+            (shown, 0),
+            "{p}: read at the details site once per build that shows it, taken from it at the keeper site"
+        );
     }
 }
 
