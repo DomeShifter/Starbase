@@ -15,14 +15,14 @@ mod book;
 // `app` is the browser side.
 #[cfg(target_arch = "wasm32")]
 mod app;
+#[cfg(test)]
+mod share_role_tests;
 #[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod state;
 #[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod wall;
-#[cfg(test)]
-mod share_role_tests;
 
 #[cfg(target_arch = "wasm32")]
 pub(super) use state::Notes;
