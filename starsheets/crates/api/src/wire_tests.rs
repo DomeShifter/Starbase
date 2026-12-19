@@ -1,0 +1,66 @@
+//! Card 347 slice 1b: what the server writes for a file row and a folder's facts is the shape the
+//! app reads, in the bytes the old `json!` rows gave (sorted keys, unset marks left out).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
+
+use serde_json::json;
+
+use super::{FileRow, FolderInfo, Role, role_name};
+
+fn row() -> FileRow {
+    FileRow {
+        changed_by: Some("ann".into()),
+        folder: "ann".into(),
+        id: "f1".into(),
+        mentioned_by: None,
+        modified: 1796921000,
+        name: "Sums.txt".into(),
+        notes: Some(3),
+        opened: Some(1796922000),
+        owner: Some("ann".into()),
+        role: Some(Role::Editor),
+        shared: Some(true),
+        sharing: Some(json!({"people": {"bob": "view"}})),
+        size: 1,
+        starred: Some(false),
+        version: "1a-1".into(),
+    }
+}
+
+#[test]
+fn a_file_row_is_written_with_sorted_keys_and_the_files_role_words() {
+    let text = serde_json::to_string(&row()).unwrap();
+    assert_eq!(
+        text,
+        r#"{"changed_by":"ann","folder":"ann","id":"f1","modified":1796921000,"name":"Sums.txt","notes":3,"opened":1796922000,"owner":"ann","role":"edit","shared":true,"sharing":{"people":{"bob":"view"}},"size":1,"starred":false,"version":"1a-1"}"#
+    );
+    // The same as a Value map writes it (what the old rows were).
+    assert_eq!(text, serde_json::to_string(&serde_json::to_value(row()).unwrap()).unwrap());
+}
+
+#[test]
+fn every_role_word_reads_back_as_the_role_it_was_written_from() {
+    for r in [Role::Owner, Role::Editor, Role::Commenter, Role::Viewer] {
+        let mut f = row();
+        f.role = Some(r);
+        let back: FileRow = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert_eq!(back.role, Some(r), "{}", role_name(r));
+        assert_eq!(back, f);
+    }
+}
+
+#[test]
+fn a_folders_facts_are_written_in_sorted_order() {
+    let info = FolderInfo {
+        colour: Some("blue".into()),
+        id: Some("62d0".into()),
+        owner: Some("bob".into()),
+        role: Some(Role::Owner),
+        shared: Some(false),
+        sharing: None,
+        starred: Some(true),
+    };
+    assert_eq!(
+        serde_json::to_string(&info).unwrap(),
+        r#"{"colour":"blue","id":"62d0","owner":"bob","role":"owner","shared":false,"sharing":null,"starred":true}"#
+    );
+}
