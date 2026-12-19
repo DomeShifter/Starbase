@@ -249,7 +249,11 @@ fn progress_of(pid: u32) -> Option<(u64, u64)> {
 pub(crate) fn wait_progress(child: &mut std::process::Child, stall: Duration, limit: Duration) -> Result<bool, String> {
     let (start, mut seen, mut last) = (Instant::now(), None, Instant::now());
     #[cfg(test)]
-    let (start, mut last) = (script::now().unwrap_or(start), script::now().unwrap_or(last));
+    let start = script::now().unwrap_or(start);
+    #[cfg(test)]
+    {
+        last = start;
+    }
     loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) => return Ok(status.success()),
