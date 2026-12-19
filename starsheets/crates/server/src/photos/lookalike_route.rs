@@ -481,42 +481,11 @@ pub(super) fn disk_entry(st: &crate::store::Store, path: &str) -> Option<u64> {
 /// one could it be written. Every kept copy can be written: nothing is held.
 fn held_details(cols: &[arrive::ColAll], bin: &[bool], now: &str) -> Vec<rule::Details> {
     let plan = arrive::arriving_all(cols, bin, now);
-    if !(0..cols.len()).any(|t| blocked(cols, &plan, t)) {
+    if !(0..cols.len()).any(|t| arrive::blocked(cols, &plan, t)) {
         return vec![rule::Details::default(); cols.len()];
     }
-    lost_for_ticks(cols, bin, now)
-}
-
-/// Column `t` is a kept copy of mine that can't be written: its one file can't take details.
-fn blocked(cols: &[arrive::ColAll], plan: &arrive::Plan, t: usize) -> bool {
-    let takes = |f: &arrive::File| arrive::receiver([f.can]) == Some(0);
-    !cols[t].moment && plan.keeper[t].is_some_and(|k| !takes(&cols[t].files[k]))
-}
-
-/// Card 368 S10 (P12, E14, M13): per column, what goes to the Bin with it under the ticks `bin`
-/// and reaches no kept copy of mine: `lost_with_bin` (the shared rule), and an earlier date
-/// that would replace a kept copy's later one were that copy not read-only (P14). The page
-/// warns of exactly this (amber); a filling Keep works it out again from the disk and refuses
-/// when the page's list differs, and names it in its reply.
-pub(super) fn lost_for_ticks(cols: &[arrive::ColAll], bin: &[bool], now: &str) -> Vec<rule::Details> {
-    let plan = arrive::arriving_all(cols, bin, now);
-    let blocked = |t: usize| blocked(cols, &plan, t);
-    let mut out = arrive::lost_with_bin(cols, bin, now);
-    // The same rule over the same columns, the blocked copies taken as writable: what it would
-    // replace there is what can't be written.
-    let mut open = cols.to_vec();
-    for t in (0..cols.len()).filter(|&t| blocked(t)) {
-        for f in open[t].files.iter_mut().filter(|f| f.can.own) {
-            f.can = arrive::Can { own: true, may_edit: true, writable: true };
-        }
-    }
-    let wish = arrive::arriving_all(&open, bin, now);
-    for t in (0..cols.len()).filter(|&t| blocked(t)) {
-        if let Some(g) = wish.replaced[t].filter(|g| bin.get(g.from) == Some(&true)) {
-            out[g.from].date = true;
-        }
-    }
-    out
+    // Card 368 S11: the shared rule (`lookalike_arrive::lost_for_ticks`), the page's and Keep's.
+    arrive::lost_for_ticks(cols, bin, now)
 }
 
 /// Card 368 S3b-B: the present time for the giver rule (UTC, `YYYY-MM-DDTHH:MM:SS`; a date

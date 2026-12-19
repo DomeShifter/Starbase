@@ -153,7 +153,7 @@ pub(super) fn live(
     // the page's own rule, from the disk. The page must have warned of exactly this (amber
     // "Its date goes to the Bin too"), or nothing is written or binned: a detail never goes to
     // the Bin unwarned. No list = the page warned of nothing.
-    let lost = lost_list(g, &super::super::lookalike_route::lost_for_ticks(&cols, &bin, &now));
+    let lost = lost_list(g, &arrive::lost_for_ticks(&cols, &bin, &now));
     let mut theirs_lost: Vec<(String, String)> = Vec::new();
     for w in warned.as_array().map_or(&[][..], Vec::as_slice) {
         let (Some(from), Some(field)) = (w["from"].as_str(), w["field"].as_str()) else {

@@ -703,6 +703,9 @@ mod lookalike_arrive_a2_tests;
 /// Card 368 S3b: the giver rule's table tests (`lookalike_arrive::arriving_all`).
 #[cfg(test)]
 mod lookalike_arrive_all_tests;
+/// Card 368 S11: the shared `blocked` / `lost_for_ticks` rule (page and Keep), table tests.
+#[cfg(test)]
+mod lookalike_lost_ticks_tests;
 /// Card 319: may Keep bin a Look-alikes copy; the server's Keep check and the app's tick box.
 pub mod lookalike_rule;
 /// Card 319 v3: Look-alikes versions (stars around each best copy), pure.

@@ -469,6 +469,41 @@ pub fn lost_with_bin(cols: &[ColAll], bin: &[bool], now: &str) -> Vec<Details> {
     (0..cols.len()).map(|c| Details { date: lost(c, Field::Date), place: lost(c, Field::Place), camera: lost(c, Field::Camera) }).collect()
 }
 
+/// Column `t` is a kept copy of mine that can't be written under `plan`: its one file
+/// ([`stack_keeper`]) can't take details ([`receiver`]). A moment photo is a different picture
+/// and never counts; a column with no one file (binned, or still being read) is not blocked.
+/// Card 368 S11: the one rule for the page and for Keep (moved here from the server).
+pub fn blocked(cols: &[ColAll], plan: &Plan, t: usize) -> bool {
+    !cols[t].moment && plan.keeper[t].is_some_and(|k| !takes(&cols[t].files[k]))
+}
+
+/// Card 368 S10 (P12, E14, M13): per column, what goes to the Bin with it under the ticks `bin`
+/// and reaches no kept copy of mine: [`lost_with_bin`], and an earlier date that would replace
+/// a kept copy's later one were that copy not read-only (P14, [`blocked`]). The page warns of
+/// exactly this (amber); a filling Keep works it out again from the disk and refuses when the
+/// page's list differs, and names it in its reply. Card 368 S11: moved here from the server so
+/// the page and Keep use this one rule.
+pub fn lost_for_ticks(cols: &[ColAll], bin: &[bool], now: &str) -> Vec<Details> {
+    let plan = arriving_all(cols, bin, now);
+    let blocked = |t: usize| blocked(cols, &plan, t);
+    let mut out = lost_with_bin(cols, bin, now);
+    // The same rule over the same columns, the blocked copies taken as writable: what it would
+    // replace there is what can't be written.
+    let mut open = cols.to_vec();
+    for t in (0..cols.len()).filter(|&t| blocked(t)) {
+        for f in open[t].files.iter_mut().filter(|f| f.can.own) {
+            f.can = Can { own: true, may_edit: true, writable: true };
+        }
+    }
+    let wish = arriving_all(&open, bin, now);
+    for t in (0..cols.len()).filter(|&t| blocked(t)) {
+        if let Some(g) = wish.replaced[t].filter(|g| bin.get(g.from) == Some(&true)) {
+            out[g.from].date = true;
+        }
+    }
+    out
+}
+
 /// Everything of column `c` that arrives on another column under `plan` (its reason "its date
 /// moves to <kept>"), fills first, then the replace, per receiving column.
 pub fn moves_from_all(plan: &Plan, c: usize) -> Vec<Move> {
