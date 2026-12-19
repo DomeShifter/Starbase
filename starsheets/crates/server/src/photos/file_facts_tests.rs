@@ -4,10 +4,11 @@
 use super::file_facts::{Facts, hook};
 use super::lookalike_date_lanes_tests::set;
 use super::lookalike_date_read_tests::{png, row_for, saved_tiff};
-use super::lookalike_fill_date_tests::{SAVED, SAVED_EXIF};
+use super::*;
+use super::lookalike_fill_date_tests::{SAVED, SAVED_EXIF, two};
 use super::lookalike_keep_moves_tests::{EXIF, set_side};
 use super::lookalike_v3_tests::app_with;
-use super::lookalike_viewer_answer_tests::{dans_answer, viewer_scene};
+use super::lookalike_viewer_answer_tests::{dans_answer, viewer_scene, viewer_scene_at};
 use super::real_taken::{hook as dates, saved_only_all_lanes};
 
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
@@ -83,12 +84,44 @@ async fn another_persons_files_are_judged_only_where_they_were_read_before() {
     assert_eq!(n("ben/T/a.jpg", "details"), 0, "Ben's a.jpg is not Dan's and not the kept file of its stack");
 }
 
+/// Dan may edit and bin in Ben's folder (a "remove" share) and sees Ben's pair: the pair is NOT his
+/// own, so no hold is used for it and no details file is read for the whole stack beyond the one
+/// kept file (mutants: `own && may_edit` dropped at the details call, `can_bin` dropped at the hold
+/// call: each read would count for Ben's files). Positive control: Dan's own stack uses both.
+#[tokio::test]
+async fn another_persons_files_Dan_may_edit_are_still_not_his_to_hold_or_detail() {
+    let (app, _) = viewer_scene_at("s390b-gates-edit", "remove").await;
+    let answer = dans_answer(&app).await;
+    let root = &app.store.root;
+    let n = |p: &str, k: &str| hook::uses(root, p, k);
+    assert!(answer.to_string().contains("ben/T/b.jpg") || answer.to_string().contains("b.jpg"), "setup: Dan sees Ben's pair: {answer}");
+    assert!(n("dan/D/d.jpg", "details") >= 1 && n("dan/D/e.jpg", "hold") >= 1, "control: Dan's own facts were used");
+    for p in ["ben/T/a.jpg", "ben/T/b.jpg"] {
+        assert_eq!(n(p, "hold"), 0, "the hold of Ben's {p}: not Dan's to bin");
+    }
+    let ben = n("ben/T/a.jpg", "details") + n("ben/T/b.jpg", "details");
+    assert_eq!(ben, 1, "only the kept file of Ben's stack has its details read, once");
+}
+
+/// The date stage asks for a details file only for a picture whose date is only its saved one
+/// (mutant: asked for every picture with a date).
+#[tokio::test]
+async fn the_date_stage_reads_a_details_file_only_for_a_saved_only_date() {
+    let app = two("s390b-datesite", jpeg(&halves(80, 60)), jpeg(&halves(72, 54))).await;
+    let rows = set(&app, "d", 8);
+    let (_, _) = saved_only_all_lanes(&app, rows.clone(), 8).await;
+    let n = |p: &str| hook::uses(&app.store.root, p, "details");
+    let used: Vec<usize> = rows.iter().map(|r| n(&r.path)).collect();
+    // kinds 0 a real date (not asked), 1 only a saved date (asked once), 2 no date (not asked), 3 gone (not asked)
+    assert_eq!(used, [0, 1, 0, 0, 1, 0, 0, 1], "uses of the details file per picture");
+}
+
 /// Slice 1 review (b): a build whose every lane panics gives its permits back, so the next build
 /// still gets its lanes (mutant: give the permit back only at the end of a lane's loop: the next
 /// build waits for ever).
 #[tokio::test]
 async fn a_lane_panic_in_one_build_still_leaves_eight_lanes_for_the_next() {
-    let (app, _) = app_with("s390b-panic", &["ada"], &[("ada/T/x.jpg", (80, 60))]).await;
+    let app = two("s390b-panic", jpeg(&halves(80, 60)), jpeg(&halves(72, 54))).await;
     let boom = set(&app, "p", 8);
     for r in &boom {
         dates::set_boom(&app.store.root, &r.path, true);
@@ -111,7 +144,7 @@ async fn a_lane_panic_in_one_build_still_leaves_eight_lanes_for_the_next() {
 /// Slice 1 review (a): the time lanes wait for the one long read is given apart.
 #[tokio::test]
 async fn the_long_read_wait_is_counted_apart() {
-    let (app, _) = app_with("s390b-wait", &["ada"], &[("ada/T/x.jpg", (80, 60))]).await;
+    let app = two("s390b-wait", jpeg(&halves(80, 60)), jpeg(&halves(72, 54))).await;
     let rows: Vec<_> = (0..6)
         .map(|i| {
             let path = format!("ada/T/w{i}.png");
