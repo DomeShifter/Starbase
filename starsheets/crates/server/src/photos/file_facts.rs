@@ -34,6 +34,8 @@ struct Fact {
     room: bool,
     /// It has a typed date (`sidecar_meta::read(..).taken`).
     typed: bool,
+    /// It holds Starbase edits (`dups_keep::edited_or_rated` = EDITED).
+    edited: bool,
     /// A rating other than 0 (`dups_keep::rated`).
     rated: bool,
     /// Its sha256 (hex), the part of Keep's snapshot print; `None` it has none.
@@ -55,6 +57,8 @@ impl Fact {
 pub(super) struct Detail {
     pub writable: bool,
     pub typed: Option<bool>,
+    /// The details file holds Starbase edits.
+    pub edited: bool,
 }
 
 /// The sidecars of one build, by store path, and what gathering them cost.
@@ -80,7 +84,20 @@ pub(super) struct Facts {
 fn read_one(st: &Store, path: &str, rooms: &Mutex<HashMap<String, bool>>, people: bool) -> (Fact, u64) {
     let (folder, name) = super::index::split(path);
     let Some(dir) = Folder::open(st, folder) else {
-        return (Fact { opened: false, read: false, room: false, typed: false, rated: false, sha: None, people: Vec::new(), raw: Vec::new() }, 0);
+        return (
+            Fact {
+                opened: false,
+                read: false,
+                room: false,
+                typed: false,
+                edited: false,
+                rated: false,
+                sha: None,
+                people: Vec::new(),
+                raw: Vec::new(),
+            },
+            0,
+        );
     };
     #[cfg(test)]
     super::edits::count_details_read(&st.root, path);
@@ -100,6 +117,7 @@ fn read_one(st: &Store, path: &str, rooms: &Mutex<HashMap<String, bool>>, people
         read: read.is_ok(),
         room,
         typed: d.is_some_and(|d| super::sidecar_meta::read(&d.bytes).taken.is_some()),
+        edited: d.is_some_and(|d| super::dups_keep::edited_or_rated(&d.bytes) == Some(super::dups_keep::EDITED)),
         rated: d.is_some_and(|d| super::dups_keep::rated(&d.bytes)),
         sha: d.map(|d| hex::encode(Sha256::digest(&d.bytes))),
         people: if people { super::keep_merge::keep_people(d.map(|d| d.bytes.as_slice())) } else { Vec::new() },
@@ -165,7 +183,7 @@ impl Facts {
     pub(super) fn details(&self, st: &Store, path: &str, site: &'static str) -> Detail {
         self.with(st, path, site, |s| {
             let known = s.opened && s.read;
-            Detail { writable: s.room && known, typed: known.then_some(s.typed) }
+            Detail { writable: s.room && known, typed: known.then_some(s.typed), edited: known && s.edited }
         })
     }
 

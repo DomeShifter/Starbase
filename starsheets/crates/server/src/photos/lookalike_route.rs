@@ -944,10 +944,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             let many = shown.len() > 1;
             // Card 368 S8-2 (lead): a file whose details file holds Starbase edits never goes with
             // its stack (Keep's own rule, `dups_keep::keep_reason`): its entry stays unknown.
-            let has_edits: Vec<bool> = sides
-                .iter()
-                .map(|s| matches!(s, Some(super::edits::DetailsFile { side: Some(Some(d)), .. }) if super::dups_keep::edited_or_rated(&d.bytes) == Some(super::dups_keep::EDITED)))
-                .collect();
+            let has_edits: Vec<bool> = sides.iter().map(|s| s.as_ref().is_some_and(|d| d.edited)).collect();
             let files: Vec<arrive::File> = shown
                 .iter()
                 .zip(&cans)
