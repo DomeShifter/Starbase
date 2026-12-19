@@ -228,3 +228,44 @@ fn an_unreadable_status_file_pauses_the_clean_up() {
     assert!(status.is_dir(), "the unreadable status file was written over");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Runs the drive check while another thread holds the store lock; true = it finished within
+/// 2 s, so it never needed the lock. Afterwards the lock is released and the check let finish.
+fn ran_without_the_lock(store: &Arc<Store>, lock: &'static TimedMutex) -> bool {
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _g = lock.lock().unwrap();
+        held_tx.send(()).unwrap();
+        let _ = go_rx.recv();
+    });
+    held_rx.recv().unwrap();
+    assert!(lock.is_held(), "meter: the other thread holds the store lock");
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let s = store.clone();
+    let check = std::thread::spawn(move || {
+        crate::drives::finish_deletes_with(&s, lock);
+        let _ = done_tx.send(());
+    });
+    let free = done_rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok();
+    go_tx.send(()).unwrap();
+    holder.join().unwrap();
+    check.join().unwrap();
+    free
+}
+
+/// (6) Data review r1 (#1254): a deleted drive stays a tombstone for 30 days. Once its records
+/// and feed are tidied, the hourly check must not take the store lock at all. Control: a
+/// deleted drive with records left does wait for the lock (and is tidied once it gets it).
+#[test]
+fn a_tidied_deleted_drive_never_takes_the_store_lock() {
+    let t = now() as i64;
+    let (dir, store, lock) = fresh("-tidied", t);
+    let store = Arc::new(store);
+    deleted_drive(&store, "abcaa1", t);
+    assert!(!ran_without_the_lock(&store, lock), "control: records left = the check needs the lock");
+    assert!(!has_records(&store, "abcaa1") && !feed(&store, "abcaa1"), "control: tidied once it got the lock");
+    assert!(dir.join(format!("{}abcaa1-{t}", crate::drives::DELETED_PREFIX)).is_dir(), "the tombstone stays (30 days)");
+    assert!(ran_without_the_lock(&store, lock), "an already tidied drive took the store lock");
+    let _ = fs::remove_dir_all(&dir);
+}

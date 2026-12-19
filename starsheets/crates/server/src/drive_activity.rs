@@ -193,6 +193,13 @@ pub(crate) fn remove(store: &Store, id: &str) {
     }
 }
 
+/// Whether drive `id` may still have a feed (or a stray tmp) to remove. Only "not found" for both
+/// counts as none; a file that can't be checked counts as there (the tidy then re-checks it).
+pub(crate) fn has_feed(store: &Store, id: &str) -> bool {
+    let Some(p) = path(store, id) else { return false };
+    [p.clone(), p.with_extension("jsonl.tmp")].iter().any(|f| !matches!(fs::symlink_metadata(f), Err(e) if e.kind() == io::ErrorKind::NotFound))
+}
+
 /// The hourly clean-up: a feed whose drive is neither there (`+<id>`) nor a tombstone (`keep`)
 /// goes. Reads the feed folder only; a name that isn't `<drive id>.jsonl` is left alone.
 #[cfg(test)]

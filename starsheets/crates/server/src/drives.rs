@@ -710,9 +710,25 @@ struct Leftovers {
 
 /// Card 381 A: lists the tombstones and the feeds and checks each drive folder. Needs no store
 /// lock (the hourly run calls it without; a slow NAS held the lock 11.4 s here on 18 Dec).
+/// Data review r1 (#1254): a deleted drive stays a tombstone for 30 days, so only a drive with
+/// something left to tidy (its feed, or "+<id>/" Bin records) is listed; a drive already tidied
+/// never makes the hourly run take the store lock.
 fn leftovers(store: &Store) -> Leftovers {
     let stones = tombstones(store);
-    let gone = stones.iter().filter(|(id, _, _)| drive_gone(store, id)).map(|(id, _, _)| id.clone()).collect();
+    let mut gone: Vec<String> = stones.iter().filter(|(id, _, _)| drive_gone(store, id)).map(|(id, _, _)| id.clone()).collect();
+    if !gone.is_empty() {
+        // Read WITHOUT the store lock, only to decide whether the lock is needed: [`tidy`] reads
+        // bin.json again under it. Unreadable = no record work (tidy could not do it either).
+        let path = store.meta().join("bin.json");
+        let bins = store.try_load_json(&path).unwrap_or_else(|e| {
+            eprintln!("shared drive: can't read the Bin records to tidy deleted drives ({e}); tried again next run");
+            Map::new()
+        });
+        gone.retain(|id| {
+            let pre = format!("+{id}/");
+            crate::drive_activity::has_feed(store, id) || bins.keys().any(|k| k.starts_with(&pre))
+        });
+    }
     let feeds = crate::drive_activity::orphans(store, &|id| stones.iter().any(|(t, _, _)| t == id));
     Leftovers { gone, feeds }
 }
