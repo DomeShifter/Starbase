@@ -1,0 +1,170 @@
+//! Review of #1321 (card 345 S4, speed): a Look-alikes page no longer works out the person's
+//! library again for every request (13 ms -> ~300 ms per page at 100k pictures). The set of ids a
+//! page is filtered by is kept per person and used again only while nothing it was worked out
+//! from has changed; after a share, a Locked, a library folder switched off or a file taken away
+//! (reported by the watcher), the very next request works it out again and the picture is gone.
+//!
+//! Mutants (chain): `allowed_never_invalidated` (the `fresh` check removed: a kept set is always
+//! used) -> `a_file_taken_out_of_the_library_leaves_the_next_page`; `allowed_one_key` (the set
+//! kept under one key for everyone, not per person) ->
+//! `page_requests_of_two_people_build_each_allowed_set_once`.
+
+use super::http::{get, send};
+use super::lookalike_cache::{allowed_builds, allowed_now, computes};
+use super::lookalike_cache_tests::{names, two};
+use super::lookalike_keep::owner;
+use super::*;
+use crate::Shared;
+use crate::sharing::{self, Item, Role};
+use serde_json::{Value, json};
+
+const LOOKS: &str = "/api/photos/lookalikes";
+
+fn user(app: &Shared, who: &str) -> Option<crate::auth::User> {
+    let u = crate::auth::users(&app.store).into_iter().find(|u| u.username == who);
+    assert!(u.is_some(), "no user {who}");
+    u
+}
+
+/// The file id of `p` (the allowed set holds file ids; `two`'s map holds thumbnail keys).
+fn id(app: &Shared, p: &str) -> String {
+    app.store.synced_index().unwrap().into_iter().find(|(_, q)| q == p).unwrap_or_else(|| panic!("no id for {p}")).0
+}
+
+async fn page(app: &Shared, who: &str, offset: usize) -> Value {
+    let r = get(app, &format!("{LOOKS}?offset={offset}"), Some(who), &[]).await;
+    assert_eq!(r.status, 200, "{who}: {}", r.json);
+    r.json
+}
+
+/// Ben's two pictures, as the next page shows them to `who`.
+fn bens(j: &Value) -> Vec<String> {
+    names(j, true).into_iter().filter(|n| n == "a.jpg" || n == "b.jpg").collect()
+}
+
+/// (1) Page requests with nothing changed in between work the set out once per person, two people
+/// asking in turn (the set is kept per person: one key for everyone makes them push each other
+/// out). Other tests in the same process move the visibility count (one count per process) and
+/// fill the remembered-answer cache (64 accounts shared by every test's server folder: a full
+/// cache drops this test's answers, CI s345g-chain11 runs 13/16/18), so a round in which either
+/// happened is asked again; a round in which neither happened must build nothing.
+#[tokio::test]
+async fn page_requests_of_two_people_build_each_allowed_set_once() {
+    let (app, _) = two("lk-allowed-once").await;
+    let (ada, ben) = (owner(&app.store.root, "ada"), owner(&app.store.root, "ben"));
+    // Positive controls: each person's page shows what it should.
+    assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "ben's own pair is a stack");
+    assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "the owner sees ben's b.jpg");
+    let pushed = || super::vis_cache::PUSHED_OUT.load(std::sync::atomic::Ordering::SeqCst);
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(120) {
+        let _ = (page(&app, "ada", 0).await, page(&app, "ben", 0).await);
+        let at = (crate::listcache::vis_start(), app.store.listing_epoch(), pushed());
+        // The remembered answers' 30 s TTL (vis_cache.rs, by design) must not run out inside the
+        // round either: only a round starting with both answers under 20 s old counts.
+        let young = |who: &str| {
+            let me = user(&app, who);
+            super::vis_cache::get(&super::vis_cache::key(&app, &me), at.1).is_some_and(|(t, _)| t.elapsed() < std::time::Duration::from_secs(20))
+        };
+        if !(young("ada") && young("ben")) {
+            continue;
+        }
+        let before = (allowed_builds(&ada), allowed_builds(&ben));
+        for i in 0..6 {
+            let j = page(&app, "ada", (i % 2) * 20).await;
+            let k = page(&app, "ben", (i % 2) * 20).await;
+            if i % 2 == 0 {
+                assert_eq!(bens(&j), ["b.jpg"], "ada's page {i}: {j}");
+                assert_eq!(names(&k, false), ["a.jpg", "b.jpg"], "ben's page {i}: {k}");
+            }
+        }
+        if (crate::listcache::vis_start(), app.store.listing_epoch(), pushed()) == at {
+            let after = (allowed_builds(&ada), allowed_builds(&ben));
+            assert_eq!(after, before, "12 page requests with nothing changed built the library listing again");
+            assert!(before.0 >= 1 && before.1 >= 1, "the counter counts: {before:?}");
+            return;
+        }
+    }
+    panic!("in 120 s the visibility count or the shared cache never stood still for 12 requests");
+}
+
+/// (2a) A share: Ben shares T with ada BY NAME (card 345 S4: it leaves her library), and later
+/// takes it back below the routes. Each time the very next request has the new set.
+#[tokio::test]
+async fn a_share_given_and_taken_back_changes_the_very_next_page() {
+    let (app, th) = two("lk-allowed-share").await;
+    let ada = owner(&app.store.root, "ada");
+    let (b, thumb) = (id(&app, "ben/T/b.jpg"), th["ben/T/b.jpg"].clone());
+    assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "control: the owner sees ben's b.jpg");
+    let _ = page(&app, "ada", 0).await;
+    assert!(allowed_now(&app, user(&app, "ada")).await.contains(&b), "control: b.jpg is in ada's set");
+    let n = allowed_builds(&ada);
+    // The folder ids the sharing route looks up (as guard_341_tests does).
+    let _ = (app.store.synced_index(), app.store.synced_folders());
+    let r = send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"ada": "view"}}).to_string()).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let j = page(&app, "ada", 0).await;
+    assert!(bens(&j).is_empty() && !j.to_string().contains(&thumb), "shared by name: gone on the very next page: {j}");
+    assert!(!allowed_now(&app, user(&app, "ada")).await.contains(&b), "and from her set");
+    assert!(allowed_builds(&ada) > n, "the set was worked out again");
+    let fid = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ben/T").expect("ben/T").0;
+    sharing::update(&app.store, Item::Folder(&fid), "ben/T", &json!({"people": {"ada": "remove"}}), Role::Owner).unwrap();
+    assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "taken back: b.jpg back on the very next page");
+}
+
+/// (2b) Locked: Ben moves b.jpg to Locked; his very next page has no stack and his set no b.jpg.
+#[tokio::test]
+async fn a_picture_moved_to_locked_leaves_the_very_next_page() {
+    let (app, th) = two("lk-allowed-locked").await;
+    let (b, thumb) = (id(&app, "ben/T/b.jpg"), th["ben/T/b.jpg"].clone());
+    assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "control");
+    let _ = page(&app, "ben", 20).await;
+    assert!(allowed_now(&app, user(&app, "ben")).await.contains(&b), "control: b.jpg is in ben's set");
+    let r = send(&app, "POST", "/api/photos/locked/add", Some("ben"), &[], &json!({"files": [b]}).to_string()).await;
+    assert_eq!(r.json["changed"], json!(1), "{}", r.json);
+    let j = page(&app, "ben", 0).await;
+    assert!(!j.to_string().contains(&thumb) && !names(&j, true).contains(&"b.jpg".to_string()), "a Locked picture on the very next page: {j}");
+    assert!(!allowed_now(&app, user(&app, "ben")).await.contains(&b), "a Locked picture in ben's set");
+}
+
+/// (2c) A library folder switched off: Ben turns Photos off for his space; nothing of his is left.
+#[tokio::test]
+async fn a_library_folder_switched_off_empties_the_very_next_page() {
+    let (app, _) = two("lk-allowed-root").await;
+    let (a, b) = (id(&app, "ben/T/a.jpg"), id(&app, "ben/T/b.jpg"));
+    assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "control");
+    let set = allowed_now(&app, user(&app, "ben")).await;
+    assert!(set.contains(&a) && set.contains(&b), "control: ben's set");
+    let r = send(&app, "POST", "/api/photos/disable?folder=ben", Some("ben"), &[], "").await;
+    assert!(r.status < 300, "{} {}", r.status, r.json);
+    let j = page(&app, "ben", 0).await;
+    assert!(bens(&j).is_empty(), "his pair on the very next page after Photos was turned off: {j}");
+    let set = allowed_now(&app, user(&app, "ben")).await;
+    assert!(!set.contains(&a) && !set.contains(&b), "ben's set still holds his pictures");
+}
+
+/// (2d) A file taken out of the library by hand (no request, so nothing but the watcher's report
+/// tells): the kept answer is served (nothing indexed changed) and the very next page after the
+/// report drops the stack. Only the listing epoch moves here, so this is the test that catches a
+/// kept set used without its check (`allowed_never_invalidated`).
+#[tokio::test]
+async fn a_file_taken_out_of_the_library_leaves_the_next_page() {
+    let (app, _) = two("lk-allowed-gone").await;
+    let ben = owner(&app.store.root, "ben");
+    let b = id(&app, "ben/T/b.jpg");
+    assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "control");
+    hold_index_lag(&app.store.root);
+    let _ = page(&app, "ben", 0).await;
+    assert!(allowed_now(&app, user(&app, "ben")).await.contains(&b), "control: b.jpg is in ben's set");
+    std::fs::remove_file(app.store.full("ben/T/b.jpg")).unwrap();
+    // Unreported: the kept listing still has it (the watcher, not a clock, tells).
+    assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "unreported");
+    let (n, built) = (computes(&ben), allowed_builds(&ben));
+    app.store.forget_listing("ben/T/b.jpg");
+    let j = page(&app, "ben", 0).await;
+    assert_eq!(computes(&ben), n, "the kept answer was served: the page's set is what is tested");
+    assert!(names(&j, true).is_empty(), "reported: the stack with the gone file is still shown: {j}");
+    assert!(allowed_builds(&ben) > built, "the set was worked out again");
+    assert!(!allowed_now(&app, user(&app, "ben")).await.contains(&b));
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}

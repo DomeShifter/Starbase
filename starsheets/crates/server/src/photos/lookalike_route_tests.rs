@@ -375,7 +375,8 @@ async fn lookalike_owner_is_only_sent_for_files_the_viewer_may_see() {
 }
 
 /// Card 302 data review 5 (blocker + a): Look-alikes rank the caller's own copy first, for the
-/// server owner and for a Can-edit recipient, so another person's copy is never best over mine;
+/// server owner (a Can-edit recipient of a folder shared by name never has it in Look-alikes at
+/// all since card 345 S4), so another person's copy is never best over mine;
 /// and a rated copy is never ticked.
 #[tokio::test]
 async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
@@ -445,7 +446,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
             .cloned()
             .unwrap_or_else(|| panic!("no group with {id}: {v}"))
     };
-    for (who, own, other) in [("boss", "boss/Mine/a.jpg", "ann/Trip/a.jpg"), ("bob", "bob/Pics/c.jpg", "ann/Trip/c.jpg")] {
+    for (who, own, other) in [("boss", "boss/Mine/a.jpg", "ann/Trip/a.jpg")] {
         read_marks(&app);
         let g = get(&app, "/api/photos/lookalikes", Some(who), &[]).await;
         assert_eq!(g.status, 200, "{}", g.json);
@@ -455,6 +456,14 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
         let theirs = grp["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(ids[other])).unwrap().clone();
         assert_eq!(theirs["ticked"], false, "{grp}");
     }
+    // Card 345 S4 (James 19 Dec): Ann's folder is shared with Bob by name (Can edit), so her copy
+    // is only in his Shared with me, never in his Look-alikes, and never best over his own.
+    // Positive control: the same read as boss above holds Ann's c.jpg.
+    let all = super::lookalike_v3_tests::checked_lookalikes(&app, "boss", "/api/photos/lookalikes").await;
+    assert!(all.json["groups"].to_string().contains(&ids["ann/Trip/c.jpg"]), "control: boss sees Ann's c.jpg: {}", all.json);
+    let g = super::lookalike_v3_tests::checked_lookalikes(&app, "bob", "/api/photos/lookalikes").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert!(!g.json["groups"].to_string().contains(&ids["ann/Trip/c.jpg"]), "Ann's copy in Bob's Look-alikes: {}", g.json);
     read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes", Some("ann"), &[]).await;
     let grp = group_with(&g.json, &ids["ann/Trip/r.jpg"]);
@@ -1130,8 +1139,10 @@ async fn s11_compare_cells_are_against_the_columns_own_version_best() {
 }
 
 /// Card 319 S11 access (U2, per role): Ben's copy shows its values, people names and place
-/// included, to whoever may view it, like the rest of Photos (James 14 Dec). Ada owns the server; Cy has View on Ben's folder (read twice: the
-/// second answer is the cached page); Dan has nothing and sees nothing of Ben's. v3 folders
+/// included, to whoever has it in their Look-alikes (James 14 Dec). Ada owns the server; Cy has
+/// View on Ben's folder by name, so it is only in her Shared with me and her Look-alikes holds
+/// nothing of Ben's (card 345 S4, James 19 Dec; read twice: the second answer is the cached
+/// page); Dan has nothing and sees nothing of Ben's. v3 folders
 /// name only the folder the page already shows for that file. A copy Ada moved to Locked never
 /// appears in her group, its cells or its folders.
 #[tokio::test]
@@ -1170,12 +1181,8 @@ async fn s11_compare_cells_follow_photos_access_per_role_and_locked() {
             }
         }
     };
-    let v3_text = |p: &HashMap<String, serde_json::Value>| p.values().map(|x| x["v3"].to_string()).collect::<Vec<_>>().join(" ");
     let people = |p: &HashMap<String, serde_json::Value>| {
         p["a.jpg"]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(5)).cloned().unwrap_or_default()
-    };
-    let place = |p: &HashMap<String, serde_json::Value>| {
-        p["a.jpg"]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(6)).cloned().unwrap_or_default()
     };
     // Ada (server owner): Ben's column says whose it is, his names only as a count.
     let (g, p) = wait("ada", "b.jpg", &["a.jpg", "b.jpg", "c.jpg"]).await;
@@ -1190,14 +1197,15 @@ async fn s11_compare_cells_follow_photos_access_per_role_and_locked() {
     // Review r1031 L2: Ben's file always stays (hard) whatever the tick; Ada's own b.jpg does not.
     assert_eq!(p["a.jpg"]["v3"]["folders"][0]["hard"], json!(1), "{g}");
     assert_eq!(p["b.jpg"]["v3"]["folders"][0]["hard"], json!(0), "{g}");
-    // Cy (View on Ben's folder): names and place shown, as everywhere in Photos.
+    // Cy (View on Ben's folder, shared with her by name): Ben's copy is only in her Shared with
+    // me, never in her Look-alikes (card 345 S4, James 19 Dec), first and cached answer alike.
+    // Positive control: ada's read above holds Ben's names; Cy's own x.jpg is in the index.
+    assert!(th.contains_key("cy/C/x.jpg"), "setup: Cy's picture is read");
     for read in ["first", "cached"] {
-        let (g, p) = wait("cy", "x.jpg", &["a.jpg", "x.jpg"]).await;
-        assert_eq!(people(&p)["value"], json!({"names": ["Grandma Rose"], "rating": null}), "cy {read}: {g}");
-        assert_eq!(place(&p)["recorded"], json!("rec"), "cy {read}: {g}");
-        let t = v3_text(&p);
-        assert!(!t.contains("ben/T"), "cy {read}: never Ben's own path: {g}");
-        shown_as(&p);
+        let c = super::lookalike_v3_tests::checked_lookalikes(&app, "cy", "/api/photos/lookalikes").await;
+        assert_eq!(c.status, 200, "{}", c.json);
+        let ct = c.json.to_string();
+        assert!(!ct.contains("Grandma") && !ct.contains("ben/T") && !ct.contains(&th["ben/T/a.jpg"]), "cy {read}: {ct}");
     }
     // Dan (a stranger, no access): nothing of Ben's at all, no values, folders or names.
     let d = get(&app, "/api/photos/lookalikes", Some("dan"), &[]).await;
@@ -1453,19 +1461,26 @@ async fn r1031_ben_keep_names_never_reach_a_stranger_with_an_identical_copy() {
         s.contains("Grandma")
     );
     assert!(!s.contains("Grandma"), "Ben's Keep-moved names reached Dan: {s}");
-    // Roles: with View on Ben's folder Dan may open Ben's copy, so its names show (James 14 Dec).
-    let _ = app.store.synced_folders();
-    let ok = send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"dan": "view"}}).to_string()).await;
-    assert_eq!(ok.status, 200, "{}", ok.json);
+    // Roles: ada owns the server and may open Ben's copy, so its names show in her Look-alikes
+    // (James 14 Dec; positive control of the same read).
     let t = std::time::Instant::now();
     loop {
-        let r = get(&app, "/api/photos/lookalikes", Some("dan"), &[]).await;
+        let r = get(&app, "/api/photos/lookalikes", Some("ada"), &[]).await;
         if r.json["refreshing"] != json!(true) && r.json.to_string().contains("Grandma") {
             break;
         }
-        assert!(t.elapsed() < std::time::Duration::from_secs(30), "a View share never showed Ben's names: {}", r.json);
+        assert!(t.elapsed() < std::time::Duration::from_secs(30), "the owner never saw Ben's names: {}", r.json);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    // Card 345 S4 (James 19 Dec): with Ben's folder shared with Dan by name (View), Dan may open
+    // Ben's copy from Shared with me, but it is never in his Look-alikes, names included.
+    let _ = app.store.synced_folders();
+    let ok = send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"dan": "view"}}).to_string()).await;
+    assert_eq!(ok.status, 200, "{}", ok.json);
+    let d = super::lookalike_v3_tests::checked_lookalikes(&app, "dan", "/api/photos/lookalikes").await;
+    assert!(d.json.to_string().contains("c.jpg"), "control: Dan's own group is read: {}", d.json);
+    let s = d.json.to_string();
+    assert!(!s.contains("Grandma") && !s.contains(&ids["ben/T/a.jpg"]), "Ben's copy shared by name in Dan's Look-alikes: {s}");
 }
 
 /// Review r1031 round 2 (mutant R-M6): the Size cell of a lesser copy reads "worse" when the

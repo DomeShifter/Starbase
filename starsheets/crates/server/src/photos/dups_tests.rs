@@ -144,7 +144,7 @@ async fn whole_library_and_only_mine() {
 
 /// Card 261: someone who picked their own Photos folders (Settings > Folders) still sees a folder
 /// shared with them by name: it opens with its pictures (and the sidebar count), and its copy
-/// joins their Duplicates next to their own look-alike. A folder not shared with them stays shut.
+/// stays out of their Duplicates (card 345 S4, James 19 Dec). A folder not shared with them stays shut.
 #[tokio::test]
 async fn shared_folder_opens_when_my_photos_folders_are_picked() {
     use crate::mounts::{self, Kind, PhotosMode};
@@ -184,21 +184,21 @@ async fn shared_folder_opens_when_my_photos_folders_are_picked() {
     }
     // Not shared with him: still refused.
     assert_eq!(get(&app, "/api/photos?folder=ann/Private", Some("bob"), &[]).await.status, 403);
-    // Duplicates: his own copy and the shared one, the shared one never binnable.
+    // Duplicates (card 345 S4, James 19 Dec): the folder shared with him by name is only in his
+    // Shared with me, so its copy never joins his Duplicates. Positive control: the owner's
+    // Duplicates groups the same copies once they are read.
     let t = Instant::now();
-    let d = loop {
-        let g = get(&app, "/api/photos/duplicates", Some("bob"), &[]).await;
+    loop {
+        let g = get(&app, "/api/photos/duplicates", Some("boss"), &[]).await;
         assert_eq!(g.status, 200, "{}", g.json);
-        if g.json["total"] == 1 {
-            break g.json;
+        if g.json["total"].as_u64().unwrap_or(0) >= 1 && g.json.to_string().contains("b.jpg") && g.json.to_string().contains("a.jpg") {
+            break;
         }
-        assert!(t.elapsed() < Duration::from_secs(60), "bob never grouped: {}", g.json);
+        assert!(t.elapsed() < Duration::from_secs(60), "the owner never grouped the copies: {}", g.json);
         tokio::time::sleep(Duration::from_millis(100)).await;
-    };
-    let photos = d["groups"][0]["photos"].as_array().unwrap();
-    assert_eq!(photos.len(), 2, "{d}");
-    assert!(!d.to_string().contains("Private"), "{d}");
-    for p in photos {
-        assert_eq!(p["can_bin"], p["where"].as_str().unwrap().starts_with("bob/"), "{d}");
     }
+    let d = get(&app, "/api/photos/duplicates", Some("bob"), &[]).await;
+    assert_eq!(d.status, 200, "{}", d.json);
+    assert_eq!(d.json["total"], json!(0), "a folder shared by name in Bob's Duplicates: {}", d.json);
+    assert!(!d.json.to_string().contains("ann/"), "{}", d.json);
 }

@@ -743,12 +743,23 @@ async fn my_own_copy_is_best_for_the_owner_and_a_can_edit_recipient() {
     }
     indexed(&app, &files.map(|f| f.0)).await;
     for (who, name, own, other) in [("boss", "e.jpg", "boss/Mine/e.jpg", "ann/Old/e.jpg"), ("bob", "f.jpg", "bob/Pics/f.jpg", "ann/Home/f.jpg")] {
-        let g = group_as(&app, who, name).await;
-        assert_eq!(g["photos"][0]["id"], json!(ids[own]), "{who}'s own copy is best: {g}");
-        assert_eq!(g["photos"][0]["reason"], "Your own copy", "{g}");
-        let r = send(&app, "POST", "/api/photos/duplicates/keepmany", Some(who), &[], &json!({"groups": [many_of(&g)]}).to_string()).await;
-        assert_eq!(r.status, 200, "{}", r.json);
-        assert!(root.join(own).exists() && root.join(other).exists(), "{who}'s Clear many bins nothing of either: {}", r.json);
+        if who == "bob" {
+            // Card 345 S4 (James 19 Dec): Ann's folder is shared with Bob by name (Can edit), so
+            // her copy is only in his Shared with me, never in his Duplicates (positive control:
+            // boss's same read above listed his group; the owner also sees ann/Home's copy).
+            let all = get(&app, "/api/photos/duplicates", Some("boss"), &[]).await.json;
+            assert!(all.to_string().contains(&ids[other]), "control: the owner's Duplicates holds Ann's f.jpg: {all}");
+            let v = get(&app, "/api/photos/duplicates", Some(who), &[]).await;
+            assert_eq!(v.status, 200, "{}", v.json);
+            assert!(!v.json.to_string().contains(&ids[other]), "Ann's copy in Bob's Duplicates: {}", v.json);
+        } else {
+            let g = group_as(&app, who, name).await;
+            assert_eq!(g["photos"][0]["id"], json!(ids[own]), "{who}'s own copy is best: {g}");
+            assert_eq!(g["photos"][0]["reason"], "Your own copy", "{g}");
+            let r = send(&app, "POST", "/api/photos/duplicates/keepmany", Some(who), &[], &json!({"groups": [many_of(&g)]}).to_string()).await;
+            assert_eq!(r.status, 200, "{}", r.json);
+            assert!(root.join(own).exists() && root.join(other).exists(), "{who}'s Clear many bins nothing of either: {}", r.json);
+        }
         // Exact Keep of the other person's copy, binning mine: refused, both stay.
         let body = json!({"keep": ids[other], "others": [ids[own]], "exact": true}).to_string();
         let r = send(&app, "POST", "/api/photos/duplicates/keep", Some(who), &[], &body).await;

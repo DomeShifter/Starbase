@@ -138,40 +138,51 @@ async fn photos_only_mode_keeps_a_named_share_and_its_cover_on_the_shared_page()
 
 const LOOKS: &str = "/api/photos/lookalikes";
 
-/// Mutant: the kept allowed-set not re-made when the permission view changes (`Arc::ptr_eq`
-/// removed in `lookalike_cache::allowed`). cy asks FIRST, so a set of only cy's pictures is kept;
-/// ben then shares T with cy (through the route) and cy must get ben's pictures. Then ben's share
-/// is taken back WITHOUT any request (the store call a request makes), and the next answer holds
-/// none of ben's pictures.
+/// Mutant: the kept library answer not thrown away when who-may-see-what changes (the
+/// visibility count check `*g == crate::listcache::vis_start()` removed in `vis_cache::get`; card
+/// 345 S4 moved Look-alikes' allowed set onto that per-account memory). ada (the server's owner)
+/// asks FIRST, so an answer holding ben's pictures is kept; ben then shares T with ada BY NAME
+/// (through the route), which takes it out of her library (card 345 S4, James 19 Dec), and ada
+/// must lose ben's pictures. Then ben's share is taken back WITHOUT any request (the store call a
+/// request makes), and the next answer holds ben's picture again.
+///
+/// ada's Look-alikes hold ONE of ben's pictures, b.jpg, never a.jpg: her own z.jpg is the best of
+/// the group, and a group takes only pictures confirmed directly against its best
+/// (`lookalike_route::stars`); a.jpg is paired only with b.jpg ("saved"), so it joins no group.
+/// Not this slice's rule: a.jpg IS in her library (`Visible::library_listing`), checked below.
 #[tokio::test]
 async fn the_kept_allowed_set_follows_a_share_given_and_taken_back() {
-    let (app, _) = two("g341-allowed-set").await;
-    let first = get(&app, LOOKS, Some("cy"), &[]).await.json;
-    assert_eq!(names(&first, true), ["c.jpg", "d.jpg"], "{first}");
-    let _ = (app.store.synced_index(), app.store.synced_folders());
-    let share = |what: &'static str| {
-        let app = app.clone();
-        async move {
-            let b = json!({"people": {"cy": what}}).to_string();
-            let g = super::http::send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &b).await;
-            assert_eq!(g.status, 200, "{}", g.json);
-        }
-    };
+    let (app, th) = two("g341-allowed-set").await;
     let bens = |j: &Value| names(j, true).into_iter().filter(|n| n == "a.jpg" || n == "b.jpg").collect::<Vec<_>>();
-    share("view").await;
+    let first = get(&app, LOOKS, Some("ada"), &[]).await.json;
+    assert_eq!(bens(&first), ["b.jpg"], "control: the owner sees ben's unshared picture: {first}");
+    assert!(first.to_string().contains(&th["ben/T/b.jpg"]), "control: ben's b.jpg is paired in her answer: {first}");
+    {
+        // Both of ben's pictures are in ada's library: a.jpg is left out of the groups only.
+        let me = crate::auth::users(&app.store).into_iter().find(|u| u.username == "ada");
+        let acc = sharing::Access::new(&app.store, app.auth, me.as_ref());
+        // `routes::library` (also on main, so the fail-first build compiles): nothing is shared
+        // by name yet, so it lists what `Visible::library_listing` lists here.
+        let lib = super::routes::library(&app, &acc);
+        assert!(lib.ids.contains_key("ben/T/a.jpg") && lib.ids.contains_key("ben/T/b.jpg"), "{:?}", lib.ids);
+    }
+    let _ = (app.store.synced_index(), app.store.synced_folders());
+    let b = json!({"people": {"ada": "view"}}).to_string();
+    let g = super::http::send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &b).await;
+    assert_eq!(g.status, 200, "{}", g.json);
     let t = Instant::now();
     loop {
-        let j = get(&app, LOOKS, Some("cy"), &[]).await.json;
-        if j["refreshing"] == json!(false) && !bens(&j).is_empty() {
+        let j = get(&app, LOOKS, Some("ada"), &[]).await.json;
+        if j["refreshing"] == json!(false) && bens(&j).is_empty() && names(&j, true).contains(&"c.jpg".to_string()) {
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(30), "ben's shared pictures never showed for cy: {j}");
+        assert!(t.elapsed() < Duration::from_secs(30), "ben's pictures shared with ada by name stayed in her Look-alikes: {j}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // Taken back below the routes: only the permission count tells the kept answer.
     let fid = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ben/T").expect("ben/T").0;
-    sharing::update(&app.store, Item::Folder(&fid), "ben/T", &json!({"people": {"cy": "remove"}}), Role::Owner).unwrap();
-    let j = get(&app, LOOKS, Some("cy"), &[]).await.json;
-    assert!(bens(&j).is_empty(), "cy still sees ben's pictures after the share was taken back: {j}");
-    assert_eq!(names(&j, true), ["c.jpg", "d.jpg"], "{j}");
+    sharing::update(&app.store, Item::Folder(&fid), "ben/T", &json!({"people": {"ada": "remove"}}), Role::Owner).unwrap();
+    let j = get(&app, LOOKS, Some("ada"), &[]).await.json;
+    assert_eq!(bens(&j), ["b.jpg"], "ada never got ben's picture back after the share was taken back: {j}");
+    assert_eq!(names(&j, true), names(&first, true), "the same answer as before the share: {j}");
 }
