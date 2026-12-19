@@ -76,3 +76,5 @@ web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Event
 egui_kittest = { version = "0.37" }
 # house_words_tests: reads the fonts' glyph tables (already in the lock via the server crate).
 ab_glyph = "0.2"
+# slowsheet_parse_profile_tests: tokenises the same xlsx parts as the engine's reader (0.41, already in the lock for it).
+quick-xml = "0.41"
