@@ -449,9 +449,11 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let Some((lib, protect)) = blocking(app, move |a| {
         super::give_mount_ids(&a.store);
+        let counts = super::visible::Visible::counts(a);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         // Starred and album copies stay on every Keep (lead decision until card 267): the list says so.
-        (library(a, &acc), super::dups_keep::Protect::load(a, me.as_ref()))
+        // Card 345 S4: only the pictures All photos counts (visible.rs).
+        (super::visible::Visible::library_listing(a, &acc, &me, counts), super::dups_keep::Protect::load(a, me.as_ref()))
     })
     .await
     else {

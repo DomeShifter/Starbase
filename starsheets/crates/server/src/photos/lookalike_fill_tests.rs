@@ -75,15 +75,15 @@ pub(super) fn share(app: &Shared, folder: &str, with: &str, on: bool) {
 }
 
 /// Ben's a.jpg in `ben_dir` (the bigger picture, never ada's to change), ada's b.jpg (her best
-/// copy: kept) and c.jpg (binned by default) in ada/M. Each may view the other's folder.
+/// copy: kept) and c.jpg (binned by default) in ada/M. Ben's folder is shared with nobody: ada
+/// owns the server, so it is in her library and Ben's copy is in her group (card 345 S4, James
+/// 19 Dec: shared with her by name, it would only be in her Shared with me).
 /// Returns Ben's picture's path.
 pub(super) async fn with_ben(what: &str, ben_dir: &str) -> (Shared, String) {
     let ben = format!("{ben_dir}/a.jpg");
     let (app, th) = app_with(what, &["ada", "ben"], &[(ben.as_str(), (80, 60)), (MINE, (64, 48)), (LESSER, (56, 42))]).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(&ben, MINE, "saved"), (&ben, LESSER, "saved"), (MINE, LESSER, "saved")]);
-    share(&app, ben_dir, "ada", true);
-    share(&app, "ada/M", "ben", true);
     (app, ben)
 }
 
@@ -421,14 +421,15 @@ async fn p5_the_kept_photo_moves_month_and_undo_moves_it_back() {
 
 /// Second user (checklist classes 2, 10, 11): Ben as the caller fills his own kept copy from
 /// ada's, never writes ada's files, and ada's folder is in neither his details file nor his reply.
+/// Ben owns this server and ada's folder is shared with nobody, so it is in his library (card
+/// 345 S4, James 19 Dec: a folder shared with him by name is only in his Shared with me).
 #[tokio::test]
 async fn p5_ben_as_the_caller_sees_his_own_answer_and_never_writes_adas_file() {
     let (a, e) = ("ben/T/a.jpg", "ben/T/e.jpg");
     let adas = format!("ada/{SECRET}/b.jpg");
-    let (app, th) = app_with("lk-fill-ben-calls", &["ada", "ben"], &[(a, (80, 60)), (e, (72, 54)), (adas.as_str(), (64, 48))]).await;
+    let (app, th) = app_with("lk-fill-ben-calls", &["ben", "ada"], &[(a, (80, 60)), (e, (72, 54)), (adas.as_str(), (64, 48))]).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[(a, e, "saved"), (a, &adas, "saved"), (e, &adas, "saved")]);
-    share(&app, &format!("ada/{SECRET}"), "ben", true);
     give(&app, &adas, OLD);
     let before = (std::fs::read(app.store.full(&adas)).unwrap(), side_of(&app, &adas));
     let (g, p) = fresh(&app, "ben", "a.jpg").await;

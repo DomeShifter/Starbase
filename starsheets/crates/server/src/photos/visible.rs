@@ -14,8 +14,10 @@
 //! Moments and Places use [`Visible::library`], and it checks each FILE (lead decision 17 Dec):
 //! a picture that is a link itself, or gone since the snapshot, is in no library, so the library
 //! is inside what opens again. Slice 3: People (faces list, person pages, People progress, the
-//! Info panel's faces) asks [`LibraryCheck`] per picture. The other screens move in later slices
-//! (cards/345-ar.md).
+//! Info panel's faces) asks [`LibraryCheck`] per picture. Slice 4: Duplicates and Look-alikes
+//! list only the library ([`Visible::library_listing`]), each answer remembered in the same
+//! per-account entry People uses ([`Visible::library_kept`]). The other screens move in later
+//! slices (cards/345-ar.md).
 #![cfg_attr(not(test), allow(dead_code))]
 
 use super::albums::{Seen, seen, seen_if};
@@ -39,6 +41,68 @@ impl Visible {
     /// with faces, and remembers each answer, vis_cache.rs). The same rule, the same listings.
     pub(super) fn library_check<'a>(a: &'a App, acc: &'a sharing::Access, svc: &super::Photos) -> LibraryCheck<'a> {
         LibraryCheck { a, acc, shows: Box::new(svc.shows()), share_only: Box::new(svc.share_only()), dirs: HashMap::new() }
+    }
+
+    /// The counts a kept answer is checked against, in the order they must be read: BEFORE the
+    /// sharing view and before any picture is checked, so a change made meanwhile throws the
+    /// answer away (vis_cache.rs).
+    pub(super) fn counts(a: &App) -> (u64, u64) {
+        let at_start = crate::listcache::vis_start();
+        (at_start, a.store.listing_epoch())
+    }
+
+    /// [`LibraryCheck::has`] for each of `pick`'s (key, file id) pairs, each answer remembered per
+    /// account (card 345 S4: ONE entry per account in vis_cache.rs, shared by People, Duplicates
+    /// and Look-alikes; the listing count is inside the entry). Only the pairs in my library come
+    /// back. `counts` comes from [`Visible::counts`], read before `acc` was made.
+    pub(super) fn library_kept<K>(
+        a: &App,
+        acc: &sharing::Access,
+        svc: &super::Photos,
+        me: &Option<crate::auth::User>,
+        (at_start, epoch): (u64, u64),
+        pick: impl IntoIterator<Item = (K, String)>,
+    ) -> Vec<(K, Seen)> {
+        let key = super::vis_cache::key(a, me);
+        let old = super::vis_cache::get(&key, epoch);
+        let mut new = Vec::new();
+        let mut out = Vec::new();
+        let mut check = Self::library_check(a, acc, svc);
+        for (k, id) in pick {
+            let v = match old.as_ref().and_then(|(_, m)| m.get(&id)) {
+                Some(v) => v.clone(),
+                None => {
+                    let v = check.has(&id);
+                    new.push((id, v.clone()));
+                    v
+                }
+            };
+            if let Some(v) = v {
+                out.push((k, v));
+            }
+        }
+        if old.is_none() || !new.is_empty() {
+            super::vis_cache::put(key, at_start, epoch, old, new);
+        }
+        out
+    }
+
+    /// Card 345 S4: what Duplicates and Look-alikes list. Today's library listing (folders as the
+    /// Drive shows them to me, which copies I may bin) holding ONLY [`Visible::library`]'s
+    /// pictures, so both screens count what All photos counts: never a picture shared with me by
+    /// name, a link, a share-only folder or one Photos does not show. No Photos service: nothing.
+    pub(super) fn library_listing(a: &App, acc: &sharing::Access, me: &Option<crate::auth::User>, counts: (u64, u64)) -> super::routes::Library {
+        let mut lib = super::routes::library(a, acc);
+        let Some(svc) = super::service(&a.store) else {
+            lib.ids.clear();
+            lib.bin.clear();
+            return lib;
+        };
+        let pick: Vec<((), String)> = lib.ids.values().map(|id| ((), id.clone())).collect();
+        let keep: std::collections::HashSet<String> = Self::library_kept(a, acc, &svc, me, counts, pick).into_iter().map(|(_, s)| s.0).collect();
+        lib.ids.retain(|_, id| keep.contains(id));
+        lib.bin.retain(|id| keep.contains(id));
+        lib
     }
 
     /// A picture I may open (Albums, Shared with me, an opened shared folder, Locked): the

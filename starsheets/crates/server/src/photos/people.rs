@@ -247,10 +247,9 @@ fn toggle(a: &App, owner: bool, b: &Value) -> Answer {
 
 /// The pictures I may see, by thumbnail key.
 pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vis {
-    // Read before the sharing snapshot, so a change made meanwhile throws this answer away.
-    let at_start = crate::listcache::vis_start();
-    // Read before the answer is worked out too: a report that comes in meanwhile throws it away.
-    let epoch = a.store.listing_epoch();
+    // Read before the sharing snapshot, so a change (or a watcher report) made meanwhile throws
+    // this answer away.
+    let counts = super::visible::Visible::counts(a);
     // Card 312 S2b: the kept view (built again the moment a share, account, id or settings file
     // changes), not a fresh build per call: each people request (a Hide of many groups sends one
     // per group) no longer builds the whole view again under the store lock.
@@ -258,28 +257,16 @@ pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vi
     let by_path: HashMap<&str, &str> = acc.file_paths.iter().map(|(id, p)| (p.as_str(), id.as_str())).collect();
     // Each picture's check is remembered per account until something changes who may see what
     // (card 257, vis_cache.rs); the count is read before anything is checked.
-    let key = super::vis_cache::key(a, me);
-    let old = super::vis_cache::get(&key, epoch);
-    let mut new = Vec::new();
+    // Card 345 S3/S4: People's pictures are the library, by the one rule (visible.rs).
+    let pick: Vec<(String, String)> = s
+        .with_db(faces::thumb_paths)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(thumb, path)| Some((thumb, by_path.get(path.as_str())?.to_string())))
+        .collect();
     let mut out: Vis = HashMap::new();
-    // Card 345 S3: People's pictures are the library, by the one rule (visible.rs).
-    let mut check = super::visible::Visible::library_check(a, &acc, s);
-    for (thumb, path) in s.with_db(faces::thumb_paths).unwrap_or_default() {
-        let Some(id) = by_path.get(path.as_str()) else { continue };
-        let v = match old.as_ref().and_then(|(_, m)| m.get(*id)) {
-            Some(v) => v.clone(),
-            None => {
-                let v = check.has(id);
-                new.push((id.to_string(), v.clone()));
-                v
-            }
-        };
-        if let Some(v) = v {
-            out.entry(thumb).or_default().push(v);
-        }
-    }
-    if old.is_none() || !new.is_empty() {
-        super::vis_cache::put(key, at_start, epoch, old, new);
+    for (thumb, v) in super::visible::Visible::library_kept(a, &acc, s, me, counts, pick) {
+        out.entry(thumb).or_default().push(v);
     }
     out
 }
