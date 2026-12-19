@@ -267,7 +267,9 @@ impl Drop for WholeTreeTurn {
 
 /// Tests only: per store root, (builds running now, most at once, pause per build in ms).
 #[cfg(test)]
-pub static TEST_BUILDS: LazyLock<Mutex<HashMap<std::path::PathBuf, (i64, i64, u64)>>> = LazyLock::new(Default::default);
+type Builds = HashMap<std::path::PathBuf, (i64, i64, u64)>;
+#[cfg(test)]
+pub static TEST_BUILDS: LazyLock<Mutex<Builds>> = LazyLock::new(Default::default);
 #[cfg(test)]
 fn test_building(root: &std::path::Path, by: i64) {
     let pause = {
