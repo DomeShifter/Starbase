@@ -57,6 +57,25 @@ async fn two_people_build_the_whole_tree_one_at_a_time() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A save of file `id` as the app makes it: a PUT needs If-Match (here `*`, any version).
+async fn save(app: &crate::Shared, token: &str, id: &str, body: Vec<u8>) -> (u16, Bytes) {
+    use axum::http::header;
+    use tower::ServiceExt;
+    let mut req = axum::http::Request::builder()
+        .method("PUT")
+        .uri(format!("/api/files/{id}"))
+        .header(header::HOST, "192.168.1.5:8080")
+        .header(header::ORIGIN, "http://192.168.1.5:8080")
+        .header(header::IF_MATCH, "*")
+        .header(header::COOKIE, format!("{}={token}", crate::COOKIE))
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::new([10, 9, 8, 7].into(), 50000)));
+    let resp = crate::router(app.clone()).oneshot(req).await.unwrap();
+    let status = resp.status().as_u16();
+    (status, axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap())
+}
+
 fn id_of(b: &Bytes, name: &str) -> String {
     let v: Value = serde_json::from_slice(b).unwrap();
     v["files"].as_array().unwrap().iter().find(|f| f["name"] == json!(name)).unwrap()["id"].as_str().unwrap().to_string()
@@ -74,7 +93,7 @@ async fn marked_rows_give_the_same_bytes_as_marked_values() {
     let (a, c) = (id_of(&list, "a.txt"), id_of(&list, "c.txt"));
     let ok = |r: (u16, Bytes)| assert!(r.0 < 300, "{} {}", r.0, String::from_utf8_lossy(&r.1));
     ok(ask(&app, &ann, "POST", &format!("/api/files/{a}/star"), serde_json::to_vec(&json!({"on": true})).unwrap()).await);
-    ok(ask(&app, &ann, "PUT", &format!("/api/files/{c}"), b"a,b\n".to_vec()).await);
+    ok(save(&app, &ann, &c, b"a,b\n".to_vec()).await);
     ok(ask(&app, &ann, "GET", &format!("/api/files/{a}"), Vec::new()).await);
     let share = serde_json::to_vec(&json!({"people": {"bob": "view"}})).unwrap();
     ok(ask(&app, &ann, "POST", "/api/folders/sharing?path=ann%2FWork", share).await);
