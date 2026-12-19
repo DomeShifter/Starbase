@@ -515,7 +515,3 @@ mod tests;
 #[cfg(test)]
 #[path = "settings_view_docs_tests.rs"]
 mod docs_tests;
-
-#[cfg(test)]
-#[path = "settings_view_smart_tests.rs"]
-mod smart_tests;

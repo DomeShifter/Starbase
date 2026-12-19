@@ -1,8 +1,11 @@
 //! Card 392: Sheets' Smart Fill suggestions switch (File > Settings and Tools > Suggestion
 //! controls) follows the account; the old browser key `starsheets.smartFillOff` is offered once.
-use super::*;
-use crate::settings_ask::{Step, asked_rows, asked_value, plan_rows};
 use serde_json::json;
+use serde_json::{Map, Value};
+use starbase_design::scheme;
+use starbase_design::settings_ask::{Step, asked_rows, asked_value, plan_rows};
+use starbase_design::settings_sync::Local;
+use starbase_design::settings_view::{SMART_OFF_KEY, clear_here, here_with, read_with, to_account, write_with};
 
 const NAME: &str = "sheets.smart_suggestions_off";
 
@@ -18,7 +21,7 @@ fn ann() -> Local {
 }
 
 #[test]
-fn s392_the_switch_round_trips_through_the_account_and_is_on_when_missing() {
+fn s392_account_the_switch_round_trips_through_the_account_and_is_on_when_missing() {
     // Never chosen or reset: the account answers "nothing stored" = suggestions on.
     let mut l = ann();
     assert_eq!(read_with(&l, false, SMART_OFF_KEY, None), Some(None), "never chosen: on");
@@ -27,8 +30,8 @@ fn s392_the_switch_round_trips_through_the_account_and_is_on_when_missing() {
     assert_eq!(write_with(&mut l, false, SMART_OFF_KEY, "0", 20), Some(None));
     assert_eq!(read_with(&l, false, SMART_OFF_KEY, None), Some(Some("0".into())), "on again");
     // The server keeps a true/false only.
-    assert_eq!(crate::settings::check(NAME, &json!(true)), Ok(()));
-    assert!(crate::settings::check(NAME, &json!("1")).is_err());
+    assert_eq!(starbase_design::settings::check(NAME, &json!(true)), Ok(()));
+    assert!(starbase_design::settings::check(NAME, &json!("1")).is_err());
     // Not answered yet, or the question waiting: read and kept in this browser as before.
     assert_eq!(read_with(&Local::new("ann"), false, SMART_OFF_KEY, None), None, "not read yet");
     assert_eq!(read_with(&ann(), true, SMART_OFF_KEY, None), None, "held while the question waits");
@@ -42,7 +45,7 @@ fn s392_the_switch_round_trips_through_the_account_and_is_on_when_missing() {
 }
 
 #[test]
-fn s392_the_switch_follows_the_person_to_another_computer() {
+fn s392_account_the_switch_follows_the_person_to_another_computer() {
     let mut a = ann();
     write_with(&mut a, false, SMART_OFF_KEY, "1", 10).unwrap();
     let changes = {
@@ -58,8 +61,7 @@ fn s392_the_switch_follows_the_person_to_another_computer() {
 }
 
 #[test]
-fn s392_the_old_browser_key_is_offered_once_and_then_cleared() {
-    use crate::scheme;
+fn s392_account_the_old_browser_key_is_offered_once_and_then_cleared() {
     scheme::store(SMART_OFF_KEY, "1");
     let here = here_with(scheme::stored);
     assert_eq!(here.get(NAME), Some(&json!(true)), "this browser's old off is offered to the question");
