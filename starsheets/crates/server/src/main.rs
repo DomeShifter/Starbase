@@ -16,6 +16,8 @@
 #[cfg(test)]
 mod access_sweep_tests;
 mod accounts;
+#[cfg(test)]
+mod accounts_handover_tests;
 mod activity;
 #[cfg(test)]
 mod activity_tests;
