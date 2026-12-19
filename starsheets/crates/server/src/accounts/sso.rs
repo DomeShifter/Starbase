@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 use crate::{
-    Ask, LINK_FRESH_SECS, Shared, auth, blocking, cookie_token, error, field, guard, json_with_cookies, named_cookie, oidc, oidc_cookie, please_sign_in,
-    see_other, send_json, session_cookies, slow, store, too_many, wrong,
+    Ask, LINK_FRESH_SECS, Shared, auth, blocking, cookie_token, error, field, guard, json_with_cookies, named_cookie, oidc, oidc_cookie,
+    please_sign_in, see_other, send_json, session_cookies, slow, store, too_many, wrong,
 };
 
 /// Every `oidc/…` request. `me` is the request's person.

@@ -21,7 +21,13 @@ async fn with_accounts_off_the_sso_arm_says_it_is_not_set_up() {
 #[tokio::test]
 async fn with_accounts_off_the_devices_arm_says_there_is_nothing_to_connect_to() {
     let app = app(false);
-    for (m, p) in [("POST", "/api/devices/start"), ("POST", "/api/devices/poll"), ("GET", "/api/devices/code"), ("GET", "/api/devices"), ("GET", "/api/devices/x")] {
+    for (m, p) in [
+        ("POST", "/api/devices/start"),
+        ("POST", "/api/devices/poll"),
+        ("GET", "/api/devices/code"),
+        ("GET", "/api/devices"),
+        ("GET", "/api/devices/x"),
+    ] {
         let g = send(&app, "10.9.0.2", m, p, "", &[], b"{}".to_vec()).await;
         assert_eq!(g.status, 400, "{m} {p}: {:?}", g.json);
         assert!(g.json["error"].as_str().is_some_and(|e| e.starts_with("Sign-in is off on this server")), "{m} {p}: {:?}", g.json);
@@ -33,7 +39,9 @@ async fn with_accounts_on_each_arm_answers_as_the_old_one_did() {
     let (app, ip, boss) = owned().await;
     // No sign-in service on this server: every oidc word is a 404, signed in or out.
     for cookie in ["", boss.as_str()] {
-        for (m, p) in [("GET", "/api/oidc/login"), ("POST", "/api/oidc/link"), ("POST", "/api/oidc/unlink"), ("GET", "/api/oidc"), ("PUT", "/api/oidc/x/y")] {
+        for (m, p) in
+            [("GET", "/api/oidc/login"), ("POST", "/api/oidc/link"), ("POST", "/api/oidc/unlink"), ("GET", "/api/oidc"), ("PUT", "/api/oidc/x/y")]
+        {
             let g = send(&app, &ip, m, p, cookie, &[], b"{}".to_vec()).await;
             assert_eq!(g.status, 404, "{m} {p}: {:?}", g.json);
         }

@@ -11,7 +11,10 @@ use axum::http::{HeaderMap, Response, header};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-use crate::{Ask, Shared, auth, blocking, browser_only, cookie_token, devices, error, field, guard, log, please_sign_in, send_json, setting, store, too_many, wrong};
+use crate::{
+    Ask, Shared, auth, blocking, browser_only, cookie_token, devices, error, field, guard, log, please_sign_in, send_json, setting, store, too_many,
+    wrong,
+};
 
 /// Every `devices/…` request. `me` is the request's person.
 #[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]

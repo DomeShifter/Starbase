@@ -100,11 +100,11 @@ mod routes;
 mod routes_tests;
 #[cfg(test)]
 mod session_route_tests;
-#[cfg(test)]
-mod sso_devices_route_tests;
 mod sharenotices;
 mod sharing;
 mod spaces;
+#[cfg(test)]
+mod sso_devices_route_tests;
 mod store;
 mod storemove;
 #[cfg(test)]
