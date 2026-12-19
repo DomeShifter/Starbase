@@ -153,7 +153,29 @@ pub const KEYS: &[(&str, &str)] = &[
     // Slice 7a: Sheets' default formats (the JSON Settings > This spreadsheet has always written);
     // James (10 Dec): the account's apply to new sheets only, see `formats_read`.
     (FORMATS_KEY, "sheets.formats"),
+    // Card 392: Sheets' Smart Fill suggestions on or off ("1" = off), one switch for the Tools
+    // menu and File > Settings.
+    (SMART_OFF_KEY, "sheets.smart_suggestions_off"),
 ];
+
+/// Sheets' browser key of "Smart Fill suggestions off" (`"1"` = off).
+pub const SMART_OFF_KEY: &str = "starsheets.smartFillOff";
+
+/// The account's Smart Fill switch once the engine answers (`Some(None)` = never chosen or
+/// reset: suggestions on); `None` = not answered (read this browser's own key). Cheap enough
+/// for once a frame: no browser storage is read.
+pub fn smart_off_read() -> Option<Option<String>> {
+    with_engine(|l, held| read_with(l, held, SMART_OFF_KEY, None)).flatten()
+}
+
+/// Sheets' Smart Fill switch: to the account when it answers (this browser's key is cleared),
+/// else kept here as before (and for the account, see [`Early`]).
+pub fn smart_off_save(off: bool) {
+    let word = if off { "1" } else { "0" };
+    if !write(SMART_OFF_KEY, word) {
+        crate::scheme::store(SMART_OFF_KEY, word);
+    }
+}
 
 /// Docs' browser key of my default styles (JSON, `mystyles.rs`).
 pub const DOCS_STYLES_KEY: &str = "stardocs.myStyles";
@@ -306,6 +328,11 @@ pub fn to_account(key: &str, word: &str) -> Option<Value> {
             _ => return None,
         }),
         DOCS_FLAGS_KEY => Value::from(docs_flags_words(word)),
+        SMART_OFF_KEY => Value::Bool(match word {
+            "1" => true,
+            "0" => false,
+            _ => return None,
+        }),
         FORMATS_KEY => formats_value(word)?,
         SPELL_KEY => spell_value(word)?,
         _ => Value::from(word),
@@ -337,6 +364,7 @@ pub fn to_word(key: &str, account: Option<&Value>, local: Option<&str>) -> Optio
         "starsheets_home_list" => account?.as_str().map(|v| if v == "list" { "1" } else { "0" }.to_string()),
         DOCS_STYLES_KEY => account.map(Value::to_string),
         "stardocs.synonyms" => account?.as_bool().map(|off| if off { "off" } else { "on" }.to_string()),
+        SMART_OFF_KEY => account?.as_bool().map(|off| if off { "1" } else { "0" }.to_string()),
         FORMATS_KEY => account.map(Value::to_string),
         SPELL_KEY => account.map(Value::to_string),
         _ => account?.as_str().map(str::to_string),
@@ -487,3 +515,7 @@ mod tests;
 #[cfg(test)]
 #[path = "settings_view_docs_tests.rs"]
 mod docs_tests;
+
+#[cfg(test)]
+#[path = "settings_view_smart_tests.rs"]
+mod smart_tests;

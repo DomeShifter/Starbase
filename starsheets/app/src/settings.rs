@@ -291,6 +291,9 @@ impl SettingsWindow {
                     check_now = updates_section(ui, updates);
                 }
                 house::gap(ui);
+                starbase_design::ui::section_title(ui, look, "Suggestions");
+                suggestions_tab(ui);
+                house::gap(ui);
                 starbase_design::ui::section_title(ui, look, "Style");
                 style_tab(ui, d);
                 house::gap(ui);
@@ -434,6 +437,18 @@ fn spelling_tab(ui: &mut egui::Ui, new_word: &mut String, import: &mut String) {
         spelling::import_text(import);
         import.clear();
     }
+}
+
+/// The Suggestions section (card 392): Smart Fill on or off. The same switch as Tools › Suggestion
+/// controls, kept on the account, and it applies straight away (Cancel doesn't undo it).
+fn suggestions_tab(ui: &mut egui::Ui) {
+    let mut on = !crate::smartfill::off();
+    let r = house::checkbox(ui, &mut on, "Show Smart Fill suggestions");
+    house::target(ui.ctx(), "settings:smartfill", r.rect);
+    if on == crate::smartfill::off() {
+        crate::smartfill::set_off(!on);
+    }
+    house::note(ui, "Offers to fill the rest of a column when it sees a pattern.");
 }
 
 /// The Style tab: look-and-feel choices, kept in this browser.
