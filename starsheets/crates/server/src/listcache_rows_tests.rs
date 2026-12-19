@@ -94,7 +94,11 @@ async fn marked_rows_give_the_same_bytes_as_marked_values() {
     let ok = |r: (u16, Bytes)| assert!(r.0 < 300, "{} {}", r.0, String::from_utf8_lossy(&r.1));
     ok(ask(&app, &ann, "POST", &format!("/api/files/{a}/star"), serde_json::to_vec(&json!({"on": true})).unwrap()).await);
     ok(save(&app, &ann, &c, b"a,b\n".to_vec()).await);
-    ok(ask(&app, &ann, "GET", &format!("/api/files/{a}"), Vec::new()).await);
+    // A .txt is not a sheet or document: a plain GET of it is a download (preview.rs `download`,
+    // which never counts as opened); the app opens it through its preview, which does.
+    ok(ask(&app, &ann, "GET", &format!("/api/files/{a}/preview"), Vec::new()).await);
+    let ann_user = crate::auth::users(&app.store).into_iter().find(|u| u.username == "ann").unwrap();
+    assert!(crate::spaces::opened(&app.store, &ann_user).contains_key(&a), "the preview records ann's open of a.txt");
     let share = serde_json::to_vec(&json!({"people": {"bob": "view"}})).unwrap();
     ok(ask(&app, &ann, "POST", "/api/folders/sharing?path=ann%2FWork", share).await);
     for who in ["ann", "bob"] {
