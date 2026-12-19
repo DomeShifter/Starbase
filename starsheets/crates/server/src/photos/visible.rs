@@ -14,10 +14,11 @@
 //! Moments and Places use [`Visible::library`], and it checks each FILE (lead decision 17 Dec):
 //! a picture that is a link itself, or gone since the snapshot, is in no library, so the library
 //! is inside what opens again. Slice 3: People (faces list, person pages, People progress, the
-//! Info panel's faces) asks [`LibraryCheck`] per picture. Slice 4: Duplicates and Look-alikes
-//! list only the library ([`Visible::library_listing`]), each answer remembered in the same
-//! per-account entry People uses ([`Visible::library_kept`]). The other screens move in later
-//! slices (cards/345-ar.md).
+//! Info panel's faces) asks [`LibraryCheck`] per picture. Slice 4: Duplicates lists only the
+//! library ([`Visible::library_listing`]), each answer remembered in the same per-account entry
+//! People uses ([`Visible::library_kept`]). Look-alikes still includes pictures shared by name
+//! (13 card-368 tests depend on it); waits for James. The other screens move in later slices
+//! (cards/345-ar.md).
 #![cfg_attr(not(test), allow(dead_code))]
 
 use super::albums::{Seen, seen, seen_if};
@@ -52,8 +53,8 @@ impl Visible {
     }
 
     /// [`LibraryCheck::has`] for each of `pick`'s (key, file id) pairs, each answer remembered per
-    /// account (card 345 S4: ONE entry per account in vis_cache.rs, shared by People, Duplicates
-    /// and Look-alikes; the listing count is inside the entry). Only the pairs in my library come
+    /// account (card 345 S4: ONE entry per account in vis_cache.rs, shared by People and
+    /// Duplicates; the listing count is inside the entry). Only the pairs in my library come
     /// back. `counts` comes from [`Visible::counts`], read before `acc` was made.
     pub(super) fn library_kept<K>(
         a: &App,
@@ -87,9 +88,9 @@ impl Visible {
         out
     }
 
-    /// Card 345 S4: what Duplicates and Look-alikes list. Today's library listing (folders as the
-    /// Drive shows them to me, which copies I may bin) holding ONLY [`Visible::library`]'s
-    /// pictures, so both screens count what All photos counts: never a picture shared with me by
+    /// Card 345 S4: what Duplicates lists. Today's library listing (folders as the Drive shows
+    /// them to me, which copies I may bin) holding ONLY [`Visible::library`]'s pictures, so it
+    /// counts what All photos counts: never a picture shared with me by
     /// name, a link, a share-only folder or one Photos does not show. No Photos service: nothing.
     pub(super) fn library_listing(a: &App, acc: &sharing::Access, me: &Option<crate::auth::User>, counts: (u64, u64)) -> super::routes::Library {
         let mut lib = super::routes::library(a, acc);

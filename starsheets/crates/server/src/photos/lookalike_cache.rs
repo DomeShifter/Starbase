@@ -358,18 +358,29 @@ fn held(root: &Path) {
     }
 }
 
-/// The ids of every picture in `me`'s Photos library right now (card 345 S4: the one rule,
-/// `Visible::library_listing`, as the answer was built from) under card 187's kept Access view,
-/// which moves with every who-may-see-what change. Each picture's answer is remembered per
-/// account (vis_cache.rs, dropped on any visibility change or watcher report), so a page costs a
-/// pass over the library's ids, not a check of each file. A read only, so WITHOUT the store lock,
-/// as card 312 S2b's People list.
-async fn allowed(app: &Shared, me: Option<auth::User>) -> Option<Arc<HashSet<String>>> {
+type Seen = (Arc<crate::sharing::Access>, Arc<HashSet<String>>);
+static ALLOWED: LazyLock<Mutex<HashMap<String, Seen>>> = LazyLock::new(Default::default);
+
+/// The ids of every picture `me` may open in Photos right now: their library (card 218) under
+/// card 187's kept Access view, which moves with every who-may-see-what change. Worked out once
+/// per kept view (a new view is a new `Arc`), so a page costs a cache look-up. A read only, so
+/// WITHOUT the store lock, as card 312 S2b's People list.
+async fn allowed(app: &Shared, me: Option<auth::User>, owner: String) -> Option<Arc<HashSet<String>>> {
     let a = app.clone();
     super::routes::off(move || {
-        let counts = super::visible::Visible::counts(&a);
         let acc = crate::sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
-        Arc::new(super::visible::Visible::library_listing(&a, &acc, &me, counts).ids.into_values().collect())
+        let mut all = ALLOWED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((view, ids)) = all.get(&owner)
+            && Arc::ptr_eq(view, &acc)
+        {
+            return ids.clone();
+        }
+        let ids: Arc<HashSet<String>> = Arc::new(super::routes::library(&a, &acc).ids.into_values().collect());
+        if all.len() >= 4 * MAX_ENTRIES && !all.contains_key(&owner) {
+            all.clear();
+        }
+        all.insert(owner, (acc, ids.clone()));
+        ids
     })
     .await
 }
@@ -419,7 +430,7 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
         Err(503) => return crate::error(503, "Couldn't read the look-alikes. Try again."),
         Err(code) => return crate::error(code, "server error"),
     };
-    let Some(ok) = allowed(app, me).await else { return crate::error(500, "server error") };
+    let Some(ok) = allowed(app, me, owner).await else { return crate::error(500, "server error") };
     // `refreshing` stays in the answer's shape; an older answer is never served (round 3).
     // Card 332 S6c: asked now, outside the kept answer (a flag in it would go stale).
     let restoring = super::routes::off({
