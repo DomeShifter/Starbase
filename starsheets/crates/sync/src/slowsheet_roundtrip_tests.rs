@@ -198,9 +198,24 @@ fn slow_workbook_saves_the_same_bytes_as_before() {
     assert_eq!(fnv(&csv), CSV_BEFORE, "csv bytes equal the old store's");
 }
 
+/// Strips every ` ht="..."` (a row's height) from sheet xml.
+fn without_row_heights(xml: &[u8]) -> String {
+    let s = String::from_utf8_lossy(xml).to_string();
+    let (mut out, mut rest) = (String::new(), &s[..]);
+    while let Some(i) = rest.find(" ht=\"") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 5..];
+        rest = &tail[tail.find('"').expect("a closing quote") + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Reopening a saved file and saving it again writes the same parts with the same bytes, except
 /// the sheet part, which already differed with the old store (checked at fork pin 65b09aa, card
-/// 328 slice 2b-2): the cause is not a clock and is not found yet (open question on the card).
+/// 328 slice 2b-2). Found: the only difference is that the rows holding a 14 pt cell get an
+/// explicit row height (`ht="19.09"`) the first save did not write; no value, style or cell
+/// differs. With the row heights stripped the sheet part is equal too.
 #[test]
 fn a_reopened_workbook_saves_the_same_parts() {
     let (made, _) = workbook(2_000, 300);
@@ -212,11 +227,17 @@ fn a_reopened_workbook_saves_the_same_parts() {
     assert_eq!(names(&a), names(&b), "the same parts in the same order");
     let differ: Vec<&str> = a.iter().zip(&b).filter(|(x, y)| x.1 != y.1).map(|(x, _)| x.0.as_str()).collect();
     assert_eq!(differ, ["xl/worksheets/sheet1.xml"], "only the sheet part differs, as with the old store");
+    let (sa, sb) = (&a.iter().find(|p| p.0 == "xl/worksheets/sheet1.xml").unwrap().1, &b.iter().find(|p| p.0 == "xl/worksheets/sheet1.xml").unwrap().1);
+    assert_ne!(sa, sb, "the row heights are what differs (if this fails the writer changed: re-read the doc above)");
+    assert!(sb.len() > sa.len() && sb.len() - sa.len() == 4 * " ht=\"19.09\"".len(), "four rows gained a height");
+    assert_eq!(without_row_heights(sa), without_row_heights(sb), "with row heights stripped the sheet part is equal");
 }
 
-/// csv: save, open: the values of the saved sheet as before (csv keeps no styles). The bytes of a
-/// second save already differed with the old store (pin 65b09aa), so only the first save's bytes
-/// are pinned (`CSV_BEFORE`).
+/// csv: save, open: the values of the saved sheet as before (csv keeps no styles). A second save
+/// is shorter than the first only by trailing empty cells and rows (the first writes the 2,000 rows
+/// of styled empty cells as lines of commas; after reopening those cells are gone, and only the
+/// two values remain): with trailing empty lines removed both saves are equal. Only the first
+/// save's bytes are pinned (`CSV_BEFORE`).
 #[test]
 fn csv_round_trip_keeps_values() {
     let (made, _) = workbook(2_000, 300);
@@ -228,6 +249,17 @@ fn csv_round_trip_keeps_values() {
     let (want, got) = (values(&made), values(&back));
     assert!(!want.is_empty(), "the saved sheet holds values");
     assert_eq!(got, want);
+    let again = gridcraft_engine::io::save_bytes(&back, "slow.csv").expect("saves again");
+    let trim = |b: &[u8]| -> String {
+        let s = String::from_utf8_lossy(b).to_string();
+        let mut lines: Vec<&str> = s.lines().collect();
+        while lines.last().is_some_and(|l| l.chars().all(|c| c == ',')) {
+            lines.pop();
+        }
+        lines.join("\n")
+    };
+    assert!(again.len() < csv.len(), "the second save is shorter");
+    assert_eq!(trim(&again), trim(&csv), "equal once trailing empty lines are dropped");
 }
 
 /// ods (read only: Sheets saves ods as xlsx): a sheet of numbers, text and repeated cells, read,
