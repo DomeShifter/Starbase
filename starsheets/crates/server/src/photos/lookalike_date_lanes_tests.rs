@@ -123,7 +123,7 @@ async fn the_stage_line_counts_what_it_read() {
     let app = app("lk-lanes-line").await;
     let rows = set(&app, "c", 8);
     let (_, s) = saved_only_all_lanes(&app, rows.clone(), 8).await;
-    let line = s.line();
+    let line = format!("{} ", s.line());
     for f in ["E_files=8", "E_hits=0", "E_misses=7", "E_long=3", "E_fail=1", "E_lanes=8"] {
         assert!(line.contains(&format!("{f} ")), "{f} missing: {line}");
     }
@@ -132,7 +132,7 @@ async fn the_stage_line_counts_what_it_read() {
     let want = size(&[0, 2, 6]) + size(&[1, 4, 7]) + 3 * (256 << 10);
     assert!(line.contains(&format!("E_bytes={want} ")), "bytes {want}: {line}");
     let (_, s) = saved_only_all_lanes(&app, rows, 8).await;
-    let line = s.line();
+    let line = format!("{} ", s.line());
     for f in ["E_files=8", "E_hits=6", "E_misses=1", "E_long=0", "E_fail=1"] {
         assert!(line.contains(&format!("{f} ")), "second run, {f} missing: {line}");
     }
