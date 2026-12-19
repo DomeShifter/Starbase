@@ -66,11 +66,15 @@ fn world(what: &str) -> (Shared, Arc<Photos>) {
     (app, svc)
 }
 
-/// The first list of a 20,000-picture library holds the store lock for under 100 ms (it held it
-/// for the whole permission read and every picture's check). Positive control: the build really
-/// checked all 20,000 (the kept list's "may see" set), so a build that skipped the work can't pass.
+/// The first list of a 20,000-picture library does not hold the store lock across its slow part
+/// (it held it for the whole permission read and every picture's check). Card 384: no ms bar (19 Dec
+/// a loaded box held it 162 ms against 100). The build's test hook (end of the slow part) sleeps
+/// 1,000 ms; the takes and that sleep follow one another inside the list, so without overlap
+/// wait + hold + 1,000 fits in the time of the whole list on any box, however slow its takes. A
+/// lock held across the slow part puts the sleep in the hold, and the sum overshoots. Positive
+/// control: the build really checked all 20,000 (the kept list's "may see" set), and the hook ran.
 #[tokio::test]
-async fn the_first_list_of_a_big_library_holds_the_store_lock_under_100_ms() {
+async fn the_first_list_of_a_big_library_holds_the_store_lock_not_across_its_slow_part() {
     // Not in parallel with the big kept-list tests (library_cache_tests, card 364 slice 2).
     let _turn = super::TIMED_TURN.lock().await;
     let s = Store { root: tmp("s344e-big"), keep: 3, spaces: true };
@@ -91,6 +95,15 @@ async fn the_first_list_of_a_big_library_holds_the_store_lock_under_100_ms() {
     }
     app.store.synced_index().unwrap();
     let ann = user(&app, "ann");
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let r2 = ran.clone();
+    MID_BUILD.lock().unwrap().push((
+        app.store.root.clone(),
+        Box::new(move || {
+            std::thread::sleep(Duration::from_millis(1000));
+            r2.store(true, std::sync::atomic::Ordering::SeqCst);
+        }),
+    ));
     let (a, sv, me) = (app.clone(), svc.clone(), ann.clone());
     let ((took, t, hit), acc) = crate::lockstat::scope(async move {
         crate::lockstat::spawn_blocking(move || {
@@ -113,7 +126,13 @@ async fn the_first_list_of_a_big_library_holds_the_store_lock_under_100_ms() {
     );
     assert!(!hit, "the first list is a build");
     assert_eq!(seen, Some(BIG), "positive control: the build checked every picture");
-    assert!(acc.hold_ms() < 100, "the build held the store lock {} ms (longest at {:?})", acc.hold_ms(), acc.longest_at());
+    assert!(ran.load(std::sync::atomic::Ordering::SeqCst), "positive control: the end-of-slow-part hook ran");
+    let (hold, wait, took_ms) = (acc.hold_ms(), acc.wait_ms(), took.as_millis() as u64);
+    assert!(
+        hold + wait + 1000 <= took_ms,
+        "the slow part ran under the store lock: hold {hold} ms + wait {wait} ms + 1000 ms > {took_ms} ms in all (longest hold at {:?})",
+        acc.longest_at()
+    );
     svc.stop();
     let _ = std::fs::remove_dir_all(&app.store.root);
 }

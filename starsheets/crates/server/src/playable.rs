@@ -248,12 +248,18 @@ fn progress_of(pid: u32) -> Option<(u64, u64)> {
 /// after `limit` in all. Killed when late. Ok(success).
 pub(crate) fn wait_progress(child: &mut std::process::Child, stall: Duration, limit: Duration) -> Result<bool, String> {
     let (start, mut seen, mut last) = (Instant::now(), None, Instant::now());
+    #[cfg(test)]
+    let (start, mut last) = (script::now().unwrap_or(start), script::now().unwrap_or(last));
     loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) => return Ok(status.success()),
             None => {
                 let now = Instant::now();
+                #[cfg(test)]
+                let now = script::now().unwrap_or(now);
                 let p = progress_of(child.id());
+                #[cfg(test)]
+                let p = script::progress().unwrap_or(p);
                 if p != seen {
                     (seen, last) = (p, now);
                 }
@@ -262,9 +268,54 @@ pub(crate) fn wait_progress(child: &mut std::process::Child, stall: Duration, li
                     let _ = child.wait();
                     return Err("FFprobe took too long.".into());
                 }
+                #[cfg(test)]
+                if script::nap() {
+                    continue;
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+    }
+}
+
+/// Tests only (card 384): a scripted clock and scripted progress for `wait_progress` on THIS thread,
+/// so a test shows when it gives up by counting polls and virtual time, never by how fast a loaded
+/// box ran a real child. Every nap is 50 ms of virtual time and costs none.
+#[cfg(test)]
+pub(crate) mod script {
+    use super::{Duration, Instant};
+    use std::cell::RefCell;
+
+    struct Script {
+        base: Instant,
+        off: Duration,
+        polls: usize,
+        progress: Box<dyn FnMut(usize) -> Option<(u64, u64)>>,
+    }
+    thread_local! { static SCRIPT: RefCell<Option<Script>> = const { RefCell::new(None) }; }
+
+    pub(super) fn now() -> Option<Instant> {
+        SCRIPT.with(|s| s.borrow().as_ref().map(|s| s.base + s.off))
+    }
+    pub(super) fn progress() -> Option<Option<(u64, u64)>> {
+        SCRIPT.with(|s| {
+            s.borrow_mut().as_mut().map(|s| {
+                s.polls += 1;
+                (s.progress)(s.polls)
+            })
+        })
+    }
+    pub(super) fn nap() -> bool {
+        SCRIPT.with(|s| s.borrow_mut().as_mut().map(|s| s.off += Duration::from_millis(50)).is_some())
+    }
+
+    /// Runs `body` with `progress(n)` answering the n-th (1-based) progress read; returns the body's
+    /// result, how many reads were made and the virtual time that passed.
+    pub(crate) fn run<R>(progress: impl FnMut(usize) -> Option<(u64, u64)> + 'static, body: impl FnOnce() -> R) -> (R, usize, Duration) {
+        SCRIPT.with(|s| *s.borrow_mut() = Some(Script { base: Instant::now(), off: Duration::ZERO, polls: 0, progress: Box::new(progress) }));
+        let r = body();
+        let s = SCRIPT.with(|s| s.borrow_mut().take()).expect("script");
+        (r, s.polls, s.off)
     }
 }
 
