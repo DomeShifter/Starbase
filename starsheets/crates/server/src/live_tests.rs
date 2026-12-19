@@ -219,9 +219,7 @@ fn a_tab_with_the_same_version_is_not_sent_the_workbook_again() {
         let mut t = Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, seen: Vec::new() };
         next(&mut t)
     };
-    let ToClient::Welcome { workbook: None, hash: Some(hash), .. } = welcome(Some(version.clone()), "same") else {
-        panic!("expected no workbook")
-    };
+    let ToClient::Welcome { workbook: None, hash: Some(hash), .. } = welcome(Some(version.clone()), "same") else { panic!("expected no workbook") };
     // The hash is the file as anyone opening it gets it.
     let mut s = Session::new();
     let b64 = gridcraft_engine::io::base64_encode(&std::fs::read(dir.join("t.csv")).unwrap());
@@ -460,11 +458,7 @@ fn a_wrong_replay_asks_for_the_finished_state() {
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "B9", "input": "later"}));
     let wb = a.session.active().unwrap().wb.clone();
     let patch = sync::make_patch(&wb, &wb);
-    app.rooms.send(
-        &app,
-        &file,
-        RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: 0, change: Change::State { patch } } },
-    );
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: 0, change: Change::State { patch } } });
     assert_eq!(take_applied(&mut a), ("a".into(), 1));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -542,10 +536,7 @@ fn undo_only_your_own_latest_change() {
     take_applied(&mut a);
     take_applied(&mut b);
     let csv = |t: &Tab| {
-        format!(
-            "{:?}",
-            t.session.active().unwrap().wb.sheets[0].cells.iter().map(|(c, x)| (c.a1(), format!("{:?}", x.value))).collect::<Vec<_>>()
-        )
+        format!("{:?}", t.session.active().unwrap().wb.sheets[0].cells.iter().map(|(c, x)| (c.a1(), format!("{:?}", x.value))).collect::<Vec<_>>())
     };
     assert!(!csv(&b).contains("a again") && csv(&b).contains("b's"), "{}", csv(&b));
     assert_eq!(print(&a), print(&b));
