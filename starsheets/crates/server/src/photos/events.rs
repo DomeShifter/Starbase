@@ -111,14 +111,18 @@ pub async fn events(app: &Shared, me: Option<auth::User>, which: Option<String>)
     // Card 312 S2b: which pictures I may see is read from the kept view, and each picture's
     // check (a look at the folder share) runs WITHOUT the store lock: nothing here is written.
     let a = app.clone();
-    let mine = crate::lockstat::spawn_blocking(move || {
+    let Ok(mine) = crate::lockstat::spawn_blocking(move || {
         let a = &*a;
+        #[cfg(test)]
+        super::albums::die_if_asked(me.as_ref().map(|u| u.username.as_str()));
         let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         // The one Photos rule (card 345 S2): my library only. Photos off: nothing to list.
         super::service(&a.store).map(|svc| Visible::library(a, &acc, &svc)).unwrap_or_default()
     })
     .await
-    .unwrap_or_default();
+    else {
+        return error(500, "server error");
+    };
     let app = app.clone();
     let got = crate::lockstat::spawn_blocking(move || -> Result<_, Unreadable> {
         let (rows, waiting) = rows_of(&app, mine)?;

@@ -191,6 +191,23 @@ pub(super) fn rows_of(a: &Shared, seen: Vec<Seen>) -> Result<Listed, Unreadable>
     Ok((rows_from(&by_path, seen), (q + w) as u64))
 }
 
+/// Tests (card 364 slice 4c-1 review): the next first-stage task of these users' Albums, Places,
+/// Moments or Locked pages dies (panics), as a task that crashed would.
+#[cfg(test)]
+static DIE: LazyLock<std::sync::Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(super) fn die_next_first_stage(user: &str) {
+    DIE.lock().unwrap_or_else(|e| e.into_inner()).insert(user.to_string());
+}
+
+#[cfg(test)]
+pub(super) fn die_if_asked(user: Option<&str>) {
+    if user.is_some_and(|u| DIE.lock().unwrap_or_else(|e| e.into_inner()).remove(u)) {
+        panic!("test: the first-stage task dies");
+    }
+}
+
 /// The page's reply for a rows read that came back `Err`: 503 for a failed read, 500 for a task that died.
 pub(super) fn rows_reply<T>(got: Result<Result<T, Unreadable>, tokio::task::JoinError>) -> Result<T, Response<Body>> {
     match got {
@@ -301,8 +318,10 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     // Card 312 S2b: a read only (my albums file, the albums shared with me, the kept view), so it
     // runs WITHOUT the store lock; each picture's check no longer holds everyone's files up.
     let a = app.clone();
-    let got = crate::lockstat::spawn_blocking(move || {
+    let Ok(got) = crate::lockstat::spawn_blocking(move || {
         let a = &*a;
+        #[cfg(test)]
+        die_if_asked(me.as_ref().map(|u| u.username.as_str()));
         let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         let shared = super::shared_albums::shared_with_me(a, &me);
         // A hidden album (made to share a few pictures, card 127 step 10) stays off "My albums":
@@ -323,7 +342,9 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         (mine, shared)
     })
     .await
-    .unwrap_or_default();
+    else {
+        return error(500, "server error");
+    };
     let app = app.clone();
     let got = crate::lockstat::spawn_blocking(move || -> Result<_, Unreadable> {
         let (mine, shared) = got;
@@ -479,15 +500,19 @@ async fn places(app: &Shared, me: Option<auth::User>, place: Option<String>, all
     // Pictures whose position I may know: ids by path, from the kept view and WITHOUT the store
     // lock (card 312 S2b: a read only; each picture's check used to hold everyone's files up).
     let a = app.clone();
-    let mine = crate::lockstat::spawn_blocking(move || {
+    let Ok(mine) = crate::lockstat::spawn_blocking(move || {
         let a = &*a;
+        #[cfg(test)]
+        die_if_asked(me.as_ref().map(|u| u.username.as_str()));
         let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         // The one Photos rule (card 345 S2): my library only, and only where I may know the place.
         let lib = service(&a.store).map(|svc| Visible::library(a, &acc, &svc)).unwrap_or_default();
         lib.into_iter().filter(|s| s.2).collect::<Vec<Seen>>()
     })
     .await
-    .unwrap_or_default();
+    else {
+        return error(500, "server error");
+    };
     let app = app.clone();
     let got = crate::lockstat::spawn_blocking(move || -> Result<_, Unreadable> {
         let (rows, waiting) = rows_of(&app, mine)?;
