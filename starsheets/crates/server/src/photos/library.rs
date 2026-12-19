@@ -440,7 +440,9 @@ fn test_note(key: &Key, e: &mut Entry, built: Option<&str>) {
     if let Some(why) = built {
         *BUILDS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default() += 1;
         let others = kept_size();
-        WHY.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), format!("last build: {why}; other kept lists then: {} totalling {} MB", others.0, others.1 >> 20));
+        WHY.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone(), format!("last build: {why}; other kept lists then: {} totalling {} MB", others.0, others.1 >> 20));
     }
     if let Some(&x) = SCALE.lock().unwrap_or_else(|e| e.into_inner()).get(&key.0) {
         e.measure();

@@ -65,7 +65,12 @@ async fn kept_list_is_not_rebuilt(n: usize, times: usize) {
     for _ in 0..3 {
         assert_eq!(list_len(&app, "ann").await, n);
     }
-    assert_eq!(library::builds(&svc, "ann"), built, "a 100k-size kept list was built again on the next request ({})", library::build_why(&svc, "ann"));
+    assert_eq!(
+        library::builds(&svc, "ann"),
+        built,
+        "a 100k-size kept list was built again on the next request ({})",
+        library::build_why(&svc, "ann")
+    );
     // The fake counts as a 100k list (measured ~55-100 MB on a real one), not as something tiny or huge.
     let mb = library::kept_bytes(&svc, "ann").map(|b| b >> 20);
     assert!(mb.is_some_and(|m| (20..=300).contains(&m)), "ann's kept list is {mb:?} MB ({})", library::build_why(&svc, "ann"));
