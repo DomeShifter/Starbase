@@ -331,6 +331,10 @@ fn answered_words() -> Vec<(String, &'static str)> {
     for w in after(item(main, "async fn accounts(", "\n}\n"), "\n        ([\"") {
         out.push((w, "accounts"));
     }
+    // Card 336 S4a: the session arms (login, signup, ...) moved to accounts/session.rs.
+    for w in after(item(include_str!("accounts/session.rs"), "pub(crate) async fn route(", "\n}\n"), "\n        ([\"") {
+        out.push((w, "accounts/session.rs"));
+    }
     let route = item(store, "    pub fn route(&self, method", "\n    }\n");
     for w in after(route, "Some(\"").into_iter().chain(after(route, "p[0] == \"")) {
         out.push((w, "Store::route"));
@@ -361,7 +365,7 @@ fn every_answered_word_has_a_row() {
         ("connect", "handle_inner"),
         ("new", "handle_paths"),
         ("templates", "template_upload"),
-        ("login", "accounts"),
+        ("login", "accounts/session.rs"),
         ("avatar", "accounts"),
         ("folders", "Store::route"),
         ("transfers", "Store::route"),
