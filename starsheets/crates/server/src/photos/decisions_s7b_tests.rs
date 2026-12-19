@@ -108,6 +108,12 @@ fn rebuild(ph: &Ph) {
 async fn t17(what: &str, div: i64) -> Duration {
     let l = moved(what).await;
     let ph = l.ph.clone();
+    // Only the seeded library: the fixture's own choices out of the index and the file (header kept).
+    let path = ph.meta.join(crate::photos::decisions_move::FILE);
+    let text = std::fs::read(&path).unwrap();
+    let header = text.split(|b| *b == b'\n').next().unwrap().to_vec();
+    std::fs::write(&path, [header, b"\n".to_vec()].concat()).unwrap();
+    sql(&ph, "DELETE FROM decision_line;");
     seed(&ph, div);
     let (_, _, settled) = start(&ph);
     assert!(settled > 0, "control: the older build's choices got their lines (the export)");
