@@ -844,7 +844,7 @@ fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i6
     let run_of = |k: usize| runs.iter().position(|r| (r.first..=r.last).contains(&k)).unwrap_or(0);
     let w = ui.available_width();
     // As many copies side by side as stay MIN_COL_W wide (four at most); the rest scroll.
-    let room = (((w - CHECK_W - GAP) / MIN_COL_W).floor() as usize).clamp(1, FIT);
+    let room = (((w - CHECK_W) / MIN_COL_W).floor() as usize).clamp(1, FIT);
     let fit = (others.len() + 1).clamp(1, room);
     let gaps = 1 + (1..fit).filter(|&k| run_of(k) != run_of(k - 1)).count();
     let col_w = ((w - CHECK_W - GAP * gaps as f32) / fit as f32).floor();
