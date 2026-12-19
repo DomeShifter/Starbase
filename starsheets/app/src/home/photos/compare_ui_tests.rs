@@ -787,7 +787,7 @@ fn kittest_s12_a_narrow_table_shows_one_column_and_continued_only_when_cut() {
         let v: Vec<String> = h.query_all_by_label_contains("Version").map(|n| format!("{:?}", n.rect())).collect();
         panic!(
             "DBG {} {:?} {:?} {:?}",
-            h.query_by_label_contains("more").is_some(),
+            h.query_all_by_label_contains("more").count(),
             v,
             drawn(&h.ctx, "look:cmp:table"),
             (0..6).map(|i| drawn(&h.ctx, &format!("look:cmp:col:{i}"))).collect::<Vec<_>>()
