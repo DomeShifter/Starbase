@@ -1,0 +1,2 @@
+### Changed
+- Server structure (card 336, slice S4b-3a): single sign-on (log in, link, call back, unlink) and desktop-app sign-in (start, poll, the connect page's code and approve, the list of connected apps) are now answered by their own files, found through their rows in the list of endpoints, instead of the long account function in the server's main file. The old and new code are identical line for line. Tests prove each request still answers as before, with sign-in switched on and off, and that a request no row names still gets no answer. No change in behaviour.
