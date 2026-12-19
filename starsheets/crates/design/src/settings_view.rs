@@ -156,24 +156,54 @@ pub const KEYS: &[(&str, &str)] = &[
     // Card 392: Sheets' Smart Fill suggestions on or off ("1" = off), one switch for the Tools
     // menu and File > Settings.
     (SMART_OFF_KEY, "sheets.smart_suggestions_off"),
+    // Card 392 slice 2: completing a typed value from the column, and the function and name
+    // list in formulas, each on or off ("1" = off), each in File > Settings > Suggestions.
+    (VALUE_OFF_KEY, "sheets.value_complete_off"),
+    (FORMULA_OFF_KEY, "sheets.formula_suggest_off"),
 ];
 
 /// Sheets' browser key of "Smart Fill suggestions off" (`"1"` = off).
 pub const SMART_OFF_KEY: &str = "starsheets.smartFillOff";
+/// Sheets' browser key of "complete what I type from the column off" (`"1"` = off).
+pub const VALUE_OFF_KEY: &str = "starsheets.valueCompleteOff";
+/// Sheets' browser key of "suggest functions and names in formulas off" (`"1"` = off).
+pub const FORMULA_OFF_KEY: &str = "starsheets.formulaSuggestOff";
+/// Sheets' suggestion switches: a true/false "off" on the account, `"1"`/`"0"` in the browser.
+const OFF_KEYS: [&str; 3] = [SMART_OFF_KEY, VALUE_OFF_KEY, FORMULA_OFF_KEY];
 
 /// The account's Smart Fill switch once the engine answers (`Some(None)` = never chosen or
 /// reset: suggestions on); `None` = not answered (read this browser's own key). Cheap enough
 /// for once a frame: no browser storage is read.
 pub fn smart_off_read() -> Option<Option<String>> {
-    with_engine(|l, held| read_with(l, held, SMART_OFF_KEY, None)).flatten()
+    off_read(SMART_OFF_KEY)
 }
 
 /// Sheets' Smart Fill switch: to the account when it answers (this browser's key is cleared),
 /// else kept here as before (and for the account, see [`Early`]).
 pub fn smart_off_save(off: bool) {
+    off_save(SMART_OFF_KEY, off);
+}
+
+/// One of Sheets' suggestion switches ([`SMART_OFF_KEY`], [`VALUE_OFF_KEY`], [`FORMULA_OFF_KEY`])
+/// on the account, as [`smart_off_read`].
+pub fn off_read(key: &str) -> Option<Option<String>> {
+    with_engine(|l, held| read_with(l, held, key, None)).flatten()
+}
+
+/// Saves one of Sheets' suggestion switches, as [`smart_off_save`].
+pub fn off_save(key: &str, off: bool) {
     let word = if off { "1" } else { "0" };
-    if !write(SMART_OFF_KEY, word) {
-        crate::scheme::store(SMART_OFF_KEY, word);
+    if !write(key, word) {
+        crate::scheme::store(key, word);
+    }
+}
+
+/// Whether one of Sheets' suggestion switches is off: the account's answer when it has one (never
+/// chosen = on), else this browser's own key.
+pub fn is_off(key: &str) -> bool {
+    match off_read(key) {
+        Some(account) => account.as_deref() == Some("1"),
+        None => crate::scheme::stored(key).is_some_and(|v| v == "1"),
     }
 }
 
@@ -328,7 +358,7 @@ pub fn to_account(key: &str, word: &str) -> Option<Value> {
             _ => return None,
         }),
         DOCS_FLAGS_KEY => Value::from(docs_flags_words(word)),
-        SMART_OFF_KEY => Value::Bool(match word {
+        k if OFF_KEYS.contains(&k) => Value::Bool(match word {
             "1" => true,
             "0" => false,
             _ => return None,
@@ -364,7 +394,7 @@ pub fn to_word(key: &str, account: Option<&Value>, local: Option<&str>) -> Optio
         "starsheets_home_list" => account?.as_str().map(|v| if v == "list" { "1" } else { "0" }.to_string()),
         DOCS_STYLES_KEY => account.map(Value::to_string),
         "stardocs.synonyms" => account?.as_bool().map(|off| if off { "off" } else { "on" }.to_string()),
-        SMART_OFF_KEY => account?.as_bool().map(|off| if off { "1" } else { "0" }.to_string()),
+        k if OFF_KEYS.contains(&k) => account?.as_bool().map(|off| if off { "1" } else { "0" }.to_string()),
         FORMATS_KEY => account.map(Value::to_string),
         SPELL_KEY => account.map(Value::to_string),
         _ => account?.as_str().map(str::to_string),

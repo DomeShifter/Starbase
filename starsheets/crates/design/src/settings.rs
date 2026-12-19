@@ -81,6 +81,9 @@ pub const NAMES: &[(&str, Rule)] = &[
     }),
     // Small "off" switches and the custom colours picked in Sheets.
     ("sheets.smart_suggestions_off", Value::is_boolean),
+    // Card 392 slice 2: completing a value from the column, and the function list in formulas.
+    ("sheets.value_complete_off", Value::is_boolean),
+    ("sheets.formula_suggest_off", Value::is_boolean),
     ("sheets.custom_colours", |v| v.as_array().is_some_and(|a| a.len() <= 32 && a.iter().all(hex_colour))),
     ("clipboard.explain_off", Value::is_boolean),
     ("docs.synonyms_off", Value::is_boolean),
