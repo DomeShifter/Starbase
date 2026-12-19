@@ -104,6 +104,8 @@ mod sidebar;
 #[cfg(target_arch = "wasm32")]
 mod test;
 pub(crate) mod textpreview;
+#[cfg(test)]
+mod typed_list_tests;
 mod undo;
 mod video;
 mod viewer;
@@ -562,7 +564,7 @@ fn in_extra(path: &str) -> bool {
 }
 
 /// The file and folder rows of a files listing (the whole Drive, or one extra folder).
-fn parse_rows(v: &Json) -> (Vec<FileRow>, Vec<FolderRow>) {
+fn parse_rows(v: &Json) -> Result<(Vec<FileRow>, Vec<FolderRow>), String> {
     let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
     let files: Vec<FileRow> = v["files"]
         .as_array()
@@ -606,7 +608,7 @@ fn parse_rows(v: &Json) -> (Vec<FileRow>, Vec<FolderRow>) {
             }
         })
         .collect();
-    (files, folders)
+    Ok((files, folders))
 }
 
 fn name_of(path: &str) -> &str {
@@ -1090,7 +1092,7 @@ impl Home {
         if v["capped"].as_bool().unwrap_or(false) {
             self.lazy_capped.insert(v["q"].as_str().unwrap_or("").to_string());
         }
-        let (files, folders) = parse_rows(&v);
+        let (files, folders) = parse_rows(&v).unwrap_or_default();
         self.listing_gen += 1;
         if !searched {
             self.files.retain(|f| f.folder != folder);
@@ -1226,7 +1228,7 @@ impl Home {
         self.loading = false;
         let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
         self.take_start_fields(&v);
-        let (files, folders) = parse_rows(&v);
+        let (files, folders) = parse_rows(&v).unwrap_or_default();
         // Rows read from extra folders aren't in the whole list: keep them; the folder shown is
         // read again (below).
         let kept_files: Vec<FileRow> = std::mem::take(&mut self.files).into_iter().filter(|f| in_extra(&f.folder)).collect();
@@ -3420,7 +3422,7 @@ mod search_speed_tests {
         let runs = home.memo.borrow().search_runs;
         assert_eq!(home.contents().1[0].name, "f07000.txt");
         assert_eq!(home.memo.borrow().search_runs, runs, "nothing changed: the kept results");
-        home.take_lazy(serde_json::json!({ "lazy": "ada/new", "files": [{ "id": "n1", "name": "f07-new.txt", "folder": "ada/new" }] }));
+        home.take_lazy(serde_json::json!({ "lazy": "ada/new", "folders": [], "files": [{ "id": "n1", "name": "f07-new.txt", "folder": "ada/new", "modified": 1, "size": 1, "version": "1-1" }] }));
         assert_eq!(home.contents().1[0].name, "f07-new.txt", "the newly loaded file is found (sorts first by name)");
         assert_eq!(home.search_matches.get().1, 1_001);
     }

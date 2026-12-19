@@ -14,7 +14,7 @@ fn ada() -> Home {
     let mut h = Home::default();
     h.take_list(json!({
         "space": "ada", "admin": false,
-        "files": [{"id": "a1", "name": "plan.txt", "folder": REAL, "owner": "ada"}],
+        "files": [{"id": "a1", "name": "plan.txt", "folder": REAL, "owner": "ada", "modified": 1, "size": 1, "version": "1-1"}],
         "folders": ["ada", "ada/Private", REAL],
         "folder_info": {"ada": {"id": "f0", "owner": "ada"}, "ada/Private": {"id": "f9", "owner": "ada"}, REAL: {"id": "f1", "owner": "ada", "shared": true}},
         "shared": {"folders": [], "files": [], "roles": {}},
@@ -31,9 +31,9 @@ fn bob() -> Home {
     h.take_list(json!({
         "space": "bob", "admin": false,
         "files": [
-            {"id": "a1", "name": "plan.txt", "folder": SHOWN, "owner": "ada", "role": "edit"},
-            {"id": "a2", "name": "solo.txt", "folder": "~f7", "owner": "ada", "role": "view"},
-            {"id": "b1", "name": "mine.txt", "folder": "bob", "owner": "bob"},
+            {"id": "a1", "name": "plan.txt", "folder": SHOWN, "owner": "ada", "role": "edit", "modified": 1, "size": 1, "version": "1-1"},
+            {"id": "a2", "name": "solo.txt", "folder": "~f7", "owner": "ada", "role": "view", "modified": 1, "size": 1, "version": "1-1"},
+            {"id": "b1", "name": "mine.txt", "folder": "bob", "owner": "bob", "modified": 1, "size": 1, "version": "1-1"},
         ],
         "folders": ["bob", SHOWN, sub],
         "folder_info": {"bob": {"id": "f5", "owner": "bob"}, SHOWN: {"id": "f1", "owner": "ada", "role": "edit"}, sub: {"id": "f2", "owner": "ada", "role": "edit"}},

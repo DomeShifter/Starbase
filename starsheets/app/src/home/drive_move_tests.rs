@@ -346,7 +346,7 @@ const DRIVES_REPLY: &str = r#"{"drives":[{"id":"d3608b3f","members":3,"name":"Te
 /// The page after that search, read the way the app reads a listing. `loaded`: the drive list too.
 fn searched(loaded: bool) -> Home {
     let mut h = Home { accounts: true, space: "ann".into(), ..Default::default() };
-    let (files, folders) = parse_rows(&real(SEARCH_REPLY));
+    let (files, folders) = parse_rows(&real(SEARCH_REPLY)).expect("the real reply reads");
     h.files = files;
     h.folders = folders;
     h.search = "te".into();

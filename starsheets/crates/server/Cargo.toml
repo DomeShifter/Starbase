@@ -96,3 +96,5 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 rsa = { version = "0.9", features = ["getrandom"] }
 # Card 380: test folders that delete themselves when dropped (already in Cargo.lock).
 tempfile = "3"
+# Card 347: the real file list must read into the app's reply types.
+starbase-api = { path = "../api" }

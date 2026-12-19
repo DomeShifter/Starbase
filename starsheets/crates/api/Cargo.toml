@@ -1,0 +1,16 @@
+[package]
+name = "starbase-api"
+description = "The shapes of the server's replies (card 347): plain serde types the app reads replies into, so a changed or broken reply is an error, never an empty screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+# No egui, no network: builds for wasm32 and desktop; Docs and Slides can use it by path.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+# The one role word reader (`Role::from_you`): unknown word = viewer, missing = own item.
+starbase-design = { path = "../design" }

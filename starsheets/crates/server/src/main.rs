@@ -18,6 +18,8 @@ mod access_sweep_tests;
 mod activity;
 #[cfg(test)]
 mod activity_tests;
+#[cfg(test)]
+mod api_listing_tests;
 mod audiotags;
 mod auth;
 mod avatar;
