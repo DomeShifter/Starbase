@@ -29,7 +29,7 @@ fn state() -> State {
 fn harness(open: bool) -> egui_kittest::Harness<'static, State> {
     smartfill::set_off(false);
     let mut first = open;
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_accessibility_check(false).build_ui_state(
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 1600.0)).with_accessibility_check(false).build_ui_state(
         move |ui, s: &mut State| {
             let ctx = ui.ctx().clone();
             let ctx = &ctx;
@@ -73,11 +73,9 @@ fn s392_unticking_hides_the_suggestion_and_flips_the_menu_wording() {
     h.run();
     assert!(h.state().smart.shown.is_some(), "a pattern: Smart Fill offers the rest");
     assert_eq!(menu_text(), "Turn off Smart Fill suggestions");
-    let n = h.get_by_label(TICK);
-    let before = format!("rect {:?} content {:?}", n.rect(), h.ctx.content_rect());
-    n.click();
+    h.get_by_label(TICK).click();
     h.run();
-    assert!(smartfill::off(), "one switch: {before} ticked={}", ticked(&h));
+    assert!(smartfill::off(), "one switch");
     assert!(h.state().smart.shown.is_none(), "the card goes at once");
     assert_eq!(menu_text(), "Turn on Smart Fill suggestions");
     assert_eq!(ticked(&h), false);
