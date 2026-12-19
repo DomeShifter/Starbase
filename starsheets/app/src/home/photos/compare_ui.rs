@@ -842,18 +842,27 @@ fn register_block(ctx: &egui::Context, name: &str, vis: Rect) {
     }
 }
 
+/// The copies beside the pinned one, in table order (card 368 S12, lead 19 Dec): the pinned copy's
+/// version first, then each further version in ascending number, so a version is one block;
+/// inside a version the arrival order stays. `cands` = (copy index, version, passes the chip
+/// filter); the filter applies first, only when a chip is on.
+fn order_others(cands: &[(usize, i64, bool)], pinned: usize, pinned_version: i64, chip_on: bool) -> Vec<usize> {
+    let mut v: Vec<(usize, i64)> =
+        cands.iter().filter(|c| c.0 != pinned && (!chip_on || c.2)).map(|c| (c.0, c.1)).collect();
+    // Stable: ties keep their order. The pinned copy's version sorts before all others.
+    v.sort_by_key(|&(_, ver)| (ver != pinned_version, ver));
+    v.into_iter().map(|c| c.0).collect()
+}
+
 /// Section 1's table: the Check column and the best copy pinned, the other copies scroll sideways.
 fn table(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, low: i64, thumbs: &Thumbs) {
     let look = theme::look();
     let ctx = ui.ctx().clone();
     let pinned = m.columns.iter().find(|c| c.best && c.version == low).or_else(|| m.columns.first()).map_or(0, |c| c.index);
-    let others: Vec<usize> = m
-        .columns
-        .iter()
-        .filter(|c| c.index != pinned)
-        .filter(|c| view.chip.is_none_or(|n| c.binned && c.lost_at == Some(n)))
-        .map(|c| c.index)
-        .collect();
+    let pinned_version = m.columns.iter().find(|c| c.index == pinned).map_or(0, |c| c.version);
+    let cands: Vec<(usize, i64, bool)> =
+        m.columns.iter().map(|c| (c.index, c.version, c.binned && view.chip.is_some_and(|n| c.lost_at == Some(n)))).collect();
+    let others = order_others(&cands, pinned, pinned_version, view.chip.is_some());
     let mut order = vec![pinned];
     order.extend(&others);
     // Card 368 S12: each version is its own block (a band over every column of it).

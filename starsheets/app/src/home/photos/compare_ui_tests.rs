@@ -792,24 +792,50 @@ fn kittest_s12_a_narrow_table_shows_one_column_and_continued_only_when_cut() {
 }
 
 #[test]
-fn kittest_s12_a_split_version_shows_each_stretch_in_its_own_block() {
+fn kittest_s12_a_version_split_by_another_is_grouped_into_one_block() {
+    // Behaviour changed on purpose (lead decision 19 Dec): copies arrive V1, V2, V1, V2; the table
+    // puts each version's copies side by side under ONE band, so no '(continued)' at full width.
     let g = scene_split();
-    let runs = g.version_runs(&[0, 1, 2, 3]);
-    assert_eq!(runs.iter().map(|r| (r.version, r.continued)).collect::<Vec<_>>(), vec![(1, false), (2, false), (1, true), (2, true)]);
+    let arrival = g.version_runs(&[0, 1, 2, 3]);
+    assert_eq!(arrival.iter().map(|r| r.version).collect::<Vec<_>>(), vec![1, 2, 1, 2], "arrival order is split");
+    let runs = g.version_runs(&[0, 2, 1, 3]);
+    assert_eq!(runs.iter().map(|r| (r.version, r.continued)).collect::<Vec<_>>(), vec![(1, false), (2, false)]);
     let (h, _) = open_group(1280.0, g);
-    let names = ["1", "2", "1:1", "2:1"];
-    let rects = blocks(&h, &names);
-    for w in rects.windows(2) {
-        assert_eq!((w[1].left() - w[0].right()).round(), super::GAP, "12 px between blocks: {w:?}");
+    // Grouped order left to right: 0, 2 (version 1), then 1, 3 (version 2).
+    let xs: Vec<f32> = [0, 2, 1, 3].iter().map(|&i| col_rect(&h, i).left()).collect();
+    assert!(xs.windows(2).all(|w| w[0] < w[1]), "grouped order {xs:?}");
+    let [v1, v2] = blocks(&h, &["1", "2"])[..] else { unreachable!() };
+    assert_eq!((v2.left() - v1.right()).round(), super::GAP, "12 px between the two blocks: {v1:?} {v2:?}");
+    assert!(drawn(&h.ctx, "look:cmp:block:1:1").is_none() && drawn(&h.ctx, "look:cmp:block:2:1").is_none(), "no second blocks");
+    for (ci, block) in [(0, v1), (2, v1), (1, v2), (3, v2)] {
+        let slice = drawn(&h.ctx, &format!("look:cmp:band:{ci}")).expect("a band over every column");
+        assert!(block.contains_rect(slice.shrink(0.5)), "copy {ci}: {slice:?} in {block:?}");
     }
     let table = drawn(&h.ctx, "look:cmp:table").unwrap();
     let in_band = |r: &egui::Rect| r.top() >= table.top() && r.bottom() <= table.top() + 30.0;
     let n = |t: &str| h.query_all_by_label(t).map(|x| x.rect()).filter(in_band).count();
     assert_eq!(n(&runs[0].label), 1);
     assert_eq!(n(&runs[1].label), 1);
-    let short = |l: &str| format!("{} (continued)", l.split(" \u{b7} ").next().unwrap());
-    assert_eq!(n(&short(&runs[2].label)), 1, "the second stretch of version 1 says continued");
-    assert_eq!(n(&short(&runs[3].label)), 1, "the second stretch of version 2 says continued");
+    assert_eq!(h.query_all_by_label_contains("(continued)").count(), 0, "nothing says continued");
+    // The list below the table keeps the arrival order of the files (their ticks too).
+    let pos = |i: usize| {
+        let m = Model::build(&scene_split(), false).unwrap();
+        m.columns.iter().position(|c| c.index == i).unwrap()
+    };
+    assert_eq!((0..4).map(pos).collect::<Vec<_>>(), vec![0, 1, 2, 3], "the model's own order is untouched");
+}
+
+#[test]
+fn order_others_groups_by_version_pinned_version_first() {
+    // (index, version, passes the chip filter)
+    let c = |v: &[i64]| v.iter().enumerate().map(|(i, &x)| (i, x, i % 2 == 1)).collect::<Vec<_>>();
+    assert_eq!(super::order_others(&c(&[0, 1, 0]), 0, 0, false), vec![2, 1], "[v0,v1,v0] pinned v0");
+    assert_eq!(super::order_others(&c(&[1, 0, 0]), 1, 1, false), vec![1, 2], "[v1,v0,v0] pinned v1 (v1 alone)");
+    assert_eq!(super::order_others(&c(&[1, 0, 0]), 0, 0, false), vec![2, 0], "[v1,v0,v0] pinned v0");
+    assert_eq!(super::order_others(&c(&[0, 2, 1, 2, 1, 0]), 0, 0, false), vec![5, 2, 4, 1, 3], "ascending versions, stable inside");
+    // The chip filter applies first: only copies 1 and 3 pass.
+    assert_eq!(super::order_others(&c(&[0, 1, 0, 1, 0]), 0, 0, true), vec![1, 3]);
+    assert_eq!(super::order_others(&c(&[0, 2, 1, 0]), 0, 0, true), vec![1], "chip keeps only copy 1; pinned never listed");
 }
 
 #[test]
@@ -843,5 +869,34 @@ fn kittest_s12_more_lands_on_a_copys_edge_with_the_twelve_px_gaps() {
             clicks += 1;
         }
         assert!(h.query_all_by_label_contains("more \u{203a}").next().is_none(), "{copies} at {width}: the chip runs out");
+    }
+}
+
+#[test]
+fn kittest_s12_more_at_scroll_offset_zero_lands_on_a_column_edge() {
+    // The pinned copy is alone in its version, so the first scrolled copy starts one gap in (not
+    // at 0): at offset 0 the view must still end on a whole copy, never show a sliver of the next.
+    for width in 900..908 {
+        let mut g = scene_copies(6);
+        g.pics[1].v3.as_mut().unwrap().version = g.pics[2].v3.as_ref().unwrap().version;
+        let (mut h, _) = open_group(width as f32, g);
+        let vl = col_rect(&h, 0).right();
+        let mut seen = 0;
+        for i in 1..6 {
+            let c = col_rect(&h, i);
+            if let Some(b) = drawn(&h.ctx, &format!("look:cmp:band:{i}")) {
+                seen += 1;
+                assert!(b.width() >= c.width() - 1.0, "width {width}, offset 0: copy {i} is cut: in view {b:?} of {c:?} (pinned edge {vl})");
+            }
+        }
+        assert!(seen >= 1, "width {width}: some scrolled copy is in view");
+        h.query_all_by_label_contains("more \u{203a}").next().expect("a 'more' chip").click();
+        h.run_steps(5);
+        for i in 1..6 {
+            let c = col_rect(&h, i);
+            if let Some(b) = drawn(&h.ctx, &format!("look:cmp:band:{i}")) {
+                assert!(b.width() >= c.width() - 1.0, "width {width}, after 'more': copy {i} is cut: {b:?} of {c:?}");
+            }
+        }
     }
 }
