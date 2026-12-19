@@ -255,6 +255,68 @@ async fn q6_a_stack_kept_on_purpose_in_exact_copies_still_keeps_one_file() {
     assert!(!app.store.full(&other).exists(), "{}", r.json);
 }
 
+/// E25 (test 9, Keep's side): Keep never bins two names of one disk entry. A page made before z
+/// became a second name of x's entry (then both went) is refused once they are one entry: Keep
+/// reads the disk entries itself, and nothing is binned. With a fresh page whose one file is x,
+/// its second name z stays and only w goes.
+#[tokio::test]
+async fn q1_keep_never_bins_two_names_for_one_disk_entry() {
+    let (x, z, w, b) = ("ada/H1/a.jpg", "ada/H2/a.jpg", "ada/H3/a.jpg", "ada/Tb/b.jpg");
+    let (app, th) = app_with("lk-one-names-keep", &["ada"], &[(x, (80, 60)), (z, (80, 60)), (w, (80, 60)), (b, (72, 54))]).await;
+    super::hold_index_lag(&app.store.root);
+    pairs(&app, &th, &[(x, b, "saved"), (z, b, "saved"), (w, b, "saved")]);
+    give(&app, b, OLD);
+    let ids = ids_of(&app);
+    let star = super::lookalike_stack_one_tests::star;
+    star(&app, "ada", &ids[w]).await;
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    let mut goes = goes_of(&g);
+    goes.sort_by_key(|v| v.to_string());
+    let mut want = vec![json!(ids[x]), json!(ids[z])];
+    want.sort_by_key(|v| v.to_string());
+    assert_eq!(goes, want, "setup: x and z go while they are two files: {g}");
+    std::fs::remove_file(app.store.full(z)).unwrap();
+    std::fs::hard_link(app.store.full(x), app.store.full(z)).unwrap();
+    let entry = |path: &str| super::super::lookalike_route::disk_entry(&app.store, path);
+    assert!(entry(x).is_some() && entry(x) == entry(z), "setup: z is a second name of x's entry");
+    let r = keep_one(&app, "ada", &g, &[&id(&p, "b.jpg")]).await;
+    assert_eq!(r.status, 409, "the old page's list, now two names of one entry: {}", r.json);
+    assert!([x, z, w, b].iter().all(|f| app.store.full(f).is_file()), "nothing binned: {}", r.json);
+    let r = send(&app, "POST", &format!("/api/files/{}/star", ids[w]), Some("ada"), &[], r#"{"on":false}"#).await;
+    assert_eq!(r.status, 200, "setup: unstar w");
+    star(&app, "ada", &ids[x]).await;
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    assert_eq!(goes_of(&g), vec![json!(ids[w])], "setup: only w goes: {g}");
+    let r = keep_one(&app, "ada", &g, &[&id(&p, "b.jpg")]).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(!app.store.full(w).exists(), "control: w went: {}", r.json);
+    assert!(app.store.full(x).is_file() && app.store.full(z).is_file(), "both names of the one file stay: {}", r.json);
+    assert!(!binned(&r.json).contains(&ids[z]) && !binned(&r.json).contains(&ids[x]), "{}", r.json);
+}
+
+/// 3c (test 15): once the stack keeps one file, its Exact copies group is gone; Undo brings it
+/// back with both files. Control: the group is there before the Keep.
+#[tokio::test]
+async fn q1_the_exact_copies_group_is_gone_after_and_back_after_undo() {
+    let exact_of = super::lookalike_fill_exact_tests::exact_of;
+    let (app, paths) = scene("lk-one-exact", "ada/X1/a.jpg", "ada/X2/a.jpg").await;
+    let (g, p) = fresh(&app, "ada", "a.jpg").await;
+    let (one, other) = one_and_other(&p, &paths, &g);
+    let (one_id, other_id) = (id_of_path(&paths, &one), id_of_path(&paths, &other));
+    let count = |g: &Value| g["photos"].as_array().map_or(0, Vec::len);
+    let before = exact_of(&app, &one_id).await.unwrap_or_else(|| panic!("control: the stack is an Exact copies group"));
+    let has = |g: &Value, id: &str| g["photos"].as_array().into_iter().flatten().any(|p| p["id"] == id);
+    assert!(count(&before) == 2 && has(&before, &other_id), "control: both files: {before}");
+    let r = keep_one(&app, "ada", &g, &[&id(&p, "b.jpg")]).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(exact_of(&app, &one_id).await, None, "after Keep: one file, no Exact copies group");
+    let u = undo(&app, "ada", &r.json).await;
+    assert_eq!(u.status, 200, "{}", u.json);
+    assert!(app.store.full(&other).is_file(), "setup: Undo brought the file back");
+    let after = exact_of(&app, &one_id).await.unwrap_or_else(|| panic!("after Undo: the Exact copies group is back"));
+    assert_eq!(count(&after), 2, "after Undo: both files again: {after}");
+}
+
 /// #1245 review MUST: with `"fill": 2` Keep reads the disk entries, so whether an identical file
 /// goes decides which copy's camera the one file gets, and the page and Keep agree. Stack: x (the
 /// one file, a date in its picture, no camera), z (read-only: stays; camera Z) and y (goes: an

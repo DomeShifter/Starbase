@@ -192,6 +192,7 @@ pub(super) fn live(
     let mut recv = Vec::with_capacity(cols.len());
     for ((col, looks), c) in cols.iter().zip(&mut read).zip(&g.v3) {
         let k = arrive::stack_keeper(&col.files).filter(|&k| arrive::receiver([col.files[k].can]) == Some(0));
+        // Unreachable by construction (the checks above refuse first): a guard, kept on purpose.
         if k.map(|k| &c.files[k]) != c.receiver.as_ref() {
             return Err(changed(&format!("the one file of {}", c.id)));
         }
