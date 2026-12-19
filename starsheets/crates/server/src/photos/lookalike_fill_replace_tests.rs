@@ -74,7 +74,8 @@ async fn q4_an_earlier_date_on_a_binned_copy_replaces_the_kept_copys() {
     assert_eq!((r.status, binned(&r.json)), (200, vec![id(&p, "b.jpg")]), "{}", r.json);
     assert_eq!(date_of(&app, A), Some(old.clone()), "the earlier date replaced the kept copy's");
     assert!(in_index(&app, A).unwrap_or_default().starts_with(OLD), "the photo moves to May 2013 in Photos");
-    assert!(r.json["say"].as_str().unwrap_or("").contains("Date changed on 1 file."), "the toast says it: {}", r.json);
+    let say = r.json["say"].as_str().unwrap_or("");
+    assert!(say.contains("Date changed on 1 file.") && !say.contains("Moved"), "the toast says it, and not as a date moved: {}", r.json);
     let info = get(&app, &format!("/api/photos/info/{}", id(&p, "a.jpg")), Some("ada"), &[]).await;
     assert_eq!(info.json["details_added"]["date"]["was"], json!(new), "Info says what it was: {}", info.json);
     let u = undo(&app, "ada", &r.json).await;

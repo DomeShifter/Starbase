@@ -176,6 +176,9 @@ pub(super) fn live(
         if !leaves {
             return Err(changed(&format!("the date of {gid} would replace one, but {gid} stays")));
         }
+        // Unreachable by construction (`verify_v3` has proved both files and their details files
+        // unchanged since the page read them, and the page reads a date from the file itself):
+        // a guard, kept on purpose. The "was" the app sends is compared with the disk below.
         if !as_shown(Field::Date, &g.fill[x.from].files[x.file].vals, &d.d) || !as_shown(Field::Date, &g.fill[t].files[k].vals, &kept.d) {
             return Err(changed(&format!("the date {gid} gives, or the date it replaces")));
         }
