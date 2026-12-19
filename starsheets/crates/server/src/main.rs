@@ -95,6 +95,8 @@ mod publiclink;
 mod role_first_tests;
 mod routes;
 #[cfg(test)]
+mod people_route_tests;
+#[cfg(test)]
 mod routes_tests;
 #[cfg(test)]
 mod session_route_tests;
@@ -524,9 +526,9 @@ pub(crate) async fn wrong(code: u16, why: &str) -> Response<Body> {
     error(code, why)
 }
 
-/// The account family's rows (`Owner::Accounts`, `Owner::Session`, `Owner::Library`): Session and
-/// Library rows are handed to accounts/session.rs and accounts/library.rs first; what is left here
-/// is people, settings, two-step, sign-up settings, single sign-on and devices. `None` for other paths.
+/// The account family's rows (`Owner::Accounts`, `Owner::Session`, `Owner::Library`, `Owner::People`):
+/// Session, Library and People rows are handed to accounts/session.rs, accounts/library.rs and
+/// accounts/people.rs first; what is left here is single sign-on and devices. `None` for other paths.
 /// Password hashes are made and checked outside the store lock (slow()); sign-in, sign-up and
 /// setup tries are limited per address and per username (guard.rs).
 #[allow(clippy::too_many_arguments, reason = "card 334: the request's person, worked out once, passed in")]
@@ -540,11 +542,8 @@ async fn accounts(
     body: &[u8],
     ask: Ask,
 ) -> Option<Response<Body>> {
-    use guard::LIMITS;
     let path: Vec<&str> = p.iter().map(String::as_str).collect();
     let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    // Card 334 slice 2: worked out once for the request by `handle` (handle_inner passes it).
-    let signed = !app.auth || me.is_some();
     // Card 336 S4a: sign-in, sign-up, sign-out, me, info and setup are answered by the handler
     // their route-table row names (accounts/session.rs).
     if routes::lookup(m, p).is_some_and(|r| r.owner == routes::Owner::Session) {
@@ -554,242 +553,13 @@ async fn accounts(
     if routes::lookup(m, p).is_some_and(|r| r.owner == routes::Owner::Library) {
         return accounts::library::route(app, me, m, p, q, headers, body, json, ask).await;
     }
+    // Card 336 S4b-2: sign-up settings, two-step, a person's settings and the people list too (accounts/people.rs).
+    if routes::lookup(m, p).is_some_and(|r| r.owner == routes::Owner::People) {
+        return accounts::people::route(app, me, m, p, q, headers, body, json).await;
+    }
     Some(match (path.as_slice(), m) {
-        (["signup", "settings"], "GET" | "POST") => {
-            if me.as_ref().is_none_or(|u| !u.owner) {
-                return Some(error(403, "Only the owner can do that."));
-            }
-            let posting = m == "POST";
-            let r = blocking(app, move |app| {
-                if posting {
-                    auth::set_signup(&app.store, json.get("on").and_then(Value::as_bool).unwrap_or(false), &field(&json, "code"))
-                } else {
-                    Ok(auth::signup(&app.store))
-                }
-            })
-            .await;
-            match r {
-                Some(Ok(s)) => send_json(&json!({ "on": s.on, "code": s.code }), 200),
-                Some(Err(why)) => error(400, &why),
-                None => error(500, "server error"),
-            }
-        }
-        (["me", "2fa", what], "POST") => {
-            let Some(me) = me else { return Some(please_sign_in(app, headers)) };
-            let user_key = format!("login-user:{}", me.username);
-            let code = field(&json, "code");
-            let who = me.username.clone();
-            match *what {
-                "start" => match blocking(app, move |app| twostep::start(&app.store, &who, "Starbase")).await {
-                    Some(Ok(s)) => send_json(&json!({ "ok": true, "secret": s.secret, "uri": s.uri, "qr": s.qr }), 200),
-                    Some(Err(why)) => error(400, &why),
-                    None => error(500, "server error"),
-                },
-                "on" | "off" => {
-                    if !LIMITS.can(&user_key, guard::LOGIN_USER) {
-                        return Some(too_many());
-                    }
-                    let on = *what == "on";
-                    let r = blocking(app, move |app| {
-                        if on {
-                            return twostep::turn_on(&app.store, &who, &code).map(Some);
-                        }
-                        if !twostep::check(&app.store, &who, &code) {
-                            return Err("That code isn't right.".to_string());
-                        }
-                        twostep::turn_off(&app.store, &who).map(|_| None)
-                    })
-                    .await;
-                    match r {
-                        Some(Ok(codes)) => send_json(&json!({ "ok": true, "backup_codes": codes }), 200),
-                        Some(Err(why)) => {
-                            LIMITS.take(&user_key, guard::LOGIN_USER);
-                            wrong(400, &why).await
-                        }
-                        None => error(500, "server error"),
-                    }
-                }
-                _ => error(404, "No such thing."),
-            }
-        }
-        (["users", "2fa"], "DELETE") => {
-            if me.as_ref().is_none_or(|u| !u.owner) {
-                return Some(error(403, "Only the owner can do that."));
-            }
-            let who = q.get("username").cloned().unwrap_or_default();
-            match blocking(app, move |app| twostep::turn_off(&app.store, &who)).await {
-                Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
-                Some(Err(why)) => error(400, &why),
-                None => error(500, "server error"),
-            }
-        }
         (["oidc", ..], _) => sso(app, me, &path, m, q, headers, &json, ask).await,
         (["devices", ..], _) => device_api(app, me, &path, m, q, headers, &json, ask).await,
-        // Settings that follow the account (card 142 slice 1). Only the signed-in person's own:
-        // no route names anyone else, and the server owner has no way to read others'.
-        (["me", "settings"], "GET") => {
-            let Some(me) = me else { return Some(please_sign_in(app, headers)) };
-            match blocking(app, move |app| spaces::settings(&app.store, &me)).await {
-                Some(Ok(all)) => send_json(&json!({ "settings": all, "now": spaces::now_millis() }), 200),
-                Some(Err(why)) => error(503, why.message()),
-                None => error(500, "server error"),
-            }
-        }
-        (["me", "settings"], "POST") => {
-            let Some(me) = me else { return Some(please_sign_in(app, headers)) };
-            if body.len() > starbase_design::settings::MAX_POST_BYTES {
-                return Some(error(413, "Too many settings in one save."));
-            }
-            // The one place that stops a tab left open from saving one person's choices into
-            // another person's account: a save stamped for someone else writes nothing.
-            if let Some(owner) = json.get("for").and_then(Value::as_str)
-                && owner != me.username
-            {
-                return Some(error(409, "signed in as someone else"));
-            }
-            let Some(changes) = json.get("changes").cloned() else {
-                return Some(error(400, "Send {\"changes\": {\"name\": {\"v\": value}}}."));
-            };
-            let now = spaces::now_millis();
-            match blocking(app, move |app| spaces::change_settings(&app.store, &me, &changes, now)).await {
-                Some(Ok(all)) => send_json(&json!({ "settings": all, "now": now }), 200),
-                Some(Err(why @ spaces::SettingsError::Refused(_))) => error(400, why.message()),
-                Some(Err(why)) => error(503, why.message()),
-                None => error(500, "server error"),
-            }
-        }
-        (["me", "appearance"], "POST") => {
-            let Some(me) = me else { return Some(please_sign_in(app, headers)) };
-            let word = json.get("scheme").and_then(Value::as_str).unwrap_or("").to_string();
-            match blocking(app, move |app| spaces::set_appearance(&app.store, &me, &word)).await {
-                Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
-                Some(Err(why)) => error(400, &why),
-                None => error(500, "Could not save."),
-            }
-        }
-        (["users"], "GET") => {
-            if !signed {
-                return Some(please_sign_in(app, headers));
-            }
-            // The owner also sees whom each account is linked to at the identity provider.
-            // The provider by name (STARBASE_OIDC_LABEL, else its host) and what it calls the
-            // person (email, else username, as at their last sign-in); the raw ids for a tooltip.
-            let owner = me.as_ref().is_some_and(|u| u.owner);
-            let (issuer, provider) = app.oidc.as_ref().map(|o| (o.cfg.issuer.clone(), o.cfg.provider.clone())).unwrap_or_default();
-            let list = blocking(app, move |app| {
-                auth::users(&app.store)
-                    .iter()
-                    .map(|u| {
-                        let mut v = u.json();
-                        if owner && let Some(l) = auth::link_of(&app.store, &u.username) {
-                            let name = if l.iss == issuer { provider.clone() } else { oidc::host_of(&l.iss) };
-                            let known = if l.email.is_empty() { l.username.clone() } else { l.email.clone() };
-                            v["sso"] = json!({ "issuer": l.iss, "subject": l.sub, "provider": name, "who": known });
-                        }
-                        if owner {
-                            v["password"] = json!(auth::has_password(&app.store, &u.username));
-                            v["two_step"] = json!(twostep::is_on(&app.store, &u.username));
-                        }
-                        v
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .unwrap_or_default();
-            send_json(&Value::Array(list), 200)
-        }
-        (["users", "sso"], "DELETE") => {
-            if me.as_ref().is_none_or(|u| !u.owner) {
-                return Some(error(403, "Only the owner can do that."));
-            }
-            let who = q.get("username").cloned().unwrap_or_default();
-            let only = app.oidc.as_ref().is_some_and(|o| o.cfg.only);
-            let r = blocking(app, move |app| {
-                let target = auth::users(&app.store).into_iter().find(|u| u.username == who);
-                // With STARBASE_OIDC_ONLY only owners may sign in with a password: anyone else
-                // unlinked couldn't sign in at all.
-                if only && target.as_ref().is_some_and(|u| !u.owner) {
-                    return Err(format!(
-                        "This server signs people in through single sign-on only, so {who}'s account must stay linked: without the link they couldn't sign in at all."
-                    ));
-                }
-                if target.is_some() && !auth::has_password(&app.store, &who) {
-                    return Err(format!(
-                        "{who} has no password, so they sign in only through single sign-on: removing the link would lock them out. They can set a password themselves first (your picture › Sign-in and security › Set a password), then the link can go."
-                    ));
-                }
-                auth::unlink(&app.store, &who)
-            })
-            .await;
-            match r {
-                Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
-                Some(Err(why)) => error(400, &why),
-                None => error(500, "server error"),
-            }
-        }
-        (["users"] | ["users", "password"], "POST" | "DELETE") => {
-            let Some(me) = me.filter(|u| u.owner) else { return Some(error(403, "Only the owner can do that.")) };
-            let (reset, deleting) = (path.len() == 2, m == "DELETE");
-            let who = q.get("username").cloned().unwrap_or_default();
-            // A new or reset password is hashed first, outside the store lock.
-            let hash = if deleting {
-                None
-            } else {
-                let password = field(&json, "password");
-                match slow(move || auth::hash_new(&password)).await {
-                    Some(Ok(h)) => Some(h),
-                    Some(Err(why)) => return Some(error(400, &why)),
-                    None => return Some(error(500, "server error")),
-                }
-            };
-            let r = blocking(app, move |app| {
-                if deleting {
-                    if who == me.username {
-                        return Err("You can't remove your own account.".to_string());
-                    }
-                    if app.store.spaces
-                        && auth::clean_username(&who).is_ok_and(|name| name == who)
-                        && app.store.full(&mounts::account_mount_dir(&who)).symlink_metadata().is_ok()
-                    {
-                        return Err("Detach and remove the account mount directory before removing this account.".to_string());
-                    }
-                    // Shared drives first (card 303 D13): the name is retired before anything else, so a
-                    // retired.json that can't be written stops the removal with the account still there.
-                    crate::drives::retire_name(&app.store, &who).map_err(|e| e.to_string())?;
-                    // Their notebooks come to the server owner first; if that can't finish, the account stays.
-                    // Card 303 1b: a later step that fails says the drive memberships are already gone.
-                    let after = |e: String| format!("{e} Their shared drive memberships were already removed.");
-                    spaces::notes_to_owner(&app.store, &who).map_err(|e| after(e.to_string()))?;
-                    auth::remove(&app.store, &who).map_err(after)?;
-                    // Their folder goes to the owner as "Removed – <username>"; their shares go.
-                    let moved = spaces::retire(&app.store, &who).map_err(|e| e.to_string())?;
-                    app.rooms.recheck_access();
-                    app.rooms.reread_imports();
-                    if let Some(to) = &moved {
-                        log::note(&app.store, &format!("account {who:?} removed; their folder is now {to:?}"));
-                    }
-                    Ok(json!({ "ok": true, "folder": moved }))
-                } else if reset {
-                    // A password set by the owner removes the person's single sign-on link: they
-                    // link again themselves if they want it.
-                    let u = auth::update_hashed(&app.store, &field(&json, "username"), None, None, hash)?;
-                    auth::drop_links(&app.store, &u.username)?;
-                    Ok(u.json())
-                } else {
-                    let hash = hash.unwrap_or_default();
-                    auth::add_hashed(&app.store, &field(&json, "username"), &field(&json, "name"), hash).map(|u| {
-                        let _ = spaces::ensure_space(&app.store, &u.username);
-                        u.json()
-                    })
-                }
-            })
-            .await;
-            match r {
-                Some(Ok(v)) => send_json(&v, 200),
-                Some(Err(why)) => error(400, &why),
-                None => error(500, "server error"),
-            }
-        }
         _ => return None,
     })
 }

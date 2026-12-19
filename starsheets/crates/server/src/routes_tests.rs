@@ -339,6 +339,10 @@ fn answered_words() -> Vec<(String, &'static str)> {
     for w in after(item(include_str!("accounts/library.rs"), "pub(crate) async fn route(", "\n}\n"), "\n        ([\"") {
         out.push((w, "accounts/library.rs"));
     }
+    // Card 336 S4b-2: the people arms moved to accounts/people.rs.
+    for w in after(item(include_str!("accounts/people.rs"), "pub(crate) async fn route(", "\n}\n"), "\n        ([\"") {
+        out.push((w, "accounts/people.rs"));
+    }
     let route = item(store, "    pub fn route(&self, method", "\n    }\n");
     for w in after(route, "Some(\"").into_iter().chain(after(route, "p[0] == \"")) {
         out.push((w, "Store::route"));
@@ -371,7 +375,9 @@ fn every_answered_word_has_a_row() {
         ("templates", "template_upload"),
         ("login", "accounts/session.rs"),
         ("avatar", "accounts/library.rs"),
-        ("users", "accounts"),
+        ("users", "accounts/people.rs"),
+        ("signup", "accounts/people.rs"),
+        ("oidc", "accounts"),
         ("folders", "Store::route"),
         ("transfers", "Store::route"),
         ("grammar", "grammar.rs"),
@@ -511,4 +517,58 @@ fn library_rows() {
     assert_eq!(owner("GET", &["users"]), family);
     assert_eq!(owner("POST", &["signup", "settings"]), family);
     assert_eq!(owner("GET", &["devices", "code"]), family);
+}
+
+/// Card 336 S4b-2: each people arm has its own row (owner People, read before sign-in, small body),
+/// exactly as wide as the old `accounts()` arm: every method on every path against the OLD arm
+/// patterns (origin/main). What the arm did not answer stays with the accounts family row.
+#[test]
+fn people_rows() {
+    let owner = |m: &str, p: &[&str]| routes::lookup(m, &words(p)).map(|r| format!("{:?}", r.owner));
+    let people = Some("People".to_string());
+    let family = Some("Accounts".to_string());
+    let old_arms: &[(&[&str], &[&str])] = &[
+        (&["signup", "settings"], &["GET", "POST"]),
+        (&["me", "2fa", "start"], &["POST"]),
+        (&["me", "2fa", "on"], &["POST"]),
+        (&["me", "2fa", "anything"], &["POST"]),
+        (&["users", "2fa"], &["DELETE"]),
+        (&["me", "settings"], &["GET", "POST"]),
+        (&["me", "appearance"], &["POST"]),
+        (&["users"], &["GET", "POST", "DELETE"]),
+        (&["users", "sso"], &["DELETE"]),
+        (&["users", "password"], &["POST", "DELETE"]),
+    ];
+    for (p, takes) in old_arms {
+        for m in METHODS {
+            let want = if takes.contains(m) { &people } else { &family };
+            assert_eq!(&owner(m, p), want, "{m} /api/{}: as the old arm", p.join("/"));
+            if takes.contains(m) {
+                let r = routes::lookup(m, &words(p)).unwrap();
+                assert_eq!((r.sign_in, r.body), (SignIn::Before, Kind::Small), "{m} /api/{}", p.join("/"));
+            }
+        }
+    }
+    // A longer or shorter path is not the arm's: the family keeps it (a 404 from accounts()).
+    for p in [
+        &["me", "2fa"][..],
+        &["me", "2fa", "start", "x"],
+        &["me", "settings", "x"],
+        &["me", "appearance", "x"],
+        &["signup", "settings", "x"],
+        &["users", "x"],
+        &["users", "2fa", "x"],
+        &["users", "sso", "x"],
+        &["users", "password", "x"],
+    ] {
+        for m in METHODS {
+            assert_eq!(owner(m, p), family, "{m} /api/{}: the family row", p.join("/"));
+        }
+    }
+    // Their neighbours are not taken: sign-in and sign-up stay with the session rows, devices and
+    // single sign-on with the family row.
+    assert_eq!(owner("POST", &["me"]), Some("Session".to_string()));
+    assert_eq!(owner("POST", &["signup"]), Some("Session".to_string()));
+    assert_eq!(owner("GET", &["devices", "code"]), family);
+    assert_eq!(owner("GET", &["oidc", "login"]), family);
 }
