@@ -408,11 +408,12 @@ fn kittest_oldest_file_never_says_moves() {
     }
     let h = open_all(g);
     assert_eq!(h.query_all_by_label_contains("moves to the kept copy").count(), 0);
-    // ... and it is B, not the best copy A, that wins the row.
+    // Card 368 S13f-1 (delta review of #1352): the row's ONE tick is on the copy Keep keeps (A),
+    // never on the Bin copy B, even when B was saved earlier the same day.
     let (a, b) = (drawn(&h.ctx, "look:cmp:cell:10:0").unwrap(), drawn(&h.ctx, "look:cmp:cell:10:1").unwrap());
     let on_row: Vec<egui::Rect> = h.query_all_by_label("wins").map(|n| n.rect()).filter(|w| (w.top() - a.top()).abs() < 12.0).collect();
     let in_col = |i: usize| on_row.iter().any(|w| col_rect(&h, i).x_range().contains(w.center().x));
-    assert!(in_col(1) && !in_col(0), "{on_row:?} a {a:?} b {b:?}");
+    assert!(in_col(0) && !in_col(1), "{on_row:?} a {a:?} b {b:?}");
 }
 
 #[test]
