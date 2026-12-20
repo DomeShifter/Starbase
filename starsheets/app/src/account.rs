@@ -1173,11 +1173,6 @@ fn settings_scroll<R>(ui: &mut Ui, area: egui::ScrollArea, body: impl FnOnce(&mu
     out
 }
 
-/// The Settings tabs the signed-in account sees (card 130: the sheet's Settings window shows them too).
-pub fn settings_tab_labels() -> &'static [&'static str] {
-    settings_labels(me().is_some_and(|m| m.owner))
-}
-
 fn settings_labels(owner: bool) -> &'static [&'static str] {
     if owner { &["Appearance", "Photos", "Folders", "Backups"] } else { &["Appearance", "Photos", "Folders"] }
 }
@@ -2133,6 +2128,15 @@ impl Account {
     }
 
     fn end_draft(&mut self, ctx: &egui::Context, save: bool) {
+        // Card 397: the app's own part (Sheets' formats) may be waiting behind this window; it hears
+        // Save or Cancel (the X counts as Cancel) through the shared state.
+        starbase_design::settings_catalogue::with_state(ctx, |s| if save { s.save() } else { s.cancel() });
+        self.end_own_draft(ctx, save);
+    }
+
+    /// Ends this part's own draft only (Save sends it, otherwise it is put back); what other parts
+    /// have waiting is not touched.
+    fn end_own_draft(&mut self, ctx: &egui::Context, save: bool) {
         let d = std::mem::take(&mut self.draft);
         SETTINGS_WAITING.with(|w| w.borrow_mut().clear());
         if !save {
@@ -2221,7 +2225,9 @@ impl Account {
             self.backups_ui(ctx);
             // Backups has its own Close / Save; choices from the other tabs still waiting are put back when it closes.
             if !matches!(self.dialog, Dialog::Settings) {
-                self.end_draft(ctx, false);
+                // Backups' own Save / Close is not the window's Save or Cancel: Sheets' waiting choices stay.
+                self.end_own_draft(ctx, false);
+                crate::settings::backups_closed(ctx);
             }
             return;
         }

@@ -472,6 +472,20 @@ fn cancel_drops_every_waiting_choice_and_tells_every_part() {
 }
 
 #[test]
+fn cancel_after_save_drops_a_choice_nobody_took_and_counts() {
+    let mut st = SettingsState::default();
+    assert_eq!(st.cancel_count(), 0);
+    st.choose("appearance.scheme", Apply::PreviewSave, Val::Text("dark".into()));
+    st.save();
+    // The account part has not taken its saved choice yet; Cancel must not leave it to be applied later.
+    st.cancel();
+    assert!(st.take_saved(|_| true).is_empty(), "a cancelled Save is not kept");
+    assert_eq!(st.cancel_count(), 1);
+    st.cancel();
+    assert_eq!(st.cancel_count(), 2);
+}
+
+#[test]
 fn save_gives_each_part_its_own_choices_once() {
     let mut st = SettingsState::default();
     st.choose("sheets.formats.locale", Apply::Save, Val::Index(2));
