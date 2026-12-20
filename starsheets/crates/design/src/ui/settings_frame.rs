@@ -181,7 +181,7 @@ pub fn settings_frame<R>(
                     egui::FontId::proportional(text::NOTE),
                     look.dim,
                 );
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, s.label));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, s.label));
                 targets.push((format!("settings:hit:{}", s.id), rect));
                 if r.clicked() {
                     picked = Some(sec.id);
