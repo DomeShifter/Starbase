@@ -2288,7 +2288,7 @@ impl PhotoMode {
 }
 
 /// The test hook's view (TESTING.md): what Photos shows, in the order shown.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 impl PhotoMode {
     pub(super) fn test_state(&self, shown: bool) -> Json {
         use serde_json::json;

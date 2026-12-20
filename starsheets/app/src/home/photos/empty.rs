@@ -134,7 +134,7 @@ impl PhotoMode {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(super) fn empty_test_state(&self) -> serde_json::Value {
         serde_json::json!({
             "offers": self.empty_offers().iter().map(|o| o.label()).collect::<Vec<_>>(),

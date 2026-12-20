@@ -798,7 +798,7 @@ impl Looks {
         true
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> Json {
         let g = |g: &LGroup| {
             // The tile's painted words (verdict line, stack pill), from the same calls dupcard draws them with.
