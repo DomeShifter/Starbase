@@ -25,7 +25,7 @@ fn read(bytes: &[u8], fast: bool) -> (Workbook, Vec<String>) {
 
 /// Asserts both workbooks hold the same cells, compared one by one, and are equal as a whole;
 /// returns how many cells were compared.
-fn same_cells(a: &Workbook, b: &Workbook) -> usize {
+pub(crate) fn same_cells(a: &Workbook, b: &Workbook) -> usize {
     assert_eq!(a.sheets.len(), b.sheets.len());
     let mut n = 0;
     for (sa, sb) in a.sheets.iter().zip(&b.sheets) {
@@ -56,13 +56,13 @@ fn save(wb: &Workbook) -> Vec<u8> {
 
 /// The slow sheet's shape: `Big` with A1:AJ`rows` formatting-only cells (row 1 one style, the
 /// rest another), columns with widths only; beside it a small `Data` sheet with formulas.
-fn slow_shape(rows: u32) -> Vec<u8> {
+pub(crate) fn slow_shape(rows: u32) -> Vec<u8> {
     save(&crate::slowsheet::shape(rows, 200))
 }
 
 /// A workbook made through commands: styled empties mixed with values and formulas, a merge,
 /// conditional formats, validation, hidden rows, several styles, sparse and dense parts.
-fn mixed() -> Vec<u8> {
+pub(crate) fn mixed() -> Vec<u8> {
     let mut s = Session::new();
     s.execute("file.new", json!({})).unwrap();
     s.execute("home.fillColor", json!({"range": "A1:AJ400", "color": "#FFFF00"})).unwrap();
@@ -84,7 +84,7 @@ fn mixed() -> Vec<u8> {
     save(&s.active().unwrap().wb)
 }
 
-fn templates() -> [&'static [u8]; 3] {
+pub(crate) fn templates() -> [&'static [u8]; 3] {
     [
         include_bytes!("../../templates/files/blank-spreadsheet.xlsx"),
         include_bytes!("../../templates/files/monthly-budget.xlsx"),
