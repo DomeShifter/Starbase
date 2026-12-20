@@ -769,11 +769,13 @@ pub(in crate::home) fn scene_s1_only(keep: &[usize], dates: &[(usize, Option<&st
     group_of(&out)
 }
 
-/// `Some("unread")` = the server's "unread" (still being read) with no value.
+/// `Some("unread")` = the server's "unread" (still being read) with no value; `Some("unknown")` =
+/// a `recorded` word the page does not know (with a 2001 date that must not count).
 fn s1_set_dates(cols: &mut [Col], dates: &[(usize, Option<&str>, &str)]) {
     for &(i, d, outcome) in dates {
         match d {
             Some("unread") => set(&mut cols[i].cells, 10, Json::Null, "unread", outcome),
+            Some("unknown") => set(&mut cols[i].cells, 10, json!("2001-01-01T10:00:00Z"), "odd", outcome),
             Some(t) => set(&mut cols[i].cells, 10, json!(t), "rec", outcome),
             None => set(&mut cols[i].cells, 10, Json::Null, "none", outcome),
         }

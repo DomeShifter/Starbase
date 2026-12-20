@@ -97,9 +97,10 @@ fn the_tick_is_on_the_kept_copy_never_on_a_same_day_bin_copy() {
     let mut g = scene_s1_dates(&[(1, Some("2013-05-16T09:00:00Z"), "better")]);
     g.pics.swap(0, 1);
     assert_eq!(ticked(&g), vec![1], "A (kept) in the second column");
-    // One version only: the same (the Best copy, never the Bin copy).
+    // One version only, every copy taken the same day: equal, as on the other measured rows: no
+    // tick (re-review of #1352 at d2b1c824).
     let g = scene_s1_only(&[0, 1], &[(1, Some("2013-05-16T09:00:00Z"), "better")]);
-    assert_eq!(ticked(&g), vec![0], "one version: the kept copy");
+    assert_eq!(ticked(&g), Vec::<usize>::new(), "one version, one day: no winner");
 }
 
 /// A version still being read (server "unread", the page's Reading): nobody is called earliest.
@@ -118,4 +119,56 @@ fn a_bin_copy_taken_a_day_earlier_than_its_versions_best_gets_the_tick() {
     assert_eq!(ticked(&g), vec![1], "B (Bin, 15 May) before A (kept, 16 May)");
     let g = scene_s1_only(&[0, 1], &[(1, Some("2013-05-15T10:00:00Z"), "better")]);
     assert_eq!(ticked(&g), vec![1], "one version: the same");
+}
+
+// ---- re-review of #1352 at d2b1c824 --------------------------------------------------------
+
+/// A date taken is the file's own fact: a version where "Make this the best copy" was used
+/// (reworked) still counts, and taken first it gets the tick.
+#[test]
+fn a_reworked_version_taken_earliest_gets_the_tick() {
+    let mut g = scene_s1_dates(&[(2, Some("2010-01-01T10:00:00Z"), "best")]);
+    for i in [2, 3] {
+        g.pics[i].v3.as_mut().unwrap().reworked = true;
+    }
+    assert_eq!(ticked(&g), vec![2], "C (version 2, reworked) taken 2010, before A 2013");
+}
+
+/// One version, every copy taken the same day: no tick, and no quiet "same" either: "same" is
+/// only drawn on a row some copy wins (S13a `same_marks`), as on the file size row of an
+/// all-equal version. The same day shared ACROSS versions: no tick and no "same", for that reason.
+#[test]
+fn the_same_day_shows_no_tick_and_no_same() {
+    let r = row10(&scene_s1_only(&[0, 1], &[]));
+    assert_eq!(r, vec![Mark::Plain, Mark::Plain], "one version, both 16 May 2013");
+    let r = row10(&scene_s1_dates(&[(2, Some("2013-05-16T09:00:00Z"), "best")]));
+    assert!(r.iter().all(|m| *m != Mark::Best && *m != Mark::Same), "{r:?}");
+}
+
+/// A `recorded` word the page does not know: unknown, so nobody is called earliest.
+#[test]
+fn an_unknown_recorded_word_leaves_no_tick() {
+    assert_eq!(ticked(&scene_s1_only(&[0, 2], &[(2, Some("unknown"), "best")])), Vec::<usize>::new());
+    assert_eq!(ticked(&scene_s1_dates(&[(3, Some("unknown"), "worse")])), Vec::<usize>::new());
+}
+
+/// Two Bin copies on the earliest day, the kept copy later: the tick goes on the one taken at
+/// the earlier time (then the smaller id), whatever order the columns come in.
+#[test]
+fn two_bin_copies_on_the_earliest_day_tick_the_earlier_time_in_any_order() {
+    let scene = || {
+        let mut g = scene_s1_dates(&[
+            (0, Some("2013-05-20T10:00:00Z"), "best"),
+            (1, Some("2013-05-16T15:00:00Z"), "better"),
+            (3, Some("2013-05-16T09:00:00Z"), "better"),
+        ]);
+        g.pics[3].v3.as_mut().unwrap().version = 1; // D joins version 1 as a second Bin copy
+        g
+    };
+    let id = |g: &LGroup| ticked(g).iter().map(|&i| g.pics[i].pic.id.clone()).collect::<Vec<_>>();
+    let g = scene();
+    assert_eq!(id(&g), vec!["D".to_string()], "D (09:00) before B (15:00), A is 20 May");
+    let mut g = scene();
+    g.pics.swap(1, 3);
+    assert_eq!(id(&g), vec!["D".to_string()], "the other order: still D");
 }
