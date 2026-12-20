@@ -417,3 +417,30 @@ async fn a_build_lists_each_folder_once_and_reads_no_kept_details_file() {
     assert!(field(&line, "G_listed") >= 21, "each listing saw at least the folder's 4 pictures + 3 details files: {line}");
     assert_eq!((reads, field(&line, "G_stored"), field(&line, "G_misses")), (0, 12, 0), "second build: no details file read: {line}");
 }
+
+/// Data review at 82fcd4ec, MUST 1: 8 lanes asking for the same folder's listing at the same
+/// moment (released together, each listing held 50 ms) get ONE listing: the others wait for it.
+/// Mutant: no once-guard (each lane that finds no listing yet lists the folder itself: 8).
+#[tokio::test]
+async fn lanes_asking_for_one_folder_at_once_wait_for_its_one_listing() {
+    let (app, _) = super::lookalike_v3_tests::app_with("s390g-once", &["ada"], &[("ada/O390/a.jpg", (80, 60))]).await;
+    set_side(&app, "ada/O390/a.jpg", &[(XMP, "xmp", "Label", "once")]);
+    super::file_facts::hook::slow_listings(&app.store.root);
+    let lists = super::file_facts::Lists::default();
+    let start = std::sync::Barrier::new(8);
+    let seen: Vec<bool> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..8)
+            .map(|_| {
+                s.spawn(|| {
+                    start.wait();
+                    lists.get(&app.store, "ada/O390").is_some_and(|l| l.get("a.jpg.xmp") == Some(&true))
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(seen, vec![true; 8], "every lane got the listing with the details file");
+    let (listings, listed) = lists.counts();
+    assert_eq!(listings, 1, "one listing for 8 lanes");
+    assert!(listed >= 2, "the listing saw the picture and its details file: {listed}");
+}

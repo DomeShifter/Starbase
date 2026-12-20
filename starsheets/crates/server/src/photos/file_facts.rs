@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
@@ -91,6 +91,8 @@ pub(super) struct Facts {
     live: usize,
     /// Read live with a row key and small enough to keep (0 on a build after the first).
     misses: usize,
+    /// This build's folder listings (both gathers).
+    lists: Lists,
 }
 
 /// What one gathered details file cost: read live, or answered from its kept bytes.
@@ -170,27 +172,59 @@ fn read_one(
 }
 
 /// The details files a folder lists now, by name: `true` a plain file (a link or anything else:
-/// `false`). Listed once per folder per build. Not listable (or an entry not readable): `None`.
+/// `false`). Not listable (or an entry not readable): `None`.
 type Listing = Option<Arc<HashMap<String, bool>>>;
-fn listing(st: &Store, folder: &str, lists: &Mutex<HashMap<String, Listing>>) -> Listing {
-    if let Some(l) = lists.lock().unwrap_or_else(|e| e.into_inner()).get(folder) {
-        return l.clone();
-    }
-    let read = || -> std::io::Result<HashMap<String, bool>> {
-        let mut out = HashMap::new();
-        for e in std::fs::read_dir(st.full(folder))? {
-            let e = e?;
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".xmp") {
-                out.insert(name, e.file_type()?.is_file());
-            }
-        }
-        Ok(out)
-    };
-    let l = read().ok().map(Arc::new);
-    lists.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_string(), l.clone());
-    l
+
+/// The folder listings of ONE build, shared by both its gathers (stage B's people rows, then the
+/// date stage's page rows): each folder is listed at most once per build; lanes asking for the
+/// same folder at the same moment wait for that one listing (data review at 82fcd4ec, MUST 1).
+/// The listing is the directory read alone (names and kinds: no stat per entry, so a details
+/// file's size and time are not compared here: SHOULD 2 left out, the row's key stands).
+#[derive(Default)]
+pub(super) struct Lists {
+    map: Mutex<HashMap<String, Arc<OnceLock<Listing>>>>,
+    /// Folder listings done (`G_listings`).
+    listings: AtomicUsize,
+    /// Entries those listings saw (`G_listed`).
+    listed: AtomicUsize,
 }
+
+impl Lists {
+    pub(super) fn get(&self, st: &Store, folder: &str) -> Listing {
+        let cell = self.map.lock().unwrap_or_else(|e| e.into_inner()).entry(folder.to_string()).or_default().clone();
+        cell.get_or_init(|| self.list(st, folder)).clone()
+    }
+
+    fn list(&self, st: &Store, folder: &str) -> Listing {
+        self.listings.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        hook::slow_listing(&st.root);
+        let read = || -> std::io::Result<HashMap<String, bool>> {
+            let mut out = HashMap::new();
+            for e in std::fs::read_dir(st.full(folder))? {
+                let e = e?;
+                self.listed.fetch_add(1, Ordering::Relaxed);
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".xmp") {
+                    out.insert(name, e.file_type()?.is_file());
+                }
+            }
+            Ok(out)
+        };
+        read().ok().map(Arc::new)
+    }
+
+    /// (listings done, entries seen).
+    pub(super) fn counts(&self) -> (usize, usize) {
+        (self.listings.load(Ordering::Relaxed), self.listed.load(Ordering::Relaxed))
+    }
+}
+
+/// Paths gathered at a time: the kept bytes loaded, and the new ones stored, per part (review
+/// SHOULD 3: at most 512 x 16 KB = 8 MB held, the index lock held for one part's selects or
+/// one part's transaction only). Tests use parts of 5, so every gather of a few pictures crosses
+/// parts (answers and counts the same).
+const PART: usize = if cfg!(test) { 5 } else { 512 };
 
 /// One picture's facts from its kept bytes: no details file is read. Used only when the folder
 /// lists the details file as the copy says (a plain file for kept bytes, nothing for "none"):
@@ -202,11 +236,11 @@ fn from_kept(
     path: &str,
     kept: &side_facts::Kept,
     rooms: &Mutex<HashMap<String, bool>>,
-    lists: &Mutex<HashMap<String, Listing>>,
+    lists: &Lists,
     people: bool,
 ) -> Option<Fact> {
     let (folder, name) = super::index::split(path);
-    let list = listing(st, folder, lists)?;
+    let list = lists.get(st, folder)?;
     match (&kept.bytes, list.get(&sidecar::name_for(name))) {
         (None, None) | (Some(_), Some(true)) => {}
         _ => return None,
@@ -240,7 +274,7 @@ impl Facts {
 
     /// Card 390 S3b: `gather` of the page's rows, each with its photos row's details-file key
     /// (`Row.side`): a details file kept in the index under that same key is not read again; one
-    /// read live under it is kept (one transaction, after all reads).
+    /// read live under it is kept (one transaction per part of `PART` paths, after its reads).
     pub(super) fn gather_rows(&mut self, st: &Store, rows: &[&super::index::Row], lanes: usize) {
         let items: Vec<(&String, Option<&Option<String>>)> = rows.iter().map(|r| (&r.path, Some(&r.side))).collect();
         self.gather_with(st, items, lanes);
@@ -251,33 +285,52 @@ impl Facts {
         let mut todo: Vec<(&String, Option<&Option<String>>)> = items.into_iter().filter(|p| !self.map.contains_key(p.0.as_str())).collect();
         todo.sort_by(|a, b| a.0.cmp(b.0));
         todo.dedup_by(|a, b| a.0 == b.0);
-        // The kept copies of the keyed paths, the index held for the selects only. Not readable
-        // (or Photos off): none, every one is read live as before.
         let svc = todo.iter().any(|p| p.1.is_some()).then(|| super::service(st)).flatten();
-        let kept = svc.as_ref().map_or_else(HashMap::new, |s| {
-            let keyed: Vec<&str> = todo.iter().filter(|p| p.1.is_some()).map(|p| p.0.as_str()).collect();
-            s.with_db(|ix| side_facts::load(ix, &keyed)).unwrap_or_else(|e| {
-                eprintln!("photos: kept details files not read ({e}); reading them");
-                HashMap::new()
-            })
-        });
-        let (rooms, lists) = (Mutex::new(HashMap::new()), Mutex::new(HashMap::new()));
-        let people = self.want_people;
-        let got = super::real_taken::in_lanes(todo.len(), lanes, |i| {
-            let t = Instant::now();
-            let (path, key) = todo[i];
-            let hit = key.and_then(|k| kept.get(path.as_str()).filter(|s| &s.side == k));
-            if let Some(fact) = hit.and_then(|s| from_kept(st, path, s, &rooms, &lists, people)) {
-                return (fact, 0, How::Kept, None, t.elapsed().as_millis() as u64);
+        let (rooms, lists, people) = (Mutex::new(HashMap::new()), &self.lists, self.want_people);
+        let mut done = Some(Vec::with_capacity(todo.len()));
+        for part in todo.chunks(PART) {
+            // The kept copies of this part's keyed paths, the index held for the selects only.
+            // Not readable (or Photos off): none, every one is read live as before.
+            let kept = svc.as_ref().map_or_else(HashMap::new, |s| {
+                let keyed: Vec<&str> = part.iter().filter(|p| p.1.is_some()).map(|p| p.0.as_str()).collect();
+                s.with_db(|ix| side_facts::load(ix, &keyed)).unwrap_or_else(|e| {
+                    eprintln!("photos: kept details files not read ({e}); reading them");
+                    HashMap::new()
+                })
+            });
+            let got = super::real_taken::in_lanes(part.len(), lanes, |i| {
+                let t = Instant::now();
+                let (path, key) = part[i];
+                let hit = key.and_then(|k| kept.get(path.as_str()).filter(|s| &s.side == k));
+                if let Some(fact) = hit.and_then(|s| from_kept(st, path, s, &rooms, lists, people)) {
+                    return (fact, 0, How::Kept, None, t.elapsed().as_millis() as u64);
+                }
+                let (fact, bytes, how, keep) = read_one(st, path, key, &rooms, people);
+                (fact, bytes, how, keep, t.elapsed().as_millis() as u64)
+            });
+            let Some(got) = got else {
+                done = None;
+                break;
+            };
+            let Some(all) = done.as_mut() else { break };
+            let mut new = Vec::new();
+            for (&(path, key), (fact, bytes, how, keep, ms)) in part.iter().zip(got) {
+                new.extend(keep.map(|k| (path.clone(), k)));
+                all.push((path, key, kept.contains_key(path.as_str()), (fact, bytes, how, ms)));
             }
-            let (fact, bytes, how, keep) = read_one(st, path, key, &rooms, people);
-            (fact, bytes, how, keep, t.elapsed().as_millis() as u64)
-        });
+            drop(kept);
+            // This part's new copies in one transaction, after its reads.
+            if let Some(s) = svc.as_ref().filter(|_| !new.is_empty()) {
+                self.stored_new += s.with_db(|ix| side_facts::store(ix, &new)).unwrap_or_else(|e| {
+                    eprintln!("photos: details files not kept ({e})");
+                    0
+                });
+            }
+        }
         self.wall_ms += t.elapsed().as_millis() as u64;
         self.lanes = self.lanes.max(lanes.clamp(1, 16).min(todo.len().max(1)));
-        let Some(got) = got else { return };
-        let mut new = Vec::new();
-        for ((path, key), (fact, bytes, how, keep, ms)) in todo.into_iter().zip(got) {
+        let Some(done) = done else { return };
+        for (path, key, was_kept, (fact, bytes, how, ms)) in done {
             self.files += 1;
             if how == How::Kept {
                 self.stored += 1;
@@ -287,22 +340,14 @@ impl Facts {
                     (true, false) => (self.reads, self.fail) = (self.reads + 1, self.fail + 1),
                     (false, _) => self.fail += 1,
                 }
-                self.stale += usize::from(key.is_some() && kept.contains_key(path.as_str()));
+                self.stale += usize::from(key.is_some() && was_kept);
                 match how {
                     How::Big => self.live += 1,
                     _ => self.misses += usize::from(key.is_some()),
                 }
             }
             (self.bytes, self.read_ms) = (self.bytes + bytes, self.read_ms + ms);
-            new.extend(keep.map(|k| (path.clone(), k)));
             self.map.insert(path.clone(), fact);
-        }
-        drop(kept);
-        if let Some(s) = svc.filter(|_| !new.is_empty()) {
-            self.stored_new += s.with_db(|ix| side_facts::store(ix, &new)).unwrap_or_else(|e| {
-                eprintln!("photos: details files not kept ({e})");
-                0
-            });
         }
     }
 
@@ -366,7 +411,7 @@ impl Facts {
         let (uses, late) = (self.uses.load(Ordering::Relaxed), self.late.load(Ordering::Relaxed));
         let overlap = self.read_ms as f64 / self.wall_ms.max(1) as f64;
         format!(
-            "G1_files={} G1_reads={} G1_fail={} G1_bytes={} G1_read_ms={} G1_overlap={overlap:.1} G1_lanes={} G1_uses={uses} G1_late={late} G1_kept_bytes={} reads_saved={} G_stored={} G_stored_new={} G_stale={} G_live={} G_misses={}",
+            "G1_files={} G1_reads={} G1_fail={} G1_bytes={} G1_read_ms={} G1_overlap={overlap:.1} G1_lanes={} G1_uses={uses} G1_late={late} G1_kept_bytes={} reads_saved={} G_stored={} G_stored_new={} G_stale={} G_live={} G_misses={} G_listings={} G_listed={}",
             self.files,
             self.reads,
             self.fail,
@@ -379,7 +424,9 @@ impl Facts {
             self.stored_new,
             self.stale,
             self.live,
-            self.misses
+            self.misses,
+            self.lists.counts().0,
+            self.lists.counts().1
         )
     }
 }
@@ -391,6 +438,18 @@ pub(super) mod hook {
     use std::sync::Mutex;
 
     static USED: Mutex<Vec<(PathBuf, String, &'static str)>> = Mutex::new(Vec::new());
+    static SLOW: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Every folder listing of this library takes 50 ms (lanes asking at once then overlap).
+    pub(crate) fn slow_listings(root: &Path) {
+        SLOW.lock().unwrap_or_else(|e| e.into_inner()).push(root.to_path_buf());
+    }
+
+    pub(super) fn slow_listing(root: &Path) {
+        if SLOW.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|r| r == root) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
 
     pub(super) fn used(root: &Path, path: &str, kind: &'static str) {
         USED.lock().unwrap_or_else(|e| e.into_inner()).push((root.to_path_buf(), path.to_string(), kind));
