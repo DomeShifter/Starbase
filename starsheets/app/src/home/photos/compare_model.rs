@@ -482,47 +482,41 @@ fn beats(check: u8, a: &Json, b: &Json) -> bool {
     }
 }
 
-/// Card 368 S13f-1 (design review MUST 6, James 19 Dec "ONE Oldest winner"): on the "Earliest
-/// date taken" row has ONE tick in the whole group, on the copy Keep keeps (each version's best,
-/// never a copy ticked Bin, even one saved earlier the same day). With two or more versions: the
-/// best copy of the version whose best copy was taken on an earlier DAY than every other
-/// version's best copy, by the shared rule Keep and the server's check 10 use
-/// (`starbase_design::taken::earlier_day`) on the server's own row-10 values; a lone copy counts
-/// (delta review of #1352). Dated beats undated. No tick when there is no single earliest: the
-/// same day, no date anywhere, a version still being read or with no clear kept copy (fail
-/// closed: never "earliest" of a copy that may not be). One version: [`wins`] decides whether the
-/// row has a tick at all, and it goes on the best copy (never a Bin copy).
+/// Card 368 S13f-1 (design review MUST 6, James 19 Dec "ONE Oldest winner"; lead correction 20
+/// Dec): the "Earliest date taken" row has ONE tick in the whole group and it is TRUE: on the
+/// copy taken on the earliest DAY of all copies of all versions, by the shared rule Keep and the
+/// server's check 10 use (`starbase_design::taken::earlier_day`) on the server's own row-10
+/// values, a lone copy or a copy ticked Bin included (James 17 Dec point 2: "the Bin copy is the
+/// older file"; Keep moves its date onto the kept copy). Several copies on that day: all in ONE
+/// version -> its best (kept) copy if it is one of them, else the first of them in the server's
+/// order (the save time never moves the tick off the best copy); in DIFFERENT versions -> no
+/// tick. No date anywhere, or a copy still being read -> no tick (fail closed).
 fn one_earliest(cells: &[&CellData], cols: &[Column], won: &mut [bool]) {
-    let versions: std::collections::BTreeSet<i64> = cols.iter().map(|c| c.version).collect();
-    let kept = |v: i64| (0..cols.len()).find(|&i| cols[i].version == v && cols[i].best && !cols[i].binned && !cols[i].moment && !cols[i].reworked);
-    let pick = if versions.len() < 2 {
-        versions.first().and_then(|&v| kept(v)).filter(|_| won.iter().any(|&w| w))
-    } else {
-        earliest_kept(cells, versions.iter().map(|&v| kept(v)))
-    };
+    let pick = earliest_copy(cells, cols);
     for (i, w) in won.iter_mut().enumerate() {
         *w = Some(i) == pick && real(10, cells[i]);
     }
 }
 
-/// The column of the single earliest-taken kept copy among the versions' kept copies (`None` =
-/// a version has no clear kept copy, one is still being read, or no single earliest day).
-fn earliest_kept(cells: &[&CellData], kept: impl Iterator<Item = Option<usize>>) -> Option<usize> {
-    let mut dated: Vec<(usize, Option<&str>)> = Vec::new();
-    for k in kept {
-        let i = k?;
-        let date = match cells[i].rec {
-            Rec::Recorded => Some(cells[i].value.as_str()?),
-            Rec::NotRecorded => None,
+/// The column that gets row 10's one tick ([`one_earliest`]), `None` for no tick.
+fn earliest_copy(cells: &[&CellData], cols: &[Column]) -> Option<usize> {
+    let mut dated: Vec<(usize, &str)> = Vec::new();
+    for i in (0..cols.len()).filter(|&i| !cols[i].moment && !cols[i].reworked) {
+        match cells[i].rec {
+            Rec::Recorded => dated.push((i, cells[i].value.as_str()?)),
+            Rec::NotRecorded => {}
             Rec::Reading | Rec::Unknown => return None,
-        };
-        dated.push((i, date));
+        }
     }
-    let first = dated
-        .iter()
-        .filter_map(|&(i, d)| Some((i, d?)))
-        .find(|&(i, d)| dated.iter().filter(|&&(j, _)| j != i).all(|&(_, other)| other.is_none_or(|o| earlier_day(d, o))));
-    first.map(|(i, _)| i)
+    // The copies no other copy was taken a day before.
+    let first: Vec<usize> = dated.iter().filter(|&&(_, d)| !dated.iter().any(|&(_, o)| earlier_day(o, d))).map(|&(i, _)| i).collect();
+    let v = cols[*first.first()?].version;
+    let mixed = first.iter().any(|&i| cols[i].version != v);
+    if mixed {
+        return None;
+    }
+    let kept = |i: usize| cols[i].best && !cols[i].binned;
+    first.iter().copied().find(|&i| kept(i)).or(first.first().copied())
 }
 
 /// The rows' order: the server's (the same in every column), else by id.
