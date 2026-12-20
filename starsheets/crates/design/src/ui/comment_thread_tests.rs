@@ -121,7 +121,7 @@ fn menu_rows_follow_the_rule_for_each_role() {
 #[test]
 fn resolved_card_folds_with_reopen() {
     let mut h = harness(thread("sam", true), Role::Commenter);
-    h.get_by_label("✔ Resolved");
+    h.get_by_label("Resolved");
     h.get_by_label("1 reply");
     assert!(h.query_by_label("Resolve").is_none() && h.query_by_label("reply slot").is_none());
     assert!(h.query_by_label("Sam Ode").is_none(), "folded: only the first comment");
@@ -129,7 +129,7 @@ fn resolved_card_folds_with_reopen() {
     h.run_steps(2);
     assert_eq!(h.state().2, vec![ThreadAction::Reopen]);
     let h = harness(thread("sam", true), Role::Viewer);
-    h.get_by_label("✔ Resolved");
+    h.get_by_label("Resolved");
     assert!(h.query_by_label("Re-open").is_none());
 }
 

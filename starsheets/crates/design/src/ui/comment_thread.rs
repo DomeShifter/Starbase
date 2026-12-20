@@ -230,7 +230,13 @@ fn first_controls(ui: &mut Ui, look: &Look, view: &ThreadView, role: Role, out: 
 fn folded(ui: &mut Ui, look: &Look, view: &ThreadView, role: Role, out: &mut ThreadOut) {
     let green = if ui.visuals().dark_mode { crate::current::house::GREEN_ON_DARK } else { crate::current::house::GREEN };
     let who = view.resolved_by.as_deref().map_or_else(|| "Resolved".to_string(), |b| format!("Resolved by {b}"));
-    ui.label(RichText::new(format!("✔ {who}")).size(text::NOTE).color(super::rgb(green)));
+    // The tick is painted: not every font in every app has a ✔ glyph.
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+        let c = rect.center();
+        ui.painter().line(vec![c + vec2(-5.0, 0.0), c + vec2(-2.0, 3.0), c + vec2(5.0, -4.0)], Stroke::new(1.6, super::rgb(green)));
+        ui.label(RichText::new(who).size(text::NOTE).color(super::rgb(green)));
+    });
     if let Some(first) = view.entries.first() {
         ui.horizontal(|ui| {
             let name = shown_name(&first.author);
