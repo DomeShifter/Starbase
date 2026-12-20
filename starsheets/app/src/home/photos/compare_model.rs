@@ -537,7 +537,7 @@ fn earliest_copy(cells: &[&CellData], cols: &[Column]) -> Option<usize> {
         };
         t.then_with(|| cols[a.0].id.cmp(&cols[b.0].id))
     };
-    first.iter().find(|&&(i, _)| kept(i)).or_else(|| first.iter().min_by(|a, b| by_time(*a, *b))).map(|&(i, _)| i)
+    first.iter().copied().find(|&(i, _)| kept(i)).or_else(|| first.iter().copied().min_by(by_time)).map(|(i, _)| i)
 }
 
 /// The rows' order: the server's (the same in every column), else by id.
