@@ -300,9 +300,16 @@ struct Entry {
     months: Option<MonthIx>,
     /// Card 312 P3.2: the month counts, kept with the (stamp, zone) they were counted for.
     month_counts: Option<KeptCounts>,
+    /// Card 364 slice 5: the whole list written out as JSON text once, kept with the (stamp, sort,
+    /// desc) it was written for and shared (not copied) by every all-photos reply until the stamp
+    /// moves. With its row count.
+    full: Option<(FullKey, axum::body::Bytes, usize)>,
     /// How many times this list was written out as JSON (a test reads it: a counts poll must not).
     listed: std::sync::atomic::AtomicU64,
 }
+
+/// What a kept full text was written for: (stamp, sort, desc).
+type FullKey = (String, String, bool);
 
 /// The folder tree's numbers: rows per folder (a stacked RAW is not a row), favourites, rows in all.
 #[derive(Clone)]
@@ -329,14 +336,25 @@ impl Entry {
             tally: None,
             months: None,
             month_counts: None,
+            full: None,
             listed: Default::default(),
         }
     }
 
-    /// Drops the month buckets and counts (also dropped by the stamp moving; this is belt and braces).
+    /// Drops the month buckets and counts (also dropped by the stamp moving; this is belt and braces)
+    /// and the kept full text (card 364 slice 5: out of date once rows change, so it is not held
+    /// until the next all-photos reply).
     fn forget_months(&mut self) {
         self.months = None;
         self.month_counts = None;
+        self.forget_full();
+    }
+
+    /// Drops the kept full text (card 364 slice 5) and takes it off [`Entry::bytes`].
+    fn forget_full(&mut self) {
+        if let Some((_, old, _)) = self.full.take() {
+            self.bytes = self.bytes.saturating_sub(old.len());
+        }
     }
 
     /// What the list holds, near enough, for [`CAP_BYTES`].
@@ -344,7 +362,8 @@ impl Entry {
         let pics: usize = self.pics.values().map(Pic::bytes).sum();
         let seen: usize = self.seen.iter().map(|(p, (id, _))| 80 + p.len() + id.len()).sum();
         let gone: usize = self.gone.values().flatten().map(|id| 60 + id.len()).sum();
-        self.bytes = pics + seen + gone;
+        let full = self.full.as_ref().map_or(0, |(_, text, _)| text.len());
+        self.bytes = pics + seen + gone + full;
     }
 }
 
@@ -696,6 +715,7 @@ fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t:
         tally: None,
         months: None,
         month_counts: None,
+        full: None,
         listed: Default::default(),
     };
     e.measure();
@@ -808,6 +828,26 @@ fn rows_by_id(ix: &super::index::Index, ids: &[i64]) -> rusqlite::Result<Vec<Row
 fn full_json(e: &Entry, sort: &str, desc: bool) -> (String, usize) {
     e.listed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     rows_json(e, sort, desc, |_| true)
+}
+
+/// Card 364 slice 5: the full list text for (stamp, sort, desc), written once and then shared by
+/// every reply until the stamp moves (a cheap clone of the same bytes, never a second copy).
+/// Text that is not JSON is never kept or sent: it answers `[]`, as the reply always did.
+fn full_kept(e: &mut Entry, sort: &str, desc: bool) -> (axum::body::Bytes, usize) {
+    let key: FullKey = (gen_of(e), sort.to_string(), desc);
+    if let Some((k, text, n)) = &e.full
+        && *k == key
+    {
+        return (text.clone(), *n);
+    }
+    // The old text goes before the new one is written: never two in memory at once (a reply
+    // still sending it keeps its own clone until it is sent).
+    e.forget_full();
+    let (text, n) = full_json(e, sort, desc);
+    let text = json_or_empty(text);
+    e.bytes += text.len();
+    e.full = Some((key, text.clone(), n));
+    (text, n)
 }
 
 /// Card 312 P3: the timeline month of a row for a viewer `tz` seconds east of UTC ("YYYY-MM"),
@@ -1053,10 +1093,10 @@ fn diff(svc: &Photos, e: &Entry, since: u64) -> Option<(Vec<Value>, Vec<String>)
 
 /// What one request gets: the full list or the changes, and how many pictures still wait.
 pub enum Reply {
-    /// `photos` is the list as JSON text (an array), `n` its length.
+    /// `photos` is the list as JSON text (an array; the full list's is the kept, shared copy), `n` its length.
     Full {
         stamp: String,
-        photos: Box<serde_json::value::RawValue>,
+        photos: axum::body::Bytes,
         n: usize,
     },
     Changes {
@@ -1085,15 +1125,24 @@ pub(super) fn answer(
         if let Some(c) = asked.and_then(|(_, _, n)| diff(svc, e, n)) {
             return (stamp, Some(c), None);
         }
-        (stamp, None, Some(if filt.none() { full_json(e, sort, desc) } else { rows_json(e, sort, desc, |p| filt.keeps(p)) }))
+        let text = if filt.none() {
+            full_kept(e, sort, desc)
+        } else {
+            let (text, n) = rows_json(e, sort, desc, |p| filt.keeps(p));
+            (json_or_empty(text), n)
+        };
+        (stamp, None, Some(text))
     })?;
     if let Some((changed, removed)) = changes {
         return Ok((Reply::Changes { stamp, changed, removed }, t, hit));
     }
-    let (text, n) = text.unwrap_or_default();
-    let photos =
-        serde_json::value::RawValue::from_string(text).unwrap_or_else(|_| serde_json::value::RawValue::from_string("[]".into()).expect("[] is JSON"));
+    let (photos, n) = text.unwrap_or_else(|| (axum::body::Bytes::from_static(b"[]"), 0));
     Ok((Reply::Full { stamp, photos, n }, t, hit))
+}
+
+/// List text as reply bytes; text that is not JSON answers `[]`, as the reply always did.
+fn json_or_empty(text: String) -> axum::body::Bytes {
+    axum::body::Bytes::from(if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_ok() { text } else { "[]".to_string() })
 }
 
 /// Card 312 P3 `api/photos?all=1&months=1&tz=`: the stamp and the rows per timeline month.

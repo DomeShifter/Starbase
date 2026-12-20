@@ -246,12 +246,20 @@ fn send_json(v: &Value, code: u16) -> Response<Body> {
 
 /// JSON already written out (e.g. with kept text put in as it is).
 fn send_json_bytes(body: impl Into<axum::body::Bytes>, code: u16) -> Response<Body> {
-    Response::builder()
-        .status(code)
-        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-store")
-        .body(Body::from(body.into()))
-        .unwrap()
+    json_reply(code).body(Body::from(body.into())).unwrap()
+}
+
+/// JSON written out in pieces, sent one after another without being joined into one buffer
+/// (card 364 slice 5: a kept, shared list text is never copied per request).
+fn send_json_parts(parts: Vec<axum::body::Bytes>, code: u16) -> Response<Body> {
+    let len: usize = parts.iter().map(|p| p.len()).sum();
+    let stream = futures_util::stream::iter(parts.into_iter().map(Ok::<_, std::io::Error>));
+    json_reply(code).header(header::CONTENT_LENGTH, len).body(Body::from_stream(stream)).unwrap()
+}
+
+/// The head every JSON reply has.
+fn json_reply(code: u16) -> axum::http::response::Builder {
+    Response::builder().status(code).header(header::CONTENT_TYPE, "application/json; charset=utf-8").header(header::CACHE_CONTROL, "no-store")
 }
 
 fn error(code: u16, msg: &str) -> Response<Body> {
