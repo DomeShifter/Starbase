@@ -964,3 +964,49 @@ fn row10_lost_words_follow_the_server_key() {
     assert_eq!(head_words(&g, &m.columns[1], 1).0, "No difference between these copies");
     assert_eq!(super::super::lookalikes::lost_words("lost.later_taken"), "Taken later");
 }
+
+/// Card 368 S13b (owner, 20 Dec): when nothing tells the copies apart (the server's best copy
+/// says `kept.no_difference`), Compare says "No difference between these copies" under the
+/// table. Control: the same scene where a check decided has no such line.
+#[test]
+fn kittest_a_full_tie_says_no_difference_between_these_copies() {
+    let words = super::NO_DIFFERENCE;
+    let g = scene_s1(&NEW_ORDER);
+    let best = Model::build(&g, true).unwrap().columns.iter().find(|c| c.best).unwrap().index;
+    let h = open_all(g.clone());
+    assert!(h.query_all_by_label_contains("Earliest date taken").count() >= 1, "control: the table is drawn");
+    assert_eq!(h.query_all_by_label(words).count(), 0, "a check decided: no 'No difference' line");
+    let mut g = g;
+    g.pics[best].why = "kept.no_difference".into();
+    let h = open_all(g);
+    assert_eq!(h.query_all_by_label(words).count(), 1, "the line, once");
+}
+
+/// Card 368 S13b: a date that could not be read is "Date not readable" (a tie for good), never
+/// "Still reading"; other rows still say "Still reading" while a value is on its way.
+#[test]
+fn row10_an_unreadable_date_says_date_not_readable() {
+    let g = scene_s1(&NEW_ORDER);
+    let m = Model::build(&g, true).unwrap();
+    let row = m.rows.iter().find(|r| r.check == 10).unwrap();
+    let mut c = row.cells[0].clone();
+    c.rec = Rec::Reading;
+    assert_eq!(cell_words(10, &c, 1).0, "Date not readable");
+    assert_eq!(cell_words(6, &c, 1).0, "Still reading");
+}
+
+/// Card 368 S13b (owner, 20 Dec): "Save time is removed from Compare altogether": the files
+/// list names each file, with no "saved <day>". Control: the file names are drawn.
+#[test]
+fn kittest_compare_shows_no_save_time() {
+    let (h, _) = open(1280.0);
+    let files = Model::build(&scene(), false).unwrap().files.expect("the scene sends every file");
+    assert!(h.query_all_by_label(&files[0].name).count() >= 1, "control: the files are listed");
+    // Row 9's hint says "saved again only": that is a kind of copy, not a save time.
+    let saved: Vec<String> = h
+        .query_all_by_label_contains("saved ")
+        .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
+        .filter(|l| !l.contains("saved again"))
+        .collect();
+    assert_eq!(saved, Vec::<String>::new(), "no save time anywhere in Compare");
+}
