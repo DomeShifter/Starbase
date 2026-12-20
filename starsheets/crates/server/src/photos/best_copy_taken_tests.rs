@@ -160,3 +160,23 @@ fn the_neutral_pick_is_the_fingerprint_then_the_path() {
     (a.tie, b.tie) = ("p:a".into(), "p:b".into());
     assert_eq!(rank(&[b, a], None).best, 1);
 }
+
+/// Card 368 S13b (plan row 9, r906): losers equally close to the best copy are ordered against
+/// each other by every check, not by the date alone. c and d both lost to a on the picture size;
+/// c is bigger than d, so c comes before d even though only d has a date and d's fingerprint
+/// sorts first (the route takes each version's best copy from this order, and Keep with it).
+/// Two copies that differ only by the date taken go earlier day first.
+#[test]
+fn equally_close_losers_go_by_every_check_then_the_date() {
+    let a = v("a", None, HIGH);
+    let mut c = v("c", None, HIGH);
+    c.pixels = (5000, 3000);
+    let mut d = v("d", Some("2016-01-02T10:00:00"), LOW);
+    d.pixels = (4000, 2000);
+    let r = rank(&[d.clone(), c.clone(), a.clone()], None);
+    assert_eq!(r.order, vec![2, 1, 0], "a, then the bigger c, then the smaller dated d");
+    let mut e = v("e", Some("2015-01-02T10:00:00"), HIGH);
+    e.pixels = (4000, 2000);
+    let r = rank(&[d, e, a], None);
+    assert_eq!(r.order, vec![2, 1, 0], "equal but for the date: e, taken a year earlier, before d");
+}
