@@ -18,18 +18,6 @@ pub const REQUEST: &str = "starsheets_settings";
 /// This app's own tab in the shared Settings window (card 130), after the account's tabs.
 pub const APP_TAB: &str = "This spreadsheet";
 
-/// The account's Settings tabs shown before [`APP_TAB`] (none in the desktop program, which has no account).
-fn account_tabs() -> &'static [&'static str] {
-    #[cfg(target_arch = "wasm32")]
-    {
-        crate::account::settings_tab_labels()
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        &[]
-    }
-}
-
 /// How numbers are written: label, decimal mark, thousands separator.
 const SEPARATORS: &[(&str, char, char)] = &[("1,234.56", '.', ','), ("1.234,56", ',', '.'), ("1 234,56", ',', '\u{202f}'), ("1'234.56", '.', '\'')];
 

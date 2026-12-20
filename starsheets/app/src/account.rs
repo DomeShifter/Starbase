@@ -1173,11 +1173,6 @@ fn settings_scroll<R>(ui: &mut Ui, area: egui::ScrollArea, body: impl FnOnce(&mu
     out
 }
 
-/// The Settings tabs the signed-in account sees (card 130: the sheet's Settings window shows them too).
-pub fn settings_tab_labels() -> &'static [&'static str] {
-    settings_labels(me().is_some_and(|m| m.owner))
-}
-
 fn settings_labels(owner: bool) -> &'static [&'static str] {
     if owner { &["Appearance", "Photos", "Folders", "Backups"] } else { &["Appearance", "Photos", "Folders"] }
 }
