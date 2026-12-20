@@ -891,6 +891,11 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
                 owner: theirs,
                 pixels: (r.meta.width, r.meta.height),
                 place: r.meta.lat.zip(r.meta.lon),
+                // Card 368 S13b: check 10's date taken, from the same dates (saved-only ones
+                // already taken out above); a file not readable to tell = Unread (a tie).
+                taken: bc::taken_of(u.rows.iter().map(|f| f.meta.taken.as_deref()), u.rows.iter().any(|f| blind.contains(&f.path)), &now_text),
+                // Card 368 S13b: the neutral final pick (content fingerprint, then path).
+                hash: r.hash.clone(),
             };
             bc::version_of(&vin, r.thumb_key().and_then(|t| marks.get(t)))
         })

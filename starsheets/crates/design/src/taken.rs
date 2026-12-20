@@ -47,6 +47,19 @@ pub fn earlier(a: &str, b: &str) -> bool {
     }
 }
 
+/// Both dates are written on the same calendar day (the text's own day, no zone applied).
+pub fn same_day(a: &str, b: &str) -> bool {
+    a.get(..10) == b.get(..10)
+}
+
+/// `a` was taken on an earlier DAY than `b` (card 368 S13b): [`earlier`] and not [`same_day`].
+/// The ONE rule for "an earlier date taken": Keep's replace (`lookalike_arrive`) and the best
+/// copy's check 10 (server `best_copy`) both ask it, so the page never ticks a copy as taken
+/// earliest whose date Keep would then replace.
+pub fn earlier_day(a: &str, b: &str) -> bool {
+    earlier(a, b) && !same_day(a, b)
+}
+
 /// How many decimal places a coordinate was recorded with (how exact a place is).
 pub fn decimals(v: f64) -> usize {
     let s = format!("{v}");

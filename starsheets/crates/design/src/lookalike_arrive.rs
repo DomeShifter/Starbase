@@ -12,7 +12,7 @@
 //! - a moment photo (a different picture) never gives and never receives (rule 8).
 
 use crate::lookalike_rule::Details;
-use crate::taken::{decimals, earlier, moment, same_moment};
+use crate::taken::{decimals, earlier, earlier_day, moment, same_moment};
 
 /// One of the details a lesser copy can carry over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -325,11 +325,6 @@ fn place_score(v: &Vals) -> (bool, usize) {
     (v.alt.is_some(), decimals(v.lat.unwrap_or(0.0)) + decimals(v.lon.unwrap_or(0.0)))
 }
 
-/// Both dates are written on the same calendar day.
-fn same_day(a: &str, b: &str) -> bool {
-    a.get(..10) == b.get(..10)
-}
-
 /// The first of `list` (given in tie order) that no later one beats.
 fn pick<T: Copy>(list: impl Iterator<Item = T>, better: impl Fn(T, T) -> bool) -> Option<T> {
     list.reduce(|best, x| if better(x, best) { x } else { best })
@@ -424,7 +419,7 @@ pub fn arriving_all(cols: &[ColAll], bin: &[bool], now: &str) -> Plan {
         // moment photo or a column still being read (`srcs` and `all` leave those out).
         let earlier_from = |ok: &dyn Fn((usize, usize)) -> bool| {
             mine.filter(|_| !typed).and_then(|mine| {
-                let may = |s: (usize, usize)| ok(s) && dated(s).is_some_and(|g| earlier(g, mine) && !same_day(g, mine));
+                let may = |s: (usize, usize)| ok(s) && dated(s).is_some_and(|g| earlier_day(g, mine));
                 pick(srcs.iter().copied().filter(|&s| may(s)), sooner)
             })
         };

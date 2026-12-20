@@ -95,7 +95,7 @@ pub(in crate::home) fn lost_words(key: &str) -> &'static str {
         "lost.no_camera_notes" => "No camera notes",
         "lost.unsorted_folder" => "In an unsorted folder",
         "lost.smaller_file" => "Smaller file",
-        "lost.newer_file" => "Newer file",
+        "lost.later_taken" => "Taken later",
         "lost.no_difference" => "No difference",
         "close_call" => "Close call",
         _ => "Other reason",
@@ -204,9 +204,9 @@ fn lost_detail(p: &LPic) -> Option<String> {
         "lost.no_camera_notes" => "The best copy keeps the camera notes.".into(),
         "lost.unsorted_folder" => "The best copy is in a sorted folder.".into(),
         "lost.smaller_file" => "The best copy's file is bigger by 2% or more.".into(),
-        "lost.newer_file" => "The best copy was saved first.".into(),
+        "lost.later_taken" => "The best copy was taken on an earlier day.".into(),
         "lost.not_yours" => "The best copy is your own.".into(),
-        "lost.no_difference" => "Nothing tells it apart from the best copy, which was found first.".into(),
+        "lost.no_difference" => "No difference between these copies: Starbase kept one of them.".into(),
         _ => return None,
     })
 }
@@ -233,7 +233,9 @@ pub(in crate::home) fn reason_line(p: &LPic) -> Option<(String, String)> {
             }
             let short: Vec<&str> = p.why_checks.iter().filter_map(|c| won_short(*c)).collect();
             let words = match short.as_slice() {
-                [] if p.best || p.why == "kept.no_difference" => "Biggest of this version".to_string(),
+                // Card 368 S13b (owner, 20 Dec): nothing decided, so say so plainly.
+                [] if p.why == "kept.no_difference" => super::compare_ui::NO_DIFFERENCE.to_string(),
+                [] if p.best => "Biggest of this version".to_string(),
                 [] => return None,
                 [first, rest @ ..] => {
                     std::iter::once(first.to_string()).chain(rest.iter().map(|w| w.to_lowercase())).collect::<Vec<_>>().join(" \u{b7} ")
@@ -241,7 +243,7 @@ pub(in crate::home) fn reason_line(p: &LPic) -> Option<(String, String)> {
             };
             let w: Vec<&str> = p.why_checks.iter().filter_map(|c| won_words(*c)).collect();
             let hover = match w.as_slice() {
-                _ if p.why == "kept.no_difference" => "Nothing tells the copies apart, so the one found first is kept.".to_string(),
+                _ if p.why == "kept.no_difference" => "No difference between these copies: Starbase kept one of them.".to_string(),
                 [] => String::new(),
                 [one] => format!("{}.", cap_first(one)),
                 [first @ .., last] => format!("{}, and {last}.", cap_first(&first.join(", "))),
@@ -292,7 +294,7 @@ fn won_short(check: u64) -> Option<&'static str> {
         7 => "Camera notes",
         8 => "Sorted folder",
         9 => "Bigger file",
-        10 => "Oldest file",
+        10 => "Earliest date taken",
         _ => return None,
     })
 }

@@ -284,6 +284,13 @@ fn read(st: &Store, path: &str, rd: &mut Rd) -> Option<(Own, Stat, Stat)> {
 /// AND time under today's reader number (card 390 S3a), else read now. `new` takes a fact to
 /// store: only from a read that worked and whose file is the one the row describes.
 fn own(st: &Store, r: &Row, rd: &mut Rd, stored: &Stored, new: &mut Option<Fact>) -> Option<Own> {
+    // Tests only: the file stays on disk and listed, but it can't be read now (a read error
+    // root can't be made to hit with permissions): as `read` failing, nothing stored answers.
+    #[cfg(test)]
+    if hook::is_blind(&st.root, &r.path) {
+        rd.fail = true;
+        return None;
+    }
     if let Some(f) = stored.get(&r.path) {
         if f.size == r.size && f.mtime_ns == r.mtime_ns && f.reader == READER {
             rd.hit = true;
@@ -526,6 +533,17 @@ pub(super) mod hook {
     pub(super) fn boom(root: &Path, path: &str) {
         let hit = BOOM.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|e| e.0 == root && e.1 == path);
         assert!(!hit, "test: the read of {path} panics");
+    }
+
+    /// Per library: paths whose picture can't be read (the read fails, the file stays listed).
+    static BLIND: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+    pub(crate) fn set_blind(root: &Path, path: &str) {
+        BLIND.lock().unwrap_or_else(|e| e.into_inner()).push((root.to_path_buf(), path.to_string()));
+    }
+
+    pub(super) fn is_blind(root: &Path, path: &str) -> bool {
+        BLIND.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|e| e.0 == root && e.1 == path)
     }
 
     pub(super) fn wait(root: &Path, path: &str) {

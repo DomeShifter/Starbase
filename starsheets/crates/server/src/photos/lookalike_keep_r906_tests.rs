@@ -218,27 +218,63 @@ async fn r906_m3_a_read_only_receiver_passes_to_the_next_kept_copy() {
     assert!(details_now(&app, &c)[0], "c got b's date");
 }
 
-/// Round 3 M4: a tie (a and b equal on every check: same pixels, size, folder and time). The
-/// lesser's date arrives on the copy the page ranks first, and Keep moves exactly that.
-#[tokio::test]
-async fn r906_m4_a_tie_keep_moves_what_the_page_lists() {
+/// Two re-saves of one picture, equal on checks 1-9 (same pixels, size, folder and save time).
+/// Returns the app, the ids, and (best, lesser) as the page ranks them before any detail is given.
+async fn tie_scene(name: &str) -> (Shared, std::collections::HashMap<String, String>, &'static str, &'static str) {
     let (w, h) = (80u32, 60u32);
     let mirror = image::RgbImage::from_fn(w, h, |x, _| if x < w / 2 { image::Rgb([0, 0, 255]) } else { image::Rgb([255, 0, 0]) });
     let f = [("ada/TI/a.jpg", super::tests::jpeg(&super::tests::halves(w, h))), ("ada/TI/b.jpg", super::tests::jpeg(&mirror))];
     let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-    let (app, th) = super::lookalike_v3_tests::app_with_bytes("lk-r906-tie", &["ada"], &f, Some(when)).await;
+    let (app, th) = super::lookalike_v3_tests::app_with_bytes(name, &["ada"], &f, Some(when)).await;
     super::hold_index_lag(&app.store.root);
     pairs(&app, &th, &[("ada/TI/a.jpg", "ada/TI/b.jpg", "saved")]);
-    let ids = ids_of(&app);
+    let ids = ids_of(&app).into_iter().collect();
     let (g, _) = group(&app, "ada", "a.jpg").await;
     assert_eq!(g["photos"][0]["version"]["why"]["key"], json!("kept.no_difference"), "a real tie: {g}");
     let (best, lesser) = if g["photos"][0]["name"] == "a.jpg" { ("a.jpg", "b.jpg") } else { ("b.jpg", "a.jpg") };
-    give_date(&app, &format!("ada/TI/{lesser}"), DATE);
+    (app, ids, best, lesser)
+}
+
+/// Round 3 M4: a tie (a and b equal on every check: same pixels, size, folder and time). A detail
+/// only the lesser holds arrives on the copy the page ranks first, and Keep moves exactly that.
+/// Card 368 S13b (owner 19 Dec: a copy with no date never beats one with a date): both copies are
+/// dated on the same day, so check 10 falls back to the save time and the tie stays; the moving
+/// detail is the lesser's camera (a date alone on the lesser now makes it the best copy: see the
+/// next test).
+#[tokio::test]
+async fn r906_m4_a_tie_keep_moves_what_the_page_lists() {
+    let (app, ids, best, lesser) = tie_scene("lk-r906-tie").await;
+    give_date(&app, &format!("ada/TI/{best}"), DATE);
+    set_side(&app, &format!("ada/TI/{lesser}"), &[(EXIF, "exif", "DateTimeOriginal", DATE), (TIFF, "tiff", "Make", "Canon")]);
+    meta(&app, &format!("ada/TI/{lesser}"), Some(DATE), None, Some("Canon"));
     let (p, status, r) = keep_matches_arriving(&app, "ada", "a.jpg").await;
+    assert_eq!(p[best]["best"], json!(true), "the same-day dates leave the tie as it was: {p:?}");
     let from = ids[&format!("ada/TI/{lesser}")].clone();
-    assert_eq!(p[best]["v3"]["arriving"], json!([{"field": "date", "from": from}]), "{p:?}");
+    assert_eq!(p[best]["v3"]["arriving"], json!([{"field": "camera", "from": from}]), "{p:?}");
     assert_eq!((status, binned(&r)), (200, vec![from]), "{r}");
-    assert!(details_now(&app, &format!("ada/TI/{best}"))[0]);
+    assert_eq!(details_now(&app, &format!("ada/TI/{best}")), [true, false, true], "the lesser's camera on the best copy");
+}
+
+/// Card 368 S13b, the flipped M4 scene (owner 19 Dec: a copy with no date never beats one with a
+/// date): in the same tie, only the page's lesser gets a date. That copy now wins check 10 and is
+/// the best copy; the undated one is ticked for the Bin, nothing moves, Keep leaves the dated copy
+/// byte for byte as it was and bins the other.
+#[tokio::test]
+async fn r906_m4_a_tie_where_only_one_copy_is_dated_keeps_the_dated_copy() {
+    let (app, ids, first, dated) = tie_scene("lk-r906-tie-dated").await;
+    let (dated_path, first_path) = (format!("ada/TI/{dated}"), format!("ada/TI/{first}"));
+    give_date(&app, &dated_path, DATE);
+    let side = format!("{dated_path}.xmp");
+    let bytes_before = (std::fs::read(app.store.full(&dated_path)).unwrap(), std::fs::read(app.store.full(&side)).unwrap());
+    let (p, status, r) = keep_matches_arriving(&app, "ada", "a.jpg").await;
+    assert_eq!((p[dated]["best"].clone(), p[first]["best"].clone()), (json!(true), json!(false)), "the dated copy is best: {p:?}");
+    assert_eq!(p[dated]["reason"], json!("Earliest date taken"), "{p:?}");
+    assert_eq!((p[first]["v3"]["default"].clone(), p[dated]["v3"]["default"].clone()), (json!("bin"), json!("keep")), "{p:?}");
+    assert_eq!(p[dated]["v3"]["arriving"], json!([]), "nothing moves: {p:?}");
+    assert_eq!((status, binned(&r)), (200, vec![ids[&first_path].clone()]), "{r}");
+    let bytes_after = (std::fs::read(app.store.full(&dated_path)).unwrap(), std::fs::read(app.store.full(&side)).unwrap());
+    assert!(bytes_before == bytes_after, "the kept dated copy and its sidecar are unchanged");
+    assert!(!app.store.full(&first_path).exists(), "the undated copy went to the Bin");
 }
 
 /// The receiver's folder is shared with ben AFTER the page was loaded. Sharing plays no part in

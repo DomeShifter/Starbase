@@ -25,7 +25,8 @@ fn rank(pixels: u64) -> Version {
         folders: 1,
         size: 1000,
         edit: false,
-        oldest_s: 0,
+        tie: String::new(),
+        taken: super::best_copy::Fact::None,
     }
 }
 

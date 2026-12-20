@@ -83,9 +83,14 @@ pub(in crate::home) fn check_words(n: u8) -> (&'static str, &'static str) {
         7 => ("Title and notes", "having them wins"),
         8 => ("Folder", "sorted beats Unsorted, Downloads, exports"),
         9 => ("File size", "saved again only; bigger by 2% or more wins"),
-        _ => ("Oldest file", "saved first wins"),
+        // Card 368 S13b (owner, 20 Dec): the date TAKEN decides; the save time decides nothing.
+        _ => ("Earliest date taken", "earlier day taken wins; a dated copy beats an undated one"),
     }
 }
+
+/// Card 368 S13b (owner, 20 Dec): said wherever nothing tells two copies apart (Starbase picked
+/// one in a fixed, repeatable way).
+pub(in crate::home) const NO_DIFFERENCE: &str = "No difference between these copies";
 
 /// The server's lost key for a check (the card's own reason words, `lost_words`).
 fn lost_key(n: u8) -> &'static str {
@@ -99,7 +104,7 @@ fn lost_key(n: u8) -> &'static str {
         7 => "lost.no_camera_notes",
         8 => "lost.unsorted_folder",
         9 => "lost.smaller_file",
-        10 => "lost.newer_file",
+        10 => "lost.later_taken",
         _ => "",
     }
 }
@@ -124,7 +129,10 @@ fn iso_day(t: &str) -> String {
 pub(in crate::home) fn cell_words(check: u8, c: &Cell, files: u64) -> (String, String) {
     let v = &c.value;
     let main = match c.rec {
+        Rec::NotRecorded if check == 10 => return ("No date taken".into(), String::new()),
         Rec::NotRecorded => return ("Not recorded in this file".into(), String::new()),
+        // Card 368 S13b: an unreadable date is a tie for good, never "still reading".
+        Rec::Reading if check == 10 => return ("Date not readable".into(), String::new()),
         Rec::Reading => return ("Still reading".into(), String::new()),
         Rec::Unknown => return (String::new(), String::new()),
         Rec::Recorded => match check {
@@ -169,12 +177,13 @@ pub(in crate::home) fn cell_words(check: u8, c: &Cell, files: u64) -> (String, S
                 let each = if files > 1 { " each" } else { "" };
                 format!("{}{each}", human(v["bytes"].as_u64().unwrap_or(0)))
             }
-            // Card 368 S1: two copies saved on the same day show the time, so the tick is plain.
+            // Card 368 S1: two copies taken on the same day show the time, so the tick is plain.
+            // S13b: the value is the date taken as the file writes it (local time, no shift).
             _ => v
                 .as_str()
                 .map(|t| match t.get(11..19).filter(|_| c.time) {
-                    Some(clock) => format!("saved {}, {clock}", iso_day(t)),
-                    None => format!("saved {}", iso_day(t)),
+                    Some(clock) => format!("{}, {clock}", iso_day(t)),
+                    None => iso_day(t),
                 })
                 .unwrap_or_default(),
         },
@@ -232,6 +241,9 @@ pub(in crate::home) fn head_words(g: &LGroup, c: &Column, top: i64) -> (String, 
     } else if let Some(n) = c.lost_at {
         // The tile's own reason words, so the tile and Compare name a copy the same way.
         lost_words(lost_key(n)).into()
+    } else if p.why == "lost.no_difference" {
+        // Card 368 S13b (owner, 20 Dec): lost only on the neutral pick.
+        NO_DIFFERENCE.into()
     } else {
         "Saved again".into()
     };
@@ -662,6 +674,10 @@ fn body(ui: &mut Ui, g: &LGroup, gi: usize, m: &Model, view: &mut View, thumbs: 
     if moment {
         label(ui, "These are different photos taken a moment apart.", house::NOTE, amber());
     }
+    // Card 368 S13b (owner, 20 Dec): when no check tells the copies apart, say so plainly.
+    if m.columns.iter().any(|c| c.best && g.pics[c.index].why == "kept.no_difference") {
+        label(ui, NO_DIFFERENCE, house::NOTE, look.dim);
+    }
     let low = m.columns.iter().map(|c| c.version).min().unwrap_or(0);
     // The chips (only when the copies do not all fit): counted in files.
     let binned: Vec<&Column> = m.columns.iter().filter(|c| c.binned).collect();
@@ -1075,21 +1091,14 @@ fn files_section(ui: &mut Ui, g: &LGroup, m: &Model, view: &mut View) {
                             ui.set_width(w * 0.42);
                             label(ui, &f.folder, house::NOTE, look.text);
                         });
-                        ui.allocate_ui(vec2(w * 0.16, 0.0), |ui| {
-                            ui.set_width(w * 0.16);
+                        // Card 368 S13b (owner, 20 Dec): no save time in Compare at all.
+                        ui.allocate_ui(vec2(w * 0.3, 0.0), |ui| {
+                            ui.set_width(w * 0.3);
                             ui.add(Label::new(RichText::new(&f.name).size(house::NOTE).color(look.dim)).truncate());
                         });
                         ui.allocate_ui(vec2(w * 0.1, 0.0), |ui| {
                             ui.set_width(w * 0.1);
                             ui.label(RichText::new(human(f.size)).size(house::NOTE).color(look.dim));
-                        });
-                        ui.allocate_ui(vec2(w * 0.14, 0.0), |ui| {
-                            ui.set_width(w * 0.14);
-                            ui.label(
-                                RichText::new(f.saved.map(|s| format!("saved {}", day_words(s))).unwrap_or_default())
-                                    .size(house::NOTE)
-                                    .color(look.dim),
-                            );
                         });
                         ui.with_layout(Layout::top_down(Align::Max), |ui| {
                             let word = fate_words(g, f);
@@ -1174,10 +1183,9 @@ pub(in crate::home) fn folder_table(ui: &mut Ui, folders: &[FolderRow], agree: b
             let inside: Vec<_> = files.iter().filter(|x| x.folder == f.folder).collect();
             for x in inside.iter().take(20) {
                 let word = if x.keep { "Keep" } else { "Bin" };
-                let saved = x.saved.map(|s| format!(" \u{b7} saved {}", day_words(s))).unwrap_or_default();
                 label(
                     ui,
-                    &format!("      {} \u{b7} {}{saved} \u{b7} Version {} \u{b7} {word}", x.name, human(x.size), x.version + 1),
+                    &format!("      {} \u{b7} {} \u{b7} Version {} \u{b7} {word}", x.name, human(x.size), x.version + 1),
                     house::NOTE,
                     look.dim,
                 );
@@ -1200,6 +1208,9 @@ pub(in crate::home) fn folder_table(ui: &mut Ui, folders: &[FolderRow], agree: b
     row(ui, &format!("All {}", fw(nf)), sum(|f| f.files), agree.then(|| (sum(|f| f.keep), sum(|f| f.bin))), true);
 }
 
+#[cfg(test)]
+#[path = "compare_oldest_ui_tests.rs"]
+mod oldest_ui_tests;
 #[cfg(test)]
 #[path = "compare_ui_tests.rs"]
 mod tests;
