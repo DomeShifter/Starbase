@@ -478,7 +478,9 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
         (None, None) => 0,
     };
     let mut order: Vec<usize> = by_key.iter().copied().filter(|&i| i != best).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(closeness(i)));
+    // Card 368 S13b (plan row 9): equally close losers go by the date taken (earlier day
+    // first), then the neutral order, so each version's best copy is its copy taken first.
+    order.sort_by(|&x, &y| closeness(y).cmp(&closeness(x)).then_with(|| by_taken(&vs[y], &vs[x]).unwrap_or(Ordering::Equal)));
     order.insert(0, best);
     let mut won: Vec<Check> = per.iter().filter_map(|p| p.lost.as_ref()?.check).collect();
     won.sort_by_key(|c| c.asked());
