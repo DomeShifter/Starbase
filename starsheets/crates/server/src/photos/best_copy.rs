@@ -190,7 +190,7 @@ impl Check {
             Notes => "Has the camera notes",
             Folder => "In a sorted folder",
             Size => "Less compressed",
-            Oldest => "Oldest copy",
+            Oldest => "Earliest date taken",
         }
     }
 }
@@ -252,7 +252,9 @@ pub fn check(c: Check, a: &Version, b: &Version) -> Option<Ordering> {
             let (big, small) = (a.size.max(b.size) as u128, a.size.min(b.size) as u128);
             Some(if big * 100 >= small * 102 { a.size.cmp(&b.size) } else { Ordering::Equal })
         }
-        Oldest => Some(b.oldest_s.cmp(&a.oldest_s)),
+        // Card 368 S13b: the earlier day taken; else (same day, no date on either, a file not
+        // readable) the save time, as before. Never None: a blind file is never "still reading".
+        Oldest => Some(by_taken(a, b).unwrap_or_else(|| b.oldest_s.cmp(&a.oldest_s))),
     }
 }
 
@@ -307,7 +309,6 @@ pub struct Verdict {
     pub cells: Vec<Cell>,
     /// Card 368 S13b: it lost at check 10 by the date taken (`lost.later_taken`), not by the
     /// save time (`lost.newer_file`: same day, no date on either, or a file not readable).
-    #[allow(dead_code)] // tests-first commit only: read by `why_key` in the next commit
     pub by_taken: bool,
 }
 
@@ -348,7 +349,8 @@ pub fn value(c: Check, v: &Version, best: &Version) -> (Value, &'static str) {
             let gap = v.size.abs_diff(best.size) as u128 * 1000 / best.size.max(1) as u128;
             (json!({"bytes": v.size, "gap_pct_x10": gap as u64}), "rec")
         }
-        Oldest => (json!(iso(v.oldest_s)), "rec"),
+        // Card 368 S13b: the date taken (null + "none" = "No date taken").
+        Oldest => fact_value(&v.taken, |d| json!(d)),
     }
 }
 
@@ -695,6 +697,7 @@ pub fn why_key(r: &Ranking, i: usize, moment: bool) -> &'static str {
         "close_call"
     } else {
         match &p.lost {
+            Some(Lost { check: Some(Oldest), .. }) if p.by_taken => "lost.later_taken",
             Some(Lost { check: Some(c), .. }) => c.lost_key(),
             _ => "lost.no_difference",
         }

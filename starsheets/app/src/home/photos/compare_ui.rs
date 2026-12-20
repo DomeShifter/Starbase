@@ -83,7 +83,8 @@ pub(in crate::home) fn check_words(n: u8) -> (&'static str, &'static str) {
         7 => ("Title and notes", "having them wins"),
         8 => ("Folder", "sorted beats Unsorted, Downloads, exports"),
         9 => ("File size", "saved again only; bigger by 2% or more wins"),
-        _ => ("Oldest file", "saved first wins"),
+        // Card 368 S13b (James 19 Dec): the date TAKEN decides, the save time only breaks a tie.
+        _ => ("Earliest date taken", "earlier day taken wins; same day: saved first; no date comes last"),
     }
 }
 
@@ -124,6 +125,7 @@ fn iso_day(t: &str) -> String {
 pub(in crate::home) fn cell_words(check: u8, c: &Cell, files: u64) -> (String, String) {
     let v = &c.value;
     let main = match c.rec {
+        Rec::NotRecorded if check == 10 => return ("No date taken".into(), String::new()),
         Rec::NotRecorded => return ("Not recorded in this file".into(), String::new()),
         Rec::Reading => return ("Still reading".into(), String::new()),
         Rec::Unknown => return (String::new(), String::new()),
@@ -169,12 +171,13 @@ pub(in crate::home) fn cell_words(check: u8, c: &Cell, files: u64) -> (String, S
                 let each = if files > 1 { " each" } else { "" };
                 format!("{}{each}", human(v["bytes"].as_u64().unwrap_or(0)))
             }
-            // Card 368 S1: two copies saved on the same day show the time, so the tick is plain.
+            // Card 368 S1: two copies taken on the same day show the time, so the tick is plain.
+            // S13b: the value is the date taken as the file writes it (local time, no shift).
             _ => v
                 .as_str()
                 .map(|t| match t.get(11..19).filter(|_| c.time) {
-                    Some(clock) => format!("saved {}, {clock}", iso_day(t)),
-                    None => format!("saved {}", iso_day(t)),
+                    Some(clock) => format!("{}, {clock}", iso_day(t)),
+                    None => iso_day(t),
                 })
                 .unwrap_or_default(),
         },
@@ -230,8 +233,10 @@ pub(in crate::home) fn head_words(g: &LGroup, c: &Column, top: i64) -> (String, 
         // Card 368 S1: only a copy that WAS its version's best ("Make this the best copy" chose another).
         "Was the best copy".into()
     } else if let Some(n) = c.lost_at {
-        // The tile's own reason words, so the tile and Compare name a copy the same way.
-        lost_words(lost_key(n)).into()
+        // The tile's own reason words, so the tile and Compare name a copy the same way. Card 368
+        // S13b: at check 10 the server's own key says whether the date taken or the save time decided.
+        let key = if n == 10 && p.why == "lost.later_taken" { "lost.later_taken" } else { lost_key(n) };
+        lost_words(key).into()
     } else {
         "Saved again".into()
     };

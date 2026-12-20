@@ -95,6 +95,7 @@ pub(in crate::home) fn lost_words(key: &str) -> &'static str {
         "lost.no_camera_notes" => "No camera notes",
         "lost.unsorted_folder" => "In an unsorted folder",
         "lost.smaller_file" => "Smaller file",
+        "lost.later_taken" => "Taken later",
         "lost.newer_file" => "Newer file",
         "lost.no_difference" => "No difference",
         "close_call" => "Close call",
@@ -204,7 +205,8 @@ fn lost_detail(p: &LPic) -> Option<String> {
         "lost.no_camera_notes" => "The best copy keeps the camera notes.".into(),
         "lost.unsorted_folder" => "The best copy is in a sorted folder.".into(),
         "lost.smaller_file" => "The best copy's file is bigger by 2% or more.".into(),
-        "lost.newer_file" => "The best copy was saved first.".into(),
+        "lost.later_taken" => "The best copy was taken on an earlier day.".into(),
+        "lost.newer_file" => "Taken the same day, or no date to tell: the best copy was saved first.".into(),
         "lost.not_yours" => "The best copy is your own.".into(),
         "lost.no_difference" => "Nothing tells it apart from the best copy, which was found first.".into(),
         _ => return None,
@@ -292,7 +294,7 @@ fn won_short(check: u64) -> Option<&'static str> {
         7 => "Camera notes",
         8 => "Sorted folder",
         9 => "Bigger file",
-        10 => "Oldest file",
+        10 => "Earliest date taken",
         _ => return None,
     })
 }
