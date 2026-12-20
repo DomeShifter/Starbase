@@ -63,9 +63,9 @@ fn tab<'a>(h: &'a egui_kittest::Harness<'static, State>, label: &'a str) -> egui
 }
 
 fn pick_us_locale(h: &mut egui_kittest::Harness<'static, State>) {
-    h.get_by_label("English (United Kingdom)").click();
+    h.get_by_label_contains("English (United Kingdom)").click();
     h.run_steps(3);
-    h.get_by_label("English (United States)").click();
+    h.get_by_label_contains("English (United States)").click();
     h.run_steps(3);
 }
 
@@ -112,7 +112,7 @@ fn s397b_a_waiting_choice_survives_another_section_and_save_keeps_it() {
     h.state_mut().back = true;
     h.run_steps(3);
     assert!(h.query_by_label("1 change waiting for Save").is_some(), "still waiting after coming back");
-    assert!(h.query_by_label("English (United States)").is_some(), "the choice is still picked");
+    assert!(h.query_by_label_contains("English (United States)").is_some(), "the choice is still picked");
     h.get_by_label("Save").click();
     h.run_steps(3);
     assert!(h.query_by_role_and_label(egui::Role::Tab, "Suggestions").is_none(), "closed");
@@ -142,7 +142,7 @@ fn s397b_cancel_and_the_x_drop_waiting_choices() {
         // The next opening starts clean.
         h.ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), true));
         h.run_steps(3);
-        assert!(h.query_by_label("English (United Kingdom)").is_some(), "{how}: the old choice");
+        assert!(h.query_by_label_contains("English (United Kingdom)").is_some(), "{how}: the old choice");
         assert!(h.query_by_label_contains("waiting for Save").is_none(), "{how}: no count");
     }
 }

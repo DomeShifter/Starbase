@@ -238,7 +238,8 @@ fn is_owner() -> bool {
 }
 
 fn program() -> Where {
-    if cfg!(target_arch = "wasm32") { Where::Web } else { Where::Desktop }
+    // The tests stand in for the browser (the account part is simulated).
+    if cfg!(any(target_arch = "wasm32", test)) { Where::Web } else { Where::Desktop }
 }
 
 #[derive(Default)]
