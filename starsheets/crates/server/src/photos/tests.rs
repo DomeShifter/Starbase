@@ -695,6 +695,8 @@ mod decisions_s6c_tests;
 mod decisions_s7_tests;
 #[path = "decisions_s7b_tests.rs"]
 mod decisions_s7b_tests;
+#[path = "describe_access_tests.rs"]
+mod describe_access_tests;
 #[path = "dups_keep_tests.rs"]
 mod dups_keep_tests;
 #[path = "dups_page_tests.rs"]
@@ -777,6 +779,8 @@ mod lookalike_keepall_safe_tests;
 mod lookalike_keepall_tests;
 #[path = "lookalike_order_tests.rs"]
 mod lookalike_order_tests;
+#[path = "lookalike_readonly_tests.rs"]
+mod lookalike_readonly_tests;
 #[path = "lookalike_reviewed_tests.rs"]
 mod lookalike_reviewed_tests;
 #[path = "lookalike_route_tests.rs"]

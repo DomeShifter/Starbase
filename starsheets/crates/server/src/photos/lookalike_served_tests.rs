@@ -21,8 +21,19 @@ fn why_names_every_part_that_moved() {
 
 #[test]
 fn the_served_line_holds_numbers_and_words_only() {
-    assert_eq!(served_line(1234, true, "looks+walk", 100), "lookalikes served waited_ms=1234 built=1 why=looks+walk offset=100");
-    assert_eq!(served_line(0, false, "none", 0), "lookalikes served waited_ms=0 built=0 why=none offset=0");
+    assert_eq!(
+        served_line(1234, true, "looks+walk", 100, 5, 1300),
+        "lookalikes served waited_ms=1234 built=1 why=looks+walk offset=100 age_ms=5 total_ms=1300"
+    );
+    assert_eq!(served_line(0, false, "none", 0, 61000, 2), "lookalikes served waited_ms=0 built=0 why=none offset=0 age_ms=61000 total_ms=2");
+}
+
+/// Card 390 S4c: a kept answer's age counts from when it was worked out.
+#[test]
+fn a_kept_answer_knows_its_age() {
+    let b = Built::new(&serde_json::json!({}), &[]);
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(b.made.elapsed() >= Duration::from_millis(30));
 }
 
 /// The background walk and a finished request move different parts (each its own `why` word),
