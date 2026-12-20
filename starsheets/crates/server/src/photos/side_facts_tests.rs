@@ -409,8 +409,11 @@ async fn a_build_lists_each_folder_once_and_reads_no_kept_details_file() {
         (facts.line(), after - before)
     };
     let (line, reads) = build();
-    assert_eq!((field(&line, "G_listings"), field(&line, "G_listed")), (0, 0), "first build: nothing kept, nothing listed: {line}");
-    assert_eq!((reads, field(&line, "G_misses"), field(&line, "G_stored_new")), (12, 12, 12), "first build reads and keeps all 12: {line}");
+    // The setup's own background Look-alikes build may already have kept a few (seen 1 in 20
+    // runs): the first build reads and keeps the rest, and lists only folders holding a kept one.
+    let (hits, misses) = (field(&line, "G_stored"), field(&line, "G_misses"));
+    assert_eq!((hits + misses, reads, field(&line, "G_stored_new")), (12, misses, misses), "first build reads and keeps the rest: {line}");
+    assert!(field(&line, "G_listings") <= 3 && (hits > 0 || field(&line, "G_listings") == 0), "first build lists at most once per folder: {line}");
     assert_eq!(count(&app), 12, "all 12 kept");
     let (line, reads) = build();
     assert_eq!(field(&line, "G_listings"), 3, "second build: one listing per folder (3 folders, 2 gathers): {line}");
