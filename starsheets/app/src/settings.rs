@@ -265,6 +265,11 @@ impl Drop for LocaleTurn {
     }
 }
 
+/// The owner's Backups window ended on its own Save or Close. That is not this window's Save or
+/// Cancel, so Sheets' waiting choices stay: the Sheets part is handed its window back.
+#[allow(dead_code)]
+pub fn backups_closed(_ctx: &egui::Context) {}
+
 #[derive(Default)]
 pub struct SettingsWindow {
     draft: Option<Prefs>,

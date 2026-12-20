@@ -15,6 +15,8 @@ struct State {
     pending_cancel: bool,
     pending_save: bool,
     back: bool,
+    /// The owner closed Backups (its own Save / Close).
+    backups_closed: bool,
 }
 
 fn harness() -> egui_kittest::Harness<'static, State> {
@@ -26,6 +28,7 @@ fn harness() -> egui_kittest::Harness<'static, State> {
         pending_cancel: false,
         pending_save: false,
         back: false,
+        backups_closed: false,
     };
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_accessibility_check(false).build_ui_state(
         move |ui, s: &mut State| {
@@ -44,6 +47,10 @@ fn harness() -> egui_kittest::Harness<'static, State> {
             }
             if std::mem::take(&mut s.pending_save) {
                 with_state(&ctx, |st| st.save());
+                s.account = None;
+            }
+            if std::mem::take(&mut s.backups_closed) {
+                crate::settings::backups_closed(&ctx);
                 s.account = None;
             }
             if std::mem::take(&mut s.back) {
@@ -195,4 +202,22 @@ fn s397b_the_account_save_with_nothing_waiting_drops_the_parked_draft() {
     h.state_mut().pending_save = true;
     h.run_steps(4);
     assert!(!h.state().win.has_parked_draft(), "the Save ended the visit: no old draft is kept");
+}
+
+/// The owner presses Backups' own Save or Close: the window the Sheets choices wait behind is not
+/// the Settings window's Save or Cancel, so they are neither saved nor dropped: the Sheets part
+/// gets its window back with the choices still waiting.
+#[test]
+fn s397b_closing_backups_keeps_the_choices_waiting_in_sheets() {
+    let _turn = crate::settings::LocaleTurn::take();
+    let mut h = harness();
+    pick_us_locale(&mut h);
+    tab(&h, "Appearance").click();
+    h.run_steps(3);
+    h.state_mut().backups_closed = true;
+    h.run_steps(4);
+    assert_eq!(with_state(&h.ctx, |s| s.unsaved()), 1, "the choice still waits");
+    assert!(h.query_by_label("1 change waiting for Save").is_some(), "Sheets' window is back, counting it");
+    assert!(h.query_by_label_contains("English (United States)").is_some(), "still picked");
+    assert_eq!(crate::settings::default_codes().0, "dd/mm/yyyy", "nothing was saved behind the person's back");
 }
