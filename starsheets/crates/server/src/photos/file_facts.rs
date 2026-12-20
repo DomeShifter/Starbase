@@ -231,14 +231,7 @@ const PART: usize = if cfg!(test) { 5 } else { 512 };
 /// one that appeared, went, or became a link since (another program, before the index's walk
 /// noticed) is read live (`None`); so is any folder that can't be listed. Its folder must still
 /// open (once per folder per build) and its write check is the folder's, as for a live read.
-fn from_kept(
-    st: &Store,
-    path: &str,
-    kept: &side_facts::Kept,
-    rooms: &Mutex<HashMap<String, bool>>,
-    lists: &Lists,
-    people: bool,
-) -> Option<Fact> {
+fn from_kept(st: &Store, path: &str, kept: &side_facts::Kept, rooms: &Mutex<HashMap<String, bool>>, lists: &Lists, people: bool) -> Option<Fact> {
     let (folder, name) = super::index::split(path);
     let list = lists.get(st, folder)?;
     match (&kept.bytes, list.get(&sidecar::name_for(name))) {
