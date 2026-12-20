@@ -766,6 +766,9 @@ pub mod settings;
 /// The one-time question on a computer whose own choices differ from the account's (card 142 slice 4).
 #[cfg(feature = "settings")]
 pub mod settings_ask;
+/// Card 397: the shared Settings window's catalogue (every section and setting, as data) and its
+/// shared open-window state; no I/O.
+pub mod settings_catalogue;
 /// The browser's copy of those settings, kept in step with the account (card 142 slice 2).
 #[cfg(feature = "settings")]
 pub mod settings_sync;
