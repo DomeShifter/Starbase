@@ -327,6 +327,10 @@ fn body(ui: &mut Ui, text: &str) {
 }
 
 #[cfg(test)]
+#[path = "comments_time_tests.rs"]
+mod time_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
