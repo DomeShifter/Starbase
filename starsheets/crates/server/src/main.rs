@@ -37,6 +37,8 @@ mod changesource;
 mod commenting;
 mod compress;
 mod contentsearch;
+#[cfg(test)]
+mod device_others_tests;
 mod devices;
 mod dispatch;
 #[cfg(test)]
