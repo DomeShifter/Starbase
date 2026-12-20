@@ -52,7 +52,7 @@ pub async fn route(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, 
     match (m, p.len()) {
         ("GET", 2) => answer(blocking(app, move |a| Ok(state(a, owner))).await),
         ("POST", 2) => answer(blocking(app, move |a| set(a, owner, &b)).await),
-        ("POST", 3) if p[2] == "describe" => describe(app, b).await,
+        ("POST", 3) if p[2] == "describe" => describe(app, me, b).await,
         ("POST", 3) if p[2] == "delete" => {
             let me = me.clone();
             answer(blocking(app, move |a| super::forget::tags_route(a, &me, owner, &b)).await)
@@ -135,8 +135,10 @@ fn describe_state(s: &Photos, owner: bool) -> Value {
 }
 
 /// `POST /api/photos/tags/describe` `{"q": "red car", "v": ["<16 hex>", …]}`: the pictures among
-/// `v` (the caller's own list) that match the phrase, best first.
-async fn describe(app: &Shared, b: Value) -> Response<Body> {
+/// `v` (the caller's own list) that match the phrase, best first. Card 398: only pictures the
+/// caller can see count, by the rule their All photos list (where the `v`s come from) is built
+/// by; any other `v` is answered as one that does not exist.
+async fn describe(app: &Shared, me: Option<auth::User>, b: Value) -> Response<Body> {
     let q = b["q"].as_str().unwrap_or_default().to_string();
     let Some(vs) = b["v"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>()) else {
         return error(400, "Send {\"q\": \"...\", \"v\": [...]}.");
@@ -144,7 +146,7 @@ async fn describe(app: &Shared, b: Value) -> Response<Body> {
     answer(
         blocking(app, move |a| {
             let s = svc(a)?;
-            match s.describe_search(&q, &vs) {
+            match s.describe_search(&q, &vs, || super::people::visible(a, &s, &me).into_keys().collect()) {
                 Ok(found) => Ok(json!({"q": q, "found": found.iter().map(|(v, sc)| json!({"v": v, "score": sc})).collect::<Vec<_>>()})),
                 Err(describe::Refused::Off) => Err(error(409, "Descriptive search is off.")),
                 Err(describe::Refused::Bad(e)) => Err(error(400, &e)),
