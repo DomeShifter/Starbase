@@ -2135,6 +2135,9 @@ impl Account {
     fn end_draft(&mut self, ctx: &egui::Context, save: bool) {
         let d = std::mem::take(&mut self.draft);
         SETTINGS_WAITING.with(|w| w.borrow_mut().clear());
+        // Card 397: the app's own part (Sheets' formats) may be waiting behind this window; it hears
+        // Save or Cancel (the X counts as Cancel) through the shared state.
+        starbase_design::settings_catalogue::with_state(ctx, |s| if save { s.save() } else { s.cancel() });
         if !save {
             if let Some(on) = d.only_here {
                 starbase_design::scheme::set_only_here(on);
