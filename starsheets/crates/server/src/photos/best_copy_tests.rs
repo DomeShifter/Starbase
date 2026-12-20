@@ -386,7 +386,7 @@ fn a_bigger_file_beats_a_place_when_quality_cannot_be_read() {
 /// size. A is the camera original; B was saved by an editor and is 10% bigger.
 #[test]
 fn camera_original_still_beats_a_bigger_file() {
-    let (mut a, mut b) = (v("a"), v("b"));
+    let (a, mut b) = (v("a"), v("b"));
     (b.original, b.size) = (lightroom(), 5_500 * KB);
     assert_eq!(compare(&a, &b), Pair { winner: Win::A, check: Some(Check::Original), branch: Branch::Resave });
     // Also with a place on the bigger one, and whichever comes first.
