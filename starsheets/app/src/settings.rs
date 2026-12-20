@@ -356,7 +356,8 @@ impl SettingsWindow {
             }
         }
         // What waits for Save: one entry per group of choices that differs from what the window opened with.
-        let formats = (d.locale, &d.date, &d.time, &d.number, d.separators) != (self.base.locale, &self.base.date, &self.base.time, &self.base.number, self.base.separators);
+        let formats = (d.locale, &d.date, &d.time, &d.number, d.separators)
+            != (self.base.locale, &self.base.date, &self.base.time, &self.base.number, self.base.separators);
         let toolbar = d.toolbar != self.base.toolbar;
         let mut done = None;
         let mut handover = None;

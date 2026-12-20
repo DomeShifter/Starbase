@@ -27,6 +27,17 @@ fn state() -> State {
 }
 
 fn harness(open: bool) -> egui_kittest::Harness<'static, State> {
+    let mut h = raw_harness(open);
+    if open {
+        // Card 397: Suggestions is its own section of the Settings window; a person clicks it.
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::Tab, "Suggestions").click();
+        h.run_steps(3);
+    }
+    h
+}
+
+fn raw_harness(open: bool) -> egui_kittest::Harness<'static, State> {
     let mut first = open;
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 1600.0)).with_accessibility_check(false).build_ui_state(
         move |ui, s: &mut State| {

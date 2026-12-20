@@ -40,11 +40,8 @@ pub struct Entry {
 /// The left list for `cfg`: the catalogue's visible sections (owner and program filters live in
 /// `settings_catalogue::visible`, not here) plus the caller's extras.
 pub fn entries(cfg: &FrameCfg) -> Vec<Entry> {
-    let mut v: Vec<Entry> = cfg
-        .extras
-        .iter()
-        .map(|(id, title)| Entry { id, title, group: Group::Every, apply: Some(Apply::Instant), old: None, dot: false })
-        .collect();
+    let mut v: Vec<Entry> =
+        cfg.extras.iter().map(|(id, title)| Entry { id, title, group: Group::Every, apply: Some(Apply::Instant), old: None, dot: false }).collect();
     for s in cat::visible(cfg.here, cfg.owner, cfg.on) {
         let sec = s.section;
         let (apply, old) = match sec.body {
@@ -140,7 +137,13 @@ pub fn settings_frame<R>(
                 lui.painter().rect_filled(rect, 18.0, look.hover);
             }
             let colour = if on { look.accent } else { look.text };
-            lui.painter().text(rect.left_center() + vec2(space::L, 0.0), egui::Align2::LEFT_CENTER, e.title, egui::FontId::proportional(text::BODY), colour);
+            lui.painter().text(
+                rect.left_center() + vec2(space::L, 0.0),
+                egui::Align2::LEFT_CENTER,
+                e.title,
+                egui::FontId::proportional(text::BODY),
+                colour,
+            );
             if e.dot {
                 lui.painter().circle_filled(rect.right_center() - vec2(space::L, 0.0), 4.0, look.accent);
             }
@@ -164,8 +167,21 @@ pub fn settings_frame<R>(
                 if r.hovered() {
                     pui.painter().rect_filled(rect, 8.0, look.hover);
                 }
-                pui.painter().text(rect.left_top() + vec2(space::S, space::XS), egui::Align2::LEFT_TOP, s.label, egui::FontId::proportional(text::BODY), look.text);
-                pui.painter().text(rect.left_bottom() + vec2(space::S, -space::XS), egui::Align2::LEFT_BOTTOM, sec.title, egui::FontId::proportional(text::NOTE), look.dim);
+                pui.painter().text(
+                    rect.left_top() + vec2(space::S, space::XS),
+                    egui::Align2::LEFT_TOP,
+                    s.label,
+                    egui::FontId::proportional(text::BODY),
+                    look.text,
+                );
+                pui.painter().text(
+                    rect.left_bottom() + vec2(space::S, -space::XS),
+                    egui::Align2::LEFT_BOTTOM,
+                    sec.title,
+                    egui::FontId::proportional(text::NOTE),
+                    look.dim,
+                );
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, s.label));
                 targets.push((format!("settings:hit:{}", s.id), rect));
                 if r.clicked() {
                     picked = Some(sec.id);
@@ -220,3 +236,7 @@ impl FrameCfg<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "settings_frame_tests.rs"]
+mod tests;
