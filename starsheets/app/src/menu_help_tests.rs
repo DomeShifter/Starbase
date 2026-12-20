@@ -109,7 +109,7 @@ fn a_word_in_the_name_keeps_the_plain_36_px_row_and_shows_no_sentence() {
     assert_eq!(s.hints[at], "");
     assert!(s.results.len() >= 2);
     assert!((row_y(&h, 1) - row_y(&h, 0) - 36.0).abs() < 0.6);
-    // The sentence also holds "pivot" for Refresh pivot tables (name match) and Calculate now does not.
+    // Calculate now has neither "pivot" in its name nor in its sentence, so it is not found.
     assert!(!s.results.iter().any(|r| r.contains("Calculate now")));
 }
 
@@ -140,6 +140,6 @@ fn names_that_match_come_before_sentences_that_match() {
 fn the_sentence_is_looked_up_by_the_raw_path_before_row_and_column_words_are_filled_in() {
     let cmds = Help::commands(&app());
     let c = cmds.iter().find(|c| c.id == entries().iter().position(|e| e.path == "View › Freeze › Up to row {row}").unwrap().to_string()).unwrap();
-    assert_eq!(c.hint, "Keeps the rows above this one in view while you scroll.");
+    assert_eq!(c.hint, "Keeps every row down to and including the one you are on in view while you scroll.");
     assert!(!c.label.contains("{row}"), "{}", c.label);
 }

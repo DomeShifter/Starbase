@@ -88,6 +88,11 @@ def run():
         p.keyboard.press("Control+a")
         p.keyboard.type("totals", delay=80)
         p.wait_for_timeout(400)
+        # Pick "Calculate now" (third row): harmless; the first rows insert a pivot table or a SUM.
+        p.keyboard.press("ArrowDown")
+        p.keyboard.press("ArrowDown")
+        p.wait_for_timeout(300)
+        check(box(p).get("pick") == 2, "two Down keys pick the third row", box(p).get("pick"))
         p.keyboard.press("Enter")
         p.wait_for_timeout(800)
         check(box(p).get("open") is False, "Enter runs the picked row and closes the box", box(p))
