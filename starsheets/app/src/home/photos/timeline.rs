@@ -547,7 +547,7 @@ impl super::PhotoMode {
     }
 
     /// For the test hook: the library's dates, folder filter and selection.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(super) fn dated_state(&self) -> serde_json::Value {
         let r = |r: &Rect| [r.min.x, r.min.y, r.max.x, r.max.y];
         let d = &self.dated;

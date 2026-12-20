@@ -38,6 +38,8 @@ mod house_words_tests;
 #[cfg(test)]
 mod rowwrapfit_tests;
 #[cfg(test)]
+mod settings_frame_tests;
+#[cfg(test)]
 mod slowsheet_parse_profile_tests;
 #[cfg(test)]
 mod slowsheet_profile_tests;

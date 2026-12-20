@@ -623,7 +623,7 @@ impl Home {
     }
 
     /// The side-menu counts for the test hook: row key -> number (null while not loaded).
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(in crate::home) fn photo_menu_counts_json(&self) -> serde_json::Value {
         let m: serde_json::Map<String, serde_json::Value> =
             view_rows().iter().zip(self.photo_view_counts()).map(|((_, key, ..), n)| (key.to_string(), serde_json::json!(n))).collect();

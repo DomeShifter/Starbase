@@ -923,7 +923,7 @@ impl PhotoMode {
 }
 
 /// The test hook (TESTING.md): the same paths as the mouse.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 impl Pick {
     pub(super) fn test_state(&self) -> Json {
         json!({

@@ -490,6 +490,8 @@ pub struct SettingsState {
     saved: Vec<(&'static str, Val)>,
     /// How many times Cancel was pressed (each part remembers the count it last acted on).
     cancels: u64,
+    /// How many times Save was pressed (the same idea, for a part that had nothing waiting).
+    saves: u64,
 }
 
 impl SettingsState {
@@ -524,6 +526,7 @@ impl SettingsState {
 
     /// Save: every waiting choice is handed over (see [`SettingsState::take_saved`]).
     pub fn save(&mut self) {
+        self.saves += 1;
         for (id, v) in std::mem::take(&mut self.pending) {
             match self.saved.iter_mut().find(|(p, _)| *p == id) {
                 Some(slot) => slot.1 = v,
@@ -543,7 +546,38 @@ impl SettingsState {
     /// [`SettingsState::cancelled_since`]).
     pub fn cancel(&mut self) {
         self.pending.clear();
+        // A Save nobody has taken yet is not kept either: nothing cancelled is ever saved later.
+        self.saved.clear();
         self.cancels += 1;
+    }
+
+    /// How many times Cancel was pressed: a part that starts now keeps this as its `seen` count, so
+    /// an earlier Cancel never looks like a new one.
+    pub fn cancel_count(&self) -> u64 {
+        self.cancels
+    }
+
+    /// How many times Save was pressed; see [`SettingsState::cancel_count`].
+    pub fn save_count(&self) -> u64 {
+        self.saves
+    }
+
+    /// Takes back the choice waiting for setting `id` (the person set it back to what it was).
+    pub fn forget(&mut self, id: &str) {
+        self.pending.retain(|(p, _)| *p != id);
+    }
+
+    /// The ids of the settings with a choice waiting for Save.
+    pub fn pending_ids(&self) -> Vec<&'static str> {
+        self.pending.iter().map(|(p, _)| *p).collect()
+    }
+
+    /// A fresh window: the first section, an empty search, nothing waiting.
+    pub fn open(&mut self) {
+        self.section = None;
+        self.search.clear();
+        self.pending.clear();
+        self.saved.clear();
     }
 
     /// Whether Cancel was pressed since this part last asked (`seen` is the part's own count).

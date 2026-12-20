@@ -73,7 +73,7 @@ impl Rail {
     }
 
     /// For the test hook.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn state(&self) -> serde_json::Value {
         let r = |r: &Rect| [r.min.x, r.min.y, r.max.x, r.max.y];
         serde_json::json!({

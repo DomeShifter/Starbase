@@ -380,7 +380,7 @@ impl Dups {
         Some(ids)
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> Json {
         serde_json::json!({
             "loaded": self.loaded, "enabled": self.enabled, "restoring": self.restoring, "wasted": self.wasted, "tab": self.tab, "look": self.look.test_state(),
