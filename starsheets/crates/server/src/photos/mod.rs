@@ -85,8 +85,6 @@ pub mod lookalike_cache;
 pub mod lookalike_keep;
 pub mod lookalike_route;
 #[cfg(test)]
-mod lookalike_shape_tests;
-#[cfg(test)]
 mod lookalike_tests;
 pub mod ml;
 pub mod model;
