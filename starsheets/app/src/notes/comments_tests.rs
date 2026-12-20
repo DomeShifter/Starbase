@@ -25,7 +25,10 @@ fn view_reads_the_engine_thread() {
     let c = maya_and_sam(false);
     let v = view_of(Some(&c), CellRef::new(6, 1), "Sheet1", false, true, &me("maya"));
     assert_eq!(v.anchor_label, "Cell B7 on Sheet1");
-    assert_eq!(v.entries.iter().map(|e| (e.author.as_str(), e.whose)).collect::<Vec<_>>(), [("Maya Lee (maya)", Whose::Own), ("Sam Ode (sam)", Whose::Other)]);
+    assert_eq!(
+        v.entries.iter().map(|e| (e.author.as_str(), e.whose)).collect::<Vec<_>>(),
+        [("Maya Lee (maya)", Whose::Own), ("Sam Ode (sam)", Whose::Other)]
+    );
     assert!(v.others_replied && !v.resolved && v.selected && v.editing.is_none());
     let v = view_of(Some(&c), CellRef::new(6, 1), "Sheet1", true, false, &me("sam"));
     assert_eq!(v.entries.iter().map(|e| e.whose).collect::<Vec<_>>(), [Whose::Other, Whose::Own]);
