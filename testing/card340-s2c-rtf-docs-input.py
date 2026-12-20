@@ -28,7 +28,8 @@ def st(p):
     p.wait_for_function("window.stardocs", timeout=180_000)
     r = json.loads(p.evaluate("async () => await stardocs.wait(stardocs.state())"))
     if "ok" not in r: print("FACT hook gave no state:", str(r)[:200], flush=True)
-    return r.get("ok") or {}
+    x = r.get("ok") or {}
+    return {**x, **(x.get("shell") or {})}  # pageRects lives under "shell" (testhook.rs:235)
 def rtf(first):
     body = "".join(r"\pard " + f"Line {i} of the old letter.\\par\n" for i in range(1, 80))
     return (r"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}\f0\fs24 \pard " + first + r"\par" + "\n" + body + "}").encode()
