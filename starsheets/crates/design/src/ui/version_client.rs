@@ -420,6 +420,81 @@ fn when_at(secs: i64, now: i64) -> String {
     if y == local(now).0 { format!("{d} {month}, {h:02}:{mi:02}") } else { format!("{d} {month} {y}, {h:02}:{mi:02}") }
 }
 
+/// When a comment was written, as the comment card shows it: "Today, 09:12", "Yesterday, 17:40",
+/// else as [`when`] ("25 November, 14:05").
+pub fn comment_when(secs: i64) -> String {
+    comment_when_at(secs, now(), local)
+}
+
+/// Same, at `now`, with `zone` turning Unix seconds into local (year, month, day, hour, minute).
+pub fn comment_when_at(secs: i64, now: i64, zone: fn(i64) -> (i64, i64, i64, i64, i64)) -> String {
+    let (y, m, d, h, mi) = zone(secs);
+    let day = |t: i64| {
+        let (y, m, d, ..) = zone(t);
+        (y, m, d)
+    };
+    if (y, m, d) == day(now) {
+        format!("Today, {h:02}:{mi:02}")
+    } else if (y, m, d) == day(now - 86_400) {
+        format!("Yesterday, {h:02}:{mi:02}")
+    } else {
+        let month = MONTHS.get(usize::try_from(m - 1).unwrap_or(0)).copied().unwrap_or("");
+        if y == zone(now).0 { format!("{d} {month}, {h:02}:{mi:02}") } else { format!("{d} {month} {y}, {h:02}:{mi:02}") }
+    }
+}
+
+/// Unix seconds as the ISO 8601 UTC moment a file keeps ("2026-12-20T09:12:05Z", what an
+/// .xlsx comment's `dT` holds).
+pub fn iso_utc(secs: i64) -> String {
+    let (y, m, d, h, mi) = civil(secs);
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{:02}Z", secs.rem_euclid(60))
+}
+
+/// An ISO 8601 moment ("2026-12-20T09:12:05", optional fraction, then "Z", "+01:00" or nothing,
+/// read as UTC as Excel writes it) as Unix seconds. `None` when it is not one: callers show
+/// nothing, never a guess.
+pub fn iso_secs(iso: &str) -> Option<i64> {
+    let b = iso.as_bytes();
+    let num = |r: std::ops::Range<usize>| iso.get(r).and_then(num_of);
+    if b.get(4) != Some(&b'-') || b.get(7) != Some(&b'-') || b.get(10) != Some(&b'T') || b.get(13) != Some(&b':') || b.get(16) != Some(&b':') {
+        return None;
+    }
+    let (y, mo, d, h, mi, s) = (num(0..4)?, num(5..7)?, num(8..10)?, num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    let mut rest = &iso[19..];
+    if let Some(frac) = rest.strip_prefix('.') {
+        let n = frac.bytes().take_while(u8::is_ascii_digit).count();
+        if n == 0 {
+            return None;
+        }
+        rest = &frac[n..];
+    }
+    let offset = match rest {
+        "" | "Z" => 0,
+        _ => {
+            let sign = match rest.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let t = &rest[1..];
+            if t.len() != 5 || !t.is_ascii() || t.as_bytes()[2] != b':' {
+                return None;
+            }
+            let (oh, om) = (num_of(&t[..2])?, num_of(&t[3..])?);
+            sign * (oh * 3600 + om * 60)
+        }
+    };
+    let days = crate::days::day(y, mo, d) - crate::days::UNIX_EPOCH_DAY;
+    Some(days * 86_400 + h * 3600 + mi * 60 + s - offset)
+}
+
+fn num_of(s: &str) -> Option<i64> {
+    if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) { s.parse().ok() } else { None }
+}
+
 /// A server day ("2026-12-04") as "4 Dec", with the year too when it isn't this one ("4 Dec 2025").
 /// Empty when the day is not there or not a date: callers show nothing, never a guess (card 237).
 pub fn iso_day_words(iso: &str) -> String {
