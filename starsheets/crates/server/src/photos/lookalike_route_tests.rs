@@ -1489,10 +1489,12 @@ async fn r1031_ben_keep_names_never_reach_a_stranger_with_an_identical_copy() {
 /// the two words fails here at one of the two asserts below.
 #[tokio::test]
 async fn r1031_size_cell_says_worse_for_a_smaller_file_and_better_for_a_bigger_one() {
-    use super::lookalike_v3_tests::{app_with, group, pairs};
+    use super::lookalike_v3_tests::{app_with, group, only_pairs};
     let f = [("ada/T/a.jpg", (400, 300)), ("ada/T/b.jpg", (80, 60)), ("ada/T/c.jpg", (64, 48)), ("ada/T/d.jpg", (56, 42))];
     let (app, th) = app_with("r1031-size-dir", &["ada"], &f).await;
-    pairs(
+    // Card 399: wait for the look-alike worker first and drop the pairs it found itself (under
+    // load it had grouped three of the four before these pairs were written: "3 != 4").
+    only_pairs(
         &app,
         &th,
         &[
