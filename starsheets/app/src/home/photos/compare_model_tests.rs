@@ -914,7 +914,9 @@ fn a_tick_only_where_the_versions_columns_differ() {
     set(&mut cols[0].cells, 10, json!("2019-06-03T10:00:00Z"), "rec", "best");
     set(&mut cols[1].cells, 10, json!("2013-05-16T14:02:07Z"), "rec", "better");
     let m = Model::build(&group_of(&cols), true).unwrap();
-    assert_eq!(marks(&m, 10)[..2], [Mark::Plain, Mark::Best]);
+    // Card 368 S13f-1 (delta review of #1352): row 10 has one tick, on the copy Keep keeps
+    // (version 1's best A, 2019, before version 2's best); never on the Bin copy B.
+    assert_eq!(marks(&m, 10)[..2], [Mark::Best, Mark::Plain]);
 }
 
 #[test]

@@ -483,29 +483,45 @@ fn beats(check: u8, a: &Json, b: &Json) -> bool {
 }
 
 /// Card 368 S13f-1 (design review MUST 6, James 19 Dec "ONE Oldest winner"): on the "Earliest
-/// date taken" row a tick says the copy was taken earliest in the WHOLE group, not only inside
-/// its version. A tick [`wins`] gave stays only when its date is on an earlier day than the date
-/// of every counted copy of every other version, by the shared rule Keep and the server's check
-/// 10 use (`starbase_design::taken::earlier_day`) on the server's own row-10 values. A copy of
-/// another version with no date taken loses to it (dated beats undated); one still being read,
-/// a date that does not read, or the same day leaves no tick (fail closed: the page never says
-/// "earliest" of a copy that may not be). A group of one version keeps [`wins`]'s ticks as they are.
+/// date taken" row has ONE tick in the whole group, on the copy Keep keeps (each version's best,
+/// never a copy ticked Bin, even one saved earlier the same day). With two or more versions: the
+/// best copy of the version whose best copy was taken on an earlier DAY than every other
+/// version's best copy, by the shared rule Keep and the server's check 10 use
+/// (`starbase_design::taken::earlier_day`) on the server's own row-10 values; a lone copy counts
+/// (delta review of #1352). Dated beats undated. No tick when there is no single earliest: the
+/// same day, no date anywhere, a version still being read or with no clear kept copy (fail
+/// closed: never "earliest" of a copy that may not be). One version: [`wins`] decides whether the
+/// row has a tick at all, and it goes on the best copy (never a Bin copy).
 fn one_earliest(cells: &[&CellData], cols: &[Column], won: &mut [bool]) {
-    let counts = |j: usize| !cols[j].moment && !cols[j].reworked && cells[j].out != Out::Na;
-    for i in 0..won.len() {
-        if !won[i] {
-            continue;
-        }
-        let Some(mine) = cells[i].value.as_str() else {
-            won[i] = false;
-            continue;
-        };
-        won[i] = (0..cols.len()).filter(|&j| cols[j].version != cols[i].version && counts(j)).all(|j| match cells[j].rec {
-            Rec::NotRecorded => true,
-            Rec::Recorded => cells[j].value.as_str().is_some_and(|theirs| earlier_day(mine, theirs)),
-            Rec::Reading | Rec::Unknown => false,
-        });
+    let versions: std::collections::BTreeSet<i64> = cols.iter().map(|c| c.version).collect();
+    let kept = |v: i64| (0..cols.len()).find(|&i| cols[i].version == v && cols[i].best && !cols[i].binned && !cols[i].moment && !cols[i].reworked);
+    let pick = if versions.len() < 2 {
+        versions.first().and_then(|&v| kept(v)).filter(|_| won.iter().any(|&w| w))
+    } else {
+        earliest_kept(cells, versions.iter().map(|&v| kept(v)))
+    };
+    for (i, w) in won.iter_mut().enumerate() {
+        *w = Some(i) == pick && real(10, cells[i]);
     }
+}
+
+/// The column of the single earliest-taken kept copy among the versions' kept copies (`None` =
+/// a version has no clear kept copy, one is still being read, or no single earliest day).
+fn earliest_kept(cells: &[&CellData], kept: impl Iterator<Item = Option<usize>>) -> Option<usize> {
+    let mut dated: Vec<(usize, Option<&str>)> = Vec::new();
+    for k in kept {
+        let i = k?;
+        let date = match cells[i].rec {
+            Rec::Recorded => Some(cells[i].value.as_str()?),
+            Rec::NotRecorded => None,
+            Rec::Reading | Rec::Unknown => return None,
+        };
+        dated.push((i, date));
+    }
+    let first = dated.iter().filter_map(|&(i, d)| Some((i, d?))).find(|&(i, d)| {
+        dated.iter().filter(|&&(j, _)| j != i).all(|&(_, other)| other.is_none_or(|o| earlier_day(d, o)))
+    });
+    first.map(|(i, _)| i)
 }
 
 /// The rows' order: the server's (the same in every column), else by id.
