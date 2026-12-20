@@ -214,7 +214,16 @@ fn a_comment_time_reads_like_the_mockup() {
     assert_eq!(iso_secs("2026-12-20T10:12:00+01:00"), iso_secs("2026-12-20T09:12:00Z"));
     assert_eq!(iso_secs("2026-12-20T08:12:00-01:00"), iso_secs("2026-12-20T09:12:00Z"));
     // Not a moment: nothing (the card then shows no time, never a guess).
-    for bad in ["", "2026-12-20", "yesterday", "2026-13-20T09:12:00Z", "2026-12-20 09:12:00", "2026-12-20T09:12:00X", "2026-12-20T09:12:00+1é:00", "2026-12-20T09:12:00."] {
+    for bad in [
+        "",
+        "2026-12-20",
+        "yesterday",
+        "2026-13-20T09:12:00Z",
+        "2026-12-20 09:12:00",
+        "2026-12-20T09:12:00X",
+        "2026-12-20T09:12:00+1é:00",
+        "2026-12-20T09:12:00.",
+    ] {
         assert_eq!(iso_secs(bad), None, "{bad}");
     }
 }
