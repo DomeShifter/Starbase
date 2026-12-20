@@ -263,11 +263,21 @@ fn cell10(p: &HashMap<String, Value>, name: &str) -> Value {
 /// Every row of the table, every miss listed together.
 #[tokio::test]
 async fn s13b_truth_table() {
-    let mut miss: Vec<String> = Vec::new();
-    for s in scenes() {
-        miss.extend(scene(&s).await);
-    }
-    assert!(miss.is_empty(), "{} misses:\n{}", miss.len(), miss.join("\n"));
+    // The scenes side by side (each has its own server and folder): most of a scene is waiting
+    // for the server's own readers.
+    let local = tokio::task::LocalSet::new();
+    let miss: Vec<String> = local
+        .run_until(async {
+            let all: Vec<_> = scenes().into_iter().map(|s| tokio::task::spawn_local(async move { scene(&s).await })).collect();
+            let mut miss = Vec::new();
+            for h in all {
+                miss.extend(h.await.unwrap());
+            }
+            miss
+        })
+        .await;
+    // One line, so a log that keeps only the panic line still shows every miss.
+    assert!(miss.is_empty(), "{} misses: {}", miss.len(), miss.join(" || "));
 }
 
 async fn scene(s: &Scene) -> Vec<String> {
@@ -300,7 +310,7 @@ async fn scene(s: &Scene) -> Vec<String> {
         bad(false, format!("no group around {}", s.best));
         return miss;
     }
-    bad(best_of(&p) == s.best, format!("best copy {} (want {}): {g}", best_of(&p), s.best));
+    bad(best_of(&p) == s.best, format!("best copy {} (want {})", best_of(&p), s.best));
     bad(p.len() == s.cols.len(), format!("the group's members {:?}", p.keys().collect::<Vec<_>>()));
     for out in &s.out {
         bad(!p.contains_key(*out), format!("{out} should have left the group (regroup)"));
