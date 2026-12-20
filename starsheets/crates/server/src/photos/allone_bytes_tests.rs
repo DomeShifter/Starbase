@@ -27,7 +27,8 @@ struct Before {
 #[test]
 fn the_reply_bytes_are_one_serialise_of_the_whole_reply() {
     let rows = r#"[{"id":"a1","name":"p1.jpg","path":"ann/Trip/p1.jpg","starred":false},{"id":"b2","name":"q \"x\".jpg","stack":[{"id":"c3"}]}]"#;
-    let cases: Vec<(&str, u64, Option<String>, HashMap<String, u64>)> = vec![
+    type Case<'a> = (&'a str, u64, Option<String>, HashMap<String, u64>);
+    let cases: Vec<Case> = vec![
         (rows, 0, None, HashMap::new()),
         (rows, 7, Some("Fixed 2 pictures \"now\"".into()), HashMap::from([("bob/Shared".to_string(), 3)])),
         ("[]", 12, None, HashMap::from([("cara/Out \u{e9}".to_string(), 1), ("bob/Two".to_string(), 2)])),
