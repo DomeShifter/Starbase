@@ -302,7 +302,7 @@ fn the_reader_number_moves_with_the_date_code() {
 }
 
 /// The whole Look-alikes answer as text, the build's own clock fields blanked (nothing else).
-async fn whole(app: &Shared) -> String {
+pub(super) async fn whole(app: &Shared) -> String {
     fn blank(v: &mut Value) {
         match v {
             Value::Object(m) => m.iter_mut().for_each(|(k, x)| if ["built", "saved"].contains(&k.as_str()) { *x = json!("-") } else { blank(x) }),

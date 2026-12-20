@@ -433,8 +433,8 @@ pub(super) async fn dates_and_facts(
         let gather = facts.is_some();
         let mut facts = facts.unwrap_or_default();
         if gather {
-            let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
-            facts.gather(&a.store, &paths, lanes);
+            // Card 390 S3b: keyed by each row's details file (kept bytes used, new ones kept).
+            facts.gather_rows(&a.store, &rows.iter().collect::<Vec<_>>(), lanes);
         }
         // Card 390 S3a: the stored date facts first; the new ones written after all reads.
         let svc = super::service(&a.store);
