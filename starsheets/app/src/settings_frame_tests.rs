@@ -100,6 +100,7 @@ fn s397b_suggestions_is_one_click_away() {
 /// counted at the bottom, and Save keeps it.
 #[test]
 fn s397b_a_waiting_choice_survives_another_section_and_save_keeps_it() {
+    let _turn = crate::settings::LocaleTurn::take();
     let mut h = harness();
     assert!(h.query_by_label_contains("waiting for Save").is_none());
     pick_us_locale(&mut h);
@@ -117,12 +118,12 @@ fn s397b_a_waiting_choice_survives_another_section_and_save_keeps_it() {
     h.run_steps(3);
     assert!(h.query_by_role_and_label(egui::Role::Tab, "Suggestions").is_none(), "closed");
     assert_eq!(crate::settings::default_codes().0, "m/d/yyyy", "Save applied the US formats");
-    crate::settings::Prefs::default().apply(&mut h.state_mut().app);
 }
 
 /// Cancel, the X and the other part's Cancel all drop the waiting choice (nothing is saved later).
 #[test]
 fn s397b_cancel_and_the_x_drop_waiting_choices() {
+    let _turn = crate::settings::LocaleTurn::take();
     for how in ["Cancel", "X", "other part"] {
         let mut h = harness();
         pick_us_locale(&mut h);
@@ -150,6 +151,7 @@ fn s397b_cancel_and_the_x_drop_waiting_choices() {
 /// The other part's Save reaches a choice parked behind it.
 #[test]
 fn s397b_the_other_parts_save_keeps_a_parked_choice() {
+    let _turn = crate::settings::LocaleTurn::take();
     let mut h = harness();
     pick_us_locale(&mut h);
     tab(&h, "Folders").click();
@@ -157,7 +159,6 @@ fn s397b_the_other_parts_save_keeps_a_parked_choice() {
     h.state_mut().pending_save = true;
     h.run_steps(4);
     assert_eq!(crate::settings::default_codes().0, "m/d/yyyy");
-    crate::settings::Prefs::default().apply(&mut h.state_mut().app);
 }
 
 /// Search finds a setting by its words and opens its section.
@@ -180,4 +181,18 @@ fn s397b_search_opens_the_section_of_a_hit() {
     h.get_by_label("Show Smart Fill suggestions").click();
     h.run_steps(3);
     assert!(h.query_by_label("Complete what I type from the column").is_some(), "its section opened");
+}
+
+/// An account-part Save with no Sheets choice waiting must not leave the parked draft behind: the
+/// next hand-back would reuse an old draft and base.
+#[test]
+fn s397b_the_account_save_with_nothing_waiting_drops_the_parked_draft() {
+    let _turn = crate::settings::LocaleTurn::take();
+    let mut h = harness();
+    tab(&h, "Appearance").click();
+    h.run_steps(3);
+    assert!(h.state().win.has_parked_draft(), "parked behind the account part");
+    h.state_mut().pending_save = true;
+    h.run_steps(4);
+    assert!(!h.state().win.has_parked_draft(), "the Save ended the visit: no old draft is kept");
 }

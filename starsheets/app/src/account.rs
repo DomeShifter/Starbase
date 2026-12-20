@@ -4632,3 +4632,36 @@ mod card170_settings_tests {
         assert!(house::target_rect(&h.ctx, "settings:photos:look:all").is_some());
     }
 }
+
+/// Card 397 slice 1b review: the owner's Backups window ends on its own Close; Sheets' waiting
+/// choices behind it are not lost.
+#[cfg(test)]
+mod s397b_backups_close_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use starbase_design::settings_catalogue::{Apply, Val, with_state};
+
+    #[test]
+    fn s397b_closing_backups_keeps_the_choices_waiting_in_sheets() {
+        ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner: true, ..Me::default() }));
+        let mut acc = Account::default();
+        acc.dialog = Dialog::Settings;
+        acc.settings_tab = 3;
+        let mut h = Harness::builder().with_size(egui::vec2(1000.0, 900.0)).build_ui_state(
+            |ui, acc: &mut Account| {
+                let ctx = ui.ctx().clone();
+                acc.settings_ui(&ctx);
+            },
+            acc,
+        );
+        with_state(&h.ctx, |s| {
+            s.choose("sheets.formats.locale", Apply::Save, Val::Text("changed".into()));
+        });
+        h.run_steps(3);
+        h.get_by_label("Close settings").click();
+        h.run_steps(3);
+        assert!(!matches!(h.state().dialog, Dialog::Settings), "Backups closed");
+        assert_eq!(with_state(&h.ctx, |s| s.unsaved()), 1, "the Sheets choice still waits for Save");
+        assert_eq!(starbase_design::ui::take_settings_request(&h.ctx, &["This spreadsheet"]).as_deref(), Some("This spreadsheet"), "Sheets' window is handed back");
+    }
+}

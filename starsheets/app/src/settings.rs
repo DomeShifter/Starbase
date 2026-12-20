@@ -242,6 +242,29 @@ fn program() -> Where {
     if cfg!(any(target_arch = "wasm32", test)) { Where::Web } else { Where::Desktop }
 }
 
+/// GridCraft's input locale is one for the whole program: tests that set it take turns.
+#[cfg(test)]
+pub(crate) static INPUT_LOCALE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A turn at the program-wide input locale; the default formats come back when it is dropped, even
+/// when the test fails (card 397 review of slice 1b).
+#[cfg(test)]
+pub(crate) struct LocaleTurn(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+impl LocaleTurn {
+    pub(crate) fn take() -> LocaleTurn {
+        LocaleTurn(INPUT_LOCALE.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+#[cfg(test)]
+impl Drop for LocaleTurn {
+    fn drop(&mut self) {
+        Prefs::default().apply(&mut SheetApp::new(gridcraft_engine::Session::new(), gridcraft_ui_egui::Services::default()));
+    }
+}
+
 #[derive(Default)]
 pub struct SettingsWindow {
     draft: Option<Prefs>,
@@ -260,6 +283,12 @@ pub struct SettingsWindow {
 }
 
 impl SettingsWindow {
+    /// Whether a draft waits behind another part's section (for the tests).
+    #[cfg(test)]
+    pub(crate) fn has_parked_draft(&self) -> bool {
+        self.draft.is_some() && self.away
+    }
+
     pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         let handed = starbase_design::ui::take_settings_request(ctx, &[APP_TAB]).is_some();
         let asked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(REQUEST))).is_some();
@@ -614,8 +643,7 @@ mod tests {
     use gridcraft_engine::core::date::DateSystem;
     use gridcraft_engine::core::parse::{parse_input, set_input_locale};
 
-    /// GridCraft's input locale is one for the whole program: tests that set it take turns.
-    static INPUT_LOCALE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use super::INPUT_LOCALE;
 
     #[test]
     fn a_day_first_locale_reads_dates_day_first() {
