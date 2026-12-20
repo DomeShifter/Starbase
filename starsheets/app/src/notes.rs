@@ -52,7 +52,8 @@ impl Notes {
         }
         // A cell keeps one comment: on a thread's cell a note request opens the thread's reply box
         // (a note there would replace the thread; an emptied one would delete it).
-        let on_thread = app.session.active().is_some_and(|d| d.wb.active().and_then(|sh| sh.comments.get(&d.selection.active)).is_some_and(comments::is_comment));
+        let on_thread =
+            app.session.active().is_some_and(|d| d.wb.active().and_then(|sh| sh.comments.get(&d.selection.active)).is_some_and(comments::is_comment));
         if comment || ((asked || dialog) && on_thread) {
             self.editing = None;
             self.comments.start(app);
