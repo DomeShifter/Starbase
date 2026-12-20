@@ -111,6 +111,26 @@ fn check10_blind_is_a_tie_and_never_sets_reading() {
     assert_eq!(cell(&r, 1).outcome, "na", "an unreadable date is never shown as 'same'");
     let d = decide(&r, &vs, &[]);
     assert_eq!(d[1].0, Bucket::Bin, "main's rule for a loser of the same version, unchanged");
+    // Check 10 itself answers a TIE (Some(Equal)), never "cannot compare" (None), for every
+    // pair whose dates do not decide: blind vs dated, both blind, both undated, the same day.
+    // (rank and the cells treat None and Equal alike today; this pins the check's own answer
+    // so a caller that tells them apart, like the unread checks 3-7, never sees a blind date
+    // as "still reading".)
+    use std::cmp::Ordering::Equal;
+    let blind = vs[0].clone();
+    let dated = vs[1].clone();
+    let undated = v("u", None, LOW);
+    let same_day = v("s", Some("2013-05-16T22:30:00"), LOW);
+    for (a, b, what) in [
+        (&blind, &dated, "blind vs dated"),
+        (&dated, &blind, "dated vs blind"),
+        (&blind, &blind, "both blind"),
+        (&blind, &undated, "blind vs undated"),
+        (&undated, &undated, "both undated"),
+        (&dated, &same_day, "the same day"),
+    ] {
+        assert_eq!(check(Check::Oldest, a, b), Some(Equal), "{what}: check 10 is a tie, never None");
+    }
 }
 
 #[test]
