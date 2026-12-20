@@ -98,10 +98,12 @@ pub struct Version {
     pub size: u64,
     /// [`is_edit`]: an edit and a non-edit of one picture are both kept (step 1b).
     pub edit: bool,
-    /// The oldest file time of its files (seconds): check 10's fallback ([`Check::Oldest`]).
-    pub oldest_s: i64,
+    /// Card 368 S13b (owner, 20 Dec): the neutral final pick, meaning nothing: the content
+    /// fingerprint (sha of the bytes) of its first file, else its path while the index has no
+    /// fingerprint yet. The save time decides nothing.
+    pub tie: String,
     /// Card 368 S13b: the earliest USABLE date taken of its files ([`taken_of`]); `Unread` when
-    /// a file of it could not be read to tell (check 10 then falls back to the save time).
+    /// a file of it could not be read to tell (check 10 is then a tie, never a guess).
     pub taken: Fact<String>,
 }
 
@@ -174,7 +176,8 @@ impl Check {
             Notes => "lost.no_camera_notes",
             Folder => "lost.unsorted_folder",
             Size => "lost.smaller_file",
-            Oldest => "lost.newer_file",
+            // Card 368 S13b: check 10 decides only by the date taken (a tie is no loss).
+            Oldest => "lost.later_taken",
         }
     }
     /// The legacy `reason` line of a best copy that won here (the research's wording).
@@ -252,9 +255,10 @@ pub fn check(c: Check, a: &Version, b: &Version) -> Option<Ordering> {
             let (big, small) = (a.size.max(b.size) as u128, a.size.min(b.size) as u128);
             Some(if big * 100 >= small * 102 { a.size.cmp(&b.size) } else { Ordering::Equal })
         }
-        // Card 368 S13b: the earlier day taken; else (same day, no date on either, a file not
-        // readable) the save time, as before. Never None: a blind file is never "still reading".
-        Oldest => Some(by_taken(a, b).unwrap_or_else(|| b.oldest_s.cmp(&a.oldest_s))),
+        // Card 368 S13b (owner, 20 Dec): the earlier day taken; same day, no date on either or
+        // a file not readable is a TIE (the save time decides nothing). Never None: a blind file
+        // is never "still reading".
+        Oldest => Some(by_taken(a, b).unwrap_or(Ordering::Equal)),
     }
 }
 
@@ -307,8 +311,8 @@ pub struct Verdict {
     pub close_call: Option<Check>,
     pub branch: Branch,
     pub cells: Vec<Cell>,
-    /// Card 368 S13b: it lost at check 10 by the date taken (`lost.later_taken`), not by the
-    /// save time (`lost.newer_file`: same day, no date on either, or a file not readable).
+    /// Card 368 S13b: it lost at check 10 by the date taken (`lost.later_taken`); same day, no
+    /// date on either, or a file not readable is a tie, never a loss at check 10.
     pub by_taken: bool,
 }
 
@@ -427,7 +431,8 @@ pub fn verdict_against(vs: &[Version], i: usize, best: usize) -> Verdict {
                 "lost"
             } else if close_call == Some(c) {
                 "better"
-            } else if !list.contains(&c) || unread(c, v) || unread(c, &vs[best]) {
+            } else if !list.contains(&c) || unread(c, v) || unread(c, &vs[best]) || (c == Oldest && (v.taken == Fact::Unread || vs[best].taken == Fact::Unread)) {
+                // A date not readable is never shown as "same" (card 368 S13b): it tied unseen.
                 "na"
             } else {
                 match check(c, &vs[best], v) {
@@ -454,7 +459,8 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
         return Ranking { best: 0, order: Vec::new(), per: Vec::new(), won: Vec::new(), only: Vec::new(), reading: false };
     }
     let mut by_key: Vec<usize> = (0..n).collect();
-    by_key.sort_by(|&x, &y| vs[x].key.cmp(&vs[y].key).then(x.cmp(&y)));
+    // Card 368 S13b: the final pick is neutral: the content fingerprint, then the path.
+    by_key.sort_by(|&x, &y| vs[x].tie.cmp(&vs[y].tie).then(vs[x].key.cmp(&vs[y].key)).then(x.cmp(&y)));
     let best = centre.filter(|&c| c < n).unwrap_or_else(|| pick_best(vs, &by_key));
     let reading = vs.iter().any(|v| ALL.iter().any(|&c| unread(c, v)));
     let per: Vec<Verdict> = (0..n).map(|i| verdict_against(vs, i, best)).collect();
@@ -585,6 +591,8 @@ pub struct VersionIn<'a> {
     pub place: Option<(f64, f64)>,
     /// Card 368 S13b: the version's date taken for check 10 ([`taken_of`]).
     pub taken: Fact<String>,
+    /// Card 368 S13b: its first file's content fingerprint (`None`: not worked out yet).
+    pub hash: Option<String>,
 }
 
 /// Builds a [`Version`] from its files (the first stands for it) and its stored marks.
@@ -610,7 +618,8 @@ pub fn version_of(i: &VersionIn, marks: Option<&ShotMarks>) -> Version {
         folders: folders.len(),
         size,
         edit: is_edit(&key, if unread { None } else { m.software.as_deref() }),
-        oldest_s: i.files.iter().map(|f| f.2.div_euclid(1_000_000_000)).min().unwrap_or(0),
+        // "h:" before a fingerprint, "p:" before a path: the two never interleave.
+        tie: i.hash.as_ref().map_or_else(|| format!("p:{key}"), |h| format!("h:{h}")),
         taken: i.taken.clone(),
     }
 }

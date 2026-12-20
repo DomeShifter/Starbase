@@ -126,8 +126,9 @@ pub fn stamp(user: &str, g: &GroupSnap) -> String {
     // part of what the page showed, so a page made before they were is never taken for this one.
     // Card 368 S8-2 (D5): "v3e": the receiver is now the stack's one file, so a page whose
     // receiver was the first editable file is never taken for this one.
-    // Card 368 S13b: "v3f": check 10 ranks by the earliest date taken (was the save time).
-    h.update(b"v3f\0");
+    // Card 368 S13b: "v3g": check 10 ranks by the earliest date taken alone (a tie when the
+    // dates do not decide) and the final pick is the content fingerprint (owner, 20 Dec).
+    h.update(b"v3g\0");
     h.update(user.as_bytes());
     h.update([0]);
     h.update(g.best.as_bytes());

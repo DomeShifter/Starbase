@@ -44,7 +44,7 @@ fn random_version(r: &mut Rng, i: usize, few: bool) -> Version {
         folders: 1,
         size: 1000 + r.below(lv) * 10,
         edit: false,
-        oldest_s: 1_600_000_000 + r.below(lv) as i64,
+        tie: format!("h:{:08}", r.below(lv)),
         taken: super::best_copy::Fact::None,
     }
 }
