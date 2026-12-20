@@ -1505,10 +1505,11 @@ async fn r1031_size_cell_says_worse_for_a_smaller_file_and_better_for_a_bigger_o
             ("ada/T/b.jpg", "ada/T/d.jpg", "colours"),
             ("ada/T/c.jpg", "ada/T/d.jpg", "saved"),
         ],
-    );
+    )
+    .await;
     let (g, p) = group(&app, "ada", "a.jpg").await;
     assert_eq!(p.len(), 4, "{g}");
-    let size = |n: &str| p[n]["size"].as_u64().unwrap() as u128;
+    let size =|n: &str| p[n]["size"].as_u64().unwrap() as u128;
     let size_outcome = |n: &str| p[n]["v3"]["cells"].as_array().unwrap().iter().find(|c| c["check"] == json!(9)).unwrap()["outcome"].clone();
     // (lesser copy, its version best): B against A, D against C.
     let mut seen = Vec::new();
