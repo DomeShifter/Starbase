@@ -85,7 +85,7 @@ table() {  # $1 = raw file, $2 = scenarios
 }
 
 # ---- the box ----
-HOSTSSH=$(python3 ~/.claude/tools/lib/starbase_lib.py conf CT105_HOST root@192.168.178.11 2>/dev/null || echo root@192.168.178.11)
+HOSTSSH=$(python3 "$HOME/.claude/tools/lib/starbase_lib.py" conf CT105_HOST 2>/dev/null)   # the build box host, from the tool config
 idle_pct() {  # CPU idle % of the build container over 3 s, integer; empty = unreadable
   if [ "$DRY" = 1 ]; then echo "${FAKE_IDLE:-95}"; return; fi
   ssh -o ConnectTimeout=10 "$HOSTSSH" "pct exec 105 -- sh -c 'a=\$(head -1 /proc/stat); sleep 3; b=\$(head -1 /proc/stat); echo \"\$a \$b\"'" 2>/dev/null |
