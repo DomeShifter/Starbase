@@ -65,3 +65,61 @@ fn state_reports_what_is_listed() {
     let s = p.state(&c);
     assert!(s.open && s.results[0] == "Format › Italic" && s.mode == "search");
 }
+
+fn hinted() -> Vec<Command> {
+    vec![
+        Command::new("a", "Insert › Pivot table", "").hint("Sums a table up by group, with totals for each group."),
+        Command::new("b", "Insert › Function › SUM", "").hint("Adds up the numbers you pick, for row or column totals."),
+        Command::new("c", "Format › Bold", "Ctrl+B"),
+        Command::new("d", "Edit › Totals", "").hint("Shows a line of totals."),
+    ]
+}
+
+#[test]
+fn a_word_only_in_the_sentence_finds_the_command_and_shows_it() {
+    let c = hinted();
+    let ids: Vec<&str> = filter(&c, &[], "totals", Mode::Search).iter().map(|c| c.id.as_str()).collect();
+    // The name match (d) comes before the sentence matches (a, b); those keep the app's order.
+    assert_eq!(ids, ["d", "a", "b"]);
+    assert_eq!(shown_hint(&c[0], "totals", Mode::Search), c[0].hint);
+    assert_eq!(shown_hint(&c[3], "totals", Mode::Search), "", "the name matched: no sentence");
+    assert_eq!(shown_hint(&c[2], "totals", Mode::Search), "", "no sentence at all");
+}
+
+#[test]
+fn words_may_be_split_between_the_name_and_the_sentence() {
+    let c = hinted();
+    assert_eq!(labels(filter(&c, &[], "sum numbers", Mode::Search)), ["Insert › Function › SUM"]);
+    assert!(filter(&c, &[], "sum zebra", Mode::Search).is_empty());
+}
+
+#[test]
+fn no_sentence_is_shown_without_a_query_or_in_the_shortcut_list() {
+    let c = hinted();
+    assert_eq!(shown_hint(&c[0], "", Mode::Search), "");
+    assert_eq!(shown_hint(&c[0], "   ", Mode::Search), "");
+    assert_eq!(shown_hint(&c[0], "totals", Mode::Shortcuts), "");
+    assert!(filter(&c, &[], "adds", Mode::Shortcuts).is_empty(), "the shortcut list searches names and keys only");
+}
+
+#[test]
+fn a_recent_command_still_comes_first_and_commands_without_sentences_keep_their_order() {
+    let c = hinted();
+    let r = vec!["b".to_owned()];
+    assert_eq!(filter(&c, &r, "totals", Mode::Search)[0].id, "b");
+    let plain = cmds();
+    assert_eq!(labels(filter(&plain, &[], "format", Mode::Search)), ["Format › Bold", "Format › Italic"]);
+    assert_eq!(shown_hint(&plain[0], "open", Mode::Search), "");
+}
+
+#[test]
+fn state_lists_the_sentence_shown_for_each_result() {
+    let c = hinted();
+    let mut p = Palette::default();
+    p.open(Mode::Search);
+    p.query = "totals".into();
+    let s = p.state(&c);
+    assert_eq!(s.results.len(), s.hints.len());
+    assert_eq!(s.hints[0], "", "the name match shows no sentence");
+    assert_eq!(s.hints[1], c[0].hint);
+}

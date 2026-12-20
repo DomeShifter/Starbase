@@ -181,7 +181,9 @@ impl Help {
             .map(|(i, e)| {
                 let label = crate::menuactions::label(&app.session, &e.path);
                 let keys = if is_keys(e.keys) { e.keys } else { "" };
-                starbase_cmdsearch::Command::new(i.to_string(), label, keys).enabled(crate::shell::entry_enabled(app, e.id))
+                // The sentence is looked up by the RAW path, before `menuactions::label` swaps {row}/{col}.
+                let said = crate::menu_help::describe(&e.path).unwrap_or_default();
+                starbase_cmdsearch::Command::new(i.to_string(), label, keys).enabled(crate::shell::entry_enabled(app, e.id)).hint(said)
             })
             .collect()
     }
