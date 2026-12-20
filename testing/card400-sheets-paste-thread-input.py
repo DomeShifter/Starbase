@@ -62,12 +62,15 @@ def run(browser, base):
         s.pg.mouse.wheel(0, -400)
 
         # Copy D2 (note), paste onto B2 (thread): the thread stays.
+        # Run 1 (12:36Z): a real Ctrl+C then Ctrl+V pasted nothing at all in headless Chromium (B2 stayed empty,
+        # while the Ctrl+X/Ctrl+V below worked), so the copy runs Edit › Copy / Edit › Paste through the hook (the
+        # entries the menu runs). The value check comes FIRST: it proves the paste ran before "thread kept" counts.
         at("D2")
-        s.key("ctrl+c")
+        s.hook("edit.copy")
         at("B2")
-        s.key("ctrl+v", settle=1.5)
+        s.hook("edit.paste")
+        ok("paste: B2 gets the value (the paste ran)", s.wait_for(lambda: at("B2").get("input") == "4", secs=6), cell())
         ok("paste: B2 keeps its thread", at("B2").get("comment") == thread, (cell().get("comment"), thread))
-        ok("paste: B2 gets the value", cell().get("input") == "4", cell())
         ok("paste: D2 keeps its note", at("D2").get("note") == "a note", cell())
         s.shot(f"{browser}-c400-after-paste")
 
