@@ -165,7 +165,9 @@ fn rank_best_matches_main_over_random_groups() {
     assert!(circles >= 5, "only {circles} of {groups} random groups were circles");
     assert!(ties >= 1, "no circle had two copies sharing the most wins ({circles} circles)");
     assert!(singles >= 1);
-    let counts = format!("dated {dated}, undated {undated}, same-day pairs {same_day}, decided by the date {by_date}, equal fingerprints {same_print}, full ties with the best {neutral}");
+    let counts = format!(
+        "dated {dated}, undated {undated}, same-day pairs {same_day}, decided by the date {by_date}, equal fingerprints {same_print}, full ties with the best {neutral}"
+    );
     assert!(dated >= 1000 && undated >= 1000 && same_day >= 200 && by_date >= 200 && same_print >= 200 && neutral >= 200, "{counts}");
 }
 
