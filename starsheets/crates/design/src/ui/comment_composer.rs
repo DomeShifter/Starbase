@@ -8,13 +8,15 @@
 //! words, and gets back [`ComposerEvent::Sent`] with the usernames the text names. Loading the
 //! people and recording the mentions on the server stay in each app.
 
-use super::Look;
-use egui::{Id, Rect, Ui};
+use super::{Look, SuggestRow, suggest_keys, suggest_list, text_button};
+use crate::current::{space, text};
+use egui::{Align, Id, Key, Layout, Modifiers, Rect, Ui, vec2};
 
 /// Most names the list shows.
 pub const SHOWN: usize = 6;
 /// Longest "@…" being typed that still counts as a name (display names can have spaces).
 pub const LONGEST: usize = 30;
+const LIST_AVATAR: f32 = 28.0;
 
 /// Someone who can be mentioned: the username the server records, the name the text shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -104,9 +106,99 @@ pub struct ComposerOut {
     pub targets: Vec<(&'static str, Rect)>,
 }
 
+/// Kept between frames per box.
+#[derive(Clone, Copy, Debug, Default)]
+struct Memory {
+    /// The highlighted row of the list.
+    pick: usize,
+    /// Where the list was: pressing on it takes the focus off the box, which must not make the
+    /// list vanish before the click lands.
+    area: Option<Rect>,
+    /// Frames left in which the box takes the focus back after a pick.
+    refocus: u8,
+}
+
 /// Draws the box (and its buttons when `view.open`) for `text`; `id` keeps the list's state.
 pub fn comment_composer(ui: &mut Ui, look: &Look, id: Id, text: &mut String, view: &ComposerView) -> ComposerOut {
-    // Tests-first stub: the box is not drawn yet.
-    let _ = (ui, look, id, text, view);
-    ComposerOut::default()
+    let mut out = ComposerOut::default();
+    let mut mem: Memory = ui.data(|d| d.get_temp(id).unwrap_or_default());
+    let r = ui.add(
+        egui::TextEdit::multiline(text)
+            .id(id.with("box"))
+            .hint_text(view.hint)
+            .desired_width(view.width)
+            .desired_rows(if view.open { 2 } else { 1 })
+            .margin(vec2(space::M, space::S))
+            .font(egui::FontId::proportional(text::BODY)),
+    );
+    out.targets.push(("comment:box", r.rect));
+    if view.focus || mem.refocus > 0 {
+        r.request_focus();
+    }
+    if mem.refocus > 0 {
+        mem.refocus -= 1;
+        ui.ctx().request_repaint();
+    }
+    out.changed = r.changed();
+    // The "@" list, while a name is being typed and the box (or the list) has the pointer's attention.
+    let typed = typing(text).map(|(at, q)| (at, q.to_string()));
+    let rows: Vec<&Person> = typed.as_ref().map_or_else(Vec::new, |(_, q)| matching(view.people, q));
+    let on_list = mem.area.is_some_and(|a| ui.input(|i| i.pointer.any_down() && i.pointer.interact_pos().is_some_and(|p| a.contains(p))));
+    mem.area = None;
+    if let Some((at, query)) = typed.filter(|_| !rows.is_empty() && (r.has_focus() || on_list)) {
+        // Keys are taken before the box sees them next frame (Enter would add a line).
+        let mut chosen = suggest_keys(ui, rows.len(), &mut mem.pick, true).then_some(mem.pick);
+        let views: Vec<SuggestRow> =
+            rows.iter().map(|p| SuggestRow { label: p.name.clone(), detail: Some(p.username.clone()), lead: true, ..Default::default() }).collect();
+        let shown = suggest_list(ui.ctx(), look, &format!("{id:?}"), r.rect, &views, mem.pick, |ui, i, rect| {
+            let p = rows[i];
+            let fill = crate::people::fill(&super::account_css(&crate::comment_rule::signature(&p.name, &p.username)), &p.name);
+            let c = rect.center();
+            ui.painter().circle_filled(c, LIST_AVATAR / 2.0, super::rgb(fill));
+            let font = egui::FontId::proportional(LIST_AVATAR * 0.5);
+            ui.painter().text(c, egui::Align2::CENTER_CENTER, crate::people::initial(&p.name), font, super::rgb(crate::people::INITIALS));
+        });
+        chosen = shown.picked.or(chosen);
+        mem.area = Some(shown.area);
+        out.targets.extend(shown.rows.iter().map(|r| ("comment:mention-row", *r)));
+        out.list = Some((query, rows.iter().map(|p| p.name.clone()).collect()));
+        if let Some(i) = chosen {
+            *text = insert(text, at, &rows[i].name);
+            out.changed = true;
+            out.list = None;
+            mem.area = None;
+            mem.refocus = 6;
+            r.request_focus();
+            // The text changed under the box: the cursor goes after the inserted "@Name ".
+            let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(text.chars().count()))));
+            st.store(ui.ctx(), r.id);
+        }
+    } else {
+        mem.pick = 0;
+    }
+    out.has_focus = r.has_focus() || mem.refocus > 0;
+    let ready = !text.trim().is_empty();
+    // Escape is taken here: it drops the draft, never the card or panel around the box.
+    if r.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        out.event = Some(ComposerEvent::Cancelled);
+    }
+    let mut send = r.has_focus() && ready && ui.input(|i| i.key_pressed(Key::Enter) && i.modifiers.command);
+    if view.open {
+        ui.allocate_ui_with_layout(vec2(view.width, crate::current::size::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
+            let b = ui.add_enabled(ready, super::primary_button(look, view.send));
+            out.targets.push(("comment:send", b.rect));
+            send |= b.clicked();
+            let c = ui.add(text_button(look, "Cancel"));
+            out.targets.push(("comment:cancel", c.rect));
+            if c.clicked() {
+                out.event = Some(ComposerEvent::Cancelled);
+            }
+        });
+    }
+    if send {
+        out.event = Some(ComposerEvent::Sent { text: text.trim().to_string(), named: named(text, view.people) });
+    }
+    ui.data_mut(|d| d.insert_temp(id, mem));
+    out
 }
