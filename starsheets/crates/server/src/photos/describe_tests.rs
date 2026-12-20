@@ -1,6 +1,6 @@
 //! Descriptive search (card 144): the off path and the ranking glue, with made-up fingerprints.
 
-use super::describe::{self, CUTOFF, Refused, fingerprints_by_tag, fit_ids, prompt, rank};
+use super::describe::{self, CUTOFF, Refused, fingerprints_of, fit_ids, prompt, rank};
 use super::faces;
 use super::index::Index;
 use super::tags::{self, FINGERPRINT_LEN};
@@ -60,15 +60,18 @@ fn equal_scores_sort_by_key() {
 }
 
 #[test]
-fn fingerprints_found_by_v_prefix_only() {
+fn fingerprints_found_by_whole_key_only() {
     let ix = index();
     let model = "siglip2-standard";
     let key = format!("{}{}", "0123456789abcdef", "77".repeat(24));
     tags::keep(&ix, &key, model, &along(5, 6, 0.0), &[]).unwrap();
     tags::keep(&ix, &"f".repeat(64), "siglip2-light", &along(5, 6, 0.0), &[]).unwrap();
-    let want = ["0123456789abcdef", "ffffffffffffffff", "not-hex!", ""];
-    let got = fingerprints_by_tag(&ix, model, want.iter().copied());
-    assert_eq!(got.len(), 1, "only the asked model's picture");
+    // Card 398: a key's start (its `v`, or one character) finds nothing; the whole key does,
+    // answered under its `v`.
+    let f64 = "f".repeat(64);
+    let want = ["0123456789abcdef", "0", key.as_str(), f64.as_str(), "not-hex!", ""];
+    let got = fingerprints_of(&ix, model, want.iter().copied());
+    assert_eq!(got.len(), 1, "only the whole key, of the asked model: {:?}", got.iter().map(|g| &g.0).collect::<Vec<_>>());
     assert_eq!(got[0].0, "0123456789abcdef");
     assert_eq!(got[0].1.len(), FINGERPRINT_LEN);
 }
