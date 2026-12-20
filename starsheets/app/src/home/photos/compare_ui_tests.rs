@@ -957,8 +957,10 @@ fn row10_lost_words_follow_the_server_key() {
     let m = Model::build(&g, true).unwrap();
     assert_eq!(m.columns[1].lost_at, Some(10), "the scene's B is a Bin copy");
     assert_eq!(head_words(&g, &m.columns[1], 1).0, "Taken later");
-    g.pics[1].why = "lost.newer_file".into();
+    // Owner 20 Dec: a copy that lost only on the neutral pick says so plainly, never "Newer file".
+    g.pics[1].v3.as_mut().unwrap().compare.decided = None;
+    g.pics[1].why = "lost.no_difference".into();
     let m = Model::build(&g, true).unwrap();
-    assert_eq!(head_words(&g, &m.columns[1], 1).0, "Newer file");
+    assert_eq!(head_words(&g, &m.columns[1], 1).0, "No difference between these copies");
     assert_eq!(super::super::lookalikes::lost_words("lost.later_taken"), "Taken later");
 }

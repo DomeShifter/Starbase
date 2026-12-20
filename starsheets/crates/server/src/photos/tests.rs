@@ -739,8 +739,6 @@ mod lookalike_cache_tests;
 mod lookalike_cap_tests;
 #[path = "lookalike_check10_tests.rs"]
 mod lookalike_check10_tests;
-#[path = "lookalike_s13b_truth_tests.rs"]
-mod lookalike_s13b_truth_tests;
 #[path = "lookalike_date_lanes_tests.rs"]
 mod lookalike_date_lanes_tests;
 #[path = "lookalike_date_read_tests.rs"]
@@ -785,6 +783,8 @@ mod lookalike_order_tests;
 mod lookalike_reviewed_tests;
 #[path = "lookalike_route_tests.rs"]
 mod lookalike_route_tests;
+#[path = "lookalike_s13b_truth_tests.rs"]
+mod lookalike_s13b_truth_tests;
 #[path = "lookalike_setup_race_tests.rs"]
 mod lookalike_setup_race_tests;
 #[path = "lookalike_stack_one_tests.rs"]

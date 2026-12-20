@@ -431,7 +431,11 @@ pub fn verdict_against(vs: &[Version], i: usize, best: usize) -> Verdict {
                 "lost"
             } else if close_call == Some(c) {
                 "better"
-            } else if !list.contains(&c) || unread(c, v) || unread(c, &vs[best]) || (c == Oldest && (v.taken == Fact::Unread || vs[best].taken == Fact::Unread)) {
+            } else if !list.contains(&c)
+                || unread(c, v)
+                || unread(c, &vs[best])
+                || (c == Oldest && (v.taken == Fact::Unread || vs[best].taken == Fact::Unread))
+            {
                 // A date not readable is never shown as "same" (card 368 S13b): it tied unseen.
                 "na"
             } else {
