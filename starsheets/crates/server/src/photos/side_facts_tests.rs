@@ -9,7 +9,7 @@ use super::date_facts_tests::{dated, whole};
 use super::index::{Index, SCHEMA};
 use super::lookalike_fill_date_tests::{A, B};
 use super::lookalike_fill_tests::{id, keep_fill};
-use super::lookalike_giver_tests::{fresh, v3};
+use super::lookalike_giver_tests::fresh;
 use super::lookalike_keep_moves_tests::{EXIF, binned, set_side};
 use super::*;
 use crate::Shared;
@@ -24,6 +24,7 @@ fn sql<T>(app: &Shared, f: impl FnOnce(&rusqlite::Connection) -> T) -> T {
 fn restart(app: &Shared) {
     super::real_taken::restart();
     super::library::drop_kept(&service(&app.store).unwrap());
+    super::lookalike_cache::changed(&app.store.root);
 }
 
 /// How often the details files of a.jpg and b.jpg were read from the disk.
@@ -164,20 +165,22 @@ async fn the_whole_answer_is_the_same_byte_for_byte_whatever_details_files_are_k
 async fn facts_are_worked_out_from_the_kept_bytes_on_every_build() {
     let app = sided("s390g-bytes").await;
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
-    let rated = serde_json::json!(super::dups_keep::RATED);
-    assert_ne!(v3(&p, "b.jpg", "hard"), rated, "setup: b.jpg is not rated: {g}");
+    // The copy's version says why it stays: "stay.rated" for a rated details file.
+    let stay = |p: &std::collections::HashMap<String, serde_json::Value>| p["b.jpg"]["version"]["stay"].clone();
+    let rated = serde_json::json!("stay.rated");
+    assert_ne!(stay(&p), rated, "setup: b.jpg is not rated: {g}");
     let b = rated_xmp();
     assert_eq!(sql(&app, |c| c.execute("UPDATE side_facts SET bytes = ?2, sha = ?3 WHERE path = ?1", rusqlite::params![B, b, sha(&b)]).unwrap()), 1);
     let r = reads(&app);
     restart(&app);
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!(reads(&app), r, "setup: answered from the kept bytes");
-    assert_eq!(v3(&p, "b.jpg", "hard"), rated, "the hold was not worked out from the kept bytes: {g}");
+    assert_eq!(stay(&p), rated, "the hold was not worked out from the kept bytes: {g}");
     sql(&app, |c| c.execute("UPDATE side_facts SET sha = 'x' WHERE path = ?1", [B]).unwrap());
     restart(&app);
     let (g, p) = fresh(&app, "ada", "a.jpg").await;
     assert_eq!(reads(&app), (r.0, r.1 + 1), "a kept copy that does not give its SHA was used");
-    assert_ne!(v3(&p, "b.jpg", "hard"), rated, "the live read was not used: {g}");
+    assert_ne!(stay(&p), rated, "the live read was not used: {g}");
 }
 
 /// The key: a kept copy under another time, another size or "none" is not used: the file is
