@@ -58,7 +58,7 @@ fn harness() -> egui_kittest::Harness<'static, State> {
     h
 }
 
-fn tab<'a>(h: &'a egui_kittest::Harness<'static, State>, label: &str) -> egui_kittest::Node<'a> {
+fn tab<'a>(h: &'a egui_kittest::Harness<'static, State>, label: &'a str) -> egui_kittest::Node<'a> {
     h.get_by_role_and_label(egui::Role::Tab, label)
 }
 
