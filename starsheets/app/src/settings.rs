@@ -267,8 +267,11 @@ impl Drop for LocaleTurn {
 
 /// The owner's Backups window ended on its own Save or Close. That is not this window's Save or
 /// Cancel, so Sheets' waiting choices stay: the Sheets part is handed its window back.
-#[allow(dead_code)]
-pub fn backups_closed(_ctx: &egui::Context) {}
+pub fn backups_closed(ctx: &egui::Context) {
+    if with_state(ctx, |s| s.pending_ids().iter().any(|id| id.starts_with("sheets."))) {
+        starbase_design::ui::request_settings_tab(ctx, APP_TAB);
+    }
+}
 
 #[derive(Default)]
 pub struct SettingsWindow {
@@ -279,6 +282,8 @@ pub struct SettingsWindow {
     away: bool,
     /// The Cancel count this part last acted on ([`starbase_design::settings_catalogue::SettingsState`]).
     seen: u64,
+    /// The Save count this part last acted on.
+    seen_saves: u64,
     /// Spelling tab: the word being added and the pasted words to import.
     new_word: String,
     import: String,
@@ -303,9 +308,9 @@ impl SettingsWindow {
             let base = Prefs::load();
             self.draft = Some(base.clone());
             self.base = base;
-            self.seen = with_state(ctx, |s| {
+            (self.seen, self.seen_saves) = with_state(ctx, |s| {
                 s.open();
-                s.cancel_count()
+                (s.cancel_count(), s.save_count())
             });
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -323,11 +328,16 @@ impl SettingsWindow {
         }
         // The other part's Cancel (or its X) or Save reaches a parked draft through the shared state.
         let mut seen = self.seen;
-        let (cancelled, saved) = with_state(ctx, |s| (s.cancelled_since(&mut seen), s.take_saved(|id| id.starts_with("sheets."))));
+        let (cancelled, saved, saves) =
+            with_state(ctx, |s| (s.cancelled_since(&mut seen), s.take_saved(|id| id.starts_with("sheets.")), s.save_count()));
         self.seen = seen;
-        if cancelled || !saved.is_empty() {
+        // The other part's Save with nothing of ours waiting still ends the visit: the parked draft
+        // (and the base it was compared with) must not come back with the next hand-over.
+        let account_saved = self.away && saves != self.seen_saves;
+        self.seen_saves = saves;
+        if cancelled || !saved.is_empty() || account_saved {
             self.away = false;
-            if let (Some(p), false) = (self.draft.take(), cancelled) {
+            if let (Some(p), false, false) = (self.draft.take(), cancelled, saved.is_empty()) {
                 p.save();
                 p.apply(app);
             } else {
@@ -416,6 +426,7 @@ impl SettingsWindow {
             }
             if done.is_some() { s.cancel_count() } else { self.seen }
         });
+        self.seen_saves = with_state(ctx, |s| s.save_count());
         if let Some(label) = handover {
             // Another section: the account's part shows its window on it; the draft waits here.
             self.away = true;

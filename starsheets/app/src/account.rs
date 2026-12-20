@@ -2128,11 +2128,17 @@ impl Account {
     }
 
     fn end_draft(&mut self, ctx: &egui::Context, save: bool) {
-        let d = std::mem::take(&mut self.draft);
-        SETTINGS_WAITING.with(|w| w.borrow_mut().clear());
         // Card 397: the app's own part (Sheets' formats) may be waiting behind this window; it hears
         // Save or Cancel (the X counts as Cancel) through the shared state.
         starbase_design::settings_catalogue::with_state(ctx, |s| if save { s.save() } else { s.cancel() });
+        self.end_own_draft(save);
+    }
+
+    /// Ends this part's own draft only (Save sends it, otherwise it is put back); what other parts
+    /// have waiting is not touched.
+    fn end_own_draft(&mut self, save: bool) {
+        let d = std::mem::take(&mut self.draft);
+        SETTINGS_WAITING.with(|w| w.borrow_mut().clear());
         if !save {
             if let Some(on) = d.only_here {
                 starbase_design::scheme::set_only_here(on);
@@ -2219,7 +2225,9 @@ impl Account {
             self.backups_ui(ctx);
             // Backups has its own Close / Save; choices from the other tabs still waiting are put back when it closes.
             if !matches!(self.dialog, Dialog::Settings) {
-                self.end_draft(ctx, false);
+                // Backups' own Save / Close is not the window's Save or Cancel: Sheets' waiting choices stay.
+                self.end_own_draft(false);
+                crate::settings::backups_closed(ctx);
             }
             return;
         }

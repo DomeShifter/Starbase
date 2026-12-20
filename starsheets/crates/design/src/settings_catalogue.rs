@@ -490,6 +490,8 @@ pub struct SettingsState {
     saved: Vec<(&'static str, Val)>,
     /// How many times Cancel was pressed (each part remembers the count it last acted on).
     cancels: u64,
+    /// How many times Save was pressed (the same idea, for a part that had nothing waiting).
+    saves: u64,
 }
 
 impl SettingsState {
@@ -524,6 +526,7 @@ impl SettingsState {
 
     /// Save: every waiting choice is handed over (see [`SettingsState::take_saved`]).
     pub fn save(&mut self) {
+        self.saves += 1;
         for (id, v) in std::mem::take(&mut self.pending) {
             match self.saved.iter_mut().find(|(p, _)| *p == id) {
                 Some(slot) => slot.1 = v,
@@ -552,6 +555,11 @@ impl SettingsState {
     /// an earlier Cancel never looks like a new one.
     pub fn cancel_count(&self) -> u64 {
         self.cancels
+    }
+
+    /// How many times Save was pressed; see [`SettingsState::cancel_count`].
+    pub fn save_count(&self) -> u64 {
+        self.saves
     }
 
     /// Takes back the choice waiting for setting `id` (the person set it back to what it was).
