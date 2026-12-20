@@ -1995,9 +1995,6 @@ impl Photos {
     /// inotify reported (every 2 s at most).
     fn scanner(self: Arc<Self>) {
         low_priority();
-        // REPRO s368t (temporary): the scanner thread starts after enable() queued its scan.
-        #[cfg(test)]
-        std::thread::sleep(Duration::from_millis(300));
         let mut next_full = Instant::now();
         let mut next_settle = Instant::now();
         let mut next_copy = Instant::now() + Duration::from_secs(600);
@@ -2060,11 +2057,6 @@ impl Photos {
     }
 
     pub fn full_scan(&self) {
-        // REPRO s368t (temporary, reverted before ship): a starved scanner reaches its first full scan late.
-        #[cfg(test)]
-        if !self.enabled.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-            std::thread::sleep(Duration::from_secs(3));
-        }
         self.scanning.store(true, Ordering::Relaxed);
         let (started, t) = (now_secs(), Instant::now());
         self.follow_libraries();
