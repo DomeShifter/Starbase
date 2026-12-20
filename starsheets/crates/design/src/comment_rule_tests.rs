@@ -23,6 +23,9 @@ const DECIDED: [(Act, &str); 11] = [
 #[test]
 fn who_may_do_what() {
     assert_eq!(TABLE.len(), DECIDED.len());
+    for (i, (act, _)) in TABLE.iter().enumerate() {
+        assert_eq!(*act as usize, i, "TABLE row {i} is {act:?}: rows must follow Act's order (may() indexes by it)");
+    }
     for (act, row) in DECIDED {
         let in_table = TABLE.iter().find(|(a, _)| *a == act).unwrap_or_else(|| panic!("{act:?} missing from TABLE")).1;
         for (i, role) in ROLES.into_iter().enumerate() {

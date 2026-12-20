@@ -69,8 +69,8 @@ fn column(role: Role) -> usize {
 
 /// May `role` do `act`? `Err` carries the words to show (or the server's refusal).
 pub fn may(role: Role, act: Act) -> Result<(), &'static str> {
-    // An act missing from the table is refused (fail closed).
-    let allowed = TABLE.iter().find(|(a, _)| *a == act).is_some_and(|(_, row)| row[column(role)]);
+    // TABLE lists every act in declaration order (who_may_do_what checks it), so this is total.
+    let allowed = TABLE[act as usize].1[column(role)];
     if allowed {
         return Ok(());
     }
