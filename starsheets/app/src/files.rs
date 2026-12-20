@@ -1075,7 +1075,7 @@ impl Files {
         let inbox = self.inbox.clone();
         let refresh = |_: u16, _: web_sys::Headers, _: Vec<u8>| Reply::Refresh;
         match action {
-            Action::Open(id, _) if self.browser.name_of(&id).is_some_and(|n| is_doc(&n)) => {
+            Action::Open(id, _) if self.browser.name_of(&id).is_some_and(|n| is_doc(&n) || crate::store::opens_in_docs(&n)) => {
                 // A document opens in StarDocs (a presentation in Starbase Slides), in a new tab
                 // (this tab keeps its spreadsheet).
                 open_url(&file_url(&id, &self.browser.name_of(&id).unwrap_or_default()));
@@ -1255,7 +1255,7 @@ pub fn slides_url(id: &str, extra: &str) -> String {
 pub fn file_url(id: &str, name: &str) -> String {
     if crate::store::is_slides(name) {
         slides_url(id, "")
-    } else if is_doc(name) {
+    } else if is_doc(name) || crate::store::opens_in_docs(name) {
         docs_url(id, "")
     } else {
         page_url(id)
