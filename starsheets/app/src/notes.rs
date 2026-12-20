@@ -206,3 +206,7 @@ fn note_box(w: f32, h: f32) -> NoteBox {
         size_pt: Some((f64::from(w) * 0.75, f64::from(h) * 0.75)),
     }
 }
+
+#[cfg(test)]
+#[path = "notes/note_on_thread_tests.rs"]
+mod note_on_thread_tests;
