@@ -187,12 +187,7 @@ impl Photos {
         let prints = self.with_db(|ix| fingerprints_of(ix, model, keys.iter().map(String::as_str)));
         #[cfg(test)]
         self.ml.describe.scored.lock().unwrap_or_else(|e| e.into_inner()).extend(prints.iter().map(|(k, _)| k.clone()));
-        // Two of my pictures may share a `v`: the page knows it once.
-        let mut seen = HashSet::new();
-        let mut out = rank(&text, prints, CUTOFF, usize::MAX);
-        out.retain(|(v, _)| seen.insert(v.clone()));
-        out.truncate(MAX_FOUND);
-        Ok(out)
+        Ok(rank(&text, prints, CUTOFF, MAX_FOUND))
     }
 
     fn phrase_fingerprint(self: &Arc<Self>, phrase: &str) -> Result<Vec<f32>, Refused> {
