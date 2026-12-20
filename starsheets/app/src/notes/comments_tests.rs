@@ -136,10 +136,10 @@ fn excel_comment_is_editable_by_can_change() {
     h.run_steps(3);
     h.get_by_label("Edit");
     h.get_by_label("Delete");
-    let mut h = card(v.clone(), Role::Commenter);
-    h.get_by_label("More options").click();
-    h.run_steps(3);
-    assert!(h.query_by_label("Edit").is_none() && h.query_by_label("Delete").is_none());
+    // "Can comment": neither Edit nor Delete, so the card shows no ⋮ at all (menu_rows is empty).
+    let h = card(v.clone(), Role::Commenter);
+    assert!(h.query_by_label("More options").is_none());
+    assert!(starbase_design::ui::comment_thread::menu_rows(&v, Role::Commenter).is_empty());
     let h = card(v, Role::Viewer);
     assert!(h.query_by_label("More options").is_none());
     // Her own bare-username signature (empty display name) is hers to edit as a commenter.
