@@ -1215,9 +1215,13 @@ fn checked_v3<R>(
     if let Err(r) = &out
         && r.status() == 409
         && let Some(s) = &svc
-        && let Err(e) = s.with_db(|ix| super::date_facts::forget(ix, &paths))
+        && let Err(e) = s.with_db(|ix| {
+            // Card 390 S3b: and its kept details files (each forget tried, whatever the other did).
+            let dates = super::date_facts::forget(ix, &paths);
+            super::side_facts::forget(ix, &paths).and(dates)
+        })
     {
-        eprintln!("photos: a refused Keep's date facts not forgotten ({e})");
+        eprintln!("photos: a refused Keep's stored facts not all forgotten ({e})");
     }
     out
 }
