@@ -96,6 +96,8 @@ pub struct Built {
     /// Card 341 C1-16: which groups the person may open, worked out once per kept view of what
     /// they may open (a new view is a new `Arc`, see [`allowed`]), not again for every page.
     view: Mutex<Option<Kept>>,
+    /// Card 390 S4c: when the answer was worked out (its age in the `served` line).
+    made: Instant,
 }
 
 /// A [`View`] with the set of ids it was worked out for.
@@ -135,6 +137,7 @@ impl Built {
             hidden: hidden.iter().map(|g| Group::new(g, full)).collect(),
             has_free,
             view: Mutex::new(None),
+            made: Instant::now(),
         }
     }
 
@@ -247,9 +250,11 @@ fn why(kept: Option<&Gen>, now: &Gen) -> String {
 }
 
 /// The line logged for every Look-alikes answer served (numbers and words only: no names, no
-/// paths). `built` = this request started its own working-out.
-fn served_line(waited_ms: u128, built: bool, why: &str, offset: usize) -> String {
-    format!("lookalikes served waited_ms={waited_ms} built={} why={why} offset={offset}", u8::from(built))
+/// paths). `built` = this request started its own working-out. Card 390 S4c: `age_ms` = how old
+/// the answer served is (since it was worked out), `total_ms` = the whole request, the page and
+/// the check of what the person may open included (written once the page is made).
+fn served_line(waited_ms: u128, built: bool, why: &str, offset: usize, age_ms: u128, total_ms: u128) -> String {
+    format!("lookalikes served waited_ms={waited_ms} built={} why={why} offset={offset} age_ms={age_ms} total_ms={total_ms}", u8::from(built))
 }
 
 /// Per server folder: finished non-GET API requests, and background walks that found a change.
@@ -578,7 +583,15 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
         Err(503) => return crate::error(503, "Couldn't read the look-alikes. Try again."),
         Err(code) => return crate::error(code, "server error"),
     };
-    eprintln!("{}", served_line(t0.elapsed().as_millis(), started, moved.as_deref().unwrap_or("empty"), offset));
+    let waited_ms = t0.elapsed().as_millis();
+    let out = page_of(app, me, &built, offset).await;
+    let line = served_line(waited_ms, started, moved.as_deref().unwrap_or("empty"), offset, built.made.elapsed().as_millis(), t0.elapsed().as_millis());
+    eprintln!("{line}");
+    out
+}
+
+/// The page of `built` the person is given (what they may open now; 500 when that can't be told).
+async fn page_of(app: &Shared, me: Option<auth::User>, built: &Built, offset: usize) -> Response<Body> {
     let Some(ok) = allowed(app, me).await else { return crate::error(500, "server error") };
     // `refreshing` stays in the answer's shape; an older answer is never served (round 3).
     // Card 332 S6c: asked now, outside the kept answer (a flag in it would go stale).

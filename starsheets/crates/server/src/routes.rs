@@ -226,6 +226,12 @@ const fn photos(path: &'static [Seg]) -> Route {
     row(ANY, path, Owner::Photos, Needed, Small)
 }
 
+/// Card 390 S4c: a Photos POST that only reads (`Lists::ReadsOnly`, listed in
+/// `routes_readonly_tests::READS_ONLY` with the same reason).
+const fn photos_reads_only(path: &'static [Seg], why: &'static str) -> Route {
+    Route { methods: POST, lists: Lists::ReadsOnly(why), ..photos(path) }
+}
+
 const GET: &[&str] = &["GET"];
 const POST: &[&str] = &["POST"];
 const PUT: &[&str] = &["PUT"];
@@ -325,6 +331,12 @@ pub static ROUTES: &[Route] = &[
     photos(&[Lit("photos"), Lit("albums"), Rest]),
     photos(&[Lit("photos"), Lit("background"), Rest]),
     photos(&[Lit("photos"), Lit("disable"), Rest]),
+    // Card 390 S4c: the Look-alikes page sends one per group on screen; counted as a change it
+    // made every next open work the whole answer out again.
+    photos_reads_only(
+        &[Lit("photos"), Lit("duplicates"), Lit("preview")],
+        "what Keep would do, written nowhere: reads the copies, their details files and the index (keep_merge::preview_now)",
+    ),
     photos(&[Lit("photos"), Lit("duplicates"), Rest]),
     photos(&[Lit("photos"), Lit("edits"), Rest]),
     photos(&[Lit("photos"), Lit("enable"), Rest]),
@@ -340,6 +352,10 @@ pub static ROUTES: &[Route] = &[
     photos(&[Lit("photos"), Lit("scan"), Rest]),
     photos(&[Lit("photos"), Lit("shared"), Rest]),
     photos(&[Lit("photos"), Lit("status"), Rest]),
+    photos_reads_only(
+        &[Lit("photos"), Lit("tags"), Lit("describe")],
+        "ranks the asker's own pictures by a phrase: reads the index; the phrase model and its answers are kept in memory only (tags_api::describe)",
+    ),
     photos(&[Lit("photos"), Lit("tags"), Rest]),
     photos(&[Lit("photos"), Lit("thumb"), Rest]),
     photos(&[Lit("photos"), Lit("tiles"), Rest]),
