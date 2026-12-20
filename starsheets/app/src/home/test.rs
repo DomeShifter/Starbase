@@ -3,7 +3,9 @@
 
 use serde_json::json;
 
-use super::{Home, Item, Json, LOCKED_PHOTOS_VISIBLE, View, name_of};
+#[cfg(target_arch = "wasm32")]
+use super::Item;
+use super::{Home, Json, LOCKED_PHOTOS_VISIBLE, View, name_of};
 
 impl Home {
     /// Where the home screen is and what it lists, in the order shown.
@@ -156,6 +158,7 @@ impl Home {
         })
     }
 
+    #[cfg(target_arch = "wasm32")]
     /// `home:folder` {path}, `home:search` {text}, `home:filter` {kind, who, when}, `home:refresh`, `home:move`, `home:delete`, `home:undo`, `home:recent`, `home:starred`,
     /// `home:shared`, `home:bin`; `home:opens` {id} says what opening that file does (without
     /// opening it): `{"opens": "editor" | "preview" | "download", "url"}`.
@@ -265,6 +268,7 @@ impl Home {
     /// `home:photos:edit:<what>` (photo_edit.rs `test_run`), `home:photos:enable`, `home:photos:sub` {on}, `home:photos:order`
     /// {newest}, `home:photos:open` {index}, `home:photos:key` {key: next, prev, close, zoomin,
     /// zoomout, fit, play, pause}, `home:photos:slideshow` {every, shuffle, play}.
+    #[cfg(target_arch = "wasm32")]
     fn photos_test(&mut self, ctx: &egui::Context, id: &str, params: &Json) -> Result<Json, String> {
         let flag = |k: &str, d: bool| params.get(k).and_then(Json::as_bool).unwrap_or(d);
         let now = ctx.input(|i| i.time);

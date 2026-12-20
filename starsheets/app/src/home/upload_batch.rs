@@ -809,7 +809,7 @@ impl UploadBatch {
     }
 
     /// The test hook's view of the batch (web test scripts read it).
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> Json {
         let name = |s: &Status| match s {
             Status::Waiting => "waiting".to_string(),
