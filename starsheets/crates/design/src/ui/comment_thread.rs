@@ -197,20 +197,7 @@ fn anchor_line(ui: &mut Ui, look: &Look, view: &ThreadView) {
 
 /// The Resolve tick and the ⋮ menu, right to left.
 fn first_controls(ui: &mut Ui, look: &Look, view: &ThreadView, role: Role, out: &mut ThreadOut) {
-    let rows = menu_rows(view, role);
-    if !rows.is_empty() {
-        let more = more_button(ui, look, "More options");
-        out.targets.push(("comment:more", more.rect));
-        egui::Popup::menu(&more).id(more.id.with("menu")).show(|ui| {
-            menu_style(ui, look, 160.0);
-            for (label, act) in rows {
-                if menu_row(ui, look, None, label, "", true).clicked() {
-                    out.action = Some(act);
-                    ui.close();
-                }
-            }
-        });
-    }
+    more_menu(ui, look, menu_rows(view, role), out);
     if may(role, Act::Resolve).is_ok() {
         let (rect, r) = ui.allocate_exact_size(vec2(TICK, TICK), Sense::click());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Resolve"));
@@ -226,7 +213,26 @@ fn first_controls(ui: &mut Ui, look: &Look, view: &ThreadView, role: Role, out: 
     }
 }
 
-/// A resolved thread on three short lines: who resolved it, the first comment, replies + Re-open.
+/// The ⋮ button and its menu of `rows` (nothing when there are none).
+fn more_menu(ui: &mut Ui, look: &Look, rows: Vec<(&'static str, ThreadAction)>, out: &mut ThreadOut) {
+    if !rows.is_empty() {
+        let more = more_button(ui, look, "More options");
+        out.targets.push(("comment:more", more.rect));
+        egui::Popup::menu(&more).id(more.id.with("menu")).show(|ui| {
+            menu_style(ui, look, 160.0);
+            for (label, act) in rows {
+                if menu_row(ui, look, None, label, "", true).clicked() {
+                    out.action = Some(act);
+                    ui.close();
+                }
+            }
+        });
+    }
+}
+
+/// A resolved thread on three short lines: who resolved it (and the ⋮ with Delete for whoever may
+/// delete it, so it goes without being re-opened; no Edit while folded), the first comment,
+/// replies + Re-open.
 fn folded(ui: &mut Ui, look: &Look, view: &ThreadView, role: Role, out: &mut ThreadOut) {
     let green = if ui.visuals().dark_mode { crate::current::house::GREEN_ON_DARK } else { crate::current::house::GREEN };
     let who = view.resolved_by.as_deref().map_or_else(|| "Resolved".to_string(), |b| format!("Resolved by {b}"));
@@ -236,6 +242,8 @@ fn folded(ui: &mut Ui, look: &Look, view: &ThreadView, role: Role, out: &mut Thr
         let c = rect.center();
         ui.painter().line(vec![c + vec2(-5.0, 0.0), c + vec2(-2.0, 3.0), c + vec2(5.0, -4.0)], Stroke::new(1.6, super::rgb(green)));
         ui.label(RichText::new(who).size(text::NOTE).color(super::rgb(green)));
+        let rows = menu_rows(view, role).into_iter().filter(|r| matches!(r.1, ThreadAction::Delete(_))).collect();
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| more_menu(ui, look, rows, out));
     });
     if let Some(first) = view.entries.first() {
         ui.horizontal(|ui| {

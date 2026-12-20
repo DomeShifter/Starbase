@@ -133,6 +133,36 @@ fn resolved_card_folds_with_reopen() {
     assert!(h.query_by_label("Re-open").is_none());
 }
 
+/// Done when (card 113 slice 2b): a resolved thread keeps its ⋮ with Delete for whoever the table
+/// lets delete it, so it can go without being re-opened first; a folded card never offers Edit.
+#[test]
+fn resolved_card_keeps_delete_for_who_may_delete() {
+    for role in [Role::Viewer, Role::Commenter, Role::Editor, Role::Owner] {
+        // Sam looks at Maya's resolved thread.
+        let mut h = harness(thread("sam", true), role);
+        let may = allowed(Act::DeleteOther, role);
+        assert_eq!(h.query_by_label("More options").is_some(), may, "{role:?} ⋮ on a resolved thread");
+        if may {
+            assert!(h.state().3.contains(&"comment:more"), "{role:?}: the ⋮ has its target name");
+            h.get_by_label("More options").click();
+            h.run_steps(3);
+            assert!(h.query_by_label("Edit").is_none(), "{role:?}: no Edit on a folded card");
+            h.get_by_label("Delete").click();
+            h.run_steps(2);
+            assert_eq!(h.state().2, vec![ThreadAction::Delete(0)], "{role:?}");
+        }
+    }
+    // Maya's own resolved thread, nobody else replied: a commenter may delete it, still no Edit.
+    let mut alone = thread("maya", true);
+    alone.entries.truncate(1);
+    alone.others_replied = false;
+    let mut h = harness(alone, Role::Commenter);
+    h.get_by_label("More options").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Edit").is_none());
+    h.get_by_label("Delete");
+}
+
 /// Replies past the first three wait behind "N more replies"; the entry being edited has no text.
 #[test]
 fn long_threads_fold_and_editing_hides_the_text() {
