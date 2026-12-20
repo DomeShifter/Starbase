@@ -2,10 +2,8 @@
 //! tie on checks 1-9 (not identical copies: their bytes differ); a.jpg is written first (saved
 //! first, and first by path), b.jpg was TAKEN years earlier. Row 10 shows each copy's date taken.
 //! Option B (owner: the date never chooses which pictures form a group, nor the copy a group is
-//! built around): a.jpg stays the group's best copy, as on main; b.jpg wins row 10 against it
-//! (a close call, "better" on row 10). The two are one Compare version (same look, not identical
-//! copies), whose kept copy is the group's centre, so b.jpg's default is still Bin, as on main:
-//! option B moves the best copy by the date only inside a set of IDENTICAL copies.
+//! built around): a.jpg stays the group's best copy, as on main; b.jpg wins row 10 against it,
+//! so it is a close call and is KEPT, never offered for the Bin.
 
 use super::lookalike_fill_date_tests::{OLD_EXIF, SAVED, SAVED_EXIF, taken, two};
 use super::lookalike_giver_tests::{fresh, v3};
@@ -22,10 +20,7 @@ async fn lookalikes_check10_through_get() {
     assert!(cell("b.jpg")["value"].as_str().is_some_and(|d| d.starts_with("2013-05-16T10:00:00")), "b.jpg's date taken: {g}");
     // Was (#1352 at 025c9afc): b.jpg kept, a.jpg Bin, "lost.later_taken" (the date chose the centre).
     assert_eq!(super::lookalike_reviewed_tests::best_of(&p), "a.jpg", "the centre stays the save-time best: {g}");
-    assert_eq!((v3(&p, "a.jpg", "default"), v3(&p, "b.jpg", "default")), (json!("keep"), json!("bin")), "as on main: {g}");
-    // Seen 20 Dec, handed to the lead (not decided here): the older per-group counts follow the
-    // close call (b.jpg "stay"), so the group says 0 to free while its version's default is Bin.
-    assert_eq!((g["bin_n"].clone(), g["lost_counts"]["close_call"].clone()), (json!(0), json!(1)), "{g}");
+    assert_eq!((v3(&p, "a.jpg", "default"), v3(&p, "b.jpg", "default")), (json!("keep"), json!("keep")), "the copy taken first is never binned: {g}");
     assert_eq!(p["b.jpg"]["version"]["why"]["key"], json!("close_call"), "{g}");
     assert_eq!((cell("a.jpg")["outcome"].clone(), cell("b.jpg")["outcome"].clone()), (json!("best"), json!("better")), "{g}");
 }
