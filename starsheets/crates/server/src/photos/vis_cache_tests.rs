@@ -524,8 +524,13 @@ fn memo_of(n: usize) -> Vec<(String, Option<super::albums::Seen>)> {
 
 /// Runs `body` until no change to "who may see what" happened while it ran (other tests bump the
 /// count at any time, and a put made under an older count is rightly thrown away).
+///
+/// Card 399: it waits for a quiet moment for up to 60 s (not 1 s: on a busy build machine the
+/// other tests' shares and scans bump the count for longer than that); the checks inside `body`
+/// are not loosened.
 fn steady(mut body: impl FnMut(u64) -> bool) {
-    for _ in 0..200 {
+    let t = std::time::Instant::now();
+    while t.elapsed() < std::time::Duration::from_secs(60) {
         let g = crate::listcache::vis_start();
         if body(g) && g == crate::listcache::vis_start() {
             return;
@@ -628,7 +633,7 @@ fn an_entry_replaced_between_get_and_put_is_copied_with_the_old_start_time_and_t
         let key = format!("vc341-replaced-{g}-{:?}", std::thread::current().id());
         super::vis_cache::put(key.clone(), g, 0, None, memo_of(10));
         let Some(old) = super::vis_cache::get(&key, 0) else { return false };
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(2)); // only so the replacement's clock is later
         // Another request replaces the entry meanwhile (a different answer, a later start time).
         super::vis_cache::put(key.clone(), g, 0, None, vec![("other".into(), seen(5))]);
         let Some((replaced_at, _)) = super::vis_cache::get(&key, 0) else { return false };
