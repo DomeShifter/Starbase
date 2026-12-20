@@ -316,7 +316,17 @@ fn diag_s13b_where_the_old_reference_differs() {
         let mut by_key: Vec<usize> = (0..n).collect();
         by_key.sort_by(|&x, &y| vs[x].key.cmp(&vs[y].key).then(x.cmp(&y)));
         let beats = |i: usize, j: usize| compare(&vs[i], &vs[j]).winner == Win::A;
-        let Some(old) = by_key.iter().copied().find(|&i| (0..n).all(|j| j == i || !beats(j, i))) else { continue };
+        let wins = |i: usize| (0..n).filter(|&j| j != i && beats(i, j)).count();
+        let old = by_key.iter().copied().find(|&i| (0..n).all(|j| j == i || !beats(j, i))).unwrap_or_else(|| {
+            by_key
+                .iter()
+                .copied()
+                .fold(None, |acc: Option<usize>, i| match acc {
+                    Some(a) if wins(a) >= wins(i) => Some(a),
+                    _ => Some(i),
+                })
+                .unwrap_or(0)
+        });
         let new = rank(&vs, None).best;
         if old != new && out.len() < 3 {
             let f = |v: &Version| {
@@ -326,10 +336,12 @@ fn diag_s13b_where_the_old_reference_differs() {
                 )
             };
             out.push(format!(
-                "round {round} ({n} copies): main's key order picks #{old} [{}], rank picks #{new} [{}]; compare(old,new) = {:?}",
+                "round {round} ({n} copies): main's key order picks #{old} [{}], rank picks #{new} [{}]; compare(old,new) = {:?}; wins old {} new {}",
                 f(&vs[old]),
                 f(&vs[new]),
-                compare(&vs[old], &vs[new])
+                compare(&vs[old], &vs[new]),
+                wins(old),
+                wins(new)
             ));
         }
     }
