@@ -60,7 +60,15 @@ async fn page_requests_of_two_people_build_each_allowed_set_once() {
     // while the round runs: the visibility count, the listing count, the shared cache being
     // cleared, and the person's access view being built again (its own 120 s limit, or another
     // thing moving its key: card 399, run s390d: ben's set was built once more in a quiet round).
-    let state = || (crate::listcache::vis_start(), app.store.listing_epoch(), pushed(), crate::sharing::builds_at(&app.store.root), crate::sharing::access_gen(&app.store.root));
+    let state = || {
+        (
+            crate::listcache::vis_start(),
+            app.store.listing_epoch(),
+            pushed(),
+            crate::sharing::builds_at(&app.store.root),
+            crate::sharing::access_gen(&app.store.root),
+        )
+    };
     let start = std::time::Instant::now();
     while start.elapsed() < std::time::Duration::from_secs(120) {
         let _ = (page(&app, "ada", 0).await, page(&app, "ben", 0).await);
