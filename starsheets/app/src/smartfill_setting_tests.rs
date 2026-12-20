@@ -27,6 +27,17 @@ fn state() -> State {
 }
 
 fn harness(open: bool) -> egui_kittest::Harness<'static, State> {
+    let mut h = raw_harness(open);
+    if open {
+        // Card 397: Suggestions is its own section of the Settings window; a person clicks it.
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::Tab, "Suggestions").click();
+        h.run_steps(3);
+    }
+    h
+}
+
+fn raw_harness(open: bool) -> egui_kittest::Harness<'static, State> {
     let mut first = open;
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 1600.0)).with_accessibility_check(false).build_ui_state(
         move |ui, s: &mut State| {
@@ -84,7 +95,8 @@ fn s392_the_tick_box_is_in_settings_and_reflects_the_switch() {
         assert!(ticked(&h), "ticked, frame {frame}");
         h.run_steps(1);
     }
-    assert!(h.query_by_label("Suggestions").is_some(), "the section title");
+    // "Suggestions" is both the list entry (a Tab) and the section title: look at the title only.
+    assert!(h.query_all_by_label("Suggestions").any(|n| n.accesskit_node().role() != egui::Role::Tab), "the section title");
     assert!(h.query_by_label("Offers to fill the rest of a column when it sees a pattern.").is_some(), "the help line");
     assert!(h.query_by_label("These choices apply straight away.").is_some(), "one line for all three boxes (slice 2)");
     assert_eq!(ticked(&h), true, "on by default");
