@@ -9,6 +9,7 @@ Run: SBK_BROWSER=chromium|firefox SLOT=s396a ~/.claude/tools/starbase-browser-ki
 Exit 1 on a FAIL, 3 when set-up fails (the test is broken, not the product)."""
 import json
 import sys
+import time
 
 from starbase_browser import session
 
@@ -47,7 +48,12 @@ def row_gap(p):
 def run():
     with session() as s:
         p = s.page
-        p.goto(s.base + "/sheets/?new=1&test", wait_until="commit")
+        now = int(time.time() * 1000)
+        r = p.request.post(s.base + f"/api/new?kind=sheet&name=c396a-{now}&folder=&token=c396a{now}")
+        if r.status != 201:
+            check(False, f"setup: api/new answered {r.status}", r.text()[:200])
+            sys.exit(3)
+        p.goto(s.base + "/?file=" + r.json()["id"] + "&test", wait_until="commit")
         state(p)
         p.wait_for_timeout(2500)
         p.mouse.click(500, 400)
