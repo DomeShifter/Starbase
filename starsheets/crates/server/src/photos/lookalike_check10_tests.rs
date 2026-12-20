@@ -64,3 +64,40 @@ async fn check10_reviewed_group_whose_members_change() {
     assert_eq!(g2["files_n"], json!(2), "c.jpg is not alike to a.jpg, so it left the group: {g2}");
     assert!(!p2.contains_key("c.jpg"), "{g2}");
 }
+
+/// Delta review of #1352: the other way, a reviewed group that GAINS a file when check 10 moves
+/// the best copy. Pairs a-b and b-c only. a.jpg is taken first, so the group is the star around
+/// a.jpg: {a, b}; ada reviews it. Then b.jpg's date is set to an earlier day: b.jpg becomes the
+/// best and c.jpg (alike to b.jpg) joins: {a, b, c}. No mark holds c.jpg, so the group SHOWS
+/// AGAIN (nothing written, moved or marked by the page load).
+#[tokio::test]
+async fn check10_reviewed_group_that_gains_a_file_shows_again() {
+    use super::lookalike_reviewed_tests::{best_of, keep_all, listed, padded, twins_of};
+    use super::lookalike_v3_tests::{app_with_bytes, meta, only_pairs};
+    let (a, b, c) = ("ada/T/a.jpg", "ada/T/b.jpg", "ada/T/c.jpg");
+    let [pa, pb] = twins_of(1600, 1600);
+    let mut third = halves(80, 60);
+    for x in 4..20 {
+        for y in 4..20 {
+            third.put_pixel(x, y, image::Rgb([0, 0, 200]));
+        }
+    }
+    let pc = padded(jpeg(&third), 1600);
+    let (app, th) = app_with_bytes("lk-check10-gains", &["ada"], &[(a, pa), (b, pb), (c, pc)], None).await;
+    only_pairs(&app, &th, &[(a, b, "saved"), (b, c, "saved")]).await;
+    meta(&app, a, Some("2010-01-01T10:00:00"), None, None);
+    meta(&app, b, Some("2013-05-16T10:00:00"), None, None);
+    meta(&app, c, Some("2016-02-02T10:00:00"), None, None);
+    let (g, p) = listed(&app, "a.jpg").await;
+    assert_eq!((best_of(&p).as_str(), g["files_n"].clone()), ("a.jpg", json!(2)), "a.jpg taken first: the group is {{a, b}}: {g}");
+    keep_all(&app, &g).await;
+    assert!(listed(&app, "a.jpg").await.0.is_null(), "Keep all did not hide the group");
+    // Check 10 moves the best copy: b.jpg is now taken first, and c.jpg is alike to b.jpg.
+    meta(&app, b, Some("2005-01-01T10:00:00"), None, None);
+    let (g2, p2) = listed(&app, "a.jpg").await;
+    assert!(!g2.is_null(), "a reviewed group that gained c.jpg stayed hidden");
+    assert_eq!((best_of(&p2).as_str(), g2["files_n"].clone()), ("b.jpg", json!(3)), "{g2}");
+    for f in [a, b, c] {
+        assert!(app.store.full(f).exists(), "{f}: a page load moved a file");
+    }
+}

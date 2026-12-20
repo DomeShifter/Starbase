@@ -6,7 +6,7 @@
 //! Keep and the server's check 10 ask) on the server's row-10 values. Shaped after #1313's
 //! `compare_oldest_tests.rs` (its plan-based giver is not used: no note in this slice).
 use super::super::lookalikes::LGroup;
-use super::tests::{scene_s1_dates, scene_s1_three};
+use super::tests::{scene_s1_dates, scene_s1_only, scene_s1_three};
 use super::*;
 
 /// Row 10's marks, column by column.
@@ -64,6 +64,44 @@ fn three_versions_have_one_tick() {
     assert_eq!(ticked(&scene_s1_three(&[])), vec![0], "A, the earliest of three");
     assert_eq!(ticked(&scene_s1_three(&[(4, Some("2012-01-01T10:00:00Z"), "best")])), vec![4], "E, taken first");
     assert_eq!(ticked(&scene_s1_three(&[(4, Some("2013-05-16T20:00:00Z"), "best")])), Vec::<usize>::new(), "A and E the same day");
-    // A Bin copy of another version taken earlier than every best copy: no best copy is "earliest".
-    assert_eq!(ticked(&scene_s1_three(&[(5, Some("2012-01-01T10:00:00Z"), "better")])), vec![5], "F, taken first, wins inside its version");
+    // The tick marks the copy Keep keeps: a Bin copy of version 3 (F) never gets it, the versions'
+    // best copies are compared (A 2013 is the earliest of A, C, E).
+    assert_eq!(ticked(&scene_s1_three(&[(5, Some("2012-01-01T10:00:00Z"), "better")])), vec![0], "the best copies decide");
+}
+
+// ---- delta review of #1352 at f1b196f1: the ONE tick is placed, not only kept -------------------
+
+/// The earliest version has one copy (wins() never ticks a lone copy): it still gets the tick.
+#[test]
+fn a_lone_copy_of_the_earliest_version_gets_the_tick() {
+    let g = scene_s1_only(&[0, 2, 3], &[]);
+    assert_eq!(ticked(&g), vec![0], "A alone in version 1, taken 2013, is the earliest");
+}
+
+/// Two versions of one copy each (the common case): the earlier one is ticked, either way round.
+#[test]
+fn two_lone_versions_tick_the_earlier_one() {
+    assert_eq!(ticked(&scene_s1_only(&[0, 2], &[])), vec![0], "A 2013 before C 2014");
+    assert_eq!(ticked(&scene_s1_only(&[0, 2], &[(2, Some("2012-03-01T10:00:00Z"), "best")])), vec![1], "C 2012 before A 2013");
+    assert_eq!(ticked(&scene_s1_only(&[0, 2], &[(2, None, "best")])), vec![0], "dated beats undated");
+    assert_eq!(ticked(&scene_s1_only(&[0, 2], &[(2, Some("2013-05-16T20:00:00Z"), "best")])), Vec::<usize>::new(), "same day: none");
+}
+
+/// Inside the earliest version a Bin copy taken the same day and saved earlier is "better" on the
+/// row by the save time; the tick still goes on the Best copy, the one Keep keeps.
+#[test]
+fn the_tick_is_on_the_kept_copy_never_on_a_same_day_bin_copy() {
+    let g = scene_s1_dates(&[(1, Some("2013-05-16T09:00:00Z"), "better")]);
+    assert_eq!(ticked(&g), vec![0], "A (kept), not B (Bin, saved earlier the same day)");
+    // One version only: the same (the Best copy, never the Bin copy).
+    let g = scene_s1_only(&[0, 1], &[(1, Some("2013-05-16T09:00:00Z"), "better")]);
+    assert_eq!(ticked(&g), vec![0], "one version: the kept copy");
+}
+
+/// A version still being read (server "unread", the page's Reading): nobody is called earliest.
+#[test]
+fn a_version_still_being_read_leaves_no_tick() {
+    assert_eq!(ticked(&scene_s1_only(&[0, 2], &[(2, Some("unread"), "best")])), Vec::<usize>::new());
+    assert_eq!(row10(&scene_s1_only(&[0, 2], &[(2, Some("unread"), "best")]))[1], Mark::Reading);
+    assert_eq!(ticked(&scene_s1_dates(&[(2, Some("unread"), "best")])), Vec::<usize>::new());
 }

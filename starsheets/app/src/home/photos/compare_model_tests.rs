@@ -754,9 +754,26 @@ pub(in crate::home) fn scene_s1_three(dates: &[(usize, Option<&str>, &str)]) -> 
     group_of(&cols)
 }
 
+/// [`scene_s1_dates`] with only the columns `keep` (indices into A, B, C, D), in that order: e.g.
+/// `[0, 2]` = two versions of one copy each. `dates` indices are A=0..D=3 as in the full scene.
+pub(in crate::home) fn scene_s1_only(keep: &[usize], dates: &[(usize, Option<&str>, &str)]) -> LGroup {
+    let mut cols = s1_cols(&(1..=10).collect::<Vec<u8>>());
+    s1_set_dates(&mut cols, dates);
+    let mut out: Vec<Col> = Vec::new();
+    for (i, mut c) in cols.into_iter().enumerate() {
+        if keep.contains(&i) {
+            c.cells = in_order(&c.cells, &NEW_ORDER);
+            out.push(c);
+        }
+    }
+    group_of(&out)
+}
+
+/// `Some("unread")` = the server's "unread" (still being read) with no value.
 fn s1_set_dates(cols: &mut [Col], dates: &[(usize, Option<&str>, &str)]) {
     for &(i, d, outcome) in dates {
         match d {
+            Some("unread") => set(&mut cols[i].cells, 10, Json::Null, "unread", outcome),
             Some(t) => set(&mut cols[i].cells, 10, json!(t), "rec", outcome),
             None => set(&mut cols[i].cells, 10, Json::Null, "none", outcome),
         }
