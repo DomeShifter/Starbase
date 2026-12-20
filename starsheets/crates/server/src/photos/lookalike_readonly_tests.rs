@@ -142,7 +142,11 @@ async fn previews_keep_the_lookalikes_answer_and_a_real_change_does_not() {
         let page = get(&app, LOOKS, Some("ben"), &[]).await.json;
         // The Keep is sent from the page as it is now (its key and stamp).
         let g = &page["groups"][0];
-        let body = if body.is_null() { json!({"lookalike": {"key": g["key"], "stamp": g["stamp"]}, "bin": [ids["ben/T/b.jpg"]], "chosen": []}) } else { body };
+        let body = if body.is_null() {
+            json!({"lookalike": {"key": g["key"], "stamp": g["stamp"]}, "bin": [ids["ben/T/b.jpg"]], "chosen": []})
+        } else {
+            body
+        };
         let (reqs, lists, before) = state(&app);
         let n = computes(&me);
         let r = post(&app, uri, Some(who), &body).await;
@@ -197,8 +201,12 @@ async fn every_describe_form_changes_nothing() {
     let (app, th) = two("ro-describe").await;
     let me = owner(&app.store.root, "ben");
     let ask = json!({"q": "red car at night", "v": [th["ben/T/a.jpg"], th["ben/T/b.jpg"]]});
-    let forms: [(Option<&str>, Value, u16); 4] =
-        [(Some("ben"), ask.clone(), 409), (Some("ben"), json!({"q": "x"}), 400), (Some("ben"), json!("not an object"), 400), (None, ask.clone(), 401)];
+    let forms: [(Option<&str>, Value, u16); 4] = [
+        (Some("ben"), ask.clone(), 409),
+        (Some("ben"), json!({"q": "x"}), 400),
+        (Some("ben"), json!("not an object"), 400),
+        (None, ask.clone(), 401),
+    ];
     let mut tries = 0;
     loop {
         tries += 1;

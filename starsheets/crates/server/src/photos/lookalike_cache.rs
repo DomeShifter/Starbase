@@ -585,7 +585,8 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
     };
     let waited_ms = t0.elapsed().as_millis();
     let out = page_of(app, me, &built, offset).await;
-    let line = served_line(waited_ms, started, moved.as_deref().unwrap_or("empty"), offset, built.made.elapsed().as_millis(), t0.elapsed().as_millis());
+    let line =
+        served_line(waited_ms, started, moved.as_deref().unwrap_or("empty"), offset, built.made.elapsed().as_millis(), t0.elapsed().as_millis());
     eprintln!("{line}");
     out
 }
