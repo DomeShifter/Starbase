@@ -119,7 +119,7 @@ impl Home {
     }
 
     /// For the test hook: the sort now in force.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn commands_state(&self) -> serde_json::Value {
         serde_json::json!({ "sortBy": self.sort_by, "descending": self.descending, "mixed": self.mixed })
     }

@@ -446,7 +446,7 @@ impl PlacesMap {
         self.centre[1] = self.centre[1].clamp(half, 1.0 - half);
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> Json {
         let r = |r: &Rect| json!([r.min.x, r.min.y, r.width(), r.height()]);
         json!({

@@ -548,7 +548,7 @@ impl Albums {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> Json {
         let c = |v: &Vec<Card>| {
             v.iter()
