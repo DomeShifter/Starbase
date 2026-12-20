@@ -4,7 +4,12 @@
 //! Owner decisions (20 Dec): "Can comment" may add, reply and resolve ANY thread, but edit and
 //! delete only their own. Lead defaults, one line each in [`TABLE`]: "Can change" may delete but
 //! not edit another person's comment (P1); a commenter may delete an own thread only while nobody
-//! else has replied (P2). An author with no "(username)" (Excel, an older file) is nobody's own.
+//! else has replied (P2). [`whose`] mirrors [`signature`]: "Name (username)", or the bare username
+//! when the display name is empty. Any other author with no "(username)" (Excel, an older or
+//! desktop file) is LEGACY: "Can change" may edit it, as before card 113.
+//!
+//! LIMIT (until slice 5, when the server writes a verified author): an Excel author named exactly
+//! like a username ("maya") cannot be told apart from that person's own bare-username signature.
 
 use crate::Role;
 
@@ -48,7 +53,7 @@ pub const TABLE: [(Act, [bool; 4]); 12] = [
     // P1 (lead default): nobody edits another person's words.
     (Act::EditOther, [false, false, false, false]),
     // LEGACY (lead 20 Dec): no Starbase author (Excel, older or desktop files): as before card 113.
-    (Act::EditLegacy, [false, false, false, false]),
+    (Act::EditLegacy, [false, false, true, true]),
     (Act::DeleteOwn, [false, true, true, true]),
     // P2 (lead default): a commenter's own thread is theirs to delete only until someone else replies.
     (Act::DeleteOwnReplied, [false, false, true, true]),
@@ -105,14 +110,19 @@ pub enum Whose {
 }
 
 /// Whose the entry signed `author` is for the signed-in `username` (empty: nobody signed in).
+/// See the module LIMIT: a bare author equal to `username` counts as theirs.
 pub fn whose(author: &str, username: &str) -> Whose {
-    if is_own(author, username) { Whose::Own } else { Whose::Other }
+    match crate::people::author_parts(author) {
+        (_, Some(u)) if !username.is_empty() && u == username => Whose::Own,
+        (_, Some(_)) => Whose::Other,
+        (bare, None) if !username.is_empty() && bare == username => Whose::Own,
+        (_, None) => Whose::Legacy,
+    }
 }
 
 /// Is `author` the signed-in `username`'s own ([`whose`])?
 pub fn is_own(author: &str, username: &str) -> bool {
-    let (_, user) = crate::people::author_parts(author);
-    !username.is_empty() && user == Some(username)
+    whose(author, username) == Whose::Own
 }
 
 /// Editing or deleting a thread's entry.
