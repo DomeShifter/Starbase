@@ -103,7 +103,9 @@ mod refresh_coalesce_tests;
 mod role_fail_closed_tests;
 mod sharing;
 mod sidebar;
-#[cfg(target_arch = "wasm32")]
+#[cfg(test)]
+mod state_keys_tests;
+#[cfg(any(test, target_arch = "wasm32"))]
 mod test;
 pub(crate) mod textpreview;
 #[cfg(test)]

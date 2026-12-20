@@ -273,7 +273,7 @@ impl PhotoMode {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 impl PhotoMode {
     pub(super) fn locked_state(&self) -> Json {
         json!({

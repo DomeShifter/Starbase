@@ -456,7 +456,7 @@ impl Home {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(super) fn note_text(&self) -> Option<&str> {
         self.undo.note.as_ref().map(|n| n.text.as_str())
     }

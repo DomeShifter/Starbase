@@ -5,7 +5,7 @@
 //! `skip_dup=1`, crates/server/src/store.rs).
 
 use egui::Ui;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 use serde_json::{Value as Json, json};
 
 use super::{Got, PhotoMode};
@@ -22,7 +22,7 @@ pub(in crate::home) struct Uploads {
 }
 
 impl Uploads {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> Json {
         let mut v = self.batch.test_state();
         v["button"] = json!(self.btn);
