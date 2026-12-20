@@ -138,7 +138,9 @@ fn the_stages_give_the_frozen_answers() {
         let public = routes::lookup(m, p).is_some_and(|r| r.owner == Owner::Public);
         assert!(!public || (p[0] == "public" && p.len() >= 2), "{at}: a public link row on a path handle_inner does not answer first");
         assert_eq!(stage_body(m, p), if public { Kind::Form } else { want }, "{at}: body limit");
-        let want = legacy_may_change(m, p);
+        // Card 390 S4c moved this pin on purpose: the rows listed as only reading
+        // (`routes::readonly_tests::READS_ONLY`, which pins them) no longer date the lists.
+        let want = legacy_may_change(m, p) && !routes::readonly_tests::listed(m, p);
         reads += usize::from(*m == "GET" && want);
         assert_eq!(stage_changes_list(m, p), want, "{at}: list cache");
         let path = format!("/api/{}", p.join("/"));
@@ -284,7 +286,8 @@ fn rows_agree_with_the_list_cache() {
     let own = own_samples();
     let mut reads_that_change = 0;
     for (r, m, p) in &own {
-        let want = legacy_may_change(m, p);
+        // Card 390 S4c: the listed read-only rows are left out on purpose (pinned by readonly_tests).
+        let want = legacy_may_change(m, p) && !routes::readonly_tests::listed(m, p);
         reads_that_change += usize::from(*m == "GET" && want);
         assert_eq!(r.changes_list(m), want, "{m} /api/{}: may_change says {want}", p.join("/"));
     }

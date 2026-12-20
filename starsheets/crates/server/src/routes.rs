@@ -107,6 +107,11 @@ pub enum Lists {
     OnWrite,
     /// A GET too (a document opened counts for Recent).
     AlsoOnRead,
+    /// Card 390 S4c: a request that only reads, though it is not a GET (a question with a body,
+    /// e.g. what Keep would do). It never counts as a change: not for the Drive's kept lists nor
+    /// for the kept Look-alikes answer ([`is_change`]). Only on rows with named methods, each
+    /// listed with this reason in `routes_tests::READS_ONLY` (a new row is `OnWrite`).
+    ReadsOnly(&'static str),
 }
 
 /// The access check `gate` (main.rs) runs before `Store::route`. Store routes only.
@@ -145,8 +150,19 @@ impl Route {
 
     /// Whether this request can change the file list (`listcache::may_change`).
     pub fn changes_list(&self, method: &str) -> bool {
-        method != "GET" || self.lists == Lists::AlsoOnRead
+        match self.lists {
+            Lists::ReadsOnly(_) => false,
+            Lists::AlsoOnRead => true,
+            Lists::OnWrite => method != "GET",
+        }
     }
+}
+
+/// Card 390 S4c: whether a finished `/api/<p>` request counts as a change for the kept
+/// Look-alikes answer (main.rs `handle_paths`): every method but GET, HEAD and OPTIONS, unless
+/// its row only reads. No row: a change (fails closed).
+pub fn is_change(method: &str, p: &[String]) -> bool {
+    !matches!(method, "GET" | "HEAD" | "OPTIONS") && lookup(method, p).is_none_or(|r| !matches!(r.lists, Lists::ReadsOnly(_)))
 }
 
 fn path_matches(pattern: &[Seg], p: &[String]) -> bool {
@@ -208,6 +224,12 @@ const fn media(methods: &'static [&'static str], path: &'static [Seg]) -> Route 
 
 const fn photos(path: &'static [Seg]) -> Route {
     row(ANY, path, Owner::Photos, Needed, Small)
+}
+
+/// Card 390 S4c: a Photos POST that only reads (`Lists::ReadsOnly`, listed in
+/// `routes_readonly_tests::READS_ONLY` with the same reason).
+const fn photos_reads_only(path: &'static [Seg], why: &'static str) -> Route {
+    Route { methods: POST, lists: Lists::ReadsOnly(why), ..photos(path) }
 }
 
 const GET: &[&str] = &["GET"];
@@ -309,6 +331,12 @@ pub static ROUTES: &[Route] = &[
     photos(&[Lit("photos"), Lit("albums"), Rest]),
     photos(&[Lit("photos"), Lit("background"), Rest]),
     photos(&[Lit("photos"), Lit("disable"), Rest]),
+    // Card 390 S4c: the Look-alikes page sends one per group on screen; counted as a change it
+    // made every next open work the whole answer out again.
+    photos_reads_only(
+        &[Lit("photos"), Lit("duplicates"), Lit("preview")],
+        "what Keep would do, written nowhere: reads the copies, their details files and the index (keep_merge::preview_now)",
+    ),
     photos(&[Lit("photos"), Lit("duplicates"), Rest]),
     photos(&[Lit("photos"), Lit("edits"), Rest]),
     photos(&[Lit("photos"), Lit("enable"), Rest]),
@@ -324,6 +352,10 @@ pub static ROUTES: &[Route] = &[
     photos(&[Lit("photos"), Lit("scan"), Rest]),
     photos(&[Lit("photos"), Lit("shared"), Rest]),
     photos(&[Lit("photos"), Lit("status"), Rest]),
+    photos_reads_only(
+        &[Lit("photos"), Lit("tags"), Lit("describe")],
+        "ranks the asker's own pictures by a phrase: reads the index; the phrase model and its answers are kept in memory only (tags_api::describe)",
+    ),
     photos(&[Lit("photos"), Lit("tags"), Rest]),
     photos(&[Lit("photos"), Lit("thumb"), Rest]),
     photos(&[Lit("photos"), Lit("tiles"), Rest]),
@@ -365,3 +397,7 @@ pub static ROUTES: &[Route] = &[
     store(ANY, &[Lit("transfers"), Rest], Small, Gate::WhoOnly),
     store(ANY, &[Lit("usage"), Rest], Small, Gate::Usage),
 ];
+
+#[cfg(test)]
+#[path = "routes_readonly_tests.rs"]
+pub(crate) mod readonly_tests;

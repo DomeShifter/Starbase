@@ -41,13 +41,36 @@ static TURNS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = La
 
 /// Something that may change the list or the storage total has happened (or is about to).
 pub fn changed() {
+    #[cfg(test)]
+    count_here();
     VIS.fetch_add(1, Ordering::SeqCst);
     GEN.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Like [`changed`] for a request that can change the list but never who may see a picture.
 pub fn changed_not_visibility() {
+    #[cfg(test)]
+    count_here();
     GEN.fetch_add(1, Ordering::SeqCst);
+}
+
+// Tests (card 390 S4c): the counts above are server-wide and tests run side by side, so each test
+// thread counts the changes made on it (a `#[tokio::test]` runs its requests on its own thread).
+#[cfg(test)]
+thread_local! {
+    static HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_here() {
+    HERE.with(|h| h.set(h.get() + 1));
+}
+
+/// Tests: how many times the kept lists were dated on this thread ([`changed`],
+/// [`changed_not_visibility`], [`touched`]).
+#[cfg(test)]
+pub fn changes_here() -> u64 {
+    HERE.with(std::cell::Cell::get)
 }
 
 /// What one finished request may have changed (card 346 S3). Anything not named here is [`All`]:
@@ -69,6 +92,8 @@ pub enum Touched<'a> {
 /// new count under the same lock as the count moves, so an answer still being worked out (started
 /// under the old count) is never kept by it, and an answer already out of date stays out of date.
 pub fn touched(t: Touched) {
+    #[cfg(test)]
+    count_here();
     if let Touched::File(id) = t
         && (id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
     {
