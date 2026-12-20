@@ -945,6 +945,8 @@ pub fn keep_imports(s: &mut Session, now: &Workbook) -> bool {
 #[cfg(test)]
 mod bare_cells_tests;
 #[cfg(test)]
+mod row_reuse_shapes_tests;
+#[cfg(test)]
 mod row_reuse_tests;
 #[cfg(test)]
 mod slowsheet_roundtrip_tests;

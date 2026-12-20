@@ -8,7 +8,7 @@ use gridcraft_engine::model::Workbook;
 
 use crate::bare_cells_tests::{mixed, same_cells, slow_shape, templates};
 
-fn read(bytes: &[u8], reuse: bool) -> (Workbook, Vec<String>) {
+pub(crate) fn read(bytes: &[u8], reuse: bool) -> (Workbook, Vec<String>) {
     let known = &gridcraft_engine::calc::is_known_function as &dyn Fn(&str) -> bool;
     let opts = (gridcraft_engine::io::XLSX_FUNCTIONS, known);
     let (wb, report) = if reuse { gridcraft_xlsx::read_xlsx_with(bytes, opts) } else { gridcraft_xlsx::read_xlsx_fresh_rows(bytes, opts) }
@@ -19,7 +19,7 @@ fn read(bytes: &[u8], reuse: bool) -> (Workbook, Vec<String>) {
 /// Reads `bytes` with and without row reuse; asserts equal warnings, cells (one by one), row
 /// heights, merged cells and whole workbooks; returns (cells compared, rows with a height or
 /// format compared, merged ranges compared).
-fn old_vs_new(bytes: &[u8]) -> (usize, usize, usize) {
+pub(crate) fn old_vs_new(bytes: &[u8]) -> (usize, usize, usize) {
     let (a, wa) = read(bytes, true);
     let (b, wb) = read(bytes, false);
     assert_eq!(wa, wb, "warnings");
