@@ -164,7 +164,12 @@ fn s397b_the_other_parts_save_keeps_a_parked_choice() {
 #[test]
 fn s397b_search_opens_the_section_of_a_hit() {
     let mut h = harness();
-    h.get_by_role(egui::accesskit::Role::TextInput).type_text("smart fill");
+    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.run_steps(2);
+    for ch in "smart fill".chars() {
+        h.input_mut().events.push(egui::Event::Text(ch.to_string()));
+        h.run_steps(1);
+    }
     h.run_steps(3);
     let typed = h.get_by_role(egui::accesskit::Role::TextInput).value();
     assert!(
