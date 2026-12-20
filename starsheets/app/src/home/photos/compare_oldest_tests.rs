@@ -64,9 +64,9 @@ fn three_versions_have_one_tick() {
     assert_eq!(ticked(&scene_s1_three(&[])), vec![0], "A, the earliest of three");
     assert_eq!(ticked(&scene_s1_three(&[(4, Some("2012-01-01T10:00:00Z"), "best")])), vec![4], "E, taken first");
     assert_eq!(ticked(&scene_s1_three(&[(4, Some("2013-05-16T20:00:00Z"), "best")])), Vec::<usize>::new(), "A and E the same day");
-    // The tick marks the copy Keep keeps: a Bin copy of version 3 (F) never gets it, the versions'
-    // best copies are compared (A 2013 is the earliest of A, C, E).
-    assert_eq!(ticked(&scene_s1_three(&[(5, Some("2012-01-01T10:00:00Z"), "better")])), vec![0], "the best copies decide");
+    // Lead correction (20 Dec): the tick is TRUE, so a Bin copy taken a day before every other
+    // copy gets it (F, version 3's Bin copy, 2012); Keep moves its date onto the kept copy.
+    assert_eq!(ticked(&scene_s1_three(&[(5, Some("2012-01-01T10:00:00Z"), "better")])), vec![5], "F, taken first of all copies");
 }
 
 // ---- delta review of #1352 at f1b196f1: the ONE tick is placed, not only kept -------------------
@@ -93,6 +93,10 @@ fn two_lone_versions_tick_the_earlier_one() {
 fn the_tick_is_on_the_kept_copy_never_on_a_same_day_bin_copy() {
     let g = scene_s1_dates(&[(1, Some("2013-05-16T09:00:00Z"), "better")]);
     assert_eq!(ticked(&g), vec![0], "A (kept), not B (Bin, saved earlier the same day)");
+    // The column order never decides it: B drawn first, the tick is still on A.
+    let mut g = scene_s1_dates(&[(1, Some("2013-05-16T09:00:00Z"), "better")]);
+    g.pics.swap(0, 1);
+    assert_eq!(ticked(&g), vec![1], "A (kept) in the second column");
     // One version only: the same (the Best copy, never the Bin copy).
     let g = scene_s1_only(&[0, 1], &[(1, Some("2013-05-16T09:00:00Z"), "better")]);
     assert_eq!(ticked(&g), vec![0], "one version: the kept copy");
@@ -104,4 +108,14 @@ fn a_version_still_being_read_leaves_no_tick() {
     assert_eq!(ticked(&scene_s1_only(&[0, 2], &[(2, Some("unread"), "best")])), Vec::<usize>::new());
     assert_eq!(row10(&scene_s1_only(&[0, 2], &[(2, Some("unread"), "best")]))[1], Mark::Reading);
     assert_eq!(ticked(&scene_s1_dates(&[(2, Some("unread"), "best")])), Vec::<usize>::new());
+}
+
+/// Lead correction (20 Dec), James's 17 Dec point 2 "the Bin copy is the older file": a Bin copy
+/// taken a DAY earlier than its version's best copy (and every other copy) gets the tick.
+#[test]
+fn a_bin_copy_taken_a_day_earlier_than_its_versions_best_gets_the_tick() {
+    let g = scene_s1_dates(&[(1, Some("2013-05-15T10:00:00Z"), "better")]);
+    assert_eq!(ticked(&g), vec![1], "B (Bin, 15 May) before A (kept, 16 May)");
+    let g = scene_s1_only(&[0, 1], &[(1, Some("2013-05-15T10:00:00Z"), "better")]);
+    assert_eq!(ticked(&g), vec![1], "one version: the same");
 }

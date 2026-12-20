@@ -46,3 +46,9 @@ fn kittest_a_version_still_being_read_draws_no_wins() {
     let h = open_all(scene_s1_only(&[0, 2], &[(2, Some("unread"), "best")]));
     assert_eq!(wins_on_row10(&h, 2), Vec::<usize>::new());
 }
+
+#[test]
+fn kittest_a_bin_copy_taken_a_day_earlier_draws_the_wins() {
+    let h = open_all(scene_s1_dates(&[(1, Some("2013-05-15T10:00:00Z"), "better")]));
+    assert_eq!(wins_on_row10(&h, 4), vec![1], "B, taken the day before A");
+}
