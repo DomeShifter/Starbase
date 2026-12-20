@@ -1405,6 +1405,10 @@ mod shared_counts_unlocked_tests;
 mod month_index_tests;
 
 #[cfg(test)]
+#[path = "full_kept_tests.rs"]
+mod full_kept_tests;
+
+#[cfg(test)]
 #[path = "tilehash_size_tests.rs"]
 mod tilehash_size_tests;
 
