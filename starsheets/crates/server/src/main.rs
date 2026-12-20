@@ -2183,8 +2183,9 @@ async fn handle_paths(State(app): State<Shared>, req: Request) -> Response<Body>
     let parts: Vec<String> = req.uri().path().split('/').filter(|x| !x.is_empty()).map(str::to_string).collect();
     let touches = parts.first().is_some_and(|a| a == "api") && listcache::may_change(req.method().as_str(), &parts[1..]);
     // Card 312 P2: any finished API write (stars, albums, Keep, marks, moves...) dates the kept
-    // Look-alikes answers of this server folder; a GET never does.
-    let writes = parts.first().is_some_and(|a| a == "api") && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    // Look-alikes answers of this server folder; a GET never does, nor a POST that only reads
+    // (card 390 S4c: the route table's `Lists::ReadsOnly` rows).
+    let writes = parts.first().is_some_and(|a| a == "api") && routes::is_change(req.method().as_str(), &parts[1..]);
     let root = writes.then(|| app.store.root.clone());
     // Card 346 S3: who the request is for (with accounts), so a change drops only the kept lists
     // it can change (listcache::scope_of; no person = every list).
