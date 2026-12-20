@@ -417,12 +417,19 @@ pub fn visible(here: App, owner: bool, on: Where) -> Vec<Shown> {
 pub fn visible_in(sections: impl IntoIterator<Item = &'static Section>, here: App, owner: bool, on: Where) -> Vec<Shown> {
     let mut out = Vec::new();
     for section in sections {
+        if section.owner_only && !owner {
+            continue;
+        }
+        if matches!(section.body, Body::Old(_)) && on != Where::Web {
+            continue;
+        }
         let settings: Vec<&'static Setting> = section.settings.iter().filter(|s| s.on.shows_on(on)).filter(|s| owner || !s.owner_only).collect();
         if section.body == Body::Rows && settings.is_empty() {
             continue;
         }
         out.push(Shown { group: section.group(here), section, settings });
     }
+    out.sort_by_key(|s| s.group);
     out
 }
 
@@ -489,7 +496,6 @@ impl SettingsState {
     /// Shows section `id`. Choices waiting for Save are kept.
     pub fn select(&mut self, id: &'static str) {
         self.section = Some(id);
-        self.pending.clear();
     }
 
     /// A choice for setting `id`, which takes effect as `apply` says. `Instant` gives the value
@@ -530,13 +536,13 @@ impl SettingsState {
     pub fn take_saved(&mut self, mine: impl Fn(&str) -> bool) -> Vec<(&'static str, Val)> {
         let (taken, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.saved).into_iter().partition(|(id, _)| mine(id));
         self.saved = left;
-        self.saved.extend(taken.iter().cloned());
         taken
     }
 
     /// Cancel: every waiting choice is dropped and every part is told (see
     /// [`SettingsState::cancelled_since`]).
     pub fn cancel(&mut self) {
+        self.pending.clear();
         self.cancels += 1;
     }
 
