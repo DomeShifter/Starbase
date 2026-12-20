@@ -136,7 +136,7 @@ impl Comments {
             .show(ui.ctx(), |ui| {
                 // The house's fields: a thin grey outline, 2 px blue while typing.
                 house::form_style(ui);
-                let out = thread_card(ui, theme::look(), egui::Id::new(("starsheets_comment_thread", uid, cell)), &view, role, WIDTH, |ui| {
+                let out = thread_card(ui, theme::look(), egui::Id::unique(("starsheets_comment_thread", uid, cell)), &view, role, WIDTH, |ui| {
                     // The box: a new comment, an edit of the first entry, or a reply (none for a viewer).
                     let what = self.draft.as_ref().filter(|(_, dc, ..)| *dc == cell).map(|(_, _, w, _)| *w);
                     let what_now = what.unwrap_or(if thread.is_some() { Writing::Reply } else { Writing::New });

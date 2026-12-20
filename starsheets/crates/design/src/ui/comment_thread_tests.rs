@@ -36,7 +36,7 @@ type State = (ThreadView, Role, Vec<ThreadAction>, Vec<&'static str>);
 fn harness(view: ThreadView, role: Role) -> Harness<'static, State> {
     let mut h = Harness::builder().with_size(vec2(500.0, 500.0)).build_ui_state(
         |ui, st: &mut State| {
-            let out = thread_card(ui, &Look::DARK, Id::new("t"), &st.0, st.1, 300.0, |ui| {
+            let out = thread_card(ui, &Look::DARK, Id::unique("t"), &st.0, st.1, 300.0, |ui| {
                 ui.label("reply slot");
             });
             st.2.extend(out.action);
@@ -165,10 +165,10 @@ fn card_pictures_light_and_dark() {
         done.selected = false;
         let shot = crate::shot::render(&ctx, vec2(720.0, 420.0), 3, |ui| {
             ui.horizontal_top(|ui| {
-                thread_card(ui, &look, Id::new("a"), &open, Role::Owner, 300.0, |ui| {
+                thread_card(ui, &look, Id::unique("a"), &open, Role::Owner, 300.0, |ui| {
                     ui.label("Reply or add others with @");
                 });
-                thread_card(ui, &look, Id::new("b"), &done, Role::Owner, 300.0, |_| {});
+                thread_card(ui, &look, Id::unique("b"), &done, Role::Owner, 300.0, |_| {});
             });
         });
         let first = &shot.rgba[..4];

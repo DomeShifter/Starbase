@@ -60,7 +60,7 @@ type State = (ThreadView, Role);
 fn card(v: ThreadView, role: Role) -> Harness<'static, State> {
     let mut h = Harness::builder().with_size(egui::vec2(500.0, 500.0)).build_ui_state(
         |ui, st: &mut State| {
-            thread_card(ui, theme::look(), egui::Id::new("c"), &st.0, st.1, WIDTH, |_| {});
+            thread_card(ui, theme::look(), egui::Id::unique("c"), &st.0, st.1, WIDTH, |_| {});
         },
         (v, role),
     );
