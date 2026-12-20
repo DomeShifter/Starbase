@@ -1329,7 +1329,7 @@ pub(super) fn open_in_new_tab(param: &str, id: &str) {
 /// and anything unknown: download only, never shown).
 pub(super) fn file_kind(name: &str) -> &'static str {
     let lower = name.to_lowercase();
-    if crate::store::is_doc(&lower) {
+    if crate::store::is_doc(&lower) || crate::store::opens_in_docs(&lower) {
         return "doc";
     }
     if [".xlsx", ".xlsm", ".xls", ".csv", ".ods"].iter().any(|x| lower.ends_with(x)) {

@@ -54,6 +54,8 @@ mod kanban_model;
 mod kanban_save;
 mod kanban_spell;
 #[cfg(test)]
+mod legacy_docs_tests;
+#[cfg(test)]
 mod listing_index_tests;
 mod musicbar;
 mod newfile;
