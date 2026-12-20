@@ -1206,5 +1206,8 @@ pub(in crate::home) fn folder_table(ui: &mut Ui, folders: &[FolderRow], agree: b
 }
 
 #[cfg(test)]
+#[path = "compare_oldest_ui_tests.rs"]
+mod oldest_ui_tests;
+#[cfg(test)]
 #[path = "compare_ui_tests.rs"]
 mod tests;

@@ -189,7 +189,7 @@ fn kittest_the_dialog_settles_at_once_on_a_tall_window() {
 }
 
 /// Where a named part was drawn in the latest frame (`house::targets` + `target_sizes`).
-fn drawn(ctx: &egui::Context, name: &str) -> Option<egui::Rect> {
+pub(super) fn drawn(ctx: &egui::Context, name: &str) -> Option<egui::Rect> {
     let c = crate::house::targets(ctx).get(name).cloned()?;
     let s = crate::house::target_sizes(ctx).get(name).cloned()?;
     let (cx, cy, w, h) = (c[0].as_f64()? as f32, c[1].as_f64()? as f32, s[0].as_f64()? as f32, s[1].as_f64()? as f32);
@@ -324,7 +324,7 @@ fn copy_heading_says(h: &egui_kittest::Harness<'static, PhotoMode>, ci: usize, w
     })
 }
 
-fn open_all(group: LGroup) -> egui_kittest::Harness<'static, PhotoMode> {
+pub(super) fn open_all(group: LGroup) -> egui_kittest::Harness<'static, PhotoMode> {
     let (mut h, _) = open_group(1280.0, group);
     h.get_by_label("Show all 10 checks").click();
     h.run_steps(3);

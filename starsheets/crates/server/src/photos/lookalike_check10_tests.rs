@@ -20,3 +20,47 @@ async fn lookalikes_check10_through_get() {
     assert_eq!(p["a.jpg"]["version"]["why"]["key"], json!("lost.later_taken"), "{g}");
     assert_eq!(cell("a.jpg")["outcome"], json!("lost"), "{g}");
 }
+
+/// Review "Missing tests (S13b)": a reviewed group whose MEMBERS change when check 10 moves the
+/// best copy. a.jpg, b.jpg, c.jpg tie on checks 1-9; the pairs are a-b and b-c only (a group is a
+/// star around its best copy). b.jpg is taken first, so it is the best and the group holds all
+/// three; ada reviews it ("Keep all"). Then a.jpg's date is set to an earlier day: a.jpg becomes
+/// the best and c.jpg (not alike to a.jpg) leaves the group. What the page does: the new group
+/// {a, b} is held by the one mark on {a, b, c}, so it STAYS HIDDEN (nothing is written or moved);
+/// Undo (the key the group had when reviewed) shows it again, now around a.jpg with 2 files.
+#[tokio::test]
+async fn check10_reviewed_group_whose_members_change() {
+    use super::lookalike_reviewed_tests::{best_of, keep_all, listed, padded, twins_of, undo};
+    use super::lookalike_v3_tests::{app_with_bytes, meta, only_pairs};
+    let (a, b, c) = ("ada/T/a.jpg", "ada/T/b.jpg", "ada/T/c.jpg");
+    let [pa, pb] = twins_of(1200, 1200);
+    let mut third = halves(80, 60);
+    for x in 4..20 {
+        for y in 4..20 {
+            third.put_pixel(x, y, image::Rgb([0, 0, 200]));
+        }
+    }
+    let pc = padded(jpeg(&third), 1200);
+    let (app, th) = app_with_bytes("lk-check10-members", &["ada"], &[(a, pa), (b, pb), (c, pc)], None).await;
+    only_pairs(&app, &th, &[(a, b, "saved"), (b, c, "saved")]).await;
+    meta(&app, a, Some("2016-02-02T10:00:00"), None, None);
+    meta(&app, b, Some("2013-05-16T10:00:00"), None, None);
+    meta(&app, c, Some("2016-02-02T10:00:00"), None, None);
+    let (g, p) = listed(&app, "b.jpg").await;
+    assert_eq!((best_of(&p).as_str(), g["files_n"].clone()), ("b.jpg", json!(3)), "b.jpg taken first is the best of three: {g}");
+    keep_all(&app, &g).await;
+    assert!(listed(&app, "b.jpg").await.0.is_null(), "Keep all did not hide the group");
+    // Check 10 moves the best copy: a.jpg is now taken first.
+    meta(&app, a, Some("2010-01-01T10:00:00"), None, None);
+    assert!(listed(&app, "a.jpg").await.0.is_null(), "the group around a.jpg (a subset of the reviewed files) showed again");
+    for f in [a, b, c] {
+        assert!(app.store.full(f).exists(), "{f}: a page load moved a file");
+    }
+    // Positive control: without the mark the members really changed.
+    undo(&app, &g["key"]).await;
+    let (g2, p2) = listed(&app, "a.jpg").await;
+    assert!(!g2.is_null(), "Undo did not show the group again");
+    assert_eq!(best_of(&p2), "a.jpg", "{g2}");
+    assert_eq!(g2["files_n"], json!(2), "c.jpg is not alike to a.jpg, so it left the group: {g2}");
+    assert!(!p2.contains_key("c.jpg"), "{g2}");
+}

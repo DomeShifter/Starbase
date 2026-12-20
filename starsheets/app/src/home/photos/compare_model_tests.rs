@@ -197,7 +197,7 @@ fn group_of(cols: &[Col]) -> LGroup {
     g["photos"] = Json::Array(cols.iter().map(|c| photo(c, &base)).collect());
     let files: u64 = cols.iter().map(|c| c.files.iter().map(|f| f.1).sum::<u64>()).sum();
     let bin: u64 = cols.iter().filter(|c| c.bin).map(|c| 1 + c.copies.len() as u64).sum();
-    g["versions_n"] = 2.into();
+    g["versions_n"] = cols.iter().map(|c| c.version).collect::<std::collections::BTreeSet<u64>>().len().into();
     g["files_n"] = files.into();
     g["keep_n"] = (files - bin).into();
     g["bin_n"] = bin.into();
@@ -709,6 +709,61 @@ fn in_order(cells: &Json, order: &[u8]) -> Json {
 /// day 48 s later. C: version 2's best (not a camera original either). D: Bin, 10.5% smaller
 /// than C (lost at file size, id 9), saved later. `order` = the order the server lists the checks.
 pub(in crate::home) fn scene_s1(order: &[u8]) -> LGroup {
+    group_of(&s1_cols(order))
+}
+
+/// Card 368 S13f-1: [`scene_s1`] (James's order) with some columns' row-10 cell replaced:
+/// (column, date taken or `None` = "No date taken", the server's outcome against the version's best).
+pub(in crate::home) fn scene_s1_dates(dates: &[(usize, Option<&str>, &str)]) -> LGroup {
+    let mut cols = s1_cols(&(1..=10).collect::<Vec<u8>>());
+    s1_set_dates(&mut cols, dates);
+    for c in &mut cols {
+        c.cells = in_order(&c.cells, &NEW_ORDER);
+    }
+    group_of(&cols)
+}
+
+/// Card 368 S13f-1: [`scene_s1_dates`] with a THIRD version: E (version 3's best) and F (its Bin
+/// copy, taken later) built like C and D; `dates` may name columns 4 (E) and 5 (F).
+pub(in crate::home) fn scene_s1_three(dates: &[(usize, Option<&str>, &str)]) -> LGroup {
+    let mut cols = s1_cols(&(1..=10).collect::<Vec<u8>>());
+    for (k, (id, name)) in [("E", "e.jpg"), ("F", "f.jpg")].into_iter().enumerate() {
+        let c = &cols[2 + k];
+        let e = Col {
+            id,
+            name,
+            version: 3,
+            bin: c.bin,
+            best: c.best,
+            px: c.px,
+            files: vec![("ada/Pics/V3", 1, 0)],
+            copies: vec![],
+            cells: c.cells.clone(),
+            decided: c.decided.clone(),
+            details: c.details.clone(),
+            arriving: json!([]),
+        };
+        cols.push(e);
+    }
+    set(&mut cols[4].cells, 10, json!("2015-01-01T10:00:00Z"), "rec", "best");
+    set(&mut cols[5].cells, 10, json!("2017-01-01T10:00:00Z"), "rec", "worse");
+    s1_set_dates(&mut cols, dates);
+    for c in &mut cols {
+        c.cells = in_order(&c.cells, &NEW_ORDER);
+    }
+    group_of(&cols)
+}
+
+fn s1_set_dates(cols: &mut [Col], dates: &[(usize, Option<&str>, &str)]) {
+    for &(i, d, outcome) in dates {
+        match d {
+            Some(t) => set(&mut cols[i].cells, 10, json!(t), "rec", outcome),
+            None => set(&mut cols[i].cells, 10, Json::Null, "none", outcome),
+        }
+    }
+}
+
+fn s1_cols(order: &[u8]) -> Vec<Col> {
     let mut cols = scene_cols();
     let day = |t: &str| json!(t);
     set(&mut cols[0].cells, 4, original(true), "rec", "best");
@@ -731,7 +786,7 @@ pub(in crate::home) fn scene_s1(order: &[u8]) -> LGroup {
     for c in &mut cols {
         c.cells = in_order(&c.cells, order);
     }
-    group_of(&cols)
+    cols
 }
 
 /// Card 368 S2's scene, in James's order. A: version 1's best, the camera original. B (2 files,
@@ -873,7 +928,8 @@ fn a_value_that_is_not_real_never_wins() {
     assert_eq!(marks(&Model::build(&group_of(&cols), true).unwrap(), 6)[0], Mark::NotRecorded);
     // Picture size, quality, file size and oldest are always real.
     let m = Model::build(&scene_s1(&NEW_ORDER), true).unwrap();
-    assert_eq!((marks(&m, 9)[2], marks(&m, 10)[0], marks(&m, 10)[2]), (Mark::Best, Mark::Best, Mark::Best));
+    // Card 368 S13f-1: row 10 has ONE winner across versions (A, taken 2013; C 2014 has no tick).
+    assert_eq!((marks(&m, 9)[2], marks(&m, 10)[0], marks(&m, 10)[2]), (Mark::Best, Mark::Best, Mark::Plain));
 }
 
 #[test]
