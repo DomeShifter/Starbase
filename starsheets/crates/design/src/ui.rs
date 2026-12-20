@@ -90,6 +90,10 @@ pub use swatch_row::{SWATCH_ROW_HEIGHT, Swatch, SwatchRowOut, swatch_row};
 #[cfg(feature = "history-client")]
 pub mod version_client;
 pub use tool_rail::{RailItem, RailOut, TOOL_RAIL_WIDTH, TOOL_RAIL_WIDTH_NARROW, tool_rail, tool_rail_width};
+/// Card 113: the one comment box with the "@" list (Sheets, Docs, Slides).
+pub mod comment_composer;
+#[cfg(test)]
+mod comment_composer_tests;
 /// Card 113: the one comment thread card (Sheets, Docs, Slides).
 pub mod comment_thread;
 #[cfg(test)]
