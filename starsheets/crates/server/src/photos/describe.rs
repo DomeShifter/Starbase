@@ -12,7 +12,7 @@
 //!   words (cosine at least [`SELF_CHECK`]); otherwise searches say why and nothing is ranked.
 //! - Off: the route answers 409 and the app does not offer it (tag-word search as before).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,7 @@ use super::Photos;
 use super::faces;
 use super::index::Index;
 use super::ml::Purpose;
+use super::routes::tag;
 use super::tags::FINGERPRINT_LEN;
 
 /// The text the model reads for a phrase, the same as the word file's (README in
@@ -67,9 +68,18 @@ pub struct DescribeState {
     cache: Mutex<HashMap<String, Vec<f32>>>,
     note: Mutex<String>,
     reaper: Mutex<bool>,
+    /// Tests (card 398): the picture keys each search handed to the scoring, in order.
+    #[cfg(test)]
+    pub scored: Mutex<Vec<String>>,
 }
 
 impl DescribeState {
+    /// Tests (card 398): a stand-in text model, so a search reaches its answer in a build
+    /// without the real one.
+    #[cfg(test)]
+    pub fn use_model(&self, m: Box<dyn TextModel>) {
+        *self.model.lock().unwrap_or_else(|e| e.into_inner()) = Some((m, Instant::now()));
+    }
     pub fn note(&self) -> String {
         self.note.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -121,20 +131,18 @@ pub fn rank(text: &[f32], pictures: impl IntoIterator<Item = (String, Vec<f32>)>
     out
 }
 
-/// The stored fingerprints of `model` for pictures whose thumbnail keys start with the given
-/// 16-character `v`s (the picture lists' `v`), keyed by that `v`.
-pub fn fingerprints_by_tag<'a>(ix: &Index, model: &str, want: impl Iterator<Item = &'a str>) -> Vec<(String, Vec<f32>)> {
+/// The stored fingerprints of `model` for the pictures with exactly these thumbnail keys, keyed
+/// by each picture's `v` (the lists' first 16 characters of the key). A key without one is left
+/// out.
+pub fn fingerprints_of<'a>(ix: &Index, model: &str, keys: impl Iterator<Item = &'a str>) -> Vec<(String, Vec<f32>)> {
     let mut out = Vec::new();
-    let Ok(mut st) = ix.conn().prepare_cached("SELECT emb FROM ai_fingerprints WHERE thumb >= ?1 AND thumb < ?2 AND model = ?3 LIMIT 1") else {
+    let Ok(mut st) = ix.conn().prepare_cached("SELECT emb FROM ai_fingerprints WHERE thumb = ?1 AND model = ?2") else {
         return out;
     };
-    for t in want {
-        if t.is_empty() || t.len() > 64 || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-        let got: Option<Vec<u8>> = st.query_row(params![t, format!("{t}g"), model], |r| r.get(0)).ok();
+    for k in keys {
+        let got: Option<Vec<u8>> = st.query_row(params![k, model], |r| r.get(0)).ok();
         if let Some(b) = got {
-            out.push((t.to_string(), faces::blob_to_emb(&b)));
+            out.push((tag(k).to_string(), faces::blob_to_emb(&b)));
         }
     }
     out
@@ -157,8 +165,11 @@ impl Photos {
         self.with_db(|ix| on(ix) && super::tags::on(ix))
     }
 
-    /// Ranks the pictures `vs` (the app's own list) against `phrase`: their `v`s and scores.
-    pub fn describe_search(self: &Arc<Self>, phrase: &str, vs: &[String]) -> Result<Vec<(String, f32)>, Refused> {
+    /// Ranks the pictures `vs` (the app's own list: full `v`s) against `phrase`: their `v`s and
+    /// scores. Card 398: only pictures among `mine()` (the thumbnail keys of the pictures the
+    /// asker can see, from the one Photos rule) are looked at, decided before anything is scored;
+    /// any other `v`, a shortened one included, is treated as one that does not exist.
+    pub fn describe_search(self: &Arc<Self>, phrase: &str, vs: &[String], mine: impl FnOnce() -> Vec<String>) -> Result<Vec<(String, f32)>, Refused> {
         if !self.describe_on() {
             return Err(Refused::Off);
         }
@@ -169,9 +180,13 @@ impl Photos {
         if vs.len() > MAX_ASK {
             return Err(Refused::Bad(format!("At most {MAX_ASK} pictures per search.")));
         }
+        let asked: HashSet<&str> = vs.iter().map(String::as_str).collect();
+        let keys: Vec<String> = mine().into_iter().filter(|k| asked.contains(tag(k))).collect();
         let text = self.phrase_fingerprint(phrase)?;
         let model = self.tags_model();
-        let prints = self.with_db(|ix| fingerprints_by_tag(ix, model, vs.iter().map(String::as_str)));
+        let prints = self.with_db(|ix| fingerprints_of(ix, model, keys.iter().map(String::as_str)));
+        #[cfg(test)]
+        self.ml.describe.scored.lock().unwrap_or_else(|e| e.into_inner()).extend(prints.iter().map(|(k, _)| k.clone()));
         Ok(rank(&text, prints, CUTOFF, MAX_FOUND))
     }
 
