@@ -9,7 +9,7 @@
 
 use super::{Look, menu_row, menu_style, more_button};
 use crate::Role;
-use crate::comment_rule::{Act, Change, act_for, may};
+use crate::comment_rule::{Act, Change, Whose, act_for, may};
 use crate::current::text;
 use egui::text::LayoutJob;
 use egui::{Align, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Rect, RichText, Sense, Stroke, TextFormat, Ui, vec2};
@@ -39,8 +39,8 @@ pub struct Entry {
     /// Already worded by the app ("Today, 09:12"); `None` when the file has no time.
     pub when: Option<String>,
     pub text: String,
-    /// The signed-in person wrote it ([`crate::comment_rule::is_own`], or the app's own check).
-    pub own: bool,
+    /// Whose it is for the signed-in person ([`crate::comment_rule::whose`], or the app's own check).
+    pub whose: Whose,
 }
 
 /// A thread as the card shows it.
@@ -85,10 +85,10 @@ pub struct ThreadOut {
 pub fn menu_rows(view: &ThreadView, role: Role) -> Vec<(&'static str, ThreadAction)> {
     let Some(first) = view.entries.first() else { return Vec::new() };
     let mut rows = Vec::new();
-    if may(role, act_for(Change::Edit, first.own, view.others_replied)).is_ok() {
+    if may(role, act_for(Change::Edit, first.whose, view.others_replied)).is_ok() {
         rows.push(("Edit", ThreadAction::Edit(0)));
     }
-    if may(role, act_for(Change::Delete, first.own, view.others_replied)).is_ok() {
+    if may(role, act_for(Change::Delete, first.whose, view.others_replied)).is_ok() {
         rows.push(("Delete", ThreadAction::Delete(0)));
     }
     rows

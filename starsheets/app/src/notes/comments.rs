@@ -11,7 +11,7 @@ use gridcraft_engine::model::Comment;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 use starbase_design::Role;
-use starbase_design::comment_rule::{Act, may};
+use starbase_design::comment_rule::{Act, Whose, may, whose};
 use starbase_design::ui::comment_thread::{Anchor, Entry, ThreadAction, ThreadView, entry_head, thread_card};
 
 use crate::{house, theme};
@@ -53,7 +53,7 @@ pub fn is_comment(c: &Comment) -> bool {
 #[cfg(target_arch = "wasm32")]
 fn my_name() -> Option<String> {
     // "Name (username)", as the server signs Docs comments: the colour follows the account, not the name.
-    crate::account::me().map(|m| if m.name.trim().is_empty() { m.username } else { format!("{} ({})", m.name.trim(), m.username) })
+    crate::account::me().map(|m| starbase_design::comment_rule::signature(&m.name, &m.username))
 }
 
 /// The desktop app's local mode has no accounts: the name of this computer's user.
@@ -152,7 +152,7 @@ impl Comments {
                     house::target(ui.ctx(), name, *rect);
                 }
                 match out.action {
-                    Some(ThreadAction::Edit(_)) => start = thread.as_ref().map(|c| (Writing::Edit, c.text.clone())),
+                    Some(ThreadAction::Edit(_)) => start = thread.as_ref().map(edit_start),
                     Some(a) => action = command(a, cell),
                     None => {}
                 }
@@ -292,31 +292,36 @@ fn role(app: &SheetApp) -> Role {
     if app.session.read_only { Role::Viewer } else { Role::Editor }
 }
 
-/// Did the signed-in person write `author`? In the browser: their username in "Name (username)"
-/// (comment_rule); the desktop's local mode signs with the computer user's name alone.
-fn mine(author: &str) -> bool {
+/// Whose `author` is for the signed-in person (comment_rule::whose, the mirror of how
+/// [`my_name`] signs). The desktop's local mode signs with the computer user's name alone.
+fn mine(author: &str) -> Whose {
     #[cfg(target_arch = "wasm32")]
     {
-        crate::account::me().is_some_and(|m| starbase_design::comment_rule::is_own(author, &m.username))
+        whose(author, &crate::account::me().map(|m| m.username).unwrap_or_default())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        my_name().is_some_and(|me| author.trim() == me)
+        if my_name().is_some_and(|me| author.trim() == me) { Whose::Own } else { whose(author, "") }
     }
 }
 
+/// The draft ⋮ › Edit opens: the comment's FULL stored text (the card may show it cut).
+fn edit_start(c: &Comment) -> (Writing, String) {
+    (Writing::Edit, c.text.clone())
+}
+
 /// The shared card's view of `c` on `cell` of the sheet named `sheet` (None: a new comment).
-fn view_of(c: Option<&Comment>, cell: CellRef, sheet: &str, editing: bool, selected: bool, mine: &dyn Fn(&str) -> bool) -> ThreadView {
+fn view_of(c: Option<&Comment>, cell: CellRef, sheet: &str, editing: bool, selected: bool, mine: &dyn Fn(&str) -> Whose) -> ThreadView {
     let entries = c.map_or_else(Vec::new, |c| {
         std::iter::once((&c.author, &c.text))
             .chain(c.replies.iter().map(|(a, t)| (a, t)))
-            .map(|(a, t)| Entry { author: a.clone(), when: None, text: t.clone(), own: mine(a) })
+            .map(|(a, t)| Entry { author: a.clone(), when: None, text: t.clone(), whose: mine(a) })
             .collect()
     });
     ThreadView {
         anchor: Anchor::Cell,
         anchor_label: format!("Cell {} on {sheet}", cell.a1()),
-        others_replied: c.is_some_and(|c| c.replies.iter().any(|(a, _)| !mine(a))),
+        others_replied: c.is_some_and(|c| c.replies.iter().any(|(a, _)| mine(a) != Whose::Own)),
         entries,
         resolved: c.is_some_and(|c| c.resolved),
         resolved_by: None,

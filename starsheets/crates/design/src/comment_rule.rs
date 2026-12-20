@@ -24,6 +24,8 @@ pub enum Act {
     EditOwn,
     /// Change the words of someone else's entry.
     EditOther,
+    /// Change the words of an entry with no Starbase author ([`Whose::Legacy`]).
+    EditLegacy,
     /// Delete an own thread nobody else has replied to.
     DeleteOwn,
     /// Delete an own thread that someone else has replied to (their replies go too).
@@ -36,7 +38,7 @@ pub enum Act {
 
 /// The truth table: for each act, may a Viewer, Commenter, Editor, Owner do it? The rule AND the
 /// tests read this one table, so the test data is never a copy.
-pub const TABLE: [(Act, [bool; 4]); 11] = [
+pub const TABLE: [(Act, [bool; 4]); 12] = [
     (Act::See, [true, true, true, true]),
     (Act::Add, [false, true, true, true]),
     (Act::Reply, [false, true, true, true]),
@@ -45,6 +47,8 @@ pub const TABLE: [(Act, [bool; 4]); 11] = [
     (Act::EditOwn, [false, true, true, true]),
     // P1 (lead default): nobody edits another person's words.
     (Act::EditOther, [false, false, false, false]),
+    // LEGACY (lead 20 Dec): no Starbase author (Excel, older or desktop files): as before card 113.
+    (Act::EditLegacy, [false, false, false, false]),
     (Act::DeleteOwn, [false, true, true, true]),
     // P2 (lead default): a commenter's own thread is theirs to delete only until someone else replies.
     (Act::DeleteOwnReplied, [false, false, true, true]),
@@ -76,14 +80,36 @@ pub fn may(role: Role, act: Act) -> Result<(), &'static str> {
     }
     Err(match act {
         _ if role == Role::Viewer => VIEW_ONLY,
-        Act::EditOther => NOT_YOURS,
+        Act::EditOther | Act::EditLegacy => NOT_YOURS,
         Act::DeleteOwnReplied => REPLIED,
         _ => OTHERS_DELETE,
     })
 }
 
-/// Is an entry signed `author` ("Name (username)") the signed-in `username`'s own? An author
-/// with no username, or no one signed in, is nobody's own.
+/// How Starbase signs a comment (the apps call this, so [`whose`] is its exact mirror):
+/// "Name (username)", or the bare username when the display name is empty.
+pub fn signature(name: &str, username: &str) -> String {
+    if name.trim().is_empty() { username.to_string() } else { format!("{} ({username})", name.trim()) }
+}
+
+/// Whose an entry is, for the signed-in `username`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Whose {
+    /// Signed by this person.
+    Own,
+    /// Signed by another Starbase person.
+    #[default]
+    Other,
+    /// No Starbase author: an Excel name, an older or desktop file, or none at all.
+    Legacy,
+}
+
+/// Whose the entry signed `author` is for the signed-in `username` (empty: nobody signed in).
+pub fn whose(author: &str, username: &str) -> Whose {
+    if is_own(author, username) { Whose::Own } else { Whose::Other }
+}
+
+/// Is `author` the signed-in `username`'s own ([`whose`])?
 pub fn is_own(author: &str, username: &str) -> bool {
     let (_, user) = crate::people::author_parts(author);
     !username.is_empty() && user == Some(username)
@@ -98,13 +124,14 @@ pub enum Change {
 
 /// Which act a change of a thread's entry is: own or not, and for a delete whether someone else
 /// has replied (`others_replied`).
-pub fn act_for(change: Change, own: bool, others_replied: bool) -> Act {
-    match (change, own) {
-        (Change::Edit, true) => Act::EditOwn,
-        (Change::Edit, false) => Act::EditOther,
-        (Change::Delete, false) => Act::DeleteOther,
-        (Change::Delete, true) if others_replied => Act::DeleteOwnReplied,
-        (Change::Delete, true) => Act::DeleteOwn,
+pub fn act_for(change: Change, whose: Whose, others_replied: bool) -> Act {
+    match (change, whose) {
+        (Change::Edit, Whose::Own) => Act::EditOwn,
+        (Change::Edit, Whose::Other) => Act::EditOther,
+        (Change::Edit, Whose::Legacy) => Act::EditLegacy,
+        (Change::Delete, Whose::Other | Whose::Legacy) => Act::DeleteOther,
+        (Change::Delete, Whose::Own) if others_replied => Act::DeleteOwnReplied,
+        (Change::Delete, Whose::Own) => Act::DeleteOwn,
     }
 }
 
