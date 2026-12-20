@@ -26,7 +26,9 @@ serde_json = { workspace = true, optional = true }
 
 [features]
 # The ready-made egui pieces in `ui` (card #70). Off by default so the colour/size tables stay egui-free.
-egui = ["dep:egui", "dep:starbase-clipboard", "dep:starbase-savestate", "dep:png", "dep:serde_json"]
+# Card 397: the Settings window reads the account settings, so egui brings `settings` too (every app
+# already turns both on; this lets `cargo test -p starbase-design --features egui` run the settings tests).
+egui = ["dep:egui", "dep:starbase-clipboard", "dep:starbase-savestate", "dep:png", "dep:serde_json", "settings"]
 # The card note model (`note`): blocks of styled runs read from and written back to Markdown, no egui.
 note = ["dep:pulldown-cmark"]
 # Version history data half (card 163): reply parsing, rows, dates, requests, undo rules. Needs egui.
