@@ -11,8 +11,8 @@ use crate::bare_cells_tests::{mixed, same_cells, slow_shape, templates};
 fn read(bytes: &[u8], reuse: bool) -> (Workbook, Vec<String>) {
     let known = &gridcraft_engine::calc::is_known_function as &dyn Fn(&str) -> bool;
     let opts = (gridcraft_engine::io::XLSX_FUNCTIONS, known);
-    let (wb, report) =
-        if reuse { gridcraft_xlsx::read_xlsx_with(bytes, opts) } else { gridcraft_xlsx::read_xlsx_fresh_rows(bytes, opts) }.expect("readable workbook");
+    let (wb, report) = if reuse { gridcraft_xlsx::read_xlsx_with(bytes, opts) } else { gridcraft_xlsx::read_xlsx_fresh_rows(bytes, opts) }
+        .expect("readable workbook");
     (wb, report.warnings)
 }
 
