@@ -478,9 +478,20 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
         (None, None) => 0,
     };
     let mut order: Vec<usize> = by_key.iter().copied().filter(|&i| i != best).collect();
-    // Card 368 S13b (plan row 9): equally close losers go by the date taken (earlier day
-    // first), then the neutral order, so each version's best copy is its copy taken first.
-    order.sort_by(|&x, &y| closeness(y).cmp(&closeness(x)).then_with(|| by_taken(&vs[y], &vs[x]).unwrap_or(Ordering::Equal)));
+    // Card 368 S13b (plan row 9): equally close losers are ordered against each other by the
+    // same checks that pick the group's best (every check, the date taken included, then the
+    // neutral order): the copy that beats more of them goes first. So each version's best copy
+    // is the one that beats its own copies (a bigger copy before a smaller dated one; equal
+    // copies by the earlier day taken), never one picked by the date or the fingerprint alone.
+    let wins: Vec<usize> = (0..n)
+        .map(|i| {
+            if i == best {
+                return 0;
+            }
+            order.iter().filter(|&&j| j != i && closeness(j) == closeness(i) && compare(&vs[i], &vs[j]).winner == Win::A).count()
+        })
+        .collect();
+    order.sort_by(|&x, &y| closeness(y).cmp(&closeness(x)).then(wins[y].cmp(&wins[x])));
     order.insert(0, best);
     let mut won: Vec<Check> = per.iter().filter_map(|p| p.lost.as_ref()?.check).collect();
     won.sort_by_key(|c| c.asked());
