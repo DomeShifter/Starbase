@@ -118,6 +118,9 @@ struct Memory {
     area: Option<Rect>,
     /// Frames left in which the box takes the focus back after a pick.
     refocus: u8,
+    /// The box had the focus at the end of last frame (egui drops the focus on Escape before
+    /// any widget runs, so this frame's focus cannot tell whose Escape it is).
+    focused: bool,
 }
 
 /// Draws the box (and its buttons when `view.open`) for `text`; `id` keeps the list's state.
@@ -125,7 +128,7 @@ pub fn comment_composer(ui: &mut Ui, look: &Look, id: Id, text: &mut String, vie
     let mut out = ComposerOut::default();
     let mut mem: Memory = ui.data(|d| d.get_temp(id).unwrap_or_default());
     let box_id = id.with("box");
-    let had_focus = ui.memory(|m| m.has_focus(box_id));
+    let had_focus = mem.focused || ui.memory(|m| m.has_focus(box_id));
     // Keys first, before the box sees them: with the list open, the arrows move the highlight and
     // Enter or Tab pick (Enter would add a line, Tab would leave the box).
     let mut picked = false;
@@ -207,6 +210,7 @@ pub fn comment_composer(ui: &mut Ui, look: &Look, id: Id, text: &mut String, vie
         st.store(ui.ctx(), r.id);
     }
     out.has_focus = !escape && (r.has_focus() || mem.refocus > 0);
+    mem.focused = out.has_focus;
     let ready = !text.trim().is_empty();
     if view.open {
         ui.allocate_ui_with_layout(vec2(view.width, crate::current::size::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {

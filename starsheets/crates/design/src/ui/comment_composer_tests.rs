@@ -55,6 +55,8 @@ struct State {
     list: Option<(String, Vec<String>)>,
     panel_escape: bool,
     frames: usize,
+    /// The list's rows, from the box's test targets.
+    rows: Vec<egui::Rect>,
 }
 
 fn harness(text: &str) -> Harness<'static, State> {
@@ -72,6 +74,7 @@ fn harness(text: &str) -> Harness<'static, State> {
             let out = comment_composer(ui, &Look::LIGHT, Id::unique("box"), &mut st.text, &view);
             st.frames += 1;
             st.list = out.list;
+            st.rows = out.targets.iter().filter(|t| t.0 == "comment:mention-row").map(|t| t.1).collect();
             if out.changed {
                 st.open = true;
             }
@@ -103,8 +106,7 @@ fn at_pri_lists_priya_enter_picks_ctrl_enter_sends() {
     let mut h = harness("");
     type_text(&mut h, "Thanks! Adding @Pri");
     assert_eq!(h.state().list, Some(("Pri".to_string(), vec!["Priya".to_string()])));
-    h.get_by_label("Priya");
-    h.get_by_label("priya");
+    assert_eq!(h.state().rows.len(), 1, "one row: Priya");
     press(&mut h, Key::Enter, Modifiers::NONE);
     assert_eq!(h.state().text, "Thanks! Adding @Priya ", "Enter picks, never adds a line");
     assert_eq!(h.state().list, None, "the list closes after the pick");
@@ -160,7 +162,15 @@ fn arrows_and_click_pick_a_row() {
     press(&mut h, Key::Tab, Modifiers::NONE);
     assert_eq!(h.state().text, "@Tom ");
     type_text(&mut h, "and @Sa");
-    h.get_by_label("Sam Ode").click();
+    assert_eq!(h.state().list.as_ref().map(|l| l.1.clone()), Some(vec!["Sam Ode".to_string()]));
+    // Click the row: the press takes the focus off the box; the list must stay until it lands.
+    let at = h.state().rows[0].center();
+    let m = Modifiers::NONE;
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.run();
+    h.input_mut().events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: m });
+    h.run();
+    h.input_mut().events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: m });
     h.run_steps(3);
     assert_eq!(h.state().text, "@Tom and @Sam Ode ");
 }
