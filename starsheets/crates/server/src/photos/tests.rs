@@ -831,6 +831,8 @@ mod shared_page_tests;
 mod shared_privacy_tests;
 #[path = "shared_view_tests.rs"]
 mod shared_view_tests;
+#[path = "side_facts_tests.rs"]
+mod side_facts_tests;
 #[path = "sidecar_meta_tests.rs"]
 mod sidecar_meta_tests;
 #[path = "tag_cursor_tests.rs"]
