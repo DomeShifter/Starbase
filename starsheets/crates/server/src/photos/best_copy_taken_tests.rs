@@ -123,13 +123,18 @@ fn taken_of_is_the_earliest_usable_date_of_the_version_files() {
 }
 
 #[test]
-fn check10_decides_the_group_best_version() {
+fn check10_ranks_by_date_but_never_picks_the_group_centre() {
     // Three versions (different picture data) tie on checks 1-9; c was taken earliest but saved
-    // last: c is the group's best version (M4: the centre a group is built around can change).
+    // last. The ranking itself goes by the date taken (c first) ...
     let vs = [v("a", Some("2015-01-01T10:00:00"), EARLY), v("b", None, EARLY - 10), v("c", Some("2014-01-01T10:00:00"), LATE)];
     assert!(vs.iter().all(|x| branch(x, &vs[0]) == Branch::Resave || x.key == "a"));
     let r = rank(&vs, None);
     assert_eq!(r.best, 2);
     assert_eq!(ranked(&vs, &[0, 1, 2]).first(), Some(&2));
     assert_eq!((why_key(&r, 0, false), why_key(&r, 1, false)), ("lost.later_taken", "lost.later_taken"));
+    // ... but option B (owner: groups must not regroup) builds the group around the save-time
+    // best, b (saved first), as on main: pairs a-b and a-c give {b, a}; c (alike to a only) is
+    // left out. By the date c would be the centre and the group {c, a}.
+    use super::lookalike_route::stars_with_sets;
+    assert_eq!(stars_with_sets(&vs, &[(0, 1), (0, 2)], &[]), vec![(1, vec![0])]);
 }

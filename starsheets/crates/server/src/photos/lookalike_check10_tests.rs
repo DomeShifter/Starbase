@@ -21,15 +21,13 @@ async fn lookalikes_check10_through_get() {
     assert_eq!(cell("a.jpg")["outcome"], json!("lost"), "{g}");
 }
 
-/// Review "Missing tests (S13b)": a reviewed group whose MEMBERS change when check 10 moves the
-/// best copy. a.jpg, b.jpg, c.jpg tie on checks 1-9; the pairs are a-b and b-c only (a group is a
-/// star around its best copy). b.jpg is taken first, so it is the best and the group holds all
-/// three; ada reviews it ("Keep all"). Then a.jpg's date is set to an earlier day: a.jpg becomes
-/// the best and c.jpg (not alike to a.jpg) leaves the group. What the page does: the new group
-/// {a, b} is held by the one mark on {a, b, c}, so it STAYS HIDDEN (nothing is written or moved);
-/// Undo (the key the group had when reviewed) shows it again, now around a.jpg with 2 files.
+/// Card 368 option B (owner: the date may change the best copy, NOT which pictures form a group).
+/// a.jpg, b.jpg, c.jpg tie on checks 1-9; the pairs are a-b and b-c only (a group is a star around
+/// its centre). Was (#1352 at 025c9afc) "a reviewed group whose MEMBERS change": a.jpg's date
+/// moved the centre and c.jpg left. Now the group, its centre and its members stay as they were
+/// when a date changes: the reviewed group stays hidden and Undo shows the SAME group again.
 #[tokio::test]
-async fn check10_reviewed_group_whose_members_change() {
+async fn check10_reviewed_group_keeps_its_members_when_a_date_changes() {
     use super::lookalike_reviewed_tests::{best_of, keep_all, listed, padded, twins_of, undo};
     use super::lookalike_v3_tests::{app_with_bytes, meta, only_pairs};
     let (a, b, c) = ("ada/T/a.jpg", "ada/T/b.jpg", "ada/T/c.jpg");
@@ -46,33 +44,35 @@ async fn check10_reviewed_group_whose_members_change() {
     meta(&app, a, Some("2016-02-02T10:00:00"), None, None);
     meta(&app, b, Some("2013-05-16T10:00:00"), None, None);
     meta(&app, c, Some("2016-02-02T10:00:00"), None, None);
-    let (g, p) = listed(&app, "b.jpg").await;
-    assert_eq!((best_of(&p).as_str(), g["files_n"].clone()), ("b.jpg", json!(3)), "b.jpg taken first is the best of three: {g}");
+    let (g, p) = listed(&app, "a.jpg").await;
+    assert!(!g.is_null(), "no group holds a.jpg");
+    let names = |p: &std::collections::HashMap<String, serde_json::Value>| -> Vec<String> {
+        let mut n: Vec<String> = p.keys().cloned().collect();
+        n.sort();
+        n
+    };
+    let (best0, names0, files0) = (best_of(&p), names(&p), g["files_n"].clone());
     keep_all(&app, &g).await;
-    assert!(listed(&app, "b.jpg").await.0.is_null(), "Keep all did not hide the group");
-    // Check 10 moves the best copy: a.jpg is now taken first.
+    assert!(listed(&app, "a.jpg").await.0.is_null(), "Keep all did not hide the group");
+    // a.jpg is now taken first of all (it would be the centre by the date).
     meta(&app, a, Some("2010-01-01T10:00:00"), None, None);
-    assert!(listed(&app, "a.jpg").await.0.is_null(), "the group around a.jpg (a subset of the reviewed files) showed again");
+    assert!(listed(&app, "a.jpg").await.0.is_null(), "a date change showed the reviewed group again");
     for f in [a, b, c] {
         assert!(app.store.full(f).exists(), "{f}: a page load moved a file");
     }
-    // Positive control: without the mark the members really changed.
+    // Undo: the very same group (centre and members) shows again.
     undo(&app, &g["key"]).await;
     let (g2, p2) = listed(&app, "a.jpg").await;
     assert!(!g2.is_null(), "Undo did not show the group again");
-    assert_eq!(best_of(&p2), "a.jpg", "{g2}");
-    assert_eq!(g2["files_n"], json!(2), "c.jpg is not alike to a.jpg, so it left the group: {g2}");
-    assert!(!p2.contains_key("c.jpg"), "{g2}");
+    assert_eq!((best_of(&p2), names(&p2), g2["files_n"].clone()), (best0, names0, files0), "the group changed after a date change: {g2}");
 }
 
-/// Delta review of #1352: the other way, a reviewed group that GAINS a file when check 10 moves
-/// the best copy. Pairs a-b and b-c only. a.jpg is taken first, so the group is the star around
-/// a.jpg: {a, b}; ada reviews it. Then b.jpg's date is set to an earlier day: b.jpg becomes the
-/// best and c.jpg (alike to b.jpg) joins: {a, b, c}. No mark holds c.jpg, so the group SHOWS
-/// AGAIN (nothing written, moved or marked by the page load).
+/// Delta review of #1352, the other way: was "a reviewed group that GAINS a file when check 10
+/// moves the best copy" (b.jpg's earlier date made it the centre and c.jpg joined). Option B: a
+/// date change never adds a member, so the reviewed group stays hidden and c.jpg never joins it.
 #[tokio::test]
-async fn check10_reviewed_group_that_gains_a_file_shows_again() {
-    use super::lookalike_reviewed_tests::{best_of, keep_all, listed, padded, twins_of};
+async fn check10_reviewed_group_never_gains_a_file_by_a_date() {
+    use super::lookalike_reviewed_tests::{keep_all, listed, padded, twins_of};
     use super::lookalike_v3_tests::{app_with_bytes, meta, only_pairs};
     let (a, b, c) = ("ada/T/a.jpg", "ada/T/b.jpg", "ada/T/c.jpg");
     let [pa, pb] = twins_of(1600, 1600);
@@ -89,14 +89,15 @@ async fn check10_reviewed_group_that_gains_a_file_shows_again() {
     meta(&app, b, Some("2013-05-16T10:00:00"), None, None);
     meta(&app, c, Some("2016-02-02T10:00:00"), None, None);
     let (g, p) = listed(&app, "a.jpg").await;
-    assert_eq!((best_of(&p).as_str(), g["files_n"].clone()), ("a.jpg", json!(2)), "a.jpg taken first: the group is {{a, b}}: {g}");
+    assert!(!g.is_null(), "no group holds a.jpg");
+    let had_c = p.contains_key("c.jpg");
     keep_all(&app, &g).await;
     assert!(listed(&app, "a.jpg").await.0.is_null(), "Keep all did not hide the group");
-    // Check 10 moves the best copy: b.jpg is now taken first, and c.jpg is alike to b.jpg.
+    // b.jpg is now taken first of all, and c.jpg is alike to b.jpg.
     meta(&app, b, Some("2005-01-01T10:00:00"), None, None);
-    let (g2, p2) = listed(&app, "a.jpg").await;
-    assert!(!g2.is_null(), "a reviewed group that gained c.jpg stayed hidden");
-    assert_eq!((best_of(&p2).as_str(), g2["files_n"].clone()), ("b.jpg", json!(3)), "{g2}");
+    assert!(listed(&app, "a.jpg").await.0.is_null(), "a date change reshaped the reviewed group (it showed again)");
+    let (gc, pc2) = listed(&app, "c.jpg").await;
+    assert!(had_c || gc.is_null() || !pc2.contains_key("a.jpg"), "c.jpg joined a.jpg's group by a date: {gc}");
     for f in [a, b, c] {
         assert!(app.store.full(f).exists(), "{f}: a page load moved a file");
     }
