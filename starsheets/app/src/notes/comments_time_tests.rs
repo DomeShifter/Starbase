@@ -88,6 +88,8 @@ fn a_comment_time_reads_like_the_mockup() {
     let now = version_client::iso_secs("2026-12-20T15:00:00Z").unwrap();
     let utc: fn(i64) -> (i64, i64, i64, i64, i64) = version_client::civil;
     assert_eq!(version_client::comment_when_at(version_client::iso_secs("2026-12-20T09:12:00Z").unwrap(), now, utc), "Today, 09:12");
+    // What the .xlsx now holds (Excel's own form: UTC, no zone, two decimals) reads the same.
+    assert_eq!(version_client::comment_when_at(version_client::iso_secs("2026-12-20T09:12:05.37").unwrap(), now, utc), "Today, 09:12");
     assert_eq!(version_client::comment_when_at(version_client::iso_secs("2026-12-19T17:40:59Z").unwrap(), now, utc), "Yesterday, 17:40");
     assert_eq!(version_client::comment_when_at(version_client::iso_secs("2026-12-02T08:05:00Z").unwrap(), now, utc), "2 December, 08:05");
     assert_eq!(version_client::comment_when_at(version_client::iso_secs("2025-12-20T09:12:00Z").unwrap(), now, utc), "20 December 2025, 09:12");
