@@ -16,8 +16,8 @@
 //! there and then, as before (never guessed). A failed read keeps today's meaning: not known.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
@@ -169,19 +169,57 @@ fn read_one(
     (fact, bytes, if big { How::Big } else { How::Live }, keep)
 }
 
-/// One picture's facts from its kept bytes: no details file is read. Its folder must still open
-/// (once per folder per build) and its write check is the folder's, as for a live read.
-fn from_kept(st: &Store, path: &str, kept: &side_facts::Kept, rooms: &Mutex<HashMap<String, bool>>, people: bool) -> Fact {
-    let folder = super::index::split(path).0;
+/// The details files a folder lists now, by name: `true` a plain file (a link or anything else:
+/// `false`). Listed once per folder per build. Not listable (or an entry not readable): `None`.
+type Listing = Option<Arc<HashMap<String, bool>>>;
+fn listing(st: &Store, folder: &str, lists: &Mutex<HashMap<String, Listing>>) -> Listing {
+    if let Some(l) = lists.lock().unwrap_or_else(|e| e.into_inner()).get(folder) {
+        return l.clone();
+    }
+    let read = || -> std::io::Result<HashMap<String, bool>> {
+        let mut out = HashMap::new();
+        for e in std::fs::read_dir(st.full(folder))? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".xmp") {
+                out.insert(name, e.file_type()?.is_file());
+            }
+        }
+        Ok(out)
+    };
+    let l = read().ok().map(Arc::new);
+    lists.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_string(), l.clone());
+    l
+}
+
+/// One picture's facts from its kept bytes: no details file is read. Used only when the folder
+/// lists the details file as the copy says (a plain file for kept bytes, nothing for "none"):
+/// one that appeared, went, or became a link since (another program, before the index's walk
+/// noticed) is read live (`None`); so is any folder that can't be listed. Its folder must still
+/// open (once per folder per build) and its write check is the folder's, as for a live read.
+fn from_kept(
+    st: &Store,
+    path: &str,
+    kept: &side_facts::Kept,
+    rooms: &Mutex<HashMap<String, bool>>,
+    lists: &Mutex<HashMap<String, Listing>>,
+    people: bool,
+) -> Option<Fact> {
+    let (folder, name) = super::index::split(path);
+    let list = listing(st, folder, lists)?;
+    match (&kept.bytes, list.get(&sidecar::name_for(name))) {
+        (None, None) | (Some(_), Some(true)) => {}
+        _ => return None,
+    }
     let known = rooms.lock().unwrap_or_else(|e| e.into_inner()).get(folder).copied();
     let room = match known {
         Some(r) => r,
         None => match Folder::open(st, folder) {
             Some(dir) => room_of(&dir, folder, rooms),
-            None => return not_opened(),
+            None => return Some(not_opened()),
         },
     };
-    fact_of(true, room, kept.bytes.as_deref(), people)
+    Some(fact_of(true, room, kept.bytes.as_deref(), people))
 }
 
 impl Facts {
@@ -223,14 +261,14 @@ impl Facts {
                 HashMap::new()
             })
         });
-        let rooms = Mutex::new(HashMap::new());
+        let (rooms, lists) = (Mutex::new(HashMap::new()), Mutex::new(HashMap::new()));
         let people = self.want_people;
         let got = super::real_taken::in_lanes(todo.len(), lanes, |i| {
             let t = Instant::now();
             let (path, key) = todo[i];
             let hit = key.and_then(|k| kept.get(path.as_str()).filter(|s| &s.side == k));
-            if let Some(s) = hit {
-                return (from_kept(st, path, s, &rooms, people), 0, How::Kept, None, t.elapsed().as_millis() as u64);
+            if let Some(fact) = hit.and_then(|s| from_kept(st, path, s, &rooms, &lists, people)) {
+                return (fact, 0, How::Kept, None, t.elapsed().as_millis() as u64);
             }
             let (fact, bytes, how, keep) = read_one(st, path, key, &rooms, people);
             (fact, bytes, how, keep, t.elapsed().as_millis() as u64)
