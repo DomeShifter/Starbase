@@ -314,4 +314,6 @@ fn slowsheet_parse_profile() {
         b as f64 / m.entries as f64
     );
     assert_eq!(slowsheet::meter(&read), m, "the counted open read every cell");
+    // Card 328 slice 2c-A brought one open to 289,760 allocations (from 746,254): never more.
+    assert!(n <= 289_760, "one open made {n} allocations, more than 289,760");
 }
