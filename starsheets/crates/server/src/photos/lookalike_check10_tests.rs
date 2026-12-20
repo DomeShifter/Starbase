@@ -1,9 +1,7 @@
 //! Card 368 S13b: check 10 through GET /api/photos/lookalikes. Two copies of one picture that
-//! tie on checks 1-9 (not identical copies: their bytes differ); a.jpg is written first (saved
-//! first, and first by path), b.jpg was TAKEN years earlier. Row 10 shows each copy's date taken.
-//! Option B (owner: the date never chooses which pictures form a group, nor the copy a group is
-//! built around): a.jpg stays the group's best copy, as on main; b.jpg wins row 10 against it,
-//! so it is a close call and is KEPT, never offered for the Bin.
+//! tie on checks 1-9; a.jpg is written first (saved first, and first by path), b.jpg was TAKEN
+//! years earlier. The answer's best copy is b.jpg, row 10 shows each copy's date taken, and the
+//! loser says "taken later" (before S13b: a.jpg won by its save time / path).
 
 use super::lookalike_fill_date_tests::{OLD_EXIF, SAVED, SAVED_EXIF, taken, two};
 use super::lookalike_giver_tests::{fresh, v3};
@@ -18,11 +16,9 @@ async fn lookalikes_check10_through_get() {
     let cell = |n: &str| v3(&p, n, "cells").as_array().unwrap().iter().find(|c| c["check"] == json!(10)).cloned().unwrap();
     assert!(cell("a.jpg")["value"].as_str().is_some_and(|d| d.starts_with(SAVED)), "row 10 is a.jpg's date taken: {g}");
     assert!(cell("b.jpg")["value"].as_str().is_some_and(|d| d.starts_with("2013-05-16T10:00:00")), "b.jpg's date taken: {g}");
-    // Was (#1352 at 025c9afc): b.jpg kept, a.jpg Bin, "lost.later_taken" (the date chose the centre).
-    assert_eq!(super::lookalike_reviewed_tests::best_of(&p), "a.jpg", "the centre stays the save-time best: {g}");
-    assert_eq!((v3(&p, "a.jpg", "default"), v3(&p, "b.jpg", "default")), (json!("keep"), json!("keep")), "the copy taken first is never binned: {g}");
-    assert_eq!(p["b.jpg"]["version"]["why"]["key"], json!("close_call"), "{g}");
-    assert_eq!((cell("a.jpg")["outcome"].clone(), cell("b.jpg")["outcome"].clone()), (json!("best"), json!("better")), "{g}");
+    assert_eq!((v3(&p, "b.jpg", "default"), v3(&p, "a.jpg", "default")), (json!("keep"), json!("bin")), "the earliest date taken is kept: {g}");
+    assert_eq!(p["a.jpg"]["version"]["why"]["key"], json!("lost.later_taken"), "{g}");
+    assert_eq!(cell("a.jpg")["outcome"], json!("lost"), "{g}");
 }
 
 /// Card 368 option B (owner: the date may change the best copy, NOT which pictures form a group).
