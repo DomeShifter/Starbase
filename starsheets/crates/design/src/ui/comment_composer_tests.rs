@@ -101,7 +101,6 @@ fn type_text(h: &mut Harness<'static, State>, s: &str) {
 #[test]
 fn at_pri_lists_priya_enter_picks_ctrl_enter_sends() {
     let mut h = harness("");
-    h.get_by_label("Reply or add others with @");
     type_text(&mut h, "Thanks! Adding @Pri");
     assert_eq!(h.state().list, Some(("Pri".to_string(), vec!["Priya".to_string()])));
     h.get_by_label("Priya");

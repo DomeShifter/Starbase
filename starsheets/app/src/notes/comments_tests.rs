@@ -195,7 +195,13 @@ fn sheets_reply_box_mentions_priya() {
         (String::new(), Vec::new(), None),
     );
     h.run_steps(3);
-    h.get_by_label("Reply or add others with @");
+    let words = |w| {
+        let v = composer_view(w, true, false, &[]);
+        (v.hint, v.send)
+    };
+    assert_eq!(words(Writing::Reply), ("Reply or add others with @", "Reply"), "the mockup's words");
+    assert_eq!(words(Writing::New), ("Comment or add others with @", "Comment"));
+    assert_eq!(words(Writing::Edit), ("Edit comment", "Save"));
     h.input_mut().events.push(egui::Event::Text("Thanks! Adding @Pri".into()));
     h.run_steps(2);
     assert_eq!(h.state().2, Some(("Pri".to_string(), vec!["Priya".to_string()])));
