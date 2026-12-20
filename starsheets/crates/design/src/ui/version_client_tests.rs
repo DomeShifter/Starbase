@@ -194,3 +194,27 @@ fn a_share_made_just_after_midnight_uk_summer_time_shows_that_day() {
     assert_eq!(secs_day_words_at(made, 0, 2026), "1 Jun", "UTC would say the day before");
     assert_eq!(secs_day_words_at(made, 3600, 2027), "2 Jun 2026", "other years show the year");
 }
+
+/// card 113: a comment's time reads "Today, 09:12" as the mockup shows it, and the file's ISO
+/// moment reads back to the same second (Excel's dT has no zone: UTC).
+#[test]
+fn a_comment_time_reads_like_the_mockup() {
+    let now = iso_secs("2026-12-20T15:00:00Z").unwrap();
+    let utc: fn(i64) -> (i64, i64, i64, i64, i64) = civil;
+    assert_eq!(comment_when_at(iso_secs("2026-12-20T09:12:00Z").unwrap(), now, utc), "Today, 09:12");
+    assert_eq!(comment_when_at(iso_secs("2026-12-19T17:40:59Z").unwrap(), now, utc), "Yesterday, 17:40");
+    assert_eq!(comment_when_at(iso_secs("2026-12-02T08:05:00Z").unwrap(), now, utc), "2 December, 08:05");
+    assert_eq!(comment_when_at(iso_secs("2025-12-20T09:12:00Z").unwrap(), now, utc), "20 December 2025, 09:12");
+    // Round trip through what the app writes.
+    assert_eq!(iso_utc(now), "2026-12-20T15:00:00Z");
+    assert_eq!(iso_secs(&iso_utc(1_766_243_525)), Some(1_766_243_525));
+    assert_eq!(iso_secs("1970-01-01T00:00:00Z"), Some(0));
+    // Excel's own forms: a fraction, no zone; and an offset.
+    assert_eq!(iso_secs("2026-12-20T09:12:00.25"), iso_secs("2026-12-20T09:12:00Z"));
+    assert_eq!(iso_secs("2026-12-20T10:12:00+01:00"), iso_secs("2026-12-20T09:12:00Z"));
+    assert_eq!(iso_secs("2026-12-20T08:12:00-01:00"), iso_secs("2026-12-20T09:12:00Z"));
+    // Not a moment: nothing (the card then shows no time, never a guess).
+    for bad in ["", "2026-12-20", "yesterday", "2026-13-20T09:12:00Z", "2026-12-20 09:12:00", "2026-12-20T09:12:00X", "2026-12-20T09:12:00+1é:00", "2026-12-20T09:12:00."] {
+        assert_eq!(iso_secs(bad), None, "{bad}");
+    }
+}

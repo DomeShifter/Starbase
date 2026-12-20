@@ -10,6 +10,8 @@ use gridcraft_engine::model::Comment;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
+use starbase_design::ui::version_client;
+
 use crate::{house, theme};
 
 /// Asks for a new comment on the active cell (Insert › Comment, Ctrl+Alt+M), through egui's memory.
@@ -65,12 +67,20 @@ fn shown_name(author: &str) -> &str {
     if name.is_empty() { "Unknown" } else { name }
 }
 
-/// The parameters that sign a command with my name, when there is one.
+/// The parameters that sign a command with my name, when there is one, and the moment it was
+/// written (GridCraft keeps it as the comment's date; the .xlsx gets it as `dT`).
 fn signed(mut p: serde_json::Value) -> serde_json::Value {
     if let Some(name) = my_name() {
         p["author"] = json!(name);
     }
+    p["date"] = json!(version_client::iso_utc(version_client::now()));
     p
+}
+
+/// When entry `k` (0 = the thread, then each reply) was written, as the card shows it; empty
+/// when the file or an older app gave no date.
+fn entry_when(c: &Comment, k: usize) -> String {
+    c.dates.get(k).and_then(|d| version_client::iso_secs(d)).map(version_client::comment_when).unwrap_or_default()
 }
 
 impl Comments {
@@ -138,7 +148,7 @@ impl Comments {
                     if let Some(c) = &thread {
                         let resolved = c.resolved;
                         // The thread's first entry with the tick and the ⋮ menu.
-                        let (r, hit) = header(ui, &c.author, if resolved { Some("Resolved") } else { None }, true);
+                        let (r, hit) = header(ui, &c.author, &entry_when(c, 0), if resolved { Some("Resolved") } else { None }, true);
                         if r {
                             action = Some(("review.resolveComment", json!({ "cell": cell.a1(), "resolved": !resolved })));
                         }
@@ -151,16 +161,16 @@ impl Comments {
                         if !editing {
                             body(ui, &c.text);
                         }
-                        for (who, text) in &c.replies {
+                        for (i, (who, text)) in c.replies.iter().enumerate() {
                             ui.add_space(house::XS);
-                            header(ui, who, None, false);
+                            header(ui, who, &entry_when(c, i + 1), None, false);
                             body(ui, text);
                         }
                         if resolved {
                             return;
                         }
                     } else {
-                        header(ui, &my_name().unwrap_or_default(), None, false);
+                        header(ui, &my_name().unwrap_or_default(), "", None, false);
                     }
                     // The box: a new comment, an edit of the first entry, or a reply.
                     let writing = self.draft.as_ref().filter(|(_, dc, ..)| *dc == cell).map(|(_, _, w, _)| *w);
@@ -268,7 +278,7 @@ enum Menu {
 
 /// One entry's top line: avatar and name, and for the thread's first entry the Resolve tick (or
 /// "Re-open" once resolved) and the ⋮ menu. Returns (tick clicked, menu choice).
-fn header(ui: &mut Ui, author: &str, tag: Option<&str>, controls: bool) -> (bool, Option<Menu>) {
+fn header(ui: &mut Ui, author: &str, when: &str, tag: Option<&str>, controls: bool) -> (bool, Option<Menu>) {
     let mut tick = false;
     let mut hit = None;
     ui.horizontal(|ui| {
@@ -277,6 +287,10 @@ fn header(ui: &mut Ui, author: &str, tag: Option<&str>, controls: bool) -> (bool
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(RichText::new(name).size(house::BODY).strong().color(theme::text()));
+            // When it was written, under the name (the mockup's "Today, 09:12").
+            if !when.is_empty() {
+                ui.label(RichText::new(when).size(house::NOTE).color(theme::text_dim()));
+            }
             if let Some(t) = tag {
                 ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
             }
