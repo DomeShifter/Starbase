@@ -518,9 +518,10 @@ fn earliest_kept(cells: &[&CellData], kept: impl Iterator<Item = Option<usize>>)
         };
         dated.push((i, date));
     }
-    let first = dated.iter().filter_map(|&(i, d)| Some((i, d?))).find(|&(i, d)| {
-        dated.iter().filter(|&&(j, _)| j != i).all(|&(_, other)| other.is_none_or(|o| earlier_day(d, o)))
-    });
+    let first = dated
+        .iter()
+        .filter_map(|&(i, d)| Some((i, d?)))
+        .find(|&(i, d)| dated.iter().filter(|&&(j, _)| j != i).all(|&(_, other)| other.is_none_or(|o| earlier_day(d, o))));
     first.map(|(i, _)| i)
 }
 
