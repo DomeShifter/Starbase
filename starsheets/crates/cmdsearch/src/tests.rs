@@ -133,9 +133,11 @@ fn frame_with(p: &mut Palette, ctx: &Context, c: &[Command], keys: &[Key]) {
     let mut raw = egui::RawInput::default();
     raw.events = keys.iter().map(|k| key_event(*k)).collect();
     let look = Look { card: Color32::BLACK, text: Color32::WHITE, dim: Color32::GRAY, hover: Color32::DARK_GRAY, radius: 4 };
-    let _ = ctx.run_ui(raw, |ui| {
+    let mut out = ctx.run_ui(raw, |ui| {
         p.ui(&ui.ctx().clone(), &look, c);
     });
+    // No painter in a unit test: drop the font texture upload on purpose (epaint panics otherwise).
+    out.textures_delta.clear();
 }
 
 #[test]
