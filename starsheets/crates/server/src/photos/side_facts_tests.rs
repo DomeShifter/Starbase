@@ -373,3 +373,47 @@ fn keep_never_reads_a_kept_details_file() {
     }
     assert!(include_str!("keep_merge.rs").contains("side_facts::forget("), "control: the refused Keep forgets them");
 }
+
+/// The number a `lookalikes stages` field gives.
+fn field(line: &str, name: &str) -> usize {
+    line.split(' ').find_map(|f| f.strip_prefix(name)?.strip_prefix('=')?.parse().ok()).unwrap_or_else(|| panic!("{name} missing: {line}"))
+}
+
+/// Data review at 82fcd4ec, MUST 1: the folder listings are counted (`G_listings`, `G_listed`)
+/// and a build lists each folder at most ONCE across both its gathers (stage B's people rows,
+/// then the date stage's page rows). F = 3 folders, N = 12 pictures, 9 with a details file.
+/// First build: nothing kept, so nothing listed; every picture's details file looked for (12:
+/// 9 read, 3 none) and kept. Second build after a restart: each folder listed once (3), no
+/// details file read, all 12 from the kept copies. Mutant: one listing cache per gather (6).
+#[tokio::test]
+async fn a_build_lists_each_folder_once_and_reads_no_kept_details_file() {
+    let folders = ["ada/L390a", "ada/L390b", "ada/L390c"];
+    let paths: Vec<String> = folders.iter().flat_map(|f| (0..4).map(move |i| format!("{f}/p{i}.jpg"))).collect();
+    let files: Vec<(&str, (u32, u32))> = paths.iter().enumerate().map(|(i, p)| (p.as_str(), (90 - 2 * i as u32, 60))).collect();
+    let (app, _) = super::lookalike_v3_tests::app_with("s390g-listings", &["ada"], &files).await;
+    for p in paths.iter().filter(|p| !p.ends_with("p3.jpg")) {
+        set_side(&app, p, &[(XMP, "xmp", "Label", p.as_str())]);
+    }
+    index_sides(&app);
+    let build = || {
+        let all: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let rows = service(&app.store).unwrap().with_db(|ix| ix.rows_of_paths(&all)).unwrap();
+        assert_eq!(rows.len(), 12, "setup: every picture has a row");
+        let before: usize = paths.iter().map(|p| super::edits::details_reads(&app.store.root, p)).sum();
+        // A new build's facts (a restart keeps nothing in memory): two gathers, as a build does.
+        let mut facts = super::file_facts::Facts::with_people();
+        let people: Vec<&super::index::Row> = rows.iter().filter(|r| r.path.ends_with("p0.jpg") || r.path.ends_with("p1.jpg")).collect();
+        facts.gather_rows(&app.store, &people, 8);
+        facts.gather_rows(&app.store, &rows.iter().collect::<Vec<_>>(), 8);
+        let after: usize = paths.iter().map(|p| super::edits::details_reads(&app.store.root, p)).sum();
+        (facts.line(), after - before)
+    };
+    let (line, reads) = build();
+    assert_eq!((field(&line, "G_listings"), field(&line, "G_listed")), (0, 0), "first build: nothing kept, nothing listed: {line}");
+    assert_eq!((reads, field(&line, "G_misses"), field(&line, "G_stored_new")), (12, 12, 12), "first build reads and keeps all 12: {line}");
+    assert_eq!(count(&app), 12, "all 12 kept");
+    let (line, reads) = build();
+    assert_eq!(field(&line, "G_listings"), 3, "second build: one listing per folder (3 folders, 2 gathers): {line}");
+    assert!(field(&line, "G_listed") >= 21, "each listing saw at least the folder's 4 pictures + 3 details files: {line}");
+    assert_eq!((reads, field(&line, "G_stored"), field(&line, "G_misses")), (0, 12, 0), "second build: no details file read: {line}");
+}
