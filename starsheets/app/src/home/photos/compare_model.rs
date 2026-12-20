@@ -10,6 +10,7 @@
 #![allow(dead_code)] // the screen (S11b) is the only caller of the public items
 
 use serde_json::Value as Json;
+use starbase_design::taken::earlier_day;
 
 use super::lookalike_v3::{hard_note, ids, overridden, shows_best};
 use super::lookalikes::{LGroup, LPic};
@@ -481,6 +482,32 @@ fn beats(check: u8, a: &Json, b: &Json) -> bool {
     }
 }
 
+/// Card 368 S13f-1 (design review MUST 6, James 19 Dec "ONE Oldest winner"): on the "Earliest
+/// date taken" row a tick says the copy was taken earliest in the WHOLE group, not only inside
+/// its version. A tick [`wins`] gave stays only when its date is on an earlier day than the date
+/// of every counted copy of every other version, by the shared rule Keep and the server's check
+/// 10 use (`starbase_design::taken::earlier_day`) on the server's own row-10 values. A copy of
+/// another version with no date taken loses to it (dated beats undated); one still being read,
+/// a date that does not read, or the same day leaves no tick (fail closed: the page never says
+/// "earliest" of a copy that may not be). A group of one version keeps [`wins`]'s ticks as they are.
+fn one_earliest(cells: &[&CellData], cols: &[Column], won: &mut [bool]) {
+    let counts = |j: usize| !cols[j].moment && !cols[j].reworked && cells[j].out != Out::Na;
+    for i in 0..won.len() {
+        if !won[i] {
+            continue;
+        }
+        let Some(mine) = cells[i].value.as_str() else {
+            won[i] = false;
+            continue;
+        };
+        won[i] = (0..cols.len()).filter(|&j| cols[j].version != cols[i].version && counts(j)).all(|j| match cells[j].rec {
+            Rec::NotRecorded => true,
+            Rec::Recorded => cells[j].value.as_str().is_some_and(|theirs| earlier_day(mine, theirs)),
+            Rec::Reading | Rec::Unknown => false,
+        });
+    }
+}
+
 /// The rows' order: the server's (the same in every column), else by id.
 fn row_order(g: &LGroup) -> Vec<u8> {
     let of = |p: &LPic| p.v3.as_ref().map(|v| v.compare.order.clone()).unwrap_or_default();
@@ -555,7 +582,10 @@ impl Model {
             // Still reading anywhere: unknown, so shown (never hidden as "the same").
             let differs = keys.iter().any(|k| *k != keys[0]) || keys.iter().any(|k| k.0 == Rec::Reading || k.0 == Rec::Unknown);
             let decides = columns.iter().any(|c| c.lost_at == Some(n));
-            let won = wins(n, &cells_of, &columns);
+            let mut won = wins(n, &cells_of, &columns);
+            if n == 10 {
+                one_earliest(&cells_of, &columns, &mut won); // S13f-1: one winner across versions
+            }
             // Card 368 S13a: the quiet "same" is only for measured rows (picture size, file size,
             // date taken); a row that states a fact in words never says it.
             let sames = if MEASURED.contains(&n) { same_marks(&cells_of, &columns, &won) } else { vec![false; cells_of.len()] };
