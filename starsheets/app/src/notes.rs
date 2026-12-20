@@ -55,7 +55,11 @@ impl Notes {
         let on_thread =
             app.session.active().is_some_and(|d| d.wb.active().and_then(|sh| sh.comments.get(&d.selection.active)).is_some_and(comments::is_comment));
         if comment || ((asked || dialog) && on_thread) {
-            self.editing = None;
+            // A note request refused there keeps the person's unsaved note draft on another cell
+            // (card 400): the note box shows it again once the reply box closes.
+            if comment {
+                self.editing = None;
+            }
             self.comments.start(app);
             return;
         }

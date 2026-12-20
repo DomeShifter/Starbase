@@ -9,24 +9,14 @@ use gridcraft_ui_egui::SheetApp;
 use serde::{Deserialize, Serialize};
 
 use crate::house;
+use starbase_design::settings_catalogue::{App, Apply, Body, SECTIONS, Val, Where, first_section, with_state};
+use starbase_design::ui::{FrameCfg, settings_frame};
 
 /// Asks for the Settings window (File › Settings), through egui's memory.
 pub const REQUEST: &str = "starsheets_settings";
 
 /// This app's own tab in the shared Settings window (card 130), after the account's tabs.
 pub const APP_TAB: &str = "This spreadsheet";
-
-/// The account's Settings tabs shown before [`APP_TAB`] (none in the desktop program, which has no account).
-fn account_tabs() -> &'static [&'static str] {
-    #[cfg(target_arch = "wasm32")]
-    {
-        crate::account::settings_tab_labels()
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        &[]
-    }
-}
 
 /// How numbers are written: label, decimal mark, thousands separator.
 const SEPARATORS: &[(&str, char, char)] = &[("1,234.56", '.', ','), ("1.234,56", ',', '.'), ("1 234,56", ',', '\u{202f}'), ("1'234.56", '.', '\'')];
@@ -232,11 +222,69 @@ fn sample(code: &str) -> String {
     gridcraft_engine::numfmt::text_function(&v, code, gridcraft_engine::core::date::DateSystem::default()).unwrap_or_else(|_| code.to_string())
 }
 
+/// The section the Spelling choices sit in until card 397 slice 2 moves it into the catalogue.
+const SPELLING: (&str, &str) = ("spelling", "Spelling");
+
+/// Whether the person is the server's owner (the desktop program has no account).
+fn is_owner() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::account::me().is_some_and(|m| m.owner)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
+fn program() -> Where {
+    // The tests stand in for the browser (the account part is simulated).
+    if cfg!(any(target_arch = "wasm32", test)) { Where::Web } else { Where::Desktop }
+}
+
+/// GridCraft's input locale is one for the whole program: tests that set it take turns.
+#[cfg(test)]
+pub(crate) static INPUT_LOCALE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A turn at the program-wide input locale; the default formats come back when it is dropped, even
+/// when the test fails (card 397 review of slice 1b).
+#[cfg(test)]
+pub(crate) struct LocaleTurn(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+impl LocaleTurn {
+    pub(crate) fn take() -> LocaleTurn {
+        LocaleTurn(INPUT_LOCALE.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+#[cfg(test)]
+impl Drop for LocaleTurn {
+    fn drop(&mut self) {
+        Prefs::default().apply(&mut SheetApp::new(gridcraft_engine::Session::new(), gridcraft_ui_egui::Services::default()));
+    }
+}
+
+/// The owner's Backups window ended on its own Save or Close. That is not this window's Save or
+/// Cancel, so Sheets' waiting choices stay: the Sheets part is handed its window back.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn backups_closed(ctx: &egui::Context) {
+    if with_state(ctx, |s| s.pending_ids().iter().any(|id| id.starts_with("sheets."))) {
+        starbase_design::ui::request_settings_tab(ctx, APP_TAB);
+    }
+}
+
 #[derive(Default)]
 pub struct SettingsWindow {
     draft: Option<Prefs>,
-    /// The tab shown: 0 General, 1 Style, 2 Spelling.
-    tab: usize,
+    /// What the window opened with: a choice is "waiting for Save" while the draft differs.
+    base: Prefs,
+    /// The window is on another part's section (Appearance, Folders...): the draft waits here.
+    away: bool,
+    /// The Cancel count this part last acted on ([`starbase_design::settings_catalogue::SettingsState`]).
+    seen: u64,
+    /// The Save count this part last acted on.
+    seen_saves: u64,
     /// Spelling tab: the word being added and the pasted words to import.
     new_word: String,
     import: String,
@@ -246,75 +294,144 @@ pub struct SettingsWindow {
 }
 
 impl SettingsWindow {
+    /// Whether a draft waits behind another part's section (for the tests).
+    #[cfg(test)]
+    pub(crate) fn has_parked_draft(&self) -> bool {
+        self.draft.is_some() && self.away
+    }
+
     pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         let handed = starbase_design::ui::take_settings_request(ctx, &[APP_TAB]).is_some();
-        if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(REQUEST))).is_some() || handed {
-            self.draft = Some(Prefs::load());
-            self.tab = 0;
+        let asked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(REQUEST))).is_some();
+        let (owner, on) = (is_owner(), program());
+        if asked || (handed && self.draft.is_none()) {
+            // A fresh window. (Handed back from another section with choices waiting: they stay.)
+            let base = Prefs::load();
+            self.draft = Some(base.clone());
+            self.base = base;
+            (self.seen, self.seen_saves) = with_state(ctx, |s| {
+                s.open();
+                (s.cancel_count(), s.save_count())
+            });
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.updates = starbase_connect::update_check_on();
             }
+        } else if handed {
+            let first = first_section(App::Sheets, owner, on);
+            with_state(ctx, |s| first.into_iter().for_each(|f| s.select(f)));
+        }
+        if asked || handed {
+            self.away = false;
+        }
+        if self.draft.is_none() {
+            return;
+        }
+        // The other part's Cancel (or its X) or Save reaches a parked draft through the shared state.
+        let mut seen = self.seen;
+        let (cancelled, saved, saves) =
+            with_state(ctx, |s| (s.cancelled_since(&mut seen), s.take_saved(|id| id.starts_with("sheets.")), s.save_count()));
+        self.seen = seen;
+        // The other part's Save with nothing of ours waiting still ends the visit: the parked draft
+        // (and the base it was compared with) must not come back with the next hand-over.
+        let account_saved = self.away && saves != self.seen_saves;
+        self.seen_saves = saves;
+        if cancelled || !saved.is_empty() || account_saved {
+            self.away = false;
+            if let (Some(p), false, false) = (self.draft.take(), cancelled, saved.is_empty()) {
+                p.save();
+                p.apply(app);
+            } else {
+                Prefs::load().apply_style();
+            }
+            return;
+        }
+        if self.away {
+            return;
         }
         let Some(d) = self.draft.as_mut() else { return };
-        let tab = &mut self.tab;
         let (new_word, import) = (&mut self.new_word, &mut self.import);
         #[cfg(not(target_arch = "wasm32"))]
         let updates = &mut self.updates;
         #[cfg(not(target_arch = "wasm32"))]
         let mut check_now = false;
-        let mut done = None;
-        // The ONE Settings window (card 130): the account's tabs, a divider, then "This spreadsheet" with
-        // its General, Style and Spelling sections in one scroll.
         crate::input::note_modal(ctx);
-        let account_tabs = account_tabs();
-        let mut handover = None;
         let look = crate::theme::look();
-        let out = starbase_design::ui::settings_window(ctx, look, "starbase_settings", true, |ui| {
+        let (pending, unsaved, section, mut search) = with_state(ctx, |s| (s.pending_ids(), s.unsaved(), s.section, s.search.clone()));
+        let current = section.or_else(|| first_section(App::Sheets, owner, on)).unwrap_or("sheets.formats");
+        let cfg = FrameCfg { here: App::Sheets, owner, on, extras: &[SPELLING], pending: &pending };
+        let out = settings_frame(ctx, look, &cfg, current, &mut search, unsaved, |ui, e| {
             house::form_style(ui);
-            let mut targets = Vec::new();
-            let picked = starbase_design::ui::settings_tabs(ui, look, account_tabs.len(), account_tabs, &[APP_TAB], &mut targets);
-            for (name, r) in targets {
-                house::target(ui.ctx(), &name, r);
-            }
-            if let Some(i) = picked.filter(|i| *i < account_tabs.len()) {
-                handover = Some(account_tabs[i]);
-                return;
-            }
-            let room = starbase_design::ui::settings_room(ui.ctx().content_rect().height());
-            let area = egui::ScrollArea::vertical().id_salt("settings-this-spreadsheet").max_height(room).auto_shrink([false, true]);
-            let shown = starbase_design::ui::dialog_scroll(ui, area, |ui| {
-                starbase_design::ui::section_title(ui, look, "General");
-                general_tab(ui, d);
+            let room = ui.available_height();
+            let area = egui::ScrollArea::vertical().id_salt("settings-section").max_height(room).auto_shrink([false, true]);
+            let shown = starbase_design::ui::dialog_scroll(ui, area, |ui| match e.id {
+                "sheets.formats" => general_tab(ui, d),
+                "sheets.suggest" => suggestions_tab(ui, app),
+                "sheets.toolbar" => style_tab(ui, d),
+                "spelling" => spelling_tab(ui, new_word, import),
                 #[cfg(not(target_arch = "wasm32"))]
-                {
-                    check_now = updates_section(ui, updates);
-                }
-                house::gap(ui);
-                starbase_design::ui::section_title(ui, look, "Suggestions");
-                suggestions_tab(ui, app);
-                house::gap(ui);
-                starbase_design::ui::section_title(ui, look, "Style");
-                style_tab(ui, d);
-                house::gap(ui);
-                starbase_design::ui::section_title(ui, look, "Spelling");
-                spelling_tab(ui, new_word, import);
+                "sheets.updates" => check_now = updates_section(ui, updates),
+                _ => {}
             });
             house::target(ui.ctx(), "settings:scroll", shown.inner_rect);
         });
         for (name, r) in &out.targets {
             house::target(ctx, name, *r);
+            // The old tab names still work (the browser scripts click them).
+            if let Some(id) = name.strip_prefix("settings:section:") {
+                let tab = match SECTIONS.iter().find(|s| s.id == id).map(|s| s.body) {
+                    Some(Body::Old(label)) => Some(label),
+                    _ if id == "sheets.formats" => Some(APP_TAB),
+                    _ => None,
+                };
+                if let Some(t) = tab {
+                    house::target(ctx, &format!("settings:tab:{t}"), *r);
+                }
+            }
         }
-        let _ = tab;
+        // What waits for Save: one entry per group of choices that differs from what the window opened with.
+        let formats = (d.locale, &d.date, &d.time, &d.number, d.separators)
+            != (self.base.locale, &self.base.date, &self.base.time, &self.base.number, self.base.separators);
+        let toolbar = d.toolbar != self.base.toolbar;
+        let mut done = None;
+        let mut handover = None;
+        if let Some(id) = out.picked {
+            search.clear();
+            match SECTIONS.iter().find(|s| s.id == id).map(|s| s.body) {
+                Some(Body::Old(label)) => handover = Some(label),
+                _ => with_state(ctx, |s| s.select(id)),
+            }
+        }
         if out.act.save {
             done = Some(true);
         } else if out.act.cancel || out.act.close {
             done = Some(false);
         }
+        self.seen = with_state(ctx, |s| {
+            s.search = search;
+            for (id, changed) in [("sheets.formats.locale", formats), ("sheets.toolbar.colour", toolbar)] {
+                if changed {
+                    s.choose(id, Apply::Save, Val::Text("changed".into()));
+                } else {
+                    s.forget(id);
+                }
+            }
+            match done {
+                Some(true) => {
+                    s.save();
+                    s.take_saved(|id| id.starts_with("sheets."));
+                }
+                // The X counts as Cancel (card 397 review of slice 1a).
+                Some(false) => s.cancel(),
+                None => {}
+            }
+            if done.is_some() { s.cancel_count() } else { self.seen }
+        });
+        self.seen_saves = with_state(ctx, |s| s.save_count());
         if let Some(label) = handover {
-            // Another tab: the account's part shows the same window on it (unsaved spreadsheet choices are dropped).
+            // Another section: the account's part shows its window on it; the draft waits here.
+            self.away = true;
             starbase_design::ui::request_settings_tab(ctx, label);
-            done = Some(false);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if check_now {
@@ -543,8 +660,7 @@ mod tests {
     use gridcraft_engine::core::date::DateSystem;
     use gridcraft_engine::core::parse::{parse_input, set_input_locale};
 
-    /// GridCraft's input locale is one for the whole program: tests that set it take turns.
-    static INPUT_LOCALE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use super::INPUT_LOCALE;
 
     #[test]
     fn a_day_first_locale_reads_dates_day_first() {
