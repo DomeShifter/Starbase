@@ -22,6 +22,7 @@ fn v(key: &str) -> Version {
         size: 5_000 * KB,
         edit: false,
         oldest_s: 1_600_000_000,
+        taken: super::best_copy::Fact::None,
     }
 }
 

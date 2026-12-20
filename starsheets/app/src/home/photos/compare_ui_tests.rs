@@ -92,11 +92,11 @@ fn kittest_only_differing_checks_until_show_all() {
     let (mut h, _) = open(1280.0);
     assert!(h.query_by_label("2) Picture size").is_some(), "a differing row");
     assert!(h.query_by_label("5) People tags or rating").is_some(), "the deciding row");
-    assert!(h.query_by_label("10) Oldest file").is_none(), "a row the same everywhere is folded");
+    assert!(h.query_by_label("10) Earliest date taken").is_none(), "a row the same everywhere is folded");
     assert!(h.query_by_label_contains("The same in every version:").is_some(), "the fold line names it");
     h.get_by_label("Show all 10 checks").click();
     h.run_steps(3);
-    assert!(h.query_by_label("10) Oldest file").is_some(), "Show all 10 checks shows the rest");
+    assert!(h.query_by_label("10) Earliest date taken").is_some(), "Show all 10 checks shows the rest");
     assert!(h.query_by_label("1) Yours").is_some());
 }
 
@@ -336,7 +336,7 @@ fn kittest_rows_are_numbered_with_a_bracket() {
     let h = open_all(scene());
     assert!(h.query_by_label("1) Yours").is_some(), "the number, then a bracket");
     assert!(h.query_by_label("1 Yours").is_none(), "never the bare number");
-    assert!(h.query_by_label("10) Oldest file").is_some());
+    assert!(h.query_by_label("10) Earliest date taken").is_some());
 }
 
 #[test]
@@ -345,7 +345,7 @@ fn rows_are_numbered_by_position_and_named_by_id() {
     // by their place, named by their id, and "lost at check N" uses the same number.
     let g = scene_s1(&NEW_ORDER);
     let h = open_all(g.clone());
-    for row in ["4) Camera original", "5) File size", "6) People tags or rating", "10) Oldest file"] {
+    for row in ["4) Camera original", "5) File size", "6) People tags or rating", "10) Earliest date taken"] {
         assert!(h.query_by_label(row).is_some(), "{row}");
     }
     assert!(h.query_by_label("9) File size").is_none());
@@ -398,7 +398,7 @@ fn kittest_the_word_best_is_never_in_a_cell() {
 
 #[test]
 fn kittest_oldest_file_never_says_moves() {
-    // James's point 2: the Bin copy B is the older file (Better on "Oldest file").
+    // James's point 2: the Bin copy B is the older file (Better on "Earliest date taken").
     let mut g = scene_s1(&NEW_ORDER);
     {
         let cells = &mut g.pics[1].v3.as_mut().unwrap().compare.cells;
@@ -420,7 +420,8 @@ fn equal_days_show_the_time() {
     let m = Model::build(&g, true).unwrap();
     let row = m.rows.iter().find(|r| r.check == 10).unwrap();
     let words: Vec<String> = row.cells.iter().map(|c| cell_words(10, c, 1).0).collect();
-    assert_eq!(words, ["saved 16 May 2013, 14:02:07", "saved 16 May 2013, 14:02:55", "saved 9 Jun 2014", "saved 2 Feb 2016"]);
+    // Card 368 S13b: the value is the date taken (no "saved").
+    assert_eq!(words, ["16 May 2013, 14:02:07", "16 May 2013, 14:02:55", "9 Jun 2014", "2 Feb 2016"]);
 }
 
 #[test]
@@ -922,4 +923,40 @@ fn kittest_same_sits_where_wins_would_and_has_no_tick() {
     assert!((col_rect(&h, 2).right() - 8.0 - wins.right()).abs() < 1.5, "wins is 8 px in too");
     // A "same" cell has no wins label of its own.
     assert!(drawn(&h.ctx, "look:cmp:wins:2:0").is_none() && drawn(&h.ctx, "look:cmp:wins:2:1").is_none());
+}
+
+/// Card 368 S13b: row 10 is the date TAKEN; a copy with none says "No date taken" (the server
+/// sends null + recorded "none"), never "Not recorded in this file".
+#[test]
+fn row10_null_value_shows_no_date_taken() {
+    use super::super::compare_model::Rec;
+    let mut g = scene_s1(&NEW_ORDER);
+    {
+        let c = g.pics[3].v3.as_mut().unwrap().compare.cells.iter_mut().find(|c| c.check == 10).unwrap();
+        (c.value, c.rec) = (serde_json::Value::Null, Rec::NotRecorded);
+    }
+    let m = Model::build(&g, true).unwrap();
+    let row = m.rows.iter().find(|r| r.check == 10).unwrap();
+    assert_eq!(cell_words(10, &row.cells[3], 1).0, "No date taken");
+    assert_eq!(cell_words(10, &row.cells[2], 1).0, "9 Jun 2014", "a dated copy shows its date taken");
+    // Another row with nothing recorded keeps its own words.
+    let mut c = row.cells[3].clone();
+    c.rec = Rec::NotRecorded;
+    assert_eq!(cell_words(6, &c, 1).0, "Not recorded in this file");
+}
+
+/// Card 368 S13b: a copy that lost at check 10 says why with the SERVER's key: "Taken later"
+/// when the date taken decided, "Newer file" when the save time did (same day or no date).
+#[test]
+fn row10_lost_words_follow_the_server_key() {
+    let mut g = scene_s1(&NEW_ORDER);
+    g.pics[1].v3.as_mut().unwrap().compare.decided = Some(10);
+    g.pics[1].why = "lost.later_taken".into();
+    let m = Model::build(&g, true).unwrap();
+    assert_eq!(m.columns[1].lost_at, Some(10), "the scene's B is a Bin copy");
+    assert_eq!(head_words(&g, &m.columns[1], 1).0, "Taken later");
+    g.pics[1].why = "lost.newer_file".into();
+    let m = Model::build(&g, true).unwrap();
+    assert_eq!(head_words(&g, &m.columns[1], 1).0, "Newer file");
+    assert_eq!(super::super::lookalikes::lost_words("lost.later_taken"), "Taken later");
 }

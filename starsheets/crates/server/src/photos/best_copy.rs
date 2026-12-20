@@ -98,8 +98,37 @@ pub struct Version {
     pub size: u64,
     /// [`is_edit`]: an edit and a non-edit of one picture are both kept (step 1b).
     pub edit: bool,
-    /// The oldest file time of its files (seconds).
+    /// The oldest file time of its files (seconds): check 10's fallback ([`Check::Oldest`]).
     pub oldest_s: i64,
+    /// Card 368 S13b: the earliest USABLE date taken of its files ([`taken_of`]); `Unread` when
+    /// a file of it could not be read to tell (check 10 then falls back to the save time).
+    pub taken: Fact<String>,
+}
+
+/// Card 368 S13b: a version's date taken for check 10, from its files' dates as the page holds
+/// them (the build's one date source: a saved-only date is already taken out): the earliest one
+/// that is usable (`usable_date`: not a never-set clock, not in the future) by `now` (UTC), else
+/// `None` (no date). `blind` (a file of it could not be read to tell): `Unread`, never a guess.
+pub fn taken_of<'a>(dates: impl IntoIterator<Item = Option<&'a str>>, blind: bool, now: &str) -> Fact<String> {
+    if blind {
+        return Fact::Unread;
+    }
+    let usable = dates.into_iter().flatten().filter(|d| starbase_design::lookalike_arrive::usable_date(d, now));
+    usable.reduce(|a, d| if starbase_design::taken::earlier(d, a) { d } else { a }).map_or(Fact::None, |d| Fact::Rec(d.to_string()))
+}
+
+/// Card 368 S13b: check 10 by the date taken alone: Greater when `a` was taken on an earlier
+/// DAY (the shared `earlier_day`, the rule Keep's replace uses), or `a` has a date and `b` none.
+/// None when the dates do not decide: same day, no date on either, or either side unread.
+pub fn by_taken(a: &Version, b: &Version) -> Option<Ordering> {
+    use starbase_design::taken::earlier_day;
+    match (&a.taken, &b.taken) {
+        (Fact::Rec(x), Fact::Rec(y)) if earlier_day(x, y) => Some(Ordering::Greater),
+        (Fact::Rec(x), Fact::Rec(y)) if earlier_day(y, x) => Some(Ordering::Less),
+        (Fact::Rec(_), Fact::None) => Some(Ordering::Greater),
+        (Fact::None, Fact::Rec(_)) => Some(Ordering::Less),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -276,6 +305,10 @@ pub struct Verdict {
     pub close_call: Option<Check>,
     pub branch: Branch,
     pub cells: Vec<Cell>,
+    /// Card 368 S13b: it lost at check 10 by the date taken (`lost.later_taken`), not by the
+    /// save time (`lost.newer_file`: same day, no date on either, or a file not readable).
+    #[allow(dead_code)] // tests-first commit only: read by `why_key` in the next commit
+    pub by_taken: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -408,7 +441,8 @@ pub fn verdict_against(vs: &[Version], i: usize, best: usize) -> Verdict {
         Some(c) => Lost { check: Some(c), mine: value(c, v, &vs[best]).0, best: value(c, &vs[best], &vs[best]).0 },
         None => l,
     });
-    Verdict { lost, edit_pair, close_call, branch: p.branch, cells }
+    let by_taken = lost.as_ref().is_some_and(|l| l.check == Some(Oldest)) && by_taken(&vs[best], v).is_some();
+    Verdict { lost, edit_pair, close_call, branch: p.branch, cells, by_taken }
 }
 
 /// Ranks a group's versions (spec §1 `rank`). `centre` = the group's given best copy.
@@ -547,6 +581,8 @@ pub struct VersionIn<'a> {
     pub owner: Option<String>,
     pub pixels: (u32, u32),
     pub place: Option<(f64, f64)>,
+    /// Card 368 S13b: the version's date taken for check 10 ([`taken_of`]).
+    pub taken: Fact<String>,
 }
 
 /// Builds a [`Version`] from its files (the first stands for it) and its stored marks.
@@ -573,6 +609,7 @@ pub fn version_of(i: &VersionIn, marks: Option<&ShotMarks>) -> Version {
         size,
         edit: is_edit(&key, if unread { None } else { m.software.as_deref() }),
         oldest_s: i.files.iter().map(|f| f.2.div_euclid(1_000_000_000)).min().unwrap_or(0),
+        taken: i.taken.clone(),
     }
 }
 

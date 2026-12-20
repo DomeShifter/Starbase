@@ -37,6 +37,7 @@ fn rank(pixels: u64) -> Version {
         size: 1000,
         edit: false,
         oldest_s: 0,
+        taken: super::best_copy::Fact::None,
     }
 }
 
