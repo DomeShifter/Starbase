@@ -5,13 +5,55 @@
 
 use std::time::Instant;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::Response;
 use serde_json::json;
 
 use super::library::{self, Reply, Unreadable};
 use super::routes::stars_of;
 use crate::{Shared, auth, error, send_json};
+
+/// Card 364 slice 5: the full all-photos reply in three pieces: the head, the list text as it is
+/// (the kept, shared copy: never copied again) and the tail. Joined, they are byte for byte one
+/// serialise of the whole reply as it was written before (allone_copy_tests.rs).
+pub(super) fn full_reply(
+    stamp: String,
+    photos: Bytes,
+    waiting: u64,
+    repaired: Option<String>,
+    shared: &std::collections::HashMap<String, u64>,
+) -> [Bytes; 3] {
+    #[derive(serde::Serialize)]
+    struct Head {
+        folder: &'static str,
+        sub: bool,
+        all: bool,
+        full: bool,
+        #[serde(rename = "gen")]
+        stamp: String,
+        role: &'static str,
+        enabled: bool,
+        can_enable: bool,
+        can_disable: bool,
+    }
+    #[derive(serde::Serialize)]
+    struct Tail<'a> {
+        waiting: u64,
+        repaired: Option<String>,
+        shared_folders: &'a std::collections::HashMap<String, u64>,
+    }
+    let head = Head { folder: "", sub: true, all: true, full: true, stamp, role: "view", enabled: true, can_enable: false, can_disable: false };
+    // `{"folder":…,"can_disable":false}` → `{"folder":…,"can_disable":false,"photos":`
+    let mut head = serde_json::to_vec(&head).unwrap_or_default();
+    head.pop();
+    head.extend_from_slice(b",\"photos\":");
+    // `{"waiting":…}` → `,"waiting":…}`
+    let mut tail = serde_json::to_vec(&Tail { waiting, repaired, shared_folders: shared }).unwrap_or_default();
+    if let Some(b) = tail.first_mut() {
+        *b = b',';
+    }
+    [head.into(), photos, tail.into()]
+}
 
 pub(super) async fn list_all(app: &Shared, q: (&str, bool, Option<String>), filt: library::Filter, me: Option<auth::User>) -> Response<Body> {
     let (sort, desc, since) = q;
@@ -51,49 +93,14 @@ pub(super) async fn list_all(app: &Shared, q: (&str, bool, Option<String>), filt
     };
     let t1 = Instant::now();
     let (body, rows) = match reply {
-        Reply::Full { stamp, photos, n } => {
-            /// The full reply, with the kept list's text put in as it is (no parsed copy).
-            #[derive(serde::Serialize)]
-            struct Full {
-                folder: &'static str,
-                sub: bool,
-                all: bool,
-                full: bool,
-                #[serde(rename = "gen")]
-                stamp: String,
-                role: &'static str,
-                enabled: bool,
-                can_enable: bool,
-                can_disable: bool,
-                photos: Box<serde_json::value::RawValue>,
-                waiting: u64,
-                repaired: Option<String>,
-                shared_folders: std::collections::HashMap<String, u64>,
-            }
-            let full = Full {
-                folder: "",
-                sub: true,
-                all: true,
-                full: true,
-                stamp,
-                role: "view",
-                enabled: true,
-                can_enable: false,
-                can_disable: false,
-                photos,
-                waiting,
-                repaired: super::repair_note(&app.store),
-                shared_folders: shared,
-            };
-            (serde_json::to_vec(&full).unwrap_or_default(), n)
-        }
+        Reply::Full { stamp, photos, n } => (Vec::from(full_reply(stamp, photos, waiting, super::repair_note(&app.store), &shared)), n),
         Reply::Changes { stamp, changed, removed } => {
             let n = changed.len() + removed.len();
             let v = json!({"all": true, "full": false, "gen": stamp, "changed": changed, "removed": removed, "waiting": waiting, "shared_folders": shared});
-            (serde_json::to_vec(&v).unwrap_or_default(), n)
+            (vec![serde_json::to_vec(&v).unwrap_or_default().into()], n)
         }
     };
-    let out = crate::send_json_bytes(body, 200);
+    let out = crate::send_json_parts(body, 200);
     // One line per request (card 188 step 0): where a slow list spends its time.
     eprintln!(
         "photos all=1 user={user} rows={rows} waiting={waiting} kept={hit} access_ms={} seen_ms={} rows_ms={} json_ms={} tags_ms={} send_ms={} total_ms={} {}",

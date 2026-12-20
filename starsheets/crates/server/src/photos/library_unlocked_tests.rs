@@ -35,7 +35,7 @@ fn list(app: &App, svc: &Arc<Photos>, who: &str) -> (Reply, bool) {
 /// The `folder/name` of every picture in a full reply.
 fn paths(r: &Reply) -> BTreeSet<String> {
     let Reply::Full { photos, .. } = r else { panic!("not a full list") };
-    let v: Value = serde_json::from_str(photos.get()).unwrap();
+    let v: Value = serde_json::from_slice(photos).unwrap();
     v.as_array().unwrap().iter().map(|p| format!("{}/{}", p["folder"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or(""))).collect()
 }
 

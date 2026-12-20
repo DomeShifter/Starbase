@@ -661,6 +661,10 @@ mod watch_default_tests;
 mod albums_rows_read_tests;
 #[path = "albums_tests.rs"]
 mod albums_tests;
+#[path = "allone_bytes_tests.rs"]
+mod allone_bytes_tests;
+#[path = "allone_copy_tests.rs"]
+mod allone_copy_tests;
 #[path = "b11_b13_tests.rs"]
 mod b11_b13_tests;
 #[path = "counts_gen_tests.rs"]
