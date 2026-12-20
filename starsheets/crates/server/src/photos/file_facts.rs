@@ -140,7 +140,13 @@ fn room_of(dir: &Folder, folder: &str, rooms: &Mutex<HashMap<String, bool>>) -> 
 /// works out its facts. Returns them with the bytes read, and what to keep in the index: only
 /// for a `key` (the photos row's `side`) that the read's own stat equals (review SHOULD 1), "none"
 /// only when the row records none, never a failed read, never one over `MAX_STORED`.
-fn read_one(st: &Store, path: &str, key: Option<&Option<String>>, rooms: &Mutex<HashMap<String, bool>>, people: bool) -> (Fact, u64, How, Option<side_facts::Kept>) {
+fn read_one(
+    st: &Store,
+    path: &str,
+    key: Option<&Option<String>>,
+    rooms: &Mutex<HashMap<String, bool>>,
+    people: bool,
+) -> (Fact, u64, How, Option<side_facts::Kept>) {
     let (folder, name) = super::index::split(path);
     let Some(dir) = Folder::open(st, folder) else {
         return (not_opened(), 0, How::Live, None);
