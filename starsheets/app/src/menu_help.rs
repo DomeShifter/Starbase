@@ -18,7 +18,7 @@ const SENTENCES: &[(&str, &str)] = &[
     ("Edit › Find and replace", "Looks for words or numbers and can swap them for something else."),
     ("View › Freeze › Up to row {row}", "Keeps every row down to and including the one you are on in view while you scroll."),
     ("Insert › Pivot table", "Sums up the data on a new sheet, with totals for each group you pick."),
-    ("Insert › Function › SUM", "Writes SUM totals for the numbers above this cell, or to its left, or after the selection."),
+    ("Insert › Function › SUM", "Totals the numbers above or left of this cell; with none there, opens =SUM() to type in."),
     ("Data › Create a filter", "Adds drop-downs to the top row of the data to hide rows; if a filter is on, removes it."),
     ("Data › Refresh pivot tables", "Brings every pivot table up to date with the data it sums up."),
     ("Data › Data clean-up › Remove duplicates", "Deletes rows that repeat an earlier row in every column of the selected data."),

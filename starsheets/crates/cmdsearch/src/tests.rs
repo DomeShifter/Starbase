@@ -151,4 +151,6 @@ fn two_down_keys_in_one_frame_move_two_rows() {
     assert_eq!(p.pick, 2, "a fast typist's two Down keys inside one frame must both count");
     frame_with(&mut p, &ctx, &c, &[Key::ArrowUp, Key::ArrowDown, Key::ArrowDown, Key::ArrowDown]);
     assert_eq!(p.pick, 0, "up, down, down, down from row 3 of 4 wraps to row 1");
+    frame_with(&mut p, &ctx, &c, &[Key::ArrowUp]);
+    assert_eq!(p.pick, 3, "Up at row 1 wraps to the last row (row 4 of 4)");
 }

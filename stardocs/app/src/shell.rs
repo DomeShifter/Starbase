@@ -1181,7 +1181,7 @@ fn menu_commands() -> Vec<(String, &'static str, &'static str, &'static str)> {
 
 fn cmdsearch_state(ctx: &egui::Context) -> Value {
     let s = starbase_cmdsearch::last_state(ctx);
-    json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "recents": s.recents })
+    json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "hints": s.hints, "recents": s.recents })
 }
 
 fn palette_card() -> egui::Color32 {
