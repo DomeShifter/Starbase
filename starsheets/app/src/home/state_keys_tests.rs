@@ -67,7 +67,7 @@ fn list_reply() -> Value {
         {"changed_by": "bob", "folder": "bob", "id": "b1", "modified": 1796921719, "name": "Mine.txt", "owner": "bob", "shared": false, "size": 4, "starred": true, "version": "18eff2c8a4eef00b-4"},
         {"folder": "bob", "id": "s1", "modified": 1796921719, "name": "Theirs.txt", "owner": "ann", "role": "edit", "shared": true, "size": 4, "starred": false, "version": "18eff2c8a69a2fe3-4"}
     ], "folder_info": {"bob": {"colour": "", "id": "62d0cbcfad5e9b4f", "owner": "bob", "role": "owner", "shared": false, "sharing": null, "starred": false}},
-    "folders": ["bob"], "moving": {}, "people": [{"colour": "#188038", "name": "bob", "username": "bob"}],
+    "folders": ["bob", "bob/Trips"], "moving": {}, "people": [{"colour": "#188038", "name": "bob", "username": "bob"}],
     "shared": {"files": ["s1"], "folders": [], "roles": {}}, "space": "bob"})
 }
 
@@ -137,7 +137,8 @@ fn diff(want: &str, got: &str) -> String {
     let (w, g) = (lines(want), lines(got));
     let gone: Vec<_> = w.difference(&g).collect();
     let new: Vec<_> = g.difference(&w).collect();
-    format!("keys gone or renamed: {gone:#?}\nkeys new: {new:#?}\n--- the whole list, to replace state_keys.txt:\n{got}")
+    // One line: the build box's test output keeps only a failure's first line.
+    format!("keys gone or renamed: {gone:?} keys new: {new:?}")
 }
 
 #[test]
