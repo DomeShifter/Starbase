@@ -308,9 +308,27 @@ fn diag_s13b_where_the_old_reference_differs() {
         let few = round % 2 == 0;
         let vs: Vec<Version> = (0..n)
             .map(|i| {
-                let mut v = random_version(&mut r, i, few);
-                v.taken = Fact::None;
-                v
+                // Main's generator, verbatim (the same random stream as the failing run).
+                let lv = if few { 2 } else { 6 };
+                Version {
+                    key: format!("k{:03}", r.below(if few { 40 } else { 1000 }) + (i as u64 % 2)),
+                    mine: r.below(lv) == 0,
+                    owner: None,
+                    pixels: (1000 * (1 + r.below(lv) as u32), 1000),
+                    scan: if r.below(3) == 0 { None } else { Some(format!("s{}", r.below(3))) },
+                    quality: fact(&mut r, |r| 80 + r.below(6) as u8),
+                    original: fact(&mut r, |r| Original { yes: r.below(2) == 0, why: Vec::new(), software: None }),
+                    people: fact(&mut r, |r| People { names: (0..r.below(2)).map(|n| format!("p{n}")).collect(), rating: None }),
+                    place: fact(&mut r, |r| (r.below(3) as f64, 0.0)),
+                    notes: fact(&mut r, |r| r.below(2) == 0),
+                    folder: [FolderKind::Inbox, FolderKind::Export, FolderKind::Downloads, FolderKind::Unsorted, FolderKind::Sorted]
+                        [r.below(5) as usize],
+                    folders: 1,
+                    size: 1000 + r.below(lv) * 10,
+                    edit: false,
+                    tie: format!("h:{:08}", r.below(lv)),
+                    taken: Fact::None,
+                }
             })
             .collect();
         let mut by_key: Vec<usize> = (0..n).collect();
@@ -329,6 +347,7 @@ fn diag_s13b_where_the_old_reference_differs() {
         });
         let new = rank(&vs, None).best;
         if old != new && out.len() < 3 {
+            // (count kept small)
             let f = |v: &Version| {
                 format!(
                     "key {} print {} mine {} px {:?} scan {:?} q {:?} orig {:?} people {:?} place {:?} notes {:?} folder {:?} size {} taken {:?}",
@@ -345,5 +364,5 @@ fn diag_s13b_where_the_old_reference_differs() {
             ));
         }
     }
-    panic!("DIAG\n{}", out.join("\n"));
+    panic!("DIAG {} groups differ: {}", out.len(), out.join(" || "));
 }
