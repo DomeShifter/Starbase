@@ -44,18 +44,58 @@ fn random_version(r: &mut Rng, i: usize, few: bool) -> Version {
         folders: 1,
         size: 1000 + r.below(lv) * 10,
         edit: false,
-        tie: format!("h:{:08}", r.below(lv)),
-        taken: super::best_copy::Fact::None,
+        // Card 368 S13b: fingerprints that are often equal (the path decides) or share a prefix.
+        tie: format!("h:{}{:07}", r.below(2), r.below(lv)),
+        // Card 368 S13b: dated (few days, so same-day pairs are common), undated, or unread.
+        taken: match r.below(4) {
+            0 => Fact::None,
+            1 if r.below(4) == 0 => Fact::Unread,
+            _ => Fact::Rec(format!("2014-03-{:02}T{:02}:{:02}:00", 1 + r.below(if few { 3 } else { 9 }), r.below(24), r.below(60))),
+        },
     }
 }
 
-/// Main's pick of the best copy, verbatim. Also says whether it was a circle and whether two or
-/// more copies shared the most wins there (the key-order tie-break decided).
+/// Check 10 as the owner stated it (20 Dec), written out on its own for the generated dates
+/// ("YYYY-MM-DDThh:mm:ss", no zone, so the day is the first ten characters): the earlier DAY
+/// wins, a date beats no date, the same day / no date on either / an unread side is a tie.
+fn ref_taken(a: &Version, b: &Version) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering::{Greater, Less};
+    match (&a.taken, &b.taken) {
+        (Fact::Rec(x), Fact::Rec(y)) if x[..10] < y[..10] => Some(Greater),
+        (Fact::Rec(x), Fact::Rec(y)) if x[..10] > y[..10] => Some(Less),
+        (Fact::Rec(_), Fact::None) => Some(Greater),
+        (Fact::None, Fact::Rec(_)) => Some(Less),
+        _ => None,
+    }
+}
+
+/// Which check decided `a` against `b` in the reference (None: a full tie), and whether `a` won.
+/// Checks 1-9 are main's `check` (unchanged by S13b); check 10 is [`ref_taken`].
+fn ref_decides(a: &Version, b: &Version) -> Option<(Check, bool)> {
+    let list: &[Check] = if branch(a, b) == Branch::Same { &SAME } else { &RESAVE };
+    list.iter().find_map(|&c| {
+        let o = if c == Check::Oldest { ref_taken(a, b) } else { check(c, a, b) };
+        match o {
+            Some(std::cmp::Ordering::Greater) => Some((c, true)),
+            Some(std::cmp::Ordering::Less) => Some((c, false)),
+            _ => None,
+        }
+    })
+}
+
+fn ref_beats(a: &Version, b: &Version) -> bool {
+    ref_decides(a, b).is_some_and(|(_, won)| won)
+}
+
+/// The reference pick (main's algorithm, card 341, with the owner's S13b rule): the first copy
+/// in the NEUTRAL order (content fingerprint, then path, then index) that no copy beats; in a
+/// circle, the most wins, then the neutral order. Also says whether it was a circle and whether
+/// two or more copies shared the most wins there.
 fn old_best(vs: &[Version]) -> (usize, bool, bool) {
     let n = vs.len();
     let mut by_key: Vec<usize> = (0..n).collect();
-    by_key.sort_by(|&x, &y| vs[x].key.cmp(&vs[y].key).then(x.cmp(&y)));
-    let beats = |i: usize, j: usize| compare(&vs[i], &vs[j]).winner == Win::A;
+    by_key.sort_by(|&x, &y| vs[x].tie.cmp(&vs[y].tie).then(vs[x].key.cmp(&vs[y].key)).then(x.cmp(&y)));
+    let beats = |i: usize, j: usize| ref_beats(&vs[i], &vs[j]);
     let mut circle = false;
     let mut tie = false;
     let best = by_key.iter().copied().find(|&i| (0..n).all(|j| j == i || !beats(j, i))).unwrap_or_else(|| {
@@ -79,12 +119,33 @@ fn old_best(vs: &[Version]) -> (usize, bool, bool) {
 fn rank_best_matches_main_over_random_groups() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     let (mut circles, mut ties, mut groups, mut singles) = (0, 0, 0, 0);
+    // Card 368 S13b: the input really reaches check 10 and the neutral pick.
+    let (mut dated, mut undated, mut same_day, mut by_date, mut same_print, mut neutral) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
     for round in 0..1500u64 {
         let n = if round < 60 { 1 + round as usize } else { 1 + r.below(500) as usize };
         let n = if round % 3 == 0 { n.min(40) } else { n };
         let few = round % 2 == 0;
         let vs: Vec<Version> = (0..n).map(|i| random_version(&mut r, i, few)).collect();
         let (want, circle, tie) = old_best(&vs);
+        for (i, v) in vs.iter().enumerate() {
+            dated += matches!(v.taken, Fact::Rec(_)) as u32;
+            undated += matches!(v.taken, Fact::None) as u32;
+            if let Some(w) = vs.get(i + 1) {
+                if let (Fact::Rec(x), Fact::Rec(y)) = (&v.taken, &w.taken) {
+                    same_day += (x[..10] == y[..10]) as u32;
+                }
+                same_print += (v.tie == w.tie) as u32;
+            }
+        }
+        for (j, w) in vs.iter().enumerate() {
+            if j != want {
+                match ref_decides(&vs[want], w) {
+                    Some((Check::Oldest, _)) => by_date += 1,
+                    None => neutral += 1,
+                    _ => {}
+                }
+            }
+        }
         let got = rank(&vs, None);
         assert_eq!(got.best, want, "round {round}, {n} copies");
         assert_eq!(got.order.len(), n);
@@ -104,6 +165,8 @@ fn rank_best_matches_main_over_random_groups() {
     assert!(circles >= 5, "only {circles} of {groups} random groups were circles");
     assert!(ties >= 1, "no circle had two copies sharing the most wins ({circles} circles)");
     assert!(singles >= 1);
+    let counts = format!("dated {dated}, undated {undated}, same-day pairs {same_day}, decided by the date {by_date}, equal fingerprints {same_print}, full ties with the best {neutral}");
+    assert!(dated >= 1000 && undated >= 1000 && same_day >= 200 && by_date >= 200 && same_print >= 200 && neutral >= 200, "{counts}");
 }
 
 #[test]
@@ -229,4 +292,44 @@ fn rank_speed_timing() {
         assert_eq!(a.len(), b.len());
     }
     println!("best_person for 100k faces, ms: old {:?} new {:?}", median(&mut o), median(&mut n));
+}
+
+/// TEMPORARY diagnostic (card 368 S13b relay 3; removed in the next commit): where main's
+/// key-order pick and rank() differ on undated groups, print three such groups.
+#[test]
+fn diag_s13b_where_the_old_reference_differs() {
+    let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut out = Vec::new();
+    for round in 0..1500u64 {
+        let n = if round < 60 { 1 + round as usize } else { 1 + r.below(500) as usize };
+        let n = if round % 3 == 0 { n.min(40) } else { n };
+        let few = round % 2 == 0;
+        let vs: Vec<Version> = (0..n)
+            .map(|i| {
+                let mut v = random_version(&mut r, i, few);
+                v.taken = Fact::None;
+                v
+            })
+            .collect();
+        let mut by_key: Vec<usize> = (0..n).collect();
+        by_key.sort_by(|&x, &y| vs[x].key.cmp(&vs[y].key).then(x.cmp(&y)));
+        let beats = |i: usize, j: usize| compare(&vs[i], &vs[j]).winner == Win::A;
+        let Some(old) = by_key.iter().copied().find(|&i| (0..n).all(|j| j == i || !beats(j, i))) else { continue };
+        let new = rank(&vs, None).best;
+        if old != new && out.len() < 3 {
+            let f = |v: &Version| {
+                format!(
+                    "key {} print {} mine {} px {:?} scan {:?} q {:?} orig {:?} people {:?} place {:?} notes {:?} folder {:?} size {} taken {:?}",
+                    v.key, v.tie, v.mine, v.pixels, v.scan, v.quality, v.original, v.people, v.place, v.notes, v.folder, v.size, v.taken
+                )
+            };
+            out.push(format!(
+                "round {round} ({n} copies): main's key order picks #{old} [{}], rank picks #{new} [{}]; compare(old,new) = {:?}",
+                f(&vs[old]),
+                f(&vs[new]),
+                compare(&vs[old], &vs[new])
+            ));
+        }
+    }
+    panic!("DIAG\n{}", out.join("\n"));
 }
