@@ -80,3 +80,36 @@ fn the_card_with_times_pictured_light_and_dark() {
         enc.write_header().unwrap().write_image_data(&shot.rgba).unwrap();
     }
 }
+
+/// card 113: a comment's time reads "Today, 09:12" as the mockup shows it, and the file's ISO
+/// moment reads back to the same second (Excel's dT has no zone: UTC).
+#[test]
+fn a_comment_time_reads_like_the_mockup() {
+    let now = version_client::iso_secs("2026-12-20T15:00:00Z").unwrap();
+    let utc: fn(i64) -> (i64, i64, i64, i64, i64) = version_client::civil;
+    assert_eq!(version_client::comment_when_at(version_client::iso_secs("2026-12-20T09:12:00Z").unwrap(), now, utc), "Today, 09:12");
+    assert_eq!(version_client::comment_when_at(version_client::iso_secs("2026-12-19T17:40:59Z").unwrap(), now, utc), "Yesterday, 17:40");
+    assert_eq!(version_client::comment_when_at(version_client::iso_secs("2026-12-02T08:05:00Z").unwrap(), now, utc), "2 December, 08:05");
+    assert_eq!(version_client::comment_when_at(version_client::iso_secs("2025-12-20T09:12:00Z").unwrap(), now, utc), "20 December 2025, 09:12");
+    // Round trip through what the app writes.
+    assert_eq!(version_client::iso_utc(now), "2026-12-20T15:00:00Z");
+    assert_eq!(version_client::iso_secs(&version_client::iso_utc(1_766_243_525)), Some(1_766_243_525));
+    assert_eq!(version_client::iso_secs("1970-01-01T00:00:00Z"), Some(0));
+    // Excel's own forms: a fraction, no zone; and an offset.
+    assert_eq!(version_client::iso_secs("2026-12-20T09:12:00.25"), version_client::iso_secs("2026-12-20T09:12:00Z"));
+    assert_eq!(version_client::iso_secs("2026-12-20T10:12:00+01:00"), version_client::iso_secs("2026-12-20T09:12:00Z"));
+    assert_eq!(version_client::iso_secs("2026-12-20T08:12:00-01:00"), version_client::iso_secs("2026-12-20T09:12:00Z"));
+    // Not a moment: nothing (the card then shows no time, never a guess).
+    for bad in [
+        "",
+        "2026-12-20",
+        "yesterday",
+        "2026-13-20T09:12:00Z",
+        "2026-12-20 09:12:00",
+        "2026-12-20T09:12:00X",
+        "2026-12-20T09:12:00+1é:00",
+        "2026-12-20T09:12:00.",
+    ] {
+        assert_eq!(version_client::iso_secs(bad), None, "{bad}");
+    }
+}
