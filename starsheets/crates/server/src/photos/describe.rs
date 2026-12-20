@@ -67,9 +67,18 @@ pub struct DescribeState {
     cache: Mutex<HashMap<String, Vec<f32>>>,
     note: Mutex<String>,
     reaper: Mutex<bool>,
+    /// Tests (card 398): the picture keys each search handed to the scoring, in order.
+    #[cfg(test)]
+    pub scored: Mutex<Vec<String>>,
 }
 
 impl DescribeState {
+    /// Tests (card 398): a stand-in text model, so a search reaches its answer in a build
+    /// without the real one.
+    #[cfg(test)]
+    pub fn use_model(&self, m: Box<dyn TextModel>) {
+        *self.model.lock().unwrap_or_else(|e| e.into_inner()) = Some((m, Instant::now()));
+    }
     pub fn note(&self) -> String {
         self.note.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -172,6 +181,8 @@ impl Photos {
         let text = self.phrase_fingerprint(phrase)?;
         let model = self.tags_model();
         let prints = self.with_db(|ix| fingerprints_by_tag(ix, model, vs.iter().map(String::as_str)));
+        #[cfg(test)]
+        self.ml.describe.scored.lock().unwrap_or_else(|e| e.into_inner()).extend(prints.iter().map(|(k, _)| k.clone()));
         Ok(rank(&text, prints, CUTOFF, MAX_FOUND))
     }
 
