@@ -1,8 +1,9 @@
 ### Changed
-- Photos > Look-alikes > Compare details: check 10 is now "Earliest date taken" (was "Oldest file"). The copy taken on an earlier DAY wins; taken the same day, or no date on either, the copy saved first wins as before; a copy with no date taken never beats one with a date. The row shows each copy's date taken, or "No date taken". A copy that lost on the date reads "Taken later"; one that lost on the save time reads "Taken the same day, or no date to tell: the best copy was saved first."
-- Because check 10 also picks between versions, a group whose copies tie on checks 1-9 can get a different best copy, and its members can change. Example: of two equal re-saves where only one has a date taken, the dated one is now the best copy and the undated one is offered for the Bin (before, the first one was kept and the date was copied onto it). Nothing is written or binned until you press Keep, and the answer's stamp moved (v3e -> v3f), so a page drawn before this change is refused as "changed" rather than acted on.
-- Exact copies: no change.
-- Compare details shows ONE "Earliest date taken" tick in the whole group, on the version taken on the earliest day; the other versions show their date without a tick. Taken the same day, or no date anywhere: no tick on that row.
+- Photos > Look-alikes > Compare details: check 10 is "Earliest date taken". The copy taken on an earlier DAY wins, and a copy with a date taken beats one without. Taken the same day, no date on either, or a date that could not be read is a tie: the save time decides nothing (owner, 20 Dec).
+- When nothing tells the copies apart, Starbase picks one in a fixed, repeatable way (the file's content fingerprint, then its path) and says "No difference between these copies" (Compare, the best copy's reason, the "why binned" chip "No difference"). "Newer file" is gone.
+- Compare's files table no longer shows when a file was saved. Row 10 shows "Date not readable" for a date that could not be read.
+- One-off effect (accepted by the owner): because the final pick also chooses the picture a group is built around, some groups regroup once, and a reviewed group may show again if its members changed. The answer's stamp moved (v3f -> v3g), so a page drawn before this change is refused as "changed".
+- Exact copies: no change (next slice).
 
-Can now: in Look-alikes, Compare details, see one tick on "Earliest date taken": the copy taken first in the whole group, with every copy's date taken shown.
+Can now: Compare shows each copy's date taken and suggests the earlier-taken copy; when copies do not differ it says so; the file's save time no longer decides anything
 Area: Photos
