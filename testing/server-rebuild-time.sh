@@ -6,8 +6,8 @@
 # For each scenario it changes ONE file, then times (a) `cargo check -p starsheets-server --tests` and
 # (b) `cargo test -p starsheets-server --no-run`, wall clock, N runs each. Scenarios are interleaved ABAB (round
 # 1: every scenario once, round 2: every scenario again, ...), so box drift hits all of them equally.
-# The commands run through ~/.claude/tools/starsheets-check.sh with the slot, i.e. through the build gate, the slot's own
-# target dir and the same env (TMPDIR, ulimit, CARGO_BUILD_JOBS) as sb-chain/sb-precheck. The stopwatch runs INSIDE
+# The commands run through the build runner given in REBUILD_RUNNER (called as: SLOT=<slot> $REBUILD_RUNNER "<command>" <worktree>;
+# it must run the command in the slot's build environment, through the build gate, as the chain does). The stopwatch runs INSIDE
 # the gated command, so the time is the compile only (no gate queue wait, no copy of the tree to the box).
 # Change made: the file gets ONE marker comment line `// rebuild-meter <n>` at its end, replaced by a new number at
 # every run and removed again when the script ends. Content-preserving (a comment); a plain `touch` is not used because the
@@ -19,7 +19,7 @@
 #   <round> <scenario> <metric> <seconds|-> <VALID|INVALID|FAILED> [idle%]
 # --dry: no box, no build: faked times and idle readings (for --self-test). --self-test: bash -n, table maths, ABAB order.
 # This is a measuring tool only: no product code. A 2-run smoke is a smoke, not a result.
-# Last updated: 2026-12-20
+# Last updated: 2026-12-20 (warm-up round, neutral runner)
 set -uo pipefail
 
 SELF=$(readlink -f "$0")
@@ -28,7 +28,8 @@ WT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 ALL="photos-test photos-visible store main design none"
 SCEN="$ALL"
 IDLE_MIN=${IDLE_MIN:-70}
-CHECK=${SB_CHECK_TOOL:-$HOME/.claude/tools/starsheets-check.sh}
+CHECK=${REBUILD_RUNNER:-}          # command that runs a shell command string on the build machine (see header)
+IDLE_PREFIX=${BUILD_IDLE_PREFIX:-}  # command prefix that runs `sh -c ...` on the build machine; empty = this machine
 
 usage() { sed -n '2,5p' "$SELF" >&2; exit 2; }
 while [ $# -gt 0 ]; do
@@ -75,20 +76,20 @@ stats() {
 
 # ---- the table, from the raw file ----
 table() {  # $1 = raw file, $2 = scenarios
+  echo "Round 1 of every scenario is a discarded WARM-UP (first build of a slot is not comparable); N counts the VALID runs after it."
   printf '%-16s %-6s %3s %9s %8s %8s %8s   (seconds)\n' scenario metric N median IQR min max
   local sc m n med iqr mn mx bad
   for sc in $2; do for m in check build; do
     read -r n med iqr mn mx < <(awk -v s="$sc" -v m="$m" '$2==s && $3==m && $5=="VALID"{print $4}' "$1" | stats)
-    bad=$(awk -v s="$sc" -v m="$m" '$2==s && $3==m && $5!="VALID"' "$1" | wc -l)
+    bad=$(awk -v s="$sc" -v m="$m" '$2==s && $3==m && $5!="VALID" && $5!="WARMUP"' "$1" | wc -l)
     printf '%-16s %-6s %3s %9s %8s %8s %8s%s\n' "$sc" "$m" "$n" "$med" "$iqr" "$mn" "$mx" "$([ "$bad" -gt 0 ] && echo "   ($bad INVALID/FAILED, left out)")"
   done; done
 }
 
 # ---- the box ----
-HOSTSSH=$(python3 "$HOME/.claude/tools/lib/starbase_lib.py" conf CT105_HOST 2>/dev/null)   # the build box host, from the tool config
 idle_pct() {  # CPU idle % of the build container over 3 s, integer; empty = unreadable
   if [ "$DRY" = 1 ]; then echo "${FAKE_IDLE:-95}"; return; fi
-  ssh -o ConnectTimeout=10 "$HOSTSSH" "pct exec 105 -- sh -c 'a=\$(head -1 /proc/stat); sleep 3; b=\$(head -1 /proc/stat); echo \"\$a \$b\"'" 2>/dev/null |
+  $IDLE_PREFIX sh -c 'a=$(head -1 /proc/stat); sleep 3; b=$(head -1 /proc/stat); echo "$a $b"' 2>/dev/null |
     awk 'NF>=22{ for(i=2;i<=11;i++){t0+=$i; t1+=$(i+11)} i0=$5+$6; i1=$16+$17; if(t1>t0) printf "%d", 100*(i1-i0)/(t1-t0) }'
 }
 is_idle() { local p; p=$(idle_pct); [ -n "$p" ] && [ "$p" -ge "$IDLE_MIN" ] && { LASTIDLE=$p; return 0; }; LASTIDLE=${p:-unreadable}; return 1; }
@@ -134,16 +135,18 @@ run() {
   : > "$OUT"; trap cleanup EXIT
   local r m t v
   echo "rebuild meter: slot=${SLOT:-dry} runs=$RUNS scenarios=[$SCEN] order=ABAB (every scenario once per round)$([ "$DRY" = 1 ] && echo ' DRY')" >&2
-  for r in $(seq 1 "$RUNS"); do
+  [ "$DRY" = 1 ] || [ -n "$CHECK" ] || { echo "REBUILD_RUNNER is required (see header)" >&2; exit 2; }
+  for r in $(seq 0 "$RUNS"); do   # round 0 = the warm-up, discarded
     for sc in $SCEN; do
       touch_file "$sc" "$r" || { echo "$r $sc - - FAILED" >> "$OUT"; continue; }
       for m in check build; do
         if is_idle; then v=VALID; else v=INVALID; fi
         if t=$(time_cmd "$sc" "$m"); then :; else v=FAILED; fi
+        [ "$r" = 0 ] && [ "$v" = VALID ] && v=WARMUP
         echo "$r $sc $m $t $v $LASTIDLE" >> "$OUT"
       done
     done
-    echo "round $r/$RUNS done" >&2
+    echo "round $r/$RUNS done$([ "$r" = 0 ] && echo ' (warm-up, discarded)')" >&2
   done
   table "$OUT" "$SCEN"
 }
@@ -159,10 +162,12 @@ selftest() {
   ok "stats one value" "$(echo 7 | stats)" "1 7.0 0.0 7.0 7.0"
   # the dry run: order is ABAB, N runs, both metrics; INVALID runs are left out of N
   "$SELF" --dry --runs 3 --scenarios "photos-test store none" --out "$d/raw" 2> "$d/err" > "$d/table"; ok "dry run exit" "$?" "0"
-  ok "dry: lines" "$(wc -l < "$d/raw")" "18"
-  ok "dry: ABAB order" "$(awk '$3=="check"{printf "%s ", $2}' "$d/raw")" "photos-test store none photos-test store none photos-test store none "
-  ok "dry: rounds in order" "$(awk '$3=="check"{printf "%s", $1}' "$d/raw")" "111222333"
-  ok "dry: N per row" "$(awk 'NR>1{printf "%s ", $3}' "$d/table")" "3 3 3 3 3 3 "
+  ok "dry: lines (1 warm-up + 3 rounds)" "$(wc -l < "$d/raw")" "24"
+  ok "dry: warm-up round 0 only, tagged WARMUP" "$(awk '$5=="WARMUP"{printf "%s", $1}' "$d/raw")" "000000"
+  ok "dry: warm-up never VALID" "$(awk '$1==0 && $5=="VALID"' "$d/raw" | wc -l)" "0"
+  ok "dry: ABAB order" "$(awk '$3=="check"{printf "%s ", $2}' "$d/raw")" "photos-test store none photos-test store none photos-test store none photos-test store none "
+  ok "dry: rounds in order" "$(awk '$3=="check"{printf "%s", $1}' "$d/raw")" "000111222333"
+  ok "dry: N per row" "$(awk 'NR>2{printf "%s ", $3}' "$d/table")" "3 3 3 3 3 3 "
   sed -i 's/^2 store check \([0-9.]*\) VALID/2 store check \1 INVALID/' "$d/raw"
   t=$(table "$d/raw" "store" | awk '$2=="check"{print $3}'); ok "INVALID run left out of N" "$t" "2"
   # a busy box refuses (exit 75) and writes nothing
