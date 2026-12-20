@@ -159,7 +159,9 @@ fn scenes() -> Vec<Scene> {
             files: vec![("T/a.jpg", pic(0, 0), Some(D2014)), ("T/c.jpg", r0.clone(), Some(D2017)), ("T/d.jpg", r1.clone(), Some(D2013))],
             pairs: vec![("T/a.jpg", "T/c.jpg", "colours"), ("T/a.jpg", "T/d.jpg", "colours"), ("T/c.jpg", "T/d.jpg", "saved")],
             best: "d.jpg",
-            cols: vec![("d.jpg", "kept", "keep", "best"), ("a.jpg", "kept", "keep", "lost"), ("c.jpg", lt, "bin", "lost")],
+            // A column's why is against the group's best copy; its row-10 outcome against its
+            // own version's best (a is version 1's best: kept, "best" on its row).
+            cols: vec![("d.jpg", "kept", "keep", "best"), ("a.jpg", lt, "keep", "best"), ("c.jpg", lt, "bin", "lost")],
             ..Default::default()
         },
         Scene {
@@ -183,12 +185,7 @@ fn scenes() -> Vec<Scene> {
                 ("T/b.jpg", "T/d.jpg", "colours"),
             ],
             best: "b.jpg",
-            cols: vec![
-                ("b.jpg", "kept", "keep", "best"),
-                ("a.jpg", lt, "bin", "lost"),
-                ("c.jpg", "kept", "keep", "lost"),
-                ("d.jpg", lt, "bin", "lost"),
-            ],
+            cols: vec![("b.jpg", "kept", "keep", "best"), ("a.jpg", lt, "bin", "lost"), ("c.jpg", lt, "keep", "best"), ("d.jpg", lt, "bin", "lost")],
             ..Default::default()
         },
         Scene {
@@ -199,7 +196,8 @@ fn scenes() -> Vec<Scene> {
             files: vec![("T/a.jpg", s0.clone(), Some(D2013)), ("T/b.jpg", s1.clone(), Some(D2016))],
             pairs: vec![("T/a.jpg", "T/b.jpg", "saved")],
             best: "b.jpg",
-            cols: vec![("b.jpg", knd, "keep", ""), ("a.jpg", nd, "bin", "")],
+            // a's row-10 outcome against an unreadable best is "na" (no claim either way).
+            cols: vec![("b.jpg", knd, "keep", ""), ("a.jpg", nd, "bin", "na")],
             blind: Some("T/b.jpg"),
             ..Default::default()
         },
