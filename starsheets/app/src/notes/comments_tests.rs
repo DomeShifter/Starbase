@@ -162,3 +162,61 @@ fn edit_box_starts_from_the_full_text() {
     assert_eq!(draft, long);
     assert!(draft.starts_with("@Sam Ode") && draft.lines().count() == 5 && draft.len() > 700);
 }
+
+/// The sharing reply for a file Maya shares with Priya and Tom, as `GET api/files/<id>/sharing`
+/// answers it (`sharing.rs`): Maya is signed in, so the "@" list offers Priya and Tom.
+fn sharing_reply() -> serde_json::Value {
+    json!({
+        "people": [
+            {"username": "maya", "name": "Maya", "colour": "#336699", "role": "owner"},
+            {"username": "priya", "name": "Priya", "colour": "#5F6368", "role": "comment", "since": 1760000000.0},
+            {"username": "tom", "name": "Tom", "colour": "", "role": "edit", "since": 1760000000.0}
+        ],
+        "link": "none", "link_since": null, "you": "owner", "folder": false, "public": {"on": false}
+    })
+}
+
+type BoxState = (String, Vec<starbase_design::ui::comment_composer::ComposerEvent>, Option<(String, Vec<String>)>);
+
+/// Done when (slice 2): Sheets' reply box is the shared box: "@Pri" lists Priya from the sharing
+/// reply, Enter picks her, Ctrl+Enter replies on the cell and records the mention for her only.
+#[test]
+fn sheets_reply_box_mentions_priya() {
+    let people = super::super::mentions::people_of(&sharing_reply(), "maya");
+    assert_eq!(people.iter().map(|p| p.username.as_str()).collect::<Vec<_>>(), ["priya", "tom"], "never the signed-in person");
+    super::super::mentions::set_for_test(Some("f42"), people.clone());
+    let mut h = Harness::builder().with_size(egui::vec2(600.0, 500.0)).build_ui_state(
+        move |ui, st: &mut BoxState| {
+            let view = composer_view(Writing::Reply, true, true, &people);
+            let out = comment_composer(ui, theme::look(), egui::Id::unique("b"), &mut st.0, &view);
+            st.1.extend(out.event);
+            st.2 = out.list;
+        },
+        (String::new(), Vec::new(), None),
+    );
+    h.run_steps(3);
+    let words = |w| {
+        let v = composer_view(w, true, false, &[]);
+        (v.hint, v.send)
+    };
+    assert_eq!(words(Writing::Reply), ("Reply or add others with @", "Reply"), "the mockup's words");
+    assert_eq!(words(Writing::New), ("Comment or add others with @", "Comment"));
+    assert_eq!(words(Writing::Edit), ("Edit comment", "Save"));
+    h.input_mut().events.push(egui::Event::Text("Thanks! Adding @Pri".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().2, Some(("Pri".to_string(), vec!["Priya".to_string()])));
+    for (key, m) in [(egui::Key::Enter, egui::Modifiers::NONE), (egui::Key::Enter, egui::Modifiers::COMMAND)] {
+        h.input_mut().events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: m });
+        h.input_mut().events.push(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: m });
+        h.run_steps(2);
+    }
+    let Some(starbase_design::ui::comment_composer::ComposerEvent::Sent { text, named }) = h.state().1.first().cloned() else {
+        panic!("Ctrl+Enter sends: {:?}", h.state().1)
+    };
+    let ((cmd, p), recorded) = sent(Writing::Reply, CellRef::new(6, 1), &text, named);
+    assert_eq!((cmd, p["cell"].as_str(), p["text"].as_str()), ("review.replyComment", Some("B7"), Some("Thanks! Adding @Priya")));
+    assert_eq!(recorded, Some(("f42".to_string(), json!({ "users": ["priya"] }))));
+    // Nobody named: no mentions request.
+    assert_eq!(sent(Writing::New, CellRef::new(0, 0), "plain", Vec::new()).1, None);
+    super::super::mentions::set_for_test(None, Vec::new());
+}

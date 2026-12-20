@@ -5,13 +5,14 @@
 //! (Ctrl+Alt+M) opens an empty card to write a new one. Everything runs GridCraft's `review.*`
 //! commands, so comments are undoable, live-synced and saved in the .xlsx as threaded comments.
 
-use egui::{Align, Align2, Layout, Rect, Ui, vec2};
+use egui::{Align2, Rect, Ui, vec2};
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::Comment;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 use starbase_design::Role;
 use starbase_design::comment_rule::{Act, Whose, may, whose};
+use starbase_design::ui::comment_composer::{ComposerEvent, ComposerView, Person, comment_composer};
 use starbase_design::ui::comment_thread::{Anchor, Entry, ThreadAction, ThreadView, entry_head, thread_card};
 
 use starbase_design::ui::version_client;
@@ -209,70 +210,53 @@ impl Comments {
         cancel: &mut bool,
     ) {
         let mut text = self.draft.as_ref().filter(|(_, dc, ..)| *dc == cell).map(|d| d.3.clone()).unwrap_or_default();
-        let hint = match what {
-            Writing::New => "Comment",
-            Writing::Edit => "Edit comment",
-            Writing::Reply => "Reply",
-        };
-        let r = ui.add(
-            egui::TextEdit::multiline(&mut text)
-                .hint_text(hint)
-                .desired_width(WIDTH)
-                .desired_rows(if writing.is_some() { 2 } else { 1 })
-                .margin(vec2(house::M, house::S))
-                .font(egui::FontId::proportional(house::BODY)),
-        );
-        if self.focus && writing.is_some() {
-            r.request_focus();
+        let people = super::mentions::people();
+        let view = composer_view(what, writing.is_some() || what == Writing::New, self.focus && writing.is_some(), &people);
+        if view.focus {
             self.focus = false;
         }
-        // "@" lists the people who can be mentioned; picking one rewrites the text.
-        let picked = super::mentions::list(ui, r.rect, r.has_focus(), &mut text);
-        if super::mentions::refocus(ui.ctx()) {
-            r.request_focus();
+        // The shared box: "@" lists the people who can be mentioned; Ctrl+Enter sends, Escape drops the draft.
+        let out = comment_composer(ui, theme::look(), egui::Id::unique(("starsheets_comment_box", uid, cell)), &mut text, &view);
+        super::mentions::set_shown(out.list.clone());
+        for (name, rect) in &out.targets {
+            house::target(ui.ctx(), name, *rect);
         }
-        if picked {
-            r.request_focus();
-            // The text changed under the box: put the cursor after the inserted "@Name ".
-            let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
-            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(text.chars().count()))));
-            st.store(ui.ctx(), r.id);
-        }
-        if r.changed() || picked || (r.has_focus() && writing.is_none()) {
+        if out.changed || (out.has_focus && writing.is_none()) {
             self.draft = Some((uid, cell, what, text.clone()));
         }
-        let send_keys = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
-        if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            *cancel = true;
-        }
-        if writing.is_some() || what == Writing::New {
-            let ready = !text.trim().is_empty();
-            let main = match what {
-                Writing::New => "Comment",
-                Writing::Edit => "Save",
-                Writing::Reply => "Reply",
-            };
-            let mut send = send_keys && ready;
-            ui.allocate_ui_with_layout(vec2(WIDTH, house::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
-                // Not ready: Google's grey, not a faded blue.
-                let button = if ready { house::primary_in(main, house::BLUE) } else { house::primary_off(main) };
-                send |= ui.add_enabled(ready, button).clicked();
-                if ui.add(house::secondary_in("Cancel", house::BLUE)).clicked() {
-                    *cancel = true;
-                }
-            });
-            if send {
-                super::mentions::record(&text);
-                let p = json!({ "cell": cell.a1(), "text": text.trim() });
-                *action = Some(match what {
-                    Writing::New => ("review.newComment", signed(p)),
-                    // Editing keeps who wrote it.
-                    Writing::Edit => ("review.newComment", p),
-                    Writing::Reply => ("review.replyComment", signed(p)),
-                });
-            }
+        match out.event {
+            Some(ComposerEvent::Cancelled) => *cancel = true,
+            Some(ComposerEvent::Sent { text, named }) => *action = Some(sent(what, cell, &text, named).0),
+            None => {}
         }
     }
+}
+
+/// The box's words for `what`: the mockup's "Reply or add others with @" and the main button.
+fn composer_view(what: Writing, open: bool, focus: bool, people: &[Person]) -> ComposerView<'_> {
+    let (hint, send) = match what {
+        Writing::New => ("Comment or add others with @", "Comment"),
+        Writing::Edit => ("Edit comment", "Save"),
+        Writing::Reply => ("Reply or add others with @", "Reply"),
+    };
+    ComposerView { hint, send, open, focus, width: WIDTH, people }
+}
+
+/// The GridCraft command a sent box runs, and the mentions request sent for the people it names
+/// (file id, body; None: nobody named or no server file).
+type Sent = ((&'static str, serde_json::Value), Option<(String, serde_json::Value)>);
+
+/// A sent box: record the people it names, then the GridCraft command it runs.
+fn sent(what: Writing, cell: CellRef, text: &str, named: Vec<String>) -> Sent {
+    let recorded = super::mentions::record(named);
+    let p = json!({ "cell": cell.a1(), "text": text });
+    let cmd = match what {
+        Writing::New => ("review.newComment", signed(p)),
+        // Editing keeps who wrote it.
+        Writing::Edit => ("review.newComment", p),
+        Writing::Reply => ("review.replyComment", signed(p)),
+    };
+    (cmd, recorded)
 }
 
 /// May `role` have the box open for `what` (comment_rule)? An edit reaches here only from ⋮ › Edit,
