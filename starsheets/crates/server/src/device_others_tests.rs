@@ -225,7 +225,13 @@ async fn signed_out_nobody_lists_or_removes_any_device() {
     let nell = format!("/api/devices?username={NELL}");
     let del = format!("/api/devices?id={}", w.nell_dev.0);
     let del_named = format!("/api/devices?username={NELL}&id={}", w.nell_dev.0);
-    for (m, uri) in [("GET", "/api/devices"), ("GET", nell.as_str()), ("DELETE", del.as_str()), ("DELETE", del_named.as_str()), ("DELETE", "/api/devices?id=this")] {
+    for (m, uri) in [
+        ("GET", "/api/devices"),
+        ("GET", nell.as_str()),
+        ("DELETE", del.as_str()),
+        ("DELETE", del_named.as_str()),
+        ("DELETE", "/api/devices?id=this"),
+    ] {
         for origin in [false, true] {
             let extra: &[(&str, &str)] = if origin { &[SAME] } else { &[] };
             let g = send(&w.app, &fresh_ip(), m, uri, "", extra, vec![]).await;
