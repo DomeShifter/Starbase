@@ -1,14 +1,18 @@
 //! Comments the Google Sheets way: a cell with a comment has an orange corner (GridCraft draws
-//! it); hovering over it or selecting it shows the thread as a white card beside the cell, with
-//! who wrote each part, a Resolve tick, a ⋮ menu (Edit, Delete) and a Reply box. Insert › Comment
+//! it); hovering over it or selecting it shows the thread beside the cell on the shared thread
+//! card (design `ui::comment_thread`, card 113): who wrote each part, a Resolve tick, a ⋮ menu
+//! (Edit, Delete) and a Reply box, each shown only as `comment_rule` allows. Insert › Comment
 //! (Ctrl+Alt+M) opens an empty card to write a new one. Everything runs GridCraft's `review.*`
 //! commands, so comments are undoable, live-synced and saved in the .xlsx as threaded comments.
 
-use egui::{Align, Align2, Layout, Rect, RichText, Ui, vec2};
+use egui::{Align, Align2, Layout, Rect, Ui, vec2};
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::Comment;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
+use starbase_design::Role;
+use starbase_design::comment_rule::{Act, Whose, may, whose};
+use starbase_design::ui::comment_thread::{Anchor, Entry, ThreadAction, ThreadView, entry_head, thread_card};
 
 use starbase_design::ui::version_client;
 
@@ -17,7 +21,6 @@ use crate::{house, theme};
 /// Asks for a new comment on the active cell (Insert › Comment, Ctrl+Alt+M), through egui's memory.
 pub const REQUEST: &str = "starsheets_comment";
 const WIDTH: f32 = 300.0;
-const AVATAR: f32 = 28.0;
 
 /// What the box on the card is being written for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,19 +55,13 @@ pub fn is_comment(c: &Comment) -> bool {
 #[cfg(target_arch = "wasm32")]
 fn my_name() -> Option<String> {
     // "Name (username)", as the server signs Docs comments: the colour follows the account, not the name.
-    crate::account::me().map(|m| if m.name.trim().is_empty() { m.username } else { format!("{} ({})", m.name.trim(), m.username) })
+    crate::account::me().map(|m| starbase_design::comment_rule::signature(&m.name, &m.username))
 }
 
 /// The desktop app's local mode has no accounts: the name of this computer's user.
 #[cfg(not(target_arch = "wasm32"))]
 fn my_name() -> Option<String> {
     Some(crate::localstore::os_user_name())
-}
-
-/// Who wrote it, as the card shows it.
-fn shown_name(author: &str) -> &str {
-    let (name, _) = starbase_design::people::author_parts(author);
-    if name.is_empty() { "Unknown" } else { name }
 }
 
 /// The parameters that sign a command with my name, when there is one, and the moment it was
@@ -89,6 +86,10 @@ impl Comments {
         let Some(d) = app.session.active() else { return };
         let at = d.selection.active;
         let has = d.wb.active().and_then(|sh| sh.comments.get(&at)).is_some_and(is_comment);
+        // Someone who can only view has no box to write in (comment_rule).
+        if !may_write(role(app), if has { Writing::Reply } else { Writing::New }) {
+            return;
+        }
         self.draft = Some((d.uid, at, if has { Writing::Reply } else { Writing::New }, String::new()));
         self.focus = true;
     }
@@ -133,6 +134,9 @@ impl Comments {
         let mut action: Option<(&'static str, serde_json::Value)> = None;
         let mut start: Option<(Writing, String)> = None;
         let mut cancel = false;
+        let role = role(app);
+        let editing = self.draft.as_ref().is_some_and(|(_, dc, w, _)| *dc == cell && *w == Writing::Edit);
+        let view = view_of(thread.as_ref(), cell, &sh.name, editing, from_selection, &mine);
         let at = cell_rect.right_top() + vec2(6.0, 0.0);
         let area = egui::Area::new(egui::Id::unique("starsheets_comment_card"))
             .fixed_pos(at)
@@ -140,106 +144,28 @@ impl Comments {
             .pivot(Align2::LEFT_TOP)
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
-                house::card_frame().show(ui, |ui| {
-                    ui.set_width(WIDTH);
-                    // The house's fields: a thin grey outline, 2 px blue while typing.
-                    house::form_style(ui);
-                    ui.spacing_mut().item_spacing = vec2(house::S, house::S);
-                    if let Some(c) = &thread {
-                        let resolved = c.resolved;
-                        // The thread's first entry with the tick and the ⋮ menu.
-                        let (r, hit) = header(ui, &c.author, &entry_when(c, 0), if resolved { Some("Resolved") } else { None }, true);
-                        if r {
-                            action = Some(("review.resolveComment", json!({ "cell": cell.a1(), "resolved": !resolved })));
-                        }
-                        match hit {
-                            Some(Menu::Edit) => start = Some((Writing::Edit, c.text.clone())),
-                            Some(Menu::Delete) => action = Some(("review.deleteComment", json!({ "cell": cell.a1() }))),
-                            None => {}
-                        }
-                        let editing = self.draft.as_ref().is_some_and(|(_, dc, w, _)| *dc == cell && *w == Writing::Edit);
-                        if !editing {
-                            body(ui, &c.text);
-                        }
-                        for (i, (who, text)) in c.replies.iter().enumerate() {
-                            ui.add_space(house::XS);
-                            header(ui, who, &entry_when(c, i + 1), None, false);
-                            body(ui, text);
-                        }
-                        if resolved {
-                            return;
-                        }
-                    } else {
-                        header(ui, &my_name().unwrap_or_default(), "", None, false);
+                // The house's fields: a thin grey outline, 2 px blue while typing.
+                house::form_style(ui);
+                let out = thread_card(ui, theme::look(), egui::Id::unique(("starsheets_comment_thread", uid, cell)), &view, role, WIDTH, |ui| {
+                    // The box: a new comment, an edit of the first entry, or a reply (none for a viewer).
+                    let what = self.draft.as_ref().filter(|(_, dc, ..)| *dc == cell).map(|(_, _, w, _)| *w);
+                    let what_now = what.unwrap_or(if thread.is_some() { Writing::Reply } else { Writing::New });
+                    if !may_write(role, what_now) {
+                        return;
                     }
-                    // The box: a new comment, an edit of the first entry, or a reply.
-                    let writing = self.draft.as_ref().filter(|(_, dc, ..)| *dc == cell).map(|(_, _, w, _)| *w);
-                    let what = writing.unwrap_or(if thread.is_some() { Writing::Reply } else { Writing::New });
-                    let mut text = self.draft.as_ref().filter(|(_, dc, ..)| *dc == cell).map(|d| d.3.clone()).unwrap_or_default();
-                    let hint = match what {
-                        Writing::New => "Comment",
-                        Writing::Edit => "Edit comment",
-                        Writing::Reply => "Reply",
-                    };
-                    let r = ui.add(
-                        egui::TextEdit::multiline(&mut text)
-                            .hint_text(hint)
-                            .desired_width(WIDTH)
-                            .desired_rows(if writing.is_some() { 2 } else { 1 })
-                            .margin(vec2(house::M, house::S))
-                            .font(egui::FontId::proportional(house::BODY)),
-                    );
-                    if self.focus && writing.is_some() {
-                        r.request_focus();
-                        self.focus = false;
+                    if thread.is_none() {
+                        ui.horizontal(|ui| entry_head(ui, theme::look(), &my_name().unwrap_or_default(), None));
                     }
-                    // "@" lists the people who can be mentioned; picking one rewrites the text.
-                    let picked = super::mentions::list(ui, r.rect, r.has_focus(), &mut text);
-                    if super::mentions::refocus(ui.ctx()) {
-                        r.request_focus();
-                    }
-                    if picked {
-                        r.request_focus();
-                        // The text changed under the box: put the cursor after the inserted "@Name ".
-                        let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
-                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(text.chars().count()))));
-                        st.store(ui.ctx(), r.id);
-                    }
-                    if r.changed() || picked || (r.has_focus() && writing.is_none()) {
-                        self.draft = Some((uid, cell, what, text.clone()));
-                    }
-                    let send_keys = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
-                    if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        cancel = true;
-                    }
-                    if writing.is_some() || what == Writing::New {
-                        let ready = !text.trim().is_empty();
-                        let main = match what {
-                            Writing::New => "Comment",
-                            Writing::Edit => "Save",
-                            Writing::Reply => "Reply",
-                        };
-                        let mut send = send_keys && ready;
-                        ui.allocate_ui_with_layout(vec2(WIDTH, house::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
-                            // Not ready: Google's grey, not a faded blue.
-                            let button = if ready { house::primary_in(main, house::BLUE) } else { house::primary_off(main) };
-                            send |= ui.add_enabled(ready, button).clicked();
-                            if ui.add(house::secondary_in("Cancel", house::BLUE)).clicked() {
-                                cancel = true;
-                            }
-                        });
-                        if send {
-                            super::mentions::record(&text);
-                            let p = json!({ "cell": cell.a1(), "text": text.trim() });
-                            action = Some(match what {
-                                Writing::New => ("review.newComment", signed(p)),
-                                // Editing keeps who wrote it.
-                                Writing::Edit => ("review.newComment", p),
-                                Writing::Reply => ("review.replyComment", signed(p)),
-                            });
-                        }
-                    }
+                    self.reply_box(ui, uid, cell, what, what_now, &mut action, &mut cancel);
                 });
+                for (name, rect) in &out.targets {
+                    house::target(ui.ctx(), name, *rect);
+                }
+                match out.action {
+                    Some(ThreadAction::Edit(_)) => start = thread.as_ref().map(edit_start),
+                    Some(a) => action = command(a, cell),
+                    None => {}
+                }
             });
         let card = area.response.rect;
         self.last = Some((cell, card.expand(8.0)));
@@ -268,63 +194,157 @@ impl Comments {
             app.run_or_alert(cmd, p);
         }
     }
-}
 
-#[derive(Clone, Copy)]
-enum Menu {
-    Edit,
-    Delete,
-}
-
-/// One entry's top line: avatar and name, and for the thread's first entry the Resolve tick (or
-/// "Re-open" once resolved) and the ⋮ menu. Returns (tick clicked, menu choice).
-fn header(ui: &mut Ui, author: &str, when: &str, tag: Option<&str>, controls: bool) -> (bool, Option<Menu>) {
-    let mut tick = false;
-    let mut hit = None;
-    ui.horizontal(|ui| {
-        let name = shown_name(author);
-        starbase_design::ui::avatar(ui, name, &starbase_design::ui::account_css(author), AVATAR);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(RichText::new(name).size(house::BODY).strong().color(theme::text()));
-            // When it was written, under the name (the mockup's "Today, 09:12").
-            if !when.is_empty() {
-                ui.label(RichText::new(when).size(house::NOTE).color(theme::text_dim()));
-            }
-            if let Some(t) = tag {
-                ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
-            }
-        });
-        if !controls {
-            return;
+    /// The box under the thread and its Cancel / Comment (Save, Reply) buttons. `writing` is what
+    /// a draft is open for (None: the resting Reply box), `what` what the box is for now.
+    #[allow(clippy::too_many_arguments)]
+    fn reply_box(
+        &mut self,
+        ui: &mut Ui,
+        uid: u64,
+        cell: CellRef,
+        writing: Option<Writing>,
+        what: Writing,
+        action: &mut Option<(&'static str, serde_json::Value)>,
+        cancel: &mut bool,
+    ) {
+        let mut text = self.draft.as_ref().filter(|(_, dc, ..)| *dc == cell).map(|d| d.3.clone()).unwrap_or_default();
+        let hint = match what {
+            Writing::New => "Comment",
+            Writing::Edit => "Edit comment",
+            Writing::Reply => "Reply",
+        };
+        let r = ui.add(
+            egui::TextEdit::multiline(&mut text)
+                .hint_text(hint)
+                .desired_width(WIDTH)
+                .desired_rows(if writing.is_some() { 2 } else { 1 })
+                .margin(vec2(house::M, house::S))
+                .font(egui::FontId::proportional(house::BODY)),
+        );
+        if self.focus && writing.is_some() {
+            r.request_focus();
+            self.focus = false;
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let more = ui
-                .add(egui::Button::new(RichText::new("…").size(18.0).color(theme::text_dim())).frame_when_inactive(false))
-                .on_hover_text("More options");
-            egui::Popup::menu(&more).id(egui::Id::unique("starsheets_comment_more")).show(|ui| {
-                crate::shell::menu_style_width(ui, 160.0);
-                if house::menu_row(ui, None, "Edit", "", tag.is_none()) {
-                    hit = Some(Menu::Edit);
-                    ui.close();
-                }
-                if house::menu_row(ui, None, "Delete", "", true) {
-                    hit = Some(Menu::Delete);
-                    ui.close();
+        // "@" lists the people who can be mentioned; picking one rewrites the text.
+        let picked = super::mentions::list(ui, r.rect, r.has_focus(), &mut text);
+        if super::mentions::refocus(ui.ctx()) {
+            r.request_focus();
+        }
+        if picked {
+            r.request_focus();
+            // The text changed under the box: put the cursor after the inserted "@Name ".
+            let mut st = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(text.chars().count()))));
+            st.store(ui.ctx(), r.id);
+        }
+        if r.changed() || picked || (r.has_focus() && writing.is_none()) {
+            self.draft = Some((uid, cell, what, text.clone()));
+        }
+        let send_keys = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
+        if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            *cancel = true;
+        }
+        if writing.is_some() || what == Writing::New {
+            let ready = !text.trim().is_empty();
+            let main = match what {
+                Writing::New => "Comment",
+                Writing::Edit => "Save",
+                Writing::Reply => "Reply",
+            };
+            let mut send = send_keys && ready;
+            ui.allocate_ui_with_layout(vec2(WIDTH, house::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
+                // Not ready: Google's grey, not a faded blue.
+                let button = if ready { house::primary_in(main, house::BLUE) } else { house::primary_off(main) };
+                send |= ui.add_enabled(ready, button).clicked();
+                if ui.add(house::secondary_in("Cancel", house::BLUE)).clicked() {
+                    *cancel = true;
                 }
             });
-            let (label, tip) = if tag.is_some() { ("↺", "Re-open") } else { ("✔", "Mark as resolved and hide discussion") };
-            tick =
-                ui.add(egui::Button::new(RichText::new(label).size(18.0).color(house::BLUE)).frame_when_inactive(false)).on_hover_text(tip).clicked();
-        });
-    });
-    (tick, hit)
+            if send {
+                super::mentions::record(&text);
+                let p = json!({ "cell": cell.a1(), "text": text.trim() });
+                *action = Some(match what {
+                    Writing::New => ("review.newComment", signed(p)),
+                    // Editing keeps who wrote it.
+                    Writing::Edit => ("review.newComment", p),
+                    Writing::Reply => ("review.replyComment", signed(p)),
+                });
+            }
+        }
+    }
 }
 
-/// An entry's text.
-fn body(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(house::BODY).color(theme::text())).wrap().selectable(true));
+/// May `role` have the box open for `what` (comment_rule)? An edit reaches here only from ⋮ › Edit,
+/// which the card shows only on an own entry.
+fn may_write(role: Role, what: Writing) -> bool {
+    let act = match what {
+        Writing::New => Act::Add,
+        Writing::Edit => Act::EditOwn,
+        Writing::Reply => Act::Reply,
+    };
+    may(role, act).is_ok()
 }
+
+/// The GridCraft command a click on the card runs (Edit opens the box instead: None).
+fn command(a: ThreadAction, cell: CellRef) -> Option<(&'static str, serde_json::Value)> {
+    match a {
+        ThreadAction::Resolve => Some(("review.resolveComment", json!({ "cell": cell.a1(), "resolved": true }))),
+        ThreadAction::Reopen => Some(("review.resolveComment", json!({ "cell": cell.a1(), "resolved": false }))),
+        ThreadAction::Delete(_) => Some(("review.deleteComment", json!({ "cell": cell.a1() }))),
+        ThreadAction::Edit(_) => None,
+    }
+}
+
+/// The signed-in person's role here, as far as the comment card goes: a read-only session can
+/// only look (Sheets has no "Can comment" yet: card 113 slice 5); otherwise they can change it.
+fn role(app: &SheetApp) -> Role {
+    if app.session.read_only { Role::Viewer } else { Role::Editor }
+}
+
+/// Whose `author` is for the signed-in person (comment_rule::whose, the mirror of how
+/// [`my_name`] signs). The desktop's local mode signs with the computer user's name alone.
+fn mine(author: &str) -> Whose {
+    #[cfg(target_arch = "wasm32")]
+    {
+        whose(author, &crate::account::me().map(|m| m.username).unwrap_or_default())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if my_name().is_some_and(|me| author.trim() == me) { Whose::Own } else { whose(author, "") }
+    }
+}
+
+/// The draft ⋮ › Edit opens: the comment's FULL stored text (the card may show it cut).
+fn edit_start(c: &Comment) -> (Writing, String) {
+    (Writing::Edit, c.text.clone())
+}
+
+/// The shared card's view of `c` on `cell` of the sheet named `sheet` (None: a new comment).
+fn view_of(c: Option<&Comment>, cell: CellRef, sheet: &str, editing: bool, selected: bool, mine: &dyn Fn(&str) -> Whose) -> ThreadView {
+    let entries = c.map_or_else(Vec::new, |c| {
+        std::iter::once((&c.author, &c.text))
+            .chain(c.replies.iter().map(|(a, t)| (a, t)))
+            .enumerate()
+            // When each entry was written (card 113 slice 4); none when the file gave no date.
+            .map(|(k, (a, t))| Entry { author: a.clone(), when: Some(entry_when(c, k)).filter(|w| !w.is_empty()), text: t.clone(), whose: mine(a) })
+            .collect()
+    });
+    ThreadView {
+        anchor: Anchor::Cell,
+        anchor_label: format!("Cell {} on {sheet}", cell.a1()),
+        others_replied: c.is_some_and(|c| c.replies.iter().any(|(a, _)| mine(a) != Whose::Own)),
+        entries,
+        resolved: c.is_some_and(|c| c.resolved),
+        resolved_by: None,
+        selected,
+        editing: editing.then_some(0),
+    }
+}
+
+#[cfg(test)]
+#[path = "comments_tests.rs"]
+mod card_tests;
 
 #[cfg(test)]
 #[path = "comments_time_tests.rs"]
@@ -361,6 +381,7 @@ mod tests {
 
     #[test]
     fn names_get_steady_colours() {
+        use starbase_design::ui::comment_thread::shown_name;
         assert_eq!(shown_name(""), "Unknown");
         assert_eq!(shown_name("Ann Lee (ann)"), "Ann Lee", "the username only picks the colour");
     }
