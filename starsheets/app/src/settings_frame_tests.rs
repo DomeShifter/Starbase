@@ -166,7 +166,12 @@ fn s397b_search_opens_the_section_of_a_hit() {
     let mut h = harness();
     h.get_by_role(egui::accesskit::Role::TextInput).type_text("smart fill");
     h.run_steps(3);
-    assert!(h.query_by_label("Show Smart Fill suggestions").is_some(), "the hit is listed");
+    let typed = h.get_by_role(egui::accesskit::Role::TextInput).value();
+    assert!(
+        h.query_by_label("Show Smart Fill suggestions").is_some(),
+        "the hit is listed (box holds {typed:?}, search state {:?})",
+        with_state(&h.ctx, |s| s.search.clone())
+    );
     h.get_by_label("Show Smart Fill suggestions").click();
     h.run_steps(3);
     assert!(h.query_by_label("Complete what I type from the column").is_some(), "its section opened");
