@@ -77,7 +77,7 @@ impl Comments {
         let at = d.selection.active;
         let has = d.wb.active().and_then(|sh| sh.comments.get(&at)).is_some_and(is_comment);
         // Someone who can only view has no box to write in (comment_rule).
-        if may(role(app), if has { Act::Reply } else { Act::Add }).is_err() {
+        if !may_write(role(app), if has { Writing::Reply } else { Writing::New }) {
             return;
         }
         self.draft = Some((d.uid, at, if has { Writing::Reply } else { Writing::New }, String::new()));
@@ -140,12 +140,7 @@ impl Comments {
                     // The box: a new comment, an edit of the first entry, or a reply (none for a viewer).
                     let what = self.draft.as_ref().filter(|(_, dc, ..)| *dc == cell).map(|(_, _, w, _)| *w);
                     let what_now = what.unwrap_or(if thread.is_some() { Writing::Reply } else { Writing::New });
-                    let act = match what_now {
-                        Writing::New => Act::Add,
-                        Writing::Edit => Act::EditOwn,
-                        Writing::Reply => Act::Reply,
-                    };
-                    if may(role, act).is_err() {
+                    if !may_write(role, what_now) {
                         return;
                     }
                     if thread.is_none() {
@@ -268,6 +263,17 @@ impl Comments {
             }
         }
     }
+}
+
+/// May `role` have the box open for `what` (comment_rule)? An edit reaches here only from ⋮ › Edit,
+/// which the card shows only on an own entry.
+fn may_write(role: Role, what: Writing) -> bool {
+    let act = match what {
+        Writing::New => Act::Add,
+        Writing::Edit => Act::EditOwn,
+        Writing::Reply => Act::Reply,
+    };
+    may(role, act).is_ok()
 }
 
 /// The GridCraft command a click on the card runs (Edit opens the box instead: None).

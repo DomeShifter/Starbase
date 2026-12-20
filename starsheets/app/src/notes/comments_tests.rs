@@ -55,6 +55,28 @@ fn card_clicks_run_the_right_commands() {
     assert!(get(&s).is_none());
 }
 
+/// A read-only session is a viewer: Insert › Comment opens no box; otherwise it does. The box
+/// follows `comment_rule::TABLE` for every role.
+#[test]
+fn read_only_opens_no_box() {
+    for read_only in [true, false] {
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), gridcraft_ui_egui::Services::default());
+        app.session.execute("file.new", json!({})).unwrap();
+        app.session.read_only = read_only;
+        assert_eq!(role(&app), if read_only { Role::Viewer } else { Role::Editor });
+        let mut c = Comments::default();
+        c.start(&app);
+        assert_eq!(c.writing(), !read_only, "read_only={read_only}");
+    }
+    use starbase_design::comment_rule::TABLE;
+    for (i, role) in [Role::Viewer, Role::Commenter, Role::Editor, Role::Owner].into_iter().enumerate() {
+        let row = |a: Act| TABLE.iter().find(|r| r.0 == a).unwrap().1[i];
+        assert_eq!(may_write(role, Writing::New), row(Act::Add), "{role:?}");
+        assert_eq!(may_write(role, Writing::Reply), row(Act::Reply), "{role:?}");
+        assert_eq!(may_write(role, Writing::Edit), row(Act::EditOwn), "{role:?}");
+    }
+}
+
 type State = (ThreadView, Role);
 
 fn card(v: ThreadView, role: Role) -> Harness<'static, State> {
