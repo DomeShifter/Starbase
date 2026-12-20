@@ -95,7 +95,11 @@ fn filled() -> Driver {
         h.empty_kind = Some("folder");
         h.batch = Some(super::batch::Job::default());
         h.big = vec![super::bigmove::BigJob::default()];
-        h.top_shown = Some(super::header::TopShown { app: "drive", search: Some(egui::Rect::from_min_size(egui::pos2(1.0, 2.0), egui::vec2(3.0, 4.0))), panel_edge: Some(5.0) });
+        h.top_shown = Some(super::header::TopShown {
+            app: "drive",
+            search: Some(egui::Rect::from_min_size(egui::pos2(1.0, 2.0), egui::vec2(3.0, 4.0))),
+            panel_edge: Some(5.0),
+        });
         h.music = Some(super::musicbar::MusicBar::open(&ctx, "b1", "Mine.mp3", vec![]));
         h.file_preview = Some(super::filepreview::FilePreview::open(&ctx, &store, "b1", "Mine.txt", 4, 1796921719, "bob".into(), (0, 2)));
         h.tile_rects.insert("b1".into(), egui::Rect::from_min_size(egui::pos2(1.0, 2.0), egui::vec2(3.0, 4.0)));
