@@ -14,6 +14,8 @@ use starbase_design::Role;
 use starbase_design::comment_rule::{Act, Whose, may, whose};
 use starbase_design::ui::comment_thread::{Anchor, Entry, ThreadAction, ThreadView, entry_head, thread_card};
 
+use starbase_design::ui::version_client;
+
 use crate::{house, theme};
 
 /// Asks for a new comment on the active cell (Insert › Comment, Ctrl+Alt+M), through egui's memory.
@@ -62,12 +64,20 @@ fn my_name() -> Option<String> {
     Some(crate::localstore::os_user_name())
 }
 
-/// The parameters that sign a command with my name, when there is one.
+/// The parameters that sign a command with my name, when there is one, and the moment it was
+/// written (GridCraft keeps it as the comment's date; the .xlsx gets it as `dT`).
 fn signed(mut p: serde_json::Value) -> serde_json::Value {
     if let Some(name) = my_name() {
         p["author"] = json!(name);
     }
+    p["date"] = json!(version_client::iso_utc(version_client::now()));
     p
+}
+
+/// When entry `k` (0 = the thread, then each reply) was written, as the card shows it; empty
+/// when the file or an older app gave no date.
+fn entry_when(c: &Comment, k: usize) -> String {
+    c.dates.get(k).and_then(|d| version_client::iso_secs(d)).map(version_client::comment_when).unwrap_or_default()
 }
 
 impl Comments {
@@ -315,7 +325,9 @@ fn view_of(c: Option<&Comment>, cell: CellRef, sheet: &str, editing: bool, selec
     let entries = c.map_or_else(Vec::new, |c| {
         std::iter::once((&c.author, &c.text))
             .chain(c.replies.iter().map(|(a, t)| (a, t)))
-            .map(|(a, t)| Entry { author: a.clone(), when: None, text: t.clone(), whose: mine(a) })
+            .enumerate()
+            // When each entry was written (card 113 slice 4); none when the file gave no date.
+            .map(|(k, (a, t))| Entry { author: a.clone(), when: Some(entry_when(c, k)).filter(|w| !w.is_empty()), text: t.clone(), whose: mine(a) })
             .collect()
     });
     ThreadView {
@@ -333,6 +345,10 @@ fn view_of(c: Option<&Comment>, cell: CellRef, sheet: &str, editing: bool, selec
 #[cfg(test)]
 #[path = "comments_tests.rs"]
 mod card_tests;
+
+#[cfg(test)]
+#[path = "comments_time_tests.rs"]
+mod time_tests;
 
 #[cfg(test)]
 mod tests {
