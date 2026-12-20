@@ -131,13 +131,6 @@ pub fn by_taken(a: &Version, b: &Version) -> Option<Ordering> {
     }
 }
 
-/// Card 368 option B: the same versions with check 10 on the save time alone (the date taken set
-/// aside, so [`by_taken`] never decides), the rule a group's SHAPE is chosen by. The owner decided
-/// the date may change the best copy, not which pictures form a group.
-pub fn save_time_only(vs: &[Version]) -> Vec<Version> {
-    vs.iter().map(|v| Version { taken: Fact::Unread, ..v.clone() }).collect()
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Check {
     Yours = 1,

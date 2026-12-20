@@ -67,10 +67,9 @@ fn root(up: &mut [usize], mut i: usize) -> usize {
 
 /// Groups when some pictures are identical copies (card 207). `same` links identical copies
 /// (any shape: chains through a representative), `edges` the other confirmed look-alikes. Each
-/// identical set stands as one picture (its best copy, check 10 by the save time) in [`stars`];
-/// then every set joins its group whole, and the group's best copy (the centre set's copy taken
-/// first, card 368) is on top. 50 identical copies are one group. With no `same` links this is
-/// [`stars`] with check 10 by the save time.
+/// identical set stands as one picture (its best copy) in [`stars`]; then every set joins its
+/// group whole, and the group's best copy is on top. 50 identical copies are one group. With no
+/// `same` links this is [`stars`] exactly.
 pub fn stars_with_sets(ranks: &[Version], edges: &[(usize, usize)], same: &[(usize, usize)]) -> Vec<(usize, Vec<usize>)> {
     let n = ranks.len();
     let mut up: Vec<usize> = (0..n).collect();
@@ -90,22 +89,15 @@ pub fn stars_with_sets(ranks: &[Version], edges: &[(usize, usize)], same: &[(usi
         node[i] = node[r];
         sets[node[i]].push(i);
     }
-    // Card 368 option B: the SHAPE (each set's node, the star centres, so every group's members)
-    // is chosen by the save time, as before check 10 went by the date taken; the owner decided
-    // the date may change the best copy, not which pictures form a group. The date taken picks
-    // only the best copy inside the centre's set of identical copies (`emit`).
-    let shape = bc::save_time_only(ranks);
-    let best_of = |m: &[usize]| ranked(&shape, m)[0];
+    let best_of = |m: &[usize]| ranked(ranks, m)[0];
     let bests: Vec<usize> = sets.iter().map(|m| best_of(m)).collect();
-    let node_ranks: Vec<Version> = bests.iter().map(|&b| shape[b].clone()).collect();
+    let node_ranks: Vec<Version> = bests.iter().map(|&b| ranks[b].clone()).collect();
     let node_edges: Vec<(usize, usize)> =
         edges.iter().filter(|&&(a, b)| a < n && b < n && node[a] != node[b]).map(|&(a, b)| (node[a], node[b])).collect();
     let mut grouped = vec![false; sets.len()];
     let mut out = Vec::new();
     let mut emit = |centre: usize, others: &[usize], grouped: &mut Vec<bool>| {
-        // The centre set's copy taken first (all checks, check 10 by the date): same set, same
-        // members; every member's own pair is with some copy of this set, as before.
-        let best = if sets[centre].len() > 1 { ranked(ranks, &sets[centre])[0] } else { bests[centre] };
+        let best = bests[centre];
         let members: Vec<usize> =
             std::iter::once(centre).chain(others.iter().copied()).flat_map(|s| sets[s].iter().copied()).filter(|&u| u != best).collect();
         let members = ranked(ranks, &members);
