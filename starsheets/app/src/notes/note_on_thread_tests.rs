@@ -44,6 +44,30 @@ fn insert_note_on_a_thread_opens_its_reply_box_not_a_note() {
     assert_eq!(thread(&a), before);
 }
 
+/// Card 400: a note request refused on a thread's cell (it opens the thread's reply box instead)
+/// keeps the person's own unsaved note draft on another cell; it used to throw it away.
+#[test]
+fn a_refused_note_request_keeps_the_unsaved_draft() {
+    let mut a = app();
+    let uid = a.session.active().unwrap().uid;
+    let draft = Some((uid, CellRef::new(1, 3), "half-written".to_string()));
+    let ask = |a: &mut SheetApp, notes: &mut Notes, cell: &str| {
+        a.session.execute("selection.set", json!({ "range": cell })).unwrap();
+        let ctx = egui::Context::default();
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), true));
+        notes.intercept(a, &ctx);
+    };
+    // Positive control for the read: a request on a plain cell moves the note box there.
+    let mut n = Notes { editing: draft.clone(), ..Default::default() };
+    ask(&mut a, &mut n, "C5");
+    assert_eq!(n.editing, Some((uid, CellRef::new(4, 2), String::new())));
+    // On the thread's cell the request is refused (the reply box opens) and the draft stays.
+    let mut n = Notes { editing: draft.clone(), ..Default::default() };
+    ask(&mut a, &mut n, "B2");
+    assert!(n.comments.writing(), "the thread's reply box opens");
+    assert_eq!(n.editing, draft, "the unsaved note draft is kept");
+}
+
 /// An emptied note box deletes a note, never a thread that reached the cell meanwhile.
 #[test]
 fn an_emptied_note_box_never_deletes_a_thread() {
