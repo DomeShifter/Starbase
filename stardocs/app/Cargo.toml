@@ -24,6 +24,7 @@ starbase-savestate = { path = "../../starsheets/crates/savestate" }
 starbase-design = { path = "../../starsheets/crates/design", features = ["egui", "history-client", "settings"] }
 starbase-cmdsearch = { path = "../../starsheets/crates/cmdsearch" }
 starbase-clipboard = { path = "../../starsheets/crates/clipboard" }
+starbase-templates = { path = "../../starsheets/crates/templates" }
 log = { workspace = true }
 serde_json = { workspace = true }
 wordcraft-doc = { workspace = true }

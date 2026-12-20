@@ -87,27 +87,27 @@ fn post_file(store: &Store, folder: &str, name: &str, body: &[u8]) -> (u16, Valu
 #[test]
 fn card293_long_names_keep_their_ending() {
     for ext in [".docx", ".xlsx", ".pptx", ".jpeg", ".md"] {
-        let long = format!("{}{ext}", "n".repeat(200));
+        let long = format!("{}{ext}", "n".repeat(260));
         let got = clean_name(Some(&long));
-        assert_eq!(got.chars().count(), 150, "{ext}");
+        assert_eq!(got.chars().count(), 200, "{ext}");
         assert!(got.ends_with(ext), "{ext}: {got}");
         assert!(got.starts_with("nnn"));
     }
-    // Short names, and names of exactly 150, are untouched.
-    let exact = format!("{}.docx", "a".repeat(145));
+    // Short names, and names of exactly 200, are untouched.
+    let exact = format!("{}.docx", "a".repeat(195));
     assert_eq!(clean_name(Some(&exact)), exact);
     assert_eq!(clean_name(Some("a.docx")), "a.docx");
-    // No ending, a dot that is not an ending, a hidden name: still cut to 150.
-    assert_eq!(clean_name(Some(&"x".repeat(200))).chars().count(), 150);
-    let odd = format!("{}.{}", "x".repeat(100), "y".repeat(100));
-    assert_eq!(clean_name(Some(&odd)).chars().count(), 150);
-    let hidden = format!(".{}", "h".repeat(200));
-    assert_eq!(clean_name(Some(&hidden)).chars().count(), 150);
+    // No ending, a dot that is not an ending, a hidden name: still cut to 200.
+    assert_eq!(clean_name(Some(&"x".repeat(260))).chars().count(), 200);
+    let odd = format!("{}.{}", "x".repeat(150), "y".repeat(150));
+    assert_eq!(clean_name(Some(&odd)).chars().count(), 200);
+    let hidden = format!(".{}", "h".repeat(260));
+    assert_eq!(clean_name(Some(&hidden)).chars().count(), 200);
     // A cut never leaves a trailing space or dot before the ending or at the end.
-    let spaced = format!("{} {}.docx", "a".repeat(144), "b".repeat(10));
+    let spaced = format!("{} {}.docx", "a".repeat(194), "b".repeat(10));
     let got = clean_name(Some(&spaced));
     assert!(got.ends_with(".docx") && !got.contains(" .docx") && !got.contains("..docx"), "{got}");
-    let dots = format!("{}. {}", "a".repeat(148), "b".repeat(5));
+    let dots = format!("{}. {}", "a".repeat(198), "b".repeat(5));
     assert!(!clean_name(Some(&dots)).ends_with(['.', ' ']));
 }
 
@@ -117,11 +117,11 @@ fn card293_multibyte_names_are_cut_whole() {
         let long = format!("{}.docx", unit.repeat(200));
         let got = clean_name(Some(&long));
         assert!(got.ends_with(".docx"), "{unit}");
-        assert!(got.chars().count() <= 150 && got.len() <= 240, "{unit}: {} bytes", got.len());
+        assert!(got.chars().count() <= 200 && got.len() <= 240, "{unit}: {} bytes", got.len());
         let stem = got.strip_suffix(".docx").unwrap();
         assert!(stem.chars().all(|c| unit.contains(c)), "no broken character: {unit}");
         let plain = clean_name(Some(&unit.repeat(200)));
-        assert!(plain.chars().count() <= 150 && plain.len() <= 240 && plain.chars().count() >= 50, "{unit}");
+        assert!(plain.chars().count() <= 200 && plain.len() <= 240 && plain.chars().count() >= 50, "{unit}");
     }
     // An ending made of multi-byte characters is kept whole too.
     let long = format!("{}.日本語", "a".repeat(200));
@@ -133,11 +133,11 @@ fn card293_long_names_through_the_routes_keep_their_ending_and_never_overwrite()
     let dir = crate::testapp::temp_folder("starsheets-293");
     fs::create_dir_all(&dir).unwrap();
     let store = Store { root: dir.clone(), keep: 3, spaces: false };
-    let long = format!("{}.docx", "L".repeat(200));
+    let long = format!("{}.docx", "L".repeat(260));
     let (code, first) = post_file(&store, "", &long, b"first");
     assert_eq!(code, 201);
     let name = first["name"].as_str().unwrap().to_string();
-    assert!(name.ends_with(".docx") && name.chars().count() == 150, "{name}");
+    assert!(name.ends_with(".docx") && name.chars().count() == 200, "{name}");
     // Same long name again: a numbered twin, the first file keeps its bytes.
     let (code, second) = post_file(&store, "", &long, b"second");
     assert_eq!(code, 201);
@@ -162,9 +162,9 @@ fn card293_long_names_through_the_routes_keep_their_ending_and_never_overwrite()
     // A renamed picture keeps its own ending too.
     let (_, pic) = post_file(&store, "", "pic.jpg", b"p");
     let pid = pic["id"].as_str().unwrap().to_string();
-    let q: HashMap<String, String> = [("name", format!("{}.jpg", "P".repeat(200)))].map(|(k, v)| (k.to_string(), v)).into();
+    let q: HashMap<String, String> = [("name", format!("{}.jpg", "P".repeat(260)))].map(|(k, v)| (k.to_string(), v)).into();
     let Ok(Reply::Json(v, 200)) = store.route("POST", &["files".into(), pid, "rename".into()], &q, None, b"") else { panic!("rename pic") };
-    assert!(v["name"].as_str().unwrap().ends_with(".jpg") && v["name"].as_str().unwrap().chars().count() <= 150);
+    assert!(v["name"].as_str().unwrap().ends_with(".jpg") && v["name"].as_str().unwrap().chars().count() <= 200);
     fs::remove_dir_all(&dir).ok();
 }
 

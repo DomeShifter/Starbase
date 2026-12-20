@@ -253,6 +253,12 @@ pub fn is_doc(name: &str) -> bool {
     starbase_templates::kinds::is_doc(name)
 }
 
+/// Whether the Docs page opens a file: a document, or a `.doc`/`.rtf` it reads and saves as a
+/// `.docx` beside it (card 340 slice 2c). Not for pictures or thumbnails: those are `is_doc`.
+pub fn opens_in_docs(name: &str) -> bool {
+    starbase_templates::kinds::opens_in_docs(name)
+}
+
 /// Whether a file is a presentation (Starbase Slides, in the browser).
 pub fn is_slides(name: &str) -> bool {
     starbase_templates::kinds::is_slides(name)

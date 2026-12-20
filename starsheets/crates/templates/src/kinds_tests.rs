@@ -1,6 +1,8 @@
 //! Card 340 slice 2: the one table of file kinds (see `kinds`).
 
-use crate::kinds::{FileKind, TABLE, is_board, is_doc, is_editable, is_slides, kind_of, program_for};
+use crate::kinds::{
+    FileKind, TABLE, docx_copy_name, is_board, is_doc, is_editable, is_legacy, is_slides, kind_of, opens_in_docs, program_for, saved_beside_note,
+};
 
 #[test]
 fn every_ending_has_one_kind_and_one_program() {
@@ -16,8 +18,8 @@ fn every_ending_has_one_kind_and_one_program() {
         ("Theme.potx", Some(FileKind::Slides), "starslides"),
         ("Show.PPSX", Some(FileKind::Slides), "starslides"),
         ("Plan.KANBAN", Some(FileKind::Board), "starsheets"),
-        ("Old.doc", None, "starsheets"),
-        ("Old.rtf", None, "starsheets"),
+        ("Old.doc", Some(FileKind::Legacy), "stardocs"),
+        ("Letter.RTF", Some(FileKind::Legacy), "stardocs"),
         ("photo.jpg", None, "starsheets"),
         ("x.potx.zip", None, "starsheets"),
         ("", None, "starsheets"),
@@ -39,4 +41,29 @@ fn the_table_is_lower_case_and_each_ending_once() {
         assert_eq!(kind_of(end), Some(*kind), "{end} is found as itself");
         assert!(TABLE[i + 1..].iter().all(|(other, _)| other != end), "{end} twice");
     }
+}
+
+#[test]
+fn legacy_files_open_in_docs_but_are_never_edited_in_place() {
+    for name in ["Old.doc", "Letter.RTF", "a/b/Memo.Doc"] {
+        assert!(is_legacy(name) && opens_in_docs(name), "{name}");
+        assert!(!is_editable(name) && !is_doc(name), "{name}: only a copy is written");
+    }
+    for name in ["x.docx", "x.docm", "x.odt"] {
+        assert!(opens_in_docs(name) && !is_legacy(name), "{name}");
+    }
+    for name in ["x.xlsx", "x.pptx", "x.kanban", "x.txt", "x.docs", "rtf", "doc", "x.rtf.zip", "x.doc.bak"] {
+        assert!(!opens_in_docs(name), "{name}");
+    }
+}
+
+#[test]
+fn a_legacy_file_saves_as_a_docx_beside_it() {
+    assert_eq!(docx_copy_name("Letter.doc").as_deref(), Some("Letter.docx"));
+    assert_eq!(docx_copy_name("My.Report.RTF").as_deref(), Some("My.Report.docx"));
+    assert_eq!(docx_copy_name(".rtf").as_deref(), Some("Document.docx"));
+    for name in ["Letter.docx", "Letter.odt", "notes.txt", ""] {
+        assert_eq!(docx_copy_name(name), None, "{name}: saves in place or is no document");
+    }
+    assert_eq!(saved_beside_note("Letter (2).docx", "Letter.doc"), "Saved as \"Letter (2).docx\" beside \"Letter.doc\", which is unchanged.");
 }
