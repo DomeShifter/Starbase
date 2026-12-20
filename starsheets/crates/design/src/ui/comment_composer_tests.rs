@@ -167,9 +167,9 @@ fn arrows_and_click_pick_a_row() {
     let at = h.state().rows[0].center();
     let m = Modifiers::NONE;
     h.input_mut().events.push(egui::Event::PointerMoved(at));
-    h.run();
+    h.run_steps(1);
     h.input_mut().events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: m });
-    h.run();
+    h.run_steps(1);
     h.input_mut().events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: m });
     h.run_steps(3);
     assert_eq!(h.state().text, "@Tom and @Sam Ode ");
