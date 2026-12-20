@@ -271,7 +271,13 @@ impl Palette {
                 let mid = if hint.is_empty() { rect.center().y } else { rect.top() + 19.0 };
                 ui.painter().text(egui::pos2(rect.left() + 12.0, mid), egui::Align2::LEFT_CENTER, &c.label, egui::FontId::proportional(14.0), colour);
                 if !hint.is_empty() {
-                    ui.painter().text(egui::pos2(rect.left() + 12.0, rect.top() + 38.0), egui::Align2::LEFT_CENTER, hint, egui::FontId::proportional(12.0), look.dim);
+                    ui.painter().text(
+                        egui::pos2(rect.left() + 12.0, rect.top() + 38.0),
+                        egui::Align2::LEFT_CENTER,
+                        hint,
+                        egui::FontId::proportional(12.0),
+                        look.dim,
+                    );
                 }
                 ui.painter().text(
                     egui::pos2(rect.right() - 12.0, mid),
@@ -336,7 +342,12 @@ fn has_all(text: &str, words: &[String]) -> bool {
 /// of why it was found (the words are not all in the name itself), else "".
 pub fn shown_hint<'a>(c: &'a Command, query: &str, mode: Mode) -> &'a str {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    if mode != Mode::Search || words.is_empty() || c.hint.is_empty() || has_all(&c.label, &words) || !has_all(&format!("{} {}", c.label, c.hint), &words) {
+    if mode != Mode::Search
+        || words.is_empty()
+        || c.hint.is_empty()
+        || has_all(&c.label, &words)
+        || !has_all(&format!("{} {}", c.label, c.hint), &words)
+    {
         return "";
     }
     &c.hint
@@ -354,8 +365,7 @@ pub fn filter<'a>(commands: &'a [Command], recents: &[String], query: &str, mode
         .filter(|c| {
             words.is_empty() || {
                 let said = if mode == Mode::Search && !c.hint.is_empty() { format!("{} {}", c.label, c.hint) } else { c.label.clone() };
-                has_all(&said, &words)
-                    || (!c.keys.is_empty() && !typed_keys.is_empty() && squash(&c.keys).contains(&typed_keys))
+                has_all(&said, &words) || (!c.keys.is_empty() && !typed_keys.is_empty() && squash(&c.keys).contains(&typed_keys))
             }
         })
         .collect();

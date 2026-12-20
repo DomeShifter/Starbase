@@ -59,16 +59,13 @@ fn app() -> SheetApp {
 fn search_box() -> egui_kittest::Harness<'static, (SheetApp, Help)> {
     let mut help = Help::default();
     help.palette.open(starbase_cmdsearch::Mode::Search);
-    let mut h = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(900.0, 700.0))
-        .allow_missing_glyphs()
-        .build_ui_state(
-            |ui, (app, help): &mut (SheetApp, Help)| {
-                let ctx = ui.ctx().clone();
-                let _ = help.ui(app, &ctx);
-            },
-            (app(), help),
-        );
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).allow_missing_glyphs().build_ui_state(
+        |ui, (app, help): &mut (SheetApp, Help)| {
+            let ctx = ui.ctx().clone();
+            let _ = help.ui(app, &ctx);
+        },
+        (app(), help),
+    );
     h.run();
     h
 }
