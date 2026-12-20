@@ -109,39 +109,42 @@ pub fn card_frame(look: &Look, selected: bool) -> Frame {
 /// thread. `id` keeps the "more replies" choice per thread.
 pub fn thread_card(ui: &mut Ui, look: &Look, id: Id, view: &ThreadView, role: Role, width: f32, slot: impl FnOnce(&mut Ui)) -> ThreadOut {
     let mut out = ThreadOut::default();
+    // Top to bottom whatever the caller's layout is (a row of cards, a panel).
     let shown = card_frame(look, view.selected).show(ui, |ui| {
-        ui.set_width(width);
-        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-        anchor_line(ui, look, view);
-        if view.resolved {
-            folded(ui, look, view, role, &mut out);
-            return;
-        }
-        for (i, e) in view.entries.iter().enumerate() {
-            if i == 1 {
-                ui.separator();
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            anchor_line(ui, look, view);
+            if view.resolved {
+                folded(ui, look, view, role, &mut out);
+                return;
             }
-            if i > REPLIES_SHOWN && !ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
-                let more = view.entries.len() - 1 - REPLIES_SHOWN;
-                let r = link(ui, look, &format!("{more} more {}", if more == 1 { "reply" } else { "replies" }));
-                if r.clicked() {
-                    ui.data_mut(|d| d.insert_temp(id, true));
+            for (i, e) in view.entries.iter().enumerate() {
+                if i == 1 {
+                    ui.separator();
                 }
-                out.targets.push(("comment:more-replies", r.rect));
-                break;
-            }
-            let controls = i == 0;
-            ui.horizontal(|ui| {
-                entry_head(ui, look, &e.author, e.when.as_deref());
-                if controls {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| first_controls(ui, look, view, role, &mut out));
+                if i > REPLIES_SHOWN && !ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
+                    let more = view.entries.len() - 1 - REPLIES_SHOWN;
+                    let r = link(ui, look, &format!("{more} more {}", if more == 1 { "reply" } else { "replies" }));
+                    if r.clicked() {
+                        ui.data_mut(|d| d.insert_temp(id, true));
+                    }
+                    out.targets.push(("comment:more-replies", r.rect));
+                    break;
                 }
-            });
-            if view.editing != Some(i) {
-                body(ui, look, &e.text);
+                let controls = i == 0;
+                ui.horizontal(|ui| {
+                    entry_head(ui, look, &e.author, e.when.as_deref());
+                    if controls {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| first_controls(ui, look, view, role, &mut out));
+                    }
+                });
+                if view.editing != Some(i) {
+                    body(ui, look, &e.text);
+                }
             }
-        }
-        slot(ui);
+            slot(ui);
+        })
     });
     out.targets.push(("comment:card", shown.response.rect));
     out

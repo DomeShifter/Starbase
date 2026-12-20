@@ -36,11 +36,14 @@ type State = (ThreadView, Role, Vec<ThreadAction>, Vec<&'static str>);
 fn harness(view: ThreadView, role: Role) -> Harness<'static, State> {
     let mut h = Harness::builder().with_size(vec2(500.0, 500.0)).build_ui_state(
         |ui, st: &mut State| {
-            let out = thread_card(ui, &Look::DARK, Id::unique("t"), &st.0, st.1, 300.0, |ui| {
-                ui.label("reply slot");
+            // In a row, as a panel of cards may hold it: the card still stacks top to bottom.
+            ui.horizontal_top(|ui| {
+                let out = thread_card(ui, &Look::DARK, Id::unique("t"), &st.0, st.1, 300.0, |ui| {
+                    ui.label("reply slot");
+                });
+                st.2.extend(out.action);
+                st.3 = out.targets.iter().map(|t| t.0).collect();
             });
-            st.2.extend(out.action);
-            st.3 = out.targets.iter().map(|t| t.0).collect();
         },
         (view, role, Vec::new(), Vec::new()),
     );
@@ -62,6 +65,9 @@ fn card_shows_names_tick_and_menu() {
         h.get_by_label(label);
     }
     h.get_by_label_contains("the energy bill went up");
+    let (maya, sam) = (h.get_by_label("Maya Lee").rect(), h.get_by_label("Sam Ode").rect());
+    assert!(sam.top() > maya.bottom() + 20.0, "the reply sits under the first comment: {maya:?} {sam:?}");
+    assert!(h.get_by_label("reply slot").rect().top() > sam.bottom(), "the slot is last");
     h.get_by_label("More options");
     h.get_by_label("Resolve").click();
     h.run_steps(2);
