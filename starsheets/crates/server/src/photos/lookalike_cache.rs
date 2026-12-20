@@ -274,6 +274,12 @@ fn counts(root: &Path) -> [u64; 2] {
     REQUESTS.lock().unwrap_or_else(|e| e.into_inner()).get(root).copied().unwrap_or_default()
 }
 
+/// Tests (card 390 S4c): the 'requests' part of the generation for `root` (finished changes).
+#[cfg(test)]
+pub fn requests_of(root: &Path) -> u64 {
+    counts(root)[0]
+}
+
 fn gen_now(app: &Shared) -> Option<Gen> {
     let svc = super::service(&app.store)?;
     let j = svc.journal();

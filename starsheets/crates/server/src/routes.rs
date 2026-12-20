@@ -107,6 +107,11 @@ pub enum Lists {
     OnWrite,
     /// A GET too (a document opened counts for Recent).
     AlsoOnRead,
+    /// Card 390 S4c: a request that only reads, though it is not a GET (a question with a body,
+    /// e.g. what Keep would do). It never counts as a change: not for the Drive's kept lists nor
+    /// for the kept Look-alikes answer ([`is_change`]). Only on rows with named methods, each
+    /// listed with this reason in `routes_tests::READS_ONLY` (a new row is `OnWrite`).
+    ReadsOnly(&'static str),
 }
 
 /// The access check `gate` (main.rs) runs before `Store::route`. Store routes only.
@@ -145,8 +150,19 @@ impl Route {
 
     /// Whether this request can change the file list (`listcache::may_change`).
     pub fn changes_list(&self, method: &str) -> bool {
-        method != "GET" || self.lists == Lists::AlsoOnRead
+        match self.lists {
+            Lists::ReadsOnly(_) => false,
+            Lists::AlsoOnRead => true,
+            Lists::OnWrite => method != "GET",
+        }
     }
+}
+
+/// Card 390 S4c: whether a finished `/api/<p>` request counts as a change for the kept
+/// Look-alikes answer (main.rs `handle_paths`): every method but GET, HEAD and OPTIONS, unless
+/// its row only reads. No row: a change (fails closed).
+pub fn is_change(method: &str, p: &[String]) -> bool {
+    !matches!(method, "GET" | "HEAD" | "OPTIONS") && lookup(method, p).is_none_or(|r| !matches!(r.lists, Lists::ReadsOnly(_)))
 }
 
 fn path_matches(pattern: &[Seg], p: &[String]) -> bool {
@@ -365,3 +381,7 @@ pub static ROUTES: &[Route] = &[
     store(ANY, &[Lit("transfers"), Rest], Small, Gate::WhoOnly),
     store(ANY, &[Lit("usage"), Rest], Small, Gate::Usage),
 ];
+
+#[cfg(test)]
+#[path = "routes_readonly_tests.rs"]
+pub(crate) mod readonly_tests;
