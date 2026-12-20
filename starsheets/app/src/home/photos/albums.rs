@@ -36,7 +36,7 @@ impl Tab {
         matches!(self, Self::Photos | Self::Favourites)
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(test, target_arch = "wasm32"))]
     fn name(self) -> &'static str {
         match self {
             Tab::Photos => "photos",
