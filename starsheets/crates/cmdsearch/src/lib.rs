@@ -200,21 +200,17 @@ impl Palette {
         let hints: Vec<String> = found.iter().map(|c| shown_hint(c, &self.query, mode).to_owned()).collect();
         let n = found.len();
         // Arrow keys and Enter are taken before the text box sees them.
-        let (down, up, enter, esc) = ctx.input_mut(|i| {
+        // Every press counts: two Down keys inside one frame (a fast typist, key repeat) move two rows.
+        let (downs, ups, enter, esc) = ctx.input_mut(|i| {
             (
-                i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                take_presses(i, Key::ArrowDown),
+                take_presses(i, Key::ArrowUp),
                 i.consume_key(Modifiers::NONE, Key::Enter),
                 i.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
         if n > 0 {
-            if down {
-                self.pick = (self.pick + 1) % n;
-            }
-            if up {
-                self.pick = (self.pick + n - 1) % n;
-            }
+            self.pick = (self.pick + downs % n + (n - ups % n)) % n;
         }
         self.pick = self.pick.min(n.saturating_sub(1));
         if esc {
@@ -314,6 +310,19 @@ impl Palette {
 }
 
 /// "Ctrl+Shift+V" as "Ctrl + Shift + V"; a "+" key itself ("Ctrl++") stays one key.
+/// Takes every press of `key` (no modifiers) out of this frame's input and says how many there were.
+fn take_presses(i: &mut egui::InputState, key: Key) -> usize {
+    let mut count = 0;
+    i.events.retain(|e| match e {
+        egui::Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && modifiers.matches_logically(Modifiers::NONE) => {
+            count += 1;
+            false
+        }
+        _ => true,
+    });
+    count
+}
+
 pub fn spaced(keys: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut rest = keys;
