@@ -4889,6 +4889,7 @@ dependencies = [
  "starbase-grammar",
  "starbase-savestate",
  "starbase-spell",
+ "starbase-templates",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

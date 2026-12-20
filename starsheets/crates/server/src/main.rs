@@ -2540,7 +2540,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     {
         let id = p[1].clone();
         blocking(&app, move |a| {
-            if sharing::Access::path_for(&a.store, a.auth, Some(&u), &id).is_some_and(|path| store::is_doc(&path)) {
+            if sharing::Access::path_for(&a.store, a.auth, Some(&u), &id)
+                .is_some_and(|path| store::is_doc(&path) || starbase_templates::kinds::opens_in_docs(&path))
+            {
                 let _ = spaces::note_opened(&a.store, &u, &id);
             }
         })

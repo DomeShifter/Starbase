@@ -116,6 +116,10 @@ struct State {
     version: String,
     /// The file's name on the server.
     name: String,
+    /// Card 340 slice 2c: the name of the `.doc`/`.rtf` this window opened. While set, Save never
+    /// writes to that file: it creates `Name.docx` beside it (`name` is already that), and the
+    /// first reply clears this.
+    import_from: Option<String>,
     /// The house save loop: the save on its way, the newest waiting one, one that failed.
     saves: SaveLoop<Vec<u8>>,
     /// Unsent changes found in this browser for this person and file, until Discard or Send.
@@ -477,14 +481,16 @@ impl Link {
                     {
                         let mut s = link.state.borrow_mut();
                         s.version = header(&headers, "ETag").unwrap_or_default();
-                        s.name = name.clone();
+                        // A `.doc`/`.rtf` is read, never written back: its Save makes a .docx.
+                        s.import_from = starbase_templates::kinds::docx_copy_name(&name).map(|_| name.clone());
+                        s.name = starbase_templates::kinds::docx_copy_name(&name).unwrap_or_else(|| name.clone());
                         s.folder = folder;
                         // The document as the server has it: its ids are the server's.
                         s.alias.clear();
                         s.generation += 1;
                         s.reopening = false;
                     }
-                    set_title(&name);
+                    set_title(&link.name());
                     inbox.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes));
                     link.ask_role(&id);
                 }
@@ -608,6 +614,11 @@ impl Link {
 
     /// The server's id for the file (`None` until a new document's first save).
     pub fn id(&self) -> Option<String> {
+        // A `.doc`/`.rtf` is not this window's file until its first save makes the `.docx`: no
+        // rename, bin, share or version action reaches the original (card 340 slice 2c).
+        if self.state.borrow().import_from.is_some() {
+            return None;
+        }
         self.state.borrow().id.clone()
     }
 
@@ -707,6 +718,7 @@ impl Link {
         }
         self.look_for_unsent();
         self.copy_when_saved(app);
+        self.rename_import(app);
         // A commenter: only comments can change (WordCraft refuses the rest), every frame in case
         // the document was opened again (opening ends it).
         if self.comment_only() && !app.session.view.commenting {
@@ -842,6 +854,22 @@ impl Link {
         }
     }
 
+    /// A `.doc`/`.rtf` just read: the engine names it after the file (an .rtf would be saved as
+    /// RTF and downloaded), so its path becomes the `.docx` Save will write (card 340 slice 2c).
+    fn rename_import(&self, app: &mut WordApp) {
+        let (from, to) = {
+            let s = self.state.borrow();
+            match &s.import_from {
+                Some(from) => (from.clone(), s.name.clone()),
+                None => return,
+            }
+        };
+        let opened = app.session.path.as_ref().and_then(|p| p.file_name()).is_some_and(|n| n.to_string_lossy() == from);
+        if opened {
+            app.session.path = Some(std::path::PathBuf::from(to));
+        }
+    }
+
     /// Sends the kept pictures (the version they were drawn for is in the address).
     fn send_held(&self, id: &str) {
         send_held_state(&self.state, id);
@@ -849,7 +877,7 @@ impl Link {
 
     /// Renames the file on the server (the title row).
     pub fn rename(&self, stem: &str) {
-        let Some(id) = self.state.borrow().id.clone() else { return };
+        let Some(id) = self.id() else { return };
         let link = self.clone();
         let url = api(&format!("api/files/{id}/rename?name={}", enc(stem)));
         wasm_bindgen_futures::spawn_local(async move {
@@ -871,7 +899,7 @@ impl Link {
     /// File › Move to bin: the document goes to the Bin, then the page goes to Drive (its folder).
     /// A refusal is said in the status line and the document stays open.
     pub fn move_to_bin(&self) {
-        let Some(id) = self.state.borrow().id.clone() else {
+        let Some(id) = self.id() else {
             self.news("This document hasn't been saved yet".into());
             self.ctx.request_repaint();
             return;
@@ -1097,14 +1125,17 @@ impl Link {
     /// One save: the file itself, a new file, or (changed elsewhere) a kept copy. A failed save
     /// hands its bytes back, to try again.
     async fn send(&self, bytes: Vec<u8>) -> Result<(), (Vec<u8>, Reply)> {
-        let (id, version, name, folder, generation, ids) = {
+        let (id, version, name, folder, generation, ids, importing) = {
             let s = self.state.borrow();
             // The comment ids the server gave ours, as they are now (a save that waited for the
             // last reply is sent with that reply's ids).
             let ids = if s.comment_only { crate::comment_ids::header(&s.alias) } else { String::new() };
-            (s.id.clone(), s.version.clone(), s.name.clone(), s.folder.clone(), s.generation, ids)
+            (s.id.clone(), s.version.clone(), s.name.clone(), s.folder.clone(), s.generation, ids, s.import_from.clone())
         };
         let r = match &id {
+            // A `.doc`/`.rtf` is never written over: the first save makes `Name.docx` beside it
+            // (the server picks a free name), and later saves go to that file.
+            _ if importing.is_some() => self.create(&folder, &name, &bytes).await,
             // Saving over a server file must name the version it was opened at; without one the
             // server would (rightly) refuse, and a retry cannot help. Say so instead of dropping it.
             Some(_) if version.is_empty() => {
@@ -1120,6 +1151,10 @@ impl Link {
         let why = match r {
             Ok((200 | 201, _, body)) => {
                 self.took(&body);
+                if let Some(original) = importing {
+                    let shown = self.name();
+                    self.news(starbase_templates::kinds::saved_beside_note(&shown, &original));
+                }
                 // A commenter's new comments got other ids on the server (commenting.rs): kept
                 // and sent with later saves. Only when they can't be (the reply unreadable, too
                 // many) is the document opened again. A reply for a document since read again
@@ -1268,6 +1303,7 @@ impl Link {
             && s.id.as_deref() != Some(id)
         {
             s.id = Some(id.to_string());
+            s.import_from = None;
             if let Some(h) = web_sys::window().and_then(|w| w.history().ok()) {
                 let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
             }

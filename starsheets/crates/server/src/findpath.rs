@@ -74,7 +74,7 @@ pub(crate) fn find(store: &Store, auth: bool, me: Option<&User>, path: &str) -> 
     match id {
         Some(id) if listed && role >= Role::View => {
             let name = store::base_of(&path);
-            let kind = if store::is_doc(&name) { "doc" } else { "sheet" };
+            let kind = if store::is_doc(&name) || starbase_templates::kinds::opens_in_docs(&name) { "doc" } else { "sheet" };
             Ok(json!({ "id": id, "name": name, "path": path, "kind": kind }))
         }
         _ => Err((404, NOT_FOUND)),

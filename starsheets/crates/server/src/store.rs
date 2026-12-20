@@ -472,7 +472,7 @@ pub fn clean_name(name: Option<&str>) -> String {
 }
 
 /// The longest cleaned name, in characters (the ending included).
-const MAX_NAME_CHARS: usize = 150;
+const MAX_NAME_CHARS: usize = starbase_templates::names::MAX_NAME;
 /// The longest ending (with its dot) that is kept whole when a name is cut: ".xlsx", ".docx", ".jpeg"…
 const MAX_ENDING_CHARS: usize = 16;
 /// A file name on disk holds at most 255 bytes: 240 leaves room for a " (2)" number, so 150
