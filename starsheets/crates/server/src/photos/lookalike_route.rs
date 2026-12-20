@@ -701,7 +701,7 @@ pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Result<super:
             .filter(|r| r.side.is_some() && may_open.contains(&r.path) && r.thumb_key().is_some_and(|t| paired.contains(t) && marks.contains_key(t)))
             .collect();
         let mut facts = super::file_facts::Facts::with_people();
-        facts.gather(&a.store, &people_of.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), super::real_taken::BUILD_LANES);
+        facts.gather_rows(&a.store, &people_of, super::real_taken::BUILD_LANES);
         for r in people_of {
             let Some(m) = r.thumb_key().and_then(|t| marks.get_mut(t)) else { continue };
             for n in facts.people(&a.store, &r.path) {

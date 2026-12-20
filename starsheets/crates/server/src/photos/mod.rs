@@ -96,6 +96,7 @@ pub mod routes;
 mod scan_now;
 pub mod shared_albums;
 mod shared_page;
+mod side_facts;
 pub mod sidecar;
 pub mod sidecar_meta;
 pub mod tag_worker;
