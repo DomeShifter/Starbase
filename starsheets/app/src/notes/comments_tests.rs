@@ -16,8 +16,8 @@ fn maya_and_sam(resolved: bool) -> Comment {
     s.active().unwrap().wb.active().unwrap().comments.get(&CellRef::new(6, 1)).cloned().unwrap()
 }
 
-fn me(user: &'static str) -> impl Fn(&str) -> bool {
-    move |a: &str| starbase_design::comment_rule::is_own(a, user)
+fn me(user: &'static str) -> impl Fn(&str) -> Whose {
+    move |a: &str| whose(a, user)
 }
 
 #[test]
@@ -25,10 +25,10 @@ fn view_reads_the_engine_thread() {
     let c = maya_and_sam(false);
     let v = view_of(Some(&c), CellRef::new(6, 1), "Sheet1", false, true, &me("maya"));
     assert_eq!(v.anchor_label, "Cell B7 on Sheet1");
-    assert_eq!(v.entries.iter().map(|e| (e.author.as_str(), e.own)).collect::<Vec<_>>(), [("Maya Lee (maya)", true), ("Sam Ode (sam)", false)]);
+    assert_eq!(v.entries.iter().map(|e| (e.author.as_str(), e.whose)).collect::<Vec<_>>(), [("Maya Lee (maya)", Whose::Own), ("Sam Ode (sam)", Whose::Other)]);
     assert!(v.others_replied && !v.resolved && v.selected && v.editing.is_none());
     let v = view_of(Some(&c), CellRef::new(6, 1), "Sheet1", true, false, &me("sam"));
-    assert_eq!(v.entries.iter().map(|e| e.own).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(v.entries.iter().map(|e| e.whose).collect::<Vec<_>>(), [Whose::Other, Whose::Own]);
     assert!(!v.others_replied, "Sam's own reply is not someone else's");
     assert_eq!(v.editing, Some(0));
     assert!(view_of(Some(&maya_and_sam(true)), CellRef::new(6, 1), "Sheet1", false, false, &me("sam")).resolved);
@@ -111,4 +111,51 @@ fn sheets_card_follows_the_rule() {
     let h = card(view_of(Some(&maya_and_sam(true)), CellRef::new(6, 1), "Sheet1", false, false, &me("sam")), Role::Editor);
     h.get_by_label("Re-open");
     assert!(h.query_by_label("Resolve").is_none());
+}
+
+/// One comment on B7 by `author` with `text`, made with the real GridCraft command.
+fn one_comment(author: &str, text: &str) -> Comment {
+    let mut s = gridcraft_engine::Session::new();
+    s.execute("file.new", json!({})).unwrap();
+    s.execute("review.newComment", json!({ "cell": "B7", "text": text, "author": author })).unwrap();
+    s.active().unwrap().wb.active().unwrap().comments.get(&CellRef::new(6, 1)).cloned().unwrap()
+}
+
+/// LEGACY: a comment with no Starbase author (an Excel name) may be edited by someone who can
+/// change the sheet, as before card 113; a viewer gets no menu at all.
+#[test]
+fn excel_comment_is_editable_by_can_change() {
+    let c = one_comment("Excel Person", "From the old workbook");
+    let v = view_of(Some(&c), CellRef::new(6, 1), "Sheet1", false, true, &me("sam"));
+    assert_eq!(v.entries[0].whose, Whose::Legacy);
+    let mut h = card(v.clone(), Role::Editor);
+    h.get_by_label("More options").click();
+    h.run_steps(3);
+    h.get_by_label("Edit");
+    h.get_by_label("Delete");
+    let mut h = card(v.clone(), Role::Commenter);
+    h.get_by_label("More options").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Edit").is_none() && h.query_by_label("Delete").is_none());
+    let h = card(v, Role::Viewer);
+    assert!(h.query_by_label("More options").is_none());
+    // Her own bare-username signature (empty display name) is hers to edit as a commenter.
+    let v = view_of(Some(&one_comment("maya", "Mine")), CellRef::new(6, 1), "Sheet1", false, true, &me("maya"));
+    assert_eq!(v.entries[0].whose, Whose::Own);
+    let mut h = card(v, Role::Commenter);
+    h.get_by_label("More options").click();
+    h.run_steps(3);
+    h.get_by_label("Edit");
+}
+
+/// ⋮ › Edit opens the box with the comment's FULL stored text: long, with line breaks and an @mention.
+#[test]
+fn edit_box_starts_from_the_full_text() {
+    let long = format!("@Sam Ode please check these:\n{}\nline three\n\nthe end", "the energy bill went up in January. ".repeat(20));
+    let c = one_comment("Maya Lee (maya)", &long);
+    assert_eq!(c.text, long, "the engine keeps the text as written");
+    let (w, draft) = edit_start(&c);
+    assert_eq!(w, Writing::Edit);
+    assert_eq!(draft, long);
+    assert!(draft.starts_with("@Sam Ode") && draft.lines().count() == 5 && draft.len() > 700);
 }

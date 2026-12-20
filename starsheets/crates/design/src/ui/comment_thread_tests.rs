@@ -8,8 +8,8 @@ use egui::{Id, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
-fn entry(author: &str, text: &str, own: bool) -> Entry {
-    Entry { author: author.into(), when: None, text: text.into(), own }
+fn entry(author: &str, text: &str, whose: crate::comment_rule::Whose) -> Entry {
+    Entry { author: author.into(), when: None, text: text.into(), whose }
 }
 
 /// Maya's thread on B7 with Sam's reply, as the signed-in `me` sees it.
@@ -20,8 +20,8 @@ fn thread(me: &str, resolved: bool) -> ThreadView {
         anchor: Anchor::Cell,
         anchor_label: "Cell B7 on Sheet1".into(),
         entries: vec![
-            entry(first, "@Sam the energy bill went up in January. Is 148 right?", crate::comment_rule::is_own(first, me)),
-            entry(reply, "Yes, the new tariff started on 1 January.", crate::comment_rule::is_own(reply, me)),
+            entry(first, "@Sam the energy bill went up in January. Is 148 right?", crate::comment_rule::whose(first, me)),
+            entry(reply, "Yes, the new tariff started on 1 January.", crate::comment_rule::whose(reply, me)),
         ],
         resolved,
         resolved_by: None,
@@ -138,7 +138,7 @@ fn resolved_card_folds_with_reopen() {
 fn long_threads_fold_and_editing_hides_the_text() {
     let mut v = thread("maya", false);
     for i in 0..4 {
-        v.entries.push(entry("Sam Ode (sam)", &format!("reply {i}"), false));
+        v.entries.push(entry("Sam Ode (sam)", &format!("reply {i}"), crate::comment_rule::Whose::Other));
     }
     v.editing = Some(0);
     let mut h = harness(v, Role::Editor);
