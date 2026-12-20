@@ -692,6 +692,10 @@ pub mod account;
 pub mod avatar_pic;
 pub mod fonts;
 pub use fonts::DEFAULT_FONT;
+/// Card 113: who may do what with comments; no egui, so the server can use it too.
+pub mod comment_rule;
+#[cfg(test)]
+mod comment_rule_tests;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
