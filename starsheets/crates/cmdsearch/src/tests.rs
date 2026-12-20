@@ -123,3 +123,30 @@ fn state_lists_the_sentence_shown_for_each_result() {
     assert_eq!(s.hints[0], "", "the name match shows no sentence");
     assert_eq!(s.hints[1], c[0].hint);
 }
+
+fn key_event(key: Key) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+}
+
+/// One frame that carries the given key events, run through the box.
+fn frame_with(p: &mut Palette, ctx: &Context, c: &[Command], keys: &[Key]) {
+    let mut raw = egui::RawInput::default();
+    raw.events = keys.iter().map(|k| key_event(*k)).collect();
+    let look = Look { card: Color32::BLACK, text: Color32::WHITE, dim: Color32::GRAY, hover: Color32::DARK_GRAY, radius: 4 };
+    let _ = ctx.run_ui(raw, |ui| {
+        p.ui(&ui.ctx().clone(), &look, c);
+    });
+}
+
+#[test]
+fn two_down_keys_in_one_frame_move_two_rows() {
+    let c = cmds();
+    let ctx = Context::default();
+    let mut p = Palette::default();
+    p.open(Mode::Search);
+    frame_with(&mut p, &ctx, &c, &[]);
+    frame_with(&mut p, &ctx, &c, &[Key::ArrowDown, Key::ArrowDown]);
+    assert_eq!(p.pick, 2, "a fast typist's two Down keys inside one frame must both count");
+    frame_with(&mut p, &ctx, &c, &[Key::ArrowUp, Key::ArrowDown, Key::ArrowDown, Key::ArrowDown]);
+    assert_eq!(p.pick, 0, "up, down, down, down from row 3 of 4 wraps to row 1");
+}
