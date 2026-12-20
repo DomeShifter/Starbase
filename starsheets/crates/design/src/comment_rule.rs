@@ -1,0 +1,114 @@
+//! Who may do what with comments (card 113): THE one rule for Sheets, Docs and Slides, with no
+//! egui, so the server can refuse the same things the apps hide (same pattern as `share_rule`).
+//!
+//! Owner decisions (20 Dec): "Can comment" may add, reply and resolve ANY thread, but edit and
+//! delete only their own. Lead defaults, one line each in [`TABLE`]: "Can change" may delete but
+//! not edit another person's comment (P1); a commenter may delete an own thread only while nobody
+//! else has replied (P2). An author with no "(username)" (Excel, an older file) is nobody's own.
+
+use crate::Role;
+
+/// Something a person may try with a comment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// See threads, the panel and its filter.
+    See,
+    /// Start a new thread.
+    Add,
+    Reply,
+    /// Resolve any thread.
+    Resolve,
+    /// Re-open a resolved thread.
+    Reopen,
+    /// Change the words of an own entry.
+    EditOwn,
+    /// Change the words of someone else's entry.
+    EditOther,
+    /// Delete an own thread nobody else has replied to.
+    DeleteOwn,
+    /// Delete an own thread that someone else has replied to (their replies go too).
+    DeleteOwnReplied,
+    /// Delete someone else's thread.
+    DeleteOther,
+    /// Use the @ list (and the server's mentions route).
+    Mention,
+}
+
+/// The truth table: for each act, may a Viewer, Commenter, Editor, Owner do it? The rule AND the
+/// tests read this one table, so the test data is never a copy.
+pub const TABLE: [(Act, [bool; 4]); 11] = [
+    (Act::See, [true, true, true, true]),
+    (Act::Add, [false, true, true, true]),
+    (Act::Reply, [false, true, true, true]),
+    (Act::Resolve, [false, true, true, true]),
+    (Act::Reopen, [false, true, true, true]),
+    (Act::EditOwn, [false, true, true, true]),
+    // P1 (lead default): nobody edits another person's words.
+    (Act::EditOther, [false, false, false, false]),
+    (Act::DeleteOwn, [false, true, true, true]),
+    // P2 (lead default): a commenter's own thread is theirs to delete only until someone else replies.
+    (Act::DeleteOwnReplied, [false, false, true, true]),
+    (Act::DeleteOther, [false, false, true, true]),
+    (Act::Mention, [false, true, true, true]),
+];
+
+/// Refusal words.
+pub const VIEW_ONLY: &str = "You can only view this file.";
+pub const NOT_YOURS: &str = "Only the person who wrote a comment can change its words.";
+pub const OTHERS_DELETE: &str = "Only people who can change this file can delete other people's comments.";
+pub const REPLIED: &str = "Someone has replied, so only people who can change this file can delete this thread.";
+
+fn column(role: Role) -> usize {
+    match role {
+        Role::Viewer => 0,
+        Role::Commenter => 1,
+        Role::Editor => 2,
+        Role::Owner => 3,
+    }
+}
+
+/// May `role` do `act`? `Err` carries the words to show (or the server's refusal).
+pub fn may(role: Role, act: Act) -> Result<(), &'static str> {
+    // An act missing from the table is refused (fail closed).
+    let allowed = TABLE.iter().find(|(a, _)| *a == act).is_some_and(|(_, row)| row[column(role)]);
+    if allowed {
+        return Ok(());
+    }
+    Err(match act {
+        _ if role == Role::Viewer => VIEW_ONLY,
+        Act::EditOther => NOT_YOURS,
+        Act::DeleteOwnReplied => REPLIED,
+        _ => OTHERS_DELETE,
+    })
+}
+
+/// Is an entry signed `author` ("Name (username)") the signed-in `username`'s own? An author
+/// with no username, or no one signed in, is nobody's own.
+pub fn is_own(author: &str, username: &str) -> bool {
+    let (_, user) = crate::people::author_parts(author);
+    !username.is_empty() && user == Some(username)
+}
+
+/// Editing or deleting a thread's entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Edit,
+    Delete,
+}
+
+/// Which act a change of a thread's entry is: own or not, and for a delete whether someone else
+/// has replied (`others_replied`).
+pub fn act_for(change: Change, own: bool, others_replied: bool) -> Act {
+    match (change, own) {
+        (Change::Edit, true) => Act::EditOwn,
+        (Change::Edit, false) => Act::EditOther,
+        (Change::Delete, false) => Act::DeleteOther,
+        (Change::Delete, true) if others_replied => Act::DeleteOwnReplied,
+        (Change::Delete, true) => Act::DeleteOwn,
+    }
+}
+
+/// Has anyone other than `username` replied (any reply author not their own)?
+pub fn others_replied<'a>(replies: impl IntoIterator<Item = &'a str>, username: &str) -> bool {
+    replies.into_iter().any(|a| !is_own(a, username))
+}
