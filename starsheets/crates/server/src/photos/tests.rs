@@ -659,6 +659,8 @@ mod watch_default_tests;
 
 #[path = "albums_rows_read_tests.rs"]
 mod albums_rows_read_tests;
+#[path = "allone_copy_tests.rs"]
+mod allone_copy_tests;
 #[path = "albums_tests.rs"]
 mod albums_tests;
 #[path = "b11_b13_tests.rs"]
