@@ -990,7 +990,7 @@ fn row10_an_unreadable_date_says_date_not_readable() {
     let m = Model::build(&g, true).unwrap();
     let row = m.rows.iter().find(|r| r.check == 10).unwrap();
     let mut c = row.cells[0].clone();
-    c.rec = Rec::Reading;
+    c.rec = super::super::compare_model::Rec::Reading;
     assert_eq!(cell_words(10, &c, 1).0, "Date not readable");
     assert_eq!(cell_words(6, &c, 1).0, "Still reading");
 }
@@ -1005,7 +1005,7 @@ fn kittest_compare_shows_no_save_time() {
     // Row 9's hint says "saved again only": that is a kind of copy, not a save time.
     let saved: Vec<String> = h
         .query_all_by_label_contains("saved ")
-        .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
+        .filter_map(|n| egui_kittest::kittest::NodeT::accesskit_node(&n).label().map(|l| l.to_string()))
         .filter(|l| !l.contains("saved again"))
         .collect();
     assert_eq!(saved, Vec::<String>::new(), "no save time anywhere in Compare");
