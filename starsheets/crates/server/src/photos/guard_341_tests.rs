@@ -28,7 +28,8 @@ fn alike(key: &str) -> best_copy::Version {
         folders: 1,
         size: 5000,
         edit: false,
-        oldest_s: 1_600_000_000,
+        tie: String::new(),
+        taken: super::best_copy::Fact::None,
     }
 }
 

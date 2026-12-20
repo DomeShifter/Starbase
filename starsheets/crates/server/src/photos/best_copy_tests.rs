@@ -5,6 +5,10 @@ use super::best_copy::*;
 
 const KB: u64 = 1024;
 
+/// Card 368 S13b: a date taken that wins check 10 against an undated copy (the save time,
+/// which these tests once moved, decides nothing now).
+const TAKEN: &str = "2012-03-04T10:00:00";
+
 fn v(key: &str) -> Version {
     Version {
         key: key.into(),
@@ -21,7 +25,8 @@ fn v(key: &str) -> Version {
         folders: 1,
         size: 5_000 * KB,
         edit: false,
-        oldest_s: 1_600_000_000,
+        tie: String::new(),
+        taken: super::best_copy::Fact::None,
     }
 }
 
@@ -103,20 +108,20 @@ fn a_gap_of_one_falls_to_the_camera_original() {
 fn an_18_kb_gap_on_5_mb_does_not_decide() {
     let (mut a, mut b) = (v("a"), v("b"));
     (a.size, b.size) = (5_120 * KB, 5_102 * KB);
-    b.oldest_s -= 60;
+    b.taken = Fact::Rec(TAKEN.into());
     let r = rank(&[a, b], None);
     assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::Oldest)), "the 0.35% gap is not a real difference");
     assert_eq!(cell(&r, 0, Check::Size).outcome, "same");
     assert_eq!(cell(&r, 0, Check::Size).value["gap_pct_x10"], 3, "0.35%");
     // 1.75% doesn't decide; 2.1% does.
     let (mut a, mut b) = (v("a"), v("b"));
-    (a.size, b.size, b.oldest_s) = (5_800 * KB, 5_700 * KB, a.oldest_s - 60);
+    (a.size, b.size, b.taken) = (5_800 * KB, 5_700 * KB, Fact::Rec(TAKEN.into()));
     assert_eq!(compare(&a, &b).check, Some(Check::Oldest));
     a.size = 5_820 * KB;
     assert_eq!((compare(&a, &b).winner, compare(&a, &b).check), (Win::A, Some(Check::Size)));
     // Same picture data: a 5 KB gap never reaches the size check.
     same_scan(&mut a, &mut b);
-    (a.size, b.oldest_s) = (5_705 * KB, a.oldest_s);
+    (a.size, b.taken) = (5_705 * KB, a.taken.clone());
     assert_eq!(compare(&a, &b), Pair { winner: Win::Tie, check: None, branch: Branch::Same });
 }
 
@@ -132,7 +137,7 @@ fn not_recorded_and_unread_marks() {
     assert!(!r.reading);
     // Unread people on one side: the check is skipped, the group is "reading".
     b.people = Fact::Unread;
-    b.oldest_s -= 60;
+    b.taken = Fact::Rec(TAKEN.into());
     let r = rank(&[a, b], None);
     assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::Oldest)));
     assert!(r.reading);
@@ -225,7 +230,8 @@ fn checks_in_a_circle_never_panic_and_the_winner_over_best_stays_a_close_call() 
     v1.people = people(&["Dee"]);
     v2.place = Fact::Rec((1.0, 2.0));
     v3.place = Fact::Rec((1.0, 2.0));
-    v3.oldest_s += 100;
+    // Card 368 S13b: "newer" is now the date taken (the save time decides nothing).
+    (v1.taken, v2.taken) = (Fact::Rec(TAKEN.into()), Fact::Rec(TAKEN.into()));
     assert_eq!(compare(&v1, &v2).winner, Win::A);
     assert_eq!(compare(&v2, &v3).winner, Win::A);
     assert_eq!(compare(&v3, &v1).winner, Win::A);
@@ -380,12 +386,12 @@ fn a_bigger_file_beats_a_place_when_quality_cannot_be_read() {
 /// size. A is the camera original; B was saved by an editor and is 10% bigger.
 #[test]
 fn camera_original_still_beats_a_bigger_file() {
-    let (mut a, mut b) = (v("a"), v("b"));
+    let (a, mut b) = (v("a"), v("b"));
     (b.original, b.size) = (lightroom(), 5_500 * KB);
     assert_eq!(compare(&a, &b), Pair { winner: Win::A, check: Some(Check::Original), branch: Branch::Resave });
     // Also with a place on the bigger one, and whichever comes first.
     b.place = Fact::Rec((51.5, -0.1));
-    a.oldest_s += 60;
+    b.taken = Fact::Rec(TAKEN.into());
     let r = rank(&[b, a], None);
     assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::Original)));
     assert_eq!(cell(&r, 0, Check::Size).outcome, "better", "the bigger file is still shown as better");

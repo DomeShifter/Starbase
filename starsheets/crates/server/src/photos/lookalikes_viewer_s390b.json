@@ -137,8 +137,8 @@
        {
         "check": 10,
         "outcome": "best",
-        "recorded": "rec",
-        "value": "-"
+        "recorded": "none",
+        "value": null
        }
       ],
       "decided_by": null,
@@ -260,8 +260,8 @@
        {
         "check": 10,
         "outcome": "best",
-        "recorded": "rec",
-        "value": "-"
+        "recorded": "none",
+        "value": null
        }
       ],
       "change": null,
@@ -394,8 +394,8 @@
        {
         "check": 10,
         "outcome": "best",
-        "recorded": "rec",
-        "value": "-"
+        "recorded": "none",
+        "value": null
        }
       ],
       "decided_by": null,
@@ -517,8 +517,8 @@
        {
         "check": 10,
         "outcome": "same",
-        "recorded": "rec",
-        "value": "-"
+        "recorded": "none",
+        "value": null
        }
       ],
       "change": "colours",

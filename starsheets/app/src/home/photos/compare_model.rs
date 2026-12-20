@@ -10,6 +10,7 @@
 #![allow(dead_code)] // the screen (S11b) is the only caller of the public items
 
 use serde_json::Value as Json;
+use starbase_design::taken::earlier_day;
 
 use super::lookalike_v3::{hard_note, ids, overridden, shows_best};
 use super::lookalikes::{LGroup, LPic};
@@ -481,6 +482,64 @@ fn beats(check: u8, a: &Json, b: &Json) -> bool {
     }
 }
 
+/// Card 368 S13f-1 (design review MUST 6, James 19 Dec "ONE Oldest winner"; lead correction and
+/// re-review 20 Dec): the "Earliest date taken" row has at most ONE tick in the whole group and
+/// it is TRUE: on the copy taken on the earliest DAY of all copies of all versions, by the shared
+/// rule Keep and the server's check 10 use (`starbase_design::taken::earlier_day`) on the
+/// server's own row-10 values. A lone copy, a copy ticked Bin (James 17 Dec point 2: "the Bin
+/// copy is the older file"; Keep moves its date onto the kept copy) and a version where "Make
+/// this the best copy" was used (a date taken is the file's own fact) all count; a moment photo
+/// (another picture) does not. Several copies on that day: in DIFFERENT versions -> no tick; a
+/// ONE-version group whose every copy was taken that day -> no tick (equal, as on the other
+/// measured rows); else, in one version, its best (kept) copy if it is one of them (the save time
+/// never moves the tick off it), else the one taken at the earliest time, then the smallest id
+/// (never the column order). No date anywhere, or a copy still being read or with a word the page
+/// does not know -> no tick (fail closed).
+fn one_earliest(cells: &[&CellData], cols: &[Column], won: &mut [bool]) {
+    let pick = earliest_copy(cells, cols);
+    for (i, w) in won.iter_mut().enumerate() {
+        *w = Some(i) == pick && real(10, cells[i]);
+    }
+}
+
+/// The column that gets row 10's one tick ([`one_earliest`]), `None` for no tick.
+fn earliest_copy(cells: &[&CellData], cols: &[Column]) -> Option<usize> {
+    let counted: Vec<usize> = (0..cols.len()).filter(|&i| !cols[i].moment).collect();
+    let mut dated: Vec<(usize, &str)> = Vec::new();
+    for &i in &counted {
+        match cells[i].rec {
+            Rec::Recorded => dated.push((i, cells[i].value.as_str()?)),
+            Rec::NotRecorded => {}
+            Rec::Reading => return None,
+            Rec::Unknown => return None, // a word the page does not know
+        }
+    }
+    // The copies no other copy was taken a day before.
+    let first: Vec<(usize, &str)> = dated.iter().copied().filter(|&(_, d)| !dated.iter().any(|&(_, o)| earlier_day(o, d))).collect();
+    let v = cols[first.first()?.0].version;
+    let mixed = first.iter().any(|&(i, _)| cols[i].version != v);
+    if mixed {
+        return None;
+    }
+    let one_version = counted.iter().all(|&i| cols[i].version == v);
+    if one_version && first.len() > 1 && first.len() == counted.len() {
+        return None;
+    }
+    let kept = |i: usize| cols[i].best && !cols[i].binned;
+    let by_time = |a: &(usize, &str), b: &(usize, &str)| {
+        let (x, y) = (a.1, b.1);
+        let t = if starbase_design::taken::earlier(x, y) {
+            std::cmp::Ordering::Less
+        } else if starbase_design::taken::earlier(y, x) {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        };
+        t.then_with(|| cols[a.0].id.cmp(&cols[b.0].id))
+    };
+    first.iter().copied().find(|&(i, _)| kept(i)).or_else(|| first.iter().copied().min_by(by_time)).map(|(i, _)| i)
+}
+
 /// The rows' order: the server's (the same in every column), else by id.
 fn row_order(g: &LGroup) -> Vec<u8> {
     let of = |p: &LPic| p.v3.as_ref().map(|v| v.compare.order.clone()).unwrap_or_default();
@@ -555,7 +614,10 @@ impl Model {
             // Still reading anywhere: unknown, so shown (never hidden as "the same").
             let differs = keys.iter().any(|k| *k != keys[0]) || keys.iter().any(|k| k.0 == Rec::Reading || k.0 == Rec::Unknown);
             let decides = columns.iter().any(|c| c.lost_at == Some(n));
-            let won = wins(n, &cells_of, &columns);
+            let mut won = wins(n, &cells_of, &columns);
+            if n == 10 {
+                one_earliest(&cells_of, &columns, &mut won); // S13f-1: one winner across versions
+            }
             // Card 368 S13a: the quiet "same" is only for measured rows (picture size, file size,
             // date taken); a row that states a fact in words never says it.
             let sames = if MEASURED.contains(&n) { same_marks(&cells_of, &columns, &won) } else { vec![false; cells_of.len()] };
@@ -711,6 +773,9 @@ fn details(g: &LGroup, columns: &[Column]) -> Vec<DetailRow> {
         .collect()
 }
 
+#[cfg(test)]
+#[path = "compare_oldest_tests.rs"]
+mod oldest_tests;
 #[cfg(test)]
 #[path = "compare_model_tests.rs"]
 pub(in crate::home) mod tests;

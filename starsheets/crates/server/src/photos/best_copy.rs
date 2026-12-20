@@ -98,8 +98,39 @@ pub struct Version {
     pub size: u64,
     /// [`is_edit`]: an edit and a non-edit of one picture are both kept (step 1b).
     pub edit: bool,
-    /// The oldest file time of its files (seconds).
-    pub oldest_s: i64,
+    /// Card 368 S13b (owner, 20 Dec): the neutral final pick, meaning nothing: the content
+    /// fingerprint (sha of the bytes) of its first file, else its path while the index has no
+    /// fingerprint yet. The save time decides nothing.
+    pub tie: String,
+    /// Card 368 S13b: the earliest USABLE date taken of its files ([`taken_of`]); `Unread` when
+    /// a file of it could not be read to tell (check 10 is then a tie, never a guess).
+    pub taken: Fact<String>,
+}
+
+/// Card 368 S13b: a version's date taken for check 10, from its files' dates as the page holds
+/// them (the build's one date source: a saved-only date is already taken out): the earliest one
+/// that is usable (`usable_date`: not a never-set clock, not in the future) by `now` (UTC), else
+/// `None` (no date). `blind` (a file of it could not be read to tell): `Unread`, never a guess.
+pub fn taken_of<'a>(dates: impl IntoIterator<Item = Option<&'a str>>, blind: bool, now: &str) -> Fact<String> {
+    if blind {
+        return Fact::Unread;
+    }
+    let usable = dates.into_iter().flatten().filter(|d| starbase_design::lookalike_arrive::usable_date(d, now));
+    usable.reduce(|a, d| if starbase_design::taken::earlier(d, a) { d } else { a }).map_or(Fact::None, |d| Fact::Rec(d.to_string()))
+}
+
+/// Card 368 S13b: check 10 by the date taken alone: Greater when `a` was taken on an earlier
+/// DAY (the shared `earlier_day`, the rule Keep's replace uses), or `a` has a date and `b` none.
+/// None when the dates do not decide: same day, no date on either, or either side unread.
+pub fn by_taken(a: &Version, b: &Version) -> Option<Ordering> {
+    use starbase_design::taken::earlier_day;
+    match (&a.taken, &b.taken) {
+        (Fact::Rec(x), Fact::Rec(y)) if earlier_day(x, y) => Some(Ordering::Greater),
+        (Fact::Rec(x), Fact::Rec(y)) if earlier_day(y, x) => Some(Ordering::Less),
+        (Fact::Rec(_), Fact::None) => Some(Ordering::Greater),
+        (Fact::None, Fact::Rec(_)) => Some(Ordering::Less),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -145,7 +176,8 @@ impl Check {
             Notes => "lost.no_camera_notes",
             Folder => "lost.unsorted_folder",
             Size => "lost.smaller_file",
-            Oldest => "lost.newer_file",
+            // Card 368 S13b: check 10 decides only by the date taken (a tie is no loss).
+            Oldest => "lost.later_taken",
         }
     }
     /// The legacy `reason` line of a best copy that won here (the research's wording).
@@ -161,7 +193,7 @@ impl Check {
             Notes => "Has the camera notes",
             Folder => "In a sorted folder",
             Size => "Less compressed",
-            Oldest => "Oldest copy",
+            Oldest => "Earliest date taken",
         }
     }
 }
@@ -223,7 +255,10 @@ pub fn check(c: Check, a: &Version, b: &Version) -> Option<Ordering> {
             let (big, small) = (a.size.max(b.size) as u128, a.size.min(b.size) as u128);
             Some(if big * 100 >= small * 102 { a.size.cmp(&b.size) } else { Ordering::Equal })
         }
-        Oldest => Some(b.oldest_s.cmp(&a.oldest_s)),
+        // Card 368 S13b (owner, 20 Dec): the earlier day taken; same day, no date on either or
+        // a file not readable is a TIE (the save time decides nothing). Never None: a blind file
+        // is never "still reading".
+        Oldest => Some(by_taken(a, b).unwrap_or(Ordering::Equal)),
     }
 }
 
@@ -276,6 +311,9 @@ pub struct Verdict {
     pub close_call: Option<Check>,
     pub branch: Branch,
     pub cells: Vec<Cell>,
+    /// Card 368 S13b: it lost at check 10 by the date taken (`lost.later_taken`); same day, no
+    /// date on either, or a file not readable is a tie, never a loss at check 10.
+    pub by_taken: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -315,7 +353,8 @@ pub fn value(c: Check, v: &Version, best: &Version) -> (Value, &'static str) {
             let gap = v.size.abs_diff(best.size) as u128 * 1000 / best.size.max(1) as u128;
             (json!({"bytes": v.size, "gap_pct_x10": gap as u64}), "rec")
         }
-        Oldest => (json!(iso(v.oldest_s)), "rec"),
+        // Card 368 S13b: the date taken (null + "none" = "No date taken").
+        Oldest => fact_value(&v.taken, |d| json!(d)),
     }
 }
 
@@ -392,7 +431,12 @@ pub fn verdict_against(vs: &[Version], i: usize, best: usize) -> Verdict {
                 "lost"
             } else if close_call == Some(c) {
                 "better"
-            } else if !list.contains(&c) || unread(c, v) || unread(c, &vs[best]) {
+            } else if !list.contains(&c)
+                || unread(c, v)
+                || unread(c, &vs[best])
+                || (c == Oldest && (v.taken == Fact::Unread || vs[best].taken == Fact::Unread))
+            {
+                // A date not readable is never shown as "same" (card 368 S13b): it tied unseen.
                 "na"
             } else {
                 match check(c, &vs[best], v) {
@@ -408,7 +452,8 @@ pub fn verdict_against(vs: &[Version], i: usize, best: usize) -> Verdict {
         Some(c) => Lost { check: Some(c), mine: value(c, v, &vs[best]).0, best: value(c, &vs[best], &vs[best]).0 },
         None => l,
     });
-    Verdict { lost, edit_pair, close_call, branch: p.branch, cells }
+    let by_taken = lost.as_ref().is_some_and(|l| l.check == Some(Oldest)) && by_taken(&vs[best], v).is_some();
+    Verdict { lost, edit_pair, close_call, branch: p.branch, cells, by_taken }
 }
 
 /// Ranks a group's versions (spec §1 `rank`). `centre` = the group's given best copy.
@@ -418,7 +463,8 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
         return Ranking { best: 0, order: Vec::new(), per: Vec::new(), won: Vec::new(), only: Vec::new(), reading: false };
     }
     let mut by_key: Vec<usize> = (0..n).collect();
-    by_key.sort_by(|&x, &y| vs[x].key.cmp(&vs[y].key).then(x.cmp(&y)));
+    // Card 368 S13b: the final pick is neutral: the content fingerprint, then the path.
+    by_key.sort_by(|&x, &y| vs[x].tie.cmp(&vs[y].tie).then(vs[x].key.cmp(&vs[y].key)).then(x.cmp(&y)));
     let best = centre.filter(|&c| c < n).unwrap_or_else(|| pick_best(vs, &by_key));
     let reading = vs.iter().any(|v| ALL.iter().any(|&c| unread(c, v)));
     let per: Vec<Verdict> = (0..n).map(|i| verdict_against(vs, i, best)).collect();
@@ -432,7 +478,20 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
         (None, None) => 0,
     };
     let mut order: Vec<usize> = by_key.iter().copied().filter(|&i| i != best).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(closeness(i)));
+    // Card 368 S13b (plan row 9): equally close losers are ordered against each other by the
+    // same checks that pick the group's best (every check, the date taken included, then the
+    // neutral order): the copy that beats more of them goes first. So each version's best copy
+    // is the one that beats its own copies (a bigger copy before a smaller dated one; equal
+    // copies by the earlier day taken), never one picked by the date or the fingerprint alone.
+    let wins: Vec<usize> = (0..n)
+        .map(|i| {
+            if i == best {
+                return 0;
+            }
+            order.iter().filter(|&&j| j != i && closeness(j) == closeness(i) && compare(&vs[i], &vs[j]).winner == Win::A).count()
+        })
+        .collect();
+    order.sort_by(|&x, &y| closeness(y).cmp(&closeness(x)).then(wins[y].cmp(&wins[x])));
     order.insert(0, best);
     let mut won: Vec<Check> = per.iter().filter_map(|p| p.lost.as_ref()?.check).collect();
     won.sort_by_key(|c| c.asked());
@@ -547,6 +606,10 @@ pub struct VersionIn<'a> {
     pub owner: Option<String>,
     pub pixels: (u32, u32),
     pub place: Option<(f64, f64)>,
+    /// Card 368 S13b: the version's date taken for check 10 ([`taken_of`]).
+    pub taken: Fact<String>,
+    /// Card 368 S13b: its first file's content fingerprint (`None`: not worked out yet).
+    pub hash: Option<String>,
 }
 
 /// Builds a [`Version`] from its files (the first stands for it) and its stored marks.
@@ -572,7 +635,9 @@ pub fn version_of(i: &VersionIn, marks: Option<&ShotMarks>) -> Version {
         folders: folders.len(),
         size,
         edit: is_edit(&key, if unread { None } else { m.software.as_deref() }),
-        oldest_s: i.files.iter().map(|f| f.2.div_euclid(1_000_000_000)).min().unwrap_or(0),
+        // "h:" before a fingerprint, "p:" before a path: the two never interleave.
+        tie: i.hash.as_ref().map_or_else(|| format!("p:{key}"), |h| format!("h:{h}")),
+        taken: i.taken.clone(),
     }
 }
 
@@ -658,6 +723,7 @@ pub fn why_key(r: &Ranking, i: usize, moment: bool) -> &'static str {
         "close_call"
     } else {
         match &p.lost {
+            Some(Lost { check: Some(Oldest), .. }) if p.by_taken => "lost.later_taken",
             Some(Lost { check: Some(c), .. }) => c.lost_key(),
             _ => "lost.no_difference",
         }
