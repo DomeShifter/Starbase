@@ -56,10 +56,23 @@ async fn page_requests_of_two_people_build_each_allowed_set_once() {
     assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "ben's own pair is a stack");
     assert_eq!(bens(&page(&app, "ada", 0).await), ["b.jpg"], "the owner sees ben's b.jpg");
     let pushed = || super::vis_cache::PUSHED_OUT.load(std::sync::atomic::Ordering::SeqCst);
+    // Everything the kept set is checked against (`AllowedKept::fresh`) that can move on its own
+    // while the round runs: the visibility count, the listing count, the shared cache being
+    // cleared, and the person's access view being built again (its own 120 s limit, or another
+    // thing moving its key: card 399, run s390d: ben's set was built once more in a quiet round).
+    let state = || {
+        (
+            crate::listcache::vis_start(),
+            app.store.listing_epoch(),
+            pushed(),
+            crate::sharing::builds_at(&app.store.root),
+            crate::sharing::access_gen(&app.store.root),
+        )
+    };
     let start = std::time::Instant::now();
     while start.elapsed() < std::time::Duration::from_secs(120) {
         let _ = (page(&app, "ada", 0).await, page(&app, "ben", 0).await);
-        let at = (crate::listcache::vis_start(), app.store.listing_epoch(), pushed());
+        let at = state();
         // The remembered answers' 30 s TTL (vis_cache.rs, by design) must not run out inside the
         // round either: only a round starting with both answers under 20 s old counts.
         let young = |who: &str| {
@@ -78,7 +91,7 @@ async fn page_requests_of_two_people_build_each_allowed_set_once() {
                 assert_eq!(names(&k, false), ["a.jpg", "b.jpg"], "ben's page {i}: {k}");
             }
         }
-        if (crate::listcache::vis_start(), app.store.listing_epoch(), pushed()) == at {
+        if state() == at {
             let after = (allowed_builds(&ada), allowed_builds(&ben));
             assert_eq!(after, before, "12 page requests with nothing changed built the library listing again");
             assert!(before.0 >= 1 && before.1 >= 1, "the counter counts: {before:?}");

@@ -50,7 +50,11 @@ impl Notes {
         if dialog || comment {
             app.dialog = None;
         }
-        if comment {
+        // A cell keeps one comment: on a thread's cell a note request opens the thread's reply box
+        // (a note there would replace the thread; an emptied one would delete it).
+        let on_thread =
+            app.session.active().is_some_and(|d| d.wb.active().and_then(|sh| sh.comments.get(&d.selection.active)).is_some_and(comments::is_comment));
+        if comment || ((asked || dialog) && on_thread) {
             self.editing = None;
             self.comments.start(app);
             return;
@@ -59,7 +63,7 @@ impl Notes {
             && let Some(d) = app.session.active()
         {
             let at = d.selection.active;
-            // A comment's text doesn't carry over: a note written there replaces the comment.
+            // Only a note's text is edited here (a thread's cell went to its reply box above).
             let text =
                 d.wb.active().and_then(|sh| sh.comments.get(&at)).filter(|c| !comments::is_comment(c)).map(|c| c.text.clone()).unwrap_or_default();
             self.editing = Some((d.uid, at, text));
@@ -178,9 +182,11 @@ impl Notes {
             && let Some((doc, c, draft)) = self.editing.take()
             && doc == uid
         {
-            let old = app.session.active().and_then(|d| d.wb.active()).and_then(|sh| sh.comments.get(&c)).map(|n| n.text.clone());
+            let now = app.session.active().and_then(|d| d.wb.active()).and_then(|sh| sh.comments.get(&c));
+            let delete = emptied_note_deletes(now);
+            let old = now.map(|n| n.text.clone());
             if draft.trim().is_empty() {
-                if old.is_some() {
+                if delete {
                     app.run_or_alert("review.deleteComment", json!({ "cell": c.a1() }));
                 }
             } else if old.as_deref() != Some(draft.as_str()) {
@@ -198,6 +204,13 @@ impl Notes {
     }
 }
 
+/// Whether saving an emptied note box deletes what the cell holds `now`: only a note. A thread
+/// written on the cell meanwhile (another tab) is never deleted by it; a typed note is still sent,
+/// and GridCraft refuses it there with its reason.
+fn emptied_note_deletes(now: Option<&gridcraft_engine::model::Comment>) -> bool {
+    now.is_some_and(|n| !comments::is_comment(n))
+}
+
 /// A note box of `w` x `h` pixels next to its cell, as the file stores it.
 fn note_box(w: f32, h: f32) -> NoteBox {
     NoteBox {
@@ -206,3 +219,7 @@ fn note_box(w: f32, h: f32) -> NoteBox {
         size_pt: Some((f64::from(w) * 0.75, f64::from(h) * 0.75)),
     }
 }
+
+#[cfg(test)]
+#[path = "notes/note_on_thread_tests.rs"]
+mod note_on_thread_tests;
