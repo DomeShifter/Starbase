@@ -309,7 +309,6 @@ impl Palette {
     }
 }
 
-/// "Ctrl+Shift+V" as "Ctrl + Shift + V"; a "+" key itself ("Ctrl++") stays one key.
 /// Takes every press of `key` (no modifiers) out of this frame's input and says how many there were.
 fn take_presses(i: &mut egui::InputState, key: Key) -> usize {
     let mut count = 0;
@@ -323,6 +322,7 @@ fn take_presses(i: &mut egui::InputState, key: Key) -> usize {
     count
 }
 
+/// "Ctrl+Shift+V" as "Ctrl + Shift + V"; a "+" key itself ("Ctrl++") stays one key.
 pub fn spaced(keys: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut rest = keys;
