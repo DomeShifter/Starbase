@@ -31,7 +31,9 @@ fn package(body: &str) -> Vec<u8> {
     let wb = format!(
         r#"<?xml version="1.0"?><workbook {MAIN} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
     );
-    let rel = |id: &str, ty: &str, target: &str| format!(r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{ty}" Target="{target}"/>"#);
+    let rel = |id: &str, ty: &str, target: &str| {
+        format!(r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{ty}" Target="{target}"/>"#)
+    };
     let rels = format!(
         r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{}{}</Relationships>"#,
         rel("rId1", "worksheet", "worksheets/sheet1.xml"),
@@ -109,7 +111,7 @@ fn written_workbook() -> (Vec<u8>, Workbook) {
     // A 1x1 PNG.
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
     s.execute("insert.picture", json!({"placement": "cell", "at": "G3", "base64": png, "alt": "dot"})).unwrap();
-    let wb = s.active().unwrap().wb.clone();
+    let wb = s.active().unwrap().wb.as_ref().clone();
     let bytes = gridcraft_engine::io::save_bytes(&wb, "t.xlsx").expect("saves");
     (bytes, wb)
 }
