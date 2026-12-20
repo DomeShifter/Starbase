@@ -60,7 +60,7 @@ struct Scene {
     cols: Vec<(&'static str, &'static str, &'static str, &'static str)>,
     /// Files that must NOT be in the group (a regroup).
     out: Vec<&'static str>,
-    /// A file whose picture can't be read when the page is worked out (removed from the disk).
+    /// A file whose picture can't be read when the page is worked out (on disk, its read fails).
     blind: Option<&'static str>,
     /// The best copy may receive a date (another person's dated copy, row 14).
     may_fill: bool,
@@ -297,11 +297,9 @@ async fn scene(s: &Scene) -> Vec<String> {
         meta(&app, &full(f), *d, None, None);
     }
     if let Some(f) = s.blind {
-        super::hold_index_lag(&app.store.root);
-        let path = full(f);
-        std::fs::remove_file(app.store.full(&path)).unwrap();
-        // A new file at the path, so nothing kept from an earlier read answers for it.
-        service(&app.store).unwrap().with_db(|ix| ix.conn().execute("UPDATE photos SET mtime_ns = mtime_ns + 1 WHERE path = ?1", [&path]).unwrap());
+        // The file stays on disk and listed (the page leaves out missing files, so deleting it
+        // would test nothing); only its read fails, as a picture that can't be read now.
+        super::real_taken::hook::set_blind(&app.store.root, &full(f));
     }
     let (g, p) = listed(&app, s.best).await;
     if g.is_null() {
