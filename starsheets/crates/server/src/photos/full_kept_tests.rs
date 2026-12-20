@@ -36,4 +36,12 @@ fn a_moved_stamp_writes_the_list_again() {
     let one = e.bytes;
     e.forget_months();
     assert_eq!(e.bytes + c.len(), one, "the kept text was counted once and taken off when dropped");
+    e.measure();
+    assert_eq!(e.bytes + c.len(), one, "measuring counts the kept text");
+}
+
+#[test]
+fn text_that_is_not_json_answers_an_empty_list() {
+    assert_eq!(&json_or_empty("[{\"id\":".to_string())[..], b"[]");
+    assert_eq!(&json_or_empty("[{\"id\":\"a\"}]".to_string())[..], b"[{\"id\":\"a\"}]", "positive control");
 }
