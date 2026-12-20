@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use serde_json::Value as Json;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(test, target_arch = "wasm32"))]
 use serde_json::json;
 
 use super::{Got, PhotoMode, Pic, SMALL, Viewer, scrub};
