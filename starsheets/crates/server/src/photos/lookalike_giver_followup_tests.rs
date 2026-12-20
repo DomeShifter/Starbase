@@ -164,6 +164,16 @@ async fn the_kept_files_details_file_is_read_once_per_answer() {
     let built = super::lookalike_cache::computes(&me) - built;
     assert!(built >= 1, "the answer was not worked out again: the count below would mean nothing");
     assert_eq!(v3(&p, "a.jpg", "plan")["keeper"], p["a.jpg"]["id"], "setup: a.jpg is the file that would be written: {g}");
+    // Card 390 S3b: the first answer kept what it read ("no details file") in the index, so an
+    // unchanged re-work reads neither details file.
+    assert_eq!((reads(&a), reads(B)), (read_a, read_b), "an unchanged re-work read a details file again");
+    // The rows now record another details file (as the walk does when one appears): each answer
+    // reads each ONCE again.
+    service(&app.store).unwrap().with_db(|ix| ix.conn().execute("UPDATE photos SET side = '1-1' WHERE path IN (?1, ?2)", [a.as_str(), B]).unwrap());
+    let (built, read_a, read_b) = (super::lookalike_cache::computes(&me), reads(&a), reads(B));
+    fresh(&app, "ada", "a.jpg").await;
+    let built = super::lookalike_cache::computes(&me) - built;
+    assert!(built >= 1, "the answer was not worked out again: the count below would mean nothing");
     // The meter moves: the kept file was read at all.
     assert!(reads(&a) > read_a, "the count never moved: the meter is broken");
     assert_eq!((reads(&a) - read_a) as u64, built, "a.jpg's details file: reads in {built} working(s)-out");

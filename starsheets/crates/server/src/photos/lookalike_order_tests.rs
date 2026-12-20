@@ -163,6 +163,22 @@ async fn the_answer_is_the_same_whatever_date_facts_are_stored() {
     }
 }
 
+/// Card 390 S3b: the same answer (the app's fixture) with no kept details files, the ones the
+/// last build kept (this scene's pictures have none: "none" kept and answered without a read)
+/// and copies for other keys holding a rated and dated details file (ignored).
+#[tokio::test]
+async fn the_answer_is_the_same_whatever_details_files_are_kept() {
+    let (app, _) = scene("s390g-order").await;
+    let fixture: Value = serde_json::from_str(APP_FIXTURE).expect("lookalikes_order_s3a.json is not JSON");
+    for state in ["empty", "full", "other"] {
+        super::side_facts_tests::sides_state(&app, state);
+        let (g, p) = listed(&app, "a.jpg").await;
+        let real: Vec<Value> =
+            ["a.jpg", "b.jpg"].iter().map(|n| json!({"name": n, "cells": p[*n]["v3"]["cells"], "decided_by": p[*n]["v3"]["decided_by"]})).collect();
+        assert_eq!(Value::Array(real), fixture, "{state}: the answer changed: {g}");
+    }
+}
+
 /// M6: ada reviewed the group ("Keep all") while a.jpg was the best copy. The new order makes
 /// b.jpg the best, which changes the group's key: the group stays hidden, because the mark is
 /// held by its files (SK). While she reviews it a.jpg is the best under either order: it is the

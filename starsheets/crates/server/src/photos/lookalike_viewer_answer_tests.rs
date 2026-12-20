@@ -98,3 +98,22 @@ async fn a_viewers_whole_answer_is_the_same_whatever_date_facts_are_stored() {
         assert_eq!(got, want, "{state}: Dan's answer changed. Now:\n{got}\n");
     }
 }
+
+/// Card 390 S3b: Dan's whole answer (the fixture) with no kept details files, with the ones Ada
+/// kept first (she owns the server and sees Ben's and Dan's files: her build keeps Ben's), and
+/// with copies for other keys only (ignored). The rows record the details files (the walk).
+#[tokio::test]
+async fn a_viewers_whole_answer_is_the_same_whatever_details_files_are_kept() {
+    let (app, _) = viewer_scene("s390g-viewer").await;
+    let want: Value = serde_json::from_str(FIXTURE).expect("lookalikes_viewer_s390b.json is not JSON");
+    super::side_facts_tests::index_sides(&app);
+    for state in ["empty", "ada", "full", "other"] {
+        if state == "ada" {
+            super::lookalike_giver_tests::fresh(&app, "ada", "b.jpg").await;
+        } else {
+            super::side_facts_tests::sides_state(&app, state);
+        }
+        let got = normal(&dans_answer(&app).await, &ids_of(&app));
+        assert_eq!(got, want, "{state}: Dan's answer changed. Now:\n{got}\n");
+    }
+}
