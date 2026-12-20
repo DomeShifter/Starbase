@@ -267,6 +267,7 @@ impl Drop for LocaleTurn {
 
 /// The owner's Backups window ended on its own Save or Close. That is not this window's Save or
 /// Cancel, so Sheets' waiting choices stay: the Sheets part is handed its window back.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn backups_closed(ctx: &egui::Context) {
     if with_state(ctx, |s| s.pending_ids().iter().any(|id| id.starts_with("sheets."))) {
         starbase_design::ui::request_settings_tab(ctx, APP_TAB);
