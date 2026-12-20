@@ -255,24 +255,26 @@ async fn r906_m4_a_tie_keep_moves_what_the_page_lists() {
     assert_eq!(details_now(&app, &format!("ada/TI/{best}")), [true, false, true], "the lesser's camera on the best copy");
 }
 
-/// Card 368 S13b, the flipped M4 scene: in the same tie, only the page's lesser gets a date.
-/// Option B (owner: the date never chooses the copy a group is built around): the two are re-saves
-/// (same look, not identical copies), so the first copy stays best, as on main; the dated copy wins
-/// row 10 against it (a close call) but its default stays Bin, its date arrives on the best copy,
-/// and Keep bins exactly it (main's r906_m4 scene and outcome). Was (#1352 at 025c9afc): the dated
-/// copy was the best copy and the undated one went to the Bin.
+/// Card 368 S13b, the flipped M4 scene (owner 19 Dec: a copy with no date never beats one with a
+/// date): in the same tie, only the page's lesser gets a date. That copy now wins check 10 and is
+/// the best copy; the undated one is ticked for the Bin, nothing moves, Keep leaves the dated copy
+/// byte for byte as it was and bins the other.
 #[tokio::test]
-async fn r906_m4_a_tie_where_only_one_copy_is_dated_moves_the_date_as_on_main() {
+async fn r906_m4_a_tie_where_only_one_copy_is_dated_keeps_the_dated_copy() {
     let (app, ids, first, dated) = tie_scene("lk-r906-tie-dated").await;
     let (dated_path, first_path) = (format!("ada/TI/{dated}"), format!("ada/TI/{first}"));
     give_date(&app, &dated_path, DATE);
+    let side = format!("{dated_path}.xmp");
+    let bytes_before = (std::fs::read(app.store.full(&dated_path)).unwrap(), std::fs::read(app.store.full(&side)).unwrap());
     let (p, status, r) = keep_matches_arriving(&app, "ada", "a.jpg").await;
-    assert_eq!((p[first]["best"].clone(), p[dated]["best"].clone()), (json!(true), json!(false)), "the save-time best stays best: {p:?}");
-    let from = ids[&dated_path].clone();
-    assert_eq!(p[first]["v3"]["arriving"], json!([{"field": "date", "from": from}]), "{p:?}");
-    assert_eq!((status, binned(&r)), (200, vec![from]), "{r}");
-    assert!(details_now(&app, &first_path)[0], "the dated copy's date is now on the kept copy");
-    assert!(app.store.full(&first_path).exists(), "the kept copy stays");
+    assert_eq!((p[dated]["best"].clone(), p[first]["best"].clone()), (json!(true), json!(false)), "the dated copy is best: {p:?}");
+    assert_eq!(p[dated]["reason"], json!("Earliest date taken"), "{p:?}");
+    assert_eq!((p[first]["v3"]["default"].clone(), p[dated]["v3"]["default"].clone()), (json!("bin"), json!("keep")), "{p:?}");
+    assert_eq!(p[dated]["v3"]["arriving"], json!([]), "nothing moves: {p:?}");
+    assert_eq!((status, binned(&r)), (200, vec![ids[&first_path].clone()]), "{r}");
+    let bytes_after = (std::fs::read(app.store.full(&dated_path)).unwrap(), std::fs::read(app.store.full(&side)).unwrap());
+    assert!(bytes_before == bytes_after, "the kept dated copy and its sidecar are unchanged");
+    assert!(!app.store.full(&first_path).exists(), "the undated copy went to the Bin");
 }
 
 /// The receiver's folder is shared with ben AFTER the page was loaded. Sharing plays no part in
