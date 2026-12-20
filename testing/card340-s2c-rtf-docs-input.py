@@ -53,10 +53,10 @@ def main():
         sv = st(p)
         r0 = (sv.get("pageRects") or [[400, 100, 600, 800]])[0]
         p.mouse.click(r0[0] + r0[2] / 2, r0[1] + 120); time.sleep(0.6)
-        y0 = r0[1]
-        p.mouse.wheel(0, 500); time.sleep(1)
+        y0 = ((st(p).get("pageRects") or [[0, -1]])[0])[1]
+        p.mouse.move(r0[0] + r0[2] / 2, r0[1] + 200); p.mouse.wheel(0, 600); time.sleep(1.5)
         y1 = ((st(p).get("pageRects") or [[0, y0]])[0])[1]
-        check(y1 != y0, "wheel scrolls the page", y0, "->", y1)
+        check(y1 < y0 - 50, "wheel scrolls the page", y0, "->", y1)
         p.mouse.click(r0[0] + r0[2] / 2, 250); time.sleep(0.6)
         word = "edit" + secrets.token_hex(3)
         p.keyboard.type(word, delay=40)
