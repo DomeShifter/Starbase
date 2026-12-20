@@ -978,8 +978,14 @@ fn kittest_a_full_tie_says_no_difference_between_these_copies() {
     assert_eq!(h.query_all_by_label(words).count(), 0, "a check decided: no 'No difference' line");
     let mut g = g;
     g.pics[best].why = "kept.no_difference".into();
-    let h = open_all(g);
-    assert_eq!(h.query_all_by_label(words).count(), 1, "the line, once");
+    let mut h = open_all(g);
+    // Two: the line in Compare, and the best tile's own reason on the group card behind it.
+    assert!(h.query_by_label("10) Earliest date taken").is_some(), "control: Compare is open");
+    assert_eq!(h.query_all_by_label(words).count(), 2, "Compare's line and the tile's reason");
+    h.state_mut().dups.look.compare = None;
+    h.run_steps(3);
+    assert!(h.query_by_label("10) Earliest date taken").is_none(), "control: Compare is closed");
+    assert_eq!(h.query_all_by_label(words).count(), 1, "Compare closed: only the tile's reason, so Compare drew its line once");
 }
 
 /// Card 368 S13b: a date that could not be read is "Date not readable" (a tie for good), never
