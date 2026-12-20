@@ -286,7 +286,8 @@ fn rows_agree_with_the_list_cache() {
     let own = own_samples();
     let mut reads_that_change = 0;
     for (r, m, p) in &own {
-        let want = legacy_may_change(m, p);
+        // Card 390 S4c: the listed read-only rows are left out on purpose (pinned by readonly_tests).
+        let want = legacy_may_change(m, p) && !routes::readonly_tests::listed(m, p);
         reads_that_change += usize::from(*m == "GET" && want);
         assert_eq!(r.changes_list(m), want, "{m} /api/{}: may_change says {want}", p.join("/"));
     }
