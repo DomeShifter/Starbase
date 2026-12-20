@@ -204,6 +204,29 @@ fn s397b_the_account_save_with_nothing_waiting_drops_the_parked_draft() {
     assert!(!h.state().win.has_parked_draft(), "the Save ended the visit: no old draft is kept");
 }
 
+/// Cancel (or the X) pressed in the account part while a Sheets choice is parked behind it drops the
+/// parked draft: handing the window back must not bring the old choice back, and nothing is saved.
+#[test]
+fn s397b_a_cancel_elsewhere_drops_the_parked_choice_for_good() {
+    let _turn = crate::settings::LocaleTurn::take();
+    for how in ["Cancel", "X"] {
+        let mut h = harness();
+        pick_us_locale(&mut h);
+        tab(&h, "Appearance").click();
+        h.run_steps(3);
+        assert!(h.state().win.has_parked_draft(), "{how}: parked behind the account part");
+        // The account part's Cancel and its X both end in the shared cancel.
+        h.state_mut().pending_cancel = true;
+        h.run_steps(4);
+        assert!(!h.state().win.has_parked_draft(), "{how}: the parked draft is dropped");
+        assert_eq!(with_state(&h.ctx, |s| s.unsaved()), 0, "{how}: nothing waits");
+        assert_eq!(crate::settings::default_codes().0, "dd/mm/yyyy", "{how}: nothing saved");
+        h.state_mut().back = true;
+        h.run_steps(3);
+        assert!(h.query_by_label("1 change waiting for Save").is_none(), "{how}: the old choice did not come back");
+    }
+}
+
 /// The owner presses Backups' own Save or Close: the window the Sheets choices wait behind is not
 /// the Settings window's Save or Cancel, so they are neither saved nor dropped: the Sheets part
 /// gets its window back with the choices still waiting.
