@@ -43,3 +43,13 @@ fn insert_note_on_a_thread_opens_its_reply_box_not_a_note() {
     assert!(n.comments.writing(), "the thread's reply box opens instead");
     assert_eq!(thread(&a), before);
 }
+
+/// An emptied note box deletes a note, never a thread that reached the cell meanwhile.
+#[test]
+fn an_emptied_note_box_never_deletes_a_thread() {
+    let a = app();
+    let sh = a.session.active().unwrap().wb.active().unwrap();
+    assert!(emptied_note_deletes(sh.comments.get(&CellRef::new(1, 3))), "D2's note goes");
+    assert!(!emptied_note_deletes(sh.comments.get(&CellRef::new(1, 1))), "B2's thread stays");
+    assert!(!emptied_note_deletes(None));
+}

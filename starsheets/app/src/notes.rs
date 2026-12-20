@@ -183,12 +183,10 @@ impl Notes {
             && doc == uid
         {
             let now = app.session.active().and_then(|d| d.wb.active()).and_then(|sh| sh.comments.get(&c));
-            // A thread written on the cell meanwhile (another tab) is never deleted by an emptied
-            // note; a typed note is still sent, and GridCraft refuses it there with its reason.
-            let on_thread = now.is_some_and(comments::is_comment);
+            let delete = emptied_note_deletes(now);
             let old = now.map(|n| n.text.clone());
             if draft.trim().is_empty() {
-                if old.is_some() && !on_thread {
+                if delete {
                     app.run_or_alert("review.deleteComment", json!({ "cell": c.a1() }));
                 }
             } else if old.as_deref() != Some(draft.as_str()) {
@@ -204,6 +202,13 @@ impl Notes {
             }
         }
     }
+}
+
+/// Whether saving an emptied note box deletes what the cell holds `now`: only a note. A thread
+/// written on the cell meanwhile (another tab) is never deleted by it; a typed note is still sent,
+/// and GridCraft refuses it there with its reason.
+fn emptied_note_deletes(now: Option<&gridcraft_engine::model::Comment>) -> bool {
+    now.is_some_and(|n| !comments::is_comment(n))
 }
 
 /// A note box of `w` x `h` pixels next to its cell, as the file stores it.
