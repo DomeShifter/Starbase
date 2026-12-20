@@ -148,6 +148,21 @@ fn shortcuts_toggle_compact_and_open_the_shortcuts_list() {
 }
 
 #[test]
+fn search_the_menus_in_docs_finds_commands_and_shows_no_sentences() {
+    // Card 396: the shared search box gained a sentence line for Sheets; Docs passes none, so it must look as before.
+    let mut h = window(1400.0);
+    keys(&mut h, Modifiers::ALT, Key::Slash);
+    type_text(&mut h, "find");
+    let s = h.state_mut().state()["cmdsearch"].clone();
+    assert_eq!(s["open"], true, "{s}");
+    let results = s["results"].as_array().unwrap();
+    assert!(!results.is_empty(), "'find' finds commands: {s}");
+    let hints = s["hints"].as_array().unwrap();
+    assert_eq!(hints.len(), results.len(), "one hint slot per row: {s}");
+    assert!(hints.iter().all(|x| x == ""), "Docs shows no sentence under any row: {s}");
+}
+
+#[test]
 fn toolbar_fits_at_1400_and_moves_groups_into_the_more_menu_when_narrower() {
     // Like Google Docs, every group shows at 1400 px; narrower windows put the last ones in ⋮.
     let mut wide = window(1400.0);
