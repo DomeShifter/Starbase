@@ -57,6 +57,9 @@ def run():
         state(p)
         p.wait_for_timeout(2500)
         p.mouse.click(500, 400)
+        p.wait_for_timeout(400)
+        before = state(p).get("active")
+        check(bool(before), "setup: a click on the grid selects a cell (positive control for the click after the box)", before)
         p.keyboard.press("Alt+Slash")
         p.wait_for_timeout(500)
         b = box(p)
@@ -96,7 +99,12 @@ def run():
         check(box(p).get("open") is False, "Esc closes the box")
 
         # Smoke: click into the grid, type, wheel-scroll.
-        p.mouse.click(420, 330)
+        p.mouse.move(250, 260)
+        p.wait_for_timeout(200)
+        p.mouse.click(250, 260)
+        p.wait_for_timeout(500)
+        picked = state(p).get("active")
+        check(picked not in (None, before), "a click on the grid after the box shut selects the clicked cell", (before, picked))
         p.keyboard.type("hello", delay=60)
         p.keyboard.press("Enter")
         p.keyboard.press("ArrowUp")
