@@ -395,7 +395,7 @@ pub fn target_rect(ctx: &egui::Context, label: &str) -> Option<egui::Rect> {
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn cmdsearch_state(ctx: &egui::Context) -> serde_json::Value {
     let s = starbase_cmdsearch::last_state(ctx);
-    serde_json::json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "recents": s.recents })
+    serde_json::json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "hints": s.hints, "recents": s.recents })
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
