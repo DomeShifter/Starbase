@@ -363,8 +363,9 @@ fn rows_are_numbered_by_position_and_named_by_id() {
 fn kittest_no_wins_on_a_missing_value() {
     let g = scene_s1(&NEW_ORDER);
     let h = open_all(g.clone());
-    // By hand: camera original (A), file size (C), oldest file (A and C).
-    assert_eq!(h.query_all_by_label("wins").count(), 4);
+    // By hand: camera original (A), file size (C), earliest date taken (A only: card 368
+    // S13f-1, one winner across versions; C taken 2014 has no tick).
+    assert_eq!(h.query_all_by_label("wins").count(), 3);
     let m = Model::build(&g, true).unwrap();
     // No tick beside "Not the camera original" or "Not recorded in this file".
     let wins: Vec<egui::Rect> = h.query_all_by_label("wins").map(|n| n.rect()).collect();

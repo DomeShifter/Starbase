@@ -33,14 +33,14 @@ async fn check10_reviewed_group_whose_members_change() {
     use super::lookalike_reviewed_tests::{best_of, keep_all, listed, padded, twins_of, undo};
     use super::lookalike_v3_tests::{app_with_bytes, meta, only_pairs};
     let (a, b, c) = ("ada/T/a.jpg", "ada/T/b.jpg", "ada/T/c.jpg");
-    let [pa, pb] = twins_of(1200, 1200);
+    let [pa, pb] = twins_of(1600, 1600);
     let mut third = halves(80, 60);
     for x in 4..20 {
         for y in 4..20 {
             third.put_pixel(x, y, image::Rgb([0, 0, 200]));
         }
     }
-    let pc = padded(jpeg(&third), 1200);
+    let pc = padded(jpeg(&third), 1600);
     let (app, th) = app_with_bytes("lk-check10-members", &["ada"], &[(a, pa), (b, pb), (c, pc)], None).await;
     only_pairs(&app, &th, &[(a, b, "saved"), (b, c, "saved")]).await;
     meta(&app, a, Some("2016-02-02T10:00:00"), None, None);
