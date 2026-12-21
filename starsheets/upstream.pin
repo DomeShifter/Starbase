@@ -1,7 +1,7 @@
 # GridCraft as StarSheets builds it: our fork's "starsheets" branch = upstream tag `base` plus
 # one commit per StarSheets change (docs/upstream.md). Bump `commit` after pushing to the fork.
 repo = "https://github.com/DomeShifter/gridcraft.git"
-branch = "s400a-work"
-commit = "56468995ae26aa573470c8928d60873e79933472"
+branch = "s400b-work"
+commit = "2f902aa9661f82f439834caf6b19c9b0f68dcbd6"
 base = "v0.19.1"
 upstream = "https://github.com/storytold/gridcraft.git"

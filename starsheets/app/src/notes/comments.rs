@@ -11,7 +11,7 @@ use gridcraft_engine::model::Comment;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 use starbase_design::Role;
-use starbase_design::comment_rule::{Act, Whose, may, whose};
+use starbase_design::comment_rule::{Act, Change, Whose, act_for, may, whose};
 use starbase_design::ui::comment_composer::{ComposerEvent, ComposerView, Person, comment_composer};
 use starbase_design::ui::comment_thread::{Anchor, Entry, ThreadAction, ThreadView, entry_head, thread_card};
 
@@ -281,9 +281,33 @@ fn command(a: ThreadAction, cell: CellRef) -> Option<(&'static str, serde_json::
 }
 
 /// The signed-in person's role here, as far as the comment card goes: a read-only session can
-/// only look (Sheets has no "Can comment" yet: card 113 slice 5); otherwise they can change it.
+/// only look, unless it may comment (GridCraft's `comment_only`; the server has no "Can comment"
+/// for spreadsheets yet: card 113 slice 5); otherwise they can change it.
 fn role(app: &SheetApp) -> Role {
-    if app.session.read_only { Role::Viewer } else { Role::Editor }
+    role_of(app.session.read_only, app.session.commenting())
+}
+
+fn role_of(read_only: bool, commenting: bool) -> Role {
+    match (read_only, commenting) {
+        (_, true) => Role::Commenter,
+        (true, false) => Role::Viewer,
+        (false, false) => Role::Editor,
+    }
+}
+
+/// May `role` delete thread `c` (comment_rule: the card's ⋮ Delete): own or not, and whether
+/// someone else has replied, as [`view_of`] shows the card.
+fn may_delete(c: &Comment, role: Role, mine: &dyn Fn(&str) -> Whose) -> Result<(), &'static str> {
+    let others_replied = c.replies.iter().any(|(a, _)| mine(a) != Whose::Own);
+    may(role, act_for(Change::Delete, mine(&c.author), others_replied))
+}
+
+/// The rule GridCraft asks before any command removes a thread (card 400: Delete Comment on the
+/// ribbon or by keytip, the Comments pane, Clear, deleting rows or columns, Remove Duplicates):
+/// the same [`may_delete`] as the card's ⋮ Delete. GridCraft runs a command only with editing on
+/// or as a commenter, so the role is one of those two.
+pub fn thread_rule() -> gridcraft_engine::ThreadRule {
+    std::sync::Arc::new(|c: &Comment, commenting: bool| may_delete(c, role_of(false, commenting), &mine).map_err(str::to_string))
 }
 
 /// Whose `author` is for the signed-in person (comment_rule::whose, the mirror of how
@@ -333,6 +357,10 @@ mod card_tests;
 #[cfg(test)]
 #[path = "comments_time_tests.rs"]
 mod time_tests;
+
+#[cfg(test)]
+#[path = "thread_delete_tests.rs"]
+mod thread_delete_tests;
 
 #[cfg(test)]
 mod tests {

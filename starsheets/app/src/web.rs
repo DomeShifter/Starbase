@@ -35,6 +35,8 @@ pub fn start() {
         }
         let services = services(inbox.clone(), cc.egui_ctx.clone());
         let mut app = SheetApp::new(session, services);
+        // Every path that removes a comment thread asks the thread card's own Delete rule (card 400).
+        app.session.thread_rule = Some(crate::notes::thread_rule());
         // Light theme only for now: the Sheets palette is light (dark mode comes later).
         app.ui.system_theme = false;
         // StarSheets draws its own title row, menus and toolbar (crate::shell).

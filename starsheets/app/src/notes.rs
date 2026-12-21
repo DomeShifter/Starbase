@@ -15,6 +15,8 @@ pub(crate) mod mentions;
 
 /// Asks for a new comment on the active cell (Insert › Comment, Ctrl+Alt+M).
 pub use comments::REQUEST as COMMENT_REQUEST;
+/// Who may delete a comment thread, for GridCraft (`Session::thread_rule`, card 400).
+pub use comments::thread_rule;
 
 /// Asks to edit the active cell's note (Insert › Note), through egui's memory.
 pub const REQUEST: &str = "starsheets_note";
