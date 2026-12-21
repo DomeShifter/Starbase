@@ -219,7 +219,6 @@ impl Sure {
         }
     }
 
-    #[allow(dead_code)] // Used by the next commit's rule.
     fn ask(&self, newest: Fingerprint) -> Step {
         let mut prints = vec![newest];
         for s in self.sent.iter().rev() {
@@ -235,8 +234,10 @@ impl<B: AsRef<[u8]>> SaveLoop<B> {
     /// Starts a try to save `bytes` over `version`, the version this tab's content was made from.
     pub fn begin(&mut self, bytes: &B, version: &str) -> Step {
         self.sure.refusals = 0;
-        let _ = bytes;
-        Step::Put(version.to_string())
+        if self.sure.sent.is_empty() && !blind(version) {
+            return Step::Put(version.to_string());
+        }
+        self.sure.ask(Fingerprint::of(bytes.as_ref()))
     }
 
     /// The question's answer.
@@ -275,10 +276,18 @@ impl<B: AsRef<[u8]>> SaveLoop<B> {
                 self.sure.sent.clear();
                 Step::Saved(v)
             }
-            Outcome::NotStored | Outcome::Unknown => Step::Not(not),
+            Outcome::NotStored => Step::Not(not),
+            Outcome::Unknown => {
+                self.sure.remember(Fingerprint::of(bytes.as_ref()), named);
+                Step::Not(not)
+            }
+            // The browser or a proxy may have sent this save twice: the first is in, the second is
+            // refused. So a refusal is always looked into, also with nothing unclear before it.
             Outcome::Refused => {
-                let _ = (bytes, named);
-                Step::Conflict
+                let newest = Fingerprint::of(bytes.as_ref());
+                self.sure.remember(newest.clone(), named);
+                self.sure.refusals += 1;
+                if self.sure.refusals > MOST_REFUSALS { Step::Not(not) } else { self.sure.ask(newest) }
             }
         }
     }
