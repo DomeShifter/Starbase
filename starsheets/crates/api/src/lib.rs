@@ -18,7 +18,9 @@ pub use starbase_design::Role;
 /// `GET api/files` (the whole list) and its lazy part (`?folder=`, a folder's files and folders).
 /// Only `files` and `folders` are required at the top: a lazy part has no `folder_info`, and the
 /// desktop's local store (no accounts) sends no `space`, `admin` or roles.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Read-only on purpose (no `Serialize`): the server writes the rows and folder facts itself, and a
+/// derived write of this whole type would put `null` and empty values on the wire.
+#[derive(Clone, Debug, Deserialize)]
 pub struct FilesListing {
     pub files: Vec<FileRow>,
     pub folders: Vec<String>,

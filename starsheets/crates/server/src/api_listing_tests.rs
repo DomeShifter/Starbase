@@ -138,7 +138,9 @@ async fn the_route_reply_with_marks_is_byte_equal() {
     ok(&got, "ann lists");
     let row = &got.json["files"][0];
     let folder_id = got.json["folder_info"]["ann/Box"]["id"].as_str().expect("the folder's id").to_string();
+    let home_id = got.json["folder_info"]["ann"]["id"].as_str().expect("her home folder's id").to_string();
     let swaps = [
+        (format!("\"id\":\"{home_id}\""), "\"id\":\"HOME\""),
         (format!("\"id\":\"{file}\""), "\"id\":\"FILE\""),
         (format!("\"id\":\"{folder_id}\""), "\"id\":\"FOLDER\""),
         (format!("\"modified\":{}", row["modified"]), "\"modified\":0"),
@@ -148,7 +150,8 @@ async fn the_route_reply_with_marks_is_byte_equal() {
     assert_eq!(text, EXPECTED_LISTING, "the whole reply, as stored");
     // The shared reply type still reads these very bytes (the app's side of the same text).
     let l: FilesListing = serde_json::from_slice(&got.bytes).unwrap();
-    assert!(l.files[0].starred == Some(true) && l.folder_info["ann/Box"].colour.as_deref() == Some("#0000ff"));
+    assert!(l.files[0].starred == Some(true) && l.folder_info["ann/Box"].colour.as_deref() == Some("#0000FF"));
 }
 
-const EXPECTED_LISTING: &str = "TODO";
+/// The stored reply (ids, version and time swapped for fixed words by `steady`).
+const EXPECTED_LISTING: &str = r#"{"admin":false,"extra_folders":[],"files":[{"changed_by":"ann","folder":"ann","id":"FILE","modified":0,"name":"Sums.txt","owner":"ann","role":"owner","shared":false,"size":1,"starred":true,"version":"V"}],"folder_info":{"ann":{"colour":"","id":"HOME","owner":"ann","role":"owner","shared":false,"sharing":null,"starred":false},"ann/Box":{"colour":"#0000FF","id":"FOLDER","owner":"ann","role":"owner","shared":false,"sharing":null,"starred":true}},"folders":["ann","ann/Box"],"moving":{},"people":[{"colour":"#C2185B","name":"Boss","username":"boss"},{"colour":"#188038","name":"ann","username":"ann"}],"shared":{"files":[],"folders":[],"roles":{}},"space":"ann"}"#;
