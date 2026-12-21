@@ -983,12 +983,14 @@ async fn outbound_matches_the_old_rewrite_for_a_real_member() {
         let body = serde_json::to_vec(&json!({"members": members, "version": version})).unwrap();
         let r = send(&app, &ip, "PUT", &format!("/api/drives/{id}/members"), &ada, &[], body).await;
         assert_eq!(r.status, 200, "{}", r.json);
+        let r = send(&app, &ip, "POST", &format!("/api/folders?path=%2B{id}&name=Plans"), &ada, &[], vec![]).await;
+        assert!(r.status < 300, "folder in drive {name}: {}", r.json);
         drives.push(format!("+{id}"));
     }
     let bob = crate::auth::users(&app.store).into_iter().find(|u| u.username == "bob").unwrap();
     let a = super::Aliases::for_user(&app.store, &bob).expect("bob is not the server's owner");
     let body = serde_json::to_vec(&json!({
-        "folders": ["ada/Private", "ada/Private/Holiday 2026/Day", "ada/Private/Notes.csv", "bob/Mine", format!("{}/Plans", drives[0]), format!("{}/Plans", drives[1])],
+        "folders": ["ada/Taxes/2026", "ada/Private/Holiday 2026/Day", "ada/Private/Notes.csv", "bob/Mine", format!("{}/Plans", drives[0]), format!("{}/Plans", drives[1])],
         "roles": {"ada/Private": "edit", "ada/Private/Holiday 2026": "view", format!("{}/Plans", drives[0]): "view", format!("{}/Plans", drives[1]): "view"},
         "error": format!("Couldn't move ada/Private/Holiday 2026/x to {}/Plans: disk full", drives[1]),
     }))
