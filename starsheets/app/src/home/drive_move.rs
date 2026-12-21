@@ -215,10 +215,10 @@ impl Home {
         self.drive_move_seq += 1;
         let seq = self.drive_move_seq;
         call_any(&self.store, &self.inbox, ctx, Method::Get, format!("api/drives/{drive}"), None, move |r| {
-            Reply::DriveMoveMembers(seq, server_answer(r))
+            Reply::Drive(super::drives::Reply::MoveMembers(seq, server_answer(r)))
         });
         let url = format!("api/drives/{drive}/move-preview?from={}", enc(&froms.join("\n")));
-        call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| Reply::DriveMoveShare(seq, 0, server_answer(r)));
+        call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| Reply::Drive(super::drives::Reply::MoveShare(seq, 0, server_answer(r))));
         self.drive_move =
             Some(DriveMove { seq, items: outside, all, to: to.to_string(), drive, members: None, froms, preview: None, out: None, undo });
     }
