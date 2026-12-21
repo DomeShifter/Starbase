@@ -130,8 +130,7 @@ fn key_event(key: Key) -> egui::Event {
 
 /// One frame that carries the given key events, run through the box.
 fn frame_with(p: &mut Palette, ctx: &Context, c: &[Command], keys: &[Key]) {
-    let mut raw = egui::RawInput::default();
-    raw.events = keys.iter().map(|k| key_event(*k)).collect();
+    let raw = egui::RawInput { events: keys.iter().map(|k| key_event(*k)).collect(), ..Default::default() };
     let look = Look { card: Color32::BLACK, text: Color32::WHITE, dim: Color32::GRAY, hover: Color32::DARK_GRAY, radius: 4 };
     let mut out = ctx.run_ui(raw, |ui| {
         p.ui(&ui.ctx().clone(), &look, c);
