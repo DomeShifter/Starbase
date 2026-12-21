@@ -197,7 +197,7 @@ pub const SECTIONS: &[Section] = &[
         app: Some(App::Sheets),
         title: "Formats for new sheets",
         apply: Apply::Save,
-        note: Some("New spreadsheets start with these formats; cells already formatted keep theirs."),
+        note: Some("New spreadsheets start with these. A spreadsheet that is already open keeps its own."),
         owner_only: false,
         body: Body::Rows,
         settings: &[

@@ -185,7 +185,7 @@ fn s397b_search_opens_the_section_of_a_hit() {
         "the hit is listed (box holds {typed:?}, search state {:?})",
         with_state(&h.ctx, |s| s.search.clone())
     );
-    h.get_by_label("Show Smart Fill suggestions").click();
+    h.get_by_label("Show Smart Fill suggestions switch").click();
     h.run_steps(3);
     assert!(h.query_by_label("Complete what I type from the column").is_some(), "its section opened");
 }
@@ -243,4 +243,46 @@ fn s397b_closing_backups_keeps_the_choices_waiting_in_sheets() {
     assert!(h.query_by_label("1 change waiting for Save").is_some(), "Sheets' window is back, counting it");
     assert!(h.query_by_label_contains("English (United States)").is_some(), "still picked");
     assert_eq!(crate::settings::default_codes().0, "dd/mm/yyyy", "nothing was saved behind the person's back");
+}
+
+/// Card 397 slice 1c (carried from 1b): the owner closes Backups with nothing of Sheets waiting. The
+/// draft parked behind it is dropped, so a later hand-back never reuses its old base.
+#[test]
+fn s397c_closing_backups_with_nothing_waiting_drops_the_parked_draft() {
+    let mut h = harness();
+    tab(&h, "Appearance").click();
+    h.run_steps(3);
+    assert!(h.state().win.has_parked_draft(), "positive control: the draft waits behind Appearance");
+    h.state_mut().backups_closed = true;
+    h.run_steps(4);
+    assert!(!h.state().win.has_parked_draft(), "nothing waited: the draft is gone");
+    // A hand-back now opens a fresh window on what is saved.
+    h.state_mut().back = true;
+    h.run_steps(4);
+    assert!(h.query_by_label("Locale").is_some(), "Sheets' window is back, fresh");
+    assert_eq!(with_state(&h.ctx, |s| s.unsaved()), 0);
+}
+
+/// Card 397 slice 1c: every section's rows are drawn from the catalogue: one row target per
+/// setting, in catalogue order, each tall enough to hold its control as well as its label and
+/// sentence (a setting with no control arm would be a bare two-line row).
+#[test]
+fn s397c_each_section_shows_one_row_per_setting() {
+    use starbase_design::settings_catalogue::{Control, SECTIONS, Where};
+    let mut h = harness();
+    for id in ["sheets.formats", "sheets.suggest", "sheets.toolbar"] {
+        let sec = SECTIONS.iter().find(|s| s.id == id).unwrap();
+        tab(&h, sec.title).click();
+        h.run_steps(3);
+        let mut last_bottom = 0.0;
+        for s in sec.settings.iter().filter(|s| s.on.shows_on(Where::Web)) {
+            let r = crate::house::target_rect(&h.ctx, &format!("settings:row:{}", s.id)).unwrap_or_else(|| panic!("a row for {}", s.id));
+            assert!(r.top() >= last_bottom - 0.5, "{} follows the one before", s.id);
+            last_bottom = r.bottom();
+            let two_lines = 14.0 + 12.0;
+            let beside = matches!(s.control, Control::Tick | Control::TickOff | Control::Button);
+            assert!(r.height() > if beside { two_lines } else { two_lines + 30.0 }, "{} has its control: {r:?}", s.id);
+            assert!(h.query_by_label(s.label).is_some() && h.query_by_label(s.sentence).is_some(), "{} label and sentence", s.id);
+        }
+    }
 }

@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::settings::SettingsWindow;
 use crate::smartfill::{self, SmartFill};
 
-const TICK: &str = "Show Smart Fill suggestions";
+const TICK: &str = "Show Smart Fill suggestions switch";
 
 struct State {
     app: SheetApp,

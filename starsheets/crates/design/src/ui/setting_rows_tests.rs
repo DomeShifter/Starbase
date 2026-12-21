@@ -1,0 +1,91 @@
+//! Card 397 slice 1c: a section's rows come from the catalogue data; the switch and the pill.
+use super::*;
+use crate::settings_catalogue::SECTIONS;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+fn section(id: &str) -> &'static Section {
+    SECTIONS.iter().find(|s| s.id == id).expect("a catalogue section")
+}
+
+/// Draws `id` and returns the ids the control callback saw and the rows reported.
+fn draw(id: &'static str, owner: bool, on: Where) -> (Vec<&'static str>, Vec<(&'static str, Rect)>) {
+    let seen = std::cell::RefCell::new(Vec::new());
+    let rows = std::cell::RefCell::new(Vec::new());
+    let mut h = Harness::builder().with_size(vec2(900.0, 700.0)).with_accessibility_check(false).build_ui(|ui| {
+        *rows.borrow_mut() = section_rows(ui, &Look::LIGHT, section(id), owner, on, |ui, s| {
+            seen.borrow_mut().push(s.id);
+            ui.label(format!("control of {}", s.id));
+        });
+    });
+    h.run();
+    drop(h);
+    (seen.into_inner(), rows.into_inner())
+}
+
+#[test]
+fn s397c_every_row_is_drawn_from_the_data_with_its_label_and_sentence() {
+    let sec = section("sheets.suggest");
+    let mut h = Harness::builder().with_size(vec2(900.0, 700.0)).with_accessibility_check(false).build_ui(|ui| {
+        section_rows(ui, &Look::LIGHT, sec, false, Where::Web, |ui, s| {
+            ui.label(format!("control of {}", s.id));
+        });
+    });
+    h.run();
+    assert_eq!(sec.settings.len(), 3, "the section holds the three Suggestions settings");
+    for s in sec.settings {
+        assert!(h.query_by_label(s.label).is_some(), "label of {} is drawn", s.id);
+        assert!(h.query_by_label(s.sentence).is_some(), "sentence of {} is drawn", s.id);
+        assert!(h.query_by_label(&format!("control of {}", s.id)).is_some(), "control of {} is asked for", s.id);
+    }
+}
+
+#[test]
+fn s397c_rows_follow_the_catalogue_order_and_the_program_filter() {
+    let (seen, rows) = draw("sheets.suggest", false, Where::Web);
+    assert_eq!(seen, ["sheets.suggest.smartfill", "sheets.suggest.value", "sheets.suggest.formula"]);
+    let ids: Vec<_> = rows.iter().map(|r| r.0).collect();
+    assert_eq!(ids, seen);
+    assert!(rows.windows(2).all(|w| w[0].1.bottom() <= w[1].1.top() + 0.5), "rows do not overlap: {rows:?}");
+    assert!(rows.iter().all(|r| r.1.height() > 20.0), "each row has a height: {rows:?}");
+    // The updates settings exist only in the desktop program: none are asked for in the browser.
+    let (seen, rows) = draw("sheets.updates", false, Where::Web);
+    assert!(seen.is_empty() && rows.is_empty(), "browser shows no desktop-only row: {seen:?}");
+    let (seen, _) = draw("sheets.updates", false, Where::Desktop);
+    assert_eq!(seen, ["sheets.updates.on", "sheets.updates.now"]);
+}
+
+#[test]
+fn s397c_the_section_note_comes_from_the_data() {
+    let sec = section("sheets.formats");
+    let mut h = Harness::builder().with_size(vec2(900.0, 700.0)).with_accessibility_check(false).build_ui(|ui| {
+        section_rows(ui, &Look::LIGHT, sec, false, Where::Web, |_, _| {});
+    });
+    h.run();
+    assert!(h.query_by_label(sec.note.expect("Formats has a note")).is_some());
+}
+
+#[test]
+fn s397c_a_switch_flips_on_a_click_and_says_so() {
+    let mut h = Harness::builder().with_size(vec2(300.0, 100.0)).with_accessibility_check(false).build_ui_state(
+        |ui, on: &mut bool| {
+            switch(ui, &Look::LIGHT, on, "Show it switch");
+        },
+        false,
+    );
+    h.run();
+    assert_eq!(format!("{:?}", h.get_by_label("Show it switch").accesskit_node().toggled()), "Some(False)");
+    h.get_by_label("Show it switch").click();
+    h.run();
+    assert_eq!(format!("{:?}", h.get_by_label("Show it switch").accesskit_node().toggled()), "Some(True)");
+    assert!(*h.state());
+}
+
+#[test]
+fn s397c_the_pill_shows_its_words() {
+    let mut h = Harness::builder().with_size(vec2(300.0, 100.0)).with_accessibility_check(false).build_ui(|ui| {
+        pill(ui, &Look::LIGHT, "Applies at once");
+    });
+    h.run();
+    assert!(h.query_by_label("Applies at once").is_some());
+}

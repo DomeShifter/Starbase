@@ -4339,6 +4339,10 @@ fn storage_children(v: &Json, at: &str) -> (Vec<crate::folderpick::Folder>, Opti
 }
 
 #[cfg(test)]
+#[path = "account_backups_tests.rs"]
+mod backups_wiring_tests;
+
+#[cfg(test)]
 mod storage_picker_tests {
     use super::{storage_children, storage_has_files};
     use serde_json::json;

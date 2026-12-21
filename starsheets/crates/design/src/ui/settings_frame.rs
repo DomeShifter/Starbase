@@ -191,7 +191,7 @@ pub fn settings_frame<R>(
             pui.label(RichText::new(e.title).size(text::TITLE - 2.0).color(look.text));
             if let Some(a) = e.apply {
                 pui.add_space(space::XS);
-                pui.label(RichText::new(format!(" {} ", a.pill())).size(text::CAPS).color(look.dim).background_color(look.card));
+                super::pill(&mut pui, look, a.pill());
             }
             pui.add_space(space::M);
             inner = Some(body(&mut pui, e));
