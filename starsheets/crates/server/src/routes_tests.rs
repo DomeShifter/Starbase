@@ -31,6 +31,8 @@ fn legacy_takes_a_file(m: &str, p: &[String]) -> bool {
     matches!(
         (m, p.as_slice()),
         ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]) | ("PUT", ["notes", _])
+            // Card 340 S2d (added after the freeze): a `.doc`/`.rtf`'s first Save carries a `.docx`.
+            | ("POST", ["files", _, "docx"])
     )
 }
 fn legacy_before_sign_in(p: &[String]) -> bool {
@@ -261,8 +263,9 @@ fn rows_agree_with_the_body_limit() {
 #[test]
 fn the_body_limit_names_each_kind() {
     // Positive controls: the hand stages do give every kind the table uses.
-    let cases: [(&str, &[&str], Kind); 11] = [
+    let cases: [(&str, &[&str], Kind); 12] = [
         ("POST", &["files"], Kind::File),
+        ("POST", &["files", "x", "docx"], Kind::File),
         ("PUT", &["files", "x"], Kind::File),
         ("POST", &["files", "x", "add-sheets"], Kind::File),
         ("PUT", &["files", "uploads", "x"], Kind::File),

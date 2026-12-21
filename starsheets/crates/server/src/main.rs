@@ -74,6 +74,8 @@ mod home_start_tests;
 mod imports;
 mod kanbanbin;
 #[cfg(test)]
+mod legacy_save_tests;
+#[cfg(test)]
 mod library_route_tests;
 mod linkpreview;
 mod listcache;
