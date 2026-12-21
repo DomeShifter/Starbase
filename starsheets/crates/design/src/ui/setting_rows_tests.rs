@@ -2,7 +2,7 @@
 use super::*;
 use crate::settings_catalogue::SECTIONS;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 fn section(id: &str) -> &'static Section {
     SECTIONS.iter().find(|s| s.id == id).expect("a catalogue section")
