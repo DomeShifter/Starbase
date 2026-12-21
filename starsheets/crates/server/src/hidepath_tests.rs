@@ -893,7 +893,7 @@ fn random_aliases(d: &mut Dice) -> super::Aliases {
     let theirs = |d: &mut Dice| std::iter::repeat_with(|| random_path(d)).find(|p| !p.starts_with(['~', '/']) && !p.is_empty()).unwrap();
     let mut reals: Vec<String> = (0..d.below(5)).map(|_| theirs(d)).collect();
     reals.sort_by(|x, y| y.len().cmp(&x.len()).then_with(|| x.cmp(y)));
-    reals.dedup();
+    // A path listed twice stays: the first stand-in wins.
     let pairs: Vec<(String, String)> =
         reals.into_iter().enumerate().map(|(i, r)| (r.clone(), format!("~s{i}/{}", r.rsplit('/').next().unwrap()))).collect();
     // Some shared spaces are left out of `others` (a caller that names no accounts).
@@ -919,6 +919,16 @@ fn outbound_matches_the_old_rewrite() {
             1 => body = String::from_utf8(body).unwrap().replacen("ada", "\\u0061da", 1).into_bytes(),
             _ => {}
         }
+        let named = a.pairs.iter().any(|(real, _)| old.find(&body, super::json_text(real).as_bytes()).is_some())
+            || a.others.iter().any(|o| old.find(&body, super::json_text(&format!("{o}/")).as_bytes()).is_some());
+        assert_eq!(
+            a.names_any(&body, super::json_text),
+            named,
+            "round {round}: the first search on {} with {:?}, others {:?}",
+            String::from_utf8_lossy(&body),
+            a.pairs,
+            a.others
+        );
         let (want, got) = (old.outbound(&body), a.outbound(&body));
         assert_eq!(
             got.as_deref().map(String::from_utf8_lossy),
@@ -941,6 +951,9 @@ fn outbound_matches_the_old_rewrite() {
         assert_eq!(a.is_hidden(&p), old.is_hidden(&p), "round {round}: {p:?} with {:?}, others {:?}", a.pairs, a.others);
     }
     assert!(swapped > 2_000 && same > 2_000, "both kinds of reply were compared: {swapped} changed, {same} unchanged");
+    // An empty real path is never "found", as before.
+    let a = super::Aliases::new(vec![(String::new(), "~x".into())], "bob".into(), vec![], vec![], None);
+    assert!(!a.names_any(b"abc", super::json_text) && Old::of(&a).find(b"abc", b"").is_none());
 }
 
 /// Card 391: the same with bob's real view of the server (a folder and a file shared with him, a
