@@ -579,7 +579,7 @@ fn row_control(ui: &mut egui::Ui, look: &starbase_design::ui::Look, app: &mut Sh
     let ctx = ui.ctx().clone();
     let name = format!("{} switch", s.label);
     // A tick box over an "off" switch: shown on while the stored value is not off.
-    let mut tick_off = |ui: &mut egui::Ui, target: &str, off: bool, set: &mut dyn FnMut(bool)| {
+    let tick_off = |ui: &mut egui::Ui, target: &str, off: bool, set: &mut dyn FnMut(bool)| {
         let mut on = !off;
         let r = starbase_design::ui::switch(ui, look, &mut on, &name);
         house::target(&ctx, target, r.rect);
