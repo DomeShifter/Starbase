@@ -25,7 +25,7 @@ fn backups_ends(waiting: bool) -> (bool, bool) {
             }
             acc.settings_ui(&ctx);
             *handed |= starbase_design::ui::take_settings_request(&ctx, &[APP_TAB]).is_some();
-            *dropped |= ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::new(DROP_PARKED))).is_some();
+            *dropped |= ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(DROP_PARKED))).is_some();
         },
         (acc, false, false),
     );

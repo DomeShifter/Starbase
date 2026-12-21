@@ -274,7 +274,7 @@ pub fn backups_closed(ctx: &egui::Context) {
     } else {
         // Nothing of Sheets waits: the draft parked behind Backups is dropped, so a later hand-back
         // never reuses its old base (card 397 slice 1b review, carried to 1c).
-        ctx.data_mut(|m| m.insert_temp(egui::Id::new(DROP_PARKED), true));
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(DROP_PARKED), true));
     }
 }
 
@@ -311,7 +311,7 @@ impl SettingsWindow {
         let handed = starbase_design::ui::take_settings_request(ctx, &[APP_TAB]).is_some();
         let asked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(REQUEST))).is_some();
         let (owner, on) = (is_owner(), program());
-        let drop_parked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::new(DROP_PARKED))).is_some();
+        let drop_parked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(DROP_PARKED))).is_some();
         if drop_parked && !asked && self.away {
             self.draft = None;
             self.away = false;
