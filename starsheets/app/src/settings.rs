@@ -269,13 +269,26 @@ impl Drop for LocaleTurn {
 /// Cancel, so Sheets' waiting choices stay: the Sheets part is handed its window back.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn backups_closed(ctx: &egui::Context) {
-    if with_state(ctx, |s| s.pending_ids().iter().any(|id| id.starts_with("sheets."))) {
-        starbase_design::ui::request_settings_tab(ctx, APP_TAB);
-    } else {
+    match after_backups(with_state(ctx, |s| s.pending_ids())) {
+        AfterBackups::HandBack => starbase_design::ui::request_settings_tab(ctx, APP_TAB),
         // Nothing of Sheets waits: the draft parked behind Backups is dropped, so a later hand-back
         // never reuses its old base (card 397 slice 1b review, carried to 1c).
-        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(DROP_PARKED), true));
+        AfterBackups::DropDraft => ctx.data_mut(|m| m.insert_temp(egui::Id::unique(DROP_PARKED), true)),
     }
+}
+
+/// What Sheets' part does when the owner's Backups window ends.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AfterBackups {
+    /// A Sheets choice waits for Save: Sheets gets its window back, the choices kept.
+    HandBack,
+    /// None waits: the parked draft is dropped.
+    DropDraft,
+}
+
+/// The one rule for [`backups_closed`], from the ids of the choices waiting for Save.
+pub(crate) fn after_backups(waiting: Vec<&'static str>) -> AfterBackups {
+    if waiting.iter().any(|id| id.starts_with("sheets.")) { AfterBackups::HandBack } else { AfterBackups::DropDraft }
 }
 
 /// Set when Backups closed with nothing of Sheets waiting: the parked draft goes.

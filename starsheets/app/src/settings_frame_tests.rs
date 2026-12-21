@@ -295,3 +295,15 @@ fn s397c_each_section_shows_one_row_per_setting() {
         }
     }
 }
+
+/// The rule for what Sheets does when Backups ends (the account part, browser only, calls it): a
+/// waiting Sheets choice hands the window back, anything else (nothing, or another part's choice)
+/// drops the parked draft. Both outcomes are looked at, so a mutant that always picks one fails.
+#[test]
+fn s397c_after_backups_hands_back_only_for_a_waiting_sheets_choice() {
+    use crate::settings::{AfterBackups, after_backups};
+    assert_eq!(after_backups(vec!["sheets.formats.locale"]), AfterBackups::HandBack);
+    assert_eq!(after_backups(vec!["sheets.toolbar.colour", "photos.order"]), AfterBackups::HandBack);
+    assert_eq!(after_backups(vec![]), AfterBackups::DropDraft);
+    assert_eq!(after_backups(vec!["photos.order"]), AfterBackups::DropDraft);
+}
