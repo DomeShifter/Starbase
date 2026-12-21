@@ -10,12 +10,13 @@ fn harness() -> egui_kittest::Harness<'static, SheetApp> {
     app.session.execute("file.new", json!({})).unwrap();
     app.fonts_ready = true;
     app.session.execute("selection.set", json!({"cell": "B2"})).unwrap();
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
-        |ui, app: &mut SheetApp| {
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h =
+        egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+            |ui, app: &mut SheetApp| {
+                app.ui(ui);
+            },
+            app,
+        );
     egui_extras::install_image_loaders(&h.ctx);
     starbase_design::fonts::install_shared_faces(&h.ctx);
     h.run_steps(4);
