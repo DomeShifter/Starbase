@@ -158,3 +158,41 @@ async fn with_sign_in_off_the_first_save_goes_beside_the_original() {
     let r = send(&app, ip, "PUT", &format!("/api/files/{id}"), "", &[("if-match", "x")], DOCX.to_vec()).await;
     assert_eq!(r.status, 422, "{:?}", r.json);
 }
+
+/// Only routes that were there before card 340 S2d, so it fails on the old server by what
+/// happened to the file: an app save (it names the version it opened) wrote `.docx` bytes over it.
+#[tokio::test]
+async fn an_app_save_over_a_doc_or_rtf_changes_nothing() {
+    let app = crate::tests::app(false);
+    let ip = "10.9.8.7";
+    for (name, legacy) in [("Memo.doc", true), ("Letter.rtf", true), ("Shout.RTF", true), ("Real.docx", false)] {
+        let up = send(&app, ip, "POST", &format!("/api/files?name={name}&as_is=1"), "", &[], RTF.to_vec()).await;
+        assert_eq!(up.json["name"], name, "{} {:?}", up.status, up.json);
+        let url = format!("/api/files/{}", up.json["id"].as_str().unwrap());
+        let version = up.json["version"].as_str().unwrap().to_string();
+        let r = send(&app, ip, "PUT", &url, "", &[("if-match", version.as_str())], DOCX.to_vec()).await;
+        let now = send(&app, ip, "GET", &url, "", &[], vec![]).await;
+        // `.docx` is the positive control: the same save does land there.
+        assert_eq!(now.bytes, if legacy { RTF } else { DOCX }, "{name}: its bytes after an app save");
+        assert_eq!(r.status, if legacy { 422 } else { 200 }, "{name}: {:?}", r.json);
+    }
+}
+
+/// The one exception, both sides: the Drive's "Upload new version" (`If-Match: *`) replaces a
+/// `.doc`/`.rtf`, but never with a `.docx`, which is what every Docs save sends.
+#[tokio::test]
+async fn a_docs_save_cannot_use_the_upload_a_new_version_exception() {
+    let app = crate::tests::app(false);
+    let ip = "10.9.8.7";
+    let doc: &[u8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1 a newer Word 97 file";
+    for (name, newer) in [("Memo.doc", doc), ("Letter.rtf", b"{\\rtf1 a newer letter}".as_slice())] {
+        let up = send(&app, ip, "POST", &format!("/api/files?name={name}&as_is=1"), "", &[], RTF.to_vec()).await;
+        let url = format!("/api/files/{}", up.json["id"].as_str().unwrap());
+        let r = send(&app, ip, "PUT", &url, "", &[("if-match", "*")], DOCX.to_vec()).await;
+        assert_eq!(send(&app, ip, "GET", &url, "", &[], vec![]).await.bytes, RTF, "{name}: a .docx never goes into it");
+        assert_eq!(r.status, 422, "{name}: {:?}", r.json);
+        let r = send(&app, ip, "PUT", &url, "", &[("if-match", "*")], newer.to_vec()).await;
+        assert_eq!(r.status, 200, "{name}: {:?}", r.json);
+        assert_eq!(send(&app, ip, "GET", &url, "", &[], vec![]).await.bytes, newer, "{name}: the new version landed");
+    }
+}
