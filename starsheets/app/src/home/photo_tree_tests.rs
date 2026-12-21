@@ -152,13 +152,13 @@ fn kittest_tree337_shared_drive_change_shows_next_frame() {
     use super::drives::DriveInfo;
     let drive = |name: &str, role: &str| DriveInfo { id: "d1".into(), name: name.into(), role: role.into(), members: 2, changed: 0 };
     let mut h = menu(photos_account(10, 2));
-    h.state_mut().drives = Some(vec![drive("Team", "owner")]);
+    h.state_mut().drv.drives = Some(vec![drive("Team", "owner")]);
     h.run_steps(2);
     assert_eq!(h.state().photos.ftree.node("d:+d1").map(|n| n.name.clone()), Some("Team".into()), "an added drive is drawn");
-    h.state_mut().drives = Some(vec![drive("Crew", "owner")]);
+    h.state_mut().drv.drives = Some(vec![drive("Crew", "owner")]);
     h.run_steps(2);
     assert_eq!(h.state().photos.ftree.node("d:+d1").map(|n| n.name.clone()), Some("Crew".into()), "a renamed drive is drawn");
-    h.state_mut().drives = Some(vec![drive("Crew", "view")]);
+    h.state_mut().drv.drives = Some(vec![drive("Crew", "view")]);
     h.run_steps(2);
     assert_eq!(h.state().photos.ftree.node("d:+d1").and_then(|n| n.owner.clone()), Some("Viewer".into()), "a new role is drawn");
 }

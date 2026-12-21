@@ -23,7 +23,7 @@ fn home() -> Home {
         ..Default::default()
     });
     h.files.push(FileRow { id: "k1".into(), name: "Uniform list.docx".into(), folder: "+ks03".into(), role: "edit".into(), ..Default::default() });
-    h.drives = Some(vec![
+    h.drv.drives = Some(vec![
         DriveInfo { id: "tp01".into(), name: "Team plans".into(), role: "owner".into(), members: 4, changed: 0 },
         DriveInfo { id: "ks03".into(), name: "Kids' school".into(), role: "edit".into(), members: 12, changed: 0 },
     ]);
@@ -351,7 +351,7 @@ fn searched(loaded: bool) -> Home {
     h.folders = folders;
     h.search = "te".into();
     if loaded {
-        h.drives = Some(drives::parse_drives(&real(DRIVES_REPLY)));
+        h.drv.drives = Some(drives::parse_drives(&real(DRIVES_REPLY)));
     }
     h
 }
