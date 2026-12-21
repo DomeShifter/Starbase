@@ -97,6 +97,8 @@ mod localstore_names_tests;
 mod menu_help;
 #[cfg(test)]
 mod menu_help_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod grid_enter_arrow_tests;
 mod menuactions;
 mod merge;
 mod messages;
