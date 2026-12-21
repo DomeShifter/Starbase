@@ -118,7 +118,8 @@ impl Aliases {
         // someone else's too: hidden unless reachable (card 303 adds drives to the allow-list).
         for path in store.folder_index().keys() {
             let top = crate::store::space_of(path);
-            if !top.is_empty() && !accounts.iter().any(|a| a == top) {
+            // A name met twice is kept once by `for_access` (a set), not looked for in the list here.
+            if !top.is_empty() {
                 accounts.push(top.to_string());
             }
         }

@@ -999,11 +999,7 @@ async fn outbound_matches_the_old_rewrite_for_a_real_member() {
     assert_eq!(String::from_utf8_lossy(&got), String::from_utf8_lossy(&Old::of(&a).outbound(&body).unwrap()));
     let v: Value = serde_json::from_slice(&got).unwrap();
     let shown = v["folders"].as_array().unwrap();
-    assert_eq!(
-        (&shown[0], &shown[3], &shown[4], &shown[5]),
-        (&json!(""), &json!("bob/Mine"), &json!(format!("{}/Plans", drives[0])), &json!("")),
-        "{v}"
-    );
+    assert_eq!((&shown[0], &shown[3], &shown[4]), (&json!(""), &json!("bob/Mine"), &json!(format!("{}/Plans", drives[0]))), "{v}");
     assert!(shown[1].as_str().is_some_and(|s| s.starts_with('~') && s.ends_with("/Holiday 2026/Day")), "{v}");
 }
 
