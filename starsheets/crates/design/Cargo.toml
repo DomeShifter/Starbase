@@ -14,6 +14,8 @@ publish = false
 # The editors' New popup (card 293) offers the real template list.
 starbase-templates = { path = "../templates" }
 starbase-clipboard = { path = "../clipboard", optional = true }
+# What a save sent, by its SHA-256 (`save_sure`, card 402): the browser's own hashing needs https.
+sha2 = "0.11"
 egui = { workspace = true, optional = true }
 # The New popup's template pictures (card 293 step 7): small PNGs decoded once.
 png = { version = "0.18", optional = true }
