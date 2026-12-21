@@ -4141,12 +4141,20 @@ impl Store {
             ([], "PUT") => {
                 // Card 340 S2d: an app's save never goes over a `.doc`/`.rtf` (Docs reads them and
                 // saves a `.docx` copy: `POST files/<id>/docx`). Only the Drive's deliberate "upload
-                // a new version" (`If-Match: *`) replaces one. Nothing is written or versioned.
-                if starbase_templates::kinds::is_legacy(&path) && if_match.map(str::trim) != Some("*") {
-                    return Ok(Reply::Json(
-                        json!({"error": "A .doc or .rtf file is never saved over: Save makes a .docx copy of it", "name": base_of(&path)}),
-                        422,
-                    ));
+                // a new version" (`If-Match: *`) replaces one, and never with a `.docx` (a zip): that is
+                // what every Docs save sends, and such a file no longer opens as what its name says.
+                // Nothing is written or versioned.
+                if starbase_templates::kinds::is_legacy(&path) {
+                    let refused = if if_match.map(str::trim) != Some("*") {
+                        Some("A .doc or .rtf file is never saved over: Save makes a .docx copy of it")
+                    } else if body.starts_with(b"PK\x03\x04") {
+                        Some("A .docx can't replace a .doc or .rtf file: upload it as a new file")
+                    } else {
+                        None
+                    };
+                    if let Some(why) = refused {
+                        return Ok(Reply::Json(json!({"error": why, "name": base_of(&path)}), 422));
+                    }
                 }
                 // Saving over an existing file must name the version it was made from (`If-Match`).
                 // `If-Match: *` is the explicit "replace whatever is there"; no header or an empty one
