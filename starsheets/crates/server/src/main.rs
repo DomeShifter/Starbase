@@ -736,7 +736,10 @@ async fn gate(
                     // is the owner's (the store also checks it is the caller's own space).
                     (["kanban", _, "bin" | "restore"], "POST") => need(role, Role::Edit)?,
                     (["kanban", _, "forget"], "POST") => need(role, Role::Owner)?,
-                    (["copy"], "POST") => {
+                    // Card 340 S2d: a `.doc`/`.rtf`'s first Save in Docs (`docx`) is a copy too: it
+                    // goes beside the original only when the person may add files there, else into
+                    // their own folder; a folder they picked must take new files.
+                    (["copy"] | ["docx"], "POST") => {
                         need(role, Role::View)?;
                         let parent = store::parent_of(&path);
                         let target = match q.get("folder") {
@@ -2580,7 +2583,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let from_outside = !made_here
         && ((m == "POST"
             && ((p.len() == 1 && p[0] == "files" && (q.get("as_is").is_some_and(|v| v == "1") || q.get("imported").is_some_and(|v| v == "1")))
-                || (p.len() == 3 && p[0] == "files" && p[2] == "copy")))
+                // A `.docx` made from a `.doc`/`.rtf` (card 340 S2d) carries that file's content.
+                || (p.len() == 3 && p[0] == "files" && (p[2] == "copy" || p[2] == "docx"))))
             // The last piece of an upload in pieces (card 193): a file from outside, as an upload.
             || (m == "PUT" && p.len() == 3 && p[0] == "files" && p[1] == "uploads"));
     let (m2, p2) = (m.clone(), p.clone());
@@ -2677,6 +2681,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                         }
                         ("POST", [_, _, c]) if c == "copy" => {
                             v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", "a copy".to_string()))
+                        }
+                        ("POST", [_, _, c]) if c == "docx" => {
+                            v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", "a .docx copy".to_string()))
                         }
                         ("POST", [_, id, c]) if c == "rename" => Some((id.clone(), "renamed", act_q.get("name").cloned().unwrap_or_default())),
                         ("POST", [_, id, c]) if c == "move" => Some((id.clone(), "moved", act_q.get("folder").cloned().unwrap_or_default())),

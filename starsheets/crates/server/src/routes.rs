@@ -389,6 +389,8 @@ pub static ROUTES: &[Route] = &[
     store(POST, &[Lit("files")], File, Gate::Files),
     store(PUT, &[Lit("files"), Lit("uploads"), Any], File, Gate::Files),
     store(PUT, &[Lit("files"), Any], File, Gate::Files),
+    // Card 340 S2d: a `.doc`/`.rtf`'s first Save in Docs carries the whole `.docx`.
+    store(POST, &[Lit("files"), Any, Lit("docx")], File, Gate::Files),
     // Opening a document (a GET) counts for Recent, so it can change the list too.
     Route { lists: Lists::AlsoOnRead, ..store(ANY, &[Lit("files"), Any], Small, Gate::Files) },
     store(ANY, &[Lit("files"), Rest], Small, Gate::Files),

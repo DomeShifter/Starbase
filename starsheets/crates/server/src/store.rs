@@ -4139,6 +4139,15 @@ impl Store {
                 Ok(Reply::File { data, name: base_of(&path), version: self.version_of(&fpath)?, folder: parent_of(&path), modified })
             }
             ([], "PUT") => {
+                // Card 340 S2d: an app's save never goes over a `.doc`/`.rtf` (Docs reads them and
+                // saves a `.docx` copy: `POST files/<id>/docx`). Only the Drive's deliberate "upload
+                // a new version" (`If-Match: *`) replaces one. Nothing is written or versioned.
+                if starbase_templates::kinds::is_legacy(&path) && if_match.map(str::trim) != Some("*") {
+                    return Ok(Reply::Json(
+                        json!({"error": "A .doc or .rtf file is never saved over: Save makes a .docx copy of it", "name": base_of(&path)}),
+                        422,
+                    ));
+                }
                 // Saving over an existing file must name the version it was made from (`If-Match`).
                 // `If-Match: *` is the explicit "replace whatever is there"; no header or an empty one
                 // is refused, so a client that lost track of the version cannot silently overwrite.
@@ -4278,6 +4287,30 @@ impl Store {
                 crate::sharing::after_move_landed(self, &path, &new)?;
                 crate::drive_activity::note_moves(self, qs(q, "who").unwrap_or(""), &[(path.clone(), new)]);
                 ok(json!({"name": name, "id": fid}))
+            }
+            // Card 340 S2d: the first Save of a `.doc`/`.rtf` opened in Docs: the body (a .docx) is
+            // a NEW file; the original is only looked up, never written. Name: `?name=` (typed in
+            // the title row before this save) or the original's, always ending in one `.docx`.
+            // Folder: `?folder=` (picked with the folder icon before this save), else the
+            // original's (main.rs's gate puts the person's own folder there when they can't add
+            // files to it; with sign-in off it is the original's).
+            (["docx"], "POST") if starbase_templates::kinds::is_legacy(&path) => {
+                let parent = parent_of(&path);
+                let folder = rel(Some(qs(q, "folder").unwrap_or(&parent)))?;
+                self.need_folder(&folder)?;
+                self.not_busy_into(&folder)?;
+                let typed = qs(q, "name").map_or_else(|| base_of(&path), str::to_string);
+                let cleaned = clean_name(Some(&starbase_templates::kinds::first_save_name(&typed)));
+                let stem = cleaned.strip_suffix(".docx").unwrap_or(&cleaned).to_string();
+                let name = self.reserve_name(&folder, &stem, ".docx", None)?;
+                let new_path = join(&folder, &name);
+                self.write_file(&self.full(&new_path), body)?;
+                let new_id = random_hex(8);
+                index.insert(new_id.clone(), new_path.clone());
+                self.add_index_entry(index, &new_id, &new_path)?;
+                let version = self.version_of(&self.full(&new_path))?;
+                let beside = folder == parent;
+                return Ok(Reply::Json(json!({"id": new_id, "name": name, "folder": folder, "version": version, "beside": beside}), 201));
             }
             (["copy"], "POST") => {
                 let parent = parent_of(&path);
