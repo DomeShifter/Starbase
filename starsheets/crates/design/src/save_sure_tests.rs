@@ -669,7 +669,7 @@ impl World {
             }
         }
         match self.wrong.take() {
-            Some(what) => Err(format!("{what}\n{}", self.log.join("\n"))),
+            Some(what) => Err(format!("{what}: {}", self.log.join("; "))),
             None => Ok(self.met),
         }
     }
