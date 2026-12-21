@@ -602,7 +602,7 @@ impl Home {
     /// The places Move to… offers for these items: the drives I can add to as well, but for
     /// things in a drive I am not a Manager of, only that drive (no way out, D8).
     pub(super) fn move_places_for(&self, items: &[Item]) -> Vec<(String, String)> {
-        let drives = || self.drives.iter().flatten().filter(|d| d.editor_or_more());
+        let drives = || self.drv.drives.iter().flatten().filter(|d| d.editor_or_more());
         if let Some(id) = items.iter().find(|i| self.item_in_drive_without_manager(i)).and_then(|i| self.item_drive_id(i)) {
             return vec![(format!("+{id}"), self.drive_name_or_generic(&id))];
         }
