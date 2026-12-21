@@ -17,6 +17,8 @@ struct State {
     back: bool,
     /// The owner closed Backups (its own Save / Close).
     backups_closed: bool,
+    /// The row targets drawn in the latest frame (`settings:row:<id>`).
+    rows: std::collections::HashMap<String, egui::Rect>,
 }
 
 fn harness() -> egui_kittest::Harness<'static, State> {
@@ -29,6 +31,7 @@ fn harness() -> egui_kittest::Harness<'static, State> {
         pending_save: false,
         back: false,
         backups_closed: false,
+        rows: Default::default(),
     };
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_accessibility_check(false).build_ui_state(
         move |ui, s: &mut State| {
@@ -58,6 +61,12 @@ fn harness() -> egui_kittest::Harness<'static, State> {
                 s.account = None;
             }
             s.win.ui(&mut s.app, &ctx);
+            s.rows.clear();
+            for st in starbase_design::settings_catalogue::SECTIONS.iter().flat_map(|c| c.settings) {
+                if let Some(r) = crate::house::target_rect(&ctx, &format!("settings:row:{}", st.id)) {
+                    s.rows.insert(st.id.to_string(), r);
+                }
+            }
         },
         state,
     );
@@ -276,7 +285,7 @@ fn s397c_each_section_shows_one_row_per_setting() {
         h.run_steps(3);
         let mut last_bottom = 0.0;
         for s in sec.settings.iter().filter(|s| s.on.shows_on(Where::Web)) {
-            let r = crate::house::target_rect(&h.ctx, &format!("settings:row:{}", s.id)).unwrap_or_else(|| panic!("a row for {}", s.id));
+            let r = *h.state().rows.get(s.id).unwrap_or_else(|| panic!("a row for {}", s.id));
             assert!(r.top() >= last_bottom - 0.5, "{} follows the one before", s.id);
             last_bottom = r.bottom();
             let two_lines = 14.0 + 12.0;
