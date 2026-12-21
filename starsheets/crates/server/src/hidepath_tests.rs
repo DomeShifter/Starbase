@@ -122,7 +122,13 @@ async fn a_shared_folder_or_file_never_shows_the_owners_folders_above_it() {
 
 #[test]
 fn stand_ins_go_both_ways_and_leave_other_names_alone() {
-    let a = super::Aliases::new(vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())], "bob".into(), vec!["ada".into()], vec![], None);
+    let a = super::Aliases::new(
+        vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())],
+        "bob".into(),
+        vec!["ada".into()],
+        vec![],
+        None,
+    );
     assert_eq!(a.to_real("~f1/Holiday 2026/Day1").as_deref(), Some("ada/Private/Holiday 2026/Day1"));
     assert_eq!(a.to_real("~f2").as_deref(), Some("ada/Private"));
     assert_eq!(a.to_real("~f1/Holiday 2026x"), None);
@@ -172,7 +178,13 @@ fn stand_ins_go_both_ways_and_leave_other_names_alone() {
 /// paths, bare account names and things that aren't anyone's path stay as they are.
 #[test]
 fn only_reachable_paths_are_shown_for_a_share_at_the_top_of_a_space() {
-    let a = super::Aliases::new(vec![("ada/Holiday".into(), "~f1/Holiday".into())], "bob".into(), vec!["ada".into(), "carol".into()], vec!["ada/Loose.csv".into()], None);
+    let a = super::Aliases::new(
+        vec![("ada/Holiday".into(), "~f1/Holiday".into())],
+        "bob".into(),
+        vec!["ada".into(), "carol".into()],
+        vec!["ada/Loose.csv".into()],
+        None,
+    );
     let body = json!({
         "moving": {"ada/Holiday/V": "ada/Taxes/Archive", "ada/Holiday/W": "ada/Holiday/X", "ada/Holiday/Y": "ada/Holiday"},
         "folders": ["ada/Taxes", "carol/Notes", "bob/Mine", "ada", "image/png", "ada/Loose.csv"],
@@ -293,7 +305,13 @@ async fn an_editor_works_in_a_shared_folder_through_its_stand_in() {
 /// work whatever follows the path ('.', ' ', ':', "'").
 #[test]
 fn only_path_fields_are_swapped_and_prose_swaps_at_any_boundary() {
-    let a = super::Aliases::new(vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())], "bob".into(), vec!["ada".into()], vec![], None);
+    let a = super::Aliases::new(
+        vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())],
+        "bob".into(),
+        vec!["ada".into()],
+        vec![],
+        None,
+    );
     let body = json!({
         "files": [{"id": "x", "folder": "ada/Private/Holiday 2026/Day1", "name": "ada/Private/Holiday 2026 plan.csv"}],
         "folders": ["ada/Private/Holiday 2026", "bob/Mine", {"path": "ada/Private/Holiday 2026/Day1"}],
@@ -879,7 +897,8 @@ fn random_aliases(d: &mut Dice) -> super::Aliases {
     let pairs: Vec<(String, String)> =
         reals.into_iter().enumerate().map(|(i, r)| (r.clone(), format!("~s{i}/{}", r.rsplit('/').next().unwrap()))).collect();
     // Some shared spaces are left out of `others` (a caller that names no accounts).
-    let others: Vec<String> = SPACES.iter().filter(|s| !matches!(**s, "bob" | "image" | "~f9" | "") && d.below(3) > 0).map(|s| s.to_string()).collect();
+    let others: Vec<String> =
+        SPACES.iter().filter(|s| !matches!(**s, "bob" | "image" | "~f9" | "") && d.below(3) > 0).map(|s| s.to_string()).collect();
     let files: Vec<String> = (0..d.below(3)).map(|_| theirs(d)).collect();
     super::Aliases::new(pairs, "bob".into(), others, files, None)
 }
@@ -910,7 +929,11 @@ fn outbound_matches_the_old_rewrite() {
             a.others,
             a.files
         );
-        if want.is_some() { swapped += 1 } else { same += 1 }
+        if want.is_some() {
+            swapped += 1
+        } else {
+            same += 1
+        }
         let text = format!("{}{}", d.pick(&["", "Moved ", "x"]), random_path(&mut d));
         assert_eq!(a.outbound_text(&text), old.outbound_text(&text), "round {round}: text {text:?} with {:?}, others {:?}", a.pairs, a.others);
         let p = random_path(&mut d);
@@ -961,7 +984,11 @@ async fn outbound_matches_the_old_rewrite_for_a_real_member() {
     assert_eq!(String::from_utf8_lossy(&got), String::from_utf8_lossy(&Old::of(&a).outbound(&body).unwrap()));
     let v: Value = serde_json::from_slice(&got).unwrap();
     let shown = v["folders"].as_array().unwrap();
-    assert_eq!((&shown[0], &shown[3], &shown[4], &shown[5]), (&json!(""), &json!("bob/Mine"), &json!(format!("{}/Plans", drives[0])), &json!("")), "{v}");
+    assert_eq!(
+        (&shown[0], &shown[3], &shown[4], &shown[5]),
+        (&json!(""), &json!("bob/Mine"), &json!(format!("{}/Plans", drives[0])), &json!("")),
+        "{v}"
+    );
     assert!(shown[1].as_str().is_some_and(|s| s.starts_with('~') && s.ends_with("/Holiday 2026/Day")), "{v}");
 }
 
@@ -982,7 +1009,8 @@ fn more_accounts_do_not_multiply_the_scan() {
         assert_eq!(got, old.outbound(&body));
         (new, old.steps.get())
     };
-    let rows = |folder: &str| json!({"files": (0..200).map(|n| json!({"id": n, "folder": format!("{folder}/Day{n}"), "name": "x/y"})).collect::<Vec<_>>()});
+    let rows =
+        |folder: &str| json!({"files": (0..200).map(|n| json!({"id": n, "folder": format!("{folder}/Day{n}"), "name": "x/y"})).collect::<Vec<_>>()});
     // Someone else's paths (search and walk), and only bob's own (the search alone).
     for folder in ["ada/Private/Holiday 2026", "ada/Taxes", "bob/Mine"] {
         let ((few, old_few), (many, old_many)) = (count(10, &rows(folder)), count(1_000, &rows(folder)));
