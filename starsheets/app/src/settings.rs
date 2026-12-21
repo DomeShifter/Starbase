@@ -273,7 +273,9 @@ pub fn backups_closed(ctx: &egui::Context) {
         AfterBackups::HandBack => starbase_design::ui::request_settings_tab(ctx, APP_TAB),
         // Nothing of Sheets waits: the draft parked behind Backups is dropped, so a later hand-back
         // never reuses its old base (card 397 slice 1b review, carried to 1c).
-        AfterBackups::DropDraft => ctx.data_mut(|m| m.insert_temp(egui::Id::unique(DROP_PARKED), true)),
+        AfterBackups::DropDraft => ctx.data_mut(|m| {
+            m.insert_temp(egui::Id::unique(DROP_PARKED), true);
+        }),
     }
 }
 
