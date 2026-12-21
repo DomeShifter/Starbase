@@ -194,7 +194,7 @@ fn s397b_search_opens_the_section_of_a_hit() {
         "the hit is listed (box holds {typed:?}, search state {:?})",
         with_state(&h.ctx, |s| s.search.clone())
     );
-    h.get_by_label("Show Smart Fill suggestions switch").click();
+    h.get_by_label("Show Smart Fill suggestions").click();
     h.run_steps(3);
     assert!(h.query_by_label("Complete what I type from the column").is_some(), "its section opened");
 }
