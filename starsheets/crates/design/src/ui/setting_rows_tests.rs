@@ -13,6 +13,7 @@ fn draw(id: &'static str, owner: bool, on: Where) -> (Vec<&'static str>, Vec<(&'
     let seen = std::cell::RefCell::new(Vec::new());
     let rows = std::cell::RefCell::new(Vec::new());
     let mut h = Harness::builder().with_size(vec2(900.0, 700.0)).with_accessibility_check(false).build_ui(|ui| {
+        seen.borrow_mut().clear();
         *rows.borrow_mut() = section_rows(ui, &Look::LIGHT, section(id), owner, on, |ui, s| {
             seen.borrow_mut().push(s.id);
             ui.label(format!("control of {}", s.id));
