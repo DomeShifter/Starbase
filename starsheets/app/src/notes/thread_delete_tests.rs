@@ -26,7 +26,9 @@ fn app(author: &str, reply: Option<&str>) -> SheetApp {
     for (c, v) in [("B1", "x"), ("B2", "x"), ("B3", "y")] {
         app.session.execute("cell.set", json!({ "cell": c, "input": v })).unwrap();
     }
-    app.session.execute("review.newComment", json!({ "cell": "B2", "text": "Is 148 right?", "author": author, "date": "2026-12-20T09:12:00Z" })).unwrap();
+    app.session
+        .execute("review.newComment", json!({ "cell": "B2", "text": "Is 148 right?", "author": author, "date": "2026-12-20T09:12:00Z" }))
+        .unwrap();
     if let Some(r) = reply {
         app.session.execute("review.replyComment", json!({ "cell": "B2", "text": "Yes", "author": r })).unwrap();
     }
