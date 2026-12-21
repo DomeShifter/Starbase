@@ -97,29 +97,10 @@ fn s397c_the_pill_shows_its_words() {
 fn s397c_an_owner_only_setting_is_shown_to_the_owner_alone() {
     use crate::settings_catalogue::{Apply, Body, Kept, Key};
     const fn one(id: &'static str, owner_only: bool) -> Setting {
-        Setting {
-            id,
-            label: id,
-            sentence: "",
-            control: Control::Tick,
-            key: Key::None,
-            kept: Kept::Account,
-            words: &[],
-            owner_only,
-            on: Where::Both,
-        }
+        Setting { id, label: id, sentence: "", control: Control::Tick, key: Key::None, kept: Kept::Account, words: &[], owner_only, on: Where::Both }
     }
     static SETTINGS: [Setting; 2] = [one("t.everyone", false), one("t.owner", true)];
-    let sec = Section {
-        id: "t",
-        app: None,
-        title: "T",
-        apply: Apply::Instant,
-        note: None,
-        owner_only: false,
-        body: Body::Rows,
-        settings: &SETTINGS,
-    };
+    let sec = Section { id: "t", app: None, title: "T", apply: Apply::Instant, note: None, owner_only: false, body: Body::Rows, settings: &SETTINGS };
     let ids = |owner| shown_settings(&sec, owner, Where::Web).map(|s| s.id).collect::<Vec<_>>();
     assert_eq!(ids(true), ["t.everyone", "t.owner"], "positive control: the owner sees it");
     assert_eq!(ids(false), ["t.everyone"], "nobody else does");
