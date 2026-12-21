@@ -4,6 +4,9 @@ use crate::store::Store;
 use std::collections::HashMap;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+#[path = "live_stale_tests.rs"]
+mod stale;
+
 pub(crate) struct Tab {
     name: String,
     pub(crate) rx: UnboundedReceiver<String>,
@@ -452,13 +455,17 @@ fn a_wrong_replay_asks_for_the_finished_state() {
         locale: sync::InputLocale::current(),
         fp: "not the right one".into(),
     };
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: 0, change } });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, change } });
     assert!(matches!(next(&mut a), ToClient::NeedState { cseq: 1 }));
     // Until the state comes, its next change is dropped; the state is accepted.
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "B9", "input": "later"}));
     let wb = a.session.active().unwrap().wb.clone();
     let patch = sync::make_patch(&wb, &wb);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: 0, change: Change::State { patch } } });
+    app.rooms.send(
+        &app,
+        &file,
+        RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, change: Change::State { patch } } },
+    );
     assert_eq!(take_applied(&mut a), ("a".into(), 1));
     let _ = std::fs::remove_dir_all(dir);
 }
