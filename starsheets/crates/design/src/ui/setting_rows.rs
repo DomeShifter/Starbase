@@ -90,10 +90,8 @@ pub fn section_rows(
         if sits_beside(s.control) {
             setting_row(ui, look, s.label, s.sentence, |ui| control(ui, s));
         } else {
-            ui.label(RichText::new(s.label).size(text::LABEL).strong().color(look.text));
-            ui.add_space(space::XS);
-            ui.label(RichText::new(s.sentence).size(text::NOTE).color(look.dim));
-            ui.add_space(space::XS);
+            // The same gap between label and sentence as in a row with its control beside it.
+            setting_row(ui, look, s.label, s.sentence, |_| ());
             control(ui, s);
         }
         rows.push((s.id, Rect::from_min_max(top, egui::pos2(top.x + ui.available_width(), ui.cursor().min.y))));
