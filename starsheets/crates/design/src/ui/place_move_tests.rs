@@ -258,3 +258,45 @@ fn every_server_call_is_an_absolute_url() {
     }
     assert_eq!(count, 6, "every call of every request was checked");
 }
+
+/// Card 340 S2d: a `.doc`/`.rtf` open in Docs before its first Save. Its folder icon reads the
+/// original's place, but Move never moves the original (it once did, and the next save made
+/// `Letter.rtf.xlsx`): it only picks where that first save goes, handed to the app with the
+/// `.docx` name. A person who may not move the original (here `can_move: false`) still picks.
+#[test]
+fn before_the_first_save_move_only_picks_where_it_goes() {
+    let (mut h, t, _) = app(true);
+    reset();
+    sync_first_save("sheets", "ada", ("f1", "Letter.docx", "ada/Work/2026"));
+    assert_eq!(take_requests(), vec![Net::Place("f1".into())], "the original's place is asked for");
+    apply(&h.ctx, Reply::Place(Ok(info("My files \u{203a} Work \u{203a} 2026", false))));
+    h.run();
+    assert_eq!(test_state()["first_save"], true);
+    press(&mut h, target(&t, "bar:place").center());
+    assert_eq!(take_requests(), vec![Net::List], "the click opens Move although the original can't be moved");
+    apply(&h.ctx, Reply::List(Ok(files())));
+    h.run();
+    assert!(h.query_by_label("Move \u{201c}Letter\u{201d}").is_some(), "the picker names the new file");
+    press(&mut h, target(&t, "sheets:move:back").center());
+    h.run();
+    press(&mut h, target(&t, "sheets:move:row:Home").center());
+    h.run();
+    press(&mut h, target(&t, "sheets:move:main").center());
+    h.run();
+    let asked = take_requests();
+    assert!(asked.iter().all(|n| !matches!(n, Net::Move { .. } | Net::Undo { .. })), "nothing moves on the server: {asked:?}");
+    assert_eq!(take_moved(), Some(Moved { name: "Letter.docx".into(), folder: "ada/Home".into(), version: None }), "the app gets the folder");
+    assert!(h.query_by_label("Its first save goes to Home; the original stays where it is").is_some(), "the toast says so");
+    assert_eq!(place().map(|p| p.text), Some("Home".to_string()), "the icon shows the picked folder");
+    // The app passes the picked folder back each frame: nothing is asked again, and a late reply
+    // about the original's place does not draw over the pick.
+    sync_first_save("sheets", "ada", ("f1", "Letter.docx", "ada/Home"));
+    assert!(take_requests().is_empty());
+    apply(&h.ctx, Reply::Place(Ok(info("My files \u{203a} Work \u{203a} 2026", false))));
+    assert_eq!(place().map(|p| p.text), Some("Home".to_string()), "the pick stays drawn");
+    // The first save made the .docx: a plain sync, even with the same id, starts over (a later
+    // Move is a real move of the new file).
+    sync("sheets", "ada", Some(("f1", "Letter.docx", "ada/Home")));
+    assert_eq!(test_state()["first_save"], false);
+    assert_eq!(take_requests(), vec![Net::Place("f1".into())], "the file's own place is read");
+}

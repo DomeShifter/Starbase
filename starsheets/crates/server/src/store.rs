@@ -4310,7 +4310,7 @@ impl Store {
                 self.add_index_entry(index, &new_id, &new_path)?;
                 let version = self.version_of(&self.full(&new_path))?;
                 let beside = folder == parent;
-                return Ok(Reply::Json(json!({"id": new_id, "name": name, "folder": folder, "version": version, "beside": beside}), 201));
+                Ok(Reply::Json(json!({"id": new_id, "name": name, "folder": folder, "version": version, "beside": beside}), 201))
             }
             (["copy"], "POST") => {
                 let parent = parent_of(&path);

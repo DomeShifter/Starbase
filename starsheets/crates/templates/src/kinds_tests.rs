@@ -1,8 +1,8 @@
 //! Card 340 slice 2: the one table of file kinds (see `kinds`).
 
 use crate::kinds::{
-    FileKind, TABLE, docx_copy_name, is_board, is_doc, is_editable, is_legacy, is_slides, kind_of, opens_in_docs, program_for, saved_beside_note,
-    first_save_name, saved_elsewhere_note,
+    FileKind, TABLE, docx_copy_name, first_save_name, is_board, is_doc, is_editable, is_legacy, is_slides, kind_of, opens_in_docs, program_for,
+    saved_beside_note, saved_elsewhere_note,
 };
 
 #[test]
@@ -89,5 +89,8 @@ fn the_first_save_name_has_one_docx_ending() {
     ] {
         assert_eq!(first_save_name(typed), want, "{typed:?}");
     }
-    assert_eq!(saved_elsewhere_note("Letter.docx", "Letter.rtf", "your own folder"), "Saved as \"Letter.docx\" in your own folder; \"Letter.rtf\" is unchanged.");
+    assert_eq!(
+        saved_elsewhere_note("Letter.docx", "Letter.rtf", "your own folder"),
+        "Saved as \"Letter.docx\" in your own folder; \"Letter.rtf\" is unchanged."
+    );
 }

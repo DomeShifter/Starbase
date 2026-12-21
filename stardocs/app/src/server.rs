@@ -120,6 +120,10 @@ struct State {
     /// writes to that file: it creates `Name.docx` beside it (`name` is already that), and the
     /// first reply clears this.
     import_from: Option<String>,
+    /// Card 340 S2d: the folder picked with the folder icon before that first save (`None`: the
+    /// server puts it beside the original, or in the person's own folder when they can't add
+    /// files there).
+    first_folder: Option<String>,
     /// The house save loop: the save on its way, the newest waiting one, one that failed.
     saves: SaveLoop<Vec<u8>>,
     /// Unsent changes found in this browser for this person and file, until Discard or Send.
@@ -485,6 +489,7 @@ impl Link {
                         s.import_from = starbase_templates::kinds::docx_copy_name(&name).map(|_| name.clone());
                         s.name = starbase_templates::kinds::docx_copy_name(&name).unwrap_or_else(|| name.clone());
                         s.folder = folder;
+                        s.first_folder = None;
                         // The document as the server has it: its ids are the server's.
                         s.alias.clear();
                         s.generation += 1;
@@ -627,11 +632,23 @@ impl Link {
     /// with the new version, never a copy.
     pub fn place_sync(&self, _ctx: &egui::Context, app: &str) {
         use starbase_design::ui::place_move as pm;
-        let (file, me) = {
+        let (file, me, importing) = {
             let s = self.state.borrow();
             let me = s.me.as_ref().map(|m| m.1.clone()).unwrap_or_default();
-            (s.id.clone().map(|id| (id, s.name.clone(), s.folder.clone())), me)
+            let folder = if s.import_from.is_some() { s.first_folder.clone().unwrap_or_else(|| s.folder.clone()) } else { s.folder.clone() };
+            (s.id.clone().map(|id| (id, s.name.clone(), folder)), me, s.import_from.is_some())
         };
+        // Card 340 S2d: before a `.doc`/`.rtf`'s first save, Move only picks where that save goes
+        // (the original is never moved, and its name never comes back).
+        if importing {
+            if let Some((i, n, f)) = &file {
+                pm::sync_first_save(app, &me, (i, n, f));
+            }
+            if let Some(m) = pm::take_moved() {
+                self.state.borrow_mut().first_folder = Some(m.folder);
+            }
+            return;
+        }
         pm::sync(app, &me, file.as_ref().map(|(i, n, f)| (i.as_str(), n.as_str(), f.as_str())));
         if let Some(m) = pm::take_moved() {
             let mut s = self.state.borrow_mut();
@@ -864,7 +881,11 @@ impl Link {
                 None => return,
             }
         };
-        let opened = app.session.path.as_ref().and_then(|p| p.file_name()).is_some_and(|n| n.to_string_lossy() == from);
+        // The opened file's name, or an earlier first-save name (renamed in the title row, S2d).
+        let opened = app.session.path.as_ref().and_then(|p| p.file_name()).is_some_and(|n| {
+            let n = n.to_string_lossy();
+            n != to && (n == from || n.to_ascii_lowercase().ends_with(".docx"))
+        });
         if opened {
             app.session.path = Some(std::path::PathBuf::from(to));
         }
@@ -877,6 +898,21 @@ impl Link {
 
     /// Renames the file on the server (the title row).
     pub fn rename(&self, stem: &str) {
+        // Card 340 S2d: before a `.doc`/`.rtf`'s first save there is no file to rename (the
+        // original is never touched): the typed name is the name that save makes.
+        let first = {
+            let mut s = self.state.borrow_mut();
+            s.import_from.is_some().then(|| {
+                s.name = starbase_templates::kinds::first_save_name(stem);
+                s.name.clone()
+            })
+        };
+        if let Some(name) = first {
+            set_title(&name);
+            self.news(format!("Its first save will be called \u{201c}{name}\u{201d}; the original keeps its name"));
+            self.ctx.request_repaint();
+            return;
+        }
         let Some(id) = self.id() else { return };
         let link = self.clone();
         let url = api(&format!("api/files/{id}/rename?name={}", enc(stem)));
@@ -1125,17 +1161,23 @@ impl Link {
     /// One save: the file itself, a new file, or (changed elsewhere) a kept copy. A failed save
     /// hands its bytes back, to try again.
     async fn send(&self, bytes: Vec<u8>) -> Result<(), (Vec<u8>, Reply)> {
-        let (id, version, name, folder, generation, ids, importing) = {
+        let (id, version, name, folder, generation, ids, importing, first_folder) = {
             let s = self.state.borrow();
             // The comment ids the server gave ours, as they are now (a save that waited for the
             // last reply is sent with that reply's ids).
             let ids = if s.comment_only { crate::comment_ids::header(&s.alias) } else { String::new() };
-            (s.id.clone(), s.version.clone(), s.name.clone(), s.folder.clone(), s.generation, ids, s.import_from.clone())
+            (s.id.clone(), s.version.clone(), s.name.clone(), s.folder.clone(), s.generation, ids, s.import_from.clone(), s.first_folder.clone())
         };
         let r = match &id {
-            // A `.doc`/`.rtf` is never written over: the first save makes `Name.docx` beside it
-            // (the server picks a free name), and later saves go to that file.
-            _ if importing.is_some() => self.create(&folder, &name, &bytes).await,
+            // A `.doc`/`.rtf` is never written over: the first save asks the server for a new
+            // `.docx` from it (`POST files/<id>/docx`: one ending, a free name, beside it or in the
+            // person's own folder, or the folder picked with the icon), and later saves go to that
+            // file (card 340 S2d).
+            Some(original) if importing.is_some() => {
+                let there = first_folder.as_ref().map(|f| format!("&folder={}", enc(f))).unwrap_or_default();
+                let url = api(&format!("api/files/{original}/docx?name={}{there}", enc(&name)));
+                fetch("POST", &url, None, Some(&bytes)).await
+            }
             // Saving over a server file must name the version it was opened at; without one the
             // server would (rightly) refuse, and a retry cannot help. Say so instead of dropping it.
             Some(_) if version.is_empty() => {
@@ -1152,8 +1194,19 @@ impl Link {
             Ok((200 | 201, _, body)) => {
                 self.took(&body);
                 if let Some(original) = importing {
+                    use starbase_templates::kinds as k;
                     let shown = self.name();
-                    self.news(starbase_templates::kinds::saved_beside_note(&shown, &original));
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let at = v["folder"].as_str().unwrap_or_default();
+                    // Where the server put it (its reply says), not where it was asked to.
+                    let note = if v["beside"] == true {
+                        k::saved_beside_note(&shown, &original)
+                    } else if first_folder.as_deref() == Some(at) {
+                        k::saved_elsewhere_note(&shown, &original, &format!("\u{201c}{}\u{201d}", at.rsplit('/').next().unwrap_or(at)))
+                    } else {
+                        k::saved_elsewhere_note(&shown, &original, "your own folder, as you can't add files beside it")
+                    };
+                    self.news(note);
                 }
                 // A commenter's new comments got other ids on the server (commenting.rs): kept
                 // and sent with later saves. Only when they can't be (the reply unreadable, too
@@ -1299,11 +1352,17 @@ impl Link {
         if let Some(name) = v.get("name").and_then(|x| x.as_str()) {
             s.name = name.to_string();
         }
+        // Where the server put it (a `.docx` from a `.doc`/`.rtf` may be in the person's own
+        // folder, card 340 S2d): the folder icon and a later "keep a copy" follow.
+        if let Some(folder) = v.get("folder").and_then(|x| x.as_str()) {
+            s.folder = folder.to_string();
+        }
         if let Some(id) = v.get("id").and_then(|x| x.as_str())
             && s.id.as_deref() != Some(id)
         {
             s.id = Some(id.to_string());
             s.import_from = None;
+            s.first_folder = None;
             if let Some(h) = web_sys::window().and_then(|w| w.history().ok()) {
                 let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
             }
