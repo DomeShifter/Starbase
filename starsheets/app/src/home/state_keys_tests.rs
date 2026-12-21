@@ -114,6 +114,20 @@ fn filled() -> Driver {
         h.drv.drive_ask = Some(super::drives::DriveAsk::new(&drive, super::drives::Step::Leave));
         h.open_drive_members(&ctx, &drive);
         h.open_drive_activity(&ctx, &drive);
+        // Card 348 H1b: one Activity row (a real line: kind, who, item, time in ms), so the keys of
+        // `activity.rows[]` are walked; the "added you" notice on show; a share notice on the bar.
+        h.drv.drive_activity.as_mut().expect("the Activity window is open").lines =
+            vec![json!({ "kind": "added", "by": "ann", "who": "bob", "at": 1_765_400_000_000_i64 })];
+        h.drive_notice = Some(("tp01".into(), "Team plans".into()));
+        h.share_notices_arrived(
+            &ctx,
+            Some(vec![starbase_design::ui::share_notice::Notice {
+                item: "file".into(),
+                key: "f1".into(),
+                name: "Budget.xlsx".into(),
+                by: "Ada".into(),
+            }]),
+        );
     }
     d
 }
