@@ -464,15 +464,6 @@ pub struct Home {
     /// A move into a shared drive waiting for the warning to be answered (card 303 slice 6).
     drive_move: Option<drive_move::DriveMove>,
     drive_move_seq: u64,
-    /// The "added you" notice on show (drive id, name), and the drives already told this visit.
-    drive_notice: Option<(String, String)>,
-    /// Who added me, for the notice on show (put back in the queue if another message takes the bar).
-    drive_notice_by: String,
-    drive_notice_seen: std::collections::HashSet<String>,
-    /// Card 355 S6: "Ada shared Budget.xlsx with you" (share_notices.rs).
-    share_notices: starbase_design::ui::share_notice::ShareNotices,
-    /// More "added you" notices waiting to be shown, one after another.
-    drive_notice_queue: std::collections::VecDeque<(String, String, String)>,
     /// Move to…: the folder picker, open for these items.
     move_to: Option<MoveTo>,
     /// The shared New popup (card 293), open from New, a home pill or `?new=`.
@@ -2366,7 +2357,7 @@ impl Home {
                     self.drive_notice_arrived(ctx, n);
                 }
                 Reply::ShareNotices(l) => self.share_notices_arrived(ctx, l),
-                Reply::ShareNoticeCleared(n, ok) => self.share_notices.deleted(ctx, &n, ok),
+                Reply::ShareNoticeCleared(n, ok) => self.drv.share_notices.deleted(ctx, &n, ok),
                 Reply::DriveMoveMembers(seq, v) => self.drive_move_answer(seq, v.map(|v| (None, v))),
                 Reply::DriveMoveShare(seq, i, v) => self.drive_move_answer(seq, v.map(|v| (Some(i), v))),
                 Reply::DriveMade(Ok(id)) => {
