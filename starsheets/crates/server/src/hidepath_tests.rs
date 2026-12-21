@@ -7,6 +7,11 @@ use serde_json::{Value, json};
 
 use crate::tests::{Got, cookie_of, owned, post, send};
 
+thread_local! {
+    /// Lookups and searches made by hidepath.rs on this thread (its `step`).
+    pub(super) static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn enc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
@@ -117,13 +122,7 @@ async fn a_shared_folder_or_file_never_shows_the_owners_folders_above_it() {
 
 #[test]
 fn stand_ins_go_both_ways_and_leave_other_names_alone() {
-    let a = super::Aliases {
-        pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())],
-        me: "bob".into(),
-        others: vec!["ada".into()],
-        files: vec![],
-        reach: None,
-    };
+    let a = super::Aliases::new(vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())], "bob".into(), vec!["ada".into()], vec![], None);
     assert_eq!(a.to_real("~f1/Holiday 2026/Day1").as_deref(), Some("ada/Private/Holiday 2026/Day1"));
     assert_eq!(a.to_real("~f2").as_deref(), Some("ada/Private"));
     assert_eq!(a.to_real("~f1/Holiday 2026x"), None);
@@ -173,13 +172,7 @@ fn stand_ins_go_both_ways_and_leave_other_names_alone() {
 /// paths, bare account names and things that aren't anyone's path stay as they are.
 #[test]
 fn only_reachable_paths_are_shown_for_a_share_at_the_top_of_a_space() {
-    let a = super::Aliases {
-        pairs: vec![("ada/Holiday".into(), "~f1/Holiday".into())],
-        me: "bob".into(),
-        others: vec!["ada".into(), "carol".into()],
-        files: vec!["ada/Loose.csv".into()],
-        reach: None,
-    };
+    let a = super::Aliases::new(vec![("ada/Holiday".into(), "~f1/Holiday".into())], "bob".into(), vec!["ada".into(), "carol".into()], vec!["ada/Loose.csv".into()], None);
     let body = json!({
         "moving": {"ada/Holiday/V": "ada/Taxes/Archive", "ada/Holiday/W": "ada/Holiday/X", "ada/Holiday/Y": "ada/Holiday"},
         "folders": ["ada/Taxes", "carol/Notes", "bob/Mine", "ada", "image/png", "ada/Loose.csv"],
@@ -300,13 +293,7 @@ async fn an_editor_works_in_a_shared_folder_through_its_stand_in() {
 /// work whatever follows the path ('.', ' ', ':', "'").
 #[test]
 fn only_path_fields_are_swapped_and_prose_swaps_at_any_boundary() {
-    let a = super::Aliases {
-        pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())],
-        me: "bob".into(),
-        others: vec!["ada".into()],
-        files: vec![],
-        reach: None,
-    };
+    let a = super::Aliases::new(vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())], "bob".into(), vec!["ada".into()], vec![], None);
     let body = json!({
         "files": [{"id": "x", "folder": "ada/Private/Holiday 2026/Day1", "name": "ada/Private/Holiday 2026 plan.csv"}],
         "folders": ["ada/Private/Holiday 2026", "bob/Mine", {"path": "ada/Private/Holiday 2026/Day1"}],
@@ -650,4 +637,357 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
     // the 22-route table, two batches, delete, two bins, the last list); batch polls and the
     // restore come on top.
     assert!(seen >= 45, "the sweep asked {seen} routes");
+}
+
+/// Card 391: the rewrite as it was before (36dc1379), kept word for word as the yardstick: a
+/// byte-by-byte search per share and per account, and the whole lists walked for every path.
+/// `steps` counts each of those comparisons.
+struct Old<'a> {
+    pairs: &'a [(String, String)],
+    me: &'a str,
+    others: Vec<String>,
+    files: Vec<String>,
+    reach: Option<&'a crate::sharing::Access>,
+    steps: std::cell::Cell<usize>,
+}
+
+impl<'a> Old<'a> {
+    fn of(a: &'a super::Aliases) -> Old<'a> {
+        Old {
+            pairs: &a.pairs,
+            me: &a.me,
+            others: a.others.iter().cloned().collect(),
+            files: a.files.iter().cloned().collect(),
+            reach: a.reach.as_deref(),
+            steps: Default::default(),
+        }
+    }
+
+    fn step(&self) {
+        self.steps.set(self.steps.get() + 1);
+    }
+
+    fn find(&self, hay: &[u8], needle: &[u8]) -> Option<usize> {
+        self.step();
+        if needle.is_empty() || hay.len() < needle.len() {
+            return None;
+        }
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+
+    fn to_shown(&self, s: &str) -> Option<String> {
+        self.pairs.iter().find_map(|(real, alias)| {
+            self.step();
+            if s == real {
+                Some(alias.clone())
+            } else {
+                s.strip_prefix(real.as_str()).and_then(|rest| rest.strip_prefix('/')).map(|rest| format!("{alias}/{rest}"))
+            }
+        })
+    }
+
+    fn is_hidden(&self, s: &str) -> bool {
+        if s.starts_with('~') || !s.contains('/') {
+            return false;
+        }
+        let space = crate::store::space_of(s);
+        let other = |o: &String| {
+            self.step();
+            o == space
+        };
+        if space == self.me || !self.others.iter().any(other) {
+            return false;
+        }
+        !self.reachable(s)
+    }
+
+    fn reachable(&self, s: &str) -> bool {
+        self.to_shown(s).is_some() || self.files.iter().any(|f| f == s) || self.reach.is_some_and(|a| a.folder_listed(s))
+    }
+
+    fn outbound_text(&self, s: &str) -> Option<String> {
+        if !self.pairs.iter().any(|(real, _)| s.contains(real.as_str())) && !self.others.iter().any(|o| s.contains(&format!("{o}/"))) {
+            return None;
+        }
+        let mut out = String::with_capacity(s.len());
+        let mut changed = false;
+        let mut i = 0;
+        while i < s.len() {
+            let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+            let starts_word = !s[..i].chars().next_back().is_some_and(word);
+            if let Some((real, alias)) = self
+                .pairs
+                .iter()
+                .find(|(real, _)| starts_word && s[i..].starts_with(real.as_str()) && !s[i + real.len()..].chars().next().is_some_and(word))
+            {
+                out.push_str(alias);
+                i += real.len();
+                changed = true;
+            } else if starts_word && let Some(len) = self.other_path_at(&s[i..]) {
+                let p = &s[i..i + len];
+                if self.reachable_in_text(p) {
+                    out.push_str(p);
+                } else {
+                    out.push_str(super::OUTSIDE);
+                    changed = true;
+                }
+                i += len;
+            } else {
+                let c = s[i..].chars().next().unwrap_or('\0');
+                out.push(c);
+                i += c.len_utf8().max(1);
+            }
+        }
+        changed.then_some(out)
+    }
+
+    fn other_path_at(&self, s: &str) -> Option<usize> {
+        self.others.iter().find(|o| s.strip_prefix(o.as_str()).is_some_and(|r| r.starts_with('/')))?;
+        let mut end = s.len();
+        for stop in ["\"", "'", "`", "\n", "\r", ": ", ". ", ", ", "; ", " ("] {
+            if let Some(k) = s.find(stop) {
+                end = end.min(k);
+            }
+        }
+        if end == s.len() && s.ends_with('.') {
+            end -= 1;
+        }
+        Some(end)
+    }
+
+    fn reachable_in_text(&self, p: &str) -> bool {
+        self.reachable(p) || p.match_indices('/').skip(1).any(|(k, _)| self.reachable(&p[..k]))
+    }
+
+    fn outbound(&self, body: &[u8]) -> Option<Vec<u8>> {
+        if !self.pairs.iter().any(|(real, _)| self.find(body, super::json_text(real).as_bytes()).is_some())
+            && !self.others.iter().any(|o| self.find(body, super::json_text(&format!("{o}/")).as_bytes()).is_some())
+        {
+            return None;
+        }
+        let mut v: Value = serde_json::from_slice(body).ok()?;
+        self.walk(&mut v, false, false).then(|| serde_json::to_vec(&v).ok()).flatten()
+    }
+
+    fn walk(&self, v: &mut Value, path: bool, values: bool) -> bool {
+        match v {
+            Value::String(s) if path => match self.to_shown(s) {
+                Some(n) => {
+                    *s = n;
+                    true
+                }
+                None if self.is_hidden(s) => {
+                    s.clear();
+                    true
+                }
+                None => false,
+            },
+            Value::Array(items) => items.iter_mut().fold(false, |ch, x| self.walk(x, path, false) | ch),
+            Value::Object(map) => {
+                let mut changed = false;
+                if map.keys().any(|k| self.to_shown(k).is_some() || self.is_hidden(k)) {
+                    let old = std::mem::take(map);
+                    for (k, x) in old {
+                        if self.is_hidden(&k) {
+                            continue;
+                        }
+                        let k = self.to_shown(&k).unwrap_or(k);
+                        map.insert(k, x);
+                    }
+                    changed = true;
+                }
+                for (k, x) in map.iter_mut() {
+                    if k == "error" || k == "message" {
+                        match x {
+                            Value::String(s) => {
+                                if let Some(n) = self.outbound_text(s) {
+                                    *s = n;
+                                    changed = true;
+                                }
+                            }
+                            other => changed |= self.walk(other, false, false),
+                        }
+                    } else {
+                        changed |= self.walk(x, values || super::PATH_KEYS.contains(&k.as_str()), super::PATH_MAPS.contains(&k.as_str()));
+                    }
+                }
+                changed
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A small repeatable random source (the same replies on every run).
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) % n as u64) as usize
+    }
+    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len())]
+    }
+}
+
+/// Whose top folder: accounts whose names end or start alike, a drive, top folders with odd
+/// names, bob himself and things that are nobody's.
+const SPACES: &[&str] = &["ada", "da", "xada", "ada-2", "carol", "+d1", "Te\"am", "Zoë b", "back\\slash", "bob", "image", "~f9", ""];
+const PARTS: &[&str] = &["Private", "Private2", "Private old", "Holiday 2026", "Day\"1", "Été", "a\\b", "x.csv", "ada", "tab\there"];
+
+fn random_path(d: &mut Dice) -> String {
+    let mut p = d.pick(SPACES).to_string();
+    for _ in 0..d.below(4) {
+        p.push('/');
+        p.push_str(d.pick(PARTS));
+    }
+    p
+}
+
+fn random_value(d: &mut Dice, depth: usize) -> Value {
+    let words = |d: &mut Dice| {
+        let (a, b) = (random_path(d), random_path(d));
+        let (x, y) = (d.pick(&["", "Couldn't move ", "'", "x", "(", "see "]), d.pick(&[": ", " to ", "'", ". ", "2", ", "]));
+        format!("{x}{a}{y}{b}{}", d.pick(&["", ".", ": disk full"]))
+    };
+    match d.below(if depth == 0 { 4 } else { 8 }) {
+        0 | 1 => json!(random_path(d)),
+        2 => json!(words(d)),
+        3 => json!(d.below(9)),
+        4 => Value::Array((0..d.below(4)).map(|_| random_value(d, depth - 1)).collect()),
+        _ => {
+            let mut m = serde_json::Map::new();
+            for _ in 0..d.below(5) {
+                let key = match d.below(4) {
+                    0 => random_path(d),
+                    1 => d.pick(super::PATH_KEYS).to_string(),
+                    _ => d.pick(&["error", "message", "moving", "name", "roles", "text"]).to_string(),
+                };
+                m.insert(key, random_value(d, depth - 1));
+            }
+            Value::Object(m)
+        }
+    }
+}
+
+fn random_aliases(d: &mut Dice) -> super::Aliases {
+    let theirs = |d: &mut Dice| std::iter::repeat_with(|| random_path(d)).find(|p| !p.starts_with(['~', '/']) && !p.is_empty()).unwrap();
+    let mut reals: Vec<String> = (0..d.below(5)).map(|_| theirs(d)).collect();
+    reals.sort_by(|x, y| y.len().cmp(&x.len()).then_with(|| x.cmp(y)));
+    reals.dedup();
+    let pairs: Vec<(String, String)> =
+        reals.into_iter().enumerate().map(|(i, r)| (r.clone(), format!("~s{i}/{}", r.rsplit('/').next().unwrap()))).collect();
+    // Some shared spaces are left out of `others` (a caller that names no accounts).
+    let others: Vec<String> = SPACES.iter().filter(|s| !matches!(**s, "bob" | "image" | "~f9" | "") && d.below(3) > 0).map(|s| s.to_string()).collect();
+    let files: Vec<String> = (0..d.below(3)).map(|_| theirs(d)).collect();
+    super::Aliases::new(pairs, "bob".into(), others, files, None)
+}
+
+/// Card 391: the one-pass rewrite gives byte for byte what the old one gave, "nothing changed"
+/// (None) included: random shares, drives, siblings, odd names, paths as keys, the server's own
+/// words, and bodies that are cut short or spell a letter as a JSON escape.
+#[test]
+fn outbound_matches_the_old_rewrite() {
+    let mut d = Dice(391);
+    let (mut swapped, mut same) = (0, 0);
+    for round in 0..20_000 {
+        let a = random_aliases(&mut d);
+        let old = Old::of(&a);
+        let mut body = serde_json::to_vec(&random_value(&mut d, 3)).unwrap();
+        match d.below(12) {
+            0 => body.truncate(d.below(body.len() + 1)),
+            1 => body = String::from_utf8(body).unwrap().replacen("ada", "\\u0061da", 1).into_bytes(),
+            _ => {}
+        }
+        let (want, got) = (old.outbound(&body), a.outbound(&body));
+        assert_eq!(
+            got.as_deref().map(String::from_utf8_lossy),
+            want.as_deref().map(String::from_utf8_lossy),
+            "round {round}: {} with {:?}, others {:?}, files {:?}",
+            String::from_utf8_lossy(&body),
+            a.pairs,
+            a.others,
+            a.files
+        );
+        if want.is_some() { swapped += 1 } else { same += 1 }
+        let text = format!("{}{}", d.pick(&["", "Moved ", "x"]), random_path(&mut d));
+        assert_eq!(a.outbound_text(&text), old.outbound_text(&text), "round {round}: text {text:?} with {:?}, others {:?}", a.pairs, a.others);
+        let p = random_path(&mut d);
+        assert_eq!(a.to_shown(&p), old.to_shown(&p), "round {round}: {p:?} with {:?}", a.pairs);
+        assert_eq!(a.is_hidden(&p), old.is_hidden(&p), "round {round}: {p:?} with {:?}, others {:?}", a.pairs, a.others);
+    }
+    assert!(swapped > 2_000 && same > 2_000, "both kinds of reply were compared: {swapped} changed, {same} unchanged");
+}
+
+/// Card 391: the same with bob's real view of the server (a folder and a file shared with him, a
+/// shared drive he is in and one he is not in).
+#[tokio::test]
+async fn outbound_matches_the_old_rewrite_for_a_real_member() {
+    let (app, ip, boss) = owned().await;
+    for u in ["ada", "bob"] {
+        let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+    }
+    let ada = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ada", "password": "adapassword1"})).await);
+    for (at, name) in [("ada", "Private"), ("ada/Private", "Holiday 2026")] {
+        let r = send(&app, &ip, "POST", &format!("/api/folders?path={}&name={}", enc(at), enc(name)), &ada, &[], vec![]).await;
+        assert!(r.status < 300, "folder {name}: {}", r.json);
+    }
+    let r = send(&app, &ip, "POST", "/api/files?name=Notes.csv&as_is=1&folder=ada%2FPrivate", &ada, &[], b"a\n".to_vec()).await;
+    let notes = r.json["id"].as_str().unwrap_or_else(|| panic!("upload: {}", r.json)).to_string();
+    for url in [format!("/api/folders/sharing?path={}", enc("ada/Private/Holiday 2026")), format!("/api/files/{notes}/sharing")] {
+        let g = post(&app, &ip, &url, &ada, json!({"people": {"bob": "view"}})).await;
+        assert_eq!(g.status, 200, "{}", g.json);
+    }
+    let mut drives = Vec::new();
+    for (name, members) in [("In", json!([["ada", "manager"], ["bob", "viewer"]])), ("Out", json!([["ada", "manager"]]))] {
+        let id = post(&app, &ip, "/api/drives", &ada, json!({"name": name})).await.json["id"].as_str().unwrap().to_string();
+        let version = send(&app, &ip, "GET", &format!("/api/drives/{id}"), &ada, &[], vec![]).await.json["version"].clone();
+        let body = serde_json::to_vec(&json!({"members": members, "version": version})).unwrap();
+        let r = send(&app, &ip, "PUT", &format!("/api/drives/{id}/members"), &ada, &[], body).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        drives.push(format!("+{id}"));
+    }
+    let bob = crate::auth::users(&app.store).into_iter().find(|u| u.username == "bob").unwrap();
+    let a = super::Aliases::for_user(&app.store, &bob).expect("bob is not the server's owner");
+    let body = serde_json::to_vec(&json!({
+        "folders": ["ada/Private", "ada/Private/Holiday 2026/Day", "ada/Private/Notes.csv", "bob/Mine", format!("{}/Plans", drives[0]), format!("{}/Plans", drives[1])],
+        "roles": {"ada/Private": "edit", "ada/Private/Holiday 2026": "view", format!("{}/Plans", drives[0]): "view", format!("{}/Plans", drives[1]): "view"},
+        "error": format!("Couldn't move ada/Private/Holiday 2026/x to {}/Plans: disk full", drives[1]),
+    }))
+    .unwrap();
+    let got = a.outbound(&body).expect("ada's paths are swapped");
+    assert_eq!(String::from_utf8_lossy(&got), String::from_utf8_lossy(&Old::of(&a).outbound(&body).unwrap()));
+    let v: Value = serde_json::from_slice(&got).unwrap();
+    let shown = v["folders"].as_array().unwrap();
+    assert_eq!((&shown[0], &shown[3], &shown[4], &shown[5]), (&json!(""), &json!("bob/Mine"), &json!(format!("{}/Plans", drives[0])), &json!("")), "{v}");
+    assert!(shown[1].as_str().is_some_and(|s| s.starts_with('~') && s.ends_with("/Holiday 2026/Day")), "{v}");
+}
+
+/// Card 391: a hundred times the accounts and shares, the same reply: the same number of lookups.
+/// The old rewrite, counted the same way on the same replies, is the control: its count multiplies.
+#[test]
+fn more_accounts_do_not_multiply_the_scan() {
+    let count = |accounts: usize, body: &Value| {
+        let mut pairs = vec![("ada/Private/Holiday 2026".to_string(), "~f1/Holiday 2026".to_string())];
+        pairs.extend((0..accounts).map(|n| (format!("user{n:05}/Shared"), format!("~g{n}/Shared"))));
+        let others = std::iter::once("ada".to_string()).chain((0..accounts).map(|n| format!("user{n:05}")));
+        let a = super::Aliases::new(pairs, "bob".into(), others, vec![], None);
+        let body = serde_json::to_vec(body).unwrap();
+        STEPS.with(|n| n.set(0));
+        let got = a.outbound(&body);
+        let new = STEPS.with(|n| n.get());
+        let old = Old::of(&a);
+        assert_eq!(got, old.outbound(&body));
+        (new, old.steps.get())
+    };
+    let rows = |folder: &str| json!({"files": (0..200).map(|n| json!({"id": n, "folder": format!("{folder}/Day{n}"), "name": "x/y"})).collect::<Vec<_>>()});
+    // Someone else's paths (search and walk), and only bob's own (the search alone).
+    for folder in ["ada/Private/Holiday 2026", "ada/Taxes", "bob/Mine"] {
+        let ((few, old_few), (many, old_many)) = (count(10, &rows(folder)), count(1_000, &rows(folder)));
+        assert!(few > 0, "{folder}: the counter counts");
+        assert_eq!(few, many, "{folder}: lookups with 10 and with 1000 more accounts");
+        assert!(old_many > 20 * old_few, "{folder}: control: the old rewrite went from {old_few} to {old_many}");
+    }
 }
