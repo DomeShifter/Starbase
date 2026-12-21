@@ -151,10 +151,9 @@
 # not filled: home preview.close[]
 # not filled: home preview.element
 # not filled: home preview.playable
-# not filled: home shared_drives.activity
-# not filled: home shared_drives.ask
-# not filled: home shared_drives.drives
-# not filled: home shared_drives.members_open
+# not filled: home shared_drives.activity.error
+# not filled: home shared_drives.activity.rows
+# not filled: home shared_drives.ask.refused
 # not filled: home shared_drives.move_in.asked
 # not filled: home shared_drives.notice
 # not filled: home shared_drives.share_notice.shown
@@ -865,9 +864,24 @@ home search_stats.shown_cap
 home selected
 home shared_drives
 home shared_drives.activity
+home shared_drives.activity.error
+home shared_drives.activity.gone
+home shared_drives.activity.id
+home shared_drives.activity.loaded
+home shared_drives.activity.more
+home shared_drives.activity.rows
+home shared_drives.activity.waiting
 home shared_drives.ask
+home shared_drives.ask.confirm
+home shared_drives.ask.refused
+home shared_drives.ask.step
+home shared_drives.ask.waiting
 home shared_drives.bin_purge
 home shared_drives.drives
+home shared_drives.drives[].changed
+home shared_drives.drives[].id
+home shared_drives.drives[].name
+home shared_drives.drives[].role
 home shared_drives.members_open
 home shared_drives.move_in
 home shared_drives.move_in.asked
