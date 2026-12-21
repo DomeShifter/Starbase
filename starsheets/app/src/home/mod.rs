@@ -363,17 +363,8 @@ pub struct Home {
     shared_folders: Vec<String>,
     /// What each folder in `shared_folders` was given to me as ("view", "edit"), from the share.
     shared_roles: HashMap<String, String>,
-    /// Shared drives I'm in (card 303); None until `api/drives` answers, or none on this server.
-    drives: Option<Vec<drives::DriveInfo>>,
-    /// The "New shared drive" dialog's name while it is open.
-    new_drive: Option<String>,
-    new_drive_err: Option<String>,
-    /// The Members window of the shown drive (card 303 S5).
-    drive_members: Option<drives::DriveMembers>,
-    /// Card 303 7b-B: a drive's Activity window.
-    drive_activity: Option<drives::DriveActivity>,
-    /// A Leave / Delete drive question (card 303 S5).
-    drive_ask: Option<drives::DriveAsk>,
+    /// Shared drives: the list, the New-drive dialog, Members, Activity and the Leave / Delete question (card 348 H1a).
+    drv: drives::DriveState,
     shared_files: Vec<String>,
     people: HashMap<String, Person>,
     /// What the folder title block showed last frame (test hook `tree.head` / `photos.head`).
@@ -2371,7 +2362,7 @@ impl Home {
                     self.notes_listed(ctx);
                 }
                 Reply::Drives(d, n) => {
-                    self.drives = d;
+                    self.drv.drives = d;
                     self.drive_notice_arrived(ctx, n);
                 }
                 Reply::ShareNotices(l) => self.share_notices_arrived(ctx, l),
@@ -2389,8 +2380,8 @@ impl Home {
                 Reply::DriveActivity(id, older, status, v) => self.take_drive_activity(&id, older, status, &v),
                 Reply::DriveAnswer(step, status, v) => self.take_drive_answer(ctx, step, status, &v),
                 Reply::DriveMade(Err(e)) => {
-                    self.new_drive = Some(String::new());
-                    self.new_drive_err = Some(e);
+                    self.drv.new_drive = Some(String::new());
+                    self.drv.new_drive_err = Some(e);
                 }
                 Reply::Bin(b) => {
                     self.bin = b;

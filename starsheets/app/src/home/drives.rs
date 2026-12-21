@@ -8,6 +8,22 @@ use crate::foldertree;
 use starbase_design::Role;
 use starbase_design::ui::share_dialog::{Kind, ShareDialog, ShareEvent, SharePerson};
 
+/// Everything Home remembers about shared drives (card 348 H1a; moved out of `Home`, same names).
+#[derive(Default)]
+pub(super) struct DriveState {
+    /// Shared drives I'm in (card 303); None until `api/drives` answers, or none on this server.
+    pub(super) drives: Option<Vec<DriveInfo>>,
+    /// The "New shared drive" dialog's name while it is open.
+    pub(super) new_drive: Option<String>,
+    pub(super) new_drive_err: Option<String>,
+    /// The Members window of the shown drive (card 303 S5).
+    pub(super) drive_members: Option<DriveMembers>,
+    /// Card 303 7b-B: a drive's Activity window.
+    pub(super) drive_activity: Option<DriveActivity>,
+    /// A Leave / Delete drive question (card 303 S5).
+    pub(super) drive_ask: Option<DriveAsk>,
+}
+
 /// One drive I'm in, as `GET api/drives` lists it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct DriveInfo {
@@ -182,7 +198,7 @@ impl Home {
     }
 
     pub(super) fn drive_info(&self, id: &str) -> Option<&DriveInfo> {
-        self.drives.as_ref()?.iter().find(|d| d.id == id)
+        self.drv.drives.as_ref()?.iter().find(|d| d.id == id)
     }
 
     /// The drive the shown page belongs to (a drive folder or a drive's Bin).
@@ -217,7 +233,7 @@ impl Home {
     /// The drives part of the side menu: each drive (its name, the role as its grey words) and
     /// the folders inside it, ids `d:<path>`.
     pub(super) fn drive_nodes(&self, node: &dyn Fn(&str, &str, foldertree::Kind) -> foldertree::Node) -> Option<Vec<foldertree::Node>> {
-        let drives = self.drives.as_ref()?;
+        let drives = self.drv.drives.as_ref()?;
         let mut out = Vec::new();
         for d in drives {
             let top = format!("+{}", d.id);
@@ -244,11 +260,11 @@ impl Home {
     /// The Shared drives page: a table of every drive I'm in (name, my role, members), with
     /// "New shared drive" at the top right. With none, the empty state offers the same button.
     pub(super) fn drives_page_ui(&mut self, ui: &mut Ui) {
-        let drives = self.drives.clone().unwrap_or_default();
+        let drives = self.drv.drives.clone().unwrap_or_default();
         if drives.is_empty() {
             let hint = "A shared drive holds files that belong to a group, not to one person. Everyone you add can see them, and the files stay when someone leaves.";
             if house::empty_state(ui, Some("folder_shared"), "No shared drives yet", hint, Some(NEW_DRIVE)) {
-                self.new_drive = Some(String::new());
+                self.drv.new_drive = Some(String::new());
             }
             return;
         }
@@ -261,7 +277,7 @@ impl Home {
                 let b = ui.add(house::secondary(NEW_DRIVE));
                 house::target(ui.ctx(), "drive:drives:new", b.rect);
                 if b.clicked() {
-                    self.new_drive = Some(String::new());
+                    self.drv.new_drive = Some(String::new());
                 }
             });
         });
@@ -312,7 +328,7 @@ impl Home {
 
     /// "New shared drive" dialog: a name, then Create (POST api/drives). The person is the Manager.
     pub(super) fn new_drive_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut name) = self.new_drive.take() else { return };
+        let Some(mut name) = self.drv.new_drive.take() else { return };
         let (mut close, mut create, mut cancel) = (false, false, false);
         house::dialog(ctx, "new_shared_drive", 420.0, NEW_DRIVE, Some(&mut close), |ui| {
             let f = ui.add(house::field(&mut name, 15.0).hint_text("Name").desired_width(f32::INFINITY));
@@ -320,7 +336,7 @@ impl Home {
             house::target(ui.ctx(), "drive:new:name", f.rect);
             ui.add_space(house::S);
             house::note(ui, "You'll be its Manager. You can add people next.");
-            if let Some(e) = &self.new_drive_err {
+            if let Some(e) = &self.drv.new_drive_err {
                 ui.label(RichText::new(e).color(house::ERROR).size(house::NOTE));
             }
             ui.add_space(house::M);
@@ -333,7 +349,7 @@ impl Home {
         close |= cancel;
         let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty();
         if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.new_drive_err = None;
+            self.drv.new_drive_err = None;
             return;
         }
         if create || enter {
@@ -345,10 +361,10 @@ impl Home {
                     .unwrap_or_default())),
                 Err((_, e)) => Reply::DriveMade(Err(e)),
             });
-            self.new_drive_err = None;
+            self.drv.new_drive_err = None;
             return;
         }
-        self.new_drive = Some(name);
+        self.drv.new_drive = Some(name);
     }
 
     /// The bar under a drive folder's title: "4 members", "You're a Manager", then Bin and
@@ -390,13 +406,13 @@ impl Home {
                         ui.close();
                     }
                     if house::menu_row(ui, Some("logout"), "Leave drive", "", true) {
-                        self.drive_ask = Some(DriveAsk::new(&d, Step::Leave));
+                        self.drv.drive_ask = Some(DriveAsk::new(&d, Step::Leave));
                         ui.close();
                     }
                     house::menu_sep(ui);
                     if house::menu_row_danger(ui, Some("delete"), "Delete drive", "", d.manager()) {
                         self.drive_call(ui.ctx(), Method::Delete, format!("api/drives/{}", enc(&d.id)), Some(serde_json::json!({})), Step::Delete);
-                        self.drive_ask = Some(DriveAsk::new(&d, Step::Delete));
+                        self.drv.drive_ask = Some(DriveAsk::new(&d, Step::Delete));
                         ui.close();
                     }
                     if !d.manager() {
@@ -425,17 +441,17 @@ impl Home {
     pub(super) fn drives_state(&self) -> Json {
         let shown = self.shown_drive();
         serde_json::json!({
-            "drives": self.drives.as_ref().map(|v| v.iter().map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role), "changed": if d.changed > 0 { ago(d.changed) } else { "-".to_string() } })).collect::<Vec<_>>()),
+            "drives": self.drv.drives.as_ref().map(|v| v.iter().map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role), "changed": if d.changed > 0 { ago(d.changed) } else { "-".to_string() } })).collect::<Vec<_>>()),
             "shown": shown.map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role) })),
             "bin_purge": self.bin_purge_allowed(),
             "move_in": self.drive_move_state(),
             "share_notice": self.share_notices.snapshot(),
             "notice": self.drive_notice.as_ref().map(|(id, name)| serde_json::json!({ "drive": id, "name": name })),
             // The Leave / Delete question: what step, whether it is the "this deletes the empty drive" warning, and the server's refusal words.
-            "ask": self.drive_ask.as_ref().map(|a| serde_json::json!({ "step": format!("{:?}", a.step), "confirm": a.confirm, "refused": a.refused, "waiting": a.waiting })),
-            "members_open": self.drive_members.as_ref().map(|m| m.id.clone()),
+            "ask": self.drv.drive_ask.as_ref().map(|a| serde_json::json!({ "step": format!("{:?}", a.step), "confirm": a.confirm, "refused": a.refused, "waiting": a.waiting })),
+            "members_open": self.drv.drive_members.as_ref().map(|m| m.id.clone()),
             // The Activity window: its drive, rows as shown, whether older lines wait, and the 404 page.
-            "activity": self.drive_activity.as_ref().map(|a| serde_json::json!({
+            "activity": self.drv.drive_activity.as_ref().map(|a| serde_json::json!({
                 "id": a.id, "loaded": a.loaded, "gone": a.gone, "more": a.more, "waiting": a.waiting, "error": a.error,
                 "rows": a.lines.iter().filter_map(|e| super::activity::drive_row(e, &self.space, &a.name)).collect::<Vec<_>>(),
             })),
@@ -464,13 +480,13 @@ pub(super) const ACTIVITY_GONE: &str = "This drive is no longer available to you
 
 impl Home {
     pub(super) fn open_drive_activity(&mut self, ctx: &egui::Context, d: &DriveInfo) {
-        self.drive_activity = Some(DriveActivity { id: d.id.clone(), name: d.name.clone(), ..Default::default() });
+        self.drv.drive_activity = Some(DriveActivity { id: d.id.clone(), name: d.name.clone(), ..Default::default() });
         self.load_drive_activity(ctx, None);
     }
 
     /// Asks for a page: the newest, or the one before line `before`.
     fn load_drive_activity(&mut self, ctx: &egui::Context, before: Option<u64>) {
-        let Some(a) = self.drive_activity.as_mut() else { return };
+        let Some(a) = self.drv.drive_activity.as_mut() else { return };
         a.waiting = true;
         let id = a.id.clone();
         let url = format!("api/drives/{}/activity{}", enc(&id), before.map(|n| format!("?before={n}")).unwrap_or_default());
@@ -495,7 +511,7 @@ impl Home {
     /// A page of Activity. Only a 200 with a list changes the rows; 404 shows the not-available
     /// words; anything else keeps what is shown and says why.
     pub(super) fn take_drive_activity(&mut self, id: &str, older: bool, status: u16, v: &Json) {
-        let Some(a) = self.drive_activity.as_mut().filter(|a| a.id == id) else { return };
+        let Some(a) = self.drv.drive_activity.as_mut().filter(|a| a.id == id) else { return };
         a.waiting = false;
         match (status, v["activity"].as_array()) {
             (404, _) => {
@@ -517,7 +533,7 @@ impl Home {
     }
 
     pub(super) fn drive_activity_ui(&mut self, ctx: &egui::Context) {
-        let Some(a) = self.drive_activity.as_ref() else { return };
+        let Some(a) = self.drv.drive_activity.as_ref() else { return };
         let (mut close, mut older) = (false, None);
         let title = format!("Activity in {}", a.name);
         house::dialog(ctx, "drive_activity", 560.0, &title, None, |ui| {
@@ -575,7 +591,7 @@ impl Home {
             }
         });
         if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.drive_activity = None;
+            self.drv.drive_activity = None;
         } else if older.is_some() {
             self.load_drive_activity(ctx, older);
         }
@@ -658,21 +674,21 @@ impl Home {
             s.owner = Some(String::new());
             s
         });
-        self.drive_members = Some(DriveMembers { id: d.id.clone(), name: d.name.clone(), detail: None, users: None, dialog });
+        self.drv.drive_members = Some(DriveMembers { id: d.id.clone(), name: d.name.clone(), detail: None, users: None, dialog });
         let id = d.id.clone();
         self.get_drive(ctx, format!("api/drives/{}", enc(&d.id)), move |v| Reply::DriveDetail(id, v));
         self.get_drive(ctx, "api/users".into(), Reply::DriveUsers);
     }
 
     pub(super) fn take_drive_detail(&mut self, id: &str, v: Json) {
-        if let Some(m) = self.drive_members.as_mut().filter(|m| m.id == id) {
+        if let Some(m) = self.drv.drive_members.as_mut().filter(|m| m.id == id) {
             m.detail = Some(v);
             m.load();
         }
     }
 
     pub(super) fn take_drive_users(&mut self, v: Json) {
-        if let Some(m) = self.drive_members.as_mut() {
+        if let Some(m) = self.drv.drive_members.as_mut() {
             m.users = Some(v);
             m.load();
         }
@@ -685,20 +701,20 @@ impl Home {
         match step {
             Step::Save => {
                 if status < 400 {
-                    self.drive_members = None;
+                    self.drv.drive_members = None;
                     house::toast(ctx, "Members saved");
                     self.load_drives(ctx);
-                } else if let Some(d) = self.drive_members.as_mut().and_then(|m| m.dialog.as_mut()) {
+                } else if let Some(d) = self.drv.drive_members.as_mut().and_then(|m| m.dialog.as_mut()) {
                     d.failed(&words);
                 }
             }
             Step::Leave | Step::Delete => {
-                let Some(ask) = self.drive_ask.as_mut().filter(|a| a.step == step) else { return };
+                let Some(ask) = self.drv.drive_ask.as_mut().filter(|a| a.step == step) else { return };
                 ask.waiting = false;
                 if status < 400 {
                     let (name, verb) = (ask.name.clone(), if step == Step::Leave && v["left"] == true { "You left" } else { "Deleted" });
-                    self.drive_ask = None;
-                    self.drive_members = None;
+                    self.drv.drive_ask = None;
+                    self.drv.drive_members = None;
                     house::toast(ctx, &format!("{verb} {name}"));
                     self.load_drives(ctx);
                     self.navigate(View::Drives);
@@ -713,7 +729,7 @@ impl Home {
     }
 
     pub(super) fn drive_members_ui(&mut self, ctx: &egui::Context) {
-        let Some(m) = self.drive_members.as_mut() else { return };
+        let Some(m) = self.drv.drive_members.as_mut() else { return };
         let mut save = None;
         let mut close = false;
         if let Some(d) = m.dialog.as_mut() {
@@ -795,7 +811,7 @@ impl Home {
             close |= ctx.input(|i| i.key_pressed(egui::Key::Escape));
         }
         if close {
-            self.drive_members = None;
+            self.drv.drive_members = None;
         }
         if let Some((id, body)) = save {
             self.drive_call(ctx, Method::Put, format!("api/drives/{}/members", enc(&id)), Some(body), Step::Save);
@@ -804,7 +820,7 @@ impl Home {
 
     /// The Leave / Delete windows. Enter never confirms: only a click on the button does.
     pub(super) fn drive_ask_ui(&mut self, ctx: &egui::Context) {
-        let Some(ask) = self.drive_ask.as_ref() else { return };
+        let Some(ask) = self.drv.drive_ask.as_ref() else { return };
         if ask.waiting {
             return;
         }
@@ -858,9 +874,9 @@ impl Home {
         });
         close |= ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if close {
-            self.drive_ask = None;
+            self.drv.drive_ask = None;
         } else if go {
-            if let Some(a) = self.drive_ask.as_mut() {
+            if let Some(a) = self.drv.drive_ask.as_mut() {
                 a.waiting = true;
             }
             let body = if confirm { serde_json::json!({ "confirm": "delete" }) } else { serde_json::json!({}) };
