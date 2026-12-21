@@ -99,6 +99,11 @@ async fn a_legacy_file_is_never_written_and_its_first_save_lands_where_the_perso
             // would see a write).
             let got = send(&app, &ip, "GET", &format!("/api/files/{new_id}"), cookie, &[], vec![]).await;
             assert_eq!(got.bytes, DOCX, "{at}: the .docx holds what was sent");
+            // The upload came from outside, so its copy's outside content waits for a yes too.
+            let ext = send(&app, &ip, "GET", &format!("/api/files/{new_id}/external"), cookie, &[], vec![]).await;
+            assert_eq!(ext.json["allowed"], false, "{at}: {} {:?}", ext.status, ext.json);
+            let act = send(&app, &ip, "GET", &format!("/api/files/{new_id}/activity"), cookie, &[], vec![]).await;
+            assert!(act.json.to_string().contains("a .docx copy"), "{at}: its activity says how it was made: {:?}", act.json);
         }
         let o = original().await;
         assert_eq!(o.bytes, RTF, "{at}: the original's bytes are unchanged");
@@ -175,6 +180,12 @@ async fn an_app_save_over_a_doc_or_rtf_changes_nothing() {
         // `.docx` is the positive control: the same save does land there.
         assert_eq!(now.bytes, if legacy { RTF } else { DOCX }, "{name}: its bytes after an app save");
         assert_eq!(r.status, if legacy { 422 } else { 200 }, "{name}: {:?}", r.json);
+        // Refused for being an app save, whatever it holds: only `*` may bring a newer .doc/.rtf.
+        if legacy {
+            let r = send(&app, ip, "PUT", &url, "", &[("if-match", version.as_str())], b"{\\rtf1 other}".to_vec()).await;
+            assert_eq!(r.status, 422, "{name}: {:?}", r.json);
+            assert_eq!(send(&app, ip, "GET", &url, "", &[], vec![]).await.bytes, RTF, "{name}: unchanged");
+        }
     }
 }
 

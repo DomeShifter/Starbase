@@ -124,7 +124,7 @@ def main():
         check(bool(wait(lambda: place().get("id") == did and not place().get("first_save") and place().get("place"), 20)), "the folder icon now follows the .docx", place())
         press("bar:place")
         check(bool(wait(lambda: place().get("open") and place().get("saving") is False, 15)), "the Move picker opens again", place())
-        press("docs:move:back")
+        # It opens on the list the file's own folder is in (My files, the top, so no Back arrow): Move here goes there.
         press("docs:move:main")
         check(bool(wait(lambda: [f["folder"] for f in new()] == [top], 20)), "the .docx moved", [(f["name"], f["folder"]) for f in new()])
         last = "last" + secrets.token_hex(3)
