@@ -83,6 +83,8 @@ enum Event {
 
 struct Pending {
     cseq: u64,
+    /// The command it was, whatever it travels as.
+    id: String,
     change: Change,
     before: Arc<Workbook>,
     after: Arc<Workbook>,
@@ -292,7 +294,7 @@ impl Live {
                 _ => {
                     let change = make_change(&st.id, st.sheet, st.selection.clone(), st.params.clone(), &st.before, &st.after);
                     self.cseq += 1;
-                    let p = Pending { cseq: self.cseq, change, before: st.before, after: st.after };
+                    let p = Pending { cseq: self.cseq, id: st.id, change, before: st.before, after: st.after };
                     if self.joined && self.open {
                         self.send(&ToServer::Change { cseq: p.cseq, base: self.seq, change: p.change.clone() });
                     }
@@ -489,9 +491,12 @@ impl Live {
                 }
             }
             ToClient::Rejected { cseq, why } => {
+                let say = self.pending.iter().find(|p| p.cseq == cseq).is_none_or(|p| sync::say_refusal(&p.id, &why));
                 self.pending.retain(|p| p.cseq != cseq);
                 self.rebuild(app, None);
-                app.message = Some(("Change not saved".into(), why));
+                if say {
+                    app.message = Some(("Change not saved".into(), why));
+                }
                 true
             }
             ToClient::NeedState { cseq } => {

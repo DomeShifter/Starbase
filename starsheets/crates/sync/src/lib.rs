@@ -812,6 +812,18 @@ pub fn fingerprint(wb: &Workbook) -> String {
 pub const NOTHING_TO_UNDO: &str = "Nothing to undo.";
 pub const NOTHING_TO_REDO: &str = "Nothing to redo.";
 
+/// Why the server refused whole sheets made on an out-of-date copy (card 401): someone else
+/// changed the file since, or something did (your own undo or other tab, a replaced file).
+pub const LATE_OTHERS: &str =
+    "Someone else changed this spreadsheet just as you did this, so it was undone here to keep their work. Please do it again.";
+pub const LATE: &str = "This spreadsheet changed just as you did this, so it was undone here to keep those changes. Please do it again.";
+
+/// Whether the tab says that the server refused its change `id`. Calculate now (F9) also travels
+/// as whole sheets, but the person changed nothing: a late one is dropped without a word.
+pub fn say_refusal(id: &str, why: &str) -> bool {
+    !(matches!(id, "formulas.calculateNow" | "formulas.calculateSheet") && (why == LATE || why == LATE_OTHERS))
+}
+
 /// A new spreadsheet's first trip to the server. `log` holds what the tab did before the file
 /// existed there. Returns the workbook to upload (`doc` as it was before those steps) and the steps
 /// to send afterwards as ordinary changes, so the server's undo history holds them: uploading the

@@ -32,6 +32,14 @@ Why this design, and what was rejected: [decisions.md](decisions.md) (2026-11-22
   A viewer's tab refuses edits (GridCraft's `read_only`), and the server refuses them too.
 - Changes from other people never go through the clipboard, files on their computer or macros:
   a paste carries its own contents, and the server only accepts commands on an allow-list.
+- **Whole sheets on an old copy are refused** (card 401). A paste, auto-fit, picture or macro
+  travels as whole sheets, with all styles and the sheet list, so on an out-of-date copy it would
+  undo what others did. The server takes it only if every revision since the one it was made on is
+  that tab's own (also from before reconnecting) or an import refresh; anything it can't tell
+  (a revision of another room, above its own, or forgotten) is refused. After a refusal the
+  revision goes up for that tab alone, so a second paste made before it heard is refused too.
+  Revisions start at the clock when a room opens, so two rooms never share one. Limit: a tab
+  that was offline still sends its waiting paste as if made on the newest copy.
 - **Who is who** (protocol 8): the server names each connection; a tab can't speak, edit or
   undo as another tab. Access is checked again every 30 s and at once after a sharing change:
   someone who lost access is disconnected, someone made a viewer (or an editor) gets the file

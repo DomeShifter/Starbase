@@ -1238,3 +1238,15 @@ fn r897_spilling_import_or_iteration_takes_the_full_pass() {
         assert_eq!(h1, Value::Number(2.0), "{range} iterative={iterative}: the full pass ran");
     }
 }
+
+/// Card 401: a late Calculate now is dropped without a box; any other late change, and any other
+/// reason, is said.
+#[test]
+fn say_refusal_is_quiet_only_for_a_late_calculate_now() {
+    for id in ["formulas.calculateNow", "formulas.calculateSheet"] {
+        assert!(gridcraft_engine::find_command(id).is_some(), "{id}");
+        assert!(!say_refusal(id, LATE) && !say_refusal(id, LATE_OTHERS));
+        assert!(say_refusal(id, "The disk is full."));
+    }
+    assert!(say_refusal("edit.paste", LATE) && say_refusal("edit.paste", LATE_OTHERS));
+}
