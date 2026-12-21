@@ -107,6 +107,13 @@ fn filled() -> Driver {
         h.error = Some("a problem".into());
         h.photos.pics = vec![Pic { id: "p1".into(), name: "a.jpg".into(), state: "ready".into(), width: 3, height: 2, ..Default::default() }].into();
         h.photos.viewer = Some(Viewer::new(0, 1));
+        // Shared drives (card 348 H1a): the list, a Leave question, the Members and Activity windows.
+        let drive =
+            super::drives::DriveInfo { id: "tp01".into(), name: "Team plans".into(), role: "owner".into(), members: 4, changed: 1_700_000_000 };
+        h.drv.drives = Some(vec![drive.clone()]);
+        h.drv.drive_ask = Some(super::drives::DriveAsk::new(&drive, super::drives::Step::Leave));
+        h.open_drive_members(&ctx, &drive);
+        h.open_drive_activity(&ctx, &drive);
     }
     d
 }

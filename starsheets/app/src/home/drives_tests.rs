@@ -26,7 +26,7 @@ fn with_drives() -> Home {
         h.folders.push(FolderRow { path: p.into(), role: role.into(), ..Default::default() });
     }
     h.shared_folders = vec!["sam/Holiday".into()];
-    h.drives =
+    h.drv.drives =
         Some(vec![drive("al02", "Allotment society", "view", 9), drive("ks03", "Kids' school", "edit", 12), drive("tp01", "Team plans", "owner", 4)]);
     h
 }
@@ -175,7 +175,7 @@ fn kittest_card303_drives_page_is_a_table_with_a_new_button() {
 #[test]
 fn kittest_card303_new_shared_drive_opens_a_named_dialog() {
     let mut home = with_drives();
-    home.new_drive = Some("Allotment committee".into());
+    home.drv.new_drive = Some("Allotment committee".into());
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
         |ui, h: &mut Home| {
             h.frame_for_test_with(ui, |h, ui| {
@@ -189,7 +189,7 @@ fn kittest_card303_new_shared_drive_opens_a_named_dialog() {
     assert!(h.query_by_label("You'll be its Manager. You can add people next.").is_some());
     h.get_by_label("Cancel").click();
     h.run_steps(3);
-    assert!(h.state().new_drive.is_none(), "Cancel closes the dialog");
+    assert!(h.state().drv.new_drive.is_none(), "Cancel closes the dialog");
 }
 
 /// Data review Low (card 303 round 1): Empty bin in My bin, then a drive's Bin as its Manager:
@@ -200,7 +200,7 @@ fn kittest_card303_stale_empty_bin_dialog_never_empties_a_drive_bin() {
     use crate::store::Method;
     let s = FakeServer::new();
     let mut d = Driver::drive(&s);
-    d.home_mut().drives = Some(vec![drive("tp01", "Team plans", "owner", 4)]);
+    d.home_mut().drv.drives = Some(vec![drive("tp01", "Team plans", "owner", 4)]);
     d.home_mut().bin = vec![BinRow { name: "a.pdf".into(), original: "a.pdf".into(), deleted: 0, folder: false }];
     d.home_mut().view = Some(View::Bin);
     d.frames(4);
@@ -228,9 +228,9 @@ fn kittest_card303_drives_load_once_the_first_files_reply_sets_accounts() {
         d.idle("first loads");
     }
     assert!(!s.sent(Method::Get, "api/drives").is_empty(), "the drives request was sent after accounts became true");
-    let names: Vec<String> = d.home().drives.iter().flatten().map(|x| x.name.clone()).collect();
+    let names: Vec<String> = d.home().drv.drives.iter().flatten().map(|x| x.name.clone()).collect();
     assert_eq!(names, ["Team plans"], "the drives section has its drive");
-    assert_eq!(d.home().drives.as_ref().unwrap()[0].role, "owner", "the server's `manager` is read as the app's owner");
+    assert_eq!(d.home().drv.drives.as_ref().unwrap()[0].role, "owner", "the server's `manager` is read as the app's owner");
 }
 
 fn main_page(mut home: Home, view: View) -> egui_kittest::Harness<'static, Home> {
@@ -336,7 +336,7 @@ fn users_json() -> Json {
 
 fn open_members(role: &str) -> egui_kittest::Harness<'static, Home> {
     let mut home = with_drives();
-    let d = home.drives.as_ref().unwrap().iter().find(|d| d.role == role).cloned().unwrap();
+    let d = home.drv.drives.as_ref().unwrap().iter().find(|d| d.role == role).cloned().unwrap();
     let ctx = egui::Context::default();
     home.open_drive_members(&ctx, &d);
     let is_manager = matches!(role, "owner");
@@ -383,8 +383,8 @@ fn kittest_card303_a_viewer_reads_the_list_and_cannot_change_it() {
 #[test]
 fn kittest_card303_leave_flows() {
     let mut home = with_drives();
-    let d = home.drives.as_ref().unwrap().iter().find(|d| d.id == "tp01").cloned().unwrap();
-    home.drive_ask = Some(super::drives::DriveAsk::new(&d, super::drives::Step::Leave));
+    let d = home.drv.drives.as_ref().unwrap().iter().find(|d| d.id == "tp01").cloned().unwrap();
+    home.drv.drive_ask = Some(super::drives::DriveAsk::new(&d, super::drives::Step::Leave));
     let ctx = egui::Context::default();
     home.take_drive_answer(
         &ctx,
@@ -405,7 +405,7 @@ fn kittest_card303_leave_flows() {
     assert!(h.query_by_label("Leave and delete drive").is_none() && h.query_by_label("Leave").is_none(), "refused: only Close");
     // The empty drive: the second warning.
     let mut home = with_drives();
-    home.drive_ask = Some(super::drives::DriveAsk::new(&d, super::drives::Step::Leave));
+    home.drv.drive_ask = Some(super::drives::DriveAsk::new(&d, super::drives::Step::Leave));
     home.take_drive_answer(
         &ctx,
         super::drives::Step::Leave,
@@ -424,13 +424,13 @@ fn kittest_card303_leave_flows() {
     assert!(h.query_by_label("Leave and delete drive").is_some(), "clear warning with its own button");
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert!(h.state().drive_ask.as_ref().is_some_and(|a| !a.is_waiting()), "Enter never confirms");
+    assert!(h.state().drv.drive_ask.as_ref().is_some_and(|a| !a.is_waiting()), "Enter never confirms");
 }
 
 #[test]
 fn kittest_card303_drives_table_has_a_last_changed_column() {
     let mut home = with_drives();
-    home.drives.as_mut().unwrap()[0].changed = 1_700_000_000;
+    home.drv.drives.as_mut().unwrap()[0].changed = 1_700_000_000;
     let h = main_page(home, View::Drives);
     assert!(crate::house::targets(&h.ctx).get(format!("drive:drives:col:{}", super::drives::LAST_CHANGED)).is_some(), "the column heading");
 }
@@ -460,7 +460,7 @@ fn kittest_card303_selection_state_lists_no_share_for_a_drive_file() {
 fn kittest_card303_leave_warning_with_no_other_members_does_not_say_zero_others() {
     let mut home = with_drives();
     let solo = drive("so01", "Solo plans", "owner", 1);
-    home.drive_ask = Some(super::drives::DriveAsk::new(&solo, super::drives::Step::Leave));
+    home.drv.drive_ask = Some(super::drives::DriveAsk::new(&solo, super::drives::Step::Leave));
     let ctx = egui::Context::default();
     home.take_drive_answer(
         &ctx,
@@ -516,8 +516,8 @@ fn now_ms() -> i64 {
 fn bob_activity() -> Home {
     let mut h = Home { accounts: true, space: "bob".into(), ..Default::default() };
     h.folders.push(FolderRow { path: "+fa01".into(), role: "view".into(), ..Default::default() });
-    h.drives = Some(vec![drive("fa01", "Family", "view", 3)]);
-    h.drive_activity = Some(super::drives::DriveActivity { id: "fa01".into(), name: "Family".into(), ..Default::default() });
+    h.drv.drives = Some(vec![drive("fa01", "Family", "view", 3)]);
+    h.drv.drive_activity = Some(super::drives::DriveActivity { id: "fa01".into(), name: "Family".into(), ..Default::default() });
     h
 }
 
