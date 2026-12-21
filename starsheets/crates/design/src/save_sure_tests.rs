@@ -125,6 +125,22 @@ fn a_saves_answer_says_stored_not_stored_or_unclear() {
         }
         assert_eq!(matches!(l.begin(&"A".into(), "v1"), Step::Ask(_)), unclear, "{answer:?}");
     }
+    // A stored save ends every doubt before it.
+    let mut l = unclear("A", "v1");
+    l.heard(&"B".into(), "v1", Ok(200), Some("v2"), "");
+    assert_eq!(l.begin(&"C".into(), "v2"), Step::Put("v2".into()));
+}
+
+#[test]
+fn a_save_sent_twice_is_known_again_whichever_answer_came() {
+    // The first of the two is in as v2; only the refusal of the second is heard, then B is typed.
+    for refusal in [401, 409] {
+        let mut l: SaveLoop<Vec<u8>> = SaveLoop::default();
+        l.heard(&"A".into(), "v1", Ok(refusal), None, "");
+        l.begin(&"B".into(), "v1");
+        assert_eq!(l.heard(&"B".into(), "v1", Ok(409), None, ""), Step::Ask(vec![print("B"), print("A")]), "{refusal}");
+        assert_eq!(l.told(&"B".into(), "v1", is("v2", Some("A"))), Step::Put("v2".into()), "{refusal}");
+    }
 }
 
 #[test]
@@ -164,6 +180,7 @@ fn no_question_names_more_than_the_server_takes() {
 fn a_new_file_starts_clean_or_with_what_was_sent_to_make_it() {
     let mut l = unclear("A", "v1");
     l.on_new_file(vec![]);
+    assert_eq!(l.begin(&"B".into(), ""), Step::Ask(vec![print("B")]), "never over no version");
     assert_eq!(l.begin(&"B".into(), "c1"), Step::Put("c1".into()));
     // Already made, by an earlier try: which content went in is not known, nor who saved since.
     l.on_new_file(vec![print("A")]);

@@ -68,7 +68,7 @@ impl Fingerprint {
     }
 }
 
-/// A save that may or may not be on the server, and the version it named (`If-Match`).
+/// A save that was sent and not heard to be stored, and the version it named (`If-Match`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Sent {
     print: Fingerprint,
@@ -202,6 +202,8 @@ impl Patience {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Sure {
     sent: Vec<Sent>,
+    /// One of them may be on the server: ask before the next save.
+    unclear: bool,
     /// 409s in this try.
     refusals: u32,
     saves: Patience,
@@ -209,6 +211,12 @@ pub(crate) struct Sure {
 }
 
 impl Sure {
+    /// Every save sent so far is stored, or can't be any more.
+    fn settled(&mut self) {
+        self.sent.clear();
+        self.unclear = false;
+    }
+
     fn remember(&mut self, print: Fingerprint, named: &str) {
         let new = Sent { print, named: named.to_string() };
         self.sent.retain(|s| *s != new);
@@ -234,7 +242,7 @@ impl<B: AsRef<[u8]>> SaveLoop<B> {
     /// Starts a try to save `bytes` over `version`, the version this tab's content was made from.
     pub fn begin(&mut self, bytes: &B, version: &str) -> Step {
         self.sure.refusals = 0;
-        if self.sure.sent.is_empty() && !blind(version) {
+        if !self.sure.unclear && !blind(version) {
             return Step::Put(version.to_string());
         }
         self.sure.ask(Fingerprint::of(bytes.as_ref()))
@@ -250,7 +258,7 @@ impl<B: AsRef<[u8]>> SaveLoop<B> {
         }
         let step = next_step(&Fingerprint::of(bytes.as_ref()), &self.sure.sent, version, told, self.sure.refusals > 0);
         if matches!(step, Step::Saved(_)) {
-            self.sure.sent.clear();
+            self.sure.settled();
         }
         step
     }
@@ -273,19 +281,26 @@ impl<B: AsRef<[u8]>> SaveLoop<B> {
         match outcome(status, version) {
             Outcome::Stored(v) => {
                 // Every other save on its way names a version that is gone now.
-                self.sure.sent.clear();
+                self.sure.settled();
                 Step::Saved(v)
             }
-            Outcome::NotStored => Step::Not(not),
-            Outcome::Unknown => {
+            // No question for this one, but it is remembered: the browser or a proxy may have sent it
+            // twice, and the other one may be in.
+            Outcome::NotStored => {
                 self.sure.remember(Fingerprint::of(bytes.as_ref()), named);
                 Step::Not(not)
             }
-            // The browser or a proxy may have sent this save twice: the first is in, the second is
-            // refused. So a refusal is always looked into, also with nothing unclear before it.
+            Outcome::Unknown => {
+                self.sure.remember(Fingerprint::of(bytes.as_ref()), named);
+                self.sure.unclear = true;
+                Step::Not(not)
+            }
+            // Always looked into, also with nothing unclear before it: it may be the second of a save
+            // sent twice, refused because the first is in.
             Outcome::Refused => {
                 let newest = Fingerprint::of(bytes.as_ref());
                 self.sure.remember(newest.clone(), named);
+                self.sure.unclear = true;
                 self.sure.refusals += 1;
                 if self.sure.refusals > MOST_REFUSALS { Step::Not(not) } else { self.sure.ask(newest) }
             }
@@ -297,8 +312,9 @@ impl<B: AsRef<[u8]>> SaveLoop<B> {
     /// them it holds (start that one with version `""`). Reading the same file again needs no call:
     /// a save sent before can still arrive.
     pub fn on_new_file(&mut self, tried: Vec<Fingerprint>) {
-        self.sure.sent.clear();
+        self.sure.settled();
         for print in tried {
+            self.sure.unclear = true;
             self.sure.remember(print, "");
         }
     }
