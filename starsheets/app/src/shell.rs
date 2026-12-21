@@ -1196,10 +1196,10 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
         }
         starbase_design::header::Part::Menu(i) => {
             let (title, items) = MENUS[i];
-            Some(starbase_design::header::menu_title(ui, look, title, None, |ui| menu_items(app, ui, items)))
+            Some(starbase_design::header::menu_title(ui, look, title, None, |ui| menu_items(app, ui, items, title)))
         }
         starbase_design::header::Part::MoreGroup(i) => {
-            menu_items(app, ui, MENUS[i].1);
+            menu_items(app, ui, MENUS[i].1, MENUS[i].0);
             None
         }
         starbase_design::header::Part::BeforeShare => None,
@@ -1881,7 +1881,7 @@ pub fn entry_ids() -> Vec<&'static str> {
 }
 
 /// Draws a menu's entries; returns its width.
-fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item]) -> f32 {
+pub(crate) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item], _path: &str) -> f32 {
     let with_icons = items.iter().any(|i| match i {
         Cmd(l, ..) | CmdWith(l, ..) | Sub(l, _) => menu_icon(l).is_some(),
         Sep => false,
@@ -1930,7 +1930,7 @@ fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item]) -> f32 {
                 };
                 let b = starbase_design::ui::menu_sub_button(icon, label, icons::icon("arrow_right"), theme::text(), width);
                 egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
-                    let width = menu_items(app, ui, sub);
+                    let width = menu_items(app, ui, sub, "");
                     // Data › Filter views also lists the sheet's views.
                     if *label == "Filter views" {
                         filterviews::menu_list(app, ui, width);

@@ -76,6 +76,8 @@ mod folderpick;
 mod foldertree;
 mod fonts;
 mod formulaimages;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod grid_enter_arrow_tests;
 mod home;
 mod hostdata;
 mod house;
@@ -85,8 +87,6 @@ mod images;
 mod importbar;
 mod input;
 // `?test` click-by-label: AccessKit labels as test-hook targets (label_targets.rs).
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod grid_enter_arrow_tests;
 mod label_targets;
 mod linkcard;
 #[cfg(target_arch = "wasm32")]
@@ -99,6 +99,8 @@ mod localstore_names_tests;
 mod menu_help;
 #[cfg(test)]
 mod menu_help_tests;
+#[cfg(test)]
+mod menu_hover_tests;
 mod menuactions;
 mod merge;
 mod messages;
