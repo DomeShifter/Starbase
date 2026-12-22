@@ -1,5 +1,6 @@
 # Weekly: which packages in the three Cargo.lock files have a known vulnerability, and which have a newer version (card 352).
-# It only reports: no pull request waits for it (one that changes these files runs it, and stays green when a package is bad).
+# A red weekly run opens one issue, or updates it. A pull request that changes these files runs the check too: there a
+# vulnerable package is only a warning, but a lock file that could not be checked is a failure.
 # Dependabot cannot do this for us: the workspaces need the engines that fetch-upstream.sh downloads (see dependabot.yml).
 name: Packages
 on:
@@ -7,7 +8,7 @@ on:
     - cron: "0 5 * * 1"
   workflow_dispatch:
   pull_request:
-    paths: [".github/workflows/packages.yml", "scripts/check-packages.sh"]
+    paths: [".github/workflows/packages.yml", "scripts/check-packages.py", "scripts/packages-issue.sh", "scripts/accepted-advisories.toml"]
 
 permissions:
   contents: read
@@ -31,10 +32,24 @@ jobs:
           mkdir -p "$HOME/audit-bin" && tar xzf "$RUNNER_TEMP/audit.tgz" -C "$HOME/audit-bin" --strip-components=1 "$name/cargo-audit"
           echo "$HOME/audit-bin" >> "$GITHUB_PATH"
       - name: A known-bad package is reported
-        run: scripts/check-packages.sh --self-test
+        run: |
+          python3 scripts/check-packages.py --self-test
+          python3 scripts/check-packages.py --known-bad
+          scripts/packages-issue.sh --self-test
       - name: Check the three lock files
-        continue-on-error: ${{ github.event_name == 'pull_request' }}
-        run: scripts/check-packages.sh
+        run: |
+          rc=0; python3 scripts/check-packages.py --report "$RUNNER_TEMP/packages.md" || rc=$?
+          if [ $rc = 1 ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "::warning::A package has a known vulnerability: see this run's summary"; rc=0
+          fi
+          exit $rc
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: packages-report
+          path: ${{ runner.temp }}/packages.md
+          if-no-files-found: ignore
+          retention-days: 30
 
   outdated:
     name: Newer versions
@@ -63,3 +78,24 @@ jobs:
             echo "$(grep -cE '^ +Updating .* -> ' "$RUNNER_TEMP/update.txt") can be updated now; $(grep -cE '^ +Unchanged .*available: ' "$RUNNER_TEMP/update.txt") more have a newer version outside our version rules."
             echo; echo "<details><summary>List</summary>"; echo; echo '```'; grep -E ' -> |available: ' "$RUNNER_TEMP/update.txt" || true; echo '```'; echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  issue:
+    name: Tell us about a red weekly run
+    needs: [unsafe, outdated]
+    if: ${{ failure() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        continue-on-error: true # there is none when the run stopped earlier; the issue then says so
+        with:
+          name: packages-report
+          path: report
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/packages-issue.sh report/packages.md "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

@@ -71,5 +71,10 @@ Rust that comes with its SDK.
 
 `packages.yml` runs every Monday, and by hand from the Actions tab. It checks the three `Cargo.lock`
 files against the RustSec list of known problems and lists the packages that have a newer version; the
-result is in the run's summary. A red run means a package with a known vulnerability. It never stops
-a pull request from being merged.
+result is in the run's summary. A red run means one of two things, and the summary says which: a package has a
+known vulnerability that nobody has looked at yet, or a file was **not checked** (the list could not be
+downloaded, or a lock file could not be read). A red Monday run opens an issue, or updates the one that is open.
+
+For a known vulnerability: update the package. If that is not possible and the problem cannot reach us, add it
+to `scripts/accepted-advisories.toml` with the reason and a date to look at it again; after that date it
+is reported again. The check runs on a pull request only when its own files change.
