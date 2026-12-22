@@ -3,7 +3,8 @@
 also when several keys arrive within one drawn frame.
   (default)   the proof: 60 values per case, on a page that draws every 150 ms and at the page's own pace; then, on the
               slow page: accents from dead keys right after Enter, the tab hidden in the middle of typing, a click on
-              another cell, a drag right after fast typing, and Ctrl+V held down
+              another cell, a drag right after fast typing, an arrow after each digit, and Ctrl+V held down
+  tab         only the Tab cases of the proof
   measure     how often it goes wrong: 200 values per case at normal typing speed (8 keys a second, about 95 words a
               minute) and at 20, 50, 80 and 120 keys a second, on a page at its own pace and on one that draws slowly.
               Prints counts; wrong cells are not a FAIL here.
@@ -23,6 +24,7 @@ from starbase_browser import session
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 MEASURE, NORMAL = "measure" in sys.argv[1:], "normal" in sys.argv[1:]
+TAB = "tab" in sys.argv[1:]  # only the Tab cases
 FAILS = []
 # Frames no closer together than window.__gap ms; counts key presses per drawn frame.
 FRAMES = r"""(() => { const raf = window.requestAnimationFrame.bind(window); window.__gap = 0; window.__keys = 0; window.__total = 0; window.__shared = 0; window.__most = 0; let last = 0;
@@ -92,7 +94,7 @@ def main():
             col = "V" if big else "A"
             new_sheet(big); run("selection.set", range=f"{col}1")
             p.evaluate(f"() => {{ window.__gap = {gap}; window.__shared = 0; window.__most = 0; window.__total = 0; window.__times = []; window.__probe = true; }}")
-            want, keys, took = {}, [], 0
+            want, keys, took, late = {}, [], 0, 0.0
 
             def send():
                 nonlocal took
@@ -100,21 +102,27 @@ def main():
                 subprocess.run(["xdotool", "key", "--delay", str(round(1000 / rate)), *keys], check=True)
                 took += time.perf_counter() - t0; keys.clear()
 
-            def settled():
-                """Waits until the page has had no new key for 3 s (a slow page has keys waiting)."""
+            def settled(at):
+                """Waits until the page has had no new key for 1 s and has taken them all: the last one brings it to
+                cell `at`. Setting the selection earlier would put the values still waiting elsewhere. Says how late."""
+                nonlocal late
                 seen, since, end = None, time.time(), time.time() + 60
                 while time.time() < end:
-                    time.sleep(0.5); now = p.evaluate("window.__total")
+                    now = p.evaluate("window.__total"); st = state()
                     if now != seen: seen, since = now, time.time()
-                    elif time.time() - since > 3: break
+                    elif st.get("active") == at and not st.get("editor") and time.time() - since > 1: break
+                    elif st.get("active") != at: late = max(late, time.time() - since)
+                    time.sleep(0.1)
+                else: check(False, f"{b}: {key}, every key taken within 60 s", f"at {state().get('active')}, not {at}")
             for n in range(count):
                 text = f"{chr(97 + n % 26) * 2}{n:02d}"
                 want[f"{col}{n + 1}" if key == "Enter" else f"{chr(65 + n % 20)}{n // 20 + 1}"] = text
                 keys += [*text, "Return" if key == "Enter" else "Tab"]
                 if key == "Tab" and n % 20 == 19:  # the next row
-                    send(); settled(); run("selection.set", range=f"A{n // 20 + 2}")
+                    send(); settled(f"U{n // 20 + 1}"); run("selection.set", range=f"A{n // 20 + 2}")
             if keys: send()
-            settled(); shared, most, total = p.evaluate("[window.__shared, window.__most, window.__total]"); p.evaluate("window.__gap = 0")
+            if key == "Enter": settled(f"{col}{count + 1}")
+            shared, most, total = p.evaluate("[window.__shared, window.__most, window.__total]"); p.evaluate("window.__gap = 0")
             sent = sum(len(t) + 1 for t in want.values())
             if total != sent: invalid(f"{sent} keys sent, the page saw {total}")
             frames = p.evaluate("(() => { window.__probe = false; return window.__times.sort((a, b) => a - b); })()")
@@ -124,7 +132,7 @@ def main():
             for row in range(1, count + 6, 100): got.update(cells(f"{col}{row}:{'V' if big else 'T'}{row + 99}"))
             wrong = sorted(k for k in set(want) | set(got) if want.get(k) != got.get(k))
             print(f"CASE {b} {'BIG ' if big else ''}{key} asked={rate}/s real={sent / took:.0f}/s frame>={gap}ms frame time={mid}ms (slowest 5%: {slow}ms) load5={open('/proc/loadavg').read().split()[1]} "
-                  f"values={count} wrong={len(wrong)} per 1000={1000 * len(wrong) / count:.0f} "
+                  f"last key taken {late:.1f} s after it was typed values={count} wrong={len(wrong)} per 1000={1000 * len(wrong) / count:.0f} "
                   f"frames with several keys={shared} most keys in a frame={most} e.g. {[(k, want.get(k), got.get(k)) for k in wrong[:3]]}", flush=True)
             return wrong, shared, want
 
@@ -168,6 +176,13 @@ def main():
             other.close(); p.bring_to_front(); time.sleep(1); shared(); rest(); got = cells("A1:C20")
             check(got == {f"A{n + 1}": f"w{n}" for n in range(8)}, f"{b}: the tab hidden in the middle of typing ({'really hidden' if real else 'told it is hidden'})", got)
 
+            # An arrow after each digit.
+            new_sheet(); run("selection.set", range="A1"); slow(200)
+            xdo(*burst, *[k for n in range(18) for k in (str(n % 9 + 1), "Right")]); t0 = time.time()
+            while time.time() - t0 < 40 and state().get("active") != "S1": time.sleep(0.2)
+            took = time.time() - t0; shared(); rest(1); got = cells("A1:T3")
+            check(got == {f"{chr(65 + n)}1": str(n % 9 + 1) for n in range(18)}, f"{b}: a digit and an arrow, 18 times", f"done {took:.1f} s after the last key, {got}")
+
             # Type, click another cell, type.
             new_sheet(); at = screen(640, 520)
             xdo("mousemove", *at, "click", 1); time.sleep(1); xdo("key", "--delay", 150, "m", "Return"); time.sleep(1)
@@ -210,14 +225,14 @@ def main():
                                    ("Enter", 8, 100), ("Enter", 20, 100), ("Enter", 8, 250), ("Enter", 20, 250),
                                    ("Tab", 8, 0), ("Tab", 20, 0), ("Tab", 50, 0), ("Tab", 120, 0), ("Tab", 8, 100)): case(key, rate, gap, 200)
             return
-        for key in ("Enter", "Tab"):
-            wrong, shared, want = case(key, 40, 150, 60)
-            if shared < 20: invalid(f"only {shared} frames had several keys: nothing proven")
+        for key in ("Tab",) if TAB else ("Enter", "Tab"):
+            wrong, several, want = case(key, 40, 150, 60)
+            if several < 20: invalid(f"only {several} frames had several keys: nothing proven")
             check(not wrong, f"{b}: {key}, many keys in one frame: all 60 values are in their own cells", wrong[:8])
             p.screenshot(path=os.path.join(s.shots, f"{b}-{key}.png"))
             wrong, _, want = case(key, 40, 0, 60)
             check(not wrong, f"{b}: {key}, the page's own pace: all 60 values are in their own cells", wrong[:8])
-        edges()
+        if not TAB: edges()
         # The comparison sees a wrong cell.
         run("cell.set", cell="A1", input="planted")
         if cells("A1:T5").get("A1") == want["A1"]: invalid("a wrong value was not noticed")

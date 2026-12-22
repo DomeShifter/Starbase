@@ -43,7 +43,12 @@ pub fn step(ctx: &Context, raw: &mut RawInput, place: Place) {
     // A hidden tab draws nothing: eframe puts these events back and hands them over again. Any kept
     // here would come out ahead of them next time.
     let hidden = raw.viewports.get(&ViewportId::ROOT).and_then(|v| v.visible()) == Some(false);
-    let end = if hidden { events.len() } else { cut(&events, place, waited).min(before_focus_key(ctx, &events, place)) };
+    let end = if hidden {
+        events.len()
+    } else {
+        let end = cut(&events, place, waited);
+        before_focus_key(ctx, &events[..end], place)
+    };
     let rest = events.split_off(end);
     raw.events = events;
     put_back(ctx, rest);
@@ -52,7 +57,8 @@ pub fn step(ctx: &Context, raw: &mut RawInput, place: Place) {
 /// A widget says which arrows and Tabs are its own only in the frame after it got the keyboard; before
 /// that, egui takes the key as a wish to go to the next widget, and the letters after it are lost. Such
 /// a key waits that one frame (not two empty ones in a row: a page that keeps moving the keyboard must
-/// not hold it for ever).
+/// not hold it for ever). On the grid the letters before it wait too: "12 Tab" in one frame never opens
+/// the cell, whose box would need a wait of its own, for every value.
 fn before_focus_key(ctx: &Context, events: &[Event], place: Place) -> usize {
     let id = Id::unique("starbase_key_order_focus");
     let just_waited = ctx.data_mut(|d| d.remove_temp::<bool>(id)).unwrap_or(false);
@@ -67,6 +73,7 @@ fn before_focus_key(ctx: &Context, events: &[Event], place: Place) -> usize {
     };
     match events.iter().position(moves_focus) {
         Some(i) if fresh && !just_waited => {
+            let i = if place == Place::Grid { 0 } else { i };
             if i == 0 {
                 ctx.data_mut(|d| d.insert_temp(id, true));
             }
