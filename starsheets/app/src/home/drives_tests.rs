@@ -491,8 +491,8 @@ fn kittest_card303_paste_into_a_drive_folder_asks_the_drive_question() {
     let ctx = egui::Context::default();
     home.set_clipboard(vec![Item::File("m1".into())], true);
     home.paste_into(&ctx, "+tp01/Budgets".into());
-    assert!(home.pending_move.is_none(), "the personal owner question is not asked for a drive");
-    assert!(home.drive_move.is_some(), "the drive move waits for the server's answers");
+    assert!(home.moves.pending_move.is_none(), "the personal owner question is not asked for a drive");
+    assert!(home.moves.drive_move.is_some(), "the drive move waits for the server's answers");
     assert!(home.clipboard.is_none(), "a cut clipboard is spent");
 }
 
