@@ -94,7 +94,10 @@ fn typing_that_arrived_first_is_never_taken_away_without_asking() {
         let theirs = if id == "home.mergeDown" { "A3" } else { "B2" };
         server.execute("cell.set", json!({"cell": theirs, "input": "theirs"})).unwrap();
         let before = fingerprint(&wb(&server));
-        assert!(apply(&mut server, &change).is_err(), "{id}: refused");
+        // These are the words the person reads.
+        let done = if id == "data.textToColumns" { "split" } else { "merged" };
+        let why = format!("Someone changed these cells first, so nothing was {done}. Please try again.");
+        assert_eq!(apply(&mut server, &change), Err(why), "{id}: refused");
         assert_eq!(fingerprint(&wb(&server)), before, "{id}: a refusal changes nothing");
     }
 }

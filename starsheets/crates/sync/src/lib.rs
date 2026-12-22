@@ -338,7 +338,21 @@ pub fn apply_cmd(s: &mut Session, sheet: usize, sel: &Selection, id: &str, param
         d.selection = view_sel;
     }
     s.sync_log = log;
-    result.map(|_| ()).map_err(|e| e.to_string())
+    result.map(|_| ()).map_err(|e| refusal(id, &e))
+}
+
+/// Why a change was refused, as the person who made it reads it. A merge or split is asked about
+/// before it is sent, so when it would lose something here, somebody else's change came first.
+fn refusal(id: &str, e: &gridcraft_engine::EngineError) -> String {
+    let done = match id {
+        "data.textToColumns" => "split",
+        "home.mergeCells" | "home.mergeCenter" | "home.mergeAcross" | "home.mergeDown" => "merged",
+        _ => return e.to_string(),
+    };
+    match e {
+        gridcraft_engine::EngineError::Confirm(_) => format!("Someone changed these cells first, so nothing was {done}. Please try again."),
+        e => e.to_string(),
+    }
 }
 
 /// Applies any change to the session's active workbook.
