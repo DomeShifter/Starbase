@@ -209,20 +209,24 @@ fn answered(r: &Got) -> bool {
     r.status == 200 && if r.json.is_null() { !r.bytes.is_empty() } else { says_something(&r.json) }
 }
 
-/// The one answer with the time in milliseconds in it, next to the settings: two answers are never
-/// alike on a busy machine, and it says nothing about folders.
-const CLOCK: (&str, &str) = ("/api/me/settings", "now");
+/// Numbers that move by themselves, so two answers a moment apart need not be alike: (route, the
+/// number's name, what it is). None says anything about folders; the rest of the answer is compared.
+const MOVING: &[(&str, &str, &str)] = &[
+    ("/api/bin-purge", "now", "the time in seconds"),
+    ("/api/me/settings", "now", "the time in milliseconds"),
+    ("/api/usage", "free", "free space on the disk every test (and every build) writes to"),
+];
 
-/// Everything of a reply that must not change: all of it but the clock of `CLOCK`.
+/// Everything of a reply that must not change: all of it but the numbers of `MOVING`.
 fn whole(pattern: &str, r: &Got) -> (u16, Vec<u8>, Vec<String>) {
     let mut heads: Vec<String> = r.headers.iter().filter(|(k, _)| *k != "date").map(|(k, v)| format!("{k}: {v:?}")).collect();
     heads.sort();
     let mut bytes = r.bytes.clone();
-    if pattern == CLOCK.0 {
-        let clock = format!("\"{}\":{}", CLOCK.1, r.json[CLOCK.1].as_u64().unwrap_or_else(|| panic!("no clock: {}", r.json)));
-        let text = String::from_utf8(bytes).unwrap();
-        assert_eq!(text.matches(&clock).count(), 1, "{clock} once in {text}");
-        bytes = text.replace(&clock, "").into_bytes();
+    for (_, name, _) in MOVING.iter().filter(|(route, _, _)| *route == pattern) {
+        let number = r.json[*name].as_u64().unwrap_or_else(|| panic!("no {name:?} in {pattern}: {}", r.json));
+        let (part, text) = (format!("\"{name}\":{number}"), String::from_utf8(bytes).unwrap());
+        assert_eq!(text.matches(&part).count(), 1, "{part} once in {text}");
+        bytes = text.replace(&part, "").into_bytes();
     }
     (r.status, bytes, heads)
 }
@@ -239,7 +243,7 @@ async fn changed(w: &World, own: &Own) -> Vec<String> {
     let root = &w.app.store.root;
     let (mut compared, mut out) = (0, Vec::new());
     for (pattern, uri) in questions(w, own) {
-        // Some answers hold a clock in seconds or what other tests' work does meanwhile: asked again.
+        // Some answers tell what other tests' work does meanwhile: asked again.
         let mut differs = String::new();
         for _ in 0..5 {
             shown_whole::set(root, true, true);
