@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::settings::SettingsWindow;
 use crate::smartfill::{self, SmartFill};
 
-const TICK: &str = "Show Smart Fill suggestions";
+const TICK: &str = "Show Smart Fill suggestions switch";
 
 struct State {
     app: SheetApp,
@@ -98,7 +98,7 @@ fn s392_the_tick_box_is_in_settings_and_reflects_the_switch() {
     // "Suggestions" is both the list entry (a Tab) and the section title: look at the title only.
     assert!(h.query_all_by_label("Suggestions").any(|n| n.accesskit_node().role() != egui::Role::Tab), "the section title");
     assert!(h.query_by_label("Offers to fill the rest of a column when it sees a pattern.").is_some(), "the help line");
-    assert!(h.query_by_label("These choices apply straight away.").is_some(), "one line for all three boxes (slice 2)");
+    assert!(h.query_by_label("Applies at once").is_some(), "the pill says it for all three switches (card 397 slice 1c)");
     assert_eq!(ticked(&h), true, "on by default");
     smartfill::set_off(true);
     h.run_steps(2);
