@@ -157,7 +157,7 @@ def main():
         q.route(re.compile(rf"/api/files/{rid2}/docx"), lambda route: posts.append(route))
         x = (st(q).get("pageRects") or [[400, 100, 600, 800]])[0]
         q.mouse.click(x[0] + x[2] / 2, x[1] + 120); time.sleep(0.5); q.keyboard.type("slow", delay=40)
-        check(bool(wait(lambda: posts, 20)), "control: the first save is on its way", len(posts))
+        check(bool(wait(lambda: (q.evaluate("1"), posts)[1], 20)), "control: the first save is on its way", len(posts))  # evaluate: routes only run inside a Playwright call
         typed = "typed " + secrets.token_hex(3)
         cmd(q, "stardocs.rename", {"name": typed}); time.sleep(1)
         for route in posts: route.continue_()
