@@ -287,10 +287,21 @@ fn smart_fill_key_in_the_frame_of_an_own_undo() {
 #[test]
 fn smart_fill_key_after_moving_waits_for_the_card() {
     let mut h = names();
-    h.state_mut().app.session.execute("selection.set", json!({"range": "B4"})).unwrap();
+    // B4 has no card (B3 above it is empty): never anything to fill there.
+    for at in ["B4", "D9"] {
+        h.state_mut().app.session.execute("selection.set", json!({"range": at})).unwrap();
+        for _ in 0..2 {
+            press_key(&mut h);
+            h.step();
+            assert!(h.query_by_label("Accept").is_none(), "no card at {at}");
+            assert_filled(&h, "", "");
+        }
+    }
+    h.state_mut().app.session.execute("selection.set", json!({"range": "B3"})).unwrap();
     press_key(&mut h);
     h.step();
     assert_filled(&h, "", "");
+    assert_card(&h, &["Grace", "Edsger"]);
     press_key(&mut h);
     h.step();
     assert_filled(&h, "Grace", "Edsger");
