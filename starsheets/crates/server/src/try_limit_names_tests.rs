@@ -74,5 +74,5 @@ fn every_test_that_counts_tries_to_the_limit_uses_its_own_username() {
     }
     // Positive control: the scan really sees the counting test (a scan that finds nothing proves nothing).
     assert!(seen >= 1, "the scan found no test that counts tries: it is blind");
-    assert!(bad.is_empty(), "these tests count tries without a username of their own (use fresh_user): {bad:#?}");
+    assert!(bad.is_empty(), "these tests count tries without a username of their own (use fresh_user): {}", bad.join(" ; "));
 }
