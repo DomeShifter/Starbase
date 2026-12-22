@@ -152,12 +152,17 @@ fn a_picture_that_cannot_go_in_is_not_sent_to_drive() {
 /// Mail merge and labels make another document: it goes away and the letter is as it was.
 #[test]
 fn mail_merge_and_labels_leave_the_letter_on_the_page() {
-    for made in ["mailings.labels", "mailings.finish", "mailings.envelopes"] {
+    // With the choices their dialogs ask for; without them the dialog opens first.
+    for (made, choices) in [
+        ("mailings.labels", json!({"text": "Ada"})),
+        ("mailings.finish", json!({"records": "all"})),
+        ("mailings.envelopes", json!({"delivery": "Ada"})),
+    ] {
         let mut p = page();
         p.app.run("mailings.recipients", json!({"csv": "Name\nAda\nAlan"})).expect("a list");
         p.typed("Dear ");
         let letter = p.app.session.document_id();
-        p.app.run(made, json!({})).expect("made");
+        p.app.run(made, choices).expect("made");
         assert_ne!(p.app.session.document_id(), letter, "control: {made} makes another document");
         assert_eq!(p.keep(), Turn::Back(letter), "{made}");
         assert_eq!(p.text(), "Dear Report", "{made}");
