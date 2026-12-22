@@ -1,4 +1,4 @@
-use super::{for_other, marks, refused};
+use super::{for_other, learn, marks, refused};
 
 #[test]
 fn page_person_marks_only_writes_to_this_site() {
@@ -32,4 +32,13 @@ fn page_person_an_answer_to_somebody_else_is_not_this_pages() {
     assert!(!for_other(Some("ann"), Some("ann")));
     // An older server says nothing, and a page with sign-in off knows nobody: as before.
     assert!(!for_other(None, Some("ann")) && !for_other(Some("ben"), None) && !for_other(None, None));
+}
+
+#[test]
+fn page_person_stays_the_one_the_page_was_loaded_for() {
+    let mut page = None;
+    for said in ["ann", "ben", "ann", "cy"] {
+        learn(&mut page, said.into());
+        assert_eq!(page.as_deref(), Some("ann"), "after a reply to {said}");
+    }
 }

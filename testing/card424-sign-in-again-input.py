@@ -11,6 +11,8 @@ Per app (Docs, Slides, Sheets, Kanban, Notes), in SBK_BROWSER (chromium or firef
         she is back what she typed is saved, and what she types next too.
  idle   Nothing unsaved: Ben signs in in another tab, then stars a file in Anna's still open Drive. Not starred for
         her; the page starts again as Ben by itself, without a question.
+ bin    Both have a file of the same name in their Bin. Anna's Bin is open; Ben signs in in another tab; "Delete forever"
+        and "Empty bin" on Anna's page: both Bins keep their file, and the page starts again as Ben.
  close  Notes: closing the tab with the refused save asks first.
 The end = that session removed on the server and its cookie dropped. Every "not saved" uses the reader that saw the
 first typing and later sees the second. Args: [APPS comma [SCENARIOS comma]].  Run by starbase-browser-kit."""
@@ -24,7 +26,7 @@ from starbase_ui import Session, context_menu, dig
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 J = {"content-type": "application/json"}
 APPS = (sys.argv[1] if len(sys.argv) > 1 else "docs,slides,sheets,kanban,notes,drive").split(",")
-SCEN = (sys.argv[2] if len(sys.argv) > 2 else "other,view,none,box,idle,close").split(",")
+SCEN = (sys.argv[2] if len(sys.argv) > 2 else "other,view,none,box,idle,bin,close").split(",")
 BOX = ("sheets", "kanban", "notes")
 res = []
 
@@ -77,14 +79,14 @@ def cells_with(b, w):
     return n
 
 
-def idle():
-    """S1: the second person on the first one's open Drive tab, nothing unsaved."""
+def idle(scen):
+    """The second person on the first one's open Drive tab, nothing unsaved."""
     with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
         br = os.environ.get("SBK_BROWSER") or "chromium"
 
         def rec(what, ok, d=""):
             res.append(bool(ok))
-            print(("PASS " if ok else "FAIL ") + f"[{br}] drive idle: {what}", "" if ok else str(d)[:400], flush=True)
+            print(("PASS " if ok else "FAIL ") + f"[{br}] drive {scen}: {what}", "" if ok else str(d)[:400], flush=True)
 
         with s.setup():
             ada, who = Api(s.base, "ada", "adapassword"), []
@@ -93,12 +95,39 @@ def idle():
                 ada.ok("POST", "/api/users", {"username": u, "name": u.capitalize(), "password": p})
                 who.append((u, p, Api(s.base, u, p)))
             (au, ap, A), (bu, bp, B) = who
+            asked = []
+            s.pg.on("dialog", lambda d: (asked.append(d.type), d.accept()))
+            if scen == "bin":
+                name = "same" + secrets.token_hex(3)
+                for x in (A, B):
+                    f = json.loads(x.ok("POST", f"/api/new?kind=doc&name={name}&folder=&token=t{secrets.token_hex(6)}"))
+                    x.ok("DELETE", f"/api/files/{f['id']}")
             file = "c424" + secrets.token_hex(3)
             A.ok("POST", f"/api/new?kind=doc&name={file}&folder=&token=t{secrets.token_hex(6)}")
             s.sign_in(au, ap)
-            asked = []
-            s.pg.on("dialog", lambda d: (asked.append(d.type), d.accept()))
-            s.open("drive")
+            s.open("drive", tab="bin" if scen == "bin" else None)
+        if scen == "bin":
+            held = lambda x: name in x.ok("GET", "/api/bin").decode()
+            for button in (f"bin:purge:{name}.docx", "Empty bin"):
+                with s.setup():
+                    # Anna's own page again, as at the start.
+                    s.sign_in(au, ap)
+                    s.open("drive", tab="bin")
+                    s.need_text(button)
+                    assert s.snapshot("account.user.username") == au and held(A) and held(B), "both Bins hold the file"
+                    s.pg.evaluate("window.__same = 1")
+                    assert s.ctx.request.post(s.base + "/api/login", data=json.dumps({"username": bu, "password": bp}), headers=J).status == 200
+                    s.click_text(button)
+                    s.need_text("bin_purge:ok")
+                s.click_text("bin_purge:ok")
+                rec(f"{button.split(':same')[0]}: the page starts again as Ben by itself", s.wait_for(lambda: s.snapshot("account.user.username") == bu, 40), s.snapshot("account"))
+                rec(f"{button.split(':same')[0]}: both Bins keep their file", held(A) and held(B), (held(A), held(B)))
+            # The reader sees a file go: Anna empties her own Bin.
+            A.ok("DELETE", "/api/bin")
+            rec("control: Anna's own Empty bin takes hers only", not held(A) and held(B))
+            s.shot(f"{br}-drive-bin")
+            return
+        with s.setup():
             s.need_text(f"item:{file}.docx")
             s.pg.evaluate("window.__same = 1")
             assert s.snapshot("account.user.username") == au
@@ -287,10 +316,10 @@ def run(app, scen):
 
 for a in APPS:
     for c in SCEN:
-        if (c == "idle") != (a == "drive") or (c == "box" and a not in BOX) or (c == "close" and a != "notes") or (c == "view" and a not in ("docs", "slides")):
+        if (c in ("idle", "bin")) != (a == "drive") or (c == "box" and a not in BOX) or (c == "close" and a != "notes") or (c == "view" and a not in ("docs", "slides")):
             continue
-        if c == "idle":
-            idle()
+        if a == "drive":
+            idle(c)
             Session._open = False
             continue
         run(a, c)

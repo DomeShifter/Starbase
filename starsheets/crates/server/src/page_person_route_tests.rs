@@ -250,3 +250,45 @@ async fn page_person_a_sheet_reopened_as_ben_does_not_join() {
         assert!(yes.contains("welcome"), "{page:?}: {yes}");
     }
 }
+
+/// "My Bin" is whoever is signed in: Ann's Bin page must not empty, delete from or restore from Ben's.
+#[tokio::test]
+async fn page_person_the_bin_on_anns_page_never_touches_bens() {
+    let w = world("s424b").await;
+    let mut names = vec![];
+    for (ck, text) in [(&w.ann, b"ann's"), (&w.ben, b"ben's")] {
+        let made = w.ask("POST", "/api/files?name=Same.txt&as_is=1", ck, None, &[], text).await;
+        let gone = w.ask("DELETE", &format!("/api/files/{}", made.json["id"].as_str().unwrap()), ck, None, &[], b"").await;
+        assert_eq!(gone.status, 200, "{:?}", gone.json);
+        names.push(gone.json["bin"].as_str().unwrap().to_string());
+    }
+    let bin = async |ck: &str| w.ask("GET", "/api/bin", ck, None, &[], b"").await.bytes;
+    let (anns, bens) = (bin(&w.ann).await, bin(&w.ben).await);
+    assert!(String::from_utf8_lossy(&bens).contains("Same.txt"), "Ben's Bin holds his file");
+    let before = disk(&w.app.store.root);
+    let one = format!("/api/bin?name={}", names[1]);
+    let restore = format!("/api/bin/restore?name={}", names[1]);
+    for (m, uri) in [("DELETE", "/api/bin"), ("DELETE", one.as_str()), ("POST", restore.as_str())] {
+        let g = w.ask(m, uri, &w.ben, Some("s424bann"), &[], b"").await;
+        assert_eq!((g.status, &g.json["other_person"]), (REFUSED, &json!(true)), "{m} {uri}: {:?}", g.json);
+    }
+    assert_eq!((bin(&w.ann).await, bin(&w.ben).await), (anns.clone(), bens), "both Bins as they were");
+    assert!(disk(&w.app.store.root) == before, "nothing gone or moved");
+    // Positive control: from his own page each of them does it, to his Bin only.
+    assert_eq!(w.ask("POST", &restore, &w.ben, Some("s424bben"), &[], b"").await.status, 200);
+    assert!(!String::from_utf8_lossy(&bin(&w.ben).await).contains("Same.txt"));
+    let id = w.ask("GET", "/api/files", &w.ben, None, &[], b"").await.json["files"][0]["id"].as_str().unwrap().to_string();
+    for all in [false, true] {
+        let id = if all {
+            w.ask("POST", "/api/files?name=Two.txt&as_is=1", &w.ben, None, &[], b"2").await.json["id"].as_str().unwrap().to_string()
+        } else {
+            id.clone()
+        };
+        let gone = w.ask("DELETE", &format!("/api/files/{id}"), &w.ben, None, &[], b"").await;
+        let uri = if all { "/api/bin".to_string() } else { format!("/api/bin?name={}", gone.json["bin"].as_str().unwrap()) };
+        let full = bin(&w.ben).await;
+        assert_eq!(w.ask("DELETE", &uri, &w.ben, Some("s424bben"), &[], b"").await.status, 200, "{uri}");
+        assert_ne!(bin(&w.ben).await, full, "{uri} did something");
+    }
+    assert_eq!(bin(&w.ann).await, anns, "Ann's Bin all the while");
+}

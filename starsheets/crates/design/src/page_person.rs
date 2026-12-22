@@ -30,6 +30,13 @@ pub fn refused(now: &str, page: Option<&str>, saves: bool) -> String {
     format!("You're signed in as {now} now. This page belongs to {whose}: {what}.")
 }
 
+/// The first person a reply names is the one the page was loaded for. Later replies (somebody else is
+/// signed in by then) never change it: what is on screen is still the first one's.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn learn(page: &mut Option<String>, said: String) {
+    page.get_or_insert(said);
+}
+
 /// Whether a request to `url` gets the header: one that writes, to this site (`origin`) only.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) fn marks(method: &str, url: &str, origin: &str) -> bool {
@@ -75,9 +82,7 @@ mod web {
             if let Some(r) = reply.dyn_ref::<web_sys::Response>()
                 && let Ok(Some(name)) = r.headers().get(super::PERSON)
             {
-                PAGE.with(|p| {
-                    p.borrow_mut().get_or_insert(name);
-                });
+                PAGE.with(|p| super::learn(&mut p.borrow_mut(), name));
             }
             reply
         })

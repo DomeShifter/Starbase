@@ -3,6 +3,7 @@
 - Signing in again through the sign-in box no longer starts the page again while something on it isn't saved: the box says your text is kept, closes, and the text is saved once. If somebody else signs in there, it says whose text it is and saves nothing.
 - Docs and Slides no longer turn your page read-only because the other person may not edit the file.
 - If nothing on the page is unsaved, it starts again as the person who is signed in now at their first change.
+- Your Bin, face data and AI tags are safe from it too: Empty bin, Delete forever, Restore and Delete all on a page opened by one person do nothing once somebody else is signed in.
 - Notes saves by itself once you are signed in again, also when you signed in in another tab.
 - Notes: closing the tab with something not saved yet (typing, a failed or refused save) now asks first, as Kanban does.
 
