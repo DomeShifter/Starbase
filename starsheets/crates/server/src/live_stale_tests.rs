@@ -451,6 +451,44 @@ fn stale_typing_after_a_refused_paste_lands_but_never_over_a_cut_cell() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Second review of #1403: a cell typed in after something else that was refused and moved places
+/// (a sheet or row added or deleted) means another place in the file: that cell is refused too,
+/// although it is empty there. Bold in between moves nothing, and forgets nothing.
+#[test]
+fn stale_typing_never_lands_on_another_sheet_or_row() {
+    let add_sheet = ("home.insertSheet", json!({"name": "New"}));
+    let delete_sheet = ("home.deleteSheet", json!({"sheet": 0}));
+    let insert_row = ("home.insertRows", json!({"rows": "7:7"}));
+    let bold = ("home.bold", json!({"range": "A1"}));
+    let orders = [
+        ("a new sheet", 1, "A1", vec![add_sheet]),
+        ("a deleted sheet", 0, "G7", vec![delete_sheet]),
+        ("a new row", 0, "D7", vec![insert_row.clone()]),
+        ("a new row, then bold", 0, "D7", vec![insert_row, bold.clone()]),
+        ("bold only", 0, "D7", vec![bold]),
+    ];
+    for (what, sheet, at, steps) in orders {
+        let (app, file, dir, mut a, mut b) = ada_and_ben();
+        ben_types(&app, &file, &mut b);
+        paste(&app, &file, &mut a);
+        does(&app, &file, &mut a, &steps);
+        assert_eq!(a.session.active().unwrap().wb.active_sheet(), sheet, "{what}: the sheet number she types on");
+        does(&app, &file, &mut a, &[("cell.set", json!({"cell": at, "input": "hers"}))]);
+        let lands = what == "bold only";
+        assert_eq!(answer_last(&mut a), if lands { Ok(()) } else { Err(OTHERS.into()) }, "{what}");
+        all_there(&app, &file, what);
+        let wb = live(&app, &file);
+        let cellref = gridcraft_engine::core::CellRef::parse(at).unwrap();
+        let found: Vec<String> = wb.sheets.iter().map(|sh| sh.value(cellref).to_text().unwrap()).collect();
+        assert_eq!(found, [if lands { "hers" } else { "" }, ""], "{what}: {at} on each sheet");
+        // Once she has heard, she types there like anyone.
+        hears(&app, &file, &mut a);
+        does(&app, &file, &mut a, &[("cell.set", json!({"cell": "D9", "input": "again"}))]);
+        assert_eq!(answer_last(&mut a), Ok(()), "{what}: heard");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Only the tab that was refused is held back: not the same person's other tab, and not the same
 /// tab once it has reconnected (it got the file as it is now).
 #[test]
