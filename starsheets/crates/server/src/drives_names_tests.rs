@@ -348,4 +348,8 @@ async fn a_live_message_names_a_drive_folder_to_members_only() {
         assert!(w.named(&shown(who)).is_none(), "{who} reads: {}", shown(who));
     }
     assert!(shown("boss").ends_with("ann/Box/x"), "nothing else changes for the server's owner: {}", shown("boss"));
+    // Taken into the drive, the server's owner reads the folder like every member.
+    w.members(json!([["ann", "manager"], ["boss", "viewer"]])).await;
+    assert_eq!(shown("boss"), text, "the server's owner, in the drive");
+    assert!(w.named(&shown("eve")).is_none(), "eve, taken out of the drive, reads: {}", shown("eve"));
 }
