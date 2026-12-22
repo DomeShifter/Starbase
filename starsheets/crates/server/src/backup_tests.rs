@@ -10,7 +10,7 @@ fn tmp(name: &str) -> PathBuf {
 static TURN: Mutex<()> = Mutex::new(());
 
 fn restore(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<u64, String> {
-    restore_skipping(base, id, inside, dest).map(|r| r.0)
+    restore_skipping(base, id, inside, dest, &|_| None).map(|r| r.0)
 }
 
 fn run_one(base: &Path, root: &Path) -> Result<String, String> {

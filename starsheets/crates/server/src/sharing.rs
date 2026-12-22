@@ -858,6 +858,11 @@ impl Access {
         self.spaces && crate::drives::is_drive_space(crate::store::space_of(path))
     }
 
+    /// I am a Manager of some shared drive.
+    pub fn manages_a_drive(&self) -> bool {
+        self.drives.values().any(|r| *r == Role::Owner)
+    }
+
     /// Card 407: the shared drive I'm not in that `path` lies in, if any (`+<id>`): THE rule for who
     /// may see a drive's things, wherever they lie. Also inside a second copy of the files kept among
     /// the ones in use (`Elsewhere/+<id>/Plans`), but never in an account's own space, where a

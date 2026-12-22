@@ -3197,7 +3197,13 @@ impl Account {
             for p in &self.backup_people {
                 let name = p["name"].as_str().unwrap_or("");
                 if name != mine && !name.is_empty() {
-                    let label = if p["account"].as_bool().unwrap_or(false) { name.to_string() } else { format!("{name} (no account now)") };
+                    let label = if let Some(drive) = p["drive"].as_str() {
+                        format!("{drive} (shared drive)")
+                    } else if p["account"].as_bool().unwrap_or(false) {
+                        name.to_string()
+                    } else {
+                        format!("{name} (no account now)")
+                    };
                     whose.push((label, Some(name.to_string())));
                 }
             }
@@ -3532,22 +3538,7 @@ impl Account {
             if let Some((_, Some(w))) = whose.get(self.backup_whose) {
                 body["whose"] = json!(w);
             }
-            call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| {
-                let mut said =
-                    format!("Copied {} files into the folder \"{}\".", v["files"].as_u64().unwrap_or(0), v["folder"].as_str().unwrap_or(""));
-                // Card 212: files whose backup pieces were deleted outside Starbase are named.
-                let left = v["skipped_count"].as_u64().unwrap_or(0);
-                if left > 0 {
-                    let names: Vec<&str> = v["skipped"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
-                    let more = if left as usize > names.len() { ", \u{2026}" } else { "" };
-                    said.push_str(&format!(
-                        " {left} {} couldn't be restored because their backup pieces were deleted: {}{more}",
-                        if left == 1 { "file" } else { "files" },
-                        names.join(", ")
-                    ));
-                }
-                Reply::BackupDone(said)
-            });
+            call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| Reply::BackupDone(restored_words(&v)));
         } else if let Some(id) = ask_delete {
             self.backup_delete_ask = Some(id.clone());
             self.backup_frees = None;
@@ -4337,6 +4328,33 @@ fn storage_children(v: &Json, at: &str) -> (Vec<crate::folderpick::Folder>, Opti
     kids.sort_by_key(|f| f.name.to_lowercase());
     (kids, None)
 }
+
+/// What a restore did, from the server's answer.
+fn restored_words(v: &Json) -> String {
+    let mut said = format!("Copied {} files into the folder \"{}\".", v["files"].as_u64().unwrap_or(0), v["folder"].as_str().unwrap_or(""));
+    // Card 407 (James, 22 Dec): how many, never which.
+    match v["drives_left_out"].as_u64().unwrap_or(0) {
+        0 => {}
+        1 => said.push_str(" 1 shared drive was left out because you are not in it."),
+        n => said.push_str(&format!(" {n} shared drives were left out because you are not in them.")),
+    }
+    // Card 212: files whose backup pieces were deleted outside Starbase are named.
+    let left = v["skipped_count"].as_u64().unwrap_or(0);
+    if left > 0 {
+        let names: Vec<&str> = v["skipped"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
+        let more = if left as usize > names.len() { ", \u{2026}" } else { "" };
+        said.push_str(&format!(
+            " {left} {} couldn't be restored because their backup pieces were deleted: {}{more}",
+            if left == 1 { "file" } else { "files" },
+            names.join(", ")
+        ));
+    }
+    said
+}
+
+#[cfg(test)]
+#[path = "account_restore_tests.rs"]
+mod restore_tests;
 
 #[cfg(test)]
 mod storage_picker_tests {

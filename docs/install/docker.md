@@ -164,9 +164,21 @@ last 7 days, 4 weeks and 12 months.
 `-e TZ=Europe/London` to the `docker run` (with Compose, `TZ: "Europe/London"` under
 `environment:`), using your own zone name. Check the dialog afterwards to see it took.
 
-**Restoring files.** Restore (same dialog) copies the **owner's own** files from a backup into a
-new folder, "Restored from backup <date>", so nothing is overwritten. It can't bring back other
-people's files; for those, or for everything, use restic below.
+**Restoring files.** Restore (same dialog) copies files from a backup into a new folder, "Restored
+from backup <date>", so nothing is overwritten. Under **Whose files** the owner picks their own,
+one other person's, or everyone's.
+
+**Shared drives.** A restore leaves out every shared drive you are not in, also for the server's
+owner, and says how many were left out. A drive you are a Manager of can be picked under **Whose
+files**; its files come back into a new folder in that drive.
+
+- When a drive's Managers' accounts are removed, the member who joined first becomes its Manager;
+  when nobody is left in it, the server's owner does, and can then restore it.
+- When the server itself is lost, rebuild it from a backup as below: accounts, drives and who is in
+  them come back together, so every drive's members have it again.
+- A drive that was deleted, or whose member list is damaged, can't be restored in the app. Someone
+  with access to the machine and the recovery key takes its folder out of the backup with restic:
+  it is `starbase/+<id>`, and the drive's name is in the file `.drive.json` inside it.
 
 ### With restic, without Starbase
 

@@ -176,7 +176,7 @@ async fn backups_name_no_drive_to_an_owner_outside() {
     let folders = |v: &Value| -> Vec<String> { v.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect() };
     let restore = async || boss_posts(&w, "/api/backup/restore", json!({"id": id, "whose": ""})).await;
 
-    owner_in(&w, Some("viewer")).await;
+    owner_in(&w, Some("manager")).await;
     let r = boss_gets(&w, "/api/backup/list").await.json;
     assert_eq!((&r[0]["damaged"]["count"], r[0]["damaged"]["files"].as_array().map(Vec::len)), (&json!(62), Some(50)), "control: {r}");
     assert!(w.named(&r.to_string()).is_some(), "control: in the drive");
@@ -196,7 +196,8 @@ async fn backups_name_no_drive_to_an_owner_outside() {
     assert_eq!(folders(&r.json), whose.into_iter().filter(|p| !p.starts_with('+')).collect::<Vec<_>>(), "nobody else is missing");
     let r = restore().await;
     w.quiet(&r, "a restore of everyone's files");
-    assert_eq!((r.status, &r.json["skipped_count"], &r.json["skipped"]), (200, &json!(2), &json!(["ann/Box/Beach.csv"])), "{}", r.json);
+    // Part 3: nothing of the drive is restored, so what was lost in it is not part of the count.
+    assert_eq!((r.status, &r.json["skipped_count"], &r.json["skipped"]), (200, &json!(1), &json!(["ann/Box/Beach.csv"])), "{}", r.json);
 }
 
 /// Review 1: the owner's file list when a second copy of the files lies among the ones in use. What

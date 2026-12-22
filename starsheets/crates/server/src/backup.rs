@@ -794,7 +794,15 @@ pub fn restore_into(label: &str, whose: &str, asker: Option<&str>, exists: impl 
 /// Private mounts are also left in the repository: restoring them under a new parent would
 /// lose their account access boundary. Restic can recover both directly. Returns the file count
 /// and (card 212) the names of files left out because their pieces were deleted outside Starbase.
-pub fn restore_skipping(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<(u64, Vec<String>), String> {
+/// `closed` (card 407): the shared drive the asker is not in that a path in the files folder lies
+/// in, if any; nothing of it is copied, and only how many such drives there were is returned.
+pub fn restore_skipping(
+    base: &Path,
+    id: &str,
+    inside: &str,
+    dest: &Path,
+    closed: &dyn Fn(&str) -> Option<String>,
+) -> Result<(u64, Vec<String>, usize), String> {
     let s = load(base);
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?;
     let key = s.get("key").and_then(Value::as_str).unwrap_or("");
@@ -836,8 +844,14 @@ pub fn restore_skipping(base: &Path, id: &str, inside: &str, dest: &Path) -> Res
     let prefix = if all { String::new() } else { format!("{inside}/") };
     let skipped = std::cell::RefCell::new(BTreeSet::new());
     let (repo_ref, gone, packs, skipped_ref) = (&repo, &gone, &packs, &skipped);
+    let drives = std::cell::RefCell::new(BTreeSet::new());
+    let drives_ref = &drives;
     let whole = move |p: &Path, n: &Node| {
         let mut name = format!("{prefix}{}", p.to_string_lossy());
+        if let Some(drive) = closed(&name) {
+            drives_ref.borrow_mut().insert(drive);
+            return false;
+        }
         if let Some(first) = name.strip_suffix(REPAIRED).filter(|f| gone.contains(*f)) {
             name = first.to_string();
         }
@@ -871,7 +885,8 @@ pub fn restore_skipping(base: &Path, id: &str, inside: &str, dest: &Path) -> Res
     let mut plan = Some(plan);
     guard(&mut || repo.restore(plan.take().ok_or("")?, &opts, ls.clone(), &target).map_err(|e| unreadable("restore", e)))?;
     let skipped: Vec<String> = skipped.borrow().iter().cloned().collect();
-    Ok((files, skipped))
+    let left_out = drives.borrow().len();
+    Ok((files, skipped, left_out))
 }
 
 /// Is a backup due? Once a day at the hour chosen (server time), and straight away if the last
