@@ -927,10 +927,11 @@ impl eframe::App for NativeShell {
                 self.app.message = Some(("Starbase".into(), e));
             }
         }
+        // Before the home screen returns: keys still waiting are for it, not for the next sheet.
+        starbase_design::key_order::step(ctx, raw, crate::input::keys_place(ctx, &self.app, self.home.is_some()));
         if self.home.is_some() {
             return;
         }
-        starbase_design::key_order::step(ctx, raw, crate::input::keys_place(ctx, &self.app, self.home.is_some()));
         self.autolink.saw_input(raw);
         self.app.raw_input_hook(ctx, raw);
     }

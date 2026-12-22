@@ -81,7 +81,10 @@ fn cut(events: &[Event], place: Place, waited: bool) -> usize {
             }
             // On the grid the first letter opens the cell: this is for the cell.
             Event::Paste(_) | Event::PasteImage(_) | Event::Ime(_) if typed && place == Place::Grid => return i,
-            // So does each use of the clipboard.
+            // Held Ctrl+V: its pastes stay in one frame, or a slow page would go on pasting after
+            // the key is let go.
+            Event::Paste(_) | Event::PasteImage(_) if paste_is_held(events, i) => continue,
+            // Each use of the clipboard ends its frame too.
             Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_) if more(i) => return i + 1,
             Event::Key { key, pressed: true, modifiers: m, .. } if !is_repeat(events, i) => {
                 let shortcut = (m.ctrl || m.command) && !m.alt;
@@ -165,4 +168,24 @@ fn is_repeat(events: &[Event], i: usize) -> bool {
         Event::Key { key: k, pressed, .. } if k == key => Some(*pressed),
         _ => None,
     }) == Some(true)
+}
+
+/// Whether the paste at `i` is followed by another with only repeats of the same key between them
+/// (the desktop sends no key with a paste).
+fn paste_is_held(events: &[Event], i: usize) -> bool {
+    let pressed = |e: &Event| match e {
+        Event::Key { key, pressed: true, .. } => Some(*key),
+        _ => None,
+    };
+    let held = events[..i].iter().rev().find_map(pressed);
+    for e in &events[i + 1..] {
+        match e {
+            Event::Paste(_) | Event::PasteImage(_) => return true,
+            Event::Key { .. } if pressed(e).is_some_and(|k| held.is_none_or(|h| h == k)) => {}
+            Event::Key { .. } | Event::PointerButton { .. } => return false,
+            e if is_text(e) => return false,
+            _ => {}
+        }
+    }
+    false
 }
