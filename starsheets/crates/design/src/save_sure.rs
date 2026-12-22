@@ -45,6 +45,8 @@ pub struct Fingerprint {
 
 impl Fingerprint {
     pub fn of(bytes: &[u8]) -> Self {
+        #[cfg(test)]
+        tests::HASHED.with(|n| n.set(n.get() + 1));
         Fingerprint { len: bytes.len(), sha: Sha256::digest(bytes).into() }
     }
 
@@ -65,6 +67,28 @@ impl Fingerprint {
             *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
         }
         Some(Fingerprint { len: len.parse().ok()?, sha })
+    }
+}
+
+/// What an app using this rule saves: the file's bytes, which never change.
+#[derive(Clone, Debug)]
+pub struct Content {
+    bytes: Vec<u8>,
+}
+
+impl From<Vec<u8>> for Content {
+    fn from(bytes: Vec<u8>) -> Self {
+        Content { bytes }
+    }
+}
+
+impl Content {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn print(&self) -> Fingerprint {
+        Fingerprint::of(&self.bytes)
     }
 }
 
@@ -238,25 +262,25 @@ impl Sure {
     }
 }
 
-impl<B: AsRef<[u8]>> SaveLoop<B> {
+impl SaveLoop<Content> {
     /// Starts a try to save `bytes` over `version`, the version this tab's content was made from.
-    pub fn begin(&mut self, bytes: &B, version: &str) -> Step {
+    pub fn begin(&mut self, bytes: &Content, version: &str) -> Step {
         self.sure.refusals = 0;
         if !self.sure.unclear && !blind(version) {
             return Step::Put(version.to_string());
         }
-        self.sure.ask(Fingerprint::of(bytes.as_ref()))
+        self.sure.ask(bytes.print())
     }
 
     /// The question's answer.
-    pub fn told(&mut self, bytes: &B, version: &str, told: Told) -> Step {
+    pub fn told(&mut self, bytes: &Content, version: &str, told: Told) -> Step {
         // Never touches the save's limit: the question does not queue behind uploads, a save does.
         match &told {
             Told::Nothing(NoAnswer::Limit) => self.sure.asks.reached(),
             Told::Nothing(_) => {}
             _ => self.sure.asks.reset(),
         }
-        let step = next_step(&Fingerprint::of(bytes.as_ref()), &self.sure.sent, version, told, self.sure.refusals > 0);
+        let step = next_step(&bytes.print(), &self.sure.sent, version, told, self.sure.refusals > 0);
         if matches!(step, Step::Saved(_)) {
             self.sure.settled();
         }
@@ -265,7 +289,7 @@ impl<B: AsRef<[u8]>> SaveLoop<B> {
 
     /// The answer to the save that named `named`: its status, the new version if one could be read,
     /// and the server's short words for a refusal.
-    pub fn heard(&mut self, bytes: &B, named: &str, answer: Result<u16, NoAnswer>, version: Option<&str>, reason: &str) -> Step {
+    pub fn heard(&mut self, bytes: &Content, named: &str, answer: Result<u16, NoAnswer>, version: Option<&str>, reason: &str) -> Step {
         match &answer {
             Err(NoAnswer::Limit) => self.sure.saves.reached(),
             // A proxy speaking for the server is not the server's answer.
@@ -287,18 +311,18 @@ impl<B: AsRef<[u8]>> SaveLoop<B> {
             // No question for this one, but it is remembered: the browser or a proxy may have sent it
             // twice, and the other one may be in.
             Outcome::NotStored => {
-                self.sure.remember(Fingerprint::of(bytes.as_ref()), named);
+                self.sure.remember(bytes.print(), named);
                 Step::Not(not)
             }
             Outcome::Unknown => {
-                self.sure.remember(Fingerprint::of(bytes.as_ref()), named);
+                self.sure.remember(bytes.print(), named);
                 self.sure.unclear = true;
                 Step::Not(not)
             }
             // Always looked into, also with nothing unclear before it: it may be the second of a save
             // sent twice, refused because the first is in.
             Outcome::Refused => {
-                let newest = Fingerprint::of(bytes.as_ref());
+                let newest = bytes.print();
                 self.sure.remember(newest.clone(), named);
                 self.sure.unclear = true;
                 self.sure.refusals += 1;
