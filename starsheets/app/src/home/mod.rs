@@ -516,6 +516,9 @@ struct ListFlight {
     /// The newest read whose answer was shown; older answers are dropped, so a late one can't
     /// overwrite a newer list.
     applied: u64,
+    /// The list on screen was read (and no read ended on the error page since): while the next
+    /// read is out, an empty page keeps its words instead of "Loading".
+    known: bool,
     /// When the read out was sent (ms), for [`LIST_TIMEOUT_MS`].
     since: f64,
 }
@@ -925,6 +928,7 @@ impl Home {
         let list_failed = self.loading && self.files.is_empty() && !e.is_empty();
         if list_failed {
             self.load_failed = Some(e.clone());
+            self.list_flight.known = false;
         }
         self.loading = false;
         // An empty error is "please sign in" (the sign-in box or a renewal follows).
@@ -1226,6 +1230,7 @@ impl Home {
         self.take_moving(&v);
         self.load_failed = None;
         self.loading = false;
+        self.list_flight.known = true;
         let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
         self.take_start_fields(&v);
         // Rows read from extra folders aren't in the whole list: keep them; the folder shown is

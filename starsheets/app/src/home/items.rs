@@ -31,7 +31,10 @@ impl Home {
             }
             return;
         }
-        if self.loading {
+        // Read again with a list already here: an empty page stays as it is. Only a folder that list
+        // does not have (just made, or opened by a link) waits for the answer.
+        let not_listed = a_folder && folder_missing(&self.view, |p| self.folder(p).is_some());
+        if self.loading && (!self.list_flight.known || not_listed) {
             self.empty_kind = None;
             loading_page(ui, if self.view == Some(View::Shared(None)) { "what\u{2019}s shared with you" } else { "your files" });
             return;
