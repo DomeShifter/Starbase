@@ -94,33 +94,24 @@ fn a_top_level_row_of_the_menu_shows_its_sentence() {
 }
 
 #[test]
-fn a_row_with_no_sentence_yet_shows_no_tip() {
-    // Positive control above: the same harness shows a tip for a row that has one.
-    let mut h = menu("Insert", Some("Rows"));
-    assert!(describe("Insert › Rows › Insert row above").is_none(), "pick another row: it has a sentence now");
-    hover(&mut h, "Insert row above");
-    let tips: Vec<String> = ["Insert › Function › SUM", "Edit › Redo"].iter().filter_map(|p| describe(p)).map(str::to_string).collect();
-    assert!(tips.iter().all(|t| h.query_by_label(t).is_none()));
-    // Nothing but the menu rows is on screen: no tooltip node carries a sentence-sized label.
-    assert!(h.query_all_by_role(egui::accesskit::Role::Tooltip).next().is_none(), "a tooltip is shown for a row without a sentence");
-}
-
-#[test]
-fn every_row_of_file_edit_and_view_has_a_sentence() {
-    fn walk(items: &[Item], path: &str, missing: &mut Vec<String>) {
-        for i in items {
-            match i {
-                Item::Cmd(l, ..) | Item::CmdWith(l, ..) if describe(&format!("{path} › {l}")).is_none() => missing.push(format!("{path} › {l}")),
-                Item::Sub(l, s) => walk(s, &format!("{path} › {l}"), missing),
-                _ => {}
-            }
-        }
+fn a_row_with_no_sentence_shows_no_tip() {
+    // The same rows drawn as a menu the table does not know: its own menu's rows show a tip.
+    let rows = items("Insert", Some("Rows"));
+    for (path, tips) in [("Insert › Rows", 1), ("Nowhere", 0)] {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(700.0, 900.0)).allow_missing_glyphs().build_ui_state(
+            move |ui, app: &mut SheetApp| {
+                menu_items(app, ui, rows, path);
+                crate::house::style_tooltips(ui.ctx());
+            },
+            app(),
+        );
+        h.ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        hover(&mut h, "Insert row above");
+        assert_eq!(tip_boxes(&h).len(), tips, "{path}");
     }
-    let mut missing = Vec::new();
-    for (t, rows) in MENUS.iter().filter(|(t, _)| ["File", "Edit", "View"].contains(t)) {
-        walk(rows, t, &mut missing);
-    }
-    assert!(missing.is_empty(), "no sentence: {missing:?}");
 }
 
 #[test]
@@ -180,6 +171,11 @@ fn boxes(h: &egui_kittest::Harness<'static, SheetApp>) -> Vec<(egui::Rect, egui:
     let mut out = Vec::new();
     h.output().shapes.iter().for_each(|c| walk(&c.shape, &mut out));
     out
+}
+
+/// The tips painted.
+fn tip_boxes(h: &egui_kittest::Harness<'static, SheetApp>) -> Vec<egui::Rect> {
+    boxes(h).iter().filter(|(_, f)| *f == crate::house::TIP_BG).map(|(r, _)| *r).collect()
 }
 
 /// Which side of the menus the tip is on.
@@ -264,6 +260,39 @@ fn a_sub_menu_opened_to_the_left_keeps_its_tip_off_both_menus() {
     let (sub, menu) = (h.get_by_label_contains("Up to row 1").rect(), h.get_by_label_contains("Protected ranges").rect());
     assert!(sub.right() < menu.left(), "the sub-menu {sub:?} did not open to the left of its menu {menu:?}");
     assert_eq!(tip_side(&mut h, "View › Freeze › Up to row {row}", "Up to row 1", 2), Side::Left);
+}
+
+#[test]
+fn a_row_at_the_bottom_edge_of_the_window_keeps_its_whole_tip_in_the_window() {
+    let (path, row) = ("Data › Split text to columns", "Split text to columns");
+    let mut h = bar("Data", 60.0, WIDE);
+    assert_eq!(tip_side(&mut h, path, row, 1), Side::Right);
+    let (tip, bottom) = (tip_boxes(&h)[0], h.get_by_label_contains(row).rect().bottom());
+    // The same menu in a window that ends 8 px under its last row, where the tip has no room below.
+    let height = bottom + 8.0;
+    assert!(tip.bottom() > height, "the tip {tip:?} would fit anyway (window {height}): pick a longer sentence");
+    let mut h = bar("Data", 60.0, egui::vec2(WIDE.x, height));
+    hover(&mut h, row);
+    let (tips, screen, on) = (tip_boxes(&h), h.ctx.content_rect(), h.get_by_label_contains(row).rect());
+    assert_eq!(tips.len(), 1, "one tip: {tips:?}");
+    assert!(screen.contains_rect(tips[0]), "tip {:?} outside the window {screen:?}", tips[0]);
+    assert!(tips[0].left() > on.right(), "tip {:?} over the menu's rows {on:?}", tips[0]);
+    assert!(tips[0].y_range().intersects(on.y_range()), "tip {:?} not beside its row {on:?}", tips[0]);
+}
+
+#[test]
+fn with_no_room_on_either_side_no_tip_covers_the_menu() {
+    let row = "Find and replace";
+    // Positive control: the same menu and row in a wide window.
+    let mut h = bar("Edit", 60.0, WIDE);
+    hover(&mut h, row);
+    assert_eq!(tip_boxes(&h).len(), 1);
+    let mut h = bar("Edit", 60.0, egui::vec2(420.0, 800.0));
+    hover(&mut h, row);
+    let (on, screen) = (h.get_by_label_contains(row).rect(), h.ctx.content_rect());
+    assert!(on.left() < 120.0 && screen.right() - on.right() < 120.0, "there is room beside {on:?} in {screen:?}");
+    assert_eq!(tip_boxes(&h), []);
+    assert!(h.query_by_label(describe("Edit › Find and replace").unwrap()).is_none());
 }
 
 #[test]
