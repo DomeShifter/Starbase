@@ -231,42 +231,142 @@ async fn an_album_shows_no_picture_of_a_drive_in_a_second_copy_to_an_outsider() 
     w.quiet(&r, "the album");
 }
 
-/// What the rule costs a list of 20,000 files: asked for every file and folder of the view, and the
-/// read of whose spaces there are, beside the whole view and the whole reply. Prints; run by hand.
+/// The id of the file at `path`, as the server's list has it.
+fn id_at(w: &World, path: &str) -> String {
+    w.app.store.index().iter().find(|(_, p)| *p == path).unwrap_or_else(|| panic!("no id for {path}")).0.clone()
+}
+
+/// A sheet of the second copy that is OPEN when its reader is taken out of the drive: told and
+/// closed at once, as a sheet in the drive itself. One beside the drive's part stays open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_sheet_of_a_second_copy_closes_for_an_owner_taken_out_of_the_drive() {
+    let w = world().await;
+    let copy = second_copy(&w);
+    owner_in(&w, Some("editor")).await;
+    boss_gets(&w, "/api/files").await;
+    let boss = w.user(&w.boss_is);
+    let role = |id: &str| {
+        let _g = w.app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        crate::live::live_role(&w.app, Some(&boss), id)
+    };
+    let (secret, plain) = (id_at(&w, &format!("{copy}/Copied.csv")), id_at(&w, "Elsewhere/ann/Box/Plain.csv"));
+    let join = |id: &str| crate::live::tests::join_as(&w.app, id, "boss", id, Some(boss.clone()), true);
+    let (mut gone, mut stays) = (join(&secret), join(&plain));
+    assert_eq!((role(&secret), role(&plain)), (Role::Owner, Role::Owner), "control: in the drive both are open");
+    owner_in(&w, None).await;
+    // A change the tab sends next: refused with the connection's end, never taken.
+    let input = json!({"cell": "A1", "input": "x"});
+    crate::live::tests::edit(&w.app, &secret, &mut gone, "cell.set", input.clone());
+    let m = crate::live::tests::next(&mut gone);
+    assert!(matches!(m, starsheets_sync::ToClient::NoAccess { .. }), "outside the drive: {m:?}");
+    crate::live::tests::edit(&w.app, &plain, &mut stays, "cell.set", input);
+    let m = crate::live::tests::next(&mut stays);
+    assert!(!matches!(m, starsheets_sync::ToClient::NoAccess { .. }), "the one beside it stays open: {m:?}");
+    assert_eq!((role(&secret), role(&plain)), (Role::None, Role::Owner), "asked again");
+}
+
+/// Shares the owner made on the second copy while in the drive (by name, and for anyone with the
+/// link) tell someone outside it nothing: not the list, not the notices, not Photos.
+#[tokio::test]
+async fn a_share_on_a_drives_part_of_a_second_copy_names_it_to_no_outsider() {
+    let w = world().await;
+    let copy = second_copy(&w);
+    owner_in(&w, Some("viewer")).await;
+    boss_gets(&w, "/api/files").await;
+    for (dir, body) in [
+        (copy.as_str(), json!({"people": {w.bob_is.as_str(): "edit"}, "link": "view"})),
+        ("Elsewhere/ann/Box", json!({"people": {w.bob_is.as_str(): "edit"}})),
+    ] {
+        let r = boss_posts(&w, &format!("/api/folders/sharing?path={}", enc(dir)), body).await;
+        assert_eq!(r.status, 200, "{dir}: {}", r.json);
+    }
+    let bob = w.user(&w.bob_is);
+    let roots = || {
+        let a = Access::new(&w.app.store, true, Some(&bob));
+        (a.shared_roots().0, a.reachable_roots().0)
+    };
+    let asks = ["/api/files", "/api/share-notices", "/api/photos/shared"];
+    let bob_gets = async |uri: &str| {
+        let r = w.ask("GET", uri, &w.bob, vec![]).await;
+        assert_eq!(r.status, 200, "{uri}: {}", r.json);
+        r
+    };
+    let outside = vec!["Elsewhere/ann/Box".to_string(), "ann/Box".to_string()];
+    assert_eq!(roots(), (outside.clone(), outside), "what is shared with bob");
+    for uri in asks {
+        w.quiet(&bob_gets(uri).await, uri);
+    }
+    let told = bob_gets("/api/share-notices").await.json;
+    assert_eq!(told["notices"].as_array().unwrap().len(), 2, "ann/Box and the copy's Box: {told}");
+
+    // Control: in the drive, bob gets the share like any other.
+    w.members(json!([["ann", "manager"], [w.bob_is, "viewer"]])).await;
+    let (shared, reached) = roots();
+    assert!(shared.contains(&copy) && reached.contains(&copy), "control: {shared:?} {reached:?}");
+    assert!(w.named(&bob_gets("/api/share-notices").await.json.to_string()).is_some(), "control: and is told of it");
+}
+
+/// A job of the owner's own, run in the second copy while they were in the drive.
+#[tokio::test]
+async fn the_owners_old_jobs_in_a_second_copy_stop_naming_the_drive() {
+    let w = world().await;
+    let copy = second_copy(&w);
+    let file = format!("{SECRET}.csv");
+    std::fs::write(w.app.store.full(&copy).join(&file), b"a,1\n").unwrap();
+    crate::listcache::changed();
+    owner_in(&w, Some("viewer")).await;
+    boss_gets(&w, "/api/files").await;
+    let to = format!("Elsewhere/+{}", w.drive);
+    let job = boss_moves(&w, json!({"id": id_at(&w, &format!("{copy}/{file}")), "folder": to})).await;
+    let url = format!("/api/files/batch/{job}");
+    let r = boss_gets(&w, &url).await;
+    assert!(r.json["moved"] == json!(1) && w.named(&r.json.to_string()).is_some(), "control: in the drive: {}", r.json);
+    owner_in(&w, None).await;
+    w.quiet(&boss_gets(&w, &url).await, "the owner's own job");
+}
+
+/// What the rule costs a list of 20,000 files, in ordinary folders and in a folder of ann's whose
+/// name looks like a drive's: asked for every file and folder of the view, and the read of whose
+/// spaces there are, beside the whole view and the whole reply. Prints; run by hand.
 #[tokio::test]
 #[ignore = "a measurement"]
 async fn bench_the_rule_on_20000_files() {
-    let w = world().await;
-    for i in 0..20_000 {
-        let dir = w.app.store.full(&format!("{}/Year {}/Month {}", w.boss_is, i % 20, i % 240));
-        if i < 240 {
-            std::fs::create_dir_all(&dir).unwrap();
+    for lookalike in [false, true] {
+        let w = world().await;
+        let top = if lookalike { "ann/+202612".to_string() } else { format!("{}/Years", w.boss_is) };
+        for i in 0..20_000 {
+            let dir = w.app.store.full(&format!("{top}/Year {}/Month {}", i % 20, i % 240));
+            if i < 240 {
+                std::fs::create_dir_all(&dir).unwrap();
+            }
+            std::fs::write(dir.join(format!("Picture {i}.txt")), b"x").unwrap();
         }
-        std::fs::write(dir.join(format!("Picture {i}.txt")), b"x").unwrap();
-    }
-    crate::listcache::changed();
-    assert!(boss_gets(&w, "/api/files").await.json["files"].as_array().unwrap().len() >= 20_000);
-    let user = w.user(&w.boss_is);
-    let mut ms: [Vec<f64>; 4] = Default::default();
-    let took = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
-    for _ in 0..30 {
-        let t = std::time::Instant::now();
-        let a = Access::new(&w.app.store, true, Some(&user));
-        ms[0].push(took(t));
-        let t = std::time::Instant::now();
-        let hidden = a.file_paths.values().chain(a.folder_ids.keys()).filter(|p| a.unseen_drive(p).is_some()).count();
-        ms[1].push(took(t));
-        assert!(hidden > 0, "the drive's own folder");
-        let t = std::time::Instant::now();
-        assert!(crate::driveview::homes(&w.app.store).contains("ann"));
-        ms[2].push(took(t));
         crate::listcache::changed();
-        let t = std::time::Instant::now();
-        boss_gets(&w, "/api/files").await;
-        ms[3].push(took(t));
-    }
-    for (what, mut all) in ["whole view", "the rule on every path", "whose spaces", "GET /api/files"].into_iter().zip(ms) {
-        all.sort_by(f64::total_cmp);
-        eprintln!("BENCH {what}: {:.3} ms ({:.3}-{:.3}) N={}", all[15], all[7], all[22], all.len());
+        let list = boss_gets(&w, "/api/files").await.json;
+        let shown = list["files"].as_array().unwrap().iter().filter(|f| f["folder"].as_str().is_some_and(|f| f.starts_with(&top))).count();
+        assert_eq!(shown, 20_000, "every one with its folder");
+        let user = w.user(&w.boss_is);
+        let mut ms: [Vec<f64>; 4] = Default::default();
+        let took = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+        for _ in 0..30 {
+            let t = std::time::Instant::now();
+            let a = Access::new(&w.app.store, true, Some(&user));
+            ms[0].push(took(t));
+            let t = std::time::Instant::now();
+            let hidden = a.file_paths.values().chain(a.folder_ids.keys()).filter(|p| a.unseen_drive(p).is_some()).count();
+            ms[1].push(took(t));
+            assert!(hidden > 0, "the drive's own folder");
+            let t = std::time::Instant::now();
+            assert!(crate::driveview::homes(&w.app.store).contains("ann"));
+            ms[2].push(took(t));
+            crate::listcache::changed();
+            let t = std::time::Instant::now();
+            boss_gets(&w, "/api/files").await;
+            ms[3].push(took(t));
+        }
+        for (what, mut all) in ["whole view", "the rule on every path", "whose spaces", "GET /api/files"].into_iter().zip(ms) {
+            all.sort_by(f64::total_cmp);
+            eprintln!("BENCH {top} {what}: {:.3} ms ({:.3}-{:.3}) N={}", all[15], all[7], all[22], all.len());
+        }
     }
 }
