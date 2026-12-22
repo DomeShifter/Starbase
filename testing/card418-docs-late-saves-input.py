@@ -341,13 +341,14 @@ def older(d):
         s.click_text("save-icon")
         rows = lambda: sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and t not in ("history:row-0", "history:row-current"))  # noqa: E731
         s.need(s.wait_for(rows, 20, 0.2), "older versions are listed")
-        kept = d.get(f"/api/files/{d.fid}/versions").json()
-        kept = kept["versions"] if isinstance(kept, dict) else kept
-        oldest = f"history:row-{kept[-1]['v']}"
     n, before = len(d.puts), d.bytes()
-    s.click_text(oldest if oldest in rows() else rows()[-1])
-    assert s.wait_for(lambda: d.page() == "older" and "NEWWORD" not in d.text(), 20, 0.2), "the older version never showed"
+    # The version with words in it (the first one is a blank page, which would prove nothing).
+    for row in rows():
+        s.click_text(row)
+        if s.wait_for(lambda: d.page() == "older" and "OLDWORD" in d.text(), 8, 0.2):
+            break
     shown = d.text().split()
+    assert shown == ["OLDWORD"], f"the older version never showed: {shown}"
     s.hook("stardocs.download")
     d.res["Word is downloaded"] = bool(s.wait_for(lambda: len(d.downloads) == 1, 20))
     got = open(d.downloads[0].path(), "rb").read() if d.downloads else b""
