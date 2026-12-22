@@ -12,8 +12,8 @@ use starbase_design::settings_view::{FORMULA_OFF_KEY, VALUE_OFF_KEY, clear_here,
 use crate::settings::SettingsWindow;
 use crate::smartfill::{self, SmartFill};
 
-const VALUE: &str = "Complete what I type from the column";
-const FORMULA: &str = "Suggest functions and names in formulas";
+const VALUE: &str = "Complete what I type from the column switch";
+const FORMULA: &str = "Suggest functions and names in formulas switch";
 const VALUE_NAME: &str = "sheets.value_complete_off";
 const FORMULA_NAME: &str = "sheets.formula_suggest_off";
 
