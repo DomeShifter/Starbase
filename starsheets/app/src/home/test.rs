@@ -98,7 +98,7 @@ impl Home {
             // buttons are targets "empty:Upload files" / "empty:New folder". The bin's "Delete forever?" dialog:
             // null, "all" (Empty bin) or the item's name; its buttons are targets "bin_purge:cancel" / "bin_purge:ok".
             "empty": if self.unreachable_shown().is_some() && self.empty_kind.is_some() { Some("unreachable") } else { self.empty_kind },
-            "bin_confirm": self.confirm_purge.as_ref().map(|c| c.as_ref().map_or("all", |r| r.name.as_str())),
+            "bin_confirm": self.purge_state(),
             "bin_count": self.bin_rows().len(),
             // Card 446: whose Bin the list is ("" = mine, "drive=<id>"), "waiting" / "ready" / "failed",
             // the rows shown and the open question's two lines.
@@ -135,8 +135,8 @@ impl Home {
             "error": self.error,
             "undo": self.undo.done.iter().map(|a| a.label.clone()).collect::<Vec<_>>(),
             "note": self.note_text(),
-            "batch": self.batch.as_ref().map(|j| j.snapshot()),
-            "bigMove": self.big.first().map(|j| j.snapshot()),
+            "batch": self.batch.job.as_ref().map(|j| j.snapshot()),
+            "bigMove": self.big.jobs.first().map(|j| j.snapshot()),
             // Card 181 row 12: deletes still waiting for their answer, and an undo running (Ctrl+Z
             // or Undo is queued, "Undo follows as soon as…", while either is non-zero).
             "undoWaiting": self.undo.waiting.len(),

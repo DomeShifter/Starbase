@@ -359,7 +359,10 @@ fn every_body_id_read_is_counted() {
         // 10: card 336 S2 deleted takes_a_file, whose path pattern `("POST", ["files"])` was counted
         // as a `["files"]` read; it was a route pattern, never a body read.
         // (S4b-1: 9, the library-paths arm's `["id"]` read is now in accounts/library.rs.)
-        ("main.rs", 9),
+        // 10: card 407 part 3b, GET backup/list for a drive's Manager answers the `["id"]` of each backup
+        // from the server's OWN list (backup::list): a backup's id, never a file's and never from a body.
+        // It runs after the check that they manage a drive (sharing::Access) and opens nothing.
+        ("main.rs", 10),
         // 7: card 355 S2 shared_notebook_name reads `["id"]` of the rows shared_rows built for the
         // caller from sharing::notebooks_for (only notebooks shared with them by name), never a body.
         ("notes.rs", 7),
