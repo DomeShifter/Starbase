@@ -146,10 +146,10 @@ fn queue_sends_each_change_at_once_and_in_order() {
     out.extend(a.run("cell.set", typed("B3", "three"), true));
     assert_eq!(sent(&out), [(1, 10, false), (2, 10, true), (3, 10, false)]);
     assert!(!a.q.is_empty() && a.q.unsaved());
-    // The first two are confirmed; an answer that is not the next one's changes nothing.
+    // The first is confirmed; an answer that is not the next one's confirms nothing.
     let one = server.take(&out[0]);
     let h = a.confirmed(11, (3, one.1.clone()));
-    assert!(!h.changed && !h.rebuilt && h.send.is_empty());
+    assert!(h.changed && h.rebuilt && h.send.is_empty(), "it comes as news");
     assert_eq!(a.q.pending.len(), 3);
     a.confirmed(11, one);
     assert!(!a.q.is_empty());
