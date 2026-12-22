@@ -3,14 +3,12 @@
 //!
 //! Every save carries the version its content was made on ([`Save::base`]). That version moves only
 //! with this page's own saves, never because the file was read again: a kept save then gets the
-//! server's 409, and becomes a conflicted copy instead of replacing someone's newer work.
+//! server's 409, and becomes a conflicted copy instead of replacing someone's newer work. What Docs
+//! decides the same way is in `starbase_design::save_rules` (card 349).
 
-/// Content to save, and the file version it was made on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Save {
-    pub bytes: Vec<u8>,
-    pub base: String,
-}
+pub use starbase_design::save_rules::{Copied, Page, Save, Step, copied, next_step, typed_too_early};
+
+use starbase_design::save_rules::CHANGED;
 
 /// What became of a save that was sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,49 +21,6 @@ pub enum Answer {
     TryAgain,
     /// Not saved and trying again can't help (403). Still kept, and still unsaved.
     Refused,
-}
-
-/// What is on the page.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Page {
-    /// The file (or this person's own newer content of it): it can be edited and saved.
-    #[default]
-    Live,
-    /// An older version, from Version history. `restored` as in [`Page::Returning`], when they
-    /// looked at another one before the restored file was back.
-    Older { restored: bool },
-    /// On the way back to the file (`restored`: a version was just restored). What is on the page is
-    /// not the file, so nothing is edited or saved.
-    Returning { restored: bool },
-}
-
-impl Page {
-    /// A version was restored, and the restored file is not on the page yet.
-    pub fn restored(self) -> bool {
-        matches!(self, Page::Older { restored: true } | Page::Returning { restored: true })
-    }
-
-    /// An older version is picked.
-    pub fn look(self) -> Page {
-        Page::Older { restored: self.restored() }
-    }
-}
-
-/// What happens to a save that became a copy because the file had changed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Copied {
-    /// Its content is on the page, which goes on with the copy.
-    Open,
-    /// The page stays with the file. `restored`: it was this page's own Restore that changed it.
-    Beside { restored: bool },
-}
-
-/// `restoring`: a Restore was asked for and the file is not on its way back yet.
-pub fn copied(page: Page, restoring: bool) -> Copied {
-    match page {
-        Page::Live if !restoring => Copied::Open,
-        _ => Copied::Beside { restored: restoring || page.restored() },
-    }
 }
 
 /// What closing or opening Version history asks of the page ([`back_to_file`]).
@@ -82,13 +37,9 @@ pub fn back_to_file(page: Page, unsaved: bool) -> Go {
         Page::Live if unsaved => Go::Nothing,
         Page::Live => Go::ReadQuietly,
         Page::Older { restored } => Go::Back(Page::Returning { restored }),
-        Page::Returning { .. } => Go::Nothing,
+        Page::Returning { .. } | Page::NotOpened => Go::Nothing,
     }
 }
-
-/// The server's word for a save made on an older version of the file. Its other 409s (the folder is
-/// being moved, no free name) are not conflicts: nobody changed anything.
-const CHANGED: &str = "changed elsewhere";
 
 /// What the server's answer to a save means (the same rules as Docs' `save_answer.rs`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,39 +77,10 @@ pub fn copy_in_own_files(code: u16, folder: &str) -> bool {
     matches!(code, 403 | 404) && !folder.is_empty()
 }
 
-/// What to do next on the way back to the file ([`next_step`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    Nothing,
-    /// A save is on its way: its answer decides.
-    Wait,
-    /// The person's own unsaved content comes back on the page, on its own version.
-    ShowKept,
-    /// The kept save is older than the Restore: it becomes a copy, never a save.
-    PutAside,
-    Read,
-}
-
-pub fn next_step(page: Page, busy: bool, kept: bool) -> Step {
-    match page {
-        Page::Live | Page::Older { .. } => Step::Nothing,
-        Page::Returning { .. } if busy => Step::Wait,
-        Page::Returning { restored: true } if kept => Step::PutAside,
-        Page::Returning { restored: false } if kept => Step::ShowKept,
-        Page::Returning { .. } => Step::Read,
-    }
-}
-
 /// Whether the page's content may be handed over to save now. If not, it stays unsaved on the page:
 /// during a folder move (`moving`) it is saved when the move ends.
 pub fn may_save(page: Page, view_only: bool, moving: bool) -> bool {
     page == Page::Live && !view_only && !moving
-}
-
-/// Whether what is typed now was meant for a page that is on its way back, so it goes nowhere.
-/// `in_a_box`: a text box (a rename, a search) has the keyboard, not the slide.
-pub fn typed_too_early(page: Page, view_only: bool, in_a_box: bool) -> bool {
-    matches!(page, Page::Returning { .. }) && !view_only && !in_a_box
 }
 
 /// Whether a file that was just read may go on the page. `first`: nothing was opened yet;
@@ -167,7 +89,7 @@ pub fn may_show(page: Page, first: bool, same_base: bool, unsaved: bool) -> bool
     match page {
         _ if first => true,
         Page::Live => same_base && !unsaved,
-        Page::Older { .. } => false,
+        Page::Older { .. } | Page::NotOpened => false,
         Page::Returning { .. } => true,
     }
 }

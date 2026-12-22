@@ -53,7 +53,7 @@ jobs:
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config libxkbcommon-x11-0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
         with:
           # The same build as the StarSheets workflow's desktop job (main and tags): one cache.
@@ -65,7 +65,7 @@ jobs:
         # (docs/privacy.md); other builds say 0.0.0-dev.
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then export STARBASE_VERSION="${GITHUB_REF_NAME#v}"; fi
-          cargo build --release -p starsheets -p starbase-open
+          cargo build --release -p starsheets -p starbase-open --locked
       - name: Version and the C library it needs
         run: |
           target/release/starsheets --version
@@ -100,7 +100,7 @@ jobs:
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config libxkbcommon-x11-0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
         with:
           # The same build as the StarDocs workflow's native job (main and tags): one cache.
@@ -112,7 +112,7 @@ jobs:
         # (docs/privacy.md); other builds say 0.0.0-dev.
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then export STARBASE_VERSION="${GITHUB_REF_NAME#v}"; fi
-          cargo build --release -p stardocs
+          cargo build --release -p stardocs --locked
       - name: Version and the C library it needs
         run: |
           target/release/stardocs --version
@@ -145,7 +145,7 @@ jobs:
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config libxkbcommon-x11-0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
         with:
           # The same build as the Starbase Slides workflow's native job (main and tags): one cache.
@@ -153,7 +153,7 @@ jobs:
           workspaces: slides
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
-        run: cargo build --release -p starslides
+        run: cargo build --release -p starslides --locked
       - name: Version and the C library it needs
         run: |
           target/release/starslides --version

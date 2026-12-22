@@ -9,7 +9,7 @@
 name: Slides corpus
 on:
   pull_request:
-    paths: ["slides/**", ".github/workflows/slides-corpus.yml"]
+    paths: ["slides/**", ".github/workflows/slides-corpus.yml", "rust-toolchain.toml", ".github/actions/rust/**"]
   schedule:
     - cron: "23 4 * * 1" # Mondays 04:23 UTC
   workflow_dispatch:
@@ -45,7 +45,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/deckcraft-bin
-          key: deckcraft-cli-${{ env.DECKCRAFT_COMMIT }}-ubuntu-24.04-v1
+          key: deckcraft-cli-${{ env.DECKCRAFT_COMMIT }}-${{ hashFiles('rust-toolchain.toml') }}-ubuntu-24.04-v1
 
       - name: Fetch DeckCraft at the pinned tag
         if: steps.cli-cache.outputs.cache-hit != 'true'
@@ -64,7 +64,7 @@ jobs:
           echo "$DECKCRAFT_TAG -> $got"
           [ "$got" = "$DECKCRAFT_COMMIT" ] || { echo "::error::$DECKCRAFT_TAG now points at $got, not $DECKCRAFT_COMMIT"; exit 1; }
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         if: steps.cli-cache.outputs.cache-hit != 'true'
 
       - name: Build deckcraft-cli (release)

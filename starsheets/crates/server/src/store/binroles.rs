@@ -58,6 +58,61 @@ pub(crate) fn days_left(deleted: i64, now_s: i64) -> i64 {
     if left <= 0 { 0 } else { (left + 86399) / 86400 }
 }
 
+/// A whole number the page sent; one that doesn't read is refused, never ignored.
+fn sent_number(q: &HashMap<String, String>, key: &str) -> R<Option<i64>> {
+    let Some(s) = qs(q, key) else { return Ok(None) };
+    s.parse().ok().map(Some).ok_or_else(|| Bad::new(400, "bad request"))
+}
+
+/// Card 446: what `DELETE /api/bin` deletes for good, or why nothing is. `present` = the items in
+/// the Bin now, `busy` = one being put back, `record` = an item's Bin record.
+///
+/// - `name`: that item. `expect` (where it was) and `deleted` (when it was deleted), as the page
+///   showed them: another item under the same name is a 409.
+/// - no `name`: the whole Bin. `newest` (the newest delete the page showed): later ones stay.
+///   `shown` (the mark of its rows, `starbase_api::bin_mark`): the rest must be exactly those.
+///
+/// A page from before them can stand on the wrong Bin, so in a shared drive (`drive`) they are
+/// required; in a person's own Bin it works as it did.
+pub(crate) fn to_forget<'a>(
+    q: &HashMap<String, String>,
+    drive: bool,
+    present: &'a [String],
+    busy: impl Fn(&str) -> bool,
+    record: impl Fn(&str) -> Option<&'a Value>,
+) -> R<Vec<String>> {
+    let (deleted, newest) = (sent_number(q, "deleted")?, sent_number(q, "newest")?);
+    let (expect, mark) = (qs(q, "expect"), qs(q, "shown"));
+    let told = if qs(q, "name").is_some() { expect.is_some() && deleted.is_some() } else { newest.is_some() && mark.is_some() };
+    if drive && !told {
+        return Err(Bad::new(409, "This page is out of date, so nothing was deleted. Reload this page and try again."));
+    }
+    // As the listing tells them ([`Store::row_of`], [`Store::bin_row_json`]).
+    let at = |n: &str| record(n).and_then(|r| r.get("deleted")).and_then(Value::as_i64).unwrap_or(0);
+    let from = |n: &'a str| record(n).and_then(|r| r.get("original")).and_then(Value::as_str).unwrap_or(n);
+    if let Some(name) = qs(q, "name") {
+        let Some(name) = present.iter().find(|n| *n == name && !n.contains('/')) else {
+            return Err(Bad::new(404, "That isn't in the Bin any more."));
+        };
+        if expect.is_some_and(|e| e != from(name)) || deleted.is_some_and(|d| d != at(name)) {
+            return Err(Bad::new(409, "Something else is in the Bin under that name now, so nothing was deleted."));
+        }
+        if busy(name) {
+            return Err(Bad::new(409, "That is being put back."));
+        }
+        return Ok(vec![name.clone()]);
+    }
+    let rows: Vec<&String> = present.iter().filter(|n| !n.contains('/') && newest.is_none_or(|t| at(n) <= t)).collect();
+    if mark.is_some_and(|m| m != starbase_api::bin_mark(rows.iter().map(|n| (n.as_str(), from(n), at(n))))) {
+        return Err(Bad::new(409, "The Bin has changed since you opened it, so nothing was deleted."));
+    }
+    let names: Vec<String> = rows.iter().filter(|n| !busy(n)).map(|n| n.to_string()).collect();
+    if names.is_empty() && !rows.is_empty() {
+        return Err(Bad::new(409, "Everything in the Bin is being put back."));
+    }
+    Ok(names)
+}
+
 /// Who is asking in a Bin, from [`Store::bin_who`].
 pub(crate) struct BinWho {
     /// Someone else's Bin: only their own deletes are seen and put back.
