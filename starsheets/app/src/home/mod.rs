@@ -61,8 +61,11 @@ mod kanban_save;
 mod kanban_spell;
 #[cfg(test)]
 mod legacy_docs_tests;
+mod listing;
 #[cfg(test)]
 mod listing_index_tests;
+#[cfg(test)]
+mod listing_tests;
 mod musicbar;
 mod newfile;
 mod notes;
@@ -246,6 +249,8 @@ enum Reply {
     PhotoPaths(Json),
     /// A Bin's rows, with the read (and so the Bin) they answer; or why it could not be read.
     Bin(bin::BinAsk, Result<Vec<BinRow>, String>),
+    /// A Restore or a delete for good in a Bin was refused (the server's words).
+    BinRefused(String),
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
     Storage(u64, u64, Option<u64>, Option<u64>),
     Refresh,
@@ -386,11 +391,8 @@ pub struct Home {
     list: bool,
     /// List columns and grid cards (viewopts.rs).
     vo: viewopts::ViewOpts,
-    /// Sort: by (0 name, 1 date modified, 2 size), Z–A / newest / largest first, and whether
-    /// folders are mixed in with files instead of kept at the top.
-    sort_by: u8,
-    descending: bool,
-    mixed: bool,
+    /// The sort order (card 348 H6a, listing.rs).
+    sort: listing::Sort,
     /// Details: the item shown, and who has access to it (from the server) once known.
     details: Option<(Item, Option<Json>)>,
     /// Details: 0 = Details, 1 = Activity; and the Activity list once it arrives (file id, list).
@@ -443,8 +445,8 @@ pub struct Home {
     /// The shared top bar as last drawn (card 200, test hook `home.top`).
     top_shown: Option<header::TopShown>,
     dragging: Option<Vec<Item>>,
-    /// The bin's "Delete forever?" dialog: `Some(None)` = empty the whole bin, `Some(Some(row))` = one item.
-    confirm_purge: Option<Option<BinRow>>,
+    /// The bin's "Delete forever?" dialog: what it asked about.
+    confirm_purge: Option<bin::PurgeAsk>,
     /// Which empty page was drawn in the last frame ("folder", "recent", "starred", "search", "bin", ...), for the test hook.
     empty_kind: Option<&'static str>,
     /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
@@ -1880,12 +1882,12 @@ impl Home {
                 listing: self.listing_key(),
                 q: self.finder.search.trim().to_lowercase(),
                 view: self.view.clone(),
-                sort: (self.sort_by, self.descending),
+                sort: (self.sort.sort_by, self.sort.descending),
                 filters: self.filters.clone(),
                 found_for: self.finder.found_for.clone(),
             },
             self.scope_all,
-            self.mixed,
+            self.sort.mixed,
         );
         if let Some((k, rows)) = self.memo.borrow().shown.as_ref()
             && *k == key
@@ -1907,7 +1909,7 @@ impl Home {
                 listing: self.listing_key(),
                 q: q.clone(),
                 view: self.view.clone(),
-                sort: (self.sort_by, self.descending),
+                sort: (self.sort.sort_by, self.sort.descending),
                 filters: self.filters.clone(),
                 found_for: self.finder.found_for.clone(),
             };
@@ -2025,7 +2027,7 @@ impl Home {
 
     /// What an item sorts by (name, date or size), as a comparable key.
     fn sort_key(&self, name: &str, date: i64, size: u64) -> (i64, u64, String) {
-        match self.sort_by {
+        match self.sort.sort_by {
             1 => (date, 0, name.to_lowercase()),
             2 => (0, size, name.to_lowercase()),
             _ => (0, 0, name.to_lowercase()),
@@ -2035,7 +2037,7 @@ impl Home {
     /// Sorts `items` by the chosen sort. Each file and folder is looked up once through a map
     /// (card 184: a look-up through every file per item made a search of 33,000 files freeze).
     fn sort_items(&self, items: &mut [Item]) {
-        let stats = (self.sort_by != 0 && items.iter().any(|i| matches!(i, Item::Folder(_)))).then(|| self.all_folder_stats());
+        let stats = (self.sort.sort_by != 0 && items.iter().any(|i| matches!(i, Item::Folder(_)))).then(|| self.all_folder_stats());
         let ids: HashSet<&str> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.as_str()) } else { None }).collect();
         let files: HashMap<&str, &FileRow> = self.files.iter().filter(|f| ids.contains(f.id.as_str())).map(|f| (f.id.as_str(), f)).collect();
         items.sort_by_cached_key(|i| match i {
@@ -2045,7 +2047,7 @@ impl Home {
             }
             Item::File(id) => files.get(id.as_str()).map_or_else(|| self.sort_key("", 0, 0), |f| self.sort_key(&f.name, f.modified, f.size)),
         });
-        if self.descending {
+        if self.sort.descending {
             items.reverse();
         }
         // A folder just made stays first until it is named (to-do 3 row 15).
@@ -2089,14 +2091,15 @@ impl Home {
     fn shown(&self, folders: &[FolderRow], files: &[FileRow]) -> Vec<Item> {
         let mut items: Vec<Item> =
             folders.iter().map(|f| Item::Folder(f.path.clone())).chain(files.iter().map(|f| Item::File(f.id.clone()))).collect();
-        if self.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
+        if self.sort.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
             self.sort_items(&mut items);
         }
         items
     }
 
     fn save_sort(&self) {
-        self.store.set_setting("starsheets_home_sort", &format!("{}{}{}", self.sort_by, u8::from(self.descending), u8::from(self.mixed)));
+        self.store
+            .set_setting("starsheets_home_sort", &format!("{}{}{}", self.sort.sort_by, u8::from(self.sort.descending), u8::from(self.sort.mixed)));
     }
 
     /// The Sort pill's menu (the pill is the design crate's `sort_pill`, card 250): Sort by,
@@ -2109,23 +2112,23 @@ impl Home {
             self.sort_by_rows(ui);
             house::menu_sep(ui);
             house::menu_inset(ui, |ui| house::caps(ui, "Sort direction"));
-            let (up, down) = match self.sort_by {
+            let (up, down) = match self.sort.sort_by {
                 1 => ("Oldest first", "Newest first"),
                 2 => ("Smallest first", "Largest first"),
                 _ => ("A–Z", "Z–A"),
             };
-            if house::menu_row(ui, tick(!self.descending), up, "", true) {
-                self.descending = false;
+            if house::menu_row(ui, tick(!self.sort.descending), up, "", true) {
+                self.sort.descending = false;
                 self.save_sort();
             }
-            if house::menu_row(ui, tick(self.descending), down, "", true) {
-                self.descending = true;
+            if house::menu_row(ui, tick(self.sort.descending), down, "", true) {
+                self.sort.descending = true;
                 self.save_sort();
             }
             house::menu_sep(ui);
-            let box_icon = if self.mixed { "check_box_outline_blank" } else { "check_box" };
+            let box_icon = if self.sort.mixed { "check_box_outline_blank" } else { "check_box" };
             if house::menu_row(ui, Some(box_icon), "Folders at top", "", true) {
-                self.mixed = !self.mixed;
+                self.sort.mixed = !self.sort.mixed;
                 self.save_sort();
             }
         }
@@ -2135,12 +2138,12 @@ impl Home {
     fn sort_by_rows(&mut self, ui: &mut Ui) {
         let tick = |on: bool| Some(if on { "check" } else { "" });
         for (i, l) in ["Name", "Date modified", "Size"].iter().enumerate() {
-            if house::menu_row(ui, tick(self.sort_by == i as u8), l, "", true) {
+            if house::menu_row(ui, tick(self.sort.sort_by == i as u8), l, "", true) {
                 // Dates and sizes read best newest / largest first.
-                if self.sort_by != i as u8 {
-                    self.descending = i != 0;
+                if self.sort.sort_by != i as u8 {
+                    self.sort.descending = i != 0;
                 }
-                self.sort_by = i as u8;
+                self.sort.sort_by = i as u8;
                 self.save_sort();
             }
         }
@@ -2219,9 +2222,9 @@ impl Home {
         self.vo = viewopts::ViewOpts::load(&self.store);
         let s = self.store.setting("starsheets_home_sort").filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()));
         let b = s.as_deref().unwrap_or("000").as_bytes();
-        self.sort_by = (b[0] - b'0').min(2);
-        self.descending = b[1] == b'1';
-        self.mixed = b[2] == b'1';
+        self.sort.sort_by = (b[0] - b'0').min(2);
+        self.sort.descending = b[1] == b'1';
+        self.sort.mixed = b[2] == b'1';
     }
 
     pub fn logic(&mut self, ctx: &egui::Context) {
@@ -2332,7 +2335,8 @@ impl Home {
                 Reply::Drive(r) => self.take_drive_reply(ctx, r),
                 Reply::ShareNotices(l) => self.share_notices_arrived(ctx, l),
                 Reply::ShareNoticeCleared(n, ok) => self.drv.share_notices.deleted(ctx, &n, ok),
-                Reply::Bin(ask, r) => self.take_bin(&ask, r),
+                Reply::Bin(ask, r) => self.take_bin(ctx, &ask, r),
+                Reply::BinRefused(e) => self.bin_refused(ctx, e),
                 Reply::Storage(u, b, f, t) => self.storage = Some((u, b, f, t)),
                 Reply::Refresh => self.refresh(ctx),
                 Reply::Uploaded(id, r) => self.uploads.answer(id, r, ctx.input(|i| i.time)),
@@ -3254,7 +3258,7 @@ mod search_speed_tests {
     fn a_search_of_33k_files_answers_quickly() {
         let mut home = big();
         for sort_by in [0, 1, 2] {
-            home.sort_by = sort_by;
+            home.sort.sort_by = sort_by;
             for q in ["f", "f0", "f07"] {
                 home.finder.search = q.into();
                 let t = std::time::Instant::now();
@@ -3267,7 +3271,7 @@ mod search_speed_tests {
                 assert!(files.iter().all(|f| f.name.contains(q)));
             }
         }
-        home.sort_by = 0;
+        home.sort.sort_by = 0;
         home.finder.search = "f".into();
         let (_, files) = home.contents();
         assert_eq!(home.finder.search_matches.get().1, 33_000, "the full count is kept for the note");
@@ -3276,8 +3280,8 @@ mod search_speed_tests {
         home.finder.search = "f07".into();
         let (_, files) = home.contents();
         assert_eq!(home.finder.search_matches.get().1, 1_000);
-        home.sort_by = 1;
-        home.descending = true;
+        home.sort.sort_by = 1;
+        home.sort.descending = true;
         let (_, newest) = home.contents();
         assert_eq!(newest[0].name, "f07999.txt", "newest first still sorts the whole match set");
         assert_eq!(files.len(), SEARCH_SHOWN);
@@ -3294,14 +3298,14 @@ mod search_speed_tests {
             .map(|(n, m)| FileRow { id: n.into(), name: n.into(), folder: "ada".into(), modified: m, size: m as u64, ..Default::default() })
             .collect();
         let names = |h: &Home| h.contents().1.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
-        home.sort_by = 0;
-        home.descending = false;
+        home.sort.sort_by = 0;
+        home.sort.descending = false;
         assert_eq!(names(&home), ["a.docx", "b.docx", "c.docx"], "by name, A to Z; other kinds left out");
-        home.descending = true;
+        home.sort.descending = true;
         assert_eq!(names(&home), ["c.docx", "b.docx", "a.docx"], "by name, Z to A");
-        home.sort_by = 1;
+        home.sort.sort_by = 1;
         assert_eq!(names(&home), ["b.docx", "c.docx", "a.docx"], "newest first");
-        home.descending = false;
+        home.sort.descending = false;
         assert_eq!(names(&home), ["a.docx", "c.docx", "b.docx"], "oldest first");
     }
 
@@ -3322,7 +3326,7 @@ mod search_speed_tests {
         home.listing_gen += 1;
         assert!(home.contents().1.iter().any(|f| f.id == "new-191"), "a new listing is shown");
         // Another sort: sorted again.
-        home.descending = !home.descending;
+        home.sort.descending = !home.sort.descending;
         let again = home.contents().1;
         assert_eq!(again.first().map(|f| f.id.clone()), home.contents_now().1.first().map(|f| f.id.clone()));
     }
