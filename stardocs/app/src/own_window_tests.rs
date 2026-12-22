@@ -548,8 +548,11 @@ fn desktop_an_odt_is_saved_as_an_odt() {
     let dir = temp_dir("own-odt");
     let path = dir.join("Report.odt");
     let odt = |bytes: &[u8]| bytes.windows(39).any(|b| b == b"application/vnd.oasis.opendocument.text");
-    std::fs::write(&path, wordcraft_engine::io::save_bytes_with("a.odt", &wordcraft_doc::Document::from_text("Report"), None, &Default::default()).unwrap())
-        .unwrap();
+    std::fs::write(
+        &path,
+        wordcraft_engine::io::save_bytes_with("a.odt", &wordcraft_doc::Document::from_text("Report"), None, &Default::default()).unwrap(),
+    )
+    .unwrap();
     let before = std::fs::read(&path).unwrap();
     assert!(odt(&before), "control");
     let clock = Clock::default();
