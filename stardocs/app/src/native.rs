@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use starbase_design::own_doc::{DROPPED, NOT_FOR_DOCS, take_doors};
+use starbase_design::own_doc::{DROPPED, NOT_FOR_DOCS, take_close, take_doors};
 use wordcraft_engine::Session;
 use wordcraft_ui_egui::{FileDialogAnswer, FileDialogRequest, HostChrome, Services, WordApp};
 
@@ -346,8 +346,13 @@ pub fn work(app: &mut WordApp, shell: &mut crate::shell::Shell, link: &Link, ctx
     // Card 458: the keys by which WordCraft would put another document in front (Ctrl+O, Ctrl+N…)
     // do what our own menu does; Ctrl+S saves now.
     let mac = ctx.os().is_mac();
-    let (door, save) =
-        ctx.input_mut(|i| (take_doors(&mut i.events, mac), i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S))));
+    let (door, close, save) = ctx.input_mut(|i| {
+        (take_doors(&mut i.events, mac), take_close(&mut i.events), i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)))
+    });
+    // Ctrl+W is the window's X: the same saving, and the same question ([`may_close`]).
+    if close {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
     if let Some(door) = door {
         shell.door(app, ctx, Some(link), door);
     }
@@ -356,6 +361,21 @@ pub fn work(app: &mut WordApp, shell: &mut crate::shell::Shell, link: &Link, ctx
     }
     app.logic(ctx);
     link.tick(app, ctx);
+}
+
+/// Whether the window may close: what isn't saved yet is saved first. If that fails it stays open
+/// once, saying why; closing again (`refused`) quits.
+pub fn may_close(app: &mut WordApp, link: &Link, refused: &mut bool) -> bool {
+    if !link.unsaved(app) {
+        return true;
+    }
+    link.save_now(app);
+    if !link.unsaved(app) || *refused {
+        return true;
+    }
+    *refused = true;
+    link.say("The document couldn't be saved. Close again to quit without saving.".into());
+    false
 }
 
 /// Files dropped on the window: a document opens (here, or in a window of its own); a picture goes
@@ -502,15 +522,8 @@ impl eframe::App for Desktop {
         }
         self.save_prefs();
         self.fit_screen(ctx);
-        // Closing saves what isn't saved yet. If that fails, the window stays open once, saying
-        // why; closing again quits.
-        if ctx.input(|i| i.viewport().close_requested()) && self.link.unsaved(&self.app) {
-            self.link.save_now(&mut self.app);
-            if self.link.unsaved(&self.app) && !self.close_refused {
-                self.close_refused = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.app.status("The document couldn't be saved. Close again to quit without saving.");
-            }
+        if ctx.input(|i| i.viewport().close_requested()) && !may_close(&mut self.app, &self.link, &mut self.close_refused) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
     }
 

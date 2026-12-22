@@ -105,6 +105,22 @@ fn door(key: egui::Key, m: egui::Modifiers, mac: bool) -> Option<Door> {
     }
 }
 
+/// Takes Ctrl+W and Ctrl+F4 out of `events`: the engine would close the document and leave an empty
+/// window. True when one was pressed. A key held down counts once: closing asks about work that could
+/// not be saved, and the repeat would answer.
+#[cfg(feature = "egui")]
+pub fn take_close(events: &mut Vec<egui::Event>) -> bool {
+    let mut hit = false;
+    events.retain(|e| match e {
+        egui::Event::Key { key: egui::Key::W | egui::Key::F4, pressed, repeat, modifiers: m, .. } if (m.command || m.ctrl) && !m.alt && !m.shift => {
+            hit |= *pressed && !*repeat;
+            false
+        }
+        _ => true,
+    });
+    hit
+}
+
 /// Takes those keys out of `events`, before the engine reads them. The newest press is the answer (a
 /// key held down counts once).
 #[cfg(feature = "egui")]

@@ -230,12 +230,39 @@ fn desktop_the_engines_open_is_the_programs() {
     assert_eq!(w.link.take_requests(), [Request::Pick]);
 }
 
-/// Ctrl+W closes the document in the engine: the file is read again, and stays the window's own.
+/// Ctrl+W closes the window as its X does, and nothing in it before that. A held key asks once.
+#[test]
+fn desktop_ctrl_w_closes_the_window_and_loses_nothing() {
+    let (mut h, dir, path, _) = report("ctrl-w");
+    let in_the_way = dir.join(format!(".Report.docx.{}.tmp", std::process::id()));
+    std::fs::create_dir(&in_the_way).unwrap();
+    type_text(&mut h, "Last words ");
+    let modifiers = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+    let mut asked = Vec::new();
+    for (key, repeat) in [(egui::Key::W, false), (egui::Key::W, true), (egui::Key::F4, false)] {
+        h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: true, repeat, modifiers });
+        h.step();
+        asked.push(h.output().viewport_output.values().flat_map(|v| &v.commands).filter(|c| matches!(c, egui::ViewportCommand::Close)).count());
+    }
+    assert_eq!(asked, [1, 0, 1]);
+    assert_eq!(open_documents(&h), 1);
+    let w = h.state_mut();
+    let mut refused = false;
+    assert!(!crate::native::may_close(&mut w.app, &w.link, &mut refused), "it can't be saved: the window stays");
+    assert!(w.link.notice().unwrap().contains("couldn't be saved"), "and says so");
+    assert!(crate::native::may_close(&mut w.app, &w.link, &mut refused), "closing again quits");
+    std::fs::remove_dir(&in_the_way).unwrap();
+    assert!(crate::native::may_close(&mut w.app, &w.link, &mut false), "it can be saved: it closes");
+    assert_eq!(words(&path), "Last words Report");
+}
+
+/// The engine closes the document (its File page can): the file is read again, and stays the window's own.
 #[test]
 fn desktop_a_closed_file_is_opened_again() {
     let (mut h, dir, path, clock) = report("closed");
     let before = std::fs::read(&path).unwrap();
-    press_key(&mut h, egui::Key::W, CTRL);
+    h.state_mut().app.run("file.close", json!({})).unwrap();
+    steps(&mut h, 3);
     assert_eq!(notice(&h), READ_AGAIN);
     assert_eq!(body_text(&h).trim(), "Report");
     assert_eq!(open_documents(&h), 1);
