@@ -528,6 +528,7 @@ fn started_on(dir: &Path, file: &Path, clock: &Clock) -> Harness<'static, Win> {
 fn typing_goes_to_a_new_document(h: &mut Harness<'static, Win>, dir: &Path, file: &Path, clock: &Clock, what: &str) {
     let before = std::fs::read(file).unwrap();
     type_text(h, "Shopping list");
+    assert!(body_text(h).contains("Shopping list"), "{what}: the typing did not reach the page");
     wait_for_save(h, clock);
     assert!(std::fs::read(file).unwrap() == before, "{what}: the file was written over");
     let docs = folders(dir).documents;

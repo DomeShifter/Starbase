@@ -451,11 +451,10 @@ impl Link {
     /// What became of opening the file. `false`: it is not on the page, and won't be.
     fn opened(&self, app: &mut WordApp, got: &Got) -> bool {
         self.state.borrow_mut().asking = None;
+        // The keyboard is the page's again, after a password question too.
+        app.canvas.want_focus = !matches!(got, Got::Asking(_));
         match got {
-            Got::Shown => {
-                app.canvas.want_focus = true;
-                self.remember();
-            }
+            Got::Shown => self.remember(),
             Got::Asking(over) => self.state.borrow_mut().asking = Some(*over),
             Got::Failed(why) => {
                 self.not_opened(&format!("Couldn't open \"{}\" ({why})", self.name()));
