@@ -1097,7 +1097,7 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     Ok(json!({ "ok": true, "folder": folder }))
                 }
                 ("GET", "key") => Ok(json!({ "key": backup::load(&base).get("key").cloned().unwrap_or(Value::Null) })),
-                ("GET", "list") => backup::list_naming(&base, &|n| !view.hides(n) && access.unseen_drive(n).is_none()).map(|l| json!(l)).map_err(bad),
+                ("GET", "list") => backup::list_naming(&base, &|n| !view.hides(n)).map(|l| json!(l)).map_err(bad),
                 ("POST", "") if json.get("enabled").is_some() => {
                     backup_unchanged(&base, &if_match)?;
                     let enabled = json["enabled"].as_bool().ok_or_else(|| bad("Expected a boolean backup setting.".into()))?;
