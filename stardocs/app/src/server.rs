@@ -528,6 +528,13 @@ impl Link {
                     link.state.borrow_mut().arrived.push(Arrived { cycle, name, bytes, what: What::File { version, folder } });
                 }
                 Ok((401, ..)) => link.signed_out(cycle),
+                // Card 424: not this page's person was refused, but somebody else signed in meanwhile.
+                Ok((403 | 404, headers, _)) if starbase_design::page_person::answered_other(&headers) => {
+                    link.not_read(
+                        cycle,
+                        "Somebody else is signed in on this browser now: sign in as yourself again, or reload the page to go on as them",
+                    );
+                }
                 // Gone, or taken away: nothing to edit.
                 Ok((code @ (403 | 404), _, body)) => {
                     link.state.borrow_mut().view_only = true;

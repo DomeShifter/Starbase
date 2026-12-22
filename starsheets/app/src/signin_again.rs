@@ -40,8 +40,8 @@ pub enum Asked {
 
 /// Whether a reply is the server's refusal of another person's page: only when it says so, the status
 /// has other uses too (a song whose tags can't be read).
-pub fn says_other_person(status: u16, _body: &[u8]) -> bool {
-    status == starbase_design::page_person::STATUS
+pub fn says_other_person(status: u16, body: &[u8]) -> bool {
+    status == starbase_design::page_person::STATUS && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| v["other_person"] == true)
 }
 
 /// `page`: the username the page was loaded for and their name; `now`: who is signed in (same);
@@ -51,6 +51,9 @@ pub fn next(page: Option<(&str, &str)>, now: Option<(&str, &str)>, unsaved: bool
     match (now, page) {
         (None, _) => Next::Wait,
         (Some(_), None) => Next::Reload,
+        // She may be reading the server's message: the page stays as it is.
+        (Some(now), Some(page)) if now.0 == page.0 && asked == Asked::Refusal => Next::Wait,
+        (Some(now), Some(page)) if now.0 == page.0 && asked == Asked::Save => Next::GoOn,
         (Some(now), Some(page)) if now.0 == page.0 && (unsaved || kept) => Next::GoOn,
         (Some(_), Some(_)) if !unsaved => Next::Reload,
         (Some(now), Some(page)) => Next::Say(starbase_design::page_person::refused(now.1, Some(page.1), true)),

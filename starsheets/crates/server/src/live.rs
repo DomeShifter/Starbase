@@ -444,7 +444,7 @@ async fn connection(
                     if let (Some(page), Some(me)) = (&page, &user)
                         && let Some(why) = crate::page_person::why_not(&app, page.as_bytes(), me, true)
                     {
-                        let _ = socket.send(Message::Text(text(&ToClient::Message { text: why }).into())).await;
+                        let _ = socket.send(Message::Text(text(&ToClient::OtherPerson { text: why }).into())).await;
                         return;
                     }
                     // Only for undo after reconnecting (with the username); kept short.

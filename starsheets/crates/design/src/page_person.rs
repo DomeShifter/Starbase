@@ -26,7 +26,11 @@ pub fn for_other(said: Option<&str>, page: Option<&str>) -> bool {
 /// request carried something typed or made here, which must stay on the page.
 pub fn refused(now: &str, page: Option<&str>, saves: bool) -> String {
     let (whose, who) = page.map_or(("someone else", "them"), |p| (p, p));
-    let what = if saves { format!("sign in as {who} to save it") } else { format!("reload it to go on as {now}, or sign in as {who}") };
+    let what = if saves {
+        format!("sign in as {who} to save it, or reload the page to go on as {now} without it")
+    } else {
+        format!("reload it to go on as {now}, or sign in as {who}")
+    };
     format!("You're signed in as {now} now. This page belongs to {whose}: {what}.")
 }
 

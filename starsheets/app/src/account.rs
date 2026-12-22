@@ -1747,7 +1747,11 @@ impl Account {
         let refused = OTHER.with(|o| o.replace(false));
         self.other |= refused;
         let Some(w) = web_sys::window() else { return };
-        let Some(page) = starbase_design::page_person::current().filter(|_| waits || self.other || self.dom_sign_in) else { return };
+        let Some(page) = starbase_design::page_person::current().filter(|_| waits || self.other || self.dom_sign_in) else {
+            // An answer nobody waits for any more is not kept for the next question.
+            *self.who_now.borrow_mut() = None;
+            return;
+        };
         let form = js_sys::Reflect::get(&w, &"__ssBack".into()).is_ok_and(|v| v.is_truthy());
         let _ = js_sys::Reflect::set(&w, &"__ssBack".into(), &false.into());
         if form || refused || now_ms() - self.last_who > EVERY_MS {

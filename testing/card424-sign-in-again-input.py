@@ -13,10 +13,13 @@ Per app (Docs, Slides, Sheets, Kanban, Notes), in SBK_BROWSER (chromium or firef
         her; the page starts again as Ben by itself, without a question.
  bin    Both have a file of the same name in their Bin. Anna's Bin is open; Ben signs in in another tab; "Delete forever"
         and "Empty bin" on Anna's page: both Bins keep their file, and the page starts again as Ben.
+ undo   Sheets, nobody signs out: Ben changes Anna's cell, her undo is refused: "Can't undo" stays on the page and the
+        page is the same one.
+ song   Drive: a song whose tags can't be read (a real 422 of the server) plays on; the page is the same one.
  close  Notes: closing the tab with the refused save asks first.
 The end = that session removed on the server and its cookie dropped. Every "not saved" uses the reader that saw the
 first typing and later sees the second. Args: [APPS comma [SCENARIOS comma]].  Run by starbase-browser-kit."""
-import io, json, os, secrets, sys, time, urllib.error, urllib.request, zipfile
+import io, json, os, secrets, struct, sys, time, urllib.error, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -26,7 +29,7 @@ from starbase_ui import Session, context_menu, dig
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 J = {"content-type": "application/json"}
 APPS = (sys.argv[1] if len(sys.argv) > 1 else "docs,slides,sheets,kanban,notes,drive").split(",")
-SCEN = (sys.argv[2] if len(sys.argv) > 2 else "other,view,none,box,idle,bin,close").split(",")
+SCEN = (sys.argv[2] if len(sys.argv) > 2 else "other,view,none,box,idle,bin,close,undo,song").split(",")
 BOX = ("sheets", "kanban", "notes")
 res = []
 
@@ -138,6 +141,100 @@ def idle(scen, all_of_it=False):
         rec("it was loaded again, nothing asked", not s.pg.evaluate("window.__same") and not asked, asked)
         rec("Anna's file is as it was", not starred())
         s.shot(f"{br}-drive-idle")
+
+
+def two(br, app, scen):
+    """A session, its reporter and Anna and Ben (new accounts)."""
+    s = Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light")
+
+    def rec(what, ok, d=""):
+        res.append(bool(ok))
+        print(("PASS " if ok else "FAIL ") + f"[{br}] {app} {scen}: {what}", "" if ok else str(d)[:400], flush=True)
+
+    ada, who = Api(s.base, "ada", "adapassword"), []
+    for tag in ("anna", "ben"):
+        u, p = tag + secrets.token_hex(3), "pw-" + secrets.token_hex(8)
+        ada.ok("POST", "/api/users", {"username": u, "name": u.capitalize(), "password": p})
+        who.append((u, p, Api(s.base, u, p)))
+    return s, rec, who
+
+
+def undo():
+    """Two people in one sheet, a refused undo: Anna can read the message, on the page she had."""
+    br = os.environ.get("SBK_BROWSER") or "chromium"
+    s, rec, ((au, ap, A), (bu, bp, _)) = two(br, "sheets", "undo")
+    with s:
+        with s.setup():
+            fid = json.loads(A.ok("POST", f"/api/new?kind=sheet&name=c424-undo-{secrets.token_hex(3)}&folder=&token=t{secrets.token_hex(6)}"))["id"]
+            A.ok("POST", f"/api/files/{fid}/sharing", {"people": {bu: "edit"}})
+            has = lambda w: cells_with(A.ok("GET", f"/api/files/{fid}"), w) == 1
+            s.sign_in(au, ap)
+            s.pg.add_init_script("(() => { const W = window.WebSocket; window.__got = []; window.WebSocket = class extends W { constructor(...a) { super(...a); this.addEventListener('message', m => { if (typeof m.data === 'string' && m.data.includes('Can\'t undo')) window.__got.push(m.data); }); } }; })()")
+
+            def cell(w):
+                s.wait_for(lambda: s.snapshot("live") and s.snapshot("saveStatus") == "Saved", 30)
+                s.click_xy(400, 330)
+                s.pg.keyboard.type(w, delay=40)
+                s.pg.keyboard.press("Enter")
+                assert s.wait_for(lambda: has(w), 40), f"{w} is on the server"
+
+            s.open("sheets", path=f"/?file={fid}&test")
+            cell("anna1")
+            anna, ctx = s.pg, s.b.new_context(viewport={"width": 1280, "height": 800})
+            assert ctx.request.post(s.base + "/api/login", data=json.dumps({"username": bu, "password": bp}), headers=J).status == 200
+            s.pg = ctx.new_page()
+            s.open("sheets", path=f"/?file={fid}&test")
+            cell("ben2")
+            ctx.close()
+            s.pg = anna
+            anna.bring_to_front()
+            s.click_xy(400, 330)
+            assert s.wait_for(lambda: dig(s.snapshot("cell"), "input") == "ben2", 20), s.snapshot("cell")
+            anna.evaluate("window.__same = 1")
+            shown = lambda: "Close" in (s.snapshot("targets") or {})
+            assert not shown(), "no message before"
+            anna.keyboard.press("Control+z")
+        rec("the server refuses the undo", s.wait_for(lambda: anna.evaluate("(window.__got || []).length"), 20))
+        rec("the message shows", s.wait_for(shown, 10), list(s.snapshot("targets") or {})[:40])
+        anna.wait_for_timeout(12000)
+        rec("it stays, on the same page", anna.evaluate("window.__same") == 1 and shown(), anna.evaluate("window.__same"))
+        s.shot(f"{br}-sheets-undo")
+        rec("Ben's text is still there", has("ben2"))
+
+
+def song():
+    """The server can't read this file's tags: the bar keeps playing, or stays open where there is no sound output."""
+    br = os.environ.get("SBK_BROWSER") or "chromium"
+    s, rec, ((au, ap, A), _) = two(br, "drive", "song")
+    with s:
+        with s.setup():
+            # 40 s of silence as a .wav; the tags of a damaged one are what the server refuses.
+            data = b"\0\0" * 8000 * 40
+            wav = b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16) + b"data" + struct.pack("<I", len(data)) + data
+            s.sign_in(au, ap)
+            ids, name = [], "c424" + secrets.token_hex(3)
+            for n, b in ((name, wav), (name + "bad", b"not a sound")):
+                r = s.pg.request.post(f"{s.base}/api/files?name={n}.wav&as_is=1", data=b)
+                assert r.status in (200, 201), r.status
+                ids.append(r.json()["id"])
+            code, _, body = A.call("GET", f"/api/files/{ids[1]}/tags")
+            assert code == 422 and b"other_person" not in body, (code, body)
+            asked = []
+            s.ctx.route(f"**/api/files/{ids[0]}/tags", lambda r: (asked.append(1), r.fulfill(status=code, body=body, content_type="application/json")))
+            s.open("drive")
+            s.need_text(f"item:{name}.wav")
+            s.pg.evaluate("window.__same = 1")
+            s.double_click_text(f"item:{name}.wav")
+            assert s.wait_for(lambda: s.snapshot("home.musicBar") is not None, 20), "no music bar"
+            assert s.wait_for(lambda: asked, 20), "the page asked for the tags"
+        s.pg.wait_for_timeout(8000)
+        bar = s.snapshot("home.musicBar") or {}
+        rec("the page is the same one and the bar is open", s.pg.evaluate("window.__same") == 1 and bar.get("element"), bar)
+        if br == "firefox":
+            print("NOTE firefox: no sound output here, playing not judged", bar.get("playing"), bar.get("pos"), flush=True)
+        else:
+            rec("it plays on", bar.get("playing") and (bar.get("pos") or 0) > 3, bar)
+        s.shot(f"{br}-drive-song")
 
 
 def menu(s, name):
@@ -317,7 +414,11 @@ def run(app, scen):
 
 for a in APPS:
     for c in SCEN:
-        if (c in ("idle", "bin")) != (a == "drive") or (c == "box" and a not in BOX) or (c == "close" and a != "notes") or (c == "view" and a not in ("docs", "slides")):
+        if (c in ("idle", "bin", "song")) != (a == "drive") or (c == "undo" and a != "sheets") or (c == "box" and a not in BOX) or (c == "close" and a != "notes") or (c == "view" and a not in ("docs", "slides")):
+            continue
+        if c in ("undo", "song"):
+            {"undo": undo, "song": song}[c]()
+            Session._open = False
             continue
         if a == "drive":
             idle(c)
