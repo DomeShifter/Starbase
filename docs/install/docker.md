@@ -164,6 +164,11 @@ last 7 days, 4 weeks and 12 months.
 `-e TZ=Europe/London` to the `docker run` (with Compose, `TZ: "Europe/London"` under
 `environment:`), using your own zone name. Check the dialog afterwards to see it took.
 
+**"Starbase can't tell whether that folder lies outside its own files"**: a new backup folder has to lie
+outside the data folder, and Starbase reads `/proc/self/mountinfo` to check that. The message means it
+could not (`/proc` is not there in a bare chroot, for example); the server's log has the reason. Run
+Starbase in its container or as an ordinary service. Backups that are set up already go on.
+
 **Restoring files.** Restore (same dialog) copies files from a backup into a new folder, "Restored
 from backup <date>", so nothing is overwritten. Under **Whose files** the owner picks their own,
 one other person's, or everyone's.

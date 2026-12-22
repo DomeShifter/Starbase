@@ -425,21 +425,22 @@ fn among_the_files(to: &str, base: &Path, root: &Path) -> std::io::Result<Option
 
 /// Refuses a newly chosen folder among the files, or one that can't be told.
 pub fn refuse_among_the_files(to: &str, base: &Path, root: &Path) -> Result<(), String> {
-    let place = match among_the_files(to, base, root) {
-        Ok(None) => return Ok(()),
-        Ok(Some("files")) => "the files Starbase shows",
-        Ok(Some(_)) => "Starbase's data folder",
-        Err(e) => {
-            return Err(went_wrong(
-                "Starbase can't tell whether that folder lies outside its own files, so it can't be used for backups.",
-                "where",
-                e,
-            ));
-        }
-    };
-    Err(format!(
+    match among_the_files(to, base, root) {
+        Ok(None) => Ok(()),
+        Ok(Some(place)) => Err(lies_inside(place)),
+        Err(e) => Err(went_wrong(
+            "Starbase can't tell whether that folder lies outside its own files, so it can't be used for backups: see \"Backups\" in the install guide.",
+            "where",
+            e,
+        )),
+    }
+}
+
+fn lies_inside(place: &str) -> String {
+    let place = if place == "files" { "the files Starbase shows" } else { "Starbase's data folder" };
+    format!(
         "That folder lies inside {place}. Backups hold everyone's files and every shared drive, so choose another folder, best on another disk or share."
-    ))
+    )
 }
 
 /// The folder in use lies among the files (chosen before this was refused, or linked in since):
@@ -458,19 +459,29 @@ pub fn outside_now(to: &str) -> Value {
 
 /// Before a backup: once outside the files, `to` may not become a link to a folder among them. The
 /// same folder as before goes on whatever was linked in since, and so does one chosen before this
-/// was asked: no backups at all would be worse, and Settings says where it lies.
+/// was asked: no backups at all would be worse, and Settings says where it lies. For the same reason
+/// it goes on, with a line in the log, when that can't be told or can't be remembered.
 fn still_outside(base: &Path, to: &str, was: Option<&Value>, root: &Path) -> Result<(), String> {
     let now = outside_now(to);
     if was == Some(&now) {
         return Ok(());
     }
-    match refuse_among_the_files(to, base, root) {
-        Ok(()) => update(base, |s| {
-            s.insert(OUTSIDE.into(), now);
-        })
-        .map_err(|e| went_wrong("The backup settings couldn't be saved.", "settings", e)),
-        Err(why) if was.is_some_and(|w| w["to"] == now["to"]) => Err(why),
-        Err(_) => Ok(()),
+    match among_the_files(to, base, root) {
+        Ok(None) => {
+            let saved = update(base, |s| {
+                s.insert(OUTSIDE.into(), now);
+            });
+            if let Err(e) = saved {
+                eprintln!("backup: settings: {e}");
+            }
+            Ok(())
+        }
+        Ok(Some(place)) if was.is_some_and(|w| w["to"] == now["to"]) => Err(lies_inside(place)),
+        Ok(Some(_)) => Ok(()),
+        Err(e) => {
+            eprintln!("backup: can't tell whether the backup folder lies among the files: {e}");
+            Ok(())
+        }
     }
 }
 
