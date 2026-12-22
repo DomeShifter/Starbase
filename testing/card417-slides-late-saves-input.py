@@ -14,6 +14,9 @@ ada types in a real browser; bob saves through the API; failed, slow and cut req
   cut / slow : back from an older version while the current file gets no answer (or a late one): typing does
       nothing and says so, a message shows, the newest file comes back by itself and can then be edited.
   moving : the folder moves while she types: the words are on the server once it ends, never "saved" before.
+  moved : (card 349) ada moves the open file to another folder in Drive, in a second tab; bob saves, then she types.
+      WANTED: her copy is in the NEW folder, beside the file, under the usual name; nothing is left in the old one.
+  movedsaved : as moved, with a save of hers between the move and bob's.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, urllib.parse, zipfile
@@ -22,7 +25,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["open", "back", "restore", "own", "signout", "refused", "inflight", "viewer", "missing", "cut", "slow", "moving", "fast"]
+CASES = ["open", "back", "restore", "own", "signout", "refused", "inflight", "viewer", "missing", "cut", "slow", "moving", "moved", "movedsaved", "fast"]
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
 MOVING = "\u201cTeam\u201d is being moved. Try again when it has finished."  # the server's words (place.rs, moving_text)
@@ -90,6 +93,10 @@ class Deck:
         if case == "own":
             folder = f"ada/{self.stem}-team"
             ask("folder made", "POST", f"/api/folders?path=ada&name={self.stem}-team")
+        if case in ("moved", "movedsaved"):
+            folder = f"ada/{self.stem}-old"
+            for f in ("old", "new"):
+                ask(f"{f} folder made", "POST", f"/api/folders?path=ada&name={self.stem}-{f}")
         self.fid = ask("presentation made", "POST", f"/api/files?folder={q(folder)}&name={self.stem}.pptx", data=data).json()["id"]
         ask("shared with bob", "POST", f"/api/files/{self.fid}/sharing", data=json.dumps({"people": {"bob": "view" if case == "viewer" else "edit"}}), headers=J)
         s.pg.route("**/api/files**", self.meet)
@@ -390,6 +397,53 @@ def moving(d):
     d.res["the move is no conflict"] = d.refused == 0 or "changed" not in d.said()
 
 
+def moved(d):
+    """moved, movedsaved."""
+    s, page, hook = d.s, d.s.pg, d.s.hookname
+    file, copy, old, new = f"{d.stem}.pptx", f"{d.stem} (conflicted copy).pptx", f"ada/{d.stem}-old", f"ada/{d.stem}-new"
+    place = lambda: d.get(f"/api/files/{d.fid}").headers.get("x-folder", "").strip('"')  # noqa: E731
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        s.need(place() == old, "it is in the old folder", place())
+        # Drive in a second tab: the file's Move, the new folder.
+        s.pg = s.ctx.new_page()
+        s.open("drive", path=f"/?test&dir={q(old)}")
+        files = lambda: [f for f in s.snapshot("home.files") or [] if f["name"] == file and f.get("rect")]  # noqa: E731
+        s.need(s.wait_for(files, 20), "the file is listed in Drive")
+        r = files()[0]["rect"]
+        s.click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+        s.click_text("drive:head:sel:move")
+        s.need(s.wait_for(lambda: "drive:move:search" in (s.snapshot("targets") or {}), 10), "the Move window is open")
+        s.click_text("drive:move:search")
+        s.pg.keyboard.type(f"{d.stem}-new", delay=20)
+        row = f"drive:move:row:{d.stem}-new"
+        s.need(s.wait_for(lambda: row in (s.snapshot("targets") or {}), 10), "the new folder is found")
+        s.click_text(row)
+        s.need(s.wait_for(lambda: ((s.snapshot("home.move_to") or {}).get("crumbs") or [""])[-1] == f"{d.stem}-new", 10), "the new folder is picked")
+        s.click_text("drive:move:main")
+        s.need(s.wait_for(lambda: place() == new, 20), "the file is in the new folder", place())
+        s.shot(f"{d.case}-drive")
+        s.pg.close()
+        s.pg, s.hookname = page, hook
+        page.bring_to_front()
+        s.pg.wait_for_timeout(1000)
+        if d.case == "movedsaved":
+            d.typed_and_saved("ADAMID")
+        d.put_by_other("ADAONE", "BOBNEW")
+        s.need("BOBNEW" in d.server() and d.copies() == [], "bob's words are the file, and there is no copy yet")
+    d.type("ADATWO")
+    d.res["she is told"] = d.notice_has("Someone else changed", f'"{copy}"') and "in your own files" not in d.said()
+    print("  told:", d.said(), flush=True)
+    s.shot(f"{d.case}-told")
+    rows = s.wait_for(d.copy_rows, 20) or []
+    print("  copies:", [(f["name"], f["folder"]) for f in rows], flush=True)
+    d.res["one copy, named as ever, in the new folder"] = [(f["name"], f["folder"]) for f in rows] == [(copy, new)]
+    d.res["it holds her words"] = len(rows) == 1 and "ADATWO" in d.server(rows[0]["id"])
+    d.res["the file keeps bob's"] = "BOBNEW" in d.server() and "ADATWO" not in d.server()
+    d.type("AFTER")
+    d.res["next edit goes on in the copy"] = bool(s.wait_for(lambda: "AFTER" in d.server(rows[0]["id"]), 40)) and len(d.copies()) == 1
+
+
 def fast(d):
     s = d.s
     with s.setup():
@@ -424,7 +478,7 @@ def main():
                     s.sign_in("bob", PASSWORDS["bob"]) if case in ("own", "viewer") else s.sign_in("ada")
                     d = Deck(s, case)
                 res = d.res
-                {"cut": slow_way_back, "slow": slow_way_back, "refused": refused, "inflight": inflight, "viewer": viewer, "missing": missing, "moving": moving, "fast": fast}.get(case, failed_save)(d)
+                {"cut": slow_way_back, "slow": slow_way_back, "refused": refused, "inflight": inflight, "viewer": viewer, "missing": missing, "moving": moving, "moved": moved, "movedsaved": moved, "fast": fast}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False

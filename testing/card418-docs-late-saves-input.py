@@ -30,6 +30,11 @@ ada types in a real browser; bob saves through the API; failed and held requests
       WANTED: read-only while the history shows, then an edit (a commenter: a comment) is saved.
   title : a new name typed in the title box while the file arrives. WANTED: every letter is in the name, none
       in the document, and Enter renames the file.
+  alone : (card 349) bob has only the file, not its folder; ada saves first, then he types. WANTED: ada's words are
+      the file, his are a copy in HIS files, and the message says so.
+  beside : (card 349) the same in ada's own folder. WANTED: the copy is beside the file, and nothing about own files.
+  moved : (card 349) as beside, and the file was moved to another folder just before the other one saved. WANTED: the
+      copy is in the NEW folder.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, zipfile
@@ -38,9 +43,9 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title"]
+CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title", "alone", "beside", "moved"]
 COMMENTERS = ("commenter", "earlycommenter")
-GUESTS = ("guest", "guestback", *COMMENTERS)  # bob has the page, on ada's file
+GUESTS = ("guest", "guestback", "alone", *COMMENTERS)  # bob has the page, on ada's file
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
 _api = {}
@@ -103,7 +108,7 @@ class Doc:
         self.owner = api(s, "ada")
         self.other = self.owner if guest else api(s, "bob")
         folder = ""
-        if case == "folder":
+        if case in ("folder", "alone", "beside", "moved"):
             for f in ("from", "to"):
                 r = self.owner.post(s.base + f"/api/folders?name={self.stem}-{f}&path=ada")
                 s.need(r.status in (200, 201), f"folder {f}", (r.status, r.text()[:200]))
@@ -187,7 +192,10 @@ class Doc:
         return words(self.bytes(fid))
 
     def copies(self):
-        return [f["id"] for f in self.get("/api/files").json()["files"] if self.stem in f["name"] and "conflicted" in f["name"]]
+        return [f["id"] for f in self.copy_rows()]
+
+    def copy_rows(self):
+        return [f for f in self.get("/api/files").json()["files"] if self.stem in f["name"] and "conflicted" in f["name"]]
 
     def type(self, text):
         r = (self.shell().get("pageRects") or [[200, 150, 800, 400]])[0]
@@ -357,6 +365,38 @@ def folder(d):
     d.typed("THREE")
     d.res["and the next edit"] = bool(s.wait_for(lambda: "THREE" in d.server() and d.saved(), 40))
     d.res["no needless copy"] = d.copies() == []
+
+
+def first_come(d):
+    """alone, beside, moved: the other one saved first, and this person's next save makes the copy."""
+    s, alone = d.s, d.case == "alone"
+    name, at = f"{d.stem} (conflicted copy).docx", f"ada/{d.stem}-from"
+    with s.setup():
+        d.typed_and_saved("PAGEONE")
+        place = d.get(f"/api/files/{d.fid}").headers.get("x-folder", "").strip('"')
+        s.need(place.startswith("~") and "/" not in place if alone else place == at, "the folder this person is told", place)
+        s.need(d.copies() == [], "no copy yet")
+        if d.case == "moved":
+            at = f"ada/{d.stem}-to"
+            r = d.owner.post(f"{s.base}/api/files/{d.fid}/move?folder={at}")
+            s.need(r.status < 300, "file moved", (r.status, r.text()[:200]))
+            place = d.get(f"/api/files/{d.fid}").headers.get("x-folder", "").strip('"')
+            s.need(place == at, "it is in the new folder", place)
+        d.put_as_bob("PAGEONE", "OTHERNEW")
+        s.need("OTHERNEW" in d.server(), "the other one's words are the file")
+    d.type(" PAGETWO")
+    d.res["told whose version is where"] = d.notice_has("Someone else changed", f'"{name}"')
+    said = d.shell().get("notice") or ""
+    print("  told:", said, flush=True)
+    d.res["own files named only when it is there"] = (f'"{name}" in your own files' in said) == alone
+    s.shot(f"{d.case}-told")
+    rows = s.wait_for(d.copy_rows, 20) or []
+    d.res["one copy, named as ever, in the right folder"] = [(f["name"], f["folder"]) for f in rows] == [(name, "bob" if alone else at)]
+    print("  copies:", [(f["name"], f["folder"]) for f in rows], flush=True)
+    d.res["it holds this person's words"] = len(rows) == 1 and "PAGETWO" in d.server(rows[0]["id"])
+    d.res["the file keeps the other's"] = "OTHERNEW" in d.server() and "PAGETWO" not in d.server()
+    d.type(" AFTER")
+    d.res["next edit goes on in the copy"] = bool(s.wait_for(lambda: "AFTER" in d.server(rows[0]["id"]), 40)) and len(d.copies()) == 1
 
 
 def older(d):
@@ -590,7 +630,7 @@ def main():
                     s.sign_in(*(("bob", PASSWORDS["bob"]) if case in GUESTS else ("ada",)))
                     d = Doc(s, case)
                 res = d.res
-                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title}.get(case, failed_save)(d)
+                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title, "alone": first_come, "beside": first_come, "moved": first_come}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False
