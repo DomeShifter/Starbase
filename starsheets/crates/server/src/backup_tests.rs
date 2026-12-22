@@ -562,3 +562,32 @@ fn the_folder_note_is_written_kept_and_ignored() {
     assert_eq!(found(&only), Found::Empty);
     assert_eq!(prepare(only.to_str().unwrap(), &new_key()).unwrap(), "made");
 }
+
+/// Card 407: the backup folder now leads somewhere else than when it was chosen. Only when that is
+/// known to be among the files is there no backup; what can't be told is logged and it goes on.
+#[test]
+fn a_backup_runs_when_nobody_can_tell_where_its_folder_leads() {
+    let (base, to) = (tmp("c407-tell"), tmp("c407-tell-to"));
+    let to = to.to_str().unwrap();
+    let was = json!({"to": to, "is": "/somewhere/else"});
+    // No files folder to compare with: it can't be told.
+    assert!(among_the_files(to, &base, &base.join("gone")).is_err(), "control: not known");
+    assert_eq!(still_outside(&base, to, Some(&was), &base.join("gone")), Ok(()));
+    let said = still_outside(&base, to, Some(&was), Path::new(to)).unwrap_err();
+    assert!(said.starts_with("That folder lies inside the files Starbase shows."), "control: known to be among them: {said}");
+}
+
+/// Where the folder leads is only remembered: a full data disk is no reason for no backup.
+#[test]
+fn a_backup_runs_when_its_settings_can_not_be_saved() {
+    let (base, to) = (tmp("c407-full"), tmp("c407-full-to"));
+    let to = to.to_str().unwrap();
+    // The settings are written beside themselves first: a folder in that place stops it.
+    let block = base.join(".starsheets-backup.json.tmp");
+    std::fs::create_dir(&block).unwrap();
+    assert!(update(&base, |_| {}).is_err(), "control: nothing can be saved");
+    assert_eq!(still_outside(&base, to, None, &base), Ok(()));
+    std::fs::remove_dir(&block).unwrap();
+    assert_eq!(still_outside(&base, to, None, &base), Ok(()));
+    assert_eq!(load(&base).get(OUTSIDE), Some(&outside_now(to)), "control: remembered when it can be");
+}
