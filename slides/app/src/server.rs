@@ -25,7 +25,8 @@
 //! [`RETRY_MS`]; leaving the page asks first while anything is not yet on the server.
 
 use crate::savequeue::{
-    Answer, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copy_in_own_files, may_save, may_show, next, next_step, typed_too_early,
+    Answer, Copied, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copied, copy_in_own_files, may_read, may_save, may_show, next, next_step,
+    typed_too_early,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -45,8 +46,8 @@ const QUIET_MS: f64 = 2000.0;
 const RETRY_MS: f64 = 15_000.0;
 /// How long after a failed read of the current file (back from an older version) it is read again.
 const REREAD_MS: f64 = 5_000.0;
-/// How long the way back may take before the person is told; a read without an answer is asked again
-/// after [`READ_AGAIN_MS`], and the first answer counts.
+/// How long the way back may take before the person is told; a read without any answer is given up
+/// and asked again after [`READ_AGAIN_MS`].
 const SLOW_MS: f64 = 8_000.0;
 const READ_AGAIN_MS: f64 = 30_000.0;
 /// Typing while the file is not back on the page: it goes nowhere, so it is said.
@@ -132,12 +133,29 @@ struct Opened {
     base: String,
 }
 
+/// A read of the file on the way back.
+struct Reading {
+    began: f64,
+    /// The server has answered, and the file is arriving.
+    arriving: bool,
+    abort: Option<web_sys::AbortController>,
+}
+
+impl Drop for Reading {
+    /// One that is given up doesn't go on taking up the line.
+    fn drop(&mut self) {
+        if let Some(a) = &self.abort {
+            a.abort();
+        }
+    }
+}
+
 /// The way back to the file, while [`Page::Returning`] (times in ms).
 #[derive(Default)]
 struct Return {
     since: f64,
-    /// When the read under way began; the next one starts no sooner than `next`.
-    reading: Option<f64>,
+    /// The read under way; the next one starts no sooner than `next`.
+    reading: Option<Reading>,
     next: f64,
     /// The person was told that it takes long, or that a read failed.
     told: bool,
@@ -247,7 +265,13 @@ impl Link {
             return None;
         }
         let folder = query_param("folder").unwrap_or_default();
-        let state = Rc::new(RefCell::new(State { id, folder, ..Default::default() }));
+        let state = Rc::new(RefCell::new(State {
+            id,
+            folder,
+            page: Page::Returning { restored: false },
+            back: Return { since: now(), ..Return::default() },
+            ..Default::default()
+        }));
         CURRENT.with(|c| *c.borrow_mut() = Some(state.clone()));
         let link = Self { state, ctx, dialogs: Rc::default() };
         link.ask_who();
@@ -386,11 +410,23 @@ impl Link {
     }
 
     async fn read(&self, id: &str) {
-        let (cycle, base) = {
+        let (cycle, base, signal) = {
             let s = self.state.borrow();
-            (s.cycle, s.version.clone())
+            let signal = s.back.reading.as_ref().and_then(|r| r.abort.as_ref()).map(web_sys::AbortController::signal);
+            (s.cycle, s.version.clone(), signal)
         };
-        match fetch("GET", &api(&format!("api/files/{id}")), None, None).await {
+        let arriving = || {
+            if !signal.as_ref().is_some_and(web_sys::AbortSignal::aborted)
+                && let Some(r) = &mut self.state.borrow_mut().back.reading
+            {
+                r.arriving = true;
+            }
+        };
+        let got = fetch_with("GET", &api(&format!("api/files/{id}")), None, None, signal.as_ref(), arriving).await;
+        if signal.as_ref().is_some_and(web_sys::AbortSignal::aborted) {
+            return;
+        }
+        match got {
             Ok((200, headers, bytes)) => {
                 let name = header(&headers, "X-File-Name")
                     .map(|n| serde_json::from_str::<String>(&n).unwrap_or(n))
@@ -418,7 +454,7 @@ impl Link {
             }
             Err(e) => {
                 let why = format!("Couldn't reach the server: {e}");
-                if base.is_empty() { self.fail(&why) } else { self.not_read(cycle, &why) }
+                self.not_read(cycle, &why);
             }
         }
         self.ctx.request_repaint();
@@ -544,7 +580,9 @@ impl Link {
                     Go::Back(page) => self.set_page(page),
                 }
             }
-            Show::Restored => {
+            // The page has moved on to a copy, which that Restore did not change.
+            Show::Restored(file) if self.id().as_ref() != Some(&file) => {}
+            Show::Restored(_) => {
                 if self.save_typing(app) {
                     self.set_page(Page::Returning { restored: true });
                 }
@@ -578,9 +616,9 @@ impl Link {
             Step::Read => {
                 let start = {
                     let mut s = self.state.borrow_mut();
-                    let start = t >= s.back.next && s.back.reading.is_none_or(|at| t - at >= READ_AGAIN_MS);
+                    let start = may_read(t, s.back.next, s.back.reading.as_ref().map(|r| (r.began, r.arriving)), READ_AGAIN_MS);
                     if start {
-                        s.back.reading = Some(t);
+                        s.back.reading = Some(Reading { began: t, arriving: false, abort: web_sys::AbortController::new().ok() });
                     }
                     start
                 };
@@ -904,21 +942,19 @@ impl Link {
         }
         let why = match next(answer, &said, self.restoring()) {
             Next::Saved => return Answer::Stored(self.took(&body)),
-            // Our own Restore, not someone else, may be what changed the file: the save is kept
-            // until that is known, and is then put aside or tried again.
-            Next::KeepCopy if self.restoring() => return Answer::TryAgain,
+            Next::AwaitRestore => return Answer::TryAgain,
             Next::KeepCopy => match self.keep_copy(bytes).await {
                 Ok((body, copy)) => {
                     let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
-                    let page = self.state.borrow().page;
+                    let how = copied(self.state.borrow().page, self.restoring());
                     // The page goes on with the copy only if that content is what is on it.
-                    if page == Page::Live {
+                    if how == Copied::Open {
                         let version = self.took(&body);
                         self.news(format!("{kept}, which is open now."));
                         return Answer::Stored(version);
                     }
                     self.kept();
-                    self.news(if page.restored() { restored_words(&name, &copy) } else { format!("{kept}.") });
+                    self.news(if how == (Copied::Beside { restored: true }) { restored_words(&name, &copy) } else { format!("{kept}.") });
                     return Answer::Copied;
                 }
                 Err(why) => format!("Not saved: the file changed elsewhere and a copy couldn't be made ({why})"),
@@ -940,7 +976,7 @@ impl Link {
 
     /// A Restore was asked for, and the file is not on its way back yet.
     fn restoring(&self) -> bool {
-        self.dialogs.borrow().1.restoring()
+        self.id().is_some_and(|id| self.dialogs.borrow().1.restoring(&id))
     }
 
     async fn create(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
@@ -1234,7 +1270,20 @@ fn header(h: &web_sys::Headers, name: &str) -> Option<String> {
 
 /// One request to the server, with the page's sign-in cookie: (status, headers, body).
 pub(crate) async fn fetch(method: &str, url: &str, if_match: Option<&str>, body: Option<&[u8]>) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
+    fetch_with(method, url, if_match, body, None, || {}).await
+}
+
+/// [`fetch`], given up through `signal`; `answered` is called when the answer begins to arrive.
+async fn fetch_with(
+    method: &str,
+    url: &str,
+    if_match: Option<&str>,
+    body: Option<&[u8]>,
+    signal: Option<&web_sys::AbortSignal>,
+    answered: impl FnOnce(),
+) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
     let init = web_sys::RequestInit::new();
+    init.set_signal(signal);
     init.set_method(method);
     init.set_credentials(web_sys::RequestCredentials::SameOrigin);
     let headers = web_sys::Headers::new().map_err(|e| format!("{e:?}"))?;
@@ -1253,6 +1302,7 @@ pub(crate) async fn fetch(method: &str, url: &str, if_match: Option<&str>, body:
         .map_err(|_| "the network request failed".to_string())?
         .dyn_into()
         .map_err(|_| "bad reply")?;
+    answered();
     let buf = JsFuture::from(resp.array_buffer().map_err(|e| format!("{e:?}"))?).await.map_err(|e| format!("{e:?}"))?;
     Ok((resp.status(), resp.headers(), js_sys::Uint8Array::new(&buf).to_vec()))
 }

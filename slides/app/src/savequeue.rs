@@ -52,7 +52,6 @@ impl Page {
 }
 
 /// What happens to a save that became a copy because the file had changed.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Copied {
     /// Its content is on the page, which goes on with the copy.
@@ -62,19 +61,17 @@ pub enum Copied {
 }
 
 /// `restoring`: a Restore was asked for and the file is not on its way back yet.
-#[cfg(test)]
-pub fn copied(page: Page, _restoring: bool) -> Copied {
+pub fn copied(page: Page, restoring: bool) -> Copied {
     match page {
-        Page::Live => Copied::Open,
-        _ => Copied::Beside { restored: page.restored() },
+        Page::Live if !restoring => Copied::Open,
+        _ => Copied::Beside { restored: restoring || page.restored() },
     }
 }
 
 /// Whether to ask for the file (again) at `now`, on the way back to it. `next`: not before then;
 /// `out`: when the read under way began, and whether its answer is arriving, which is never cut off.
-#[cfg(test)]
 pub fn may_read(now: f64, next: f64, out: Option<(f64, bool)>, wait: f64) -> bool {
-    now >= next && out.is_none_or(|(began, _)| now - began >= wait)
+    now >= next && out.is_none_or(|(began, arriving)| !arriving && now - began >= wait)
 }
 
 /// What closing or opening Version history asks of the page ([`back_to_file`]).
@@ -107,8 +104,6 @@ pub enum Next {
     KeepCopy,
     /// Our own Restore, not someone else, may be what changed the file: kept until that is known,
     /// and then put aside or tried again.
-    #[cfg(test)]
-    #[allow(dead_code, reason = "the rule that uses it follows")]
     AwaitRestore,
     SignedOut,
     NotAllowed,
@@ -118,9 +113,10 @@ pub enum Next {
 
 /// `answer`: the HTTP status, or a network error. `why`: the server's words for a refusal.
 /// `restoring` as in [`copied`].
-pub fn next(answer: Result<u16, String>, why: &str, _restoring: bool) -> Next {
+pub fn next(answer: Result<u16, String>, why: &str, restoring: bool) -> Next {
     match answer {
         Ok(200 | 201) => Next::Saved,
+        Ok(409) if why == CHANGED && restoring => Next::AwaitRestore,
         Ok(409) if why == CHANGED => Next::KeepCopy,
         Ok(409) => Next::TryAgain(format!("Not saved: {}", why.trim_end_matches('.'))),
         Ok(401) => Next::SignedOut,

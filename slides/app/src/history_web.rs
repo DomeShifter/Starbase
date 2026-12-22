@@ -16,14 +16,15 @@ pub enum Show {
     Version(Vec<u8>),
     /// Back to the file as it is now (re-read from the server).
     Current,
-    /// The same, after a Restore (or its Undo) changed the file.
-    Restored,
+    /// The same, after a Restore (or its Undo) changed the file with this id.
+    Restored(String),
 }
 
 enum Reply {
     List(Result<Listing, String>, bool),
     Bytes(Vec<u8>),
-    Restored(String),
+    /// The version, and the file it was restored in.
+    Restored(String, String),
     Reload,
     /// What went wrong; `true`: a Restore did.
     Failed(String, bool),
@@ -37,8 +38,8 @@ pub struct Panel {
     show: Vec<Show>,
     /// The restore in flight is an Undo (no second "Restored" message).
     undoing: bool,
-    /// A Restore was asked for and has no answer yet.
-    asked: bool,
+    /// The file a Restore was asked for that has no answer yet.
+    asked: Option<String>,
     pub note: Option<String>,
     /// Height of the bar + read-only strip last frame (the room reserved above the slide).
     strip_h: f32,
@@ -52,7 +53,7 @@ impl Default for Panel {
             client: Client::default(),
             show: Vec::new(),
             undoing: false,
-            asked: false,
+            asked: None,
             note: None,
             strip_h: 0.0,
         }
@@ -96,8 +97,10 @@ impl Panel {
     fn run(&mut self, ctx: &egui::Context, req: Req) {
         let Some((method, url)) = vc::request("api/files", &self.id, &req) else { return };
         let restore = matches!(req, Req::Restore(_));
-        self.asked |= restore;
-        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+        if restore {
+            self.asked = Some(self.id.clone());
+        }
+        let (inbox, ctx, file) = (self.inbox.clone(), ctx.clone(), self.id.clone());
         let url = api(&url);
         wasm_bindgen_futures::spawn_local(async move {
             let post = method == Method::Post;
@@ -106,7 +109,7 @@ impl Panel {
                     Req::Load | Req::Undo => Reply::List(Ok(Listing::parse_bytes(&body)), false),
                     Req::More(_) => Reply::List(Ok(Listing::parse_bytes(&body)), true),
                     Req::Show(_) | Req::Copy(_) => Reply::Bytes(body),
-                    Req::Restore(v) => Reply::Restored(v),
+                    Req::Restore(v) => Reply::Restored(v, file),
                     Req::Name(..) => Reply::Reload,
                     Req::Close => return,
                 },
@@ -121,9 +124,9 @@ impl Panel {
         });
     }
 
-    /// A Restore was asked for, and the page does not know its outcome yet.
-    pub fn restoring(&self) -> bool {
-        self.asked || self.show.iter().any(|s| matches!(s, Show::Restored))
+    /// A Restore of the file `id` was asked for, and the page does not know its outcome yet.
+    pub fn restoring(&self, id: &str) -> bool {
+        self.asked.as_deref() == Some(id) || self.show.iter().any(|s| matches!(s, Show::Restored(f) if f == id))
     }
 
     /// What to show after this frame (taken once).
@@ -162,8 +165,8 @@ impl Panel {
                         self.show.push(Show::Version(b));
                     }
                 }
-                Reply::Restored(id) => {
-                    self.asked = false;
+                Reply::Restored(id, file) => {
+                    self.asked = None;
                     if std::mem::take(&mut self.undoing) {
                         self.client.close();
                         self.client.take_reqs();
@@ -171,13 +174,15 @@ impl Panel {
                     } else {
                         self.client.restored(&id);
                     }
-                    self.show.push(Show::Restored);
+                    self.show.push(Show::Restored(file));
                     // Find the "Before restore" version the server just kept, for Undo.
                     self.run(ctx, Req::Load);
                 }
                 Reply::Reload => self.run(ctx, Req::Load),
                 Reply::Failed(e, restore) => {
-                    self.asked &= !restore;
+                    if restore {
+                        self.asked = None;
+                    }
                     self.client.panel.restoring = false;
                     self.note = Some(e);
                 }

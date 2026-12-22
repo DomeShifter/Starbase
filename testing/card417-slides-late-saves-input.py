@@ -7,6 +7,11 @@ ada types in a real browser; bob saves through the API; failed, slow and cut req
   own : the same as restore, by bob, who was given just the file (ada saves the newer one); the copy cannot go
       beside it. WANTED: it is in his own files, and he is told where.
   signout : after a Restore the copy fails and the file's read answers "signed out" once: said, and read again.
+  refused : one save is answered 403. WANTED: said, not sent again by itself, still unsaved; the next edit goes.
+  inflight : her save is on its way when she restores, and is answered before the Restore is. WANTED: no word of
+      "someone else"; one copy, called hers from before the Restore.
+  early : typing before the file has arrived. WANTED: it goes nowhere and says so; nothing is saved by itself.
+  silent : as slow, but the first read is never answered: it is given up and asked again after 30 s.
   cut / slow : back from an older version while the current file gets no answer (or a late one): typing does
       nothing and says so, a message shows, the newest file comes back by itself and can then be edited.
   moving : the folder moves while she types: the words are on the server once it ends, never "saved" before.
@@ -18,10 +23,10 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["open", "back", "restore", "own", "signout", "cut", "slow", "moving", "fast"]
+CASES = ["open", "back", "restore", "own", "signout", "refused", "inflight", "early", "cut", "slow", "silent", "moving", "fast"]
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
-MOVING = "Its folder is being moved; try again when that finishes."  # the server's words (place.rs)
+MOVING = "\u201cTeam\u201d is being moved. Try again when it has finished."  # the server's words (place.rs, moving_text)
 _api = {}  # one sign-in per person: the server limits them
 
 
@@ -68,6 +73,8 @@ class Deck:
         self.save_error = False      # the server answers 500 to saves
         self.save_delay = 0          # seconds before a save goes on
         self.reads = None            # what the next read of the file meets: "cut" / "slow"
+        self.refuse = False          # the server answers 403 to saves
+        self.hold = None             # [] : saves and the Restore's answer are kept here until let go
         self.held, self.moving, self.refused, self.puts = [], False, 0, []
         self.stem = f"c417-{case}-{secrets.token_hex(3)}"
         ada = self.api("ada") if case == "own" else s.ctx.request
@@ -97,6 +104,11 @@ class Deck:
             self.puts.append((self.save_error, r.headers.get("if-match", "")))
             if self.save_error:
                 return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
+            if self.refuse:
+                return route.fulfill(status=403, body='{"error":"You can only view that."}', headers=J)
+            if self.hold is not None:
+                self.hold.append(("save", route, None))
+                return None
             if self.moving:
                 self.refused += 1
                 return route.fulfill(status=409, body=json.dumps({"error": MOVING}), headers=J)
@@ -104,6 +116,9 @@ class Deck:
                 self.s.pg.wait_for_timeout(self.save_delay * 1000)
         elif r.method == "POST" and "/api/files?" in r.url and self.save_error:
             return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
+        elif r.method == "POST" and r.url.split("?")[0].endswith("/restore") and self.hold is not None:
+            self.hold.append(("restore", route, route.fetch()))
+            return None
         elif r.method == "GET" and mine and self.reads:
             how, self.reads = self.reads, None
             if how == "signout":
@@ -235,7 +250,7 @@ def failed_save(d):
 
 
 def slow_way_back(d):
-    """cut, slow."""
+    """cut, slow, silent."""
     s = d.s
     with s.setup():
         d.typed_and_saved("FIRST")
@@ -254,17 +269,85 @@ def slow_way_back(d):
     s.pg.keyboard.type("EDIT", delay=20)
     d.res["nothing can be typed meanwhile"] = d.page() == "returning" and "EDIT" not in d.dump()
     d.res["and that is said"] = d.notice_has("isn't open yet", secs=3)
-    if d.case == "slow":
+    if d.case != "cut":
         d.res["a plain message"] = d.notice_has("slow to answer", secs=15)
-        s.shot("slow-message")
-    for r in d.held:
-        r.continue_()
-    d.res["the newest file comes back"] = bool(s.wait_for(lambda: d.page() == "live" and "NEWEST" in d.dump(), 20, 0.2))
+        s.shot(f"{d.case}-message")
+    if d.case == "slow":
+        for r in d.held:
+            r.continue_()
+    d.res["the newest file comes back"] = bool(s.wait_for(lambda: d.page() == "live" and "NEWEST" in d.dump(), 45 if d.case == "silent" else 20, 0.2))
     d.res["nothing was saved meanwhile"] = "NEWEST" in d.server() and "EDIT" not in d.server()
     s.hook("slide.new")
     before = len(d.puts)
     d.res["then editing works"] = bool(s.wait_for(lambda: len(d.puts) > before and d.saved(), 30)) and d.server().count("|") == 1 and "NEWEST" in d.server()
     d.res["no copy"] = d.copies() == []
+
+
+def refused(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("BEFORE")
+    d.refuse = True
+    d.type("ONE")
+    d.res["said"] = d.notice_has("Not saved (You can only view that.).", secs=20)
+    s.shot("refused")
+    n = len(d.puts)
+    s.pg.wait_for_timeout(17000)  # past the retry time of other failures
+    d.res["not sent again by itself"] = len(d.puts) == n
+    d.res["still unsaved"] = "ONE" in d.dump() and "ONE" not in d.server() and d.shell().get("saved") != "saved"
+    d.refuse = False
+    d.type("TWO")
+    d.res["the next edit is saved"] = bool(s.wait_for(lambda: "TWO" in d.server() and d.saved(), 40))
+    d.res["no copy"] = d.copies() == []
+
+
+def inflight(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.hold = []
+        d.type("ADATWO")
+        s.need(s.wait_for(lambda: [h[0] for h in d.hold] == ["save"], 20, 0.2), "a save is on its way")
+        s.click_text("save-icon")
+        d.pick_oldest("ADATWO")
+        s.click_text("history:restore")
+        s.need(s.wait_for(lambda: [h[0] for h in d.hold] == ["save", "restore"], 20, 0.2), "the Restore is made, its answer on its way")
+        s.need("ADAONE" not in d.server(), "restored on the server")
+    (_, save, _), (_, restore, answer) = d.hold
+    d.hold = None
+    save.continue_()  # the server: changed elsewhere
+    s.pg.wait_for_timeout(3000)
+    d.res["nobody is blamed, no copy yet"] = "Someone else" not in (d.shell().get("notice") or "") and d.copies() == []
+    d.res["still unsaved"] = d.shell().get("saved") != "saved"
+    restore.fulfill(response=answer)
+    d.res["she is told"] = d.notice_has(f'{d.stem}.pptx" was restored', "(conflicted copy)")
+    s.shot("inflight-told")
+    s.pg.wait_for_timeout(17000)
+    d.res["one copy, with her words"] = len(d.copies()) == 1 and "ADATWO" in d.server(d.copies()[0])
+    d.res["the restored file stays"] = "ADATWO" not in d.server() and "ADATWO" not in d.dump() and d.saved()
+
+
+def early(d):
+    s = d.s
+    with s.setup():
+        d.reads = "slow"
+        s.open("slides", path=f"/slides/?file={d.fid}&test")
+        s.need(s.wait_for(lambda: d.held and d.page() == "returning", 40, 0.2), "the page waits for its file")
+    before = len(d.puts)
+    d.edit()
+    s.pg.keyboard.type("EARLY", delay=20)
+    d.res["it is said"] = d.notice_has("isn't open yet", secs=3)
+    s.hook("slide.new")
+    s.shot("early")
+    for r in d.held:
+        r.continue_()
+    d.res["the file comes"] = bool(s.wait_for(lambda: d.page() == "live" and "TITLE" in d.dump(), 30, 0.2))
+    s.pg.wait_for_timeout(8000)
+    d.res["only the file is open"] = len(s.snapshot("documents") or []) == 1
+    d.res["nothing saved by itself"] = len(d.puts) == before and "EARLY" not in d.server()
+    d.typed_and_saved("LATER")
+    s.pg.wait_for_timeout(6000)
+    d.res["one edit, one save"] = len(d.puts) - before <= 2
 
 
 def moving(d):
@@ -275,7 +358,7 @@ def moving(d):
     n, d.moving, told = 0, True, False
     while n < 40 and not d.shell().get("viewOnly"):
         s.pg.keyboard.type("x")
-        told |= "Not saved: Its folder is being moved" in (d.shell().get("notice") or "")
+        told |= "Not saved: \u201cTeam\u201d is being moved" in (d.shell().get("notice") or "")
         s.pg.wait_for_timeout(350)
         n += 1
     assert d.shell().get("viewOnly"), "the page never noticed the move"
@@ -326,7 +409,7 @@ def main():
                     s.sign_in("bob", PASSWORDS["bob"]) if case == "own" else s.sign_in("ada")
                     d = Deck(s, case)
                 res = d.res
-                {"cut": slow_way_back, "slow": slow_way_back, "moving": moving, "fast": fast}.get(case, failed_save)(d)
+                {"cut": slow_way_back, "slow": slow_way_back, "silent": slow_way_back, "refused": refused, "inflight": inflight, "early": early, "moving": moving, "fast": fast}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False
