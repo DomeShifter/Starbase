@@ -109,6 +109,31 @@ pub fn may_send_unsent(page: Page, typing: bool, unsaved: bool) -> bool {
     page == Page::Live && !typing && !unsaved
 }
 
+/// What becomes of Send ([`send_step`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendStep {
+    Now,
+    Wait,
+    /// Waiting can't help: the unsent changes are offered again.
+    OfferAgain,
+}
+
+/// Send was pressed: see [`may_send_unsent`].
+pub fn send_step(page: Page, typing: bool, saves: &Saves) -> SendStep {
+    if may_send_unsent(page, typing, saves.unsaved()) { SendStep::Now } else { SendStep::Wait }
+}
+
+/// Whether letters typed now were meant for a page that is on its way. `asking`: a question (the
+/// file's password) is open; `in_a_box`: a text box has the keyboard.
+pub fn typed_too_early(page: Page, _asking: bool, _in_a_box: bool) -> bool {
+    matches!(page, Page::Returning { .. })
+}
+
+/// Why nothing can be downloaded now: the page is not the file.
+pub fn no_download(_page: Page) -> Option<&'static str> {
+    None
+}
+
 /// Content to become a copy beside the file.
 struct Aside {
     bytes: Vec<u8>,

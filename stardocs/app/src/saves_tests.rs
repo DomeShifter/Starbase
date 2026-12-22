@@ -1,5 +1,5 @@
 //! Card 418: which version each save goes over, and what may take the page.
-use super::{Answer, Copied, Page, Save, Saves, Step, copied, may_send_unsent, next_step};
+use super::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, may_send_unsent, next_step, no_download, send_step, typed_too_early};
 use starbase_design::save::Reply;
 
 fn save(text: &str, base: &str) -> Save {
@@ -146,5 +146,45 @@ fn unsent_changes_take_the_page_only_when_nothing_else_is_unsaved() {
             let free = page == Page::Live && !typing && !unsaved;
             assert_eq!(may_send_unsent(page, typing, unsaved), free, "{page:?} typing {typing} unsaved {unsaved}");
         }
+    }
+}
+
+/// After a refused save nothing is tried again, so Send would wait for ever: the bar comes back.
+#[test]
+fn send_is_offered_again_when_waiting_cannot_help() {
+    let mut s = Saves::default();
+    assert_eq!(send_step(Page::Live, false, &s), SendStep::Now);
+    let a = s.queue(save("a", "v1")).expect("sent at once");
+    assert_eq!(send_step(Page::Live, false, &s), SendStep::Wait, "its answer is on the way");
+    s.answered(a, Answer::Refused, 1.0);
+    assert_eq!(send_step(Page::Live, false, &s), SendStep::OfferAgain);
+    assert_eq!(send_step(Page::Live, true, &s), SendStep::Wait, "the typing is saved first");
+    assert_eq!(send_step(RETURNING, false, &s), SendStep::Wait);
+    assert_eq!(send_step(Page::NotOpened, false, &Saves::default()), SendStep::OfferAgain);
+
+    let mut s = Saves::default();
+    let a = s.queue(save("a", "v1")).expect("sent at once");
+    s.answered(a, failed(), 1.0);
+    assert_eq!(send_step(Page::Live, false, &s), SendStep::Wait, "it is tried again by itself");
+}
+
+/// Typing a password, or in any other box, is not typing into the page.
+#[test]
+fn only_typing_meant_for_the_page_is_said_to_be_too_early() {
+    assert!(typed_too_early(RETURNING, false, false) && typed_too_early(RESTORED, false, false));
+    for (asking, in_a_box) in [(true, false), (false, true), (true, true)] {
+        assert!(!typed_too_early(RETURNING, asking, in_a_box), "asking {asking} box {in_a_box}");
+    }
+    for page in [Page::Live, OLDER, Page::NotOpened] {
+        assert!(!typed_too_early(page, false, false), "{page:?}");
+    }
+}
+
+/// A download is named after the file, so only the file itself is ever downloaded.
+#[test]
+fn only_the_file_itself_is_downloaded() {
+    assert_eq!(no_download(Page::Live), None);
+    for page in [OLDER, RESTORED.look(), RETURNING, RESTORED, Page::NotOpened] {
+        assert!(no_download(page).is_some(), "{page:?}");
     }
 }

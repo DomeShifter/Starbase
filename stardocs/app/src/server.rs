@@ -49,7 +49,7 @@ const NOTICE_MS: f64 = 20_000.0;
 const QUIET_MS: f64 = 2000.0;
 
 use crate::opening::{self, Got};
-use crate::saves::{Answer, Copied, Page, Save, Saves, Step, copied, may_send_unsent, next_step};
+use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::ui::version_client as vc;
@@ -160,7 +160,7 @@ struct State {
     unsent: Option<Unsent>,
     /// The browser was looked in for them (once, when person and file are known).
     unsent_checked: bool,
-    /// Send was pressed: they go once nothing else is unsaved ([`may_send_unsent`]).
+    /// Send was pressed: they go once nothing else is unsaved ([`send_step`]).
     unsent_send: bool,
     saved: Saved,
     /// Messages for the status line.
@@ -470,26 +470,28 @@ impl Link {
     pub fn connect(&self, services: &mut Services) {
         // WordCraft takes its web save path only while `download` is set; `host_save` then gets
         // every file, and exports are handed back to the browser download here.
-        let download: Rc<Option<DownloadFn>> = Rc::new(services.download.take());
+        let browser: Option<DownloadFn> = services.download.take();
+        let link = self.clone();
+        // Every download goes through here: only the file itself is handed out under its name.
+        let download = Rc::new(move |name: &str, bytes: &[u8]| match (no_download(link.page()), &browser) {
+            (Some(why), _) => Err(why.to_string()),
+            (None, Some(d)) => d(name, bytes),
+            (None, None) => Err("downloads are unavailable".into()),
+        });
         let keep = download.clone();
-        services.download = Some(Box::new(move |name: &str, bytes: &[u8]| match keep.as_ref() {
-            Some(d) => d(name, bytes),
-            None => Err("downloads are unavailable".into()),
-        }));
+        services.download = Some(Box::new(move |name: &str, bytes: &[u8]| keep(name, bytes)));
         services.async_saves = None;
         let link = self.clone();
         services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], _save_as: bool| {
             if !is_document(name) {
-                return match download.as_ref() {
-                    Some(d) => d(name, bytes),
-                    None => Err("downloads are unavailable".into()),
-                };
+                return download(name, bytes);
             }
-            if std::mem::take(&mut link.state.borrow_mut().download_next)
-                && let Some(d) = download.as_ref()
-            {
+            let asked = std::mem::take(&mut link.state.borrow_mut().download_next);
+            if asked {
                 let shown = link.state.borrow().name.clone();
-                let _ = d(if shown.is_empty() { name } else { &shown }, bytes);
+                if let Err(why) = download(if shown.is_empty() { name } else { &shown }, bytes) {
+                    link.news(why);
+                }
             }
             // An earlier version on show (version history) is never saved over the document.
             if !link.previewing() {
@@ -711,11 +713,21 @@ impl Link {
                 s.unsent_send = false;
                 return;
             }
-            if s.moving || s.placing.is_some() || !may_send_unsent(s.page, app.session.dirty, s.saves.unsaved()) {
+            if s.moving || s.placing.is_some() {
                 return;
             }
-            s.unsent_send = false;
-            (s.unsent.take(), s.cycle)
+            match send_step(s.page, app.session.dirty, &s.saves) {
+                SendStep::Wait => return,
+                SendStep::OfferAgain => {
+                    s.unsent_send = false;
+                    s.news.push("Not sent: your newest changes aren't saved yet".into());
+                    return;
+                }
+                SendStep::Now => {
+                    s.unsent_send = false;
+                    (s.unsent.take(), s.cycle)
+                }
+            }
         };
         if let Some(u) = u {
             self.place(app, Arrived { cycle, name: u.name.clone(), bytes: u.bytes.clone(), what: What::Unsent(u) });
@@ -1075,7 +1087,8 @@ impl Link {
     fn hold_page(&self, app: &mut WordApp, ctx: &egui::Context) {
         // Refused, so said: it would otherwise look like lost typing.
         let typed = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))));
-        if typed && matches!(self.page(), Page::Returning { .. }) {
+        let asking = self.state.borrow().placing.is_some();
+        if typed && typed_too_early(self.page(), asking, starbase_design::typing::is_typing(ctx)) {
             self.news("This document isn't open yet, so nothing can be typed".into());
         }
         // Every frame, not only the first: what arrives is a new session (not viewing).
