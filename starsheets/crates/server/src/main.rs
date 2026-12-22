@@ -64,6 +64,7 @@ mod drives_recent_tests;
 mod drives_sweep_tests;
 #[cfg(test)]
 mod drives_tests;
+mod driveview;
 mod findpath;
 #[cfg(test)]
 mod folder_leak_tests;
@@ -1096,6 +1097,7 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
         return send_json(&json!({ "ok": true, "restarting": false }), 200);
     }
     let app2 = app.clone();
+    let who = me.map(|u| u.username).unwrap_or_default();
     let r = blocking(app, move |_| -> Result<(), String> {
         if app2.rooms.open_count() > 0 {
             return Err("A spreadsheet is open right now (in some tab, maybe someone else's). Close it and try again in a minute.".into());
@@ -1125,7 +1127,9 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
                 // folder whole and in use.
                 let n = std::sync::atomic::AtomicUsize::new(0);
                 let base = app2.base.clone();
-                return storemove::move_store(&app2.base, &old, &new, &to, &|s: &storemove::Stage| storemove::injected(&base, s, &n));
+                let view = driveview::DriveView::of(&app2.store, &who);
+                let hidden = |top: &str| view.hides(top);
+                return storemove::move_store(&app2.base, &old, &new, &to, &hidden, &|s: &storemove::Stage| storemove::injected(&base, s, &n));
             }
         }
         storemove::write_root(&app2.base, &to).map_err(|e| e.to_string())
@@ -1177,6 +1181,9 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
         let what = what.to_string();
         move || -> Result<Value, (u16, String)> {
             let bad = |e: String| (400u16, e);
+            // Card 407 (D7): a backup holds every shared drive; its owner reads names only of the
+            // drives they are in.
+            let view = driveview::DriveView::of(&app.store, me.as_ref().map_or("", |u| u.username.as_str()));
             match (m.as_str(), what.as_str()) {
                 ("GET", "") => Ok(backup_settings(&app, &base)),
                 ("POST", "folder") => {
@@ -1193,7 +1200,7 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     Ok(json!({ "ok": true, "folder": folder }))
                 }
                 ("GET", "key") => Ok(json!({ "key": backup::load(&base).get("key").cloned().unwrap_or(Value::Null) })),
-                ("GET", "list") => backup::list(&base).map(|l| json!(l)).map_err(bad),
+                ("GET", "list") => backup::list_naming(&base, &|n| !view.hides(n)).map(|l| json!(l)).map_err(bad),
                 ("POST", "") if json.get("enabled").is_some() => {
                     backup_unchanged(&base, &if_match)?;
                     let enabled = json["enabled"].as_bool().ok_or_else(|| bad("Expected a boolean backup setting.".into()))?;
@@ -1264,9 +1271,8 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                         &app.store,
                         &format!("backup {}: restored {files} files into {rel:?}, {} left out", snap["short"].as_str().unwrap_or(""), skipped.len()),
                     );
-                    Ok(
-                        json!({ "ok": true, "folder": rel, "files": files, "skipped": skipped.iter().take(10).collect::<Vec<_>>(), "skipped_count": skipped.len() }),
-                    )
+                    let named: Vec<&String> = skipped.iter().filter(|n| !view.hides(n)).take(10).collect();
+                    Ok(json!({ "ok": true, "folder": rel, "files": files, "skipped": named, "skipped_count": skipped.len() }))
                 }
                 // Card 212: how much deleting a backup frees, deleting it (no Undo), and starting
                 // again in a folder whose backups were deleted outside Starbase.
@@ -1293,7 +1299,7 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                 ("GET", "people") => {
                     let have: Vec<String> = auth::users(&app.store).into_iter().map(|u| u.username).collect();
                     let people = backup::people(&base).map_err(bad)?;
-                    Ok(json!(people.iter().map(|p| json!({ "name": p, "account": have.contains(p) })).collect::<Vec<_>>()))
+                    Ok(json!(people.iter().filter(|p| !view.hides(p)).map(|p| json!({ "name": p, "account": have.contains(p) })).collect::<Vec<_>>()))
                 }
                 _ => Err((404, "not found".into())),
             }
@@ -2103,9 +2109,10 @@ async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
     out
 }
 
-/// Card 252: who is asking, and (when they are not the server's owner and something is shared
-/// with them) the stand-ins for the shared items' real paths; the request with every stand-in
-/// it carries swapped back to the real path (hidepath.rs).
+/// Card 252: who is asking, and what is hidden in their answers: the stand-ins for the real paths
+/// of what is shared with them, or for the server's owner only the shared drives they are not in
+/// (card 407); the request with every stand-in it carries swapped back to the real path
+/// (hidepath.rs).
 async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Arc<hidepath::Aliases>>), Response<Body>> {
     if !app.auth || !req.uri().path().starts_with("/api/") || req.uri().path().starts_with("/api/public/") {
         return Ok((req, None));
@@ -2117,7 +2124,7 @@ async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Ar
     let known = req.extensions().get::<Me>().cloned();
     let (me, aliases) = crate::lockstat::spawn_blocking(move || {
         let me = known.map_or_else(|| current_user(&a2, &headers), |Me(u)| u);
-        let aliases = me.as_ref().and_then(|u| hidepath::Aliases::for_user(&a2.store, u));
+        let aliases = me.as_ref().map(|u| hidepath::Aliases::for_person(&a2.store, u));
         (me, aliases)
     })
     .await
@@ -2125,6 +2132,10 @@ async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Ar
     let mut req = req;
     req.extensions_mut().insert(Me(me));
     let Some(aliases) = aliases else { return Ok((req, None)) };
+    // The server's owner is never shown a stand-in, so none comes back in a request.
+    if !aliases.has_stand_ins() {
+        return Ok((req, Some(Arc::new(aliases))));
+    }
     let (mut parts, body) = req.into_parts();
     if let Some(uri) = aliases.inbound_uri(&parts.uri) {
         parts.uri = uri;
@@ -2149,8 +2160,9 @@ async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Ar
     Ok((Request::from_parts(parts, body), Some(Arc::new(aliases))))
 }
 
-/// Card 252: an answer to someone shared a folder or file: the real paths of what was shared
-/// with them swapped for their stand-ins, in JSON and text answers and in the download name.
+/// Card 252: an answer to a signed-in person: the real paths of what was shared with them swapped
+/// for their stand-ins, and the ones they may not see taken out, in JSON answers and in the
+/// download name. An answer with nothing to hide in it is sent as it came, byte for byte.
 async fn hide_paths_out(aliases: Arc<hidepath::Aliases>, resp: Response<Body>) -> Response<Body> {
     let (mut parts, body) = resp.into_parts();
     for name in [header::CONTENT_DISPOSITION, header::LOCATION] {

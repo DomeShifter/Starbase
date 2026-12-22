@@ -204,11 +204,25 @@ pub fn tag(hash: &str) -> &str {
 }
 
 async fn status(app: &Shared, me: Option<auth::User>) -> Response<Body> {
-    if app.auth && !me.is_some_and(|u| u.owner) {
+    if app.auth && !me.as_ref().is_some_and(|u| u.owner) {
         return error(403, "Only the server's owner can see this.");
     }
     let a = app.clone();
-    match off(move || service(&a.store).map(|s| s.status())).await.flatten() {
+    let shown = move || {
+        let mut v = service(&a.store)?.status();
+        // Card 407 (D7): the owner reads no folder of a shared drive they are not in.
+        let view = crate::driveview::DriveView::of(&a.store, me.as_ref().map_or("", |u| u.username.as_str()));
+        if let Some(folders) = v["folders"].as_array_mut() {
+            folders.retain(|f| !f.as_str().is_some_and(|f| view.hides(f)));
+        }
+        // "inotify, with rescans for some folders (<error with the folder's path>)"
+        let short = v["watching"].as_str().filter(|w| view.named_in(w)).and_then(|w| w.split(" (").next()).map(str::to_string);
+        if let Some(short) = short {
+            v["watching"] = json!(short);
+        }
+        Some(v)
+    };
+    match off(shown).await.flatten() {
         Some(v) => send_json(&v, 200),
         None => error(503, super::admin_unavailable_message()),
     }

@@ -644,6 +644,27 @@ impl Store {
         })
     }
 
+    /// [`Self::batch_status`] for the person whose job it is: an item that lies in, came from or
+    /// was to go to a shared drive they are not in now (taken out since) is not named.
+    fn batch_shown(&self, view: &crate::driveview::DriveView, id: &str, rec: &Value) -> Value {
+        let mut v = self.batch_status(id, rec);
+        v["results"].as_array_mut().into_iter().flatten().for_each(|r| view.job_row(r));
+        let failed = v["failed"].as_array_mut().filter(|f| !f.is_empty());
+        if let Some(failed) = failed {
+            let index = self.raw_index();
+            let op = s(rec, "op");
+            for f in failed {
+                let fid = f["id"].as_str().unwrap_or("").to_string();
+                let to = &rec["moves"][&fid];
+                let at = index.get(&fid).map(String::as_str);
+                let places: Vec<&str> = [at, to["folder"].as_str(), to["from"].as_str(), rec["space"].as_str()].into_iter().flatten().collect();
+                let all_known = op == "restore" || (at.is_some() && (op != "move" || to["folder"].is_string()));
+                f["why"] = view.why(&f["why"], &places, all_known);
+            }
+        }
+        v
+    }
+
     /// POST files/batch with `{"op": "restore", "items": [{"bin": name, "original": path} or name, …]}`:
     /// names in the caller's own Bin (`space`, set by main.rs from the sign-in).
     fn start_restore(&self, who: &str, q: &HashMap<String, String>, v: &Value) -> R<Reply> {
@@ -676,6 +697,7 @@ impl Store {
     /// its one permission check (never from the caller's own query).
     pub(crate) fn route_batch(&self, method: &str, p: &[String], q: &HashMap<String, String>, body: &[u8]) -> R<Reply> {
         let who = qs(q, "who").unwrap_or("");
+        let view = crate::driveview::DriveView::of(self, who);
         match (&p[2..], method) {
             ([], "POST") => {
                 let v: Value = serde_json::from_slice(body).map_err(|_| Bad::new(400, "send {\"op\": \"bin\", \"ids\": [...]}"))?;
@@ -702,7 +724,7 @@ impl Store {
             }
             ([], "GET") => {
                 let all = self.batches();
-                ok(Value::Array(all.iter().filter(|(_, r)| s(r, "who") == who).map(|(id, r)| self.batch_status(id, r)).collect()))
+                ok(Value::Array(all.iter().filter(|(_, r)| s(r, "who") == who).map(|(id, r)| self.batch_shown(&view, id, r)).collect()))
             }
             ([id], "GET") => {
                 let all = self.batches();
@@ -711,7 +733,7 @@ impl Store {
                     // The watching tab now holds what it needs (refused list, Undo items).
                     mark_read(id, now() as i64);
                 }
-                ok(self.batch_status(id, r))
+                ok(self.batch_shown(&view, id, r))
             }
             ([id, c], "POST") if c == "cancel" => {
                 let mut r = self.batch_rec(id.as_str()).filter(|r| s(r, "who") == who).ok_or_else(|| Bad::new(404, "no such job"))?;

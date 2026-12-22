@@ -87,7 +87,8 @@ fn a_stop_before_the_switch_keeps_the_old_folder() {
     let before = files(&b);
     let new = b.join("Moved");
     std::fs::create_dir_all(&new).unwrap();
-    let r = storemove::move_store(&b, &b, &new, "Moved", &|s: &Stage| if matches!(s, Stage::Copied) { Err(Fault::Crash) } else { Ok(()) });
+    let r =
+        storemove::move_store(&b, &b, &new, "Moved", &|_| false, &|s: &Stage| if matches!(s, Stage::Copied) { Err(Fault::Crash) } else { Ok(()) });
     assert!(r.is_err(), "the stop happened");
     // Restart.
     storemove::recover(&b);
@@ -108,7 +109,8 @@ fn a_stop_after_the_switch_finishes_on_restart() {
     std::fs::write(b.join(".starsheets-root"), "Old\n").unwrap();
     let new = b.join("New");
     std::fs::create_dir_all(&new).unwrap();
-    let r = storemove::move_store(&b, &old, &new, "New", &|s: &Stage| if matches!(s, Stage::Switched) { Err(Fault::Crash) } else { Ok(()) });
+    let r =
+        storemove::move_store(&b, &old, &new, "New", &|_| false, &|s: &Stage| if matches!(s, Stage::Switched) { Err(Fault::Crash) } else { Ok(()) });
     assert!(r.is_err(), "the stop happened");
     assert_eq!(crate::chosen_root(&b).as_deref(), Some("New"));
     assert_eq!(files(&new), seeded_files(), "the full copy is there before anything is removed");
@@ -132,7 +134,7 @@ fn a_successful_move_takes_everything() {
     std::fs::create_dir_all(b.join("Archive/Here")).unwrap();
     std::fs::write(b.join("Archive/keep.txt"), b"keep").unwrap();
     let new = b.join("Archive/Here");
-    let r = storemove::move_store(&b, &b, &new, "Archive/Here", &|_: &Stage| Ok(()));
+    let r = storemove::move_store(&b, &b, &new, "Archive/Here", &|_| false, &|_: &Stage| Ok(()));
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(crate::chosen_root(&b).as_deref(), Some("Archive/Here"));
     // The server restarts after a move; the start removes the old copy once it is checked again.
@@ -162,7 +164,7 @@ fn r2_a_partial_copy_with_a_marker_keeps_the_old_files() {
     let new = b.join("New");
     std::fs::create_dir_all(&new).unwrap();
     let n = std::cell::Cell::new(0);
-    let r = storemove::move_store(&b, &old, &new, "New", &|s: &Stage| {
+    let r = storemove::move_store(&b, &old, &new, "New", &|_| false, &|s: &Stage| {
         if matches!(s, Stage::File) {
             n.set(n.get() + 1);
             if n.get() == 3 {
@@ -239,7 +241,7 @@ fn r3_every_crash_point_keeps_one_complete_copy() {
     // The steps of an uninterrupted move plus the restart that finishes it.
     let (b, old, new) = old_and_new();
     let c = Crasher::new(usize::MAX);
-    assert!(storemove::move_store(&b, &old, &new, "New", &|s: &Stage| c.hook(s)).is_ok());
+    assert!(storemove::move_store(&b, &old, &new, "New", &|_| false, &|s: &Stage| c.hook(s)).is_ok());
     let in_move = c.n.get();
     storemove::recover_with(&b, &|s: &Stage| c.hook(s));
     let total = c.n.get();
@@ -253,7 +255,7 @@ fn r3_every_crash_point_keeps_one_complete_copy() {
         for j in 0.. {
             let (b, old, new) = old_and_new();
             let c = Crasher::new(k);
-            let _ = storemove::move_store(&b, &old, &new, "New", &|s: &Stage| c.hook(s));
+            let _ = storemove::move_store(&b, &old, &new, "New", &|_| false, &|s: &Stage| c.hook(s));
             if !c.fired.get() {
                 storemove::recover_with(&b, &|s: &Stage| c.hook(s));
             }
@@ -284,7 +286,7 @@ fn r3_every_crash_point_keeps_one_complete_copy() {
 #[test]
 fn r3_a_late_save_into_the_old_folder_keeps_both_copies() {
     let (b, old, new) = old_and_new();
-    assert!(storemove::move_store(&b, &old, &new, "New", &|_: &Stage| Ok(())).is_ok());
+    assert!(storemove::move_store(&b, &old, &new, "New", &|_| false, &|_: &Stage| Ok(())).is_ok());
     // A save writes a side file and renames it over (so the hard link to the copy is not changed).
     std::fs::write(old.join("alice/budget.tmp"), b"saved late").unwrap();
     std::fs::rename(old.join("alice/budget.tmp"), old.join("alice/budget.xlsx")).unwrap();

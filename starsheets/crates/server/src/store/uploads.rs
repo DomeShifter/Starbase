@@ -368,6 +368,7 @@ impl Store {
             // "n uploads waiting to resume" and can cancel them). Only their own.
             (2, "GET") => {
                 let mut list: Vec<Value> = Vec::new();
+                let view = crate::driveview::DriveView::of(self, who);
                 for (u, _) in self.all_uploads() {
                     // Card 314: a part another open tab sent to within the lease is that tab's live
                     // upload, not one waiting to resume: leave it out (the same rule as `busy_tab`;
@@ -379,7 +380,10 @@ impl Store {
                         continue;
                     }
                     // The fsynced count (read only: nothing is made or cut here).
-                    list.push(json!({"upload": u.id, "key": u.key, "folder": u.folder, "name": u.name, "size": u.size, "offset": u.done}));
+                    // Card 407: the person was taken out of the drive it goes to: still listed, so it can
+                    // be cancelled, but its folder (the key starts with it) is not named.
+                    let (key, folder) = if view.hides(&u.folder) { ("", "") } else { (u.key.as_str(), u.folder.as_str()) };
+                    list.push(json!({"upload": u.id, "key": key, "folder": folder, "name": u.name, "size": u.size, "offset": u.done}));
                 }
                 ok(json!({ "uploads": list }))
             }
