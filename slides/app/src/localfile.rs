@@ -321,6 +321,9 @@ pub enum Request {
     Disconnect,
 }
 
+/// What a presentation holds: another one after every change (choosing a slide is none).
+type Content = std::sync::Arc<deckcraft_model::Presentation>;
+
 struct State {
     store: Box<dyn Store>,
     folders: Folders,
@@ -330,7 +333,7 @@ struct State {
     dirty_since: Option<f64>,
     retry: Option<(String, Vec<u8>, f64)>,
     /// A close was refused, because a save had failed ([`Link::refused`]).
-    refused: bool,
+    refused: Option<Content>,
     /// Card 458: which of the engine's presentations is the file's.
     own: Own,
     /// An Open dialog on its way.
@@ -370,7 +373,7 @@ impl Link {
             notice: None,
             dirty_since: None,
             retry: None,
-            refused: false,
+            refused: None,
             own: Own::default(),
             picking: None,
             requests: Vec::new(),
@@ -583,14 +586,16 @@ impl Link {
         }
     }
 
-    /// Whether closing was refused before, so that closing again quits.
-    pub fn refused(&self, _app: &SlideApp) -> bool {
-        self.state.borrow().refused
+    /// Whether closing was refused for this very failure, so that closing again quits: not when a save
+    /// has worked since, nor when the document has changed since.
+    pub fn refused(&self, app: &SlideApp) -> bool {
+        let s = self.state.borrow();
+        s.refused.as_ref().zip(app.session.active()).is_some_and(|(was, d)| std::sync::Arc::ptr_eq(was, &d.doc))
     }
 
     /// Closing was refused: the save of what is in the window failed.
-    pub fn refuse(&self, _app: &SlideApp) {
-        self.state.borrow_mut().refused = true;
+    pub fn refuse(&self, app: &SlideApp) {
+        self.state.borrow_mut().refused = app.session.active().map(|d| d.doc.clone());
     }
 
     /// Something isn't written yet: unsaved changes, or a save that failed.
@@ -723,7 +728,11 @@ impl Link {
         };
         match failed {
             None => {
-                self.state.borrow_mut().saved = Saved::Done;
+                {
+                    let mut s = self.state.borrow_mut();
+                    s.saved = Saved::Done;
+                    s.refused = None;
+                }
                 if was_new {
                     self.remember();
                 }

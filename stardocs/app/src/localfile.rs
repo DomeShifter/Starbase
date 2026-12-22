@@ -378,7 +378,7 @@ struct State {
     /// page is not the file, and nothing is saved.
     asking: Option<u64>,
     /// A close was refused, because a save had failed ([`Link::refused`]).
-    refused: bool,
+    refused: Option<(u64, u64)>,
     /// Card 458: which of the engine's documents is the file's.
     own: Own,
     /// An Open dialog on its way.
@@ -416,7 +416,7 @@ impl Link {
             retry: None,
             download_next: false,
             asking: None,
-            refused: false,
+            refused: None,
             own: Own::default(),
             picking: None,
             requests: Vec::new(),
@@ -820,14 +820,15 @@ impl Link {
         crate::shell::run(app, "file.save", serde_json::json!({}));
     }
 
-    /// Whether closing was refused before, so that closing again quits.
-    pub fn refused(&self, _app: &WordApp) -> bool {
-        self.state.borrow().refused
+    /// Whether closing was refused for this very failure, so that closing again quits: not when a save
+    /// has worked since, nor when the document has changed since.
+    pub fn refused(&self, app: &WordApp) -> bool {
+        self.state.borrow().refused == Some((app.session.document_id(), app.session.rev()))
     }
 
     /// Closing was refused: the save of what is in the window failed.
-    pub fn refuse(&self, _app: &WordApp) {
-        self.state.borrow_mut().refused = true;
+    pub fn refuse(&self, app: &WordApp) {
+        self.state.borrow_mut().refused = Some((app.session.document_id(), app.session.rev()));
     }
 
     /// Something isn't written yet: unsaved changes, or a save that failed.
@@ -957,7 +958,11 @@ impl Link {
         };
         match failed {
             None => {
-                self.state.borrow_mut().saved = Saved::Done;
+                {
+                    let mut s = self.state.borrow_mut();
+                    s.saved = Saved::Done;
+                    s.refused = None;
+                }
                 if was_new {
                     self.remember();
                 }
