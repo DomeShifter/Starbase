@@ -69,10 +69,12 @@ fn every_test_that_counts_tries_to_the_limit_uses_its_own_username() {
             }
             seen += 1;
             let name = body.lines().next().unwrap_or_default().trim().to_string();
+            // Comments may name a shared user; only code counts.
+            let code: String = body.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
             // No fresh_user at all, or a shared name written out as a quoted word (the test also calls
             // fresh_user for other names, so the call alone would not notice "boss" coming back).
-            let shared = ["boss", "ann", "bob", "eve", "vic", "cat", "dan", "ben"].iter().any(|s| body.contains(&format!("\"{s}\"")));
-            if !body.contains("fresh_user(") || shared {
+            let shared = ["boss", "ann", "bob", "eve", "vic", "cat", "dan", "ben"].iter().any(|s| code.contains(&format!("\"{s}\"")));
+            if !code.contains("fresh_user(") || shared {
                 bad.push(format!("{}: {name}", f.display()));
             }
         }
