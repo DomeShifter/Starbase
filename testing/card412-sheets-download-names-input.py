@@ -178,8 +178,8 @@ def run(browser, base):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "back.csv"
             f.write_bytes(saved_csv)
+            # Choosing the file is enough: the dialog has no OK button left to press.
             s.pg.locator("#rfd-input").set_input_files(str(f))
-            s.pg.locator("#rfd-button").click()
             s.wait_for(lambda: cell("A5") == "last", secs=20)
         got = {a: cell(a) for a in ("A1", "A2", "C2", "A5")}
         ok("import: the CSV reads back, nothing stray in A1", got == {a: CELLS[a] for a in got}, got)
