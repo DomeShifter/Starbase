@@ -31,7 +31,15 @@ impl Home {
             }
             return;
         }
-        if self.loading {
+        // Read again with a list already here: an empty page stays as it is. Only a folder that list
+        // does not have (just made, opened by a link, a drive just joined: its top is listed too)
+        // waits for the answer. A read wished for while a quiet one is out counts as being read.
+        let not_listed = match &self.view {
+            Some(View::Drive(_, p) | View::Shared(Some(p))) => self.folder(p).is_none(),
+            v => a_folder && folder_missing(v, |p| self.folder(p).is_some()),
+        };
+        let reading = self.loading || self.list_flight.full;
+        if reading && (!self.list_flight.known || not_listed) {
             self.empty_kind = None;
             loading_page(ui, if self.view == Some(View::Shared(None)) { "what\u{2019}s shared with you" } else { "your files" });
             return;
@@ -608,7 +616,7 @@ impl Home {
             left.push(HeadItem::Count { longest: full.clone(), full, short });
         } else if self.bin_view() && !searching {
             // Bin's own page items (card 250): its count line and Empty bin.
-            let meta = house::bin_meta(self.bin.len());
+            let meta = if self.bin_ready() { house::bin_meta(self.bin_rows().len()) } else { house::bin_kept() };
             if snapping {
                 snap = serde_json::json!({ "count": meta });
             }
@@ -618,7 +626,7 @@ impl Home {
             if snapping {
                 snap["action_reason"] = serde_json::json!(tip);
             }
-            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin.is_empty() && may, tip });
+            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin_rows().is_empty() && may, tip });
         } else if !matches!(self.view, Some(View::Kind(_) | View::Bin | View::DriveBin(_) | View::Drives | View::Sharing | View::Storage)) {
             // Starred, Recent, Shared with me, search results: the count of what the page lists.
             let (fo, fi) = self.contents();

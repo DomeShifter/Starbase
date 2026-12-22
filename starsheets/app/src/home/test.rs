@@ -98,8 +98,11 @@ impl Home {
             // buttons are targets "empty:Upload files" / "empty:New folder". The bin's "Delete forever?" dialog:
             // null, "all" (Empty bin) or the item's name; its buttons are targets "bin_purge:cancel" / "bin_purge:ok".
             "empty": if self.unreachable_shown().is_some() && self.empty_kind.is_some() { Some("unreachable") } else { self.empty_kind },
-            "bin_confirm": self.confirm_purge.as_ref().map(|c| c.clone().unwrap_or_else(|| "all".into())),
-            "bin_count": self.bin.len(),
+            "bin_confirm": self.confirm_purge.as_ref().map(|c| c.as_ref().map_or("all", |r| r.name.as_str())),
+            "bin_count": self.bin_rows().len(),
+            // Card 446: whose Bin the list is ("" = mine, "drive=<id>"), "waiting" / "ready" / "failed",
+            // the rows shown and the open question's two lines.
+            "bin": self.bin_state(),
             "sort": self.commands_state(),
             "list": self.list,
             "view_opts": json!({ "cols": self.vo.cols_str(), "grid": self.vo.grid_str() }),
