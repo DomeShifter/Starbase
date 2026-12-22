@@ -1884,6 +1884,14 @@ pub fn entry_ids() -> Vec<&'static str> {
 /// each row's hover tip is the sentence for `path › label` (card 396), read with the raw label,
 /// before `{row}` / `{col}` are filled in. Sub-menu titles get none: hovering one opens it.
 pub(crate) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str) -> f32 {
+    menu_items_in(app, ui, items, path, None)
+}
+
+/// [`menu_items`] of a sub-menu: `parents` is the box round the menus it opened from. The tips open
+/// beside all of them.
+fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, parents: Option<egui::Rect>) -> f32 {
+    let own = ui.ctx().memory(|m| m.area_rect(ui.layer_id().id));
+    let menus = own.map(|o| parents.map_or(o, |p| p.union(o)));
     let with_icons = items.iter().any(|i| match i {
         Cmd(l, ..) | CmdWith(l, ..) | Sub(l, _) => menu_icon(l).is_some(),
         Sep => false,
@@ -1894,7 +1902,7 @@ pub(crate) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: 
             Cmd(label, id, keys) if is_merge(id) => {
                 let on = crate::merge::enabled(app, id);
                 let r = ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(label, keys, with_icons))).inner;
-                if crate::menu_help::hover(r, &format!("{path} › {label}")).clicked() {
+                if crate::menu_help::hover(r, &format!("{path} › {label}"), menus).clicked() {
                     ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::merge::REQUEST), id.to_string()));
                     ui.close();
                 }
@@ -1903,7 +1911,7 @@ pub(crate) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: 
                 let on = entry_enabled(app, id);
                 let text = crate::menuactions::label(&app.session, label);
                 let r = ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(&text, keys, with_icons))).inner;
-                let r = crate::menu_help::hover(r, &format!("{path} › {label}"));
+                let r = crate::menu_help::hover(r, &format!("{path} › {label}"), menus);
                 house::target(ui.ctx(), &text, r.rect);
                 // View › Show the menus: a tick while the menus show (card 52).
                 if *id == "panel:compact" && !ui.ctx().data(|m| m.get_temp::<bool>(egui::Id::unique(COMPACT_STATE))).unwrap_or(false) {
@@ -1934,7 +1942,7 @@ pub(crate) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: 
                 };
                 let b = starbase_design::ui::menu_sub_button(icon, label, icons::icon("arrow_right"), theme::text(), width);
                 egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
-                    let width = menu_items(app, ui, sub, &format!("{path} › {label}"));
+                    let width = menu_items_in(app, ui, sub, &format!("{path} › {label}"), menus);
                     // Data › Filter views also lists the sheet's views.
                     if *label == "Filter views" {
                         filterviews::menu_list(app, ui, width);
