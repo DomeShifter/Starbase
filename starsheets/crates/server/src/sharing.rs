@@ -698,7 +698,7 @@ impl Access {
     /// Card 303: adds the file `id` at `path` (one new id-list line since this view was built)
     /// exactly as [`Access::build`] would have: left out inside a drive I'm not in, hidden
     /// outside what I may see unless shared with me, else listed. Never more than a fresh build.
-    fn admit_new(&mut self, store: &Store, id: &str, path: &str) {
+    pub(crate) fn admit_new(&mut self, store: &Store, id: &str, path: &str) {
         let space = crate::store::space_of(path);
         if self.auth && self.spaces && crate::drives::is_drive_space(space) && self.drives.get(space).copied().unwrap_or(Role::None) == Role::None {
             return;

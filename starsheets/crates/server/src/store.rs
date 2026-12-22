@@ -706,6 +706,8 @@ mod binroles;
 pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
+#[cfg(test)]
+mod error_words_tests;
 mod file_list;
 #[cfg(test)]
 mod file_list_tests;
