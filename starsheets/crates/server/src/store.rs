@@ -4871,29 +4871,21 @@ impl Store {
                 Ok(r)
             }
             // Many at once: {"names": [...]} (at most BATCH_NAMES), one answer per name, none stops
-            // the others. "op": "restore" (the same rules as one) or "forget" (owner only).
+            // the others. "op": "restore" (the same rules as one). Deleting for good is `DELETE bin` only,
+            // which checks what the page showed (card 446).
             (["batch"], "POST") => {
                 let v: Value = serde_json::from_slice(body).map_err(|_| Bad::new(400, "bad request"))?;
                 let names: Vec<String> = v["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect();
                 if names.is_empty() || names.len() > binroles::BATCH_NAMES {
                     return Err(Bad::new(400, format!("Send between 1 and {} names.", binroles::BATCH_NAMES)));
                 }
-                let op = v["op"].as_str().unwrap_or("");
-                if !matches!(op, "restore" | "forget") {
-                    return Err(Bad::new(400, "op must be restore or forget"));
-                }
-                if op == "forget" && !may_forget {
-                    return Err(owner_only());
+                if v["op"] != "restore" {
+                    return Err(Bad::new(400, "op must be restore"));
                 }
                 let mut results = Vec::new();
                 let mut seen = BTreeSet::new();
                 let mut restored = Vec::new();
-                if op == "forget" {
-                    // Only items in the Bin now: a record whose item never arrived may be a live file's.
-                    let here: Vec<String> = names.iter().filter(|n| present.contains(n) && !busy(&bins, n)).cloned().collect();
-                    self.journal_forget(&space, &here, &mut bins)?;
-                }
-                for name in names.clone() {
+                for name in names {
                     let one: R<Value> = (|| {
                         if !seen.insert(name.clone()) {
                             return Err(Bad::new(409, "That name was sent twice."));
@@ -4902,33 +4894,21 @@ impl Store {
                             return Err(Bad::new(404, "That isn't in the Bin any more."));
                         }
                         allowed(&bins, &name)?;
-                        if op == "restore" {
-                            match self.restore_one(&space, &name, &bin_of(&name), &mut bins, index, q, foreign, access.as_ref())? {
-                                Reply::Json(v, 200) => Ok(v),
-                                Reply::Json(v, code) => Err(Bad::new(code, v["error"].as_str().unwrap_or("not done"))),
-                                _ => Err(Bad::new(500, "not done")),
-                            }
-                        } else if busy(&bins, &name) {
-                            Err(Bad::new(409, "That is being put back."))
-                        } else {
-                            self.forget(&bin_of(&name), &space, &name, &mut bins).map(|()| json!({})).map_err(|e| Bad::new(500, e.to_string()))
+                        match self.restore_one(&space, &name, &bin_of(&name), &mut bins, index, q, foreign, access.as_ref())? {
+                            Reply::Json(v, 200) => Ok(v),
+                            Reply::Json(v, code) => Err(Bad::new(code, v["error"].as_str().unwrap_or("not done"))),
+                            _ => Err(Bad::new(500, "not done")),
                         }
                     })();
                     results.push(match one {
                         Ok(mut v) => {
-                            if op == "restore" {
-                                restored.push(format!("{space}/{name}"));
-                            }
+                            restored.push(format!("{space}/{name}"));
                             v["name"] = json!(name);
                             v["ok"] = json!(true);
                             v
                         }
                         Err(b) => json!({"name": name, "ok": false, "code": b.code, "error": b.msg}),
                     });
-                }
-                if op == "forget" {
-                    self.unjournal_forget(&space, &names, &mut bins);
-                    self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
                 }
                 crate::drive_activity::note_items(self, qs(q, "who").unwrap_or(""), "restored", &restored);
                 ok(json!({ "results": results }))
@@ -4937,19 +4917,20 @@ impl Store {
                 if !may_forget {
                     return Err(owner_only());
                 }
-                let names: Vec<String> = match qs(q, "name") {
-                    Some(n) => vec![n.to_string()],
-                    None => present.clone(),
-                };
-                let names: Vec<String> = names.into_iter().filter(|n| present.contains(n) && !n.contains('/') && !busy(&bins, n)).collect();
+                let names = binroles::to_forget(q, drive, &present, |n| busy(&bins, n), |n| bins.get(&self.bin_key(&space, n)))?;
                 self.journal_forget(&space, &names, &mut bins)?;
+                let mut failed = 0;
                 for name in &names {
                     if let Err(e) = self.forget(&bin_of(name), &space, name, &mut bins) {
                         eprintln!("bin: couldn't delete {name}: {e}");
+                        failed += 1;
                     }
                 }
                 self.unjournal_forget(&space, &names, &mut bins);
                 self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+                if failed > 0 {
+                    return Err(Bad::new(500, format!("{failed} of {} couldn't be deleted. Try again.", names.len())));
+                }
                 ok(json!({"ok": true}))
             }
             _ => Err(Bad::new(404, "not found")),

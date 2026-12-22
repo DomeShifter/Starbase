@@ -826,8 +826,7 @@ async fn gate(
                     }
                     _ => home.clone(),
                 };
-                let forever = m == "DELETE" || (p.get(1).map(String::as_str) == Some("batch") && json["op"] == "forget");
-                if space != home && forever && !drives::is_drive_space(&space) {
+                if space != home && m == "DELETE" && !drives::is_drive_space(&space) {
                     return Err(error(403, "Only its owner can delete things there for good."));
                 }
                 q.insert("space".into(), space);

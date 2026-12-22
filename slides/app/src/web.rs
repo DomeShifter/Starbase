@@ -108,6 +108,7 @@ pub fn start() {
                         log::error!("new presentation: {e}");
                     }
                     if let Some(link) = &link {
+                        link.stands_in(&app);
                         link.open(&mut app);
                     }
                     if app_bridge.is_some()
@@ -217,6 +218,14 @@ impl eframe::App for WebShell {
             self.fonts_seen = self.fonts.get();
             self.app.textures.invalidate();
         }
+        // Card 458: the keys by which the engine would put another presentation on the page do what
+        // our own menu does.
+        let mac = ctx.os().is_mac();
+        if let Some(link) = &self.link
+            && let Some(door) = ctx.input_mut(|i| starbase_design::own_doc::take_doors(&mut i.events, mac))
+        {
+            self.shell.door(&mut self.app, link, door);
+        }
         self.app.logic(ctx);
         if let Some(link) = &self.link {
             link.tick(&mut self.app, ctx);
@@ -256,6 +265,12 @@ impl eframe::App for WebShell {
         // Browsers cannot read dropped files synchronously: consume this pass's drops here and
         // deliver them through the inbox once read.
         for f in std::mem::take(&mut raw.dropped_files) {
+            if let Some(link) = &self.link
+                && f.path().file_name().is_some_and(|n| !crate::own::drop_belongs(&n.to_string_lossy()))
+            {
+                link.news(starbase_design::own_doc::DROPPED.into());
+                continue;
+            }
             let id = self.app.begin_external_file("drop");
             let inbox = self.inbox.clone();
             let ctx = ctx.clone();
@@ -281,6 +296,9 @@ impl eframe::App for WebShell {
         }
         self.shell.ui(&mut self.app, ui, drive);
         self.app.ui(ui);
+        if let Some(link) = &self.link {
+            link.keep_own(&mut self.app);
+        }
         crate::pasteprompt::ui(ui.ctx());
     }
 }

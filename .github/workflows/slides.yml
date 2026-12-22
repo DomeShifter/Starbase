@@ -8,9 +8,9 @@ name: Starbase Slides
 on:
   push:
     branches: [main]
-    paths: ["slides/**", "starsheets/crates/connect/**", "starsheets/crates/savestate/**", "starsheets/crates/design/**", ".github/workflows/slides.yml", "rustfmt.toml"]
+    paths: ["slides/**", "starsheets/crates/connect/**", "starsheets/crates/savestate/**", "starsheets/crates/design/**", ".github/workflows/slides.yml", "rust-toolchain.toml", ".github/actions/rust/**", "rustfmt.toml"]
   pull_request:
-    paths: ["slides/**", "starsheets/crates/connect/**", "starsheets/crates/savestate/**", "starsheets/crates/design/**", ".github/workflows/slides.yml", "rustfmt.toml"]
+    paths: ["slides/**", "starsheets/crates/connect/**", "starsheets/crates/savestate/**", "starsheets/crates/design/**", ".github/workflows/slides.yml", "rust-toolchain.toml", ".github/actions/rust/**", "rustfmt.toml"]
   workflow_dispatch:
   workflow_call: # from release.yml (the Starbase image)
 
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Fetch DeckCraft at the pinned commit of our fork
         run: scripts/fetch-upstream.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           targets: wasm32-unknown-unknown
       # Caches: shared by key, saved only on main (GitHub keeps 10 GB per repository).
@@ -76,7 +76,7 @@ jobs:
         run: sed -i 's/data-wasm-opt="z"/data-wasm-opt="0"/' index.html && grep -q 'data-wasm-opt="0"' index.html
       - name: Build
         working-directory: slides/app
-        run: df -h / && trunk build --release
+        run: df -h / && trunk build --release --locked
       - name: Record build info
         run: |
           printf '{"commit":"%s","deckcraft":"%s","built":"%s"}\n' "$GITHUB_SHA" "$(sed -n 's/^commit = "\(.*\)"/\1/p' upstream.pin)" "$(date -u +%FT%TZ)" > dist/build.json
@@ -102,7 +102,7 @@ jobs:
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends, and a headless X server with OpenGL
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config xvfb libgl1-mesa-dri libxkbcommon-x11-0 libasound2-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           targets: wasm32-unknown-unknown
           components: clippy, rustfmt
@@ -114,14 +114,14 @@ jobs:
           workspaces: slides
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy, web app (our code only, --no-deps; DeckCraft is linted upstream)
-        run: cargo clippy -p starslides --no-deps --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy -p starslides --no-deps --target wasm32-unknown-unknown --locked -- -D warnings
       - name: Clippy, desktop program and tests (our code only)
-        run: cargo clippy -p starslides --no-deps --all-targets -- -D warnings
+        run: cargo clippy -p starslides --no-deps --all-targets --locked -- -D warnings
       - name: Tests (window tests and local files)
-        run: cargo test -p starslides
+        run: cargo test -p starslides --locked
       - name: Desktop program starts and stays up (debug build, a headless X server, 20 s)
         run: |
-          cargo build -p starslides
+          cargo build -p starslides --locked
           target/debug/starslides --version
           export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
           set +e; timeout 20 xvfb-run -a target/debug/starslides; code=$?; set -e
@@ -150,14 +150,14 @@ jobs:
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends, and a headless X server with OpenGL
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config xvfb libgl1-mesa-dri libxkbcommon-x11-0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: slides-native-release-2204
           workspaces: slides
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
-        run: cargo build --release -p starslides
+        run: cargo build --release -p starslides --locked
       - name: Starts and stays up (a headless X server, 20 s)
         run: |
           target/release/starslides --version
