@@ -103,6 +103,8 @@ mod icons;
 mod images;
 mod importbar;
 mod input;
+#[cfg(test)]
+mod key_order_tests;
 // `?test` click-by-label: AccessKit labels as test-hook targets (label_targets.rs).
 mod label_targets;
 mod linkcard;
