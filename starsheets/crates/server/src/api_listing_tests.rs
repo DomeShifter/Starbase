@@ -109,3 +109,49 @@ fn no_access_never_reaches_a_reply_as_more_than_a_viewer() {
         [Role::Viewer, Role::Commenter, Role::Editor, Role::Owner]
     );
 }
+
+/// Card 387: the reply as the wire carries it, byte for byte. Only the values the clock and the
+/// random ids make (ids, versions, times) are swapped for fixed words; every key, its order, the
+/// spacing and every mark (a star, a colour, the folder facts) must be exactly the stored text.
+fn steady(got: &Got, swaps: &[(String, &str)]) -> String {
+    let mut text = String::from_utf8(got.bytes.clone()).expect("the reply is text");
+    for (from, to) in swaps {
+        assert!(text.contains(from.as_str()), "positive control: {to} ({from}) is in the reply: {text}");
+        text = text.replace(from.as_str(), to);
+    }
+    text
+}
+
+#[tokio::test]
+async fn the_route_reply_with_marks_is_byte_equal() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    ok(&send(&app, &ip, "POST", "/api/folders?path=ann&name=Box", &ann, &[], vec![]).await, "make folder");
+    let up = send(&app, &ip, "POST", "/api/files?name=Sums.txt&as_is=1", &ann, &[], b"x".to_vec()).await;
+    ok(&up, "upload");
+    let file = up.json["id"].as_str().unwrap().to_string();
+    ok(&post(&app, &ip, &format!("/api/files/{file}/star"), &ann, json!({"on": true})).await, "star the file");
+    ok(&post(&app, &ip, "/api/folders/star?path=ann%2FBox", &ann, json!({"on": true})).await, "star the folder");
+    ok(&post(&app, &ip, "/api/folders/colour?path=ann%2FBox", &ann, json!({"colour": "#0000ff"})).await, "colour the folder");
+
+    let got = send(&app, &ip, "GET", "/api/files", &ann, &[], vec![]).await;
+    ok(&got, "ann lists");
+    let row = &got.json["files"][0];
+    let folder_id = got.json["folder_info"]["ann/Box"]["id"].as_str().expect("the folder's id").to_string();
+    let home_id = got.json["folder_info"]["ann"]["id"].as_str().expect("her home folder's id").to_string();
+    let swaps = [
+        (format!("\"id\":\"{home_id}\""), "\"id\":\"HOME\""),
+        (format!("\"id\":\"{file}\""), "\"id\":\"FILE\""),
+        (format!("\"id\":\"{folder_id}\""), "\"id\":\"FOLDER\""),
+        (format!("\"modified\":{}", row["modified"]), "\"modified\":0"),
+        (format!("\"version\":{}", row["version"]), "\"version\":\"V\""),
+    ];
+    let text = steady(&got, &swaps);
+    assert_eq!(text, EXPECTED_LISTING, "the whole reply, as stored");
+    // The shared reply type still reads these very bytes (the app's side of the same text).
+    let l: FilesListing = serde_json::from_slice(&got.bytes).unwrap();
+    assert!(l.files[0].starred == Some(true) && l.folder_info["ann/Box"].colour.as_deref() == Some("#0000FF"));
+}
+
+/// The stored reply (ids, version and time swapped for fixed words by `steady`).
+const EXPECTED_LISTING: &str = r##"{"admin":false,"extra_folders":[],"files":[{"changed_by":"ann","folder":"ann","id":"FILE","modified":0,"name":"Sums.txt","owner":"ann","role":"owner","shared":false,"size":1,"starred":true,"version":"V"}],"folder_info":{"ann":{"colour":"","id":"HOME","owner":"ann","role":"owner","shared":false,"sharing":null,"starred":false},"ann/Box":{"colour":"#0000FF","id":"FOLDER","owner":"ann","role":"owner","shared":false,"sharing":null,"starred":true}},"folders":["ann","ann/Box"],"moving":{},"people":[{"colour":"#C2185B","name":"Boss","username":"boss"},{"colour":"#188038","name":"ann","username":"ann"}],"shared":{"files":[],"folders":[],"roles":{}},"space":"ann"}"##;
