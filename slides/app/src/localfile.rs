@@ -322,7 +322,7 @@ pub enum Request {
 }
 
 /// What a presentation holds: another one after every change (choosing a slide is none).
-type Content = std::sync::Arc<deckcraft_model::Presentation>;
+type Content = std::sync::Arc<deckcraft_engine::model::Presentation>;
 
 struct State {
     store: Box<dyn Store>,
