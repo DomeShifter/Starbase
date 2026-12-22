@@ -79,7 +79,7 @@ def cells_with(b, w):
     return n
 
 
-def idle(scen):
+def idle(scen, all_of_it=False):
     """The second person on the first one's open Drive tab, nothing unsaved."""
     with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
         br = os.environ.get("SBK_BROWSER") or "chromium"
@@ -108,20 +108,17 @@ def idle(scen):
             s.open("drive", tab="bin" if scen == "bin" else None)
         if scen == "bin":
             held = lambda x: name in x.ok("GET", "/api/bin").decode()
-            for button in (f"bin:purge:{name}.docx", "Empty bin"):
-                with s.setup():
-                    # Anna's own page again, as at the start.
-                    s.sign_in(au, ap)
-                    s.open("drive", tab="bin")
-                    s.need_text(button)
-                    assert s.snapshot("account.user.username") == au and held(A) and held(B), "both Bins hold the file"
-                    s.pg.evaluate("window.__same = 1")
-                    assert s.ctx.request.post(s.base + "/api/login", data=json.dumps({"username": bu, "password": bp}), headers=J).status == 200
-                    s.click_text(button)
-                    s.need_text("bin_purge:ok")
-                s.click_text("bin_purge:ok")
-                rec(f"{button.split(':same')[0]}: the page starts again as Ben by itself", s.wait_for(lambda: s.snapshot("account.user.username") == bu, 40), s.snapshot("account"))
-                rec(f"{button.split(':same')[0]}: both Bins keep their file", held(A) and held(B), (held(A), held(B)))
+            button = "Empty bin" if all_of_it else f"bin:purge:{name}.docx"
+            with s.setup():
+                s.need_text(button)
+                assert s.snapshot("account.user.username") == au and held(A) and held(B), "both Bins hold the file"
+                assert s.ctx.request.post(s.base + "/api/login", data=json.dumps({"username": bu, "password": bp}), headers=J).status == 200
+                s.click_text(button)
+                s.need_text("bin_purge:ok")
+            s.click_text("bin_purge:ok")
+            what = "Empty bin" if all_of_it else "Delete forever"
+            rec(f"{what}: the page starts again as Ben by itself", s.wait_for(lambda: s.snapshot("account.user.username") == bu, 40), s.snapshot("account"))
+            rec(f"{what}: both Bins keep their file", held(A) and held(B), (held(A), held(B)))
             # The reader sees a file go: Anna empties her own Bin.
             A.ok("DELETE", "/api/bin")
             rec("control: Anna's own Empty bin takes hers only", not held(A) and held(B))
@@ -324,6 +321,9 @@ for a in APPS:
             continue
         if a == "drive":
             idle(c)
+            if c == "bin":  # a page of its own each: one browser holding three Drives runs out of memory
+                Session._open = False
+                idle(c, all_of_it=True)
             Session._open = False
             continue
         run(a, c)
