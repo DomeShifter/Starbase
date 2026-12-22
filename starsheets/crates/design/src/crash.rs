@@ -42,13 +42,15 @@ impl Watch {
 }
 
 /// The message as page elements, in the house colours: the page's ground, the text in the middle,
-/// one main button under it.
+/// one main button under it. The font is the sign-in page's file (one copy for all apps, by its full
+/// path as `/spell` is); if it cannot be fetched, the browser's own font shows the words.
 pub fn html(dark: bool) -> String {
     let p = if dark { DARK } else { LIGHT };
     let (bg, text, fill, on, hover, pressed, focus) = (p.bg, p.text, p.fill, p.on, p.hover, p.pressed, p.focus);
-    let font = "Roboto,'SS Roboto',system-ui,sans-serif";
+    let font = "'SS Roboto',Roboto,system-ui,sans-serif";
     format!(
         "<style>\
+         @font-face{{font-family:'SS Roboto';src:url('/Roboto-Regular.ttf');font-display:swap}}\
          #sb-crash{{position:fixed;inset:0;z-index:2147483647;box-sizing:border-box;padding:24px;display:flex;flex-direction:column;\
          align-items:center;justify-content:center;gap:24px;overflow:auto;cursor:default;background:#{bg:06X};color:#{text:06X};\
          font:16px/24px {font};text-align:center}}\

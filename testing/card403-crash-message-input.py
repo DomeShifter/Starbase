@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-22T04:42:37Z
+# Last updated: 2026-12-22T06:09:25Z
 """Card 403: a crashed page says so and offers Reload, in Sheets, Docs and Slides; a page that only looks dead does not.
 Real input, Chromium and Firefox. In each app, on a freshly opened file:
   quiet   no message, and the app still answers, after each of: 6 s of blocked page (slow page), all of the browser's
           processes stopped for 10 s (a sleeping computer), 5 s as a hidden tab, an error thrown by another script; and in
           Chromium also 5 s frozen by the browser itself.
+  leave   with unsaved changes and no crash, reloading does ask "Leave site?" (the control for the next step).
   panic   the test hook crashes the app inside a frame: the message appears once, with the agreed words, over the whole
           page; it stays one; a real click on Reload brings the working app back, with no "Leave site?" question.
   trap    the same for a stop with no panic (what running out of memory does), in the light look.
@@ -30,6 +31,9 @@ READ = """() => { const all = document.querySelectorAll('#sb-crash'), c = all[0]
     top: document.elementFromPoint(x, y) === b[0] && [[2, 2], [innerWidth - 3, innerHeight - 3]].every(a => document.elementFromPoint(...a) === c),
     whole: r.x === 0 && r.y === 0 && r.width === innerWidth && r.height === innerHeight,
     middle: Math.abs(x - innerWidth / 2) < 2 && Math.abs((p.getBoundingClientRect().top + q.bottom) / 2 - innerHeight / 2) < 2}; }"""
+
+# Whether the message's font has arrived (the message names it first).
+FONT = """() => [...document.fonts].some(f => f.family.replace(/['"]/g, '') === 'SS Roboto' && f.status === 'loaded')"""
 
 # Whether the page's own guard would make the browser ask "Leave site?" now.
 ASKS = """() => { const e = document.createEvent('BeforeUnloadEvent'); e.initEvent('beforeunload', false, true);
@@ -90,12 +94,25 @@ def run(browser, base):
             state = s.snapshot()
             ok(f"{app}: the app still answers after {what}", isinstance(state, dict) and len(state) > 0, state)
 
-        def crash(app, name, how, ground):
-            ok(f"{app} {how}: no message before the crash", page() == {"n": 0}, page())
+        def change(app):
             s.click_xy(640, 430)
             s.pg.keyboard.type("not saved yet", delay=20)
             if app == "slides":
                 s.hook("slide.new")  # a click there may not land in a text box
+
+        def leaving(app, name):
+            """The control for "Reload asks nothing": with no crash, the browser does ask."""
+            change(app)
+            s.need(s.wait_for(lambda: s.pg.evaluate(ASKS), secs=5), "there are unsaved changes")
+            asked.clear()
+            s.pg.evaluate("window.__before = 1; setTimeout(() => location.reload(), 0)")
+            back = s.wait_for(lambda: s.pg.evaluate(f"!window.__before && !!window.{name}"), secs=90)
+            ok(f"{app}: a page that did not crash still asks 'Leave site?'", back and asked == ["beforeunload"], asked)
+            quiet(app, "leaving with unsaved changes")
+
+        def crash(app, name, how, ground):
+            ok(f"{app} {how}: no message before the crash", page() == {"n": 0}, page())
+            change(app)
             s.pg.evaluate(f"window.{name}.crash('{how}')")
             asked.clear()
             s.wait_for(lambda: page()["n"], secs=15)
@@ -107,6 +124,8 @@ def run(browser, base):
             ok(f"{app} {how}: over the whole page, in the middle", seen["whole"] and seen["top"] and seen["middle"], seen)
             ok(f"{app} {how}: ground {ground}", seen["ground"] == ground, seen)
             s.need(s.pg.evaluate(ASKS) is True, "there are unsaved changes: leaving any other way would ask")
+            ok(f"{app} {how}: in Starbase's own font", s.wait_for(lambda: s.pg.evaluate(FONT), secs=10), s.pg.evaluate(FONT))
+            address = s.pg.url
             s.shot(f"card403-{app}-{how}-{browser}")
             time.sleep(4)
             ok(f"{app} {how}: still one message", page()["n"] == 1, page())
@@ -116,6 +135,7 @@ def run(browser, base):
             back = s.wait_for(lambda: s.pg.evaluate(f"!window.__before && !!window.{name}"), secs=90)
             ok(f"{app} {how}: Reload loads the page again", back, s.pg.url)
             ok(f"{app} {how}: Reload asks no 'Leave site?'", asked == [], asked)
+            ok(f"{app} {how}: Reload opens the same file", back and s.pg.url == address, (address, s.pg.url))
             state = s.snapshot() if back else None
             ok(f"{app} {how}: the app works again", isinstance(state, dict) and page() == {"n": 0}, state)
 
@@ -164,6 +184,7 @@ def run(browser, base):
             s.need(s.pg.evaluate("window.__errors") == 1, "the page reported the error")
             quiet(app, "an error in another script")
 
+            leaving(app, name)
             crash(app, name, "panic", "rgb(14, 18, 38)")
             s.pg.evaluate("localStorage.setItem('starbase.scheme', 'light')")
             crash(app, name, "trap", "rgb(255, 255, 255)")
