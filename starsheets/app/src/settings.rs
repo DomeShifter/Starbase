@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::house;
 use starbase_design::settings_catalogue::{App, Apply, Body, SECTIONS, Setting, Val, Where, first_section, with_state};
-use starbase_design::ui::{FrameCfg, settings_frame};
+use starbase_design::ui::{Extra, FrameCfg, settings_frame};
 
 /// Asks for the Settings window (File › Settings), through egui's memory.
 pub const REQUEST: &str = "starsheets_settings";
@@ -223,7 +223,7 @@ fn sample(code: &str) -> String {
 }
 
 /// The section the Spelling choices sit in until card 397 slice 2 moves it into the catalogue.
-const SPELLING: (&str, &str) = ("spelling", "Spelling");
+const SPELLING: Extra = Extra { id: "spelling", title: "Spelling", after: "appearance" };
 
 /// Whether the person is the server's owner (the desktop program has no account).
 fn is_owner() -> bool {
@@ -390,9 +390,7 @@ impl SettingsWindow {
         let cfg = FrameCfg { here: App::Sheets, owner, on, extras: &[SPELLING], pending: &pending };
         let out = settings_frame(ctx, look, &cfg, current, &mut search, unsaved, |ui, e| {
             house::form_style(ui);
-            let room = ui.available_height();
-            let area = egui::ScrollArea::vertical().id_salt("settings-section").max_height(room).auto_shrink([false, true]);
-            let shown = starbase_design::ui::dialog_scroll(ui, area, |ui| match SECTIONS.iter().find(|s| s.id == e.id) {
+            match SECTIONS.iter().find(|s| s.id == e.id) {
                 Some(sec) if sec.body == Body::Rows => {
                     let ctx = ui.ctx().clone();
                     let rows = starbase_design::ui::section_rows(ui, look, sec, owner, on, |ui, s| {
@@ -412,8 +410,7 @@ impl SettingsWindow {
                 }
                 _ if e.id == "spelling" => spelling_tab(ui, new_word, import),
                 _ => {}
-            });
-            house::target(ui.ctx(), "settings:scroll", shown.inner_rect);
+            }
         });
         for (name, r) in &out.targets {
             house::target(ctx, name, *r);
@@ -439,7 +436,10 @@ impl SettingsWindow {
             search.clear();
             match SECTIONS.iter().find(|s| s.id == id).map(|s| s.body) {
                 Some(Body::Old(label)) => handover = Some(label),
-                _ => with_state(ctx, |s| s.select(id)),
+                _ => with_state(ctx, |s| {
+                    s.select(id);
+                    s.scroll_to = out.hit;
+                }),
             }
         }
         if out.act.save {

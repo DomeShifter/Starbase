@@ -19,9 +19,17 @@ struct State {
     backups_closed: bool,
     /// The row targets drawn in the latest frame (`settings:row:<id>`).
     rows: std::collections::HashMap<String, egui::Rect>,
+    /// The window's own parts drawn in the latest frame (`settings:<part>`).
+    parts: std::collections::HashMap<&'static str, egui::Rect>,
 }
 
+const PARTS: [&str; 6] = ["window", "search", "close", "scroll", "cancel", "save"];
+
 fn harness() -> egui_kittest::Harness<'static, State> {
+    harness_of(egui::vec2(1280.0, 800.0))
+}
+
+fn harness_of(size: egui::Vec2) -> egui_kittest::Harness<'static, State> {
     let mut first = true;
     let state = State {
         app: SheetApp::new(gridcraft_engine::Session::new(), Services::default()),
@@ -32,8 +40,9 @@ fn harness() -> egui_kittest::Harness<'static, State> {
         back: false,
         backups_closed: false,
         rows: Default::default(),
+        parts: Default::default(),
     };
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_accessibility_check(false).build_ui_state(
+    let mut h = egui_kittest::Harness::builder().with_size(size).with_accessibility_check(false).build_ui_state(
         move |ui, s: &mut State| {
             let ctx = ui.ctx().clone();
             ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
@@ -62,6 +71,7 @@ fn harness() -> egui_kittest::Harness<'static, State> {
             }
             s.win.ui(&mut s.app, &ctx);
             s.rows.clear();
+            s.parts = PARTS.iter().filter_map(|p| Some((*p, crate::house::target_rect(&ctx, &format!("settings:{p}"))?))).collect();
             for st in starbase_design::settings_catalogue::SECTIONS.iter().flat_map(|c| c.settings) {
                 if let Some(r) = crate::house::target_rect(&ctx, &format!("settings:row:{}", st.id)) {
                     s.rows.insert(st.id.to_string(), r);
@@ -283,15 +293,18 @@ fn s397c_each_section_shows_one_row_per_setting() {
         let sec = SECTIONS.iter().find(|s| s.id == id).unwrap();
         tab(&h, sec.title).click();
         h.run_steps(3);
-        let mut last_bottom = 0.0;
+        let (mut last_bottom, mut last) = (0.0, None);
         for s in sec.settings.iter().filter(|s| s.on.shows_on(Where::Web)) {
             let r = *h.state().rows.get(s.id).unwrap_or_else(|| panic!("a row for {}", s.id));
-            assert!(r.top() >= last_bottom - 0.5, "{} follows the one before", s.id);
-            last_bottom = r.bottom();
+            // Settings that share a row (Date, Time, Numbers) stand beside each other instead.
+            let beside_last = s.row.is_some() && s.row == last;
+            assert!(beside_last || r.top() >= last_bottom - 0.5, "{} follows the one before", s.id);
+            (last_bottom, last) = (r.bottom(), s.row);
             let two_lines = 14.0 + 12.0;
             let beside = matches!(s.control, Control::Tick | Control::TickOff | Control::Button);
             assert!(r.height() > if beside { two_lines } else { two_lines + 30.0 }, "{} has its control: {r:?}", s.id);
-            assert!(h.query_by_label(s.label).is_some() && h.query_by_label(s.sentence).is_some(), "{} label and sentence", s.id);
+            assert!(h.query_by_label(s.label).is_some(), "{} label", s.id);
+            assert!(h.query_by_label(s.row.map_or(s.sentence, |r| r.sentence)).is_some(), "{} sentence", s.id);
         }
     }
 }
@@ -306,4 +319,102 @@ fn s397c_after_backups_hands_back_only_for_a_waiting_sheets_choice() {
     assert_eq!(after_backups(vec!["sheets.toolbar.colour", "photos.order"]), AfterBackups::HandBack);
     assert_eq!(after_backups(vec![]), AfterBackups::DropDraft);
     assert_eq!(after_backups(vec!["photos.order"]), AfterBackups::DropDraft);
+}
+
+/// Mockup 1 at 1200 x 800: Date, Time and Numbers stand side by side, equally wide, under one label
+/// and sentence, and all five settings are on screen with nothing to scroll.
+#[test]
+fn s397c_all_five_formats_settings_fit_at_1200_by_800() {
+    let h = harness_of(egui::vec2(1200.0, 800.0));
+    let (rows, scroll) = (&h.state().rows, h.state().parts["scroll"]);
+    let row = |id: &str| rows[&format!("sheets.formats.{id}")];
+    for id in ["locale", "date", "time", "number", "separators"] {
+        assert!(scroll.expand(0.5).contains_rect(row(id)), "{id} is on screen: {:?} in {scroll:?}", row(id));
+    }
+    let (d, t, n) = (row("date"), row("time"), row("number"));
+    assert!(d.top() == t.top() && t.top() == n.top(), "one line: {d:?} {t:?} {n:?}");
+    assert!((d.width() - 210.0).abs() < 0.5 && (t.width() - 210.0).abs() < 0.5 && (n.width() - 210.0).abs() < 0.5, "{d:?} {t:?} {n:?}");
+    assert!(d.right() < t.left() && t.right() < n.left(), "Date, Time, Numbers: {d:?} {t:?} {n:?}");
+    assert!(h.query_by_label("Default formats").is_some());
+    assert!(h.query_by_label("New dates, times and numbers you type get these formats; cells already formatted keep theirs.").is_some());
+    // Nothing to scroll: the wheel moves nothing.
+    let mut h = h;
+    let before = h.state().rows["sheets.formats.separators"];
+    h.hover_at(scroll.center());
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -200.0),
+        modifiers: Default::default(),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(20);
+    assert_eq!(h.state().rows["sheets.formats.separators"], before, "the section does not scroll");
+}
+
+/// Mockup 1's measures: the search box starts at the dividing line (230 from the window's left), the
+/// section's content 28 further; the list is in the mockup's order.
+#[test]
+fn s397c_the_window_is_laid_out_as_the_mockup() {
+    let h = harness_of(egui::vec2(1200.0, 800.0));
+    let p = &h.state().parts;
+    let win = p["window"];
+    assert_eq!((win.left(), win.top(), win.width(), win.height()), (130.0, 70.0, 940.0, 660.0));
+    let s = p["search"];
+    assert!((s.left() - win.left() - 230.0).abs() < 0.5 && (s.width() - 320.0).abs() < 1.0 && (s.center().y - win.top() - 36.0).abs() < 1.0, "{s:?}");
+    for l in ["Locale", "Default formats", "Numbers are written"] {
+        assert!((h.get_by_label(l).rect().left() - win.left() - 258.0).abs() < 1.0, "{l}: {:?}", h.get_by_label(l).rect());
+    }
+    assert!((h.state().rows["sheets.formats.locale"].width() - 646.0).abs() < 0.5);
+    let order = ["Formats for new sheets", "Suggestions", "Toolbar", "Appearance", "Spelling", "Folders", "Photos"];
+    let tops: Vec<f32> = order.iter().map(|l| tab(&h, l).rect().top()).collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+}
+
+fn search_for(h: &mut egui_kittest::Harness<'static, State>, words: &str) {
+    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.run_steps(2);
+    for ch in words.chars() {
+        h.input_mut().events.push(egui::Event::Text(ch.to_string()));
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+/// Date, Time and Numbers are found one by one, and picking one opens Formats with it on screen,
+/// also in a browser too short to show the whole section.
+#[test]
+fn s397c_search_finds_each_shared_setting_and_scrolls_to_it() {
+    for (words, label, id) in [
+        ("month", "Date", "date"),
+        ("clock", "Time", "time"),
+        ("new numbers", "Numbers", "number"),
+        ("thousands", "Numbers are written", "separators"),
+    ] {
+        let mut h = harness_of(egui::vec2(1200.0, 460.0));
+        let id = format!("sheets.formats.{id}");
+        assert!(!h.state().parts["scroll"].expand(0.5).contains_rect(h.state().rows[&id]), "{label}: positive control, out of view at first");
+        search_for(&mut h, words);
+        h.get_by_role_and_label(egui::Role::Button, label).click();
+        h.run_steps(60);
+        let (r, scroll) = (h.state().rows[&id], h.state().parts["scroll"]);
+        assert!(scroll.expand(0.5).contains_rect(r), "{label} is on screen: {r:?} in {scroll:?}");
+    }
+}
+
+/// The keyboard goes Date, Time, Numbers.
+#[test]
+fn s397c_tab_goes_date_time_numbers() {
+    let mut h = harness();
+    let want = ["date", "time", "number", "separators"].map(|k| h.state().rows[&format!("sheets.formats.{k}")]);
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        if let Some(r) = h.ctx.memory(|m| m.focused()).and_then(|f| h.ctx.read_response(f)).map(|r| r.rect) {
+            seen.extend(want.iter().position(|w| w.contains(r.center())));
+        }
+    }
+    seen.dedup();
+    assert!(seen.starts_with(&[0, 1, 2, 3]), "the order Tab visits them: {seen:?}");
 }
