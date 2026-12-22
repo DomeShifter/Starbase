@@ -134,7 +134,9 @@ fn messages_round_trip() {
     let m = ToServer::Change {
         cseq: 3,
         base: 9,
-        change: Change::State { patch: Patch { rest: serde_json::value::to_raw_value(&json!({})).unwrap(), sheets: vec![], spills: vec![] } },
+        change: Change::State {
+            patch: Patch { rest: serde_json::value::to_raw_value(&json!({})).unwrap(), sheets: vec![], spills: vec![], by: String::new() },
+        },
     };
     let t = serde_json::to_string(&m).unwrap();
     assert!(matches!(serde_json::from_str::<ToServer>(&t).unwrap(), ToServer::Change { cseq: 3, base: 9, .. }));
@@ -1237,4 +1239,136 @@ fn r897_spilling_import_or_iteration_takes_the_full_pass() {
         let h1 = b.active().unwrap().wb.sheets[0].value(CellRef::parse("H1").unwrap());
         assert_eq!(h1, Value::Number(2.0), "{range} iterative={iterative}: the full pass ran");
     }
+}
+
+/// Card 401: a late Calculate now is dropped without a box; any other late change, and any other
+/// reason, is said.
+#[test]
+fn say_refusal_is_quiet_only_for_a_late_calculate_now() {
+    for id in ["formulas.calculateNow", "formulas.calculateSheet"] {
+        assert!(gridcraft_engine::find_command(id).is_some(), "{id}");
+        assert!(!say_refusal(id, LATE) && !say_refusal(id, LATE_OTHERS));
+        assert!(say_refusal(id, "The disk is full."));
+    }
+    assert!(say_refusal("edit.paste", LATE) && say_refusal("edit.paste", LATE_OTHERS));
+}
+
+/// Card 401: a tab from before undo said what it had heard still undoes.
+#[test]
+fn undo_of_an_older_tab_is_read() {
+    for (t, heard) in [(r#"{"t":"undo"}"#, None), (r#"{"t":"undo","c":null}"#, None), (r#"{"t":"undo","c":7}"#, Some(7))] {
+        let m: ToServer = serde_json::from_str(t).unwrap();
+        assert!(matches!(m, ToServer::Undo(h) if h == heard), "{t}");
+    }
+    assert!(matches!(serde_json::from_str::<ToServer>(r#"{"t":"redo"}"#).unwrap(), ToServer::Redo(None)));
+    let t = serde_json::to_string(&ToServer::Redo(Some(7))).unwrap();
+    assert!(matches!(serde_json::from_str::<ToServer>(&t).unwrap(), ToServer::Redo(Some(7))));
+}
+
+/// Card 401: what still goes in after an earlier change of the same tab was refused.
+#[test]
+fn only_adds_is_typing_into_an_empty_cell() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "=1+1"})).unwrap();
+    s.execute("home.bold", json!({"range": "A3"})).unwrap();
+    let wb = s.active().unwrap().wb.clone();
+    let cmd = |sheet: usize, id: &str, params: Json| Change::Cmd {
+        sheet,
+        sel: Selection::default(),
+        id: id.into(),
+        params,
+        locale: InputLocale::default(),
+        fp: String::new(),
+    };
+    for cell in ["B1", "A3"] {
+        assert!(only_adds(&wb, &cmd(0, "cell.set", json!({"cell": cell, "input": "t", "array": false, "keepBroken": true})), false), "{cell}");
+        assert!(!only_adds(&wb, &cmd(0, "cell.set", json!({"cell": cell, "input": "t"})), true), "{cell}: another place");
+    }
+    let not = [
+        cmd(0, "cell.set", json!({"cell": "A1", "input": "t"})),
+        cmd(0, "cell.set", json!({"cell": "A2", "input": "t"})),
+        cmd(0, "cell.set", json!({"input": "t"})),
+        cmd(0, "cell.set", json!({"cell": "nonsense", "input": "t"})),
+        cmd(0, "cell.set", json!({"cell": "B1", "input": "t", "sheet": 0})),
+        cmd(0, "cell.set", json!({"cell": "B1", "input": "=A1:A2", "array": true})),
+        cmd(9, "cell.set", json!({"cell": "B1", "input": "t"})),
+        cmd(0, "range.fill", json!({"input": "t"})),
+        cmd(0, "home.deleteRows", json!({"rows": "5:6"})),
+        cmd(0, "home.bold", json!({"range": "B1"})),
+        Change::State { patch: make_patch(&wb, &wb) },
+    ];
+    for c in not {
+        assert!(!only_adds(&wb, &c, false), "{c:?}");
+    }
+    for id in ["cell.set", "home.bold", "edit.clearContents"] {
+        assert!(!could_move(&cmd(0, id, json!({}))), "{id}");
+    }
+    for id in
+        ["home.insertSheet", "home.deleteSheet", "sheet.move", "home.insertRows", "home.deleteCells", "range.move", "data.sort", "new.command", ""]
+    {
+        assert!(could_move(&cmd(0, id, json!({}))), "{id}");
+    }
+    assert!(!could_move(&state_change("edit.paste", &wb, &wb)));
+    assert!(could_move(&state_change("home.insertCopiedCells", &wb, &wb)));
+    assert!(could_move(&Change::State { patch: make_patch(&wb, &wb) }), "a tab that doesn't say what made it");
+}
+
+/// Card 401: one box for a refused paste and all that went with it.
+#[test]
+fn refusal_box_is_said_once_and_names_what_followed() {
+    assert_eq!(refusal_box(Some("edit.paste"), LATE_OTHERS, false, true).as_deref(), Some(LATE_OTHERS));
+    let both = refusal_box(Some("edit.paste"), LATE_OTHERS, true, false).unwrap();
+    assert!(both.starts_with(LATE_OTHERS) && both.ends_with("What you did right after it was not done either."), "{both}");
+    let some = refusal_box(Some("edit.paste"), LATE_OTHERS, true, true).unwrap();
+    assert!(some.ends_with(" Some of what you did right after it was not done either."), "{some}");
+    for followed in [false, true] {
+        assert_eq!(refusal_box(None, LATE_OTHERS, followed, false), None, "said with the paste");
+    }
+    // Calculate now says nothing of itself, but what was undone with it is said.
+    assert_eq!(refusal_box(Some("formulas.calculateNow"), LATE, false, false), None);
+    assert!(refusal_box(Some("formulas.calculateNow"), LATE, true, false).is_some());
+}
+
+/// Card 401: a second Calculate now given up with a refused one is no lost work; anything else is.
+#[test]
+fn is_recalculation_is_only_calculate_now_and_calculate_sheet() {
+    assert!(is_recalculation("formulas.calculateNow") && is_recalculation("formulas.calculateSheet"));
+    for id in ["formulas.calculationOptions", "edit.paste", "cell.set", ""] {
+        assert!(!is_recalculation(id), "{id}");
+    }
+}
+
+/// Card 401: a cell being typed in when a refusal arrives closes if Enter would type over something
+/// the person never saw, or in another place.
+#[test]
+fn draft_stays_only_where_enter_types_over_nothing_unseen() {
+    use gridcraft_engine::{core::Value, model::Cell};
+    let (cut, other) = (Cell::value(Value::Text("cut".into())), Cell::value(Value::Text("other".into())));
+    let blank = Cell::default();
+    for (shown, now, stays) in [
+        (None, None, true),
+        (None, Some(&blank), true),
+        (None, Some(&cut), false),
+        (Some(&blank), Some(&cut), false),
+        (Some(&other), Some(&cut), false),
+        (Some(&cut), Some(&cut), true),
+        (Some(&cut), None, true),
+    ] {
+        assert_eq!(draft_stays(shown, now, false), stays, "{shown:?} -> {now:?}");
+        assert!(!draft_stays(shown, now, true), "moved: {shown:?} -> {now:?}");
+    }
+    // A formula being edited stays open when only its result changed, not when the formula did.
+    let result_of = |formula: &str, d1: &str| {
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        s.execute("cell.set", json!({"cell": "D1", "input": d1})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": formula})).unwrap();
+        s.active().unwrap().wb.sheets[0].cell(gridcraft_engine::core::CellRef::parse("A1").unwrap()).unwrap().clone()
+    };
+    let (one, none) = (result_of("=COUNTA(D1:D9)", "x"), result_of("=COUNTA(D1:D9)", ""));
+    assert_ne!(one.value, none.value);
+    assert!(draft_stays(Some(&one), Some(&none), false));
+    assert!(!draft_stays(Some(&one), Some(&result_of("=COUNTA(D1:D8)", "")), false));
 }

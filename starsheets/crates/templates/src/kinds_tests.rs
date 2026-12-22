@@ -1,7 +1,8 @@
 //! Card 340 slice 2: the one table of file kinds (see `kinds`).
 
 use crate::kinds::{
-    FileKind, TABLE, docx_copy_name, is_board, is_doc, is_editable, is_legacy, is_slides, kind_of, opens_in_docs, program_for, saved_beside_note,
+    FileKind, TABLE, docx_copy_name, first_save_name, is_board, is_doc, is_editable, is_legacy, is_slides, kind_of, opens_in_docs, program_for,
+    saved_beside_note, saved_elsewhere_note,
 };
 
 #[test]
@@ -66,4 +67,30 @@ fn a_legacy_file_saves_as_a_docx_beside_it() {
         assert_eq!(docx_copy_name(name), None, "{name}: saves in place or is no document");
     }
     assert_eq!(saved_beside_note("Letter (2).docx", "Letter.doc"), "Saved as \"Letter (2).docx\" beside \"Letter.doc\", which is unchanged.");
+}
+
+/// Card 340 S2d: the first Save's name, from the original's name or one typed in the title row,
+/// never has two endings (the bug made `Letter.rtf.xlsx`).
+#[test]
+fn the_first_save_name_has_one_docx_ending() {
+    for (typed, want) in [
+        ("Letter.rtf", "Letter.docx"),
+        ("Letter.RTF", "Letter.docx"),
+        ("Letter.doc", "Letter.docx"),
+        ("Plan", "Plan.docx"),
+        ("Plan.docx", "Plan.docx"),
+        ("Letter.rtf.docx", "Letter.docx"),
+        ("Letter.docx.rtf", "Letter.docx"),
+        ("My.Report.rtf", "My.Report.docx"),
+        ("Budget.xlsx", "Budget.xlsx.docx"),
+        ("  Plan  ", "Plan.docx"),
+        ("", "Document.docx"),
+        (".rtf", "Document.docx"),
+    ] {
+        assert_eq!(first_save_name(typed), want, "{typed:?}");
+    }
+    assert_eq!(
+        saved_elsewhere_note("Letter.docx", "Letter.rtf", "your own folder"),
+        "Saved as \"Letter.docx\" in your own folder; \"Letter.rtf\" is unchanged."
+    );
 }

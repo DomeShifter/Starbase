@@ -4139,6 +4139,23 @@ impl Store {
                 Ok(Reply::File { data, name: base_of(&path), version: self.version_of(&fpath)?, folder: parent_of(&path), modified })
             }
             ([], "PUT") => {
+                // Card 340 S2d: an app's save never goes over a `.doc`/`.rtf` (Docs reads them and
+                // saves a `.docx` copy: `POST files/<id>/docx`). Only the Drive's deliberate "upload
+                // a new version" (`If-Match: *`) replaces one, and never with a `.docx` (a zip): that is
+                // what every Docs save sends, and such a file no longer opens as what its name says.
+                // Nothing is written or versioned.
+                if starbase_templates::kinds::is_legacy(&path) {
+                    let refused = if if_match.map(str::trim) != Some("*") {
+                        Some("A .doc or .rtf file is never saved over: Save makes a .docx copy of it")
+                    } else if body.starts_with(b"PK\x03\x04") {
+                        Some("A .docx can't replace a .doc or .rtf file: upload it as a new file")
+                    } else {
+                        None
+                    };
+                    if let Some(why) = refused {
+                        return Ok(Reply::Json(json!({"error": why, "name": base_of(&path)}), 422));
+                    }
+                }
                 // Saving over an existing file must name the version it was made from (`If-Match`).
                 // `If-Match: *` is the explicit "replace whatever is there"; no header or an empty one
                 // is refused, so a client that lost track of the version cannot silently overwrite.
@@ -4167,7 +4184,7 @@ impl Store {
                 // drops it) and the server stamps newly binned cards itself.
                 let kept = if is_board(&path) {
                     let who = qs(q, "who").unwrap_or("");
-                    let now = format!("{}Z", crate::photos::routes::iso(now() as i64));
+                    let now = format!("{}Z", crate::clock::iso(now() as i64));
                     // Review M2: an unreadable board fails the save (never "no Bin"); M1/M3/M5: refused
                     // saves write nothing.
                     let refused = |(code, msg): crate::kanbanbin::Refused| Ok(Reply::Json(json!({"error": msg, "name": base_of(&path)}), code));
@@ -4204,7 +4221,7 @@ impl Store {
                     Ok(b) => b,
                     Err(e) => return refused(e),
                 };
-                let now = format!("{}Z", crate::photos::routes::iso(now() as i64));
+                let now = format!("{}Z", crate::clock::iso(now() as i64));
                 let id = card.parse::<u64>().unwrap_or(0);
                 match crate::kanbanbin::item_op(&stored, what, id, qs(q, "binned"), &now, who, &crate::auth::account_id(self, who)) {
                     Ok((bytes, card)) => {
@@ -4279,6 +4296,30 @@ impl Store {
                 crate::drive_activity::note_moves(self, qs(q, "who").unwrap_or(""), &[(path.clone(), new)]);
                 ok(json!({"name": name, "id": fid}))
             }
+            // Card 340 S2d: the first Save of a `.doc`/`.rtf` opened in Docs: the body (a .docx) is
+            // a NEW file; the original is only looked up, never written. Name: `?name=` (typed in
+            // the title row before this save) or the original's, always ending in one `.docx`.
+            // Folder: `?folder=` (picked with the folder icon before this save), else the
+            // original's (main.rs's gate puts the person's own folder there when they can't add
+            // files to it; with sign-in off it is the original's).
+            (["docx"], "POST") if starbase_templates::kinds::is_legacy(&path) => {
+                let parent = parent_of(&path);
+                let folder = rel(Some(qs(q, "folder").unwrap_or(&parent)))?;
+                self.need_folder(&folder)?;
+                self.not_busy_into(&folder)?;
+                let typed = qs(q, "name").map_or_else(|| base_of(&path), str::to_string);
+                let cleaned = clean_name(Some(&starbase_templates::kinds::first_save_name(&typed)));
+                let stem = cleaned.strip_suffix(".docx").unwrap_or(&cleaned).to_string();
+                let name = self.reserve_name(&folder, &stem, ".docx", None)?;
+                let new_path = join(&folder, &name);
+                self.write_file(&self.full(&new_path), body)?;
+                let new_id = random_hex(8);
+                index.insert(new_id.clone(), new_path.clone());
+                self.add_index_entry(index, &new_id, &new_path)?;
+                let version = self.version_of(&self.full(&new_path))?;
+                let beside = folder == parent;
+                Ok(Reply::Json(json!({"id": new_id, "name": name, "folder": folder, "version": version, "beside": beside}), 201))
+            }
             (["copy"], "POST") => {
                 let parent = parent_of(&path);
                 let folder = rel(Some(qs(q, "folder").unwrap_or(&parent)))?;
@@ -4313,7 +4354,7 @@ impl Store {
             // Version history in one reply: the file as it is now, and its earlier versions.
             // Paged with `before=<v>` (versions older than v) and `limit` (default 100, at most
             // 500); `more` says whether older ones are left. `can_restore` comes from the caller's
-            // role (main.rs sets it), so the app never guesses.
+            // role (main.rs sets it), so the app never guesses; nobody saying it is a no (card 336 S5).
             (["history"], "GET") => {
                 let limit = qs(q, "limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(HISTORY_PAGE).clamp(1, 500);
                 let mut all = self.version_list(fid)?;
@@ -4336,7 +4377,7 @@ impl Store {
                     },
                     "versions": all,
                     "more": more,
-                    "can_restore": qs(q, "can_restore") != Some("0"),
+                    "can_restore": qs(q, "can_restore") == Some("1"),
                 }))
             }
             (["versions", v, "name"], "POST") => {

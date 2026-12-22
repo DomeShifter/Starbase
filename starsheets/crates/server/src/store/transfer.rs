@@ -923,17 +923,37 @@ impl Store {
         })
     }
 
+    /// [`Self::transfer_status`] for the person whose job it is: when either end now lies in a
+    /// shared drive they are not in (taken out since), neither the item nor the reason is named.
+    fn transfer_shown(&self, view: &crate::driveview::DriveView, id: &str, rec: &Value) -> Value {
+        let mut v = self.transfer_status(id, rec);
+        let (src, target) = (s(rec, "src"), s(rec, "target"));
+        if view.hides(src) || view.hides(target) {
+            v["name"] = json!(crate::driveview::UNSEEN);
+            if v["message"] != json!("") {
+                v["message"] = json!(crate::driveview::UNSEEN_WHY);
+            }
+            for (k, real) in [("from", src), ("path", target), ("to", target)] {
+                if view.hides(real) {
+                    v[k] = json!("");
+                }
+            }
+        }
+        v
+    }
+
     /// GET transfers (the caller's jobs), GET transfers/<id>, POST transfers/<id>/cancel.
     /// `who` is set by main.rs from the sign-in (never the caller's own query).
     pub(crate) fn route_transfers(&self, method: &str, p: &[String], q: &HashMap<String, String>) -> R<Reply> {
         let who = qs(q, "who").unwrap_or("");
         let all = self.load_transfers();
         let mine = |r: &Value| s(r, "who") == who;
+        let view = crate::driveview::DriveView::of(self, who);
         match (&p[1..], method) {
-            ([], "GET") => ok(Value::Array(all.iter().filter(|(_, r)| mine(r)).map(|(id, r)| self.transfer_status(id, r)).collect())),
+            ([], "GET") => ok(Value::Array(all.iter().filter(|(_, r)| mine(r)).map(|(id, r)| self.transfer_shown(&view, id, r)).collect())),
             ([id], "GET") => {
                 let r = all.get(id.as_str()).filter(|r| mine(r)).ok_or_else(|| Bad::new(404, "no such job"))?;
-                ok(self.transfer_status(id, r))
+                ok(self.transfer_shown(&view, id, r))
             }
             ([id, c], "POST") if c == "cancel" => {
                 let r = all.get(id.as_str()).filter(|r| mine(r)).ok_or_else(|| Bad::new(404, "no such job"))?;

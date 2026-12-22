@@ -698,7 +698,7 @@ impl Shell {
         if let Some(found) = self.help.ui(app, &ctx) {
             run_found(app, &ctx, &found);
         }
-        sheets_keys(app, &ctx);
+        sheets_keys(app, &ctx, &mut self.smart);
         self.smart.ui(app, &ctx);
         crate::formulaimages::fetch_wanted(&ctx);
         if !self.started {
@@ -1724,9 +1724,12 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
 
 /// Sheets' keys that GridCraft doesn't have, taken before the grid sees them: Ctrl+/ (keyboard
 /// shortcuts), Alt+/ (search the menus), Ctrl+Alt+M (comment), Ctrl+Alt+Y (Smart Fill) and
-/// Ctrl+Shift+V (paste values only).
-fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context) {
+/// Ctrl+Shift+V (paste values only). `card` says whether the Smart Fill key fills or first shows
+/// its card ([`crate::smartfill::SmartFill::key`]).
+fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context, card: &mut crate::smartfill::SmartFill) {
     use egui::{Key, KeyboardShortcut, Modifiers};
+    // Holding Ctrl+Alt+Y down is one press: it must not show the card and then fill it.
+    let held = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Y, pressed: true, repeat: true, .. })));
     let (help, search, comment, smart) = ctx.input_mut(|i| {
         (
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Slash)),
@@ -1735,7 +1738,7 @@ fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context) {
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::Y)),
         )
     });
-    if smart && app.editor.is_none() {
+    if smart && !held && app.editor.is_none() && card.key(app, ctx) {
         run_entry(app, ctx, "panel:smartFill");
     }
     if comment {
