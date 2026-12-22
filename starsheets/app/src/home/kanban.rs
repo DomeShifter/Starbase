@@ -539,6 +539,10 @@ impl Kanban {
                     if let Some(note) = self.bin_run.stop(super::kanban_bin::BinStop::Failed) {
                         self.bin_note = Some(note);
                     }
+                    if kind == kanban_save::Failure::SignedOut {
+                        // The shared box: it says what isn't saved is kept, and whose page this is.
+                        crate::account::ask_sign_in();
+                    }
                     self.error = Some(error);
                     self.error_kind = Some(kind);
                 }
