@@ -135,6 +135,16 @@ pub enum Body {
     Old(&'static str),
 }
 
+/// The heading of a row that several settings share: next to each other in the list, all naming the
+/// same `SharedRow`, they are drawn side by side in equal columns under this one label and sentence,
+/// each with its own label above its control. Search still finds each one by itself.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SharedRow {
+    pub label: &'static str,
+    /// One plain sentence for all of them, shown in place of each one's own (which search reads).
+    pub sentence: &'static str,
+}
+
 /// One setting.
 #[derive(Debug)]
 pub struct Setting {
@@ -151,6 +161,8 @@ pub struct Setting {
     /// Shown only to the server's owner.
     pub owner_only: bool,
     pub on: Where,
+    /// The row it shares with its neighbours; `None` = a row of its own.
+    pub row: Option<&'static SharedRow>,
 }
 
 /// One section of the left list.
@@ -189,6 +201,9 @@ impl Section {
 
 const FORMATS: &str = "sheets.formats";
 
+const DEFAULT_FORMATS: SharedRow =
+    SharedRow { label: "Default formats", sentence: "New dates, times and numbers you type get these formats; cells already formatted keep theirs." };
+
 /// Every section of every app, in list order (each group keeps this order).
 pub const SECTIONS: &[Section] = &[
     // Sheets (today's "This spreadsheet" tab, settings.rs general/updates/suggestions/style).
@@ -197,7 +212,7 @@ pub const SECTIONS: &[Section] = &[
         app: Some(App::Sheets),
         title: "Formats for new sheets",
         apply: Apply::Save,
-        note: Some("New spreadsheets start with these formats; cells already formatted keep theirs."),
+        note: Some("These apply to new spreadsheets and to the one open here. Others already open keep theirs."),
         owner_only: false,
         body: Body::Rows,
         settings: &[
@@ -211,6 +226,7 @@ pub const SECTIONS: &[Section] = &[
                 words: &["language", "country", "region", "dates"],
                 owner_only: false,
                 on: Where::Both,
+                row: None,
             },
             Setting {
                 id: "sheets.formats.date",
@@ -222,6 +238,7 @@ pub const SECTIONS: &[Section] = &[
                 words: &["day", "month", "year", "format"],
                 owner_only: false,
                 on: Where::Both,
+                row: Some(&DEFAULT_FORMATS),
             },
             Setting {
                 id: "sheets.formats.time",
@@ -233,6 +250,7 @@ pub const SECTIONS: &[Section] = &[
                 words: &["hours", "minutes", "clock", "format"],
                 owner_only: false,
                 on: Where::Both,
+                row: Some(&DEFAULT_FORMATS),
             },
             Setting {
                 id: "sheets.formats.number",
@@ -244,6 +262,7 @@ pub const SECTIONS: &[Section] = &[
                 words: &["decimal", "places", "format"],
                 owner_only: false,
                 on: Where::Both,
+                row: Some(&DEFAULT_FORMATS),
             },
             Setting {
                 id: "sheets.formats.separators",
@@ -255,6 +274,7 @@ pub const SECTIONS: &[Section] = &[
                 words: &["comma", "point", "decimal", "thousands", "separator"],
                 owner_only: false,
                 on: Where::Both,
+                row: None,
             },
         ],
     },
@@ -277,6 +297,7 @@ pub const SECTIONS: &[Section] = &[
                 words: &["version", "release", "github", "upgrade"],
                 owner_only: false,
                 on: Where::Desktop,
+                row: None,
             },
             Setting {
                 id: "sheets.updates.now",
@@ -288,6 +309,7 @@ pub const SECTIONS: &[Section] = &[
                 words: &["version", "release", "github", "upgrade"],
                 owner_only: false,
                 on: Where::Desktop,
+                row: None,
             },
         ],
     },
@@ -310,6 +332,7 @@ pub const SECTIONS: &[Section] = &[
                 words: &["smart fill", "pattern", "autofill"],
                 owner_only: false,
                 on: Where::Both,
+                row: None,
             },
             Setting {
                 id: "sheets.suggest.value",
@@ -321,6 +344,7 @@ pub const SECTIONS: &[Section] = &[
                 words: &["autocomplete", "complete", "typing"],
                 owner_only: false,
                 on: Where::Both,
+                row: None,
             },
             Setting {
                 id: "sheets.suggest.formula",
@@ -332,6 +356,7 @@ pub const SECTIONS: &[Section] = &[
                 words: &["function", "formula", "named range", "autocomplete"],
                 owner_only: false,
                 on: Where::Both,
+                row: None,
             },
         ],
     },
@@ -353,6 +378,7 @@ pub const SECTIONS: &[Section] = &[
             words: &["colour", "color", "style", "look"],
             owner_only: false,
             on: Where::Both,
+            row: None,
         }],
     },
     // The account part's tabs (account.rs `settings_labels`), drawn by their old code for now.
@@ -453,7 +479,10 @@ pub fn search_in(
         return Vec::new();
     }
     let hit = |s: &Setting| {
-        s.label.to_lowercase().contains(&q) || s.sentence.to_lowercase().contains(&q) || s.words.iter().any(|w| w.to_lowercase().contains(&q))
+        s.row.is_some_and(|r| r.label.to_lowercase().contains(&q))
+            || s.label.to_lowercase().contains(&q)
+            || s.sentence.to_lowercase().contains(&q)
+            || s.words.iter().any(|w| w.to_lowercase().contains(&q))
     };
     visible_in(sections, here, owner, on).into_iter().flat_map(|v| v.settings.into_iter().filter(|s| hit(s)).map(move |s| (v.section, s))).collect()
 }
@@ -484,6 +513,8 @@ pub struct SettingsState {
     pub section: Option<&'static str>,
     /// The search box's text.
     pub search: String,
+    /// A setting picked in the search results: its row is scrolled into view once, when it is drawn.
+    pub scroll_to: Option<&'static str>,
     /// Choices waiting for Save, one per setting id, in the order first chosen.
     pending: Vec<(&'static str, Val)>,
     /// Saved choices not yet taken by the part that keeps them.
@@ -576,6 +607,7 @@ impl SettingsState {
     pub fn open(&mut self) {
         self.section = None;
         self.search.clear();
+        self.scroll_to = None;
         self.pending.clear();
         self.saved.clear();
     }
