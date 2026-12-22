@@ -130,7 +130,8 @@ pub fn settings_frame<R>(
         // The title row.
         let title = Rect::from_min_size(pos2(left + space::XL, top + 15.0), vec2(LIST_WIDTH - space::XL, size::BUTTON_HEIGHT));
         part(ui, "title", title, Layout::left_to_right(Align::Center)).label(RichText::new("Settings").size(text::TITLE).color(look.text));
-        let search_box = Rect::from_min_size(pos2(split, top + 18.0), vec2(320.0, size::FIELD_HEIGHT));
+        // The house field draws its 1 px outline outside its height.
+        let search_box = Rect::from_center_size(pos2(split + 160.0, top + 36.0), vec2(320.0, size::FIELD_HEIGHT + 2.0));
         let mut sui = part(ui, "search", search_box, Layout::top_down(Align::Min));
         search_field_painted(&mut sui, look, "settings", search, "Search settings", super::view_bar::search_icon);
         targets.push(("settings:search".to_string(), sui.min_rect()));

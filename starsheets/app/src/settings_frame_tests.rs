@@ -300,7 +300,8 @@ fn s397c_each_section_shows_one_row_per_setting() {
             let beside_last = s.row.is_some() && s.row == last;
             assert!(beside_last || r.top() >= last_bottom - 0.5, "{} follows the one before", s.id);
             (last_bottom, last) = (r.bottom(), s.row);
-            let two_lines = 14.0 + 12.0;
+            // A shared row's sentence stands above all of its settings, not in each one.
+            let two_lines = if s.row.is_some() { 14.0 } else { 14.0 + 12.0 };
             let beside = matches!(s.control, Control::Tick | Control::TickOff | Control::Button);
             assert!(r.height() > if beside { two_lines } else { two_lines + 30.0 }, "{} has its control: {r:?}", s.id);
             assert!(h.query_by_label(s.label).is_some(), "{} label", s.id);
