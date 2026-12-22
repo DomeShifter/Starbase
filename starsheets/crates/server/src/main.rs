@@ -1717,7 +1717,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         }
     }
     // Card 407: a second copy of the files among the ones in use holds the drives too.
-    let view = driveview::DriveView::of(&app.store, me.map_or("", |u| u.username.as_str()));
+    let view = driveview::DriveView::of(&app.store, &me.username);
     // This person's marks on one file; None = not listed for them.
     let marks = |id: &str, folder: &str| -> Option<FileMarks> {
         if !a.file_listed(id) || view.hides_in_copy(folder) {
