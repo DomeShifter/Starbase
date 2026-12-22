@@ -185,7 +185,7 @@ fn index337_sort_search_and_in_place_rename_read_the_live_listing() {
         (fo.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), fi.iter().map(|f| f.id.clone()).collect::<Vec<_>>())
     };
     assert_eq!(shown(&h), fresh(&h));
-    h.descending = !h.descending;
+    h.sort.descending = !h.sort.descending;
     assert_eq!(shown(&h), fresh(&h), "sorted the other way");
     h.finder.search = "f0001".into();
     assert_eq!(shown(&h), fresh(&h), "search filter");
@@ -225,7 +225,7 @@ fn kittest_index337_idle_frames_build_no_order() {
         h.state().shown(&fo, &fi)
     };
     assert_eq!(a.to_vec(), fresh, "same order as a fresh one");
-    h.state_mut().descending = !h.state().descending;
+    h.state_mut().sort.descending = !h.state().sort.descending;
     h.step();
     assert_eq!(h.state().memo.borrow().order_builds, built + 1, "a new sort builds it once");
     let (fo, fi) = h.state().contents_now();
