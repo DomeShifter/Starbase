@@ -88,7 +88,8 @@ fn check(got: &Got, row: &str, ext: &str, how: &str) {
     let text = String::from_utf8_lossy(bytes);
     match ext {
         "csv" => assert_eq!(
-            text, "Name,Price\r\n\"Smith, Ann\",\"1,234.50\"\r\n\"the \"\"big\"\" one\",\"2,469.00\"\r\n\"two\nlines\",\r\nZoë 東京 Łódź,25%\r\n",
+            text,
+            "\u{feff}Name,Price\r\n\"Smith, Ann\",\"1,234.50\"\r\n\"the \"\"big\"\" one\",\"2,469.00\"\r\n\"two\nlines\",\r\nZoë 東京 Łódź,25%\r\n",
             "{how}"
         ),
         "html" => {
@@ -231,5 +232,115 @@ fn text_that_looks_like_a_formula_is_written_as_shown() {
         a.session.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
     }
     run_entry(&mut a, &egui::Context::default(), "file.exportCsv");
-    assert_eq!(String::from_utf8_lossy(&got.borrow()[0].1), "=1+1\r\n+44 20\r\n-x\r\n@name\r\n2\r\n");
+    assert_eq!(String::from_utf8_lossy(&got.borrow()[0].1), "\u{feff}=1+1\r\n+44 20\r\n-x\r\n@name\r\n2\r\n");
+}
+
+/// The one file a row gives, from the menu's command.
+fn file(app: &mut SheetApp, got: &Got, id: &str) -> (String, Vec<u8>) {
+    got.borrow_mut().clear();
+    run_entry(app, &egui::Context::default(), id);
+    assert_eq!(app.message, None, "{id}: no message box");
+    assert_eq!(got.borrow().len(), 1, "{id}: one file");
+    got.borrow()[0].clone()
+}
+
+/// Card 412: a hidden row or column is not in the web page, in a sheet with and without a chart;
+/// the CSV holds them, as before.
+#[test]
+fn a_web_page_leaves_out_hidden_rows_and_columns() {
+    for chart in [false, true] {
+        let got = Got::default();
+        let mut a = app(&got);
+        let s = &mut a.session;
+        s.execute("cell.set", json!({"cell": "C1", "input": "Note"})).unwrap();
+        s.execute("home.mergeCells", json!({"range": "B7:D7"})).unwrap();
+        s.execute("cell.set", json!({"cell": "B7", "input": "across"})).unwrap();
+        if chart {
+            s.execute("insert.chart", json!({"range": "B2:B5", "type": "column", "at": "F2"})).unwrap();
+        }
+        let page = |a: &mut SheetApp| String::from_utf8(file(a, &got, "file.exportHtml").1).unwrap();
+        let before = page(&mut a);
+        assert_eq!(before.contains("<svg"), chart);
+        for shown in ["Smith, Ann", ">Price<", "the &quot;big&quot; one", ">Note<", "colspan=\"3\">across"] {
+            assert!(before.contains(shown), "chart {chart}: {shown} shows before: {before}");
+        }
+        a.session.execute("home.hideColumns", json!({"cols": "C:C"})).unwrap();
+        a.session.execute("home.hideRows", json!({"rows": "3:3"})).unwrap();
+        let after = page(&mut a);
+        for hidden in [">Note<", "the &quot;big&quot; one"] {
+            assert!(!after.contains(hidden), "chart {chart}: {hidden} is hidden: {after}");
+        }
+        for shown in ["Smith, Ann", ">Price<", "colspan=\"2\">across"] {
+            assert!(after.contains(shown), "chart {chart}: {shown} still shows: {after}");
+        }
+        let csv = String::from_utf8(file(&mut a, &got, "file.exportCsv").1).unwrap();
+        assert!(csv.contains("Name,Price,Note") && csv.contains("\"the \"\"big\"\" one\""), "{csv}");
+    }
+}
+
+#[test]
+fn a_line_break_in_a_cell_is_one_in_the_web_page_and_text_stays_text() {
+    let got = Got::default();
+    let mut a = app(&got);
+    a.session.execute("cell.set", json!({"cell": "D1", "input": "<script>alert(1)</script>"})).unwrap();
+    let html = String::from_utf8(file(&mut a, &got, "file.exportHtml").1).unwrap();
+    assert!(html.contains(">two<br>lines</td>"), "{html}");
+    assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;") && !html.contains("<script"), "{html}");
+}
+
+/// Excel needs the mark at the start to read accented letters; our own Open takes it off again.
+#[test]
+fn a_csv_starts_with_a_byte_order_mark_that_open_takes_off() {
+    let got = Got::default();
+    let mut a = app(&got);
+    let (name, bytes) = file(&mut a, &got, "file.exportCsv");
+    assert!(bytes.starts_with(b"\xEF\xBB\xBFName,"));
+    a.session.execute("file.open", json!({"name": name, "base64": gridcraft_engine::io::base64_encode(&bytes)})).unwrap();
+    let cell = |a: &SheetApp, at: &str| a.session.active().unwrap().wb.sheet(0).unwrap().value(gridcraft_engine::core::CellRef::parse(at).unwrap());
+    assert_eq!(cell(&a, "A1"), gridcraft_engine::core::Value::text("Name"));
+    assert_eq!(cell(&a, "A5"), gridcraft_engine::core::Value::text("Zoë 東京 Łódź"));
+
+    a.session.execute("file.new", json!({})).unwrap();
+    let (name, empty) = file(&mut a, &got, "file.exportCsv");
+    assert_eq!(empty, b"\xEF\xBB\xBF", "an empty sheet");
+    a.session.execute("file.open", json!({"name": name, "base64": gridcraft_engine::io::base64_encode(&empty)})).unwrap();
+    assert_eq!(cell(&a, "A1"), gridcraft_engine::core::Value::Empty);
+}
+
+/// Card 411: only a real file ending is taken off the name, in all four rows.
+#[test]
+fn a_dot_in_the_name_stays_in_the_file_name() {
+    let got = Got::default();
+    let mut a = app(&got);
+    for (title, stem) in [
+        ("Budget 2.5", "Budget 2.5"),
+        ("v1.2.final", "v1.2.final"),
+        ("Report.xlsx", "Report"),
+        ("Report.xlsx.xlsx", "Report.xlsx"),
+        (".hidden", ".hidden"),
+        ("a.b.csv", "a.b"),
+        ("Budget", "Budget"),
+        ("Żółć 東京 2.5", "Żółć 東京 2.5"),
+    ] {
+        a.session.active_mut().unwrap().title = title.into();
+        for (_, id, ext, _) in ROWS {
+            assert_eq!(file(&mut a, &got, id).0, format!("{stem}.{ext}"), "{title:?}");
+        }
+    }
+}
+
+/// The engine has its own list of endings: it must know every spreadsheet ending the shared
+/// table has, or such a name would keep it ("Report.ods.csv").
+#[test]
+fn every_spreadsheet_ending_of_ours_is_taken_off() {
+    let got = Got::default();
+    let mut a = app(&got);
+    let ours = starbase_templates::kinds::TABLE.iter().filter(|(_, k)| *k == starbase_templates::kinds::FileKind::Sheet);
+    let mut seen = 0;
+    for (end, _) in ours {
+        a.session.active_mut().unwrap().title = format!("Budget 2.5{end}");
+        assert_eq!(file(&mut a, &got, "file.exportCsv").0, "Budget 2.5.csv", "{end}");
+        seen += 1;
+    }
+    assert!(seen >= 5, "{seen} endings");
 }

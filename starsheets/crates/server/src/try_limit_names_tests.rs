@@ -3,9 +3,14 @@
 //! (main_tests::too_many_wrong_passwords was red in 7 branches because it used "boss", which
 //! other tests also fail logins as). `fresh_user()` hands out such a name, as `address()` does
 //! for addresses; this file keeps tests from going back to a shared one.
+//!
+//! The same table counts more than sign-ins by username (`PER_PERSON`), and a sweep that asks
+//! EVERY route uses all of those tries up without counting any (card 407: a sweep as "boss" typed
+//! wrong device codes, and other tests' "boss" then got 429). So `all_routes`, the only way to the
+//! list of routes, refuses a sweep signed in as anyone but a `fresh_user`.
 
-use super::tests::fresh_user;
-use std::collections::HashSet;
+use super::tests::{fresh_user, owned, owned_as};
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 fn test_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -82,4 +87,75 @@ fn every_test_that_counts_tries_to_the_limit_uses_its_own_username() {
     // Positive control: the scan really sees the counting test (a scan that finds nothing proves nothing).
     assert!(seen >= 1, "the scan found no test that counts tries: it is blind");
     assert!(bad.is_empty(), "these tests count tries without a username of their own (use fresh_user): {}", bad.join(" ; "));
+}
+
+/// Everything the server counts by username, as the first word of its key in `guard::LIMITS`.
+const PER_PERSON: [&str; 4] = [
+    "device-code",  // wrong codes on the connect page, typed or allowed
+    "grammar",      // grammar checks
+    "link-preview", // link previews
+    "login-user",   // wrong passwords and codes: signing in, one's own account, Photos' Locked, linking a sign-in
+];
+
+fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).expect("the source folder is readable") {
+        let p = e.expect("a folder entry is readable").path();
+        if p.is_dir() {
+            source_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// The first words of the keys made of a username in `src`: `format!("word:{}", <..username..>)`.
+fn keys_by_name(src: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for line in src.lines() {
+        for made in line.split("format!(\"").skip(1) {
+            if let Some((word, rest)) = made.split_once(":{}\"")
+                && rest.contains("username")
+                && word.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+            {
+                out.insert(word.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// A new count by username must be known here, with what uses it up.
+#[test]
+fn every_count_by_username_is_known() {
+    let mut files = Vec::new();
+    source_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let (mut found, mut list_used_in) = (BTreeSet::new(), Vec::new());
+    for f in &files {
+        let src = std::fs::read_to_string(f).expect("a source file is readable");
+        let name = f.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        if name != "try_limit_names_tests.rs" && src.contains("include_str!(\"access_table.tsv\")") {
+            list_used_in.push(name.clone());
+        }
+        if !name.ends_with("_tests.rs") && src.contains("LIMITS") {
+            found.extend(keys_by_name(&src));
+        }
+    }
+    assert_eq!(found, PER_PERSON.iter().map(|w| w.to_string()).collect::<BTreeSet<_>>(), "counts by username in the source, and the ones known here");
+    let guard = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/guard.rs")).unwrap();
+    let limits = guard.lines().filter(|l| l.starts_with("pub const ") && l.contains("_USER: Bucket")).count();
+    assert_eq!(limits, PER_PERSON.len(), "a limit per person (guard.rs) that is not known here");
+    assert_eq!(list_used_in, ["access_sweep_tests.rs"], "the list of routes is read through all_routes only, which refuses shared names");
+}
+
+/// A sweep over every route, signed in as a name other tests use, is refused before it asks anything.
+#[tokio::test]
+async fn a_sweep_over_every_route_refuses_a_shared_username() {
+    use crate::access_sweep_tests::all_routes;
+    let refused = |app: &crate::Shared, cookie: &str| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| all_routes(app, cookie))).is_err();
+    let (app, _, boss) = owned().await;
+    assert!(refused(&app, &boss), "a sweep signed in as \"boss\" uses up other tests' tries");
+    assert!(refused(&app, "starbase_session=gone"), "a cookie that signs nobody in is a mistake, not a signed-out sweep");
+    assert!(all_routes(&app, "").len() > 200, "signed out: nobody's tries");
+    let (app, _, own) = owned_as(&fresh_user("sweeper")).await;
+    assert!(all_routes(&app, &own).len() > 200, "a name of its own");
 }

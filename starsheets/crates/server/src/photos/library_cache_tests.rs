@@ -11,7 +11,8 @@ const MB: usize = 1 << 20;
 
 /// A library with `n` pictures in ann/Big (each a one-byte file: read as broken, still listed),
 /// one in bob/Pics and one in cy/Pics, every folder turned on. Waits until ann's list holds all
-/// `n` and nothing waits to be read, so later requests only refresh what is kept.
+/// `n`, bob's and cy's pictures are in the index too (each folder is read on its own, so ann's can
+/// be done first) and nothing waits to be read, so later requests only refresh what is kept.
 async fn big_library(n: usize) -> (Shared, Arc<Photos>) {
     let root = tmp("library-cache");
     let s = Store { root: root.clone(), keep: 3, spaces: true };
@@ -38,7 +39,8 @@ async fn big_library(n: usize) -> (Shared, Arc<Photos>) {
     loop {
         let g = get(&app, "/api/photos?all=1", Some("ann"), &[]).await;
         assert_eq!(g.status, 200, "{}", g.json);
-        if g.json["photos"].as_array().map(Vec::len) == Some(n) && g.json["waiting"] == 0 {
+        let others = ["bob/Pics", "cy/Pics"].iter().all(|f| svc.rows(f, false).len() == 1);
+        if others && g.json["photos"].as_array().map(Vec::len) == Some(n) && g.json["waiting"] == 0 {
             break;
         }
         assert!(t.elapsed() < Duration::from_secs(60 + n as u64 / 500), "not listed: {} of {n}", g.json["photos"].as_array().map_or(0, Vec::len));

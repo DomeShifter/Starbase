@@ -25,6 +25,8 @@ mod bottom;
 #[cfg(any(target_arch = "wasm32", test))]
 mod busyrule;
 mod calcpreview;
+#[cfg(test)]
+mod cell_loss_tests;
 mod cfpanel;
 mod chartpanel;
 mod colourpicker;
@@ -50,6 +52,8 @@ mod smartfill_account_tests;
 #[cfg(test)]
 mod smartfill_setting_tests;
 #[cfg(test)]
+mod stale_change_tests;
+#[cfg(test)]
 mod suggest_switches_tests;
 #[cfg(any(target_arch = "wasm32", test))]
 mod unload_guard;
@@ -69,6 +73,10 @@ mod errortip;
 mod external;
 #[cfg(target_arch = "wasm32")]
 mod filebrowser;
+#[cfg(any(target_arch = "wasm32", test))]
+mod filename;
+#[cfg(test)]
+mod filename_tests;
 #[cfg(target_arch = "wasm32")]
 mod files;
 mod findreplace;
@@ -156,6 +164,7 @@ mod updates;
 mod versions;
 #[cfg(target_arch = "wasm32")]
 mod web;
+mod workbookmark;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {

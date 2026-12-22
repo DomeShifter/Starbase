@@ -276,12 +276,15 @@ async fn the_owner_inside_a_share_sees_shared_with_me() {
 
 /// Card 318: every "being moved" refusal the sweep below makes bob hit, by name. The guard test
 /// (`card318_every_busy_refusal_goes_through_place`) ties each store call site to these.
-const CARD318_ROWS: [&str; 14] = [
+const CARD318_ROWS: [&str; 17] = [
     "save file",
     "rename file",
     "delete file",
     "move file out",
     "copy file in",
+    "first save as .docx",
+    "first save as .docx, folder picked",
+    "first save as .docx, own file into the moving folder",
     "new file",
     "new folder",
     "rename folder",
@@ -304,6 +307,13 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
     let list = send(&app, &ip, "GET", "/api/files", &bob, &[], vec![]).await;
     let si = list.json["shared"]["folders"][0].as_str().unwrap_or_else(|| panic!("{}", list.json)).to_string();
     let sub = format!("{si}/Day1");
+    // Card 340 S2d: a file whose first Save in Docs makes a `.docx` (only a `.doc`/`.rtf` has that route).
+    let into = enc("ann/Private/Holiday 2026");
+    let up = send(&app, &ip, "POST", &format!("/api/files?name=Letter.rtf&as_is=1&folder={into}"), &ann, &[], b"{\\rtf1 hi}".to_vec()).await;
+    let letter = up.json["id"].as_str().unwrap_or_else(|| panic!("upload Letter.rtf: {}", up.json)).to_string();
+    // bob's own file, which is not moving: only the check on the folder it goes INTO can refuse it.
+    let up = send(&app, &ip, "POST", "/api/files?name=Own.rtf&as_is=1&folder=bob", &bob, &[], b"{\\rtf1 hi}".to_vec()).await;
+    let own_letter = up.json["id"].as_str().unwrap_or_else(|| panic!("upload Own.rtf: {}", up.json)).to_string();
     pause_next(&app.store);
     let job = move_as_job(&app.store, "folders/move?path=ann/Private&to=ann/Work");
     wait_job_copying(&app.store, &job);
@@ -315,6 +325,14 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
         ("delete file", "DELETE", format!("/api/files/{beach}"), vec![]),
         ("move file out", "POST", format!("/api/files/{day}/move?folder={}", enc(&si)), vec![]),
         ("copy file in", "POST", format!("/api/files/{beach}/copy?folder={}", enc(&sub)), vec![]),
+        ("first save as .docx", "POST", format!("/api/files/{letter}/docx"), b"PK\x03\x04 docx".to_vec()),
+        ("first save as .docx, folder picked", "POST", format!("/api/files/{letter}/docx?folder={}", enc(&sub)), b"PK\x03\x04 docx".to_vec()),
+        (
+            "first save as .docx, own file into the moving folder",
+            "POST",
+            format!("/api/files/{own_letter}/docx?folder={}", enc(&sub)),
+            b"PK\x03\x04 docx".to_vec(),
+        ),
         ("new file", "POST", format!("/api/files?name=N.csv&as_is=1&folder={}", enc(&si)), b"a\n".to_vec()),
         ("new folder", "POST", format!("/api/folders?path={}&name=Sub", enc(&si)), vec![]),
         ("rename folder", "POST", format!("/api/folders/rename?path={}&name=D2", enc(&sub)), vec![]),
@@ -364,6 +382,15 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
     assert_eq!(own.json["error"], json!("\u{201c}Private\u{201d} is being moved. Try again when it has finished."), "card 318: the owner's words");
     resume_job(&job);
     wait_job(&app.store, &job);
+
+    // Card 340 S2d, positive control: the move over, the same first Save lands beside the original
+    // (so the refusals above were the busy check), and the refused ones left no file behind.
+    let saved = send(&app, &ip, "POST", &format!("/api/files/{letter}/docx"), &bob, &[], b"PK\x03\x04 docx".to_vec()).await;
+    no_leak(&saved, "first save as .docx, after the move");
+    assert_eq!((saved.status, saved.json["name"].as_str()), (201, Some("Letter.docx")), "{}", saved.json);
+    let all = send(&app, &ip, "GET", "/api/files", &ann, &[], vec![]).await;
+    let made = all.json["files"].as_array().unwrap().iter().filter(|f| f["name"].as_str().is_some_and(|n| n.ends_with(".docx"))).count();
+    assert_eq!(made, 1, "only the save after the move made a file: {}", all.json);
 }
 
 /// Card 318 guard, enumerated from the source: every store call that can refuse with "being
@@ -374,7 +401,23 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
 #[test]
 fn card318_every_busy_refusal_goes_through_place() {
     const SITES: [(&str, usize, &[&str]); 7] = [
-        ("store.rs", 7, &["save file", "rename file", "delete file", "copy file in", "new file", "new folder", "rename folder", "delete folder"]),
+        (
+            "store.rs",
+            8,
+            &[
+                "save file",
+                "rename file",
+                "delete file",
+                "copy file in",
+                "first save as .docx",
+                "first save as .docx, folder picked",
+                "first save as .docx, own file into the moving folder",
+                "new file",
+                "new folder",
+                "rename folder",
+                "delete folder",
+            ],
+        ),
         ("store/uploads.rs", 2, &["upload start"]),
         ("store/batch.rs", 1, &["batch bin"]),
         ("store/batch_move.rs", 2, &["batch move"]),
