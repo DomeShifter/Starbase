@@ -2,6 +2,7 @@
 //! (`POST /api/backup/restore`; the names and values are checked in drives_restore_tests.rs).
 
 use super::*;
+use serde_json::json;
 
 #[test]
 fn a_restore_says_how_many_shared_drives_were_left_out() {

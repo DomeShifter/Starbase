@@ -541,12 +541,13 @@ fn delete_frees_the_space_only_that_backup_held_at_once() {
     assert!(frees(&fx.base, &l[2]).unwrap() < 10_000, "the oldest holds nothing of its own");
     let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
     {
-        let _busy = reserve("x").unwrap();
+        let _busy = waiting(|| reserve(BUSY)).unwrap();
         assert_eq!(delete(&fx.base, &l[0]).unwrap_err(), BUSY);
     }
-    assert!(delete(&fx.base, &l[0]).unwrap() > 50_000);
+    // TURN doesn't keep the route tests out: between these steps one of them may hold the slot.
+    assert!(waiting(|| delete(&fx.base, &l[0])).unwrap() > 50_000);
     assert_eq!(ids(&fx), l[1..].to_vec());
-    assert_eq!(delete(&fx.base, &l[0]).unwrap_err(), "That backup isn't there any more.");
+    assert_eq!(waiting(|| delete(&fx.base, &l[0])).unwrap_err(), "That backup isn't there any more.");
 }
 
 #[test]
