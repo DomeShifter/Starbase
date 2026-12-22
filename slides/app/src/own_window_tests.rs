@@ -498,6 +498,13 @@ fn desktop_the_windows_x_saves_and_stays_open_once_when_that_fails() {
     std::fs::create_dir(&in_the_way).unwrap();
     new_slide(&mut h);
     assert!(x_is_refused(&mut h));
+    // DeckCraft's own question found nothing to save (it counts a failed save as saved), and closed.
+    for frame in 0..5 {
+        h.step();
+        let closes = h.output().viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::Close));
+        assert!(!closes, "frame {frame}: the window closes by itself and the work is lost");
+        assert!(h.state().app.dialog.is_none(), "frame {frame}: a second question");
+    }
     assert!(notice(&h).contains("Close again to quit without saving"), "{}", notice(&h));
     assert!(!x_is_refused(&mut h), "closing again quits");
     assert_eq!(on_disk(&path), 2, "control: nothing could be saved");
