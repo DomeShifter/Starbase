@@ -6,7 +6,8 @@
 //! - Open: `GET api/files/<id>`; the reply's `ETag` is the file's version on disk.
 //! - Save: `PUT api/files/<id>` with `If-Match: <version>`. Saves go one at a time; a save made
 //!   while one is on its way waits, and only the newest waiting one is sent.
-//! - Changed elsewhere (409, someone edited the file outside StarDocs or in another tab): the
+//! - What an answer means is decided in `save_answer.rs` (pure, tested natively).
+//! - Changed elsewhere (409 "changed elsewhere", someone edited the file outside StarDocs or in another tab): the
 //!   server's file is never overwritten. This version is kept as a new file beside it,
 //!   "<name> (conflicted copy)" (as in Starbase Sheets), and the page carries on with that copy, saying so.
 //! - A new document is made on its first save: `POST api/files?folder=…&name=…`.
@@ -120,6 +121,10 @@ struct State {
     /// writes to that file: it creates `Name.docx` beside it (`name` is already that), and the
     /// first reply clears this.
     import_from: Option<String>,
+    /// Card 340 S2d: the folder picked with the folder icon before that first save (`None`: the
+    /// server puts it beside the original, or in the person's own folder when they can't add
+    /// files there).
+    first_folder: Option<String>,
     /// The house save loop: the save on its way, the newest waiting one, one that failed.
     saves: SaveLoop<Vec<u8>>,
     /// Unsent changes found in this browser for this person and file, until Discard or Send.
@@ -485,6 +490,7 @@ impl Link {
                         s.import_from = starbase_templates::kinds::docx_copy_name(&name).map(|_| name.clone());
                         s.name = starbase_templates::kinds::docx_copy_name(&name).unwrap_or_else(|| name.clone());
                         s.folder = folder;
+                        s.first_folder = None;
                         // The document as the server has it: its ids are the server's.
                         s.alias.clear();
                         s.generation += 1;
@@ -627,11 +633,21 @@ impl Link {
     /// with the new version, never a copy.
     pub fn place_sync(&self, _ctx: &egui::Context, app: &str) {
         use starbase_design::ui::place_move as pm;
-        let (file, me) = {
+        let (file, me, importing) = {
             let s = self.state.borrow();
             let me = s.me.as_ref().map(|m| m.1.clone()).unwrap_or_default();
-            (s.id.clone().map(|id| (id, s.name.clone(), s.folder.clone())), me)
+            let folder = if s.import_from.is_some() { s.first_folder.clone().unwrap_or_else(|| s.folder.clone()) } else { s.folder.clone() };
+            (s.id.clone().map(|id| (id, s.name.clone(), folder)), me, s.import_from.is_some())
         };
+        // Card 340 S2d: before a `.doc`/`.rtf`'s first save, Move only picks where that save goes
+        // (the original is never moved, and its name never comes back).
+        if importing {
+            if let Some((i, n, f)) = &file {
+                // Someone who may only view makes no first save, so there is no folder to pick.
+                pm::sync_first_save(app, &me, (i, n, f), !self.view_only());
+            }
+            return;
+        }
         pm::sync(app, &me, file.as_ref().map(|(i, n, f)| (i.as_str(), n.as_str(), f.as_str())));
         if let Some(m) = pm::take_moved() {
             let mut s = self.state.borrow_mut();
@@ -643,6 +659,35 @@ impl Link {
                 s.version = v;
             }
         }
+    }
+
+    /// Before a `.doc`/`.rtf`'s first save, with none on its way: its folder can be picked.
+    pub fn first_pick_open(&self) -> bool {
+        let s = self.state.borrow();
+        s.import_from.is_some() && !s.view_only && !s.saves.busy()
+    }
+
+    /// The folder just picked for that first save (read in the frame it is picked, so no save goes
+    /// out without it). A save the server refused goes again at once, to the new folder.
+    pub fn take_first_pick(&self) {
+        if !self.first_pick_open() {
+            return;
+        }
+        let Some(m) = starbase_design::ui::place_move::take_moved() else { return };
+        let again = {
+            let mut s = self.state.borrow_mut();
+            s.first_folder = Some(m.folder);
+            s.saves.due(f64::INFINITY)
+        };
+        if let Some(bytes) = again {
+            self.run(bytes);
+        }
+    }
+
+    /// The document has been read from the server. Before that (or when it couldn't be) the page
+    /// doesn't know what it has open, perhaps a `.doc`/`.rtf`, so nothing may act on the file.
+    fn was_read(&self) -> bool {
+        !self.state.borrow().version.is_empty()
     }
 
     /// Saves now, without waiting for the quiet moment (Share on a document not saved yet).
@@ -749,10 +794,13 @@ impl Link {
             let was = s.moving_applied;
             s.moving_applied = s.moving;
             let hidden = web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden());
-            let ask = s.id.is_some() && s.watch.due(t, hidden);
-            (s.moving, was, ask, s.watch.wait(t))
+            // Before a `.doc`/`.rtf`'s first save only the end of a move is asked for (opened during
+            // one, it stayed read-only); a refused first save says the rest.
+            let asks = s.import_from.is_none() || s.moving;
+            let ask = s.id.clone().filter(|_| asks && s.watch.due(t, hidden));
+            (s.moving, was, ask, s.watch.wait(t).filter(|_| asks))
         };
-        if ask && let Some(id) = self.id() {
+        if let Some(id) = ask {
             self.ask_role(&id);
         }
         if let Some(ms) = wait {
@@ -864,7 +912,11 @@ impl Link {
                 None => return,
             }
         };
-        let opened = app.session.path.as_ref().and_then(|p| p.file_name()).is_some_and(|n| n.to_string_lossy() == from);
+        // The opened file's name, or an earlier first-save name (renamed in the title row, S2d).
+        let opened = app.session.path.as_ref().and_then(|p| p.file_name()).is_some_and(|n| {
+            let n = n.to_string_lossy();
+            n != to && (n == from || n.to_ascii_lowercase().ends_with(".docx"))
+        });
         if opened {
             app.session.path = Some(std::path::PathBuf::from(to));
         }
@@ -877,6 +929,32 @@ impl Link {
 
     /// Renames the file on the server (the title row).
     pub fn rename(&self, stem: &str) {
+        if !self.was_read() && self.state.borrow().id.is_some() {
+            self.news("This document isn't open yet, so it can't be renamed".into());
+            self.ctx.request_repaint();
+            return;
+        }
+        // No first save is coming for someone who may only view.
+        if self.state.borrow().import_from.is_some() && self.view_only() {
+            self.news("You can view this document but not change it".into());
+            self.ctx.request_repaint();
+            return;
+        }
+        // Card 340 S2d: before a `.doc`/`.rtf`'s first save there is no file to rename (the
+        // original is never touched): the typed name is the name that save makes.
+        let first = {
+            let mut s = self.state.borrow_mut();
+            s.import_from.is_some().then(|| {
+                s.name = starbase_templates::kinds::first_save_name(stem);
+                s.name.clone()
+            })
+        };
+        if let Some(name) = first {
+            set_title(&name);
+            self.news(format!("Its first save will be called \u{201c}{name}\u{201d}; the original keeps its name"));
+            self.ctx.request_repaint();
+            return;
+        }
         let Some(id) = self.id() else { return };
         let link = self.clone();
         let url = api(&format!("api/files/{id}/rename?name={}", enc(stem)));
@@ -904,6 +982,11 @@ impl Link {
             self.ctx.request_repaint();
             return;
         };
+        if !self.was_read() {
+            self.news("This document isn't open yet, so it can't be moved to the bin here".into());
+            self.ctx.request_repaint();
+            return;
+        }
         let folder = self.state.borrow().folder.clone();
         let home = if folder.is_empty() { "../".to_string() } else { format!("../?dir={}", enc(&folder)) };
         let link = self.clone();
@@ -1125,17 +1208,22 @@ impl Link {
     /// One save: the file itself, a new file, or (changed elsewhere) a kept copy. A failed save
     /// hands its bytes back, to try again.
     async fn send(&self, bytes: Vec<u8>) -> Result<(), (Vec<u8>, Reply)> {
-        let (id, version, name, folder, generation, ids, importing) = {
+        let (id, version, name, folder, generation, ids, importing, first_folder) = {
             let s = self.state.borrow();
             // The comment ids the server gave ours, as they are now (a save that waited for the
             // last reply is sent with that reply's ids).
             let ids = if s.comment_only { crate::comment_ids::header(&s.alias) } else { String::new() };
-            (s.id.clone(), s.version.clone(), s.name.clone(), s.folder.clone(), s.generation, ids, s.import_from.clone())
+            (s.id.clone(), s.version.clone(), s.name.clone(), s.folder.clone(), s.generation, ids, s.import_from.clone(), s.first_folder.clone())
         };
         let r = match &id {
-            // A `.doc`/`.rtf` is never written over: the first save makes `Name.docx` beside it
-            // (the server picks a free name), and later saves go to that file.
-            _ if importing.is_some() => self.create(&folder, &name, &bytes).await,
+            // A `.doc`/`.rtf` is never written over: the first save asks the server for a new
+            // `.docx` from it (`POST files/<id>/docx`: one ending, a free name, beside it or in the
+            // person's own folder, or the folder picked with the icon), and later saves go to that
+            // file (card 340 S2d).
+            Some(original) if importing.is_some() => {
+                let url = api(&crate::save_answer::first_save_path(original, &name, first_folder.as_deref(), enc));
+                fetch("POST", &url, None, Some(&bytes)).await
+            }
             // Saving over a server file must name the version it was opened at; without one the
             // server would (rightly) refuse, and a retry cannot help. Say so instead of dropping it.
             Some(_) if version.is_empty() => {
@@ -1148,12 +1236,34 @@ impl Link {
             }
             None => self.create(&folder, &name, &bytes).await,
         };
-        let why = match r {
-            Ok((200 | 201, _, body)) => {
+        use crate::save_answer::{Next, next, renamed_meanwhile};
+        let (answer, body) = match r {
+            Ok((code, _, body)) => (Ok(code), body),
+            Err(e) => (Err(e), Vec::new()),
+        };
+        let said = reason(answer.as_ref().copied().unwrap_or(0), &body);
+        let why = match next(answer, &said, importing.is_some(), self.comment_only()) {
+            Next::Saved => {
+                let typed = importing.as_ref().and_then(|_| renamed_meanwhile(&name, &self.name()));
                 self.took(&body);
                 if let Some(original) = importing {
+                    use starbase_templates::kinds as k;
                     let shown = self.name();
-                    self.news(starbase_templates::kinds::saved_beside_note(&shown, &original));
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let at = v["folder"].as_str().unwrap_or_default();
+                    // Where the server put it (its reply says), not where it was asked to.
+                    let note = if v["beside"] == true {
+                        k::saved_beside_note(&shown, &original)
+                    } else if first_folder.as_deref() == Some(at) {
+                        k::saved_elsewhere_note(&shown, &original, &format!("\u{201c}{}\u{201d}", at.rsplit('/').next().unwrap_or(at)))
+                    } else {
+                        k::saved_elsewhere_note(&shown, &original, "your own folder, as you can't add files beside it")
+                    };
+                    self.news(note);
+                    // Renamed while that save was on its way: the new file gets the typed name.
+                    if let Some(stem) = typed {
+                        self.rename(&stem);
+                    }
                 }
                 // A commenter's new comments got other ids on the server (commenting.rs): kept
                 // and sent with later saves. Only when they can't be (the reply unreadable, too
@@ -1173,7 +1283,7 @@ impl Link {
             }
             // A commenter can't keep a copy beside it (it isn't their folder), and their comments
             // are matched to the version they were made on: the document is opened again.
-            Ok((409, ..)) if self.comment_only() => {
+            Next::OpenAgain => {
                 self.news(
                     "Someone changed this document while you were commenting, so it was opened again. Add any comment that is missing once more."
                         .to_string(),
@@ -1181,7 +1291,7 @@ impl Link {
                 self.reopen();
                 return Ok(());
             }
-            Ok((409, ..)) => {
+            Next::KeepCopy => {
                 let (stem, ext) = split(&name);
                 // The same name Starbase Sheets uses; the server makes it free.
                 let copy = format!("{stem} (conflicted copy){ext}");
@@ -1196,24 +1306,21 @@ impl Link {
                     Err(e) => format!("Not saved: {e}"),
                 }
             }
-            Ok((401, ..)) => {
+            Next::SignedOut => {
                 self.fail("Not saved: you're signed out. Sign in on the home screen in another tab. Trying again by itself; keep this tab open.");
                 return Err((bytes, Reply::SignedOut));
             }
             // Not allowed: trying again can't help, so it isn't retried.
             // Card 303: the role may have changed: it is asked at once, and a demotion or removal
             // turns the document read-only.
-            Ok((403, _, body)) => {
-                self.fail(&format!("Not saved ({}).", reason(403, &body)));
+            Next::NotAllowed => {
+                self.fail(&format!("Not saved ({said})."));
                 self.state.borrow_mut().watch.now();
                 self.ctx.request_repaint();
                 return Ok(());
             }
-            Ok((code, _, body)) => match starbase_design::save::classify(Ok(code), &reason(code, &body)) {
-                Reply::Offline(why) => return Err(self.went_offline(bytes, why)),
-                _ => format!("Not saved ({})", reason(code, &body)),
-            },
-            Err(e) => return Err(self.went_offline(bytes, e)),
+            Next::Offline(why) => return Err(self.went_offline(bytes, why)),
+            Next::TryAgain(why) => why,
         };
         self.fail(&format!("{why}. Trying again by itself; keep this tab open."));
         let reply = Reply::Failed(why);
@@ -1299,11 +1406,24 @@ impl Link {
         if let Some(name) = v.get("name").and_then(|x| x.as_str()) {
             s.name = name.to_string();
         }
+        // Where the server put it (a `.docx` from a `.doc`/`.rtf` may be in the person's own
+        // folder, card 340 S2d): the folder icon and a later "keep a copy" follow.
+        if let Some(folder) = v.get("folder").and_then(|x| x.as_str()) {
+            s.folder = folder.to_string();
+        }
         if let Some(id) = v.get("id").and_then(|x| x.as_str())
             && s.id.as_deref() != Some(id)
         {
+            // What was kept in this browser for the file it came from is in the new file now (but
+            // not changes from an earlier visit still waiting for Discard or Send).
+            if s.unsent.is_none()
+                && let (Some(old), Some((_, user, _))) = (s.id.as_ref(), s.me.as_ref())
+            {
+                starbase_design::browser::forget_unsent(&starbase_design::save::unsent_key("docs", user, old));
+            }
             s.id = Some(id.to_string());
             s.import_from = None;
+            s.first_folder = None;
             if let Some(h) = web_sys::window().and_then(|w| w.history().ok()) {
                 let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
             }
