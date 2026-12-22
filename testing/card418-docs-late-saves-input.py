@@ -22,6 +22,8 @@ ada types in a real browser; bob saves through the API; failed and held requests
   folder : the file's folder is moved while a save keeps failing. WANTED: saved in the same file, no copy.
   commenter : someone who may only comment, and the file changes before their comment is saved. WANTED: the file
       stays as it was changed, no copy, they are told, and the next comment is saved.
+  older : Download > Word and .odt while an older version shows. WANTED: the downloaded words are the older
+      version's, nothing is saved, and the document's next save downloads nothing by itself.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, zipfile
@@ -30,7 +32,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter"]
+CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older"]
 GUESTS = ("guest", "guestback", "commenter")  # bob has the page, on ada's file
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
@@ -120,7 +122,7 @@ class Doc:
             s.pg.close(run_before_unload=False)
         s.pg = s.ctx.new_page()
         self.downloads = []
-        s.pg.on("download", lambda d: self.downloads.append(d.suggested_filename))
+        s.pg.on("download", lambda d: self.downloads.append(d))
         s.pg.route("**/api/**", self.meet)
         s.open("docs", path=f"/docs/?file={fid}&test")
         s.pg.wait_for_timeout(1500)
@@ -326,6 +328,39 @@ def folder(d):
     d.res["no needless copy"] = d.copies() == []
 
 
+def older(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("OLDWORD")
+        # The next save makes this one a version of its own.
+        d.put_as_bob("OLDWORD", "NEWWORD")
+        d.open(d.fid)
+        s.need(s.wait_for(lambda: d.page() == "live" and "NEWWORD" in d.text(), 30), "the newer file is open")
+        s.click_text("save-icon")
+        rows = lambda: sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and t not in ("history:row-0", "history:row-current"))  # noqa: E731
+        s.need(s.wait_for(rows, 20, 0.2), "older versions are listed")
+        kept = d.get(f"/api/files/{d.fid}/versions").json()
+        kept = kept["versions"] if isinstance(kept, dict) else kept
+        oldest = f"history:row-{kept[-1]['v']}"
+    n, before = len(d.puts), d.bytes()
+    s.click_text(oldest if oldest in rows() else rows()[-1])
+    assert s.wait_for(lambda: d.page() == "older" and "NEWWORD" not in d.text(), 20, 0.2), "the older version never showed"
+    shown = d.text().split()
+    s.hook("stardocs.download")
+    d.res["Word is downloaded"] = bool(s.wait_for(lambda: len(d.downloads) == 1, 20))
+    got = open(d.downloads[0].path(), "rb").read() if d.downloads else b""
+    d.res["it is the version shown"] = bool(got) and words(got).split() == shown and "NEWWORD" not in words(got)
+    print(f"  shown={shown} downloaded={words(got) if got else None!r}", flush=True)
+    s.hook("stardocs.downloadAs", ext="odt")
+    d.res["and as .odt"] = bool(s.wait_for(lambda: len(d.downloads) == 2, 20))
+    s.pg.wait_for_timeout(4000)
+    d.res["the file is untouched"] = d.bytes() == before and len(d.puts) == n
+    s.click_text("history:close")
+    d.res["back to the newest"] = bool(s.wait_for(lambda: d.page() == "live" and "NEWWORD" in d.text(), 30))
+    d.typed_and_saved("LATER")
+    d.res["no download by itself"] = len(d.downloads) == 2 and "NEWWORD" in d.server()
+
+
 def commenter(d):
     s = d.s
     parts = lambda: b"".join(z.read(n) for z in [zipfile.ZipFile(io.BytesIO(d.bytes()))] for n in z.namelist() if "comments" in n)  # noqa: E731
@@ -441,7 +476,7 @@ def main():
                     s.sign_in(*(("bob", PASSWORDS["bob"]) if case in GUESTS else ("ada",)))
                     d = Doc(s, case)
                 res = d.res
-                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter}.get(case, failed_save)(d)
+                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False

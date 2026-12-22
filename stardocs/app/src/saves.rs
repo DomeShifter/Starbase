@@ -133,12 +133,13 @@ pub fn typed_too_early(page: Page, asking: bool, in_a_box: bool) -> bool {
     matches!(page, Page::Returning { .. }) && !asking && !in_a_box
 }
 
-/// Why nothing can be downloaded now: the page is not the file.
-pub fn no_download(page: Page) -> Option<&'static str> {
+/// Why nothing can be downloaded now: a download is what is on the page, and there is nothing real
+/// on it. `version_shown`: the older version that was picked has arrived and opened.
+pub fn no_download(page: Page, version_shown: bool) -> Option<&'static str> {
     match page {
         Page::Live => None,
-        Page::Older { .. } => Some("This is an older version. Close version history first, then download the document"),
-        Page::Returning { .. } | Page::NotOpened => Some("This document isn't open, so it can't be downloaded from here"),
+        Page::Older { .. } if version_shown => None,
+        _ => Some("This document isn't open, so it can't be downloaded from here"),
     }
 }
 

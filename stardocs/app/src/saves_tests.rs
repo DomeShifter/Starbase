@@ -180,11 +180,17 @@ fn only_typing_meant_for_the_page_is_said_to_be_too_early() {
     }
 }
 
-/// A download is named after the file, so only the file itself is ever downloaded.
+/// A download is what is on the page: the file, or the older version once it is really there.
 #[test]
-fn only_the_file_itself_is_downloaded() {
-    assert_eq!(no_download(Page::Live), None);
-    for page in [OLDER, RESTORED.look(), RETURNING, RESTORED, Page::NotOpened] {
-        assert!(no_download(page).is_some(), "{page:?}");
+fn only_what_really_opened_is_downloaded() {
+    assert_eq!(no_download(Page::Live, false), None);
+    for page in [OLDER, RESTORED.look()] {
+        assert_eq!(no_download(page, true), None, "{page:?}");
+        assert!(no_download(page, false).is_some(), "{page:?} not there yet");
+    }
+    for page in [RETURNING, RESTORED, Page::NotOpened] {
+        for shown in [false, true] {
+            assert!(no_download(page, shown).is_some(), "{page:?}");
+        }
     }
 }

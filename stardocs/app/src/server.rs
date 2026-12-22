@@ -211,6 +211,8 @@ struct State {
     page: Page,
     cycle: u64,
     held: bool,
+    /// The older version picked is on the page (not while it is read, nor when it did not open).
+    version_shown: bool,
     /// The file is being read; after a failed read it is read again at `read_next` (ms).
     reading: bool,
     read_next: f64,
@@ -472,8 +474,8 @@ impl Link {
         // every file, and exports are handed back to the browser download here.
         let browser: Option<DownloadFn> = services.download.take();
         let link = self.clone();
-        // Every download goes through here: only the file itself is handed out under its name.
-        let download = Rc::new(move |name: &str, bytes: &[u8]| match (no_download(link.page()), &browser) {
+        // Every download goes through here: what is on the page, never a blank one under the file's name.
+        let download = Rc::new(move |name: &str, bytes: &[u8]| match (link.no_download(), &browser) {
             (Some(why), _) => {
                 link.news(why.to_string());
                 Err(why.to_string())
@@ -548,7 +550,7 @@ impl Link {
     /// unsaved, which leaving would lose: then it is said, and read again after signing in elsewhere.
     fn signed_out(&self, cycle: u64) {
         if self.state.borrow().saves.unsaved() {
-            return self.not_read(cycle, "Couldn't open the document: you're signed out. Sign in on the home screen in another tab");
+            return self.not_read(cycle, "You're signed out: sign in on the home screen in another tab");
         }
         {
             let mut s = self.state.borrow_mut();
@@ -570,6 +572,7 @@ impl Link {
     fn set_page(&self, page: Page) {
         let mut s = self.state.borrow_mut();
         s.page = page;
+        s.version_shown = false;
         s.cycle += 1;
         s.reading = false;
         s.read_next = 0.0;
@@ -638,7 +641,7 @@ impl Link {
                     self.ask_role(&id);
                 }
             }
-            (What::Version, None) => {}
+            (What::Version, None) => self.state.borrow_mut().version_shown = true,
             (What::Version, Some(why)) => self.news(format!("Couldn't show that version ({why})")),
             (What::Kept(save), None) => {
                 self.set_page(Page::Live);
@@ -747,6 +750,11 @@ impl Link {
         if let Some(u) = u {
             self.place(app, Arrived { cycle, name: u.name.clone(), bytes: u.bytes.clone(), what: What::Unsent(u) });
         }
+    }
+
+    fn no_download(&self) -> Option<&'static str> {
+        let s = self.state.borrow();
+        no_download(s.page, s.version_shown)
     }
 
     fn page(&self) -> Page {
