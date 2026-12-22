@@ -26,6 +26,8 @@ use std::time::SystemTime;
 
 use wordcraft_ui_egui::{Services, WordApp};
 
+use crate::opening::{self, Got};
+
 /// How long the document must sit unchanged before it saves by itself (milliseconds).
 const QUIET_MS: f64 = 2000.0;
 /// How long after a failed save it is tried again (milliseconds).
@@ -121,18 +123,39 @@ pub struct LocalFile {
     path: Option<PathBuf>,
     /// The file's version when we last read or wrote it.
     seen: Option<Version>,
+    /// A name claimed for a write that failed, whose empty file could not be removed either: the
+    /// next try fills it instead of claiming another.
+    claimed: Option<(PathBuf, Version)>,
 }
 
 impl LocalFile {
     /// An existing file.
     pub fn open(path: PathBuf) -> Self {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        Self { dir, path: Some(path), seen: None }
+        Self { dir, path: Some(path), seen: None, claimed: None }
     }
 
     /// A new document, made in `dir` on its first save.
     pub fn new_in(dir: PathBuf) -> Self {
-        Self { dir, path: None, seen: None }
+        Self { dir, path: None, seen: None, claimed: None }
+    }
+
+    /// Makes a new file called `name` (made unique) with `bytes` in it. A failed write gives the name
+    /// back, or keeps it for the next try; a file with anything in it is never touched.
+    fn make(&mut self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+        let path = match self.claimed.take() {
+            Some((path, was)) if version_of(&path) == Some(was) => path,
+            _ => claim(&self.dir, name).map_err(|e| format!("{}: {e}", self.dir.display()))?,
+        };
+        if let Err(e) = write_atomic(&path, bytes) {
+            if let Some(left) = version_of(&path).filter(|(_, size)| *size == 0)
+                && !give_back(&path)
+            {
+                self.claimed = Some((path.clone(), left));
+            }
+            return Err(format!("{}: {e}", path.display()));
+        }
+        Ok(path)
     }
 }
 
@@ -162,22 +185,21 @@ impl Store for LocalFile {
                 {
                     return Err(WriteError::ChangedElsewhere);
                 }
+                write_atomic(p, bytes).map_err(|e| WriteError::Other(format!("{}: {e}", p.display())))?;
                 p.clone()
             }
             None => {
                 std::fs::create_dir_all(&self.dir).map_err(|e| WriteError::Other(format!("{}: {e}", self.dir.display())))?;
-                unique(&self.dir, name)
+                self.make(name, bytes).map_err(WriteError::Other)?
             }
         };
-        write_atomic(&path, bytes).map_err(|e| WriteError::Other(format!("{}: {e}", path.display())))?;
         self.seen = version_of(&path);
         self.path = Some(path);
         Ok(())
     }
 
     fn keep_copy(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let path = unique(&self.dir, name);
-        write_atomic(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let path = self.make(name, bytes)?;
         self.seen = version_of(&path);
         self.path = Some(path);
         Ok(())
@@ -201,22 +223,39 @@ impl Store for LocalFile {
 
     fn copy(&mut self) -> Result<Copied, String> {
         let src = self.path.clone().ok_or("the document isn't saved yet")?;
-        let dest = unique(&self.dir, &format!("Copy of {}", self.name()));
-        std::fs::copy(&src, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        let dest = claim(&self.dir, &format!("Copy of {}", self.name())).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        std::fs::copy(&src, &dest).map_err(|e| {
+            let _ = std::fs::remove_file(&dest);
+            format!("{}: {e}", dest.display())
+        })?;
         Ok(Copied::Local(dest))
     }
 }
 
-/// `dir/name`, or `dir/name (2)`, `(3)`… when a file of that name is already there.
-fn unique(dir: &Path, name: &str) -> PathBuf {
+/// Claims `dir/name`, or `dir/name (2)`, `(3)`… when a file of that name is already there, by making
+/// it empty: two windows never get the same name. [`LocalFile::make`] then fills it.
+fn claim(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     let (stem, ext) = split(name);
     let mut path = dir.join(format!("{stem}{ext}"));
     let mut n = 2;
-    while path.exists() {
+    loop {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
         path = dir.join(format!("{stem} ({n}){ext}"));
         n += 1;
     }
-    path
+}
+
+/// Removes a claimed file that could not be written. `false`: it is still there.
+fn give_back(path: &Path) -> bool {
+    #[cfg(test)]
+    if tests::NO_REMOVING.get() {
+        return false;
+    }
+    std::fs::remove_file(path).is_ok()
 }
 
 /// Writes `bytes` to a temporary file beside `path` and renames it over `path`, so a failed or
@@ -332,6 +371,9 @@ struct State {
     dirty_since: Option<f64>,
     retry: Option<(String, Vec<u8>, f64)>,
     download_next: bool,
+    /// The file's password is asked for, over this document ([`opening::settled`]): until then the
+    /// page is not the file, and nothing is saved.
+    asking: Option<u64>,
     /// An Open dialog on its way.
     picking: Option<Receiver<Option<PathBuf>>>,
     /// What the program should do next (see [`Request`]).
@@ -366,6 +408,7 @@ impl Link {
             dirty_since: None,
             retry: None,
             download_next: false,
+            asking: None,
             picking: None,
             requests: Vec::new(),
             server: None,
@@ -395,6 +438,9 @@ impl Link {
             if !is_document(name) {
                 return save_elsewhere(name, bytes);
             }
+            if link.state.borrow().asking.is_some() {
+                return Err("This document isn't open yet, so nothing is saved".into());
+            }
             if std::mem::take(&mut link.state.borrow_mut().download_next) {
                 let shown = link.name();
                 save_elsewhere(if shown.is_empty() { name } else { &shown }, bytes)?;
@@ -404,30 +450,48 @@ impl Link {
         }));
     }
 
-    /// Reads the file into the app. `false` (and the reason in the title row) when it can't.
+    /// Reads the file into the app. `false` when it can't: the reason is in the title row, and the
+    /// blank page is a new document ([`Self::not_opened`]). `true` also while its password is asked
+    /// for: [`Self::tick`] sees what comes of that.
     pub fn open(&self, app: &mut WordApp) -> bool {
         let read = self.state.borrow_mut().store.read();
         let name = self.name();
         match read {
             Ok(bytes) => {
-                let data = wordcraft_engine::cmd::insert::base64_encode(&bytes);
-                match app.run("file.open", serde_json::json!({"path": name, "data": data})) {
-                    Ok(_) => {
-                        app.session.dirty = false;
-                        self.remember();
-                        true
-                    }
-                    Err(e) => {
-                        self.fail(&format!("Couldn't open \"{name}\": {e}"));
-                        false
-                    }
-                }
+                let got = opening::open(app, &name, &bytes);
+                self.opened(app, &got)
             }
             Err(e) => {
-                self.fail(&format!("Couldn't open the document: {e}"));
+                self.not_opened(&format!("Couldn't open the document: {e}"));
                 false
             }
         }
+    }
+
+    /// What became of opening the file. `false`: it is not on the page, and won't be.
+    fn opened(&self, app: &mut WordApp, got: &Got) -> bool {
+        self.state.borrow_mut().asking = None;
+        // The keyboard is the page's again, after a password question too.
+        app.canvas.want_focus = !matches!(got, Got::Asking(_));
+        match got {
+            Got::Shown => self.remember(),
+            Got::Asking(over) => self.state.borrow_mut().asking = Some(*over),
+            Got::Failed(why) => {
+                self.not_opened(&format!("Couldn't open \"{}\" ({why})", self.name()));
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The file is not on the page: what is typed there is a new document, and the file is never
+    /// written (card 418: the blank page was saved over it).
+    fn not_opened(&self, why: &str) {
+        let t = self.now();
+        let mut s = self.state.borrow_mut();
+        log::warn!("{why}");
+        s.store = Box::new(LocalFile::new_in(s.folders.documents.clone()));
+        s.notice = Some((format!("{why}. This is a new document."), t));
     }
 
     fn remember(&self) {
@@ -686,6 +750,11 @@ impl Link {
             drop(s);
             app.status(msg);
         }
+        let asked = self.state.borrow().asking;
+        if let Some(over) = asked {
+            let Some(got) = opening::settled(app, over) else { return };
+            self.opened(app, &got);
+        }
         let picked = {
             let mut s = self.state.borrow_mut();
             match s.picking.as_ref().map(Receiver::try_recv) {
@@ -734,6 +803,12 @@ impl Link {
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
+    }
+
+    /// Shows `msg` in the title row at once (WordCraft's own status line is hidden in Docs).
+    pub fn say(&self, msg: String) {
+        let t = self.now();
+        self.state.borrow_mut().notice = Some((msg, t));
     }
 
     fn news(&self, msg: String) {
@@ -824,6 +899,63 @@ pub fn temp_dir(tag: &str) -> PathBuf {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
     use super::*;
+
+    thread_local! {
+        /// A folder where files can be made but not removed (some shares are like that).
+        pub static NO_REMOVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// A folder where writing "Notes.docx" fails and its claimed file can't be removed, until the
+    /// returned path (in the way of the temporary file) is gone.
+    fn stuck(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = temp_dir(tag);
+        let in_the_way = dir.join(format!(".Notes.docx.{}.tmp", std::process::id()));
+        std::fs::create_dir(&in_the_way).unwrap();
+        NO_REMOVING.set(true);
+        (dir, in_the_way)
+    }
+
+    fn all_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut all: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()))
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn desktop_a_name_that_could_not_be_written_is_used_again() {
+        for copy in [false, true] {
+            let (dir, in_the_way) = stuck(&format!("again-{copy}"));
+            let mut f = LocalFile::new_in(dir.clone());
+            let mut save = |bytes: &[u8]| if copy { f.keep_copy("Notes.docx", bytes).is_ok() } else { f.write("Notes.docx", bytes).is_ok() };
+            for n in 0..3 {
+                assert!(!save(b"mine"), "control: try {n} fails");
+                assert_eq!(all_files(&dir), [("Notes.docx".to_string(), Vec::new())], "try {n} left another empty file");
+            }
+            std::fs::remove_dir(&in_the_way).unwrap();
+            assert!(save(b"mine"));
+            assert_eq!(all_files(&dir), [("Notes.docx".to_string(), b"mine".to_vec())]);
+            NO_REMOVING.set(false);
+        }
+    }
+
+    #[test]
+    fn desktop_a_claimed_name_someone_else_filled_is_never_written_over() {
+        let (dir, in_the_way) = stuck("filled");
+        let mut f = LocalFile::new_in(dir.clone());
+        assert!(f.write("Notes.docx", b"mine").is_err(), "control: the write fails");
+        std::fs::write(dir.join("Notes.docx"), b"theirs").unwrap();
+        std::fs::remove_dir(&in_the_way).unwrap();
+        f.write("Notes.docx", b"mine").unwrap();
+        assert_eq!(std::fs::read(dir.join("Notes.docx")).unwrap(), b"theirs");
+        assert_eq!(std::fs::read(f.location().unwrap()).unwrap(), b"mine");
+        assert_eq!(all_files(&dir).len(), 2);
+        NO_REMOVING.set(false);
+    }
 
     #[test]
     fn a_write_replaces_the_file_whole_and_leaves_no_temporary_file() {

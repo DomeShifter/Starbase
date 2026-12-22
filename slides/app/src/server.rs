@@ -1077,6 +1077,7 @@ impl crate::shell::Drive for Link {
             Page::Live => "live",
             Page::Older { .. } => "older",
             Page::Returning { .. } => "returning",
+            Page::NotOpened => "not opened",
         };
         format!("{},\"page\":\"{page}\"}}", panel.strip_suffix('}').unwrap_or("{"))
     }
