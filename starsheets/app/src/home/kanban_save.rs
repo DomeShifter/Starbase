@@ -90,6 +90,11 @@ impl Failure {
         }
     }
 
+    /// Sent again by itself once the page's own person is signed in again (card 424).
+    pub(super) fn waits_for_sign_in(&self) -> bool {
+        matches!(self, Failure::SignedOut | Failure::OtherPerson)
+    }
+
     /// Goes away by itself once the server answers fine again.
     pub(super) fn recovers(&self) -> bool {
         matches!(self, Failure::SignedOut | Failure::Server)

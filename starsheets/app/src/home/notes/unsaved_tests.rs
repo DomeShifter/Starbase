@@ -52,38 +52,70 @@ fn notes_unsaved_asks_while_anything_typed_is_not_on_the_server() {
     assert!(n.unsaved_work(), "a delete not sent yet");
 }
 
+/// `n` with an edit whose save was refused (`answer`).
+fn refused(answer: Response) -> Notes {
+    let mut n = open();
+    edit(&mut n);
+    assert_eq!(n.next_send(false), (None, true));
+    assert!(n.begin_save().is_some());
+    n.pending = true;
+    assert!(n.unsaved_work(), "a save on its way (or never answered)");
+    n.take_answers(vec![("f1".into(), answer)]);
+    assert!(n.error.is_some() && n.unsaved_work(), "said, kept, and closing asks");
+    assert_eq!(n.next_send(false), (None, false), "never by itself");
+    n
+}
+
+/// The save that `n` sends now goes through: once, and nothing is left to send or to ask about.
+fn saved_once(mut n: Notes) {
+    assert!(n.begin_save().is_some());
+    // What sending does (`request` in app.rs, browser only).
+    (n.pending, n.error) = (true, None);
+    assert_eq!(n.next_send(true), (None, false), "not twice");
+    n.take_answers(vec![("f1".into(), Response::Saved("v2".into()))]);
+    assert_eq!(n.next_send(false), (None, false));
+    assert!(!n.unsaved_work(), "saved");
+}
+
 #[test]
-fn notes_unsaved_a_refused_or_unanswered_save_is_kept_and_sent_once_by_try_again() {
-    for error in [OTHER, "please sign in", "the file server can't be reached"] {
-        let mut n = open();
-        edit(&mut n);
-        assert_eq!(n.next_send(false), (None, true));
-        assert!(n.begin_save().is_some());
-        n.pending = true;
-        assert!(n.unsaved_work(), "a save on its way (or never answered)");
-        n.take_answers(vec![("f1".into(), Response::Failed(error.into()))]);
-        assert_eq!(n.error.as_deref(), Some(error), "said in the server's words");
-        assert!(n.unsaved_work(), "{error}: kept, and closing asks");
-        assert_eq!(n.next_send(false), (None, false), "{error}: never by itself");
-        // The right person is back: one save, then nothing is left to send or to ask about.
+fn notes_unsaved_a_failed_save_is_kept_and_sent_once_by_try_again() {
+    for error in ["the file server can't be reached", "The server said 500."] {
+        let mut n = refused(Response::Failed(error.into()));
+        assert_eq!(n.error.as_deref(), Some(error));
+        n.signed_in(1);
+        assert!(!n.retry, "a sign-in is not what it waits for");
         assert_eq!(n.next_send(true), (None, true));
-        assert!(n.begin_save().is_some());
-        (n.pending, n.error) = (true, None);
-        assert_eq!(n.next_send(true), (None, false), "not twice");
-        n.take_answers(vec![("f1".into(), Response::Saved("v2".into()))]);
-        assert_eq!(n.next_send(false), (None, false));
-        assert!(!n.unsaved_work(), "saved");
+        saved_once(n);
     }
 }
 
-/// A delete refused for the same reason stays queued, says why and waits.
+#[test]
+fn notes_unsaved_a_save_waiting_for_a_sign_in_goes_by_itself_once() {
+    for said in ["please sign in", OTHER] {
+        let mut n = refused(Response::SignIn(said.into()));
+        assert_eq!(n.error.as_deref(), Some(said), "the server's words");
+        n.signed_in(0);
+        assert!(!n.retry && n.waits_for_sign_in, "nobody came back yet");
+        n.signed_in(1);
+        assert!(std::mem::take(&mut n.retry), "the page's person is back");
+        assert_eq!(n.next_send(true), (None, true));
+        n.signed_in(1);
+        assert!(!n.retry, "told once");
+        saved_once(n);
+    }
+}
+
+/// A delete refused for the same reason stays queued, says why and goes when the person is back.
 #[test]
 fn notes_unsaved_a_refused_delete_stays_queued() {
-    let mut n = open();
-    n.queue_op("a", "bin");
-    assert!(n.next_op().is_some());
-    let said = serde_json::json!({"error": OTHER, "other_person": true});
-    n.take_answers(vec![("f1".into(), Response::Reply("item", 422, said))]);
-    assert_eq!((n.ops.len(), n.op_held, n.error.as_deref()), (1, true, Some(OTHER)));
-    assert!(n.unsaved_work() && n.next_op().is_none());
+    for (status, waits) in [(401, true), (422, true), (500, false)] {
+        let mut n = open();
+        n.queue_op("a", "bin");
+        assert!(n.next_op().is_some());
+        n.take_answers(vec![("f1".into(), Response::Reply("item", status, serde_json::json!({"error": OTHER})))]);
+        assert_eq!((n.ops.len(), n.op_held, n.error.as_deref()), (1, true, Some(OTHER)));
+        assert!(n.unsaved_work() && n.next_op().is_none());
+        n.signed_in(1);
+        assert_eq!(n.retry, waits, "{status}");
+    }
 }

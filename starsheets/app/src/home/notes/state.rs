@@ -8,10 +8,17 @@ use crate::home::header::Workspace;
 
 use super::book::{Filter, Item, Note, Notebook, State, View};
 
+/// The refusals a sign-in ends (card 424): signed out, or somebody else is signed in now.
+pub(super) fn needs_sign_in(status: u16) -> bool {
+    status == 401 || status == starbase_design::page_person::STATUS
+}
+
 pub(super) enum Response {
     Opened(Notebook, String),
     Saved(String),
     Failed(String),
+    /// Refused with [`needs_sign_in`], in the server's words.
+    SignIn(String),
     /// An `api/notes` answer to a list, a notebook action or the Share window: the request's
     /// name, the HTTP status (0 = the server could not be reached) and the JSON body.
     Reply(&'static str, u16, serde_json::Value),
@@ -247,6 +254,11 @@ pub(in crate::home) struct Notes {
     /// What the save in flight carried (card 311 D): its answer only clears `dirty` if nothing changed since.
     pub(super) sent: Option<Vec<u8>>,
     pub(super) error: Option<String>,
+    /// The save or Bin op was refused because the sign-in ended or is somebody else's now (card 424):
+    /// sent again once the page's own person is signed in again.
+    pub(super) waits_for_sign_in: bool,
+    /// The sign-ins (`account::came_back`) already acted on.
+    pub(super) came_back: u32,
     pub(super) book: Option<Notebook>,
     /// Answers as they arrive, each with the notebook id that was open when it was asked. Opening
     /// another notebook keeps this inbox (`next_book`), so the list and Bin answers still in flight
@@ -608,6 +620,12 @@ impl Notes {
                     Response::Failed(error) => {
                         self.sent = None;
                         self.error = Some(error);
+                        self.waits_for_sign_in = false;
+                    }
+                    Response::SignIn(error) => {
+                        self.sent = None;
+                        self.error = Some(error);
+                        self.waits_for_sign_in = true;
                     }
                     Response::Reply(..) => {}
                 }
@@ -639,7 +657,8 @@ impl Notes {
     /// stays so), or words still in the Take-a-note box or in the note that is open (card 424).
     pub(in crate::home) fn unsaved_work(&self) -> bool {
         let words = |s: &str| !s.trim().is_empty();
-        let open = self.can_edit()
+        // Not `can_edit`: words typed before the notebook's folder began to move are still only here.
+        let open = self.writable
             && self.editor.as_ref().is_some_and(|e| {
                 let now = (e.title.clone(), e.text.clone(), e.items.clone(), e.colour.clone(), e.labels.clone(), e.pinned);
                 let kept = self.book.as_ref().and_then(|b| b.get(&e.id)).map(content);
@@ -680,6 +699,14 @@ impl Notes {
             }
         }
         None
+    }
+
+    /// The page's own person is signed in again (`times` goes up): what was refused for that is sent
+    /// again, once, as "Try again" does.
+    pub(super) fn signed_in(&mut self, times: u32) {
+        if std::mem::replace(&mut self.came_back, times) != times && std::mem::take(&mut self.waits_for_sign_in) {
+            self.retry = true;
+        }
     }
 
     /// What to send this frame (`retry` = "Try again" was clicked): the next queued Bin op first, and
@@ -839,6 +866,7 @@ impl Notes {
                 self.error = Some(v["error"].as_str().map(str::to_string).unwrap_or_else(|| "That didn't work. Nothing has been changed.".into()));
                 self.ops.insert(0, op);
                 self.op_held = true;
+                self.waits_for_sign_in = needs_sign_in(status);
             }
         }
     }

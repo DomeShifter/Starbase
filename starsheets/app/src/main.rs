@@ -41,6 +41,11 @@ mod house_words_tests;
 mod rowwrapfit_tests;
 #[cfg(test)]
 mod settings_frame_tests;
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod signin_again;
+#[cfg(test)]
+mod signin_again_tests;
 #[cfg(test)]
 mod slowsheet_parse_profile_tests;
 #[cfg(test)]
@@ -51,7 +56,6 @@ mod smartfill_account_tests;
 mod smartfill_setting_tests;
 #[cfg(test)]
 mod suggest_switches_tests;
-#[cfg(any(target_arch = "wasm32", test))]
 mod unload_guard;
 // The web app's "continue to" after sign-in; its check is also tested natively.
 #[cfg(any(target_arch = "wasm32", test))]

@@ -1,6 +1,8 @@
 ### Fixed
 - When your sign-in ends while you type and somebody else signs in on the same browser, your page no longer saves your typing as them. The server refuses it and the page says whose it is; your text stays on the page and is saved once you sign in again (card 424, part 1).
+- Signing in again through the sign-in box no longer starts the page again while something on it isn't saved: the box says your text is kept, closes, and the text is saved once. If somebody else signs in there, it says whose text it is and saves nothing.
+- Notes saves by itself once you are signed in again, also when you signed in in another tab.
 - Notes: closing the tab with something not saved yet (typing, a failed or refused save) now asks first, as Kanban does.
 
-Can now: be sure that what you typed is never saved under somebody else's name, and be asked before closing a tab with unsaved notes.
+Can now: sign in again when your sign-in ends without losing what you typed, be sure it is never saved under somebody else's name, and be asked before closing a tab with unsaved notes.
 Area: all

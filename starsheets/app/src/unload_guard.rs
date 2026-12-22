@@ -9,7 +9,7 @@ pub fn should_guard(editing_cell: bool, unsaved: bool) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::set;
+pub use web::{on, set};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -19,6 +19,11 @@ mod web {
     thread_local! {
         static ON: Cell<bool> = const { Cell::new(false) };
         static INSTALLED: RefCell<bool> = const { RefCell::new(false) };
+    }
+
+    /// Whether leaving now would lose something, as last said.
+    pub fn on() -> bool {
+        ON.with(Cell::get)
     }
 
     /// Turns the guard on or off (cheap: call it every frame).
