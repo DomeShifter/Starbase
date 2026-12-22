@@ -380,8 +380,7 @@ fn desktop_new_decks_made_at_once_never_share_a_name() {
                 });
             }
         });
-        let made: std::collections::BTreeSet<Vec<u8>> =
-            std::fs::read_dir(&dir).unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).collect();
+        let made: std::collections::BTreeSet<Vec<u8>> = std::fs::read_dir(&dir).unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).collect();
         assert_eq!(made.len(), 8, "every window's content is in a file of its own");
     }
 }

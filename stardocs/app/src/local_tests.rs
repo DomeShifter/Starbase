@@ -633,7 +633,11 @@ fn desktop_new_files_made_at_once_never_share_a_name() {
                             let bytes = format!("window {n}").into_bytes();
                             let mut f = LocalFile::new_in(dir);
                             start.wait();
-                            if copy { f.keep_copy("Notes.docx", &bytes).unwrap() } else { f.write("Notes.docx", &bytes).unwrap() }
+                            if copy {
+                                f.keep_copy("Notes.docx", &bytes).unwrap()
+                            } else {
+                                f.write("Notes.docx", &bytes).unwrap()
+                            }
                             (f.location().unwrap(), bytes)
                         })
                     })
