@@ -12,6 +12,7 @@ use egui::{RichText, Ui};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
 
+use crate::workbookmark::WorkbookMark;
 use crate::{house, theme};
 
 const PANEL_W: f32 = 320.0;
@@ -86,12 +87,15 @@ pub struct PivotPanel {
     pub just_opened: bool,
     /// Closed with ✕ while in this pivot (it opens again in another one).
     closed_for: Option<String>,
-    /// What `pivot.fields` said, for (file, revision, pivot).
-    info: Option<((u64, u64, String), Json)>,
+    /// What `pivot.fields` said, for (workbook, sheet, pivot): two sheets may each have a pivot
+    /// table of that name, and the open one's is meant.
+    info: Option<(WorkbookMark, usize, String, Json)>,
     /// A calculated field being added or changed: (old name, name, formula).
     calc: Option<(Option<String>, String, String)>,
     condition: Condition,
     error: Option<String>,
+    /// Which table the panel shows (file, sheet and name), for the ids of its buttons and menus.
+    table: String,
 }
 
 impl PivotPanel {
@@ -124,12 +128,19 @@ impl PivotPanel {
     }
 
     fn info(&mut self, app: &mut SheetApp, name: &str) -> Option<Json> {
-        let key = app.session.active().map(|d| (d.uid, d.revision, name.to_string()))?;
-        if self.info.as_ref().is_none_or(|(k, _)| *k != key) {
-            let v = app.session.run("pivot.fields", json!({ "pivot": name, "items": true })).ok()?;
-            self.info = Some((key, v));
+        let d = app.session.active()?;
+        let sheet = d.wb.active_sheet();
+        if let Some((from, on, pivot, v)) = &self.info
+            && from.matches(d)
+            && *on == sheet
+            && pivot == name
+        {
+            return Some(v.clone());
         }
-        self.info.as_ref().map(|(_, v)| v.clone())
+        let from = WorkbookMark::of(d);
+        let v = app.session.run("pivot.fields", json!({ "pivot": name, "items": true })).ok()?;
+        self.info = Some((from, sheet, name.to_string(), v.clone()));
+        Some(v)
     }
 
     fn run(&mut self, app: &mut SheetApp, cmd: &str, p: Json) {
@@ -170,9 +181,15 @@ impl PivotPanel {
                         ui.add_space(house::S);
                         ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
                     }
+                    // Every button belongs to its table, area and field (`push_id`), so a click begun on
+                    // one never lands on what took its place when the table or its fields changed.
+                    let d = app.session.active();
+                    let (file, sheet) = d.map_or((0, ""), |d| (d.uid, d.wb.active().map_or("", |sh| sh.name.as_str())));
+                    self.table = format!("{file}_{sheet}_{name}");
                     for (key, title) in [("rows", "Rows"), ("columns", "Columns"), ("values", "Values"), ("filters", "Filters")] {
                         house::gap(ui);
-                        self.area(app, ui, &name, &info, key, title);
+                        let id = (self.table.clone(), key);
+                        ui.push_id(id, |ui| self.area(app, ui, &name, &info, key, title));
                     }
                 });
             },
@@ -214,7 +231,9 @@ impl PivotPanel {
         for f in &shown {
             house::card_frame().show(ui, |ui| {
                 ui.set_width(PANEL_W - 2.0 * house::L);
-                self.card(app, ui, pivot, info, key, f);
+                // A field can be in Values twice, under two names.
+                let id = (f["field"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or(""));
+                ui.push_id(id, |ui| self.card(app, ui, pivot, info, key, f));
             });
             ui.add_space(house::S);
         }
@@ -256,7 +275,7 @@ impl PivotPanel {
                         let now = f["sort"].as_str().unwrap_or("asc");
                         let mut i = ORDERS.iter().position(|(_, v)| *v == now).unwrap_or(0);
                         let labels: Vec<&str> = ORDERS.iter().map(|(l, _)| *l).collect();
-                        if house::select(ui, &format!("pv_order_{key}_{field}"), half, &mut i, &labels, &[]) {
+                        if house::select(ui, &format!("pv_order_{key}_{field}_{}", self.table), half, &mut i, &labels, &[]) {
                             self.run(app, "pivot.sort", json!({ "pivot": pivot, "field": field, "order": ORDERS[i].1 }));
                         }
                     });
@@ -266,7 +285,7 @@ impl PivotPanel {
                             let now = f["group"].as_str().unwrap_or("none");
                             let mut i = GROUPS.iter().position(|(_, v)| *v == now).unwrap_or(0);
                             let labels: Vec<&str> = GROUPS.iter().map(|(l, _)| *l).collect();
-                            if house::select(ui, &format!("pv_group_{key}_{field}"), half, &mut i, &labels, &[]) {
+                            if house::select(ui, &format!("pv_group_{key}_{field}_{}", self.table), half, &mut i, &labels, &[]) {
                                 self.run(app, "pivot.group", json!({ "pivot": pivot, "field": field, "by": GROUPS[i].1 }));
                             }
                         });
@@ -298,7 +317,7 @@ impl PivotPanel {
                         let now = f["func"].as_str().unwrap_or("sum");
                         let mut i = FUNCS.iter().position(|(_, v)| *v == now).unwrap_or(0);
                         let labels: Vec<&str> = FUNCS.iter().map(|(l, _)| *l).collect();
-                        if house::select(ui, &format!("pv_func_{caption}"), half, &mut i, &labels, &[]) {
+                        if house::select(ui, &format!("pv_func_{caption}_{}", self.table), half, &mut i, &labels, &[]) {
                             self.run(app, "pivot.valueSettings", json!({ "pivot": pivot, "field": caption, "func": FUNCS[i].1 }));
                         }
                     });
@@ -307,7 +326,7 @@ impl PivotPanel {
                         let now = f["showAs"].as_str().unwrap_or("normal");
                         let mut i = SHOW_AS.iter().position(|(_, v)| *v == now).unwrap_or(0);
                         let labels: Vec<&str> = SHOW_AS.iter().map(|(l, _)| *l).collect();
-                        if house::select(ui, &format!("pv_show_{caption}"), half, &mut i, &labels, &[]) {
+                        if house::select(ui, &format!("pv_show_{caption}_{}", self.table), half, &mut i, &labels, &[]) {
                             self.run(app, "pivot.valueSettings", json!({ "pivot": pivot, "field": caption, "showAs": SHOW_AS[i].1 }));
                         }
                     });
@@ -337,7 +356,7 @@ impl PivotPanel {
         let mut apply_condition = false;
         ui.horizontal(|ui| {
             let half = (PANEL_W - 2.0 * house::L - house::S) / 2.0;
-            house::select(ui, &format!("pv_cond_{field}"), half, &mut self.condition.op, CONDITIONS, &[0, 5]);
+            house::select(ui, &format!("pv_cond_{field}_{}", self.table), half, &mut self.condition.op, CONDITIONS, &[0, 5]);
             if self.condition.op > 0 {
                 let r = ui.add_sized([half, house::FIELD_HEIGHT], house::field(&mut self.condition.value, house::BODY));
                 apply_condition = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -368,7 +387,7 @@ impl PivotPanel {
         egui::ScrollArea::vertical().id_salt(format!("pv_items_{field}")).max_height(160.0).show(ui, |ui| {
             for item in &items {
                 let mut on = shown(item);
-                if ui.checkbox(&mut on, item.as_str()).changed() {
+                if ui.push_id(item, |ui| ui.checkbox(&mut on, item.as_str()).changed()).inner {
                     let mut now: Vec<String> = items.iter().filter(|i| shown(i)).cloned().collect();
                     if on {
                         now.push(item.clone());
