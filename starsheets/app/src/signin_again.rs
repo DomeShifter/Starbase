@@ -25,6 +25,6 @@ pub fn next(page: Option<(&str, &str)>, now: Option<(&str, &str)>, unsaved: bool
         (Some(_), None) => Next::Reload,
         (Some(_), Some(_)) if !unsaved => Next::Reload,
         (Some(now), Some(page)) if now.0 == page.0 => Next::GoOn,
-        (Some(now), Some(page)) => Next::Say(starbase_design::page_person::refused(now.1, Some(page.1))),
+        (Some(now), Some(page)) => Next::Say(starbase_design::page_person::refused(now.1, Some(page.1), true)),
     }
 }

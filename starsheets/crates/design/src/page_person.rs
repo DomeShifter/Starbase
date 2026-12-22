@@ -16,8 +16,15 @@ pub const PERSON: &str = "x-starbase-person";
 /// a conflict (409) or offline (502-504), so the text is kept as after any failed save.
 pub const STATUS: u16 = 422;
 
-/// The refusal in words. `now`: who is signed in; `page`: whose page it is, if known.
-pub fn refused(now: &str, page: Option<&str>) -> String {
+/// Whether a reply answered somebody else than the page's person (`said`: its [`PERSON`]). What it says
+/// about that person (their role, "no access") is not about this page's.
+pub fn for_other(_said: Option<&str>, _page: Option<&str>) -> bool {
+    false
+}
+
+/// The refusal in words. `now`: who is signed in; `page`: whose page it is, if known; `saves`: the
+/// request carried something typed or made here, which must stay on the page.
+pub fn refused(now: &str, page: Option<&str>, _saves: bool) -> String {
     let (whose, who) = page.map_or(("someone else", "them"), |p| (p, p));
     format!("You're signed in as {now} now. This page belongs to {whose}: sign in as {who} to save it.")
 }

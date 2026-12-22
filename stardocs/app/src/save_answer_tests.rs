@@ -72,14 +72,15 @@ fn a_name_typed_during_the_first_save_is_kept() {
     assert_eq!(renamed_meanwhile("Letter.docx", "Plan v1.2.docx"), Some("Plan v1.2".into()));
 }
 
-/// Card 424: somebody else signed in on this browser (422). An ordinary failed save: the text is
+/// Card 424: somebody else signed in on this browser. This proves the choice of the refusal's status:
+/// one that Docs already reads as an ordinary failed save, so `server.rs` needed no change for it. An ordinary failed save: the text is
 /// kept and tried again, never a conflict, "no access" or signed out, whoever saves.
 #[test]
 fn another_persons_sign_in_keeps_the_text_and_tries_again() {
     let said = "You're signed in as Ben now. This page belongs to Ann: sign in as Ann to save it.";
     for importing in [false, true] {
         for commenter in [false, true] {
-            let n = next(Ok(422), said, importing, commenter);
+            let n = next(Ok(starbase_design::page_person::STATUS), said, importing, commenter);
             assert_eq!(n, Next::TryAgain(format!("Not saved ({said})")), "importing {importing} commenter {commenter}");
         }
     }

@@ -143,9 +143,27 @@ async fn page_person_annes_typing_is_not_saved_as_ben() {
     for odd in ["", "nobody-here"] {
         let g = w.ask("POST", "/api/folders?name=Odd", &w.ben, Some(odd), &[], b"").await;
         assert_eq!(g.status, REFUSED, "{odd:?}");
-        assert_eq!(g.json["error"], "You're signed in as Ben Hur now. This page belongs to someone else: sign in as them to save it.");
+        assert_eq!(
+            g.json["error"],
+            "You're signed in as Ben Hur now. This page belongs to someone else: reload it to go on as Ben Hur, or sign in as them."
+        );
     }
-    // Reading is not refused.
+    // What saves nothing typed (a star, sharing, a delete) does not speak of saving.
+    for (m, uri) in [("POST", format!("{uri}/star")), ("POST", format!("{uri}/sharing")), ("DELETE", uri.clone())] {
+        let g = w.ask(m, &uri, &w.ben, Some("s424sann"), &[], b"{}").await;
+        let words = "You're signed in as Ben Hur now. This page belongs to Ann Lee: reload it to go on as Ben Hur, or sign in as Ann Lee.";
+        assert_eq!((g.status, g.json["error"].as_str()), (REFUSED, Some(words)), "{m} {uri}");
+    }
+    // Reading is not refused, and every answer says whose it is: a page must not take Ben's role for
+    // Ann's (Docs and Slides ask for theirs every 10 s). "No access" and "not found" say it too.
+    let sharing = w.ask("GET", &format!("{uri}/sharing"), &w.ben, Some("s424sann"), &[], b"").await;
+    assert_eq!((sharing.status, sharing.headers.get(PERSON).map(|v| v.to_str().unwrap())), (200, Some("s424sben")));
+    let hidden = w.ask("POST", "/api/files?name=h.txt&as_is=1", &w.ann, None, &[], b"h").await;
+    for id in [hidden.json["id"].as_str().unwrap(), "nosuchid"] {
+        let g = w.ask("GET", &format!("/api/files/{id}/sharing"), &w.ben, Some("s424sann"), &[], b"").await;
+        assert!(matches!(g.status, 403 | 404), "{}", g.status);
+        assert_eq!(g.headers.get(PERSON).map(|v| v.to_str().unwrap()), Some("s424sben"), "{id}");
+    }
     assert_eq!(w.ask("GET", &uri, &w.ben, Some("s424sann"), &[], b"").await.status, 200);
 }
 

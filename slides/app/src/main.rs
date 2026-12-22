@@ -76,6 +76,8 @@ mod serverfile;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
+#[cfg(test)]
+mod role_person_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
 

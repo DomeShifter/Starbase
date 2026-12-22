@@ -16,12 +16,12 @@ fn differs(page: &[u8], me: &auth::User) -> bool {
 
 /// Why `me` may not act for a page that said it belongs to `page`; `None`: it is their own.
 /// The names are ones any signed-in person can list (the Share window's `GET /api/users`).
-pub(crate) fn why_not(app: &App, page: &[u8], me: &auth::User) -> Option<String> {
+pub(crate) fn why_not(app: &App, page: &[u8], me: &auth::User, saves: bool) -> Option<String> {
     if !differs(page, me) {
         return None;
     }
     let owner = auth::users(&app.store).into_iter().find(|u| u.username.as_bytes() == page);
-    Some(refused(&me.name, owner.as_ref().map(|u| u.name.as_str())))
+    Some(refused(&me.name, owner.as_ref().map(|u| u.name.as_str()), saves))
 }
 
 /// The refusal of `/api/<p>` when it writes, came from somebody else's page, and is not one that
@@ -32,7 +32,7 @@ pub(crate) fn refusal(app: &App, headers: &HeaderMap, me: Option<&auth::User>, m
     if !routes::is_change(m, p) || routes::any_page(m, p) {
         return None;
     }
-    let why = headers.get_all(HEADER).iter().find_map(|page| why_not(app, page.as_bytes(), me))?;
+    let why = headers.get_all(HEADER).iter().find_map(|page| why_not(app, page.as_bytes(), me, true))?;
     Some(send_json(&json!({ "error": why, "other_person": true }), STATUS))
 }
 

@@ -437,7 +437,7 @@ async fn connection(
                     // Card 424: a tab loaded for somebody else does not join as the person signed in now.
                     // A message, never "no access": the tab keeps its unsent changes and tries again.
                     if let (Some(page), Some(me)) = (&page, &user)
-                        && let Some(why) = crate::page_person::why_not(&app, page.as_bytes(), me)
+                        && let Some(why) = crate::page_person::why_not(&app, page.as_bytes(), me, true)
                     {
                         let _ = socket.send(Message::Text(text(&ToClient::Message { text: why }).into())).await;
                         return;

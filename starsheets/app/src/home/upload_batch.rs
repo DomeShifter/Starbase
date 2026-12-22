@@ -290,6 +290,11 @@ impl UploadBatch {
     pub fn resumable(&self) -> usize {
         self.count(|s| *s == Status::WaitingToResume)
     }
+    /// Files not on the server yet that only this page holds: starting it again would lose them.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn holds_files(&self) -> bool {
+        false
+    }
     /// Still to be sent or being sent now.
     pub fn busy(&self) -> bool {
         self.count(|s| matches!(s, Status::Waiting | Status::Sending | Status::Checking)) > 0
@@ -979,6 +984,24 @@ mod tests {
         assert_eq!(b.total(), 3, "Clear keeps them");
         b.cancel();
         assert_eq!(b.total(), 0);
+    }
+
+    /// Card 424: what a page start would lose: files only this page holds. Not a finished batch, nor a
+    /// file left from an earlier visit (its bytes are not here).
+    #[test]
+    fn signin_again_unfinished_uploads_hold_the_page() {
+        let mut b = batch(1, 10);
+        assert!(b.holds_files(), "waiting");
+        let s = b.next_to_send(0.0);
+        assert!(b.holds_files(), "being sent");
+        b.answer(s[0].id, saved(), 0.0);
+        assert!(!b.holds_files(), "saved");
+        let mut b = batch(1, 10);
+        b.park_unfinished();
+        assert!(b.holds_files(), "waits to go on, its bytes are here");
+        b.items[0].bytes = None;
+        assert!(!b.holds_files(), "left from an earlier visit");
+        assert!(!UploadBatch::default().holds_files());
     }
 
     fn harness(b: UploadBatch) -> egui_kittest::Harness<'static, UploadBatch> {

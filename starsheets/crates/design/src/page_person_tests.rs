@@ -1,4 +1,4 @@
-use super::{marks, refused};
+use super::{for_other, marks, refused};
 
 #[test]
 fn page_person_marks_only_writes_to_this_site() {
@@ -19,6 +19,17 @@ fn page_person_marks_only_writes_to_this_site() {
 
 #[test]
 fn page_person_words_name_both_people() {
-    assert_eq!(refused("Ben", Some("Ann")), "You're signed in as Ben now. This page belongs to Ann: sign in as Ann to save it.");
-    assert_eq!(refused("Ben", None), "You're signed in as Ben now. This page belongs to someone else: sign in as them to save it.");
+    assert_eq!(refused("Ben", Some("Ann"), true), "You're signed in as Ben now. This page belongs to Ann: sign in as Ann to save it.");
+    assert_eq!(refused("Ben", None, true), "You're signed in as Ben now. This page belongs to someone else: sign in as them to save it.");
+    let other = "You're signed in as Ben now. This page belongs to Ann: reload it to go on as Ben, or sign in as Ann.";
+    assert_eq!(refused("Ben", Some("Ann"), false), other);
+}
+
+/// Ben's role (viewer, "no access") is not Ann's: her page leaves such an answer alone.
+#[test]
+fn page_person_an_answer_to_somebody_else_is_not_this_pages() {
+    assert!(for_other(Some("ben"), Some("ann")));
+    assert!(!for_other(Some("ann"), Some("ann")));
+    // An older server says nothing, and a page with sign-in off knows nobody: as before.
+    assert!(!for_other(None, Some("ann")) && !for_other(Some("ben"), None) && !for_other(None, None));
 }

@@ -106,6 +106,8 @@ mod paste_html_tests;
 mod paste_limits_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod paste_table_tests;
+#[cfg(test)]
+mod role_person_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
 // Card 359: deleting all of a comment's text deletes the comment (and its replies).
