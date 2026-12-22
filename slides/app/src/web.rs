@@ -225,6 +225,7 @@ impl eframe::App for WebShell {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::emacs_keys::strip(ctx, raw);
+        starbase_design::key_order::step(ctx, raw, starbase_design::key_order::box_or_page(ctx));
         if crate::shell::take_alt_slash(&mut raw.events) {
             self.shell.search_key = true;
             ctx.request_repaint();

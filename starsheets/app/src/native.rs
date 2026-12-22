@@ -930,7 +930,7 @@ impl eframe::App for NativeShell {
         if self.home.is_some() {
             return;
         }
-        self.input.raw_input(raw);
+        starbase_design::key_order::step(ctx, raw, crate::input::keys_place(ctx, &self.app, self.home.is_some()));
         self.autolink.saw_input(raw);
         self.app.raw_input_hook(ctx, raw);
     }

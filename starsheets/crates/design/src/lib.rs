@@ -699,6 +699,10 @@ mod comment_rule_tests;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
+#[cfg(feature = "egui")]
+pub mod key_order;
+#[cfg(all(test, feature = "egui"))]
+mod key_order_tests;
 /// Card 319 v3 S5b: what arrives on each kept copy (rule 8 target order), pure.
 pub mod lookalike_arrive;
 /// Card 368 S3b-A2: the three lead decisions of 17 Dec on the giver rule, table tests.
