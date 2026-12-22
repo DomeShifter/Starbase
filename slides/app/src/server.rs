@@ -409,7 +409,7 @@ impl Link {
             s.page
         };
         match (turn, page) {
-            (Turn::Ours, _) | (Turn::Gone, Page::Returning { .. }) => {}
+            (Turn::Ours, _) | (Turn::Gone, Page::Returning { .. } | Page::NotOpened) => {}
             (Turn::Back(_), _) => self.news(ONE_HERE.into()),
             (Turn::Gone, Page::Live | Page::Older { .. }) => {
                 self.set_page(Page::Returning { restored: page.restored() });
