@@ -50,8 +50,12 @@ mod versions;
 mod who;
 mod wordcount;
 
+#[cfg(test)]
+mod opening;
 #[cfg(any(target_arch = "wasm32", test))]
 mod save_answer;
+#[cfg(test)]
+mod saves;
 #[cfg(any(target_arch = "wasm32", test))]
 mod save_fallback;
 
