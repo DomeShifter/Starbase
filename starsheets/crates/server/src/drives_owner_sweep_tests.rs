@@ -47,7 +47,6 @@ const NO_DATA: &[(&str, &str)] = &[
 /// The routes that named the drive to its former member, the server's owner, before this slice.
 const NAMED: &[&str] = &[
     "/api/backup/list",
-    "/api/backup/people",
     "/api/files",
     "/api/files/batch",
     "/api/files/batch/{job}",
