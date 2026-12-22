@@ -94,7 +94,7 @@ fn filled() -> Driver {
         h.confirm_purge = Some(None);
         h.empty_kind = Some("folder");
         h.batch = Some(super::batch::Job::default());
-        h.big = vec![super::bigmove::BigJob::default()];
+        h.big.jobs = vec![super::bigmove::BigJob::default()];
         h.top_shown = Some(super::header::TopShown {
             app: "drive",
             search: Some(egui::Rect::from_min_size(egui::pos2(1.0, 2.0), egui::vec2(3.0, 4.0))),

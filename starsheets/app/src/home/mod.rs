@@ -28,6 +28,8 @@ mod appurl;
 mod audioface;
 mod batch;
 mod bigmove;
+#[cfg(test)]
+mod bigmove_tests;
 mod bin;
 #[cfg(test)]
 mod bin_tests;
@@ -472,10 +474,8 @@ pub struct Home {
     batch: Option<batch::Job>,
     /// Asked the server for a job left running (page reload) once.
     batch_checked: bool,
-    /// The big move on the job bar (card 177, bigmove.rs) and its failure note.
-    big: Vec<bigmove::BigJob>,
-    big_checked: bool,
-    big_message: Option<(starbase_design::ui::Message, bigmove::BigStart)>,
+    /// The big moves on the job bar and their failure note (card 348 H3a, bigmove.rs).
+    big: bigmove::BigMoves,
     /// Card 177 B2: big moves running now (server `moving`): what is moving -> the folder it goes to.
     /// Those items (and all inside) show greyed, "Moving to ...", read-only for everyone.
     moving: HashMap<String, String>,
