@@ -424,6 +424,16 @@ fn store_rows_name_their_gate() {
     }
 }
 
+/// Card 336 S5: the check that runs while building sees a store row without a rule.
+#[test]
+fn a_store_row_without_a_rule_does_not_build() {
+    assert!(routes::store_rows_name_a_rule(ROUTES));
+    let files = *routes::lookup("POST", &words(&["files"])).unwrap();
+    assert!(routes::store_rows_name_a_rule(&[files]), "positive control");
+    assert!(!routes::store_rows_name_a_rule(&[files, Route { gate: None, ..files }]));
+    assert!(routes::store_rows_name_a_rule(&[Route { gate: None, owner: Owner::Photos, ..files }]), "only the store's rows need one");
+}
+
 /// Card 336 S4a: each session arm has its own narrow row (owner Session, read before sign-in, small
 /// body); any other method or longer path stays with the accounts family row.
 #[test]

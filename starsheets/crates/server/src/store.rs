@@ -4354,7 +4354,7 @@ impl Store {
             // Version history in one reply: the file as it is now, and its earlier versions.
             // Paged with `before=<v>` (versions older than v) and `limit` (default 100, at most
             // 500); `more` says whether older ones are left. `can_restore` comes from the caller's
-            // role (main.rs sets it), so the app never guesses.
+            // role (main.rs sets it), so the app never guesses; nobody saying it is a no (card 336 S5).
             (["history"], "GET") => {
                 let limit = qs(q, "limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(HISTORY_PAGE).clamp(1, 500);
                 let mut all = self.version_list(fid)?;
@@ -4377,7 +4377,7 @@ impl Store {
                     },
                     "versions": all,
                     "more": more,
-                    "can_restore": qs(q, "can_restore") != Some("0"),
+                    "can_restore": qs(q, "can_restore") == Some("1"),
                 }))
             }
             (["versions", v, "name"], "POST") => {
