@@ -141,7 +141,8 @@ impl Queue {
                     crate::restore_workbook(s, &st.before);
                     heard.changed = true;
                 }
-                let newest = None;
+                self.undo_after = self.cseq;
+                let newest = Some(self.seq);
                 heard.send.push(if st.id == "edit.undo" { ToServer::Undo(newest) } else { ToServer::Redo(newest) });
             }
             _ => {
@@ -171,8 +172,8 @@ impl Queue {
         if self.too_big.is_empty() || self.confirmed.as_ref().is_some_and(|wb| crate::only_adds(wb, change, self.too_big_moved)) {
             return false;
         }
-        let _ = change;
-        false
+        self.too_big(m);
+        true
     }
 
     pub fn any_too_big(&self) -> bool {
@@ -211,10 +212,7 @@ impl Queue {
         self.seq = seq;
         // Ours, unless it was given up here with a refused one and the server took it after all:
         // then it comes as news, like someone else's.
-        if mine {
-            if self.pending.front().is_none_or(|p| p.cseq != cseq) {
-                return Heard::default();
-            }
+        if mine && self.pending.front().is_some_and(|p| p.cseq == cseq) {
             let p = self.pending.pop_front();
             if self.pending.is_empty() {
                 self.confirmed = s.active().map(|d| d.wb.clone());
@@ -239,10 +237,18 @@ impl Queue {
     /// The server refused our change `cseq`: it is undone here. None when it does not wait any
     /// more: it went with an earlier refusal, which said so.
     pub fn rejected(&mut self, s: &mut Session, cseq: u64) -> Option<(Heard, Refusal)> {
-        let id = self.pending.iter().find(|p| p.cseq == cseq).map(|p| p.id.clone()).unwrap_or_default();
-        self.pending.retain(|p| p.cseq != cseq);
-        let followed = self.undo_after > cseq;
-        Some((self.rebuild_without(s, None, None).0, Refusal { id, followed, kept: false, draft: None }))
+        let at = self.pending.iter().position(|p| p.cseq == cseq)?;
+        let p = self.pending.remove(at)?;
+        // What was done on top of it goes too, by the server's own rule (`Room::unheard`): now, so
+        // that it is never sent again after a reconnect.
+        let (heard, followed, draft) = if crate::is_typing(&p.change) {
+            (self.rebuild(s, None), false, None)
+        } else {
+            let (heard, gave_up, moved) = self.rebuild_without(s, None, Some(&p));
+            (heard, gave_up || self.undo_after >= cseq, Some(moved))
+        };
+        let kept = self.pending.iter().any(|p| p.cseq > cseq);
+        Some((heard, Refusal { id: p.id, followed, kept, draft }))
     }
 
     /// The server's replay of `cseq` came out differently: that change goes as its finished state,
