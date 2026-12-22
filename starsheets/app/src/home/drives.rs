@@ -22,6 +22,15 @@ pub(super) struct DriveState {
     pub(super) drive_activity: Option<DriveActivity>,
     /// A Leave / Delete drive question (card 303 S5).
     pub(super) drive_ask: Option<DriveAsk>,
+    /// The "added you" notice on show (drive id, name), and the drives already told this visit.
+    pub(super) drive_notice: Option<(String, String)>,
+    /// Who added me, for the notice on show (put back in the queue if another message takes the bar).
+    pub(super) drive_notice_by: String,
+    pub(super) drive_notice_seen: std::collections::HashSet<String>,
+    /// Card 355 S6: "Ada shared Budget.xlsx with you" (share_notices.rs).
+    pub(super) share_notices: starbase_design::ui::share_notice::ShareNotices,
+    /// More "added you" notices waiting to be shown, one after another.
+    pub(super) drive_notice_queue: std::collections::VecDeque<(String, String, String)>,
 }
 
 /// One drive I'm in, as `GET api/drives` lists it.
@@ -141,8 +150,8 @@ impl Home {
     /// until its own Open or Dismiss is clicked.
     pub(super) fn drive_notice_arrived(&mut self, ctx: &egui::Context, list: Vec<(String, String, String)>) {
         for n in list {
-            if self.drive_notice_seen.insert(n.0.clone()) {
-                self.drive_notice_queue.push_back(n);
+            if self.drv.drive_notice_seen.insert(n.0.clone()) {
+                self.drv.drive_notice_queue.push_back(n);
             }
         }
         self.drive_notice_next(ctx);
@@ -152,14 +161,14 @@ impl Home {
     fn drive_notice_next(&mut self, ctx: &egui::Context) {
         // Never pushes another message out unseen (the share notice, an Undo): waits its turn,
         // `drive_notice_ui` tries again every frame.
-        if self.drive_notice.is_some() || starbase_design::ui::message_bar::current(ctx).is_some_and(|m| m.owner != NOTICE_OWNER) {
+        if self.drv.drive_notice.is_some() || starbase_design::ui::message_bar::current(ctx).is_some_and(|m| m.owner != NOTICE_OWNER) {
             return;
         }
-        let Some((id, name, by)) = self.drive_notice_queue.pop_front() else { return };
+        let Some((id, name, by)) = self.drv.drive_notice_queue.pop_front() else { return };
         let who = if by.is_empty() { "Someone".to_string() } else { self.person(&by) };
         crate::house::toast_two(ctx, NOTICE_OWNER, &format!("{who} added you to the shared drive {name}"), "Open", "Dismiss");
-        self.drive_notice = Some((id, name));
-        self.drive_notice_by = by;
+        self.drv.drive_notice = Some((id, name));
+        self.drv.drive_notice_by = by;
     }
 
     /// Open goes to the drive; Open and Dismiss both clear ONLY the notice that was shown (by its
@@ -167,18 +176,18 @@ impl Home {
     pub(super) fn drive_notice_ui(&mut self, ctx: &egui::Context) {
         let open = crate::house::toast_first(ctx, NOTICE_OWNER);
         if !open && !crate::house::toast_second(ctx, NOTICE_OWNER) {
-            match (&self.drive_notice, starbase_design::ui::message_bar::current(ctx)) {
+            match (&self.drv.drive_notice, starbase_design::ui::message_bar::current(ctx)) {
                 (None, _) => self.drive_notice_next(ctx),
                 (Some(_), Some(m)) if m.owner == NOTICE_OWNER => {}
                 // Another message took the bar before it was read: it goes back to wait its turn.
                 (Some((id, name)), Some(_)) => {
-                    self.drive_notice_queue.push_front((id.clone(), name.clone(), self.drive_notice_by.clone()));
-                    self.drive_notice = None;
+                    self.drv.drive_notice_queue.push_front((id.clone(), name.clone(), self.drv.drive_notice_by.clone()));
+                    self.drv.drive_notice = None;
                 }
                 // The bar timed out: it stays on the server (and in `drive_notice_seen`), so it is
                 // not shown again this visit, but the next one is not held up behind it.
                 (Some(_), None) => {
-                    self.drive_notice = None;
+                    self.drv.drive_notice = None;
                     self.drive_notice_next(ctx);
                 }
             }
@@ -188,7 +197,7 @@ impl Home {
     }
 
     pub(super) fn drive_notice_closed(&mut self, ctx: &egui::Context, open: bool) {
-        let Some((id, _)) = self.drive_notice.take() else { return };
+        let Some((id, _)) = self.drv.drive_notice.take() else { return };
         let body = serde_json::to_vec(&serde_json::json!({ "drive": id })).ok();
         call_any(&self.store, &self.inbox, ctx, Method::Delete, "api/drives/notices".into(), body, |_| Reply::DriveMade(Ok(String::new())));
         if open {
@@ -445,8 +454,8 @@ impl Home {
             "shown": shown.map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role) })),
             "bin_purge": self.bin_purge_allowed(),
             "move_in": self.drive_move_state(),
-            "share_notice": self.share_notices.snapshot(),
-            "notice": self.drive_notice.as_ref().map(|(id, name)| serde_json::json!({ "drive": id, "name": name })),
+            "share_notice": self.drv.share_notices.snapshot(),
+            "notice": self.drv.drive_notice.as_ref().map(|(id, name)| serde_json::json!({ "drive": id, "name": name })),
             // The Leave / Delete question: what step, whether it is the "this deletes the empty drive" warning, and the server's refusal words.
             "ask": self.drv.drive_ask.as_ref().map(|a| serde_json::json!({ "step": format!("{:?}", a.step), "confirm": a.confirm, "refused": a.refused, "waiting": a.waiting })),
             "members_open": self.drv.drive_members.as_ref().map(|m| m.id.clone()),
