@@ -107,6 +107,8 @@ mod frame_for_test_tests;
 mod new_folder_tests;
 mod panel;
 #[cfg(test)]
+mod panel_question_tests;
+#[cfg(test)]
 mod panel_tests;
 #[cfg(test)]
 mod reconnect_tests;
