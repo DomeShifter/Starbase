@@ -643,6 +643,12 @@ pub fn human(bytes: u64) -> String {
 
 /// The backups in the chosen folder, newest first: id, when, how many files, how big.
 pub fn list(base: &Path) -> Result<Vec<Value>, String> {
+    list_naming(base, &|_| true)
+}
+
+/// [`list`], where a damaged backup names only the lost files `may_name` allows (their paths in
+/// the files folder); how many were lost counts them all.
+pub fn list_naming(base: &Path, may_name: &dyn Fn(&str) -> bool) -> Result<Vec<Value>, String> {
     let s = load(base);
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?;
     let key = s.get("key").and_then(Value::as_str).unwrap_or("");
@@ -665,7 +671,9 @@ pub fn list(base: &Path) -> Result<Vec<Value>, String> {
             let hurt = &damaged[sn.time.timestamp().to_string()];
             let hurt = hurt.is_object().then(|| {
                 let names = hurt["files"].as_array().cloned().unwrap_or_default();
-                json!({ "count": names.len(), "files": names.into_iter().take(50).collect::<Vec<_>>(), "unreadable": hurt["unreadable"] == true })
+                let count = names.len();
+                let named: Vec<Value> = names.into_iter().filter(|n| n.as_str().is_some_and(may_name)).take(50).collect();
+                json!({ "count": count, "files": named, "unreadable": hurt["unreadable"] == true })
             });
             json!({
                 "damaged": hurt,
@@ -786,7 +794,15 @@ pub fn restore_into(label: &str, whose: &str, asker: Option<&str>, exists: impl 
 /// Private mounts are also left in the repository: restoring them under a new parent would
 /// lose their account access boundary. Restic can recover both directly. Returns the file count
 /// and (card 212) the names of files left out because their pieces were deleted outside Starbase.
-pub fn restore_skipping(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<(u64, Vec<String>), String> {
+/// `closed` (card 407): the shared drive the asker is not in that a path in the files folder lies
+/// in, if any; nothing of it is copied, and only how many such drives there were is returned.
+pub fn restore_skipping(
+    base: &Path,
+    id: &str,
+    inside: &str,
+    dest: &Path,
+    closed: &dyn Fn(&str) -> Option<String>,
+) -> Result<(u64, Vec<String>, usize), String> {
     let s = load(base);
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?;
     let key = s.get("key").and_then(Value::as_str).unwrap_or("");
@@ -828,8 +844,14 @@ pub fn restore_skipping(base: &Path, id: &str, inside: &str, dest: &Path) -> Res
     let prefix = if all { String::new() } else { format!("{inside}/") };
     let skipped = std::cell::RefCell::new(BTreeSet::new());
     let (repo_ref, gone, packs, skipped_ref) = (&repo, &gone, &packs, &skipped);
+    let drives = std::cell::RefCell::new(BTreeSet::new());
+    let drives_ref = &drives;
     let whole = move |p: &Path, n: &Node| {
         let mut name = format!("{prefix}{}", p.to_string_lossy());
+        if let Some(drive) = closed(&name) {
+            drives_ref.borrow_mut().insert(drive);
+            return false;
+        }
         if let Some(first) = name.strip_suffix(REPAIRED).filter(|f| gone.contains(*f)) {
             name = first.to_string();
         }
@@ -844,7 +866,8 @@ pub fn restore_skipping(base: &Path, id: &str, inside: &str, dest: &Path) -> Res
         .map_err(|e| unreadable("list", e))?
         .filter(move |r| r.as_ref().map_or(true, |(p, n)| visible(p) && whole(p, n)));
     let dest_s = dest.to_string_lossy().into_owned();
-    let target = LocalDestination::new(&dest_s, true, !node.is_dir()).map_err(|e| format!("Can't make the folder for the restored files: {e}"))?;
+    let target = LocalDestination::new(&dest_s, true, !node.is_dir())
+        .map_err(|e| went_wrong("The folder for the restored files couldn't be made.", "restore folder", e))?;
     let opts = RestoreOptions::default();
     // rustic can panic on a piece that's gone (card 212): a plain message, never a crash.
     let guard = |f: &mut dyn FnMut() -> Result<(), String>| {
@@ -863,7 +886,8 @@ pub fn restore_skipping(base: &Path, id: &str, inside: &str, dest: &Path) -> Res
     let mut plan = Some(plan);
     guard(&mut || repo.restore(plan.take().ok_or("")?, &opts, ls.clone(), &target).map_err(|e| unreadable("restore", e)))?;
     let skipped: Vec<String> = skipped.borrow().iter().cloned().collect();
-    Ok((files, skipped))
+    let left_out = drives.borrow().len();
+    Ok((files, skipped, left_out))
 }
 
 /// Is a backup due? Once a day at the hour chosen (server time), and straight away if the last

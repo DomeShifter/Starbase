@@ -139,6 +139,8 @@ impl TestHook {
         set("wait", wait.as_ref());
         set("done", &JsValue::from(0));
         set("last", &JsValue::NULL);
+        // `crash(how)`: stops the app for real, to see what the page says then (card 403).
+        starbase_design::crash::install_test(ctx, &object);
         // The functions live as long as the page.
         run.forget();
         state.forget();

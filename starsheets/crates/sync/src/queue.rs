@@ -40,6 +40,27 @@ pub struct Heard {
     pub problem: Option<String>,
 }
 
+/// A change of ours that was undone here, refused by the server or too big to send: what the
+/// person is told about it.
+pub struct Refusal {
+    /// The command it was.
+    id: String,
+    /// Something done after it was undone too.
+    followed: bool,
+    /// Something done after it was not.
+    kept: bool,
+    /// Whether cells may have moved, for the cell being typed in (`draft_stays`). None: that cell
+    /// stays open whatever is there now.
+    pub draft: Option<bool>,
+}
+
+impl Refusal {
+    /// The box, None when nothing is said. `closed`: the cell being typed in was closed as well.
+    pub fn text(&self, why: &str, closed: bool) -> Option<String> {
+        crate::refusal_box(Some(&self.id), why, self.followed || closed, self.kept)
+    }
+}
+
 #[derive(Default)]
 pub struct Queue {
     /// The server's newest revision this tab has heard of.
@@ -53,6 +74,12 @@ pub struct Queue {
     /// A column or row resize still being dragged: its steps are merged into one change, sent when
     /// the mouse is released, so one drag is one undo step on the server (to-do 2 row 13).
     held: Option<SyncStep>,
+    /// Our last change when an undo or redo was last asked for.
+    undo_after: u64,
+    /// Changes that can't be sent (`fits`), until `drop_too_big`.
+    too_big: Vec<u64>,
+    /// One of them could move cells (`could_move`).
+    too_big_moved: bool,
 }
 
 impl Queue {
@@ -114,7 +141,8 @@ impl Queue {
                     crate::restore_workbook(s, &st.before);
                     heard.changed = true;
                 }
-                heard.send.push(if st.id == "edit.undo" { ToServer::Undo } else { ToServer::Redo });
+                let newest = None;
+                heard.send.push(if st.id == "edit.undo" { ToServer::Undo(newest) } else { ToServer::Redo(newest) });
             }
             _ => {
                 let change = make_change(&st);
@@ -128,10 +156,38 @@ impl Queue {
         heard
     }
 
-    /// Changes that can't be sent (`fits`): dropped, and undone here.
-    pub fn drop_changes(&mut self, s: &mut Session, cseqs: &[u64]) -> Heard {
-        self.pending.retain(|p| !cseqs.contains(&p.cseq));
-        self.rebuild(s, None)
+    /// `m` is too big to send (`fits`): a change is dropped by the next `drop_too_big`.
+    pub fn too_big(&mut self, m: &ToServer) {
+        if let ToServer::Change { cseq, change, .. } = m {
+            self.too_big.push(*cseq);
+            self.too_big_moved |= crate::could_move(change);
+        }
+    }
+
+    /// Whether `m` is not sent because a change before it was too big: what was done after that
+    /// goes with it, as after a refusal, unless it only adds (`only_adds`).
+    pub fn goes_with_too_big(&mut self, m: &ToServer) -> bool {
+        let ToServer::Change { change, .. } = m else { return false };
+        if self.too_big.is_empty() || self.confirmed.as_ref().is_some_and(|wb| crate::only_adds(wb, change, self.too_big_moved)) {
+            return false;
+        }
+        let _ = change;
+        false
+    }
+
+    pub fn any_too_big(&self) -> bool {
+        !self.too_big.is_empty()
+    }
+
+    /// The changes that could not be sent are undone here. None: there were none.
+    pub fn drop_too_big(&mut self, s: &mut Session) -> Option<(Heard, Refusal)> {
+        let dropped = std::mem::take(&mut self.too_big);
+        let moved = std::mem::take(&mut self.too_big_moved);
+        let first = *dropped.first()?;
+        self.pending.retain(|p| !dropped.contains(&p.cseq));
+        let heard = self.rebuild(s, None);
+        let kept = self.pending.iter().any(|p| p.cseq > first);
+        Some((heard, Refusal { id: String::new(), followed: dropped.len() > 1, kept, draft: Some(moved) }))
     }
 
     /// Joined (again): `wb` is the server's copy at `seq`. Everything not confirmed goes (again)
@@ -150,18 +206,21 @@ impl Queue {
         self.rebuild(s, None)
     }
 
-    /// The server applied a change: ours (`mine`: its `cseq` is confirmed) or someone else's.
+    /// The server applied a change: from this tab (`mine`, with its `cseq`) or someone else's.
     pub fn applied(&mut self, s: &mut Session, seq: u64, mine: bool, cseq: u64, change: &Change) -> Heard {
         self.seq = seq;
+        // Ours, unless it was given up here with a refused one and the server took it after all:
+        // then it comes as news, like someone else's.
         if mine {
-            if self.pending.front().is_some_and(|p| p.cseq == cseq) {
-                let p = self.pending.pop_front();
-                if self.pending.is_empty() {
-                    self.confirmed = s.active().map(|d| d.wb.clone());
-                    self.acked.clear();
-                } else if let Some(p) = p {
-                    self.acked.push(p.change);
-                }
+            if self.pending.front().is_none_or(|p| p.cseq != cseq) {
+                return Heard::default();
+            }
+            let p = self.pending.pop_front();
+            if self.pending.is_empty() {
+                self.confirmed = s.active().map(|d| d.wb.clone());
+                self.acked.clear();
+            } else if let Some(p) = p {
+                self.acked.push(p.change);
             }
             Heard::default()
         } else if self.pending.is_empty() && self.acked.is_empty() {
@@ -177,12 +236,13 @@ impl Queue {
         }
     }
 
-    /// The server refused our change `cseq`: it is undone here, the others stay. Also whether the
-    /// person is told `why`.
-    pub fn rejected(&mut self, s: &mut Session, cseq: u64, why: &str) -> (Heard, bool) {
-        let say = self.pending.iter().find(|p| p.cseq == cseq).is_none_or(|p| crate::say_refusal(&p.id, why));
+    /// The server refused our change `cseq`: it is undone here. None when it does not wait any
+    /// more: it went with an earlier refusal, which said so.
+    pub fn rejected(&mut self, s: &mut Session, cseq: u64) -> Option<(Heard, Refusal)> {
+        let id = self.pending.iter().find(|p| p.cseq == cseq).map(|p| p.id.clone()).unwrap_or_default();
         self.pending.retain(|p| p.cseq != cseq);
-        (self.rebuild(s, None), say)
+        let followed = self.undo_after > cseq;
+        Some((self.rebuild_without(s, None, None).0, Refusal { id, followed, kept: false, draft: None }))
     }
 
     /// The server's replay of `cseq` came out differently: that change goes as its finished state,
@@ -192,7 +252,7 @@ impl Queue {
         let mut from = false;
         for p in self.pending.iter_mut() {
             if p.cseq == cseq {
-                p.change = Change::State { patch: crate::make_patch(&p.before, &p.after) };
+                p.change = crate::state_change(&p.id, &p.before, &p.after);
                 from = true;
             }
             if from {
@@ -211,8 +271,17 @@ impl Queue {
     /// Back to the server's copy (plus our confirmed changes and `remote`), then our unconfirmed
     /// changes on top, each again from where it now starts.
     fn rebuild(&mut self, s: &mut Session, remote: Option<&Change>) -> Heard {
+        self.rebuild_without(s, remote, None).0
+    }
+
+    /// The same, giving up what was done after our `refused` change unless it only adds
+    /// (`only_adds`). Also whether anything the person did was given up, and whether it or the
+    /// refused change could move cells.
+    fn rebuild_without(&mut self, s: &mut Session, remote: Option<&Change>, refused: Option<&Pending>) -> (Heard, bool, bool) {
         let mut heard = Heard { changed: true, ..Heard::default() };
-        let Some(confirmed) = self.confirmed.clone() else { return heard };
+        let mut moved = refused.is_some_and(|r| crate::could_move(&r.change));
+        let Some(confirmed) = self.confirmed.clone() else { return (heard, false, moved) };
+        let mut gave_up = false;
         heard.rebuilt = true;
         crate::restore_workbook(s, &confirmed);
         for c in std::mem::take(&mut self.acked) {
@@ -228,6 +297,11 @@ impl Queue {
         let mut kept = VecDeque::new();
         for mut p in self.pending.drain(..) {
             let Some(before) = s.active().map(|d| d.wb.clone()) else { break };
+            if refused.is_some_and(|r| p.cseq > r.cseq) && !crate::only_adds(&before, &p.change, moved) {
+                gave_up |= !crate::is_recalculation(&p.id);
+                moved |= crate::could_move(&p.change);
+                continue;
+            }
             if crate::apply(s, &p.change).is_err() {
                 // It no longer applies (its sheet went): the server will reject it too.
                 kept.push_back(p);
@@ -242,7 +316,7 @@ impl Queue {
             kept.push_back(p);
         }
         self.pending = kept;
-        heard
+        (heard, gave_up, moved)
     }
 }
 
@@ -254,6 +328,6 @@ fn make_change(st: &SyncStep) -> Change {
         let (sel, params) = (st.selection.clone(), st.params.clone());
         Change::Cmd { sheet: st.sheet, sel, id: st.id.clone(), params, locale: crate::InputLocale::current(), fp }
     } else {
-        Change::State { patch: crate::make_patch(&st.before, &st.after) }
+        crate::state_change(&st.id, &st.before, &st.after)
     }
 }

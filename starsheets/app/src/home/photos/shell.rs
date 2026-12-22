@@ -373,7 +373,7 @@ impl Home {
                 #[cfg(not(target_arch = "wasm32"))]
                 if super::super::header::switch(_ui, "Return to Drive", "photo-exit", true) {
                     _home.photos.set_on(&_home.store, false);
-                    _home.search.clear();
+                    _home.finder.search.clear();
                 }
             },
         );
@@ -511,7 +511,7 @@ impl Home {
         let mut rows: Vec<foldertree::ViewRow<'_>> =
             views.iter().zip(&counts).map(|((_, key, label, icon), count)| foldertree::ViewRow { key, label, icon, count: *count }).collect();
         // Bin, above Storage (card 316): Photos bins through Drive's delete, so it is Drive's Bin.
-        rows.push(foldertree::ViewRow { key: "bin", label: "Bin", icon: "delete", count: (!self.bin.is_empty()).then_some(self.bin.len() as u64) });
+        rows.push(foldertree::ViewRow { key: "bin", label: "Bin", icon: "delete", count: self.my_bin_count() });
         let open = self.photo_open_view();
         let storage = self.storage_words();
         let drawer = ctx.content_rect().width() < foldertree::DRAWER_BELOW;
@@ -580,9 +580,8 @@ impl Home {
             Some(foldertree::MenuEvent::View(key)) if key == "bin" => {
                 // Drive's Bin page, the way Storage opens Drive's page (A3); Back returns to Photos.
                 self.photos.set_on(&self.store, false);
-                self.search.clear();
+                self.finder.search.clear();
                 self.navigate(super::super::View::Bin);
-                self.loading = true;
                 self.load_bin(&ctx);
             }
             Some(foldertree::MenuEvent::View(key)) => {
@@ -593,7 +592,7 @@ impl Home {
             Some(foldertree::MenuEvent::Storage) => {
                 // Photos has no Storage page of its own: Drive's opens (A3).
                 self.photos.set_on(&self.store, false);
-                self.search.clear();
+                self.finder.search.clear();
                 self.navigate(super::super::View::Storage);
             }
         }
@@ -1506,10 +1505,10 @@ mod tests {
     fn kittest_photos_bin_row_opens_drives_bin() {
         use egui_kittest::kittest::Queryable;
         let mut home = photos_home();
-        home.bin = vec![
+        home.seed_bin(vec![
             crate::home::BinRow { name: "IMG_1.jpg".into(), original: "me/Pictures/IMG_1.jpg".into(), deleted: 1, folder: false },
             crate::home::BinRow { name: "IMG_2.jpg".into(), original: "me/Pictures/IMG_2.jpg".into(), deleted: 2, folder: false },
-        ];
+        ]);
         let mut h = photos_menu(home);
         let t = house::targets(&h.ctx);
         let y = |k: &str| t.get(k).and_then(|c| c[1].as_f64()).unwrap_or_else(|| panic!("missing target {k}"));

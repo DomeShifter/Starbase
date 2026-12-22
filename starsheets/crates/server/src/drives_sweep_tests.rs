@@ -359,7 +359,10 @@ fn every_body_id_read_is_counted() {
         // 10: card 336 S2 deleted takes_a_file, whose path pattern `("POST", ["files"])` was counted
         // as a `["files"]` read; it was a route pattern, never a body read.
         // (S4b-1: 9, the library-paths arm's `["id"]` read is now in accounts/library.rs.)
-        ("main.rs", 9),
+        // 10: card 407 part 3b, GET backup/list for a drive's Manager answers the `["id"]` of each backup
+        // from the server's OWN list (backup::list): a backup's id, never a file's and never from a body.
+        // It runs after the check that they manage a drive (sharing::Access) and opens nothing.
+        ("main.rs", 10),
         // 7: card 355 S2 shared_notebook_name reads `["id"]` of the rows shared_rows built for the
         // caller from sharing::notebooks_for (only notebooks shared with them by name), never a body.
         ("notes.rs", 7),
@@ -402,7 +405,10 @@ fn every_body_id_read_is_counted() {
         // (store.rs was 1: `row["id"]` in list_rows' retain, the id of a row the server's own walk
         // built, never a request body. Card 364 slice 3 made rows a struct, so it reads `row.id` and
         // the text pattern is gone; store/file_list.rs is scanned (the walk covers all of src/) and reads none.)
-        ("store/batch.rs", 2),
+        // 3: card 407 part 2, batch_shown reads the `["id"]` of a failed item in the server's OWN record
+        // of a job, after that job was matched to the caller (`who`). It only decides whether a drive's
+        // name is hidden from the job's result; nothing is opened or allowed by it.
+        ("store/batch.rs", 3),
         ("store/batch_move.rs", 3),
         ("store/transfer.rs", 2),
     ];

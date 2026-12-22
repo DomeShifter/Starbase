@@ -21,6 +21,9 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use crate::Shared;
 use crate::store::now;
 
+#[path = "live_stop.rs"]
+pub mod stop;
+
 /// Quiet time before saving, and the longest a change waits to be saved.
 const SAVE_IDLE: Duration = Duration::from_secs(2);
 const SAVE_MAX: Duration = Duration::from_secs(30);
@@ -108,6 +111,8 @@ enum RoomMsg {
     /// Who may read what may have changed (sharing, an account removed, something moved): read
     /// all this file's imports again, so one the allower can no longer read shows needsAccess.
     RereadImports,
+    /// Wakes a room when the server stops (live_stop.rs).
+    Stop,
 }
 
 /// A source announces its changes once nothing changed for this long ...
@@ -134,6 +139,8 @@ pub struct Rooms {
     /// How many "a source changed" messages were sent to rooms (tests count them: a loop of
     /// imports must not send them for ever).
     pub announcements: std::sync::atomic::AtomicUsize,
+    /// The server stopping (card 419).
+    ending: stop::Ending,
 }
 
 impl Rooms {
@@ -144,6 +151,10 @@ impl Rooms {
     }
 
     fn send_locked(map: &mut HashMap<String, Sender<RoomMsg>>, app: &Shared, file: &str, msg: RoomMsg) {
+        // Card 419: no room opens while the server stops (what it took would never be saved).
+        if app.rooms.ending.begun() {
+            return;
+        }
         let msg = match map.get(file) {
             Some(tx) => match tx.send(msg) {
                 Ok(()) => return,
@@ -276,6 +287,11 @@ fn live_role_at(app: &crate::App, user: Option<&crate::auth::User>, file: &str, 
     let Some(now) = now.filter(|_| app.auth && app.store.spaces) else { return a.file_role(file) };
     if a.in_drive(&now) {
         return a.folder_role(&now);
+    }
+    // Card 407: a drive's part of a second copy of the files. The view leaves such a file out, and
+    // `file_role` gives the server's owner every id it doesn't know, so it is asked here first.
+    if a.unseen_drive(&now).is_some() {
+        return Role::None;
     }
     match a.file_paths.get(file) {
         Some(stored) if *stored != now => Role::None,
@@ -490,6 +506,7 @@ async fn connection(
     // The connection's name is the server's, never the tab's: a tab can't speak as another.
     let client = format!("c{}", NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let (out, mut outbox) = unbounded_channel::<String>();
+    let _open = app.rooms.ending.socket();
     let name = who(&user);
     app.rooms.send(&app, &file, RoomMsg::Join { client: client.clone(), tab, user, can_edit, out, have });
     // A ping now and then keeps proxies from closing a quiet connection.
@@ -541,7 +558,11 @@ async fn connection(
                         break;
                     }
                 }
-                None => break,
+                // The room let this tab go (or ended with the server).
+                None => {
+                    stop::goodbye(&mut socket).await;
+                    break;
+                }
             },
         }
     }
@@ -569,8 +590,8 @@ struct Client {
     /// Where the tab is (its last Presence), sent to people who join later.
     presence: Option<(usize, gridcraft_engine::selection::Selection)>,
     /// Waiting for this change as its finished state (after NeedState); other changes from
-    /// this tab are dropped until it comes, and the tab sends them again.
-    blocked: Option<u64>,
+    /// this tab are dropped until it comes, and the tab sends them again. With the command it was.
+    blocked: Option<(u64, String)>,
     /// Changes this tab undid, newest last.
     redo: Vec<Step>,
 }
@@ -601,8 +622,25 @@ enum Made {
     Imports,
     /// The file replaced, or sheets added from another file.
     Server,
-    /// Nothing changed: a late finished state of `tab` was refused, with these words.
-    Refusal(&'static str),
+    /// Nothing changed: a change of `tab` was refused (`Room::refused`).
+    Refusal,
+}
+
+/// A tab's change was refused (card 401): what the same tab did before it hears of that was done on
+/// a screen that never was in the file.
+struct Refused {
+    /// The revision that says so. A change made on an older one was made before hearing it.
+    at: u64,
+    /// The revision of the first refusal the tab had not heard of when the later ones came.
+    first: u64,
+    /// The revision of the last one that could move cells or sheets (`sync::could_move`), 0: none.
+    /// Until the tab has heard of it, what it types may mean another place.
+    moved_at: u64,
+    /// Why its later changes are refused too, and who made the file's last change.
+    why: &'static str,
+    last: String,
+    /// A tab too old to say what it has heard was told once that its undo wasn't done.
+    undo_told: bool,
 }
 
 /// Who a `Room::tab_key` belongs to: the username, or for a guest that one tab.
@@ -630,6 +668,8 @@ struct Room {
     /// Who made each recent revision, to tell whether a tab's change was made on exactly what
     /// the server had (then its fingerprint must match, and whole sheets may go in).
     revisions: VecDeque<Revision>,
+    /// Each tab's last refused change (by `tab_key`), kept while the room is open.
+    refused: HashMap<String, Refused>,
     /// When the file was last saved here (Unix seconds; before that, when it was opened).
     saved_at: i64,
     dirty_since: Option<Instant>,
@@ -709,6 +749,7 @@ impl Room {
             clients: HashMap::new(),
             history: VecDeque::new(),
             revisions: VecDeque::new(),
+            refused: HashMap::new(),
             saved_at: now() as i64,
             dirty_since: None,
             last_change: Instant::now(),
@@ -741,7 +782,13 @@ impl Room {
             room.refresh_imports(None);
         }
         loop {
-            match rx.recv_timeout(Duration::from_millis(250)) {
+            let got = rx.recv_timeout(Duration::from_millis(250));
+            // Card 419: a message still waiting is not taken (its tab sends the change again).
+            if room.app.rooms.ending.begun() {
+                room.finish();
+                return;
+            }
+            match got {
                 Ok(msg) => {
                     if let Err(why) = &opened {
                         // The file couldn't be read: say so to whoever joins, and close.
@@ -957,10 +1004,11 @@ impl Room {
             RoomMsg::RefreshImports { source } => self.refresh_imports(Some(&source)),
             RoomMsg::SourceChanged { source, change, chain } => self.source_changed(&source, &change, chain),
             RoomMsg::RereadImports => self.refresh_imports(None),
+            RoomMsg::Stop => {}
             // From a connection that isn't (or is no longer) in the room: nothing it says counts.
             RoomMsg::From { client, .. } if !self.clients.contains_key(&client) => {}
             RoomMsg::From { client, msg }
-                if matches!(msg, ToServer::Change { .. } | ToServer::Undo | ToServer::Redo)
+                if matches!(msg, ToServer::Change { .. } | ToServer::Undo(_) | ToServer::Redo(_))
                     && !self.clients.get(&client).is_some_and(|c| c.can_edit) =>
             {
                 if let ToServer::Change { cseq, .. } = msg {
@@ -969,8 +1017,9 @@ impl Room {
             }
             RoomMsg::From { client, msg } => match msg {
                 ToServer::Change { cseq, base, change } => self.change(&client, cseq, base, change),
-                ToServer::Undo => self.undo(&client),
-                ToServer::Redo => self.redo(&client),
+                ToServer::Undo(heard) | ToServer::Redo(heard) if self.undo_unheard(&client, heard) => {}
+                ToServer::Undo(_) => self.undo(&client),
+                ToServer::Redo(_) => self.redo(&client),
                 ToServer::Resync => {
                     if let Some(c) = self.clients.get_mut(&client) {
                         c.resync_wanted = true;
@@ -1033,7 +1082,7 @@ impl Room {
     /// Card 401: why a finished state (whole sheets, all styles and the sheet list: a paste) made
     /// on revision `base` may not go in: it would undo what others did since. With the connection
     /// that made the last such change. None: only this tab's own changes came since, or imports,
-    /// which the server puts back itself.
+    /// which the server puts back itself, or refusals (`unheard`).
     ///
     /// Limit until slice S2: a tab that was offline sends its waiting changes again with the
     /// newest revision as `base`, so a paste made offline still passes here.
@@ -1044,29 +1093,60 @@ impl Room {
             .into_iter()
             .filter(|r| match r.made {
                 Made::Edit => r.tab != me,
-                Made::Refusal(_) => r.tab == me,
-                Made::Imports => false,
+                Made::Imports | Made::Refusal => false,
                 Made::Undo | Made::Server => true,
             })
             .collect();
         let last = undone.last()?.conn.clone();
         let others = undone.iter().any(|r| match r.made {
             Made::Edit | Made::Undo => person(&r.tab) != person(&me),
-            Made::Refusal(why) => why == sync::LATE_OTHERS,
-            Made::Imports | Made::Server => false,
+            Made::Imports | Made::Server | Made::Refusal => false,
         });
         Some((if others { sync::LATE_OTHERS } else { sync::LATE }, last))
     }
 
-    /// Refuses a late finished state. The revision goes up with an empty change, for this tab
-    /// only: its screen may show the refused sheet over newer work until it hears of this, so
-    /// whatever whole sheets it sends before then are older than this revision and refused too.
-    fn refuse_late(&mut self, client: &str, cseq: u64, base: u64, why: &'static str, last: String) {
+    /// Card 401: why a change this tab made on revision `base` is refused with an earlier one: the
+    /// tab had not heard of that refusal yet, and the change could take something away. The tab
+    /// needs no new message to say what it has heard: `base` is the newest revision it knows, and
+    /// the refusal has a revision of its own (tabs from before this rule do the same).
+    fn unheard(&self, client: &str, base: u64, change: &Change) -> Option<(&'static str, String)> {
+        let r = self.refused.get(&self.tab_key(client))?;
+        let lands = base >= r.at || self.wb().is_some_and(|wb| sync::only_adds(&wb, change, base < r.moved_at));
+        (!lands).then(|| (r.why, r.last.clone()))
+    }
+
+    /// The same for an undo or redo: it was meant for the refused change, so it must not reach the
+    /// step before. The tab's own box says so. A tab too old to say what it has `heard` is told,
+    /// once: its next undo counts, however little it has done since.
+    fn undo_unheard(&mut self, client: &str, heard: Option<u64>) -> bool {
+        let tab = self.tab_key(client);
+        let Some(r) = self.refused.get_mut(&tab) else { return false };
+        if let Some(heard) = heard {
+            return heard < r.first;
+        }
+        let told = std::mem::replace(&mut r.undo_told, true);
+        if !told {
+            self.to(client, &ToClient::Message { text: sync::UNDO_AFTER_REFUSED.into() });
+        }
+        !told
+    }
+
+    /// Refuses `change`. `why` is also what the tab is told about what it did after it, unless the
+    /// words only fit this change. The revision
+    /// goes up with an empty change, for this tab only: its screen may show the refused change over
+    /// newer work until it hears of this, so whatever it sends before then is older than this
+    /// revision (`late`, `unheard`).
+    fn refuse(&mut self, client: &str, cseq: u64, base: u64, change: &Change, why: &str, last: String) {
         let Some(wb) = self.wb() else { return };
         self.to(client, &ToClient::Rejected { cseq, why: why.into() });
         let tab = self.tab_key(client);
         let behind = self.seq.checked_sub(base).map_or("unknown".to_string(), |n| n.to_string());
-        self.revision(last.clone(), tab, Made::Refusal(why));
+        self.revision(last.clone(), tab.clone(), Made::Refusal);
+        let before = self.refused.get(&tab);
+        let first = before.map(|r| r.first).filter(|first| base < *first).unwrap_or(self.seq);
+        let moved_at = if sync::could_move(change) { self.seq } else { before.map_or(0, |r| r.moved_at) };
+        let after = [sync::LATE, sync::LATE_OTHERS].into_iter().find(|w| *w == why).unwrap_or(sync::AFTER_REFUSED);
+        self.refused.insert(tab, Refused { at: self.seq, first, moved_at, why: after, last: last.clone(), undo_told: false });
         // Named after whoever made the last change, so "Last edit by" stays right.
         let change = Change::State { patch: sync::make_patch(&wb, &wb) };
         self.to(client, &ToClient::Applied { seq: self.seq, client: last, cseq: 0, change });
@@ -1076,7 +1156,12 @@ impl Room {
         }
         let name = self.clients.get(client).map(|c| who(&c.user)).unwrap_or_default();
         let path = self.path.clone().unwrap_or_default();
-        crate::log::note(&self.app.store, &format!("{name}: a late whole-sheet change to {path} was refused (revisions behind: {behind})"));
+        crate::log::note(&self.app.store, &format!("{name}: a change to {path} was refused (revisions behind: {behind}): {why}"));
+    }
+
+    /// The connection that made the last change ("": the server, or none yet).
+    fn last_conn(&self) -> String {
+        self.revisions.back().map(|r| r.conn.clone()).unwrap_or_default()
     }
 
     /// The next revision, and who made it: the only place `seq` goes up.
@@ -1088,17 +1173,20 @@ impl Room {
         }
     }
 
-    fn change(&mut self, client: &str, cseq: u64, base: u64, change: Change) {
+    fn change(&mut self, client: &str, cseq: u64, base: u64, mut change: Change) {
         let Some(c) = self.clients.get(client) else { return };
-        if let Some(waiting) = c.blocked
-            && (cseq != waiting || !matches!(change, Change::State { .. }))
-        {
-            return;
+        if let Some((waiting, id)) = &c.blocked {
+            match &mut change {
+                // The server knows which command this is the finished state of.
+                Change::State { patch } if cseq == *waiting => patch.by = id.clone(),
+                _ => return,
+            }
         }
         if let Change::Cmd { id, .. } = &change
             && !sync::server_allows(id)
         {
-            self.to(client, &ToClient::Rejected { cseq, why: format!("The server doesn't run \"{id}\" for a tab.") });
+            let (why, last) = (format!("The server doesn't run \"{id}\" for a tab."), self.last_conn());
+            self.refuse(client, cseq, base, &change, &why, last);
             return;
         }
         // From here this change is answered: only NeedState (below) makes the tab wait again.
@@ -1108,23 +1196,32 @@ impl Room {
         if matches!(change, Change::State { .. })
             && let Some((why, last)) = self.late(client, base)
         {
-            self.refuse_late(client, cseq, base, why, last);
+            self.refuse(client, cseq, base, &change, why, last);
+            return;
+        }
+        if let Some((why, last)) = self.unheard(client, base, &change) {
+            self.refuse(client, cseq, base, &change, why, last);
             return;
         }
         let Some(before) = self.wb() else { return };
         if let Err(why) = sync::apply(&mut self.session, &change) {
             sync::restore_workbook(&mut self.session, &before);
-            self.to(client, &ToClient::Rejected { cseq, why });
+            if sync::is_typing(&change) {
+                self.to(client, &ToClient::Rejected { cseq, why });
+            } else {
+                let last = self.last_conn();
+                self.refuse(client, cseq, base, &change, &why, last);
+            }
             return;
         }
         let Some(after) = self.wb() else { return };
-        if let Change::Cmd { fp, .. } = &change
+        if let Change::Cmd { fp, id, .. } = &change
             && self.same_base(client, base)
             && sync::change_fingerprint(&before, &after) != *fp
         {
             sync::restore_workbook(&mut self.session, &before);
             if let Some(c) = self.clients.get_mut(client) {
-                c.blocked = Some(cseq);
+                c.blocked = Some((cseq, id.clone()));
             }
             self.to(client, &ToClient::NeedState { cseq });
             return;
@@ -1533,6 +1630,7 @@ impl Room {
             let result = save_file(&app, &file, &wb, sheet, disk.as_deref(), editor.as_deref());
             if let Ok(Some(v)) = &result
                 && thumb
+                && !app.rooms.ending.begun() // drawn when Drive next asks for it instead
                 && let Ok(png) = crate::thumbs::draw(&wb)
             {
                 let _ = crate::thumbs::keep(&app.store, &file, v, &png);

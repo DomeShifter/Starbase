@@ -150,7 +150,7 @@ async fn twenty_tiles_asked_at_once_are_drawn_once() {
         assert!(bytes.starts_with(b"\x89PNG"), "a picture");
         ok += 1;
     }
-    let draws = crate::TILE_DRAWS.lock().unwrap().get(&id).copied().unwrap_or(0);
+    let draws = crate::media::TILE_DRAWS.lock().unwrap().get(&id).copied().unwrap_or(0);
     assert_eq!((ok, draws), (20, 1), "20 answers, one drawing");
 }
 

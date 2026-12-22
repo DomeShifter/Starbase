@@ -334,7 +334,7 @@ impl crate::home::Home {
         }
         if let Some(c) = picked {
             self.photos.suggest_open = false;
-            self.search.clear();
+            self.finder.search.clear();
             self.photos.shell.query.clear();
             self.photos.add_chip(&ctx, &self.store, c);
         }

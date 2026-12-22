@@ -31,7 +31,15 @@ impl Home {
             }
             return;
         }
-        if self.loading {
+        // Read again with a list already here: an empty page stays as it is. Only a folder that list
+        // does not have (just made, opened by a link, a drive just joined: its top is listed too)
+        // waits for the answer. A read wished for while a quiet one is out counts as being read.
+        let not_listed = match &self.view {
+            Some(View::Drive(_, p) | View::Shared(Some(p))) => self.folder(p).is_none(),
+            v => a_folder && folder_missing(v, |p| self.folder(p).is_some()),
+        };
+        let reading = self.loading || self.list_flight.full;
+        if reading && (!self.list_flight.known || not_listed) {
             self.empty_kind = None;
             loading_page(ui, if self.view == Some(View::Shared(None)) { "what\u{2019}s shared with you" } else { "your files" });
             return;
@@ -61,7 +69,7 @@ impl Home {
             return;
         }
         let here = self.here();
-        let (kind, icon, title, hint): (&'static str, &str, &str, &str) = if !self.search.trim().is_empty() {
+        let (kind, icon, title, hint): (&'static str, &str, &str, &str) = if !self.finder.search.trim().is_empty() {
             ("search", "search", "Nothing matches", "Try other words, or clear the filters.")
         } else {
             match &self.view {
@@ -119,7 +127,7 @@ impl Home {
         // Path (each part clickable and a drop target), view switch.
         // Anywhere empty in this area: right-click for New (items drawn later sit on top of it).
         let bg = ui.interact(ui.max_rect(), egui::Id::unique("home_bg"), Sense::click());
-        let searching = !self.search.trim().is_empty();
+        let searching = !self.finder.search.trim().is_empty();
         let crumbs = if searching { vec![("Search results".to_string(), None)] } else { self.title() };
         self.section_head_ui(ui, &crumbs, searching);
         if let Some(e) = self.error.clone()
@@ -128,22 +136,22 @@ impl Home {
             self.error = None;
         }
         self.uploads.show(ui);
-        if !self.search.trim().is_empty() {
+        if !self.finder.search.trim().is_empty() {
             self.filter_chips(ui);
         }
         ui.add_space(house::M);
-        if self.bin_view() && self.search.trim().is_empty() {
+        if self.bin_view() && self.finder.search.trim().is_empty() {
             self.bin_ui(ui);
             return;
         }
-        if self.view == Some(View::Drives) && self.search.trim().is_empty() {
+        if self.view == Some(View::Drives) && self.finder.search.trim().is_empty() {
             self.drives_page_ui(ui);
             return;
         }
-        if matches!(self.view, Some(View::Drive(..))) && self.search.trim().is_empty() {
+        if matches!(self.view, Some(View::Drive(..))) && self.finder.search.trim().is_empty() {
             self.drive_bar_ui(ui);
         }
-        if self.view == Some(View::Sharing) && self.search.trim().is_empty() {
+        if self.view == Some(View::Sharing) && self.finder.search.trim().is_empty() {
             self.sharing_ui(ui);
             return;
         }
@@ -186,7 +194,7 @@ impl Home {
                 }
             } else if (self.list || self.view == Some(View::Storage)) && !order.is_empty() {
                 self.list_ui(ui, &order, &mut clicked_item);
-            } else if self.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
+            } else if self.sort.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
                 // Folders mixed in with files: everything as cards, in the sort's order.
                 let fo: HashMap<&str, &FolderRow> = folders.iter().map(|f| (f.path.as_str(), f)).collect();
                 let fi: HashMap<&str, &FileRow> = files.iter().map(|f| (f.id.as_str(), f)).collect();
@@ -608,7 +616,7 @@ impl Home {
             left.push(HeadItem::Count { longest: full.clone(), full, short });
         } else if self.bin_view() && !searching {
             // Bin's own page items (card 250): its count line and Empty bin.
-            let meta = house::bin_meta(self.bin.len());
+            let meta = if self.bin_ready() { house::bin_meta(self.bin_rows().len()) } else { house::bin_kept() };
             if snapping {
                 snap = serde_json::json!({ "count": meta });
             }
@@ -618,7 +626,7 @@ impl Home {
             if snapping {
                 snap["action_reason"] = serde_json::json!(tip);
             }
-            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin.is_empty() && may, tip });
+            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin_rows().is_empty() && may, tip });
         } else if !matches!(self.view, Some(View::Kind(_) | View::Bin | View::DriveBin(_) | View::Drives | View::Sharing | View::Storage)) {
             // Starred, Recent, Shared with me, search results: the count of what the page lists.
             let (fo, fi) = self.contents();
@@ -634,7 +642,7 @@ impl Home {
             }
             left.push(HeadItem::Count { longest: full.clone(), full, short });
         }
-        let sort = ["Name", "Date modified", "Size"].get(self.sort_by as usize).unwrap_or(&"Name").to_string();
+        let sort = ["Name", "Date modified", "Size"].get(self.sort.sort_by as usize).unwrap_or(&"Name").to_string();
         let view = (self.view != Some(View::Storage)).then_some(if self.list { 0 } else { 1 });
         let path: Vec<String> = crumbs.iter().map(|c| c.0.clone()).collect();
         let nav = [!self.back.is_empty(), !self.forward.is_empty(), self.up_view().is_some()];
@@ -766,7 +774,7 @@ impl Home {
             self.go_up();
         }
         if out.clear {
-            self.search.clear();
+            self.finder.search.clear();
             self.filters = Default::default();
         }
         if let Some(v) = out.crumb.and_then(|i| crumbs.get(i)).and_then(|c| c.1.clone()) {
@@ -846,7 +854,7 @@ impl Home {
 
     /// With "Include subfolders" on, a file from a subfolder says where it is: "In Raw › 2024".
     pub(super) fn in_folder_line(&self, f: &FileRow) -> Option<String> {
-        if !self.scope_all || !self.search.trim().is_empty() {
+        if !self.scope_all || !self.finder.search.trim().is_empty() {
             return None;
         }
         let top = match self.view.as_ref()? {
@@ -859,8 +867,8 @@ impl Home {
     /// Under search results cut short at `SEARCH_SHOWN`: how many matched, and to type more
     /// (card 184). Target `home:search_more`.
     fn search_cut_note(&self, ui: &mut Ui) {
-        let (fo, fi) = self.search_matches.get();
-        if self.search.trim().is_empty() || (fo <= super::SEARCH_SHOWN && fi <= super::SEARCH_SHOWN) {
+        let (fo, fi) = self.finder.search_matches.get();
+        if self.finder.search.trim().is_empty() || (fo <= super::SEARCH_SHOWN && fi <= super::SEARCH_SHOWN) {
             return;
         }
         ui.add_space(house::L);
@@ -876,11 +884,11 @@ impl Home {
 
     /// The words around the match inside this file, while a search that found text in it is shown.
     pub(super) fn found_snippet(&self, id: &str) -> Option<&str> {
-        let q = self.search.trim();
-        if q.is_empty() || self.found_for != q {
+        let q = self.finder.search.trim();
+        if q.is_empty() || self.finder.found_for != q {
             return None;
         }
-        self.found.get(id).map(String::as_str).filter(|s| !s.is_empty())
+        self.finder.found.get(id).map(String::as_str).filter(|s| !s.is_empty())
     }
 
     /// `typing_at` for a list of files only, without building a key per file (card 337).

@@ -185,12 +185,12 @@ fn index337_sort_search_and_in_place_rename_read_the_live_listing() {
         (fo.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), fi.iter().map(|f| f.id.clone()).collect::<Vec<_>>())
     };
     assert_eq!(shown(&h), fresh(&h));
-    h.descending = !h.descending;
+    h.sort.descending = !h.sort.descending;
     assert_eq!(shown(&h), fresh(&h), "sorted the other way");
-    h.search = "f0001".into();
+    h.finder.search = "f0001".into();
     assert_eq!(shown(&h), fresh(&h), "search filter");
     assert_eq!(shown(&h).1.len(), 10, "f00010..f00019");
-    h.search.clear();
+    h.finder.search.clear();
     // Rename in place: the row keeps its slot, the generation moves on.
     let i = h.folders.iter().position(|f| f.path == "ada/d03").unwrap_or_default();
     assert!(h.folder("ada/d03").is_some());
@@ -225,7 +225,7 @@ fn kittest_index337_idle_frames_build_no_order() {
         h.state().shown(&fo, &fi)
     };
     assert_eq!(a.to_vec(), fresh, "same order as a fresh one");
-    h.state_mut().descending = !h.state().descending;
+    h.state_mut().sort.descending = !h.state().sort.descending;
     h.step();
     assert_eq!(h.state().memo.borrow().order_builds, built + 1, "a new sort builds it once");
     let (fo, fi) = h.state().contents_now();
@@ -260,11 +260,34 @@ fn kittest_index337_same_count_lazy_rename_shows_next_frame() {
     assert!(h.state().file("b").is_some_and(|f| f.name == "zeta-renamed.txt"), "file() reads the new row");
 }
 
+/// Card 348 H5: a text search answer that comes after the words in the box changed is dropped, and
+/// emptying the box forgets the hits it had.
+#[test]
+fn search_late_answer_is_dropped_and_an_empty_box_forgets_its_hits() {
+    let mut home = big_drive(20);
+    let ctx = egui::Context::default();
+    let answer = |h: &mut Home, q: &str, id: &str| {
+        h.listed_at = gridcraft_ui_egui::monotonic_ms();
+        h.inbox.borrow_mut().push(Reply::Found(q.into(), vec![(id.into(), "hit".into())]));
+        h.logic(&ctx);
+    };
+    home.finder.search = "zz".into();
+    answer(&mut home, "zz", "id3");
+    assert_eq!((home.finder.found_for.as_str(), home.finder.found.contains_key("id3")), ("zz", true), "the answer for these words is kept");
+    answer(&mut home, "zy", "id7");
+    assert_eq!(home.finder.found_for, "zz", "a late answer for other words changes nothing");
+    assert!(home.finder.found.contains_key("id3") && !home.finder.found.contains_key("id7"));
+    home.asked = "zz".into();
+    home.finder.search.clear();
+    home.ask_text_matches(&ctx);
+    assert!(home.finder.found.is_empty() && home.finder.found_for.is_empty(), "an empty box forgets the hits");
+}
+
 /// Same for search hits replaced by the same number of others (a live update of the text search).
 #[test]
 fn index337_same_count_search_hits_replace_rows() {
     let mut home = big_drive(20);
-    home.search = "zz".into();
+    home.finder.search = "zz".into();
     let ctx = egui::Context::default();
     let ids = |h: &Home| h.contents().1.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
     for (hit, want) in [("id3", "id3"), ("id7", "id7")] {

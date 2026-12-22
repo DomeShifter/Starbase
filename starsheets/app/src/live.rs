@@ -9,8 +9,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
-use starsheets_sync::queue::{Heard, Queue};
+use starsheets_sync::queue::{Heard, Queue, Refusal};
 use starsheets_sync::{self as sync, ToClient, ToServer};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::Closure;
@@ -125,8 +126,6 @@ pub struct Live {
     denied: bool,
     /// Card 177 B4: the file's folder is being moved (band, read-only).
     moving: crate::moving::Watch,
-    /// Changes too big to send (`sync::fits`): dropped and said at the next frame.
-    too_big: RefCell<Vec<u64>>,
 }
 
 impl Default for Live {
@@ -158,7 +157,6 @@ impl Default for Live {
             can_edit: true,
             denied: false,
             moving: Default::default(),
-            too_big: RefCell::default(),
         }
     }
 }
@@ -235,15 +233,13 @@ impl Live {
         for ev in events {
             changed |= self.handle(app, ev);
         }
-        let too_big = std::mem::take(&mut *self.too_big.borrow_mut());
-        if !too_big.is_empty() {
-            let typing_on = typing_sheet(app);
-            let heard = self.queue.drop_changes(&mut app.session, &too_big);
+        if self.queue.any_too_big()
+            && let (typing_on, shown) = (typing_sheet(app), on_screen(app))
+            && let Some((heard, undone)) = self.queue.drop_too_big(&mut app.session)
+        {
             self.act(app, typing_on, heard);
-            app.message = Some((
-                "Change not saved".into(),
-                "That change is too big to send to the server in one go, so it was undone here. Try it in smaller parts.".into(),
-            ));
+            let why = "That change is too big to send to the server in one go, so it was undone here. Try it in smaller parts.";
+            say_undone(app, shown, &undone, why);
             changed = true;
         }
         if changed {
@@ -312,6 +308,11 @@ impl Live {
                         have,
                     });
                 }
+                // Card 419: only Hello goes out before the Welcome is in. A change sent earlier
+                // was sent again with everything pending then; the server took it twice, asked
+                // for it as a finished state (whole sheets), and that state wrote over what
+                // others had typed since.
+                self.open = false;
                 false
             }
             Event::Closed => {
@@ -369,6 +370,7 @@ impl Live {
                 match wb {
                     Ok(wb) => {
                         self.joined = true;
+                        self.open = true;
                         self.failures = 0;
                         self.sent_place = None;
                         let typing_on = typing_sheet(app);
@@ -395,12 +397,10 @@ impl Live {
                 self.act(app, typing_on, heard)
             }
             ToClient::Rejected { cseq, why } => {
-                let typing_on = typing_sheet(app);
-                let (heard, say) = self.queue.rejected(&mut app.session, cseq, &why);
+                let (typing_on, shown) = (typing_sheet(app), on_screen(app));
+                let Some((heard, undone)) = self.queue.rejected(&mut app.session, cseq) else { return false };
                 let changed = self.act(app, typing_on, heard);
-                if say {
-                    app.message = Some(("Change not saved".into(), why));
-                }
+                say_undone(app, shown, &undone, &why);
                 changed
             }
             ToClient::NeedState { cseq } => {
@@ -502,12 +502,14 @@ impl Live {
 
     /// Does what the queue asks for after a step or a message; whether the workbook changed.
     /// `typing_on`: the sheet being typed on before it (`typing_sheet`).
-    fn act(&self, app: &mut SheetApp, typing_on: Option<String>, heard: Heard) -> bool {
+    fn act(&mut self, app: &mut SheetApp, typing_on: Option<String>, heard: Heard) -> bool {
         if let Some(e) = &heard.problem {
             log::warn!("live editing: couldn't apply a change ({e}); asking for the file again");
         }
         for m in &heard.send {
-            self.send(m);
+            if !self.queue.goes_with_too_big(m) && !self.send(m) {
+                self.queue.too_big(m);
+            }
         }
         if heard.rebuilt
             && let (Some(name), Some(d)) = (typing_on, app.session.active())
@@ -566,7 +568,8 @@ impl Live {
         }
     }
 
-    fn send(&self, m: &ToServer) {
+    /// False when it is too big for the server, and not sent.
+    fn send(&self, m: &ToServer) -> bool {
         if let (Some(ws), true) = (&self.ws, self.open)
             && let Ok(t) = serde_json::to_string(m)
         {
@@ -575,16 +578,14 @@ impl Live {
             // again on reconnecting, over and over): dropped and said instead.
             if !sync::fits(&t, packed.as_deref()) {
                 log::warn!("live editing: a message of {} bytes is too big to send", t.len());
-                if let ToServer::Change { cseq, .. } = m {
-                    self.too_big.borrow_mut().push(*cseq);
-                }
-                return;
+                return false;
             }
             let _ = match packed {
                 Some(packed) => ws.send_with_u8_array(&packed),
                 None => ws.send_with_str(&t),
             };
         }
+        true
     }
 
     fn disconnect(&mut self) {
@@ -650,12 +651,42 @@ impl Live {
     }
 }
 
+fn on_screen(app: &SheetApp) -> Option<Arc<Workbook>> {
+    app.session.active().map(|d| d.wb.clone())
+}
+
+/// The box for changes undone here (`why`), after closing the cell being typed in if it can't
+/// stay open. `shown`: the workbook on screen before.
+fn say_undone(app: &mut SheetApp, shown: Option<Arc<Workbook>>, undone: &Refusal, why: &str) {
+    let closed = undone.draft.is_some_and(|moved| close_draft(app, shown, moved));
+    if let Some(text) = undone.text(why, closed) {
+        app.message = Some(("Change not saved".into(), text));
+    }
+}
+
 /// The sheet of a cell being typed in, by name: a sheet that arrives from the server as a whole
 /// (on reconnecting, or changed by another tab) is a new sheet to GridCraft, which would then
 /// throw the typing away as "the sheet was deleted". `act` puts the cell back on it.
 fn typing_sheet(app: &SheetApp) -> Option<String> {
     let e = app.editor.as_ref()?;
     app.session.active().filter(|d| d.uid == e.doc).and_then(|d| d.wb.sheet(e.sheet)).map(|sh| sh.name.clone())
+}
+
+/// After a refusal: closes the cell being typed in when Enter would now type over something the
+/// person never saw, or in another place (`sync::draft_stays`). `shown`: the workbook on screen
+/// before. Whether it was closed.
+fn close_draft(app: &mut SheetApp, shown: Option<Arc<Workbook>>, moved: bool) -> bool {
+    let (Some(e), Some(d), Some(shown)) = (app.editor.as_ref(), app.session.active(), shown) else { return false };
+    if e.doc != d.uid {
+        return false;
+    }
+    let sheet = e.sheet_in(&d.wb).and_then(|i| d.wb.sheet(i));
+    let was = sheet.and_then(|sh| shown.sheets.iter().find(|s| s.name == sh.name));
+    if sync::draft_stays(was.and_then(|s| s.cell(e.cell)), sheet.and_then(|s| s.cell(e.cell)), moved) {
+        return false;
+    }
+    app.cancel_edit();
+    true
 }
 
 /// ws(s)://<this site>/api/live, next to the page (the app may live in a sub-folder).

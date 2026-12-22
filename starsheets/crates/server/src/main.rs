@@ -34,9 +34,11 @@ mod bin_roles_tests;
 #[cfg(test)]
 mod binpurge_route_tests;
 mod changesource;
+mod clock;
 mod commenting;
 mod compress;
 mod contentsearch;
+mod cookies;
 #[cfg(test)]
 mod device_others_tests;
 mod devices;
@@ -64,10 +66,13 @@ mod drives_recent_tests;
 mod drives_sweep_tests;
 #[cfg(test)]
 mod drives_tests;
+mod driveview;
 mod findpath;
 #[cfg(test)]
 mod folder_leak_tests;
 mod folderlive;
+#[cfg(test)]
+mod gate_tests;
 mod grammar;
 mod guard;
 mod hidepath;
@@ -75,6 +80,8 @@ mod hidepath;
 mod home_start_tests;
 mod imports;
 mod kanbanbin;
+#[cfg(test)]
+mod legacy_save_tests;
 #[cfg(test)]
 mod library_route_tests;
 mod linkpreview;
@@ -86,6 +93,7 @@ mod lockstat;
 #[cfg(test)]
 mod lockstat_route_tests;
 mod log;
+mod media;
 mod members;
 mod mounts;
 mod newfile;
@@ -101,6 +109,7 @@ mod playable;
 mod preview;
 mod publicdeck;
 mod publiclink;
+mod respond;
 #[cfg(test)]
 mod role_first_tests;
 mod routes;
@@ -110,9 +119,11 @@ mod routes_tests;
 mod session_route_tests;
 mod sharenotices;
 mod sharing;
+mod site;
 mod spaces;
 #[cfg(test)]
 mod sso_devices_route_tests;
+mod start;
 mod store;
 mod storemove;
 #[cfg(test)]
@@ -136,8 +147,8 @@ mod words;
 mod zipdl;
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
-use std::path::{Component, Path, PathBuf};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -148,6 +159,9 @@ use axum::http::{HeaderMap, Method, Response, header};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 
+use cookies::{cookie_reply, json_with_cookies, named_cookie, oidc_cookie, see_other, session_cookies};
+use respond::{error, field, json_ascii, opt_field, reply, send_json, send_json_bytes, send_json_parts, too_many, wrong};
+use site::serve_site;
 use store::{Bad, Reply, Store};
 
 /// The biggest file that can be sent (uploads, saves); live.rs uses it for its messages too.
@@ -161,11 +175,6 @@ const BIG_WAIT: Duration = Duration::from_secs(600);
 static BIG_AT_ONCE: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(3));
 /// Password hashes worked out at once (Argon2 is slow and uses memory on purpose).
 static ARGON_AT_ONCE: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(4));
-/// The wait after a wrong password or code, to slow down guessing.
-#[cfg(not(test))]
-const WRONG_WAIT: Duration = Duration::from_millis(1500);
-#[cfg(test)]
-const WRONG_WAIT: Duration = Duration::from_millis(10);
 /// The session cookie over plain HTTP (a home network), and over HTTPS: the `__Host-` prefix
 /// means only this exact site can set it (not a sibling or parent domain). Over HTTPS the plain
 /// name isn't read at all (guard::drop_plain_cookies), so a session from before the prefix
@@ -222,74 +231,6 @@ fn setting_from(name: &str, get: impl Fn(&str) -> Option<String>) -> Option<Stri
     match name.strip_prefix("STARBASE_").or_else(|| name.strip_prefix("STARSHEETS_")) {
         Some(rest) => get(&format!("STARBASE_{rest}")).or_else(|| get(&format!("STARSHEETS_{rest}"))),
         None => get(name),
-    }
-}
-
-// ---------------------------------------------------------------- responses
-
-/// JSON text with every non-ASCII character escaped, so it can go in an HTTP header
-/// (what Python's json.dumps does by default).
-fn json_ascii(s: &str) -> String {
-    let mut out = String::new();
-    for c in serde_json::to_string(s).unwrap_or_default().chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            let mut buf = [0u16; 2];
-            for u in c.encode_utf16(&mut buf) {
-                out.push_str(&format!("\\u{u:04x}"));
-            }
-        }
-    }
-    out
-}
-
-fn send_json(v: &Value, code: u16) -> Response<Body> {
-    send_json_bytes(serde_json::to_vec(v).unwrap_or_default(), code)
-}
-
-/// JSON already written out (e.g. with kept text put in as it is).
-fn send_json_bytes(body: impl Into<axum::body::Bytes>, code: u16) -> Response<Body> {
-    json_reply(code).body(Body::from(body.into())).unwrap()
-}
-
-/// JSON written out in pieces, sent one after another without being joined into one buffer
-/// (card 364 slice 5: a kept, shared list text is never copied per request).
-fn send_json_parts(parts: Vec<axum::body::Bytes>, code: u16) -> Response<Body> {
-    let len: usize = parts.iter().map(|p| p.len()).sum();
-    let stream = futures_util::stream::iter(parts.into_iter().map(Ok::<_, std::io::Error>));
-    json_reply(code).header(header::CONTENT_LENGTH, len).body(Body::from_stream(stream)).unwrap()
-}
-
-/// The head every JSON reply has.
-fn json_reply(code: u16) -> axum::http::response::Builder {
-    Response::builder().status(code).header(header::CONTENT_TYPE, "application/json; charset=utf-8").header(header::CACHE_CONTROL, "no-store")
-}
-
-fn error(code: u16, msg: &str) -> Response<Body> {
-    send_json(&json!({"error": msg}), code)
-}
-
-fn reply(r: Result<Reply, Bad>) -> Response<Body> {
-    match r {
-        Ok(Reply::Json(v, code)) => send_json(&v, code),
-        Ok(Reply::List(list, code)) => send_json_bytes(list.to_bytes(), code),
-        Ok(Reply::File { data, name, version, folder, modified }) => {
-            let mut b = Response::builder()
-                .status(200)
-                .header(header::CONTENT_TYPE, "application/octet-stream")
-                .header(header::CACHE_CONTROL, "no-store")
-                .header("X-File-Name", json_ascii(&name))
-                .header("X-Folder", json_ascii(&folder))
-                .header("X-Modified", modified.to_string());
-            if !version.is_empty() {
-                b = b.header(header::ETAG, version);
-            }
-            // The apps read files with fetch(); a browser sent here directly saves the file
-            // rather than showing it.
-            b.header(header::CONTENT_DISPOSITION, "attachment").body(Body::from(data)).unwrap()
-        }
-        Err(e) => error(e.code, &e.msg),
     }
 }
 
@@ -390,111 +331,6 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn session_cookie(value: &str, max_age: u64, secure: bool) -> String {
-    if secure {
-        format!("{HOST_COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict; Secure")
-    } else {
-        format!("{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict")
-    }
-}
-
-/// The Set-Cookie lines for a session (the first is the session itself): over HTTPS the old
-/// name is cleared too; signing out (`value` empty) clears both names.
-fn session_cookies(value: &str, max_age: u64, secure: bool) -> Vec<String> {
-    let mut v = vec![session_cookie(value, max_age, secure)];
-    if secure {
-        v.push(session_cookie("", 0, false));
-    } else if value.is_empty() {
-        v.push(session_cookie("", 0, true));
-    }
-    v
-}
-
-/// A JSON answer that sets cookies.
-fn json_with_cookies(body: Value, cookies: &[String]) -> Response<Body> {
-    let mut b = Response::builder().status(200).header(header::CONTENT_TYPE, "application/json").header(header::CACHE_CONTROL, "no-store");
-    for c in cookies {
-        b = b.header(header::SET_COOKIE, c);
-    }
-    b.body(Body::from(serde_json::to_vec(&body).unwrap_or_default())).unwrap()
-}
-
-fn cookie_reply(value: &str, max_age: u64, body: Value, secure: bool) -> Response<Body> {
-    json_with_cookies(body, &session_cookies(value, max_age, secure))
-}
-
-/// Sends the browser on to `location` (single sign-on), setting `cookies`.
-fn see_other(location: &str, cookies: &[String]) -> Response<Body> {
-    // Built without a fallible builder: an address a header can't hold (only visible ASCII can)
-    // goes to "/" instead of panicking (safe_next already refuses such addresses).
-    let mut r = Response::new(Body::empty());
-    *r.status_mut() = axum::http::StatusCode::SEE_OTHER;
-    let h = r.headers_mut();
-    h.insert(header::LOCATION, header::HeaderValue::from_str(location).unwrap_or(header::HeaderValue::from_static("/")));
-    h.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
-    for c in cookies {
-        if let Ok(v) = header::HeaderValue::from_str(c) {
-            h.append(header::SET_COOKIE, v);
-        }
-    }
-    r
-}
-
-/// The cookie that ties a sign-in at the identity provider to this browser. SameSite=Lax: the
-/// provider sends the browser back from its own site, and a Strict cookie wouldn't come along.
-/// Over HTTPS it has the `__Host-` prefix, so a sibling subdomain can't plant its own (which
-/// would sign this browser in as someone else).
-fn oidc_cookie(value: &str, max_age: u64, secure: bool) -> String {
-    if secure {
-        format!("{}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax; Secure", oidc::HOST_COOKIE)
-    } else {
-        format!("{}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax", oidc::COOKIE)
-    }
-}
-
-fn named_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    let cookies = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(";");
-    cookies.split(';').find_map(|part| {
-        let (n, value) = part.trim().split_once('=')?;
-        (n == name && !value.is_empty()).then(|| value.to_string())
-    })
-}
-
-/// Card 187: requests use the file ids kept in memory, so files put in or taken out by hand (over
-/// the network share) are found by a walk every few minutes (`STARBASE_REWALK_SECS`, default 180,
-/// 0 = never). The walk and its checks run WITHOUT the store lock and at idle disk priority; only
-/// a merge no write overtook is applied under it ([`store::Store::rewalk_unlocked`], card 344).
-fn rewalk_in_background(app: Shared) {
-    let secs = std::env::var("STARBASE_REWALK_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(180);
-    if secs == 0 {
-        return;
-    }
-    let _ = std::thread::Builder::new().name("rewalk".into()).spawn(move || {
-        // Idle I/O class for this thread only (ioprio_set, IOPRIO_WHO_PROCESS with tid 0 = me).
-        // SAFETY: a plain syscall with integer arguments; failure only leaves the default priority.
-        unsafe {
-            libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
-        }
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(secs));
-            // Card 344 S1: the walk and every disk check run without the store lock; under it
-            // only "did the ids change meanwhile?" and, if something changed, the saves.
-            match app.store.rewalk_unlocked(app.lock) {
-                Ok(true) => {
-                    // After the lock is let go (the merge's saves are on disk by then): a list
-                    // built in that instant is only as old as the hand change it missed.
-                    listcache::changed();
-                    // Files added, moved or gone by hand: the kept Look-alikes answers too.
-                    // Card 390 S4a: counted as a walk, apart from requests (the `served` line).
-                    photos::lookalike_cache::walked(&app.store.root);
-                }
-                Ok(false) => {}
-                Err(e) => eprintln!("background walk: {e}"),
-            }
-        }
-    });
-}
-
 /// Runs account work (Argon2 is slow) off the async threads, under the store lock. The caller's
 /// file:line goes with the take, so the lock log names who held it (card 312 S2b). Nothing runs
 /// until the answer is awaited, as with the `async fn` this was.
@@ -522,29 +358,11 @@ pub(crate) async fn slow<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stat
     crate::lockstat::spawn_blocking(f).await.ok()
 }
 
-pub(crate) fn too_many() -> Response<Body> {
-    error(429, "Too many tries. Wait a few minutes, then try again.")
-}
-
 fn session_reply(app: &App, user: &auth::User, secure: bool) -> Response<Body> {
     match auth::new_session(&app.store, &user.username) {
         Ok(t) => cookie_reply(&t, auth::SESSION_DAYS * 86400, json!({ "ok": true, "user": user.json() }), secure),
         Err(_) => error(500, "storage error"),
     }
-}
-
-fn field(body: &Value, key: &str) -> String {
-    body.get(key).and_then(Value::as_str).unwrap_or("").to_string()
-}
-
-fn opt_field(body: &Value, key: &str) -> Option<String> {
-    body.get(key).and_then(Value::as_str).map(str::to_string)
-}
-
-/// Waits a moment after a wrong password or code (slows down guessing), then says so.
-pub(crate) async fn wrong(code: u16, why: &str) -> Response<Body> {
-    tokio::time::sleep(WRONG_WAIT).await;
-    error(code, why)
 }
 
 // ---------------------------------------------------------------- desktop apps
@@ -557,6 +375,10 @@ const CONNECT_PAGE: &str = include_str!("connect.html");
 /// Checks a files/folders/bin request against what the person may do, fills in where things go
 /// by default (their own folder), and answers sharing and star requests itself. Returns the
 /// query to use, or the answer to send.
+///
+/// Card 336 S5: it refuses what it does not know. A request whose route-table row names no rule, or
+/// that no arm below judges, stops here; what only the server may say (`refused`, `can_restore`)
+/// is taken out of what the caller sent before any rule runs, and `space` too unless the rule reads it.
 async fn gate(
     app: &Shared,
     m: &str,
@@ -565,6 +387,12 @@ async fn gate(
     me: Option<auth::User>,
     body: &[u8],
 ) -> Result<HashMap<String, String>, Response<Body>> {
+    let Some(rule) = routes::gate(m, p) else { return Err(error(404, "not found")) };
+    q.remove("refused");
+    q.remove("can_restore");
+    if !rule.takes_space() {
+        q.remove("space");
+    }
     if !app.auth {
         // Card 310: with sign-in off the place route still answers (one space, "My files").
         if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "place" {
@@ -579,6 +407,8 @@ async fn gate(
             .await;
             return Err(r.unwrap_or_else(|| error(503, "busy")));
         }
+        // One person, and everything is theirs: they may restore (the store takes silence as no).
+        q.insert("can_restore".into(), "1".into());
         return Ok(q);
     }
     let Some(me) = me else { return Err(error(401, "please sign in")) };
@@ -738,7 +568,10 @@ async fn gate(
                     // is the owner's (the store also checks it is the caller's own space).
                     (["kanban", _, "bin" | "restore"], "POST") => need(role, Role::Edit)?,
                     (["kanban", _, "forget"], "POST") => need(role, Role::Owner)?,
-                    (["copy"], "POST") => {
+                    // Card 340 S2d: a `.doc`/`.rtf`'s first Save in Docs (`docx`) is a copy too: it
+                    // goes beside the original only when the person may add files there, else into
+                    // their own folder; a folder they picked must take new files.
+                    (["copy"] | ["docx"], "POST") => {
                         need(role, Role::View)?;
                         let parent = store::parent_of(&path);
                         let target = match q.get("folder") {
@@ -904,7 +737,11 @@ async fn gate(
                         if !q.contains_key("to") {
                             q.insert("to".into(), home.clone());
                         }
-                        need(a.folder_role(&path_q(&q, "to")?), Role::Edit)?;
+                        let to = path_q(&q, "to")?;
+                        need(a.folder_role(&to), Role::Edit)?;
+                        if a.takes_unseen_drive(&path, &to) {
+                            return Err(error(403, sharing::HOLDS_A_DRIVE));
+                        }
                     }
                     (["sharing" | "star" | "colour"], _) => {
                         // Card 356 S1b (and 303 1b for drives): a folder I can't see answers exactly like one
@@ -995,7 +832,10 @@ async fn gate(
             (["usage", ..], _) => {
                 q.insert("space".into(), home.clone());
             }
-            _ => {}
+            // Transfers: `who` (set above) is the whole check.
+            _ if rule == routes::Gate::WhoOnly => {}
+            // Nothing above judged it: the store's own answer for what it does not know.
+            _ => return Err(error(404, "not found")),
         }
         Ok(q)
     })
@@ -1086,6 +926,10 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
             let rel = f.strip_prefix(current.as_str()).unwrap_or(f).trim_start_matches('/');
             !rel.split('/').next().is_some_and(|top| top.starts_with('+'))
         });
+        // A second copy of the files (a move that failed half way, the old folder kept) holds the
+        // drives too, deeper down.
+        let view = driveview::DriveView::of(&app.store, me.as_ref().map_or("", |u| u.username.as_str()));
+        folders.retain(|f| !view.hides_inside(f));
         let ready: Vec<String> = folders.iter().filter(|f| has_starsheets(&app.base.join(f))).cloned().collect();
         return send_json(
             &json!({ "location": app.location, "current": current, "folders": folders, "has_files": ready, "top_has_files": has_starsheets(&app.base) }),
@@ -1098,6 +942,7 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
         return send_json(&json!({ "ok": true, "restarting": false }), 200);
     }
     let app2 = app.clone();
+    let who = me.map(|u| u.username).unwrap_or_default();
     let r = blocking(app, move |_| -> Result<(), String> {
         if app2.rooms.open_count() > 0 {
             return Err("A spreadsheet is open right now (in some tab, maybe someone else's). Close it and try again in a minute.".into());
@@ -1127,7 +972,9 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
                 // folder whole and in use.
                 let n = std::sync::atomic::AtomicUsize::new(0);
                 let base = app2.base.clone();
-                return storemove::move_store(&app2.base, &old, &new, &to, &|s: &storemove::Stage| storemove::injected(&base, s, &n));
+                let view = driveview::DriveView::of(&app2.store, &who);
+                let hidden = |top: &str| view.hides(top);
+                return storemove::move_store(&app2.base, &old, &new, &to, &hidden, &|s: &storemove::Stage| storemove::injected(&base, s, &n));
             }
         }
         storemove::write_root(&app2.base, &to).map_err(|e| e.to_string())
@@ -1165,10 +1012,15 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
 /// (GET backup lists them as `folders`). POST backup/run: one now. GET backup/people: whose folders the backups hold. POST
 /// backup/restore {id, whose?}: copies a folder out of backup ID into a new folder "Restored from
 /// backup <when>" (backup::whose_folder, restore_into): the asker's own, or (the owner) anyone's
-/// or "" everyone's.
+/// or "" everyone's. Shared drives the asker is not in are left out, and counted (card 407, James
+/// 22 Dec); one drive on its own (`whose` = `+<id>`) only for its Managers, who need not be the
+/// server's owner: for that they may also GET backup/list (when the backups were made, no more).
 async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, body: &[u8], if_match: Option<String>) -> Response<Body> {
-    if app.auth && !me.as_ref().is_some_and(|u| u.owner) {
-        return error(403, "Only the owner of this server can look after backups.");
+    let owner = !app.auth || me.as_ref().is_some_and(|u| u.owner);
+    let act = (m, p.get(1).map(String::as_str).unwrap_or(""));
+    // Someone else may ask only what a drive's Manager may; which drives they manage is read below.
+    if !owner && (me.is_none() || !matches!(act, ("GET", "list") | ("POST", "restore"))) {
+        return error(403, OWNER_BACKUPS);
     }
     let base = app.base.clone();
     let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -1179,7 +1031,23 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
         let what = what.to_string();
         move || -> Result<Value, (u16, String)> {
             let bad = |e: String| (400u16, e);
+            // Card 407 (D7): a backup holds every shared drive; its owner reads names only of the
+            // drives they are in.
+            let view = driveview::DriveView::of(&app.store, me.as_ref().map_or("", |u| u.username.as_str()));
+            // Read now, not kept: what a restore copies stays in someone's files.
+            let access = sharing::Access::new(&app.store, app.auth, me.as_ref());
+            let manages = |space: &str| access.in_drive(space) && access.folder_role(space) == sharing::Role::Owner;
+            let whose = json.get("whose").and_then(Value::as_str).map(str::trim);
+            let may = owner || if what == "list" { access.manages_a_drive() } else { whose.is_some_and(manages) };
+            if !may {
+                return Err((403, OWNER_BACKUPS.into()));
+            }
             match (m.as_str(), what.as_str()) {
+                // Not the owner: when, and nothing about how much there is or what was lost.
+                ("GET", "list") if !owner => {
+                    let all = backup::list(&base).map_err(|_| bad(CANT_READ_BACKUPS.into()))?;
+                    Ok(json!(all.iter().map(|b| json!({ "id": b["id"], "time": b["time"], "label": b["label"] })).collect::<Vec<_>>()))
+                }
                 ("GET", "") => Ok(backup_settings(&app, &base)),
                 ("POST", "folder") => {
                     let path = json.get("path").and_then(Value::as_str).ok_or_else(|| bad("Which folder?".into()))?;
@@ -1195,7 +1063,7 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     Ok(json!({ "ok": true, "folder": folder }))
                 }
                 ("GET", "key") => Ok(json!({ "key": backup::load(&base).get("key").cloned().unwrap_or(Value::Null) })),
-                ("GET", "list") => backup::list(&base).map(|l| json!(l)).map_err(bad),
+                ("GET", "list") => backup::list_naming(&base, &|n| !view.hides(n)).map(|l| json!(l)).map_err(bad),
                 ("POST", "") if json.get("enabled").is_some() => {
                     backup_unchanged(&base, &if_match)?;
                     let enabled = json["enabled"].as_bool().ok_or_else(|| bad("Expected a boolean backup setting.".into()))?;
@@ -1252,23 +1120,33 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                 }
                 ("POST", "restore") => {
                     let id = json.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                    let list = backup::list(&base).map_err(bad)?;
+                    // Its errors name the backups' folder on the server: the owner's to know.
+                    let list = backup::list(&base).map_err(|e| bad(if owner { e } else { CANT_READ_BACKUPS.into() }))?;
                     let Some(snap) = list.iter().find(|s| s["id"].as_str() == Some(id.as_str())) else {
                         return Err(bad("That backup isn't there any more.".into()));
                     };
                     let asker = me.as_ref().map(|u| u.username.as_str());
-                    let owner = me.as_ref().is_none_or(|u| u.owner);
-                    let whose = backup::whose_folder(asker, owner, json.get("whose").and_then(Value::as_str)).map_err(|e| (403, e))?;
+                    // One drive on its own goes back into that drive: its Managers' to do. To anyone
+                    // not in it, it is no drive at all.
+                    if let Some(drive) = whose.filter(|w| access.in_drive(w) && !manages(w)) {
+                        let seen = access.unseen_drive(drive).is_none();
+                        return Err(if seen { (403, ONLY_MANAGERS_RESTORE.into()) } else { (404, NO_DRIVE_TO_RESTORE.into()) });
+                    }
+                    // Past the checks above, someone else's choice is a drive they manage.
+                    let whose = backup::whose_folder(asker, true, whose).map_err(|e| (403, e))?;
                     let label = snap["label"].as_str().unwrap_or("");
                     let rel = backup::restore_into(label, &whose, asker, |p| app.store.full(p).exists());
-                    let (files, skipped) = backup::restore_skipping(&base, &id, &whose, &app.store.full(&rel)).map_err(bad)?;
+                    let closed = |path: &str| access.unseen_drive(path).map(str::to_string);
+                    let (files, skipped, drives) = backup::restore_skipping(&base, &id, &whose, &app.store.full(&rel), &closed).map_err(bad)?;
                     log::note(
                         &app.store,
                         &format!("backup {}: restored {files} files into {rel:?}, {} left out", snap["short"].as_str().unwrap_or(""), skipped.len()),
                     );
-                    Ok(
-                        json!({ "ok": true, "folder": rel, "files": files, "skipped": skipped.iter().take(10).collect::<Vec<_>>(), "skipped_count": skipped.len() }),
-                    )
+                    let named: Vec<&String> = skipped.iter().take(10).collect();
+                    Ok(json!({
+                        "ok": true, "folder": rel, "files": files,
+                        "skipped": named, "skipped_count": skipped.len(), "drives_left_out": drives,
+                    }))
                 }
                 // Card 212: how much deleting a backup frees, deleting it (no Undo), and starting
                 // again in a folder whose backups were deleted outside Starbase.
@@ -1291,11 +1169,21 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     );
                     Ok(json!({ "ok": true, "freed": freed, "size": backup::human(freed) }))
                 }
-                // Whose files the backups hold (one folder each), and which of them have an account.
+                // Whose files the backups hold (one folder each), and which of them have an account; a
+                // shared drive, by its own name, only for its Managers (nobody else can restore it).
                 ("GET", "people") => {
                     let have: Vec<String> = auth::users(&app.store).into_iter().map(|u| u.username).collect();
                     let people = backup::people(&base).map_err(bad)?;
-                    Ok(json!(people.iter().map(|p| json!({ "name": p, "account": have.contains(p) })).collect::<Vec<_>>()))
+                    Ok(json!(
+                        people
+                            .iter()
+                            .filter(|p| !access.in_drive(p) || manages(p))
+                            .map(|p| {
+                                let drive = p.strip_prefix('+').and_then(|id| drives::name_of(&app.store, id));
+                                json!({ "name": p, "account": have.contains(p), "drive": drive })
+                            })
+                            .collect::<Vec<_>>()
+                    ))
                 }
                 _ => Err((404, "not found".into())),
             }
@@ -1316,6 +1204,13 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
         Err(_) => error(500, "server error"),
     }
 }
+
+const OWNER_BACKUPS: &str = "Only the owner of this server can look after backups.";
+const CANT_READ_BACKUPS: &str = "The backups can't be read right now. The server's owner can see why.";
+const ONLY_MANAGERS_RESTORE: &str =
+    "Only the drive's Managers can restore it on its own. Choose \"Everyone's files\" to get back a copy of what is in it.";
+/// Not in the drive, or there is no such drive: the same words.
+const NO_DRIVE_TO_RESTORE: &str = "That shared drive isn't available to you. Ask one of its Managers to add you, then restore again.";
 
 /// What GET backup answers; `version` is what a save must send back as `If-Match`.
 fn backup_settings(app: &App, base: &Path) -> Value {
@@ -1352,301 +1247,6 @@ fn backup_unchanged(base: &Path, if_match: &Option<String>) -> Result<(), (u16, 
     match if_match {
         Some(v) if v.trim_matches('"') != backup_version(&backup::load(base)) => Err((409, "Changed on another device".into())),
         _ => Ok(()),
-    }
-}
-
-/// Card 148 step 0: the Bin clean-up, once an hour (first at start-up), on its own thread so its
-/// idle disk priority never sticks to a shared worker. Each run is logged.
-async fn bin_purge_schedule(app: Shared) {
-    let mut tick = tokio::time::interval(store::purge::PURGE_EVERY);
-    loop {
-        tick.tick().await;
-        let app2 = app.clone();
-        let _ = crate::lockstat::spawn_blocking(move || {
-            let run = app2.store.purge_bins(store::now() as i64);
-            if run.first || run.paused || !run.purged.is_empty() || !run.failed.is_empty() {
-                log::note(&app2.store, &run.summary());
-            }
-        })
-        .await;
-    }
-}
-
-/// Checks once a minute whether a scheduled backup is due (backup::due) and makes it.
-async fn backup_schedule(app: Shared) {
-    let mut tick = tokio::time::interval(Duration::from_secs(60));
-    loop {
-        tick.tick().await;
-        let app2 = app.clone();
-        let _ = crate::lockstat::spawn_blocking(move || {
-            if backup::running() || !backup::due(&backup::load(&app2.base), &jiff::Zoned::now()) {
-                return;
-            }
-            let Ok(run) = backup::start(&app2.base) else { return };
-            let r = run.run(&app2.base, &app2.store.root, "daily");
-            log::note(&app2.store, &format!("backup (daily): {}", r.unwrap_or_else(|e| format!("FAILED: {e}"))));
-        })
-        .await;
-    }
-}
-
-/// POST /api/files/ID/add-sheets: copies the sheets of the spreadsheet in the body (?name= gives
-/// its type) to the end of file ID, through its live room. Needs edit rights on ID.
-async fn add_sheets(app: &Shared, me: Option<auth::User>, file: String, q: &HashMap<String, String>, body: Bytes) -> Response<Body> {
-    let (app2, f2, me2) = (app.clone(), file.clone(), me.clone());
-    let (role, path) = blocking(app, move |a| {
-        (sharing::file_role(&a.store, a.auth, me2.as_ref(), &f2), sharing::Access::path_for(&a.store, a.auth, me2.as_ref(), &f2).unwrap_or_default())
-    })
-    .await
-    .unwrap_or_default();
-    // Card 356 S2: the role first (no access answers like a made-up file), then the file type.
-    if role == sharing::Role::None {
-        return error(404, "no such file");
-    }
-    if role < sharing::Role::Edit {
-        return error(403, "You can only view that spreadsheet.");
-    }
-    // A .csv (or other one-sheet type) can't hold another tab.
-    if !matches!(path.rsplit_once('.').map(|(_, e)| e.to_lowercase()).as_deref(), Some("xlsx" | "xlsm" | "ods")) {
-        return error(400, "That file can only hold one sheet (it's a .csv or similar). Pick an .xlsx spreadsheet, or copy to a new spreadsheet.");
-    }
-    let name = q.get("name").cloned().unwrap_or_else(|| "sheet.xlsx".into());
-    let by = me.map(|u| u.username).unwrap_or_default();
-    let r = crate::lockstat::spawn_blocking(move || app2.rooms.add_sheets(&app2, &file, name, body.to_vec(), by)).await;
-    match r {
-        Ok(Ok(names)) => send_json(&json!({ "ok": true, "sheets": names }), 200),
-        Ok(Err(why)) => error(400, &why),
-        Err(_) => error(500, "server error"),
-    }
-}
-
-/// Card 312 S3: one Drive tile drawing at a time per file version (server folder, id, version):
-/// twenty tiles asked for at once make one picture, the rest wait for it here (never on the
-/// store lock) and then find it kept. The entry goes when the last one waiting is done.
-fn one_drawing<T>(root: &Path, id: &str, version: &str, f: impl FnOnce() -> T) -> T {
-    type Turns = std::sync::Mutex<HashMap<(PathBuf, String, String), Arc<std::sync::Mutex<()>>>>;
-    static TURNS: LazyLock<Turns> = LazyLock::new(Default::default);
-    let key = (root.to_path_buf(), id.to_string(), version.to_string());
-    let turn = TURNS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default().clone();
-    let out = {
-        let _mine = turn.lock().unwrap_or_else(|e| e.into_inner());
-        f()
-    };
-    // Turns are cloned and let go only under the table's lock, so the count is exact here:
-    // ours and the table's means nobody else is waiting for this one.
-    let mut all = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    if Arc::strong_count(&turn) == 2 {
-        all.remove(&key);
-    }
-    drop(turn);
-    drop(all);
-    out
-}
-
-/// Tests (card 312 S3): how many Drive tiles were drawn per file id.
-#[cfg(test)]
-static TILE_DRAWS: LazyLock<std::sync::Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
-
-/// GET /api/files/ID/thumb: the file's preview picture (thumbs.rs), drawn if there isn't one for
-/// this version yet (a document's is the one StarDocs sent, if it shows this version). Outside the store lock while drawing. 404: no picture (the app shows an icon).
-/// `?dark=1`: a document's dark picture when StarDocs sent one (dark paper, light text, its
-/// pictures untouched: card 258), else the light one.
-async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &HeaderMap, dark: bool) -> Response<Body> {
-    /// Draws one picture (run on a blocking thread).
-    type DrawJob = Box<dyn FnOnce(&App) -> Result<Vec<u8>, String> + Send>;
-    enum Got {
-        Have(Vec<u8>, String),
-        Draw(String, PathBuf, String),
-        Photo(String, String),
-        Video(String, String),
-        Pdf(PathBuf, String),
-    }
-    // Card 312 S3: who may see it is judged on the kept view (`Access::cached`, built again the
-    // moment a share, account, mount or settings file changes) and the file is read WITHOUT the
-    // store lock, so Drive tiles never wait behind a walk or a save. `None`: the view doesn't
-    // have the file where it is now (moved by hand a moment ago): the old way, under the lock.
-    let (a, me2, f2) = (app.clone(), me.clone(), file.clone());
-    let quick = crate::lockstat::spawn_blocking(move || -> Option<Result<Got, Response<Body>>> {
-        let acc = sharing::Access::cached(&a.store, a.auth, me2.as_ref(), false);
-        if acc.file_role(&f2) < sharing::Role::View {
-            return Some(Err(error(403, "You don't have access to that.")));
-        }
-        let path = acc.file_paths.get(&f2).cloned()?;
-        if a.auth && sharing::in_a_drive(&a.store, &path) && acc.folder_role(&path) == sharing::Role::None {
-            return Some(Err(error(404, "no such file")));
-        }
-        a.store.safe_file(&path)?;
-        Some(look(&a, &f2, path, dark))
-    })
-    .await;
-    let got = match quick {
-        Ok(Some(got)) => got,
-        Ok(None) => {
-            let f2 = file.clone();
-            blocking(app, move |app| -> Result<Got, Response<Body>> {
-                if sharing::file_role(&app.store, app.auth, me.as_ref(), &f2) < sharing::Role::View {
-                    return Err(error(403, "You don't have access to that."));
-                }
-                let path = sharing::Access::path_for(&app.store, app.auth, me.as_ref(), &f2).ok_or_else(|| error(404, "no such file"))?;
-                look(app, &f2, path, dark)
-            })
-            .await
-            .unwrap_or_else(|| Err(error(500, "server error")))
-        }
-        Err(_) => Err(error(500, "server error")),
-    };
-    /// What there is to show for `path` (id `f2`): a kept picture, or what to draw it from.
-    fn look(app: &App, f2: &str, path: String, dark: bool) -> Result<Got, Response<Body>> {
-        let full = app.store.full(&path);
-        let version = app.store.version_of(&full).map_err(|_| error(404, "no such file"))?;
-        let media = photos::media_of(&path);
-        if media.is_some_and(|(kind, _)| photos::video::is_video(kind)) {
-            return Ok(Got::Video(path, version));
-        }
-        if let Some(png) = dark.then(|| thumbs::cached_look(&app.store, f2, &version, true)).flatten() {
-            return Ok(Got::Have(png, format!("{version}/dark")));
-        }
-        if let Some(png) = thumbs::cached(&app.store, f2, &version) {
-            return Ok(Got::Have(png, version));
-        }
-        // Photos use their thumbnail as a tile. PDFs show the top of page 1.
-        if media.is_some_and(|(_, thumbs)| thumbs) {
-            return Ok(Got::Photo(path, version));
-        }
-        if path.to_ascii_lowercase().ends_with(".pdf") {
-            if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(u64::MAX) > thumbs::MAX_PDF {
-                return Err(error(404, "too big for a picture"));
-            }
-            return Ok(Got::Pdf(full, version));
-        }
-        if !store::is_editable(&path) && !store::is_board(&path) {
-            return Err(error(404, "no picture for this kind of file"));
-        }
-        // A document's picture comes from StarDocs (put_thumb); none for this version yet.
-        if store::is_doc(&path) {
-            // The last picture is kept until the new one arrives (card 266).
-            if let Some((png, old)) = thumbs::stale_look(&app.store, f2, dark) {
-                return Ok(Got::Have(png, old));
-            }
-            return Err(error(404, "no picture of this version yet"));
-        }
-        if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0) > thumbs::MAX_READ {
-            return Err(error(404, "too big for a picture"));
-        }
-        Ok(Got::Draw(store::base_of(&path), full, version))
-    }
-    let (png, version) = match got {
-        Err(resp) => return resp,
-        Ok(Got::Have(png, v)) => (png, v),
-        Ok(Got::Video(path, v)) => {
-            let app = app.clone();
-            let wanted = v.clone();
-            match crate::lockstat::spawn_blocking(move || thumbs::video_poster(&app.store, &file, &path, &wanted)).await {
-                Ok(Ok(png)) => (png, v),
-                _ => return error(404, "no poster"),
-            }
-        }
-        Ok(got) => {
-            let (store_root, f3) = (app.clone(), file.clone());
-            let read = |full: &Path| std::fs::read(full).map_err(|_| "no such file".to_string());
-            let (job, v): (DrawJob, String) = match got {
-                Got::Draw(name, full, v) => (Box::new(move |_| thumbs::from_bytes(&name, &read(&full)?)), v),
-                Got::Photo(path, v) => (Box::new(move |a| thumbs::tile(&photos::drive_thumb(&a.store, &path)?)), v),
-                Got::Pdf(full, v) => (Box::new(move |_| thumbs::from_pdf(read(&full)?)), v),
-                Got::Have(..) | Got::Video(..) => unreachable!(),
-            };
-            let v2 = v.clone();
-            let drawn = crate::lockstat::spawn_blocking(move || {
-                // Card 312 S3: one drawing per file version; the others that asked meanwhile
-                // wait for it and send the picture it kept.
-                one_drawing(&store_root.store.root, &f3, &v2, || {
-                    if let Some(png) = thumbs::cached(&store_root.store, &f3, &v2) {
-                        return Ok(png);
-                    }
-                    #[cfg(test)]
-                    {
-                        *TILE_DRAWS.lock().unwrap_or_else(|e| e.into_inner()).entry(f3.clone()).or_insert(0) += 1;
-                    }
-                    let png = job(&store_root)?;
-                    let _ = thumbs::keep(&store_root.store, &f3, &v2, &png);
-                    Ok::<_, String>(png)
-                })
-            })
-            .await;
-            match drawn {
-                Ok(Ok(png)) => (png, v),
-                _ => return error(404, "no picture"),
-            }
-        }
-    };
-    let etag = format!("\"{}/{version}\"", thumbs::DRAW_TAG);
-    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
-        return Response::builder().status(304).header(header::ETAG, etag).body(Body::empty()).unwrap();
-    }
-    Response::builder()
-        .status(200)
-        .header(header::CONTENT_TYPE, "image/png")
-        .header(header::CACHE_CONTROL, "private, no-cache")
-        .header(header::ETAG, etag)
-        .body(Body::from(png))
-        .unwrap()
-}
-
-/// GET /api/files/ID/picture: a picture's 1024-pixel version (JPEG, or PNG when it has
-/// transparency), what the Drive's viewer shows of pictures the browser can't read (TIFF).
-/// `?size=256` gives the small one, still the whole picture (never cropped like /thumb's card tile:
-/// Photos' My Files tiles). 404: not a picture thumbnails are made of.
-async fn picture(app: &Shared, me: Option<auth::User>, file: String, size: u32) -> Response<Body> {
-    let got = blocking(app, move |app| -> Result<String, Response<Body>> {
-        if sharing::file_role(&app.store, app.auth, me.as_ref(), &file) < sharing::Role::View {
-            return Err(error(403, "You don't have access to that."));
-        }
-        let path = sharing::Access::path_for(&app.store, app.auth, me.as_ref(), &file).ok_or_else(|| error(404, "no such file"))?;
-        if !photos::media_of(&path).is_some_and(|(_, thumbs)| thumbs) {
-            return Err(error(404, "no picture for this kind of file"));
-        }
-        Ok(path)
-    })
-    .await
-    .unwrap_or_else(|| Err(error(500, "server error")));
-    let path = match got {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
-    let a = app.clone();
-    let made = crate::lockstat::spawn_blocking(move || photos::drive_picture(&a.store, &path, size)).await;
-    let Ok(Ok(bytes)) = made else {
-        return error(404, "no picture");
-    };
-    let kind = if bytes.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
-    Response::builder()
-        .status(200)
-        .header(header::CONTENT_TYPE, kind)
-        .header(header::CACHE_CONTROL, "private, no-cache")
-        .body(Body::from(bytes))
-        .unwrap()
-}
-
-/// PUT /api/files/ID/thumb?version=V: StarDocs' picture of the top of page 1 of document ID,
-/// taken right after saving version V (thumbs::take says what's refused). `&dark=1`: the same
-/// picture drawn for dark mode, kept beside the light one.
-async fn put_thumb(app: &Shared, me: Option<auth::User>, file: String, q: &HashMap<String, String>, body: Bytes) -> Response<Body> {
-    let version = q.get("version").cloned().unwrap_or_default();
-    let dark = q.get("dark").is_some_and(|v| v == "1");
-    let r = blocking(app, move |a| {
-        let role = sharing::file_role(&a.store, a.auth, me.as_ref(), &file);
-        let path = sharing::Access::path_for(&a.store, a.auth, me.as_ref(), &file);
-        match path {
-            // Card 356 S2: no access answers like a made-up file.
-            None => Err(Bad::new(404, "no such file")),
-            Some(path) => thumbs::take(&a.store, role, &file, &path, &version, &body, dark),
-        }
-    })
-    .await;
-    match r {
-        Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
-        Some(Err(b)) => error(b.code, &b.msg),
-        None => error(500, "server error"),
     }
 }
 
@@ -1806,7 +1406,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         .into_iter()
         .filter(|(src, _)| a.folder_listed(src) || a.folder_listed(&store::parent_of(src)))
         .map(|(src, to)| {
-            let to = if a.in_drive(&to) && !a.folder_listed(&to) { String::new() } else { to };
+            let to = if a.unseen_drive(&to).is_some() { String::new() } else { to };
             (src, json!(to))
         })
         .collect();
@@ -1897,152 +1497,6 @@ fn start_fields(store: &Store, me: &auth::User) -> serde_json::Map<String, Value
     out
 }
 
-// ---------------------------------------------------------------- the web app's files
-
-fn is_hashed(name: &str) -> bool {
-    let b = name.as_bytes();
-    (0..b.len()).any(|i| {
-        b[i] == b'-'
-            && b.len() > i + 17
-            && b[i + 1..i + 17].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
-            && matches!(b[i + 17], b'.' | b'_')
-    })
-}
-
-/// The 16-hex-digit hash segment of a versioned dictionary URL.
-fn is_spell_hash(s: &str) -> bool {
-    s.len() == 16 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
-
-/// The app page of a public link's viewer (`?view=public`, card 355 S3a): the browser sends no
-/// request to another site (a tracking picture in a shared file, a stray fetch), so the link,
-/// which the page holds, goes nowhere else. No `script-src`/`default-src`: the app's WebAssembly
-/// and inline start-up script keep working.
-const PUBLIC_VIEWER_CSP: &str = "connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'self'";
-
-async fn serve_site(site: &Path, path: &str, query: Option<&str>, headers: &HeaderMap) -> Response<Body> {
-    let mut rel = PathBuf::new();
-    let mut escapes = false;
-    // `/spell/<hash>/<lang>/...`: the dictionary files under a URL with the build's hash in it,
-    // kept by the browser for good. The hash is dropped here; the plain `/spell/<lang>/...` still works.
-    let mut versioned = false;
-    for (i, c) in Path::new(path.trim_start_matches('/')).components().enumerate() {
-        match c {
-            Component::Normal(p) if i == 1 && rel.as_os_str() == "spell" && is_spell_hash(&p.to_string_lossy()) => versioned = true,
-            Component::Normal(p) => rel.push(p),
-            Component::ParentDir => escapes = true,
-            _ => {}
-        }
-    }
-    if rel.as_os_str().is_empty() {
-        rel.push("index.html");
-    }
-    let mut full = site.join(&rel);
-    // A folder with its own page (StarDocs in docs/) serves that page.
-    if !escapes && full.is_dir() && full.join("index.html").is_file() {
-        // `/docs` → `docs/`: the page's files are relative to its folder. The redirect is
-        // relative too, so a proxy serving everything under a path of its own still works.
-        if !path.ends_with('/') {
-            let name = rel.file_name().unwrap_or_default().to_string_lossy();
-            let to = format!("{name}/{}", query.map(|q| format!("?{q}")).unwrap_or_default());
-            return Response::builder().status(308).header(header::LOCATION, to).body(Body::empty()).unwrap();
-        }
-        full = full.join("index.html");
-    }
-    if escapes || !full.is_file() {
-        let base = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if base.contains('.') {
-            return error(404, "not found");
-        }
-        full = site.join("index.html");
-        if !full.is_file() {
-            return error(404, "not found");
-        }
-    }
-    let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let kind = match full.extension().and_then(|e| e.to_str()) {
-        Some("wasm") => "application/wasm".to_string(),
-        Some("ttf") => "font/ttf".to_string(),
-        Some("otf") => "font/otf".to_string(),
-        Some("woff2") => "font/woff2".to_string(),
-        _ => mime_guess::from_path(&full).first_or_octet_stream().to_string(),
-    };
-    // Pre-compressed copies sit next to the file (release workflow): brotli first, then gzip.
-    let accepted = accepted_encodings(headers);
-    let mut served = full.clone();
-    let mut encoding = None;
-    for (token, ext) in [("br", "br"), ("gzip", "gz")] {
-        let cand = PathBuf::from(format!("{}.{ext}", full.display()));
-        if accepted.iter().any(|a| a == token) && cand.is_file() {
-            served = cand;
-            encoding = Some(token);
-            break;
-        }
-    }
-    let Ok(file) = tokio::fs::File::open(&served).await else {
-        return error(404, "not found");
-    };
-    let Ok(meta) = file.metadata().await else {
-        return error(404, "not found");
-    };
-    let mut b = Response::builder().status(200).header(header::CONTENT_TYPE, kind).header("X-Content-Type-Options", "nosniff");
-    b = b.header(header::VARY, "Accept-Encoding");
-    if let Some(e) = encoding {
-        b = b.header(header::CONTENT_ENCODING, e);
-    }
-    if query == Some("view=public") {
-        b = b.header(header::CONTENT_SECURITY_POLICY, PUBLIC_VIEWER_CSP);
-    }
-    if name == "index.html" || name == "build.json" {
-        b = b.header(header::CACHE_CONTROL, "no-cache");
-    } else if versioned || is_hashed(&name) {
-        b = b.header(header::CACHE_CONTROL, "public, max-age=31536000, immutable");
-    } else {
-        // Fonts and other files without a hash in the name: kept by the browser but checked
-        // on every use (ETag, a 304 costs a few bytes), so an update is never stale.
-        let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-        let tag = format!("\"{:x}-{:x}-{}\"", meta.len(), mtime, encoding.unwrap_or("id"));
-        if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim() == tag)) {
-            return Response::builder()
-                .status(304)
-                .header(header::ETAG, tag)
-                .header(header::CACHE_CONTROL, "no-cache")
-                .header(header::VARY, "Accept-Encoding")
-                .body(Body::empty())
-                .unwrap();
-        }
-        b = b.header(header::ETAG, tag).header(header::CACHE_CONTROL, "no-cache");
-    }
-    // Streamed from disk in 64 KiB pieces, never the whole file in memory.
-    let stream = futures_util::stream::unfold(file, |mut f| async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = vec![0u8; 64 * 1024];
-        match f.read(&mut buf).await {
-            Ok(0) | Err(_) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)), f))
-            }
-        }
-    });
-    // fuse(): the compression layer polls the body once more after its end, and a bare unfold
-    // panics then (the app's own .js/.html came out cut short, so the page never started: card 202).
-    b.header(header::CONTENT_LENGTH, meta.len()).body(Body::from_stream(futures_util::StreamExt::fuse(stream))).unwrap()
-}
-
-/// The content codings a request accepts (`gzip, br;q=0.5`; a coding with q=0 is refused).
-fn accepted_encodings(headers: &HeaderMap) -> Vec<String> {
-    let v = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or("");
-    v.split(',')
-        .filter_map(|part| {
-            let mut it = part.split(';');
-            let name = it.next()?.trim().to_ascii_lowercase();
-            let refused = it.any(|p| p.trim().strip_prefix("q=").is_some_and(|q| q.trim().parse::<f32>().is_ok_and(|q| q <= 0.0)));
-            (!name.is_empty() && !refused).then_some(name)
-        })
-        .collect()
-}
-
 // ---------------------------------------------------------------- requests
 
 /// Requests whose body can be a whole file (up to MAX_BYTES); every other body is small JSON.
@@ -2105,9 +1559,10 @@ async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
     out
 }
 
-/// Card 252: who is asking, and (when they are not the server's owner and something is shared
-/// with them) the stand-ins for the shared items' real paths; the request with every stand-in
-/// it carries swapped back to the real path (hidepath.rs).
+/// Card 252: who is asking, and what is hidden in their answers: the stand-ins for the real paths
+/// of what is shared with them, or for the server's owner only the shared drives they are not in
+/// (card 407); the request with every stand-in it carries swapped back to the real path
+/// (hidepath.rs).
 async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Arc<hidepath::Aliases>>), Response<Body>> {
     if !app.auth || !req.uri().path().starts_with("/api/") || req.uri().path().starts_with("/api/public/") {
         return Ok((req, None));
@@ -2119,7 +1574,12 @@ async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Ar
     let known = req.extensions().get::<Me>().cloned();
     let (me, aliases) = crate::lockstat::spawn_blocking(move || {
         let me = known.map_or_else(|| current_user(&a2, &headers), |Me(u)| u);
-        let aliases = me.as_ref().and_then(|u| hidepath::Aliases::for_user(&a2.store, u));
+        #[cfg(test)]
+        if let Some(u) = me.as_ref().filter(|u| u.owner && hidepath::shown_whole::last_step_off(&a2.store.root)) {
+            let before = hidepath::Aliases::for_user(&a2.store, u);
+            return (me, before);
+        }
+        let aliases = me.as_ref().map(|u| hidepath::Aliases::for_person(&a2.store, u));
         (me, aliases)
     })
     .await
@@ -2151,8 +1611,9 @@ async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Ar
     Ok((Request::from_parts(parts, body), Some(Arc::new(aliases))))
 }
 
-/// Card 252: an answer to someone shared a folder or file: the real paths of what was shared
-/// with them swapped for their stand-ins, in JSON and text answers and in the download name.
+/// Card 252: an answer to a signed-in person: the real paths of what was shared with them swapped
+/// for their stand-ins, and the ones they may not see taken out, in JSON answers and in the
+/// download name. An answer with nothing to hide in it is sent as it came, byte for byte.
 async fn hide_paths_out(aliases: Arc<hidepath::Aliases>, resp: Response<Body>) -> Response<Body> {
     let (mut parts, body) = resp.into_parts();
     for name in [header::CONTENT_DISPOSITION, header::LOCATION] {
@@ -2586,7 +2047,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let from_outside = !made_here
         && ((m == "POST"
             && ((p.len() == 1 && p[0] == "files" && (q.get("as_is").is_some_and(|v| v == "1") || q.get("imported").is_some_and(|v| v == "1")))
-                || (p.len() == 3 && p[0] == "files" && p[2] == "copy")))
+                // A `.docx` made from a `.doc`/`.rtf` (card 340 S2d) carries that file's content.
+                || (p.len() == 3 && p[0] == "files" && (p[2] == "copy" || p[2] == "docx"))))
             // The last piece of an upload in pieces (card 193): a file from outside, as an upload.
             || (m == "PUT" && p.len() == 3 && p[0] == "files" && p[1] == "uploads"));
     let (m2, p2) = (m.clone(), p.clone());
@@ -2684,6 +2146,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                         ("POST", [_, _, c]) if c == "copy" => {
                             v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", "a copy".to_string()))
                         }
+                        ("POST", [_, _, c]) if c == "docx" => {
+                            v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", "a .docx copy".to_string()))
+                        }
                         ("POST", [_, id, c]) if c == "rename" => Some((id.clone(), "renamed", act_q.get("name").cloned().unwrap_or_default())),
                         ("POST", [_, id, c]) if c == "move" => Some((id.clone(), "moved", act_q.get("folder").cloned().unwrap_or_default())),
                         ("POST", [_, id, _, v, c]) if c == "restore" => Some((id.clone(), "restored", v.clone())),
@@ -2766,42 +2231,6 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
 
 /// Every route, behind the checks in guard.rs (cross-site requests, host names, how many at
 /// once, safety headers). Bodies are read and limited by handle() itself.
-/// Starts the folder change source (changesource.rs) for My files and every server folder: a
-/// change reported in one drops the kept file lists of the store (listcache.rs).
-fn start_change_source(store: &Store) {
-    let mut specs = vec![changesource::RootSpec { label: "My files".into(), path: store.root.clone(), must_be_mount: false }];
-    let mut rel = vec![String::new()];
-    for f in mounts::server_folders(store) {
-        specs.push(changesource::RootSpec { label: f.path.clone(), path: store.root.join(&f.path), must_be_mount: true });
-        rel.push(f.path);
-    }
-    let root = store.root.clone();
-    let on_change: changesource::OnChange = Arc::new(move |i: usize, folder: &str| {
-        let base = rel.get(i).map_or("", String::as_str);
-        let full = if base.is_empty() {
-            folder.to_string()
-        } else if folder.is_empty() {
-            base.to_string()
-        } else {
-            store::join(base, folder)
-        };
-        listcache::folder_changed(&root, &full);
-        // Card 296: open tabs showing that folder read it again.
-        folderlive::folder_changed(&root, &full);
-    });
-    // Watching a big local tree folder by folder takes a while: not before the server answers.
-    let started = std::thread::Builder::new().name("changesource-start".into()).spawn(move || {
-        let source = changesource::ChangeSource::start(specs, changesource::Config::default(), changesource::probe, on_change);
-        for r in source.status() {
-            println!("Folder changes: {}: {:?} ({})", r.label, r.method, r.reason);
-        }
-        let _ = changesource::SOURCE.set(source);
-    });
-    if let Err(e) = started {
-        eprintln!("Folder changes: not watched ({e})");
-    }
-}
-
 fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/live", axum::routing::get(live::ws))
@@ -2813,62 +2242,6 @@ fn router(app: Shared) -> Router {
         .layer(compress::layer())
 }
 
-async fn shutdown() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    let term = async {
-        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            s.recv().await;
-        }
-    };
-    #[cfg(not(unix))]
-    let term = std::future::pending::<()>();
-    tokio::select! { _ = ctrl_c => {}, _ = term => {} }
-}
-
-/// `starsheets-server healthcheck`: exits 0 when the server on PORT answers /healthz
-/// (for Docker's HEALTHCHECK; the image has no curl or wget).
-fn healthcheck() -> ! {
-    use std::io::{Read, Write};
-    let port = env("PORT", "8080");
-    let ok = std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().expect("port"), Duration::from_secs(4))
-        .and_then(|mut s| {
-            s.set_read_timeout(Some(Duration::from_secs(4)))?;
-            s.write_all(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
-            let mut buf = [0u8; 16];
-            let n = s.read(&mut buf)?;
-            Ok(buf[..n].starts_with(b"HTTP/1.1 200") || buf[..n].starts_with(b"HTTP/1.0 200"))
-        })
-        .unwrap_or(false);
-    std::process::exit(if ok { 0 } else { 1 })
-}
-
-/// `starsheets-server photos-decisions --dry-run --index PATH` (card 332): the decision move's
-/// export and check on an in-memory copy of a photo index file; prints the counts, skipped items
-/// and the result, writes nothing. Exit 0 = the check passed, 1 = it failed or couldn't run.
-fn photos_decisions() -> ! {
-    let a: Vec<String> = std::env::args().skip(2).collect();
-    let path = a.iter().position(|x| x == "--index").and_then(|i| a.get(i + 1));
-    let Some(path) = path.filter(|_| a.iter().any(|x| x == "--dry-run")) else {
-        eprintln!(
-            "usage: starsheets-server photos-decisions --dry-run --index PATH  (PATH: a checkpointed COPY of the photo index; nothing is written)"
-        );
-        std::process::exit(2)
-    };
-    match photos::decisions_move::dry_run(std::path::Path::new(path)) {
-        Ok(r) => {
-            print!("{}", r.text());
-            std::process::exit(if r.ok() { 0 } else { 1 })
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(1)
-        }
-    }
-}
-
 fn main() {
     // A child that reads one picture for the photo index (photos/decode.rs), before anything
     // else starts: no async runtime, no threads, its own limits.
@@ -2876,229 +2249,9 @@ fn main() {
         photos::decode::child_main();
     }
     if std::env::args().nth(1).as_deref() == Some("photos-decisions") {
-        photos_decisions();
+        start::photos_decisions();
     }
-    serve();
-}
-
-#[tokio::main]
-async fn serve() {
-    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
-        healthcheck();
-    }
-    let base = PathBuf::from(env("STORE", "/data"));
-    // Card 331 B4: finishes or rolls back a storage-folder move from its journal phase (the
-    // state table at the top of storemove.rs).
-    if let Some(said) = storemove::recover(&base) {
-        println!("{said}");
-    }
-    let root = match chosen_root(&base) {
-        Some(sub) if !sub.is_empty() => base.join(sub),
-        _ => base.clone(),
-    };
-    let _ = std::fs::create_dir_all(&root);
-    let store = Store {
-        root,
-        keep: env("KEEP", "100").parse().unwrap_or(100),
-        spaces: !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no"),
-    };
-    // Moves/copies a restart cut off: finished or rolled back by their recorded state (card 179).
-    {
-        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // Card 276: id-list lines a crash left in a journal go into the file before anything reads it.
-        match store.fold_journals() {
-            Ok(0) => {}
-            Ok(n) => println!("Folded {n} journal(s) into their files."),
-            Err(e) => eprintln!("Could not fold the journals: {e}"),
-        }
-        // Card 277: empty name placeholders a stop left (journaled, still untouched) go first.
-        match store.sweep_claims() {
-            0 => {}
-            n => println!("Removed {n} empty placeholder(s) a stop left behind."),
-        }
-        store.recover_transfers();
-        // Card 303 S3: a shared drive delete a stop cut short is finished.
-        drives::finish_deletes(&store);
-        // Many-file jobs (card 189) carry on from the chunk a restart cut off.
-        store.recover_batches();
-        // Uploads in pieces nobody carried on for a day (card 193).
-        let n = store.sweep_upload_records();
-        if n > 0 {
-            println!("Removed {n} unfinished upload(s) left for over a day.");
-        }
-    }
-    let port: u16 = env("PORT", "8080").parse().unwrap_or(8080);
-    let auth = !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no");
-    if let Some(why) = auth::given_setup_code().and_then(|c| auth::weak_setup_code(&c)) {
-        eprintln!("{why}");
-        std::process::exit(1);
-    }
-    let site = Some(env("SITE", "")).filter(|s| !s.is_empty()).map(PathBuf::from);
-    let oidc = match oidc::Config::from(setting) {
-        Ok(c) => c.map(|c| Arc::new(oidc::Oidc::new(c))),
-        Err(why) => {
-            eprintln!("{why}");
-            std::process::exit(1);
-        }
-    };
-    if let Some(o) = &oidc {
-        for w in o.cfg.warnings() {
-            eprintln!("{w}");
-        }
-        if auth {
-            println!("Single sign-on: {}.", o.cfg.issuer);
-            let o = o.clone();
-            crate::lockstat::spawn_blocking(move || match o.check() {
-                Ok(()) => println!("Single sign-on: the identity provider answered."),
-                Err(why) => {
-                    eprintln!("Single sign-on: {why}. Sign-in through it won't work until this is fixed (it is tried again at each sign-in).")
-                }
-            });
-        } else {
-            println!("Single sign-on is set, but sign-in is off (STARBASE_AUTH=off), so it isn't used.");
-        }
-    }
-    let import_index = imports::ImportIndex::load(&store);
-    let app = Arc::new(App {
-        store,
-        base,
-        lock: &store::LOCK,
-        location: env("LOCATION", "the server"),
-        auth,
-        site,
-        rooms: live::Rooms::default(),
-        imports: import_index,
-        oidc,
-        #[cfg(test)]
-        tmp: None,
-    });
-    if let Err(e) = std::fs::create_dir_all(app.store.meta()) {
-        eprintln!("Can't use the folder {}: {e}", app.store.root.display());
-        std::process::exit(1);
-    }
-    rewalk_in_background(app.clone());
-    println!("Starbase server {}: {} on :{port}, keeping {} versions", env!("CARGO_PKG_VERSION"), app.store.root.display(), app.store.keep);
-    if !auth {
-        println!("Sign-in is OFF (STARBASE_AUTH=off): anyone who can reach this port can read and change every file.");
-    } else if !auth::any_users(&app.store) {
-        if auth::given_setup_code().is_some() {
-            println!("No accounts yet. Open Starbase and create the owner account with the setup code set in STARBASE_PASSWORD.");
-        } else {
-            println!("No accounts yet. Open Starbase and create the owner account with this setup code: {}", auth::setup_code(&app.store));
-        }
-    } else {
-        println!("Sign-in is on ({} accounts).", auth::users(&app.store).len());
-        match spaces::migrate(&app.store) {
-            Ok(0) => {}
-            Ok(n) => println!("Moved {n} files and folders into people's own folders (once, for accounts)."),
-            Err(e) => {
-                eprintln!("Couldn't move files into people's own folders: {e}");
-                std::process::exit(1);
-            }
-        }
-    }
-    // The photo index starts now (its first rescan runs in the background); pictures are read in
-    // child processes of this program, each with limits of its own.
-    match std::env::current_exe() {
-        Ok(exe) => photos::use_child_processes(exe),
-        Err(e) => eprintln!("Photos: pictures are read in this process ({e})"),
-    }
-    if let Some(p) = photos::service(&app.store) {
-        if p.cache_dir().starts_with(&app.store.root) {
-            println!(
-                "Photos: index and thumbnails in {} (inside the storage folder; set STARBASE_PHOTOS_CACHE or mount a volume at /cache to keep them on a local disk).",
-                p.cache_dir().display()
-            );
-        } else {
-            println!("Photos: index and thumbnails in {}.", p.cache_dir().display());
-        }
-        println!("Photos: {} workers, {} MB each.", p.cfg.workers, p.cfg.child_memory / 1024 / 1024);
-    }
-    start_change_source(&app.store);
-    tokio::spawn(backup_schedule(app.clone()));
-    tokio::spawn(bin_purge_schedule(app.clone()));
-    // Card 193 (review 1 L7): once a day, uploads in pieces nobody carried on for a day go (the
-    // records under the store lock; the walk for part files left in moved folders without it).
-    {
-        let app = app.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
-                let a = app.clone();
-                let _ = crate::lockstat::spawn_blocking(move || {
-                    let n = {
-                        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                        a.store.sweep_upload_records()
-                    };
-                    let m = a.store.sweep_orphan_parts();
-                    if n + m > 0 {
-                        log::note(&a.store, &format!("uploads: removed {n} unfinished upload(s) and {m} left-over part file(s)"));
-                    }
-                })
-                .await;
-            }
-        });
-    }
-    // Card 311: once an hour, notebooks that have been in a Notes Bin for 30 days go for good.
-    {
-        let app = app.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
-                let a = app.clone();
-                let _ = crate::lockstat::spawn_blocking(move || {
-                    let (n, k) = {
-                        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                        notes::purge_all(&a.store)
-                    };
-                    if n + k > 0 {
-                        log::note(&a.store, &format!("notes bin: {n} notebook(s) and {k} note(s) deleted after 30 days"));
-                    }
-                    // Card 148 step 2f: Kanban cards in a board's Bin for 30 days go too.
-                    let c = {
-                        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                        kanbanbin::purge_boards(&a.store, store::now() as i64)
-                    };
-                    if c > 0 {
-                        log::note(&a.store, &format!("kanban bin: {c} card(s) deleted after 30 days"));
-                    }
-                })
-                .await;
-            }
-        });
-    }
-    // Card 276: journal lines older than a minute go into their files (bounds what an older
-    // version put back after a crash could miss).
-    {
-        let app = app.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                let a = app.clone();
-                if let Ok(Err(e)) = crate::lockstat::spawn_blocking(move || a.store.fold_if_due(store::FOLD_AGE)).await {
-                    eprintln!("Could not fold the journals: {e}");
-                }
-            }
-        });
-    }
-    let at_stop = app.clone();
-    let router = router(app);
-    let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("Can't listen on port {port}: {e}");
-            std::process::exit(1);
-        }
-    };
-    if let Err(e) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(shutdown()).await {
-        eprintln!("server stopped: {e}");
-    }
-    // Card 276: a clean stop leaves every file as an older version reads it (no journal beside it).
-    let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _c = spaces::CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Err(e) = at_stop.store.fold_journals_at_stop() {
-        eprintln!("Could not fold the journals: {e}");
-    }
+    start::serve();
 }
 
 #[cfg(test)]

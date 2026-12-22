@@ -497,6 +497,10 @@ impl Link {
     pub fn previewing(&self) -> bool {
         false
     }
+    #[cfg_attr(not(test), allow(dead_code, reason = "the test state only"))]
+    pub fn page_word(&self) -> &'static str {
+        "live"
+    }
     pub fn show_version(&self, _v: &str) {}
     pub fn end_preview(&self) {}
     pub fn restore_version(&self, _v: &str) {}
@@ -601,6 +605,16 @@ impl Link {
             self.state.borrow_mut().store.moved(&m);
         }
     }
+
+    /// The browser's server link only (a `.doc`/`.rtf` before its first save, card 340 S2d).
+    #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
+    pub fn first_pick_open(&self) -> bool {
+        false
+    }
+
+    /// See [`Self::first_pick_open`].
+    #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
+    pub fn take_first_pick(&self) {}
 
     pub fn name(&self) -> String {
         self.state.borrow().store.name()

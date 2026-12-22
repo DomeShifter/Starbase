@@ -302,7 +302,7 @@ impl Home {
     pub(super) fn delete_saying(&mut self, ctx: &egui::Context, items: Vec<Item>, label: String) {
         // Many files: one job on the server, followed on the job bar (card 189, batch.rs).
         let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
-        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.as_ref().is_none_or(|j| j.settled) {
+        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.job.as_ref().is_none_or(|j| j.settled) {
             return self.bin_as_job(ctx, files);
         }
         let group = self.undo.start(label, items.len(), true);
@@ -430,7 +430,7 @@ impl Home {
                 Item::Folder(p) => self.owner_of(p),
             };
             if items.iter().any(|i| owner_of(i) != to_owner) {
-                self.pending_move = Some(PendingMove { items, to: folder, owner: to_owner });
+                self.moves.pending_move = Some(PendingMove { items, to: folder, owner: to_owner });
                 return;
             }
         }
@@ -464,7 +464,7 @@ impl Home {
     /// Moves items into `folder` as one action that Ctrl+Z or the note's Undo can undo (undo.rs).
     fn move_items(&mut self, ctx: &egui::Context, items: Vec<Item>, folder: &str) {
         let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
-        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.as_ref().is_none_or(|j| j.settled) {
+        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.job.as_ref().is_none_or(|j| j.settled) {
             return self.move_as_job(ctx, files, folder);
         }
         let place = self.folder_label(folder);
@@ -571,7 +571,7 @@ impl Home {
             flow.person = starbase_design::ui::move_file::person_namer(space, names);
         }
         self.answer_move_browse(&mut flow, &items);
-        self.move_to = Some(MoveTo { items, flow });
+        self.moves.move_to = Some(MoveTo { items, flow });
         ctx.request_repaint();
     }
 
@@ -642,7 +642,7 @@ impl Home {
     /// The open Move to… / Copy to… flow.
     pub(super) fn move_to_ui(&mut self, ctx: &egui::Context) {
         use starbase_design::ui::move_file::MoveEvent;
-        let Some(mut mv) = self.move_to.take() else { return };
+        let Some(mut mv) = self.moves.move_to.take() else { return };
         crate::input::note_modal(ctx);
         let (asked, targets) = mv.flow.ui(ctx, theme::look(), true, &|n, c| crate::icons::icon_in(n, c));
         for (n, r) in targets {
@@ -672,7 +672,7 @@ impl Home {
             Some(MoveEvent::Use { to, owner: None }) => return self.send_to(ctx, mv.items, to, mv.flow.cut),
             None => {}
         }
-        self.move_to = Some(mv);
+        self.moves.move_to = Some(mv);
     }
 
     /// What Photos asked for (its menu and selection bar): stars, the bin (with Undo), Details.
@@ -885,10 +885,10 @@ impl Home {
 
     /// The question shown by "Change who owns it?" (None when no move is waiting); also read by the test hook.
     pub(super) fn move_ask_text(&self) -> Option<String> {
-        if let Some(q) = self.move_to.as_ref().and_then(|m| m.flow.owner_asked()) {
+        if let Some(q) = self.moves.move_to.as_ref().and_then(|m| m.flow.owner_asked()) {
             return Some(q);
         }
-        let pm = self.pending_move.as_ref()?;
+        let pm = self.moves.pending_move.as_ref()?;
         let who = self.person(&pm.owner);
         let what = if pm.items.len() == 1 { format!("\u{201c}{}\u{201d}", self.label_of(&pm.items[0])) } else { format!("{} items", pm.items.len()) };
         Some(starbase_design::ui::move_file::owner_question(&what, &who))
@@ -903,9 +903,9 @@ impl Home {
             house::target(ctx, &n, r);
         }
         match answer {
-            starbase_design::ui::Confirm::Cancel => self.pending_move = None,
+            starbase_design::ui::Confirm::Cancel => self.moves.pending_move = None,
             starbase_design::ui::Confirm::Yes => {
-                if let Some(pm) = self.pending_move.take() {
+                if let Some(pm) = self.moves.pending_move.take() {
                     self.really_send(ctx, pm.items, &pm.to, true);
                 }
             }

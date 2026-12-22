@@ -51,7 +51,13 @@ mod who;
 mod wordcount;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod opening;
+#[cfg(any(target_arch = "wasm32", test))]
+mod save_answer;
+#[cfg(any(target_arch = "wasm32", test))]
 mod save_fallback;
+#[cfg(any(target_arch = "wasm32", test))]
+mod saves;
 
 // The browser.
 #[cfg(target_arch = "wasm32")]

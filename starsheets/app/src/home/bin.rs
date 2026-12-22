@@ -2,32 +2,267 @@
 
 use super::*;
 
+/// One read of a Bin: which Bin (`bin_query()`: "" = mine, `drive=<id>`) and which read of it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct BinAsk {
+    of: String,
+    n: u64,
+}
+
+/// A Bin read that has not answered after this long is told as failed, with Try again (the server
+/// gives each slow folder 30 s). Its answer still counts if it does come.
+const BIN_TIMEOUT_MS: f64 = 60_000.0;
+
+/// How the Bin's read went.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum BinRead {
+    #[default]
+    Waiting,
+    Ready,
+    Failed(String),
+}
+
+/// The Bin page's list (card 446). The rows belong to the Bin in `ask`, and are shown, restored
+/// and deleted only while that is the Bin the page names ([`Home::bin_rows`]).
+#[derive(Default)]
+pub(super) struct BinList {
+    /// The newest read of the Bin shown; `None` while no Bin page is.
+    ask: Option<BinAsk>,
+    asked: u64,
+    /// When the read that is out was sent (ms); `None` = none is. One at a time.
+    out: Option<f64>,
+    /// Another read was wanted meanwhile: sent once this one is over.
+    again: bool,
+    rows: Vec<BinRow>,
+    /// Rows whose Restore is on its way: a second click sends nothing.
+    restoring: Vec<BinRow>,
+    read: BinRead,
+    /// How many items my own Bin held when last read: the side menus' number.
+    mine: Option<u64>,
+}
+
+/// An open "Delete forever?" question, with the rows as they were when it was asked: what it says
+/// is what is sent, or it closes.
+#[derive(Clone)]
+pub(super) struct PurgeAsk {
+    /// Empty bin (else: one row).
+    pub(super) all: bool,
+    rows: Vec<BinRow>,
+}
+
+/// The rows of a `GET /api/bin` answer. Anything but a list is a failed read, never an empty Bin.
+fn read_rows(b: &[u8]) -> Result<Vec<BinRow>, String> {
+    let v: Json = serde_json::from_slice(b).unwrap_or_default();
+    let rows = v.as_array().ok_or("The server\u{2019}s answer could not be read.")?;
+    Ok(rows
+        .iter()
+        .map(|x| BinRow {
+            name: x["name"].as_str().unwrap_or("").into(),
+            original: x["original"].as_str().unwrap_or("").into(),
+            deleted: x["deleted"].as_i64().unwrap_or(0),
+            folder: x["folder"].as_bool().unwrap_or(false),
+        })
+        .collect())
+}
+
 impl Home {
+    /// The Bin the page shows now, as its `bin_query()`; `None` on any other page.
+    fn bin_shown(&self) -> Option<String> {
+        self.bin_view().then(|| self.bin_query())
+    }
+
+    /// The list is the shown Bin's (not yet, in the frame that changes the page).
+    fn bin_is_shown(&self) -> bool {
+        let of = self.bin.ask.as_ref().map(|a| &a.of);
+        of.is_some() && of == self.bin_shown().as_ref()
+    }
+
+    /// The rows of the Bin shown: none while the list still belongs to another one. Everything
+    /// that draws, counts, restores or deletes goes through here.
+    pub(super) fn bin_rows(&self) -> &[BinRow] {
+        if self.bin_is_shown() { &self.bin.rows } else { &[] }
+    }
+
+    /// How the shown Bin's read went; another Bin's list says nothing about it.
+    fn bin_read(&self) -> BinRead {
+        if self.bin_is_shown() { self.bin.read.clone() } else { BinRead::Waiting }
+    }
+
+    /// The Bin shown has been read (its rows, or that it has none, may be told).
+    pub(super) fn bin_ready(&self) -> bool {
+        self.bin_read() == BinRead::Ready
+    }
+
+    /// The side menus' number at Bin: my own Bin's, whichever Bin the page shows.
+    pub(super) fn my_bin_count(&self) -> Option<u64> {
+        self.bin.mine.filter(|n| *n > 0)
+    }
+
+    /// Each frame, before the answers: a Bin page whose list is another Bin's (Back, Forward, any
+    /// way in) starts empty and is read. Leaving the Bin forgets its rows.
+    pub(super) fn sync_bin(&mut self, ctx: &egui::Context) {
+        if self.bin.ask.as_ref().map(|a| &a.of) != self.bin_shown().as_ref() {
+            self.load_bin(ctx);
+        }
+        if self.bin.out.is_some_and(|since| gridcraft_ui_egui::monotonic_ms() - since > BIN_TIMEOUT_MS) {
+            self.bin.out = None;
+            self.bin.again = false;
+            self.bin_failed("The server didn\u{2019}t answer in time.".into());
+        }
+    }
+
+    /// Reads the Bin shown. Another Bin than the list's: its rows, an open question and the
+    /// selection go first. While a read of this Bin is out the wish waits for its answer (a slow
+    /// Bin would never show if each wish dropped the answer before it).
+    pub(super) fn load_bin(&mut self, ctx: &egui::Context) {
+        let shown = self.bin_shown();
+        if self.bin.ask.as_ref().map(|a| &a.of) != shown.as_ref() {
+            self.bin.rows.clear();
+            self.bin.read = BinRead::Waiting;
+            self.bin.restoring.clear();
+            self.bin.out = None;
+            self.confirm_purge = None;
+            if shown.is_some() {
+                self.selected.clear();
+            }
+        }
+        if self.bin.out.is_some() {
+            self.bin.again = true;
+            return;
+        }
+        self.bin.again = false;
+        self.bin.asked += 1;
+        self.bin.ask = shown.map(|of| BinAsk { of, n: self.bin.asked });
+        let Some(ask) = self.bin.ask.clone() else { return };
+        if self.bin.read != BinRead::Ready {
+            self.bin.read = BinRead::Waiting;
+        }
+        self.bin.out = Some(gridcraft_ui_egui::monotonic_ms());
+        ctx.request_repaint_after(std::time::Duration::from_millis(BIN_TIMEOUT_MS as u64 + 100));
+        let url = if ask.of.is_empty() { "api/bin".to_string() } else { format!("api/bin?{}", ask.of) };
+        call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| Reply::Bin(ask, r.map_err(|(_, e)| e).and_then(|b| read_rows(&b))));
+    }
+
+    /// An answer counts only for the newest read of the Bin shown; a late one is dropped.
+    pub(super) fn take_bin(&mut self, ctx: &egui::Context, ask: &BinAsk, answer: Result<Vec<BinRow>, String>) {
+        if self.bin.ask.as_ref() != Some(ask) {
+            return;
+        }
+        self.bin.out = None;
+        self.bin.restoring.clear();
+        match answer {
+            Ok(rows) => {
+                if ask.of.is_empty() {
+                    self.bin.mine = Some(rows.len() as u64);
+                }
+                self.bin.rows = rows;
+                self.bin.read = BinRead::Ready;
+            }
+            Err(e) => self.bin_failed(e),
+        }
+        if self.bin.again {
+            self.load_bin(ctx);
+        }
+    }
+
+    /// The read failed. Read before: this Bin's own rows stay, with the reason above them.
+    fn bin_failed(&mut self, why: String) {
+        if !self.bin_ready() {
+            self.bin.read = BinRead::Failed(why);
+        } else if !why.is_empty() {
+            self.error = Some(why);
+        }
+    }
+
     /// Open the "Delete forever?" dialog for the bin shown now (`None` = the whole bin).
-    pub(super) fn open_purge(&mut self, which: Option<String>) {
-        self.purge_bin = self.bin_query();
-        self.confirm_purge = Some(which);
+    pub(super) fn open_purge(&mut self, which: Option<BinRow>) {
+        let all = which.is_none();
+        self.confirm_purge = Some(PurgeAsk { all, rows: which.map_or_else(|| self.bin_rows().to_vec(), |r| vec![r]) });
+    }
+
+    /// The `&drive=<id>` a request about the Bin shown ends with ("" for mine).
+    fn bin_amp(&self) -> String {
+        let q = self.bin_query();
+        if q.is_empty() { q } else { format!("&{q}") }
+    }
+
+    /// The request that does what the question asked, if its rows are still on show (Empty bin:
+    /// exactly those) and I may. What was shown goes with it, for the server to compare.
+    fn purge_url(&self, ask: &PurgeAsk) -> Option<String> {
+        let shown = self.bin_rows();
+        let same = if ask.all { ask.rows == shown } else { ask.rows.iter().all(|r| shown.contains(r)) };
+        if !same || !self.bin_purge_allowed() {
+            return None;
+        }
+        let first = ask.rows.first()?;
+        Some(if ask.all {
+            let newest = ask.rows.iter().map(|r| r.deleted).max()?;
+            let mark = starbase_api::bin_mark(ask.rows.iter().map(|r| (r.name.as_str(), r.original.as_str(), r.deleted)));
+            format!("api/bin?newest={newest}&shown={mark}{}", self.bin_amp())
+        } else {
+            format!("api/bin?name={}&expect={}&deleted={}{}", enc(&first.name), enc(&first.original), first.deleted, self.bin_amp())
+        })
+    }
+
+    /// Puts `row` back where it was, if it is among the rows shown now. The server refuses when
+    /// something else is in the Bin under that name (`expect`).
+    pub(super) fn restore_from_bin(&mut self, ctx: &egui::Context, row: &BinRow) {
+        if !self.bin_rows().contains(row) || self.bin.restoring.contains(row) {
+            return;
+        }
+        self.bin.restoring.push(row.clone());
+        let url = format!("api/bin/restore?name={}&expect={}{}", enc(&row.name), enc(&row.original), self.bin_amp());
+        self.change_bin(ctx, Method::Post, url);
+    }
+
+    /// Sends a Restore or a delete for good. Done: everything is read again. Refused: the reason
+    /// shows and the Bin is read again, as it isn't what the page showed.
+    fn change_bin(&mut self, ctx: &egui::Context, method: Method, url: String) {
+        call_any(&self.store, &self.inbox, ctx, method, url, None, |r| match r {
+            Ok(_) => Reply::Refresh,
+            Err((_, e)) => Reply::BinRefused(e),
+        });
+    }
+
+    pub(super) fn bin_refused(&mut self, ctx: &egui::Context, why: String) {
+        if !why.is_empty() {
+            self.error = Some(why);
+        }
+        if self.bin_view() {
+            self.load_bin(ctx);
+        }
+    }
+
+    /// The question's title and line: which Bin, and how many items or which one.
+    fn purge_words(&self, ask: &PurgeAsk) -> (String, String) {
+        let bin = match &self.view {
+            Some(View::DriveBin(id)) => format!("the bin of {}", self.drive_info(id).map_or("this shared drive", |d| d.name.as_str())),
+            _ => "your bin".to_string(),
+        };
+        match ask.rows.first().filter(|_| !ask.all) {
+            Some(row) => {
+                ("Delete forever?".into(), format!("\u{201c}{}\u{201d} will be gone from {bin}. This can't be undone.", name_of(&row.original)))
+            }
+            None => {
+                let n = ask.rows.len();
+                (format!("Empty {bin}?"), format!("{n} {} will be gone. This can't be undone.", if n == 1 { "item" } else { "items" }))
+            }
+        }
     }
 
     /// The shared "Delete forever?" dialog for one bin item or the whole bin.
     fn purge_dialog(&mut self, ctx: &egui::Context) {
-        let Some(which) = self.confirm_purge.clone() else { return };
-        // The dialog belongs to the bin it was opened on; if another bin (or page) is shown now, drop it.
-        if self.purge_bin != self.bin_query() {
+        let Some(ask) = self.confirm_purge.clone() else { return };
+        // Checked in every frame, so also in the one that sends: what is asked about must be on
+        // show in the Bin the page names.
+        let Some(url) = self.purge_url(&ask) else {
             self.confirm_purge = None;
             return;
-        }
-        let line = if which.is_none() { "Everything in the bin will be gone. This can't be undone." } else { "This can't be undone." };
-        match house::confirm(ctx, "bin_purge", "Delete forever?", line, "Delete forever") {
+        };
+        let (title, line) = self.purge_words(&ask);
+        match house::confirm(ctx, "bin_purge", &title, &line, "Delete forever") {
             starbase_design::ui::Confirm::Yes => {
-                let q = self.purge_bin.clone();
-                let amp = if q.is_empty() { String::new() } else { format!("&{q}") };
-                let url = match &which {
-                    Some(name) => format!("api/bin?name={}{amp}", enc(name)),
-                    None if q.is_empty() => "api/bin".to_string(),
-                    None => format!("api/bin?{q}"),
-                };
-                call(&self.store, &self.inbox, ctx, Method::Delete, url, None, refresh_after);
+                self.change_bin(ctx, Method::Delete, url);
                 self.confirm_purge = None;
             }
             starbase_design::ui::Confirm::Cancel => self.confirm_purge = None,
@@ -35,12 +270,71 @@ impl Home {
         }
     }
 
+    /// The Bin page without rows: being read, could not be read (with Try again), or empty.
+    fn bin_without_rows(&mut self, ui: &mut Ui) {
+        match self.bin_read() {
+            BinRead::Waiting => {
+                ui.label(RichText::new("Loading\u{2026}").color(theme::text_dim()));
+            }
+            BinRead::Failed(why) => {
+                self.empty_kind = Some("error");
+                let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
+                let line = format!("{} Check your connection, then try again.", items::sentence(&why));
+                let page = starbase_design::ui::error_page(ui, theme::look(), icon, "Couldn\u{2019}t load this bin", line.trim_start(), None);
+                for (n, r) in &page.targets {
+                    house::target(ui.ctx(), n, *r);
+                }
+                if page.buttons[0].clicked() {
+                    self.load_bin(ui.ctx());
+                }
+            }
+            BinRead::Ready => {
+                self.empty_kind = Some("bin");
+                house::empty_state(ui, Some("delete"), "The bin is empty", "Things you delete wait here for 30 days.", None);
+            }
+        }
+    }
+
+    /// The Bin page for the test hook: its state and the names of the rows shown.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(super) fn bin_state(&self) -> Json {
+        let read = match self.bin_read() {
+            BinRead::Waiting => "waiting",
+            BinRead::Ready => "ready",
+            BinRead::Failed(_) => "failed",
+        };
+        serde_json::json!({
+            "of": self.bin.ask.as_ref().map(|a| &a.of),
+            "read": read,
+            "names": self.bin_rows().iter().map(|r| &r.name).collect::<Vec<_>>(),
+            "question": self.confirm_purge.as_ref().map(|a| self.purge_words(a)),
+        })
+    }
+
+    /// The question for the test hook: "all" (Empty bin) or the item's name.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(super) fn purge_state(&self) -> Option<&str> {
+        self.confirm_purge.as_ref().map(|a| if a.all { "all" } else { a.rows.first().map_or("", |r| r.name.as_str()) })
+    }
+
+    /// Tests only: the read that is out was sent `ms` earlier.
+    #[cfg(test)]
+    pub(super) fn age_bin_read(&mut self, ms: f64) {
+        self.bin.out = self.bin.out.map(|t| t - ms);
+    }
+
+    /// Older tests that seed a page by hand: `rows` as the answer to the Bin shown.
+    #[cfg(test)]
+    pub(super) fn seed_bin(&mut self, rows: Vec<BinRow>) {
+        let ask = BinAsk { of: self.bin_query(), n: 0 };
+        self.bin.ask = Some(ask.clone());
+        self.take_bin(&egui::Context::default(), &ask, Ok(rows));
+    }
+
     pub(super) fn bin_ui(&mut self, ui: &mut Ui) {
         self.empty_kind = None;
         self.purge_dialog(ui.ctx());
         // The count line and Empty bin are in the page's top section now (card 250, items.rs).
-        let q = self.bin_query();
-        let amp = if q.is_empty() { String::new() } else { format!("&{q}") };
         let may_purge = self.bin_purge_allowed();
         if matches!(self.view, Some(View::DriveBin(_))) {
             ui.horizontal(|ui| {
@@ -52,14 +346,12 @@ impl Home {
             });
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            if self.loading && self.bin.is_empty() {
-                ui.label(RichText::new("Loading…").color(theme::text_dim()));
-            } else if self.bin.is_empty() {
-                self.empty_kind = Some("bin");
-                house::empty_state(ui, Some("delete"), "The bin is empty", "Things you delete wait here for 30 days.", None);
+            let rows = self.bin_rows().to_vec();
+            if rows.is_empty() {
+                self.bin_without_rows(ui);
             }
             let w = ui.available_width() - 8.0;
-            for b in self.bin.clone() {
+            for b in rows {
                 let (r, _) = ui.allocate_exact_size(vec2(w, ROW + 6.0), Sense::hover());
                 let p = ui.painter().clone();
                 if let Some(img) = crate::icons::icon(if b.folder { "folder" } else { super::items::kind_icon(&b.original) }) {
@@ -87,15 +379,7 @@ impl Home {
                 let rr = ui.put(restore, house::secondary_in("Restore", ACCENT));
                 house::target(ui.ctx(), &format!("bin:restore:{}", b.name), rr.rect);
                 if rr.clicked() {
-                    call(
-                        &self.store,
-                        &self.inbox,
-                        ui.ctx(),
-                        Method::Post,
-                        format!("api/bin/restore?name={}{amp}", enc(&b.name)),
-                        None,
-                        refresh_after,
-                    );
+                    self.restore_from_bin(ui.ctx(), &b);
                 }
                 let ink = if may_purge { house::ERROR } else { theme::text_dim() };
                 let r = ui.put(
@@ -109,7 +393,7 @@ impl Home {
                 house::target(ui.ctx(), &format!("bin:purge:{}", b.name), r.rect);
                 let r = if may_purge { r } else { r.on_hover_text(drives::DRIVE_BIN_MANAGER_ONLY) };
                 if may_purge && r.clicked() {
-                    self.open_purge(Some(b.name.clone()));
+                    self.open_purge(Some(b.clone()));
                 }
             }
         });

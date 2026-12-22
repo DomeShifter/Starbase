@@ -57,7 +57,13 @@ pub fn start() {
         }
         // WebGL2 through glow: no WebGPU path, a smaller download (docs/research/wordcraft-trim.md).
         let options = eframe::WebOptions::default();
-        let result = eframe::WebRunner::new()
+        let runner = eframe::WebRunner::new();
+        // Card 403: a crash, also one while starting, puts a message with Reload over the page.
+        let crash = starbase_design::crash::watch({
+            let runner = runner.clone();
+            move || runner.has_panicked()
+        });
+        let result = runner
             .start(
                 canvas,
                 options,
@@ -128,6 +134,9 @@ pub fn start() {
                 }),
             )
             .await;
+        if result.is_ok() {
+            crash.started(|target, name, mut heard| runner.add_event_listener::<web_sys::Event>(target, name, move |_, _| heard()).is_ok());
+        }
         if let Some(bridge) = &bridge {
             match &result {
                 Ok(()) => bridge.post_ready(),
@@ -225,6 +234,19 @@ impl eframe::App for WebShell {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::emacs_keys::strip(ctx, raw);
+        // Card 417: on the way back from an older version the page is not the file yet: keys go
+        // nowhere, and typing is answered with why.
+        if let Some(link) = self.link.as_ref().filter(|l| l.holds_keys()) {
+            if raw.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))) {
+                link.say_not_open();
+            }
+            raw.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut | egui::Event::Ime(_)
+                )
+            });
+        }
         if crate::shell::take_alt_slash(&mut raw.events) {
             self.shell.search_key = true;
             ctx.request_repaint();
@@ -348,7 +370,7 @@ fn send_preview_on_leave() -> Result<(), String> {
 fn guard_unload(dirty: Rc<Cell<bool>>) -> Result<(), String> {
     let window = web_sys::window().ok_or("no window")?;
     let guard = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(move |e: web_sys::BeforeUnloadEvent| {
-        if crate::shell::should_guard_unload(dirty.get(), crate::server::unsaved()) {
+        if !starbase_design::crash::reloading() && crate::shell::should_guard_unload(dirty.get(), crate::server::unsaved()) {
             e.prevent_default();
             e.set_return_value("unsaved");
         }

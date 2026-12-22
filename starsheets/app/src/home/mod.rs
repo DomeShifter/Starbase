@@ -27,8 +27,14 @@ mod activity;
 mod appurl;
 mod audioface;
 mod batch;
+#[cfg(test)]
+mod batch_tests;
 mod bigmove;
+#[cfg(test)]
+mod bigmove_tests;
 mod bin;
+#[cfg(test)]
+mod bin_tests;
 mod drive_move;
 #[cfg(test)]
 mod drive_move_tests;
@@ -55,8 +61,11 @@ mod kanban_save;
 mod kanban_spell;
 #[cfg(test)]
 mod legacy_docs_tests;
+mod listing;
 #[cfg(test)]
 mod listing_index_tests;
+#[cfg(test)]
+mod listing_tests;
 mod musicbar;
 mod newfile;
 mod notes;
@@ -103,6 +112,9 @@ mod reconnect_tests;
 mod refresh_coalesce_tests;
 #[cfg(test)]
 mod role_fail_closed_tests;
+mod search;
+#[cfg(test)]
+mod search_tests;
 mod sharing;
 mod sidebar;
 #[cfg(test)]
@@ -178,7 +190,7 @@ struct FolderRow {
     colour: Option<Color32>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct BinRow {
     name: String,
     original: String,
@@ -235,7 +247,10 @@ enum Reply {
     ShareNoticeCleared(starbase_design::ui::share_notice::Notice, bool),
     /// Settings > Folders (`api/library-paths`).
     PhotoPaths(Json),
-    Bin(Vec<BinRow>),
+    /// A Bin's rows, with the read (and so the Bin) they answer; or why it could not be read.
+    Bin(bin::BinAsk, Result<Vec<BinRow>, String>),
+    /// A Restore or a delete for good in a Bin was refused (the server's words).
+    BinRefused(String),
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
     Storage(u64, u64, Option<u64>, Option<u64>),
     Refresh,
@@ -327,7 +342,8 @@ pub struct Home {
     loading: bool,
     files: Vec<FileRow>,
     folders: Vec<FolderRow>,
-    bin: Vec<BinRow>,
+    /// The Bin shown, its rows and how its read went (card 446, bin.rs).
+    bin: bin::BinList,
     /// Bytes used by my files, bytes in my bin, free bytes on the disk (from api/usage).
     storage: Option<(u64, u64, Option<u64>, Option<u64>)>,
     /// My own folder ("" without accounts), whether I'm the server's owner, the tops of "Shared
@@ -375,11 +391,8 @@ pub struct Home {
     list: bool,
     /// List columns and grid cards (viewopts.rs).
     vo: viewopts::ViewOpts,
-    /// Sort: by (0 name, 1 date modified, 2 size), Z–A / newest / largest first, and whether
-    /// folders are mixed in with files instead of kept at the top.
-    sort_by: u8,
-    descending: bool,
-    mixed: bool,
+    /// The sort order (card 348 H6a, listing.rs).
+    sort: listing::Sort,
     /// Details: the item shown, and who has access to it (from the server) once known.
     details: Option<(Item, Option<Json>)>,
     /// Details: 0 = Details, 1 = Activity; and the Activity list once it arrives (file id, list).
@@ -389,12 +402,8 @@ pub struct Home {
     activity: Option<(String, Json)>,
     /// Details › Versions: the file's history (file id, the shared version client with the panel's state).
     versions: Option<(String, starbase_design::ui::version_client::Client)>,
-    search: String,
-    /// Alt+/ (search every command) and Ctrl+/ (keyboard shortcuts): commands.rs.
-    palette: starbase_cmdsearch::Palette,
-    /// Files whose text holds the search words (id → snippet), for the search in `found_for`.
-    found: HashMap<String, String>,
-    found_for: String,
+    /// The search box and the quick finder (card 348 H5, search.rs).
+    finder: search::SearchState,
     /// Whether grid cards carry a second line (date on, or an owner/snippet line somewhere): sets the card height.
     card_sub: bool,
     /// Card 231: the grid's card width, height and picture height as last laid out (the size's
@@ -410,8 +419,6 @@ pub struct Home {
     /// The search typed, and when it last changed (ms): the server is asked once it has been
     /// still for `TEXT_ASK_MS` (card 184: not once per key).
     typed: (String, f64),
-    /// How many folders and files the last search matched, before `SEARCH_SHOWN` cut it short.
-    search_matches: std::cell::Cell<(usize, usize)>,
     /// Bumped whenever the listing (files, folders) or the server's text matches change: the
     /// memo below is keyed on it (card 184).
     listing_gen: u64,
@@ -438,21 +445,14 @@ pub struct Home {
     /// The shared top bar as last drawn (card 200, test hook `home.top`).
     top_shown: Option<header::TopShown>,
     dragging: Option<Vec<Item>>,
-    /// The bin's "Delete forever?" dialog: `Some(None)` = empty the whole bin, `Some(Some(name))` = one item.
-    confirm_purge: Option<Option<String>>,
-    /// The bin query (`bin_query()`) the open "Delete forever?" dialog was opened for: Yes uses it,
-    /// and the dialog closes if the shown page is no longer that bin.
-    purge_bin: String,
+    /// The bin's "Delete forever?" dialog: what it asked about.
+    confirm_purge: Option<bin::PurgeAsk>,
     /// Which empty page was drawn in the last frame ("folder", "recent", "starred", "search", "bin", ...), for the test hook.
     empty_kind: Option<&'static str>,
     /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
     confirm_stop: Option<Item>,
-    pending_move: Option<PendingMove>,
-    /// A move into a shared drive waiting for the warning to be answered (card 303 slice 6).
-    drive_move: Option<drive_move::DriveMove>,
-    drive_move_seq: u64,
-    /// Move to…: the folder picker, open for these items.
-    move_to: Option<MoveTo>,
+    /// Moving files between drives and folders (card 348 H2, drive_move.rs).
+    moves: drive_move::MoveState,
     /// The shared New popup (card 293), open from New, a home pill or `?new=`.
     new_popup: Option<newfile::NewPopup>,
     /// A New popup asked for on the command line (`--home --new sheet`), opened on the first frame.
@@ -474,14 +474,10 @@ pub struct Home {
     menu_rects: Vec<(String, egui::Rect)>,
     /// What Ctrl+Z undoes, and the "Moved to … Undo" note (undo.rs).
     undo: undo::Undo,
-    /// The many-file job on the job bar (card 189, batch.rs).
-    batch: Option<batch::Job>,
-    /// Asked the server for a job left running (page reload) once.
-    batch_checked: bool,
-    /// The big move on the job bar (card 177, bigmove.rs) and its failure note.
-    big: Vec<bigmove::BigJob>,
-    big_checked: bool,
-    big_message: Option<(starbase_design::ui::Message, bigmove::BigStart)>,
+    /// The many-file job on the job bar (card 348 H3b, batch.rs).
+    batch: batch::Batches,
+    /// The big moves on the job bar and their failure note (card 348 H3a, bigmove.rs).
+    big: bigmove::BigMoves,
     /// Card 177 B2: big moves running now (server `moving`): what is moving -> the folder it goes to.
     /// Those items (and all inside) show greyed, "Moving to ...", read-only for everyone.
     moving: HashMap<String, String>,
@@ -520,6 +516,9 @@ struct ListFlight {
     /// The newest read whose answer was shown; older answers are dropped, so a late one can't
     /// overwrite a newer list.
     applied: u64,
+    /// The list on screen was read (and no read ended on the error page since): while the next
+    /// read is out, an empty page keeps its words instead of "Loading".
+    known: bool,
     /// When the read out was sent (ms), for [`LIST_TIMEOUT_MS`].
     since: f64,
 }
@@ -929,6 +928,7 @@ impl Home {
         let list_failed = self.loading && self.files.is_empty() && !e.is_empty();
         if list_failed {
             self.load_failed = Some(e.clone());
+            self.list_flight.known = false;
         }
         self.loading = false;
         // An empty error is "please sign in" (the sign-in box or a renewal follows).
@@ -1055,7 +1055,7 @@ impl Home {
         if !self.accounts || !in_extra(&p) {
             return;
         }
-        let q = self.search.trim().to_string();
+        let q = self.finder.search.trim().to_string();
         if q.chars().count() == 1 {
             return;
         }
@@ -1120,14 +1120,14 @@ impl Home {
     /// Search also looks inside files: asks the server which files' text holds the words (once
     /// per search; an answer for an older search is dropped when it arrives).
     fn ask_text_matches(&mut self, ctx: &egui::Context) {
-        let q = self.search.trim().to_string();
+        let q = self.finder.search.trim().to_string();
         if q == self.asked {
             return;
         }
         if q.chars().count() < 2 {
             self.asked = q;
-            self.found.clear();
-            self.found_for.clear();
+            self.finder.found.clear();
+            self.finder.found_for.clear();
             self.listing_gen += 1;
             return;
         }
@@ -1154,26 +1154,6 @@ impl Home {
                     .unwrap_or_default()
             });
             Reply::Found(q2, hits.unwrap_or_default())
-        });
-    }
-
-    fn load_bin(&mut self, ctx: &egui::Context) {
-        let q = self.bin_query();
-        let url = if q.is_empty() { "api/bin".to_string() } else { format!("api/bin?{q}") };
-        call(&self.store, &self.inbox, ctx, Method::Get, url, None, |b| {
-            let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-            Reply::Bin(
-                v.as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|x| BinRow {
-                        name: x["name"].as_str().unwrap_or("").into(),
-                        original: x["original"].as_str().unwrap_or("").into(),
-                        deleted: x["deleted"].as_i64().unwrap_or(0),
-                        folder: x["folder"].as_bool().unwrap_or(false),
-                    })
-                    .collect(),
-            )
         });
     }
 
@@ -1230,6 +1210,7 @@ impl Home {
         self.take_moving(&v);
         self.load_failed = None;
         self.loading = false;
+        self.list_flight.known = true;
         let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
         self.take_start_fields(&v);
         // Rows read from extra folders aren't in the whole list: keep them; the folder shown is
@@ -1257,9 +1238,9 @@ impl Home {
         let docs: HashSet<&String> = self.files.iter().filter(|f| crate::store::is_doc(&f.name)).map(|f| &f.id).collect();
         self.thumbs.retain(|k, (_, t)| ids.contains(k) && !(docs.contains(k) && matches!(t, Thumb::None)));
         // An open Move to… window shows the new list (a folder just made shows up and is picked).
-        if let Some(mut mv) = self.move_to.take() {
+        if let Some(mut mv) = self.moves.move_to.take() {
             self.answer_move_browse(&mut mv.flow, &mv.items);
-            self.move_to = Some(mv);
+            self.moves.move_to = Some(mv);
         }
     }
 
@@ -1583,7 +1564,7 @@ impl Home {
         self.confirm_purge = None;
         self.view = Some(v);
         self.selected.clear();
-        self.search.clear();
+        self.finder.search.clear();
         self.filters = Default::default();
         self.renaming = None;
         self.just_made = None;
@@ -1889,14 +1870,14 @@ impl Home {
         let key = (
             SearchKey {
                 listing: self.listing_key(),
-                q: self.search.trim().to_lowercase(),
+                q: self.finder.search.trim().to_lowercase(),
                 view: self.view.clone(),
-                sort: (self.sort_by, self.descending),
+                sort: (self.sort.sort_by, self.sort.descending),
                 filters: self.filters.clone(),
-                found_for: self.found_for.clone(),
+                found_for: self.finder.found_for.clone(),
             },
             self.scope_all,
-            self.mixed,
+            self.sort.mixed,
         );
         if let Some((k, rows)) = self.memo.borrow().shown.as_ref()
             && *k == key
@@ -1912,15 +1893,15 @@ impl Home {
     fn contents_now(&self) -> (Vec<FolderRow>, Vec<FileRow>) {
         let drive_folders = || self.folders.iter().filter(|f| self.drive_path(&f.path));
         let drive_files = || self.files.iter().filter(|f| self.drive_path(&f.folder));
-        let q = self.search.trim().to_lowercase();
+        let q = self.finder.search.trim().to_lowercase();
         if !q.is_empty() {
             let key = SearchKey {
                 listing: self.listing_key(),
                 q: q.clone(),
                 view: self.view.clone(),
-                sort: (self.sort_by, self.descending),
+                sort: (self.sort.sort_by, self.sort.descending),
                 filters: self.filters.clone(),
-                found_for: self.found_for.clone(),
+                found_for: self.finder.found_for.clone(),
             };
             if let Some((k, folders, files)) = self.memo.borrow().search.as_ref()
                 && *k == key
@@ -1943,13 +1924,13 @@ impl Home {
             let stats = (fl.any() && !folders.is_empty()).then(|| self.all_folder_stats());
             let newest = |p: &str| stats.as_ref().and_then(|m| m.get(p)).map_or(0, |s| s.0);
             let folders = folders.into_iter().filter(|f| !fl.any() || fl.folder_ok(f, &self.space, newest(&f.path))).cloned().collect();
-            let text = self.found_for.to_lowercase() == q;
+            let text = self.finder.found_for.to_lowercase() == q;
             let files = drive_files()
-                .filter(|f| (f.name.to_lowercase().contains(&q) || (text && self.found.contains_key(&f.id))) && fl.file_ok(f, &self.space))
+                .filter(|f| (f.name.to_lowercase().contains(&q) || (text && self.finder.found.contains_key(&f.id))) && fl.file_ok(f, &self.space))
                 .cloned()
                 .collect();
             let (mut folders, mut files) = self.sorted(folders, files);
-            self.search_matches.set((folders.len(), files.len()));
+            self.finder.search_matches.set((folders.len(), files.len()));
             folders.truncate(SEARCH_SHOWN);
             files.truncate(SEARCH_SHOWN);
             self.memo.borrow_mut().search = Some((key, folders.clone(), files.clone()));
@@ -2036,7 +2017,7 @@ impl Home {
 
     /// What an item sorts by (name, date or size), as a comparable key.
     fn sort_key(&self, name: &str, date: i64, size: u64) -> (i64, u64, String) {
-        match self.sort_by {
+        match self.sort.sort_by {
             1 => (date, 0, name.to_lowercase()),
             2 => (0, size, name.to_lowercase()),
             _ => (0, 0, name.to_lowercase()),
@@ -2046,7 +2027,7 @@ impl Home {
     /// Sorts `items` by the chosen sort. Each file and folder is looked up once through a map
     /// (card 184: a look-up through every file per item made a search of 33,000 files freeze).
     fn sort_items(&self, items: &mut [Item]) {
-        let stats = (self.sort_by != 0 && items.iter().any(|i| matches!(i, Item::Folder(_)))).then(|| self.all_folder_stats());
+        let stats = (self.sort.sort_by != 0 && items.iter().any(|i| matches!(i, Item::Folder(_)))).then(|| self.all_folder_stats());
         let ids: HashSet<&str> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.as_str()) } else { None }).collect();
         let files: HashMap<&str, &FileRow> = self.files.iter().filter(|f| ids.contains(f.id.as_str())).map(|f| (f.id.as_str(), f)).collect();
         items.sort_by_cached_key(|i| match i {
@@ -2056,7 +2037,7 @@ impl Home {
             }
             Item::File(id) => files.get(id.as_str()).map_or_else(|| self.sort_key("", 0, 0), |f| self.sort_key(&f.name, f.modified, f.size)),
         });
-        if self.descending {
+        if self.sort.descending {
             items.reverse();
         }
         // A folder just made stays first until it is named (to-do 3 row 15).
@@ -2100,14 +2081,15 @@ impl Home {
     fn shown(&self, folders: &[FolderRow], files: &[FileRow]) -> Vec<Item> {
         let mut items: Vec<Item> =
             folders.iter().map(|f| Item::Folder(f.path.clone())).chain(files.iter().map(|f| Item::File(f.id.clone()))).collect();
-        if self.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
+        if self.sort.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
             self.sort_items(&mut items);
         }
         items
     }
 
     fn save_sort(&self) {
-        self.store.set_setting("starsheets_home_sort", &format!("{}{}{}", self.sort_by, u8::from(self.descending), u8::from(self.mixed)));
+        self.store
+            .set_setting("starsheets_home_sort", &format!("{}{}{}", self.sort.sort_by, u8::from(self.sort.descending), u8::from(self.sort.mixed)));
     }
 
     /// The Sort pill's menu (the pill is the design crate's `sort_pill`, card 250): Sort by,
@@ -2120,23 +2102,23 @@ impl Home {
             self.sort_by_rows(ui);
             house::menu_sep(ui);
             house::menu_inset(ui, |ui| house::caps(ui, "Sort direction"));
-            let (up, down) = match self.sort_by {
+            let (up, down) = match self.sort.sort_by {
                 1 => ("Oldest first", "Newest first"),
                 2 => ("Smallest first", "Largest first"),
                 _ => ("A–Z", "Z–A"),
             };
-            if house::menu_row(ui, tick(!self.descending), up, "", true) {
-                self.descending = false;
+            if house::menu_row(ui, tick(!self.sort.descending), up, "", true) {
+                self.sort.descending = false;
                 self.save_sort();
             }
-            if house::menu_row(ui, tick(self.descending), down, "", true) {
-                self.descending = true;
+            if house::menu_row(ui, tick(self.sort.descending), down, "", true) {
+                self.sort.descending = true;
                 self.save_sort();
             }
             house::menu_sep(ui);
-            let box_icon = if self.mixed { "check_box_outline_blank" } else { "check_box" };
+            let box_icon = if self.sort.mixed { "check_box_outline_blank" } else { "check_box" };
             if house::menu_row(ui, Some(box_icon), "Folders at top", "", true) {
-                self.mixed = !self.mixed;
+                self.sort.mixed = !self.sort.mixed;
                 self.save_sort();
             }
         }
@@ -2146,12 +2128,12 @@ impl Home {
     fn sort_by_rows(&mut self, ui: &mut Ui) {
         let tick = |on: bool| Some(if on { "check" } else { "" });
         for (i, l) in ["Name", "Date modified", "Size"].iter().enumerate() {
-            if house::menu_row(ui, tick(self.sort_by == i as u8), l, "", true) {
+            if house::menu_row(ui, tick(self.sort.sort_by == i as u8), l, "", true) {
                 // Dates and sizes read best newest / largest first.
-                if self.sort_by != i as u8 {
-                    self.descending = i != 0;
+                if self.sort.sort_by != i as u8 {
+                    self.sort.descending = i != 0;
                 }
-                self.sort_by = i as u8;
+                self.sort.sort_by = i as u8;
                 self.save_sort();
             }
         }
@@ -2230,9 +2212,9 @@ impl Home {
         self.vo = viewopts::ViewOpts::load(&self.store);
         let s = self.store.setting("starsheets_home_sort").filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()));
         let b = s.as_deref().unwrap_or("000").as_bytes();
-        self.sort_by = (b[0] - b'0').min(2);
-        self.descending = b[1] == b'1';
-        self.mixed = b[2] == b'1';
+        self.sort.sort_by = (b[0] - b'0').min(2);
+        self.sort.descending = b[1] == b'1';
+        self.sort.mixed = b[2] == b'1';
     }
 
     pub fn logic(&mut self, ctx: &egui::Context) {
@@ -2307,6 +2289,7 @@ impl Home {
         self.ask_text_matches(ctx);
         self.lazy_tick(ctx);
         self.folder_watch_tick(ctx);
+        self.sync_bin(ctx);
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             match r {
@@ -2342,10 +2325,8 @@ impl Home {
                 Reply::Drive(r) => self.take_drive_reply(ctx, r),
                 Reply::ShareNotices(l) => self.share_notices_arrived(ctx, l),
                 Reply::ShareNoticeCleared(n, ok) => self.drv.share_notices.deleted(ctx, &n, ok),
-                Reply::Bin(b) => {
-                    self.bin = b;
-                    self.loading = false;
-                }
+                Reply::Bin(ask, r) => self.take_bin(ctx, &ask, r),
+                Reply::BinRefused(e) => self.bin_refused(ctx, e),
                 Reply::Storage(u, b, f, t) => self.storage = Some((u, b, f, t)),
                 Reply::Refresh => self.refresh(ctx),
                 Reply::Uploaded(id, r) => self.uploads.answer(id, r, ctx.input(|i| i.time)),
@@ -2367,7 +2348,7 @@ impl Home {
                     self.refresh(ctx);
                     if !path.is_empty() {
                         self.undo.made(path.clone());
-                        if let Some(mv) = self.move_to.as_mut() {
+                        if let Some(mv) = self.moves.move_to.as_mut() {
                             mv.flow.select_when_listed(path);
                         }
                     }
@@ -2459,9 +2440,9 @@ impl Home {
                 }
                 Reply::Lazy(v) => self.take_lazy(v),
                 Reply::Found(q, hits) => {
-                    if q == self.search.trim() {
-                        self.found = hits.into_iter().collect();
-                        self.found_for = q;
+                    if q == self.finder.search.trim() {
+                        self.finder.found = hits.into_iter().collect();
+                        self.finder.found_for = q;
                         self.listing_gen += 1;
                     }
                 }
@@ -2478,11 +2459,11 @@ impl Home {
         }
         theme::sync_dark(ctx, self.wants_dark(folder.is_some()));
         let tab = self.photos.alb.tab;
-        if photos::search_left(self.photos.search_tab, tab, &self.search) {
-            self.search.clear();
+        if photos::search_left(self.photos.search_tab, tab, &self.finder.search) {
+            self.finder.search.clear();
         }
         self.photos.search_tab = tab;
-        let query = if folder.is_some() { self.search.as_str() } else { "" };
+        let query = if folder.is_some() { self.finder.search.as_str() } else { "" };
         self.photos.shell_query(ctx, &self.store, query);
         // Paste is never greyed (card 108): Starbase's own Copy, an https read, or else the shared
         // "Press Ctrl+V now" card (starbase-clipboard's Paste standard).
@@ -2772,7 +2753,7 @@ impl Home {
                 }
             },
             |home, ui| {
-                let input = header::search(ui, &mut home.search, bar.search_id, bar.hint, bar.target);
+                let input = header::search(ui, &mut home.finder.search, bar.search_id, bar.hint, bar.target);
                 after_search(home, ui, &input);
             },
             |home, ui| {
@@ -2814,7 +2795,7 @@ impl Home {
             None
         };
         appurl::write(next.slug(), push);
-        self.search.clear();
+        self.finder.search.clear();
         self.photos.set_on(&self.store, root.is_some());
         if let Some(root) = root {
             self.photo_nav = Default::default();
@@ -3267,9 +3248,9 @@ mod search_speed_tests {
     fn a_search_of_33k_files_answers_quickly() {
         let mut home = big();
         for sort_by in [0, 1, 2] {
-            home.sort_by = sort_by;
+            home.sort.sort_by = sort_by;
             for q in ["f", "f0", "f07"] {
-                home.search = q.into();
+                home.finder.search = q.into();
                 let t = std::time::Instant::now();
                 let (_, files) = home.contents();
                 let order = home.order();
@@ -3280,17 +3261,17 @@ mod search_speed_tests {
                 assert!(files.iter().all(|f| f.name.contains(q)));
             }
         }
-        home.sort_by = 0;
-        home.search = "f".into();
+        home.sort.sort_by = 0;
+        home.finder.search = "f".into();
         let (_, files) = home.contents();
-        assert_eq!(home.search_matches.get().1, 33_000, "the full count is kept for the note");
+        assert_eq!(home.finder.search_matches.get().1, 33_000, "the full count is kept for the note");
         assert_eq!(files.len(), SEARCH_SHOWN);
         assert_eq!(files[0].name, "f00000.txt", "the first of the sorted matches are the ones shown");
-        home.search = "f07".into();
+        home.finder.search = "f07".into();
         let (_, files) = home.contents();
-        assert_eq!(home.search_matches.get().1, 1_000);
-        home.sort_by = 1;
-        home.descending = true;
+        assert_eq!(home.finder.search_matches.get().1, 1_000);
+        home.sort.sort_by = 1;
+        home.sort.descending = true;
         let (_, newest) = home.contents();
         assert_eq!(newest[0].name, "f07999.txt", "newest first still sorts the whole match set");
         assert_eq!(files.len(), SEARCH_SHOWN);
@@ -3307,14 +3288,14 @@ mod search_speed_tests {
             .map(|(n, m)| FileRow { id: n.into(), name: n.into(), folder: "ada".into(), modified: m, size: m as u64, ..Default::default() })
             .collect();
         let names = |h: &Home| h.contents().1.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
-        home.sort_by = 0;
-        home.descending = false;
+        home.sort.sort_by = 0;
+        home.sort.descending = false;
         assert_eq!(names(&home), ["a.docx", "b.docx", "c.docx"], "by name, A to Z; other kinds left out");
-        home.descending = true;
+        home.sort.descending = true;
         assert_eq!(names(&home), ["c.docx", "b.docx", "a.docx"], "by name, Z to A");
-        home.sort_by = 1;
+        home.sort.sort_by = 1;
         assert_eq!(names(&home), ["b.docx", "c.docx", "a.docx"], "newest first");
-        home.descending = false;
+        home.sort.descending = false;
         assert_eq!(names(&home), ["a.docx", "c.docx", "b.docx"], "oldest first");
     }
 
@@ -3335,7 +3316,7 @@ mod search_speed_tests {
         home.listing_gen += 1;
         assert!(home.contents().1.iter().any(|f| f.id == "new-191"), "a new listing is shown");
         // Another sort: sorted again.
-        home.descending = !home.descending;
+        home.sort.descending = !home.sort.descending;
         let again = home.contents().1;
         assert_eq!(again.first().map(|f| f.id.clone()), home.contents_now().1.first().map(|f| f.id.clone()));
     }
@@ -3369,15 +3350,15 @@ mod search_speed_tests {
             h.step();
             t.elapsed()
         };
-        h.state_mut().search = q[..q.len() - 1].into();
+        h.state_mut().finder.search = q[..q.len() - 1].into();
         h.step();
-        h.state_mut().search = q.into();
+        h.state_mut().finder.search = q.into();
         let key = time(&mut h);
         let results = time(&mut h);
         let runs = h.state().memo.borrow().search_runs;
         let idle = (0..5).map(|_| time(&mut h)).min().unwrap_or_default();
         assert_eq!(h.state().memo.borrow().search_runs, runs, "{q}: frames with nothing new do not search again");
-        h.state_mut().search.push('0');
+        h.state_mut().finder.search.push('0');
         h.step();
         assert_eq!(h.state().memo.borrow().search_runs, runs + 1, "{q}: one more key = one more search");
         println!("card184 bench {q:?}: key {key:?}, results frame {results:?}, idle frame {idle:?}");
@@ -3401,14 +3382,14 @@ mod search_speed_tests {
     #[test]
     fn kept_results_follow_the_listing() {
         let mut home = big();
-        home.search = "f07".into();
+        home.finder.search = "f07".into();
         assert_eq!(home.contents().1.len(), SEARCH_SHOWN);
         let runs = home.memo.borrow().search_runs;
         assert_eq!(home.contents().1[0].name, "f07000.txt");
         assert_eq!(home.memo.borrow().search_runs, runs, "nothing changed: the kept results");
         home.take_lazy(serde_json::json!({ "lazy": "ada/new", "folders": [], "files": [{ "id": "n1", "name": "f07-new.txt", "folder": "ada/new", "modified": 1, "size": 1, "version": "1-1" }] }));
         assert_eq!(home.contents().1[0].name, "f07-new.txt", "the newly loaded file is found (sorts first by name)");
-        assert_eq!(home.search_matches.get().1, 1_001);
+        assert_eq!(home.finder.search_matches.get().1, 1_001);
     }
 }
 

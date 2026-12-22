@@ -12,6 +12,7 @@ without clicking at screen positions. Without `test` it is not there. Code: `src
 | `starsheets.type(text)` | Enters `text` into the active cell, as typing it and pressing Enter would, but stays on the cell. `=` starts a formula. | request number |
 | `starsheets.key(name)` | One key: Enter, shift+Enter, Tab, shift+Tab, Up/Down/Left/Right (with shift+ to extend, ctrl+ to jump), ctrl+Home, Delete, Backspace, ctrl+z, ctrl+y, ctrl+a, ctrl+b, ctrl+i, ctrl+u. | request number |
 | `starsheets.wait(n)` | Waits (up to 10 s) for request `n`'s answer. | promise of a JSON string |
+| `starsheets.crash(how)` | Crashes the app for real, inside its next frame: `"panic"` as a failed check in our code does, `"trap"` as running out of memory does (no panic is reported). The page then says so and offers Reload (card 403). `stardocs.crash` and `starslides.crash` do the same. Nothing works after it until a reload. | nothing |
 | `starsheets.run('clip:copy')` / `run('clip:paste', {text, html?, values?})` | The clipboard, which a script can't reach: `clip:copy` copies the selection as Ctrl+C does and answers the `text` and `html` it puts on the clipboard; `clip:paste` pastes them as Ctrl+V does when the browser hands them over (Ctrl+Shift+V with `values: true`). Copy in one tab, paste in another, to test pasting between tabs. | request number |
 
 **Click by label.** A snapshot's `targets` lists every control that registered a name (`house::target`) and, in test mode,

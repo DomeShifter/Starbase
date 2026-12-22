@@ -245,7 +245,6 @@ impl Home {
                     self.navigate(v);
                 }
                 if self.view == Some(View::Bin) {
-                    self.loading = true;
                     self.load_bin(&ctx);
                 }
             }
@@ -304,7 +303,7 @@ impl Home {
                 (self.folders.iter().filter(|f| f.sharing.is_some()).count() + self.files.iter().filter(|f| f.sharing.is_some()).count()) as u64;
             v.push(("sharing", "Sharing", "group", (sharing > 0).then_some(sharing)));
         }
-        v.push(("bin", "Bin", "delete", (!self.bin.is_empty()).then_some(self.bin.len() as u64)));
+        v.push(("bin", "Bin", "delete", self.my_bin_count()));
         // Photos' Locked folder, findable from the Drive too (desktop only, A2).
         if LOCKED_PHOTOS_VISIBLE && self.photos_available() {
             v.push(("locked", "Locked", "lock", None));
@@ -1153,11 +1152,9 @@ pub(in crate::home) mod tests {
         assert_eq!(house::bin_meta(23), "23 items · Items in the Bin are deleted for good after 30 days.");
         assert!(house::bin_meta(1).starts_with("1 item ·"));
         let mut home = seeded();
-        for n in ["x", "y"] {
-            home.bin.push(BinRow { name: n.into(), original: format!("a/{n}.txt"), deleted: 0, folder: false });
-        }
         // Card 250: the count and Empty bin sit in the page's top section (main_ui).
         home.view = Some(View::Bin);
+        home.seed_bin(["x", "y"].map(|n| BinRow { name: n.into(), original: format!("a/{n}.txt"), deleted: 0, folder: false }).into());
         let mut h = egui_kittest::Harness::builder().build_ui_state(
             |ui, h: &mut Home| {
                 ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
@@ -1170,7 +1167,7 @@ pub(in crate::home) mod tests {
         assert!(h.query_by_label("Things in the bin are deleted for good after 30 days.").is_none());
         h.get_by_label("Empty bin").click();
         h.run();
-        assert_eq!(h.state().confirm_purge, Some(None));
+        assert_eq!(h.state().purge_state(), Some("all"));
     }
 
     /// kittest: at 640 px a deep path's crumbs (and the "…" fold) stay inside the window, Sort under them.

@@ -70,8 +70,10 @@ pub enum ToServer {
         base: u64,
         change: Change,
     },
-    Undo,
-    Redo,
+    /// Undo or redo this person's latest change here. The number: the newest revision the tab had
+    /// heard of when it was asked for (card 401); tabs from before that send none.
+    Undo(Option<u64>),
+    Redo(Option<u64>),
     /// The tab's copy doesn't match the server's: send the whole file again.
     Resync,
     /// Where this tab is (its sheet and selection), for other people's screens.
@@ -178,6 +180,9 @@ pub struct Patch {
     /// What array formulas spill on the sheets sent whole (JSON leaves it out).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spills: Vec<SheetSpill>,
+    /// The command that made it (`state_change`). Empty: a tab that doesn't say, or the server.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
 }
 
 /// The values array formulas spill on one sheet (`sheet`: its index), which a workbook's JSON
@@ -338,7 +343,21 @@ pub fn apply_cmd(s: &mut Session, sheet: usize, sel: &Selection, id: &str, param
         d.selection = view_sel;
     }
     s.sync_log = log;
-    result.map(|_| ()).map_err(|e| e.to_string())
+    result.map(|_| ()).map_err(|e| refusal(id, &e))
+}
+
+/// Why a change was refused, as the person who made it reads it. A merge or split is asked about
+/// before it is sent, so when it would lose something here, somebody else's change came first.
+fn refusal(id: &str, e: &gridcraft_engine::EngineError) -> String {
+    let done = match id {
+        "data.textToColumns" => "split",
+        "home.mergeCells" | "home.mergeCenter" | "home.mergeAcross" | "home.mergeDown" => "merged",
+        _ => return e.to_string(),
+    };
+    match e {
+        gridcraft_engine::EngineError::Confirm(_) => format!("Someone changed these cells first, so nothing was {done}. Please try again."),
+        e => e.to_string(),
+    }
 }
 
 /// Applies any change to the session's active workbook.
@@ -564,7 +583,12 @@ pub fn make_patch(before: &Workbook, after: &Workbook) -> Patch {
             }
         })
         .collect();
-    Patch { rest: whole(&rest), sheets, spills }
+    Patch { rest: whole(&rest), sheets, spills, by: String::new() }
+}
+
+/// A tab's change by command `id` as its finished state.
+pub fn state_change(id: &str, before: &Workbook, after: &Workbook) -> Change {
+    Change::State { patch: Patch { by: id.to_string(), ..make_patch(before, after) } }
 }
 
 pub fn apply_patch(current: &Workbook, patch: &Patch) -> Result<Workbook, String> {
@@ -821,10 +845,121 @@ pub const LATE_OTHERS: &str =
     "Someone else changed this spreadsheet just as you did this, so it was undone here to keep their work. Please do it again.";
 pub const LATE: &str = "This spreadsheet changed just as you did this, so it was undone here to keep those changes. Please do it again.";
 
+/// Why the server refused a change made before the tab heard that an earlier one was refused, when
+/// that earlier refusal had words of its own ("those cells aren't empty").
+pub const AFTER_REFUSED: &str = "Something you did just before this wasn't saved, so this was undone too. Please do it again.";
+/// The same for an undo or redo.
+pub const UNDO_AFTER_REFUSED: &str =
+    "Something you did just before this was already undone here, so nothing more was undone. Undo again to go back another step.";
+
+/// Whether this change is a person typing into one cell.
+pub fn is_typing(change: &Change) -> bool {
+    matches!(change, Change::Cmd { id, .. } if id == "cell.set")
+}
+
+/// Card 401: whether a change may still go in although the tab made it before it heard that an
+/// earlier one of its changes was refused. What it saw then was never in the file: rows it had
+/// "emptied" by cut and paste still hold what was cut. So only typing into a cell that is empty in
+/// `wb`, the server's copy; anything else, or a cell that can't be told, may take something away.
+/// `moved`: one of the refused changes `could_move` cells, so the typing may mean another place.
+/// The server and the tab both decide with this.
+pub fn only_adds(wb: &Workbook, change: &Change, moved: bool) -> bool {
+    if moved {
+        return false;
+    }
+    let Change::Cmd { sheet, params, .. } = change else { return false };
+    let plain = is_typing(change) && params.get("sheet").is_none() && params.get("array").is_none_or(|a| a == &Json::Bool(false));
+    let at = params.get("cell").and_then(Json::as_str).and_then(gridcraft_engine::core::CellRef::parse);
+    let (true, Some(at), Some(sh)) = (plain, at, wb.sheet(*sheet)) else { return false };
+    sh.cell(at).is_none_or(|c| !c.has_content())
+}
+
+/// Commands after which every cell is still at the same address, on the same sheet number.
+const STAY_PUT: &[&str] = &[
+    "cell.set",
+    "cell.toggleCheckbox",
+    "range.setValues",
+    "range.fill",
+    "edit.paste",
+    "edit.pasteSpecial",
+    "edit.formatPainter",
+    "edit.clearAll",
+    "edit.clearFormats",
+    "edit.clearContents",
+    "edit.clearComments",
+    "edit.clearHyperlinks",
+    "edit.fillDown",
+    "edit.fillRight",
+    "edit.fillUp",
+    "edit.fillLeft",
+    "edit.autoFill",
+    "edit.fillSeries",
+    "edit.flashFill",
+    "edit.replace",
+    "home.bold",
+    "home.italic",
+    "home.underline",
+    "home.strikethrough",
+    "home.fontName",
+    "home.fontSize",
+    "home.fontColor",
+    "home.fillColor",
+    "home.borders",
+    "home.formatCells",
+    "home.numberFormat",
+    "home.wrapText",
+    "home.rowHeight",
+    "home.columnWidth",
+    "home.autofitRowHeight",
+    "home.autofitColumnWidth",
+    "insert.picture",
+    "insert.link",
+    "review.newComment",
+    "review.replyComment",
+    "formulas.calculateNow",
+    "formulas.calculateSheet",
+];
+
+/// Card 401: whether a cell may have another address, or its sheet another number, after `change`
+/// (sheets, rows, columns or cells added, deleted, moved or sorted). A command not known to leave
+/// everything in its place counts, and so does a finished state that doesn't say what made it.
+pub fn could_move(change: &Change) -> bool {
+    let id = match change {
+        Change::Cmd { id, .. } => id,
+        Change::State { patch } => &patch.by,
+    };
+    !STAY_PUT.contains(&id.as_str())
+}
+
+/// Card 401: whether a cell still being typed in when a refusal arrives may stay open. `shown` is
+/// the cell as the tab showed it, `now` as it is in the file. Not when cells may have `moved`, nor
+/// when it holds something there that the person never saw: Enter would type over that. A formula
+/// whose result changed is still the same cell.
+pub fn draft_stays(shown: Option<&gridcraft_engine::model::Cell>, now: Option<&gridcraft_engine::model::Cell>, moved: bool) -> bool {
+    !moved && (now.is_none_or(|c| !c.has_content()) || same_cell(shown, now))
+}
+
+/// The one box a tab shows for a refused change and everything it had to undo with it. `id`: the
+/// refused change's command, None when it went with an earlier refusal, which said so already.
+/// `followed`: something done after it was undone too; `kept`: something done after it was not.
+pub fn refusal_box(id: Option<&str>, why: &str, followed: bool, kept: bool) -> Option<String> {
+    let id = id?;
+    match (followed, kept) {
+        (true, false) => Some(format!("{why} What you did right after it was not done either.")),
+        (true, true) => Some(format!("{why} Some of what you did right after it was not done either.")),
+        (false, _) => say_refusal(id, why).then(|| why.to_string()),
+    }
+}
+
 /// Whether the tab says that the server refused its change `id`. Calculate now (F9) also travels
 /// as whole sheets, but the person changed nothing: a late one is dropped without a word.
 pub fn say_refusal(id: &str, why: &str) -> bool {
-    !(matches!(id, "formulas.calculateNow" | "formulas.calculateSheet") && (why == LATE || why == LATE_OTHERS))
+    !(is_recalculation(id) && (why == LATE || why == LATE_OTHERS))
+}
+
+/// Calculate now or Calculate sheet: nothing the person did is lost when it is not done.
+pub fn is_recalculation(id: &str) -> bool {
+    matches!(id, "formulas.calculateNow" | "formulas.calculateSheet")
 }
 
 /// A new spreadsheet's first trip to the server. `log` holds what the tab did before the file
@@ -959,6 +1094,8 @@ pub fn keep_imports(s: &mut Session, now: &Workbook) -> bool {
 
 #[cfg(test)]
 mod bare_cells_tests;
+#[cfg(test)]
+mod cell_loss_tests;
 #[cfg(test)]
 mod row_reuse_shapes_tests;
 #[cfg(test)]
