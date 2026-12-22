@@ -1890,7 +1890,8 @@ pub(crate) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: 
 /// [`menu_items`] of a sub-menu: `parents` is the box round the menus it opened from. The tips open
 /// beside all of them.
 fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, parents: Option<egui::Rect>) -> f32 {
-    let own = ui.ctx().memory(|m| m.area_rect(ui.layer_id().id));
+    // Menus are pop-ups; anywhere else (the tests' bare rows) the area is the whole page.
+    let own = Some(ui.layer_id()).filter(|l| l.order == egui::Order::Foreground).and_then(|l| ui.ctx().memory(|m| m.area_rect(l.id)));
     let menus = own.map(|o| parents.map_or(o, |p| p.union(o)));
     let with_icons = items.iter().any(|i| match i {
         Cmd(l, ..) | CmdWith(l, ..) | Sub(l, _) => menu_icon(l).is_some(),

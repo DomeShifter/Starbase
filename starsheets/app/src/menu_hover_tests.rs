@@ -243,7 +243,8 @@ fn the_tip_of_a_greyed_row_in_a_sub_menu_is_right_of_the_sub_menu() {
 
 #[test]
 fn near_the_right_edge_the_tip_is_left_of_the_menu() {
-    let mut h = bar("View", 860.0, WIDE);
+    // The menu itself fits (it would line up with the title's right end otherwise), a tip does not.
+    let mut h = bar("View", 700.0, WIDE);
     assert_eq!(tip_side(&mut h, "View › Protected ranges", "Protected ranges", 1), Side::Left);
     assert_eq!(tip_side(&mut h, "View › Full screen", "Full screen", 1), Side::Left);
 }
@@ -258,8 +259,10 @@ fn with_no_room_right_of_a_sub_menu_the_tip_is_left_of_both_menus() {
 
 #[test]
 fn a_sub_menu_opened_to_the_left_keeps_its_tip_off_both_menus() {
-    let mut h = bar("View", 860.0, WIDE);
+    let mut h = bar("View", 800.0, WIDE);
     hover(&mut h, "Freeze");
+    let (sub, menu) = (h.get_by_label_contains("Up to row 1").rect(), h.get_by_label_contains("Protected ranges").rect());
+    assert!(sub.right() < menu.left(), "the sub-menu {sub:?} did not open to the left of its menu {menu:?}");
     assert_eq!(tip_side(&mut h, "View › Freeze › Up to row {row}", "Up to row 1", 2), Side::Left);
 }
 
