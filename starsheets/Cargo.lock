@@ -9241,6 +9241,7 @@ dependencies = [
  "png 0.18.1",
  "pulldown-cmark",
  "serde_json",
+ "sha2 0.11.1",
  "starbase-clipboard",
  "starbase-savestate",
  "starbase-templates",

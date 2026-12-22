@@ -107,11 +107,13 @@ pub struct SaveLoop<B> {
     /// Failed tries in a row (picks the next wait from [`RETRY_SECS`]).
     tries: usize,
     status: Status,
+    /// Saves whose answer never came ([`crate::save_sure`]); empty unless the app uses that rule.
+    pub(crate) sure: crate::save_sure::Sure,
 }
 
 impl<B> Default for SaveLoop<B> {
     fn default() -> Self {
-        SaveLoop { busy: false, waiting: None, retry: None, tries: 0, status: Status::Nothing }
+        SaveLoop { busy: false, waiting: None, retry: None, tries: 0, status: Status::Nothing, sure: Default::default() }
     }
 }
 
