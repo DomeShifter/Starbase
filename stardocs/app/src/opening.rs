@@ -65,7 +65,6 @@ fn shown(app: &mut WordApp) -> Got {
 /// Card 458: keeps the file's own document on the page. Another one that became active (the engine's
 /// Open or New, mail merge) is closed and the file's own is back, with its unsaved typing. When that
 /// one is closed, a blank page stands there until the caller has read the file again.
-#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the desktop uses it from card 458 PR 2 on"))]
 pub fn keep(app: &mut WordApp, own: &mut Own) -> Turn {
     let shown = app.session.document_id();
     let turn = own.look(Some(shown), |id| app.session.is_open(id));
@@ -99,14 +98,12 @@ pub fn blank(app: &mut WordApp) -> u64 {
 
 /// Whether a file dropped on the page goes into the document (a picture) or to its fonts. Anything
 /// else would open beside it, or silently become a mail merge list.
-#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the desktop uses it from card 458 PR 2 on"))]
 pub fn drop_belongs(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     PICTURES.iter().any(|e| lower.ends_with(e)) || wordcraft_fonts::is_font_file_name(&lower)
 }
 
 /// What is said about a dropped file that does not go in ([`drop_belongs`]).
-#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the desktop uses it from card 458 PR 2 on"))]
 pub fn turned_away(name: &str) -> &'static str {
     let lower = name.to_ascii_lowercase();
     if OTHER_PICTURES.iter().any(|e| lower.ends_with(e)) { DROPPED_PICTURE } else { DROPPED }
