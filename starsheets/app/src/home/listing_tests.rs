@@ -31,13 +31,7 @@ fn listing_sort_is_saved_at_every_choice_in_the_same_form() {
     let s = FakeServer::new();
     let mut d = Driver::drive(&s);
     let ctx = d.h.ctx.clone();
-    for (id, saved) in [
-        ("sort.date", "110"),
-        ("sort.flip", "100"),
-        ("sort.folders", "101"),
-        ("sort.size", "211"),
-        ("sort.name", "001"),
-    ] {
+    for (id, saved) in [("sort.date", "110"), ("sort.flip", "100"), ("sort.folders", "101"), ("sort.size", "211"), ("sort.name", "001")] {
         d.home_mut().run_command(&ctx, id);
         assert_eq!(s.setting(KEY).as_deref(), Some(saved), "{id}");
     }

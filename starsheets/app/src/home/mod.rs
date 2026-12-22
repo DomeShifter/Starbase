@@ -2100,7 +2100,8 @@ impl Home {
     }
 
     fn save_sort(&self) {
-        self.store.set_setting("starsheets_home_sort", &format!("{}{}{}", self.sort.sort_by, u8::from(self.sort.descending), u8::from(self.sort.mixed)));
+        self.store
+            .set_setting("starsheets_home_sort", &format!("{}{}{}", self.sort.sort_by, u8::from(self.sort.descending), u8::from(self.sort.mixed)));
     }
 
     /// The Sort pill's menu (the pill is the design crate's `sort_pill`, card 250): Sort by,
