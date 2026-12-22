@@ -799,7 +799,8 @@ fn a_put_back_keeps_a_file_saved_meanwhile_and_empty_bin_waits_for_it() {
     GRANT_MOUNTS.with(|g| g.set(false));
     assert_eq!((code, v["copying"].as_bool()), (200, Some(true)), "{v}");
     assert_eq!(call(&store, "GET", "bin?space=ann").1[0]["restoring"].as_bool(), Some(true));
-    assert_eq!(call(&store, "DELETE", "bin?space=ann").0, 200);
+    // Card 446: all it holds is being put back, so nothing is deleted and it says so.
+    assert_eq!(call(&store, "DELETE", "bin?space=ann").0, 409);
     assert!(dir.join("ann/.bin/Note.txt").is_file(), "Empty Bin skips what is being put back");
     // Someone saves a file under the reserved name meanwhile: both are kept.
     fs::write(library.join("Note.txt"), b"new words").unwrap();
