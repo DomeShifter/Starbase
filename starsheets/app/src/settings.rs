@@ -9,8 +9,8 @@ use gridcraft_ui_egui::SheetApp;
 use serde::{Deserialize, Serialize};
 
 use crate::house;
-use starbase_design::settings_catalogue::{App, Apply, Body, SECTIONS, Val, Where, first_section, with_state};
-use starbase_design::ui::{FrameCfg, settings_frame};
+use starbase_design::settings_catalogue::{App, Apply, Body, SECTIONS, Setting, Val, Where, first_section, with_state};
+use starbase_design::ui::{Extra, FrameCfg, settings_frame};
 
 /// Asks for the Settings window (File › Settings), through egui's memory.
 pub const REQUEST: &str = "starsheets_settings";
@@ -223,7 +223,7 @@ fn sample(code: &str) -> String {
 }
 
 /// The section the Spelling choices sit in until card 397 slice 2 moves it into the catalogue.
-const SPELLING: (&str, &str) = ("spelling", "Spelling");
+const SPELLING: Extra = Extra { id: "spelling", title: "Spelling", after: "appearance" };
 
 /// Whether the person is the server's owner (the desktop program has no account).
 fn is_owner() -> bool {
@@ -269,10 +269,32 @@ impl Drop for LocaleTurn {
 /// Cancel, so Sheets' waiting choices stay: the Sheets part is handed its window back.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn backups_closed(ctx: &egui::Context) {
-    if with_state(ctx, |s| s.pending_ids().iter().any(|id| id.starts_with("sheets."))) {
-        starbase_design::ui::request_settings_tab(ctx, APP_TAB);
+    match after_backups(with_state(ctx, |s| s.pending_ids())) {
+        AfterBackups::HandBack => starbase_design::ui::request_settings_tab(ctx, APP_TAB),
+        // Nothing of Sheets waits: the draft parked behind Backups is dropped, so a later hand-back
+        // never reuses its old base (card 397 slice 1b review, carried to 1c).
+        AfterBackups::DropDraft => ctx.data_mut(|m| {
+            m.insert_temp(egui::Id::unique(DROP_PARKED), true);
+        }),
     }
 }
+
+/// What Sheets' part does when the owner's Backups window ends.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AfterBackups {
+    /// A Sheets choice waits for Save: Sheets gets its window back, the choices kept.
+    HandBack,
+    /// None waits: the parked draft is dropped.
+    DropDraft,
+}
+
+/// The one rule for [`backups_closed`], from the ids of the choices waiting for Save.
+pub(crate) fn after_backups(waiting: Vec<&'static str>) -> AfterBackups {
+    if waiting.iter().any(|id| id.starts_with("sheets.")) { AfterBackups::HandBack } else { AfterBackups::DropDraft }
+}
+
+/// Set when Backups closed with nothing of Sheets waiting: the parked draft goes.
+pub(crate) const DROP_PARKED: &str = "sheets-drop-parked-draft";
 
 #[derive(Default)]
 pub struct SettingsWindow {
@@ -304,6 +326,12 @@ impl SettingsWindow {
         let handed = starbase_design::ui::take_settings_request(ctx, &[APP_TAB]).is_some();
         let asked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(REQUEST))).is_some();
         let (owner, on) = (is_owner(), program());
+        let drop_parked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(DROP_PARKED))).is_some();
+        if drop_parked && !asked && self.away {
+            self.draft = None;
+            self.away = false;
+            Prefs::load().apply_style();
+        }
         if asked || (handed && self.draft.is_none()) {
             // A fresh window. (Handed back from another section with choices waiting: they stay.)
             let base = Prefs::load();
@@ -362,18 +390,27 @@ impl SettingsWindow {
         let cfg = FrameCfg { here: App::Sheets, owner, on, extras: &[SPELLING], pending: &pending };
         let out = settings_frame(ctx, look, &cfg, current, &mut search, unsaved, |ui, e| {
             house::form_style(ui);
-            let room = ui.available_height();
-            let area = egui::ScrollArea::vertical().id_salt("settings-section").max_height(room).auto_shrink([false, true]);
-            let shown = starbase_design::ui::dialog_scroll(ui, area, |ui| match e.id {
-                "sheets.formats" => general_tab(ui, d),
-                "sheets.suggest" => suggestions_tab(ui, app),
-                "sheets.toolbar" => style_tab(ui, d),
-                "spelling" => spelling_tab(ui, new_word, import),
-                #[cfg(not(target_arch = "wasm32"))]
-                "sheets.updates" => check_now = updates_section(ui, updates),
+            match SECTIONS.iter().find(|s| s.id == e.id) {
+                Some(sec) if sec.body == Body::Rows => {
+                    let ctx = ui.ctx().clone();
+                    let rows = starbase_design::ui::section_rows(ui, look, sec, owner, on, |ui, s| {
+                        row_control(ui, look, app, d, s);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        match s.id {
+                            "sheets.updates.on" => {
+                                starbase_design::ui::switch(ui, look, updates, "Check for updates when Starbase starts switch");
+                            }
+                            "sheets.updates.now" => check_now = ui.add(house::secondary("Check for updates now")).clicked(),
+                            _ => {}
+                        }
+                    });
+                    for (id, r) in rows {
+                        house::target(&ctx, &format!("settings:row:{id}"), r);
+                    }
+                }
+                _ if e.id == "spelling" => spelling_tab(ui, new_word, import),
                 _ => {}
-            });
-            house::target(ui.ctx(), "settings:scroll", shown.inner_rect);
+            }
         });
         for (name, r) in &out.targets {
             house::target(ctx, name, *r);
@@ -399,7 +436,10 @@ impl SettingsWindow {
             search.clear();
             match SECTIONS.iter().find(|s| s.id == id).map(|s| s.body) {
                 Some(Body::Old(label)) => handover = Some(label),
-                _ => with_state(ctx, |s| s.select(id)),
+                _ => with_state(ctx, |s| {
+                    s.select(id);
+                    s.scroll_to = out.hit;
+                }),
             }
         }
         if out.act.save {
@@ -465,16 +505,6 @@ impl SettingsWindow {
             None => {}
         }
     }
-}
-
-/// The desktop program's update check (docs/privacy.md): off unless ticked, and then only
-/// Starbase's own releases. Returns whether "Check for updates now" was clicked.
-#[cfg(not(target_arch = "wasm32"))]
-fn updates_section(ui: &mut egui::Ui, on: &mut bool) -> bool {
-    house::gap(ui);
-    house::label(ui, "Updates", "Starbase connects to nothing unless you ask. This asks GitHub for Starbase's newest release.");
-    house::checkbox(ui, on, "Check for updates when Starbase starts");
-    ui.add(house::secondary("Check for updates now")).clicked()
 }
 
 /// The Spelling tab: on/off, UK or US English and the account's own words. Changes apply
@@ -556,39 +586,70 @@ fn spelling_tab(ui: &mut egui::Ui, new_word: &mut String, import: &mut String) {
     }
 }
 
-/// The Suggestions section (card 392): Smart Fill on or off (the same switch as Tools › Suggestion
-/// controls), completing values from the column, and the function list in formulas. Each is kept
-/// on the account and applies straight away (Cancel doesn't undo it).
-fn suggestions_tab(ui: &mut egui::Ui, app: &mut SheetApp) {
-    let mut on = !crate::smartfill::off();
-    let r = house::checkbox(ui, &mut on, "Show Smart Fill suggestions");
-    house::target(ui.ctx(), "settings:smartfill", r.rect);
-    if on == crate::smartfill::off() {
-        crate::smartfill::set_off(!on);
+/// The control of one catalogue setting (card 397 slice 1c): the window draws the label and the
+/// sentence from the data (`ui::section_rows`); this reads and writes the value. A setting with no
+/// arm here draws nothing (the test `s397c_each_section_shows_one_row_per_setting` looks at each
+/// row's height).
+fn row_control(ui: &mut egui::Ui, look: &starbase_design::ui::Look, app: &mut SheetApp, d: &mut Prefs, s: &Setting) {
+    let ctx = ui.ctx().clone();
+    let name = format!("{} switch", s.label);
+    // A tick box over an "off" switch: shown on while the stored value is not off.
+    let tick_off = |ui: &mut egui::Ui, target: &str, off: bool, set: &mut dyn FnMut(bool)| {
+        let mut on = !off;
+        let r = starbase_design::ui::switch(ui, look, &mut on, &name);
+        house::target(&ctx, target, r.rect);
+        if on == off {
+            set(!on);
+        }
+    };
+    match s.id {
+        "sheets.suggest.smartfill" => tick_off(ui, "settings:smartfill", crate::smartfill::off(), &mut |v| crate::smartfill::set_off(v)),
+        "sheets.suggest.value" => {
+            tick_off(ui, "settings:valuecomplete", crate::smartfill::value_off(), &mut |v| crate::smartfill::set_value_off(app, v))
+        }
+        "sheets.suggest.formula" => {
+            tick_off(ui, "settings:formulasuggest", crate::smartfill::formula_off(), &mut |v| crate::smartfill::set_formula_off(app, v))
+        }
+        "sheets.formats.locale" => {
+            let before = d.locale;
+            let locales: Vec<&str> = LOCALES.iter().map(|l| l.0).collect();
+            house::select(ui, "set_locale", ui.available_width(), &mut d.locale, &locales, &[]);
+            if d.locale != before {
+                let (_, _, date, time, _) = LOCALES[d.locale];
+                d.date = date.into();
+                d.time = time.into();
+                d.separators = LOCALE_SEPARATORS.get(d.locale).copied().unwrap_or(0);
+            }
+        }
+        "sheets.formats.date" => format_pick(ui, "set_date", DATE_FORMATS, &mut d.date, &sample),
+        "sheets.formats.time" => format_pick(ui, "set_time", TIME_FORMATS, &mut d.time, &sample),
+        "sheets.formats.number" => {
+            let codes: Vec<&str> = NUMBER_FORMATS.iter().map(|(_, c)| *c).collect();
+            format_pick(ui, "set_number", &codes, &mut d.number, &|c: &str| {
+                NUMBER_FORMATS.iter().find(|(_, x)| *x == c).map_or("Automatic", |(l, _)| l).to_string()
+            });
+        }
+        "sheets.formats.separators" => {
+            let labels: Vec<&str> = SEPARATORS.iter().map(|x| x.0).collect();
+            house::select(ui, "set_separators", ui.available_width(), &mut d.separators, &labels, &[]);
+        }
+        "sheets.toolbar.colour" => toolbar_colour(ui, d),
+        _ => {}
     }
-    house::note(ui, "Offers to fill the rest of a column when it sees a pattern.");
-    let mut on = !crate::smartfill::value_off();
-    let r = house::checkbox(ui, &mut on, "Complete what I type from the column");
-    house::target(ui.ctx(), "settings:valuecomplete", r.rect);
-    if on == crate::smartfill::value_off() {
-        crate::smartfill::set_value_off(app, !on);
-    }
-    house::note(ui, "Offers the rest of a word when what you type matches a value already in the column.");
-    let mut on = !crate::smartfill::formula_off();
-    let r = house::checkbox(ui, &mut on, "Suggest functions and names in formulas");
-    house::target(ui.ctx(), "settings:formulasuggest", r.rect);
-    if on == crate::smartfill::formula_off() {
-        crate::smartfill::set_formula_off(app, !on);
-    }
-    house::note(ui, "Shows matching functions and named ranges while you type a formula.");
-    house::note(ui, "These choices apply straight away.");
 }
 
-/// The Style tab: look-and-feel choices, kept in this browser.
-fn style_tab(ui: &mut egui::Ui, d: &mut Prefs) {
-    house::note(ui, "How Starbase looks in this browser. Changes show straight away; Cancel puts them back.");
-    house::gap(ui);
-    house::label(ui, "Toolbar background", "The rounded bar of buttons under the menus.");
+/// A drop-down of format codes, each shown as the sample date, time or number in that format.
+fn format_pick(ui: &mut egui::Ui, id: &str, codes: &[&str], now: &mut String, shown: &dyn Fn(&str) -> String) {
+    let labels: Vec<String> = codes.iter().map(|c| shown(c)).collect();
+    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let mut k = codes.iter().position(|c| *c == now.as_str()).unwrap_or(0);
+    if house::select(ui, id, ui.available_width(), &mut k, &refs, &[]) {
+        *now = codes[k].to_string();
+    }
+}
+
+/// The toolbar background: the colour box with its palette.
+fn toolbar_colour(ui: &mut egui::Ui, d: &mut Prefs) {
     let now = d.toolbar.map(rgb).unwrap_or(crate::theme::TOOLBAR);
     let shown = match d.toolbar {
         Some(_) => house::hex(now),
@@ -596,7 +657,7 @@ fn style_tab(ui: &mut egui::Ui, d: &mut Prefs) {
     };
     let field = egui::Button::new(egui::RichText::new(format!("      {shown}")).size(house::BODY).color(crate::theme::text()))
         .right_text(egui::RichText::new("▾").size(house::BODY).color(crate::theme::text_dim()))
-        .fill(egui::Color32::WHITE)
+        .fill(crate::theme::card())
         .stroke(egui::Stroke::new(1.0, crate::theme::edge()))
         .corner_radius(egui::CornerRadius::same(house::FIELD_RADIUS))
         .min_size(egui::vec2(240.0, house::FIELD_HEIGHT));
@@ -609,50 +670,6 @@ fn style_tab(ui: &mut egui::Ui, d: &mut Prefs) {
         Some(crate::colourpicker::Choice::Reset) => d.toolbar = None,
         _ => {}
     });
-}
-
-/// The General tab: locale and default formats.
-fn general_tab(ui: &mut egui::Ui, d: &mut Prefs) {
-    house::note(ui, "These apply to everything you open in this browser.");
-    house::gap(ui);
-    house::label(ui, "Locale", "How typed dates are read (05/08/2026 is 5 August in the UK, May 8 in the US), and the formats below.");
-    let before = d.locale;
-    let locales: Vec<&str> = LOCALES.iter().map(|l| l.0).collect();
-    house::select(ui, "set_locale", ui.available_width(), &mut d.locale, &locales, &[]);
-    if d.locale != before {
-        let (_, _, date, time, _) = LOCALES[d.locale];
-        d.date = date.into();
-        d.time = time.into();
-        d.separators = LOCALE_SEPARATORS.get(d.locale).copied().unwrap_or(0);
-    }
-    house::gap(ui);
-    ui.columns(3, |cols| {
-        for c in cols.iter_mut() {
-            house::form_style(c);
-        }
-        let w = cols[0].available_width();
-        // Each list shows the sample date, time or number in that format.
-        let pick = |ui: &mut egui::Ui, id: &str, label: &str, codes: &[&str], now: &mut String, shown: &dyn Fn(&str) -> String| {
-            house::label(ui, label, "");
-            let labels: Vec<String> = codes.iter().map(|c| shown(c)).collect();
-            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-            let mut k = codes.iter().position(|c| *c == now.as_str()).unwrap_or(0);
-            if house::select(ui, id, w, &mut k, &refs, &[]) {
-                *now = codes[k].to_string();
-            }
-        };
-        pick(&mut cols[0], "set_date", "Date", DATE_FORMATS, &mut d.date, &sample);
-        pick(&mut cols[1], "set_time", "Time", TIME_FORMATS, &mut d.time, &sample);
-        let codes: Vec<&str> = NUMBER_FORMATS.iter().map(|(_, c)| *c).collect();
-        pick(&mut cols[2], "set_number", "Numbers", &codes, &mut d.number, &|c: &str| {
-            NUMBER_FORMATS.iter().find(|(_, x)| *x == c).map_or("Automatic", |(l, _)| l).to_string()
-        });
-    });
-    house::note(ui, "New dates, times and numbers you type get these formats; cells already formatted keep theirs.");
-    house::gap(ui);
-    house::label(ui, "Numbers are written", "The decimal mark and thousands separator in cells (formulas keep 1.5 and commas).");
-    let labels: Vec<&str> = SEPARATORS.iter().map(|x| x.0).collect();
-    house::select(ui, "set_separators", ui.available_width(), &mut d.separators, &labels, &[]);
 }
 
 #[cfg(test)]
