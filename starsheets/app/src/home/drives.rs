@@ -419,11 +419,10 @@ impl Home {
         if create || enter {
             let body = serde_json::json!({ "name": name.trim(), "request_id": format!("{:x}", ctx.input(|i| i.time.to_bits())) });
             call_any(&self.store, &self.inbox, ctx, Method::Post, "api/drives".into(), Some(body.to_string().into_bytes()), |r| match r {
-                Ok(b) => Reply::Made(Ok(serde_json::from_slice::<Json>(&b)
-                    .ok()
-                    .and_then(|v| v["id"].as_str().map(str::to_string))
-                    .unwrap_or_default()))
-                .into(),
+                Ok(b) => {
+                    Reply::Made(Ok(serde_json::from_slice::<Json>(&b).ok().and_then(|v| v["id"].as_str().map(str::to_string)).unwrap_or_default()))
+                        .into()
+                }
                 Err((_, e)) => Reply::Made(Err(e)).into(),
             });
             self.drv.new_drive_err = None;
