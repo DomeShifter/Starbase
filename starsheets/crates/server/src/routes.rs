@@ -10,10 +10,8 @@
 //! Rows are tried in order and the first that matches wins, so a narrow row comes before the
 //! family row it carves out of (`POST /api/avatar` before `/api/avatar/...`).
 //!
-//! A request with no row fails closed: it needs sign-in, gets the small body limit, and any
-//! non-GET still resets the list cache.
-// Card 336: the gate column is read by the tests only until S5 (S3: dispatch.rs reads the owner).
-#![cfg_attr(not(test), allow(dead_code))]
+//! A request with no row fails closed: it needs sign-in, gets the small body limit, any
+//! non-GET still resets the list cache, and `gate` (main.rs) refuses it (card 336 S5).
 
 /// One piece of a path pattern (the words after `/api/`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +127,17 @@ pub enum Gate {
     WhoOnly,
 }
 
+impl Gate {
+    /// Whether the caller may name a space (`?space=`): only where the rule itself reads and checks
+    /// it. Everywhere else `gate` takes it out. No wildcard: a new rule says which it is.
+    pub fn takes_space(self) -> bool {
+        match self {
+            Gate::Bin => true,
+            Gate::Files | Gate::Folders | Gate::Usage | Gate::WhoOnly => false,
+        }
+    }
+}
+
 /// One route family.
 #[derive(Clone, Copy, Debug)]
 pub struct Route {
@@ -189,6 +198,12 @@ pub fn before_sign_in(method: &str, p: &[String]) -> bool {
 /// Which body limit the request is read with (past the public links). No row: the small one.
 pub fn body(method: &str, p: &[String]) -> Body {
     lookup(method, p).map_or(Body::Small, |r| r.body)
+}
+
+/// The rule `gate` judges the request by. None (no row, or a row that never reaches the store): it
+/// is refused there.
+pub fn gate(method: &str, p: &[String]) -> Option<Gate> {
+    lookup(method, p)?.gate
 }
 
 /// Whether the request can change what the Drive's file list shows (`listcache`). No row: any
@@ -399,6 +414,20 @@ pub static ROUTES: &[Route] = &[
     store(ANY, &[Lit("transfers"), Rest], Small, Gate::WhoOnly),
     store(ANY, &[Lit("usage"), Rest], Small, Gate::Usage),
 ];
+
+/// Card 336 S5: whether every row the store answers names the rule it is judged by.
+const fn store_rows_name_a_rule(rows: &[Route]) -> bool {
+    let mut i = 0;
+    while i < rows.len() {
+        if matches!(rows[i].owner, Owner::Store) && rows[i].gate.is_none() {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+// Checked while building: a store row without a rule does not compile.
+const _: () = assert!(store_rows_name_a_rule(ROUTES), "a store row in ROUTES names no gate rule");
 
 #[cfg(test)]
 #[path = "routes_readonly_tests.rs"]

@@ -561,6 +561,10 @@ const CONNECT_PAGE: &str = include_str!("connect.html");
 /// Checks a files/folders/bin request against what the person may do, fills in where things go
 /// by default (their own folder), and answers sharing and star requests itself. Returns the
 /// query to use, or the answer to send.
+///
+/// Card 336 S5: it refuses what it does not know. A request whose route-table row names no rule, or
+/// that no arm below judges, stops here; what only the server may say (`refused`, `can_restore`)
+/// is taken out of what the caller sent before any rule runs, and `space` too unless the rule reads it.
 async fn gate(
     app: &Shared,
     m: &str,
@@ -569,6 +573,12 @@ async fn gate(
     me: Option<auth::User>,
     body: &[u8],
 ) -> Result<HashMap<String, String>, Response<Body>> {
+    let Some(rule) = routes::gate(m, p) else { return Err(error(404, "not found")) };
+    q.remove("refused");
+    q.remove("can_restore");
+    if !rule.takes_space() {
+        q.remove("space");
+    }
     if !app.auth {
         // Card 310: with sign-in off the place route still answers (one space, "My files").
         if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "place" {
@@ -583,6 +593,8 @@ async fn gate(
             .await;
             return Err(r.unwrap_or_else(|| error(503, "busy")));
         }
+        // One person, and everything is theirs: they may restore (the store takes silence as no).
+        q.insert("can_restore".into(), "1".into());
         return Ok(q);
     }
     let Some(me) = me else { return Err(error(401, "please sign in")) };
@@ -1002,7 +1014,10 @@ async fn gate(
             (["usage", ..], _) => {
                 q.insert("space".into(), home.clone());
             }
-            _ => {}
+            // Transfers: `who` (set above) is the whole check.
+            _ if rule == routes::Gate::WhoOnly => {}
+            // Nothing above judged it: the store's own answer for what it does not know.
+            _ => return Err(error(404, "not found")),
         }
         Ok(q)
     })

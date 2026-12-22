@@ -159,3 +159,17 @@ async fn space_is_taken_only_by_the_bin() {
     let q = ask(&app, "GET", &["bin"], &sent, Some(VIC), Value::Null).await.unwrap();
     assert_eq!(q.get("space").map(String::as_str), Some("boss"), "positive control: the store then shows only what Vic may see there");
 }
+
+/// A new file from a template is an upload into `?folder=`: a viewer of that folder is refused.
+#[tokio::test]
+async fn a_viewer_cannot_add_a_template_to_a_folder() {
+    let (app, ip, boss, vic, _) = shared_doc().await;
+    assert_eq!(send(&app, &ip, "POST", "/api/folders?path=boss&name=Plans", &boss, &[], vec![]).await.status, 200);
+    let g = post(&app, &ip, "/api/folders/sharing?path=boss/Plans", &boss, json!({"people": {VIC: "view"}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let uri = "/api/templates/cv?folder=boss/Plans";
+    assert_eq!(send(&app, &ip, "POST", uri, &vic, &[], vec![]).await.status, 403);
+    assert_eq!(send(&app, &ip, "POST", uri, "", &[], vec![]).await.status, 401);
+    let made = send(&app, &ip, "POST", uri, &boss, &[], vec![]).await;
+    assert!(made.status < 300, "positive control: the owner may: {} {:?}", made.status, made.json);
+}
