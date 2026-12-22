@@ -9380,6 +9380,7 @@ dependencies = [
  "jpeg-decoder",
  "kamadak-exif",
  "libc",
+ "memchr",
  "mime_guess",
  "notify",
  "openidconnect",
