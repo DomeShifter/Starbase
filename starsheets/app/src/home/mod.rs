@@ -27,6 +27,8 @@ mod activity;
 mod appurl;
 mod audioface;
 mod batch;
+#[cfg(test)]
+mod batch_tests;
 mod bigmove;
 #[cfg(test)]
 mod bigmove_tests;
@@ -470,10 +472,8 @@ pub struct Home {
     menu_rects: Vec<(String, egui::Rect)>,
     /// What Ctrl+Z undoes, and the "Moved to … Undo" note (undo.rs).
     undo: undo::Undo,
-    /// The many-file job on the job bar (card 189, batch.rs).
-    batch: Option<batch::Job>,
-    /// Asked the server for a job left running (page reload) once.
-    batch_checked: bool,
+    /// The many-file job on the job bar (card 348 H3b, batch.rs).
+    batch: batch::Batches,
     /// The big moves on the job bar and their failure note (card 348 H3a, bigmove.rs).
     big: bigmove::BigMoves,
     /// Card 177 B2: big moves running now (server `moving`): what is moving -> the folder it goes to.

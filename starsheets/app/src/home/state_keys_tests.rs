@@ -93,7 +93,7 @@ fn filled() -> Driver {
         h.versions = Some(("b1".into(), starbase_design::ui::version_client::Client::default()));
         h.confirm_purge = Some(None);
         h.empty_kind = Some("folder");
-        h.batch = Some(super::batch::Job::default());
+        h.batch.job = Some(super::batch::Job::default());
         h.big.jobs = vec![super::bigmove::BigJob::default()];
         h.top_shown = Some(super::header::TopShown {
             app: "drive",
