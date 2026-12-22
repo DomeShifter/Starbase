@@ -150,10 +150,22 @@ const SENTENCES: &[(&str, &str)] = &[
     ("Format › Conditional formatting", "Opens a panel for rules that colour cells by what they hold."),
     ("Format › Alternating colours", "Stripes the rows in two colours and opens a panel to change or remove them."),
     ("Format › Clear formatting", "Resets fonts, colours, borders and number styles, and unmerges; the contents stay."),
-    ("Data › Sort sheet › Sort sheet by column {col} (A to Z)", "Sorts whole rows by this column, smallest or A first; frozen rows at the top stay put."),
-    ("Data › Sort sheet › Sort sheet by column {col} (Z to A)", "Sorts whole rows by this column, largest or Z first; frozen rows at the top stay put."),
-    ("Data › Sort range › Sort range by column {col} (A to Z)", "Sorts just the selected cells, or the block or table you are in, smallest or A first."),
-    ("Data › Sort range › Sort range by column {col} (Z to A)", "Sorts just the selected cells, or the block or table you are in, largest or Z first."),
+    (
+        "Data › Sort sheet › Sort sheet by column {col} (A to Z)",
+        "Sorts whole rows by this column, smallest or A first; frozen rows at the top stay put.",
+    ),
+    (
+        "Data › Sort sheet › Sort sheet by column {col} (Z to A)",
+        "Sorts whole rows by this column, largest or Z first; frozen rows at the top stay put.",
+    ),
+    (
+        "Data › Sort range › Sort range by column {col} (A to Z)",
+        "Sorts just the selected cells, or the block or table you are in, smallest or A first.",
+    ),
+    (
+        "Data › Sort range › Sort range by column {col} (Z to A)",
+        "Sorts just the selected cells, or the block or table you are in, largest or Z first.",
+    ),
     ("Data › Sort range › Advanced range sorting options", "Opens a box to sort by more than one column, and to say if there is a heading row."),
     ("Data › Filter views › Create new filter view", "Makes a named filter you can open or close without hiding rows for other people."),
     ("Data › Filter views › Save as filter view", "Saves the filter on this sheet as a named one that you can open again later."),
