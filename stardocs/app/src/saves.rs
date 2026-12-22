@@ -120,18 +120,26 @@ pub enum SendStep {
 
 /// Send was pressed: see [`may_send_unsent`].
 pub fn send_step(page: Page, typing: bool, saves: &Saves) -> SendStep {
-    if may_send_unsent(page, typing, saves.unsaved()) { SendStep::Now } else { SendStep::Wait }
+    if may_send_unsent(page, typing, saves.unsaved()) {
+        return SendStep::Now;
+    }
+    let refused = page == Page::Live && !typing && saves.refused.is_some();
+    if refused || page == Page::NotOpened { SendStep::OfferAgain } else { SendStep::Wait }
 }
 
 /// Whether letters typed now were meant for a page that is on its way. `asking`: a question (the
 /// file's password) is open; `in_a_box`: a text box has the keyboard.
-pub fn typed_too_early(page: Page, _asking: bool, _in_a_box: bool) -> bool {
-    matches!(page, Page::Returning { .. })
+pub fn typed_too_early(page: Page, asking: bool, in_a_box: bool) -> bool {
+    matches!(page, Page::Returning { .. }) && !asking && !in_a_box
 }
 
 /// Why nothing can be downloaded now: the page is not the file.
-pub fn no_download(_page: Page) -> Option<&'static str> {
-    None
+pub fn no_download(page: Page) -> Option<&'static str> {
+    match page {
+        Page::Live => None,
+        Page::Older { .. } => Some("This is an older version. Close version history first, then download the document"),
+        Page::Returning { .. } | Page::NotOpened => Some("This document isn't open, so it can't be downloaded from here"),
+    }
 }
 
 /// Content to become a copy beside the file.

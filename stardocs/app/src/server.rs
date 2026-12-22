@@ -520,7 +520,7 @@ impl Link {
                     let version = header(&headers, "ETag").unwrap_or_default();
                     link.state.borrow_mut().arrived.push(Arrived { cycle, name, bytes, what: What::File { version, folder } });
                 }
-                Ok((401, ..)) => sign_in_and_return(),
+                Ok((401, ..)) => link.signed_out(cycle),
                 // Gone, or taken away: nothing to edit.
                 Ok((code @ (403 | 404), _, body)) => {
                     link.state.borrow_mut().view_only = true;
@@ -541,6 +541,20 @@ impl Link {
             s.read_next = now() + REREAD_MS;
             s.news.push(format!("{why}. {TRYING}"));
         }
+    }
+
+    /// Signed out while the file was read: to the sign-in page and back. Not while something is
+    /// unsaved, which leaving would lose: then it is said, and read again after signing in elsewhere.
+    fn signed_out(&self, cycle: u64) {
+        if self.state.borrow().saves.unsaved() {
+            return self.not_read(cycle, "Couldn't open the document: you're signed out. Sign in on the home screen in another tab");
+        }
+        {
+            let mut s = self.state.borrow_mut();
+            s.reading = false;
+            s.read_next = now() + REREAD_MS;
+        }
+        sign_in_and_return();
     }
 
     /// The file is not on the page and won't be: it stays blank, says why, and is never saved.
