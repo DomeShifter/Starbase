@@ -70,7 +70,8 @@ def state_of(pid):
         return "gone"
 
 
-def run(browser, base):
+def run(browser, base, app, name):
+    """One app in a browser of its own (Firefox keeps the memory of every page it loaded: all three passed 2 GB)."""
     wrong = []
 
     def ok(name, cond, detail=""):
@@ -139,61 +140,61 @@ def run(browser, base):
             state = s.snapshot() if back else None
             ok(f"{app} {how}: the app works again", isinstance(state, dict) and page() == {"n": 0}, state)
 
-        for app, name in APPS.items():
-            with s.setup():
-                s.open(app)
-                s.need(isinstance(s.snapshot(), dict), f"{app} is open")
-                s.need(s.pg.evaluate(f"typeof window.{name}.crash") == "function", "the test hook can crash the app")
-            quiet(app, "opening")
+        with s.setup():
+            s.open(app)
+            s.need(isinstance(s.snapshot(), dict), f"{app} is open")
+            s.need(s.pg.evaluate(f"typeof window.{name}.crash") == "function", "the test hook can crash the app")
+        quiet(app, "opening")
 
-            took = s.pg.evaluate("() => { const t = performance.now(); while (performance.now() - t < 6000); return performance.now() - t; }")
-            s.need(took >= 6000, "the page was blocked", took)
-            quiet(app, "6 s of blocked page")
+        took = s.pg.evaluate("() => { const t = performance.now(); while (performance.now() - t < 6000); return performance.now() - t; }")
+        s.need(took >= 6000, "the page was blocked", took)
+        quiet(app, "6 s of blocked page")
 
-            pids = below(os.getpid())
-            t = time.time()
-            try:
-                signal_all(pids, signal.SIGSTOP)
-                time.sleep(10)
-                stopped = [state_of(p) for p in pids]
-            finally:
-                signal_all(pids[::-1], signal.SIGCONT)
-            awake = [x for x in stopped if x not in ("T", "gone")]
-            s.need(stopped.count("T") > 2 and not awake and time.time() - t >= 10, "the browser was asleep", stopped)
-            quiet(app, "10 s asleep")
+        pids = below(os.getpid())
+        t = time.time()
+        try:
+            signal_all(pids, signal.SIGSTOP)
+            time.sleep(10)
+            stopped = [state_of(p) for p in pids]
+        finally:
+            signal_all(pids[::-1], signal.SIGCONT)
+        awake = [x for x in stopped if x not in ("T", "gone")]
+        s.need(stopped.count("T") > 2 and not awake and time.time() - t >= 10, "the browser was asleep", stopped)
+        quiet(app, "10 s asleep")
 
-            hide = "(on) => { for (const [k, v] of [['hidden', on], ['visibilityState', on ? 'hidden' : 'visible']])" \
-                   " Object.defineProperty(document, k, {configurable: true, get: () => v});" \
-                   " document.dispatchEvent(new Event('visibilitychange')); return document.hidden; }"
-            s.need(s.pg.evaluate(hide, True) is True, "the page is hidden")
+        hide = "(on) => { for (const [k, v] of [['hidden', on], ['visibilityState', on ? 'hidden' : 'visible']])" \
+               " Object.defineProperty(document, k, {configurable: true, get: () => v});" \
+               " document.dispatchEvent(new Event('visibilitychange')); return document.hidden; }"
+        s.need(s.pg.evaluate(hide, True) is True, "the page is hidden")
+        time.sleep(5)
+        ok(f"{app}: no message while hidden", page() == {"n": 0}, page())
+        s.need(s.pg.evaluate(hide, False) is False, "the page is shown again")
+        quiet(app, "5 s hidden")
+
+        if browser == "chromium":
+            cdp = s.ctx.new_cdp_session(s.pg)
+            cdp.send("Page.setWebLifecycleState", {"state": "frozen"})
             time.sleep(5)
-            ok(f"{app}: no message while hidden", page() == {"n": 0}, page())
-            s.need(s.pg.evaluate(hide, False) is False, "the page is shown again")
-            quiet(app, "5 s hidden")
+            cdp.send("Page.setWebLifecycleState", {"state": "active"})
+            quiet(app, "5 s frozen by the browser")
 
-            if browser == "chromium":
-                cdp = s.ctx.new_cdp_session(s.pg)
-                cdp.send("Page.setWebLifecycleState", {"state": "frozen"})
-                time.sleep(5)
-                cdp.send("Page.setWebLifecycleState", {"state": "active"})
-                quiet(app, "5 s frozen by the browser")
+        s.pg.evaluate("() => { window.__errors = 0; addEventListener('error', () => window.__errors++);"
+                      " setTimeout(() => { throw new Error('card403: another script'); }, 0); }")
+        time.sleep(1)
+        s.need(s.pg.evaluate("window.__errors") == 1, "the page reported the error")
+        quiet(app, "an error in another script")
 
-            s.pg.evaluate("() => { window.__errors = 0; addEventListener('error', () => window.__errors++);"
-                          " setTimeout(() => { throw new Error('card403: another script'); }, 0); }")
-            time.sleep(1)
-            s.need(s.pg.evaluate("window.__errors") == 1, "the page reported the error")
-            quiet(app, "an error in another script")
-
-            leaving(app, name)
-            crash(app, name, "panic", "rgb(14, 18, 38)")
-            s.pg.evaluate("localStorage.setItem('starbase.scheme', 'light')")
-            crash(app, name, "trap", "rgb(255, 255, 255)")
+        leaving(app, name)
+        crash(app, name, "panic", "rgb(14, 18, 38)")
+        s.pg.evaluate("localStorage.setItem('starbase.scheme', 'light')")
+        crash(app, name, "trap", "rgb(255, 255, 255)")
     return wrong
 
 
 if __name__ == "__main__":
     pos = [x for x in sys.argv[1:] if x and not x.startswith("--")]
-    wrong = run(pos[0] if pos else (os.environ.get("SBK_BROWSER") or "chromium"), os.environ.get("SBK_BASE"))
+    which = pos[0] if pos else (os.environ.get("SBK_BROWSER") or "chromium")
+    wrong = [w for app, name in APPS.items() for w in run(which, os.environ.get("SBK_BASE"), app, name)]
     if wrong:
         sys.exit("FAIL:\n" + "\n".join(wrong))
     print("PASS", flush=True)
