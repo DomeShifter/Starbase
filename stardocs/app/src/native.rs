@@ -333,7 +333,7 @@ pub fn open_here(app: &mut WordApp, link: &mut Link, path: PathBuf, folders: &Fo
     }
     link.connect(&mut app.services);
     if let Some(why) = new.notice() {
-        app.status(why);
+        link.say(why);
     }
 }
 

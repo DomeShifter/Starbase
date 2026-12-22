@@ -99,18 +99,39 @@ pub struct LocalFile {
     path: Option<PathBuf>,
     /// The file's version when we last read or wrote it.
     seen: Option<Version>,
+    /// A name claimed for a write that failed, whose empty file could not be removed either: the
+    /// next try fills it instead of claiming another.
+    claimed: Option<(PathBuf, Version)>,
 }
 
 impl LocalFile {
     /// An existing file.
     pub fn open(path: PathBuf) -> Self {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        Self { dir, path: Some(path), seen: None }
+        Self { dir, path: Some(path), seen: None, claimed: None }
     }
 
     /// A new presentation, made in `dir` on its first save.
     pub fn new_in(dir: PathBuf) -> Self {
-        Self { dir, path: None, seen: None }
+        Self { dir, path: None, seen: None, claimed: None }
+    }
+
+    /// Makes a new file called `name` (made unique) with `bytes` in it. A failed write gives the name
+    /// back, or keeps it for the next try; a file with anything in it is never touched.
+    fn make(&mut self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+        let path = match self.claimed.take() {
+            Some((path, was)) if version_of(&path) == Some(was) => path,
+            _ => claim(&self.dir, name).map_err(|e| format!("{}: {e}", self.dir.display()))?,
+        };
+        if let Err(e) = write_atomic(&path, bytes) {
+            if let Some(left) = version_of(&path).filter(|(_, size)| *size == 0)
+                && !give_back(&path)
+            {
+                self.claimed = Some((path.clone(), left));
+            }
+            return Err(format!("{}: {e}", path.display()));
+        }
+        Ok(path)
     }
 }
 
@@ -145,9 +166,7 @@ impl Store for LocalFile {
             }
             None => {
                 std::fs::create_dir_all(&self.dir).map_err(|e| WriteError::Other(format!("{}: {e}", self.dir.display())))?;
-                let path = claim(&self.dir, name).map_err(|e| WriteError::Other(format!("{}: {e}", self.dir.display())))?;
-                write_claimed(&path, bytes).map_err(|e| WriteError::Other(format!("{}: {e}", path.display())))?;
-                path
+                self.make(name, bytes).map_err(WriteError::Other)?
             }
         };
         self.seen = version_of(&path);
@@ -156,8 +175,7 @@ impl Store for LocalFile {
     }
 
     fn keep_copy(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let path = claim(&self.dir, name).map_err(|e| format!("{}: {e}", self.dir.display()))?;
-        write_claimed(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let path = self.make(name, bytes)?;
         self.seen = version_of(&path);
         self.path = Some(path);
         Ok(())
@@ -181,7 +199,7 @@ impl Store for LocalFile {
 }
 
 /// Claims `dir/name`, or `dir/name (2)`, `(3)`… when a file of that name is already there, by making
-/// it empty: two windows never get the same name. [`write_claimed`] then fills it.
+/// it empty: two windows never get the same name. [`LocalFile::make`] then fills it.
 fn claim(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     let (stem, ext) = split(name);
     let mut path = dir.join(format!("{stem}{ext}"));
@@ -195,13 +213,6 @@ fn claim(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
         path = dir.join(format!("{stem} ({n}){ext}"));
         n += 1;
     }
-}
-
-/// Writes a claimed file; a failed write gives the name back.
-fn write_claimed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_atomic(path, bytes).inspect_err(|_| {
-        give_back(path);
-    })
 }
 
 /// Removes a claimed file that could not be written. `false`: it is still there.
@@ -749,6 +760,7 @@ mod tests {
             std::fs::remove_dir(&in_the_way).unwrap();
             assert!(save(b"mine"));
             assert_eq!(all_files(&dir), [("Notes.pptx".to_string(), b"mine".to_vec())]);
+            NO_REMOVING.set(false);
         }
     }
 
@@ -763,6 +775,7 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("Notes.pptx")).unwrap(), b"theirs");
         assert_eq!(std::fs::read(f.location().unwrap()).unwrap(), b"mine");
         assert_eq!(all_files(&dir).len(), 2);
+        NO_REMOVING.set(false);
     }
 
     #[test]
