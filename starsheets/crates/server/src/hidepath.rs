@@ -222,9 +222,7 @@ impl Aliases {
             return !self.reachable(s);
         }
         // The access rule itself, on the view this answer already has (nothing is read per path).
-        s.contains("/+")
-            && s.split('/').skip(1).any(drive_name)
-            && self.view().is_none_or(|a| a.unseen_drive(s).is_some())
+        s.contains("/+") && s.split('/').skip(1).any(drive_name) && self.view().is_none_or(|a| a.unseen_drive(s).is_some())
     }
 
     /// `s` (someone else's path) lies inside something this person can reach.

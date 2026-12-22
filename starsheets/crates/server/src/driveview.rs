@@ -72,8 +72,7 @@ impl<'a> DriveView<'a> {
     /// the files (a folder list that can't be read: it may).
     fn any_hidden(&self) -> bool {
         let look = || {
-            std::fs::read_dir(&self.store.root)
-                .map_or(true, |mut dir| dir.any(|e| e.map_or(true, |e| self.hides(&e.file_name().to_string_lossy()))))
+            std::fs::read_dir(&self.store.root).map_or(true, |mut dir| dir.any(|e| e.map_or(true, |e| self.hides(&e.file_name().to_string_lossy()))))
                 || self.store.folder_index().values().any(|p| self.hides(p))
         };
         self.store.spaces && *self.any.get_or_init(look)
