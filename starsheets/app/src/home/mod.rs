@@ -180,7 +180,7 @@ struct FolderRow {
     colour: Option<Color32>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct BinRow {
     name: String,
     original: String,
@@ -237,7 +237,8 @@ enum Reply {
     ShareNoticeCleared(starbase_design::ui::share_notice::Notice, bool),
     /// Settings > Folders (`api/library-paths`).
     PhotoPaths(Json),
-    Bin(Vec<BinRow>),
+    /// A Bin's rows, with the read (and so the Bin) they answer; or why it could not be read.
+    Bin(bin::BinAsk, Result<Vec<BinRow>, String>),
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
     Storage(u64, u64, Option<u64>, Option<u64>),
     Refresh,
@@ -329,7 +330,8 @@ pub struct Home {
     loading: bool,
     files: Vec<FileRow>,
     folders: Vec<FolderRow>,
-    bin: Vec<BinRow>,
+    /// The Bin shown, its rows and how its read went (card 446, bin.rs).
+    bin: bin::BinList,
     /// Bytes used by my files, bytes in my bin, free bytes on the disk (from api/usage).
     storage: Option<(u64, u64, Option<u64>, Option<u64>)>,
     /// My own folder ("" without accounts), whether I'm the server's owner, the tops of "Shared
@@ -440,11 +442,8 @@ pub struct Home {
     /// The shared top bar as last drawn (card 200, test hook `home.top`).
     top_shown: Option<header::TopShown>,
     dragging: Option<Vec<Item>>,
-    /// The bin's "Delete forever?" dialog: `Some(None)` = empty the whole bin, `Some(Some(name))` = one item.
-    confirm_purge: Option<Option<String>>,
-    /// The bin query (`bin_query()`) the open "Delete forever?" dialog was opened for: Yes uses it,
-    /// and the dialog closes if the shown page is no longer that bin.
-    purge_bin: String,
+    /// The bin's "Delete forever?" dialog: `Some(None)` = empty the whole bin, `Some(Some(row))` = one item.
+    confirm_purge: Option<Option<BinRow>>,
     /// Which empty page was drawn in the last frame ("folder", "recent", "starred", "search", "bin", ...), for the test hook.
     empty_kind: Option<&'static str>,
     /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
@@ -1152,26 +1151,6 @@ impl Home {
                     .unwrap_or_default()
             });
             Reply::Found(q2, hits.unwrap_or_default())
-        });
-    }
-
-    fn load_bin(&mut self, ctx: &egui::Context) {
-        let q = self.bin_query();
-        let url = if q.is_empty() { "api/bin".to_string() } else { format!("api/bin?{q}") };
-        call(&self.store, &self.inbox, ctx, Method::Get, url, None, |b| {
-            let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-            Reply::Bin(
-                v.as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|x| BinRow {
-                        name: x["name"].as_str().unwrap_or("").into(),
-                        original: x["original"].as_str().unwrap_or("").into(),
-                        deleted: x["deleted"].as_i64().unwrap_or(0),
-                        folder: x["folder"].as_bool().unwrap_or(false),
-                    })
-                    .collect(),
-            )
         });
     }
 
@@ -2305,6 +2284,7 @@ impl Home {
         self.ask_text_matches(ctx);
         self.lazy_tick(ctx);
         self.folder_watch_tick(ctx);
+        self.sync_bin(ctx);
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             match r {
@@ -2340,10 +2320,7 @@ impl Home {
                 Reply::Drive(r) => self.take_drive_reply(ctx, r),
                 Reply::ShareNotices(l) => self.share_notices_arrived(ctx, l),
                 Reply::ShareNoticeCleared(n, ok) => self.drv.share_notices.deleted(ctx, &n, ok),
-                Reply::Bin(b) => {
-                    self.bin = b;
-                    self.loading = false;
-                }
+                Reply::Bin(ask, r) => self.take_bin(&ask, r),
                 Reply::Storage(u, b, f, t) => self.storage = Some((u, b, f, t)),
                 Reply::Refresh => self.refresh(ctx),
                 Reply::Uploaded(id, r) => self.uploads.answer(id, r, ctx.input(|i| i.time)),

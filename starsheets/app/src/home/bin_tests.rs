@@ -293,3 +293,85 @@ fn card446_the_side_menus_count_is_my_bins() {
     open(&mut d, drive_bin());
     assert_eq!(count(&d), Some(2));
 }
+
+/// Whatever asks (a button, a key, a question still open): a row that is not on show in the Bin
+/// the page names is never sent.
+#[test]
+fn card446_a_row_of_another_bin_is_never_sent() {
+    let (s, _, mut d) = world();
+    open(&mut d, View::Bin);
+    let (budget, diary) = (d.home().bin_rows()[0].clone(), d.home().bin_rows()[1].clone());
+    let ctx = d.h.ctx.clone();
+    // The page changed in this very frame: the list is still my Bin's.
+    d.home_mut().navigate(drive_bin());
+    d.home_mut().restore_from_bin(&ctx, &diary);
+    d.frames(4);
+    assert_eq!(rows(&d), TEAM);
+    for row in [&budget, &diary] {
+        d.home_mut().restore_from_bin(&ctx, row);
+        d.home_mut().open_purge(Some(row.clone()));
+        d.frames(3);
+        d.expect_no_text("Delete forever?");
+        assert!(d.home().confirm_purge.is_none());
+    }
+    assert!(s.sent(Method::Post, "api/bin/restore").is_empty(), "the drive's own Budget is another file");
+    // Control: the drive's own row is sent.
+    let own = d.home().bin_rows()[0].clone();
+    d.home_mut().restore_from_bin(&ctx, &own);
+    assert_eq!(s.sent(Method::Post, "api/bin/restore").len(), 1);
+}
+
+/// A question open while my role in the drive changes, or while someone empties the Bin.
+#[test]
+fn card446_an_open_question_goes_when_it_no_longer_fits() {
+    let (s, _, mut d) = world();
+    open(&mut d, drive_bin());
+    d.click("Empty bin");
+    d.frames(3);
+    d.expect_text("Empty the bin of Team plans?");
+    d.home_mut().drv.drives.as_mut().unwrap()[0].role = "edit".into();
+    d.frames(3);
+    d.expect_no_text("Empty the bin of");
+    d.home_mut().drv.drives.as_mut().unwrap()[0].role = "owner".into();
+    d.frames(3);
+    d.click("Empty bin");
+    d.frames(3);
+    s.on(Method::Get, "api/bin", json!([]));
+    let ctx = d.h.ctx.clone();
+    d.home_mut().load_bin(&ctx);
+    d.frames(4);
+    d.expect_no_text("Empty the bin of");
+    assert!(s.sent(Method::Delete, "api/bin").is_empty());
+}
+
+#[test]
+fn card446_reading_the_same_bin_again_and_failing_keeps_its_rows_and_says_why() {
+    let (_, now, mut d) = world();
+    open(&mut d, View::Bin);
+    now.set(Now::Refuses);
+    let ctx = d.h.ctx.clone();
+    d.home_mut().load_bin(&ctx);
+    d.frames(4);
+    assert_eq!(rows(&d), MINE);
+    d.expect_text("The folder can't be read right now.");
+    d.expect_no_text("Couldn\u{2019}t load this bin");
+}
+
+/// From the Bin to a folder and Back: things may have changed there since, so it is read again.
+#[test]
+fn card446_coming_back_to_the_same_bin_reads_it_again() {
+    let (s, now, mut d) = world();
+    open(&mut d, View::Bin);
+    d.home_mut().navigate(View::Recent);
+    d.frames(3);
+    now.set(Now::Holds);
+    d.home_mut().selected = vec![super::Item::File("f1".into())];
+    d.home_mut().view = Some(View::Bin);
+    d.frames(3);
+    assert_eq!(rows(&d), [""; 0]);
+    assert!(d.home().selected.is_empty(), "nothing picked elsewhere stays picked in the Bin");
+    s.answer_held("api/bin", |_| Reply::Json(200, json!([row("ada", "New.txt", "ada", 1796921999)])));
+    d.frames(3);
+    assert_eq!(rows(&d), ["New.txt"]);
+    assert_eq!(d.home().bin_state()["names"], json!(["New.txt"]));
+}

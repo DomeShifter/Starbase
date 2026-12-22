@@ -608,7 +608,7 @@ impl Home {
             left.push(HeadItem::Count { longest: full.clone(), full, short });
         } else if self.bin_view() && !searching {
             // Bin's own page items (card 250): its count line and Empty bin.
-            let meta = house::bin_meta(self.bin.len());
+            let meta = if self.bin_ready() { house::bin_meta(self.bin_rows().len()) } else { house::bin_kept() };
             if snapping {
                 snap = serde_json::json!({ "count": meta });
             }
@@ -618,7 +618,7 @@ impl Home {
             if snapping {
                 snap["action_reason"] = serde_json::json!(tip);
             }
-            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin.is_empty() && may, tip });
+            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin_rows().is_empty() && may, tip });
         } else if !matches!(self.view, Some(View::Kind(_) | View::Bin | View::DriveBin(_) | View::Drives | View::Sharing | View::Storage)) {
             // Starred, Recent, Shared with me, search results: the count of what the page lists.
             let (fo, fi) = self.contents();
