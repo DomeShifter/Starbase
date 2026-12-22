@@ -1584,7 +1584,9 @@ impl Home {
     /// The folder above this one, if there is one to go up to.
     fn up_view(&self) -> Option<View> {
         match self.view.clone()? {
-            View::Mine(p) if self.mine_root() != Some(p.as_str()) && !self.lazy.extra_folders.contains(&p) => Some(View::Mine(parent_of(&p).to_string())),
+            View::Mine(p) if self.mine_root() != Some(p.as_str()) && !self.lazy.extra_folders.contains(&p) => {
+                Some(View::Mine(parent_of(&p).to_string()))
+            }
             View::Shared(Some(p)) if self.shared_folders.contains(&p) => Some(View::Shared(None)),
             View::Shared(Some(p)) => Some(View::Shared(Some(parent_of(&p).to_string()))),
             View::Everyone(p) if !p.is_empty() => Some(View::Everyone(parent_of(&p).to_string())),
