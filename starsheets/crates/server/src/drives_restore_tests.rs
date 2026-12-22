@@ -111,6 +111,9 @@ async fn a_drives_own_manager_restores_that_drive_and_nothing_else() {
         let r = restore(&w, &w.ann, body.clone()).await;
         assert_eq!(r.status, 403, "{body}: {}", r.json);
     }
+    // Everything else about backups, also when the request names the drive they manage: that opens
+    // the restore of that drive and nothing more.
+    let one = format!("/{id}");
     for (method, what) in [
         ("GET", ""),
         ("GET", "/key"),
@@ -120,10 +123,12 @@ async fn a_drives_own_manager_restores_that_drive_and_nothing_else() {
         ("POST", "/fresh"),
         ("POST", "/folder"),
         ("POST", "/frees"),
-        ("DELETE", "/0"),
+        ("DELETE", one.as_str()),
     ] {
-        let r = w.ask(method, &format!("/api/backup{what}"), &w.ann, b"{}".to_vec()).await;
-        assert_eq!(r.status, 403, "{method} {what}: {}", r.json);
+        for body in [json!({}), of_drive.clone()] {
+            let r = w.ask(method, &format!("/api/backup{what}"), &w.ann, serde_json::to_vec(&body).unwrap()).await;
+            assert_eq!(r.status, 403, "{method} {what} {body}: {}", r.json);
+        }
     }
     let r = restore(&w, &w.ann, of_drive.clone()).await;
     let at = restored(&r);
