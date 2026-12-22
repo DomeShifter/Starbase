@@ -102,6 +102,35 @@ fn a_commenter_deletes_an_own_thread_until_someone_else_replies() {
     assert_eq!(thread(&a).unwrap().replies.len(), 1);
 }
 
+/// Card 400 (c): what other people write arrives in this tab as `sync::apply_cmd` applies it,
+/// which leaves this tab's own Undo steps as they were. A commenter's Undo and Redo still work
+/// afterwards, and touch only the commenter's own thread.
+#[test]
+fn a_commenters_undo_and_redo_keep_threads_that_arrived_since() {
+    use starsheets_sync::{InputLocale, apply_cmd};
+    let me = crate::localstore::os_user_name();
+    let at = |a: &SheetApp, cell: &str| a.session.active().unwrap().wb.active().unwrap().comments.get(&CellRef::parse(cell).unwrap()).cloned();
+    let arrives = |a: &mut SheetApp, cell: &str| {
+        let sel = a.session.active().unwrap().selection.clone();
+        let p = json!({ "cell": cell, "text": "From Sam", "author": "Sam Ode (sam)", "date": "2026-12-21T10:00:00Z" });
+        apply_cmd(&mut a.session, 0, &sel, "review.newComment", &p, &InputLocale::current()).unwrap();
+    };
+    let mut a = app("Maya Lee (maya)", None);
+    commenter(&mut a);
+    a.run_or_alert("review.newComment", json!({ "cell": "D4", "text": "Mine", "author": me, "date": "2026-12-21T09:00:00Z" }));
+    assert!(at(&a, "D4").is_some());
+    arrives(&mut a, "E5");
+    a.run_or_alert("edit.undo", json!({}));
+    assert_eq!(shown(&a), "", "Undo is not refused");
+    assert!(at(&a, "D4").is_none(), "the commenter's own thread is undone");
+    assert!(at(&a, "E5").is_some() && thread(&a).is_some(), "Sam's and Maya's stay");
+    arrives(&mut a, "F6");
+    a.run_or_alert("edit.redo", json!({}));
+    assert_eq!(shown(&a), "", "Redo is not refused");
+    assert_eq!(at(&a, "D4").unwrap().text, "Mine");
+    assert!(at(&a, "E5").is_some() && at(&a, "F6").is_some() && thread(&a).is_some());
+}
+
 /// The rule is the card's own: for each thread, `thread_rule` refuses exactly when the card's ⋮
 /// menu leaves Delete out (the same `view_of` the card draws from).
 #[test]
