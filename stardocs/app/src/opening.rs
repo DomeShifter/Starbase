@@ -38,8 +38,10 @@ pub fn settled(app: &mut WordApp, before: u64) -> Option<Got> {
     Some(if app.session.document_id() == before { Got::Failed(LOCKED) } else { shown(app) })
 }
 
-/// Opening a file is not a change to it.
+/// Opening a file is not a change to it. The new session takes over how the last one was shown, and
+/// the held page (Viewing) hid comments and suggestions: they show again, unless Viewing is chosen.
 fn shown(app: &mut WordApp) -> Got {
+    crate::shell::run(app, "review.markup", serde_json::json!({ "value": "all" }));
     app.ui.backstage = false;
     app.session.dirty = false;
     Got::Shown
