@@ -57,7 +57,13 @@ pub fn start() {
         }
         // WebGL2 through glow: no WebGPU path, a smaller download (docs/research/wordcraft-trim.md).
         let options = eframe::WebOptions::default();
-        let result = eframe::WebRunner::new()
+        let runner = eframe::WebRunner::new();
+        // Card 403: a crash, also one while starting, puts a message with Reload over the page.
+        let crash = starbase_design::crash::watch({
+            let runner = runner.clone();
+            move || runner.has_panicked()
+        });
+        let result = runner
             .start(
                 canvas,
                 options,
@@ -128,6 +134,9 @@ pub fn start() {
                 }),
             )
             .await;
+        if result.is_ok() {
+            crash.started(|target, name, mut heard| runner.add_event_listener::<web_sys::Event>(target, name, move |_, _| heard()).is_ok());
+        }
         if let Some(bridge) = &bridge {
             match &result {
                 Ok(()) => bridge.post_ready(),
