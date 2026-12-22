@@ -12,6 +12,10 @@ use crate::tests::{Got, cookie_of, owned, post, send};
 
 const SECRET: &str = "ZZDRIVEPLANS";
 
+// Card 407 slice 2: the server's owner, on the replies the review of slice 1 named.
+#[path = "drives_owner_tests.rs"]
+mod owner;
+
 fn enc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
