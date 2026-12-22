@@ -194,6 +194,9 @@ impl Aliases {
 
     /// A real path as this person is shown it: the stand-in (or something inside one).
     pub fn to_shown(&self, s: &str) -> Option<String> {
+        if self.in_a_closed_drive(s) {
+            return None;
+        }
         // `s` itself, then each folder above it: the longest shared real path wins, as in `pairs`.
         std::iter::once(s.len()).chain(s.rmatch_indices('/').map(|(k, _)| k)).find_map(|k| {
             step();
@@ -218,11 +221,19 @@ impl Aliases {
         if space == self.me {
             return false;
         }
+        // Before what is shared: a share of a folder above does not reach into a drive's part.
+        if self.in_a_closed_drive(s) {
+            return true;
+        }
         if self.is_other(space) {
             return !self.reachable(s);
         }
-        // The access rule itself, on the view this answer already has (nothing is read per path).
-        s.contains("/+") && s.split('/').skip(1).any(drive_name) && self.view().is_none_or(|a| a.unseen_drive(s).is_some())
+        may_hold_a_drive(s) && self.view().is_none()
+    }
+
+    /// The access rule itself, on the view this answer already has (nothing is read per path).
+    fn in_a_closed_drive(&self, s: &str) -> bool {
+        may_hold_a_drive(s) && self.view().is_some_and(|a| a.unseen_drive(s).is_some())
     }
 
     /// `s` (someone else's path) lies inside something this person can reach.
@@ -592,7 +603,12 @@ fn same_store(store: &Store) -> Store {
 
 /// `space` is a shared drive's top folder as this server names them (`+<id>`).
 fn drive_name(space: &str) -> bool {
-    space.strip_prefix('+').is_some_and(crate::drives::id_ok)
+    crate::drives::looks_like_a_drive(space)
+}
+
+/// A piece of `s` below the top reads like a shared drive's folder.
+fn may_hold_a_drive(s: &str) -> bool {
+    s.contains("/+") && s.split('/').skip(1).any(drive_name)
 }
 
 /// The shared drive's top folder (`+<id>`) of the path `hay` starts with, if any. Looks 34 bytes

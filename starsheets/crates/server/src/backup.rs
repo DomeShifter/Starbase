@@ -411,6 +411,30 @@ pub fn fresh(base: &Path) -> Result<(), String> {
     .map_err(|e| went_wrong("The new backups couldn't be started.", "settings", e))
 }
 
+/// Card 407: whether `to` lies where Starbase shows files. Backups hold every shared drive, and the
+/// owner has their key: from there they could be downloaded in the app and opened at home.
+fn among_the_files(to: &str, base: &Path, root: &Path) -> std::io::Result<bool> {
+    crate::mounts::shown_by_the_app(Path::new(to), &[base, root])
+}
+
+/// Refuses a newly chosen folder among the files, or one that can't be told.
+pub fn refuse_among_the_files(to: &str, base: &Path, root: &Path) -> Result<(), String> {
+    match among_the_files(to, base, root) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(AMONG_THE_FILES.into()),
+        Err(e) => Err(went_wrong("Starbase can't tell whether that folder lies outside its own files, so it can't be used for backups.", "where", e)),
+    }
+}
+
+/// The folder in use lies among the files (chosen before this was refused): said in Settings.
+pub fn lies_among_the_files(to: &str, base: &Path, root: &Path) -> bool {
+    !to.is_empty() && among_the_files(to, base, root).unwrap_or(false)
+}
+
+/// The setting that holds the backup folder found to lie outside the files.
+pub const OUTSIDE: &str = "outside";
+const AMONG_THE_FILES: &str = "That folder lies inside the files Starbase shows. Backups hold everyone's files and every shared drive, so choose a folder outside them, best on another disk or share.";
+
 /// Checks a folder chosen for backups and gets it ready: an empty (or new) folder becomes a new
 /// backup store locked with `key`; one that already holds backups must open with `key`.
 pub fn prepare(to: &str, key: &str) -> Result<&'static str, String> {
@@ -517,6 +541,19 @@ fn run_inner(base: &Path, root: &Path, why: &str, left_out: &[String]) -> Result
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?.to_string();
     let key = s.get("key").and_then(Value::as_str).ok_or("There is no recovery key.")?.to_string();
     let dir = Path::new(&to);
+    // Card 407: once outside the files, always (a link swapped in later). One chosen before that
+    // was asked keeps working; Settings says so.
+    if dir.is_dir() {
+        let outside = refuse_among_the_files(&to, base, root);
+        if s.get(OUTSIDE).and_then(Value::as_str) == Some(to.as_str()) {
+            outside?;
+        } else if outside.is_ok() {
+            update(base, |s| {
+                s.insert(OUTSIDE.into(), json!(to));
+            })
+            .map_err(|e| went_wrong("The backup settings couldn't be saved.", "settings", e))?;
+        }
+    }
     let mut fresh = "";
     match found(dir) {
         Found::Store => {}
@@ -835,6 +872,10 @@ pub fn restore_skipping(
     };
     let all = inside.is_empty();
     let visible = move |p: &Path| {
+        // Card 407: an old second copy of the files has its own: accounts, versions, the ids.
+        if p.components().any(|c| c.as_os_str() == ".starsheets") {
+            return false;
+        }
         let mut parts = p.components();
         if all && parts.next().is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
             return false;

@@ -1043,3 +1043,37 @@ fn one_server_folder_can_go_to_two_accounts() {
     // An unknown account is refused.
     assert_eq!(give_folder(&f.store, path, "change", "owner", Some("nobody")).unwrap_err().kind(), io::ErrorKind::NotFound);
 }
+
+/// Card 407: a backup folder is one of the files too when the same part of a disk is linked in
+/// among them from elsewhere, though no path says so.
+#[test]
+fn a_folder_linked_in_among_the_files_is_among_them_under_its_other_name() {
+    let t = crate::testapp::temp_folder("c407-mounts");
+    let t = fs::canonicalize(&t).unwrap();
+    for d in ["data/ann/starbase-mounts/Work", "backups", "work", "work-too", "other"] {
+        fs::create_dir_all(t.join(d)).unwrap();
+    }
+    let at = |d: &str| t.join(d).display().to_string();
+    let table = |lines: &[(&str, &str, String)]| {
+        let text: String = lines.iter().map(|(disk, source, target)| format!("1 1 {disk} {source} {target} rw - ext4 /dev/x rw\n")).collect();
+        parse_mount_table(text.as_bytes())
+    };
+    let mounts = table(&[
+        ("0:1", "/", "/".into()),
+        ("8:1", "/srv/data", at("data")),
+        ("8:1", "/srv/backups", at("backups")),
+        ("8:2", "/work", at("data/ann/starbase-mounts/Work")),
+        ("8:2", "/work/backups", at("work")),
+        ("8:2", "/work-too", at("work-too")),
+        ("8:3", "/work", at("other")),
+    ]);
+    let data = t.join("data");
+    let shown = |d: &str| shown_with(&t.join(d), &[&data], &mounts).unwrap();
+    assert!(shown("work") && shown("work/New"), "part of the folder linked in for ann");
+    assert!(shown("data") && shown("data/ann/starbase-mounts/Work/New"));
+    for d in ["backups", "backups/New", "work-too", "other"] {
+        assert!(!shown(d), "{d}");
+    }
+    assert!(shown_with(&t.join("backups"), &[&data], &HashMap::new()).is_err(), "no mounts to read: not known");
+    assert!(shown_with(&t.join("none/New"), &[&data], &mounts).is_err(), "no such folder to make it in");
+}

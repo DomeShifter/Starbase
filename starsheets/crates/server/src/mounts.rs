@@ -100,10 +100,8 @@ struct SavedRoots {
 
 #[derive(Debug, Clone)]
 struct Mount {
-    // Read before card 116 step 3 (overlap refusal); kept in the parsed table.
-    #[allow(dead_code)]
     device: Vec<u8>,
-    #[allow(dead_code)]
+    /// The folder of that disk or share that is mounted here.
     source: PathBuf,
     /// The filesystem type (after the ` - ` in mountinfo), e.g. `ext4` or `cifs`.
     fstype: Vec<u8>,
@@ -1108,6 +1106,50 @@ fn mount_table() -> MountTable {
     #[cfg(test)]
     table.extend(FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|(k, v)| (k.clone(), v.clone())));
     table
+}
+
+/// Card 407: `dir` (it, or the folder it would be made in, must exist) lies in one of `tops`, links
+/// and `..` followed; also when it is part of a disk or share that is linked in there from elsewhere.
+/// Err: it can't be told.
+pub fn shown_by_the_app(dir: &std::path::Path, tops: &[&std::path::Path]) -> io::Result<bool> {
+    shown_with(dir, tops, &mount_table())
+}
+
+fn shown_with(dir: &std::path::Path, tops: &[&std::path::Path], table: &MountTable) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt as _;
+    let real = match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else { return Err(e) };
+            fs::canonicalize(parent)?.join(name)
+        }
+        Err(e) => return Err(e),
+        // A link that leads nowhere is an error here.
+        Ok(_) => fs::canonicalize(dir)?,
+    };
+    let unknown = || io::Error::other("the mounts of this server can't be read");
+    // The disk or share a path is on, and where on it.
+    let on_disk = |path: &std::path::Path| {
+        let (at, mount) = path.ancestors().find_map(|a| table.get(a).map(|m| (a, m)))?;
+        let mount = mount.as_ref()?;
+        Some((mount.device.as_slice(), mount.source.join(path.strip_prefix(at).ok()?)))
+    };
+    let (disk, place) = on_disk(&real).ok_or_else(unknown)?;
+    for top in tops {
+        let top = fs::canonicalize(top)?;
+        let same = fs::metadata(&top).map(|m| (m.dev(), m.ino()))?;
+        // By the folder itself too: another spelling, where the disk ignores upper and lower case.
+        let above = real.ancestors().filter_map(|a| fs::metadata(a).ok()).any(|m| (m.dev(), m.ino()) == same);
+        let (top_disk, top_place) = on_disk(&top).ok_or_else(unknown)?;
+        let linked = table.iter().filter(|(at, _)| at.starts_with(&top)).filter_map(|(_, m)| m.as_ref());
+        if above
+            || real.starts_with(&top)
+            || (disk == top_disk && place.starts_with(&top_place))
+            || linked.into_iter().any(|m| m.device == disk && place.starts_with(&m.source))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Every settings file under `.starsheets` that `sharing::Access::build` reads (card 312 S2

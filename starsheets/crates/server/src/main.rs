@@ -773,8 +773,8 @@ async fn gate(
                         }
                         let to = path_q(&q, "to")?;
                         need(a.folder_role(&to), Role::Edit)?;
-                        if a.takes_unseen_drive(&path, &to) {
-                            return Err(error(403, sharing::HOLDS_A_DRIVE));
+                        if let Some(why) = a.takes_unseen_drive(&path, &to) {
+                            return Err(error(403, why));
                         }
                     }
                     (["sharing" | "star" | "colour"], _) => {
@@ -1119,15 +1119,23 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     let key = key.unwrap_or_else(backup::new_key);
                     let hour = json.get("hour").and_then(Value::as_i64).unwrap_or(3).clamp(0, 23);
                     let on = json.get("on").and_then(Value::as_bool).unwrap_or(true);
-                    let mut said = "saved";
+                    let (mut said, mut outside) = ("saved", false);
                     if s.get("to").and_then(Value::as_str) != Some(to.as_str()) || s.get("key").and_then(Value::as_str) != Some(key.as_str()) {
                         if to.is_empty() {
                             return Err(bad("Choose a folder for the backups.".into()));
+                        }
+                        // The folder in use stays, wherever it lies (a new key for it, say).
+                        if s.get("to").and_then(Value::as_str) != Some(to.as_str()) {
+                            backup::refuse_among_the_files(&to, &base, &app.store.root).map_err(bad)?;
+                            outside = true;
                         }
                         said = backup::prepare(&to, &key).map_err(bad)?;
                     }
                     backup::update(&base, |s| {
                         s.insert("to".into(), json!(to));
+                        if outside {
+                            s.insert(backup::OUTSIDE.into(), json!(to));
+                        }
                         s.insert("key".into(), json!(key));
                         s.insert("hour".into(), json!(hour));
                         s.insert("on".into(), json!(on));
@@ -1256,6 +1264,7 @@ fn backup_settings(app: &App, base: &Path) -> Value {
         "enabled": backup::enabled(&s),
         "on": s.get("on").and_then(Value::as_bool).unwrap_or(false),
         "to": s.get("to").cloned().unwrap_or(json!("")),
+        "among_files": backup::lies_among_the_files(s.get("to").and_then(Value::as_str).unwrap_or(""), base, &app.store.root),
         "hour": s.get("hour").and_then(Value::as_i64).unwrap_or(3),
         "timezone": jiff::Zoned::now().time_zone().iana_name().unwrap_or("UTC"),
         "running": backup::running(),

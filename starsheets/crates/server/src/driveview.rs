@@ -49,7 +49,7 @@ impl<'a> DriveView<'a> {
     /// Some piece of `path`, at any depth, is a drive this person is not in: a path from outside the
     /// files in use, say a second copy of them (`Elsewhere/+<id>/Plans`).
     pub fn hides_inside(&self, path: &str) -> bool {
-        path.split('/').any(|piece| piece.strip_prefix('+').is_some_and(crate::drives::id_ok) && self.hides(piece))
+        path.split('/').any(|piece| crate::drives::looks_like_a_drive(piece) && self.hides(&piece.to_ascii_lowercase()))
     }
 
     fn access(&self) -> &Access {
@@ -63,8 +63,8 @@ impl<'a> DriveView<'a> {
     pub fn named_in(&self, text: &str) -> bool {
         text.match_indices('+').any(|(k, _)| {
             let id = &text[k + 1..];
-            let id = &id[..id.find(|c: char| !matches!(c, '0'..='9' | 'a'..='f')).unwrap_or(id.len())];
-            crate::drives::id_ok(id) && self.hides(&text[k..=k + id.len()])
+            let piece = &text[k..=k + id.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(id.len())];
+            crate::drives::looks_like_a_drive(piece) && self.hides(&piece.to_ascii_lowercase())
         })
     }
 

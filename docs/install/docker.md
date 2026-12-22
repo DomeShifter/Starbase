@@ -190,7 +190,7 @@ was in it when the backup was made (not for accounts removed since).
    ```sh
    restic -r /mnt/backup-disk/starbase-backups snapshots
    restic -r /mnt/backup-disk/starbase-backups restore <backup> --target /tmp/drives --include '/starbase/+*'
-   grep -o '"name": *"[^"]*"' /tmp/drives/starbase/+*/.drive.json      # which folder is which drive
+   grep -oH '"name": *"[^"]*"' /tmp/drives/starbase/+*/.drive.json      # which folder is which drive
    ```
 
 2. Stop Starbase, copy the drive's folder into the data folder, give it to Starbase's user and start
@@ -206,7 +206,8 @@ was in it when the backup was made (not for accounts removed since).
 
    When the folder is still there and only its member list is damaged, copy just that file:
    `sudo cp /tmp/drives/starbase/+<id>/.drive.json ~/starbase/data/+<id>/`, then the last two lines.
-3. Delete `/tmp/drives`: it holds the files of every shared drive.
+3. Then check the drive's members: someone taken out since the backup is in it again.
+4. Delete `/tmp/drives`: it holds the files of every shared drive.
 
 ### With restic, without Starbase
 

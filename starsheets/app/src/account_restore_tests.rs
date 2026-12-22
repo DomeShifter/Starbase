@@ -15,15 +15,23 @@ fn a_restore_says_how_many_shared_drives_were_left_out() {
     assert_eq!(
         said(1, json!([])),
         format!(
-            "{copied} 1 shared drive was left out: you are not in it, or it no longer exists. To get its files, ask one of its Managers to add you, then restore again."
+            "{copied} 1 shared drive was left out: you are not in it, or it no longer exists. To get its files, ask one of its Managers to add you, then restore again. A deleted drive can be put back by hand: see the install guide."
         )
     );
     assert_eq!(
         said(2, json!(["ann/Box/Beach.csv"])),
         format!(
             "{copied} 2 shared drives were left out: you are not in them, or they no longer exist. \
-             To get their files, ask one of each drive's Managers to add you, then restore again. \
+             To get their files, ask one of each drive's Managers to add you, then restore again. A deleted drive can be put back by hand: see the install guide. \
              1 file couldn't be restored because their backup pieces were deleted: ann/Box/Beach.csv"
         )
     );
+}
+
+/// Under the folder in Settings > Backups, from what `GET /api/backup` says.
+#[test]
+fn a_backup_folder_among_the_files_is_said_in_settings() {
+    assert_eq!(backups_among_files_line(&json!({"to": "/backups", "among_files": false})), None);
+    let line = backups_among_files_line(&json!({"to": "/data/boss/B", "among_files": true})).expect("said");
+    assert!(line.contains("Backups still run") && line.contains("Choose a folder outside them."), "{line}");
 }

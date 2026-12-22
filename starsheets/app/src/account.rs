@@ -1035,6 +1035,13 @@ fn backups_damaged_line(n: usize) -> Option<String> {
     };
     Some(format!("Some backup files were deleted outside Starbase. {what} be fully restored (marked below). The next backup puts back what it can."))
 }
+
+/// Under the backup folder (card 407): one chosen before that was refused lies among the files.
+fn backups_among_files_line(v: &Json) -> Option<&'static str> {
+    (v["among_files"] == true).then_some(
+        "This folder lies inside the files Starbase shows. Backups still run, but someone who can open it there and has the recovery key can read everyone's files and every shared drive. Choose a folder outside them.",
+    )
+}
 /// The line above the list while backups are off (restore keeps working).
 const BACKUPS_OFF_RESTORE: &str = "Existing backups can still be restored.";
 
@@ -3270,6 +3277,10 @@ impl Account {
                 ui.add_space(house::S);
                 Self::field(ui, &mut self.backup_to, "/backups", false);
                 ui.add_space(house::S);
+                if let Some(line) = backups_among_files_line(&v) {
+                    ui.label(RichText::new(line).size(house::BODY).color(house::ERROR));
+                    ui.add_space(house::S);
+                }
                 house::gap(ui);
                 house::switch_row(ui, "settings:backup-daily", "Back up every day", "Runs once a day at the time below.", &mut self.backup_on, true);
                 house::gap(ui);
@@ -4335,9 +4346,9 @@ fn restored_words(v: &Json) -> String {
     // Card 407 (James, 22 Dec): how many, never which.
     match v["drives_left_out"].as_u64().unwrap_or(0) {
         0 => {}
-        1 => said.push_str(" 1 shared drive was left out: you are not in it, or it no longer exists. To get its files, ask one of its Managers to add you, then restore again."),
+        1 => said.push_str(" 1 shared drive was left out: you are not in it, or it no longer exists. To get its files, ask one of its Managers to add you, then restore again. A deleted drive can be put back by hand: see the install guide."),
         n => said.push_str(&format!(
-            " {n} shared drives were left out: you are not in them, or they no longer exist. To get their files, ask one of each drive's Managers to add you, then restore again."
+            " {n} shared drives were left out: you are not in them, or they no longer exist. To get their files, ask one of each drive's Managers to add you, then restore again. A deleted drive can be put back by hand: see the install guide."
         )),
     }
     // Card 212: files whose backup pieces were deleted outside Starbase are named.
