@@ -842,7 +842,7 @@ pub fn is_typing(change: &Change) -> bool {
 pub fn only_adds(wb: &Workbook, change: &Change) -> bool {
     let Change::Cmd { sheet, params, .. } = change else { return false };
     let plain = is_typing(change) && params.get("sheet").is_none() && params.get("array").is_none_or(|a| a == &Json::Bool(false));
-    let at = params.get("cell").and_then(Json::as_str).and_then(|c| gridcraft_engine::core::CellRef::parse(c));
+    let at = params.get("cell").and_then(Json::as_str).and_then(gridcraft_engine::core::CellRef::parse);
     let (true, Some(at), Some(sh)) = (plain, at, wb.sheet(*sheet)) else { return false };
     sh.cell(at).is_none_or(|c| !c.has_content())
 }
