@@ -1,7 +1,7 @@
 //! The save rules of a server presentation (cards 329 and 417), as tables and short histories.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
-use crate::savequeue::{Answer, Page, Save, SaveQueue, Step, may_show, next_step};
+use crate::savequeue::{Answer, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copy_in_own_files, may_save, may_show, next, next_step};
 
 const WAIT: f64 = 15_000.0;
 const BACK: Page = Page::Returning { restored: false };
@@ -186,4 +186,70 @@ fn new_save_replaces_the_kept_one() {
     assert_eq!(q.kept(), None);
     assert_eq!(q.answered(sent, stored("v2"), 2_000.0), None);
     assert_eq!(q.take_due_unless(1e9, WAIT, false), None);
+}
+
+/// Typing during a folder move is not taken (so it is never called saved) and goes after it.
+#[test]
+fn s417b_page_is_saved_only_when_it_is_the_file_and_can_be() {
+    let older = Page::Live.look();
+    for (page, view_only, moving, want, why) in [
+        (Page::Live, false, false, true, "the usual case, and once a move has ended"),
+        (Page::Live, false, true, false, "the folder is being moved: kept on the page"),
+        (Page::Live, true, false, false, "a viewer"),
+        (older, false, false, false, "an older version is on the page"),
+        (BACK, false, false, false, "still the older version"),
+        (RESTORED, false, false, false, "still what was there before the Restore"),
+    ] {
+        assert_eq!(may_save(page, view_only, moving), want, "{page:?} view_only={view_only} moving={moving}: {why}");
+    }
+}
+
+/// Only the server's "changed elsewhere" is a conflict; a folder being moved is a failed save.
+#[test]
+fn s417b_only_changed_elsewhere_makes_a_copy() {
+    let moving = "Its folder is being moved; try again when that finishes.";
+    let said = |t: &str| Next::TryAgain(t.to_string());
+    for (answer, why, want) in [
+        (Ok(200), "", Next::Saved),
+        (Ok(201), "", Next::Saved),
+        (Ok(409), "changed elsewhere", Next::KeepCopy),
+        (Ok(409), moving, said("Not saved: Its folder is being moved; try again when that finishes")),
+        (Ok(401), "sign in", Next::SignedOut),
+        (Ok(403), "You can only view that.", Next::NotAllowed),
+        (Ok(500), "disk full", said("Not saved (disk full)")),
+        (Err("cut".to_string()), "", said("Not saved: couldn't reach the server (cut)")),
+    ] {
+        assert_eq!(next(answer.clone(), why), want, "{answer:?} {why}");
+    }
+}
+
+/// Someone who may edit the file but not add files to its folder gets the copy in their own files.
+#[test]
+fn s417b_copy_goes_to_own_files_when_the_folder_is_closed() {
+    for (code, folder, want, why) in [
+        (403, "ada/Team", true, "she may only view the folder"),
+        (404, "ada/Team", true, "the folder is hidden from her, or gone"),
+        (403, "", false, "her own files refused it already"),
+        (201, "ada/Team", false, "made"),
+        (409, "ada/Team", false, "the folder is being moved: tried again there"),
+        (500, "ada/Team", false, "the disk is full: tried again there"),
+    ] {
+        assert_eq!(copy_in_own_files(code, folder), want, "{code} {folder:?}: {why}");
+    }
+}
+
+/// Another version looked at, or the history closed, before the restored file is back: older unsaved
+/// work still becomes a copy, and the file is not read twice.
+#[test]
+fn s417b_restore_is_remembered_on_the_way_back() {
+    for (page, unsaved, want, why) in [
+        (Page::Live, false, Go::ReadQuietly, "history was opened: it may show a newer file"),
+        (Page::Live, true, Go::Nothing, "what is read could not be shown"),
+        (Page::Live.look(), true, Go::Back(BACK), "back from an older version"),
+        (BACK, false, Go::Nothing, "on its way already"),
+        (RESTORED, true, Go::Nothing, "on its way already, still after a Restore"),
+        (RESTORED.look().look(), true, Go::Back(RESTORED), "older versions looked at meanwhile"),
+    ] {
+        assert_eq!(back_to_file(page, unsaved), want, "{page:?} unsaved={unsaved}: {why}");
+    }
 }

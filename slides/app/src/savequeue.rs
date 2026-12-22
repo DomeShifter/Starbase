@@ -166,3 +166,58 @@ impl SaveQueue {
         self.retry.is_some() || !self.aside.is_empty()
     }
 }
+
+// Today's rules, for the tests written before the fix (card 417).
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "the rules that use them follow")]
+pub enum Next {
+    Saved,
+    KeepCopy,
+    SignedOut,
+    NotAllowed,
+    TryAgain(String),
+}
+
+#[cfg(test)]
+pub fn next(answer: Result<u16, String>, why: &str) -> Next {
+    match answer {
+        Ok(200 | 201) => Next::Saved,
+        Ok(409) => Next::KeepCopy,
+        Ok(401) => Next::SignedOut,
+        Ok(403) => Next::NotAllowed,
+        Ok(_) => Next::TryAgain(format!("Not saved ({why})")),
+        Err(e) => Next::TryAgain(format!("Not saved: couldn't reach the server ({e})")),
+    }
+}
+
+#[cfg(test)]
+pub fn copy_in_own_files(_code: u16, _folder: &str) -> bool {
+    false
+}
+
+#[cfg(test)]
+pub fn may_save(page: Page, view_only: bool, _moving: bool) -> bool {
+    page == Page::Live && !view_only
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "the rules that use them follow")]
+pub enum Go {
+    Nothing,
+    ReadQuietly,
+    Back(Page),
+}
+
+#[cfg(test)]
+pub fn back_to_file(page: Page, _unsaved: bool) -> Go {
+    if page == Page::Live { Go::ReadQuietly } else { Go::Back(Page::Returning { restored: false }) }
+}
+
+#[cfg(test)]
+impl Page {
+    pub fn look(self) -> Page {
+        Page::Older
+    }
+}
