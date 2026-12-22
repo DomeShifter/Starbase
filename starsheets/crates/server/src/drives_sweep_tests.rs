@@ -402,7 +402,10 @@ fn every_body_id_read_is_counted() {
         // (store.rs was 1: `row["id"]` in list_rows' retain, the id of a row the server's own walk
         // built, never a request body. Card 364 slice 3 made rows a struct, so it reads `row.id` and
         // the text pattern is gone; store/file_list.rs is scanned (the walk covers all of src/) and reads none.)
-        ("store/batch.rs", 2),
+        // 3: card 407 part 2, batch_shown reads the `["id"]` of a failed item in the server's OWN record
+        // of a job, after that job was matched to the caller (`who`). It only decides whether a drive's
+        // name is hidden from the job's result; nothing is opened or allowed by it.
+        ("store/batch.rs", 3),
         ("store/batch_move.rs", 3),
         ("store/transfer.rs", 2),
     ];

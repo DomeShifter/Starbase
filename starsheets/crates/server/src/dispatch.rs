@@ -106,7 +106,7 @@ pub async fn route(app: &Shared, row: Option<&'static Route>, stage: Stage, r: R
         (Stage::SignedIn, Owner::Drives) => Some(drives_http(app, r).await),
         (Stage::SignedIn, Owner::StorageWatch) => Some(storage_watch(app, r)),
         (Stage::SignedIn, Owner::Backup) => Some(crate::backup_api(app, r.m, r.p, r.me.clone(), r.body, r.if_match()).await),
-        (Stage::SignedIn, Owner::AddSheets) => Some(crate::add_sheets(app, r.me.clone(), r.id(), r.q, r.body.clone()).await),
+        (Stage::SignedIn, Owner::AddSheets) => Some(crate::media::add_sheets(app, r.me.clone(), r.id(), r.q, r.body.clone()).await),
         (Stage::SignedIn, Owner::Media) => media(app, r).await,
         // The account family was answered (or let go on) at the first stage; the rest is
         // answered after this one.
@@ -214,11 +214,11 @@ async fn media(app: &Shared, r: Req<'_>) -> Option<Response<Body>> {
     Some(match (word(0), word(2), word(3), r.m) {
         (Some("zip"), None, None, "GET") => zipdl::zip(app, me, r.q).await,
         (Some("zip"), None, None, "POST") => zipdl::zip_post(app, me, r.body).await,
-        (Some("files"), Some("thumb"), None, "GET") => crate::thumb(app, me, id, r.headers, r.q.get("dark").is_some_and(|v| v == "1")).await,
-        (Some("files"), Some("thumb"), None, "PUT") => crate::put_thumb(app, me, id, r.q, r.body.clone()).await,
+        (Some("files"), Some("thumb"), None, "GET") => crate::media::thumb(app, me, id, r.headers, r.q.get("dark").is_some_and(|v| v == "1")).await,
+        (Some("files"), Some("thumb"), None, "PUT") => crate::media::put_thumb(app, me, id, r.q, r.body.clone()).await,
         (Some("files"), Some("picture"), None, "GET") => {
             let size = if r.q.get("size").is_some_and(|v| v == "256") { 256 } else { 1024 };
-            crate::picture(app, me, id, size).await
+            crate::media::picture(app, me, id, size).await
         }
         (Some("files"), Some("preview"), None, "GET") => preview::preview(app, me, id, r.headers).await,
         (Some("files"), Some("playable"), None, "GET" | "POST") => playable::route(app, me, id, r.m == "POST").await,

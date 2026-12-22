@@ -4184,7 +4184,7 @@ impl Store {
                 // drops it) and the server stamps newly binned cards itself.
                 let kept = if is_board(&path) {
                     let who = qs(q, "who").unwrap_or("");
-                    let now = format!("{}Z", crate::photos::routes::iso(now() as i64));
+                    let now = format!("{}Z", crate::clock::iso(now() as i64));
                     // Review M2: an unreadable board fails the save (never "no Bin"); M1/M3/M5: refused
                     // saves write nothing.
                     let refused = |(code, msg): crate::kanbanbin::Refused| Ok(Reply::Json(json!({"error": msg, "name": base_of(&path)}), code));
@@ -4221,7 +4221,7 @@ impl Store {
                     Ok(b) => b,
                     Err(e) => return refused(e),
                 };
-                let now = format!("{}Z", crate::photos::routes::iso(now() as i64));
+                let now = format!("{}Z", crate::clock::iso(now() as i64));
                 let id = card.parse::<u64>().unwrap_or(0);
                 match crate::kanbanbin::item_op(&stored, what, id, qs(q, "binned"), &now, who, &crate::auth::account_id(self, who)) {
                     Ok((bytes, card)) => {

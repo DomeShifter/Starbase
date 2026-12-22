@@ -21,6 +21,9 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use crate::Shared;
 use crate::store::now;
 
+#[path = "live_stop.rs"]
+pub mod stop;
+
 /// Quiet time before saving, and the longest a change waits to be saved.
 const SAVE_IDLE: Duration = Duration::from_secs(2);
 const SAVE_MAX: Duration = Duration::from_secs(30);
@@ -108,6 +111,8 @@ enum RoomMsg {
     /// Who may read what may have changed (sharing, an account removed, something moved): read
     /// all this file's imports again, so one the allower can no longer read shows needsAccess.
     RereadImports,
+    /// Wakes a room when the server stops (live_stop.rs).
+    Stop,
 }
 
 /// A source announces its changes once nothing changed for this long ...
@@ -134,6 +139,8 @@ pub struct Rooms {
     /// How many "a source changed" messages were sent to rooms (tests count them: a loop of
     /// imports must not send them for ever).
     pub announcements: std::sync::atomic::AtomicUsize,
+    /// The server stopping (card 419).
+    ending: stop::Ending,
 }
 
 impl Rooms {
@@ -144,6 +151,10 @@ impl Rooms {
     }
 
     fn send_locked(map: &mut HashMap<String, Sender<RoomMsg>>, app: &Shared, file: &str, msg: RoomMsg) {
+        // Card 419: no room opens while the server stops (what it took would never be saved).
+        if app.rooms.ending.begun() {
+            return;
+        }
         let msg = match map.get(file) {
             Some(tx) => match tx.send(msg) {
                 Ok(()) => return,
@@ -490,6 +501,7 @@ async fn connection(
     // The connection's name is the server's, never the tab's: a tab can't speak as another.
     let client = format!("c{}", NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let (out, mut outbox) = unbounded_channel::<String>();
+    let _open = app.rooms.ending.socket();
     let name = who(&user);
     app.rooms.send(&app, &file, RoomMsg::Join { client: client.clone(), tab, user, can_edit, out, have });
     // A ping now and then keeps proxies from closing a quiet connection.
@@ -541,7 +553,11 @@ async fn connection(
                         break;
                     }
                 }
-                None => break,
+                // The room let this tab go (or ended with the server).
+                None => {
+                    stop::goodbye(&mut socket).await;
+                    break;
+                }
             },
         }
     }
@@ -761,7 +777,13 @@ impl Room {
             room.refresh_imports(None);
         }
         loop {
-            match rx.recv_timeout(Duration::from_millis(250)) {
+            let got = rx.recv_timeout(Duration::from_millis(250));
+            // Card 419: a message still waiting is not taken (its tab sends the change again).
+            if room.app.rooms.ending.begun() {
+                room.finish();
+                return;
+            }
+            match got {
                 Ok(msg) => {
                     if let Err(why) = &opened {
                         // The file couldn't be read: say so to whoever joins, and close.
@@ -977,6 +999,7 @@ impl Room {
             RoomMsg::RefreshImports { source } => self.refresh_imports(Some(&source)),
             RoomMsg::SourceChanged { source, change, chain } => self.source_changed(&source, &change, chain),
             RoomMsg::RereadImports => self.refresh_imports(None),
+            RoomMsg::Stop => {}
             // From a connection that isn't (or is no longer) in the room: nothing it says counts.
             RoomMsg::From { client, .. } if !self.clients.contains_key(&client) => {}
             RoomMsg::From { client, msg }
@@ -1602,6 +1625,7 @@ impl Room {
             let result = save_file(&app, &file, &wb, sheet, disk.as_deref(), editor.as_deref());
             if let Ok(Some(v)) = &result
                 && thumb
+                && !app.rooms.ending.begun() // drawn when Drive next asks for it instead
                 && let Ok(png) = crate::thumbs::draw(&wb)
             {
                 let _ = crate::thumbs::keep(&app.store, &file, v, &png);

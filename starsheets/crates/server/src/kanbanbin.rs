@@ -590,7 +590,7 @@ pub fn purge_board(bytes: &[u8], now: i64) -> Option<(Vec<u8>, usize)> {
     let Ok(Value::Object(mut board)) = serde_json::from_slice::<Value>(bytes) else { return None };
     let list = board.get("bin").and_then(Value::as_array)?.clone();
     let too_old = now - crate::store::BIN_DAYS * 86400;
-    let stamp = format!("{}Z", crate::photos::routes::iso(now));
+    let stamp = format!("{}Z", crate::clock::iso(now));
     let (mut keep, mut dropped, mut changed) = (Vec::new(), Vec::new(), false);
     for mut card in list {
         match card.get("binned").and_then(Value::as_str).and_then(crate::notes::stamp_secs) {
@@ -846,7 +846,7 @@ mod tests {
     #[test]
     fn a_card_binned_31_days_ago_goes_and_29_days_stays() {
         let now = 2_000_000_000i64;
-        let at = |days: i64| json!(format!("{}Z", crate::photos::routes::iso(now - days * 86400)));
+        let at = |days: i64| json!(format!("{}Z", crate::clock::iso(now - days * 86400)));
         let board = json!({"columns": [], "last_number": 1, "bin": [
             with(c(1, "old"), json!({"number": 9, "binned": at(31)})), with(c(2, "young"), json!({"binned": at(29)})),
             with(c(3, "future"), json!({"binned": at(-5)})), with(c(4, "none"), json!({}))]});
