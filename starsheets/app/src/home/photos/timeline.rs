@@ -348,11 +348,11 @@ impl super::PhotoMode {
     /// Puts the pictures in date order, but only when the list, zone or direction changed since
     /// the last check (card 191: the whole library was checked every frame).
     pub(super) fn keep_in_order(&mut self, offset: i64) {
-        if self.dated.order_key != (self.pics.version(), offset, self.newest_first) {
-            if !is_ordered(&self.pics, offset, self.newest_first) {
-                order(&mut self.pics, offset, self.newest_first);
+        if self.dated.order_key != (self.pics.version(), offset, self.newest_first.0) {
+            if !is_ordered(&self.pics, offset, self.newest_first.0) {
+                order(&mut self.pics, offset, self.newest_first.0);
             }
-            self.dated.order_key = (self.pics.version(), offset, self.newest_first);
+            self.dated.order_key = (self.pics.version(), offset, self.newest_first.0);
         }
     }
 
@@ -367,8 +367,8 @@ impl super::PhotoMode {
         let mut d = std::mem::take(&mut self.dated);
         if d.key != key {
             let ratios: Vec<f32> = self.pics.iter().map(|p| self.ratio_of(p)).collect();
-            let months = if self.months.on { self.months.layout(self.newest_first) } else { Vec::new() };
-            let mut b = build_months(group(&self.pics, offset, today), &ratios, width, GAP, &months, self.newest_first);
+            let months = if self.months.on { self.months.layout(self.newest_first.0) } else { Vec::new() };
+            let mut b = build_months(group(&self.pics, offset, today), &ratios, width, GAP, &months, self.newest_first.0);
             b.ratios = ratios;
             b.key = key;
             b.scroll_to = d.scroll_to;

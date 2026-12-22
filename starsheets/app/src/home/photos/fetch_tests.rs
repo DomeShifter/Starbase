@@ -158,7 +158,7 @@ impl Rig {
     /// Photos open on the Albums tab.
     fn new(lib: Lib) -> Rig {
         let lib = Rc::new(lib);
-        let pm = PhotoMode { on: true, newest_first: true, ..Default::default() };
+        let pm = PhotoMode { on: true, newest_first: super::StartsOn(true), ..Default::default() };
         let mut r = Rig { ctx: egui::Context::default(), store: Backend(lib.clone()), lib, pm, t: 10.0, events: Vec::new(), text: String::new() };
         r.pm.go(albums::Tab::Albums);
         r

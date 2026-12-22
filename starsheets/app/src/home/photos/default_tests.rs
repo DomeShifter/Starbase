@@ -18,9 +18,9 @@ fn photomode_starting_values_are_unchanged() {
     } = PhotoMode::default();
 
     for (slot, got, want) in [
-        ("sub", sub, true),
-        ("newest_first", newest_first, true),
-        ("can_add", can_add, true),
+        ("sub", sub.0, true),
+        ("newest_first", newest_first.0, true),
+        ("can_add", can_add.0, true),
         ("on", on, false),
         ("drive_viewer", drive_viewer, false),
         ("booted", booted, false),
@@ -40,11 +40,11 @@ fn photomode_starting_values_are_unchanged() {
     ] {
         assert_eq!(got, want, "{slot}");
     }
-    for (slot, got, want) in [("listed_at", listed_at, -1e9), ("bg_asked", bg_asked, -1e9), ("relist_until", relist_until, 0.0)] {
+    for (slot, got, want) in [("listed_at", listed_at.0, -1e9), ("bg_asked", bg_asked.0, -1e9), ("relist_until", relist_until, 0.0)] {
         assert_eq!(got, want, "{slot}");
     }
     for (slot, got, want) in [
-        ("uploads_per_frame", uploads_per_frame as u64, stats::UPLOADS_PER_FRAME as u64),
+        ("uploads_per_frame", uploads_per_frame.0 as u64, stats::UPLOADS_PER_FRAME as u64),
         ("tex.budget", tex.budget as u64, BUDGET as u64),
         ("tex.total", tex.total as u64, 0),
         ("disp.limit", disp.limit() as u64, AT_ONCE as u64),

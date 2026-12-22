@@ -167,7 +167,7 @@ impl Rig {
 
     fn with(lib: Lib) -> Rig {
         let lib = Rc::new(lib);
-        let pm = PhotoMode { on: true, newest_first: true, ..Default::default() };
+        let pm = PhotoMode { on: true, newest_first: super::StartsOn(true), ..Default::default() };
         Rig { ctx: egui::Context::default(), store: Backend(lib.clone()), lib, pm, t: 10.0, events: Vec::new() }
     }
 

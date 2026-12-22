@@ -431,11 +431,16 @@ pub(super) enum Got {
 }
 
 /// Textures within a budget of bytes, least recently drawn going first.
-#[derive(Default)]
 pub(super) struct Textures {
     map: HashMap<Key, (egui::TextureHandle, usize, u64)>,
     pub total: usize,
     pub budget: usize,
+}
+
+impl Default for Textures {
+    fn default() -> Textures {
+        Textures { map: HashMap::new(), total: 0, budget: BUDGET }
+    }
 }
 
 impl Textures {
@@ -527,6 +532,34 @@ type FlatKey = (u32, u64, u64);
 /// The flat grid's layout: each picture's ratio, the rows, each row's top, the height.
 type FlatLayout = (Vec<f32>, Vec<justify::Row>, Vec<f32>, f32);
 
+/// A switch that starts on.
+pub(super) struct StartsOn(pub bool);
+
+impl Default for StartsOn {
+    fn default() -> StartsOn {
+        StartsOn(true)
+    }
+}
+
+/// When something was last done (egui seconds); starts long ago, so the first time is due at once.
+pub(super) struct LongAgo(pub f64);
+
+impl Default for LongAgo {
+    fn default() -> LongAgo {
+        LongAgo(-1e9)
+    }
+}
+
+/// How many grid pictures become textures in one frame.
+struct UploadsPerFrame(usize);
+
+impl Default for UploadsPerFrame {
+    fn default() -> UploadsPerFrame {
+        UploadsPerFrame(stats::UPLOADS_PER_FRAME)
+    }
+}
+
+#[derive(Default)]
 pub(super) struct PhotoMode {
     /// The switch: show folders as photos.
     pub on: bool,
@@ -546,8 +579,9 @@ pub(super) struct PhotoMode {
     /// Card 261: the account's own space and the folders it picked for Photos ("Only these
     /// folders"). None = no pick: Photos may read anywhere in its space.
     pub picks: Option<(String, Vec<String>)>,
-    pub sub: bool,
-    pub newest_first: bool,
+    /// With its subfolders: on, like the Library (`Shell::default`'s scope).
+    pub sub: StartsOn,
+    pub newest_first: StartsOn,
     pub pics: PicList,
     /// A copy just made in the editor: the viewer opens it as soon as the listing has it.
     pub open_when_listed: Option<String>,
@@ -555,7 +589,7 @@ pub(super) struct PhotoMode {
     pub can_enable: bool,
     pub can_disable: bool,
     /// I may add files to the open folder (card 292: a folder shared as "Can view" offers no Upload).
-    pub can_add: bool,
+    pub can_add: StartsOn,
     pub loading: bool,
     pub error: Option<String>,
     /// A refused change whose reason is temporary: what Retry sends again (card 257).
@@ -566,7 +600,7 @@ pub(super) struct PhotoMode {
     /// Until this time the open folder is listed again every RELIST seconds: a copy pasted in
     /// reaches the server's Photos index a moment after the copy itself (Ctrl+V showed nothing).
     pub relist_until: f64,
-    listed_at: f64,
+    listed_at: LongAgo,
     list_request: u64,
     /// The change stamp of the whole-library list on screen (card 312), and a stamp poll in flight.
     list_gen: Option<String>,
@@ -592,7 +626,7 @@ pub(super) struct PhotoMode {
     looks_shown: HashMap<String, (hashtile::Look, Rect)>,
     /// When each picture was last asked for (the upload queue drops pictures nobody wants).
     last_wanted: HashMap<Key, f64>,
-    uploads_per_frame: usize,
+    uploads_per_frame: UploadsPerFrame,
     retry_at: HashMap<Key, f64>,
     /// The real width / height of pictures whose thumbnail has loaded and differs from the
     /// listing's (turned by EXIF or by an edit): the grid lays out with it.
@@ -658,7 +692,7 @@ pub(super) struct PhotoMode {
     pub slideshow_in_menu: bool,
     /// The last `api/photos/background` answer and when it was asked (egui seconds; negative: never).
     pub bg: Json,
-    pub bg_asked: f64,
+    pub bg_asked: LongAgo,
     /// The count the grid bar drew this frame (test hook: the count must show once).
     bar_count: Option<String>,
     /// The tree's switch side, remembered (None: not read from the settings yet).
@@ -682,99 +716,6 @@ pub(super) struct PhotoMode {
     /// The folder menu's Paste has something to take (Starbase's own Copy, or an https page that may
     /// read the computer's clipboard); set by the Drive around Photos every frame. Greyed otherwise.
     pub can_paste: bool,
-}
-
-impl Default for PhotoMode {
-    fn default() -> PhotoMode {
-        PhotoMode {
-            search_tab: albums::Tab::default(),
-            on: false,
-            drive_viewer: false,
-            booted: false,
-            hint_dismissed: false,
-            hint_shown: false,
-            folder: None,
-            // With the Library (`Shell::default`'s scope).
-            sub: true,
-            newest_first: true,
-            pics: PicList::default(),
-            open_when_listed: None,
-            enabled: None,
-            can_enable: false,
-            can_disable: false,
-            can_add: true,
-            loading: false,
-            error: None,
-            people_retry: None,
-            waiting: 0,
-            repaired: None,
-            relist_until: 0.0,
-            listed_at: -1e9,
-            list_request: 0,
-            list_gen: None,
-            months: Default::default(),
-            poll_out: false,
-            up: Default::default(),
-            shell: Default::default(),
-            inbox: Arc::default(),
-            below: empty::Below::default(),
-            picks: None,
-            library_inbox: Arc::default(),
-            tex: Textures { budget: BUDGET, ..Default::default() },
-            asking: HashSet::new(),
-            disp: dispatch::Dispatch::new(AT_ONCE),
-            ready: Default::default(),
-            drawn_now: HashSet::new(),
-            drawn_prev: HashSet::new(),
-            hashtiles: Default::default(),
-            looks: HashMap::new(),
-            looks_shown: HashMap::new(),
-            last_wanted: HashMap::new(),
-            uploads_per_frame: stats::UPLOADS_PER_FRAME,
-            retry_at: HashMap::new(),
-            ratios: HashMap::new(),
-            ratios_gen: 0,
-            flat: None,
-            flat_builds: 0,
-            turning: (0, Vec::new()),
-            failed: HashSet::new(),
-            frame: 0,
-            viewer: None,
-            reveal: None,
-            info_faces: None,
-            info_detail: None,
-            info_edit: None,
-            image_requests: 0,
-            stats: Default::default(),
-            tile_heights: Default::default(),
-            editor: None,
-            alb: albums::Albums::default(),
-            shared: Default::default(),
-            map: map::PlacesMap::default(),
-            dups: dups::Dups::default(),
-            pick: pick::Pick::default(),
-            lk: locked::Locked::default(),
-            dated: timeline::Dated::default(),
-            folder_chip: None,
-            ftree: crate::foldertree::Tree::default(),
-            counts: None,
-            shared_counts: Default::default(),
-            counts_asked: false,
-            header_count: None,
-            slideshow_in_menu: false,
-            bg: Json::Null,
-            bg_asked: -1e9,
-            bar_count: None,
-            tree_side: None,
-            out: Vec::new(),
-            bg_open: false,
-            keys_free: false,
-            more_open: false,
-            suggest_open: false,
-            paste_keys: 0,
-            can_paste: false,
-        }
-    }
 }
 
 /// True when the search text should be cleared: the user moved to another view (Places,
@@ -804,7 +745,7 @@ impl PhotoMode {
         if !self.booted {
             self.booted = true;
             self.on = store.setting("starsheets_home_photos") == Some("1".into());
-            self.newest_first = store.setting("starsheets_home_photos_order") != Some("old".into());
+            self.newest_first.0 = store.setting("starsheets_home_photos_order") != Some("old".into());
             self.hint_dismissed = store.setting(LOCKED_HINT_KEY).as_deref() == Some("1");
         }
     }
@@ -818,8 +759,8 @@ impl PhotoMode {
             return;
         }
         let newest = store.setting("starsheets_home_photos_order") != Some("old".into());
-        if newest != self.newest_first {
-            self.newest_first = newest;
+        if newest != self.newest_first.0 {
+            self.newest_first.0 = newest;
             if let Some(f) = self.folder.clone() {
                 self.list(ctx, store, &f);
             }
@@ -880,7 +821,7 @@ impl PhotoMode {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(in crate::home) fn open_library(&mut self) {
         self.shell.scope = shell::Scope::All;
-        self.sub = true;
+        self.sub.0 = true;
         self.reset_folder();
     }
 
@@ -942,7 +883,7 @@ impl PhotoMode {
 
     /// The cheap question: the library's change stamp and the preparing number (a few bytes).
     fn poll(&mut self, ctx: &egui::Context, store: &Backend, now: f64) {
-        self.listed_at = now;
+        self.listed_at.0 = now;
         if self.poll_out {
             return;
         }
@@ -963,7 +904,7 @@ impl PhotoMode {
 
     /// Asks for the listing of `folder`.
     pub fn list(&mut self, ctx: &egui::Context, store: &Backend, folder: &str) {
-        self.listed_at = ctx.input(|i| i.time);
+        self.listed_at.0 = ctx.input(|i| i.time);
         self.loading = true;
         self.list_request += 1;
         // Card 312 P3: the library's own timeline asks its months first, each month as it comes into view.
@@ -974,13 +915,13 @@ impl PhotoMode {
         if self.months.on {
             self.months = months::Months { version: self.months.version + 1, ..Default::default() };
         }
-        let order = if self.newest_first { "&desc=1" } else { "" };
+        let order = if self.newest_first.0 { "&desc=1" } else { "" };
         // Card 312 P3.4: the Favourites tab asks the server for the pictures I starred, not the whole library.
         let fav = if self.alb.tab == albums::Tab::Favourites { "&fav=1" } else { "" };
         let url = if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
             format!("api/photos?all=1&sort=taken{order}{fav}")
         } else {
-            format!("api/photos?folder={}&sort=taken{order}{}", enc(folder), if self.sub { "&sub=1" } else { "" })
+            format!("api/photos?folder={}&sort=taken{order}{}", enc(folder), if self.sub.0 { "&sub=1" } else { "" })
         };
         // The tree shows counts on every row: when this listing is not the whole library, ask for it once.
         if self.counts.is_none() && !self.counts_asked && url != format!("api/photos?all=1&sort=taken{order}") {
@@ -1036,7 +977,7 @@ impl PhotoMode {
             return;
         }
         let parts: Arc<Mutex<Vec<Option<Json>>>> = Arc::new(Mutex::new(vec![None; folders.len()]));
-        let (newest_first, n) = (self.newest_first, folders.len());
+        let (newest_first, n) = (self.newest_first.0, folders.len());
         for (i, f) in folders.iter().enumerate() {
             let (inbox, ctx2, parts) = (self.inbox.clone(), ctx.clone(), parts.clone());
             store.call(
@@ -1088,7 +1029,7 @@ impl PhotoMode {
         self.enabled = v["enabled"].as_bool();
         self.can_enable = v["can_enable"].as_bool().unwrap_or(false);
         self.can_disable = v["can_disable"].as_bool().unwrap_or(false);
-        self.can_add = v["role"].as_str().is_none_or(|r| starbase_design::Role::parse(r).is_some_and(|x| x.can_edit()));
+        self.can_add.0 = v["role"].as_str().is_none_or(|r| starbase_design::Role::parse(r).is_some_and(|x| x.can_edit()));
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
         self.list_gen = v["gen"].as_str().map(str::to_string);
         self.repaired = v["repaired"].as_str().map(str::to_string);
@@ -1099,7 +1040,7 @@ impl PhotoMode {
         let pics = Self::parse_pics(v);
         // The whole library (same test as `list`): the side menu's Favourites count comes from it.
         if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
-            self.alb.take_library(pics.clone(), self.newest_first);
+            self.alb.take_library(pics.clone(), self.newest_first.0);
         }
         self.set_pics(pics);
     }
@@ -1454,7 +1395,7 @@ impl PhotoMode {
             && self.enabled == Some(true)
             && self.alb.tab.folder_grid()
             && wants_relist(self.waiting, now, self.relist_until, self.pics.iter().any(|p| p.state == "pending"))
-            && now - self.listed_at > RELIST
+            && now - self.listed_at.0 > RELIST
         {
             if self.polls_instead(f) {
                 self.poll(ctx, store, now);
@@ -1584,7 +1525,7 @@ impl PhotoMode {
         }
         let mut n = 0;
         let mut i = 0;
-        while n < self.uploads_per_frame && i < self.ready.len() {
+        while n < self.uploads_per_frame.0 && i < self.ready.len() {
             if self.drawn_prev.contains(&self.ready[i].0) {
                 let Some((k, img, _)) = self.ready.remove(i) else { break };
                 self.asking.remove(&k);
@@ -1594,7 +1535,7 @@ impl PhotoMode {
                 i += 1;
             }
         }
-        while n < self.uploads_per_frame {
+        while n < self.uploads_per_frame.0 {
             let Some((k, img, _)) = self.ready.pop_front() else { break };
             self.asking.remove(&k);
             self.upload(ctx, k, img);
@@ -1613,7 +1554,7 @@ impl PhotoMode {
     #[cfg(any(test, target_arch = "wasm32"))]
     pub fn set_limits(&mut self, uploads: Option<usize>, at_once: Option<usize>) {
         if let Some(n) = uploads {
-            self.uploads_per_frame = n.max(1);
+            self.uploads_per_frame.0 = n.max(1);
         }
         if let Some(n) = at_once {
             self.disp.set_limit(n);
@@ -1936,7 +1877,7 @@ impl PhotoMode {
                 house::empty_view(ui, "no-matches", "search", "No matches", "No pictures match the search or the type.", None, None);
             } else if self.shell.scope == shell::Scope::All {
                 house::empty_state(ui, Some("photo_library"), "No photos yet", "Turn on Photos in a folder to see its pictures here.", None);
-            } else if !self.can_add {
+            } else if !self.can_add.0 {
                 // Card 292: shared with me as "Can view": nothing I could upload or paste here.
                 house::empty_state(
                     ui,
@@ -2226,7 +2167,7 @@ impl PhotoMode {
     /// Above the grid: how many, subfolders, order, slideshow, turning off.
     /// Lists `folder` again newest first (or oldest first), and remembers the choice.
     pub(super) fn set_newest(&mut self, ctx: &egui::Context, store: &Backend, folder: &str, newest: bool) {
-        self.newest_first = newest;
+        self.newest_first.0 = newest;
         store.set_setting("starsheets_home_photos_order", if newest { "new" } else { "old" });
         self.list(ctx, store, folder);
     }
@@ -2322,7 +2263,7 @@ impl PhotoMode {
             "enabled": self.enabled,
             "canEnable": self.can_enable,
             "canDisable": self.can_disable,
-            "sub": self.sub,
+            "sub": self.sub.0,
             "scope": self.shell.scope.label(),
             "types": self.shell.types.iter().enumerate().filter(|(_, t)| **t).map(|(i, _)| shell::KINDS[i]).collect::<Vec<_>>(),
             "dark": crate::theme::photo_dark(),
@@ -2338,7 +2279,7 @@ impl PhotoMode {
             "searching": self.shell.searching(),
             "searchHits": self.pics.iter().take(50).map(|p| p.name.as_str()).collect::<Vec<_>>(),
             "total": self.shell.full.len(),
-            "newestFirst": self.newest_first,
+            "newestFirst": self.newest_first.0,
             "loading": self.loading,
             // Card 170 frame 9: grey placeholder tiles shown in place of the grid.
             "skeleton": self.skeleton_shown(),
@@ -2389,7 +2330,7 @@ impl PhotoMode {
         // Kept outside the json! above: one more key there passes the macro's recursion limit.
         s["all_photos_count"] = json!(shell::library_total(self.counts.as_ref()));
         // Card 142 slice 6a: the order in use (follows the account).
-        s["newestFirst"] = json!(self.newest_first);
+        s["newestFirst"] = json!(self.newest_first.0);
         s["shared"] = self.shared_state();
         // Card 312 P3.2: what each grid tile drawn showed (Grey/Colour/Preview) and its rect: the last
         // whole frame, overlaid by this frame's tiles drawn so far.
@@ -2524,7 +2465,7 @@ pub(crate) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorIm
 mod tests {
     /// Card 191 (C1): five pictures a day apart, newest first, each its own id.
     fn five() -> super::PhotoMode {
-        let mut pm = super::PhotoMode { newest_first: true, ..Default::default() };
+        let mut pm = super::PhotoMode { newest_first: super::StartsOn(true), ..Default::default() };
         pm.pics = (0..5)
             .map(|i| super::Pic { id: format!("p{i}"), modified: 1_000_000_000 - i * 86_400, width: 300, height: 200, ..Default::default() })
             .collect();
@@ -2751,9 +2692,9 @@ mod tests {
         drop(calls);
         // Back from a folder: entering Photos again starts on the Library too.
         pm.shell.scope = shell::Scope::Folder;
-        pm.sub = false;
+        pm.sub.0 = false;
         pm.open_library();
-        assert_eq!((pm.shell.scope, pm.sub, pm.folder.as_deref()), (shell::Scope::All, true, None));
+        assert_eq!((pm.shell.scope, pm.sub.0, pm.folder.as_deref()), (shell::Scope::All, true, None));
     }
 
     #[test]
@@ -2955,8 +2896,8 @@ impl PhotoMode {
     pub(super) fn background_poll(&mut self, ctx: &egui::Context, store: &Backend) {
         let now = ctx.input(|i| i.time);
         let every = if self.bg["phase"].is_string() { 30.0 } else { 300.0 };
-        if now - self.bg_asked >= every {
-            self.bg_asked = now;
+        if now - self.bg_asked.0 >= every {
+            self.bg_asked.0 = now;
             albums::get(ctx, store, &self.library_inbox, "api/photos/background", Got::Background);
         }
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(every));

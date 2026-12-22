@@ -275,7 +275,7 @@ impl PhotoMode {
             return;
         }
         self.shell.scope = scope;
-        self.sub = scope != Scope::Folder;
+        self.sub.0 = scope != Scope::Folder;
         self.pics.clear();
         self.shell.full.clear();
         if let Some(f) = self.folder.clone() {
@@ -427,7 +427,7 @@ impl Home {
                 ViewItem::Types => self.type_rows(ui),
                 ViewItem::Sort => {
                     for (newest, label) in [(true, "Newest first"), (false, "Oldest first")] {
-                        let on = self.photos.newest_first == newest;
+                        let on = self.photos.newest_first.0 == newest;
                         if house::menu_row(ui, Some(if on { "check" } else { "" }), label, "", true)
                             && !on
                             && let Some(f) = folder
@@ -834,7 +834,7 @@ impl Home {
         self.photo_pick_folder(ctx, path);
         let scope = grid_scope(false, self.photos.tree_scope(&self.store));
         self.photos.shell.scope = scope;
-        self.photos.sub = scope == Scope::Sub;
+        self.photos.sub.0 = scope == Scope::Sub;
         let shared = format!("s:{path}");
         let id = if self.photos.ftree.node(path).is_none() && self.photos.ftree.node(&shared).is_some() { shared } else { path.to_string() };
         self.photos.ftree.reveal(&id);
@@ -1008,7 +1008,7 @@ impl Home {
             };
             left.push(HeadItem::Count { full: c.clone(), short: c, longest });
         }
-        let sort = if self.photos.newest_first { "Newest first" } else { "Oldest first" };
+        let sort = if self.photos.newest_first.0 { "Newest first" } else { "Oldest first" };
         let types = type_word(&self.photos.shell.types);
         let head = SectionHead {
             id: "photos".into(),
@@ -1144,7 +1144,7 @@ impl Home {
     pub(in crate::home) fn photo_pick_folder(&mut self, ctx: &egui::Context, path: &str) {
         if self.photos.shell.scope == Scope::All {
             self.photos.shell.scope = Scope::Folder;
-            self.photos.sub = false;
+            self.photos.sub.0 = false;
         }
         self.photo_nav.photos_folder = Some(path.to_string());
         self.photos.reset_folder();
@@ -1157,7 +1157,7 @@ impl Home {
         self.photo_pick_folder(ctx, path);
         if all {
             self.photos.shell.scope = Scope::All;
-            self.photos.sub = true;
+            self.photos.sub.0 = true;
         }
     }
 }

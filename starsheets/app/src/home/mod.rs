@@ -1004,7 +1004,7 @@ impl Home {
             self.photo_extras = extras;
             if first && !self.photo_extras.is_empty() && self.photo_nav.photos_folder.is_none() {
                 self.photos.shell.scope = photos::shell::Scope::All;
-                self.photos.sub = true;
+                self.photos.sub.0 = true;
                 self.photos.reset_folder();
             }
         }
