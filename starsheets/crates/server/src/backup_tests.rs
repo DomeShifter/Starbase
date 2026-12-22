@@ -591,3 +591,19 @@ fn a_backup_runs_when_its_settings_can_not_be_saved() {
     assert_eq!(still_outside(&base, to, None, &base), Ok(()));
     assert_eq!(load(&base).get(OUTSIDE), Some(&outside_now(to)), "control: remembered when it can be");
 }
+
+/// "A backup is running" is said of this server's backups only. (The mark was one for the whole
+/// process: in the tests, many servers side by side, one's backup had another's delete refused.)
+#[test]
+fn a_backup_of_one_server_holds_up_no_other() {
+    let (here, there) = (tmp("c407-here"), tmp("c407-there"));
+    let run = start(&here).unwrap();
+    assert_eq!(delete(&here, "x").unwrap_err(), BUSY, "control: its own waits");
+    assert_eq!(start(&here).err().as_deref(), Some("A backup is running already."), "control");
+    assert_ne!(delete(&there, "x").unwrap_err(), BUSY);
+    let other = start(&there);
+    assert!(other.is_ok(), "{:?}", other.err());
+    drop(run);
+    assert_ne!(delete(&here, "x").unwrap_err(), BUSY, "control: free again");
+    assert_eq!(delete(&there, "x").unwrap_err(), BUSY, "the other's is still running");
+}
