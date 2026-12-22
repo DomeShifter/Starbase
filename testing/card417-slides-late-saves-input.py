@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+"""Card 417 real input: Slides never puts older unsaved work over a newer file, and never drops typing.
+ada types in a real browser; bob saves through the API; failed, slow and cut requests are made by the script.
+  open / back / restore : ada's save fails, bob saves, ada opens Version history (and goes back from the
+      oldest version, or restores it), then saves work again. WANTED: bob's file (or the restored one) stays,
+      ada's words are in a "(conflicted copy)", and she is told.
+  own : the same as restore, by bob, who was given just the file (ada saves the newer one); the copy cannot go
+      beside it. WANTED: it is in his own files, and he is told where.
+  signout : after a Restore the copy fails and the file's read answers "signed out" once: said, and read again.
+  refused : one save is answered 403. WANTED: said, not sent again by itself, still unsaved; the next edit goes.
+  inflight : her save is on its way when she restores, and is answered before the Restore is. WANTED: no word of
+      "someone else"; one copy, called hers from before the Restore.
+  viewer / missing : ordinary openings, by someone who may only view, and of a file that is gone.
+  cut / slow : back from an older version while the current file gets no answer (or a late one): typing does
+      nothing and says so, a message shows, the newest file comes back by itself and can then be edited.
+  moving : the folder moves while she types: the words are on the server once it ends, never "saved" before.
+  fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
+Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
+import html, io, json, os, re, secrets, subprocess, sys, time, traceback, urllib.parse, zipfile
+
+sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
+from starbase_ui import Session  # noqa: E402
+
+NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
+CASES = ["open", "back", "restore", "own", "signout", "refused", "inflight", "viewer", "missing", "cut", "slow", "moving", "fast"]
+PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
+J = {"content-type": "application/json"}
+MOVING = "\u201cTeam\u201d is being moved. Try again when it has finished."  # the server's words (place.rs, moving_text)
+_api = {}  # one sign-in per person: the server limits them
+
+
+def q(x):
+    return urllib.parse.quote(x, safe="")
+
+
+def words(b):
+    """The words on the slides of a .pptx (raises when it is not one: never an empty answer)."""
+    z = zipfile.ZipFile(io.BytesIO(b))
+    names = sorted(n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n))
+    assert names, "no slides in the file"
+    return " | ".join(html.unescape("".join(re.findall(r"<a:t(?: [^>]*)?>([^<]*)<", z.read(n).decode()))) for n in names)
+
+
+def replaced(b, old, new, only=".xml"):
+    src, out, hits = zipfile.ZipFile(io.BytesIO(b)), io.BytesIO(), 0
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for i in src.infolist():
+            d = src.read(i.filename)
+            if i.filename.endswith(only):
+                hits += d.count(old.encode())
+                d = d.replace(old.encode(), new.encode())
+            z.writestr(i, d)
+    assert hits, f"{old!r} is not in the file"
+    return out.getvalue()
+
+
+def titled(b):
+    """A blank presentation has no text box to type in: this puts one with TITLE on its slide, as high as
+    its text (typing makes a higher one shrink, and the next double-click would miss it)."""
+    box = """<p:sp><p:nvSpPr><p:cNvPr id="99" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1219200" y="1371600"/>\
+<a:ext cx="9753600" cy="702000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:p>\
+<a:pPr algn="ctr"/><a:r><a:rPr lang="en-GB" sz="4000"/><a:t>TITLE</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>"""
+    return replaced(b, "</p:spTree>", box, only="ppt/slides/slide1.xml")
+
+
+class Deck:
+    """One presentation, its page, and what the page's requests meet on their way. The page is ada's
+    (`own`: bob's); the other one of the two saves through the API."""
+
+    def __init__(self, s, case):
+        self.other = "ada" if case == "own" else "bob"
+        self.s, self.case, self.res = s, case, {}
+        self.save_error = False      # the server answers 500 to saves
+        self.save_delay = 0          # seconds before a save goes on
+        self.reads = None            # what the next read of the file meets: "cut" / "slow"
+        self.refuse = False          # the server answers 403 to saves
+        self.hold = None             # [] : saves and the Restore's answer are kept here until let go
+        self.held, self.moving, self.refused, self.puts, self.gets = [], False, 0, [], 0
+        self.stem = f"c417-{case}-{secrets.token_hex(3)}"
+        ada = self.api("ada") if case in ("own", "viewer") else s.ctx.request
+
+        def ask(what, method, path, **kw):
+            r = ada.fetch(s.base + path, method=method, **kw)
+            s.need(r.status < 300, what, (r.status, r.text()[:200]))
+            return r
+
+        blank = ask("blank made", "POST", f"/api/new?kind=slides&name={self.stem}-blank&folder=&token={self.stem}").json()["id"]
+        data = titled(ask("blank read", "GET", f"/api/files/{blank}").body())
+        folder = ""
+        if case == "own":
+            folder = f"ada/{self.stem}-team"
+            ask("folder made", "POST", f"/api/folders?path=ada&name={self.stem}-team")
+        self.fid = ask("presentation made", "POST", f"/api/files?folder={q(folder)}&name={self.stem}.pptx", data=data).json()["id"]
+        ask("shared with bob", "POST", f"/api/files/{self.fid}/sharing", data=json.dumps({"people": {"bob": "view" if case == "viewer" else "edit"}}), headers=J)
+        s.pg.route("**/api/files**", self.meet)
+        s.open("slides", path=f"/slides/?file={self.fid}&test")
+        s.need(s.wait_for(lambda: self.shell().get("serverName") and self.dump(), 40), "opened")
+        s.pg.wait_for_timeout(2000)
+
+    def meet(self, route):
+        r = route.request
+        mine = r.url.split("?")[0].endswith(f"/api/files/{self.fid}")
+        self.gets += r.method == "GET" and mine
+        if r.method == "PUT" and re.search(r"/api/files/[0-9a-f]+$", r.url):
+            self.puts.append((self.save_error, r.headers.get("if-match", "")))
+            if self.save_error:
+                return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
+            if self.refuse:
+                return route.fulfill(status=403, body='{"error":"You can only view that."}', headers=J)
+            if self.hold is not None:
+                self.hold.append(("save", route, None))
+                return None
+            if self.moving:
+                self.refused += 1
+                return route.fulfill(status=409, body=json.dumps({"error": MOVING}), headers=J)
+            if self.save_delay:
+                self.s.pg.wait_for_timeout(self.save_delay * 1000)
+        elif r.method == "POST" and "/api/files?" in r.url and self.save_error:
+            return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
+        elif r.method == "POST" and r.url.split("?")[0].endswith("/restore") and self.hold is not None:
+            self.hold.append(("restore", route, route.fetch()))
+            return None
+        elif r.method == "GET" and mine and self.reads:
+            how, self.reads = self.reads, None
+            if how == "signout":
+                return route.fulfill(status=401, body='{"error":"sign in"}', headers=J)
+            if how == "cut":
+                return route.abort()
+            self.held.append(route)
+            return None
+        elif r.method == "GET" and r.url.endswith("/sharing") and self.moving:
+            a = route.fetch()
+            return route.fulfill(response=a, body=json.dumps({**a.json(), "moving": True}))
+        return route.continue_()
+
+    def shell(self):
+        return self.s.snapshot("shell") or {}
+
+    def page(self):
+        return (self.shell().get("history") or {}).get("page")
+
+    def dump(self):
+        return self.s.snapshot("shapeDump") or ""
+
+    def saved(self):
+        docs = self.s.snapshot("documents") or []
+        return self.shell().get("saved") == "saved" and bool(docs) and not any(d["dirty"] for d in docs)
+
+    def get(self, path):
+        r = self.s.ctx.request.get(self.s.base + path)
+        assert r.status == 200, f"{path}: {r.status}"
+        return r
+
+    def server(self, fid=None):
+        return words(self.get(f"/api/files/{fid or self.fid}").body())
+
+    def copies(self):
+        return [f["id"] for f in self.copy_rows()]
+
+    def copy_rows(self):
+        return [f for f in self.get("/api/files").json()["files"] if self.stem in f["name"] and "conflicted" in f["name"]]
+
+    def edit(self):
+        self.s.pg.mouse.dblclick(758, 282)
+        self.s.pg.wait_for_timeout(500)
+        self.s.pg.keyboard.press("Control+End")
+
+    def type(self, text):
+        self.edit()
+        self.s.pg.keyboard.type(text, delay=20)
+        self.s.pg.wait_for_timeout(300)
+        self.s.pg.keyboard.press("Escape")
+        self.s.need(self.s.wait_for(lambda: text in self.dump(), 5, 0.2), f"{text} typed on the slide")
+
+    def api(self, who):
+        """Someone without a page (signed in anew for each browser session: it is closed with it)."""
+        if _api.get(who, (None,))[0] is not self.s:
+            r = self.s.pw.request.new_context(storage_state=_api[who][2]) if who in _api else self.s.pw.request.new_context()
+            if who not in _api:
+                a = r.post(self.s.base + "/api/login", data=json.dumps({"username": who, "password": PASSWORDS[who]}), headers=J)
+                assert a.status == 200, f"{who}'s sign-in: {a.status}"
+            _api[who] = (self.s, r, r.storage_state())
+        return _api[who][1]
+
+    def put_by_other(self, old, new):
+        r, url = self.api(self.other), f"{self.s.base}/api/files/{self.fid}"
+        a = r.get(url)
+        b = r.put(url, data=replaced(a.body(), old, new), headers={"If-Match": a.headers["etag"]})
+        assert b.status == 200, f"{self.other}'s save: {b.status} {b.text()[:200]}"
+
+    def typed_and_saved(self, text):
+        self.type(text)
+        self.s.need(self.s.wait_for(lambda: text in self.server() and self.saved(), 40), f"{text} saved")
+
+    def pick_oldest(self, gone):
+        s = self.s
+        rows = lambda: sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and t not in ("history:row-0", "history:row-current"))  # noqa: E731
+        assert s.wait_for(rows, 20, 0.2), "no older version in the panel"
+        kept = self.get(f"/api/files/{self.fid}/versions").json()
+        kept = kept["versions"] if isinstance(kept, dict) else kept
+        oldest = f"history:row-{kept[-1]['v']}"
+        s.click_text(oldest if oldest in rows() else rows()[-1])
+        assert s.wait_for(lambda: self.page() == "older" and gone not in self.dump(), 20, 0.2), "the older version never showed"
+
+    def said(self):
+        """The title row's message, and the save icon's own words (a failed save's are only there)."""
+        sh = self.shell()
+        return f"{sh.get('notice') or ''} / {sh.get('saved') or ''}"
+
+    def notice_has(self, *parts, secs=40):
+        return bool(self.s.wait_for(lambda: all(p in self.said() for p in parts), secs, 0.2))
+
+
+def failed_save(d):
+    """open, back, restore, own, signout."""
+    s, how = d.s, d.case
+    restored = how in ("restore", "own", "signout")
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.save_error = True
+        d.type("ADATWO")
+        s.need(s.wait_for(lambda: any(bad for bad, _ in d.puts), 30, 0.2), "a save failed")
+        d.put_by_other("ADAONE", "BOBNEW")
+        s.need("BOBNEW" in d.server(), "the other's words are the file")
+    s.click_text("save-icon")
+    if how != "open":
+        d.pick_oldest("ADATWO")
+        if how == "signout":  # met by the read after the Restore
+            d.reads = "signout"
+        s.click_text("history:close" if how == "back" else "history:restore")
+    if how == "signout":
+        d.res["signed out is said"] = d.notice_has("you're signed out", secs=15)
+        d.res["and the file is read again"] = bool(s.wait_for(lambda: d.page() == "live", 15, 0.2))
+    s.pg.wait_for_timeout(2000)
+    d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
+    d.save_error = False
+    kept = f'{d.stem}.pptx" was restored' if restored else "Someone else changed"
+    d.res["she is told"] = d.notice_has(kept, "(conflicted copy)", *(["in your own files"] if how == "own" else []))
+    print("  told:", d.said(), flush=True)
+    s.shot(f"{how}-told")
+    d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 20)) and "ADATWO" in d.server(d.copies()[0])
+    if how == "own":
+        d.res["in his own files"] = [f["folder"] for f in d.copy_rows()] == ["bob"]
+    d.res["then saved"] = bool(s.wait_for(d.saved, 20))
+    s.pg.wait_for_timeout(17000)  # past one more retry time
+    t = d.server()
+    d.res["newer file untouched"] = "ADATWO" not in t and ("BOBNEW" not in t if restored else "BOBNEW" in t)
+    d.res["page shows the right one"] = ("ADATWO" in d.dump()) == (not restored) and "BOBNEW" not in d.dump()
+    # Work goes on: the next edit is saved without another copy.
+    if d.shell().get("historyOpen"):
+        s.click_text("history:close")
+    d.type("AFTER")
+    where = d.fid if restored else d.copies()[0]
+    d.res["next edit saved"] = bool(s.wait_for(lambda: "AFTER" in d.server(where), 40)) and len(d.copies()) == 1
+    print(f"  file={t!r} puts={d.puts}", flush=True)
+
+
+def slow_way_back(d):
+    """cut, slow."""
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("FIRST")
+        d.put_by_other("FIRST", "NEWEST")
+        s.open("slides", path=f"/slides/?file={d.fid}&test")
+        s.need(s.wait_for(lambda: "NEWEST" in d.dump(), 40), "newest file on the page")
+        s.click_text("save-icon")
+        d.pick_oldest("NEWEST")
+    d.reads, gets = d.case, d.gets
+    s.click_text("history:close")
+    assert s.wait_for(lambda: d.reads is None, 10, 0.1), "the page never read the current file"
+    if d.case == "cut":  # read again after 5 s
+        d.res["a plain message"] = d.notice_has("Couldn't reach the server", secs=3)
+        s.shot("cut-message")
+    d.edit()
+    s.pg.keyboard.type("EDIT", delay=20)
+    d.res["nothing can be typed meanwhile"] = d.page() == "returning" and "EDIT" not in d.dump()
+    d.res["and that is said"] = d.notice_has("isn't open yet", secs=3)
+    if d.case != "cut":
+        d.res["a plain message"] = d.notice_has("slow to answer", secs=15)
+        s.shot(f"{d.case}-message")
+        s.pg.wait_for_timeout(25000)  # however long it takes, it is not asked twice
+        d.res["asked once"] = len(d.held) == 1 and d.gets == gets + 1
+        for r in d.held:
+            r.continue_()
+    d.res["the newest file comes back"] = bool(s.wait_for(lambda: d.page() == "live" and "NEWEST" in d.dump(), 20, 0.2))
+    d.res["nothing was saved meanwhile"] = "NEWEST" in d.server() and "EDIT" not in d.server()
+    s.hook("slide.new")
+    before = len(d.puts)
+    d.res["then editing works"] = bool(s.wait_for(lambda: len(d.puts) > before and d.saved(), 30)) and d.server().count("|") == 1 and "NEWEST" in d.server()
+    d.res["no copy"] = d.copies() == []
+
+
+def refused(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("BEFORE")
+    d.refuse = True
+    d.type("ONE")
+    d.res["said"] = d.notice_has("Not saved (You can only view that.).", secs=20)
+    s.shot("refused")
+    n = len(d.puts)
+    s.pg.wait_for_timeout(17000)  # past the retry time of other failures
+    d.res["not sent again by itself"] = len(d.puts) == n
+    d.res["still unsaved"] = "ONE" in d.dump() and "ONE" not in d.server() and d.shell().get("saved") != "saved"
+    d.refuse = False
+    d.type("TWO")
+    d.res["the next edit is saved"] = bool(s.wait_for(lambda: "TWO" in d.server() and d.saved(), 40))
+    d.res["no copy"] = d.copies() == []
+
+
+def inflight(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.hold = []
+        d.type("ADATWO")
+        s.need(s.wait_for(lambda: [h[0] for h in d.hold] == ["save"], 20, 0.2), "a save is on its way")
+        s.click_text("save-icon")
+        d.pick_oldest("ADATWO")
+        s.click_text("history:restore")
+        s.need(s.wait_for(lambda: [h[0] for h in d.hold] == ["save", "restore"], 20, 0.2), "the Restore is made, its answer on its way")
+        s.need("ADAONE" not in d.server(), "restored on the server")
+    (_, save, _), (_, restore, answer) = d.hold
+    d.hold = None
+    save.continue_()  # the server: changed elsewhere
+    s.pg.wait_for_timeout(3000)
+    d.res["nobody is blamed, no copy yet"] = "Someone else" not in d.said() and d.copies() == []
+    d.res["still unsaved"] = d.shell().get("saved") != "saved"
+    restore.fulfill(response=answer)
+    d.res["she is told"] = d.notice_has(f'{d.stem}.pptx" was restored', "(conflicted copy)")
+    s.shot("inflight-told")
+    s.pg.wait_for_timeout(17000)
+    d.res["one copy, with her words"] = len(d.copies()) == 1 and "ADATWO" in d.server(d.copies()[0])
+    d.res["the restored file stays"] = "ADATWO" not in d.server() and "ADATWO" not in d.dump() and d.saved()
+
+
+def viewer(d):
+    """An ordinary opening by someone who may only view: shown, read only, nothing sent or asked twice."""
+    s = d.s
+    s.pg.wait_for_timeout(12000)  # past the "slow to answer" and "read again" times
+    d.res["the file is shown, read only"] = "TITLE" in d.dump() and d.shell().get("viewOnly") is True and d.page() == "live"
+    d.edit()
+    s.pg.keyboard.type("EDIT", delay=20)
+    s.pg.wait_for_timeout(5000)
+    s.shot("viewer")
+    d.res["nothing saved, no message"] = d.puts == [] and d.server() == "TITLE" and not d.shell().get("notice")
+    d.res["read once"] = d.gets == 1
+
+
+def missing(d):
+    """An ordinary opening of a file that is not there (any more)."""
+    s = d.s
+    with s.setup():
+        r = s.ctx.request.delete(s.base + f"/api/files/{d.fid}")
+        s.need(r.status < 300, "deleted", r.status)
+        r = s.ctx.request.get(s.base + f"/api/files/{d.fid}")
+        s.need(r.status == 404, "gone", r.status)
+        d.gets = 0
+        s.open("slides", path=f"/slides/?file={d.fid}&test")
+    d.res["it is said"] = d.notice_has("Couldn't open the presentation", secs=20)
+    print("  told:", d.said(), flush=True)
+    s.shot("missing")
+    s.pg.wait_for_timeout(12000)
+    d.res["read only, asked once"] = d.shell().get("viewOnly") is True and d.gets == 1
+    d.res["nothing saved"] = d.puts == []
+
+
+def moving(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("BEFORE")
+        d.edit()
+    n, d.moving, told = 0, True, False
+    while n < 40 and not d.shell().get("viewOnly"):
+        s.pg.keyboard.type("x")
+        told |= "Not saved: \u201cTeam\u201d is being moved" in d.said()
+        s.pg.wait_for_timeout(350)
+        n += 1
+    assert d.shell().get("viewOnly"), "the page never noticed the move"
+    s.pg.keyboard.type("LATE", delay=50)
+    s.pg.keyboard.press("Escape")
+    s.pg.wait_for_timeout(5000)
+    print("  saves refused during the move:", d.refused, "said:", told, flush=True)
+    d.res["typed words on the page"] = "LATE" in d.dump()
+    d.res["not on the server, and not called saved"] = "LATE" not in d.server() and not d.saved()
+    s.shot("moving")
+    d.moving = False
+    d.res["saved after the move"] = bool(s.wait_for(lambda: "LATE" in d.server() and d.saved(), 40))
+    d.res["no copy"] = d.copies() == []
+    d.res["the move is no conflict"] = d.refused == 0 or "changed" not in d.said()
+
+
+def fast(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("START")
+        d.edit()
+    d.save_delay = 3
+    before = len(d.puts)
+    for i in range(8):
+        s.pg.keyboard.type(f" word{i}", delay=30)
+        s.pg.wait_for_timeout(2300)
+    s.pg.keyboard.press("Escape")
+    d.save_delay = 0
+    d.res["all of it saved"] = bool(s.wait_for(lambda: "word7" in d.server() and d.saved(), 40))
+    d.res["saved while typing"] = len(d.puts) - before >= 3
+    d.res["no needless copy"] = d.copies() == []
+    # Smoke: click a thumbnail-side area and wheel over the slide; the page still answers.
+    s._at(640, 450)
+    subprocess.run(["xdotool", "click", "--repeat", "3", "5"])
+    s.pg.wait_for_timeout(800)
+    d.res["smoke: still live"] = d.page() == "live"
+
+
+def main():
+    pos = [x for x in sys.argv[1:] if not x.startswith("--")]
+    br = pos[0] if pos else os.environ.get("SBK_BROWSER", "chromium")
+    fails = 0
+    for case in pos[1].split(",") if len(pos) > 1 else CASES:
+        res = {}
+        try:
+            with Session(br, base=os.environ.get("SBK_BASE"), outdir="shots", theme="light") as s:
+                with s.setup():
+                    s.sign_in("bob", PASSWORDS["bob"]) if case in ("own", "viewer") else s.sign_in("ada")
+                    d = Deck(s, case)
+                res = d.res
+                {"cut": slow_way_back, "slow": slow_way_back, "refused": refused, "inflight": inflight, "viewer": viewer, "missing": missing, "moving": moving, "fast": fast}.get(case, failed_save)(d)
+        except Exception as e:
+            traceback.print_exc()
+            res["error"] = False
+            print(f"  [{br}] {case}: {type(e).__name__}: {str(e)[:300]}", flush=True)
+        ok = bool(res) and all(res.values())
+        print(f"{'PASS' if ok else 'FAIL'} [{br}] {case} {res}", flush=True)
+        fails += not ok
+    sys.exit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    main()
