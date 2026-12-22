@@ -11,6 +11,9 @@ mod sweep;
 // Card 407 part 3: a second copy of the files.
 #[path = "drives_copy_tests.rs"]
 mod copies;
+// Restoring from a backup.
+#[path = "drives_restore_tests.rs"]
+mod restore;
 
 /// The server's owner in the drive with this role, or out of it.
 async fn owner_in(w: &World, role: Option<&str>) {
