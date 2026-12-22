@@ -69,7 +69,7 @@ impl Home {
             return;
         }
         let here = self.here();
-        let (kind, icon, title, hint): (&'static str, &str, &str, &str) = if !self.search.trim().is_empty() {
+        let (kind, icon, title, hint): (&'static str, &str, &str, &str) = if !self.finder.search.trim().is_empty() {
             ("search", "search", "Nothing matches", "Try other words, or clear the filters.")
         } else {
             match &self.view {
@@ -127,7 +127,7 @@ impl Home {
         // Path (each part clickable and a drop target), view switch.
         // Anywhere empty in this area: right-click for New (items drawn later sit on top of it).
         let bg = ui.interact(ui.max_rect(), egui::Id::unique("home_bg"), Sense::click());
-        let searching = !self.search.trim().is_empty();
+        let searching = !self.finder.search.trim().is_empty();
         let crumbs = if searching { vec![("Search results".to_string(), None)] } else { self.title() };
         self.section_head_ui(ui, &crumbs, searching);
         if let Some(e) = self.error.clone()
@@ -136,22 +136,22 @@ impl Home {
             self.error = None;
         }
         self.uploads.show(ui);
-        if !self.search.trim().is_empty() {
+        if !self.finder.search.trim().is_empty() {
             self.filter_chips(ui);
         }
         ui.add_space(house::M);
-        if self.bin_view() && self.search.trim().is_empty() {
+        if self.bin_view() && self.finder.search.trim().is_empty() {
             self.bin_ui(ui);
             return;
         }
-        if self.view == Some(View::Drives) && self.search.trim().is_empty() {
+        if self.view == Some(View::Drives) && self.finder.search.trim().is_empty() {
             self.drives_page_ui(ui);
             return;
         }
-        if matches!(self.view, Some(View::Drive(..))) && self.search.trim().is_empty() {
+        if matches!(self.view, Some(View::Drive(..))) && self.finder.search.trim().is_empty() {
             self.drive_bar_ui(ui);
         }
-        if self.view == Some(View::Sharing) && self.search.trim().is_empty() {
+        if self.view == Some(View::Sharing) && self.finder.search.trim().is_empty() {
             self.sharing_ui(ui);
             return;
         }
@@ -774,7 +774,7 @@ impl Home {
             self.go_up();
         }
         if out.clear {
-            self.search.clear();
+            self.finder.search.clear();
             self.filters = Default::default();
         }
         if let Some(v) = out.crumb.and_then(|i| crumbs.get(i)).and_then(|c| c.1.clone()) {
@@ -854,7 +854,7 @@ impl Home {
 
     /// With "Include subfolders" on, a file from a subfolder says where it is: "In Raw › 2024".
     pub(super) fn in_folder_line(&self, f: &FileRow) -> Option<String> {
-        if !self.scope_all || !self.search.trim().is_empty() {
+        if !self.scope_all || !self.finder.search.trim().is_empty() {
             return None;
         }
         let top = match self.view.as_ref()? {
@@ -867,8 +867,8 @@ impl Home {
     /// Under search results cut short at `SEARCH_SHOWN`: how many matched, and to type more
     /// (card 184). Target `home:search_more`.
     fn search_cut_note(&self, ui: &mut Ui) {
-        let (fo, fi) = self.search_matches.get();
-        if self.search.trim().is_empty() || (fo <= super::SEARCH_SHOWN && fi <= super::SEARCH_SHOWN) {
+        let (fo, fi) = self.finder.search_matches.get();
+        if self.finder.search.trim().is_empty() || (fo <= super::SEARCH_SHOWN && fi <= super::SEARCH_SHOWN) {
             return;
         }
         ui.add_space(house::L);
@@ -884,11 +884,11 @@ impl Home {
 
     /// The words around the match inside this file, while a search that found text in it is shown.
     pub(super) fn found_snippet(&self, id: &str) -> Option<&str> {
-        let q = self.search.trim();
-        if q.is_empty() || self.found_for != q {
+        let q = self.finder.search.trim();
+        if q.is_empty() || self.finder.found_for != q {
             return None;
         }
-        self.found.get(id).map(String::as_str).filter(|s| !s.is_empty())
+        self.finder.found.get(id).map(String::as_str).filter(|s| !s.is_empty())
     }
 
     /// `typing_at` for a list of files only, without building a key per file (card 337).

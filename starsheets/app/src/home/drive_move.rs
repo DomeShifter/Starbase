@@ -166,7 +166,7 @@ impl Home {
     /// Search, Recent and Starred rows: the grey "in <drive>" line (with the drive icon) for a file
     /// inside a shared drive. Decided by the folder's "+<id>" path alone, like `item_drive_id`.
     pub(super) fn drive_row_line(&self, f: &FileRow) -> Option<String> {
-        let listing = !self.search.trim().is_empty() || matches!(self.view, Some(View::Recent | View::Starred));
+        let listing = !self.finder.search.trim().is_empty() || matches!(self.view, Some(View::Recent | View::Starred));
         let id = drive_id_of(&f.folder).filter(|_| listing)?;
         Some(format!("in {}", self.drive_name_or_generic(id)))
     }
