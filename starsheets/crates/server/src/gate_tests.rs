@@ -164,7 +164,7 @@ async fn space_is_taken_only_by_the_bin() {
 #[tokio::test]
 async fn a_viewer_cannot_add_a_template_to_a_folder() {
     let (app, ip, boss, vic, _) = shared_doc().await;
-    assert_eq!(send(&app, &ip, "POST", "/api/folders?path=boss&name=Plans", &boss, &[], vec![]).await.status, 200);
+    assert_eq!(send(&app, &ip, "POST", "/api/folders?path=boss&name=Plans", &boss, &[], vec![]).await.status, 201);
     let g = post(&app, &ip, "/api/folders/sharing?path=boss/Plans", &boss, json!({"people": {VIC: "view"}})).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
     let uri = "/api/templates/cv?folder=boss/Plans";
