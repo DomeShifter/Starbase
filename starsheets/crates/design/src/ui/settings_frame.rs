@@ -133,6 +133,8 @@ pub fn settings_frame<R>(
         // The house field draws its 1 px outline outside its height.
         let search_box = Rect::from_center_size(pos2(split + 160.0, top + 36.0), vec2(320.0, size::FIELD_HEIGHT + 2.0));
         let mut sui = part(ui, "search", search_box, Layout::top_down(Align::Min));
+        // The icon and the words are centred in the whole height of the box.
+        sui.spacing_mut().interact_size.y = size::FIELD_HEIGHT - 2.0 * space::XS;
         search_field_painted(&mut sui, look, "settings", search, "Search settings", super::view_bar::search_icon);
         targets.push(("settings:search".to_string(), sui.min_rect()));
         let corner = Rect::from_center_size(pos2(win.right() - 32.0, top + 36.0), vec2(super::ROUND_BUTTON, super::ROUND_BUTTON));

@@ -363,6 +363,8 @@ fn s397c_the_window_is_laid_out_as_the_mockup() {
     assert_eq!((win.left(), win.top(), win.width(), win.height()), (130.0, 70.0, 940.0, 660.0));
     let s = p["search"];
     assert!((s.left() - win.left() - 230.0).abs() < 0.5 && (s.width() - 320.0).abs() < 1.0 && (s.center().y - win.top() - 36.0).abs() < 1.0, "{s:?}");
+    let words = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    assert!((words.center().y - s.center().y).abs() < 1.0, "the words are centred in the search box: {words:?} in {s:?}");
     for l in ["Locale", "Default formats", "Numbers are written"] {
         assert!((h.get_by_label(l).rect().left() - win.left() - 258.0).abs() < 1.0, "{l}: {:?}", h.get_by_label(l).rect());
     }
