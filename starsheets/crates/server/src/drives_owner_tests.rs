@@ -265,6 +265,9 @@ async fn switching_the_hiding_drops_the_kept_file_list() {
     let key = || crate::listcache::key(root, &w.boss_is, "GET", &["files".to_string()], &Default::default()).unwrap();
     crate::hidepath::shown_whole::set(root, true, true);
     crate::listcache::put(key(), u64::MAX / 2, br#"{"files":[{"name":"Kept.csv"}]}"#.to_vec().into());
+    // What other tests' requests do in between, now and then: someone's own mark, then any change.
+    crate::listcache::touched(crate::listcache::Touched::Mine("someone-else"));
+    crate::listcache::changed();
     let kept = async || boss_gets(&w, "/api/files").await.json["files"][0]["name"] == json!("Kept.csv");
     assert!(kept().await, "control: the kept list is given");
     crate::hidepath::shown_whole::set(root, false, false);
