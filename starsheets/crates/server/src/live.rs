@@ -569,8 +569,8 @@ struct Client {
     /// Where the tab is (its last Presence), sent to people who join later.
     presence: Option<(usize, gridcraft_engine::selection::Selection)>,
     /// Waiting for this change as its finished state (after NeedState); other changes from
-    /// this tab are dropped until it comes, and the tab sends them again.
-    blocked: Option<u64>,
+    /// this tab are dropped until it comes, and the tab sends them again. With the command it was.
+    blocked: Option<(u64, String)>,
     /// Changes this tab undid, newest last.
     redo: Vec<Step>,
 }
@@ -1145,12 +1145,14 @@ impl Room {
         }
     }
 
-    fn change(&mut self, client: &str, cseq: u64, base: u64, change: Change) {
+    fn change(&mut self, client: &str, cseq: u64, base: u64, mut change: Change) {
         let Some(c) = self.clients.get(client) else { return };
-        if let Some(waiting) = c.blocked
-            && (cseq != waiting || !matches!(change, Change::State { .. }))
-        {
-            return;
+        if let Some((waiting, id)) = &c.blocked {
+            match &mut change {
+                // The server knows which command this is the finished state of.
+                Change::State { patch } if cseq == *waiting => patch.by = id.clone(),
+                _ => return,
+            }
         }
         if let Change::Cmd { id, .. } = &change
             && !sync::server_allows(id)
@@ -1185,13 +1187,13 @@ impl Room {
             return;
         }
         let Some(after) = self.wb() else { return };
-        if let Change::Cmd { fp, .. } = &change
+        if let Change::Cmd { fp, id, .. } = &change
             && self.same_base(client, base)
             && sync::change_fingerprint(&before, &after) != *fp
         {
             sync::restore_workbook(&mut self.session, &before);
             if let Some(c) = self.clients.get_mut(client) {
-                c.blocked = Some(cseq);
+                c.blocked = Some((cseq, id.clone()));
             }
             self.to(client, &ToClient::NeedState { cseq });
             return;

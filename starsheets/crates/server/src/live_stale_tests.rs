@@ -332,19 +332,16 @@ fn all_there(app: &Shared, file: &str, what: &str) {
     }
 }
 
-/// The tab catches up: it reads everything up to the answer to one more typed cell, and shows the
-/// file as it is now.
+/// The tab catches up: it reads everything sent to it so far (asking the room for its workbook first
+/// means it has dealt with all that came before) and shows the file as it is now.
 fn hears(app: &Shared, file: &str, t: &mut Tab) {
-    does(app, file, t, &[("cell.set", json!({"cell": "H9", "input": "x"}))]);
-    loop {
-        if let ToClient::Applied { seq, client, cseq, .. } = next(t) {
+    let now = live(app, file);
+    while let Ok(m) = t.rx.try_recv() {
+        if let ToClient::Applied { seq, .. } = serde_json::from_str(&m).unwrap() {
             t.seq = seq;
-            if client == t.name && cseq == t.cseq {
-                break;
-            }
         }
     }
-    sync::restore_workbook(&mut t.session, &live(app, file));
+    sync::restore_workbook(&mut t.session, &now);
 }
 
 /// Review of #1403: rows cut, pasted and the emptied rows deleted, all before the refusal is
@@ -470,6 +467,9 @@ fn stale_typing_never_lands_on_another_sheet_or_row() {
     for (what, sheet, at, steps) in orders {
         let (app, file, dir, mut a, mut b) = ada_and_ben();
         ben_types(&app, &file, &mut b);
+        let cellref = gridcraft_engine::core::CellRef::parse(at).unwrap();
+        let on_each_sheet = || -> Vec<String> { live(&app, &file).sheets.iter().map(|sh| sh.value(cellref).to_text().unwrap()).collect() };
+        let mut want = on_each_sheet();
         paste(&app, &file, &mut a);
         does(&app, &file, &mut a, &steps);
         assert_eq!(a.session.active().unwrap().wb.active_sheet(), sheet, "{what}: the sheet number she types on");
@@ -477,10 +477,10 @@ fn stale_typing_never_lands_on_another_sheet_or_row() {
         let lands = what == "bold only";
         assert_eq!(answer_last(&mut a), if lands { Ok(()) } else { Err(OTHERS.into()) }, "{what}");
         all_there(&app, &file, what);
-        let wb = live(&app, &file);
-        let cellref = gridcraft_engine::core::CellRef::parse(at).unwrap();
-        let found: Vec<String> = wb.sheets.iter().map(|sh| sh.value(cellref).to_text().unwrap()).collect();
-        assert_eq!(found, [if lands { "hers" } else { "" }, ""], "{what}: {at} on each sheet");
+        if lands {
+            want[sheet] = "hers".into();
+        }
+        assert_eq!(on_each_sheet(), want, "{what}: {at} on each sheet");
         // Once she has heard, she types there like anyone.
         hears(&app, &file, &mut a);
         does(&app, &file, &mut a, &[("cell.set", json!({"cell": "D9", "input": "again"}))]);
@@ -596,7 +596,8 @@ fn told_by_now(app: &Shared, file: &str, t: &mut Tab) -> Vec<String> {
 }
 
 /// The old tab is told at the very press that was not done, not at the next one (which counts), and
-/// only that tab: not Ben, and not her own other tab. A new tab shows its own box, so never.
+/// only that tab: not Ben, and not her own other tab. A new tab shows its own box, so never. The
+/// next press is an ordinary one: with nothing to redo it is answered so, which no tab shows.
 #[test]
 fn stale_a_refused_undo_is_told_at_once_and_only_to_its_tab() {
     for redo in [false, true] {
@@ -614,7 +615,11 @@ fn stale_a_refused_undo_is_told_at_once_and_only_to_its_tab() {
             for press in 1..=3 {
                 let msg = if redo { ToServer::Redo(heard) } else { ToServer::Undo(heard) };
                 app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg });
-                let want = if old_tab && press == 1 { vec![sync::UNDO_AFTER_REFUSED.to_string()] } else { Vec::new() };
+                let want: &[&str] = match (old_tab, press) {
+                    (true, 1) => &[sync::UNDO_AFTER_REFUSED],
+                    (true, _) if redo => &[sync::NOTHING_TO_REDO],
+                    _ => &[],
+                };
                 assert_eq!(told_by_now(&app, &file, &mut a), want, "{what}: press {press}");
             }
             for t in [&mut b, &mut phone] {
