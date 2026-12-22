@@ -784,8 +784,8 @@ impl Home {
             self.open_purge(None);
         }
         if out.switch {
-            self.scope_all = !self.scope_all;
-            self.store.set_setting("tree_scope_drive", if self.scope_all { "all" } else { "this" });
+            self.lazy.scope_all = !self.lazy.scope_all;
+            self.store.set_setting("tree_scope_drive", if self.lazy.scope_all { "all" } else { "this" });
         }
         if let Some(r) = out.sort.as_ref() {
             egui::Popup::menu(r).show(|ui| self.sort_menu_body(ui));
@@ -854,7 +854,7 @@ impl Home {
 
     /// With "Include subfolders" on, a file from a subfolder says where it is: "In Raw › 2024".
     pub(super) fn in_folder_line(&self, f: &FileRow) -> Option<String> {
-        if !self.scope_all || !self.finder.search.trim().is_empty() {
+        if !self.lazy.scope_all || !self.finder.search.trim().is_empty() {
             return None;
         }
         let top = match self.view.as_ref()? {

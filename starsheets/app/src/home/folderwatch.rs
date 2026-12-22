@@ -106,7 +106,7 @@ impl Home {
         if self.accounts && in_extra(path) {
             // A folder opened by itself: its own listing patches just that folder in place.
             let prefix = format!("{path}\n");
-            self.lazy_asked.retain(|k| !k.starts_with(&prefix));
+            self.lazy.asked.retain(|k| !k.starts_with(&prefix));
             self.ask_lazy(ctx, path, "");
             return;
         }
