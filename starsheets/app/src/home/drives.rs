@@ -124,7 +124,7 @@ pub(super) const DRIVE_BIN_VIEWER: &str = "Only Managers and Editors can open th
 /// Why an Editor's Delete forever and Empty bin are greyed.
 pub(super) const DRIVE_BIN_MANAGER_ONLY: &str = "Only a Manager can delete forever";
 /// The top line of a drive's Bin page.
-pub(super) const DRIVE_BIN_LINE: &str = "Things in this drive's bin are deleted for good after 30 days. Managers and Editors can restore them.";
+pub(super) const DRIVE_BIN_LINE: &str = "Managers and Editors can restore things from this drive's bin.";
 
 /// The role as people read it.
 pub(super) fn role_label(role: &str) -> &'static str {

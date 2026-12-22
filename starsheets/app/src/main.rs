@@ -108,6 +108,8 @@ mod liveline;
 mod localstore;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod localstore_names_tests;
+#[cfg(test)]
+mod menu_claims_tests;
 mod menu_help;
 #[cfg(test)]
 mod menu_help_tests;
