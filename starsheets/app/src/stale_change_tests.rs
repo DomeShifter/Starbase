@@ -27,19 +27,26 @@ struct Page {
 
 type Sheets = Harness<'static, Page>;
 
+/// Frames are 1/60 s apart, as in a browser: at the harness's own 1/4 s a press held for a few frames
+/// is too long for a click, and a test that lets go after a change would pass for that reason alone.
 fn page(session: Session) -> Sheets {
-    let mut h = Harness::builder().with_size(vec2(1280.0, 900.0)).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
-        |ui, p: &mut Page| {
-            let ctx = ui.ctx().clone();
-            p.app.logic(&ctx);
-            p.pivot.intercept(&mut p.app, &ctx);
-            p.shell.ui(&mut p.app, ui);
-            p.pivot.ui(&mut p.app, ui);
-            p.app.ui(ui);
-            crate::house::show_toast(&ctx);
-        },
-        Page { app: SheetApp::new(session, Services::default()), shell: Shell::default(), pivot: PivotPanel::default() },
-    );
+    let mut h = Harness::builder()
+        .with_size(vec2(1280.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, p: &mut Page| {
+                let ctx = ui.ctx().clone();
+                p.app.logic(&ctx);
+                p.pivot.intercept(&mut p.app, &ctx);
+                p.shell.ui(&mut p.app, ui);
+                p.pivot.ui(&mut p.app, ui);
+                p.app.ui(ui);
+                crate::house::show_toast(&ctx);
+            },
+            Page { app: SheetApp::new(session, Services::default()), shell: Shell::default(), pivot: PivotPanel::default() },
+        );
     h.run_steps(4);
     h
 }
