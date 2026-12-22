@@ -831,6 +831,7 @@ impl Shell {
                             .response
                     }
                 };
+                house::target(ui.ctx(), &format!("toolbar:{tip}"), r.rect);
                 r.on_hover_text(*tip);
             }
             Colour(icon, tip, id, reset_label, reset_value) => {
@@ -1085,11 +1086,7 @@ impl Shell {
 fn tool_menu(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, &str)]) {
     let icon_row = items.iter().all(|(l, _, _)| l.starts_with("icon:"));
     let run = |app: &mut SheetApp, ui: &mut Ui, id: &str, p: &str| {
-        if id.starts_with("panel:") {
-            run_entry_with(app, ui.ctx(), id, params(p));
-        } else {
-            app.run_or_alert(id, params(p));
-        }
+        run_entry_with(app, ui.ctx(), id, params(p));
         ui.close();
     };
     if icon_row {
@@ -1119,21 +1116,11 @@ fn tool_menu(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, &str)]) {
             continue;
         }
         let (name, sample) = label.split_once('|').unwrap_or((label, ""));
-        if is_merge(id) {
-            let on = crate::merge::enabled(app, id);
-            if ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(name, sample, false))).inner.clicked() {
-                ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::merge::REQUEST), id.to_string()));
-                ui.close();
-            }
-        } else if ui.add_sized([width, 32.0], menu_row(name, sample, false)).clicked() {
+        let on = !crate::merge::is_merge(id) || entry_enabled(app, id);
+        if ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(name, sample, false))).inner.clicked() {
             run(app, ui, id, p);
         }
     }
-}
-
-/// The merge commands, which go through the "Heads up!" warning (merge.rs).
-fn is_merge(id: &str) -> bool {
-    matches!(id, "home.mergeCells" | "home.mergeDown" | "home.mergeAcross" | "home.unmergeCells")
 }
 
 /// The name in the title row: the file's name without its extension ("Budget", not
@@ -1653,6 +1640,10 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
     if filterviews::handles(id) {
         return filterviews::run(app, id, &params);
     }
+    // Merging and splitting ask before anything is lost (cards 413 and 414).
+    if crate::merge::handles(id) {
+        return crate::merge::request(ctx, id);
+    }
     match id {
         "panel:smartFill" => return crate::smartfill::accept(app),
         "panel:smartFillToggle" => return crate::smartfill::set_off(!crate::smartfill::off()),
@@ -1846,7 +1837,8 @@ pub fn entries() -> Vec<Entry> {
     out
 }
 
-/// Runs an entry found by Help › Search the menus.
+/// Runs an entry found by Help › Search the menus: exactly what a click on its row does
+/// ([`run_entry_with`], questions and all).
 pub fn run_found(app: &mut SheetApp, ctx: &egui::Context, e: &Entry) {
     run_entry_with(app, ctx, e.id, params(e.params));
 }
@@ -1857,6 +1849,9 @@ pub fn run_found(app: &mut SheetApp, ctx: &egui::Context, e: &Entry) {
 pub fn entry_enabled(app: &SheetApp, id: &str) -> bool {
     if let Some(on) = crate::menuactions::enabled(&app.session, id) {
         return on;
+    }
+    if crate::merge::is_merge(id) {
+        return crate::merge::enabled(app, id);
     }
     if id.starts_with("panel:") || id.starts_with("ui:") || matches!(id, "edit.copy" | "edit.cut" | "edit.paste" | "edit.undo" | "edit.redo") {
         return true;
@@ -1914,14 +1909,6 @@ fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, pa
     let width = menu_style(ui, with_icons || items.iter().any(|i| matches!(i, Cmd(_, _, THIS_SHEET))));
     for item in items {
         match item {
-            Cmd(label, id, keys) if is_merge(id) => {
-                let on = crate::merge::enabled(app, id);
-                let r = ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(label, keys, with_icons))).inner;
-                if crate::menu_help::hover(r, &format!("{path} › {label}"), menus).clicked() {
-                    ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::merge::REQUEST), id.to_string()));
-                    ui.close();
-                }
-            }
             Cmd(label, id, keys) | CmdWith(label, id, keys, _) => {
                 let on = entry_enabled(app, id);
                 let text = crate::menuactions::label(&app.session, label);
@@ -1956,13 +1943,15 @@ fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, pa
                     (None, false) => None,
                 };
                 let b = starbase_design::ui::menu_sub_button(icon, label, icons::icon("arrow_right"), theme::text(), width);
-                egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
+                let (r, _) = egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
                     let width = menu_items_in(app, ui, sub, &format!("{path} › {label}"), menus);
                     // Data › Filter views also lists the sheet's views.
                     if *label == "Filter views" {
                         filterviews::menu_list(app, ui, width);
                     }
                 });
+                // Its own name for tests: a row in it, or a toolbar button, may read the same.
+                house::target(ui.ctx(), &format!("submenu:{label}"), r.rect);
             }
             Sep => menu_sep_width(ui, width),
         }
