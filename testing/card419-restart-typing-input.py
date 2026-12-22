@@ -11,12 +11,17 @@ from urllib.parse import quote
 from starbase_browser import session, _store_js, _login, J
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-ROUNDS = 5
+ROUNDS = int(next((a[7:] for a in sys.argv[1:] if a.startswith("rounds=")), 5))
 FAILS = []
-# Counts the live connection's Welcomes (one per connection) without changing anything.
-SPY = r"""(() => { const P = WebSocket.prototype, od = Object.getOwnPropertyDescriptor(P, 'onmessage'); window.__welcomes = 0;
+# Notes what goes over the live connection (for the report of a failure) without changing anything.
+SPY = r"""(() => { const P = WebSocket.prototype, od = Object.getOwnPropertyDescriptor(P, 'onmessage'), send = P.send; window.__welcomes = 0; window.__log = [];
+ const note = (way, d) => { if (typeof d !== 'string') { window.__log.push([Math.round(performance.now()), way, 'binary']); return; }
+   const j = JSON.parse(d), c = j.c || {}; if (j.t === 'welcome' && way === 'got') window.__welcomes++;
+   if (['presence', 'people', 'check'].includes(j.t)) return;
+   const q = c.change && c.change.c && c.change.c.params; window.__log.push([Math.round(performance.now()), way, j.t, c.client, c.cseq, c.base, c.seq, q && (q.cell || '') + '=' + (q.input || '')]); };
+ P.send = function (d) { note('sent', d); return send.call(this, d); };
  Object.defineProperty(P, 'onmessage', { configurable: true, get() { return od.get.call(this); }, set(f) {
-   od.set.call(this, f && (e => { if (typeof e.data === 'string' && e.data.startsWith('{"t":"welcome"')) window.__welcomes++; f.call(this, e); })); } }); })();"""
+   od.set.call(this, f && (e => { note('got', e.data); f.call(this, e); })); } }); })();"""
 
 
 def check(ok, what, d=""):
@@ -65,7 +70,20 @@ def in_file(ctx, base, fid):
     return out
 
 
+def sent_twice(p):
+    """Changes this tab sent more than once on one connection without being asked to (need_state)."""
+    out, sent = [], set()
+    for _, way, t, _, cseq, *_ in (e for e in p.evaluate("window.__log") if len(e) > 4):
+        if way == "sent" and t == "hello": sent = set()
+        elif way == "got" and t == "need_state": sent = {c for c in sent if c < cseq}
+        elif way == "sent" and t == "change":
+            if cseq in sent: out.append(cseq)
+            sent.add(cseq)
+    return out
+
+
 def main():
+    if ROUNDS > 7: invalid("at most 7 rounds: the typing would reach the rows below which rows are inserted")
     b = os.environ.get("SBK_BROWSER") or "chromium"
     with session(browser=b, verify_theme=False) as s:
         def ctx(user, pw):
@@ -84,10 +102,11 @@ def main():
         pa, pb = openp(ca), openp(cb)
         run(pa, "cell.set", cell="A120", input="marker")
         want = {"A120": "marker"}
-        rows = {"C": 1, "F": 1}
+        rows, typed = {"C": 1, "F": 1}, []
 
         def type_one(p, col, text):
             """One value with the real keyboard; Enter moves down, so the next one follows below."""
+            typed.append((f"{col}{rows[col]}", round(p.evaluate("performance.now()"))))
             p.keyboard.type(text); p.keyboard.press("Enter"); want[f"{col}{rows[col]}"] = text; rows[col] += 1
             # In Firefox, keys that arrive within one drawn frame can be taken in the wrong order (Enter after the next
             # value's first letters), with or without a restart (seen 22 Dec with no restart at all). That is another bug,
@@ -113,7 +132,13 @@ def main():
             ok = wait(same, 25)
             diff = {w: sorted(set(want.items()) ^ set(g.items()))[:8] for w, g in got.items()}
             check(ok, f"{b} round {n}: both screens and the file hold exactly the {len(want)} values typed", "" if ok else diff)
-            if not ok: want.clear(); want.update(got["ada"])
+            if not ok:
+                for name, p in (("ada", pa), ("ben", pb)):
+                    print(f"TRACE {name} typed", [(k, t) for k, t in typed[-34:] if k[0] == ("C" if name == "ada" else "F")], flush=True)
+                    print(f"TRACE {name} connection", p.evaluate("window.__log.slice(-90)"), flush=True)
+                want.clear(); want.update(got["ada"])
+        for name, p in (("ada", pa), ("ben", pb)):
+            check(not sent_twice(p), f"{b}: {name}'s tab sent no change twice after reconnecting", sent_twice(p))
         pa.screenshot(path=os.path.join(s.shots, f"{b}-end.png"))
         # The check itself sees a missing value.
         run(pa, "cell.set", cell="H1", input="not expected"); check(cells(pa) != want, "control: a difference is noticed")
