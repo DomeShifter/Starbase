@@ -77,6 +77,8 @@ def run(browser, base):
             s.hook("range.setValues", range="F2", values=[["x\ty"]], parse=False)
             s.hook("cell.set", cell="G2", input="mine")
             s.hook("review.newNote", cell="G2", text="G note", author="Ada")
+            s.hook("cell.set", cell="H1", input="kept")
+            s.hook("review.newNote", cell="H2", text="H note", author="Ada")
             s.need(s.wait_for(lambda: s.snapshot("live") and s.snapshot("saveStatus") == "Saved", secs=30), "live and saved", s.snapshot("saveStatus"))
             fid = s.snapshot("fileId")
             r = s.pg.request.post(f"{s.base}/api/files/{fid}/sharing", data={"people": {"bob": "edit"}})
@@ -130,12 +132,23 @@ def run(browser, base):
         # 3. The Format menu asks the same; Escape is no.
         select(s, "A1:B2", "A1")
         s.click("menu:Format")
-        s.click("submenu:Merge cells")
+        # The sub-menu opens as the pointer arrives and stays open on the click, so the click itself changes nothing.
+        s.click("submenu:Merge cells", expect=lambda: shown("Merge vertically"))
         s.click("Merge vertically")
         ok("menu: the question is shown", s.wait_for(lambda: shown("Merge") and shown("Cancel"), secs=6))
         s.key("Escape")
         ok("menu, Escape: the question is gone", s.wait_for(lambda: not shown("Cancel"), secs=6))
         both("menu, Escape: nothing changed", "A1:B2", block)
+
+        # 3b. A comment that would be hidden is asked about too, though no value would go.
+        select(s, "H1:H2", "H1")
+        search("Merge all")
+        ok("comment: the question is shown", s.wait_for(lambda: shown("Merge") and shown("Cancel"), secs=6))
+        s.shot(f"{browser}-c413-comment")
+        s.click("Cancel")
+        both("comment, Cancel: nothing changed", "H1:H2", {"H1": "kept"})
+        ok("comment, Cancel: the comment is there", note(bob, "H2") == "H note", note(bob, "H2"))
+        s.pg.bring_to_front()
 
         # 4. Split text to columns.
         split = {"F1": "=1/3", "F2": "x\ty", "G2": "mine"}
