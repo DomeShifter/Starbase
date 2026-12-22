@@ -243,8 +243,9 @@ def made(p):
 
 def damaged(p):
     s, res = p.s, p.res
-    said = lambda: " ".join(str(s.snapshot(f"shell.{k}") or "") for k in ("notice", "saved"))  # noqa: E731
-    res["she is told"] = bool(s.wait_for(lambda: "Couldn't open the presentation" in said(), 10, 0.2))
+    # The line in the title row, not the save state's tooltip.
+    res["she is told"] = bool(s.wait_for(lambda: "Couldn't open the presentation" in p.notice(), 10, 0.2))
+    s.pg.wait_for_timeout(500)
     s.shot(f"{p.app}-damaged")
     s.hook("slide.new")
     s.need(s.wait_for(lambda: any(d["dirty"] for d in s.snapshot("documents") or []), 5, 0.1), "the empty page has a change")
@@ -254,7 +255,8 @@ def damaged(p):
     res["no save was sent"] = not p.puts
     res["the file has its bytes"] = p.bytes() == p.mine
     res["no other file made"] = len(p.files()) == 2
-    print(f"  said={said()!r} versions={p.versions()} files={p.files()}", flush=True)
+    res["it is still said"] = "Couldn't open the presentation" in p.notice()
+    print(f"  said={p.notice()!r} versions={p.versions()} files={p.files()}", flush=True)
 
 
 def show(p):

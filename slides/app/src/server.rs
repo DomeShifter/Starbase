@@ -660,6 +660,10 @@ impl Link {
         {
             let mut s = self.state.borrow_mut();
             s.version = o.version.clone();
+            if first {
+                // An earlier read may have failed; nothing was saved before the file was here.
+                s.saved = Saved::Nothing;
+            }
             s.name = o.name.clone();
             s.folder = o.folder.clone();
         }
@@ -1113,6 +1117,12 @@ impl crate::shell::Drive for Link {
         let s = self.state.borrow();
         if let Some(lost) = &s.lost {
             return Some(lost.clone());
+        }
+        // The file is not on the page, and why: the save state beside it only says "Can't save".
+        if s.own.is_empty()
+            && let Saved::Failed(why) = &s.saved
+        {
+            return Some(why.clone());
         }
         s.notice.as_ref().filter(|(_, at)| now() - at < NOTICE_MS).map(|(m, _)| m.clone())
     }
