@@ -36,13 +36,13 @@ impl Home {
 
     /// Takes Alt+/ and Ctrl+/, draws the box and runs what was picked.
     pub(super) fn commands_ui(&mut self, ctx: &egui::Context) {
-        self.palette.keys(ctx, true);
-        if !self.palette.is_open() {
+        self.finder.palette.keys(ctx, true);
+        if !self.finder.palette.is_open() {
             return;
         }
         let look = crate::theme::cmd_look();
         let commands = self.commands();
-        if let Some(id) = self.palette.ui(ctx, &look, &commands) {
+        if let Some(id) = self.finder.palette.ui(ctx, &look, &commands) {
             self.run_command(ctx, &id);
         }
     }
@@ -111,8 +111,8 @@ impl Home {
                 self.mixed = !self.mixed;
                 self.save_sort();
             }
-            "help.search" => self.palette.open(Mode::Search),
-            "help.shortcuts" => self.palette.open(Mode::Shortcuts),
+            "help.search" => self.finder.palette.open(Mode::Search),
+            "help.shortcuts" => self.finder.palette.open(Mode::Shortcuts),
             _ => {}
         }
         ctx.request_repaint();
