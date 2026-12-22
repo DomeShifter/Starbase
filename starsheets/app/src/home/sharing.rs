@@ -290,9 +290,8 @@ mod tests {
         home.files = vec![FileRow { id: "f1".into(), name: "plan.txt".into(), folder: "ada".into(), sharing: Some(share), ..Default::default() }];
         home.details = Some((Item::File("f1".into()), None));
         home.panel.confirm_stop = Some(Item::File("f1".into()));
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(700.0, 500.0))
-            .build_ui_state(|ui, home: &mut Home| home.stop_sharing_dialog(ui.ctx()), home);
+        let mut h =
+            Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_ui_state(|ui, home: &mut Home| home.stop_sharing_dialog(ui.ctx()), home);
         h.run();
         let _ = h.get_by_label("Stop sharing?");
         h.get_by_label(button).click();
