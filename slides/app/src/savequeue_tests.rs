@@ -27,7 +27,7 @@ fn failed(bytes: &str, base: &str) -> SaveQueue {
 fn s417_way_back_table() {
     for (page, busy, kept, want, why) in [
         (Page::Live, true, true, Step::Nothing, "the file is on the page"),
-        (Page::Older, false, true, Step::Nothing, "still looking at an older version"),
+        (Page::Live.look(), false, true, Step::Nothing, "still looking at an older version"),
         (BACK, true, false, Step::Wait, "a read now could miss the save on its way"),
         (BACK, true, true, Step::Wait, "the same"),
         (BACK, false, true, Step::ShowKept, "unsaved work comes back, it is not replaced by a read"),
@@ -47,7 +47,7 @@ fn s417_read_file_goes_on_the_page_only_when_nothing_is_lost() {
         (Page::Live, false, true, false, true, "opening Version history shows the newest file"),
         (Page::Live, false, true, true, false, "typing is not on the server yet"),
         (Page::Live, false, false, false, false, "a save landed since: the read is older than the page"),
-        (Page::Older, false, true, false, false, "an older version was picked meanwhile"),
+        (Page::Live.look(), false, true, false, false, "an older version was picked meanwhile"),
         (BACK, false, false, true, true, "the way back ends only with the file itself"),
         (RESTORED, false, true, false, true, "the restored file"),
     ] {
@@ -69,10 +69,10 @@ fn s417_failed_save_keeps_its_own_version() {
 #[test]
 fn s417_restore_turns_the_kept_save_into_a_copy() {
     let mut q = failed("ADATWO", "v1");
-    q.put_aside();
+    q.put_aside(true);
     assert_eq!(q.take_due_unless(1_000.0 + 9.0 * WAIT, WAIT, false), None, "never sent over the restored file");
     assert!(q.unsaved() && q.retrying(), "still to be kept");
-    assert_eq!(q.take_aside(2_000.0, WAIT).as_deref(), Some(&b"ADATWO"[..]), "copied at once");
+    assert_eq!(q.take_aside(2_000.0, WAIT), Some((b"ADATWO".to_vec(), true)), "copied at once");
     assert_eq!(q.take_aside(2_000.0 + 2.0 * WAIT, WAIT), None, "one try at a time");
     q.aside_done(false, 3_000.0);
     assert!(q.unsaved(), "the copy failed: still unsaved");
@@ -101,15 +101,25 @@ fn s417_way_back_waits_for_the_save_on_its_way() {
     }
 }
 
+/// Content that could not go on the page again is a copy too, but no Restore is named for it.
+#[test]
+fn s417b_copy_knows_whether_a_restore_made_it() {
+    for restored in [false, true] {
+        let mut q = failed("ADATWO", "v1");
+        q.put_aside(restored);
+        assert_eq!(q.take_aside(2_000.0, WAIT), Some((b"ADATWO".to_vec(), restored)));
+    }
+}
+
 /// Editing the restored file while the copy is still to be made loses neither.
 #[test]
 fn s417_new_save_does_not_drop_what_was_put_aside() {
     let mut q = failed("ADATWO", "v1");
-    q.put_aside();
+    q.put_aside(true);
     let sent = q.queue(save("MORE", "v2")).unwrap();
     assert_eq!(q.answered(sent, stored("v3"), 2_000.0), None);
     assert!(q.unsaved());
-    assert_eq!(q.take_aside(2_000.0, WAIT).as_deref(), Some(&b"ADATWO"[..]));
+    assert_eq!(q.take_aside(2_000.0, WAIT), Some((b"ADATWO".to_vec(), true)));
 }
 
 /// Fast typing: B is typed while A is on its way, and goes over the version A made. With A's old

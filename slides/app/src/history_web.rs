@@ -25,7 +25,8 @@ enum Reply {
     Bytes(Vec<u8>),
     Restored(String),
     Reload,
-    Failed(String),
+    /// What went wrong; `true`: a Restore did.
+    Failed(String, bool),
 }
 
 pub struct Panel {
@@ -36,6 +37,8 @@ pub struct Panel {
     show: Vec<Show>,
     /// The restore in flight is an Undo (no second "Restored" message).
     undoing: bool,
+    /// A Restore was asked for and has no answer yet.
+    asked: bool,
     pub note: Option<String>,
     /// Height of the bar + read-only strip last frame (the room reserved above the slide).
     strip_h: f32,
@@ -43,7 +46,7 @@ pub struct Panel {
 
 impl Default for Panel {
     fn default() -> Self {
-        Panel { inbox: Rc::default(), id: String::new(), client: Client::default(), show: Vec::new(), undoing: false, note: None, strip_h: 0.0 }
+        Panel { inbox: Rc::default(), id: String::new(), client: Client::default(), show: Vec::new(), undoing: false, asked: false, note: None, strip_h: 0.0 }
     }
 }
 
@@ -81,8 +84,10 @@ impl Panel {
     }
 
     /// Runs one of the shared client's requests: the call, and what its answer does.
-    fn run(&self, ctx: &egui::Context, req: Req) {
+    fn run(&mut self, ctx: &egui::Context, req: Req) {
         let Some((method, url)) = vc::request("api/files", &self.id, &req) else { return };
+        let restore = matches!(req, Req::Restore(_));
+        self.asked |= restore;
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
         let url = api(&url);
         wasm_bindgen_futures::spawn_local(async move {
@@ -98,13 +103,18 @@ impl Panel {
                 },
                 Ok((code, ..)) => match req {
                     Req::Load | Req::More(_) => Reply::List(Err(format!("Couldn't load the version history ({code})")), matches!(req, Req::More(_))),
-                    _ => Reply::Failed(format!("Couldn't {} ({code}).", what(&req))),
+                    _ => Reply::Failed(format!("Couldn't {} ({code}).", what(&req)), restore),
                 },
-                Err(e) => Reply::Failed(format!("Couldn't reach the server: {e}")),
+                Err(e) => Reply::Failed(format!("Couldn't reach the server: {e}"), restore),
             };
             inbox.borrow_mut().push(r);
             ctx.request_repaint();
         });
+    }
+
+    /// A Restore was asked for, and the page does not know its outcome yet.
+    pub fn restoring(&self) -> bool {
+        self.asked || self.show.iter().any(|s| matches!(s, Show::Restored))
     }
 
     /// What to show after this frame (taken once).
@@ -143,6 +153,7 @@ impl Panel {
                     }
                 }
                 Reply::Restored(id) => {
+                    self.asked = false;
                     if std::mem::take(&mut self.undoing) {
                         self.client.close();
                         self.client.take_reqs();
@@ -155,7 +166,8 @@ impl Panel {
                     self.run(ctx, Req::Load);
                 }
                 Reply::Reload => self.run(ctx, Req::Load),
-                Reply::Failed(e) => {
+                Reply::Failed(e, restore) => {
+                    self.asked &= !restore;
                     self.client.panel.restoring = false;
                     self.note = Some(e);
                 }

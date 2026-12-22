@@ -4,8 +4,10 @@ ada types in a real browser; bob saves through the API; failed, slow and cut req
   open / back / restore : ada's save fails, bob saves, ada opens Version history (and goes back from the
       oldest version, or restores it), then saves work again. WANTED: bob's file (or the restored one) stays,
       ada's words are in a "(conflicted copy)", and she is told.
+  own : the same as open, by bob, who may change the file but only view its folder (ada saves the newer one);
+      the copy cannot go beside the file. WANTED: it is in his own files, and he is told where.
   cut / slow : back from an older version while the current file gets no answer (or a late one): typing does
-      nothing, a message shows, the newest file comes back by itself and can then be edited.
+      nothing and says so, a message shows, the newest file comes back by itself and can then be edited.
   moving : the folder moves while she types: the words are on the server once it ends, never "saved" before.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
@@ -15,10 +17,11 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["open", "back", "restore", "fast"]  # "cut", "slow", "moving": card 417 part 2, named on the command line until then
-PASSWORDS = {"bob": "bobspassword"}
+CASES = ["open", "back", "restore", "own", "cut", "slow", "moving", "fast"]
+PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
-_bob = {}
+MOVING = "Its folder is being moved; try again when that finishes."  # the server's words (place.rs)
+_api = {}  # one sign-in per person: the server limits them
 
 
 def q(x):
@@ -33,12 +36,12 @@ def words(b):
     return " | ".join(html.unescape("".join(re.findall(r"<a:t(?: [^>]*)?>([^<]*)<", z.read(n).decode()))) for n in names)
 
 
-def replaced(b, old, new):
+def replaced(b, old, new, only=".xml"):
     src, out, hits = zipfile.ZipFile(io.BytesIO(b)), io.BytesIO(), 0
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for i in src.infolist():
             d = src.read(i.filename)
-            if i.filename.endswith(".xml"):
+            if i.filename.endswith(only):
                 hits += d.count(old.encode())
                 d = d.replace(old.encode(), new.encode())
             z.writestr(i, d)
@@ -46,21 +49,42 @@ def replaced(b, old, new):
     return out.getvalue()
 
 
+def titled(b):
+    """A blank presentation has no text box to type in: this puts one with TITLE on its slide."""
+    box = """<p:sp><p:nvSpPr><p:cNvPr id="99" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1219200" y="1371600"/>\
+<a:ext cx="9753600" cy="1714500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:p>\
+<a:pPr algn="ctr"/><a:r><a:rPr lang="en-GB" sz="4000"/><a:t>TITLE</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>"""
+    return replaced(b, "</p:spTree>", box, only="ppt/slides/slide1.xml")
+
+
 class Deck:
-    """One presentation of ada's, its page, and what the page's requests meet on their way."""
+    """One presentation, its page, and what the page's requests meet on their way. The page is ada's
+    (`own`: bob's); the other one of the two saves through the API."""
 
     def __init__(self, s, case):
+        self.other = "ada" if case == "own" else "bob"
         self.s, self.case, self.res = s, case, {}
         self.save_error = False      # the server answers 500 to saves
         self.save_delay = 0          # seconds before a save goes on
         self.reads = None            # what the next read of the file meets: "cut" / "slow"
-        self.held, self.moving, self.puts = [], False, []
+        self.held, self.moving, self.refused, self.puts = [], False, 0, []
         self.stem = f"c417-{case}-{secrets.token_hex(3)}"
-        r = s.ctx.request.post(s.base + f"/api/new?kind=slides&name={self.stem}&folder=&token={self.stem}")
-        s.need(r.status < 300, "presentation made", (r.status, r.text()[:200]))
-        self.fid = r.json()["id"]
-        r = s.ctx.request.post(s.base + f"/api/files/{self.fid}/sharing", data='{"people":{"bob":"edit"}}', headers=J)
-        s.need(r.status < 400, "shared with bob", (r.status, r.text()[:200]))
+        ada = self.api("ada") if case == "own" else s.ctx.request
+
+        def ask(what, method, path, **kw):
+            r = ada.fetch(s.base + path, method=method, **kw)
+            s.need(r.status < 300, what, (r.status, r.text()[:200]))
+            return r
+
+        blank = ask("blank made", "POST", f"/api/new?kind=slides&name={self.stem}-blank&folder=&token={self.stem}").json()["id"]
+        data = titled(ask("blank read", "GET", f"/api/files/{blank}").body())
+        folder = ""
+        if case == "own":
+            folder = f"ada/{self.stem}-team"
+            ask("folder made", "POST", f"/api/folders?path={q(folder)}")
+            ask("folder: bob may view", "POST", f"/api/folders/sharing?path={q(folder)}", data='{"people":{"bob":"view"}}', headers=J)
+        self.fid = ask("presentation made", "POST", f"/api/files?folder={q(folder)}&name={self.stem}.pptx", data=data).json()["id"]
+        ask("shared with bob", "POST", f"/api/files/{self.fid}/sharing", data='{"people":{"bob":"edit"}}', headers=J)
         s.pg.route("**/api/files**", self.meet)
         s.open("slides", path=f"/slides/?file={self.fid}&test")
         s.need(s.wait_for(lambda: self.shell().get("serverName") and self.dump(), 40), "opened")
@@ -73,6 +97,9 @@ class Deck:
             self.puts.append((self.save_error, r.headers.get("if-match", "")))
             if self.save_error:
                 return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
+            if self.moving:
+                self.refused += 1
+                return route.fulfill(status=409, body=json.dumps({"error": MOVING}), headers=J)
             if self.save_delay:
                 self.s.pg.wait_for_timeout(self.save_delay * 1000)
         elif r.method == "POST" and "/api/files?" in r.url and self.save_error:
@@ -110,7 +137,10 @@ class Deck:
         return words(self.get(f"/api/files/{fid or self.fid}").body())
 
     def copies(self):
-        return [f["id"] for f in self.get("/api/files").json()["files"] if self.stem in f["name"] and "conflicted" in f["name"]]
+        return [f["id"] for f in self.copy_rows()]
+
+    def copy_rows(self):
+        return [f for f in self.get("/api/files").json()["files"] if self.stem in f["name"] and "conflicted" in f["name"]]
 
     def edit(self):
         self.s.pg.mouse.dblclick(758, 320)
@@ -122,16 +152,23 @@ class Deck:
         self.s.pg.keyboard.type(text, delay=20)
         self.s.pg.wait_for_timeout(300)
         self.s.pg.keyboard.press("Escape")
+        self.s.need(self.s.wait_for(lambda: text in self.dump(), 5, 0.2), f"{text} typed on the slide")
 
-    def put_as_bob(self, old, new):
-        s = self.s
-        if "r" not in _bob:
-            _bob["r"] = s.pw.request.new_context()
-            a = _bob["r"].post(s.base + "/api/login", data=json.dumps({"username": "bob", "password": PASSWORDS["bob"]}), headers=J)
-            assert a.status == 200, f"bob's sign-in: {a.status}"
-        a = _bob["r"].get(f"{s.base}/api/files/{self.fid}")
-        b = _bob["r"].put(f"{s.base}/api/files/{self.fid}", data=replaced(a.body(), old, new), headers={"If-Match": a.headers["etag"]})
-        assert b.status == 200, f"bob's save: {b.status} {b.text()[:200]}"
+    def api(self, who):
+        """Someone without a page (signed in anew for each browser session: it is closed with it)."""
+        if _api.get(who, (None,))[0] is not self.s:
+            r = self.s.pw.request.new_context(storage_state=_api[who][2]) if who in _api else self.s.pw.request.new_context()
+            if who not in _api:
+                a = r.post(self.s.base + "/api/login", data=json.dumps({"username": who, "password": PASSWORDS[who]}), headers=J)
+                assert a.status == 200, f"{who}'s sign-in: {a.status}"
+            _api[who] = (self.s, r, r.storage_state())
+        return _api[who][1]
+
+    def put_by_other(self, old, new):
+        r, url = self.api(self.other), f"{self.s.base}/api/files/{self.fid}"
+        a = r.get(url)
+        b = r.put(url, data=replaced(a.body(), old, new), headers={"If-Match": a.headers["etag"]})
+        assert b.status == 200, f"{self.other}'s save: {b.status} {b.text()[:200]}"
 
     def typed_and_saved(self, text):
         self.type(text)
@@ -152,26 +189,29 @@ class Deck:
 
 
 def failed_save(d):
-    """open, back, restore."""
+    """open, back, restore, own."""
     s, how = d.s, d.case
     with s.setup():
         d.typed_and_saved("ADAONE")
         d.save_error = True
         d.type("ADATWO")
         s.need(s.wait_for(lambda: any(bad for bad, _ in d.puts), 30, 0.2), "a save failed")
-        d.put_as_bob("ADAONE", "BOBNEW")
-        s.need("BOBNEW" in d.server(), "bob's words are the file")
+        d.put_by_other("ADAONE", "BOBNEW")
+        s.need("BOBNEW" in d.server(), "the other's words are the file")
     s.click_text("save-icon")
-    if how != "open":
+    if how in ("back", "restore"):
         d.pick_oldest("ADATWO")
         s.click_text("history:close" if how == "back" else "history:restore")
     s.pg.wait_for_timeout(2000)
     d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
     d.save_error = False
     kept = f'{d.stem}.pptx" was restored' if how == "restore" else "Someone else changed"
-    d.res["she is told"] = d.notice_has(kept, "(conflicted copy)")
+    d.res["she is told"] = d.notice_has(kept, "(conflicted copy)", *(["in your own files"] if how == "own" else []))
+    print("  told:", d.shell().get("notice"), flush=True)
     s.shot(f"{how}-told")
     d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 20)) and "ADATWO" in d.server(d.copies()[0])
+    if how == "own":
+        d.res["in his own files"] = [f["folder"] for f in d.copy_rows()] == ["bob"]
     d.res["then saved"] = bool(s.wait_for(d.saved, 20))
     s.pg.wait_for_timeout(17000)  # past one more retry time
     t = d.server()
@@ -191,7 +231,7 @@ def slow_way_back(d):
     s = d.s
     with s.setup():
         d.typed_and_saved("FIRST")
-        d.put_as_bob("FIRST", "NEWEST")
+        d.put_by_other("FIRST", "NEWEST")
         s.open("slides", path=f"/slides/?file={d.fid}&test")
         s.need(s.wait_for(lambda: "NEWEST" in d.dump(), 40), "newest file on the page")
         s.click_text("save-icon")
@@ -199,11 +239,16 @@ def slow_way_back(d):
     d.reads = d.case
     s.click_text("history:close")
     assert s.wait_for(lambda: d.reads is None, 10, 0.1), "the page never read the current file"
+    if d.case == "cut":  # read again after 5 s
+        d.res["a plain message"] = d.notice_has("Couldn't reach the server", secs=3)
+        s.shot("cut-message")
     d.edit()
     s.pg.keyboard.type("EDIT", delay=20)
     d.res["nothing can be typed meanwhile"] = d.page() == "returning" and "EDIT" not in d.dump()
-    d.res["a plain message"] = d.notice_has("Couldn't reach the server" if d.case == "cut" else "slow to answer", secs=15)
-    s.shot(f"{d.case}-message")
+    d.res["and that is said"] = d.notice_has("isn't open yet", secs=3)
+    if d.case == "slow":
+        d.res["a plain message"] = d.notice_has("slow to answer", secs=15)
+        s.shot("slow-message")
     for r in d.held:
         r.continue_()
     d.res["the newest file comes back"] = bool(s.wait_for(lambda: d.page() == "live" and "NEWEST" in d.dump(), 20, 0.2))
@@ -219,21 +264,24 @@ def moving(d):
     with s.setup():
         d.typed_and_saved("BEFORE")
         d.edit()
-    n, d.moving = 0, True
+    n, d.moving, told = 0, True, False
     while n < 40 and not d.shell().get("viewOnly"):
         s.pg.keyboard.type("x")
+        told |= "Not saved: Its folder is being moved" in (d.shell().get("notice") or "")
         s.pg.wait_for_timeout(350)
         n += 1
     assert d.shell().get("viewOnly"), "the page never noticed the move"
     s.pg.keyboard.type("LATE", delay=50)
     s.pg.keyboard.press("Escape")
     s.pg.wait_for_timeout(5000)
+    print("  saves refused during the move:", d.refused, "said:", told, flush=True)
     d.res["typed words on the page"] = "LATE" in d.dump()
     d.res["not on the server, and not called saved"] = "LATE" not in d.server() and not d.saved()
     s.shot("moving")
     d.moving = False
     d.res["saved after the move"] = bool(s.wait_for(lambda: "LATE" in d.server() and d.saved(), 40))
     d.res["no copy"] = d.copies() == []
+    d.res["the move is no conflict"] = d.refused == 0 or "changed" not in (d.shell().get("notice") or "")
 
 
 def fast(d):
@@ -267,7 +315,7 @@ def main():
         try:
             with Session(br, base=os.environ.get("SBK_BASE"), outdir="shots", theme="light") as s:
                 with s.setup():
-                    s.sign_in("ada")
+                    s.sign_in("bob", PASSWORDS["bob"]) if case == "own" else s.sign_in("ada")
                     d = Deck(s, case)
                 res = d.res
                 {"cut": slow_way_back, "slow": slow_way_back, "moving": moving, "fast": fast}.get(case, failed_save)(d)

@@ -13,7 +13,8 @@
 //! - Save: `PUT api/files/<id>` with `If-Match: <version>`, one at a time; a save made while one
 //!   is on its way waits, and only the newest waiting one is sent.
 //! - Changed elsewhere (409): the server's file is never overwritten. This version is kept as a
-//!   new file beside it, "<name> (conflicted copy).pptx", and the page carries on with that copy.
+//!   new file beside it, "<name> (conflicted copy).pptx" (or in the person's own files, when they
+//!   can't add any there), and the page carries on with that copy.
 //! - Read again (Version history, Restore): never over unsaved work, and a save still waiting goes
 //!   with the version it was made on (card 417: the rules are in `savequeue.rs`).
 //! - Not signed in (401): the page goes to the home screen's sign-in, which comes back to this link.
@@ -23,7 +24,7 @@
 //! title row shows "Saving…" / "Saved to Starbase". A failed save is tried again every
 //! [`RETRY_MS`]; leaving the page asks first while anything is not yet on the server.
 
-use crate::savequeue::{Answer, Page, Save, SaveQueue, Step, may_show, next_step};
+use crate::savequeue::{Answer, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copy_in_own_files, may_save, may_show, next, next_step};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -42,6 +43,12 @@ const QUIET_MS: f64 = 2000.0;
 const RETRY_MS: f64 = 15_000.0;
 /// How long after a failed read of the current file (back from an older version) it is read again.
 const REREAD_MS: f64 = 5_000.0;
+/// How long the way back may take before the person is told; a read without an answer is asked again
+/// after [`READ_AGAIN_MS`], and the first answer counts.
+const SLOW_MS: f64 = 8_000.0;
+const READ_AGAIN_MS: f64 = 30_000.0;
+/// Typing while the file is not back on the page: it goes nowhere, so it is said.
+const NOT_OPEN: &str = "This presentation isn't open yet, so nothing can be typed.";
 const TRYING: &str = "Trying again by itself; keep this tab open.";
 const VIEW_ONLY: &str = "You can view this presentation but not change it, so nothing is saved.";
 /// The home screen's preview picture: the first slide, this wide (the server takes up to 1440 x 960).
@@ -126,9 +133,14 @@ struct Opened {
 /// The way back to the file, while [`Page::Returning`] (times in ms).
 #[derive(Default)]
 struct Return {
-    /// A read is under way; the next one starts no sooner than `next`.
-    reading: bool,
+    since: f64,
+    /// When the read under way began; the next one starts no sooner than `next`.
+    reading: Option<f64>,
     next: f64,
+    /// The person was told that it takes long, or that a read failed.
+    told: bool,
+    /// The newest message about the way back: gone once the file is there.
+    said: Option<String>,
 }
 
 #[derive(Default)]
@@ -395,6 +407,7 @@ impl Link {
                     let mut s = self.state.borrow_mut();
                     s.view_only = true;
                     s.back.next = f64::INFINITY;
+                    s.back.told = true;
                     drop(s);
                     self.fail(&why);
                 } else {
@@ -418,17 +431,38 @@ impl Link {
         }
         let again = matches!(s.page, Page::Returning { .. });
         if again {
-            s.back = Return { reading: false, next: now() + REREAD_MS };
+            s.back.reading = None;
+            s.back.next = now() + REREAD_MS;
+            s.back.told = true;
         }
         drop(s);
-        self.news(if again { format!("{why}. {TRYING}") } else { why.to_string() });
+        if again { self.way_back_news(format!("{why}. {TRYING}")) } else { self.news(why.to_string()) }
     }
 
     fn set_page(&self, page: Page) {
         let mut s = self.state.borrow_mut();
+        if page == Page::Live && s.back.said.is_some() && s.notice.as_ref().map(|n| &n.0) == s.back.said.as_ref() {
+            s.notice = None;
+        }
         s.page = page;
         s.cycle += 1;
-        s.back = Return::default();
+        s.back = Return { since: now(), ..Return::default() };
+    }
+
+    /// The page is on its way back to the file ([`Page::Returning`]): what is typed goes nowhere.
+    pub fn coming_back(&self) -> bool {
+        let s = self.state.borrow();
+        matches!(s.page, Page::Returning { .. }) && !s.view_only
+    }
+
+    /// Something was typed then: said, as it would otherwise look like lost typing.
+    pub fn typed_too_early(&self) {
+        self.way_back_news(NOT_OPEN.to_string());
+    }
+
+    fn way_back_news(&self, msg: String) {
+        self.state.borrow_mut().back.said = Some(msg.clone());
+        self.news(msg);
     }
 
     /// Opens `bytes` in place of what is on the page, which is closed unless it has edits of its own
@@ -477,13 +511,22 @@ impl Link {
             Show::Version(bytes) => {
                 let name = self.name();
                 if self.save_typing(app) && self.swap(app, &name, &bytes) {
-                    self.set_page(Page::Older);
+                    let older = self.state.borrow().page.look();
+                    self.set_page(older);
                 }
             }
-            // The file is on the page already (history was only opened): read quietly, and shown
-            // only if nothing here is unsaved by then.
-            Show::Current if self.state.borrow().page == Page::Live => self.open(app),
-            Show::Current => self.set_page(Page::Returning { restored: false }),
+            Show::Current => {
+                let go = {
+                    let s = self.state.borrow();
+                    back_to_file(s.page, s.dirty || s.saves.unsaved())
+                };
+                match go {
+                    Go::Nothing => {}
+                    // Shown only if nothing here is unsaved by then.
+                    Go::ReadQuietly => self.open(app),
+                    Go::Back(page) => self.set_page(page),
+                }
+            }
             Show::Restored => {
                 if self.save_typing(app) {
                     self.set_page(Page::Returning { restored: true });
@@ -494,6 +537,7 @@ impl Link {
 
     /// The next step of the way back to the file.
     fn come_back(&self, app: &mut SlideApp, ctx: &egui::Context) {
+        let t = now();
         let step = {
             let s = self.state.borrow();
             next_step(s.page, s.saves.busy(), s.saves.kept().is_some())
@@ -501,7 +545,7 @@ impl Link {
         match step {
             Step::Nothing => return,
             Step::Wait => {}
-            Step::PutAside => self.state.borrow_mut().saves.put_aside(),
+            Step::PutAside => self.state.borrow_mut().saves.put_aside(true),
             Step::ShowKept => {
                 let kept = self.state.borrow().saves.kept().cloned();
                 let name = self.name();
@@ -510,21 +554,32 @@ impl Link {
                         self.state.borrow_mut().version = save.base;
                         self.set_page(Page::Live);
                     } else {
-                        self.state.borrow_mut().saves.put_aside();
+                        self.state.borrow_mut().saves.put_aside(false);
                     }
                 }
             }
             Step::Read => {
                 let start = {
                     let mut s = self.state.borrow_mut();
-                    let start = !s.back.reading && now() >= s.back.next;
-                    s.back.reading |= start;
+                    let start = t >= s.back.next && s.back.reading.is_none_or(|at| t - at >= READ_AGAIN_MS);
+                    if start {
+                        s.back.reading = Some(t);
+                    }
                     start
                 };
                 if start {
                     self.open(app);
                 }
             }
+        }
+        let slow = {
+            let mut s = self.state.borrow_mut();
+            let slow = matches!(s.page, Page::Returning { .. }) && !s.back.told && t - s.back.since >= SLOW_MS;
+            s.back.told |= slow;
+            slow
+        };
+        if slow {
+            self.way_back_news(starbase_design::ui::new_dialog::SLOW.to_string());
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
@@ -657,8 +712,8 @@ impl Link {
         if let Some(save) = again {
             self.send_all(save);
         }
-        if let Some(bytes) = aside {
-            self.copy_aside(bytes);
+        if let Some((bytes, restored)) = aside {
+            self.copy_aside(bytes, restored);
         }
         let dirty = app.session.documents().iter().any(|d| d.is_dirty());
         {
@@ -674,7 +729,7 @@ impl Link {
         }
         self.maybe_thumb(app, ctx, t);
         let mut s = self.state.borrow_mut();
-        if !dirty || s.view_only || s.id.is_none() || s.page != Page::Live || app.show.is_some() {
+        if !dirty || !may_save(s.page, s.view_only, s.moving) || s.id.is_none() || app.show.is_some() {
             s.dirty_since = None;
             return;
         }
@@ -706,13 +761,14 @@ impl Link {
     fn save(&self, bytes: Vec<u8>) -> Result<(), String> {
         let send = {
             let mut s = self.state.borrow_mut();
-            if s.moving {
-                s.notice = Some((VIEW_ONLY.to_string(), now()));
-                return Ok(());
-            }
-            if s.view_only || s.page != Page::Live {
-                s.notice = Some((VIEW_ONLY.to_string(), now()));
-                return Err(VIEW_ONLY.to_string());
+            if !may_save(s.page, s.view_only, s.moving) {
+                let why = match s.page {
+                    Page::Returning { .. } if !s.view_only => NOT_OPEN,
+                    Page::Live if !s.view_only => starbase_design::ui::message_bar::MOVING_BAR,
+                    _ => VIEW_ONLY,
+                };
+                s.notice = Some((why.to_string(), now()));
+                return Err(why.to_string());
             }
             s.saved = Saved::Saving;
             let save = Save { bytes, base: s.version.clone() };
@@ -747,14 +803,14 @@ impl Link {
         self.ctx.request_repaint();
     }
 
-    /// Content from before a Restore becomes a copy beside the file.
-    fn copy_aside(&self, bytes: Vec<u8>) {
+    /// Unsaved content that can't go on the page again (older than a Restore) becomes a copy.
+    fn copy_aside(&self, bytes: Vec<u8>, restored: bool) {
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let name = link.name();
             let made = match link.keep_copy(&bytes).await {
                 Ok((_, copy)) => {
-                    link.news(format!("\"{name}\" was restored. Your changes from before that are kept as \"{copy}\"."));
+                    link.news(if restored { restored_words(&name, &copy) } else { format!("Made {copy}.") });
                     link.kept();
                     true
                 }
@@ -768,7 +824,8 @@ impl Link {
         });
     }
 
-    /// Makes "<name> (conflicted copy)" beside the file: the server's answer and the copy's name.
+    /// Makes "<name> (conflicted copy)" beside the file, or in the person's own files when they
+    /// can't add any there: the server's answer, and what to call the copy.
     async fn keep_copy(&self, bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
         let (name, folder) = {
             let s = self.state.borrow();
@@ -776,11 +833,19 @@ impl Link {
         };
         let (stem, ext) = split(&name);
         let copy = format!("{stem} (conflicted copy){ext}");
-        match self.create(&folder, &copy, bytes).await? {
+        let mut made = self.create(&folder, &copy, bytes).await?;
+        let refused = copy_in_own_files(made.0, &folder);
+        if refused {
+            made = self.create("", &copy, bytes).await?;
+        }
+        match made {
             (200 | 201, _, body) => {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                let copy = v["name"].as_str().map_or(copy, str::to_string);
-                Ok((body, copy))
+                let copy = v["name"].as_str().unwrap_or(&copy);
+                // A file shared on its own has no folder to name: the server took their own files.
+                let own = refused || (folder.is_empty() && v["folder"].as_str().is_some_and(|f| !f.is_empty()));
+                let words = format!("\"{copy}\"{}", if own { " in your own files" } else { "" });
+                Ok((body, words))
             }
             (code, _, body) => Err(reason(code, &body)),
         }
@@ -811,38 +876,55 @@ impl Link {
             self.fail("Not saved: this presentation's version is unknown, so saving could overwrite someone else's changes. Open it again from the home screen.");
             return Answer::Refused;
         }
-        let why = match fetch("PUT", &api(&format!("api/files/{id}")), Some(version), Some(bytes)).await {
-            Ok((200 | 201, _, body)) => return Answer::Stored(self.took(&body)),
-            Ok((409, ..)) => match self.keep_copy(bytes).await {
+        let (answer, body) = match fetch("PUT", &api(&format!("api/files/{id}")), Some(version), Some(bytes)).await {
+            Ok((code, _, body)) => (Ok(code), body),
+            Err(e) => (Err(e), Vec::new()),
+        };
+        let said = reason(answer.as_ref().copied().unwrap_or(0), &body);
+        if answer == Ok(409) {
+            // Perhaps a folder move: asked at once, so the page says so.
+            self.state.borrow_mut().watch.now();
+        }
+        let why = match next(answer, &said) {
+            Next::Saved => return Answer::Stored(self.took(&body)),
+            // Our own Restore, not someone else, may be what changed the file: the save is kept
+            // until that is known, and is then put aside or tried again.
+            Next::KeepCopy if self.restoring() => return Answer::TryAgain,
+            Next::KeepCopy => match self.keep_copy(bytes).await {
                 Ok((body, copy)) => {
                     let kept =
-                        format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as \"{copy}\"");
+                        format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
+                    let page = self.state.borrow().page;
                     // The page goes on with the copy only if that content is what is on it.
-                    if self.state.borrow().page == Page::Live {
+                    if page == Page::Live {
                         let version = self.took(&body);
                         self.news(format!("{kept}, which is open now."));
                         return Answer::Stored(version);
                     }
                     self.kept();
-                    self.news(format!("{kept}."));
+                    self.news(if page.restored() { restored_words(&name, &copy) } else { format!("{kept}.") });
                     return Answer::Copied;
                 }
                 Err(why) => format!("Not saved: the file changed elsewhere and a copy couldn't be made ({why})"),
             },
-            Ok((401, ..)) => "Not saved: you're signed out. Sign in on the home screen in another tab".to_string(),
+            Next::SignedOut => "Not saved: you're signed out. Sign in on the home screen in another tab".to_string(),
             // Card 303: the role may have changed: it is asked at once, and a demotion or removal
             // turns the presentation read-only.
-            Ok((403, _, body)) => {
-                self.fail(&format!("Not saved ({}).", reason(403, &body)));
+            Next::NotAllowed => {
+                self.fail(&format!("Not saved ({said})."));
                 self.state.borrow_mut().watch.now();
                 self.ctx.request_repaint();
                 return Answer::Refused;
             }
-            Ok((code, _, body)) => format!("Not saved ({})", reason(code, &body)),
-            Err(e) => format!("Not saved: couldn't reach the server ({e})"),
+            Next::TryAgain(why) => why,
         };
         self.fail(&format!("{why}. {TRYING}"));
         Answer::TryAgain
+    }
+
+    /// A Restore was asked for, and the file is not on its way back yet.
+    fn restoring(&self) -> bool {
+        self.dialogs.borrow().1.restoring()
     }
 
     async fn create(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
@@ -863,6 +945,9 @@ impl Link {
             && s.id.as_deref() != Some(id)
         {
             s.id = Some(id.to_string());
+            if let Some(folder) = v["folder"].as_str() {
+                s.folder = folder.to_string();
+            }
             if let Some(h) = web_sys::window().and_then(|w| w.history().ok()) {
                 let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
             }
@@ -917,7 +1002,7 @@ impl crate::shell::Drive for Link {
         let panel = self.dialogs.borrow().1.snapshot();
         let page = match self.state.borrow().page {
             Page::Live => "live",
-            Page::Older => "older",
+            Page::Older { .. } => "older",
             Page::Returning { .. } => "returning",
         };
         format!("{},\"page\":\"{page}\"}}", panel.strip_suffix('}').unwrap_or("{"))
@@ -1083,6 +1168,11 @@ impl crate::shell::Drive for Link {
             link.ctx.request_repaint();
         });
     }
+}
+
+/// `copy`: what to call the copy ([`Link::keep_copy`]).
+fn restored_words(name: &str, copy: &str) -> String {
+    format!("\"{name}\" was restored. Your changes from before that are kept as {copy}.")
 }
 
 fn split(name: &str) -> (String, String) {

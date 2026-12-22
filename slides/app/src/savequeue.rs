@@ -31,11 +31,77 @@ pub enum Page {
     /// The file (or this person's own newer content of it): it can be edited and saved.
     #[default]
     Live,
-    /// An older version, from Version history.
-    Older,
+    /// An older version, from Version history. `restored` as in [`Page::Returning`], when they
+    /// looked at another one before the restored file was back.
+    Older { restored: bool },
     /// On the way back to the file (`restored`: a version was just restored). What is on the page is
     /// not the file, so nothing is edited or saved.
     Returning { restored: bool },
+}
+
+impl Page {
+    /// A version was restored, and the restored file is not on the page yet.
+    pub fn restored(self) -> bool {
+        matches!(self, Page::Older { restored: true } | Page::Returning { restored: true })
+    }
+
+    /// An older version is picked.
+    pub fn look(self) -> Page {
+        Page::Older { restored: self.restored() }
+    }
+}
+
+/// What closing or opening Version history asks of the page ([`back_to_file`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Go {
+    Nothing,
+    /// The file is on the page: someone's newer version of it may be shown.
+    ReadQuietly,
+    Back(Page),
+}
+
+pub fn back_to_file(page: Page, unsaved: bool) -> Go {
+    match page {
+        Page::Live if unsaved => Go::Nothing,
+        Page::Live => Go::ReadQuietly,
+        Page::Older { restored } => Go::Back(Page::Returning { restored }),
+        Page::Returning { .. } => Go::Nothing,
+    }
+}
+
+/// The server's word for a save made on an older version of the file. Its other 409s (the folder is
+/// being moved, no free name) are not conflicts: nobody changed anything.
+const CHANGED: &str = "changed elsewhere";
+
+/// What the server's answer to a save means (the same rules as Docs' `save_answer.rs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    Saved,
+    /// Someone else saved first: this version is kept as a "(conflicted copy)".
+    KeepCopy,
+    SignedOut,
+    NotAllowed,
+    /// Kept and tried again by itself; the words say why.
+    TryAgain(String),
+}
+
+/// `answer`: the HTTP status, or a network error. `why`: the server's words for a refusal.
+pub fn next(answer: Result<u16, String>, why: &str) -> Next {
+    match answer {
+        Ok(200 | 201) => Next::Saved,
+        Ok(409) if why == CHANGED => Next::KeepCopy,
+        Ok(409) => Next::TryAgain(format!("Not saved: {}", why.trim_end_matches('.'))),
+        Ok(401) => Next::SignedOut,
+        Ok(403) => Next::NotAllowed,
+        Ok(_) => Next::TryAgain(format!("Not saved ({why})")),
+        Err(e) => Next::TryAgain(format!("Not saved: couldn't reach the server ({e})")),
+    }
+}
+
+/// Whether a copy the server did not make in `folder` (the answer's `code`) goes in the person's own
+/// files instead: they may change the file but not add one beside it, or that folder is gone.
+pub fn copy_in_own_files(code: u16, folder: &str) -> bool {
+    matches!(code, 403 | 404) && !folder.is_empty()
 }
 
 /// What to do next on the way back to the file ([`next_step`]).
@@ -53,12 +119,18 @@ pub enum Step {
 
 pub fn next_step(page: Page, busy: bool, kept: bool) -> Step {
     match page {
-        Page::Live | Page::Older => Step::Nothing,
+        Page::Live | Page::Older { .. } => Step::Nothing,
         Page::Returning { .. } if busy => Step::Wait,
         Page::Returning { restored: true } if kept => Step::PutAside,
         Page::Returning { restored: false } if kept => Step::ShowKept,
         Page::Returning { .. } => Step::Read,
     }
+}
+
+/// Whether the page's content may be handed over to save now. If not, it stays unsaved on the page:
+/// during a folder move (`moving`) it is saved when the move ends.
+pub fn may_save(page: Page, view_only: bool, moving: bool) -> bool {
+    page == Page::Live && !view_only && !moving
 }
 
 /// Whether a file that was just read may go on the page. `first`: nothing was opened yet;
@@ -67,9 +139,18 @@ pub fn may_show(page: Page, first: bool, same_base: bool, unsaved: bool) -> bool
     match page {
         _ if first => true,
         Page::Live => same_base && !unsaved,
-        Page::Older => false,
+        Page::Older { .. } => false,
         Page::Returning { .. } => true,
     }
+}
+
+/// Content that is to become a copy of its own.
+struct Aside {
+    bytes: Vec<u8>,
+    /// It is older than a Restore (else it could not go on the page again).
+    restored: bool,
+    /// When making the copy last failed (ms).
+    failed: f64,
 }
 
 /// One presentation's saves.
@@ -79,8 +160,7 @@ pub struct SaveQueue {
     waiting: Option<Save>,
     /// The save kept to try again, and the time (ms) it failed.
     retry: Option<(Save, f64)>,
-    /// Content put aside at a Restore, each to become a copy, and the time (ms) that last failed.
-    aside: Vec<(Vec<u8>, f64)>,
+    aside: Vec<Aside>,
     copying: bool,
 }
 
@@ -141,15 +221,16 @@ impl SaveQueue {
     }
 
     /// The kept save becomes a copy ([`SaveQueue::take_aside`]).
-    pub fn put_aside(&mut self) {
-        self.aside.extend(self.retry.take().map(|(s, _)| (s.bytes, f64::NEG_INFINITY)));
+    pub fn put_aside(&mut self, restored: bool) {
+        self.aside.extend(self.retry.take().map(|(s, _)| Aside { bytes: s.bytes, restored, failed: f64::NEG_INFINITY }));
     }
 
-    /// Content to make a copy of now; it stays unsaved until [`SaveQueue::aside_done`].
-    pub fn take_aside(&mut self, now: f64, wait: f64) -> Option<Vec<u8>> {
-        let (bytes, _) = self.aside.first().filter(|(_, at)| !self.copying && now - at >= wait)?;
+    /// Content to make a copy of now, and whether a Restore put it aside; it stays unsaved until
+    /// [`SaveQueue::aside_done`].
+    pub fn take_aside(&mut self, now: f64, wait: f64) -> Option<(Vec<u8>, bool)> {
+        let first = self.aside.first().filter(|a| !self.copying && now - a.failed >= wait)?;
         self.copying = true;
-        Some(bytes.clone())
+        Some((first.bytes.clone(), first.restored))
     }
 
     pub fn aside_done(&mut self, made: bool, now: f64) {
@@ -157,67 +238,12 @@ impl SaveQueue {
         if made {
             self.aside.remove(0);
         } else if let Some(first) = self.aside.first_mut() {
-            first.1 = now;
+            first.failed = now;
         }
     }
 
     /// Something waits for its time to be tried again.
     pub fn retrying(&self) -> bool {
         self.retry.is_some() || !self.aside.is_empty()
-    }
-}
-
-// Today's rules, for the tests written before the fix (card 417).
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "the rules that use them follow")]
-pub enum Next {
-    Saved,
-    KeepCopy,
-    SignedOut,
-    NotAllowed,
-    TryAgain(String),
-}
-
-#[cfg(test)]
-pub fn next(answer: Result<u16, String>, why: &str) -> Next {
-    match answer {
-        Ok(200 | 201) => Next::Saved,
-        Ok(409) => Next::KeepCopy,
-        Ok(401) => Next::SignedOut,
-        Ok(403) => Next::NotAllowed,
-        Ok(_) => Next::TryAgain(format!("Not saved ({why})")),
-        Err(e) => Next::TryAgain(format!("Not saved: couldn't reach the server ({e})")),
-    }
-}
-
-#[cfg(test)]
-pub fn copy_in_own_files(_code: u16, _folder: &str) -> bool {
-    false
-}
-
-#[cfg(test)]
-pub fn may_save(page: Page, view_only: bool, _moving: bool) -> bool {
-    page == Page::Live && !view_only
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "the rules that use them follow")]
-pub enum Go {
-    Nothing,
-    ReadQuietly,
-    Back(Page),
-}
-
-#[cfg(test)]
-pub fn back_to_file(page: Page, _unsaved: bool) -> Go {
-    if page == Page::Live { Go::ReadQuietly } else { Go::Back(Page::Returning { restored: false }) }
-}
-
-#[cfg(test)]
-impl Page {
-    pub fn look(self) -> Page {
-        Page::Older
     }
 }

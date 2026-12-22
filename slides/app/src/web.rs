@@ -225,6 +225,16 @@ impl eframe::App for WebShell {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::emacs_keys::strip(ctx, raw);
+        // Card 417: on the way back from an older version the page is not the file yet: keys go
+        // nowhere, and typing is answered with why.
+        if let Some(link) = self.link.as_ref().filter(|l| l.coming_back()) {
+            if raw.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))) {
+                link.typed_too_early();
+            }
+            raw.events.retain(|e| {
+                !matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut | egui::Event::Ime(_))
+            });
+        }
         if crate::shell::take_alt_slash(&mut raw.events) {
             self.shell.search_key = true;
             ctx.request_repaint();
