@@ -8,9 +8,10 @@ fn label_colour(enabled: bool, pill: fn(&Look, &str) -> Pill, look: &Look) -> Co
     let ctx = egui::Context::default();
     let raw = || egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 100.0))), ..Default::default() };
     for _ in 0..2 {
-        let out = ctx.run_ui(raw(), |ui| {
+        let mut out = ctx.run_ui(raw(), |ui| {
             ui.add_enabled(enabled, pill(look, "Empty bin"));
         });
+        out.textures_delta.clear();
         found = out
             .shapes
             .iter()
