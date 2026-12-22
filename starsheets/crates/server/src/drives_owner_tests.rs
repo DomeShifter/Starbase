@@ -8,6 +8,10 @@ use super::*;
 #[path = "drives_owner_sweep_tests.rs"]
 mod sweep;
 
+// Card 407 part 3: a second copy of the files.
+#[path = "drives_copy_tests.rs"]
+mod copies;
+
 /// The server's owner in the drive with this role, or out of it.
 async fn owner_in(w: &World, role: Option<&str>) {
     let mut list = vec![json!(["ann", "manager"]), json!(["cy", "viewer"]), json!(["eve", "editor"])];

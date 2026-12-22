@@ -771,7 +771,11 @@ async fn gate(
                         if !q.contains_key("to") {
                             q.insert("to".into(), home.clone());
                         }
-                        need(a.folder_role(&path_q(&q, "to")?), Role::Edit)?;
+                        let to = path_q(&q, "to")?;
+                        need(a.folder_role(&to), Role::Edit)?;
+                        if a.takes_unseen_drive(&path, &to) {
+                            return Err(error(403, sharing::HOLDS_A_DRIVE));
+                        }
                     }
                     (["sharing" | "star" | "colour"], _) => {
                         // Card 356 S1b (and 303 1b for drives): a folder I can't see answers exactly like one
@@ -1325,11 +1329,9 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
             (None, None) => {}
         }
     }
-    // Card 407: a second copy of the files among the ones in use holds the drives too.
-    let view = driveview::DriveView::of(&app.store, &me.username);
     // This person's marks on one file; None = not listed for them.
     let marks = |id: &str, folder: &str| -> Option<FileMarks> {
-        if !a.file_listed(id) || view.hides_in_copy(folder) {
+        if !a.file_listed(id) {
             return None;
         }
         let sharing = a.my_file_share(id, public.contains(id)).map(|mut mine| {
@@ -1378,7 +1380,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         .unwrap_or_default()
         .into_iter()
         .filter_map(|f| f.as_str().map(str::to_string))
-        .filter(|f| a.folder_listed(f) && !view.hides_in_copy(f))
+        .filter(|f| a.folder_listed(f))
         .collect();
     let info: serde_json::Map<String, Value> = folders
         .iter()
@@ -1427,7 +1429,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         .into_iter()
         .filter(|(src, _)| a.folder_listed(src) || a.folder_listed(&store::parent_of(src)))
         .map(|(src, to)| {
-            let to = if a.in_drive(&to) && !a.folder_listed(&to) { String::new() } else { to };
+            let to = if a.unseen_drive(&to).is_some() { String::new() } else { to };
             (src, json!(to))
         })
         .collect();
