@@ -227,25 +227,12 @@ enum Reply {
     /// Card 312 S5b: `api/home-start` (a Photos start: the list's start fields, no tree); Null when
     /// it did not come (the start then waits for the list, as before).
     Started(Json),
-    /// `api/drives` (card 303); None = no shared drives on this server.
-    Drives(Option<Vec<drives::DriveInfo>>, Vec<(String, String, String)>),
+    /// An answer about shared drives (card 348 H1c; drives.rs owns its eight kinds).
+    Drive(drives::Reply),
     /// `api/share-notices`; None = the GET failed.
     ShareNotices(Option<Vec<starbase_design::ui::share_notice::Notice>>),
     /// A notice's DELETE was answered (true = it worked).
     ShareNoticeCleared(starbase_design::ui::share_notice::Notice, bool),
-    /// A move into a drive: the drive's members (`GET api/drives/<id>`) or one item's sharing
-    /// (index), or None when the server could not say.
-    DriveMoveMembers(u64, Result<Json, Option<String>>),
-    DriveMoveShare(u64, usize, Result<Json, Option<String>>),
-    /// A new shared drive was made (its id) or refused (why).
-    DriveMade(Result<String, String>),
-    /// A drive's members (`api/drives/<id>`), the accounts (`api/users`), and the server's answer to
-    /// a member save, Leave or Delete: (what, status, body).
-    DriveDetail(String, Json),
-    DriveUsers(Json),
-    /// A page of a drive's Activity: (drive id, an older page, status, body).
-    DriveActivity(String, bool, u16, Json),
-    DriveAnswer(drives::Step, u16, Json),
     /// Settings > Folders (`api/library-paths`).
     PhotoPaths(Json),
     Bin(Vec<BinRow>),
@@ -464,15 +451,6 @@ pub struct Home {
     /// A move into a shared drive waiting for the warning to be answered (card 303 slice 6).
     drive_move: Option<drive_move::DriveMove>,
     drive_move_seq: u64,
-    /// The "added you" notice on show (drive id, name), and the drives already told this visit.
-    drive_notice: Option<(String, String)>,
-    /// Who added me, for the notice on show (put back in the queue if another message takes the bar).
-    drive_notice_by: String,
-    drive_notice_seen: std::collections::HashSet<String>,
-    /// Card 355 S6: "Ada shared Budget.xlsx with you" (share_notices.rs).
-    share_notices: starbase_design::ui::share_notice::ShareNotices,
-    /// More "added you" notices waiting to be shown, one after another.
-    drive_notice_queue: std::collections::VecDeque<(String, String, String)>,
     /// Move to…: the folder picker, open for these items.
     move_to: Option<MoveTo>,
     /// The shared New popup (card 293), open from New, a home pill or `?new=`.
@@ -2361,28 +2339,9 @@ impl Home {
                     #[cfg(target_arch = "wasm32")]
                     self.notes_listed(ctx);
                 }
-                Reply::Drives(d, n) => {
-                    self.drv.drives = d;
-                    self.drive_notice_arrived(ctx, n);
-                }
+                Reply::Drive(r) => self.take_drive_reply(ctx, r),
                 Reply::ShareNotices(l) => self.share_notices_arrived(ctx, l),
-                Reply::ShareNoticeCleared(n, ok) => self.share_notices.deleted(ctx, &n, ok),
-                Reply::DriveMoveMembers(seq, v) => self.drive_move_answer(seq, v.map(|v| (None, v))),
-                Reply::DriveMoveShare(seq, i, v) => self.drive_move_answer(seq, v.map(|v| (Some(i), v))),
-                Reply::DriveMade(Ok(id)) => {
-                    self.load_drives(ctx);
-                    if !id.is_empty() {
-                        self.navigate(View::Drive(id.clone(), format!("+{id}")));
-                    }
-                }
-                Reply::DriveDetail(id, v) => self.take_drive_detail(&id, v),
-                Reply::DriveUsers(v) => self.take_drive_users(v),
-                Reply::DriveActivity(id, older, status, v) => self.take_drive_activity(&id, older, status, &v),
-                Reply::DriveAnswer(step, status, v) => self.take_drive_answer(ctx, step, status, &v),
-                Reply::DriveMade(Err(e)) => {
-                    self.drv.new_drive = Some(String::new());
-                    self.drv.new_drive_err = Some(e);
-                }
+                Reply::ShareNoticeCleared(n, ok) => self.drv.share_notices.deleted(ctx, &n, ok),
                 Reply::Bin(b) => {
                     self.bin = b;
                     self.loading = false;

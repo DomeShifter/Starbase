@@ -321,8 +321,11 @@ pub fn apply_cmd(s: &mut Session, sheet: usize, sel: &Selection, id: &str, param
     }
     // Someone else's change is applied in a view-only tab too.
     let read_only = std::mem::take(&mut s.read_only);
+    // Their tab's own rule judged who may delete a comment thread (card 400), not this one's.
+    let thread_rule = s.thread_rule.take();
     let result = s.execute(id, params.clone());
     s.read_only = read_only;
+    s.thread_rule = thread_rule;
     if switch {
         own.apply();
     }
