@@ -11,7 +11,7 @@ use gridcraft_engine::Session;
 use gridcraft_ui_egui::{Services, SheetApp};
 use serde_json::json;
 
-use crate::shell::{Shell, entries, run_entry, run_found};
+use crate::shell::{Shell, entries, run_entry, run_entry_with, run_found};
 
 /// What the browser was given: (file name, bytes).
 type Got = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
@@ -170,7 +170,21 @@ fn a_cell_still_being_typed_is_in_the_file() {
     }
 }
 
-/// The PDF is of the open sheet: the long second sheet adds no page unless it is asked for.
+/// Asked for by name with a file path (a macro's or the hook's call), the command still writes there.
+#[test]
+fn a_named_path_is_written_not_downloaded() {
+    let dir = std::env::temp_dir().join(format!("s408a-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let got = Got::default();
+    run_entry_with(&mut app(&got), &egui::Context::default(), "file.exportCsv", json!({"path": path}));
+    let written = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(written.starts_with("Name,Price\r\n"), "{written:?}");
+    assert!(got.borrow().is_empty(), "nothing went to the browser");
+}
+
+/// The PDF is of the open sheet:the long second sheet adds no page unless it is asked for.
 #[test]
 fn the_pdf_holds_the_open_sheet_only() {
     let mut a = app(&Got::default());
