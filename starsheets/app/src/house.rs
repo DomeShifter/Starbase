@@ -1183,46 +1183,17 @@ pub fn group_heading(ui: &mut Ui, title: &str, note: &str) -> egui::Response {
 }
 
 /// An on/off switch (a pill with a knob); `name` is what a screen reader says. `on` flips on a click and the response reports `changed`.
+/// The drawing lives in the design crate (card 397 slice 1c), shared by every app.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
-    let (rect, mut r) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
-    if r.clicked() {
-        *on = !*on;
-        r.mark_changed();
-    }
-    let look = look();
-    let enabled = ui.is_enabled();
-    let how = if *on { 1.0 } else { 0.0 };
-    let off_fill = if ui.visuals().dark_mode { Color32::from_gray(70) } else { Color32::from_gray(190) };
-    let fill = off_fill.lerp_to_gamma(look.accent, how);
-    let fill = if enabled { fill } else { fill.gamma_multiply(0.5) };
-    let radius = rect.height() / 2.0;
-    ui.painter().rect_filled(rect, radius, fill);
-    let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how);
-    ui.painter().circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, Color32::WHITE);
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *on, name));
-    r
+    ui::switch(ui, &look(), on, name)
 }
 
 /// One setting: its label on the left with a grey hint below, `control` on the right. The
 /// control's response is returned (the whole row is kept 16 px from the next with [`gap`]).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn setting_row<R>(ui: &mut Ui, label: &str, hint: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
-    let mut out = None;
-    egui::containers::Sides::new().shrink_left().show(
-        ui,
-        |ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = XS;
-                ui.label(RichText::new(label).size(LABEL).strong().color(theme::text()));
-                if !hint.is_empty() {
-                    note(ui, hint);
-                }
-            });
-        },
-        |ui| out = Some(control(ui)),
-    );
-    out.expect("the control was drawn")
+    ui::setting_row(ui, &look(), label, hint, control)
 }
 
 /// A setting with an on/off switch; `target` names the switch for the test hook.

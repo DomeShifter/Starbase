@@ -3,7 +3,7 @@ use super::*;
 use crate::settings_catalogue::Group;
 
 fn cfg<'a>(owner: bool, pending: &'a [&'static str]) -> FrameCfg<'a> {
-    FrameCfg { here: App::Sheets, owner, on: Where::Web, extras: &[("spelling", "Spelling")], pending }
+    FrameCfg { here: App::Sheets, owner, on: Where::Web, extras: &[Extra { id: "spelling", title: "Spelling", after: "appearance" }], pending }
 }
 
 #[test]
@@ -38,4 +38,18 @@ fn the_window_is_tall_in_a_tall_browser_and_never_tiny() {
     assert_eq!(frame_height(2000.0), 660.0);
     assert_eq!(frame_height(800.0), 680.0f32.min(660.0));
     assert_eq!(frame_height(100.0), 360.0);
+}
+
+/// Mockup 1's order: a section the catalogue does not hold yet sits after the one it names, and
+/// first in "Every app" when that one is not shown (the desktop program has no Appearance).
+#[test]
+fn s397c_an_extra_section_is_listed_after_the_one_it_names() {
+    let ids = |on, group| {
+        let c = FrameCfg { on, ..cfg(true, &[]) };
+        entries(&c).into_iter().filter(|e| e.group == group).map(|e| e.id).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(Where::Web, Group::Every), ["appearance", "spelling", "folders", "backups"]);
+    assert_eq!(ids(Where::Web, Group::Other), ["photos"]);
+    assert_eq!(ids(Where::Desktop, Group::Every), ["spelling"]);
+    assert!(ids(Where::Desktop, Group::This).contains(&"sheets.formats"));
 }
