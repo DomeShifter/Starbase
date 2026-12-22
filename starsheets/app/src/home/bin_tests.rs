@@ -196,8 +196,11 @@ fn card446_a_bin_that_cannot_be_read_shows_no_old_rows_and_tries_again() {
         assert!(empty_bin_off(&d));
         d.expect_no_text(EMPTY);
         d.expect_text("Try again");
-        s.on(Method::Get, "api/bin", team());
+        s.on_fn(Method::Get, "api/bin", |_| Reply::Hold);
         d.click("Try again");
+        d.frames(4);
+        d.expect_no_text("Try again");
+        s.answer_held("api/bin", |_| Reply::Json(200, team()));
         d.frames(4);
         assert_eq!(rows(&d), TEAM);
     }
@@ -218,6 +221,14 @@ fn card446_a_question_opened_in_one_bin_is_gone_in_the_other() {
     d.home_mut().go_forward();
     d.frames(4);
     d.expect_no_text("Delete forever?");
+    // Empty bin asked in mine, the drive's list there at once: the question doesn't move with it.
+    d.click("Empty bin");
+    d.frames(3);
+    assert!(d.home().confirm_purge.is_some());
+    d.home_mut().go_back();
+    d.frames(4);
+    assert_eq!(rows(&d), TEAM);
+    assert!(d.home().confirm_purge.is_none(), "it asked about my Bin");
     assert!(s.sent(Method::Delete, "api/bin").is_empty());
 }
 
