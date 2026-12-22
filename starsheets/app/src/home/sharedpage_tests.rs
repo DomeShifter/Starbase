@@ -2,6 +2,7 @@
 //! (FOLDERS and FILES, an item count, loading / empty / unavailable / list). Drive's old
 //! "Shared with me" view row is gone; every old way in lands on the page.
 
+use super::driver::{Driver, FakeServer, Reply};
 use super::sidebar::key_drive_view;
 use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
@@ -108,7 +109,14 @@ fn kittest_card316_s2_heading_count_is_the_page_count() {
     assert_eq!(h.state().tree_nodes().iter().find(|n| n.id == "h:shared").and_then(|n| n.count), Some(2));
 }
 
-/// Empty, loading and unavailable each say so on this page.
+/// The desktop's re-list is due on the very next frame. The clock counts from the start of the
+/// process and a list never asked for counts as asked at 0, so without this a test gets the
+/// re-list only when the test run is older than [`RELIST_MS`] (a slow machine).
+fn relist_due(h: &mut Home) {
+    h.listed_at = gridcraft_ui_egui::monotonic_ms() - RELIST_MS - 1.0;
+}
+
+/// Empty, loading and unavailable each say so on this page, also while the list is read again.
 #[test]
 fn kittest_card316_s2_empty_loading_and_unavailable_states() {
     let mut empty = Home::default();
@@ -121,7 +129,9 @@ fn kittest_card316_s2_empty_loading_and_unavailable_states() {
         "shared": {"folders": [], "files": [], "roles": {}},
     }));
     empty.navigate(View::Shared(None));
+    relist_due(&mut empty);
     let h = screen(empty);
+    assert!(h.state().list_flight.out, "the list is being read again");
     let _ = h.get_by_label("Nothing is shared with you yet");
 
     let mut loading = Home::default();
@@ -130,6 +140,7 @@ fn kittest_card316_s2_empty_loading_and_unavailable_states() {
     loading.space = "bob".into();
     loading.navigate(View::Shared(None));
     loading.loading = true;
+    relist_due(&mut loading);
     let h = screen(loading);
     let _ = h.get_by_label_contains("what\u{2019}s shared with you\u{2026}");
 
@@ -139,6 +150,7 @@ fn kittest_card316_s2_empty_loading_and_unavailable_states() {
     failed.space = "bob".into();
     failed.navigate(View::Shared(None));
     failed.load_failed = Some("offline".into());
+    relist_due(&mut failed);
     let h = screen(failed);
     let _ = h.get_by_label("Couldn\u{2019}t load what\u{2019}s shared with you");
 }
@@ -204,4 +216,93 @@ fn kittest_card335_i_shared_page_empty_and_failed_states_survive_a_relist() {
         assert!(fake.lists.get() > before, "fail={fail}: the screen listed again (was {before}, now {})", fake.lists.get());
         let _ = h.get_by_label(words);
     }
+}
+
+const NOTHING_SHARED: &str = "Nothing is shared with you yet";
+
+fn empty_list() -> Json {
+    json!({
+        "space": "bob", "admin": false, "files": [], "folders": ["bob", "bob/Empty"],
+        "folder_info": {"bob": {"id": "f5", "owner": "bob"}, "bob/Empty": {"id": "f6", "owner": "bob"}},
+        "shared": {"folders": [], "files": [], "roles": {}},
+    })
+}
+
+/// Bob's Drive with nothing in it, its list read once; every later read stays out.
+fn drive_with_the_next_read_out() -> (Rc<FakeServer>, Driver) {
+    let s = FakeServer::new();
+    s.on(Method::Get, "api/files", empty_list());
+    let d = Driver::drive(&s);
+    s.on_fn(Method::Get, "api/files", |_| Reply::Hold);
+    (s, d)
+}
+
+fn read_again(d: &mut Driver) {
+    let ctx = d.h.ctx.clone();
+    d.home_mut().refresh(&ctx);
+    d.frames(3);
+    assert!(d.home().loading && d.home().list_flight.out, "a read is out");
+}
+
+/// A page known to be empty keeps saying so while the list is read again (after an upload, a move,
+/// Refresh, or the desktop's own re-list): it used to turn into "Loading" until the answer came.
+#[test]
+fn a_known_empty_page_keeps_its_words_while_the_list_is_read_again() {
+    let (s, mut d) = drive_with_the_next_read_out();
+    for (view, words) in [
+        (View::Shared(None), NOTHING_SHARED),
+        (View::Recent, "No recent files"),
+        (View::Mine("bob/Empty".into()), "This folder is empty"),
+        (View::Sharing, "You aren't sharing anything right now"),
+    ] {
+        d.home_mut().navigate(view);
+        d.frames(3);
+        d.expect_text(words);
+        read_again(&mut d);
+        d.expect_text(words);
+        d.expect_no_text("Loading");
+        s.answer_held("api/files", |_| Reply::Json(200, empty_list()));
+        d.frames(3);
+        assert!(!d.home().loading, "the read landed");
+        d.expect_text(words);
+    }
+}
+
+/// A folder the list does not have yet (just made, or opened by a link) is not called missing while
+/// a read that may bring it is out.
+#[test]
+fn a_folder_not_in_the_list_yet_says_loading_while_the_list_is_read_again() {
+    let (s, mut d) = drive_with_the_next_read_out();
+    read_again(&mut d);
+    d.home_mut().navigate(View::Mine("bob/New".into()));
+    d.frames(3);
+    d.expect_text("Loading your files");
+    d.expect_no_text("exist or was moved");
+    s.answer_held("api/files", |_| Reply::Json(200, empty_list()));
+    d.frames(3);
+    d.expect_text("exist or was moved");
+}
+
+/// The first read, and Try again after a failed read, still say Loading: nothing is known then.
+#[test]
+fn the_first_read_and_try_again_say_loading() {
+    let s = FakeServer::new();
+    s.on_fn(Method::Get, "api/files", |_| Reply::Hold);
+    let mut d = Driver::drive(&s);
+    d.home_mut().navigate(View::Shared(None));
+    d.frames(3);
+    d.expect_text("Loading what\u{2019}s shared with you");
+    d.expect_no_text(NOTHING_SHARED);
+    s.answer_held("api/files", |_| Reply::Json(200, empty_list()));
+    d.frames(3);
+    d.expect_text(NOTHING_SHARED);
+    // The next read fails: the error page; its Try again reads with "Loading" on screen.
+    read_again(&mut d);
+    s.answer_held("api/files", |_| Reply::Json(200, json!({"files": [{"id": "x"}], "folders": []})));
+    d.frames(3);
+    d.expect_text("Couldn\u{2019}t load what\u{2019}s shared with you");
+    d.click("Try again");
+    d.frames(3);
+    d.expect_text("Loading what\u{2019}s shared with you");
+    d.expect_no_text(NOTHING_SHARED);
 }
