@@ -314,6 +314,11 @@ pub(crate) fn file_id_routes() -> Vec<(String, String)> {
     out
 }
 
+/// Card 407: every `(METHOD, pattern, check)` of the table, for the drive names sweep.
+pub(crate) fn all_routes() -> Vec<(String, String, String)> {
+    rows().into_iter().flat_map(|r| r.methods.into_iter().map(move |m| (m, r.pattern.clone(), r.check.clone()))).collect()
+}
+
 fn enc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }

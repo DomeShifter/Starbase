@@ -2,8 +2,13 @@
 //! all sheets, then the tabs (click to switch, right-click or ▾ for the tab menu, double-click to
 //! rename), and on the right the quick sum of the selection (click to choose what it shows).
 
+use std::sync::{Arc, Weak};
+
 use egui::{Align, Button, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
-use gridcraft_engine::model::{Color, Visibility};
+use gridcraft_engine::DocState;
+use gridcraft_engine::core::RangeRef;
+use gridcraft_engine::display::{self, Stats};
+use gridcraft_engine::model::{Color, Sheet, Visibility, Workbook};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
@@ -65,6 +70,27 @@ pub struct Bottom {
     /// How wide the quick sum was last frame: the tabs get the rest (to-do 2 row 28: a fixed
     /// 220 px left a gap when it was short or hidden).
     quick_w: f32,
+    /// The quick sum's numbers, kept while nothing they depend on changes (card 350).
+    kept: Option<KeptStats>,
+    /// How many times the quick sum was worked out.
+    #[cfg(test)]
+    worked_out: u32,
+}
+
+/// The selection's numbers and what they were worked out from.
+///
+/// The workbook's address stands for its contents. Every change goes through `Arc::make_mut` or
+/// puts a new `Arc` in place, and while this `Weak` is alive `make_mut` can't edit in place (it
+/// moves the workbook to a new address) and the old address can't be reused. So the same address
+/// means the same contents, also after what the engine's `revision` misses: Calculate now, live
+/// changes from others, filter views. Only the active sheet changes in place, so it is kept too.
+/// Never keep an `Arc` here: with a second one, each change would copy the workbook.
+struct KeptStats {
+    from: Weak<Workbook>,
+    doc: u64,
+    sheet: usize,
+    ranges: Vec<RangeRef>,
+    stats: Stats,
 }
 
 /// How long the tab strip takes to slide after a click on ◀ or ▶ (seconds).
@@ -581,6 +607,27 @@ impl Bottom {
         }
     }
 
+    /// The numbers of the selection on `sh`, the active sheet of `d`: worked out again only when
+    /// the workbook, the sheet or the selection is another one ([`KeptStats`]).
+    fn selection_stats(&mut self, d: &DocState, sh: &Sheet) -> Stats {
+        let sheet = d.wb.active_sheet();
+        if let Some(k) = &self.kept {
+            let same_workbook = k.from.as_ptr() == Arc::as_ptr(&d.wb) && k.doc == d.uid;
+            let same_sheet = k.sheet == sheet;
+            let same_ranges = k.ranges == d.selection.ranges;
+            if same_workbook && same_sheet && same_ranges {
+                return k.stats.clone();
+            }
+        }
+        #[cfg(test)]
+        {
+            self.worked_out += 1;
+        }
+        let stats = display::stats(sh, &d.selection.ranges);
+        self.kept = Some(KeptStats { from: Arc::downgrade(&d.wb), doc: d.uid, sheet, ranges: d.selection.ranges.clone(), stats: stats.clone() });
+        stats
+    }
+
     /// Draws the quick sum (right to left) and returns its width (0 when there is none).
     fn quick_sum(&mut self, app: &SheetApp, ui: &mut Ui) -> f32 {
         let Some(d) = app.session.active() else { return 0.0 };
@@ -590,7 +637,7 @@ impl Bottom {
         if cells < 2 {
             return 0.0;
         }
-        let st = gridcraft_engine::display::stats(sh, &d.selection.ranges);
+        let st = self.selection_stats(d, sh);
         if st.count == 0 {
             return 0.0;
         }
@@ -626,6 +673,10 @@ fn sum_menu(ui: &mut Ui, labels: &[String], shown: QuickSum) -> Option<QuickSum>
     let now = QuickSum::ALL.iter().position(|q| *q == shown);
     crate::shell::pick_rows(ui, 220.0, labels, now).map(|i| QuickSum::ALL[i])
 }
+
+#[cfg(test)]
+#[path = "bottom_sum_tests.rs"]
+mod quick_sum_tests;
 
 #[cfg(test)]
 mod sum_menu_tests {

@@ -1,6 +1,6 @@
 ### Fixed
 
-Sheets (card 400, part b): every way of deleting a comment thread now follows the same rule as the Delete item on the thread's own card. Review › Delete Comment (ribbon or keytip), the Comments pane, Clear All, Clear Comments and Notes, deleting rows or columns and Remove Duplicates all ask who may delete each thread they would remove. Someone who can only comment may delete their own thread while nobody else has replied, and no one else's; a refused delete changes nothing and says which cell's comment was kept ("The comment in cell B2 on Sheet1 was kept. ..."). People who can edit delete as before, and Undo brings a deleted thread back. Replies, Resolve and moving a thread (for example deleting a row above it) are not deletes.
+Sheets (card 400, part b): groundwork for "Can comment" in spreadsheets, which Sheets does not offer yet. The editor now has one place that decides who may delete a comment thread, the same rule as the Delete item on the thread's own card. Delete Comment, the Comments pane, Clear All, Clear Comments and Notes, deleting rows or columns and Remove Duplicates all go through it. For people who can edit a spreadsheet nothing changes: they delete any thread as before, and Undo brings it back. Someone who could only comment would be able to delete their own thread while nobody else has replied, and no one else's; a refused delete changes nothing in the spreadsheet and names the cell whose comment was kept. The check runs in the person's own window; the server has to check it as well before "Can comment" is switched on.
 
-Can now: rely on every Delete, Clear and row delete keeping comment threads the person may not delete.
+Can now: nothing new (structure)
 Area: sheets

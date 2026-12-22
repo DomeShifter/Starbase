@@ -33,6 +33,8 @@ futures-util = { version = "0.3", default-features = false }
 libc = "0.2"
 serde_json = { workspace = true }
 rand = "0.10"
+# Fast byte search (hidepath.rs, card 391); already in the tree through other crates.
+memchr = "2"
 mime_guess = "2"
 percent-encoding = "2"
 form_urlencoded = "1"
