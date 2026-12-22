@@ -6,6 +6,7 @@ also when several keys arrive within one drawn frame.
               the middle of typing, a click on another cell, a drag right after fast typing, an arrow after each digit, and Ctrl+V held down
   tab         only the Tab cases of the proof
   fast, dead_keys, accent_inside, hidden_tab, arrows, click, drag, held_paste   only these cases ("fast": the 60-value ones)
+  x10         the two accent cases ten times each, to compare two versions
   measure     how often it goes wrong: 200 values per case at normal typing speed (8 keys a second, about 95 words a
               minute) and at 20, 50, 80 and 120 keys a second, on a page at its own pace and on one that draws slowly.
               Prints counts; wrong cells are not a FAIL here.
@@ -31,7 +32,9 @@ TAB = "tab" in sys.argv[1:]  # only the Tab cases
 # A browser of its own for each group: Firefox needs more than the browser kit's 2 GB for all cases in one.
 GROUPS = (("fast",), ("dead_keys", "accent_inside", "hidden_tab", "arrows"), ("click", "drag", "held_paste"))
 ONLY = [a for a in sys.argv[1:] if any(a in g for g in GROUPS)]
+REPEAT = next((int(a[1:]) for a in sys.argv[1:] if a[0] == "x" and a[1:].isdigit()), 1)  # x10: the two accent cases 10 times
 FAILS, INVALIDS = [], []
+PAGE_ERRORS = []  # what the page threw and nobody caught: every case fails on one
 # Frames no closer together than window.__gap ms; counts key presses per drawn frame.
 FRAMES = r"""(() => { const who = () => { const a = document.activeElement; return a ? a.tagName.toLowerCase() : '-'; };
  window.__log = []; const note = window.__note = what => window.__log.push(performance.now().toFixed(1) + ' ' + what);
@@ -55,10 +58,20 @@ class Invalid(Exception): pass
 def invalid(why): raise Invalid(why)
 
 
+def tally(name, want, got):
+    """How many values are wrong, and how many of those are anything else than the accent alone being gone."""
+    bare = str.maketrans("êü", "eu"); wrong = [a for a in want if got.get(a) != want[a]]
+    other = [f"{a}: typed {want.get(a)}, shown {got.get(a)}" for a in sorted(set(want) | set(got)) if got.get(a) not in (want.get(a), want.get(a, "").translate(bare))]
+    print(f"ACCENTS {name} wrong={len(wrong)} of={len(want)} other={len(other)} {other[:4]}", flush=True)
+    return len(wrong), other
+
+
 def attempt(name, f, *args):
     """One case: its own result, and the next one runs whatever it was."""
-    before = len(FAILS)
-    try: f(*args)
+    before = len(FAILS); PAGE_ERRORS.clear()
+    try:
+        f(*args)
+        check(not PAGE_ERRORS, f"{name}: no uncaught error in the page", PAGE_ERRORS[:3])
     except Exception as e:  # also a browser error: the case could not be judged
         INVALIDS.append(name); print(f"INVALID: {name}: {type(e).__name__ if not isinstance(e, Invalid) else ''} {str(e)[:600]}", flush=True)
         print(f"RESULT INVALID {name}", flush=True); return
@@ -87,6 +100,10 @@ def main(group=()):
     with session(browser=b, verify_theme=False) as s:
         c, p = s.ctx, s.page
         p.add_init_script(FRAMES)
+        p.on("pageerror", lambda e: PAGE_ERRORS.append(str(e)[:300]))
+        blank = c.new_page(); blank.on("pageerror", lambda e: PAGE_ERRORS.append(str(e)))  # the listener hears one
+        blank.evaluate("setTimeout(() => { throw new Error('planted') })"); blank.wait_for_timeout(500); blank.close(); p.bring_to_front()
+        if not any("planted" in e for e in PAGE_ERRORS): invalid("an uncaught page error was not noticed")
 
         def state(): return json.loads(p.evaluate("async () => await starsheets.wait(starsheets.state())")).get("ok") or {}
 
@@ -202,6 +219,7 @@ def main(group=()):
                 dead, letter, seen = (("dead_circumflex", "e", "ê"), ("dead_diaeresis", "u", "ü"))[n % 2]
                 keys += [dead, letter, "t", "Return"]; want[f"A{n + 1}"] = seen + "t"
             xdo(*burst, *keys); time.sleep(4); shared(); rest(1); got = cells("A1:C20")
+            tally(f"{b} dead_keys", want, got)
             check(got == want, f"{b}: ê and ü from dead keys right after Enter", got)
             if got != want:  # whether it is the speed: the same, one key at a time on a page at its own pace
                 new_sheet(); run("selection.set", range="A1"); p.evaluate("window.__log.length = 0"); xdo("key", "--delay", 250, *keys[:8]); time.sleep(1)
@@ -213,6 +231,7 @@ def main(group=()):
             """ê as the second letter, at a calm typing speed on a page at its own pace: the cell has 250 ms to open."""
             accents(); new_sheet(); run("selection.set", range="A1")
             xdo("key", "--delay", 250, *["f", "dead_circumflex", "e", "t", "e", "Return"] * 5); time.sleep(1); got = cells("A1:C20")
+            tally(f"{b} accent_inside", {f"A{n + 1}": "fête" for n in range(5)}, got)
             check(got == {f"A{n + 1}": "fête" for n in range(5)}, f"{b}: an accent from a dead key inside a value", got)
             if len(set(got.values())) != 1 or "fête" not in got.values():
                 for l in p.evaluate("window.__log"):
@@ -296,7 +315,7 @@ def main(group=()):
             for gap in (150, 0): attempt(f"{b}: {key}, {'slow page' if gap else 'own pace'}", fast, key, gap)
         for f in (dead_keys, accent_inside, hidden_tab, arrows, click, drag, held_paste):
             if f.__name__ not in group: continue
-            attempt(f"{b}: {f.__name__}", f)
+            for _ in range(REPEAT if f in (dead_keys, accent_inside) else 1): attempt(f"{b}: {f.__name__}", f)
             for undo in (["xdotool", "keyup", "ctrl", "keyup", "v", "mouseup", "1"], ["setxkbmap", "-layout", "us", "-variant", ""]): subprocess.run(undo)
             time.sleep(0.5)
 

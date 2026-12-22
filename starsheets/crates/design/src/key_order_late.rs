@@ -19,24 +19,45 @@ pub enum At {
     Other,
 }
 
-/// The letter pressed at the hidden input that has made no text yet.
+/// Whether a key pressed with these held types its character: never a shortcut's, nor one that is
+/// part of an accent or a Japanese or Chinese word being composed. AltGr types, and counts as
+/// Ctrl+Alt on Windows.
+pub fn types(ctrl: bool, alt: bool, meta: bool, alt_gr: bool, composing: bool) -> bool {
+    !meta && !composing && (alt_gr || !(ctrl || alt))
+}
+
+/// The letter pressed at the hidden input that has made no text yet, and the one given to it last.
 #[derive(Default)]
-pub struct Late(Option<String>);
+pub struct Late {
+    pressed: Option<String>,
+    given: Option<String>,
+}
 
 impl Late {
-    /// `letter`: the key types a character (no shortcut, nothing being composed).
+    /// `letter`: see [`types`].
     pub fn key_down(&mut self, at: At, key: &str, letter: bool) {
-        self.0 = (letter && at == At::Hidden && key.chars().count() == 1).then(|| key.to_owned());
+        let pressed = (letter && at == At::Hidden && key.chars().count() == 1).then(|| key.to_owned());
+        *self = Late { pressed, given: None };
     }
 
-    /// The browser made its text.
-    pub fn text(&mut self) {
-        self.0 = None;
+    /// The browser composes: its text comes from there.
+    pub fn compose(&mut self) {
+        *self = Late::default();
     }
 
-    /// Whether this is the letter that was lost between the two.
+    /// The browser made `text`. True: it is the letter already given, which must not come twice.
+    pub fn text(&mut self, text: &str) -> bool {
+        self.pressed = None;
+        self.given.take().is_some_and(|g| g == text)
+    }
+
+    /// Whether this is the letter that was lost between the two: it is given now.
     pub fn key_press(&mut self, at: At, key: &str) -> bool {
-        at == At::Canvas && self.0.take_if(|k| k == key).is_some()
+        let lost = at == At::Canvas && self.pressed.as_deref() == Some(key);
+        if lost {
+            self.given = self.pressed.take();
+        }
+        lost
     }
 }
 
@@ -66,29 +87,45 @@ pub fn install() {
             At::Other
         }
     }
-    let on_event = Closure::<dyn FnMut(Event)>::new(|e: Event| {
-        let Some(k) = e.dyn_ref::<KeyboardEvent>() else {
-            LATE.with_borrow_mut(Late::text);
-            return;
-        };
-        if e.type_() == "keydown" {
-            // AltGr counts as Ctrl+Alt on Windows, but types.
-            let shortcut = (k.ctrl_key() || k.alt_key() || k.meta_key()) && !k.get_modifier_state("AltGraph");
-            LATE.with_borrow_mut(|l| l.key_down(at(&e), &k.key(), !shortcut && !k.is_composing()));
-        } else if LATE.with_borrow_mut(|l| l.key_press(at(&e), &k.key()))
-            && let Some(input) =
-                e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()?.next_element_sibling()?.dyn_into::<HtmlInputElement>().ok())
-        {
-            input.set_value(&(input.value() + &k.key()));
-            let init = InputEventInit::new();
-            init.set_input_type("insertText");
-            init.set_data(Some(&k.key()));
-            if let Ok(typed) = InputEvent::new_with_event_init_dict("input", &init) {
-                let _ = input.dispatch_event(&typed);
+    // `Fn`, not `FnMut`: the text given below is an event too, and comes back here while this runs.
+    let on_event = Closure::<dyn Fn(Event)>::new(|e: Event| {
+        if !e.is_trusted() {
+            return; // its own
+        }
+        let kind = e.type_();
+        if kind == "compositionstart" {
+            LATE.with_borrow_mut(Late::compose);
+        } else if let Some(made) = e.dyn_ref::<InputEvent>() {
+            let text = made.data().filter(|_| !made.is_composing() && made.input_type() == "insertText").unwrap_or_default();
+            if LATE.with_borrow_mut(|l| l.text(&text)) {
+                e.stop_immediate_propagation();
+                if let Some(input) = e.target().and_then(|t| t.dyn_into::<HtmlInputElement>().ok()) {
+                    let value = input.value();
+                    input.set_value(value.strip_suffix(&text).unwrap_or(&value));
+                }
+            }
+        } else if let Some(k) = e.dyn_ref::<KeyboardEvent>() {
+            let letter = types(k.ctrl_key(), k.alt_key(), k.meta_key(), k.get_modifier_state("AltGraph"), k.is_composing());
+            if kind == "keydown" {
+                LATE.with_borrow_mut(|l| l.key_down(at(&e), &k.key(), letter));
+            } else if letter && LATE.with_borrow_mut(|l| l.key_press(at(&e), &k.key())) {
+                give(&e, &k.key());
             }
         }
     });
-    for name in ["keydown", "keypress", "input"] {
+    /// Types `letter` into the hidden input beside the canvas the event was sent to.
+    fn give(e: &Event, letter: &str) {
+        let beside = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()?.next_element_sibling()?.dyn_into::<HtmlInputElement>().ok());
+        let Some(input) = beside else { return };
+        input.set_value(&(input.value() + letter));
+        let init = InputEventInit::new();
+        init.set_input_type("insertText");
+        init.set_data(Some(letter));
+        if let Ok(typed) = InputEvent::new_with_event_init_dict("input", &init) {
+            let _ = input.dispatch_event(&typed);
+        }
+    }
+    for name in ["keydown", "keypress", "input", "compositionstart"] {
         let _ = win.add_event_listener_with_callback_and_bool(name, on_event.as_ref().unchecked_ref(), true);
     }
     on_event.forget();

@@ -1,7 +1,8 @@
 //! Card 430: a letter pressed as its box closes is typed once, not lost and not doubled.
-use crate::key_order_late::{At, Late};
+use crate::key_order_late::{At, Late, types};
 
-/// What the app is given, from the browser's events: "down", "press" or "text" (an input event).
+/// What the app is given, from the browser's events: "down", "press", "text" (an input event),
+/// or "compose" (an accent or a word from an input method is begun).
 fn typed(events: &[(&str, At, &str)]) -> String {
     let (mut late, mut out) = (Late::default(), String::new());
     for (what, at, key) in events {
@@ -18,9 +19,11 @@ fn typed(events: &[(&str, At, &str)]) -> String {
                     out.push_str(key);
                 }
             }
+            "compose" => late.compose(),
             _ => {
-                late.text();
-                out.push_str(key);
+                if !late.text(key) {
+                    out.push_str(key);
+                }
             }
         }
     }
@@ -64,9 +67,52 @@ fn a_letter_that_made_its_text_is_not_typed_twice() {
     assert_eq!(typed(&[("down", Hidden, "Enter"), ("press", Canvas, "Enter")]), "");
 }
 
+/// The browser makes the text after all, once the letter was given: it is the same letter.
+#[test]
+fn a_text_that_comes_a_moment_later_is_not_a_second_letter() {
+    use At::{Canvas, Hidden};
+    let lost = [("down", Hidden, "a"), ("press", Canvas, "a")];
+    assert_eq!(typed(&[&lost[..], &[("text", Hidden, "a")]].concat()), "a");
+    // Only that one: what is typed next counts, also the same letter again.
+    assert_eq!(typed(&[&lost[..], &[("text", Hidden, "a"), ("text", Hidden, "a")]].concat()), "aa");
+    assert_eq!(typed(&[&lost[..], &[("down", Hidden, "a"), ("press", Hidden, "a"), ("text", Hidden, "a")]].concat()), "aa");
+    assert_eq!(typed(&[&lost[..], &[("text", Hidden, "b")]].concat()), "ab");
+}
+
+/// A key held down: one letter for each time the browser repeats it, wherever the frame falls.
+#[test]
+fn a_held_key_gives_one_letter_for_each_repeat() {
+    use At::{Canvas, Hidden};
+    let whole = [("down", Hidden, "a"), ("press", Hidden, "a"), ("text", Hidden, "a")];
+    let split = [("down", Hidden, "a"), ("press", Canvas, "a")];
+    let canvas = [("down", Canvas, "a")];
+    assert_eq!(typed(&[&whole[..], &split, &canvas, &canvas].concat()), "aaaa");
+    assert_eq!(typed(&[&split[..], &split, &whole].concat()), "aaa");
+}
+
+/// While something is composed the text comes from the composition alone.
+#[test]
+fn a_key_of_a_composition_is_not_typed_by_itself() {
+    use At::{Canvas, Hidden};
+    assert_eq!(typed(&[("down", Hidden, "e"), ("compose", Hidden, ""), ("press", Canvas, "e"), ("text", Hidden, "ê")]), "ê");
+    // The names browsers give to a dead key and to a key the input method took.
+    assert_eq!(typed(&[("down", Hidden, "Dead"), ("press", Canvas, "Dead")]), "");
+    assert_eq!(typed(&[("down", Hidden, "Process"), ("press", Canvas, "a")]), "");
+    assert!(!types(false, false, false, false, true));
+    assert!(!types(true, true, false, true, true));
+}
+
 #[test]
 fn a_shortcut_types_nothing() {
-    let mut late = Late::default();
-    late.key_down(At::Hidden, "b", false);
-    assert!(!late.key_press(At::Canvas, "b"));
+    for (ctrl, alt, meta) in [(true, false, false), (false, true, false), (false, false, true), (true, true, false), (true, false, true)] {
+        let letter = types(ctrl, alt, meta, false, false);
+        assert!(!letter, "ctrl {ctrl}, alt {alt}, meta {meta}");
+        let mut late = Late::default();
+        late.key_down(At::Hidden, "b", letter);
+        assert!(!late.key_press(At::Canvas, "b"));
+    }
+    // Plain and Shift type, and so does AltGr, which is Ctrl+Alt on Windows; not with Meta.
+    assert!(types(false, false, false, false, false));
+    assert!(types(true, true, false, true, false) && types(false, false, false, true, false));
+    assert!(!types(false, false, true, true, false));
 }
