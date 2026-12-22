@@ -52,3 +52,24 @@ Build caches are saved only by `main` (GitHub keeps 10 GB per repository; pull-r
 pushed the main ones out). A pull request starts from `main`'s cache, so its first run is as
 quick as later ones. Before pushing, run the formatting, clippy and tests for what you changed
 locally: CI confirms, it shouldn't be the place where problems are found.
+
+### The Rust version
+
+`rust-toolchain.toml` is the one place that names the Rust version; every workflow reads it (through
+`.github/actions/rust` or `scripts/rust-version.sh`) and prints it in its log. To raise it:
+
+1. Change `channel` in `rust-toolchain.toml` and `ARG RUST_VERSION` in `docker/build-box/Dockerfile`
+   (`scripts/check-rust-version.py` fails while they differ).
+2. If you build in a container made from that image, build and switch to the new image first:
+   otherwise rustup downloads the new version into the running container.
+3. Fix what the new clippy and rustfmt report in the same pull request.
+
+The first runs after a change build without a cache. The Flatpak build is the exception: it uses the
+Rust that comes with its SDK.
+
+### Outdated and unsafe packages
+
+`packages.yml` runs every Monday, and by hand from the Actions tab. It checks the three `Cargo.lock`
+files against the RustSec list of known problems and lists the packages that have a newer version; the
+result is in the run's summary. A red run means a package with a known vulnerability. It never stops
+a pull request from being merged.
