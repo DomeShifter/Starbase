@@ -66,6 +66,7 @@ POST	/api/files/uploads	folder	Edit	n	own	test:access_sweep_uploads
 POST	/api/new	folder	Edit	n	census	"New" popup: made as an upload into ?folder= (POST /api/files); refused: newfile_tests a_folder_you_may_not_change_is_refused
 PUT|POST|DELETE|PATCH	/api/files/uploads/{upload}	upload	Edit	n	own	starter only, and still Edit on the folder; S3b finding: someone with no Edit there gets 403 for a real upload id and 404 for a made-up one (pinned); test:access_sweep_uploads
 POST	/api/files/batch	file	Edit	n	own	ids in body; test:access_sweep_jobs
+GET	/api/files/batch	job	starter	n	own	test:access_sweep_jobs
 GET|POST	/api/files/batch/{job}	job	starter	n	own	test:access_sweep_jobs
 POST	/api/files/batch/{job}/cancel	job	starter	n	own	test:access_sweep_jobs
 GET	/api/files/{file}	file	View	y	run	

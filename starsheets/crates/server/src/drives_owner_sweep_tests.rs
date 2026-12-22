@@ -12,7 +12,37 @@ use crate::hidepath::shown_whole;
 
 /// GET routes that have nothing to answer here, each with its reason. One that does answer must
 /// go from this list (the sweep says so), and a new route without data fails it.
-const NO_DATA: &[(&str, &str)] = &[];
+const NO_DATA: &[(&str, &str)] = &[
+    ("/api/avatar", "a picture of a person, by POST only for one's own"),
+    ("/api/devices", "names of signed-in computers, never a folder"),
+    ("/api/devices/code", "a sign-in code, never a folder"),
+    ("/api/drives", "right: the owner is in no drive now"),
+    ("/api/drives/{drive}", "right: not theirs to open"),
+    ("/api/drives/{drive}/activity", "right: not theirs to open"),
+    ("/api/drives/{drive}/move-preview", "right: not theirs to open"),
+    ("/api/files/{file}/cover", "sound files only: a picture, no words"),
+    ("/api/files/{file}/external", "a yes or no"),
+    ("/api/files/{file}/imports", "needs a spreadsheet that reads another; ids of files the asker may open"),
+    ("/api/files/{file}/playable", "videos only: how far the copy for the browser is"),
+    ("/api/files/{file}/playable/raw", "videos only: the video itself"),
+    ("/api/files/{file}/tags", "sound files only: the file's own tags"),
+    ("/api/folders/live", "a socket: numbers the tab chose, no names (folderlive.rs)"),
+    ("/api/grammar", "a yes or no"),
+    ("/api/link-preview/image", "a picture from the internet"),
+    ("/api/link-preview/settings", "a yes or no"),
+    ("/api/live", "a socket: a_live_message_names_a_drive_folder_to_members_only and the test above it"),
+    ("/api/oidc/callback", "single sign-on, not set up in tests: no files"),
+    ("/api/oidc/login", "single sign-on, not set up in tests: no files"),
+    ("/api/photos/events", "needs trips; a drive's pictures never join a library (card 303)"),
+    ("/api/photos/locked", "a yes or no"),
+    ("/api/photos/locked/ids", "ids of one's own locked pictures, after the password"),
+    ("/api/photos/people/{person}/alike", "needs a second person who looks alike; faces of one's own library"),
+    ("/api/photos/places", "needs places; a drive's pictures never join a library (card 303)"),
+    ("/api/photos/tiles/{x}/{x}/{x}", "map pictures, none in tests"),
+    ("/api/server-folders", "folders of the machine an installer mounts, none in tests"),
+    ("/api/signup/settings", "a code and a yes or no"),
+    ("/api/storage/watch", "whole storage folders, only once the server's watcher runs"),
+];
 
 /// The routes that named the drive to its former member, the server's owner, before this slice.
 const NAMED: &[&str] = &[
@@ -66,7 +96,7 @@ async fn own_everything(w: &World, into: &str) -> Own {
     };
     let file = boss_uploads(w, "boss", "Own.csv").await;
     let any = [("if-match", "*")];
-    ok(send(&w.app, &w.ip, "PUT", &format!("/api/files/{file}"), &w.boss, &any, b"b,2\n".to_vec()).await, "a second version");
+    ok(send(&w.app, &w.ip, "PUT", &format!("/api/files/{file}"), &w.boss, &any, b"Own,2\n".to_vec()).await, "a second version");
     ok(boss_posts(w, &format!("/api/files/{file}/star"), json!({"on": true})).await, "a star");
     let public = ok(boss_posts(w, &format!("/api/files/{file}/sharing"), json!({"public": {"on": true}})).await, "a public link");
     let token = public["public"]["token"].as_str().unwrap_or_else(|| panic!("{public}")).to_string();
@@ -84,6 +114,13 @@ async fn own_everything(w: &World, into: &str) -> Own {
     let notebook = ok(boss_posts(w, "/api/notes", json!({"name": "Ideas"})).await, "a notebook")["id"].as_str().unwrap().to_string();
     let junk = boss_uploads(w, "boss", "Junk.csv").await;
     ok(w.ask("DELETE", &format!("/api/files/{junk}"), &w.boss, vec![]).await, "something in the Bin");
+
+    ok(boss_posts(w, "/api/words", json!({"word": "ownword"})).await, "a word");
+    // Something ann gave them by name: a folder with a picture.
+    ok(w.ask("POST", "/api/folders?path=ann&name=Pics", &w.ann, vec![]).await, "ann's folder");
+    ok(send(&w.app, &w.ip, "POST", "/api/files?name=Hers.jpg&as_is=1&folder=ann/Pics", &w.ann, &[], picture()).await, "ann's picture");
+    ok(w.ask("POST", "/api/photos/enable?folder=ann/Pics", &w.ann, b"{}".to_vec()).await, "Photos on for it");
+    ok(post(&w.app, &w.ip, "/api/folders/sharing?path=ann/Pics", &w.ann, json!({"people": {"boss": "view"}})).await, "ann shares it");
 
     let going = boss_uploads(w, "boss", "Going.csv").await;
     let batch = boss_moves(w, json!({"id": going, "folder": into})).await;
@@ -125,7 +162,13 @@ fn questions(w: &World, own: &Own) -> Vec<(String, String)> {
         } else {
             "0".to_string()
         };
-        let mut u = pattern.replace("/thumb/{file}/{x}", "/thumb/{file}/256").replace("{x}", &first);
+        // What a question must hold to be answered at all.
+        let own_words = match pattern.as_str() {
+            "/api/find-path" => "?path=boss/Own.csv",
+            "/api/folders/sharing" => "?path=boss/Stuff",
+            _ => "",
+        };
+        let mut u = pattern.replace("/thumb/{file}/{x}", "/thumb/{file}/256").replace("{token}/{x}", "{token}/download").replace("{x}", &first);
         for (slot, id) in [
             ("{job}", job.as_str()),
             ("{album}", &own.album),
@@ -140,7 +183,7 @@ fn questions(w: &World, own: &Own) -> Vec<(String, String)> {
         let ids: Vec<&String> = if u.contains("{file}") { own.files.iter().collect() } else { vec![&own.files[0]] };
         for id in ids {
             let uri = u.replace("{file}", id);
-            out.push((pattern.clone(), uri.clone()));
+            out.push((pattern.clone(), format!("{uri}{own_words}")));
             out.push((pattern.clone(), format!("{uri}?folder=boss&path=boss&q=Own&files={id}&name=Own.csv&all=1&sub=1")));
         }
     }
