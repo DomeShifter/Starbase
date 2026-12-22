@@ -49,7 +49,7 @@ const NOTICE_MS: f64 = 20_000.0;
 const QUIET_MS: f64 = 2000.0;
 
 use crate::opening::{self, Got};
-use crate::saves::{Answer, Page, Save, Saves, Step, may_send_unsent, next_step};
+use crate::saves::{Answer, Copied, Page, Save, Saves, Step, copied, may_send_unsent, next_step};
 use crate::versions::Req;
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::ui::version_client as vc;
@@ -214,7 +214,9 @@ struct State {
     /// The file is being read; after a failed read it is read again at `read_next` (ms).
     reading: bool,
     read_next: f64,
-    /// The server put an older version back: the file is read again.
+    /// A Restore was asked for (`restoring`); the server put the older version back, so the file is
+    /// read again (`restored`).
+    restoring: bool,
     restored: bool,
     arrived: Vec<Arrived>,
     /// Being opened, while a question (its password) is asked over the document with this id.
@@ -561,7 +563,7 @@ impl Link {
     pub fn page_word(&self) -> &'static str {
         match self.state.borrow().page {
             Page::Live => "live",
-            Page::Older => "older",
+            Page::Older { .. } => "older",
             Page::Returning { .. } => "returning",
             Page::NotOpened => "not opened",
         }
@@ -988,6 +990,11 @@ impl Link {
             (s.held, was)
         };
         if held {
+            // Refused, so said: it would otherwise look like lost typing.
+            let typed = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))));
+            if typed && matches!(self.page(), Page::Returning { .. }) {
+                self.news("This document isn't open yet, so nothing can be typed".into());
+            }
             // Every frame, not only the first: what arrives is a new session (not viewing).
             if !app.session.view.viewing {
                 crate::shell::set_mode(app, crate::shell::Mode::Viewing);
@@ -1252,7 +1259,8 @@ impl Link {
         let Some(id) = self.id() else { return };
         let Some((_, url)) = vc::request(API, &id, &Req::Show(v.to_string())) else { return };
         // Another version picked meanwhile moves `cycle` on, so this answer is not shown over it.
-        self.set_page(Page::Older);
+        let older = self.page().look();
+        self.set_page(older);
         let cycle = self.state.borrow().cycle;
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
@@ -1270,8 +1278,9 @@ impl Link {
 
     /// Back from an earlier version to the document as it is now ([`Self::come_back`]).
     pub fn end_preview(&self) {
-        if self.page() == Page::Older {
-            self.set_page(Page::Returning { restored: false });
+        let page = self.page();
+        if matches!(page, Page::Older { .. }) {
+            self.set_page(page.back());
             self.ctx.request_repaint();
         }
     }
@@ -1281,9 +1290,12 @@ impl Link {
     pub fn restore_version(&self, v: &str) {
         let Some(id) = self.id() else { return };
         let Some((_, url)) = vc::request(API, &id, &Req::Restore(v.to_string())) else { return };
+        self.state.borrow_mut().restoring = true;
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            match fetch("POST", &api(&url), None, None).await {
+            let answer = fetch("POST", &api(&url), None, None).await;
+            link.state.borrow_mut().restoring = false;
+            match answer {
                 Ok((200, ..)) => {
                     // Unless the page has moved on to a copy, which this did not change.
                     if link.id().as_ref() == Some(&id) {
@@ -1421,11 +1433,7 @@ impl Link {
             let name = link.name();
             let made = match link.keep_copy(&name, &bytes).await {
                 Ok((_, copy)) => {
-                    link.news(if restored {
-                        format!("\"{name}\" was restored. Your changes from before that are kept as \"{copy}\".")
-                    } else {
-                        format!("Made \"{copy}\"")
-                    });
+                    link.news(if restored { restored_words(&name, &copy) } else { format!("Made {copy}") });
                     link.kept_beside();
                     true
                 }
@@ -1439,17 +1447,24 @@ impl Link {
         });
     }
 
-    /// Makes "<name> (conflicted copy)" beside the file: the server's answer and the copy's name.
+    /// Makes "<name> (conflicted copy)" beside the file, or in the person's own files when they
+    /// can't add any there: the server's answer, and what to call the copy.
     async fn keep_copy(&self, name: &str, bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
         let folder = self.state.borrow().folder.clone();
         let (stem, ext) = split(name);
         // The same name Starbase Sheets uses; the server makes it free.
         let copy = format!("{stem} (conflicted copy){ext}");
-        match self.create(&folder, &copy, bytes).await? {
+        let mut made = self.create(&folder, &copy, bytes).await?;
+        let elsewhere = matches!(made.0, 403 | 404) && !folder.is_empty();
+        if elsewhere {
+            made = self.create("", &copy, bytes).await?;
+        }
+        match made {
             (200 | 201, _, body) => {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                let copy = v["name"].as_str().map_or(copy, str::to_string);
-                Ok((body, copy))
+                let copy = v["name"].as_str().unwrap_or(&copy);
+                let words = format!("\"{copy}\"{}", if elsewhere { " in your own files" } else { "" });
+                Ok((body, words))
             }
             (code, _, body) => Err(reason(code, &body)),
         }
@@ -1556,10 +1571,12 @@ impl Link {
             }
             Next::KeepCopy => match self.keep_copy(&name, bytes).await {
                 Ok((body, copy)) => {
-                    let kept =
-                        format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as \"{copy}\"");
-                    // The page goes on with the copy only if that content is what is on it.
-                    if self.page() == Page::Live {
+                    let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
+                    let how = {
+                        let s = self.state.borrow();
+                        copied(s.page, s.restoring || s.restored)
+                    };
+                    if how == Copied::Open {
                         let stored = self.took(&body);
                         self.news(format!("{kept}, which is open now."));
                         // An open version history was the other file's.
@@ -1567,7 +1584,8 @@ impl Link {
                         return Answer::Stored(stored);
                     }
                     self.kept_beside();
-                    self.news(format!("{kept}."));
+                    let ours = how == Copied::Beside { restored: true };
+                    self.news(if ours { restored_words(&name, &copy) } else { format!("{kept}.") });
                     return Answer::Copied;
                 }
                 Err(why) => format!("Not saved: the file changed elsewhere and a copy couldn't be made ({why})"),
@@ -1742,6 +1760,11 @@ fn send_held_state(state: &Rc<RefCell<State>>, id: &str) {
 fn is_document(name: &str) -> bool {
     let lower = name.to_lowercase();
     [".docx", ".docm", ".dotx", ".dotm", ".odt"].iter().any(|e| lower.ends_with(e))
+}
+
+/// `copy`: what to call the copy ([`Link::keep_copy`]).
+fn restored_words(name: &str, copy: &str) -> String {
+    format!("\"{name}\" was restored. Your changes from before that are kept as {copy}.")
 }
 
 fn split(name: &str) -> (String, String) {

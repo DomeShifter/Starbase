@@ -4,6 +4,8 @@ ada types in a real browser; bob saves through the API; failed and held requests
   back / restore : ada's save fails, bob saves, ada looks at the oldest version and goes back (or restores
       it), then saves work again. WANTED: bob's file (or the restored one) stays, ada's words are in a
       "(conflicted copy)", and she is told.
+  guest : the same as restore, for someone who may edit the file but add nothing to its folder. WANTED: the
+      copy is in their own files, and the message says so.
   send : Send on the unsent-changes bar while a save is on its way. WANTED: the file keeps the newer words,
       the kept ones become one copy, and they are not offered again when the file is opened again.
   cut / text / locked : a damaged file, a text file named .docx, a locked file after Cancel. WANTED: the page
@@ -16,10 +18,10 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["back", "restore", "send", "cut", "text", "locked", "fast"]
-PASSWORDS = {"bob": "bobspassword"}
+CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast"]
+PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
-_bob = {}
+_api = {}
 
 
 def words(b):
@@ -41,6 +43,16 @@ def replaced(b, old, new):
     return out.getvalue()
 
 
+def api(s, user):
+    """`user`'s own requests, without a page."""
+    if user not in _api:
+        r = s.pw.request.new_context()
+        a = r.post(s.base + "/api/login", data=json.dumps({"username": user, "password": PASSWORDS[user]}), headers=J)
+        assert a.status == 200, f"{user}'s sign-in: {a.status}"
+        _api[user] = r.storage_state()
+    return s.pw.request.new_context(storage_state=_api[user])
+
+
 class Doc:
     """One document of ada's, its page, and what the page's requests meet on their way."""
 
@@ -50,7 +62,10 @@ class Doc:
         self.save_delay = 0                 # seconds before a save goes on
         self.hold, self.held, self.puts = False, [], []
         self.stem = f"c418-{case}-{secrets.token_hex(3)}"
-        r = s.ctx.request.post(s.base + f"/api/new?kind=doc&name={self.stem}&folder=&token={self.stem}")
+        guest = case == "guest"  # bob has the page, on ada's file
+        self.owner = api(s, "ada")
+        self.other = self.owner if guest else api(s, "bob")
+        r = self.owner.post(s.base + f"/api/new?kind=doc&name={self.stem}&folder=&token={self.stem}")
         s.need(r.status < 300, "document made", (r.status, r.text()[:200]))
         self.fid = r.json()["id"]
         self.share(self.fid)
@@ -58,7 +73,7 @@ class Doc:
         s.need(s.wait_for(lambda: self.page() == "live" and self.shell().get("title"), 40), "opened")
 
     def share(self, fid):
-        r = self.s.ctx.request.post(self.s.base + f"/api/files/{fid}/sharing", data='{"people":{"bob":"edit"}}', headers=J)
+        r = self.owner.post(self.s.base + f"/api/files/{fid}/sharing", data='{"people":{"bob":"edit"}}', headers=J)
         self.s.need(r.status < 400, "shared with bob", (r.status, r.text()[:200]))
 
     def open(self, fid):
@@ -130,12 +145,8 @@ class Doc:
 
     def put_as_bob(self, old, new):
         s = self.s
-        if "r" not in _bob:
-            _bob["r"] = s.pw.request.new_context()
-            a = _bob["r"].post(s.base + "/api/login", data=json.dumps({"username": "bob", "password": PASSWORDS["bob"]}), headers=J)
-            assert a.status == 200, f"bob's sign-in: {a.status}"
-        a = _bob["r"].get(f"{s.base}/api/files/{self.fid}")
-        b = _bob["r"].put(f"{s.base}/api/files/{self.fid}", data=replaced(a.body(), old, new), headers={"If-Match": a.headers["etag"]})
+        a = self.other.get(f"{s.base}/api/files/{self.fid}")
+        b = self.other.put(f"{s.base}/api/files/{self.fid}", data=replaced(a.body(), old, new), headers={"If-Match": a.headers["etag"]})
         assert b.status == 200, f"bob's save: {b.status} {b.text()[:200]}"
 
     def notice_has(self, *parts, secs=40):
@@ -143,8 +154,8 @@ class Doc:
 
 
 def failed_save(d):
-    """back, restore."""
-    s, how = d.s, d.case
+    """back, restore, guest."""
+    s, how = d.s, "back" if d.case == "back" else "restore"
     with s.setup():
         d.typed_and_saved("ADAONE")
         d.save_error = True
@@ -164,8 +175,8 @@ def failed_save(d):
     s.pg.wait_for_timeout(2000)
     d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
     d.save_error = False
-    d.res["she is told"] = d.notice_has(f'{d.stem}.docx" was restored' if how == "restore" else "Someone else changed", "(conflicted copy)", secs=60)
-    s.shot(f"{how}-told")
+    d.res["she is told"] = d.notice_has(f'{d.stem}.docx" was restored' if how == "restore" else "Someone else changed", "(conflicted copy)", *(["in your own files"] if d.case == "guest" else []), secs=60)
+    s.shot(f"{d.case}-told")
     d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 20)) and "ADATWO" in d.server(d.copies()[0])
     d.res["then saved"] = bool(s.wait_for(d.saved, 20))
     s.pg.wait_for_timeout(5000)
@@ -275,7 +286,7 @@ def main():
         try:
             with Session(br, base=os.environ.get("SBK_BASE"), outdir="shots", theme="light") as s:
                 with s.setup():
-                    s.sign_in("ada")
+                    s.sign_in(*(("bob", PASSWORDS["bob"]) if case == "guest" else ("ada",)))
                     d = Doc(s, case)
                 res = d.res
                 {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "fast": fast}.get(case, failed_save)(d)
