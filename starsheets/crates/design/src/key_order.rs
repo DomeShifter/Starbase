@@ -43,9 +43,34 @@ pub fn step(ctx: &Context, raw: &mut RawInput, place: Place) {
     // A hidden tab draws nothing: eframe puts these events back and hands them over again. Any kept
     // here would come out ahead of them next time.
     let hidden = raw.viewports.get(&ViewportId::ROOT).and_then(|v| v.visible()) == Some(false);
-    let rest = if hidden { Vec::new() } else { events.split_off(cut(&events, place, waited)) };
+    let end = if hidden { events.len() } else { cut(&events, place, waited).min(before_focus_key(ctx, &events)) };
+    let rest = events.split_off(end);
     raw.events = events;
     put_back(ctx, rest);
+}
+
+/// A widget says which arrows and Tabs are its own only in the frame after it got the keyboard; before
+/// that, egui takes the key as a wish to go to the next widget, and the letters after it are lost. Such
+/// a key waits that one frame (not two empty ones in a row: a page that keeps moving the keyboard must
+/// not hold it for ever).
+fn before_focus_key(ctx: &Context, events: &[Event]) -> usize {
+    let id = Id::unique("starbase_key_order_focus");
+    let just_waited = ctx.data_mut(|d| d.remove_temp::<bool>(id)).unwrap_or(false);
+    let fresh = ctx.memory(|m| m.focused().is_some_and(|f| !m.had_focus_last_frame(f)));
+    let moves_focus = |e: &Event| match e {
+        Event::Key { key: Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight, pressed: true, modifiers: m, .. } => !m.any(),
+        Event::Key { key: Key::Tab, pressed: true, modifiers: m, .. } => !m.any() || m.shift_only(),
+        _ => false,
+    };
+    match events.iter().position(moves_focus) {
+        Some(i) if fresh && !just_waited => {
+            if i == 0 {
+                ctx.data_mut(|d| d.insert_temp(id, true));
+            }
+            i
+        }
+        _ => events.len(),
+    }
 }
 
 /// Events a frame was given and did not use: they come first in the next one.

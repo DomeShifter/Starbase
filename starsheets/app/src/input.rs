@@ -55,9 +55,15 @@ pub fn keys_place(ctx: &Context, app: &gridcraft_ui_egui::SheetApp, home: bool) 
             arrows: (ed.enter_mode && !ed.from_formula_bar) || !ed.autocomplete.is_empty(),
             settle: ed.is_formula() || ed.text.is_empty() || !ed.autocomplete.is_empty(),
         },
-        None if ctx.text_edit_focused() => Place::Box,
+        // The frame after a cell closed, its box still has the keyboard: the grid takes it back.
+        None if ctx.text_edit_focused() && !on_closed_cell(ctx) => Place::Box,
         None => Place::Grid,
     }
+}
+
+/// Whether the keyboard is still with the box of a cell (or the formula bar) no longer typed in.
+fn on_closed_cell(ctx: &Context) -> bool {
+    ctx.memory(|m| m.focused()).is_some_and(|f| [Id::unique("gridcraft.cell_editor"), Id::unique("gridcraft.formula_bar")].contains(&f))
 }
 
 #[derive(Default)]
