@@ -242,6 +242,8 @@ enum Reply {
     PhotoPaths(Json),
     /// A Bin's rows, with the read (and so the Bin) they answer; or why it could not be read.
     Bin(bin::BinAsk, Result<Vec<BinRow>, String>),
+    /// A Restore or a delete for good in a Bin was refused (the server's words).
+    BinRefused(String),
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
     Storage(u64, u64, Option<u64>, Option<u64>),
     Refresh,
@@ -439,8 +441,8 @@ pub struct Home {
     /// The shared top bar as last drawn (card 200, test hook `home.top`).
     top_shown: Option<header::TopShown>,
     dragging: Option<Vec<Item>>,
-    /// The bin's "Delete forever?" dialog: `Some(None)` = empty the whole bin, `Some(Some(row))` = one item.
-    confirm_purge: Option<Option<BinRow>>,
+    /// The bin's "Delete forever?" dialog: what it asked about.
+    confirm_purge: Option<bin::PurgeAsk>,
     /// Which empty page was drawn in the last frame ("folder", "recent", "starred", "search", "bin", ...), for the test hook.
     empty_kind: Option<&'static str>,
     /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
@@ -2317,7 +2319,8 @@ impl Home {
                 Reply::Drive(r) => self.take_drive_reply(ctx, r),
                 Reply::ShareNotices(l) => self.share_notices_arrived(ctx, l),
                 Reply::ShareNoticeCleared(n, ok) => self.drv.share_notices.deleted(ctx, &n, ok),
-                Reply::Bin(ask, r) => self.take_bin(&ask, r),
+                Reply::Bin(ask, r) => self.take_bin(ctx, &ask, r),
+                Reply::BinRefused(e) => self.bin_refused(ctx, e),
                 Reply::Storage(u, b, f, t) => self.storage = Some((u, b, f, t)),
                 Reply::Refresh => self.refresh(ctx),
                 Reply::Uploaded(id, r) => self.uploads.answer(id, r, ctx.input(|i| i.time)),

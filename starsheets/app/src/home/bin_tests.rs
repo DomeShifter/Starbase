@@ -542,3 +542,21 @@ fn card446_coming_back_to_the_same_bin_reads_it_again() {
     assert_eq!(rows(&d), ["New.txt"]);
     assert_eq!(d.home().bin_state()["names"], json!(["New.txt"]));
 }
+
+/// A read that hangs is told, with Try again; its answer still counts if it comes after all.
+#[test]
+fn card446_a_bin_that_never_answers_says_so() {
+    let (s, now, mut d) = world();
+    now.set(Now::Holds);
+    open(&mut d, View::Bin);
+    d.home_mut().age_bin_read(59_000.0);
+    d.frames(2);
+    d.expect_no_text("Try again");
+    d.home_mut().age_bin_read(2_000.0);
+    d.frames(2);
+    d.expect_text("answer in time.");
+    d.expect_no_text(EMPTY);
+    s.answer_held("api/bin", |_| Reply::Json(200, mine()));
+    d.frames(3);
+    assert_eq!(rows(&d), MINE);
+}
