@@ -263,3 +263,25 @@ fn the_same_keys_reach_the_same_cells_however_the_frames_fall() {
         }
     }
 }
+
+/// Values typed ahead of a slow page: each Tab or Enter takes one frame, or the page falls ever
+/// further behind (seen in Chromium: Tab took two, and the last values came seconds later).
+#[test]
+fn values_typed_ahead_take_one_frame_each() {
+    for (end, last) in [('⇥', "T1"), ('⏎', "A20")] {
+        let mut h = harness();
+        // The first frame ends in the middle of a value, as when real typing begins.
+        frame(&mut h, keys("a"));
+        frame(&mut h, keys("a"));
+        let rest: String = (1..20).map(|n| format!("{end}v{n:02}")).collect();
+        frame(&mut h, keys(&format!("00{rest}{end}")));
+        let mut frames = 1;
+        while cell(&h, last).is_empty() {
+            assert!(frames < 200, "{end}: the last value never came");
+            frame(&mut h, vec![]);
+            frames += 1;
+        }
+        assert_eq!([cell(&h, "A1").as_str(), &cell(&h, last)], ["aa00", "v19"], "{end}");
+        assert!(frames <= 25, "{end}: 20 values took {frames} frames");
+    }
+}
