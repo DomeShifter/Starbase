@@ -601,3 +601,22 @@ fn card446_a_bin_page_says_once_how_long_things_stay() {
     }
     d.expect_text("Managers and Editors can restore");
 }
+
+/// Card 348 H3c: the question goes at the moment the page or the Bin changes, before any frame.
+#[test]
+fn card348_the_delete_question_closes_at_once_when_the_page_or_the_bin_changes() {
+    let (_, _, mut d) = world();
+    open(&mut d, View::Bin);
+    d.home_mut().open_purge(None);
+    assert!(d.home().purge.confirm.is_some());
+    d.home_mut().navigate(View::Recent);
+    assert!(d.home().purge.confirm.is_none(), "another page");
+    open(&mut d, View::Bin);
+    d.home_mut().open_purge(None);
+    let ctx = d.h.ctx.clone();
+    d.home_mut().load_bin(&ctx);
+    assert!(d.home().purge.confirm.is_some(), "the same Bin read again leaves it open");
+    d.home_mut().view = Some(drive_bin());
+    d.home_mut().load_bin(&ctx);
+    assert!(d.home().purge.confirm.is_none(), "another Bin");
+}
