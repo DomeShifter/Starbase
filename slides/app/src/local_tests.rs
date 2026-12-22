@@ -342,3 +342,46 @@ fn a_file_on_this_computer_says_this_computer_documents() {
     press(&mut h, "bar:place");
     assert_eq!(place_state()["open"], false, "no Move for a file on this computer");
 }
+
+/// Card 418: a damaged file is not written over (the empty presentation left on the page is a
+/// `.deckcraft`, which is never saved).
+#[test]
+fn desktop_deck_that_does_not_open_is_never_written_over() {
+    let dir = temp_dir("damaged");
+    let path = dir.join("Talk.pptx");
+    deck(&path, 3);
+    let whole = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let clock: Clock = Rc::default();
+    let c = clock.clone();
+    let link = Link::new(Box::new(LocalFile::open(path.clone())), folders(&dir)).with_clock(move || c.get());
+    let mut app = crate::native::make_app(&link, deckcraft_ui_egui::Services::default(), false);
+    assert!(!link.open(&mut app), "control: it does not open");
+    let _ = app.run("slide.new", json!({}));
+    link.save_now(&mut app);
+    assert!(std::fs::read(&path).unwrap() == before, "the file was written over");
+}
+
+/// Card 349: windows that make a file of the same name at the same moment each get their own.
+#[test]
+fn desktop_new_decks_made_at_once_never_share_a_name() {
+    use crate::localfile::Store;
+    for round in 0..5 {
+        let dir = temp_dir(&format!("at-once-{round}"));
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let (dir, start) = (dir.clone(), &start);
+                s.spawn(move || {
+                    let mut f = LocalFile::new_in(dir);
+                    start.wait();
+                    f.write(NEW_NAME, format!("window {n}").as_bytes()).unwrap();
+                });
+            }
+        });
+        let made: std::collections::BTreeSet<Vec<u8>> =
+            std::fs::read_dir(&dir).unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).collect();
+        assert_eq!(made.len(), 8, "every window's content is in a file of its own");
+    }
+}

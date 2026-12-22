@@ -512,3 +512,122 @@ fn a_file_on_this_computer_says_this_computer_documents() {
     press(&mut h, "bar:place");
     assert_eq!(place_state()["open"], false, "no Move for a file on this computer");
 }
+
+// ---- a file that does not open, and new names (cards 418 and 349)
+
+/// The window as the program starts it on `file`, whether or not that opens.
+fn started_on(dir: &Path, file: &Path, clock: &Clock) -> Harness<'static, Win> {
+    let mut h = window_store(dir, Box::new(LocalFile::open(file.to_path_buf())), false, clock, 1400.0);
+    let w = h.state_mut();
+    w.link.open(&mut w.app);
+    steps(&mut h, 3);
+    h
+}
+
+/// What is typed is in a new document, and `file` is as it was, byte for byte.
+fn typing_goes_to_a_new_document(h: &mut Harness<'static, Win>, dir: &Path, file: &Path, clock: &Clock, what: &str) {
+    let before = std::fs::read(file).unwrap();
+    type_text(h, "Shopping list");
+    wait_for_save(h, clock);
+    assert!(std::fs::read(file).unwrap() == before, "{what}: the file was written over");
+    let docs = folders(dir).documents;
+    assert!(docs.exists(), "{what}: the typing was not saved: {:?}", h.state().link.saved());
+    assert_eq!(files_in(&docs), ["Shopping list.docx"], "{what}");
+    let again = window(dir, Some(docs.join("Shopping list.docx")), clock);
+    assert!(body_text(&again).contains("Shopping list"), "{what}");
+}
+
+#[test]
+fn desktop_file_that_does_not_open_is_never_written_over() {
+    for what in ["cut", "text"] {
+        let dir = temp_dir(&format!("damaged-{what}"));
+        let path = dir.join("Report.docx");
+        fixture(&path, "Everything I wrote this year");
+        let whole = std::fs::read(&path).unwrap();
+        std::fs::write(&path, if what == "cut" { &whole[..whole.len() / 2] } else { b"Just some notes, not a Word file.\n" }).unwrap();
+        let clock = Clock::default();
+        let mut h = started_on(&dir, &path, &clock);
+        let said = h.state().link.notice().unwrap_or_default();
+        assert!(said.contains("Report.docx"), "{what}: it says which file did not open: {said:?}");
+        typing_goes_to_a_new_document(&mut h, &dir, &path, &clock, what);
+    }
+}
+
+/// A Word file that needs the password "pw".
+fn locked(path: &Path) {
+    let doc = wordcraft_doc::Document::from_text("Secret");
+    std::fs::write(path, wordcraft_engine::io::save_bytes_with("a.docx", &doc, Some("pw"), &Default::default()).unwrap()).unwrap();
+}
+
+#[test]
+fn desktop_locked_file_is_never_written_over_after_cancel() {
+    let dir = temp_dir("locked-cancel");
+    let path = dir.join("Diary.docx");
+    locked(&path);
+    let before = std::fs::read(&path).unwrap();
+    let clock = Clock::default();
+    let mut h = started_on(&dir, &path, &clock);
+    assert!(h.state().app.dialog.is_some(), "control: the password is asked for");
+    // Ctrl+S reaches the link while the question is open.
+    let w = h.state_mut();
+    w.link.save_now(&mut w.app);
+    steps(&mut h, 2);
+    assert!(std::fs::read(&path).unwrap() == before, "saved while the password was asked for");
+    h.state_mut().app.dialog = None; // Cancel
+    steps(&mut h, 3);
+    typing_goes_to_a_new_document(&mut h, &dir, &path, &clock, "cancelled");
+}
+
+#[test]
+fn desktop_locked_file_is_edited_once_its_password_was_right() {
+    let dir = temp_dir("locked-right");
+    let path = dir.join("Diary.docx");
+    locked(&path);
+    let before = std::fs::read(&path).unwrap();
+    let clock = Clock::default();
+    let mut h = started_on(&dir, &path, &clock);
+    // The question's OK button.
+    let data = wordcraft_engine::cmd::insert::base64_encode(&before);
+    let app = &mut h.state_mut().app;
+    app.execute("file.open", json!({ "path": "Diary.docx", "data": data, "password": "pw" })).unwrap();
+    app.dialog = None;
+    steps(&mut h, 3);
+    assert!(body_text(&h).contains("Secret"));
+    assert_eq!(h.state().link.location(), Some(path.clone()));
+    type_text(&mut h, "More ");
+    wait_for_save(&mut h, &clock);
+    assert_eq!(h.state().link.saved(), Saved::Done);
+    assert!(std::fs::read(&path).unwrap() != before, "saved in the file itself");
+    assert!(!folders(&dir).documents.exists(), "and nowhere else");
+}
+
+/// Windows that make a file of the same name at the same moment: every one gets its own.
+#[test]
+fn desktop_new_files_made_at_once_never_share_a_name() {
+    use crate::localfile::Store;
+    for round in 0..5 {
+        for copy in [false, true] {
+            let dir = temp_dir(&format!("at-once-{round}-{copy}"));
+            let start = std::sync::Barrier::new(8);
+            let made: Vec<(PathBuf, Vec<u8>)> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..8)
+                    .map(|n| {
+                        let (dir, start) = (dir.clone(), &start);
+                        s.spawn(move || {
+                            let bytes = format!("window {n}").into_bytes();
+                            let mut f = LocalFile::new_in(dir);
+                            start.wait();
+                            if copy { f.keep_copy("Notes.docx", &bytes).unwrap() } else { f.write("Notes.docx", &bytes).unwrap() }
+                            (f.location().unwrap(), bytes)
+                        })
+                    })
+                    .collect();
+                all.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            for (path, bytes) in &made {
+                assert_eq!(&std::fs::read(path).unwrap(), bytes, "{}: another window's content", path.display());
+            }
+            assert_eq!(files_in(&dir).len(), 8, "one file each, nothing left behind");
+        }
+    }
+}
