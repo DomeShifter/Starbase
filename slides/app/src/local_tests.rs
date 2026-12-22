@@ -39,13 +39,16 @@ fn window(dir: &Path, file: Option<PathBuf>, clock: &Clock) -> Harness<'static, 
     if file.is_some() {
         assert!(link.open(&mut app), "{:?}", link.notice());
     }
+    drawn(app, link)
+}
+
+/// The window's own work and drawing (native.rs), a few frames in.
+fn drawn(app: SlideApp, link: Link) -> Harness<'static, Win> {
     let win = Win { app, shell: crate::shell::Shell::default(), link };
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
         |ui, w: &mut Win| {
-            w.app.logic(ui.ctx());
-            w.link.tick(&mut w.app, ui.ctx());
-            w.shell.ui(&mut w.app, ui, Some(&w.link));
-            w.app.ui(ui);
+            crate::native::work(&mut w.app, &mut w.shell, &w.link, ui.ctx());
+            crate::native::draw(&mut w.app, &mut w.shell, &w.link, ui);
         },
         win,
     );
@@ -244,19 +247,7 @@ fn server_window(name: &str, can_move: bool) -> (Harness<'static, Win>, FakeServ
     let link = Link::new(Box::new(doc), folders(&dir)).with_clock(move || c.get());
     let mut app = crate::native::make_app(&link, deckcraft_ui_egui::Services::default(), false);
     assert!(link.open(&mut app), "{:?}", link.notice());
-    let win = Win { app, shell: crate::shell::Shell::default(), link };
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
-        |ui, w: &mut Win| {
-            w.app.logic(ui.ctx());
-            w.link.tick(&mut w.app, ui.ctx());
-            w.shell.ui(&mut w.app, ui, Some(&w.link));
-            w.app.ui(ui);
-        },
-        win,
-    );
-    egui_extras::install_image_loaders(&h.ctx);
-    h.run_steps(3);
-    (h, fake, clock)
+    (drawn(app, link), fake, clock)
 }
 
 /// Presses at a control the shell named for the test hook (`slides:move:…`, `bar:place`).
@@ -342,6 +333,10 @@ fn a_file_on_this_computer_says_this_computer_documents() {
     press(&mut h, "bar:place");
     assert_eq!(place_state()["open"], false, "no Move for a file on this computer");
 }
+
+// ---- card 458: a window saves only its own presentation
+#[path = "own_window_tests.rs"]
+mod own_window;
 
 /// Card 418: a damaged file is not written over (the empty presentation left on the page is a
 /// `.deckcraft`, which is never saved).

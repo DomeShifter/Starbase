@@ -58,10 +58,8 @@ fn window_store(dir: &Path, store: Box<dyn crate::localfile::Store>, open: bool,
     let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
         |ui, w: &mut Win| {
             egui_extras::install_image_loaders(ui.ctx());
-            w.app.logic(ui.ctx());
-            w.link.tick(&mut w.app, ui.ctx());
-            w.shell.ui(&mut w.app, ui, Some(&w.link));
-            w.app.ui(ui);
+            crate::native::work(&mut w.app, &mut w.shell, &w.link, ui.ctx());
+            crate::native::draw(&mut w.app, &mut w.shell, &w.link, ui);
             crate::native::keep_title(ui.ctx(), &crate::native::title(Some(&w.link.name())), &mut w.title);
         },
         win,
@@ -74,6 +72,7 @@ fn steps(h: &mut Harness<'static, Win>, n: usize) {
     for _ in 0..n {
         let mut raw = std::mem::take(h.input_mut());
         let ctx = h.ctx.clone();
+        crate::native::drops(&h.state().link, &mut raw);
         h.state_mut().app.raw_input_hook(&ctx, &mut raw);
         *h.input_mut() = raw;
         h.step();
@@ -512,6 +511,10 @@ fn a_file_on_this_computer_says_this_computer_documents() {
     press(&mut h, "bar:place");
     assert_eq!(place_state()["open"], false, "no Move for a file on this computer");
 }
+
+// ---- card 458: a window saves only its own document
+#[path = "own_window_tests.rs"]
+mod own_window;
 
 // ---- a file that does not open, and new names (cards 418 and 349)
 

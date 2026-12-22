@@ -1,0 +1,286 @@
+//! Card 458 on the desktop: the window saves only its own presentation into its file. Another one
+//! that the engine puts in front (its New and Open, a dropped file) never lands there.
+use super::*;
+use crate::localfile::Request;
+use starbase_design::own_doc::{NOT_FOR_SLIDES, ONE_IN_WINDOW, READ_AGAIN};
+
+const PNG: [u8; 70] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0xda, 0x63, 0x64, 0xf8, 0xcf, 0x50, 0x0f, 0x00, 0x03, 0x86, 0x01, 0x80, 0x5a, 0x34, 0x7d, 0x6b, 0x00, 0x00,
+    0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+/// How many slides the file holds.
+fn on_disk(path: &Path) -> usize {
+    let bytes = std::fs::read(path).unwrap();
+    let mut app = SlideApp::new(deckcraft_engine::Session::new(), deckcraft_ui_egui::Services::default());
+    app.open_from_host(Some("a.pptx"), &bytes);
+    slides(&app)
+}
+
+/// A window on "Report.pptx" (2 slides) in a folder of its own.
+fn report(tag: &str) -> (Harness<'static, Win>, PathBuf, PathBuf, Clock) {
+    let dir = temp_dir(&format!("own-{tag}"));
+    let path = dir.join("Report.pptx");
+    deck(&path, 2);
+    let clock: Clock = Rc::default();
+    let h = window(&dir, Some(path.clone()), &clock);
+    (h, dir, path, clock)
+}
+
+fn press_key(h: &mut Harness<'static, Win>, key: egui::Key) {
+    let modifiers = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+    let ev = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+    h.input_mut().events.extend([ev(true), ev(false)]);
+    h.run_steps(3);
+}
+
+fn new_slide(h: &mut Harness<'static, Win>) {
+    h.state_mut().app.run("slide.new", json!({})).unwrap();
+}
+
+fn open_decks(h: &Harness<'static, Win>) -> usize {
+    h.state().app.session.documents().len()
+}
+
+fn notice(h: &Harness<'static, Win>) -> String {
+    h.state().link.notice().unwrap_or_default()
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut all: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    all.sort();
+    all
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// Drops a file, as the program's `raw_input_hook` takes it.
+fn drop_file(h: &mut Harness<'static, Win>, path: &Path) {
+    let mut raw = egui::RawInput::default();
+    raw.dropped_files.push(std::sync::Arc::new(Dropped(path.to_path_buf())));
+    let ctx = h.ctx.clone();
+    crate::native::drops(&h.state().link, &mut raw);
+    h.state_mut().app.raw_input_hook(&ctx, &mut raw);
+    h.run_steps(3);
+}
+
+#[test]
+fn desktop_new_and_open_keys_never_change_the_open_deck() {
+    for (key, asked) in [(egui::Key::N, Request::New), (egui::Key::O, Request::Pick)] {
+        let (mut h, dir, path, clock) = report(&format!("key-{key:?}"));
+        let before = std::fs::read(&path).unwrap();
+        press_key(&mut h, key);
+        wait_and_save(&mut h, &clock);
+        assert!(std::fs::read(&path).unwrap() == before, "{key:?}: nothing was changed");
+        // What the person does next, wherever it goes, saved by itself.
+        new_slide(&mut h);
+        wait_and_save(&mut h, &clock);
+        assert_eq!(on_disk(&path), 3, "{key:?}: Report has its own new slide");
+        assert_eq!(h.state().link.take_requests(), [asked], "{key:?}: it asks for the program's own");
+        assert_eq!(open_decks(&h), 1, "{key:?}");
+        assert_eq!(names(&dir), ["Report.pptx", "home"], "{key:?}");
+    }
+}
+
+#[test]
+fn desktop_another_deck_is_never_saved_into_the_open_file() {
+    for made in ["new", "open"] {
+        let (mut h, dir, path, clock) = report(&format!("made-{made}"));
+        new_slide(&mut h);
+        assert!(crate::localfile::dirty(&h.state().app), "{made}: control: a change that is not saved");
+        let other = dir.join("Other.pptx");
+        deck(&other, 6);
+        let others = std::fs::read(&other).unwrap();
+        if made == "new" {
+            h.state_mut().app.run("file.new", json!({})).unwrap();
+        } else {
+            h.state_mut().app.open_path(&other.to_string_lossy()).unwrap();
+            assert_eq!(slides(&h.state().app), 6, "control: the engine put the other one in front");
+        }
+        new_slide(&mut h);
+        wait_and_save(&mut h, &clock);
+        wait_and_save(&mut h, &clock);
+        assert_eq!(on_disk(&path), 3, "{made}: the file has its own presentation, with its change");
+        assert_eq!(slides(&h.state().app), 3, "{made}: and so has the window");
+        assert_eq!(open_decks(&h), 1, "{made}: the other one is closed");
+        assert_eq!(notice(&h), ONE_IN_WINDOW, "{made}");
+        assert!(std::fs::read(&other).unwrap() == others, "{made}: its own file is as it was");
+    }
+}
+
+/// Ctrl+S, or closing the window, in the moment the other presentation is in front.
+#[test]
+fn desktop_a_save_at_once_saves_the_files_own() {
+    let (mut h, dir, path, _) = report("at-once");
+    new_slide(&mut h);
+    let other = dir.join("Other.pptx");
+    deck(&other, 6);
+    let w = h.state_mut();
+    w.app.open_path(&other.to_string_lossy()).unwrap();
+    w.link.save_now(&mut w.app);
+    assert_eq!(on_disk(&path), 3);
+    assert!(!w.link.unsaved(&w.app));
+}
+
+#[test]
+fn desktop_a_dropped_file_that_does_not_belong_changes_nothing_and_says_what_to_do() {
+    for name in ["Other.deckcraft", "Other.odp", "Other.ppt", "paper.pdf", "letter.docx"] {
+        let (mut h, dir, path, clock) = report(&format!("drop-{name}"));
+        let before = std::fs::read(&path).unwrap();
+        let other = dir.join(name);
+        let doc = h.state().app.session.active().unwrap().doc.clone();
+        std::fs::write(&other, deckcraft_engine::cmd::file::save_bytes(&doc, "deckcraft").unwrap()).unwrap();
+        drop_file(&mut h, &other);
+        wait_and_save(&mut h, &clock);
+        assert!(std::fs::read(&path).unwrap() == before, "{name}: Report's file, byte for byte");
+        assert_eq!(notice(&h), NOT_FOR_SLIDES, "{name}");
+        assert_eq!(open_decks(&h), 1, "{name}");
+        new_slide(&mut h);
+        wait_and_save(&mut h, &clock);
+        assert_eq!(on_disk(&path), 3, "{name}: work goes on in Report");
+    }
+}
+
+#[test]
+fn desktop_a_dropped_deck_opens_by_the_program_and_a_picture_goes_in() {
+    let (mut h, dir, path, clock) = report("drop-in");
+    let before = std::fs::read(&path).unwrap();
+    let other = dir.join("Other.pptx");
+    deck(&other, 6);
+    drop_file(&mut h, &other);
+    assert_eq!(h.state().link.take_requests(), [Request::Open(other)]);
+    wait_and_save(&mut h, &clock);
+    assert!(std::fs::read(&path).unwrap() == before, "Report is as it was");
+
+    let photo = dir.join("photo.png");
+    std::fs::write(&photo, PNG).unwrap();
+    drop_file(&mut h, &photo);
+    assert!(crate::localfile::dirty(&h.state().app), "the picture went in");
+    assert_eq!(notice(&h), "");
+    wait_and_save(&mut h, &clock);
+    assert!(std::fs::read(&path).unwrap() != before, "and is saved");
+    assert_eq!(on_disk(&path), 2);
+}
+
+/// The engine's Open command shows the program's dialog; its picture dialog stays its own.
+#[test]
+fn desktop_the_engines_open_is_the_programs() {
+    let (mut h, ..) = report("picker");
+    let asked: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+    let seen = asked.clone();
+    let w = h.state_mut();
+    w.app.services.pick_open = Some(Box::new(move |purpose: &str| {
+        seen.borrow_mut().push(purpose.into());
+        None
+    }));
+    w.link.connect(&mut w.app.services);
+    w.app.run("app.openDialog", json!({})).unwrap();
+    let pick = w.app.services.pick_open.as_mut().unwrap();
+    assert_eq!(pick("picture"), None);
+    assert_eq!(*asked.borrow(), ["picture"]);
+    assert_eq!(w.link.take_requests(), [Request::Pick]);
+}
+
+/// Ctrl+W closes the presentation in the engine: the file is read again, and stays the window's own.
+#[test]
+fn desktop_a_closed_deck_is_opened_again() {
+    let (mut h, dir, path, clock) = report("closed");
+    let before = std::fs::read(&path).unwrap();
+    press_key(&mut h, egui::Key::W);
+    assert_eq!(notice(&h), READ_AGAIN);
+    assert_eq!((slides(&h.state().app), open_decks(&h)), (2, 1));
+    wait_and_save(&mut h, &clock);
+    assert!(std::fs::read(&path).unwrap() == before, "nothing is saved by that");
+    new_slide(&mut h);
+    wait_and_save(&mut h, &clock);
+    assert_eq!(on_disk(&path), 3);
+    assert_eq!(names(&dir), ["Report.pptx", "home"]);
+}
+
+/// The file's own is closed while another presentation is open: the file comes back alone.
+#[test]
+fn desktop_a_closed_deck_comes_back_without_the_other_one() {
+    let (mut h, dir, path, clock) = report("closed-beside");
+    let other = dir.join("Other.pptx");
+    deck(&other, 6);
+    let app = &mut h.state_mut().app;
+    app.open_path(&other.to_string_lossy()).unwrap();
+    app.session.close_document(0);
+    assert_eq!((slides(app), app.session.documents().len()), (6, 1), "control: only the other one is left");
+    h.run_steps(3);
+    assert_eq!((slides(&h.state().app), open_decks(&h)), (2, 1));
+    new_slide(&mut h);
+    wait_and_save(&mut h, &clock);
+    assert_eq!((on_disk(&path), on_disk(&other)), (3, 6));
+}
+
+#[test]
+fn desktop_a_new_deck_closed_is_an_empty_one_again() {
+    let dir = temp_dir("own-closed-new");
+    let clock: Clock = Rc::default();
+    let mut h = window(&dir, None, &clock);
+    h.state_mut().app.run("file.close", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(notice(&h), "", "there is no file to open again");
+    new_slide(&mut h);
+    wait_and_save(&mut h, &clock);
+    assert_eq!(names(&folders(&dir).documents), [NEW_NAME]);
+}
+
+/// A save that fails (something stands where the temporary file goes), then the presentation is
+/// closed: the work not saved yet is in the window again, and in the file once saving works.
+#[test]
+fn desktop_a_closed_deck_with_a_save_that_failed_keeps_its_work() {
+    let (mut h, dir, path, clock) = report("stuck");
+    let in_the_way = dir.join(format!(".Report.pptx.{}.tmp", std::process::id()));
+    std::fs::create_dir(&in_the_way).unwrap();
+    new_slide(&mut h);
+    wait_and_save(&mut h, &clock);
+    assert!(matches!(h.state().link.saved(), Saved::Failed(_)), "control: the save failed");
+    assert_eq!(on_disk(&path), 2);
+    h.state_mut().app.run("file.close", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(slides(&h.state().app), 3);
+    std::fs::remove_dir(&in_the_way).unwrap();
+    new_slide(&mut h);
+    wait_and_save(&mut h, &clock);
+    clock.set(clock.get() + 20_000.0);
+    h.run_steps(3);
+    assert_eq!(on_disk(&path), 4);
+    assert_eq!(names(&dir), ["Report.pptx", "home"]);
+}
+
+/// A damaged file: the empty presentation shown instead is not the file, whatever its name.
+#[test]
+fn desktop_the_empty_deck_shown_for_a_damaged_file_is_never_saved() {
+    let dir = temp_dir("own-damaged");
+    let path = dir.join("Report.pptx");
+    deck(&path, 2);
+    let whole = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let clock: Clock = Rc::default();
+    let c = clock.clone();
+    let link = Link::new(Box::new(LocalFile::open(path.clone())), folders(&dir)).with_clock(move || c.get());
+    let mut app = crate::native::make_app(&link, deckcraft_ui_egui::Services::default(), false);
+    assert!(!link.open(&mut app), "control: it does not open");
+    let mut h = drawn(app, link);
+    new_slide(&mut h);
+    let w = h.state_mut();
+    let save = w.app.services.host_save.as_mut().unwrap();
+    assert!(save("Report.pptx", b"the empty one", false).is_err(), "refused under the file's own name too");
+    wait_and_save(&mut h, &clock);
+    assert!(std::fs::read(&path).unwrap() == before, "the file, byte for byte");
+}

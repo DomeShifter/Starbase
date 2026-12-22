@@ -13,6 +13,17 @@ pub const READ_AGAIN: &str = "Your file was closed here, so it is being opened a
 pub const DROPPED: &str = "To open this file, add it to Drive first.";
 /// Said when a dropped picture is of a kind the document can't hold.
 pub const DROPPED_PICTURE: &str = "This kind of picture can't go in a document. Save it as a PNG or JPEG, then drop that here.";
+// The same in the desktop programs, where a file has a window of its own.
+/// [`ONE_HERE`] in a window.
+pub const ONE_IN_WINDOW: &str = "Only one file can be open in a window, so the other one was closed. Your file is still open.";
+/// [`NO_MERGE`] in the Docs program.
+pub const NO_MERGE_HERE: &str = "Mail merge and labels, which make a new document, don't work in this program yet. Your file is still open.";
+/// Said when a file is dropped on the window that is neither a document nor something that goes in one.
+pub const NOT_FOR_DOCS: &str = "Docs can't open this kind of file. Open it in the program it was made with.";
+/// The same for a presentation.
+pub const NOT_FOR_SLIDES: &str = "Slides can't open this kind of file. Open it in the program it was made with.";
+/// [`NOT_THIS_FILE`] in a window.
+pub const NOT_THIS_WINDOW: &str = "it isn't the file that is open in this window";
 /// The engine's answer to a save of another document.
 pub const NOT_THIS_FILE: &str = "it isn't the file that is open in this tab";
 

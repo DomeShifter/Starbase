@@ -357,6 +357,8 @@ pub enum Request {
     /// A document on the connected Starbase server (its id and name), in a window of its own.
     OpenServer(String, String),
     New,
+    /// File › Open: the system's Open dialog.
+    Pick,
     /// File › Connect to a server… / Disconnect from <server>.
     Connect,
     Disconnect,
@@ -571,8 +573,13 @@ impl Link {
     pub fn copy_version(&self, _v: &str) {}
     pub fn name_version(&self, _v: &str, _name: &str) {}
 
-    /// File › Open and the logo: the system's Open dialog, without freezing the window.
+    /// File › Open and the logo: asks the program for its Open dialog ([`Link::pick`]).
     pub fn home(&self) {
+        self.state.borrow_mut().requests.push(Request::Pick);
+    }
+
+    /// The system's Open dialog, without freezing the window.
+    pub fn pick(&self) {
         if self.state.borrow().picking.is_some() {
             return;
         }

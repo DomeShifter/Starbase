@@ -337,6 +337,46 @@ pub fn open_here(app: &mut WordApp, link: &mut Link, path: PathBuf, folders: &Fo
     }
 }
 
+/// The window's work before it draws: its keys, WordCraft's own work, the link's.
+pub fn work(app: &mut WordApp, _shell: &mut crate::shell::Shell, link: &Link, ctx: &egui::Context) {
+    use egui::{Key, KeyboardShortcut, Modifiers};
+    // Docs' Ctrl+O is the Open dialog (WordCraft's would open the file in another window of
+    // its own, without our menus); Ctrl+S saves now.
+    let (open, save) = ctx.input_mut(|i| {
+        (
+            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O)),
+            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)),
+        )
+    });
+    if open {
+        link.home();
+    }
+    if save {
+        link.save_now(app);
+    }
+    app.logic(ctx);
+    link.tick(app, ctx);
+}
+
+/// Files dropped on the window: a document opens (here, or in a window of its own); pictures and
+/// other files go to WordCraft, which inserts them.
+pub fn drops(link: &Link, raw: &mut egui::RawInput) {
+    for f in std::mem::take(&mut raw.dropped_files) {
+        let p = f.path().to_path_buf();
+        if p.is_file() && p.extension().and_then(|e| e.to_str()).is_some_and(|e| localfile::DOC_EXTS.contains(&e.to_ascii_lowercase().as_str())) {
+            link.open_path(p);
+        } else {
+            raw.dropped_files.push(f);
+        }
+    }
+}
+
+/// Draws the window: our menus and title row, and the page.
+pub fn draw(app: &mut WordApp, shell: &mut crate::shell::Shell, link: &Link, ui: &mut egui::Ui) {
+    shell.ui(app, ui, Some(link));
+    app.ui(ui);
+}
+
 struct Desktop {
     app: WordApp,
     shell: crate::shell::Shell,
@@ -431,23 +471,7 @@ impl Desktop {
 
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        use egui::{Key, KeyboardShortcut, Modifiers};
-        // Docs' Ctrl+O is the Open dialog (WordCraft's would open the file in another window of
-        // its own, without our menus); Ctrl+S saves now.
-        let (open, save) = ctx.input_mut(|i| {
-            (
-                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O)),
-                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)),
-            )
-        });
-        if open {
-            self.link.home();
-        }
-        if save {
-            self.link.save_now(&mut self.app);
-        }
-        self.app.logic(ctx);
-        self.link.tick(&mut self.app, ctx);
+        work(&mut self.app, &mut self.shell, &self.link, ctx);
         // The connection was forgotten (disconnected, or the server removed this device): the
         // File menu offers "Connect to a server…" again.
         if starbase_connect::take_changed() {
@@ -459,6 +483,7 @@ impl eframe::App for Desktop {
                 Request::Open(path) => self.open(path),
                 Request::OpenServer(id, name) => spawn_server(&id, &name),
                 Request::New => spawn(None),
+                Request::Pick => self.link.pick(),
                 Request::Connect => self.connect.open(),
                 Request::Disconnect => {
                     if let Some(s) = self.server.take() {
@@ -483,23 +508,12 @@ impl eframe::App for Desktop {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::emacs_keys::strip(ctx, raw);
-        // A document dropped on the window opens (here, or in a window of its own); pictures
-        // and other files go to WordCraft, which inserts them.
-        let dropped = std::mem::take(&mut raw.dropped_files);
-        for f in dropped {
-            let p = f.path().to_path_buf();
-            if p.is_file() && p.extension().and_then(|e| e.to_str()).is_some_and(|e| localfile::DOC_EXTS.contains(&e.to_ascii_lowercase().as_str())) {
-                self.link.open_path(p);
-            } else {
-                raw.dropped_files.push(f);
-            }
-        }
+        drops(&self.link, raw);
         self.app.raw_input_hook(ctx, raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.shell.ui(&mut self.app, ui, Some(&self.link));
-        self.app.ui(ui);
+        draw(&mut self.app, &mut self.shell, &self.link, ui);
         let app = &mut self.app;
         if let Some(server) = self.connect.ui(ui.ctx(), &mut |msg| app.status(msg)) {
             self.link.set_server(server.as_ref().map(|s| s.url.clone()));

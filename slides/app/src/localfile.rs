@@ -313,6 +313,8 @@ pub enum Request {
     Open(PathBuf),
     /// File › New presentation: a window of its own.
     New,
+    /// File › Open: the system's Open dialog.
+    Pick,
     /// File › Connect to a server… / Disconnect from <server>.
     Connect,
     Disconnect,
@@ -548,6 +550,25 @@ impl Link {
         }
     }
 
+    /// The system's Open dialog, without freezing the window.
+    pub fn pick(&self) {
+        if self.state.borrow().picking.is_some() {
+            return;
+        }
+        let start = self.state.borrow().folders.documents.clone();
+        let (tx, rx) = channel();
+        let spawned = std::thread::Builder::new().name("open dialog".into()).spawn(move || {
+            let _ = std::fs::create_dir_all(&start);
+            let dialog = rfd::AsyncFileDialog::new().add_filter("Presentations", SLIDE_EXTS).set_directory(&start);
+            let picked = pollster::block_on(dialog.pick_file()).map(|f| f.path().to_path_buf());
+            let _ = tx.send(picked);
+        });
+        match spawned {
+            Ok(_) => self.state.borrow_mut().picking = Some(rx),
+            Err(e) => self.news(format!("Couldn't show the Open dialog: {e}")),
+        }
+    }
+
     fn news(&self, msg: String) {
         self.state.borrow_mut().news.push(msg);
     }
@@ -627,23 +648,9 @@ impl crate::shell::Drive for Link {
         false
     }
 
-    /// File › Open… and the logo: the system's Open dialog, without freezing the window.
+    /// File › Open and the logo: asks the program for its Open dialog ([`Link::pick`]).
     fn home(&self) {
-        if self.state.borrow().picking.is_some() {
-            return;
-        }
-        let start = self.state.borrow().folders.documents.clone();
-        let (tx, rx) = channel();
-        let spawned = std::thread::Builder::new().name("open dialog".into()).spawn(move || {
-            let _ = std::fs::create_dir_all(&start);
-            let dialog = rfd::AsyncFileDialog::new().add_filter("Presentations", SLIDE_EXTS).set_directory(&start);
-            let picked = pollster::block_on(dialog.pick_file()).map(|f| f.path().to_path_buf());
-            let _ = tx.send(picked);
-        });
-        match spawned {
-            Ok(_) => self.state.borrow_mut().picking = Some(rx),
-            Err(e) => self.news(format!("Couldn't show the Open dialog: {e}")),
-        }
+        self.state.borrow_mut().requests.push(Request::Pick);
     }
 
     fn new_presentation(&self) {

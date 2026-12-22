@@ -404,9 +404,41 @@ impl Desktop {
     }
 }
 
+/// The window's work before it draws: its keys, DeckCraft's own work, the link's.
+pub fn work(app: &mut SlideApp, _shell: &mut crate::shell::Shell, link: &Link, ctx: &egui::Context) {
+    let (open, save) = take_shortcuts(ctx);
+    if open {
+        link.home();
+    }
+    if save {
+        link.save_now(app);
+    }
+    app.logic(ctx);
+    link.tick(app, ctx);
+}
+
+/// Files dropped on the window: a presentation opens (here, or in a window of its own); pictures
+/// and other files go to DeckCraft, which inserts them.
+pub fn drops(link: &Link, raw: &mut egui::RawInput) {
+    for f in std::mem::take(&mut raw.dropped_files) {
+        let p = f.path().to_path_buf();
+        if p.is_file() && localfile::is_presentation(&p.to_string_lossy()) {
+            link.open_path(p);
+        } else {
+            raw.dropped_files.push(f);
+        }
+    }
+}
+
+/// Draws the window: our menus and title row, and the slides.
+pub fn draw(app: &mut SlideApp, shell: &mut crate::shell::Shell, link: &Link, ui: &mut egui::Ui) {
+    shell.ui(app, ui, Some(link));
+    app.ui(ui);
+}
+
 /// Ctrl+O and Ctrl+S, taken before DeckCraft sees them: Open is ours (DeckCraft's would open the
 /// file as a second presentation in this window, without our saves); Save saves now.
-pub fn take_shortcuts(ctx: &egui::Context) -> (bool, bool) {
+fn take_shortcuts(ctx: &egui::Context) -> (bool, bool) {
     use egui::{Key, KeyboardShortcut, Modifiers};
     ctx.input_mut(|i| {
         (
@@ -418,15 +450,7 @@ pub fn take_shortcuts(ctx: &egui::Context) -> (bool, bool) {
 
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let (open, save) = take_shortcuts(ctx);
-        if open {
-            self.link.home();
-        }
-        if save {
-            self.link.save_now(&mut self.app);
-        }
-        self.app.logic(ctx);
-        self.link.tick(&mut self.app, ctx);
+        work(&mut self.app, &mut self.shell, &self.link, ctx);
         if starbase_connect::take_changed() {
             self.server = starbase_connect::saved();
             self.link.set_server(self.server.as_ref().map(|s| s.url.clone()));
@@ -435,6 +459,7 @@ impl eframe::App for Desktop {
             match r {
                 Request::Open(path) => self.open(path),
                 Request::New => spawn(None),
+                Request::Pick => self.link.pick(),
                 Request::Connect => self.connect.open(),
                 Request::Disconnect => {
                     if let Some(s) = self.server.take() {
@@ -462,23 +487,12 @@ impl eframe::App for Desktop {
             self.shell.search_key = true;
             ctx.request_repaint();
         }
-        // A presentation dropped on the window opens (here, or in a window of its own); pictures
-        // and other files go to DeckCraft, which inserts them.
-        let dropped = std::mem::take(&mut raw.dropped_files);
-        for f in dropped {
-            let p = f.path().to_path_buf();
-            if p.is_file() && localfile::is_presentation(&p.to_string_lossy()) {
-                self.link.open_path(p);
-            } else {
-                raw.dropped_files.push(f);
-            }
-        }
+        drops(&self.link, raw);
         self.app.raw_input_hook(ctx, raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.shell.ui(&mut self.app, ui, Some(&self.link));
-        self.app.ui(ui);
+        draw(&mut self.app, &mut self.shell, &self.link, ui);
         crate::pasteprompt::ui(ui.ctx());
         let pal = self.shell.palette();
         let app = &mut self.app;
