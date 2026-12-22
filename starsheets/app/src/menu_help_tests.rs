@@ -32,7 +32,9 @@ fn the_pending_list_only_shrinks_and_holds_real_paths() {
     assert!(both.is_empty(), "now has a sentence, remove from PENDING: {both:?}");
     let dead: Vec<&&str> = PENDING.iter().filter(|p| !real.contains(**p)).collect();
     assert!(dead.is_empty(), "PENDING paths that are not menu items (renamed?): {dead:?}");
-    assert_eq!(PENDING.iter().collect::<BTreeSet<_>>().len(), PENDING.len(), "duplicate PENDING line");
+    // These two do nothing useful in the browser (nothing opens), so no true sentence can be written
+    // until they are fixed. Every other row has one.
+    assert_eq!(PENDING, ["Tools › Spelling › Spell check", "Tools › Accessibility"]);
 }
 
 #[test]
