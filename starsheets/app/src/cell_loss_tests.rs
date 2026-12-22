@@ -101,6 +101,20 @@ fn click_menu(h: &mut Page, text: &str) {
     h.run_steps(4);
 }
 
+/// Clicks the control that registered exactly this test name, where the last frame drew it.
+fn click_named(h: &mut Page, name: &str) {
+    let all = crate::house::targets(&h.ctx);
+    let at =
+        all.get(name).unwrap_or_else(|| panic!("no control named {name:?}; there are: {:?}", all.as_object().map(|o| o.keys().collect::<Vec<_>>())));
+    let at = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    }
+    h.run_steps(4);
+}
+
 fn choose(h: &mut Page, way: Way, row: &str) {
     match way {
         Menu => {
@@ -117,13 +131,7 @@ fn choose(h: &mut Page, way: Way, row: &str) {
             h.key_press(egui::Key::Enter);
         }
         Toolbar => {
-            let r = crate::house::target_rect(&h.ctx, "toolbar:Merge cells").expect("the toolbar's merge button");
-            let at = r.center();
-            h.event(egui::Event::PointerMoved(at));
-            for pressed in [true, false] {
-                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-            }
-            h.run_steps(4);
+            click_named(h, "toolbar:Merge cells");
             click_menu(h, row);
         }
     }
@@ -256,17 +264,20 @@ fn every_row_does_the_same_from_search_the_menus_as_from_a_click() {
     }
     assert!(every.len() > 40, "{}", every.len());
     let cells = [("A1", "a\tb"), ("B1", "mine"), ("A2", "=1/3"), ("B2", "4")];
-    let mut same = 0;
+    let (mut same, mut did) = (0, 0);
     for (path, label) in every {
-        // Randomise is random; rows named after the active cell are found by their raw label below.
-        if label == "Randomise range" || label.contains('{') {
+        // Randomise is random: two runs differ whichever way they are started.
+        if label == "Randomise range" {
             continue;
         }
         let (mut clicked, mut searched) = (page(&cells, "A1:B2"), page(&cells, "A1:B2"));
         for p in &path {
             click_menu(&mut clicked, p);
         }
-        click_menu(&mut clicked, label.split('|').next().unwrap());
+        // By its exact name: "Number" is both a sub-menu and a row in it.
+        let named = crate::menuactions::label(&clicked.state().0.session, label);
+        let before = all(&clicked);
+        click_named(&mut clicked, &named);
         clicked.run_steps(6);
         let entry = entries().into_iter().find(|e| e.path == format!("{} › {label}", path.join(" › "))).unwrap();
         let ctx = searched.ctx.clone();
@@ -277,9 +288,13 @@ fn every_row_does_the_same_from_search_the_menus_as_from_a_click() {
         assert_eq!(asked(&clicked), asked(&searched), "{}: only one of them asks", entry.path);
         assert_eq!(clicked.state().0.message, searched.state().0.message, "{}", entry.path);
         assert!(all(&clicked) == all(&searched), "{}: the sheets differ", entry.path);
+        assert_eq!(clicked.state().0.dialog.is_some(), searched.state().0.dialog.is_some(), "{}: only one opens a box", entry.path);
         same += 1;
+        did += usize::from(all(&clicked) != before || asked(&clicked));
     }
-    assert!(same > 35, "{same} rows compared");
+    assert!(same > 40, "{same} rows compared");
+    // The clicks did reach the rows: most of them change the sheet or ask.
+    assert!(did > 25, "only {did} of {same} rows did anything when clicked");
 }
 
 #[test]
