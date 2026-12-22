@@ -65,17 +65,20 @@ async fn own_everything(w: &World, into: &str) -> Own {
         r.json
     };
     let file = boss_uploads(w, "boss", "Own.csv").await;
-    ok(w.ask("PUT", &format!("/api/files/{file}"), &w.boss, b"b,2\n".to_vec()).await, "a second version");
+    let any = [("if-match", "*")];
+    ok(send(&w.app, &w.ip, "PUT", &format!("/api/files/{file}"), &w.boss, &any, b"b,2\n".to_vec()).await, "a second version");
     ok(boss_posts(w, &format!("/api/files/{file}/star"), json!({"on": true})).await, "a star");
     let public = ok(boss_posts(w, &format!("/api/files/{file}/sharing"), json!({"public": {"on": true}})).await, "a public link");
     let token = public["public"]["token"].as_str().unwrap_or_else(|| panic!("{public}")).to_string();
-    let mut files = vec![file];
-    for name in ["Own.jpg", "Same.jpg"] {
+    let shot = async |name: &str| {
         let up = send(&w.app, &w.ip, "POST", &format!("/api/files?name={name}&as_is=1&folder=boss"), &w.boss, &[], picture()).await;
-        files.push(up.json["id"].as_str().unwrap_or_else(|| panic!("{}", up.json)).to_string());
-    }
+        up.json["id"].as_str().unwrap_or_else(|| panic!("{}", up.json)).to_string()
+    };
+    let mut files = vec![file, shot("Own.jpg").await];
     ok(boss_posts(w, "/api/photos/enable?folder=boss", json!({})).await, "Photos on");
     let face = crate::photos::access_people_tests::seed_face(&w.app, "boss/Own.jpg", 1).await;
+    // The same picture again, once the face is kept on the first: Exact copies has a group.
+    files.push(shot("Same.jpg").await);
     let album = ok(boss_posts(w, "/api/photos/albums", json!({"name": "Trip"})).await, "an album")["id"].as_str().unwrap().to_string();
     ok(boss_posts(w, &format!("/api/photos/albums/{album}/add"), json!({"files": [files[1]]})).await, "a picture in it");
     let notebook = ok(boss_posts(w, "/api/notes", json!({"name": "Ideas"})).await, "a notebook")["id"].as_str().unwrap().to_string();
@@ -167,10 +170,10 @@ fn whole(r: &Got) -> (u16, Vec<u8>, Vec<String>) {
     (r.status, r.bytes.clone(), heads)
 }
 
-/// Every question gets, byte for byte, the answer it got before this slice.
-async fn nothing_changed(w: &World, own: &Own, what: &str) {
+/// Every question gets, byte for byte, the answer it got before this slice: the ones that don't.
+async fn changed(w: &World, own: &Own) -> Vec<String> {
     let root = &w.app.store.root;
-    let mut compared = 0;
+    let (mut compared, mut out) = (0, Vec::new());
     for (_, uri) in questions(w, own) {
         // Some answers hold a clock or what other tests' work does meanwhile: asked again.
         let mut alike = false;
@@ -184,10 +187,13 @@ async fn nothing_changed(w: &World, own: &Own, what: &str) {
                 break;
             }
         }
-        assert!(alike, "{what}: GET {uri} is not what it was");
+        if !alike {
+            out.push(uri);
+        }
         compared += 1;
     }
-    assert!(compared > 150, "{what}: only {compared} compared");
+    assert!(compared > 150, "only {compared} compared");
+    out
 }
 
 #[tokio::test]
@@ -196,7 +202,7 @@ async fn sweep_the_owner_taken_out_of_a_drive() {
     owner_in(&w, Some("editor")).await;
     let own = own_everything(&w, &w.plans()).await;
     let asks = questions(&w, &own);
-    nothing_changed(&w, &own, "in the drive").await;
+    let changed_inside = changed(&w, &own).await;
 
     owner_in(&w, None).await;
     let mut empty: BTreeMap<String, String> = asks.iter().map(|(p, _)| (p.clone(), String::new())).collect();
@@ -211,8 +217,12 @@ async fn sweep_the_owner_taken_out_of_a_drive() {
     }
     let allowed: BTreeSet<&str> = NO_DATA.iter().map(|(p, _)| *p).collect();
     let new: Vec<_> = empty.iter().filter(|(p, _)| !allowed.contains(p.as_str())).collect();
-    assert!(new.is_empty(), "routes that had nothing to say, so prove nothing (give them data, or list them with a reason): {new:#?}");
     let stale: Vec<_> = allowed.iter().filter(|p| !empty.contains_key(**p)).collect();
+    assert!(
+        new.is_empty(),
+        "stale: {stale:?}; changed in the drive: {changed_inside:?}; routes that had nothing to say, so prove nothing (give them data, or list them with a reason): {new:#?}"
+    );
+    assert!(changed_inside.is_empty(), "in the drive these are not what they were: {changed_inside:?}");
     assert!(stale.is_empty(), "these do answer now, take them off NO_DATA: {stale:?}");
 
     // Control: with the hiding off, the same questions name the drive on every route it was on.
@@ -239,7 +249,7 @@ async fn without_drives_the_owners_answers_are_what_they_were() {
     let w = no_drive().await;
     assert!(boss_posts(&w, "/api/folders?path=boss&name=Into", json!({})).await.status < 300);
     let own = own_everything(&w, "boss/Into").await;
-    nothing_changed(&w, &own, "no drive on the server").await;
+    assert_eq!(changed(&w, &own).await, Vec::<String>::new(), "no drive on the server");
 }
 
 /// How long the owner's big file list takes with and without the last step, by turns. Not a check
