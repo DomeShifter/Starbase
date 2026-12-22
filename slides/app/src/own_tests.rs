@@ -6,9 +6,10 @@ use std::rc::Rc;
 use deckcraft_engine::Session;
 use deckcraft_ui_egui::{Services, SlideApp};
 use serde_json::json;
-use starbase_design::own_doc::{NOT_THIS_FILE, Own, Turn};
+use starbase_design::own_doc::{Door, NOT_THIS_FILE, Own, Turn};
 
 use super::{drop_belongs, keep, shown};
+use crate::shell::{Drive, Saved, Shell};
 
 /// The page as the link sets it up: a file of its own, and what the server got.
 struct Page {
@@ -110,4 +111,52 @@ fn a_dropped_presentation_does_not_belong_a_picture_does() {
     for name in ["photo.png", "clip.mp4", "song.mp3", "outline.md", "outline.txt"] {
         assert!(drop_belongs(name), "{name}");
     }
+}
+
+/// Counts what the window asks of Starbase.
+#[derive(Default)]
+struct Asked {
+    home: Cell<u32>,
+    new: Cell<u32>,
+}
+
+impl Drive for Asked {
+    fn name(&self) -> String {
+        "Report.pptx".into()
+    }
+    fn saved(&self) -> Saved {
+        Saved::Done
+    }
+    fn notice(&self) -> Option<String> {
+        None
+    }
+    fn view_only(&self) -> bool {
+        false
+    }
+    fn home(&self) {
+        self.home.set(self.home.get() + 1);
+    }
+    fn new_presentation(&self) {
+        self.new.set(self.new.get() + 1);
+    }
+    fn rename(&self, _stem: &str) {}
+    fn pick_image(&self) {}
+    fn take_picture(&self) -> Option<(String, Vec<u8>)> {
+        None
+    }
+}
+
+#[test]
+fn the_keys_do_what_the_menu_does_and_open_nothing_here() {
+    let mut p = page();
+    let (mut shell, asked) = (Shell::new(crate::theme::Mode::Light), Asked::default());
+    shell.door(&mut p.app, &asked, Door::Open);
+    assert_eq!((asked.home.get(), asked.new.get()), (1, 0), "Open goes to Drive");
+    shell.door(&mut p.app, &asked, Door::New);
+    assert_eq!((asked.home.get(), asked.new.get()), (1, 1), "New is Starbase's own");
+    assert!(!shell.search_key);
+    shell.door(&mut p.app, &asked, Door::Search);
+    assert!(shell.search_key, "the menu search");
+    assert_eq!(p.app.session.documents().len(), 1);
+    assert_eq!(p.keep(), Turn::Ours);
 }
