@@ -121,6 +121,8 @@ class Doc:
         if not s.pg.is_closed():
             s.pg.close(run_before_unload=False)
         s.pg = s.ctx.new_page()
+        # No Save window (it needs a real click, and nothing can answer it): downloads go the way Firefox's do.
+        s.pg.add_init_script("Object.defineProperty(window, 'showSaveFilePicker', {value: undefined})")
         self.downloads = []
         s.pg.on("download", lambda d: self.downloads.append(d))
         s.pg.route("**/api/**", self.meet)
