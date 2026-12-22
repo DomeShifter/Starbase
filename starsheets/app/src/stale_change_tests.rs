@@ -10,7 +10,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
-use gridcraft_engine::model::Workbook;
+use gridcraft_engine::model::{SheetUid, Workbook};
 use gridcraft_ui_egui::{Services, SheetApp};
 use serde_json::{Value, json};
 use starsheets_sync::{self as sync, Change};
@@ -36,6 +36,7 @@ fn page(session: Session) -> Sheets {
             p.shell.ui(&mut p.app, ui);
             p.pivot.ui(&mut p.app, ui);
             p.app.ui(ui);
+            crate::house::show_toast(&ctx);
         },
         Page { app: SheetApp::new(session, Services::default()), shell: Shell::default(), pivot: PivotPanel::default() },
     );
@@ -82,6 +83,33 @@ fn arrives(s: &mut Session, cmds: &[(&str, Value)]) {
 
 fn cell(h: &Sheets, at: &str) -> String {
     h.state().app.session.active().unwrap().wb.active().unwrap().input_text(CellRef::parse(at).unwrap())
+}
+
+/// Adds a copy of the first sheet, as Duplicate does (a new identity), and leaves the first one open.
+fn copy_sheet(h: &mut Sheets) {
+    let book = Arc::make_mut(&mut h.state_mut().app.session.active_mut().unwrap().wb);
+    let mut copy = (*book.sheets[0]).clone();
+    (copy.name, copy.uid) = ("Two".into(), SheetUid::fresh());
+    book.sheets.push(Arc::new(copy));
+}
+
+/// Opens a second file with the same contents and the same cell selected.
+fn copy_file(h: &mut Sheets) {
+    let s = &mut h.state_mut().app.session;
+    let (copy, selection) = (wb(s).clone(), s.active().unwrap().selection.clone());
+    s.new_workbook();
+    let d = s.active_mut().unwrap();
+    (d.wb, d.selection) = (copy, selection);
+}
+
+fn select(h: &mut Sheets, at: &str) {
+    h.state_mut().app.session.execute("selection.set", json!({"range": at})).unwrap();
+}
+
+fn press_or_release(h: &mut Sheets, at: egui::Pos2, pressed: bool) {
+    let button = Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([Event::PointerMoved(at), button]);
+    h.step();
 }
 
 fn set(range: &str, values: Value) -> (&'static str, Value) {
@@ -287,15 +315,12 @@ fn smart_fill_key_in_the_frame_of_an_own_undo() {
 #[test]
 fn smart_fill_key_after_moving_waits_for_the_card() {
     let mut h = names();
-    // B4 has no card (B3 above it is empty): never anything to fill there.
-    for at in ["B4", "D9"] {
-        h.state_mut().app.session.execute("selection.set", json!({"range": at})).unwrap();
-        for _ in 0..2 {
-            press_key(&mut h);
-            h.step();
-            assert!(h.query_by_label("Accept").is_none(), "no card at {at}");
-            assert_filled(&h, "", "");
-        }
+    for _ in 0..2 {
+        select(&mut h, "D9");
+        press_key(&mut h);
+        h.step();
+        assert!(h.query_by_label("Accept").is_none(), "no pattern at D9");
+        assert_filled(&h, "", "");
     }
     h.state_mut().app.session.execute("selection.set", json!({"range": "B3"})).unwrap();
     press_key(&mut h);
@@ -308,22 +333,13 @@ fn smart_fill_key_after_moving_waits_for_the_card() {
 
     // A copy of the sheet, and a copy of the file, offer the very same values.
     let mut h = names();
-    let s = &mut h.state_mut().app.session;
-    let d = s.active_mut().unwrap();
-    let book = Arc::make_mut(&mut d.wb);
-    let mut copy = Arc::new((*book.sheets[0]).clone());
-    Arc::make_mut(&mut copy).name = "Two".into();
-    book.sheets.push(copy);
+    copy_sheet(&mut h);
     h.step();
     h.state_mut().app.session.active_mut().unwrap().wb.set_active_sheet(1);
     press_key(&mut h);
     h.step();
     assert_filled(&h, "", "");
-    let s = &mut h.state_mut().app.session;
-    let (copy, selection) = (wb(s).clone(), s.active().unwrap().selection.clone());
-    s.new_workbook();
-    let d = s.active_mut().unwrap();
-    (d.wb, d.selection) = (copy, selection);
+    copy_file(&mut h);
     press_key(&mut h);
     h.step();
     assert_filled(&h, "", "");
@@ -334,26 +350,197 @@ fn smart_fill_key_after_moving_waits_for_the_card() {
     assert_filled(&h, "Grace", "Edsger");
 }
 
-/// Put away with Escape, the card is not on the screen: the key fills nothing. With the suggestions
-/// turned off there never is a card, and the key does what the menu does.
-#[test]
-fn smart_fill_key_without_a_card() {
-    let mut h = names();
-    let escape = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-    h.input_mut().events.push(escape);
+fn press_escape(h: &mut Sheets) {
+    h.input_mut().events.push(Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
     h.step();
-    for _ in 0..3 {
-        press_key(&mut h);
-        h.step();
-        assert!(h.query_by_label("Accept").is_none(), "put away");
-        assert_filled(&h, "", "");
-    }
-
-    crate::smartfill::set_off(true);
-    press_key(&mut h);
+    h.input_mut().events.push(Event::Key { key: Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
-    crate::smartfill::set_off(false);
+}
+
+/// The first key shows these values and writes nothing.
+#[track_caller]
+fn key_shows(h: &mut Sheets, values: &[&str]) {
+    let before = wb(&h.state().app.session).clone();
+    assert!(h.query_by_label("Accept").is_none(), "no card yet");
+    press_key(h);
+    h.run_steps(3);
+    assert_card(h, values);
+    assert!(Arc::ptr_eq(&before, wb(&h.state().app.session)), "the first key writes nothing");
+}
+
+/// The names with these first names in column B.
+fn names_with(b: [Option<&str>; 4], at: &str) -> Sheets {
+    let a = ["Ada Lovelace", "Alan Turing", "Grace Hopper", "Edsger Dijkstra"];
+    page(session(json!(a.iter().zip(b).map(|(a, b)| json!([a, b])).collect::<Vec<_>>()), at))
+}
+
+/// James, 22 Dec 2026: with no card showing, the first Ctrl+Alt+Y shows it and the second fills.
+/// Put away with Escape or the x, the card comes back; Escape puts it away again, nothing written.
+#[test]
+fn smart_fill_key_brings_a_closed_card_back() {
+    for by_mouse in [false, true] {
+        let mut h = names();
+        if by_mouse {
+            h.get_by_label("×").click();
+            h.run_steps(3);
+        } else {
+            press_escape(&mut h);
+        }
+        key_shows(&mut h, &["Grace", "Edsger"]);
+        press_escape(&mut h);
+        assert_filled(&h, "", "");
+        assert!(h.query_by_label("Accept").is_none(), "put away again, and it stays away");
+        key_shows(&mut h, &["Grace", "Edsger"]);
+        press_key(&mut h);
+        h.run_steps(2);
+        assert_filled(&h, "Grace", "Edsger");
+        assert!(h.query_by_label("Accept").is_none(), "done");
+    }
+}
+
+/// One example, a cell further down, or a cell that has a value: no card by itself, but the key asks.
+#[test]
+fn smart_fill_key_shows_a_card_that_does_not_come_by_itself() {
+    let (ada, alan) = (Some("Ada"), Some("Alan"));
+    for (b, at, shown) in [
+        ([ada, None, None, None], "B2", &["Alan", "Grace", "Edsger"][..]),
+        ([ada, alan, None, None], "B4", &["Grace", "Edsger"][..]),
+        ([ada, alan, None, None], "B1", &["Grace", "Edsger"][..]),
+    ] {
+        let mut h = names_with(b, at);
+        key_shows(&mut h, shown);
+        press_key(&mut h);
+        h.run_steps(2);
+        assert_eq!(cell(&h, "B2"), "Alan", "from {at}");
+        assert_filled(&h, "Grace", "Edsger");
+    }
+}
+
+/// Escape on a card that was asked for leaves the column as it was: the second example still brings
+/// the card by itself.
+#[test]
+fn smart_fill_card_still_comes_by_itself_after_an_asked_one_was_closed() {
+    let mut h = names_with([Some("Ada"), None, None, None], "B2");
+    key_shows(&mut h, &["Alan"]);
+    press_escape(&mut h);
+    assert!(h.query_by_label("Accept").is_none());
+    let (cmd, p) = set("B2", json!([["Alan"]]));
+    h.state_mut().app.session.execute(cmd, p).unwrap();
+    select(&mut h, "B3");
+    h.run_steps(2);
+    assert_card(&h, &["Grace", "Edsger"]);
+}
+
+/// The card that was asked for belongs to its cell: gone on the next one, and asked for again there.
+#[test]
+fn smart_fill_key_asks_for_one_cell() {
+    let mut h = names_with([Some("Ada"), None, None, None], "B2");
+    key_shows(&mut h, &["Alan"]);
+    for at in ["B3", "B2"] {
+        select(&mut h, at);
+        h.run_steps(2);
+        key_shows(&mut h, &["Alan"]);
+    }
+}
+
+/// A change between the first key and the second: the second shows the new values, the third fills.
+#[test]
+fn smart_fill_second_key_never_fills_what_the_first_did_not_show() {
+    let mut h = names_with([Some("Ada"), None, None, None], "B2");
+    key_shows(&mut h, &["Alan", "Grace"]);
+    arrives(&mut h.state_mut().app.session, &[katherine()]);
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "", "");
+    assert_card(&h, &["Alan", "Katherine"]);
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "Katherine", "Edsger");
+}
+
+/// Holding the key down is one press: it shows the card and does not go on to fill.
+#[test]
+fn smart_fill_key_held_down_only_shows_the_card() {
+    let mut h = names_with([Some("Ada"), None, None, None], "B2");
+    let modifiers = Modifiers::CTRL | Modifiers::COMMAND | Modifiers::ALT;
+    for _ in 0..5 {
+        h.input_mut().events.push(Event::Key { key: Key::Y, physical_key: None, pressed: true, repeat: false, modifiers });
+        h.step();
+    }
+    assert_card(&h, &["Alan"]);
+    assert_eq!(cell(&h, "B2"), "");
+}
+
+/// The cell is scrolled out of view: the first key brings it back into view with its card.
+#[test]
+fn smart_fill_key_scrolls_to_the_card() {
+    let mut h = names();
+    let (cmd, p) = set("F900", json!([["end"]]));
+    h.state_mut().app.session.execute(cmd, p).unwrap();
+    h.state_mut().app.view_mut().unwrap().scroll.y = 5000.0;
+    h.run_steps(3);
+    assert!(h.state().app.view().scroll.y > 1000.0, "scrolled away");
+    key_shows(&mut h, &["Grace", "Edsger"]);
+    assert!(h.state().app.view().scroll.y < 100.0, "back at row 3");
+    press_key(&mut h);
+    h.step();
     assert_filled(&h, "Grace", "Edsger");
+}
+
+/// No pattern: the key says so, in the words Tools > Smart Fill uses, and writes nothing.
+#[test]
+fn smart_fill_key_says_when_there_is_no_pattern() {
+    for (b, at) in [([Some("Ada"), Some("Alan"), None, None], "D9"), ([Some("Ada"), Some("zebra"), None, None], "B3"), ([None; 4], "A2")] {
+        let mut h = names_with(b, at);
+        crate::smartfill::accept(&mut h.state_mut().app);
+        let (_, words) = h.state_mut().app.message.take().expect("Tools says so");
+        let before = wb(&h.state().app.session).clone();
+        assert!(h.query_by_label(&words).is_none());
+        press_key(&mut h);
+        h.run_steps(3);
+        assert!(h.query_by_label(&words).is_some(), "says so at {at}: {words}");
+        assert!(h.query_by_label("Accept").is_none());
+        assert!(Arc::ptr_eq(&before, wb(&h.state().app.session)), "nothing written at {at}");
+    }
+}
+
+/// With the suggestions turned off there never is a card, and the key does what the menu does.
+#[test]
+fn smart_fill_key_with_suggestions_off_fills_at_once() {
+    for (b, at) in [([Some("Ada"), Some("Alan"), None, None], "B3"), ([Some("Ada"), None, None, None], "B2")] {
+        let mut h = names_with(b, at);
+        crate::smartfill::set_off(true);
+        press_key(&mut h);
+        h.run_steps(2);
+        crate::smartfill::set_off(false);
+        assert_filled(&h, "Grace", "Edsger");
+    }
+}
+
+/// A click begun on one sheet or file, let go on another one that offers the very same values.
+#[test]
+fn smart_fill_click_begun_on_another_sheet_or_file_fills_nothing() {
+    for other_file in [false, true] {
+        let mut h = names();
+        copy_sheet(&mut h);
+        h.run_steps(2);
+        let at = h.get_by_label("Accept").rect().center();
+        press_or_release(&mut h, at, true);
+        if other_file {
+            copy_file(&mut h);
+        } else {
+            h.state_mut().app.session.active_mut().unwrap().wb.set_active_sheet(1);
+        }
+        h.run_steps(3);
+        assert_eq!(h.get_by_label("Accept").rect().center(), at, "the same card in the same place");
+        press_or_release(&mut h, at, false);
+        h.run_steps(2);
+        assert_filled(&h, "", "");
+        press_or_release(&mut h, at, true);
+        press_or_release(&mut h, at, false);
+        h.run_steps(2);
+        assert_filled(&h, "Grace", "Edsger");
+    }
 }
 
 /// A whole click in the frame of the change, and one with a change and its undo inside it: each
@@ -491,11 +678,7 @@ fn pivot_panel_follows_the_table_the_cell_is_in() {
 #[test]
 fn pivot_panel_follows_the_sheet() {
     let mut h = pivot();
-    let d = h.state_mut().app.session.active_mut().unwrap();
-    let book = Arc::make_mut(&mut d.wb);
-    let mut copy = Arc::new((*book.sheets[0]).clone());
-    Arc::make_mut(&mut copy).name = "Two".into();
-    book.sheets.push(copy);
+    copy_sheet(&mut h);
     let (cmd, p) = add_team();
     h.state_mut().app.session.execute(cmd, p).unwrap();
     h.step();
@@ -506,6 +689,90 @@ fn pivot_panel_follows_the_sheet() {
         d.selection = gridcraft_engine::Selection::at(CellRef::parse("H3").unwrap());
         h.step();
         assert_empty_areas(&h, empty);
+    }
+}
+
+/// Pivot tables P and Q, alike, side by side on one sheet: rows Region and Team, and a filter.
+fn two_pivots() -> Sheets {
+    let mut s = session(json!([["Region", "Team", "Sales"], ["North", "Red", 1], ["South", "Blue", 2]]), "A1");
+    for (name, to) in [("P", "Sheet1!H3"), ("Q", "Sheet1!P3")] {
+        let p = json!({"source": "Sheet1!$A$1:$C$3", "destination": to, "name": name, "rows": ["Region", "Team"], "values": ["Sales"]});
+        s.execute("insert.pivotTable", p).unwrap();
+    }
+    s.execute("selection.set", json!({"range": "H3"})).unwrap();
+    let mut h = page(s);
+    h.run_steps(2);
+    h
+}
+
+fn pivot_rows(h: &mut Sheets, pivot: &str) -> Vec<String> {
+    let v = h.state_mut().app.session.run("pivot.fields", json!({ "pivot": pivot })).unwrap();
+    v["rows"].as_array().unwrap().iter().map(|f| f["field"].as_str().unwrap().to_string()).collect()
+}
+
+/// The x on the card of row field `field`: the button without a word, on the line of the field's name.
+fn field_x(h: &Sheets, field: &str) -> egui::Pos2 {
+    let line = h.query_all_by_label(field).map(|n| n.rect()).find(|r| r.left() > 900.0).expect("the field's card").center().y;
+    let on_line = |r: &egui::Rect| r.left() > 900.0 && r.y_range().contains(line) && r.width() < 40.0;
+    h.query_all_by_role(egui::accesskit::Role::Button).map(|n| n.rect()).find(on_line).expect("its x").center()
+}
+
+/// Someone else removes the field while its x is held down: the next field moves into its place.
+#[test]
+fn pivot_click_begun_on_one_field_never_removes_the_next() {
+    let mut h = two_pivots();
+    let at = field_x(&h, "Region");
+    press_or_release(&mut h, at, true);
+    arrives(&mut h.state_mut().app.session, &[("pivot.removeField", json!({"pivot": "P", "field": "Region", "area": "rows"}))]);
+    h.run_steps(2);
+    assert_eq!(field_x(&h, "Team"), at, "Team is where Region was");
+    press_or_release(&mut h, at, false);
+    h.run_steps(2);
+    assert_eq!(pivot_rows(&mut h, "P"), ["Team"]);
+    // The whole click does remove it.
+    press_or_release(&mut h, at, true);
+    press_or_release(&mut h, at, false);
+    h.run_steps(2);
+    assert!(pivot_rows(&mut h, "P").is_empty());
+}
+
+/// The cell moves to a table that looks the same while the button is held down: nothing happens there.
+#[test]
+fn pivot_click_begun_on_one_table_never_changes_another() {
+    let mut h = two_pivots();
+    let at = field_x(&h, "Region");
+    press_or_release(&mut h, at, true);
+    select(&mut h, "P3");
+    h.run_steps(2);
+    assert_eq!(field_x(&h, "Region"), at);
+    press_or_release(&mut h, at, false);
+    h.run_steps(2);
+    assert_eq!((pivot_rows(&mut h, "P").len(), pivot_rows(&mut h, "Q").len()), (2, 2));
+
+    // Add, on another table and on a copy of the sheet.
+    for sheet in [0, 1] {
+        let mut h = two_pivots();
+        copy_sheet(&mut h);
+        h.run_steps(2);
+        let at = h.query_all_by_label("Add").next().expect("the first Add").rect().center();
+        press_or_release(&mut h, at, true);
+        if sheet == 0 {
+            select(&mut h, "P3");
+        } else {
+            let d = h.state_mut().app.session.active_mut().unwrap();
+            d.wb.set_active_sheet(1);
+            d.selection = gridcraft_engine::Selection::at(CellRef::parse("H3").unwrap());
+        }
+        h.run_steps(2);
+        let words = |h: &Sheets| h.query_all_by_label("Sales").count();
+        let closed = words(&h);
+        press_or_release(&mut h, at, false);
+        h.run_steps(2);
+        assert_eq!(words(&h), closed, "no menu opens for a click begun on another table");
+        press_or_release(&mut h, at, true);
+        press_or_release(&mut h, at, false);
+        h.run_steps(2);
+        assert!(words(&h) > closed, "a whole click opens it");
     }
 }
 
