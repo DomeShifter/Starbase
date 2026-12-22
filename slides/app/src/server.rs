@@ -24,7 +24,9 @@
 //! title row shows "Saving…" / "Saved to Starbase". A failed save is tried again every
 //! [`RETRY_MS`]; leaving the page asks first while anything is not yet on the server.
 
-use crate::savequeue::{Answer, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copy_in_own_files, may_save, may_show, next, next_step};
+use crate::savequeue::{
+    Answer, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copy_in_own_files, may_save, may_show, next, next_step, typed_too_early,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -48,7 +50,7 @@ const REREAD_MS: f64 = 5_000.0;
 const SLOW_MS: f64 = 8_000.0;
 const READ_AGAIN_MS: f64 = 30_000.0;
 /// Typing while the file is not back on the page: it goes nowhere, so it is said.
-const NOT_OPEN: &str = "This presentation isn't open yet, so nothing can be typed.";
+const NOT_OPEN: &str = "This presentation isn't open yet, so nothing can be typed";
 const TRYING: &str = "Trying again by itself; keep this tab open.";
 const VIEW_ONLY: &str = "You can view this presentation but not change it, so nothing is saved.";
 /// The home screen's preview picture: the first slide, this wide (the server takes up to 1440 x 960).
@@ -398,7 +400,7 @@ impl Link {
                 let version = header(&headers, "ETag").unwrap_or_default();
                 self.state.borrow_mut().opened.push(Opened { name, folder, version, bytes, cycle, base });
             }
-            Ok((401, ..)) => sign_in_and_return(),
+            Ok((401, ..)) => self.signed_out(cycle),
             Ok((code, _, body)) => {
                 let why = format!("Couldn't open the presentation ({})", reason(code, &body));
                 // Nothing opened yet, or it was taken away: read-only. Else (a server error) the
@@ -420,6 +422,20 @@ impl Link {
             }
         }
         self.ctx.request_repaint();
+    }
+
+    /// Signed out while the file was read: to the sign-in page and back. Not while something is
+    /// unsaved, which leaving would lose: then it is said, and read again after signing in elsewhere.
+    fn signed_out(&self, cycle: u64) {
+        if unsaved() {
+            return self.not_read(cycle, "Couldn't open the presentation: you're signed out. Sign in on the home screen in another tab");
+        }
+        {
+            let mut s = self.state.borrow_mut();
+            s.back.reading = None;
+            s.back.next = now() + REREAD_MS;
+        }
+        sign_in_and_return();
     }
 
     /// The current file could not be read: said, and on the way back from an older version read
@@ -449,14 +465,15 @@ impl Link {
         s.back = Return { since: now(), ..Return::default() };
     }
 
-    /// The page is on its way back to the file ([`Page::Returning`]): what is typed goes nowhere.
-    pub fn coming_back(&self) -> bool {
+    /// What is typed goes nowhere: the page is on its way back to the file ([`typed_too_early`]).
+    pub fn holds_keys(&self) -> bool {
+        let in_a_box = starbase_design::typing::is_typing(&self.ctx);
         let s = self.state.borrow();
-        matches!(s.page, Page::Returning { .. }) && !s.view_only
+        typed_too_early(s.page, s.view_only, in_a_box)
     }
 
     /// Something was typed then: said, as it would otherwise look like lost typing.
-    pub fn typed_too_early(&self) {
+    pub fn say_not_open(&self) {
         self.way_back_news(NOT_OPEN.to_string());
     }
 
@@ -810,7 +827,7 @@ impl Link {
             let name = link.name();
             let made = match link.keep_copy(&bytes).await {
                 Ok((_, copy)) => {
-                    link.news(if restored { restored_words(&name, &copy) } else { format!("Made {copy}.") });
+                    link.news(if restored { restored_words(&name, &copy) } else { format!("Made {copy}") });
                     link.kept();
                     true
                 }

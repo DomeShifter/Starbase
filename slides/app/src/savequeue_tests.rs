@@ -1,7 +1,9 @@
 //! The save rules of a server presentation (cards 329 and 417), as tables and short histories.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
-use crate::savequeue::{Answer, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copy_in_own_files, may_save, may_show, next, next_step};
+use crate::savequeue::{
+    Answer, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copy_in_own_files, may_save, may_show, next, next_step, typed_too_early,
+};
 
 const WAIT: f64 = 15_000.0;
 const BACK: Page = Page::Returning { restored: false };
@@ -261,5 +263,18 @@ fn s417b_restore_is_remembered_on_the_way_back() {
         (RESTORED.look().look(), true, Go::Back(RESTORED), "older versions looked at meanwhile"),
     ] {
         assert_eq!(back_to_file(page, unsaved), want, "{page:?} unsaved={unsaved}: {why}");
+    }
+}
+
+/// Typing in another box is not typing on the slide: it goes on, and nothing is said.
+#[test]
+fn s417b_only_typing_on_the_slide_is_too_early() {
+    for page in [BACK, RESTORED] {
+        assert!(typed_too_early(page, false, false), "{page:?}");
+        assert!(!typed_too_early(page, false, true), "{page:?}: a text box has the keyboard");
+        assert!(!typed_too_early(page, true, false), "{page:?}: the file was taken away, so it won't open");
+    }
+    for page in [Page::Live, Page::Live.look(), RESTORED.look()] {
+        assert!(!typed_too_early(page, false, false), "{page:?}");
     }
 }

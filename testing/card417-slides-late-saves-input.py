@@ -4,8 +4,9 @@ ada types in a real browser; bob saves through the API; failed, slow and cut req
   open / back / restore : ada's save fails, bob saves, ada opens Version history (and goes back from the
       oldest version, or restores it), then saves work again. WANTED: bob's file (or the restored one) stays,
       ada's words are in a "(conflicted copy)", and she is told.
-  own : the same as open, by bob, who may change the file but only view its folder (ada saves the newer one);
-      the copy cannot go beside the file. WANTED: it is in his own files, and he is told where.
+  own : the same as restore, by bob, who was given just the file (ada saves the newer one); the copy cannot go
+      beside it. WANTED: it is in his own files, and he is told where.
+  signout : after a Restore the copy fails and the file's read answers "signed out" once: said, and read again.
   cut / slow : back from an older version while the current file gets no answer (or a late one): typing does
       nothing and says so, a message shows, the newest file comes back by itself and can then be edited.
   moving : the folder moves while she types: the words are on the server once it ends, never "saved" before.
@@ -17,7 +18,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["open", "back", "restore", "own", "cut", "slow", "moving", "fast"]
+CASES = ["open", "back", "restore", "own", "signout", "cut", "slow", "moving", "fast"]
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
 MOVING = "Its folder is being moved; try again when that finishes."  # the server's words (place.rs)
@@ -82,7 +83,6 @@ class Deck:
         if case == "own":
             folder = f"ada/{self.stem}-team"
             ask("folder made", "POST", f"/api/folders?path={q(folder)}")
-            ask("folder: bob may view", "POST", f"/api/folders/sharing?path={q(folder)}", data='{"people":{"bob":"view"}}', headers=J)
         self.fid = ask("presentation made", "POST", f"/api/files?folder={q(folder)}&name={self.stem}.pptx", data=data).json()["id"]
         ask("shared with bob", "POST", f"/api/files/{self.fid}/sharing", data='{"people":{"bob":"edit"}}', headers=J)
         s.pg.route("**/api/files**", self.meet)
@@ -106,6 +106,8 @@ class Deck:
             return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
         elif r.method == "GET" and mine and self.reads:
             how, self.reads = self.reads, None
+            if how == "signout":
+                return route.fulfill(status=401, body='{"error":"sign in"}', headers=J)
             if how == "cut":
                 return route.abort()
             self.held.append(route)
@@ -189,8 +191,9 @@ class Deck:
 
 
 def failed_save(d):
-    """open, back, restore, own."""
+    """open, back, restore, own, signout."""
     s, how = d.s, d.case
+    restored = how in ("restore", "own", "signout")
     with s.setup():
         d.typed_and_saved("ADAONE")
         d.save_error = True
@@ -199,13 +202,18 @@ def failed_save(d):
         d.put_by_other("ADAONE", "BOBNEW")
         s.need("BOBNEW" in d.server(), "the other's words are the file")
     s.click_text("save-icon")
-    if how in ("back", "restore"):
+    if how != "open":
         d.pick_oldest("ADATWO")
+        if how == "signout":  # met by the read after the Restore
+            d.reads = "signout"
         s.click_text("history:close" if how == "back" else "history:restore")
+    if how == "signout":
+        d.res["signed out is said"] = d.notice_has("you're signed out", secs=15)
+        d.res["and the file is read again"] = bool(s.wait_for(lambda: d.page() == "live", 15, 0.2))
     s.pg.wait_for_timeout(2000)
     d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
     d.save_error = False
-    kept = f'{d.stem}.pptx" was restored' if how == "restore" else "Someone else changed"
+    kept = f'{d.stem}.pptx" was restored' if restored else "Someone else changed"
     d.res["she is told"] = d.notice_has(kept, "(conflicted copy)", *(["in your own files"] if how == "own" else []))
     print("  told:", d.shell().get("notice"), flush=True)
     s.shot(f"{how}-told")
@@ -215,13 +223,13 @@ def failed_save(d):
     d.res["then saved"] = bool(s.wait_for(d.saved, 20))
     s.pg.wait_for_timeout(17000)  # past one more retry time
     t = d.server()
-    d.res["newer file untouched"] = "ADATWO" not in t and ("BOBNEW" not in t if how == "restore" else "BOBNEW" in t)
-    d.res["page shows the right one"] = ("ADATWO" in d.dump()) == (how != "restore") and "BOBNEW" not in d.dump()
+    d.res["newer file untouched"] = "ADATWO" not in t and ("BOBNEW" not in t if restored else "BOBNEW" in t)
+    d.res["page shows the right one"] = ("ADATWO" in d.dump()) == (not restored) and "BOBNEW" not in d.dump()
     # Work goes on: the next edit is saved without another copy.
     if d.shell().get("historyOpen"):
         s.click_text("history:close")
     d.type("AFTER")
-    where = d.fid if how == "restore" else d.copies()[0]
+    where = d.fid if restored else d.copies()[0]
     d.res["next edit saved"] = bool(s.wait_for(lambda: "AFTER" in d.server(where), 40)) and len(d.copies()) == 1
     print(f"  file={t!r} puts={d.puts}", flush=True)
 

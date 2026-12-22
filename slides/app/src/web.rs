@@ -227,9 +227,9 @@ impl eframe::App for WebShell {
         crate::emacs_keys::strip(ctx, raw);
         // Card 417: on the way back from an older version the page is not the file yet: keys go
         // nowhere, and typing is answered with why.
-        if let Some(link) = self.link.as_ref().filter(|l| l.coming_back()) {
+        if let Some(link) = self.link.as_ref().filter(|l| l.holds_keys()) {
             if raw.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))) {
-                link.typed_too_early();
+                link.say_not_open();
             }
             raw.events.retain(|e| {
                 !matches!(

@@ -133,6 +133,12 @@ pub fn may_save(page: Page, view_only: bool, moving: bool) -> bool {
     page == Page::Live && !view_only && !moving
 }
 
+/// Whether what is typed now was meant for a page that is on its way back, so it goes nowhere.
+/// `in_a_box`: a text box (a rename, a search) has the keyboard, not the slide.
+pub fn typed_too_early(page: Page, view_only: bool, in_a_box: bool) -> bool {
+    matches!(page, Page::Returning { .. }) && !view_only && !in_a_box
+}
+
 /// Whether a file that was just read may go on the page. `first`: nothing was opened yet;
 /// `same_base`: the page's version is still the one it had when the read began.
 pub fn may_show(page: Page, first: bool, same_base: bool, unsaved: bool) -> bool {
