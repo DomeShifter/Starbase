@@ -173,6 +173,13 @@ struct St {
     say: Option<String>,
     queue: Vec<Net>,
     error: Option<String>,
+    /// Card 340 S2d: a `.doc`/`.rtf` before its first Save ([`sync_first_save`]): Move only picks
+    /// where that save goes; nothing is sent to the server.
+    first_save: bool,
+    /// A folder was picked for the first save: the original's place reply no longer draws it.
+    picked: bool,
+    /// The person may make that first save (someone who may only view can't, so picks nothing).
+    may_pick: bool,
 }
 
 thread_local! {
@@ -207,7 +214,8 @@ pub fn sync(app: &str, me: &str, file: Option<(&str, &str, &str)>) {
                 }
             }
             Some((id, name, folder)) => {
-                if s.id != id || s.local {
+                // A file's own state never carries over from a first-save one (card 340 S2d).
+                if s.id != id || s.local || s.first_save {
                     *s = fresh(&s.prefix, me);
                     s.id = id.to_string();
                 }
@@ -220,6 +228,46 @@ pub fn sync(app: &str, me: &str, file: Option<(&str, &str, &str)>) {
             }
         }
     });
+}
+
+/// Card 340 S2d: a `.doc`/`.rtf` open in Docs before its first Save, which makes a new `.docx`.
+/// `file` = (the original's id, the name that save makes, the folder it goes to). The icon reads
+/// the original's place; Move never moves the original: it only picks the folder the first save
+/// goes to, handed to the app by [`take_moved`] (no server call, no Undo). The save's new id
+/// (a plain [`sync`]) ends this. `may_pick` false: the person may only view, so there is no first
+/// save and the icon only says where the original is.
+pub fn sync_first_save(app: &str, me: &str, file: (&str, &str, &str), may_pick: bool) {
+    let (id, name, folder) = file;
+    with(|s| {
+        if !s.first_save || s.id != id {
+            *s = fresh(&format!("{app}:move"), me);
+            s.id = id.to_string();
+            s.first_save = true;
+            s.folder = folder.to_string();
+            s.queue.push(Net::Place(id.to_string()));
+        }
+        s.me = me.to_string();
+        s.name = name.to_string();
+        s.folder = folder.to_string();
+        s.may_pick = may_pick;
+        if let Some(p) = &mut s.place {
+            p.can_move = may_pick;
+        }
+        if !may_pick {
+            s.flow = None;
+            s.opening = false;
+        }
+    });
+}
+
+/// The first save's folder picked in the Move dialog (card 340 S2d): drawn and handed to the app.
+fn pick_first_save(s: &mut St, to: String) {
+    let label = label_of(s, &to);
+    s.folder = to.clone();
+    s.picked = true;
+    s.place = Some(PlaceInfo { crumbs: vec![(label.clone(), Some(to.clone()))], text: label.clone(), can_move: true, owner: String::new() });
+    s.moved = Some(Moved { name: s.name.clone(), folder: to, version: None });
+    s.say = Some(format!("Its first save goes to {label}; the original stays where it is"));
 }
 
 /// A file on this computer (desktop program): the hover names its folder, "This computer ›
@@ -314,6 +362,15 @@ pub fn apply(ctx: &egui::Context, r: Reply) {
                 return;
             }
             s.error = None;
+            if s.first_save {
+                // The new file is the person's to place, whatever they may do to the original
+                // (unless they may only view: then no first save comes);
+                // once a folder is picked, that folder is what the icon shows.
+                if !s.picked {
+                    s.place = Some(PlaceInfo { can_move: s.may_pick, owner: String::new(), ..p });
+                }
+                return;
+            }
             s.place = Some(p);
         }
         Reply::Place(Err(e)) => s.error = Some(e),
@@ -426,6 +483,11 @@ pub fn ui(ctx: &egui::Context, saved: bool, host: &Host<'_>) {
                 // The shared flow has already asked "Change who owns it?" when the owner changes
                 // (card 310 data review): Use comes only after the person said Move.
                 Some(MoveEvent::Use { to, .. }) => {
+                    if s.first_save {
+                        pick_first_save(s, to);
+                        ctx.request_repaint();
+                        return;
+                    }
                     s.sent = Some((s.name.clone(), s.folder.clone()));
                     // The server's `from` check wants the file's path, not its folder.
                     s.queue.push(Net::Move { id: s.id.clone(), to, from: path_of(&s.folder, &s.name) });
@@ -475,7 +537,7 @@ fn path_of(folder: &str, name: &str) -> String {
 pub fn test_state() -> Json {
     with(|s| {
         serde_json::json!({
-            "id": s.id, "folder": s.folder, "local": s.local,
+            "id": s.id, "folder": s.folder, "local": s.local, "first_save": s.first_save, "picked": s.picked,
             "place": s.place.as_ref().map(|p| p.text.clone()),
             "can_move": s.place.as_ref().map(|p| p.can_move),
             "open": s.flow.is_some(),

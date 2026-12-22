@@ -1,0 +1,175 @@
+//! Card 336 S5: the gate refuses what it does not know. What the server alone may say
+//! (`refused`, `can_restore`) never comes from the caller, `space` only where the row's rule reads
+//! it, and a request no rule of the gate judged stops there instead of reaching the store.
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
+
+use crate::tests::{app, cookie_of, owned, post, send};
+use crate::{Shared, auth, gate, store};
+
+const VIC: &str = "s336jvic";
+
+fn words(p: &[&str]) -> Vec<String> {
+    p.iter().map(|s| s.to_string()).collect()
+}
+
+/// What the gate says: the query it hands on, or the status and body it refuses with.
+async fn ask(app: &Shared, m: &str, p: &[&str], q: &[(&str, &str)], me: Option<&str>, body: Value) -> Result<HashMap<String, String>, (u16, Value)> {
+    let q = q.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let me = me.map(|n| auth::users(&app.store).into_iter().find(|u| u.username == n).unwrap());
+    match gate(app, m, &words(p), q, me, &serde_json::to_vec(&body).unwrap()).await {
+        Ok(q) => Ok(q),
+        Err(r) => {
+            let code = r.status().as_u16();
+            let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+            Err((code, serde_json::from_slice(&b).unwrap_or(Value::Null)))
+        }
+    }
+}
+
+/// The owner's document with one earlier version, shared with Vic to view:
+/// (app, address, owner's cookie, Vic's cookie, file id).
+async fn shared_doc() -> (Shared, String, String, String, String) {
+    let (app, ip, boss) = owned().await;
+    let pw = "s336jpassword";
+    assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": VIC, "name": "Vic", "password": pw})).await.status, 200);
+    let vic = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": VIC, "password": pw})).await);
+    let id = send(&app, &ip, "POST", "/api/files?name=Letter.docx", &boss, &[], b"one".to_vec()).await.json["id"].as_str().unwrap().to_string();
+    let g = post(&app, &ip, &format!("/api/files/{id}/sharing"), &boss, json!({"people": {VIC: "view"}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{id}"), &boss, &[("if-match", "*")], b"two".to_vec()).await.status, 200);
+    (app, ip, boss, vic, id)
+}
+
+/// Asked straight at the gate, so the store's own "not found" can't hide a gate that lets it by.
+#[tokio::test]
+async fn the_gate_refuses_a_store_route_with_no_rule() {
+    let no = Err((404, json!({"error": "not found"})));
+    let (owner, _, _) = owned().await;
+    for (app, me) in [(&owner, Some("boss")), (&app(false), None)] {
+        // No row at all, and rows whose own handler never hands anything on to the store.
+        for (m, p) in [
+            ("GET", &["no-such-route"][..]),
+            ("POST", &["no-such-route", "x"]),
+            ("PUT", &["home-start"]),
+            ("DELETE", &["photos", "status"]),
+            ("PUT", &["files", "x", "thumb"]),
+        ] {
+            assert_eq!(ask(app, m, p, &[], me, Value::Null).await, no, "{m} {p:?} signed in: {}", me.is_some());
+        }
+        // Positive control: the same question about rows with a rule goes on.
+        for (m, p) in [("GET", &["files"][..]), ("GET", &["transfers"]), ("GET", &["usage"]), ("GET", &["bin"])] {
+            assert!(ask(app, m, p, &[], me, Value::Null).await.is_ok(), "{m} {p:?} signed in: {}", me.is_some());
+        }
+    }
+    // A row with a rule, but a request none of its arms judge.
+    for m in ["PUT", "PATCH", "DELETE"] {
+        assert_eq!(ask(&owner, m, &["files"], &[], Some("boss"), Value::Null).await, no, "{m} files");
+    }
+}
+
+#[tokio::test]
+async fn a_viewer_cannot_send_can_restore() {
+    let (app, ip, boss, vic, id) = shared_doc().await;
+    let h = send(&app, &ip, "GET", &format!("/api/files/{id}/history?can_restore=1"), &vic, &[], vec![]).await;
+    assert_eq!((h.status, &h.json["can_restore"]), (200, &json!(false)), "{:?}", h.json);
+    for tail in ["history", "versions"] {
+        let q = ask(&app, "GET", &["files", &id, tail], &[("can_restore", "1")], Some(VIC), Value::Null).await.unwrap();
+        assert_eq!(q.get("can_restore").map(String::as_str), Some("0"), "{tail}");
+    }
+    // A row that does not say it itself never passes the caller's on.
+    let q = ask(&app, "GET", &["files", &id], &[("can_restore", "1"), ("keep", "me")], Some(VIC), Value::Null).await.unwrap();
+    assert_eq!((q.get("can_restore"), q.get("keep").map(String::as_str)), (None, Some("me")), "{q:?}");
+    let v = send(&app, &ip, "GET", &format!("/api/files/{id}/history"), &boss, &[], vec![]).await.json;
+    assert_eq!(v["can_restore"], true, "positive control: the owner may: {v}");
+    let v = v["versions"][0]["v"].as_str().unwrap();
+    let r = send(&app, &ip, "POST", &format!("/api/files/{id}/versions/{v}/restore?can_restore=1"), &vic, &[], vec![]).await;
+    assert_eq!(r.status, 403, "{:?}", r.json);
+}
+
+/// The store asked with nobody's word on it says no (the gate always says it for a history).
+#[tokio::test]
+async fn the_store_reads_a_missing_can_restore_as_no() {
+    let (app, _, _, _, id) = shared_doc().await;
+    for (sent, want) in [(None, false), (Some("0"), false), (Some("yes"), false), (Some("1"), true)] {
+        let q: HashMap<String, String> = sent.map(|v| ("can_restore".to_string(), v.to_string())).into_iter().collect();
+        let Ok(store::Reply::Json(v, 200)) = app.store.route("GET", &words(&["files", &id, "history"]), &q, None, b"") else {
+            panic!("no history for {sent:?}")
+        };
+        assert_eq!(v["can_restore"], want, "{sent:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_caller_cannot_send_refused() {
+    let (owner, _, _, _, id) = shared_doc().await;
+    // Rows that never set it: gone, not handed on.
+    for (m, p) in [("GET", vec!["files"]), ("GET", vec!["files", id.as_str()]), ("GET", vec!["files", "batch"]), ("GET", vec!["transfers"])] {
+        let q = ask(&owner, m, &p, &[("refused", "{}"), ("keep", "me")], Some("boss"), Value::Null).await.unwrap();
+        assert_eq!((q.get("refused"), q.get("keep").map(String::as_str)), (None, Some("me")), "{m} {p:?}");
+    }
+    // The one that does: the gate's own answer, not the caller's.
+    let q = ask(&owner, "POST", &["files", "batch"], &[("refused", "{\"x\":\"no\"}")], Some("boss"), json!({"op": "bin", "ids": [id]})).await;
+    assert_eq!(q.unwrap().get("refused").map(String::as_str), Some("{}"));
+
+    // Sign-in off, over HTTP: a refusal the caller made up used to be believed.
+    let app = app(false);
+    let id = send(&app, "10.9.9.9", "POST", "/api/files?name=Sums.txt", "", &[], b"one".to_vec()).await.json["id"].as_str().unwrap().to_string();
+    let made_up: String = form_urlencoded::byte_serialize(json!({(id.as_str()): "made up"}).to_string().as_bytes()).collect();
+    let g = post(&app, "10.9.9.9", &format!("/api/files/batch?refused={made_up}"), "", json!({"op": "bin", "ids": [id]})).await;
+    assert_eq!(g.status, 202, "{:?}", g.json);
+    let uri = format!("/api/files/batch/{}", g.json["job"].as_str().unwrap());
+    let mut end = Value::Null;
+    for _ in 0..500 {
+        end = send(&app, "10.9.9.9", "GET", &uri, "", &[], vec![]).await.json;
+        if end["state"] != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!((&end["binned"], end["failed"].as_array().map(Vec::len)), (&json!(1), Some(0)), "{end}");
+}
+
+/// With sign-in off there is one person and everything is theirs: they may restore, whatever is sent.
+#[tokio::test]
+async fn with_sign_in_off_the_history_can_be_restored() {
+    let app = app(false);
+    let id = send(&app, "10.9.9.8", "POST", "/api/files?name=Sums.txt", "", &[], b"one".to_vec()).await.json["id"].as_str().unwrap().to_string();
+    for uri in ["history", "versions", "history?can_restore=0"] {
+        let h = send(&app, "10.9.9.8", "GET", &format!("/api/files/{id}/{uri}"), "", &[], vec![]).await;
+        assert_eq!(h.status, 200, "{uri}: {:?}", h.json);
+        if uri != "versions" {
+            assert_eq!(h.json["can_restore"], true, "{uri}: {:?}", h.json);
+        }
+    }
+}
+
+/// `?space=` is read only where the row's rule says so (the Bin, which checks whose it is).
+#[tokio::test]
+async fn space_is_taken_only_by_the_bin() {
+    let (app, _, _, _, id) = shared_doc().await;
+    let sent = [("space", "boss")];
+    for p in [&["files"][..], &["files", &id], &["transfers"]] {
+        let q = ask(&app, "GET", p, &sent, Some(VIC), Value::Null).await.unwrap();
+        assert_eq!(q.get("space"), None, "{p:?}");
+    }
+    let q = ask(&app, "GET", &["usage"], &sent, Some(VIC), Value::Null).await.unwrap();
+    assert_eq!(q.get("space").map(String::as_str), Some(VIC), "always one's own storage");
+    let q = ask(&app, "GET", &["bin"], &sent, Some(VIC), Value::Null).await.unwrap();
+    assert_eq!(q.get("space").map(String::as_str), Some("boss"), "positive control: the store then shows only what Vic may see there");
+}
+
+/// A new file from a template is an upload into `?folder=`: a viewer of that folder is refused.
+#[tokio::test]
+async fn a_viewer_cannot_add_a_template_to_a_folder() {
+    let (app, ip, boss, vic, _) = shared_doc().await;
+    assert_eq!(send(&app, &ip, "POST", "/api/folders?path=boss&name=Plans", &boss, &[], vec![]).await.status, 201);
+    let g = post(&app, &ip, "/api/folders/sharing?path=boss/Plans", &boss, json!({"people": {VIC: "view"}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let uri = "/api/templates/cv?folder=boss/Plans";
+    assert_eq!(send(&app, &ip, "POST", uri, &vic, &[], vec![]).await.status, 403);
+    assert_eq!(send(&app, &ip, "POST", uri, "", &[], vec![]).await.status, 401);
+    let made = send(&app, &ip, "POST", uri, &boss, &[], vec![]).await;
+    assert!(made.status < 300, "positive control: the owner may: {} {:?}", made.status, made.json);
+}
