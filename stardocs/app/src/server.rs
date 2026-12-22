@@ -1708,9 +1708,11 @@ impl State {
         if let (Some(id), Some((_, user, _))) = (self.id.as_ref(), self.me.as_ref()) {
             let key = unsent_key("docs", user, id);
             match &self.unsent {
-                Some(u) => browser::keep_unsent(&key, &u.to_text()),
+                Some(u) => {
+                    browser::keep_unsent(&key, &u.to_text());
+                }
                 None => browser::forget_unsent(&key),
-            };
+            }
         }
     }
 }
