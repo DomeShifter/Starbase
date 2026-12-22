@@ -169,7 +169,8 @@ def main():
         quiet(pa); lag(pa, 1500)
         n = heard(pa, "rejected"); type_in(pb, "E7", "ben-e7"); at(pa, "J4"); key(pa, "Control+v"); run(pa, "home.insertRows", rows="3:3")
         at(pa, "K9"); pa.bring_to_front(); pa.keyboard.type("half typed"); drawn(pa)
-        box(pa, n); key(pa, "Enter"); lag(pa, 0); quiet(pa); want["E7"] = "ben-e7"
+        box(pa, n); key(pa, "Enter"); key(pa, "Escape")  # Enter would put in what was left open; on a closed cell it opens it
+        lag(pa, 0); quiet(pa); want["E7"] = "ben-e7"
         same("5 a row and an open cell after a refused paste")
 
         # 6. Ada is offline for a while: both go on typing, Ben pastes, puts a value where nobody else is, and undoes one.
