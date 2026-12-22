@@ -34,9 +34,11 @@ mod bin_roles_tests;
 #[cfg(test)]
 mod binpurge_route_tests;
 mod changesource;
+mod clock;
 mod commenting;
 mod compress;
 mod contentsearch;
+mod cookies;
 #[cfg(test)]
 mod device_others_tests;
 mod devices;
@@ -106,6 +108,7 @@ mod playable;
 mod preview;
 mod publicdeck;
 mod publiclink;
+mod respond;
 #[cfg(test)]
 mod role_first_tests;
 mod routes;
@@ -153,6 +156,8 @@ use axum::http::{HeaderMap, Method, Response, header};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 
+use cookies::{cookie_reply, json_with_cookies, named_cookie, oidc_cookie, see_other, session_cookies};
+use respond::{error, field, json_ascii, opt_field, reply, send_json, send_json_bytes, send_json_parts, too_many, wrong};
 use store::{Bad, Reply, Store};
 
 /// The biggest file that can be sent (uploads, saves); live.rs uses it for its messages too.
@@ -166,11 +171,6 @@ const BIG_WAIT: Duration = Duration::from_secs(600);
 static BIG_AT_ONCE: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(3));
 /// Password hashes worked out at once (Argon2 is slow and uses memory on purpose).
 static ARGON_AT_ONCE: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(4));
-/// The wait after a wrong password or code, to slow down guessing.
-#[cfg(not(test))]
-const WRONG_WAIT: Duration = Duration::from_millis(1500);
-#[cfg(test)]
-const WRONG_WAIT: Duration = Duration::from_millis(10);
 /// The session cookie over plain HTTP (a home network), and over HTTPS: the `__Host-` prefix
 /// means only this exact site can set it (not a sibling or parent domain). Over HTTPS the plain
 /// name isn't read at all (guard::drop_plain_cookies), so a session from before the prefix
@@ -227,74 +227,6 @@ fn setting_from(name: &str, get: impl Fn(&str) -> Option<String>) -> Option<Stri
     match name.strip_prefix("STARBASE_").or_else(|| name.strip_prefix("STARSHEETS_")) {
         Some(rest) => get(&format!("STARBASE_{rest}")).or_else(|| get(&format!("STARSHEETS_{rest}"))),
         None => get(name),
-    }
-}
-
-// ---------------------------------------------------------------- responses
-
-/// JSON text with every non-ASCII character escaped, so it can go in an HTTP header
-/// (what Python's json.dumps does by default).
-fn json_ascii(s: &str) -> String {
-    let mut out = String::new();
-    for c in serde_json::to_string(s).unwrap_or_default().chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            let mut buf = [0u16; 2];
-            for u in c.encode_utf16(&mut buf) {
-                out.push_str(&format!("\\u{u:04x}"));
-            }
-        }
-    }
-    out
-}
-
-fn send_json(v: &Value, code: u16) -> Response<Body> {
-    send_json_bytes(serde_json::to_vec(v).unwrap_or_default(), code)
-}
-
-/// JSON already written out (e.g. with kept text put in as it is).
-fn send_json_bytes(body: impl Into<axum::body::Bytes>, code: u16) -> Response<Body> {
-    json_reply(code).body(Body::from(body.into())).unwrap()
-}
-
-/// JSON written out in pieces, sent one after another without being joined into one buffer
-/// (card 364 slice 5: a kept, shared list text is never copied per request).
-fn send_json_parts(parts: Vec<axum::body::Bytes>, code: u16) -> Response<Body> {
-    let len: usize = parts.iter().map(|p| p.len()).sum();
-    let stream = futures_util::stream::iter(parts.into_iter().map(Ok::<_, std::io::Error>));
-    json_reply(code).header(header::CONTENT_LENGTH, len).body(Body::from_stream(stream)).unwrap()
-}
-
-/// The head every JSON reply has.
-fn json_reply(code: u16) -> axum::http::response::Builder {
-    Response::builder().status(code).header(header::CONTENT_TYPE, "application/json; charset=utf-8").header(header::CACHE_CONTROL, "no-store")
-}
-
-fn error(code: u16, msg: &str) -> Response<Body> {
-    send_json(&json!({"error": msg}), code)
-}
-
-fn reply(r: Result<Reply, Bad>) -> Response<Body> {
-    match r {
-        Ok(Reply::Json(v, code)) => send_json(&v, code),
-        Ok(Reply::List(list, code)) => send_json_bytes(list.to_bytes(), code),
-        Ok(Reply::File { data, name, version, folder, modified }) => {
-            let mut b = Response::builder()
-                .status(200)
-                .header(header::CONTENT_TYPE, "application/octet-stream")
-                .header(header::CACHE_CONTROL, "no-store")
-                .header("X-File-Name", json_ascii(&name))
-                .header("X-Folder", json_ascii(&folder))
-                .header("X-Modified", modified.to_string());
-            if !version.is_empty() {
-                b = b.header(header::ETAG, version);
-            }
-            // The apps read files with fetch(); a browser sent here directly saves the file
-            // rather than showing it.
-            b.header(header::CONTENT_DISPOSITION, "attachment").body(Body::from(data)).unwrap()
-        }
-        Err(e) => error(e.code, &e.msg),
     }
 }
 
@@ -395,76 +327,6 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn session_cookie(value: &str, max_age: u64, secure: bool) -> String {
-    if secure {
-        format!("{HOST_COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict; Secure")
-    } else {
-        format!("{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict")
-    }
-}
-
-/// The Set-Cookie lines for a session (the first is the session itself): over HTTPS the old
-/// name is cleared too; signing out (`value` empty) clears both names.
-fn session_cookies(value: &str, max_age: u64, secure: bool) -> Vec<String> {
-    let mut v = vec![session_cookie(value, max_age, secure)];
-    if secure {
-        v.push(session_cookie("", 0, false));
-    } else if value.is_empty() {
-        v.push(session_cookie("", 0, true));
-    }
-    v
-}
-
-/// A JSON answer that sets cookies.
-fn json_with_cookies(body: Value, cookies: &[String]) -> Response<Body> {
-    let mut b = Response::builder().status(200).header(header::CONTENT_TYPE, "application/json").header(header::CACHE_CONTROL, "no-store");
-    for c in cookies {
-        b = b.header(header::SET_COOKIE, c);
-    }
-    b.body(Body::from(serde_json::to_vec(&body).unwrap_or_default())).unwrap()
-}
-
-fn cookie_reply(value: &str, max_age: u64, body: Value, secure: bool) -> Response<Body> {
-    json_with_cookies(body, &session_cookies(value, max_age, secure))
-}
-
-/// Sends the browser on to `location` (single sign-on), setting `cookies`.
-fn see_other(location: &str, cookies: &[String]) -> Response<Body> {
-    // Built without a fallible builder: an address a header can't hold (only visible ASCII can)
-    // goes to "/" instead of panicking (safe_next already refuses such addresses).
-    let mut r = Response::new(Body::empty());
-    *r.status_mut() = axum::http::StatusCode::SEE_OTHER;
-    let h = r.headers_mut();
-    h.insert(header::LOCATION, header::HeaderValue::from_str(location).unwrap_or(header::HeaderValue::from_static("/")));
-    h.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
-    for c in cookies {
-        if let Ok(v) = header::HeaderValue::from_str(c) {
-            h.append(header::SET_COOKIE, v);
-        }
-    }
-    r
-}
-
-/// The cookie that ties a sign-in at the identity provider to this browser. SameSite=Lax: the
-/// provider sends the browser back from its own site, and a Strict cookie wouldn't come along.
-/// Over HTTPS it has the `__Host-` prefix, so a sibling subdomain can't plant its own (which
-/// would sign this browser in as someone else).
-fn oidc_cookie(value: &str, max_age: u64, secure: bool) -> String {
-    if secure {
-        format!("{}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax; Secure", oidc::HOST_COOKIE)
-    } else {
-        format!("{}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax", oidc::COOKIE)
-    }
-}
-
-fn named_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    let cookies = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(";");
-    cookies.split(';').find_map(|part| {
-        let (n, value) = part.trim().split_once('=')?;
-        (n == name && !value.is_empty()).then(|| value.to_string())
-    })
-}
-
 /// Card 187: requests use the file ids kept in memory, so files put in or taken out by hand (over
 /// the network share) are found by a walk every few minutes (`STARBASE_REWALK_SECS`, default 180,
 /// 0 = never). The walk and its checks run WITHOUT the store lock and at idle disk priority; only
@@ -527,29 +389,11 @@ pub(crate) async fn slow<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stat
     crate::lockstat::spawn_blocking(f).await.ok()
 }
 
-pub(crate) fn too_many() -> Response<Body> {
-    error(429, "Too many tries. Wait a few minutes, then try again.")
-}
-
 fn session_reply(app: &App, user: &auth::User, secure: bool) -> Response<Body> {
     match auth::new_session(&app.store, &user.username) {
         Ok(t) => cookie_reply(&t, auth::SESSION_DAYS * 86400, json!({ "ok": true, "user": user.json() }), secure),
         Err(_) => error(500, "storage error"),
     }
-}
-
-fn field(body: &Value, key: &str) -> String {
-    body.get(key).and_then(Value::as_str).unwrap_or("").to_string()
-}
-
-fn opt_field(body: &Value, key: &str) -> Option<String> {
-    body.get(key).and_then(Value::as_str).map(str::to_string)
-}
-
-/// Waits a moment after a wrong password or code (slows down guessing), then says so.
-pub(crate) async fn wrong(code: u16, why: &str) -> Response<Body> {
-    tokio::time::sleep(WRONG_WAIT).await;
-    error(code, why)
 }
 
 // ---------------------------------------------------------------- desktop apps
