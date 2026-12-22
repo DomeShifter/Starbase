@@ -971,6 +971,7 @@ mod store_lock_tests;
 mod tests;
 
 pub mod clash;
+pub mod queue;
 pub mod slowsheet;
 pub mod textmerge;
 
