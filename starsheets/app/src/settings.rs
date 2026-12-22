@@ -657,7 +657,7 @@ fn toolbar_colour(ui: &mut egui::Ui, d: &mut Prefs) {
     };
     let field = egui::Button::new(egui::RichText::new(format!("      {shown}")).size(house::BODY).color(crate::theme::text()))
         .right_text(egui::RichText::new("▾").size(house::BODY).color(crate::theme::text_dim()))
-        .fill(egui::Color32::WHITE)
+        .fill(crate::theme::card())
         .stroke(egui::Stroke::new(1.0, crate::theme::edge()))
         .corner_radius(egui::CornerRadius::same(house::FIELD_RADIUS))
         .min_size(egui::vec2(240.0, house::FIELD_HEIGHT));
