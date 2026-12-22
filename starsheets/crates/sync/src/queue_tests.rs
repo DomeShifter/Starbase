@@ -138,6 +138,7 @@ fn queue_sends_each_change_at_once_and_in_order() {
     let one = server.take(&out[0]);
     let h = a.confirmed(11, (3, one.1.clone()));
     assert!(!h.changed && !h.rebuilt && h.send.is_empty());
+    assert_eq!(a.q.pending.len(), 3);
     a.confirmed(11, one);
     assert!(!a.q.is_empty());
     // The next change is made on the revision she has heard of by then.
@@ -151,15 +152,16 @@ fn queue_sends_what_waited_again_after_a_reconnect() {
     // One went out and was never answered; two were made with no connection.
     assert_eq!(sent(&a.run("cell.set", typed("B1", "=C1*2"), true)), [(1, 10, false)]);
     assert!(a.run("cell.set", typed("B2", "two"), false).is_empty());
-    assert!(a.run("cell.set", typed("B3", "three"), false).is_empty());
+    assert!(a.run("edit.fillDown", json!({"range": "A1:A3"}), false).is_empty());
     server.ben("cell.set", typed("C1", "5"));
+    server.ben("cell.set", typed("A1", "y"));
     let h = a.q.welcome(&mut a.s, server.seq, server.copy());
     assert!(h.changed && h.rebuilt && h.problem.is_none());
-    assert_eq!(["C1", "B1", "B2", "B3"].map(|c| cell(&a.s, c)), ["5", "10", "two", "three"]);
+    assert_eq!(["C1", "B1", "B2", "A3"].map(|c| cell(&a.s, c)), ["5", "10", "two", "y"], "the fill copies his value");
     // Sent once more, in order, on the server's revision; `take` checks each fingerprint.
-    assert_eq!(sent(&h.send), [(1, 11, false), (2, 11, false), (3, 11, false)]);
+    assert_eq!(sent(&h.send), [(1, 12, false), (2, 12, false), (3, 12, false)]);
     assert!(!a.q.is_empty(), "sent is not confirmed");
-    for (m, base) in h.send.iter().zip(11..) {
+    for (m, base) in h.send.iter().zip(12..) {
         let ToServer::Change { cseq, change, .. } = m.clone() else { unreachable!() };
         let answer = server.take(&ToServer::Change { cseq, base, change });
         a.confirmed(base + 1, answer);
