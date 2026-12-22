@@ -322,6 +322,21 @@ fn is_blank(app: &WordApp, link: &Link) -> bool {
     link.location().is_none() && !app.session.dirty && app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).trim().is_empty()
 }
 
+/// Opens `path` in this window, which holds nothing yet. When it does not open, the window keeps its
+/// own new document, and says why.
+pub fn open_here(app: &mut WordApp, link: &mut Link, path: PathBuf, folders: &Folders) {
+    let new = Link::new(Box::new(LocalFile::open(path)), folders.clone());
+    new.connect(&mut app.services);
+    if new.open(app) {
+        *link = new;
+        return;
+    }
+    link.connect(&mut app.services);
+    if let Some(why) = new.notice() {
+        link.say(why);
+    }
+}
+
 struct Desktop {
     app: WordApp,
     shell: crate::shell::Shell,
@@ -384,17 +399,7 @@ impl Desktop {
             spawn(Some(&path));
             return;
         }
-        let link = Link::new(Box::new(LocalFile::open(path)), self.folders.clone());
-        link.connect(&mut self.app.services);
-        if link.open(&mut self.app) {
-            self.link = link;
-        } else {
-            // Keep the reason it couldn't open: it is in the new link's notice.
-            self.link.connect(&mut self.app.services);
-            if let Some(why) = link.notice() {
-                self.app.status(why);
-            }
-        }
+        open_here(&mut self.app, &mut self.link, path, &self.folders);
     }
 
     /// A first start: once the screen's size is known, 80 % of it, around the window's centre.
