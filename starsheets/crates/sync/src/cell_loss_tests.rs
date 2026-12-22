@@ -98,3 +98,35 @@ fn typing_that_arrived_first_is_never_taken_away_without_asking() {
         assert_eq!(fingerprint(&wb(&server)), before, "{id}: a refusal changes nothing");
     }
 }
+
+/// After a yes too: the change says what the yes was about, and the server refuses to lose anything
+/// else that arrived before it.
+#[test]
+fn a_yes_covers_only_what_the_question_was_about() {
+    use gridcraft_engine::cmd::{data::split_plan, format::merge_plan};
+    use gridcraft_engine::core::RangeRef;
+    for (id, range, theirs) in
+        [("home.mergeCells", "A1:B3", "B3"), ("home.mergeDown", "A1:B3", "B3"), ("home.mergeAcross", "A1:B3", "B3"), ("data.textToColumns", "A1:A3", "B3")]
+    {
+        let cells = [("A2", "x\ty"), ("B2", "mine"), ("A1", "a"), ("B1", "b"), ("A3", "p\tq")];
+        let mut me = tab(&cells);
+        let (wb_, r) = (wb(&me), RangeRef::parse(range).unwrap());
+        let lost = match id {
+            "home.mergeCells" => merge_plan(&wb_.sheets[0], &[r], "cells").lost,
+            "home.mergeDown" => merge_plan(&wb_.sheets[0], &[r], "down").lost,
+            "home.mergeAcross" => merge_plan(&wb_.sheets[0], &[r], "across").lost,
+            _ => split_plan(&wb_.sheets[0], r, &['\t'], false).lost,
+        };
+        let server = copy_of(&me);
+        let change = sent(&mut me, range, id, json!({"overwrite": true, "agreed": lost}));
+        let mut same = copy_of(&server);
+        apply(&mut same, &change).unwrap_or_else(|e| panic!("{id}: the server works out the same sum: {e}"));
+        for (cell, input) in [(theirs, "theirs"), ("B2", "theirs")] {
+            let mut server = copy_of(&server);
+            server.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+            let before = fingerprint(&wb(&server));
+            assert!(apply(&mut server, &change).is_err(), "{id} {cell}: refused");
+            assert_eq!(fingerprint(&wb(&server)), before, "{id} {cell}: a refusal changes nothing");
+        }
+    }
+}

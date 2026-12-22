@@ -11,8 +11,9 @@
 
 use gridcraft_engine::cmd::data::{SplitPlan, split_plan};
 use gridcraft_engine::cmd::format::{MergePlan, merge_plan};
+use gridcraft_engine::core::RangeRef;
 use gridcraft_ui_egui::SheetApp;
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 const SPLIT: &str = "data.textToColumns";
 const SPLIT_TITLE: &str = "Split text to columns";
@@ -20,11 +21,20 @@ const SPLIT_TITLE: &str = "Split text to columns";
 /// Asks for one of these commands, through egui's memory ([`request`] sets it).
 const REQUEST: &str = "starsheets_merge";
 
-/// What the open question is about.
+/// The open question: the command, where, and what it would lose. A yes is a yes to just that.
 #[derive(Clone, Debug, PartialEq)]
-enum Ask {
+struct Ask {
+    cmd: String,
+    /// The sheet and the selected ranges.
+    place: (String, Vec<RangeRef>),
+    /// The plan's own sum of the cells that would be lost and what they hold.
+    lost: String,
+    what: What,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum What {
     Merge {
-        cmd: String,
         values: bool,
         comments: bool,
     },
@@ -40,6 +50,8 @@ pub struct MergeGuard {
     dont_ask: bool,
     /// When (in seconds, egui's clock) the merge warning may show again.
     quiet_until: f64,
+    /// Whether that yes was about values too, or only about comments.
+    quiet_values: bool,
 }
 
 /// The merge commands, greyed out by [`enabled`].
@@ -88,15 +100,46 @@ fn splitting(app: &SheetApp) -> SplitPlan {
     d.wb.active().map(|sh| split_plan(sh, range, &['\t'], false)).unwrap_or_default()
 }
 
+/// The sheet and ranges a command would work on.
+fn place(app: &SheetApp) -> (String, Vec<RangeRef>) {
+    let Some(d) = app.session.active() else { return Default::default() };
+    (d.wb.active().map(|sh| sh.name.clone()).unwrap_or_default(), d.selection.ranges.clone())
+}
+
+/// What `cmd` would lose now, if it can be done at all and would lose something.
+fn question(app: &SheetApp, cmd: &str) -> Option<Ask> {
+    let (lost, what) = if cmd == SPLIT {
+        let plan = splitting(app);
+        let asks = plan.split > 0 && plan.blocked.is_none() && plan.filled > 0;
+        asks.then_some((plan.lost, What::Split { filled: plan.filled }))?
+    } else {
+        let plan = merging(app, cmd);
+        plan.loses().then_some((plan.lost, What::Merge { values: plan.loses_values, comments: plan.hides_comments }))?
+    };
+    Some(Ask { cmd: cmd.into(), place: place(app), lost, what })
+}
+
+/// Runs `cmd`: with a yes to losing `agreed`, or losing nothing. The engine refuses anything else,
+/// on the server too, where someone's typing may have arrived first.
+fn run(app: &mut SheetApp, cmd: &str, agreed: Option<&str>) {
+    let params = agreed.map_or(json!({"overwrite": false}), |a| json!({"overwrite": true, "agreed": a}));
+    if cmd == SPLIT {
+        let plan = splitting(app);
+        split(app, &plan, params);
+    } else {
+        app.run_or_alert(cmd, params);
+    }
+}
+
 /// "1 cell", "3 cells".
 fn cells(n: usize) -> String {
     if n == 1 { "1 cell".into() } else { format!("{n} cells") }
 }
 
 /// Splits, and says what was left as it is.
-fn split(app: &mut SheetApp, plan: &SplitPlan, overwrite: bool) {
+fn split(app: &mut SheetApp, plan: &SplitPlan, params: Json) {
     if plan.split > 0 {
-        app.run_or_alert(SPLIT, json!({ "overwrite": overwrite }));
+        app.run_or_alert(SPLIT, params);
         if app.message.is_some() {
             return;
         }
@@ -116,47 +159,43 @@ fn split(app: &mut SheetApp, plan: &SplitPlan, overwrite: bool) {
 }
 
 impl MergeGuard {
-    /// Runs `cmd`, or asks first when it would lose something. The commands get `overwrite: false`
-    /// unless the person said yes: the engine then refuses rather than lose what arrived since.
-    fn start(&mut self, app: &mut SheetApp, cmd: String, now: f64) {
+    /// Runs `cmd`, or asks first when it would lose something.
+    fn start(&mut self, app: &mut SheetApp, cmd: &str, now: f64) {
         if cmd == "home.unmergeCells" {
-            return app.run_or_alert(&cmd, json!({}));
+            return app.run_or_alert(cmd, json!({}));
         }
-        if cmd == SPLIT {
-            let plan = splitting(app);
-            if plan.split > 0 && plan.blocked.is_none() && plan.filled > 0 {
-                self.pending = Some(Ask::Split { filled: plan.filled });
-                return;
-            }
-            return split(app, &plan, false);
+        let Some(ask) = question(app, cmd) else { return run(app, cmd, None) };
+        let quiet = match ask.what {
+            What::Merge { values, .. } => now < self.quiet_until && (self.quiet_values || !values),
+            What::Split { .. } => false,
+        };
+        if quiet {
+            return run(app, cmd, Some(&ask.lost));
         }
-        let plan = merging(app, &cmd);
-        let quiet = now < self.quiet_until;
-        if plan.loses() && !quiet {
-            self.pending = Some(Ask::Merge { cmd, values: plan.loses_values, comments: plan.hides_comments });
-            self.dont_ask = false;
-            return;
-        }
-        app.run_or_alert(&cmd, json!({ "overwrite": quiet }));
+        self.dont_ask = false;
+        self.pending = Some(ask);
     }
 
-    /// The person said yes to `ask`.
+    /// The person said yes to `ask`. Someone else may have typed there, or moved the cells, since:
+    /// then it asks again, about what would be lost now.
     fn go_on(&mut self, app: &mut SheetApp, ask: Ask, now: f64) {
-        match ask {
-            Ask::Merge { cmd, .. } => {
-                if self.dont_ask {
-                    self.quiet_until = now + 300.0;
+        match question(app, &ask.cmd) {
+            Some(new) if new == ask => {
+                if let What::Merge { values, .. } = ask.what
+                    && self.dont_ask
+                {
+                    (self.quiet_until, self.quiet_values) = (now + 300.0, values);
                 }
-                app.run_or_alert(&cmd, json!({ "overwrite": true }));
+                run(app, &ask.cmd, Some(&ask.lost));
             }
-            Ask::Split { filled } => {
-                let plan = splitting(app);
-                if plan.filled > filled {
-                    // Someone else filled more of those cells meanwhile: ask again, with that number.
-                    self.pending = Some(Ask::Split { filled: plan.filled });
-                } else {
-                    split(app, &plan, true);
-                }
+            Some(new) => {
+                self.dont_ask = false;
+                self.pending = Some(new);
+            }
+            None => {
+                let done = if ask.cmd == SPLIT { "split" } else { "merged" };
+                let said = format!("The cells changed while the question was open, so nothing was {done}. Check them and try again.");
+                app.message = Some(("Nothing was changed".into(), said));
             }
         }
     }
@@ -164,14 +203,14 @@ impl MergeGuard {
     pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         if let Some(cmd) = ctx.data_mut(|m| m.remove_temp::<String>(egui::Id::unique(REQUEST))) {
-            self.start(app, cmd, now);
+            self.start(app, &cmd, now);
         }
         let Some(ask) = self.pending.clone() else { return };
         let mut answer = None;
         let mut closed = false;
         crate::house::dialog(ctx, "starsheets_merge_warning", 460.0, "Heads up!", Some(&mut closed), |ui| {
-            let yes = match &ask {
-                Ask::Merge { values, comments, .. } => {
+            let yes = match &ask.what {
+                What::Merge { values, comments } => {
                     if *values {
                         crate::house::text(ui, "Merging cells will only preserve the top-leftmost value. Merge anyway?");
                     }
@@ -182,7 +221,7 @@ impl MergeGuard {
                     ui.checkbox(&mut self.dont_ask, "Don't show this again for 5 minutes");
                     "Merge"
                 }
-                Ask::Split { filled } => {
+                What::Split { filled } => {
                     crate::house::text(ui, &format!("Splitting will replace what is in {} to the right. Split anyway?", cells(*filled)));
                     "Split"
                 }
