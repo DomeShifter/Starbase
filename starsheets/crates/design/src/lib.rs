@@ -720,6 +720,8 @@ pub mod lookalike_versions;
 #[cfg(feature = "note")]
 pub mod note;
 pub mod note_ids;
+/// Card 458: which open document is the file's, and the ways in for another one.
+pub mod own_doc;
 #[cfg(all(feature = "egui", feature = "note"))]
 pub mod rich_note;
 /// No egui in its rules: the server uses them too (card 159); the egui note is gated inside.

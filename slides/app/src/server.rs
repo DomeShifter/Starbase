@@ -33,6 +33,7 @@ use std::rc::Rc;
 
 use deckcraft_ui_egui::{Services, SlideApp};
 use serde_json::json;
+use starbase_design::own_doc::{NOT_THIS_FILE, ONE_HERE, Own, Turn};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen_futures::JsFuture;
 
@@ -192,6 +193,8 @@ struct State {
     page: Page,
     cycle: u64,
     back: Return,
+    /// Card 458: which of the engine's presentations is the file's.
+    own: Own,
     /// When the first-slide preview picture is due (ms), and when the last one went.
     thumb: starbase_design::thumb::ThumbPlan,
     /// The picture drawn for the saved version, kept so leaving the page can send it without a
@@ -365,6 +368,10 @@ impl Link {
     pub fn connect(&self, services: &mut Services) {
         let link = self.clone();
         services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], _save_as: bool| {
+            // Card 458: another presentation is never saved into this file, whoever asks.
+            if !link.state.borrow().own.may_save() {
+                return Err(NOT_THIS_FILE.into());
+            }
             if is_presentation(name) {
                 return link.save(bytes.to_vec());
             }
@@ -375,6 +382,38 @@ impl Link {
             }
             Err(format!("{name} isn't a presentation file"))
         }));
+        // The engine's own Open would put the picked presentation beside this one: Open is Drive's.
+        if let Some(mut pick) = services.open_async.take() {
+            let link = self.clone();
+            services.open_async =
+                Some(Box::new(move |purpose: &str, request: u64| if purpose == "open" { link.home() } else { pick(purpose, request) }));
+        }
+    }
+
+    /// The page put this presentation there itself: it is the file's.
+    pub fn owns(&self, app: &SlideApp) {
+        if let Some(uid) = crate::own::shown(app) {
+            self.state.borrow_mut().own.placed(uid);
+        }
+    }
+
+    /// Card 458: the presentation on the page is the file's own, before anything is saved and after
+    /// every frame.
+    pub fn keep_own(&self, app: &mut SlideApp) {
+        let mut own = self.state.borrow().own;
+        let turn = crate::own::keep(app, &mut own);
+        let page = {
+            let mut s = self.state.borrow_mut();
+            s.own = own;
+            s.page
+        };
+        match (turn, page) {
+            (Turn::Ours, _) | (Turn::Gone, Page::Returning { .. }) => return,
+            (Turn::Back(_), _) => {}
+            (Turn::Gone, Page::Live) => self.set_page(Page::Returning { restored: false }),
+            (Turn::Gone, Page::Older { .. }) => self.set_page(page.back()),
+        }
+        self.news(ONE_HERE.into());
     }
 
     /// Reads the presentation from the server and queues it to open.
@@ -485,6 +524,7 @@ impl Link {
         if new.is_none() || new == old.map(|o| o.0) {
             return false;
         }
+        self.owns(app);
         let at = |app: &SlideApp, uid| app.session.documents().iter().position(|d| Some(d.uid) == uid);
         if let Some((uid, dirty)) = old
             && (!dirty || self.state.borrow().page != Page::Live)
@@ -655,6 +695,7 @@ impl Link {
     /// Every frame, before DeckCraft's: open what the server sent, sign comments with the
     /// signed-in person's name, show news.
     pub fn before(&self, app: &mut SlideApp) {
+        self.keep_own(app);
         // Version history: an older version shown read only, or back to the file as it is now.
         let shows = self.dialogs.borrow_mut().1.take_show();
         for show in shows {
@@ -688,6 +729,7 @@ impl Link {
     /// Every frame, after DeckCraft's: the save made by itself once the presentation has been
     /// left alone for a moment, and failed saves tried again.
     pub fn tick(&self, app: &mut SlideApp, ctx: &egui::Context) {
+        self.keep_own(app);
         let t = now();
         // Card 177 B4 (a folder move) and card 303 (a role change): the role is asked again every
         // 10 s while the tab is shown, and at once after a refused save.
@@ -755,7 +797,8 @@ impl Link {
         }
     }
 
-    fn news(&self, msg: String) {
+    /// Something to tell the person, in the title row.
+    pub fn news(&self, msg: String) {
         self.state.borrow_mut().news.push(msg);
         self.ctx.request_repaint();
     }
