@@ -89,6 +89,10 @@ def main():
         def type_one(p, col, text):
             """One value with the real keyboard; Enter moves down, so the next one follows below."""
             p.keyboard.type(text); p.keyboard.press("Enter"); want[f"{col}{rows[col]}"] = text; rows[col] += 1
+            # In Firefox, keys that arrive within one drawn frame can be taken in the wrong order (Enter after the next
+            # value's first letters), with or without a restart (seen 22 Dec with no restart at all). That is another bug,
+            # so the next value waits until this Enter has been drawn.
+            p.evaluate("() => new Promise(r => { setTimeout(r, 2000); requestAnimationFrame(() => requestAnimationFrame(r)); })")
 
         for n in range(1, ROUNDS + 1):
             seen = [p.evaluate("window.__welcomes") for p in (pa, pb)]
