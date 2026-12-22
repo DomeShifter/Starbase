@@ -87,7 +87,7 @@ fn filled() -> Driver {
         h.clipboard = Some((vec![a.clone()], true));
         h.photo_paste_log = Some("copy 1 -> folder".into());
         h.storage = Some((1, 2, Some(3), Some(4)));
-        h.found.insert("b1".into(), "a snippet".into());
+        h.finder.found.insert("b1".into(), "a snippet".into());
         h.details = Some((a.clone(), None));
         h.confirm_public = Some(a.clone());
         h.versions = Some(("b1".into(), starbase_design::ui::version_client::Client::default()));
