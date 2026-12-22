@@ -403,15 +403,14 @@ impl World {
     async fn fresh(&self, check: &str, pattern: &str) -> (String, String) {
         let n = self.next();
         // Card 356 S2: Photos rows get a real picture, so each answer is the route's own.
-        let (name, bytes) =
-            if pattern.starts_with("/api/photos/") {
-                (format!("sweep{n}.jpg"), tiny_jpeg())
-            } else if pattern.ends_with("/docx") {
-                // Card 340 S2d: only a .doc/.rtf has this route, so its answers are the route's own.
-                (format!("sweep{n}.rtf"), b"{\\rtf1 a}".to_vec())
-            } else {
-                (format!("sweep{n}.csv"), b"a,1\n".to_vec())
-            };
+        let (name, bytes) = if pattern.starts_with("/api/photos/") {
+            (format!("sweep{n}.jpg"), tiny_jpeg())
+        } else if pattern.ends_with("/docx") {
+            // Card 340 S2d: only a .doc/.rtf has this route, so its answers are the route's own.
+            (format!("sweep{n}.rtf"), b"{\\rtf1 a}".to_vec())
+        } else {
+            (format!("sweep{n}.csv"), b"a,1\n".to_vec())
+        };
         let people = json!({"people": {"vic": "view", "cam": "comment", "eve": "edit"}});
         let face_row = pattern.starts_with("/api/photos/people/face/");
         let bytes = if face_row || check == "person" { tiny_jpeg_n(n) } else { bytes };
