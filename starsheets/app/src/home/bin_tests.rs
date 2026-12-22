@@ -340,13 +340,12 @@ fn card446_not_even_the_first_frame_calls_the_other_bin_empty() {
         d.expect_no_text(&house::bin_meta(0));
     }
     assert_eq!(d.home().view, Some(drive_bin()), "the click went back");
-    // The page as this very frame's own code sees it.
-    d.home_mut().go_forward();
+    // The list is still my Bin's here: the next frame syncs it.
     assert!(!d.home().bin_ready() && d.home().bin_rows().is_empty());
     d.frames(2);
     s.answer_held("api/bin", |r| Reply::Json(200, bin_of(r.query("drive"))));
     d.frames(3);
-    assert_eq!(rows(&d), MINE);
+    assert_eq!(rows(&d), TEAM);
 }
 
 #[test]
