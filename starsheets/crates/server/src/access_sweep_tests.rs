@@ -7,6 +7,8 @@
 //!    (`p[1] == "x"`, `(["files", id, "x"], "GET")`, `.route("/api/x")`, ...) are exactly the words the
 //!    table names. A route added without a row, or a row for a route that is gone, fails here.
 //!    (Word level: it cannot see a new METHOD or SHAPE made only of words already in the table.)
+//!    `access_sweep_table_matches_the_route_table` (card 336 S5) compares the table with `ROUTES`
+//!    itself, both ways, method by method.
 //! 3. `access_sweep_roles_*`: for every `sweep=run` row, someone below the row's role is refused,
 //!    and where `hidden=y` a stranger gets the same answer for a real id and a made-up one.
 //!
@@ -19,6 +21,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use crate::Shared;
+use crate::routes::{Owner, ROUTES, Route, Seg};
 use crate::tests::{Got, cookie_of, owned, post, send};
 
 const TABLE: &str = include_str!("access_table.tsv");
@@ -28,6 +31,9 @@ const CHECKS: &[&str] = &["file", "folder", "drive", "notebook", "album", "perso
 const MINS: &[&str] = &["none", "signin", "admin", "starter", "member", "View", "Comment", "Edit", "Manager", "Owner"];
 
 /// Words the source scan finds that are not route words (file types, codecs, query keys, JSON keys).
+/// It can hide no route that has a row in ROUTES: those are compared one by one, never by word
+/// (`access_sweep_table_matches_the_route_table`). Still needed for the words handlers match below a
+/// `Rest` or `Any` row.
 const NOT_ROUTE_WORDS: &[&str] = &[
     "1",
     "23",
@@ -37,7 +43,6 @@ const NOT_ROUTE_WORDS: &[&str] = &[
     "close_call",
     "csv",
     "dark",
-    "docx",
     "edit",
     "enabled",
     "expires",
@@ -61,7 +66,6 @@ const NOT_ROUTE_WORDS: &[&str] = &[
     "reading",
     "right",
     "sface",
-    "templates",
     "ttf",
     "txt",
     "username",
@@ -266,6 +270,106 @@ fn access_sweep_table_matches_router_source() {
     assert!(gone.is_empty(), "access_table.tsv names routes the source no longer has: {gone:?}");
 }
 
+/// Table rows main.rs answers itself, before ROUTES is read (the health check, the live connections).
+const MAIN_ROUTES: &[&str] = &["/healthz", "/api/live", "/api/folders/live"];
+
+/// ROUTES rows that are no route of their own: they only catch what the rows before them left over.
+const LEFTOVER_ROWS: &[(&str, &str)] = &[
+    ("oidc/**", "any other method or longer path: sso()'s 404"),
+    ("devices/**", "any other method or longer path: device_api()'s 404"),
+    ("photos/edits/**", "longer or shorter than edits/{file}: photos/routes.rs answers 404"),
+    ("photos/export/**", "longer or shorter than export/{file}: photos/routes.rs answers 404"),
+];
+
+/// Routes with a row in ROUTES still to be listed in the table, by an open job. Remove each entry
+/// once its rows are in (it is not checked for being out of date, so that job can land first or last).
+const TO_BE_LISTED: &[(&str, &str)] = &[("backup/{}", "card 407 part 2 lists the backup acts one by one")];
+
+/// A ROUTES path as text: `files/{}/docx`, `photos/**`.
+fn shape(path: &[Seg]) -> String {
+    let one = |s: &Seg| match s {
+        Seg::Lit(w) => w.to_string(),
+        Seg::Any => "{}".to_string(),
+        Seg::Rest => "**".to_string(),
+    };
+    path.iter().map(one).collect::<Vec<_>>().join("/")
+}
+
+/// The path words of a table pattern, with a made-up id in each slot.
+fn words_of(pattern: &str) -> Vec<String> {
+    pattern.trim_start_matches("/api/").split('/').map(|s| if s.starts_with('{') { "a1b2".to_string() } else { s.to_string() }).collect()
+}
+
+/// What is wrong between the table's `(METHOD, pattern)` list and `routes`: a listed route that no
+/// row answers, and a row (each method it names; any one method when it takes all) nobody listed.
+fn table_against_routes(listed: &[(String, String)], routes: &[Route]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let mut hit: BTreeSet<(usize, &str)> = BTreeSet::new();
+    for (m, pattern) in listed.iter().filter(|(_, p)| !MAIN_ROUTES.contains(&p.as_str())) {
+        let p = words_of(pattern);
+        match routes.iter().position(|r| r.matches(m, &p)) {
+            // The account family's catch-all rows have no handler: a request there is no route.
+            Some(i) if routes[i].owner != Owner::Accounts => _ = hit.insert((i, m.as_str())),
+            _ => wrong.push(format!("{m} {pattern} is in access_table.tsv but no row of ROUTES answers it")),
+        }
+    }
+    for (i, r) in routes.iter().enumerate() {
+        let shape = shape(r.path);
+        if r.owner == Owner::Accounts || LEFTOVER_ROWS.iter().chain(TO_BE_LISTED).any(|(s, _)| *s == shape) {
+            continue;
+        }
+        if r.methods.is_empty() && !hit.iter().any(|(at, _)| *at == i) {
+            wrong.push(format!("/api/{shape} (any method) has a row in ROUTES but none in access_table.tsv"));
+        }
+        // HEAD is answered as its GET; the table lists the GET.
+        for m in r.methods.iter().filter(|m| **m != "HEAD" && !hit.contains(&(i, **m))) {
+            wrong.push(format!("{m} /api/{shape} has a row in ROUTES but none in access_table.tsv"));
+        }
+    }
+    wrong
+}
+
+/// Card 336 S5: the access table against the route table itself, so a route is missed neither
+/// because its word is also a file type or a JSON key (`docx`, `templates`) nor because the word is
+/// already in the table with another method.
+#[test]
+fn access_sweep_table_matches_the_route_table() {
+    let listed: Vec<(String, String)> = all_routes().into_iter().map(|(m, p, _)| (m, p)).collect();
+    let wrong = table_against_routes(&listed, ROUTES);
+    assert!(wrong.is_empty(), "add the row with its check and role, or remove the one that is gone: {}", wrong.join(" ;; "));
+    // Positive controls: with one route taken off either side, the same comparison names it.
+    for (m, p) in [("POST", "/api/files/{file}/docx"), ("GET", "/api/link-preview/image"), ("GET", "/api/find-path")] {
+        let less: Vec<_> = listed.iter().filter(|(lm, lp)| (lm.as_str(), lp.as_str()) != (m, p)).cloned().collect();
+        let wrong = table_against_routes(&less, ROUTES);
+        assert!(wrong.len() == 1 && wrong[0].contains("none in access_table.tsv"), "{m} {p} not listed: {wrong:?}");
+    }
+    let less: Vec<Route> = ROUTES.iter().filter(|r| shape(r.path) != "find-path").copied().collect();
+    let wrong = table_against_routes(&listed, &less);
+    assert_eq!(wrong, ["GET /api/find-path is in access_table.tsv but no row of ROUTES answers it"]);
+}
+
+#[test]
+fn access_sweep_exceptions_are_still_true() {
+    let main = include_str!("main.rs");
+    for p in MAIN_ROUTES {
+        assert!(
+            main.contains(&format!("path == \"{p}\" {{")) || main.contains(&format!(".route(\"{p}\",")),
+            "main.rs does not answer {p} itself any more"
+        );
+    }
+    let all: Vec<(String, String)> = all_routes().into_iter().map(|(m, p, _)| (m, p)).collect();
+    for (s, why) in LEFTOVER_ROWS {
+        assert!(ROUTES.iter().any(|r| shape(r.path) == *s), "{s} ({why}) is not a row of ROUTES any more");
+        let taken = all.iter().find(|(m, p)| crate::routes::lookup(m, &words_of(p)).is_some_and(|r| shape(r.path) == *s));
+        assert!(taken.is_none(), "{s} ({why}) is a route of its own now: {taken:?}");
+    }
+    for r in ROUTES.iter().flat_map(|r| r.path) {
+        if let Seg::Lit(w) = r {
+            assert!(!NOT_ROUTE_WORDS.contains(w), "\"{w}\" is a route word: take it out of NOT_ROUTE_WORDS");
+        }
+    }
+}
+
 // ---- who may do what ----
 
 const USERS: [(&str, u8); 6] = [("ann", 4), ("eve", 3), ("cam", 2), ("vic", 1), ("bob", 0), ("anon", 0)];
@@ -297,7 +401,7 @@ pub(crate) fn file_id_routes() -> Vec<(String, String)> {
             "x1"
         };
         u = u.replace("{x}", slot);
-        if u.ends_with("/move") || u.ends_with("/copy") {
+        if u.ends_with("/move") || u.ends_with("/copy") || u.ends_with("/docx") {
             u.push_str("?folder=bob");
         } else if u.ends_with("/rename") {
             u.push_str("?name=x.csv");
@@ -413,8 +517,14 @@ impl World {
     async fn fresh(&self, check: &str, pattern: &str) -> (String, String) {
         let n = self.next();
         // Card 356 S2: Photos rows get a real picture, so each answer is the route's own.
-        let (name, bytes) =
-            if pattern.starts_with("/api/photos/") { (format!("sweep{n}.jpg"), tiny_jpeg()) } else { (format!("sweep{n}.csv"), b"a,1\n".to_vec()) };
+        let (name, bytes) = if pattern.starts_with("/api/photos/") {
+            (format!("sweep{n}.jpg"), tiny_jpeg())
+        } else if pattern.ends_with("/docx") {
+            // Card 340 S2d: only a .doc/.rtf has this route, so its answers are the route's own.
+            (format!("sweep{n}.rtf"), b"{\\rtf1 a}".to_vec())
+        } else {
+            (format!("sweep{n}.csv"), b"a,1\n".to_vec())
+        };
         let people = json!({"people": {"vic": "view", "cam": "comment", "eve": "edit"}});
         let face_row = pattern.starts_with("/api/photos/people/face/");
         let bytes = if face_row || check == "person" { tiny_jpeg_n(n) } else { bytes };
@@ -500,7 +610,7 @@ fn uri_for(r: &Row, id: &str, who: &str) -> String {
                 u.push_str(&format!("&to={}", enc(home)));
             }
         }
-        "file" if u.ends_with("/move") || u.ends_with("/copy") => u.push_str(&format!("?folder={}", enc(home))),
+        "file" if u.ends_with("/move") || u.ends_with("/copy") || u.ends_with("/docx") => u.push_str(&format!("?folder={}", enc(home))),
         _ => {}
     }
     u

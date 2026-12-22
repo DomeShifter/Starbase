@@ -93,9 +93,33 @@ pub fn docx_copy_name(name: &str) -> Option<String> {
     if !is_legacy(name) {
         return None;
     }
-    let (stem, _) = name.rsplit_once('.')?;
+    Some(first_save_name(name))
+}
+
+/// The name a legacy file's first Save gets from `typed` (the original's name, or one typed in
+/// the title row before that save; card 340 S2d): every `.doc`, `.rtf` or `.docx` ending comes
+/// off and one `.docx` goes on, so the copy never gets a double ending (`Letter.rtf` ->
+/// `Letter.docx`, `Plan` -> `Plan.docx`, `Letter.rtf.docx` -> `Letter.docx`). The server makes
+/// the copy with this name; the page shows it.
+pub fn first_save_name(typed: &str) -> String {
+    let mut stem = typed.trim();
+    while let Some((s, ext)) = stem.rsplit_once('.') {
+        let ext = ext.to_ascii_lowercase();
+        if matches!(ext.as_str(), "doc" | "rtf" | "docx") {
+            stem = s.trim_end();
+        } else {
+            break;
+        }
+    }
     let stem = if stem.is_empty() { "Document" } else { stem };
-    Some(format!("{stem}.docx"))
+    format!("{stem}.docx")
+}
+
+/// The line after a legacy file's first Save when the copy is NOT beside the original: put where
+/// the person chose with the folder icon, or in their own folder because they can't add files to
+/// the original's folder (card 340 S2d).
+pub fn saved_elsewhere_note(saved: &str, original: &str, place: &str) -> String {
+    format!("Saved as \"{saved}\" in {place}; \"{original}\" is unchanged.")
 }
 
 /// The one line shown after a legacy file's first Save: where the copy went, and that the
