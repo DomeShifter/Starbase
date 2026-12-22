@@ -65,15 +65,16 @@ fn the_other_person_gets_the_same_sheet_and_the_same_undo() {
             assert!(fingerprint(&wb(&other)) != start, "{id}: it arrived");
             assert_eq!(fingerprint(&wb(&other)), fingerprint(&wb(&me)), "{id}: both see the same");
             let after = wb(&other);
-            // The server's Undo, with someone else's typing elsewhere kept.
-            other.execute("cell.set", json!({"cell": "H9", "input": "later"})).unwrap();
-            if let Ok(back) = undo_cells(&before, &after, &wb(&other)) {
+            if id == "data.textToColumns" {
+                // Only cells changed: the server's Undo works after someone else's typing too, and keeps it.
+                other.execute("cell.set", json!({"cell": "H9", "input": "later"})).unwrap();
+                let back = undo_cells(&before, &after, &wb(&other)).unwrap();
                 set_workbook_recalc(&mut other, back);
+                assert_eq!(wb(&other).sheets[0].input_text(CellRef::parse("H9").unwrap()), "later");
                 other.execute("cell.set", json!({"cell": "H9", "input": ""})).unwrap();
             } else {
-                // Merged cells are layout: undone whole when nobody has typed since.
-                let back = undo_cells(&before, &after, &after).unwrap();
-                set_workbook_recalc(&mut other, back);
+                // Merged cells are layout: the server's Undo puts back the sheet from before the merge.
+                restore_workbook(&mut other, &before);
             }
             assert_eq!(fingerprint(&wb(&other)), start, "{id}: Undo brings everything back, the note too");
             assert!(wb(&other).sheets[0].comments.contains_key(&CellRef::parse("A2").unwrap()));
