@@ -86,10 +86,10 @@ fn the_owner_dialog_names_the_real_owner_and_is_not_asked_inside_the_share() {
     // A move of Ada's file within her shared folder: nobody's ownership changes, so no question.
     let ctx = egui::Context::default();
     b.send_to(&ctx, vec![Item::File("a1".into())], format!("{SHOWN}/sub"), true);
-    assert!(b.moving.pending_move.is_none(), "no 'Change who owns it' for a move inside the share");
+    assert!(b.moves.pending_move.is_none(), "no 'Change who owns it' for a move inside the share");
     // Bob's own file into Ada's folder: asked, naming Ada.
     b.send_to(&ctx, vec![Item::File("b1".into())], SHOWN.into(), true);
-    assert_eq!(b.moving.pending_move.as_ref().map(|p| p.owner.as_str()), Some("ada"));
+    assert_eq!(b.moves.pending_move.as_ref().map(|p| p.owner.as_str()), Some("ada"));
     let mut h = Harness::builder()
         .with_size(egui::vec2(800.0, 500.0))
         .build_ui_state(|ui, home: &mut Home| home.frame_for_test_with(ui, |h, ui| h.pending_move_ui(ui.ctx())), b);

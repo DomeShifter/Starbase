@@ -448,7 +448,7 @@ pub struct Home {
     /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
     confirm_stop: Option<Item>,
     /// Moving files between drives and folders (card 348 H2, drive_move.rs).
-    moving: drive_move::MoveState,
+    moves: drive_move::MoveState,
     /// The shared New popup (card 293), open from New, a home pill or `?new=`.
     new_popup: Option<newfile::NewPopup>,
     /// A New popup asked for on the command line (`--home --new sheet`), opened on the first frame.
@@ -1253,9 +1253,9 @@ impl Home {
         let docs: HashSet<&String> = self.files.iter().filter(|f| crate::store::is_doc(&f.name)).map(|f| &f.id).collect();
         self.thumbs.retain(|k, (_, t)| ids.contains(k) && !(docs.contains(k) && matches!(t, Thumb::None)));
         // An open Move to… window shows the new list (a folder just made shows up and is picked).
-        if let Some(mut mv) = self.moving.move_to.take() {
+        if let Some(mut mv) = self.moves.move_to.take() {
             self.answer_move_browse(&mut mv.flow, &mv.items);
-            self.moving.move_to = Some(mv);
+            self.moves.move_to = Some(mv);
         }
     }
 
@@ -2363,7 +2363,7 @@ impl Home {
                     self.refresh(ctx);
                     if !path.is_empty() {
                         self.undo.made(path.clone());
-                        if let Some(mv) = self.moving.move_to.as_mut() {
+                        if let Some(mv) = self.moves.move_to.as_mut() {
                             mv.flow.select_when_listed(path);
                         }
                     }
