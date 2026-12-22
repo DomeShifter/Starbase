@@ -75,13 +75,15 @@ fn crash_message_never_shows_without_a_crash() {
 /// runner and watches it before starting, and gives the test hook its way to force a crash.
 #[test]
 fn crash_message_is_wired_into_every_app() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    for app in ["starsheets", "stardocs", "slides"] {
-        let read = |file: &str| std::fs::read_to_string(root.join(app).join("app/src").join(file)).expect("source");
-        let web: String = read("web.rs").split_whitespace().collect();
+    for (app, web, hook) in [
+        ("Sheets", include_str!("../../../app/src/web.rs"), include_str!("../../../app/src/testhook.rs")),
+        ("Docs", include_str!("../../../../stardocs/app/src/web.rs"), include_str!("../../../../stardocs/app/src/testhook.rs")),
+        ("Slides", include_str!("../../../../slides/app/src/web.rs"), include_str!("../../../../slides/app/src/testhook.rs")),
+    ] {
+        let web: String = web.split_whitespace().collect();
         let at = |needle: &str| web.find(needle).unwrap_or_else(|| panic!("{app}: no {needle} in web.rs"));
         assert!(at("crash::watch(") < at(".start(canvas"), "{app}: watched before it starts");
         assert!(at(".start(canvas") < at(".started("), "{app}: can be asked once it has started");
-        assert!(read("testhook.rs").contains("crash::install_test("), "{app}: no crash in the test hook");
+        assert!(hook.contains("crash::install_test("), "{app}: no crash in the test hook");
     }
 }
