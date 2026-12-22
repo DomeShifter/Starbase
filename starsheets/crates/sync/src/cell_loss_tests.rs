@@ -108,9 +108,12 @@ fn typing_that_arrived_first_is_never_taken_away_without_asking() {
 fn a_yes_covers_only_what_the_question_was_about() {
     use gridcraft_engine::cmd::{data::split_plan, format::merge_plan};
     use gridcraft_engine::core::RangeRef;
-    for (id, range, theirs) in
-        [("home.mergeCells", "A1:B3", "B3"), ("home.mergeDown", "A1:B3", "B3"), ("home.mergeAcross", "A1:B3", "B3"), ("data.textToColumns", "A1:A3", "B3")]
-    {
+    for (id, range, theirs) in [
+        ("home.mergeCells", "A1:B3", "B3"),
+        ("home.mergeDown", "A1:B3", "B3"),
+        ("home.mergeAcross", "A1:B3", "B3"),
+        ("data.textToColumns", "A1:A3", "B3"),
+    ] {
         let cells = [("A2", "x\ty"), ("B2", "mine"), ("A1", "a"), ("B1", "b"), ("A3", "p\tq")];
         let mut me = tab(&cells);
         let (wb_, r) = (wb(&me), RangeRef::parse(range).unwrap());
