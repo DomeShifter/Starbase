@@ -468,9 +468,10 @@ fn stuck_diary(tag: &str) -> (Harness<'static, Win>, PathBuf, PathBuf, Clock, Pa
     std::fs::create_dir(&in_the_way).unwrap();
     type_text(&mut h, "Last words ");
     wait_for_save(&mut h, &clock);
+    assert!(matches!(h.state().link.saved(), Saved::Failed(_)), "control: the save failed: {:?}", h.state().link.saved());
     h.state_mut().app.run("file.close", json!({ "force": true })).unwrap();
     steps(&mut h, 3);
-    assert!(h.state().app.dialog.is_some(), "control: the password is asked for");
+    assert!(h.state().app.dialog.is_some(), "control: the password is asked for: {:?}, {:?}", body_text(&h), notice(&h));
     assert_eq!(locked_words(&path), "Secret", "control: the save failed");
     (h, dir, path, clock, in_the_way)
 }
