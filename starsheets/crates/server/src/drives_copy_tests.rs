@@ -406,7 +406,13 @@ async fn a_folder_the_list_does_not_hold_is_not_taken_into_ones_own_files() {
 /// ordinary folder, not listed and not named.
 #[tokio::test]
 async fn a_drives_part_spelled_in_capitals_is_still_the_drives() {
-    let w = world().await;
+    // An id of digits only (1 in 43) has no other spelling: the last check would prove nothing.
+    let w = loop {
+        let w = world().await;
+        if w.drive.bytes().any(|b| b.is_ascii_alphabetic()) {
+            break w;
+        }
+    };
     let id = format!("ab{}", &w.drive[2..]);
     let (lower, upper) = (format!("Elsewhere/+{id}"), format!("Elsewhere/+{}", id.to_uppercase()));
     std::fs::create_dir_all(w.app.store.full(&format!("{upper}/{SECRET}"))).unwrap();
