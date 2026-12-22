@@ -227,7 +227,7 @@ def failed_save(d):
     s.click_text("history:close" if how == "back" else "history:restore")
     s.pg.wait_for_timeout(2000)
     if d.out:
-        d.res["told she is signed out"] = d.notice_has("you're signed out")
+        d.res["told she is signed out"] = d.notice_has("You're signed out: sign in on the home screen")
         s.shot("signedout-told")
         d.res["the page stayed"] = "/docs/" in s.pg.url and d.page() == "returning"
         d.out = False
