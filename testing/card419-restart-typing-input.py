@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Card 419: two people type in one spreadsheet (real keyboard) while the server restarts, 5 times. Nothing typed may be
+lost or be there twice: both screens and the file hold exactly what was typed, and each round's inserted row is there once.
+The browser can't restart the server: whoever runs this restarts the test container (as a release does, `docker restart
+-t 10`) each time a line "RESTART NOW <n>" is printed.
+Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card419-restart-typing-input.py
+Exit 1 on any FAIL, 3 when the test itself is broken (no restart seen, no live connection)."""
+import io, json, os, re, secrets, sys, time, zipfile
+import xml.etree.ElementTree as ET
+from urllib.parse import quote
+from starbase_browser import session, _store_js, _login, J
+
+NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
+ROUNDS = 5
+FAILS = []
+# Counts the live connection's Welcomes (one per connection) without changing anything.
+SPY = r"""(() => { const P = WebSocket.prototype, od = Object.getOwnPropertyDescriptor(P, 'onmessage'); window.__welcomes = 0;
+ Object.defineProperty(P, 'onmessage', { configurable: true, get() { return od.get.call(this); }, set(f) {
+   od.set.call(this, f && (e => { if (typeof e.data === 'string' && e.data.startsWith('{"t":"welcome"')) window.__welcomes++; f.call(this, e); })); } }); })();"""
+
+
+def check(ok, what, d=""):
+    print(("PASS " if ok else "FAIL ") + what + " | " + str(d)[:700], flush=True)
+    if not ok: FAILS.append(what)
+    return ok
+
+
+def invalid(why): print("INVALID: " + why, flush=True); sys.exit(3)
+
+
+def wait(fn, secs=30):
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            v = fn()
+            if v: return v
+        except Exception: pass
+        time.sleep(0.2)
+    return None
+
+
+def state(p): return json.loads(p.evaluate("async () => await starsheets.wait(starsheets.state())")).get("ok") or {}
+
+
+def run(p, name, **params):
+    r = json.loads(p.evaluate(f"async () => await starsheets.wait(starsheets.run({json.dumps(name)},{json.dumps(params)}))"))
+    if "err" in r: invalid(f"command {name}: {r}")
+
+
+def cells(p):
+    run(p, "selection.set", range="A1:H140")
+    st = state(p)
+    return {a: t for a, t in (st.get("cells") or st.get("selection_cells") or []) if t}
+
+
+def in_file(ctx, base, fid):
+    r = ctx.request.get(base + f"/api/files/{fid}")
+    if not r.ok: invalid(f"download {r.status}")
+    z = zipfile.ZipFile(io.BytesIO(r.body())); ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    ss = ["".join(t.text or "" for t in si.iter(ns + "t")) for si in ET.fromstring(z.read("xl/sharedStrings.xml"))] if "xl/sharedStrings.xml" in z.namelist() else []
+    sheet = next(n for n in z.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n)); out = {}
+    for c in ET.fromstring(z.read(sheet)).iter(ns + "c"):
+        v = c.find(ns + "v")
+        if v is not None: out[c.get("r")] = ss[int(v.text)] if c.get("t") == "s" else v.text
+    return out
+
+
+def main():
+    b = os.environ.get("SBK_BROWSER") or "chromium"
+    with session(browser=b, verify_theme=False) as s:
+        def ctx(user, pw):
+            c = s.browser.new_context(color_scheme="light", viewport={"width": 1200, "height": 800})
+            c.add_init_script(_store_js(False)); c.add_init_script(SPY); _login(c, s.base, user, pw); return c
+        own, ca, cb = ctx("ada", "adapassword"), ctx("ada", "adapassword"), ctx("bob", "bobspassword")
+        r = own.request.post(s.base + f"/api/new?kind=sheet&name={quote(s.unique('c419'))}&folder=&token=r{secrets.token_hex(5)}")
+        fid = r.json()["id"]
+        r = own.request.post(s.base + f"/api/files/{fid}/sharing", headers=J, data=json.dumps({"people": {"bob": "edit"}}))
+        if not r.ok: invalid(f"share {r.status}")
+
+        def openp(c):
+            p = c.new_page(); s.goto(f"/?file={fid}&test", page=p)
+            if not wait(lambda: state(p).get("fileId") == fid and p.evaluate("window.__welcomes") > 0, 90): invalid("no live connection")
+            p.mouse.click(600, 500); time.sleep(0.5); return p
+        pa, pb = openp(ca), openp(cb)
+        run(pa, "cell.set", cell="A120", input="marker")
+        want = {"A120": "marker"}
+        rows = {"C": 1, "F": 1}
+
+        def type_one(p, col, text):
+            """One value with the real keyboard; Enter moves down, so the next one follows below."""
+            p.keyboard.type(text); p.keyboard.press("Enter"); want[f"{col}{rows[col]}"] = text; rows[col] += 1
+
+        for n in range(1, ROUNDS + 1):
+            seen = [p.evaluate("window.__welcomes") for p in (pa, pb)]
+            run(pa, "selection.set", range=f"C{rows['C']}"); run(pb, "selection.set", range=f"F{rows['F']}")
+            for k in range(1, 16):
+                if k == 4: print(f"RESTART NOW {n}", flush=True)
+                type_one(pa, "C", f"a{n}x{k}"); type_one(pb, "F", f"b{n}x{k}")
+                if k == 5:  # a change that would show if it were done twice
+                    run(pb, "home.insertRows", range="A110")
+                    want.pop(f"A{119 + n}", None); want[f"A{120 + n}"] = "marker"
+                time.sleep(0.12)
+            back = wait(lambda: all(p.evaluate("window.__welcomes") > w for p, w in zip((pa, pb), seen)), 90)
+            if not back: invalid(f"round {n}: no restart seen (nobody restarted the server, or a tab did not come back)")
+            got = {}
+
+            def same():
+                got.update(ada=cells(pa), ben=cells(pb), file=in_file(own, s.base, fid)); return got["ada"] == got["ben"] == got["file"] == want
+            ok = wait(same, 25)
+            diff = {w: sorted(set(want.items()) ^ set(g.items()))[:8] for w, g in got.items()}
+            check(ok, f"{b} round {n}: both screens and the file hold exactly the {len(want)} values typed", "" if ok else diff)
+            if not ok: want.clear(); want.update(got["ada"])
+        pa.screenshot(path=os.path.join(s.shots, f"{b}-end.png"))
+        # The check itself sees a missing value.
+        run(pa, "cell.set", cell="H1", input="not expected"); check(cells(pa) != want, "control: a difference is noticed")
+
+
+main()
+print("DONE fails:", FAILS, flush=True)
+sys.exit(1 if FAILS else 0)
