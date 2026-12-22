@@ -87,6 +87,13 @@ fn address() -> String {
     format!("10.{}.{}.{}", b(0), b(2), b(4))
 }
 
+/// A made-up username per call, as `address()` is for addresses. The wrong-try limit
+/// (`login-user:<name>`) is one table for the whole test process, so a test that COUNTS wrong
+/// tries must use a name no other test uses (`try_limit_names_tests.rs` checks that it does).
+pub(crate) fn fresh_user(prefix: &str) -> String {
+    format!("{prefix}{}", store::random_hex(6))
+}
+
 pub(crate) struct Got {
     pub(crate) status: u16,
     pub(crate) headers: HeaderMap,
@@ -745,23 +752,31 @@ async fn setup_needs_the_code_and_storage_does_too() {
 
 #[tokio::test]
 async fn too_many_wrong_passwords() {
-    let (app, _, _) = owned().await;
+    let (app, ip0, boss) = owned().await;
+    // A name no other test uses: the try limit is one table for the whole test process, and other
+    // tests fail logins as "boss" (a 429 in the first loop, seen red in 7 branches).
+    let who = fresh_user("tmwp");
+    let made = post(&app, &ip0, "/api/users", &boss, json!({"username": who, "name": "Tries", "password": "triespassword"})).await;
+    assert_eq!(made.status, 200, "{:?}", made.json);
+    // Time stands still for this name too, so a slow machine can't refill a try mid-test.
+    guard::LIMITS.freeze_key_part(&who);
     for i in 0..10 {
-        let g = post(&app, &address(), "/api/login", "", json!({"username": "boss", "password": format!("wrong {i}")})).await;
-        assert_eq!(g.status, 401);
+        let g = post(&app, &address(), "/api/login", "", json!({"username": who, "password": format!("wrong {i}")})).await;
+        assert_eq!(g.status, 401, "try {i}: {:?}", g.json);
     }
-    let g = post(&app, &address(), "/api/login", "", json!({"username": "boss", "password": "bosspassword"})).await;
+    let g = post(&app, &address(), "/api/login", "", json!({"username": who, "password": "triespassword"})).await;
     assert_eq!(g.status, 429, "the username is resting, from any address");
     // Unknown usernames answer just like wrong passwords.
-    let g = post(&app, &address(), "/api/login", "", json!({"username": "nobody", "password": "bosspassword"})).await;
+    let g = post(&app, &address(), "/api/login", "", json!({"username": fresh_user("nobody"), "password": "triespassword"})).await;
     assert_eq!((g.status, g.json["error"].as_str()), (401, Some("That username or password isn't right.")));
     // One address can't try endlessly either.
     let ip = address();
     // Time stands still for this address, so a slow machine can't refill the bucket mid-test.
     guard::LIMITS.freeze_key_part(&ip);
     let mut statuses = Vec::new();
+    let some = fresh_user("someone");
     for i in 0..21 {
-        statuses.push(post(&app, &ip, "/api/login", "", json!({"username": format!("someone{i}"), "password": "whatever1"})).await.status);
+        statuses.push(post(&app, &ip, "/api/login", "", json!({"username": format!("{some}{i}"), "password": "whatever1"})).await.status);
     }
     assert!(statuses.iter().take(20).all(|s| *s == 401) && statuses[20] == 429, "{statuses:?}");
 }

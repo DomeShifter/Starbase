@@ -850,6 +850,9 @@ pub const TIP_PICKED: Color32 = rgb(d::house::TIP_PICKED);
 /// A hovered row in a dark popup.
 pub const TIP_HOVER: Color32 = rgb(d::house::TIP_HOVER);
 
+/// Side padding [`style_tooltips`] paints round a tooltip, outside the box egui laid out.
+pub const TIP_SIDE: f32 = S;
+
 pub fn style_tooltips(ctx: &egui::Context) {
     // The shared bars keep their own colours (card 293 S8: the "Made" bar went mid grey here in dark mode).
     let layers: Vec<egui::LayerId> =
@@ -864,7 +867,7 @@ pub fn style_tooltips(ctx: &egui::Context) {
             for i in 0..list.next_idx().0 {
                 list.mutate_shape(egui::layers::ShapeIdx(i), |cs| {
                     if restyle_tip(&mut cs.shape, fill) {
-                        cs.clip_rect = cs.clip_rect.expand2(vec2(S, XS));
+                        cs.clip_rect = cs.clip_rect.expand2(vec2(TIP_SIDE, XS));
                     }
                 });
             }
@@ -879,7 +882,7 @@ fn restyle_tip(shape: &mut egui::Shape, fill: Color32) -> bool {
             r.fill = TIP_BG;
             r.stroke = Stroke::new(1.0, TIP_EDGE);
             r.corner_radius = CornerRadius::same(FIELD_RADIUS);
-            r.rect = r.rect.expand2(vec2(S, 0.0));
+            r.rect = r.rect.expand2(vec2(TIP_SIDE, 0.0));
             true
         }
         // Rows inside dark popups (GridCraft's formula suggestions share the tooltip layer): a
