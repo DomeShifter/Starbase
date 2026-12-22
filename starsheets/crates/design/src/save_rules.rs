@@ -124,17 +124,20 @@ pub fn copy_in_own_files(code: u16, folder: &str) -> bool {
 /// What to call a copy that was made as `copy`: where it is too, when that is the person's own files.
 /// `refused`: the file's folder did not take it ([`copy_in_own_files`]). `asked`: the folder it was
 /// meant for; `answered`: the one the server says it is in.
-pub fn copy_words(copy: &str, refused: bool, _asked: &str, _answered: Option<&str>) -> String {
-    format!("\"{copy}\"{}", if refused { " in your own files" } else { "" })
+pub fn copy_words(copy: &str, refused: bool, asked: &str, answered: Option<&str>) -> String {
+    // Without a folder to ask for, the server took their own files.
+    let own = refused || (asked.is_empty() && answered.is_some_and(|f| !f.is_empty()));
+    format!("\"{copy}\"{}", if own { " in your own files" } else { "" })
 }
 
 /// Takes what a save's answer says about the file: `folder`, where it is now, and `id`. True when the
 /// page is on another file from now on (a copy, a new file).
 pub fn take_place(answered_id: Option<&str>, answered_folder: Option<&str>, id: &mut Option<String>, folder: &mut String) -> bool {
-    let Some(new) = answered_id.filter(|new| id.as_deref() != Some(new)) else { return false };
-    *id = Some(new.to_string());
+    // Every answer names it, also without a new id: someone may have moved the file meanwhile.
     if let Some(now) = answered_folder {
         *folder = now.to_string();
     }
+    let Some(new) = answered_id.filter(|new| id.as_deref() != Some(new)) else { return false };
+    *id = Some(new.to_string());
     true
 }

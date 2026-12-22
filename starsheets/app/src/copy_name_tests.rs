@@ -19,11 +19,6 @@ fn on_disk(name: &str) -> String {
     copy.file_name().unwrap().to_string_lossy().into_owned()
 }
 
-/// The web app's copy (files.rs): the name it asks for; the server adds the ending.
-fn web(name: &str) -> String {
-    starbase_design::save_rules::conflicted_copy(&crate::filename::stem(name), "")
-}
-
 #[test]
 fn copy_name_is_the_same_as_ever_in_all_three_places() {
     for (name, disk, server, asked) in [
@@ -48,6 +43,7 @@ fn copy_name_is_the_same_as_ever_in_all_three_places() {
     ] {
         assert_eq!(on_disk(name), disk, "on this computer: {name}");
         assert_eq!(crate::remote::conflict_name(name), server, "the connected server: {name}");
-        assert_eq!(web(name), asked, "the web app: {name}");
+        assert_eq!(crate::filename::copy_name(Some(name)), asked, "the web app: {name}");
     }
+    assert_eq!(crate::filename::copy_name(None), "Untitled spreadsheet (conflicted copy)");
 }

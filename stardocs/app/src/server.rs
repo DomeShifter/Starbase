@@ -52,7 +52,7 @@ use crate::opening::{self, Got};
 use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
 use starbase_design::save::{Reply, Unsent};
-use starbase_design::save_rules::{conflicted_copy, copy_in_own_files, copy_words, split_or};
+use starbase_design::save_rules::{conflicted_copy, copy_in_own_files, copy_words, split_or, take_place};
 use starbase_design::ui::version_client as vc;
 
 /// How long after a failed read of the file it is read again (milliseconds).
@@ -1489,6 +1489,16 @@ impl Link {
         });
     }
 
+    /// [`Link::keep_copy`] where the file is now: `refused`, the server's answer to the save, says so.
+    async fn keep_copy_beside(&self, refused: &[u8], name: &str, bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
+        let v: serde_json::Value = serde_json::from_slice(refused).unwrap_or_default();
+        {
+            let State { id, folder, .. } = &mut *self.state.borrow_mut();
+            take_place(None, v["folder"].as_str(), id, folder);
+        }
+        self.keep_copy(name, bytes).await
+    }
+
     /// Makes "<name> (conflicted copy)" beside the file, or in the person's own files when they
     /// can't add any there: the server's answer, and what to call the copy.
     async fn keep_copy(&self, name: &str, bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
@@ -1611,7 +1621,7 @@ impl Link {
                 self.reopen();
                 return Answer::Copied;
             }
-            Next::KeepCopy => match self.keep_copy(&name, bytes).await {
+            Next::KeepCopy => match self.keep_copy_beside(&body, &name, bytes).await {
                 Ok((body, copy)) => {
                     let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
                     let how = {
@@ -1734,18 +1744,15 @@ impl Link {
         }
         // Where the server put it (a `.docx` from a `.doc`/`.rtf` may be in the person's own
         // folder, card 340 S2d): the folder icon and a later "keep a copy" follow.
-        if let Some(folder) = v.get("folder").and_then(|x| x.as_str()) {
-            s.folder = folder.to_string();
-        }
-        if let Some(id) = v.get("id").and_then(|x| x.as_str())
-            && s.id.as_deref() != Some(id)
-        {
+        let State { id, folder, .. } = &mut *s;
+        if take_place(v["id"].as_str(), v["folder"].as_str(), id, folder) {
             // Changes of an earlier visit belong to the file this came from: offered there again.
             s.unsent = None;
-            s.id = Some(id.to_string());
             s.import_from = None;
             s.first_folder = None;
-            if let Some(h) = web_sys::window().and_then(|w| w.history().ok()) {
+            if let Some(id) = &s.id
+                && let Some(h) = web_sys::window().and_then(|w| w.history().ok())
+            {
                 let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
             }
         }
