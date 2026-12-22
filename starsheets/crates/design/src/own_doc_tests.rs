@@ -1,5 +1,24 @@
 use super::{Own, Turn};
 
+#[cfg(feature = "egui")]
+#[test]
+fn ctrl_w_and_ctrl_f4_close_once_per_press() {
+    use egui::{Event, Key, Modifiers};
+    let key = |key, repeat, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat, modifiers };
+    let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+    for (event, closes, left) in [
+        (key(Key::W, false, ctrl), true, 0),
+        (key(Key::F4, false, ctrl), true, 0),
+        (key(Key::W, true, ctrl), false, 0),
+        (key(Key::W, false, Modifiers::default()), false, 1),
+        (key(Key::W, false, Modifiers { alt: true, ..ctrl }), false, 1),
+        (key(Key::W, false, Modifiers { shift: true, ..ctrl }), false, 1),
+    ] {
+        let mut events = vec![event.clone()];
+        assert_eq!((super::take_close(&mut events), events.len()), (closes, left), "{event:?}");
+    }
+}
+
 #[test]
 fn only_the_files_own_document_may_be_saved() {
     let mut own = Own::default();
