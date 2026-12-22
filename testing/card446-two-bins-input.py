@@ -85,6 +85,8 @@ def main():
                 r = own.request.delete(s.base + f"/api/files/{r.json()['id']}")
                 assert r.status == 200, (r.status, r.text())
 
+            # A clean Bin of her own (a throwaway test server): an earlier browser's rows would push these off the page.
+            assert own.request.delete(s.base + "/api/bin").status == 200
             for i in range(20):
                 binned("ada", f"{tag}-old{i:02}.txt", b"o")
             for f, n in (("ada", both), ("ada", diary), ("+" + did, both), ("+" + did, minutes)):
