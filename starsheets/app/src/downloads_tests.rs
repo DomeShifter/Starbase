@@ -207,6 +207,15 @@ fn each_download_row_says_what_is_in_the_file() {
         let r = n.rect();
         assert!(screen.contains_rect(r), "{row} is on screen: {r:?}");
         widths.push(r.width().round());
+        // One line: the row is a single row high, and the label and the note leave a gap between
+        // them inside the row's side padding (wrapping, clipping or overlap would close it).
+        assert!(r.height() <= 32.5, "{row} is one line high: {r:?}");
+        let painter = h.ctx.layer_painter(egui::LayerId::background());
+        let words = painter.layout_no_wrap(row.to_string(), egui::FontId::proportional(crate::house::BODY), egui::Color32::WHITE);
+        let note = painter.layout_no_wrap(holds.to_string(), egui::FontId::proportional(13.0), egui::Color32::WHITE);
+        let gap = r.width() - 2.0 * 16.0 - words.size().x - note.size().x;
+        eprintln!("download row gap {row}: {gap:.1} px");
+        assert!(gap >= 8.0, "{row}: label and note stand apart on one line, gap {gap:.1} px in a {} px row", r.width());
     }
     assert!(widths.iter().all(|w| *w == widths[0]), "rows line up, none pushed wider by its words: {widths:?}");
 }
