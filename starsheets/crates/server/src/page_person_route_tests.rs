@@ -261,10 +261,10 @@ async fn page_person_a_sheet_reopened_as_ben_does_not_join() {
         let yes = join(page).await;
         assert!(yes.contains("welcome"), "{page:?}: {yes}");
     }
-    // A sheet that can't be read is an ordinary message: his own page has no reason to start again (and again).
-    let bad = w.ask("POST", "/api/files?name=bad.xlsx&as_is=1", &w.ben, None, &[], b"not a sheet").await;
+    // A sheet that can't be read (a cut-off package; plain text would open as text) is an ordinary message: his own page has no reason to start again (and again).
+    let bad = w.ask("POST", "/api/files?name=bad.xlsx&as_is=1", &w.ben, None, &[], b"PK\x03\x04 cut off").await;
     let said = join_file(Some("s424lben"), bad.json["id"].as_str().unwrap()).await;
-    assert_eq!(kind(&said), "message", "{said}");
+    assert!(kind(&said) == "message" && said.contains("Can't open the file"), "{said}");
 }
 
 /// "My Bin" is whoever is signed in: Ann's Bin page must not empty, delete from or restore from Ben's.
