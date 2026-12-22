@@ -1250,3 +1250,67 @@ fn say_refusal_is_quiet_only_for_a_late_calculate_now() {
     }
     assert!(say_refusal("edit.paste", LATE) && say_refusal("edit.paste", LATE_OTHERS));
 }
+
+/// Card 401: a tab from before undo said what it had heard still undoes.
+#[test]
+fn undo_of_an_older_tab_is_read() {
+    for (t, heard) in [(r#"{"t":"undo"}"#, None), (r#"{"t":"undo","c":null}"#, None), (r#"{"t":"undo","c":7}"#, Some(7))] {
+        let m: ToServer = serde_json::from_str(t).unwrap();
+        assert!(matches!(m, ToServer::Undo(h) if h == heard), "{t}");
+    }
+    assert!(matches!(serde_json::from_str::<ToServer>(r#"{"t":"redo"}"#).unwrap(), ToServer::Redo(None)));
+    let t = serde_json::to_string(&ToServer::Redo(Some(7))).unwrap();
+    assert!(matches!(serde_json::from_str::<ToServer>(&t).unwrap(), ToServer::Redo(Some(7))));
+}
+
+/// Card 401: what still goes in after an earlier change of the same tab was refused.
+#[test]
+fn only_adds_is_typing_into_an_empty_cell() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "=1+1"})).unwrap();
+    s.execute("home.bold", json!({"range": "A3"})).unwrap();
+    let wb = s.active().unwrap().wb.clone();
+    let cmd = |sheet: usize, id: &str, params: Json| Change::Cmd {
+        sheet,
+        sel: Selection::default(),
+        id: id.into(),
+        params,
+        locale: InputLocale::default(),
+        fp: String::new(),
+    };
+    for cell in ["B1", "A3"] {
+        assert!(only_adds(&wb, &cmd(0, "cell.set", json!({"cell": cell, "input": "t", "array": false, "keepBroken": true}))), "{cell}");
+    }
+    let not = [
+        cmd(0, "cell.set", json!({"cell": "A1", "input": "t"})),
+        cmd(0, "cell.set", json!({"cell": "A2", "input": "t"})),
+        cmd(0, "cell.set", json!({"input": "t"})),
+        cmd(0, "cell.set", json!({"cell": "nonsense", "input": "t"})),
+        cmd(0, "cell.set", json!({"cell": "B1", "input": "t", "sheet": 0})),
+        cmd(0, "cell.set", json!({"cell": "B1", "input": "=A1:A2", "array": true})),
+        cmd(9, "cell.set", json!({"cell": "B1", "input": "t"})),
+        cmd(0, "range.fill", json!({"input": "t"})),
+        cmd(0, "home.deleteRows", json!({"rows": "5:6"})),
+        cmd(0, "home.bold", json!({"range": "B1"})),
+        Change::State { patch: make_patch(&wb, &wb) },
+    ];
+    for c in not {
+        assert!(!only_adds(&wb, &c), "{c:?}");
+    }
+}
+
+/// Card 401: one box for a refused paste and all that went with it.
+#[test]
+fn refusal_box_is_said_once_and_names_what_followed() {
+    assert_eq!(refusal_box(Some("edit.paste"), LATE_OTHERS, false).as_deref(), Some(LATE_OTHERS));
+    let both = refusal_box(Some("edit.paste"), LATE_OTHERS, true).unwrap();
+    assert!(both.starts_with(LATE_OTHERS) && both.ends_with("What you did right after it was not done either."), "{both}");
+    for followed in [false, true] {
+        assert_eq!(refusal_box(None, LATE_OTHERS, followed), None, "said with the paste");
+    }
+    // Calculate now says nothing of itself, but what was undone with it is said.
+    assert_eq!(refusal_box(Some("formulas.calculateNow"), LATE, false), None);
+    assert!(refusal_box(Some("formulas.calculateNow"), LATE, true).is_some());
+}

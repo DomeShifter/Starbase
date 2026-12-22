@@ -70,8 +70,10 @@ pub enum ToServer {
         base: u64,
         change: Change,
     },
-    Undo,
-    Redo,
+    /// Undo or redo this person's latest change here. The number: the newest revision the tab had
+    /// heard of when it was asked for (card 401); tabs from before that send none.
+    Undo(Option<u64>),
+    Redo(Option<u64>),
     /// The tab's copy doesn't match the server's: send the whole file again.
     Resync,
     /// Where this tab is (its sheet and selection), for other people's screens.
@@ -820,6 +822,41 @@ pub const NOTHING_TO_REDO: &str = "Nothing to redo.";
 pub const LATE_OTHERS: &str =
     "Someone else changed this spreadsheet just as you did this, so it was undone here to keep their work. Please do it again.";
 pub const LATE: &str = "This spreadsheet changed just as you did this, so it was undone here to keep those changes. Please do it again.";
+
+/// Why the server refused a change made before the tab heard that an earlier one was refused, when
+/// that earlier refusal had words of its own ("those cells aren't empty").
+pub const AFTER_REFUSED: &str = "Something you did just before this wasn't saved, so this was undone too. Please do it again.";
+/// The same for an undo or redo.
+pub const UNDO_AFTER_REFUSED: &str =
+    "Something you did just before this was already undone here, so nothing more was undone. Undo again to go back another step.";
+
+/// Whether this change is a person typing into one cell.
+pub fn is_typing(change: &Change) -> bool {
+    matches!(change, Change::Cmd { id, .. } if id == "cell.set")
+}
+
+/// Card 401: whether a change may still go in although the tab made it before it heard that an
+/// earlier one of its changes was refused. What it saw then was never in the file: rows it had
+/// "emptied" by cut and paste still hold what was cut. So only typing into a cell that is empty in
+/// `wb`, the server's copy; anything else, or a cell that can't be told, may take something away.
+pub fn only_adds(wb: &Workbook, change: &Change) -> bool {
+    let Change::Cmd { sheet, params, .. } = change else { return false };
+    let plain = is_typing(change) && params.get("sheet").is_none() && params.get("array").is_none_or(|a| a == &Json::Bool(false));
+    let at = params.get("cell").and_then(Json::as_str).and_then(|c| gridcraft_engine::core::CellRef::parse(c));
+    let (true, Some(at), Some(sh)) = (plain, at, wb.sheet(*sheet)) else { return false };
+    sh.cell(at).is_none_or(|c| !c.has_content())
+}
+
+/// The one box a tab shows for a refused change and everything it had to undo with it. `id`: the
+/// refused change's command, None when it went with an earlier refusal, which said so already.
+/// `followed`: what was done after it was undone too.
+pub fn refusal_box(id: Option<&str>, why: &str, followed: bool) -> Option<String> {
+    let id = id?;
+    match followed {
+        true => Some(format!("{why} What you did right after it was not done either.")),
+        false => say_refusal(id, why).then(|| why.to_string()),
+    }
+}
 
 /// Whether the tab says that the server refused its change `id`. Calculate now (F9) also travels
 /// as whole sheets, but the person changed nothing: a late one is dropped without a word.

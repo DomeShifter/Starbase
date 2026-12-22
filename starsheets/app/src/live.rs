@@ -120,6 +120,8 @@ pub struct Live {
     /// the mouse is released, so one drag is one undo step on the server (to-do 2 row 13).
     held: Option<gridcraft_engine::SyncStep>,
     cseq: u64,
+    /// Our last change when an undo or redo was last asked for.
+    undo_after: u64,
     retry_at: f64,
     failures: u32,
     /// This server has no live editing (or runs another build): the tab saves as before.
@@ -166,6 +168,7 @@ impl Default for Live {
             pending: VecDeque::new(),
             held: None,
             cseq: 0,
+            undo_after: 0,
             retry_at: 0.0,
             failures: 0,
             unsupported: false,
@@ -289,7 +292,9 @@ impl Live {
                         sync::restore_workbook(&mut app.session, &st.before);
                         changed = true;
                     }
-                    self.send(&if st.id == "edit.undo" { ToServer::Undo } else { ToServer::Redo });
+                    self.undo_after = self.cseq;
+                    let heard = Some(self.seq);
+                    self.send(&if st.id == "edit.undo" { ToServer::Undo(heard) } else { ToServer::Redo(heard) });
                 }
                 _ => {
                     let change = make_change(&st.id, st.sheet, st.selection.clone(), st.params.clone(), &st.before, &st.after);
@@ -310,10 +315,8 @@ impl Live {
         if !too_big.is_empty() {
             self.pending.retain(|p| !too_big.contains(&p.cseq));
             self.rebuild(app, None);
-            app.message = Some((
-                "Change not saved".into(),
-                "That change is too big to send to the server in one go, so it was undone here. Try it in smaller parts.".into(),
-            ));
+            let why = "That change is too big to send to the server in one go, so it was undone here. Try it in smaller parts.";
+            app.message = sync::refusal_box(Some(""), why, too_big.len() > 1).map(|text| ("Change not saved".into(), text));
             changed = true;
         }
         if changed {
@@ -467,15 +470,15 @@ impl Live {
                     self.people.iter().find(|p| p.client == client).map(|p| p.name.clone()).unwrap_or_else(|| "someone".into())
                 };
                 self.last_edit = Some(sync::LastEdit { by, at: (js_sys::Date::now() / 1000.0) as i64 });
-                if client == self.you {
-                    if self.pending.front().is_some_and(|p| p.cseq == cseq) {
-                        let p = self.pending.pop_front();
-                        if self.pending.is_empty() {
-                            self.confirmed = app.session.active().map(|d| d.wb.clone());
-                            self.acked.clear();
-                        } else if let Some(p) = p {
-                            self.acked.push(p.change);
-                        }
+                // Ours, unless it was given up here with a refused one and the server took it after
+                // all: then it comes as news, like someone else's.
+                if client == self.you && self.pending.front().is_some_and(|p| p.cseq == cseq) {
+                    let p = self.pending.pop_front();
+                    if self.pending.is_empty() {
+                        self.confirmed = app.session.active().map(|d| d.wb.clone());
+                        self.acked.clear();
+                    } else if let Some(p) = p {
+                        self.acked.push(p.change);
                     }
                     false
                 } else if self.pending.is_empty() && self.acked.is_empty() {
@@ -491,11 +494,19 @@ impl Live {
                 }
             }
             ToClient::Rejected { cseq, why } => {
-                let say = self.pending.iter().find(|p| p.cseq == cseq).is_none_or(|p| sync::say_refusal(&p.id, &why));
-                self.pending.retain(|p| p.cseq != cseq);
-                self.rebuild(app, None);
-                if say {
-                    app.message = Some(("Change not saved".into(), why));
+                // Not waiting any more: it went with an earlier refusal, which said so.
+                let Some(at) = self.pending.iter().position(|p| p.cseq == cseq) else { return false };
+                let Some(p) = self.pending.remove(at) else { return false };
+                // What was done on top of it goes too, by the server's own rule (`Room::unheard`):
+                // now, so that it is never sent again after a reconnect.
+                let followed = if sync::is_typing(&p.change) {
+                    self.rebuild(app, None);
+                    false
+                } else {
+                    self.rebuild_without(app, None, Some(cseq)) || self.undo_after >= cseq
+                };
+                if let Some(text) = sync::refusal_box(Some(&p.id), &why, followed) {
+                    app.message = Some(("Change not saved".into(), text));
                 }
                 true
             }
@@ -618,7 +629,14 @@ impl Live {
     /// Back to the server's copy (plus our confirmed changes and `remote`), then our unconfirmed
     /// changes on top, each again from where it now starts.
     fn rebuild(&mut self, app: &mut SheetApp, remote: Option<&Change>) {
-        let Some(confirmed) = self.confirmed.clone() else { return };
+        self.rebuild_without(app, remote, None);
+    }
+
+    /// The same, giving up what was done after our `refused` change unless it only adds
+    /// (`sync::only_adds`). Whether anything was given up.
+    fn rebuild_without(&mut self, app: &mut SheetApp, remote: Option<&Change>, refused: Option<u64>) -> bool {
+        let Some(confirmed) = self.confirmed.clone() else { return false };
+        let mut gave_up = false;
         // The sheet of a cell being typed in, by name: a sheet that arrives from the server as a
         // whole (on reconnecting, or changed by another tab) is a new sheet to GridCraft, which
         // would then throw the typing away as "the sheet was deleted".
@@ -640,6 +658,10 @@ impl Live {
         let mut kept = VecDeque::new();
         for mut p in self.pending.drain(..) {
             let Some(before) = app.session.active().map(|d| d.wb.clone()) else { break };
+            if refused.is_some_and(|r| p.cseq > r) && !sync::only_adds(&before, &p.change) {
+                gave_up = true;
+                continue;
+            }
             if sync::apply(&mut app.session, &p.change).is_err() {
                 // It no longer applies (its sheet went): the server will reject it too.
                 kept.push_back(p);
@@ -664,6 +686,7 @@ impl Live {
             e.sheet_uid = d.wb.sheets[i].uid.get();
             e.sheet_order = gridcraft_ui_egui::editor::sheet_order(&d.wb);
         }
+        gave_up
     }
 
     /// Other people's selections on this sheet, in their colours; their name shows for a few
@@ -721,6 +744,14 @@ impl Live {
                 if let ToServer::Change { cseq, .. } = m {
                     self.too_big.borrow_mut().push(*cseq);
                 }
+                return;
+            }
+            // What was done after one that was too big goes with it, as after a refusal.
+            if let ToServer::Change { cseq, change, .. } = m
+                && !self.too_big.borrow().is_empty()
+                && !self.confirmed.as_ref().is_some_and(|wb| sync::only_adds(wb, change))
+            {
+                self.too_big.borrow_mut().push(*cseq);
                 return;
             }
             let _ = match packed {

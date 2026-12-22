@@ -126,7 +126,7 @@ fn stale_whatever_someone_else_did_stays() {
             take_applied(&mut a);
             quietly(&mut a, "edit.copy", json!({"range": "A1"}));
             match *their {
-                "edit.undo" => app.rooms.send(&app, &file, RoomMsg::From { client: "b".into(), msg: ToServer::Undo }),
+                "edit.undo" => app.rooms.send(&app, &file, RoomMsg::From { client: "b".into(), msg: ToServer::Undo(None) }),
                 "add sheets" => drop(app.rooms.add_sheets(&app, &file, "x.csv".into(), b"x\n".to_vec(), String::new()).unwrap()),
                 id => edit(&app, &file, &mut b, id, p.clone()),
             }
@@ -182,7 +182,7 @@ fn stale_the_box_says_someone_else_only_when_it_was() {
     // Her own undo, and then a paste on the copy from before it.
     let mut a = join_as(&app, &file, "c3", "tab-3", Some(boss.clone()), true);
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "A2", "input": "y"}));
-    app.rooms.send(&app, &file, RoomMsg::From { client: "c3".into(), msg: ToServer::Undo });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "c3".into(), msg: ToServer::Undo(None) });
     paste(&app, &file, &mut a);
     assert_eq!(answer_last(&mut a), Err(CHANGED.into()), "her own undo stays undone");
     // The same tab id under another account is another person.
@@ -383,7 +383,12 @@ fn stale_nothing_is_lost_in_any_order_after_a_refused_paste() {
         ("clear", vec![cut.clone(), paste.clone(), ("edit.clearContents", json!({"range": "C5:C8"}))]),
         (
             "delete the sheet it was cut from",
-            vec![cut.clone(), ("sheet.activate", json!({"sheet": 1})), ("edit.paste", json!({"at": "A1"})), ("home.deleteSheet", json!({"sheet": 0}))],
+            vec![
+                cut.clone(),
+                ("sheet.activate", json!({"sheet": 1})),
+                ("edit.paste", json!({"at": "A1"})),
+                ("home.deleteSheet", json!({"sheet": 0})),
+            ],
         ),
         ("sort", vec![copy.clone(), paste.clone(), ("data.sortDescending", json!({"range": "C5:C8"}))]),
         ("replace", vec![copy.clone(), paste.clone(), ("edit.replace", json!({"what": "keep", "with": "gone", "all": true}))]),
@@ -468,5 +473,80 @@ fn stale_a_refusal_holds_back_only_that_tab_until_it_hears() {
     does(&app, &file, &mut again, &delete);
     assert_eq!(answer_last(&mut again), Ok(()), "reconnected");
     all_there(&app, &file, "two tabs");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Every "Message" (a box) on the way to the answer of one more typed cell, which goes in.
+fn messages(app: &Shared, file: &str, t: &mut Tab) -> Vec<String> {
+    does(app, file, t, &[("cell.set", json!({"cell": format!("H{}", 100 + t.cseq), "input": "x"}))]);
+    let mut said = Vec::new();
+    loop {
+        match next(t) {
+            ToClient::Applied { client, cseq, .. } if client == t.name && cseq == t.cseq => return said,
+            ToClient::Message { text } => said.push(text),
+            _ => {}
+        }
+    }
+}
+
+/// Undo (or redo) pressed before the refusal is heard was meant for the paste: it never reaches
+/// the step before. A new tab says itself what was not done; an old one is told once, and is not
+/// stuck: its next undo counts.
+#[test]
+fn stale_an_undo_before_the_refusal_is_heard_undoes_nothing_else() {
+    for redo in [false, true] {
+        let ask = |heard| if redo { ToServer::Redo(heard) } else { ToServer::Undo(heard) };
+        for old_tab in [false, true] {
+            let (app, file, dir, mut a, mut b) = ada_and_ben();
+            let press = |msg| app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg });
+            // Her last step is the one an undo would reach: "below", or for redo a value undone.
+            if redo {
+                does(&app, &file, &mut a, &[("cell.set", json!({"cell": "G1", "input": "undone"}))]);
+                assert_eq!(take_applied(&mut a).0, "a");
+                press(ToServer::Undo(Some(a.seq)));
+                assert_eq!(take_applied(&mut a).0, "");
+            }
+            ben_types(&app, &file, &mut b);
+            does(&app, &file, &mut a, &[("edit.cut", json!({"range": "C5:C6"})), ("edit.paste", json!({"at": "C20"}))]);
+            let heard = if old_tab { None } else { Some(a.seq) };
+            press(ask(heard));
+            let wb = live(&app, &file);
+            assert_eq!(cell(&wb, "G1"), "", "redo: {redo}, old: {old_tab}: nothing came back");
+            all_there(&app, &file, "cut, paste, undo");
+            // Pressed again: still early for a new tab, enough for an old one.
+            press(ask(heard));
+            let wb = live(&app, &file);
+            assert_eq!(
+                (cell(&wb, "C8") == "below", cell(&wb, "G1") == "undone"),
+                (redo || !old_tab, redo && old_tab),
+                "redo: {redo}, old: {old_tab}"
+            );
+            let said = messages(&app, &file, &mut a);
+            assert_eq!(said, if old_tab { vec![sync::UNDO_AFTER_REFUSED.to_string()] } else { Vec::new() });
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Paste, delete rows, both refused; the tab has heard of the first refusal only and presses undo.
+/// It gave up the row delete by itself then, so this undo is meant for the step before.
+#[test]
+fn stale_an_undo_after_the_first_of_two_refusals_counts() {
+    let (app, file, dir, mut a, mut b) = ada_and_ben();
+    ben_types(&app, &file, &mut b);
+    does(
+        &app,
+        &file,
+        &mut a,
+        &[("edit.copy", json!({"range": "C8"})), ("edit.paste", json!({"at": "C20"})), ("home.deleteRows", json!({"rows": "5:6"}))],
+    );
+    assert!(answer(&mut a, 5).is_err());
+    let ToClient::Applied { seq, .. } = next(&mut a) else { panic!("the first refusal's revision") };
+    assert!(answer(&mut a, 6).is_err());
+    let press = |heard| app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(Some(heard)) });
+    press(seq - 1);
+    assert_eq!(cell(&live(&app, &file), "C8"), "below", "before the first was heard");
+    press(seq);
+    assert_eq!(cell(&live(&app, &file), "C8"), "", "after");
     let _ = std::fs::remove_dir_all(dir);
 }
