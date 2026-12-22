@@ -178,9 +178,18 @@ impl Room {
             return End::Saved;
         }
         // Still being written (a storage folder that hangs): a copy would hang too.
-        let kept = if self.saving.is_some() { Err("the save did not finish".into()) } else { self.wb().map_or(Err("no workbook".into()), |wb| self.keep_copy(&wb)) };
+        let kept = if self.saving.is_some() {
+            Err("the save did not finish".into())
+        } else {
+            self.wb().map_or(Err("no workbook".into()), |wb| self.keep_copy(&wb))
+        };
         let (end, said) = match kept {
-            Ok(name) => (End::Copied, format!("The server restarted and this file couldn't be saved. The last changes are kept in \u{201c}{name}\u{201d} in the same folder.")),
+            Ok(name) => (
+                End::Copied,
+                format!(
+                    "The server restarted and this file couldn't be saved. The last changes are kept in \u{201c}{name}\u{201d} in the same folder."
+                ),
+            ),
             Err(why) => {
                 eprintln!("STOPPING: the last changes to spreadsheet {} could NOT be saved: {why}", self.file);
                 (End::Lost, "The server restarted and the last changes to this file couldn't be saved. Please check what you typed last.".to_string())

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use serde_json::json;
 use starsheets_sync::ToServer;
 
-use super::super::tests::{Tab, edit, join_as, leave, take_applied};
 use super::super::COPY_FAILS;
+use super::super::tests::{Tab, edit, join_as, leave, take_applied};
 use super::*;
 use crate::App;
 use crate::store::Store;
