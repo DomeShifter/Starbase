@@ -1600,6 +1600,36 @@ fn every_app_gets_the_same_header() {
     }
 }
 
+/// Card 418: opened while the file is still being read (the page is held in Viewing), the history
+/// must not take that Viewing for the reader's own mode and put it back for good.
+#[test]
+fn history_opened_while_the_file_is_read_gives_back_the_mode_it_opens_in() {
+    use crate::shell::{Mode, history_mode};
+    for own in [Mode::Editing, Mode::Suggesting] {
+        let (mut kept, mut now) = (None, Mode::Viewing);
+        let mut frame = |open: bool, held: bool, arrives: bool| {
+            if arrives {
+                now = own;
+            }
+            let (k, mode) = history_mode(open, kept, now, held);
+            kept = k;
+            now = mode.unwrap_or(now);
+            now
+        };
+        assert_eq!(frame(true, true, false), Mode::Viewing);
+        assert_eq!(frame(true, true, false), Mode::Viewing);
+        assert_eq!(frame(true, false, true), Mode::Viewing, "the history is read-only");
+        assert_eq!(frame(true, false, false), Mode::Viewing);
+        assert_eq!(frame(false, false, false), own, "closed: her own mode again");
+        // Closed before the file arrives: nothing is put back later either.
+        assert_eq!(history_mode(true, None, Mode::Viewing, true).0, None);
+        assert_eq!(history_mode(false, None, Mode::Viewing, true), (None, None));
+        // Opened on a page that is not held: as always.
+        assert_eq!(history_mode(true, None, own, false), (Some(own), Some(Mode::Viewing)));
+        assert_eq!(history_mode(false, Some(own), Mode::Viewing, false), (None, Some(own)));
+    }
+}
+
 /// Chromium (James's verify run, PR #378): the older version arrived as a new session after the
 /// history had already switched to Viewing, so it came back editable and typing changed it. Any
 /// order of events: while the history is open, the page stays read-only.
