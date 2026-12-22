@@ -1,4 +1,4 @@
-use super::{CHANGED, Next, next};
+use super::{CHANGED, Next, first_save_path, next, renamed_meanwhile};
 
 const MOVING: &str = "\u{201c}Work\u{201d} is being moved. Try again when it has finished.";
 
@@ -48,4 +48,26 @@ fn a_later_save_keeps_todays_rules() {
     assert_eq!(own(502, "gone", false), Next::Offline("gone".into()));
     assert_eq!(own(413, "too big", false), Next::TryAgain("Not saved (too big)".into()));
     assert_eq!(own(500, "server error", true), Next::TryAgain("Not saved (server error)".into()));
+}
+
+/// A refused pick says how to go on (the page then sends the save again to the new pick).
+#[test]
+fn a_refused_folder_offers_another() {
+    for code in [403, 404] {
+        let Next::TryAgain(why) = next(Ok(code), "no such folder", true, false) else { panic!("{code} is not kept") };
+        assert_eq!(why, "Not saved (no such folder). Another folder can be picked with the folder icon");
+    }
+}
+
+#[test]
+fn the_first_save_names_the_picked_folder() {
+    let enc = |s: &str| s.replace(' ', "%20");
+    assert_eq!(first_save_path("f1", "My plan.docx", None, enc), "api/files/f1/docx?name=My%20plan.docx");
+    assert_eq!(first_save_path("f1", "Plan.docx", Some("ada/My work"), enc), "api/files/f1/docx?name=Plan.docx&folder=ada/My%20work");
+}
+
+#[test]
+fn a_name_typed_during_the_first_save_is_kept() {
+    assert_eq!(renamed_meanwhile("Letter.docx", "Letter.docx"), None);
+    assert_eq!(renamed_meanwhile("Letter.docx", "Plan v1.2.docx"), Some("Plan v1.2".into()));
 }

@@ -178,6 +178,8 @@ struct St {
     first_save: bool,
     /// A folder was picked for the first save: the original's place reply no longer draws it.
     picked: bool,
+    /// The person may make that first save (someone who may only view can't, so picks nothing).
+    may_pick: bool,
 }
 
 thread_local! {
@@ -232,8 +234,9 @@ pub fn sync(app: &str, me: &str, file: Option<(&str, &str, &str)>) {
 /// `file` = (the original's id, the name that save makes, the folder it goes to). The icon reads
 /// the original's place; Move never moves the original: it only picks the folder the first save
 /// goes to, handed to the app by [`take_moved`] (no server call, no Undo). The save's new id
-/// (a plain [`sync`]) ends this.
-pub fn sync_first_save(app: &str, me: &str, file: (&str, &str, &str)) {
+/// (a plain [`sync`]) ends this. `may_pick` false: the person may only view, so there is no first
+/// save and the icon only says where the original is.
+pub fn sync_first_save(app: &str, me: &str, file: (&str, &str, &str), may_pick: bool) {
     let (id, name, folder) = file;
     with(|s| {
         if !s.first_save || s.id != id {
@@ -246,6 +249,14 @@ pub fn sync_first_save(app: &str, me: &str, file: (&str, &str, &str)) {
         s.me = me.to_string();
         s.name = name.to_string();
         s.folder = folder.to_string();
+        s.may_pick = may_pick;
+        if let Some(p) = &mut s.place {
+            p.can_move = may_pick;
+        }
+        if !may_pick {
+            s.flow = None;
+            s.opening = false;
+        }
     });
 }
 
@@ -352,10 +363,11 @@ pub fn apply(ctx: &egui::Context, r: Reply) {
             }
             s.error = None;
             if s.first_save {
-                // The new file is the person's to place, whatever they may do to the original;
+                // The new file is the person's to place, whatever they may do to the original
+                // (unless they may only view: then no first save comes);
                 // once a folder is picked, that folder is what the icon shows.
                 if !s.picked {
-                    s.place = Some(PlaceInfo { can_move: true, owner: String::new(), ..p });
+                    s.place = Some(PlaceInfo { can_move: s.may_pick, owner: String::new(), ..p });
                 }
                 return;
             }

@@ -267,7 +267,7 @@ fn every_server_call_is_an_absolute_url() {
 fn before_the_first_save_move_only_picks_where_it_goes() {
     let (mut h, t, _) = app(true);
     reset();
-    sync_first_save("sheets", "ada", ("f1", "Letter.docx", "ada/Work/2026"));
+    sync_first_save("sheets", "ada", ("f1", "Letter.docx", "ada/Work/2026"), true);
     assert_eq!(take_requests(), vec![Net::Place("f1".into())], "the original's place is asked for");
     apply(&h.ctx, Reply::Place(Ok(info("My files \u{203a} Work \u{203a} 2026", false))));
     h.run();
@@ -290,7 +290,7 @@ fn before_the_first_save_move_only_picks_where_it_goes() {
     assert_eq!(place().map(|p| p.text), Some("Home".to_string()), "the icon shows the picked folder");
     // The app passes the picked folder back each frame: nothing is asked again, and a late reply
     // about the original's place does not draw over the pick.
-    sync_first_save("sheets", "ada", ("f1", "Letter.docx", "ada/Home"));
+    sync_first_save("sheets", "ada", ("f1", "Letter.docx", "ada/Home"), true);
     assert!(take_requests().is_empty());
     apply(&h.ctx, Reply::Place(Ok(info("My files \u{203a} Work \u{203a} 2026", false))));
     assert_eq!(place().map(|p| p.text), Some("Home".to_string()), "the pick stays drawn");
@@ -299,4 +299,25 @@ fn before_the_first_save_move_only_picks_where_it_goes() {
     sync("sheets", "ada", Some(("f1", "Letter.docx", "ada/Home")));
     assert_eq!(test_state()["first_save"], false);
     assert_eq!(take_requests(), vec![Net::Place("f1".into())], "the file's own place is read");
+}
+
+/// Card 340 S2d: someone who may only view a `.doc`/`.rtf` makes no first save, so the folder icon
+/// offers no pick, even when their role is known only after the icon was drawn or clicked.
+#[test]
+fn a_viewer_picks_no_folder_for_a_first_save() {
+    let (mut h, t, _) = app(true);
+    reset();
+    let file = ("f1", "Letter.docx", "ada/Work/2026");
+    sync_first_save("sheets", "bob", file, true);
+    apply(&h.ctx, Reply::Place(Ok(info("Shared with me", false))));
+    h.run();
+    press(&mut h, target(&t, "bar:place").center());
+    assert!(take_requests().contains(&Net::List), "control: a pick is offered while the role is unknown");
+    sync_first_save("sheets", "bob", file, false);
+    apply(&h.ctx, Reply::List(Ok(files())));
+    h.run();
+    assert_eq!(test_state()["open"], false, "the picker does not open for a viewer");
+    press(&mut h, target(&t, "bar:place").center());
+    assert!(take_requests().is_empty(), "a viewer's click asks for nothing");
+    assert_eq!(take_moved(), None);
 }

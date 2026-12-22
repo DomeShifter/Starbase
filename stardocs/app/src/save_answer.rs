@@ -28,18 +28,41 @@ pub enum Next {
 /// `commenter`: the person may only comment.
 pub fn next(answer: Result<u16, String>, why: &str, importing: bool, commenter: bool) -> Next {
     use starbase_design::save::{Reply, classify};
-    let _ = importing;
     match answer {
         Ok(200 | 201) => Next::Saved,
-        Ok(409) if commenter => Next::OpenAgain,
-        Ok(409) => Next::KeepCopy,
+        // Only the server's own "changed elsewhere" is a conflict, and never for a first save:
+        // that makes a new file, so there is nothing to conflict with.
+        Ok(409) if !importing && why == CHANGED => {
+            if commenter {
+                Next::OpenAgain
+            } else {
+                Next::KeepCopy
+            }
+        }
+        // Its folder is being moved, or no name is free: an ordinary failed save.
+        Ok(409) => Next::TryAgain(format!("Not saved: {}", why.trim_end_matches('.'))),
         Ok(401) => Next::SignedOut,
+        // The new file can go somewhere else, so the text is kept for another folder.
+        Ok(403 | 404) if importing => Next::TryAgain(format!("Not saved ({why}). Another folder can be picked with the folder icon")),
         Ok(403) => Next::NotAllowed,
         other => match classify(other, why) {
             Reply::Offline(why) => Next::Offline(why),
             _ => Next::TryAgain(format!("Not saved ({why})")),
         },
     }
+}
+
+/// The request that makes a `.doc`/`.rtf`'s first save: `folder` is the one picked with the folder
+/// icon (`None`: the server chooses). `enc` writes a value for an address.
+pub fn first_save_path(original: &str, name: &str, folder: Option<&str>, enc: impl Fn(&str) -> String) -> String {
+    let there = folder.map(|f| format!("&folder={}", enc(f))).unwrap_or_default();
+    format!("api/files/{original}/docx?name={}{there}", enc(name))
+}
+
+/// The name typed in the title row while the first save (sent as `sent`) was on its way, without
+/// its ending: the new file is then renamed to it. `None`: the name is still the one sent.
+pub fn renamed_meanwhile(sent: &str, now: &str) -> Option<String> {
+    (now != sent).then(|| now.rsplit_once('.').map_or(now, |(stem, _)| stem).to_string())
 }
 
 #[cfg(test)]
