@@ -373,7 +373,7 @@ impl Home {
                 #[cfg(not(target_arch = "wasm32"))]
                 if super::super::header::switch(_ui, "Return to Drive", "photo-exit", true) {
                     _home.photos.set_on(&_home.store, false);
-                    _home.search.clear();
+                    _home.finder.search.clear();
                 }
             },
         );
@@ -580,7 +580,7 @@ impl Home {
             Some(foldertree::MenuEvent::View(key)) if key == "bin" => {
                 // Drive's Bin page, the way Storage opens Drive's page (A3); Back returns to Photos.
                 self.photos.set_on(&self.store, false);
-                self.search.clear();
+                self.finder.search.clear();
                 self.navigate(super::super::View::Bin);
                 self.load_bin(&ctx);
             }
@@ -592,7 +592,7 @@ impl Home {
             Some(foldertree::MenuEvent::Storage) => {
                 // Photos has no Storage page of its own: Drive's opens (A3).
                 self.photos.set_on(&self.store, false);
-                self.search.clear();
+                self.finder.search.clear();
                 self.navigate(super::super::View::Storage);
             }
         }

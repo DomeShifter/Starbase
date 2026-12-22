@@ -91,8 +91,8 @@ impl Home {
             // Card 184: ("search_stats": "search" is the typed text) how many folders/files the search matched before only the first SEARCH_SHOWN
             // of each were shown, and the search last sent to the server for text matches.
             "drive_rows_drawn": self.drive_rows_drawn,
-            "search_stats": json!({ "matches": [self.search_matches.get().0, self.search_matches.get().1], "shown_cap": super::SEARCH_SHOWN, "asked": self.asked, "runs": self.memo.borrow().search_runs }),
-            "lazy": json!({ "asked": self.lazy_asked.len(), "capped": self.lazy_capped.contains(self.search.trim()) }),
+            "search_stats": json!({ "matches": [self.finder.search_matches.get().0, self.finder.search_matches.get().1], "shown_cap": super::SEARCH_SHOWN, "asked": self.asked, "runs": self.memo.borrow().search_runs }),
+            "lazy": json!({ "asked": self.lazy_asked.len(), "capped": self.lazy_capped.contains(self.finder.search.trim()) }),
             // Which empty page was drawn ("folder", "recent", "starred", "search", "shared", "kind", "bin",
             // "missing", "loading", "unreachable") or null;
             // buttons are targets "empty:Upload files" / "empty:New folder". The bin's "Delete forever?" dialog:
@@ -123,9 +123,9 @@ impl Home {
             // The "Change who owns it?" question while a move waits for an answer (null otherwise).
             "move_ask": self.move_ask_text(),
             "activity": self.activity.as_ref().map(|(_, v)| super::activity::rows(v)),
-            "search": self.search,
+            "search": self.finder.search,
             // Files whose text matched the search, with the snippet shown for each.
-            "found": self.found.iter().map(|(id, s)| json!({ "id": id, "snippet": s })).collect::<Vec<_>>(),
+            "found": self.finder.found.iter().map(|(id, s)| json!({ "id": id, "snippet": s })).collect::<Vec<_>>(),
             "apps_open": apps_open,
             "filters": { "kind": self.filters.kind, "who": self.filters.who, "when": self.filters.when },
             // The "Sharing" view's rows in the order shown: [{kind, key, name, with, people, link,
@@ -172,7 +172,7 @@ impl Home {
                 let path = text("path").ok_or("home:folder needs {path}")?;
                 self.go_folder(&path);
             }
-            "home:search" => self.search = text("text").unwrap_or_default(),
+            "home:search" => self.finder.search = text("text").unwrap_or_default(),
             // {kind: folder|sheet|doc|slides|image|pdf|null, who: 0..2, when: 0..4}
             "home:filter" => {
                 self.filters.kind = super::filters::KINDS.iter().map(|(k, _)| *k).find(|k| Some(*k) == text("kind").as_deref());
