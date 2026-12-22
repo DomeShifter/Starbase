@@ -396,7 +396,12 @@ fn desktop_the_empty_deck_shown_for_a_damaged_file_is_never_saved() {
 fn x_is_refused(h: &mut Harness<'static, Win>) -> bool {
     h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     h.step();
-    h.output().viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::CancelClose))
+    let commands: Vec<_> = h.output().viewport_output.values().flat_map(|v| v.commands.clone()).collect();
+    let stays = commands.contains(&egui::ViewportCommand::CancelClose);
+    // DeckCraft's own question, drawn in this very frame, finds nothing to save (it counts a failed
+    // save as saved) and closes the window.
+    assert!(!stays || !commands.contains(&egui::ViewportCommand::Close), "told to stay open and to close: the work is lost");
+    stays
 }
 
 /// A new presentation whose first save fails (a file stands where its folder goes) has no file yet
@@ -498,7 +503,7 @@ fn desktop_the_windows_x_saves_and_stays_open_once_when_that_fails() {
     std::fs::create_dir(&in_the_way).unwrap();
     new_slide(&mut h);
     assert!(x_is_refused(&mut h));
-    // DeckCraft's own question found nothing to save (it counts a failed save as saved), and closed.
+    // Nor does it close by itself a moment later.
     for frame in 0..5 {
         h.step();
         let closes = h.output().viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::Close));
