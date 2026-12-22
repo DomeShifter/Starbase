@@ -98,6 +98,8 @@ mod noapp_literal_tests;
 mod notes;
 mod oidc;
 #[cfg(test)]
+mod page_person_route_tests;
+#[cfg(test)]
 mod people_route_tests;
 mod photos;
 mod place;

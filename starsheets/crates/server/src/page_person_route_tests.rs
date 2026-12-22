@@ -1,0 +1,234 @@
+//! Card 424: a page says whose it is (`x-starbase-page-person`), and nothing it sends is written as
+//! somebody else who signed in on the same browser meanwhile. Over the real HTTP router; the list
+//! of writing requests comes from the route table, so a new route is covered by itself.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+use super::routes::{ROUTES, Route, Seg, SignIn, is_change, lookup};
+use super::tests::{Got, SAME, cookie_of, next_text, owned, post, send};
+use super::*;
+
+const PAGE: &str = "x-starbase-page-person";
+const PERSON: &str = "x-starbase-person";
+/// Not 401, 403, 404, 409 or 502-504: no app takes it for signed out, no access, a conflict or offline.
+const REFUSED: u16 = 422;
+/// Requests that sign a person in or out: they must work from anybody's page.
+const ANY_PAGE: &[&str] = &["setup", "signup", "login", "logout"];
+
+struct World {
+    app: Shared,
+    ip: String,
+    ann: String,
+    ben: String,
+}
+
+/// Ann and Ben, each signed in (the browser's cookie is `ben` once he signed in on Ann's browser).
+async fn world(tag: &str) -> World {
+    let (app, ip, boss) = owned().await;
+    let mut cookies = vec![];
+    for (who, name) in [("ann", "Ann Lee"), ("ben", "Ben Hur")] {
+        let u = format!("{tag}{who}");
+        let made = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": name, "password": "s424password"})).await;
+        assert_eq!(made.status, 200, "{:?}", made.json);
+        cookies.push(cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": u, "password": "s424password"})).await));
+    }
+    let ben = cookies.pop().unwrap();
+    World { app, ip, ann: cookies.pop().unwrap(), ben }
+}
+
+impl World {
+    async fn ask(&self, m: &str, uri: &str, cookie: &str, page: Option<&str>, extra: &[(&str, &str)], body: &[u8]) -> Got {
+        let mut h = vec![SAME];
+        h.extend(page.map(|p| (PAGE, p)));
+        h.extend_from_slice(extra);
+        send(&self.app, &self.ip, m, uri, cookie, &h, body.to_vec()).await
+    }
+}
+
+fn samples(r: &Route) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = vec![vec![]];
+    for seg in r.path {
+        let one = |v: &Vec<String>, w: &str| [v.clone(), vec![w.to_string()]].concat();
+        out = match seg {
+            Seg::Lit(w) => out.iter().map(|v| one(v, w)).collect(),
+            Seg::Any => out.iter().map(|v| one(v, "a1b2")).collect(),
+            Seg::Rest => out.iter().flat_map(|v| [v.clone(), one(v, "a1b2")]).collect(),
+        };
+    }
+    out
+}
+
+/// Every writing request of the table, except the ones with no account at all (public links).
+fn writes() -> Vec<(&'static str, Vec<String>)> {
+    let mut out = vec![];
+    for r in ROUTES.iter().filter(|r| r.sign_in != SignIn::Open) {
+        let methods: &[&'static str] = if r.methods.is_empty() { &["POST", "PUT", "PATCH", "DELETE"] } else { r.methods };
+        for m in methods {
+            out.extend(samples(r).into_iter().filter(|p| is_change(m, p) && lookup(m, p).is_some_and(|hit| std::ptr::eq(hit, r))).map(|p| (*m, p)));
+        }
+    }
+    out
+}
+
+/// Every file under the server's folder but the log.
+fn disk(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p.extension().is_none_or(|x| x != "log") {
+                out.insert(p.display().to_string(), std::fs::read(&p).unwrap_or_default());
+            }
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn page_person_every_writing_route_refuses_another_persons_page() {
+    let w = world("s424r").await;
+    let all = writes();
+    assert!(all.len() > 100, "only {} writing requests", all.len());
+    let before = disk(&w.app.store.root);
+    let mut refused = 0;
+    for (m, p) in &all {
+        let uri = format!("/api/{}", p.join("/"));
+        if p.len() == 1 && *m == "POST" && ANY_PAGE.contains(&p[0].as_str()) {
+            continue;
+        }
+        let g = w.ask(m, &uri, &w.ben, Some("s424rann"), &[], b"{}").await;
+        assert_eq!(g.status, REFUSED, "{m} {uri}: {:?}", g.json);
+        assert_eq!(g.json["other_person"], true, "{m} {uri}");
+        refused += 1;
+    }
+    assert!(refused > 100, "only {refused} refused");
+    // A path with no row is refused too (and one spelled with escapes).
+    for uri in ["/api/nosuch", "/api/%66iles"] {
+        assert_eq!(w.ask("POST", uri, &w.ben, Some("s424rann"), &[], b"{}").await.status, REFUSED, "{uri}");
+    }
+    assert!(disk(&w.app.store.root) == before, "a refused request wrote something");
+    // Positive control: the same reader sees a write that is let through.
+    assert_eq!(w.ask("POST", "/api/files?name=c.txt&as_is=1", &w.ben, Some("s424rben"), &[], b"x").await.status, 201);
+    assert!(disk(&w.app.store.root) != before, "the disk reader is blind");
+}
+
+#[tokio::test]
+async fn page_person_annes_typing_is_not_saved_as_ben() {
+    let w = world("s424s").await;
+    let made = w.ask("POST", "/api/files?name=t.txt&as_is=1", &w.ann, None, &[], b"one").await;
+    assert_eq!(made.status, 201, "{:?}", made.json);
+    let (id, v1) = (made.json["id"].as_str().unwrap().to_string(), made.json["version"].as_str().unwrap().to_string());
+    let shared = w.ask("POST", &format!("/api/files/{id}/sharing"), &w.ann, None, &[], br#"{"people":{"s424sben":"edit"}}"#).await;
+    assert_eq!(shared.status, 200, "{:?}", shared.json);
+    let uri = format!("/api/files/{id}");
+    // Ben may edit the file, but the page is Ann's: refused in words, the file as it was.
+    let no = w.ask("PUT", &uri, &w.ben, Some("s424sann"), &[("if-match", &v1)], b"two").await;
+    assert_eq!(no.status, REFUSED, "{:?}", no.json);
+    assert_eq!(no.json["error"], "You're signed in as Ben Hur now. This page belongs to Ann Lee: sign in as Ann Lee to save it.");
+    assert_eq!(w.ask("GET", &uri, &w.ann, None, &[], b"").await.bytes, b"one");
+    // Ann is back: the same save goes through, once.
+    let yes = w.ask("PUT", &uri, &w.ann, Some("s424sann"), &[("if-match", &v1)], b"two").await;
+    assert_eq!(yes.status, 200, "{:?}", yes.json);
+    assert_eq!(w.ask("GET", &uri, &w.ann, None, &[], b"").await.bytes, b"two");
+    // No header (an old tab, the desktop app, a script): as before.
+    let v2 = yes.json["version"].as_str().unwrap().to_string();
+    let old = w.ask("PUT", &uri, &w.ben, None, &[("if-match", &v2)], b"three").await;
+    assert_eq!(old.status, 200, "{:?}", old.json);
+    // An empty or unreadable name is nobody: refused.
+    for odd in ["", "nobody-here"] {
+        let g = w.ask("POST", "/api/folders?name=Odd", &w.ben, Some(odd), &[], b"").await;
+        assert_eq!(g.status, REFUSED, "{odd:?}");
+        assert_eq!(g.json["error"], "You're signed in as Ben Hur now. This page belongs to someone else: sign in as them to save it.");
+    }
+    // Reading is not refused.
+    assert_eq!(w.ask("GET", &uri, &w.ben, Some("s424sann"), &[], b"").await.status, 200);
+}
+
+#[tokio::test]
+async fn page_person_a_new_notebook_is_not_made_as_ben() {
+    let w = world("s424n").await;
+    let uri = "/api/new?kind=notes&name=Mine&token=s424tok";
+    let g = w.ask("POST", uri, &w.ben, Some("s424nann"), &[], b"").await;
+    assert_eq!(g.status, REFUSED, "{:?}", g.json);
+    let list = |v: &Got| v.json["rows"].as_array().unwrap().iter().any(|r| r["name"].as_str().is_some_and(|n| n.contains("Mine")));
+    assert!(!list(&w.ask("GET", "/api/notes", &w.ben, None, &[], b"").await));
+    assert_eq!(w.ask("POST", uri, &w.ben, Some("s424nben"), &[], b"").await.status, 201);
+    assert!(list(&w.ask("GET", "/api/notes", &w.ben, None, &[], b"").await), "the reader is blind");
+}
+
+#[tokio::test]
+async fn page_person_signing_in_and_out_works_from_any_page() {
+    let w = world("s424a").await;
+    let body = br#"{"username":"s424aann","password":"s424password"}"#;
+    let g = w.ask("POST", "/api/login", &w.ben, Some("s424aann"), &[("content-type", "application/json")], body).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    assert_eq!(w.ask("POST", "/api/logout", &w.ben, Some("s424aann"), &[], b"{}").await.status, 200);
+    // Signed out: the ordinary "please sign in", so the page knows it must ask.
+    assert_eq!(w.ask("POST", "/api/folders?name=X", &w.ben, Some("s424aann"), &[], b"").await.status, 401);
+}
+
+#[tokio::test]
+async fn page_person_is_ignored_with_sign_in_off() {
+    let app = super::tests::app(false);
+    let g = send(&app, "10.4.2.4", "POST", "/api/files?name=t.txt&as_is=1", "", &[SAME, (PAGE, "ann")], b"x".to_vec()).await;
+    assert_eq!(g.status, 201, "{:?}", g.json);
+    assert!(g.headers.get(PERSON).is_none());
+}
+
+/// The page learns whose it is from the replies it is made of, never from one a browser may keep.
+#[tokio::test]
+async fn page_person_replies_name_the_person_only_when_never_kept() {
+    let w = world("s424h").await;
+    let name = |g: &Got| g.headers.get(PERSON).map(|v| v.to_str().unwrap().to_string());
+    for uri in ["/api/info", "/api/files", "/api/notes"] {
+        let g = w.ask("GET", uri, &w.ann, None, &[], b"").await;
+        assert_eq!((g.status, name(&g).as_deref()), (200, Some("s424hann")), "{uri}");
+        assert_eq!(g.headers[header::CACHE_CONTROL], "no-store", "{uri}");
+    }
+    assert_eq!(name(&w.ask("GET", "/api/info", "", None, &[], b"").await), None, "signed out");
+    let mut kept = 0;
+    for uri in ["/api/avatar/s424hann", "/api/home-start", "/api/public/nosuch"] {
+        let g = w.ask("GET", uri, &w.ann, None, &[], b"").await;
+        let store = g.headers.get(header::CACHE_CONTROL).is_some_and(|v| v == "no-store");
+        if !store || uri.contains("public") {
+            assert_eq!(name(&g), None, "{uri}");
+            kept += 1;
+        }
+    }
+    assert!(kept > 0);
+}
+
+/// A sheet's connection opened again: refused before the file is looked at, in words that keep the
+/// typing on the page ("no access" would drop it).
+#[tokio::test]
+async fn page_person_a_sheet_reopened_as_ben_does_not_join() {
+    let w = world("s424l").await;
+    let made = w.ask("POST", "/api/files?name=t.csv", &w.ann, None, &[], b"a,b\n1,2\n").await;
+    let id = made.json["id"].as_str().unwrap().to_string();
+    let share = w.ask("POST", &format!("/api/files/{id}/sharing"), &w.ann, None, &[], br#"{"people":{"s424lben":"edit"}}"#).await;
+    assert_eq!(share.status, 200, "{:?}", share.json);
+    let join = |page: Option<&'static str>| {
+        let (app, ben, id) = (w.app.clone(), w.ben.clone(), id.clone());
+        async move {
+            let mut hello = json!({"t": "hello", "c": {"file": id, "build": "test", "client": "t1", "protocol": starsheets_sync::PROTOCOL}});
+            if let Some(p) = page {
+                hello["c"]["page"] = json!(p);
+            }
+            let (head, mut s) = access_sweep_tests::sweep_3b::socket(&app, "/api/live", &ben, "").await;
+            assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+            access_sweep_tests::sweep_3b::send_text(&mut s, hello.to_string().as_bytes()).await;
+            next_text(&mut s, Duration::from_secs(10)).await.expect("an answer").to_string()
+        }
+    };
+    let no = join(Some("s424lann")).await;
+    assert!(no.contains("This page belongs to Ann Lee") && !no.contains("no_access") && !no.contains("welcome"), "{no}");
+    for page in [Some("s424lben"), None] {
+        let yes = join(page).await;
+        assert!(yes.contains("welcome"), "{page:?}: {yes}");
+    }
+}

@@ -855,7 +855,7 @@ async fn post_as(w: &World, who: &str, uri: &str, body: serde_json::Value) -> Go
 
 // Card 356 S3b: uploads, jobs, public-token routes and websockets (the table's `own` rows).
 #[path = "access_sweep_3b_tests.rs"]
-mod sweep_3b;
+pub(crate) mod sweep_3b;
 
 /// Card 356 S3b: a row marked `own` is swept by a test of its own, named in the last column
 /// (`test:<name>`); that test must exist, so the mark can't outlive it.
