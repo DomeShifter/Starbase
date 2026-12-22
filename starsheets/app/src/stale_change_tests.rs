@@ -381,6 +381,18 @@ fn names_with(b: [Option<&str>; 4], at: &str) -> Sheets {
     page(session(json!(a.iter().zip(b).map(|(a, b)| json!([a, b])).collect::<Vec<_>>()), at))
 }
 
+/// The key in the first frame after Escape: the card had just gone, so this press only shows it.
+#[test]
+fn smart_fill_key_right_after_escape_fills_nothing() {
+    let mut h = names();
+    h.input_mut().events.push(Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.step();
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "", "");
+    assert_card(&h, &["Grace", "Edsger"]);
+}
+
 /// James, 22 Dec 2026: with no card showing, the first Ctrl+Alt+Y shows it and the second fills.
 /// Put away with Escape or the x, the card comes back; Escape puts it away again, nothing written.
 #[test]
@@ -497,7 +509,7 @@ fn smart_fill_key_scrolls_to_the_card() {
 /// No pattern: the key says so, in the words Tools > Smart Fill uses, and writes nothing.
 #[test]
 fn smart_fill_key_says_when_there_is_no_pattern() {
-    for (b, at) in [([Some("Ada"), Some("Alan"), None, None], "D9"), ([Some("Ada"), Some("zebra"), None, None], "B3"), ([None; 4], "A2")] {
+    for (b, at) in [([Some("Ada"), Some("Alan"), None, None], "D9"), ([Some("Ada"), Some("zebra"), Some("yak"), None], "B4"), ([None; 4], "A2")] {
         let mut h = names_with(b, at);
         crate::smartfill::accept(&mut h.state_mut().app);
         let (_, words) = h.state_mut().app.message.take().expect("Tools says so");
@@ -741,6 +753,19 @@ fn pivot_click_begun_on_one_field_never_removes_the_next() {
     press_or_release(&mut h, at, false);
     h.run_steps(2);
     assert!(pivot_rows(&mut h, "P").is_empty());
+}
+
+/// A press held on a field's x while someone else types elsewhere on the sheet still counts.
+#[test]
+fn pivot_click_survives_a_change_elsewhere() {
+    let mut h = two_pivots();
+    let at = field_x(&h, "Region");
+    press_or_release(&mut h, at, true);
+    arrives(&mut h.state_mut().app.session, &[set("F20", json!([["hello"]]))]);
+    h.step();
+    press_or_release(&mut h, at, false);
+    h.run_steps(2);
+    assert_eq!(pivot_rows(&mut h, "P"), ["Team"]);
 }
 
 /// The cell moves to a table that looks the same while the button is held down: nothing happens there.

@@ -184,7 +184,7 @@ impl PivotPanel {
                     // Every button belongs to its table, area and field (`push_id`), so a click begun on
                     // one never lands on what took its place when the table or its fields changed.
                     let d = app.session.active();
-                    let (file, sheet) = d.map_or((0, 0), |d| (d.uid, d.wb.active().map_or(0, |sh| sh.uid.get())));
+                    let (file, sheet) = d.map_or((0, ""), |d| (d.uid, d.wb.active().map_or("", |sh| sh.name.as_str())));
                     self.table = format!("{file}_{sheet}_{name}");
                     for (key, title) in [("rows", "Rows"), ("columns", "Columns"), ("values", "Values"), ("filters", "Filters")] {
                         house::gap(ui);

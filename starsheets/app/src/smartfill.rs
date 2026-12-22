@@ -123,8 +123,9 @@ pub struct SmartFill {
     /// out again only when one of them changes.
     from: Option<(WorkbookMark, usize, CellRef, bool)>,
     pub(crate) shown: Option<Rc<Suggestion>>,
-    /// The file and the sheet (by its identity, not its place) the card is for.
-    place: Option<(u64, u64)>,
+    /// The file and the sheet's name the card is for. (A sheet's place moves when others add sheets, and
+    /// its `uid` is a new one after each change from someone else.)
+    place: Option<(u64, String)>,
     /// Counts the cards: another suggestion, sheet or file is another card. Its buttons are new
     /// ones then, so a click begun on the old card never fills what the new one shows.
     turn: u64,
@@ -168,12 +169,12 @@ impl SmartFill {
     /// Works the suggestion out again if the workbook, the sheet or the cell is another one.
     fn refresh(&mut self, app: &SheetApp) {
         let Some(d) = app.session.active() else { return };
-        let place = (d.uid, d.wb.active().map_or(0, |sh| sh.uid.get()));
-        if self.place != Some(place) {
-            if self.place.is_none_or(|(file, _)| file != d.uid) {
+        let name = d.wb.active().map_or("", |sh| sh.name.as_str());
+        if self.place.as_ref().is_none_or(|(file, sheet)| *file != d.uid || sheet != name) {
+            if self.place.as_ref().is_none_or(|(file, _)| *file != d.uid) {
                 self.dismissed.clear();
             }
-            self.place = Some(place);
+            self.place = Some((d.uid, name.to_string()));
             self.turn += 1;
             self.asked = None;
         }
