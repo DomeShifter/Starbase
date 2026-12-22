@@ -29,7 +29,7 @@ mod web {
         }
         let Some(window) = web_sys::window() else { return };
         let handler = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(|e: web_sys::BeforeUnloadEvent| {
-            if ON.with(Cell::get) {
+            if ON.with(Cell::get) && !starbase_design::crash::reloading() {
                 e.prevent_default();
                 // Older browsers ask only when `returnValue` is set.
                 e.set_return_value("unsaved changes");
