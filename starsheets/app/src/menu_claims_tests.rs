@@ -160,8 +160,56 @@ fn a_total_takes_the_selected_cells_or_the_numbers_up_to_a_cell_without_one() {
         let mut a = sheet(&[("A1", "1"), ("A2", "word"), ("A3", "3"), ("A4", "5")]);
         choose(&mut a, "A5", &path);
         assert_eq!(at(&a, "A5"), format!("={f}(A3:A4)"), "a word stops it as well as an empty cell");
-        says(&path, &["selected number", "above or left", "up to a cell without one"]);
+        says(&path, &["above or left", "up to a gap"]);
     }
+}
+
+#[test]
+fn a_total_of_several_columns_or_rows_is_one_for_each() {
+    for f in ["SUM", "AVERAGE", "COUNT", "MAX", "MIN"] {
+        let path = format!("Insert › Function › {f}");
+        let block = [("A1", "1"), ("B1", "2"), ("A2", "3"), ("B2", "4")];
+        let mut a = sheet(&block);
+        choose(&mut a, "A1:B2", &path);
+        assert_eq!([at(&a, "A3"), at(&a, "B3")], [format!("={f}(A1:A2)"), format!("={f}(B1:B2)")], "one below each column");
+        let mut a = sheet(&block);
+        choose(&mut a, "A1:B1", &path);
+        assert_eq!([at(&a, "C1"), at(&a, "C2")], [format!("={f}(A1:B1)"), String::new()], "one row: right of it");
+        let mut a = sheet(&block);
+        choose(&mut a, "A1:C2", &path);
+        assert_eq!([at(&a, "C1"), at(&a, "C2")], [format!("={f}(A1:B1)"), format!("={f}(A2:B2)")], "an empty last column: one for each row");
+        says(&path, &["in each selected column or row"]);
+    }
+}
+
+#[test]
+fn a_chart_takes_the_selected_cells_or_the_block_round_one_cell() {
+    let path = "Insert › Chart";
+    for (range, whole) in [("A1", true), ("A1:A2", false)] {
+        let mut a = sheet(&[("A1", "1"), ("B1", "2"), ("A2", "3"), ("B2", "4"), ("A3", "5"), ("B3", "6")]);
+        a.session.execute("selection.set", json!({"range": range})).unwrap();
+        let ctx = egui::Context::default();
+        let e = entries().into_iter().find(|e| e.path == path).unwrap();
+        run_found(&mut a, &ctx, &e);
+        let mut panel = crate::chartpanel::ChartPanel::default();
+        panel.intercept(&mut a, &ctx);
+        assert!(a.message.is_none(), "{:?}", a.message);
+        let charts = &a.session.active().unwrap().wb.active().unwrap().charts;
+        assert_eq!(charts.len(), 1, "{range}");
+        let refs: String = charts[0].series.iter().map(|s| format!("{} ", s.values)).collect();
+        assert_eq!((refs.contains("$B$"), refs.contains("$3")), (whole, whole), "{range} charts {refs}");
+    }
+    says(path, &["selected cells", "block you are in", "opens a panel"]);
+}
+
+#[test]
+fn smart_fill_follows_the_pattern_in_the_empty_cells_of_its_column() {
+    let mut a =
+        sheet(&[("A1", "Ada Lovelace"), ("B1", "Ada"), ("A2", "Alan Turing"), ("B2", "Alan"), ("A3", "Grace Hopper"), ("A4", "Mary Shelley")]);
+    choose(&mut a, "B3", "Tools › Suggestion controls › Smart Fill");
+    assert_eq!(["B1", "B2", "B3", "B4", "B5"].map(|c| at(&a, c)), ["Ada", "Alan", "Grace", "Mary", ""]);
+    assert_eq!([at(&a, "A3"), at(&a, "C3")], ["Grace Hopper", ""], "only this column");
+    says("Tools › Suggestion controls › Smart Fill", &["empty cells in this column", "pattern"]);
 }
 
 #[test]
@@ -271,6 +319,19 @@ fn sort_range_moves_just_the_selected_cells_or_the_whole_block_or_table() {
         ["Al", "Zoe", "2", "1"],
         "in a table: all of it, not just the selected cells"
     );
+    let down = "Data › Sort range › Sort range by column {col} (Z to A)";
+    let cells = [("A1", "Al"), ("B1", "a"), ("A2", "Zoe"), ("B2", "z")];
+    let mut a = sheet(&cells);
+    choose(&mut a, "A1:A2", down);
+    assert_eq!([at(&a, "A1"), at(&a, "A2"), at(&a, "B1"), at(&a, "B2")], ["Zoe", "Al", "a", "z"], "Z first, the next column stays");
+    let mut a = sheet(&cells);
+    choose(&mut a, "A1", down);
+    assert_eq!([at(&a, "A1"), at(&a, "A2"), at(&a, "B1"), at(&a, "B2")], ["Zoe", "Al", "z", "a"], "one cell: its whole block");
+    let mut a = sheet(&[("A1", "1"), ("A2", "10"), ("A3", "2")]);
+    choose(&mut a, "A1:A3", down);
+    assert_eq!([at(&a, "A1"), at(&a, "A2"), at(&a, "A3")], ["10", "2", "1"], "largest first");
+    says(path, &["smallest or A first"]);
+    says(down, &["largest or Z first"]);
     for order in ["A to Z", "Z to A"] {
         says(&format!("Data › Sort range › Sort range by column {{col}} ({order})"), &["selected cells", "table", "one cell", "the whole block"]);
     }
