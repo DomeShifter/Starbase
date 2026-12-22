@@ -1,9 +1,7 @@
 //! What the page does with the server's answer to a save: pure, so it is tested natively (the
 //! page's own code, `server.rs`, only runs in a browser).
 
-/// The server's word (`{"error": …}`) for a save made from an older version of the file. It also
-/// answers 409 while a folder is being moved, or when no name is free: nobody changed anything then.
-pub const CHANGED: &str = "changed elsewhere";
+pub use starbase_design::save_rules::CHANGED;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
