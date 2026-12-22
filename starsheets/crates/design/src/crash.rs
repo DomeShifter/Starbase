@@ -65,7 +65,7 @@ pub fn html(dark: bool) -> String {
 #[cfg(all(target_arch = "wasm32", feature = "egui"))]
 pub use web::install_test;
 #[cfg(target_arch = "wasm32")]
-pub use web::{Page, watch};
+pub use web::{Page, reloading, watch};
 
 /// The browser half: the timer, the question to the app, the elements.
 #[cfg(target_arch = "wasm32")]
@@ -143,6 +143,16 @@ mod web {
         page
     }
 
+    thread_local! {
+        static RELOADING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether the message's Reload was clicked. The apps' unsaved-changes guards then let the page go:
+    /// the message already said what may be lost, so the browser does not ask "Leave site?" on top.
+    pub fn reloading() -> bool {
+        RELOADING.get()
+    }
+
     fn show() {
         let Some(window) = web_sys::window() else { return };
         let Some(document) = window.document() else { return };
@@ -154,9 +164,7 @@ mod web {
         let _ = body.append_child(&cover);
         let reload = Closure::<dyn FnMut()>::new(|| {
             let Some(window) = web_sys::window() else { return };
-            // The message already said what may be lost: the browser does not ask "Leave site?" on top.
-            let quiet = js_sys::Function::new_with_args("e", "e.stopImmediatePropagation()");
-            let _ = window.add_event_listener_with_callback_and_bool("beforeunload", &quiet, true);
+            RELOADING.set(true);
             let _ = window.location().reload();
         });
         if let Ok(Some(button)) = cover.query_selector("button") {

@@ -75,6 +75,7 @@ fn crash_message_never_shows_without_a_crash() {
 /// runner and watches it before starting, and gives the test hook its way to force a crash.
 #[test]
 fn crash_message_is_wired_into_every_app() {
+    let sheets_guard = include_str!("../../../app/src/unload_guard.rs");
     for (app, web, hook) in [
         ("Sheets", include_str!("../../../app/src/web.rs"), include_str!("../../../app/src/testhook.rs")),
         ("Docs", include_str!("../../../../stardocs/app/src/web.rs"), include_str!("../../../../stardocs/app/src/testhook.rs")),
@@ -85,5 +86,7 @@ fn crash_message_is_wired_into_every_app() {
         assert!(at("crash::watch(") < at(".start(canvas"), "{app}: watched before it starts");
         assert!(at(".start(canvas") < at(".started("), "{app}: can be asked once it has started");
         assert!(hook.contains("crash::install_test("), "{app}: no crash in the test hook");
+        let guard = if app == "Sheets" { sheets_guard } else { web.as_str() };
+        assert!(guard.contains("!starbase_design::crash::reloading()"), "{app}: Reload would ask 'Leave site?'");
     }
 }

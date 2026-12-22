@@ -31,6 +31,10 @@ READ = """() => { const all = document.querySelectorAll('#sb-crash'), c = all[0]
     whole: r.x === 0 && r.y === 0 && r.width === innerWidth && r.height === innerHeight,
     middle: Math.abs(x - innerWidth / 2) < 2 && Math.abs((p.getBoundingClientRect().top + q.bottom) / 2 - innerHeight / 2) < 2}; }"""
 
+# Whether the page's own guard would make the browser ask "Leave site?" now.
+ASKS = """() => { const e = document.createEvent('BeforeUnloadEvent'); e.initEvent('beforeunload', false, true);
+  dispatchEvent(e); return e.defaultPrevented; }"""
+
 
 def below(pid):
     """Every process this script started, directly or not."""
@@ -44,7 +48,15 @@ def below(pid):
         for k in kids.get(todo.pop(), []):
             found.append(k)
             todo.append(k)
-    return found
+    return [p for p in found if state_of(p) not in ("gone", "Z")]  # not the ps that listed them
+
+
+def signal_all(pids, sig):
+    for p in pids:
+        try:
+            os.kill(p, sig)
+        except ProcessLookupError:
+            pass  # it ended by itself
 
 
 def state_of(pid):
@@ -81,7 +93,9 @@ def run(browser, base):
         def crash(app, name, how, ground):
             ok(f"{app} {how}: no message before the crash", page() == {"n": 0}, page())
             s.click_xy(640, 430)
-            s.pg.keyboard.type("not saved yet", delay=20)  # so the page has changes it would ask about
+            s.pg.keyboard.type("not saved yet", delay=20)
+            if app == "slides":
+                s.hook("slide.new")  # a click there may not land in a text box
             s.pg.evaluate(f"window.{name}.crash('{how}')")
             asked.clear()
             s.wait_for(lambda: page()["n"], secs=15)
@@ -92,6 +106,7 @@ def run(browser, base):
             ok(f"{app} {how}: one button, Reload", seen["buttons"] == ["Reload"], seen)
             ok(f"{app} {how}: over the whole page, in the middle", seen["whole"] and seen["top"] and seen["middle"], seen)
             ok(f"{app} {how}: ground {ground}", seen["ground"] == ground, seen)
+            s.need(s.pg.evaluate(ASKS) is True, "there are unsaved changes: leaving any other way would ask")
             s.shot(f"card403-{app}-{how}-{browser}")
             time.sleep(4)
             ok(f"{app} {how}: still one message", page()["n"] == 1, page())
@@ -117,13 +132,14 @@ def run(browser, base):
 
             pids = below(os.getpid())
             t = time.time()
-            for p in pids:
-                os.kill(p, signal.SIGSTOP)
-            time.sleep(10)
-            stopped = [state_of(p) for p in pids]
-            for p in reversed(pids):
-                os.kill(p, signal.SIGCONT)
-            s.need(len(pids) > 2 and stopped.count("T") >= len(pids) - 1 and time.time() - t >= 10, "the browser was asleep", stopped)
+            try:
+                signal_all(pids, signal.SIGSTOP)
+                time.sleep(10)
+                stopped = [state_of(p) for p in pids]
+            finally:
+                signal_all(pids[::-1], signal.SIGCONT)
+            awake = [x for x in stopped if x not in ("T", "gone")]
+            s.need(stopped.count("T") > 2 and not awake and time.time() - t >= 10, "the browser was asleep", stopped)
             quiet(app, "10 s asleep")
 
             hide = "(on) => { for (const [k, v] of [['hidden', on], ['visibilityState', on ? 'hidden' : 'visible']])" \
