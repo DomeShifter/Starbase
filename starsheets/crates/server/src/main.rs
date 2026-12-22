@@ -123,6 +123,8 @@ mod testapp;
 #[cfg(test)]
 mod testapp_tests;
 mod thumbs;
+#[cfg(test)]
+mod try_limit_names_tests;
 mod twostep;
 #[cfg(test)]
 mod user_once_socket_tests;
