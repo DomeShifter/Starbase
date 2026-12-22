@@ -38,7 +38,9 @@ fn functions(src: &str) -> Vec<String> {
 /// A function that counts wrong tries up to the limit: it asserts the 429 answer of a sign-in
 /// path (login, a second-step code, the Photos unlock, linking a sign-in).
 fn counts_tries(body: &str) -> bool {
-    body.contains("429") && ["/api/login", "/2fa/", "/api/photos", "/api/oidc/link", "/api/me\""].iter().any(|p| body.contains(p))
+    // It ASSERTS a 429 (a sweep that merely tolerates one is a victim, not a counter).
+    let asserts_429 = body.lines().any(|l| l.contains("assert") && l.contains("429"));
+    asserts_429 && ["/api/login", "/2fa/", "locked/unlock", "/api/oidc/link", "/api/me\""].iter().any(|p| body.contains(p))
 }
 
 #[test]
