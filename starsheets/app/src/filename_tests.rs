@@ -20,7 +20,9 @@ fn opened(name: &str) -> Session {
 
 #[test]
 fn opening_a_file_never_renames_it() {
-    for name in ["Report.xlsx", "Report.xlsx.xlsx", "Rows.csv.xlsx", "Report.xlsx.csv", "Budget 2.5.xlsx", "v1.2.final.xlsx", "a.b.csv", "Żółć 東京.xlsx"] {
+    for name in
+        ["Report.xlsx", "Report.xlsx.xlsx", "Rows.csv.xlsx", "Report.xlsx.csv", "Budget 2.5.xlsx", "v1.2.final.xlsx", "a.b.csv", "Żółć 東京.xlsx"]
+    {
         assert_eq!(rename_to(opened(name).active().unwrap(), name), None, "{name}");
     }
 }

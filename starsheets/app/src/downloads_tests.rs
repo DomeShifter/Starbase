@@ -88,7 +88,8 @@ fn check(got: &Got, row: &str, ext: &str, how: &str) {
     let text = String::from_utf8_lossy(bytes);
     match ext {
         "csv" => assert_eq!(
-            text, "\u{feff}Name,Price\r\n\"Smith, Ann\",\"1,234.50\"\r\n\"the \"\"big\"\" one\",\"2,469.00\"\r\n\"two\nlines\",\r\nZoë 東京 Łódź,25%\r\n",
+            text,
+            "\u{feff}Name,Price\r\n\"Smith, Ann\",\"1,234.50\"\r\n\"the \"\"big\"\" one\",\"2,469.00\"\r\n\"two\nlines\",\r\nZoë 東京 Łódź,25%\r\n",
             "{how}"
         ),
         "html" => {
