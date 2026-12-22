@@ -39,6 +39,8 @@ mod hookgate;
 mod house_targets_tests;
 #[cfg(test)]
 mod house_words_tests;
+#[cfg(any(target_arch = "wasm32", test))]
+mod restore_words;
 #[cfg(test)]
 mod rowwrapfit_tests;
 #[cfg(test)]

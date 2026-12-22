@@ -1015,10 +1015,15 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
 /// (GET backup lists them as `folders`). POST backup/run: one now. GET backup/people: whose folders the backups hold. POST
 /// backup/restore {id, whose?}: copies a folder out of backup ID into a new folder "Restored from
 /// backup <when>" (backup::whose_folder, restore_into): the asker's own, or (the owner) anyone's
-/// or "" everyone's.
+/// or "" everyone's. Shared drives the asker is not in are left out, and counted (card 407, James
+/// 22 Dec); one drive on its own (`whose` = `+<id>`) only for its Managers, who need not be the
+/// server's owner: for that they may also GET backup/list (when the backups were made, no more).
 async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, body: &[u8], if_match: Option<String>) -> Response<Body> {
-    if app.auth && !me.as_ref().is_some_and(|u| u.owner) {
-        return error(403, "Only the owner of this server can look after backups.");
+    let owner = !app.auth || me.as_ref().is_some_and(|u| u.owner);
+    let act = (m, p.get(1).map(String::as_str).unwrap_or(""));
+    // Someone else may ask only what a drive's Manager may; which drives they manage is read below.
+    if !owner && (me.is_none() || !matches!(act, ("GET", "list") | ("POST", "restore"))) {
+        return error(403, OWNER_BACKUPS);
     }
     let base = app.base.clone();
     let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -1032,7 +1037,20 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
             // Card 407 (D7): a backup holds every shared drive; its owner reads names only of the
             // drives they are in.
             let view = driveview::DriveView::of(&app.store, me.as_ref().map_or("", |u| u.username.as_str()));
+            // Read now, not kept: what a restore copies stays in someone's files.
+            let access = sharing::Access::new(&app.store, app.auth, me.as_ref());
+            let manages = |space: &str| access.in_drive(space) && access.folder_role(space) == sharing::Role::Owner;
+            let whose = json.get("whose").and_then(Value::as_str).map(str::trim);
+            let may = owner || if what == "list" { access.manages_a_drive() } else { whose.is_some_and(manages) };
+            if !may {
+                return Err((403, OWNER_BACKUPS.into()));
+            }
             match (m.as_str(), what.as_str()) {
+                // Not the owner: when, and nothing about how much there is or what was lost.
+                ("GET", "list") if !owner => {
+                    let all = backup::list(&base).map_err(|_| bad(CANT_READ_BACKUPS.into()))?;
+                    Ok(json!(all.iter().map(|b| json!({ "id": b["id"], "time": b["time"], "label": b["label"] })).collect::<Vec<_>>()))
+                }
                 ("GET", "") => Ok(backup_settings(&app, &base)),
                 ("POST", "folder") => {
                     let path = json.get("path").and_then(Value::as_str).ok_or_else(|| bad("Which folder?".into()))?;
@@ -1105,22 +1123,33 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                 }
                 ("POST", "restore") => {
                     let id = json.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                    let list = backup::list(&base).map_err(bad)?;
+                    // Its errors name the backups' folder on the server: the owner's to know.
+                    let list = backup::list(&base).map_err(|e| bad(if owner { e } else { CANT_READ_BACKUPS.into() }))?;
                     let Some(snap) = list.iter().find(|s| s["id"].as_str() == Some(id.as_str())) else {
                         return Err(bad("That backup isn't there any more.".into()));
                     };
                     let asker = me.as_ref().map(|u| u.username.as_str());
-                    let owner = me.as_ref().is_none_or(|u| u.owner);
-                    let whose = backup::whose_folder(asker, owner, json.get("whose").and_then(Value::as_str)).map_err(|e| (403, e))?;
+                    // One drive on its own goes back into that drive: its Managers' to do. To anyone
+                    // not in it, it is no drive at all.
+                    if let Some(drive) = whose.filter(|w| access.in_drive(w) && !manages(w)) {
+                        let seen = access.unseen_drive(drive).is_none();
+                        return Err(if seen { (403, ONLY_MANAGERS_RESTORE.into()) } else { (404, NO_DRIVE_TO_RESTORE.into()) });
+                    }
+                    // Past the checks above, someone else's choice is a drive they manage.
+                    let whose = backup::whose_folder(asker, true, whose).map_err(|e| (403, e))?;
                     let label = snap["label"].as_str().unwrap_or("");
                     let rel = backup::restore_into(label, &whose, asker, |p| app.store.full(p).exists());
-                    let (files, skipped) = backup::restore_skipping(&base, &id, &whose, &app.store.full(&rel)).map_err(bad)?;
+                    let closed = |path: &str| access.unseen_drive(path).map(str::to_string);
+                    let (files, skipped, drives) = backup::restore_skipping(&base, &id, &whose, &app.store.full(&rel), &closed).map_err(bad)?;
                     log::note(
                         &app.store,
                         &format!("backup {}: restored {files} files into {rel:?}, {} left out", snap["short"].as_str().unwrap_or(""), skipped.len()),
                     );
-                    let named: Vec<&String> = skipped.iter().filter(|n| !view.hides(n)).take(10).collect();
-                    Ok(json!({ "ok": true, "folder": rel, "files": files, "skipped": named, "skipped_count": skipped.len() }))
+                    let named: Vec<&String> = skipped.iter().take(10).collect();
+                    Ok(json!({
+                        "ok": true, "folder": rel, "files": files,
+                        "skipped": named, "skipped_count": skipped.len(), "drives_left_out": drives,
+                    }))
                 }
                 // Card 212: how much deleting a backup frees, deleting it (no Undo), and starting
                 // again in a folder whose backups were deleted outside Starbase.
@@ -1143,11 +1172,21 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     );
                     Ok(json!({ "ok": true, "freed": freed, "size": backup::human(freed) }))
                 }
-                // Whose files the backups hold (one folder each), and which of them have an account.
+                // Whose files the backups hold (one folder each), and which of them have an account; a
+                // shared drive, by its own name, only for its Managers (nobody else can restore it).
                 ("GET", "people") => {
                     let have: Vec<String> = auth::users(&app.store).into_iter().map(|u| u.username).collect();
                     let people = backup::people(&base).map_err(bad)?;
-                    Ok(json!(people.iter().filter(|p| !view.hides(p)).map(|p| json!({ "name": p, "account": have.contains(p) })).collect::<Vec<_>>()))
+                    Ok(json!(
+                        people
+                            .iter()
+                            .filter(|p| !access.in_drive(p) || manages(p))
+                            .map(|p| {
+                                let drive = p.strip_prefix('+').and_then(|id| drives::name_of(&app.store, id));
+                                json!({ "name": p, "account": have.contains(p), "drive": drive })
+                            })
+                            .collect::<Vec<_>>()
+                    ))
                 }
                 _ => Err((404, "not found".into())),
             }
@@ -1168,6 +1207,13 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
         Err(_) => error(500, "server error"),
     }
 }
+
+const OWNER_BACKUPS: &str = "Only the owner of this server can look after backups.";
+const CANT_READ_BACKUPS: &str = "The backups can't be read right now. The server's owner can see why.";
+const ONLY_MANAGERS_RESTORE: &str =
+    "Only the drive's Managers can restore it on its own. Choose \"Everyone's files\" to get back a copy of what is in it.";
+/// Not in the drive, or there is no such drive: the same words.
+const NO_DRIVE_TO_RESTORE: &str = "That shared drive isn't available to you. Ask one of its Managers to add you, then restore again.";
 
 /// What GET backup answers; `version` is what a save must send back as `If-Match`.
 fn backup_settings(app: &App, base: &Path) -> Value {

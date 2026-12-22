@@ -3325,7 +3325,13 @@ impl Account {
             for p in &self.backup_people {
                 let name = p["name"].as_str().unwrap_or("");
                 if name != mine && !name.is_empty() {
-                    let label = if p["account"].as_bool().unwrap_or(false) { name.to_string() } else { format!("{name} (no account now)") };
+                    let label = if let Some(drive) = p["drive"].as_str() {
+                        format!("{drive} (shared drive)")
+                    } else if p["account"].as_bool().unwrap_or(false) {
+                        name.to_string()
+                    } else {
+                        format!("{name} (no account now)")
+                    };
                     whose.push((label, Some(name.to_string())));
                 }
             }
@@ -3660,22 +3666,7 @@ impl Account {
             if let Some((_, Some(w))) = whose.get(self.backup_whose) {
                 body["whose"] = json!(w);
             }
-            call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| {
-                let mut said =
-                    format!("Copied {} files into the folder \"{}\".", v["files"].as_u64().unwrap_or(0), v["folder"].as_str().unwrap_or(""));
-                // Card 212: files whose backup pieces were deleted outside Starbase are named.
-                let left = v["skipped_count"].as_u64().unwrap_or(0);
-                if left > 0 {
-                    let names: Vec<&str> = v["skipped"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
-                    let more = if left as usize > names.len() { ", \u{2026}" } else { "" };
-                    said.push_str(&format!(
-                        " {left} {} couldn't be restored because their backup pieces were deleted: {}{more}",
-                        if left == 1 { "file" } else { "files" },
-                        names.join(", ")
-                    ));
-                }
-                Reply::BackupDone(said)
-            });
+            call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| Reply::BackupDone(crate::restore_words::restored_words(&v)));
         } else if let Some(id) = ask_delete {
             self.backup_delete_ask = Some(id.clone());
             self.backup_frees = None;
