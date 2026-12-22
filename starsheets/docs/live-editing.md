@@ -32,6 +32,24 @@ Why this design, and what was rejected: [decisions.md](decisions.md) (2026-11-22
   A viewer's tab refuses edits (GridCraft's `read_only`), and the server refuses them too.
 - Changes from other people never go through the clipboard, files on their computer or macros:
   a paste carries its own contents, and the server only accepts commands on an allow-list.
+- **Whole sheets on an old copy are refused** (card 401). A paste, auto-fit, picture or macro
+  travels as whole sheets, with all styles and the sheet list, so on an out-of-date copy it would
+  undo what others did. The server takes it only if every revision since the one it was made on is
+  that tab's own (also from before reconnecting) or an import refresh; anything it can't tell
+  (a revision of another room, above its own, or forgotten) is refused. After a refusal the
+  revision goes up for that tab alone, so a second paste made before it heard is refused too.
+  Revisions start at the clock when a room opens, so two rooms never share one. Limit: a tab
+  that was offline still sends its waiting paste as if made on the newest copy.
+- **What was done after a refused change goes with it** (card 401). Until a tab hears that the
+  server refused a change of its (typing into a cell apart), its screen shows something that
+  never was in the file: rows "emptied" by a cut and paste still hold what was cut. So everything
+  it did before hearing is refused too, except typing into a cell that is empty in the file
+  (`sync::only_adds`); an undo or redo from then does nothing. The tab says what it has heard with
+  the revision it names (`base`; in Undo and Redo too), compared with the refusal's own revision,
+  so nothing has to be cleared and a tab that has heard, or reconnected, is never held back. The
+  tab gives the same changes up itself and shows one box. A tab from before this shows a box per
+  refused change, and since its undo names no revision, its first undo after a refusal is answered
+  with a message and the next one counts.
 - **Who is who** (protocol 8): the server names each connection; a tab can't speak, edit or
   undo as another tab. Access is checked again every 30 s and at once after a sharing change:
   someone who lost access is disconnected, someone made a viewer (or an editor) gets the file
