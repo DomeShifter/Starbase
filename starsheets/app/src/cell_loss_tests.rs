@@ -342,10 +342,12 @@ fn a_split_that_does_nothing_says_so() {
     assert!(said.contains("nothing was split") && said.contains("1 cell with a formula"), "{said}");
     assert!(all(&h) == before);
 
-    let mut h = page(&[("A1", "x\ty")], "A1");
+    // Merged cells in the way: it can't be done at all, so there is nothing to ask, filled or not.
+    let mut h = page(&[("A1", "x\ty"), ("B1", "mine")], "A1");
     h.state_mut().0.session.execute("home.mergeCells", json!({"range": "B1:C1"})).unwrap();
     let before = all(&h);
     choose(&mut h, Menu, SPLIT);
+    assert!(!asked(&h));
     assert!(h.state().0.message.as_ref().is_some_and(|m| m.1.contains("merged cells")), "{:?}", h.state().0.message);
     assert!(all(&h) == before);
 }
