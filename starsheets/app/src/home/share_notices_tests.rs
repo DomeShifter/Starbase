@@ -27,7 +27,7 @@ fn the_notice_shows_as_a_toast_with_open_and_dismiss_and_a_failed_get_shows_noth
     let m = message_bar::current(&ctx).expect("a toast");
     assert_eq!(m.text, "Bo shared Plans with you");
     assert_eq!((m.action.as_deref(), m.second.as_deref()), (Some("Open"), Some("Dismiss")));
-    assert_eq!(h.share_notices.snapshot()["waiting"], 1);
+    assert_eq!(h.drv.share_notices.snapshot()["waiting"], 1);
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn kittest_share_notice_and_the_added_you_notice_wait_for_each_other_in_both_ord
     h.state_mut().drive_notice_arrived(&ctx, drives::parse_notices(&serde_json::from_str(DRIVE_REPLY).unwrap()));
     steps(&mut h);
     assert_eq!(shown(&h).map(|s| s.0), Some("Bo shared Plans with you".into()), "the share notice was not pushed out");
-    assert!(h.state().drive_notice.is_none() && h.state().drive_notice_queue.len() == 1, "the drive notice waits");
+    assert!(h.state().drv.drive_notice.is_none() && h.state().drv.drive_notice_queue.len() == 1, "the drive notice waits");
     h.get_by_label("Dismiss").click();
     steps(&mut h);
     let texts: Vec<_> = {
@@ -228,8 +228,8 @@ fn kittest_share_notice_the_added_you_notice_goes_back_in_line_when_another_mess
     // Something else (an Undo bar) takes the bar before it was read.
     message_bar::say(&ctx, "other", "Moved to Reports", Some("Undo"));
     steps(&mut h);
-    assert_eq!(h.state().drive_notice_queue.len(), 1, "the notice is waiting again, not lost");
-    assert!(h.state().drive_notice.is_none());
+    assert_eq!(h.state().drv.drive_notice_queue.len(), 1, "the notice is waiting again, not lost");
+    assert!(h.state().drv.drive_notice.is_none());
     assert_eq!(shown(&h).map(|s| s.0), Some("Moved to Reports".into()), "the other message was not pushed out either");
     h.get_by_label("Undo").click();
     steps(&mut h);
