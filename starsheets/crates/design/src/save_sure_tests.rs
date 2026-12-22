@@ -835,8 +835,8 @@ impl World {
             if !self.calm && self.now >= self.down_until && !self.tabs[tab].saves.busy() && self.rng.one_in(80) {
                 self.read_again(tab);
             }
-            // Allowed again, and the person saves once more.
-            if self.calm && self.stopped(tab) {
+            // The person saves once more; in the calm it is allowed again.
+            if self.stopped(tab) && (self.calm || self.rng.one_in(5)) {
                 self.met[6] += 1;
                 self.save(tab);
             }
