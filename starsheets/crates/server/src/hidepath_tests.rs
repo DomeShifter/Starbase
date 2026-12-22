@@ -1082,6 +1082,22 @@ async fn a_drive_deeper_in_a_path_is_hidden_too() {
     assert_eq!(shown(&bob, "ada/Given/+abc123/x"), json!({"folder": kept, "roles": {kept: "view"}}), "shared with bob");
 }
 
+/// Card 407: a folder ann named `+202612` looks like a drive's, but lies in an account's own space:
+/// the server's owner, who sees everyone's files, still reads it and what is in it. The same name
+/// under a folder that is nobody's space (a second copy of the files) is hidden.
+#[tokio::test]
+async fn a_folder_in_someones_space_that_looks_like_a_drive_stays_for_the_owner() {
+    let (app, ip, boss) = owned().await;
+    let r = post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword1"})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let owner = crate::auth::users(&app.store).into_iter().find(|u| u.owner).unwrap();
+    let a = super::Aliases::for_person(&app.store, &owner);
+    let reply = |path: &str| json!({"folder": path, "roles": {path: "view"}}).to_string();
+    assert!(a.outbound(reply("ann/+202612/Trip").as_bytes()).is_none(), "ann's own folder is sent as it is");
+    let hidden = a.outbound(reply("Elsewhere/+202612/Trip").as_bytes()).expect("control: rewritten");
+    assert_eq!(serde_json::from_slice::<Value>(&hidden).unwrap(), json!({"folder": "", "roles": {}}));
+}
+
 /// Card 407: a folder whose own name holds a mark that ends a path in a sentence is hidden whole,
 /// and the sentence goes on after it.
 #[tokio::test]

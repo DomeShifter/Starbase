@@ -263,6 +263,33 @@ async fn switching_the_hiding_drops_the_kept_file_list() {
     assert!(!kept().await, "after the switch the list is made anew");
 }
 
+/// Review 1: the folders to choose for the files, with a second copy beside the ones in use: the
+/// same reply without the drive's folders, which are left out, not left as blanks.
+#[tokio::test]
+async fn the_storage_folders_lose_only_the_drive_in_a_second_copy() {
+    let w = world().await;
+    let copy = format!("Elsewhere/{}", w.plans());
+    for dir in [&copy, "Elsewhere/ann/Box", "Elsewhere/+Music"] {
+        std::fs::create_dir_all(w.app.base.join(dir)).unwrap();
+    }
+    let root = &w.app.store.root;
+    crate::hidepath::shown_whole::set(root, true, true);
+    let before = boss_gets(&w, "/api/storage").await.json;
+    crate::hidepath::shown_whole::set(root, false, false);
+    let after = boss_gets(&w, "/api/storage").await;
+    w.quiet(&after, "the folders to choose");
+    let top = format!("Elsewhere/+{}", w.drive);
+    let folders = |v: &Value| v["folders"].as_array().unwrap().clone();
+    assert!(folders(&before).contains(&json!(top)) && folders(&before).contains(&json!(copy)), "control: {before}");
+    let mut want = before.clone();
+    want["folders"].as_array_mut().unwrap().retain(|f| *f != json!(top) && *f != json!(copy));
+    assert_eq!(folders(&after.json).len(), folders(&before).len() - 2, "two fewer, none blank: {}", after.json);
+    assert_eq!(after.json, want, "nothing else changes");
+    for kept in ["Elsewhere", "Elsewhere/+Music", "Elsewhere/ann/Box"] {
+        assert!(folders(&after.json).contains(&json!(kept)), "{kept} can be chosen: {}", after.json);
+    }
+}
+
 /// Review 1: a server folder that sits inside the drive (set up by hand) is not listed by its bare
 /// name, as in the backup settings; the others are.
 #[tokio::test]
