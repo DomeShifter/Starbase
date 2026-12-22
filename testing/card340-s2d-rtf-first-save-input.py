@@ -9,7 +9,7 @@ its name, folder and bytes -> a second edit saves into the same .docx -> folder 
 moves, the .rtf still doesn't. Values are read from the app's test state and the server's file list.
 Run: SLOT=<slot> starbase-browser-kit run <job> testing/card340-s2d-rtf-first-save-input.py chromium
 """
-import io, json, secrets, sys, time, zipfile
+import io, json, re, secrets, sys, time, zipfile
 from urllib.parse import quote
 from starbase_browser import session
 
@@ -133,6 +133,50 @@ def main():
         check(bool(did) and bool(wait(lambda: has(last), 40)), "an edit after the move is saved into the .docx")
         check([(f["id"], f["name"]) for f in new()] == [(did, f"{plan}.docx")], "still one file, one ending", [f["name"] for f in new()])
         original_kept("at the end")
+
+        # 6) Slow answers (the page's own requests held back): Move to bin before the .rtf has been read does nothing
+        # to it; a name typed while the first save is on its way is the new file's name.
+        cmd = lambda q, cid, params: q.evaluate("async ([c, v]) => await stardocs.wait(stardocs.run(c, v))", [cid, params])
+        stem2 = s.unique("c340d slow")
+        r = req.post(f"{api}?folder=&name={quote(stem2)}.rtf&as_is=1", data=seed)
+        if r.status not in (200, 201): print("INVALID: second seed failed", r.status); sys.exit(3)
+        rid2 = r.json()["id"]
+        names2 = lambda: sorted(f["name"] for f in files() if stem2 in f["name"] or f["name"].startswith("typed "))
+        held = []
+        q = s.ctx.new_page()
+        q.route(re.compile(rf"/api/files/{rid2}$"), lambda route: held.append(route))
+        s.goto(f"/docs/?file={rid2}&test", page=q)
+        check(bool(wait(lambda: (q.evaluate("1"), held)[1], 20)), "control: the .rtf's own read is held back", len(held))
+        cmd(q, "stardocs.bin", {})
+        check(bool(wait(lambda: "isn't open yet" in str(st(q).get("notice")), 10)), "Move to bin before it is read says so", repr(st(q).get("notice")))
+        check(f"{stem2}.rtf" in names2(), "Move to bin before it is read leaves the .rtf", names2())
+        for route in held: route.continue_()
+        q.unroute(re.compile(rf"/api/files/{rid2}$"))
+        check(bool(wait(lambda: "old letter" in json.dumps(st(q).get("text", "")), 60)), "then it opens")
+        posts = []
+        q.route(re.compile(rf"/api/files/{rid2}/docx"), lambda route: posts.append(route))
+        x = (st(q).get("pageRects") or [[400, 100, 600, 800]])[0]
+        q.mouse.click(x[0] + x[2] / 2, x[1] + 120); time.sleep(0.5); q.keyboard.type("slow", delay=40)
+        check(bool(wait(lambda: (q.evaluate("1"), posts)[1], 20)), "control: the first save is on its way", len(posts))  # evaluate: routes only run inside a Playwright call
+        typed = "typed " + secrets.token_hex(3)
+        cmd(q, "stardocs.rename", {"name": typed}); time.sleep(1)
+        for route in posts: route.continue_()
+        check(bool(wait(lambda: names2() == sorted([f"{stem2}.rtf", f"{typed}.docx"]), 25)), "a name typed during the first save is the new file's name", names2())
+        q.close()
+
+        # 7) Someone who may only view: no folder pick, and no "its first save" line.
+        own = s.owner_ctx()
+        r = own.request.post(f"{api}?folder=&name={quote(stem2)} view.rtf&as_is=1", data=seed)
+        if r.status not in (200, 201): print("INVALID: viewer seed failed", r.status); sys.exit(3)
+        vid = r.json()["id"]
+        r = own.request.post(f"{api}/{vid}/sharing", headers={"Content-Type": "application/json"}, data=json.dumps({"people": {s.user: "view"}}))
+        if r.status != 200: print("INVALID: share failed", r.status, r.text()[:200]); sys.exit(3)
+        v = s.ctx.new_page(); s.goto(f"/docs/?file={vid}&test", page=v)
+        vp = lambda: st(v).get("place") or {}
+        check(bool(wait(lambda: st(v).get("viewOnly") is True and vp().get("place"), 40)), "a viewer's .rtf is open, view only", vp())
+        check(vp().get("can_move") is False, "a viewer gets no folder pick", vp())
+        cmd(v, "stardocs.rename", {"name": "nope"}); time.sleep(1)
+        check("irst save" not in str(st(v).get("notice")), "a viewer reads nothing about a first save", repr(st(v).get("notice")))
     print("RESULT", "FAIL" if BAD else "PASS", f"{len(BAD)} failed", flush=True)
     sys.exit(1 if BAD else 0)
 main()

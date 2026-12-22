@@ -353,6 +353,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("stardocs/app/src/pasting.rs", include_str!("../../../stardocs/app/src/pasting.rs")),
     ("stardocs/app/src/prefs.rs", include_str!("../../../stardocs/app/src/prefs.rs")),
     ("stardocs/app/src/public.rs", include_str!("../../../stardocs/app/src/public.rs")),
+    ("stardocs/app/src/save_answer.rs", include_str!("../../../stardocs/app/src/save_answer.rs")),
     ("stardocs/app/src/save_fallback.rs", include_str!("../../../stardocs/app/src/save_fallback.rs")),
     ("stardocs/app/src/server.rs", include_str!("../../../stardocs/app/src/server.rs")),
     ("stardocs/app/src/serverfile.rs", include_str!("../../../stardocs/app/src/serverfile.rs")),
