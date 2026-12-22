@@ -100,6 +100,8 @@ use localfile as server;
 use native_stubs::share;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod copy_name_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_paste_tests;
