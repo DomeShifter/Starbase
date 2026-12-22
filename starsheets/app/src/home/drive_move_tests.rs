@@ -58,7 +58,7 @@ fn started(share: Json) -> egui_kittest::Harness<'static, Home> {
     let mut b = home();
     let ctx = egui::Context::default();
     b.send_to(&ctx, vec![Item::File("f1".into())], "+tp01".into(), true);
-    let seq = b.drive_move.as_ref().expect("the move waits for the warning").seq;
+    let seq = b.moving.drive_move.as_ref().expect("the move waits for the warning").seq;
     b.drive_move_answer(seq, Ok((None, drive_detail())));
     b.drive_move_answer(seq, Ok((Some(0), share)));
     let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
@@ -91,12 +91,12 @@ fn kittest_card303_cancel_moves_nothing_and_move_sends_it() {
     assert_eq!(h.state().undo.waiting.len(), 0);
     h.get_by_label("Cancel").click();
     h.run_steps(3);
-    assert!(h.state().drive_move.is_none(), "the question is gone");
+    assert!(h.state().moving.drive_move.is_none(), "the question is gone");
     assert_eq!(h.state().undo.waiting.len(), 0, "Cancel sent no move");
     let mut h = started(real(PREVIEW_B));
     h.get_by_label("Move").click();
     h.run_steps(3);
-    assert!(h.state().drive_move.is_none());
+    assert!(h.state().moving.drive_move.is_none());
     assert_eq!(h.state().undo.waiting.len(), 1, "Move sent the move");
 }
 
@@ -113,10 +113,10 @@ fn kittest_card303_unreadable_sharing_drops_the_move() {
     let mut b = home();
     let ctx = egui::Context::default();
     b.send_to(&ctx, vec![Item::File("f1".into())], "+tp01".into(), true);
-    let seq = b.drive_move.as_ref().unwrap().seq;
+    let seq = b.moving.drive_move.as_ref().unwrap().seq;
     b.drive_move_answer(seq, Ok((None, drive_detail())));
     b.drive_move_answer(seq, Err(None));
-    assert!(b.drive_move.is_none() && b.error.is_some(), "fail closed: nothing moves");
+    assert!(b.moving.drive_move.is_none() && b.error.is_some(), "fail closed: nothing moves");
 }
 
 // 7a review: the server's own words for a refusal it means (400 over 500 items, 409 busy), word for
@@ -130,10 +130,10 @@ fn kittest_card303_preview_refusal_shows_the_servers_words() {
     ] {
         let mut b = home();
         b.send_to(&egui::Context::default(), vec![Item::File("f1".into())], "+tp01".into(), true);
-        let seq = b.drive_move.as_ref().unwrap().seq;
+        let seq = b.moving.drive_move.as_ref().unwrap().seq;
         b.drive_move_answer(seq, Ok((None, drive_detail())));
         b.drive_move_answer(seq, super::drive_move::server_answer(Err((status, said.to_string()))).map(|v| (Some(0), v)));
-        assert!(b.drive_move.is_none(), "{status}: nothing moves");
+        assert!(b.moving.drive_move.is_none(), "{status}: nothing moves");
         assert_eq!(b.error.as_deref(), Some(want), "{status}");
     }
 }
@@ -177,7 +177,7 @@ fn kittest_card303_folder_move_in_shows_the_servers_list_including_a_never_opene
     let mut b = folder_home();
     let ctx = egui::Context::default();
     b.send_to(&ctx, vec![Item::Folder("me/Events".into())], "+tp01".into(), true);
-    let seq = b.drive_move.as_ref().expect("the move waits for the warning").seq;
+    let seq = b.moving.drive_move.as_ref().expect("the move waits for the warning").seq;
     b.drive_move_answer(seq, Ok((None, drive_detail())));
     b.drive_move_answer(seq, Ok((Some(0), real(PREVIEW_D))));
     let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
@@ -198,11 +198,11 @@ fn kittest_card303_folder_move_in_waits_while_the_preview_is_unread_and_drops_wh
     let mut b = folder_home();
     let ctx = egui::Context::default();
     b.send_to(&ctx, vec![Item::Folder("me/Events".into())], "+tp01".into(), true);
-    let seq = b.drive_move.as_ref().unwrap().seq;
+    let seq = b.moving.drive_move.as_ref().unwrap().seq;
     b.drive_move_answer(seq, Ok((None, drive_detail())));
     assert!(b.drive_move_ask().is_none(), "no question, so no Move button, until the preview is read");
     b.drive_move_answer(seq, Err(None));
-    assert!(b.drive_move.is_none() && b.error.as_deref().is_some_and(|e| e.contains("nothing was moved")), "fail closed: nothing moves");
+    assert!(b.moving.drive_move.is_none() && b.error.as_deref().is_some_and(|e| e.contains("nothing was moved")), "fail closed: nothing moves");
     assert_eq!(b.undo.waiting.len(), 0);
 }
 
@@ -213,10 +213,10 @@ fn kittest_card303_a_mixed_selection_is_refused_before_anything_is_sent() {
     let both = vec![Item::File("t1".into()), Item::File("f1".into())];
     b.send_to(&ctx, both.clone(), "me".into(), true);
     assert_eq!(b.error.as_deref(), Some("Move items from a shared drive separately from your other files"));
-    assert!(b.drive_move.is_none() && b.pending_move.is_none() && b.undo.waiting.is_empty(), "nothing asked, nothing sent");
+    assert!(b.moving.drive_move.is_none() && b.moving.pending_move.is_none() && b.undo.waiting.is_empty(), "nothing asked, nothing sent");
     b.error = None;
     b.open_move_to(&ctx, &Item::File("t1".into()), both, true);
-    assert!(b.move_to.is_none() && b.error.is_some(), "Move to… refuses too");
+    assert!(b.moving.move_to.is_none() && b.error.is_some(), "Move to… refuses too");
 }
 
 #[test]
@@ -226,11 +226,11 @@ fn kittest_card303_undo_of_a_move_out_asks_before_going_back_in_and_does_nothing
     // The move out of Team plans that is being undone: now in me, was in +tp01.
     b.undo.record("Moved to My files".into(), vec![undo::Step::File { id: "t1".into(), was: "+tp01/Rota.xlsx".into(), now: "me/Rota.xlsx".into() }]);
     b.undo(&ctx);
-    let seq = b.drive_move.as_ref().expect("Undo waits for the warning").seq;
+    let seq = b.moving.drive_move.as_ref().expect("Undo waits for the warning").seq;
     assert!(b.undo.undoing.is_none(), "nothing undone before the answer");
     b.drive_move_answer(seq, Ok((None, drive_detail())));
     b.drive_move_answer(seq, Err(None));
-    assert!(b.drive_move.is_none() && b.undo.undoing.is_none(), "unreadable: Undo did nothing");
+    assert!(b.moving.drive_move.is_none() && b.undo.undoing.is_none(), "unreadable: Undo did nothing");
     assert!(b.error.as_deref().is_some_and(|e| e.contains("Undo did nothing")), "and says why");
 }
 
@@ -251,8 +251,8 @@ fn manager_home() -> Home {
 fn kittest_card303_move_out_warns_with_the_member_count_and_cancel_moves_nothing() {
     let mut b = manager_home();
     b.send_to(&egui::Context::default(), vec![Item::File("t1".into())], "me".into(), true);
-    assert!(b.drive_move.is_some(), "nothing moves before the warning");
-    assert!(b.pending_move.is_none(), "one question, not two");
+    assert!(b.moving.drive_move.is_some(), "nothing moves before the warning");
+    assert!(b.moving.pending_move.is_none(), "one question, not two");
     let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
         |ui, h: &mut Home| {
             h.frame_for_test_with(ui, |h, ui| {
@@ -268,7 +268,7 @@ fn kittest_card303_move_out_warns_with_the_member_count_and_cancel_moves_nothing
     assert_eq!(h.state().undo.waiting.len(), 0);
     h.get_by_label("Cancel").click();
     h.run_steps(3);
-    assert!(h.state().drive_move.is_none());
+    assert!(h.state().moving.drive_move.is_none());
     assert_eq!(h.state().undo.waiting.len(), 0, "Cancel moved nothing");
 }
 
@@ -315,7 +315,7 @@ fn kittest_card303_move_to_my_files_from_a_drive_asks_the_drive_warning_not_the_
     let mut b = manager_home();
     let ctx = egui::Context::default();
     b.open_move_to(&ctx, &Item::File("t1".into()), vec![Item::File("t1".into())], true);
-    assert!(b.move_to.as_ref().is_some_and(|m| m.flow.owners.is_empty()), "no owner question for a drive item");
+    assert!(b.moving.move_to.as_ref().is_some_and(|m| m.flow.owners.is_empty()), "no owner question for a drive item");
     let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
         |ui, h: &mut Home| {
             h.frame_for_test_with(ui, |h, ui| {
@@ -332,7 +332,7 @@ fn kittest_card303_move_to_my_files_from_a_drive_asks_the_drive_warning_not_the_
     h.run_steps(4);
     assert!(h.query_by_label_contains("Change who owns it?").is_none(), "the owner question is not asked");
     let _ = h.get_by_label_contains("Drive members lose access; it becomes yours");
-    assert!(h.state().drive_move.is_some() && h.state().undo.waiting.is_empty(), "the warning waits, nothing moved");
+    assert!(h.state().moving.drive_move.is_some() && h.state().undo.waiting.is_empty(), "the warning waits, nothing moved");
 }
 
 // ---- Round 3: search results, and a drive list that is not loaded (or not up to date) ----
@@ -371,7 +371,7 @@ fn kittest_card303_search_results_a_mixed_selection_is_refused_with_or_without_t
         b.error = None;
         b.open_move_to(&ctx, &both()[0].clone(), both(), true);
         assert_eq!(b.error.as_deref(), Some(super::drive_move::MIXED_DRIVE_MOVE), "Move to... refuses (loaded: {loaded})");
-        assert!(b.move_to.is_none() && b.drive_move.is_none(), "nothing opened or sent");
+        assert!(b.moving.move_to.is_none() && b.moving.drive_move.is_none(), "nothing opened or sent");
     }
 }
 
@@ -416,7 +416,7 @@ fn kittest_card303_move_to_for_an_unknown_drive_says_a_shared_drive_never_the_ra
     let ctx = egui::Context::default();
     let one = vec![Item::File("cc0105d6670a73db".into())];
     b.open_move_to(&ctx, &one[0].clone(), one, true);
-    let flow = &b.move_to.as_ref().expect("the picker opens").flow;
+    let flow = &b.moving.move_to.as_ref().expect("the picker opens").flow;
     assert!(flow.now_in.contains("a shared drive"), "Now in: {}", flow.now_in);
     assert!(!flow.now_in.contains("d3608b3f"), "never the raw id: {}", flow.now_in);
     let places = b.move_places();
@@ -426,7 +426,7 @@ fn kittest_card303_move_to_for_an_unknown_drive_says_a_shared_drive_never_the_ra
     b.admin = true;
     let one = vec![Item::File("cc0105d6670a73db".into())];
     b.open_move_to(&ctx, &one[0].clone(), one, true);
-    assert!(b.move_to.as_ref().unwrap().flow.now_in.contains("Team"), "Now in: {}", b.move_to.as_ref().unwrap().flow.now_in);
+    assert!(b.moving.move_to.as_ref().unwrap().flow.now_in.contains("Team"), "Now in: {}", b.moving.move_to.as_ref().unwrap().flow.now_in);
 }
 
 // S7b: the "added you" notice, a copy of the server's real `api/drives` reply (drives_recent_tests.rs

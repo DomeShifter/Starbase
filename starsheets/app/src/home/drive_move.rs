@@ -13,6 +13,18 @@ use super::drives::drive_id_of;
 use super::*;
 use starbase_design::ui::drive_move::{DriveMoveAsk, MOVE_OUT_MANAGER_ONLY, drive_move_dialog, loses_heading};
 
+/// Home's state for moving files (card 348 H2): the questions a move waits for and the folder picker.
+#[derive(Default)]
+pub(super) struct MoveState {
+    /// A move that hands things to someone else, waiting for its question.
+    pub(super) pending_move: Option<PendingMove>,
+    /// A move into a shared drive waiting for the warning to be answered (card 303 slice 6).
+    pub(super) drive_move: Option<DriveMove>,
+    pub(super) drive_move_seq: u64,
+    /// Move to…: the folder picker, open for these items.
+    pub(super) move_to: Option<MoveTo>,
+}
+
 /// A move into a drive waiting for the server's preview and then for "Move".
 pub(super) struct DriveMove {
     pub(super) seq: u64,
@@ -212,8 +224,8 @@ impl Home {
         froms: Vec<String>,
         undo: Option<super::undo::Action>,
     ) {
-        self.drive_move_seq += 1;
-        let seq = self.drive_move_seq;
+        self.moving.drive_move_seq += 1;
+        let seq = self.moving.drive_move_seq;
         call_any(&self.store, &self.inbox, ctx, Method::Get, format!("api/drives/{drive}"), None, move |r| {
             Reply::Drive(super::drives::Reply::MoveMembers(seq, server_answer(r)))
         });
@@ -221,7 +233,7 @@ impl Home {
         call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| {
             Reply::Drive(super::drives::Reply::MoveShare(seq, 0, server_answer(r)))
         });
-        self.drive_move =
+        self.moving.drive_move =
             Some(DriveMove { seq, items: outside, all, to: to.to_string(), drive, members: None, froms, preview: None, out: None, undo });
     }
 
@@ -247,9 +259,9 @@ impl Home {
             )),
             gains: (format!("It goes into {}", self.folder_label(folder)), "Only you can open it, unless you share it again.".into()),
         };
-        self.drive_move_seq += 1;
-        self.drive_move = Some(DriveMove {
-            seq: self.drive_move_seq,
+        self.moving.drive_move_seq += 1;
+        self.moving.drive_move = Some(DriveMove {
+            seq: self.moving.drive_move_seq,
             items: items.to_vec(),
             all: items.to_vec(),
             to: folder.to_string(),
@@ -289,15 +301,15 @@ impl Home {
     /// A sharing or members answer. `Err` = the server could not tell: the move is dropped, with
     /// the server's own words when it refused on purpose (too many items, a busy drive).
     pub(super) fn drive_move_answer(&mut self, seq: u64, what: Result<(Option<usize>, Json), Option<String>>) {
-        let Some(dm) = self.drive_move.as_mut().filter(|d| d.seq == seq) else { return };
+        let Some(dm) = self.moving.drive_move.as_mut().filter(|d| d.seq == seq) else { return };
         let undoing = dm.undo.is_some();
         match what {
             Err(Some(said)) => {
-                self.drive_move = None;
+                self.moving.drive_move = None;
                 self.error = Some(said);
             }
             Err(None) => {
-                self.drive_move = None;
+                self.moving.drive_move = None;
                 self.error = Some(if undoing {
                     "Couldn't check who has access, so Undo did nothing: the files stay where they are. Try Undo again.".into()
                 } else {
@@ -324,7 +336,7 @@ impl Home {
 
     /// The words the open question shows (None while the answers are still coming or no move waits).
     pub(super) fn drive_move_ask(&self) -> Option<DriveMoveAsk> {
-        let dm = self.drive_move.as_ref().filter(|d| d.ready())?;
+        let dm = self.moving.drive_move.as_ref().filter(|d| d.ready())?;
         if let Some(out) = &dm.out {
             return Some(out.clone());
         }
@@ -345,9 +357,9 @@ impl Home {
             house::target(ctx, &n, r);
         }
         match answer {
-            starbase_design::ui::Confirm::Cancel => self.drive_move = None,
+            starbase_design::ui::Confirm::Cancel => self.moving.drive_move = None,
             starbase_design::ui::Confirm::Yes => {
-                if let Some(dm) = self.drive_move.take() {
+                if let Some(dm) = self.moving.drive_move.take() {
                     match dm.undo {
                         Some(action) => self.run_undo(ctx, action),
                         None => self.send_unchecked(ctx, dm.all, &dm.to, true),
@@ -362,7 +374,7 @@ impl Home {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(super) fn drive_move_state(&self) -> Json {
         serde_json::json!({
-            "waiting": self.drive_move.is_some(),
+            "waiting": self.moving.drive_move.is_some(),
             "asked": self.drive_move_ask().map(|a| serde_json::json!({ "title": a.title, "loses": a.loses.as_ref().map(|l| l.0.clone()), "loses_line": a.loses.map(|l| l.1), "gains": a.gains.0 })),
         })
     }
