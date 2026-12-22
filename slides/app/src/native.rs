@@ -305,6 +305,9 @@ pub fn make_app(link: &Link, services: Services, new: bool) -> SlideApp {
     if let Err(e) = app.start_for_host() {
         log::error!("new presentation: {e}");
     }
+    // Closing asks once, and that is [`may_close`]: DeckCraft's own question counts work whose save
+    // failed as saved, and closed the window.
+    app.quit_confirmed = true;
     // Until a file is there the empty one stands in, and is never saved over it.
     link.stands_in(&app);
     if new {
