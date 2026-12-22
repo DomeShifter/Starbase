@@ -28,6 +28,7 @@ use crate::savequeue::{
     Answer, Copied, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copied, copy_in_own_files, may_save, may_show, next, next_step,
     typed_too_early,
 };
+use starbase_design::save_rules::{conflicted_copy, split_or, take_place};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -841,8 +842,8 @@ impl Link {
             let s = self.state.borrow();
             (s.name.clone(), s.folder.clone())
         };
-        let (stem, ext) = split(&name);
-        let copy = format!("{stem} (conflicted copy){ext}");
+        let (stem, ext) = split_or(&name, ".pptx");
+        let copy = conflicted_copy(&stem, &ext);
         let mut made = self.create(&folder, &copy, bytes).await?;
         let refused = copy_in_own_files(made.0, &folder);
         if refused {
@@ -948,16 +949,12 @@ impl Link {
         if let Some(name) = v.get("name").and_then(|x| x.as_str()) {
             s.name = name.to_string();
         }
-        if let Some(id) = v.get("id").and_then(|x| x.as_str())
-            && s.id.as_deref() != Some(id)
+        let State { id, folder, .. } = &mut *s;
+        if take_place(v["id"].as_str(), v["folder"].as_str(), id, folder)
+            && let Some(id) = &s.id
+            && let Some(h) = web_sys::window().and_then(|w| w.history().ok())
         {
-            s.id = Some(id.to_string());
-            if let Some(folder) = v["folder"].as_str() {
-                s.folder = folder.to_string();
-            }
-            if let Some(h) = web_sys::window().and_then(|w| w.history().ok()) {
-                let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
-            }
+            let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
         }
         s.thumb.after_save(now());
         if let Saved::Failed(_) = s.saved {
@@ -1181,13 +1178,6 @@ impl crate::shell::Drive for Link {
 /// `copy`: what to call the copy ([`Link::keep_copy`]).
 fn restored_words(name: &str, copy: &str) -> String {
     format!("\"{name}\" was restored. Your changes from before that are kept as {copy}.")
-}
-
-fn split(name: &str) -> (String, String) {
-    match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
-        _ => (name.to_string(), ".pptx".to_string()),
-    }
 }
 
 fn set_title(name: &str) {

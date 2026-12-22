@@ -21,7 +21,7 @@ fn on_disk(name: &str) -> String {
 
 /// The web app's copy (files.rs): the name it asks for; the server adds the ending.
 fn web(name: &str) -> String {
-    format!("{} (conflicted copy)", crate::filename::stem(name))
+    starbase_design::save_rules::conflicted_copy(&crate::filename::stem(name), "")
 }
 
 #[test]

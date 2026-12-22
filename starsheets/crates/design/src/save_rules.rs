@@ -98,3 +98,43 @@ pub fn next_step(page: Page, busy: bool, kept: bool) -> Step {
 pub fn typed_too_early(page: Page, not_coming: bool, in_a_box: bool) -> bool {
     matches!(page, Page::Returning { .. }) && !not_coming && !in_a_box
 }
+
+/// Splits a file's name for its copy: the last dot starts the ending, unless the name starts with it.
+/// A name without an ending gets `ending`. (Docs and Slides; Sheets' places split their own way.)
+pub fn split_or(name: &str, ending: &str) -> (String, String) {
+    match name.rsplit_once('.') {
+        Some((stem, e)) if !stem.is_empty() => (stem.to_string(), format!(".{e}")),
+        _ => (name.to_string(), ending.to_string()),
+    }
+}
+
+/// What a copy is called that keeps this person's version when someone else changed the file: the one
+/// spelling of it. How a name is split, and what stands for a missing ending, is each caller's own;
+/// whoever makes the file finds a free name (" (2)").
+pub fn conflicted_copy(stem: &str, ending: &str) -> String {
+    format!("{stem} (conflicted copy){ending}")
+}
+
+/// Whether a copy the server did not make in `folder` (the answer's `code`) goes in the person's own
+/// files instead: they may change the file but not add one beside it, or that folder is gone.
+pub fn copy_in_own_files(code: u16, folder: &str) -> bool {
+    matches!(code, 403 | 404) && !folder.is_empty()
+}
+
+/// What to call a copy that was made as `copy`: where it is too, when that is the person's own files.
+/// `refused`: the file's folder did not take it ([`copy_in_own_files`]). `asked`: the folder it was
+/// meant for; `answered`: the one the server says it is in.
+pub fn copy_words(copy: &str, refused: bool, _asked: &str, _answered: Option<&str>) -> String {
+    format!("\"{copy}\"{}", if refused { " in your own files" } else { "" })
+}
+
+/// Takes what a save's answer says about the file: `folder`, where it is now, and `id`. True when the
+/// page is on another file from now on (a copy, a new file).
+pub fn take_place(answered_id: Option<&str>, answered_folder: Option<&str>, id: &mut Option<String>, folder: &mut String) -> bool {
+    let Some(new) = answered_id.filter(|new| id.as_deref() != Some(new)) else { return false };
+    *id = Some(new.to_string());
+    if let Some(now) = answered_folder {
+        *folder = now.to_string();
+    }
+    true
+}

@@ -52,6 +52,7 @@ use crate::opening::{self, Got};
 use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
 use starbase_design::save::{Reply, Unsent};
+use starbase_design::save_rules::{conflicted_copy, copy_in_own_files, copy_words, split_or};
 use starbase_design::ui::version_client as vc;
 
 /// How long after a failed read of the file it is read again (milliseconds).
@@ -1492,11 +1493,11 @@ impl Link {
     /// can't add any there: the server's answer, and what to call the copy.
     async fn keep_copy(&self, name: &str, bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
         let folder = self.state.borrow().folder.clone();
-        let (stem, ext) = split(name);
-        // The same name Starbase Sheets uses; the server makes it free.
-        let copy = format!("{stem} (conflicted copy){ext}");
+        let (stem, ext) = split_or(name, ".docx");
+        // The server makes the name free.
+        let copy = conflicted_copy(&stem, &ext);
         let mut made = self.create(&folder, &copy, bytes).await?;
-        let elsewhere = matches!(made.0, 403 | 404) && !folder.is_empty();
+        let elsewhere = copy_in_own_files(made.0, &folder);
         if elsewhere {
             made = self.create("", &copy, bytes).await?;
         }
@@ -1504,7 +1505,7 @@ impl Link {
             (200 | 201, _, body) => {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 let copy = v["name"].as_str().unwrap_or(&copy);
-                let words = format!("\"{copy}\"{}", if elsewhere { " in your own files" } else { "" });
+                let words = copy_words(copy, elsewhere, &folder, v["folder"].as_str());
                 Ok((body, words))
             }
             (code, _, body) => Err(reason(code, &body)),
@@ -1806,13 +1807,6 @@ fn is_document(name: &str) -> bool {
 /// `copy`: what to call the copy ([`Link::keep_copy`]).
 fn restored_words(name: &str, copy: &str) -> String {
     format!("\"{name}\" was restored. Your changes from before that are kept as {copy}.")
-}
-
-fn split(name: &str) -> (String, String) {
-    match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
-        _ => (name.to_string(), ".docx".to_string()),
-    }
 }
 
 fn set_title(name: &str) {
