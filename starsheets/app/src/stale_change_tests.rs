@@ -327,6 +327,8 @@ fn smart_fill_key_after_moving_waits_for_the_card() {
     press_key(&mut h);
     h.step();
     assert_filled(&h, "", "");
+    h.run_steps(3); // the grid lays the other file out before the card has a place beside its cell
+    assert_card(&h, &["Grace", "Edsger"]);
     press_key(&mut h);
     h.step();
     assert_filled(&h, "Grace", "Edsger");
