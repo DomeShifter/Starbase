@@ -228,6 +228,38 @@ fn a_hanging_disk_does_not_hold_the_stop_up() {
     drop(held);
 }
 
+/// A room that never answers at all (stuck in the disk): the time given to `stop` ends the wait.
+#[test]
+fn a_room_that_never_answers_is_given_up_at_the_limit() {
+    let (app, _, _dir) = app(&["t.csv"]);
+    let (stuck, _never_read) = channel();
+    app.rooms.map.lock().unwrap().insert("stuck".into(), stuck);
+    let t = Instant::now();
+    assert_eq!(app.rooms.stop(&app, Duration::from_millis(300)), Stopped { late: 1, ..Stopped::default() });
+    assert!(t.elapsed() >= Duration::from_millis(300) && t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+}
+
+/// A tab on a slow line gets 3 s for its last answers when the saving was quick, and less after a
+/// slow one: the whole stop stays inside Docker's 10 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_tab_is_waited_for_but_never_past_the_whole_limit() {
+    let (app, _, _dir) = app(&["t.csv"]);
+    let slow = app.clone();
+    let (ready, is_ready) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _open = slow.rooms.ending.socket();
+        let _ = ready.send(());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    });
+    is_ready.await.unwrap();
+    let (halt, _halted) = tokio::sync::oneshot::channel();
+    serve_until(app.clone(), async { Ok(()) }, halt, async {}).await;
+    assert_eq!(app.rooms.ending.sockets.load(Ordering::SeqCst), 0, "it got its 2 s");
+    let t = Instant::now();
+    assert_eq!(goodbyes_end(t, t), t + Duration::from_secs(3));
+    assert_eq!(goodbyes_end(t, t + Duration::from_millis(6500)), t + Duration::from_millis(7500));
+}
+
 /// A download that never ends must not use up the time: the files are saved meanwhile.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_never_ends_does_not_stop_the_saving() {

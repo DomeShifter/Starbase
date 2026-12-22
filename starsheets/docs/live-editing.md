@@ -40,7 +40,7 @@ Why this design, and what was rejected: [decisions.md](decisions.md) (2026-11-22
   (`sync::MAX_FRAME`, `MAX_UNPACKED`); a change bigger than that is undone in the tab with a
   message. A tab gets the whole file again (Resync) at most every 2 s.
 - **Stopping the server** (an update, a restart): from the stop signal on no change is taken,
-  every open file with unsaved changes is saved (at most 6 s, Docker allows 10), and each tab is
+  every open file with unsaved changes is saved (at most 6 s, 7.5 s with the goodbyes; Docker allows 10), and each tab is
   sent what was on its way to it before its connection ends. A change that got no answer stays
   in its tab, which sends it again after reconnecting, so nothing is lost or done twice. A file
   that can't be saved then is kept as a copy next to it, and the tabs are told.

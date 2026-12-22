@@ -26,8 +26,11 @@ const SAVE_LIMIT: Duration = Duration::from_secs(6);
 const REQUEST_LIMIT: Duration = Duration::from_secs(7);
 #[cfg(test)]
 const REQUEST_LIMIT: Duration = Duration::from_millis(300);
-/// ... and the tabs this long, after the saving, to take in their last messages.
-const GOODBYE: Duration = Duration::from_secs(1);
+/// ... and the tabs this long, after the saving, to take in their last messages (a slow line needs
+/// it: a tab that misses an answer sends that change again) ...
+const GOODBYE: Duration = Duration::from_secs(3);
+/// ... but saving and goodbyes together no longer than this.
+const ALL_LIMIT: Duration = Duration::from_millis(7500);
 /// Spreadsheets written at the same time (each needs memory for its file).
 const AT_ONCE: usize = 4;
 
@@ -221,6 +224,11 @@ pub async fn goodbye(socket: &mut WebSocket) {
     .await;
 }
 
+/// Until when the tabs are waited for: the stop began at `started`, the saving ended at `saved`.
+fn goodbyes_end(started: Instant, saved: Instant) -> Instant {
+    (saved + GOODBYE).min(started + ALL_LIMIT)
+}
+
 /// Runs the server until `signal`, then stops it: `halt` ends `serving` (no new connections; the
 /// requests under way finish), and at the same time the rooms save. Everything here is limited,
 /// so one request that never ends can't use up the time.
@@ -246,11 +254,12 @@ pub async fn serve_until(
             eprintln!("stopping: requests still running after {REQUEST_LIMIT:?} were cut off");
         }
     };
+    let started = Instant::now();
     let rooms = async {
         let a = app.clone();
         let stop = crate::lockstat::spawn_blocking(move || a.rooms.stop(&a, SAVE_LIMIT));
         let done = tokio::time::timeout(SAVE_LIMIT + Duration::from_millis(500), stop).await.ok().and_then(Result::ok).unwrap_or_default();
-        let end = Instant::now() + GOODBYE;
+        let end = goodbyes_end(started, Instant::now());
         while app.rooms.ending.sockets.load(Ordering::SeqCst) > 0 && Instant::now() < end {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
