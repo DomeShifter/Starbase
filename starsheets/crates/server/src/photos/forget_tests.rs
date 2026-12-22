@@ -78,7 +78,8 @@ async fn delete_face_data_and_ai_tags_mine_and_everyone() {
 
     // Card 424: the button on Ada's page while Bob is signed in on that browser: his data stays.
     for uri in ["/api/photos/faces/delete", "/api/photos/tags/delete"] {
-        let g = send(&app, "POST", uri, Some("bob"), &[(starbase_design::page_person::HEADER, "ada")], "{}").await;
+        let g =
+            send(&app, "POST", uri, Some("bob"), &[(axum::http::HeaderName::from_static(starbase_design::page_person::HEADER), "ada")], "{}").await;
         assert_eq!((g.status, &g.json["other_person"]), (starbase_design::page_person::STATUS, &json!(true)), "{uri}: {}", g.json);
     }
     assert_eq!((faces_of(&ta), faces_of(&tb), tags_of(&ta), tags_of(&tb)), (2, 2, 2, 2), "refused on another person's page");
