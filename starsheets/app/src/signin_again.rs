@@ -27,13 +27,14 @@ pub enum Next {
 }
 
 /// `page`: the username the page was loaded for and their name; `now`: who is signed in (same);
-/// `unsaved`: leaving the page would lose something.
-pub fn next(page: Option<(&str, &str)>, now: Option<(&str, &str)>, unsaved: bool) -> Next {
+/// `unsaved`: leaving the page would lose something; `kept`: the box said that what is on the page is
+/// kept (it may have been sent since: a sheet connects again by itself).
+pub fn next(page: Option<(&str, &str)>, now: Option<(&str, &str)>, unsaved: bool, kept: bool) -> Next {
     match (now, page) {
         (None, _) => Next::Wait,
         (Some(_), None) => Next::Reload,
+        (Some(now), Some(page)) if now.0 == page.0 && (unsaved || kept) => Next::GoOn,
         (Some(_), Some(_)) if !unsaved => Next::Reload,
-        (Some(now), Some(page)) if now.0 == page.0 => Next::GoOn,
         (Some(now), Some(page)) => Next::Say(starbase_design::page_person::refused(now.1, Some(page.1), true)),
     }
 }

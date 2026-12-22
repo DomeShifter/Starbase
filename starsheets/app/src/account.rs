@@ -881,6 +881,8 @@ pub struct Account {
     last_input: f64,
     /// When the page last got a key or text (ms): the sign-in box waits for a pause (card 424).
     last_key: f64,
+    /// The sign-in box now open has said that what is on the page is kept.
+    box_kept: bool,
     last_check: f64,
     /// Card 424: when it was last asked who is signed in now, and the answer (username, name).
     last_who: f64,
@@ -1766,7 +1768,7 @@ impl Account {
         use crate::signin_again::{Next, next};
         let page_name = me().filter(|m| m.username == page).map_or_else(|| page.clone(), |m| m.name);
         let who = now.as_ref().map(|(m, _)| (m.username.as_str(), m.name.as_str()));
-        match next(Some((&page, &page_name)), who, waits || holds_unsaved()) {
+        match next(Some((&page, &page_name)), who, waits || holds_unsaved(), self.box_kept) {
             Next::GoOn => {
                 if let Some((me, left)) = now {
                     ME.with(|m| *m.borrow_mut() = Some(me));
@@ -3730,13 +3732,16 @@ impl Account {
         let Some(w) = web_sys::window() else { return };
         if want != self.dom_sign_in {
             self.dom_sign_in = want;
+            self.box_kept = false;
             if let Some(f) = js_sys::Reflect::get(&w, &"__ssSignIn".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
                 let sso = self.sso.as_ref().map_or(wasm_bindgen::JsValue::NULL, |s| json!({ "label": s.label, "only": s.only }).to_string().into());
                 let _ = f.call3(&w, &want.into(), &self.signup.into(), &sso);
             }
         }
         if want {
-            self.box_keeps(starbase_design::page_person::current().is_some() && holds_unsaved(), None);
+            let keeps = starbase_design::page_person::current().is_some() && holds_unsaved();
+            self.box_kept |= keeps;
+            self.box_keeps(keeps, None);
         }
         if want && js_sys::Reflect::get(&w, &"__ssWantSignUp".into()).is_ok_and(|v| v.is_truthy()) {
             let _ = js_sys::Reflect::set(&w, &"__ssWantSignUp".into(), &false.into());
