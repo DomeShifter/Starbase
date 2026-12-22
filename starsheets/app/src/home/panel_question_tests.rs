@@ -117,6 +117,7 @@ fn panel_question_gone_stop_sharing_when_the_file_is_deleted_and_another_opened(
     assert!(drawn(&d, STOP));
     read_again(&s, &mut d, false);
     assert!(d.home().details.is_none(), "the panel closed with its file");
+    nothing_asked(&s, &d, STOP);
     open(&mut d, b());
     nothing_asked(&s, &d, STOP);
     // Control: asked for Menu.txt itself, Yes goes to Menu.txt with its own people.
@@ -188,4 +189,46 @@ fn panel_question_stays_while_its_file_is_still_in_the_list() {
         assert_eq!((sent.len(), sent[0].0.as_str()), (1, "api/files/a1/sharing"));
         assert!(!drawn(&d, yes));
     }
+}
+
+/// The first lock, before another item is opened: in the frame that finds the file gone, and when
+/// the panel is closed another way.
+#[test]
+fn panel_question_gone_in_the_frame_its_panel_closes() {
+    for deleted in [true, false] {
+        let (s, mut d) = world();
+        open(&mut d, a());
+        let h = d.home_mut();
+        h.panel.confirm_stop = Some(a());
+        h.panel.confirm_public = Some(a());
+        if deleted {
+            h.files.retain(|f| f.id != "a1");
+        } else {
+            h.details = None;
+        }
+        d.frames(1);
+        assert!(d.home().details.is_none());
+        assert!(d.home().panel.confirm_stop.is_none() && d.home().panel.confirm_public.is_none(), "deleted: {deleted}");
+        assert_eq!(sent(&s), vec![]);
+    }
+}
+
+/// The second lock: a question for one item while the panel shows another draws nothing and sends nothing.
+#[test]
+fn panel_question_for_another_item_than_the_one_shown_is_dropped_by_the_dialog_itself() {
+    let (s, mut d) = world();
+    open(&mut d, b());
+    let ctx = d.h.ctx.clone();
+    let h = d.home_mut();
+    h.panel.confirm_stop = Some(a());
+    h.panel.confirm_public = Some(a());
+    h.stop_sharing_dialog(&ctx);
+    h.public_off_dialog(&ctx);
+    nothing_asked(&s, &d, STOP);
+    // Control: asked for the item shown, both stay.
+    let h = d.home_mut();
+    h.panel.confirm_stop = Some(b());
+    h.panel.confirm_public = Some(b());
+    d.frames(2);
+    assert!(d.home().panel.confirm_stop.is_some() && d.home().panel.confirm_public.is_some());
 }
