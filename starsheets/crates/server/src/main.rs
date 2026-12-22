@@ -1239,7 +1239,7 @@ fn backup_settings(app: &App, base: &Path) -> Value {
         "among_files": backup::lies_among_the_files(s.get("to").and_then(Value::as_str).unwrap_or(""), base, &app.store.root),
         "hour": s.get("hour").and_then(Value::as_i64).unwrap_or(3),
         "timezone": jiff::Zoned::now().time_zone().iana_name().unwrap_or("UTC"),
-        "running": backup::running(),
+        "running": backup::running(base),
         "last": s.get("last").cloned().unwrap_or(Value::Null),
         "last_ok": s.get("last_ok").cloned().unwrap_or(Value::Null),
         "suggest": suggest,

@@ -169,12 +169,9 @@ async fn backup_to(w: &World, to: &std::path::Path) -> Got {
 /// "Back up now", to its end: ok, and what it said.
 async fn backed_up_now(w: &World) -> (bool, String) {
     let before = boss_gets(w, "/api/backup").await.json["last"]["when"].clone();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while boss_posts(w, "/api/backup/run", json!({})).await.status != 200 {
-        assert!(std::time::Instant::now() < end, "never got the backup slot");
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    let v = until(w, "/api/backup", |v| v["last"].is_object() && v["last"]["when"] != before).await;
+    let r = boss_posts(w, "/api/backup/run", json!({})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let v = until(w, "/api/backup", |v| v["running"] == json!(false) && v["last"].is_object() && v["last"]["when"] != before).await;
     (v["last"]["ok"] == json!(true), v["last"]["message"].as_str().unwrap().to_string())
 }
 

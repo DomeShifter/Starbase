@@ -6,9 +6,6 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
-/// Only one backup runs at a time (RUNNING), and tests run side by side: take turns.
-static TURN: Mutex<()> = Mutex::new(());
-
 fn restore(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<u64, String> {
     restore_skipping(base, id, inside, dest, &|_| None).map(|r| r.0)
 }
@@ -18,20 +15,7 @@ fn run_one(base: &Path, root: &Path) -> Result<String, String> {
 }
 
 fn run_as(base: &Path, root: &Path, why: &str) -> Result<String, String> {
-    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    waiting(|| start(base))?.run(base, root, why)
-}
-
-/// The route tests in main.rs can't share TURN (they hold the slot across awaits): wait out
-/// a slot they hold for a moment instead of failing.
-fn waiting<T>(f: impl Fn() -> Result<T, String>) -> Result<T, String> {
-    for _ in 0..100 {
-        match f() {
-            Err(e) if e == BUSY || e == "A backup is running already." => std::thread::sleep(std::time::Duration::from_millis(50)),
-            r => return r,
-        }
-    }
-    f()
+    start(base)?.run(base, root, why)
 }
 
 #[test]
@@ -523,10 +507,7 @@ fn deleted_config_or_keys_say_damaged_and_start_again() {
         assert_eq!(run_one(&fx.base, &fx.root).unwrap_err(), DAMAGED);
         let key = load(&fx.base)["key"].as_str().unwrap().to_string();
         assert!(plain(&prepare(fx.to.to_str().unwrap(), &key).unwrap_err()).starts_with(DAMAGED));
-        {
-            let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
-            waiting(|| fresh(&fx.base)).unwrap();
-        }
+        fresh(&fx.base).unwrap();
         assert_eq!(list(&fx.base).unwrap().len(), 0);
         plain(&run_one(&fx.base, &fx.root).unwrap());
         assert_eq!(list(&fx.base).unwrap().len(), 1);
@@ -539,15 +520,13 @@ fn delete_frees_the_space_only_that_backup_held_at_once() {
     let l = ids(&fx);
     assert!(frees(&fx.base, &l[0]).unwrap() > 50_000, "the newest alone holds f2");
     assert!(frees(&fx.base, &l[2]).unwrap() < 10_000, "the oldest holds nothing of its own");
-    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
     {
-        let _busy = waiting(|| reserve(BUSY)).unwrap();
+        let _busy = reserve(&fx.base, BUSY).unwrap();
         assert_eq!(delete(&fx.base, &l[0]).unwrap_err(), BUSY);
     }
-    // TURN doesn't keep the route tests out: between these steps one of them may hold the slot.
-    assert!(waiting(|| delete(&fx.base, &l[0])).unwrap() > 50_000);
+    assert!(delete(&fx.base, &l[0]).unwrap() > 50_000);
     assert_eq!(ids(&fx), l[1..].to_vec());
-    assert_eq!(waiting(|| delete(&fx.base, &l[0])).unwrap_err(), "That backup isn't there any more.");
+    assert_eq!(delete(&fx.base, &l[0]).unwrap_err(), "That backup isn't there any more.");
 }
 
 #[test]

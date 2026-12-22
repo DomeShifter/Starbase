@@ -19,7 +19,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustic_backend::BackendOptions;
 use rustic_core::{
@@ -39,7 +38,9 @@ const SKIP: &[&str] = &["!*.tmp", "!.moving-*", "!**/.starbase-restoring-*", "!.
 /// is made again, and restic compares a backup with the last one from the same host.
 const HOST: &str = "starbase";
 
-static RUNNING: AtomicBool = AtomicBool::new(false);
+/// The servers (by their data folder) with a backup running, or one being deleted or started again.
+/// A program is one server; the tests run many side by side.
+static RUNNING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 /// Settings file reads and writes, one at a time.
 static FILE: Mutex<()> = Mutex::new(());
 
@@ -49,8 +50,8 @@ pub fn settings_path(base: &Path) -> PathBuf {
     base.join(".starsheets-backup.json")
 }
 
-pub fn running() -> bool {
-    RUNNING.load(Ordering::SeqCst)
+pub fn running(base: &Path) -> bool {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains(base)
 }
 
 pub fn load(base: &Path) -> Map<String, Value> {
@@ -313,11 +314,11 @@ fn mend(base: &Path, to: &str, key: &str) -> Result<usize, String> {
 }
 
 /// Takes the one backup slot for work other than a backup (delete, start again).
-fn reserve(busy: &str) -> Result<Run, String> {
-    if RUNNING.swap(true, Ordering::SeqCst) {
+fn reserve(base: &Path, busy: &str) -> Result<Run, String> {
+    if !RUNNING.lock().unwrap_or_else(|e| e.into_inner()).insert(base.to_path_buf()) {
         return Err(busy.into());
     }
-    Ok(Run { _reserved: () })
+    Ok(Run { reserved: base.to_path_buf() })
 }
 
 fn folder_and_key(base: &Path) -> Result<(String, String), String> {
@@ -364,7 +365,7 @@ pub fn frees(base: &Path, id: &str) -> Result<u64, String> {
 /// Deletes backup `id` and frees the space only it used straight away (no Undo, card 212).
 /// Returns the bytes freed.
 pub fn delete(base: &Path, id: &str) -> Result<u64, String> {
-    let _run = reserve(BUSY)?;
+    let _run = reserve(base, BUSY)?;
     let (to, key) = folder_and_key(base)?;
     let repo = open(&to, &key)?;
     let snaps = repo.get_all_snapshots().map_err(|e| unreadable("snapshots", e))?;
@@ -387,7 +388,7 @@ pub fn delete(base: &Path, id: &str) -> Result<u64, String> {
 /// "Start new backups here" (card 212): a damaged or emptied folder gets a new set of backups,
 /// locked with the same recovery key. Only restic's own parts are removed.
 pub fn fresh(base: &Path) -> Result<(), String> {
-    let _run = reserve(BUSY)?;
+    let _run = reserve(base, BUSY)?;
     let (to, key) = folder_and_key(base)?;
     let dir = Path::new(&to);
     match found(dir) {
@@ -530,12 +531,12 @@ pub fn prepare(to: &str, key: &str) -> Result<&'static str, String> {
 
 /// Reserves the one backup slot before starting work, including work handed to a thread.
 pub struct Run {
-    _reserved: (),
+    reserved: PathBuf,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
-        RUNNING.store(false, Ordering::SeqCst);
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.reserved);
     }
 }
 
@@ -546,7 +547,7 @@ pub fn start(base: &Path) -> Result<Run, String> {
     if !enabled(&read_settings(base)) {
         return Err(DISABLED.into());
     }
-    reserve("A backup is running already.")
+    reserve(base, "A backup is running already.")
 }
 
 impl Run {
