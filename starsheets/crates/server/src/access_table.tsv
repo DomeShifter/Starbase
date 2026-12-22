@@ -55,6 +55,7 @@ POST	/api/files	folder	Edit	n	own	upload into ?folder=; test:access_sweep_upload
 GET	/api/files/uploads	upload	starter	n	own	test:access_sweep_uploads
 POST	/api/files/uploads	folder	Edit	n	own	test:access_sweep_uploads
 POST	/api/new	folder	Edit	n	census	"New" popup: made as an upload into ?folder= (POST /api/files); refused: newfile_tests a_folder_you_may_not_change_is_refused
+POST	/api/templates/{x}	folder	Edit	n	census	made as an upload into ?folder= (POST /api/files); refused: gate_tests a_viewer_cannot_add_a_template_to_a_folder
 PUT|POST|DELETE|PATCH	/api/files/uploads/{upload}	upload	Edit	n	own	starter only, and still Edit on the folder; S3b finding: someone with no Edit there gets 403 for a real upload id and 404 for a made-up one (pinned); test:access_sweep_uploads
 POST	/api/files/batch	file	Edit	n	own	ids in body; test:access_sweep_jobs
 GET|POST	/api/files/batch/{job}	job	starter	n	own	test:access_sweep_jobs
@@ -71,6 +72,7 @@ POST	/api/files/{file}/kanban/{x}/bin	file	Edit	y	run
 POST	/api/files/{file}/kanban/{x}/restore	file	Edit	y	run	
 POST	/api/files/{file}/kanban/{x}/forget	file	Owner	y	run	
 POST	/api/files/{file}/copy	file	View	y	run	target must be Edit
+POST	/api/files/{file}/docx	file	View	y	run	.doc/.rtf only; target must be Edit
 POST	/api/files/{file}/move	file	Edit	y	run	target must be Edit
 GET	/api/files/{file}/activity	file	View	y	run	
 GET	/api/files/{file}/place	file	View	y	run	

@@ -68,6 +68,8 @@ mod findpath;
 #[cfg(test)]
 mod folder_leak_tests;
 mod folderlive;
+#[cfg(test)]
+mod gate_tests;
 mod grammar;
 mod guard;
 mod hidepath;
@@ -75,6 +77,8 @@ mod hidepath;
 mod home_start_tests;
 mod imports;
 mod kanbanbin;
+#[cfg(test)]
+mod legacy_save_tests;
 #[cfg(test)]
 mod library_route_tests;
 mod linkpreview;
@@ -557,6 +561,10 @@ const CONNECT_PAGE: &str = include_str!("connect.html");
 /// Checks a files/folders/bin request against what the person may do, fills in where things go
 /// by default (their own folder), and answers sharing and star requests itself. Returns the
 /// query to use, or the answer to send.
+///
+/// Card 336 S5: it refuses what it does not know. A request whose route-table row names no rule, or
+/// that no arm below judges, stops here; what only the server may say (`refused`, `can_restore`)
+/// is taken out of what the caller sent before any rule runs, and `space` too unless the rule reads it.
 async fn gate(
     app: &Shared,
     m: &str,
@@ -565,6 +573,12 @@ async fn gate(
     me: Option<auth::User>,
     body: &[u8],
 ) -> Result<HashMap<String, String>, Response<Body>> {
+    let Some(rule) = routes::gate(m, p) else { return Err(error(404, "not found")) };
+    q.remove("refused");
+    q.remove("can_restore");
+    if !rule.takes_space() {
+        q.remove("space");
+    }
     if !app.auth {
         // Card 310: with sign-in off the place route still answers (one space, "My files").
         if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "place" {
@@ -579,6 +593,8 @@ async fn gate(
             .await;
             return Err(r.unwrap_or_else(|| error(503, "busy")));
         }
+        // One person, and everything is theirs: they may restore (the store takes silence as no).
+        q.insert("can_restore".into(), "1".into());
         return Ok(q);
     }
     let Some(me) = me else { return Err(error(401, "please sign in")) };
@@ -738,7 +754,10 @@ async fn gate(
                     // is the owner's (the store also checks it is the caller's own space).
                     (["kanban", _, "bin" | "restore"], "POST") => need(role, Role::Edit)?,
                     (["kanban", _, "forget"], "POST") => need(role, Role::Owner)?,
-                    (["copy"], "POST") => {
+                    // Card 340 S2d: a `.doc`/`.rtf`'s first Save in Docs (`docx`) is a copy too: it
+                    // goes beside the original only when the person may add files there, else into
+                    // their own folder; a folder they picked must take new files.
+                    (["copy"] | ["docx"], "POST") => {
                         need(role, Role::View)?;
                         let parent = store::parent_of(&path);
                         let target = match q.get("folder") {
@@ -995,7 +1014,10 @@ async fn gate(
             (["usage", ..], _) => {
                 q.insert("space".into(), home.clone());
             }
-            _ => {}
+            // Transfers: `who` (set above) is the whole check.
+            _ if rule == routes::Gate::WhoOnly => {}
+            // Nothing above judged it: the store's own answer for what it does not know.
+            _ => return Err(error(404, "not found")),
         }
         Ok(q)
     })
@@ -2586,7 +2608,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let from_outside = !made_here
         && ((m == "POST"
             && ((p.len() == 1 && p[0] == "files" && (q.get("as_is").is_some_and(|v| v == "1") || q.get("imported").is_some_and(|v| v == "1")))
-                || (p.len() == 3 && p[0] == "files" && p[2] == "copy")))
+                // A `.docx` made from a `.doc`/`.rtf` (card 340 S2d) carries that file's content.
+                || (p.len() == 3 && p[0] == "files" && (p[2] == "copy" || p[2] == "docx"))))
             // The last piece of an upload in pieces (card 193): a file from outside, as an upload.
             || (m == "PUT" && p.len() == 3 && p[0] == "files" && p[1] == "uploads"));
     let (m2, p2) = (m.clone(), p.clone());
@@ -2683,6 +2706,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                         }
                         ("POST", [_, _, c]) if c == "copy" => {
                             v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", "a copy".to_string()))
+                        }
+                        ("POST", [_, _, c]) if c == "docx" => {
+                            v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", "a .docx copy".to_string()))
                         }
                         ("POST", [_, id, c]) if c == "rename" => Some((id.clone(), "renamed", act_q.get("name").cloned().unwrap_or_default())),
                         ("POST", [_, id, c]) if c == "move" => Some((id.clone(), "moved", act_q.get("folder").cloned().unwrap_or_default())),
