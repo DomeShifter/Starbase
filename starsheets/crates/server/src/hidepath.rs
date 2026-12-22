@@ -663,8 +663,11 @@ pub(crate) mod shown_whole {
 
     static ON: LazyLock<Mutex<HashMap<PathBuf, (bool, bool)>>> = LazyLock::new(Default::default);
 
+    /// The file list kept for a few seconds (listcache.rs) was made under the old setting: it goes,
+    /// or the next answer would be the one from before the switch.
     pub(crate) fn set(root: &Path, last_step_off: bool, sources_off: bool) {
         ON.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf(), (last_step_off, sources_off));
+        crate::listcache::folder_changed(root, "");
     }
     fn get(root: &Path) -> (bool, bool) {
         ON.lock().unwrap_or_else(|e| e.into_inner()).get(root).copied().unwrap_or_default()

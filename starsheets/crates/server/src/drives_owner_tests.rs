@@ -237,6 +237,30 @@ async fn the_file_list_loses_only_the_drive_in_a_second_copy() {
         assert!(list(&after.json, "folders").contains(&json!(at)), "{at} stays readable");
         assert!(list(&after.json, "files").iter().any(|f| f["folder"] == json!(at)), "and the file in it");
     }
+    // The list is kept for a few seconds: one made while they were in the drive is not given again
+    // once they are out, not even with its folder names blanked.
+    owner_in(&w, Some("viewer")).await;
+    let inside = boss_gets(&w, "/api/files").await.json;
+    assert!(list(&inside, "folders").contains(&json!(copy)), "control: in the drive the copy is listed");
+    owner_in(&w, None).await;
+    assert_eq!(boss_gets(&w, "/api/files").await.json, want, "taken out: the row goes, not only its folder's name");
+}
+
+/// The switch these tests turn the hiding off with drops the file list kept from before it. (It did
+/// not: with no change on the whole test server between two asks, the second got the first's list,
+/// made with the hiding off.) The kept answer here is dated far ahead, so no other test's change
+/// drops it: without the switch it is given again, with it never.
+#[tokio::test]
+async fn switching_the_hiding_drops_the_kept_file_list() {
+    let w = world().await;
+    let root = &w.app.store.root;
+    let key = || crate::listcache::key(root, &w.boss_is, "GET", &["files".to_string()], &Default::default()).unwrap();
+    crate::hidepath::shown_whole::set(root, true, true);
+    crate::listcache::put(key(), u64::MAX / 2, br#"{"files":[{"name":"Kept.csv"}]}"#.to_vec().into());
+    let kept = async || boss_gets(&w, "/api/files").await.json["files"][0]["name"] == json!("Kept.csv");
+    assert!(kept().await, "control: the kept list is given");
+    crate::hidepath::shown_whole::set(root, false, false);
+    assert!(!kept().await, "after the switch the list is made anew");
 }
 
 /// Review 1: a server folder that sits inside the drive (set up by hand) is not listed by its bare
