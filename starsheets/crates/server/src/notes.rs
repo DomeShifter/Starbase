@@ -412,7 +412,7 @@ pub(crate) fn stamp_secs(s: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let secs = (era * 146_097 + doe - 719_468) * 86_400 + secs_of_day;
     // Round trip: a day or time that doesn't exist (30 February, 25:00) is unknown, not guessed.
-    (format!("{}Z", crate::photos::routes::iso(secs)) == s).then_some(secs)
+    (format!("{}Z", crate::clock::iso(secs)) == s).then_some(secs)
 }
 
 /// Card 148 step 2b: one notebook loses the notes that have been binned for BIN_DAYS by the
@@ -435,7 +435,7 @@ fn purge_notes(pl: &Place, path: &Path, now: i64) -> io::Result<usize> {
     let Ok(mut book @ Value::Object(_)) = serde_json::from_slice::<Value>(&bytes) else { return Ok(0) };
     let Some(list) = book.get_mut("notes").and_then(Value::as_array_mut) else { return Ok(0) };
     let too_old = now - BIN_DAYS * 86400;
-    let stamp = format!("{}Z", crate::photos::routes::iso(now));
+    let stamp = format!("{}Z", crate::clock::iso(now));
     let before = list.len();
     let mut restamped = false;
     // Card 148 M2: repair duplicate ids first (as every other writer does), so removing a note never
@@ -932,7 +932,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     };
                     // The Bin fields are the server's (card 148): stamped here, never taken from
                     // the tab. A save that changes none of them is stored byte for byte.
-                    let stamp = format!("{}Z", crate::photos::routes::iso(now_s(&pl.dir)));
+                    let stamp = format!("{}Z", crate::clock::iso(now_s(&pl.dir)));
                     let stamped;
                     let body: &[u8] = if own_bin_fields(&now, &mut sent, &stamp, space, &crate::auth::account_id(store, space), role == Role::Owner) {
                         stamped = serde_json::to_vec(&sent).unwrap_or_default();
@@ -984,7 +984,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                             let n = &mut list[i];
                             n["from_state"] = json!(if state == "archived" { "archived" } else { "active" });
                             n["state"] = json!("binned");
-                            n["binned"] = json!(format!("{}Z", crate::photos::routes::iso(now_s(&pl.dir))));
+                            n["binned"] = json!(format!("{}Z", crate::clock::iso(now_s(&pl.dir))));
                             n["deleted_by"] = json!(space);
                             n["deleted_by_id"] = json!(crate::auth::account_id(store, space));
                             out = n.clone();
