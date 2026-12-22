@@ -105,6 +105,8 @@ impl TestHook {
         let ready = window.performance().map_or(0.0, |p| p.now());
         set("readyAt", &JsValue::from(ready));
         set("last", &JsValue::NULL);
+        // `crash(how)`: stops the app for real, to see what the page says then (card 403).
+        starbase_design::crash::install_test(ctx, &object);
         run.forget();
         state.forget();
         wait.forget();
