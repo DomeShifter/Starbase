@@ -381,6 +381,7 @@ static EXTRA: Section = Section {
             words: &["return", "cursor"],
             owner_only: false,
             on: Where::Both,
+            row: None,
         },
         Setting {
             // An owner-only row inside a section everyone sees: only the owner sees or finds it.
@@ -393,6 +394,7 @@ static EXTRA: Section = Section {
             words: &["template"],
             owner_only: true,
             on: Where::Both,
+            row: None,
         },
     ],
 };
@@ -497,4 +499,34 @@ fn save_gives_each_part_its_own_choices_once() {
     assert!(st.take_saved(|id| id.starts_with("sheets.")).is_empty(), "Sheets' part takes its choice once");
     assert_eq!(st.take_saved(|id| id.starts_with("appearance.")), [("appearance.scheme", Val::Text("dark".into()))]);
     assert!(st.take_saved(|_| true).is_empty());
+}
+
+/// Date, Time and Numbers share one row of the Formats section (mockup 1), and search still finds
+/// each one by itself, and all three by the row's name.
+#[test]
+fn s397c_the_three_default_formats_share_a_row_and_are_found_one_by_one() {
+    let sec = SECTIONS.iter().find(|s| s.id == "sheets.formats").unwrap();
+    let shared: Vec<_> = sec.settings.iter().map(|s| (s.label, s.row.map(|r| r.label))).collect();
+    let row = Some("Default formats");
+    assert_eq!(shared, [("Locale", None), ("Date", row), ("Time", row), ("Numbers", row), ("Numbers are written", None)]);
+    let found = |q: &str| search(App::Sheets, false, Where::Web, q).iter().map(|(_, s)| s.id).collect::<Vec<_>>();
+    assert_eq!(found("month"), ["sheets.formats.date"]);
+    assert_eq!(found("clock"), ["sheets.formats.time"]);
+    assert_eq!(found("new numbers"), ["sheets.formats.number"]);
+    assert_eq!(found("default formats"), ["sheets.formats.date", "sheets.formats.time", "sheets.formats.number"]);
+}
+
+/// A shared row is written like any other: a label and one full sentence, and the settings that
+/// share it stand next to each other (apart, they would be drawn as two rows with one name).
+#[test]
+fn s397c_shared_rows_have_a_sentence_and_their_settings_are_neighbours() {
+    for sec in SECTIONS {
+        let rows: Vec<_> = sec.settings.iter().map(|s| s.row).collect();
+        for r in rows.iter().flatten() {
+            assert!(!r.label.trim().is_empty() && r.sentence.ends_with('.') && r.sentence.chars().count() <= 160, "{}: {r:?}", sec.id);
+            let runs = rows.chunk_by(|a, b| a == b).filter(|c| c[0] == Some(*r)).collect::<Vec<_>>();
+            assert_eq!(runs.len(), 1, "{}: {:?} is in one place", sec.id, r.label);
+            assert!(runs[0].len() > 1, "{}: {:?} is shared by at least two", sec.id, r.label);
+        }
+    }
 }
