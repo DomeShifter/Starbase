@@ -230,3 +230,43 @@ async fn an_album_shows_no_picture_of_a_drive_in_a_second_copy_to_an_outsider() 
     assert!(!said.contains(&secret), "{said}");
     w.quiet(&r, "the album");
 }
+
+/// What the rule costs a list of 20,000 files: asked for every file and folder of the view, and the
+/// read of whose spaces there are, beside the whole view and the whole reply. Prints; run by hand.
+#[tokio::test]
+#[ignore = "a measurement"]
+async fn bench_the_rule_on_20000_files() {
+    let w = world().await;
+    for i in 0..20_000 {
+        let dir = w.app.store.full(&format!("{}/Year {}/Month {}", w.boss_is, i % 20, i % 240));
+        if i < 240 {
+            std::fs::create_dir_all(&dir).unwrap();
+        }
+        std::fs::write(dir.join(format!("Picture {i}.txt")), b"x").unwrap();
+    }
+    crate::listcache::changed();
+    assert!(boss_gets(&w, "/api/files").await.json["files"].as_array().unwrap().len() >= 20_000);
+    let user = w.user(&w.boss_is);
+    let mut ms: [Vec<f64>; 4] = Default::default();
+    let took = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+    for _ in 0..30 {
+        let t = std::time::Instant::now();
+        let a = Access::new(&w.app.store, true, Some(&user));
+        ms[0].push(took(t));
+        let t = std::time::Instant::now();
+        let hidden = a.file_paths.values().chain(a.folder_ids.keys()).filter(|p| a.unseen_drive(p).is_some()).count();
+        ms[1].push(took(t));
+        assert!(hidden > 0, "the drive's own folder");
+        let t = std::time::Instant::now();
+        assert!(crate::driveview::homes(&w.app.store).contains("ann"));
+        ms[2].push(took(t));
+        crate::listcache::changed();
+        let t = std::time::Instant::now();
+        boss_gets(&w, "/api/files").await;
+        ms[3].push(took(t));
+    }
+    for (what, mut all) in ["whole view", "the rule on every path", "whose spaces", "GET /api/files"].into_iter().zip(ms) {
+        all.sort_by(f64::total_cmp);
+        eprintln!("BENCH {what}: {:.3} ms ({:.3}-{:.3}) N={}", all[15], all[7], all[22], all.len());
+    }
+}
