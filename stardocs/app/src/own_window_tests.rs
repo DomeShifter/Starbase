@@ -127,6 +127,30 @@ fn desktop_a_save_at_once_saves_the_files_own() {
     assert!(!w.link.unsaved(&w.app));
 }
 
+/// Closing the window asks [`Link::unsaved`] right after the link's work: it means the file's own.
+#[test]
+fn desktop_typing_behind_another_document_counts_as_unsaved() {
+    let (mut h, dir, ..) = report("behind");
+    type_text(&mut h, "Last words ");
+    engine_opens_another(&mut h, &dir);
+    let ctx = h.ctx.clone();
+    let w = h.state_mut();
+    assert!(!w.app.session.dirty, "control: the other one in front has nothing to save");
+    w.link.tick(&mut w.app, &ctx);
+    assert!(w.link.unsaved(&w.app));
+}
+
+/// A document the page itself makes while it draws is gone in the same frame: nothing is typed in it.
+#[test]
+fn desktop_another_document_is_gone_when_the_window_is_drawn() {
+    let (mut h, dir, ..) = report("drawn");
+    engine_opens_another(&mut h, &dir);
+    let ctx = h.ctx.clone();
+    let w = h.state_mut();
+    ctx.run_ui(egui::RawInput::default(), |ui| crate::native::draw(&mut w.app, &mut w.shell, &w.link, ui)).drop_without_applying_deltas();
+    assert_eq!((body_text(&h).trim(), open_documents(&h)), ("Report", 1));
+}
+
 #[test]
 fn desktop_mail_merge_and_labels_leave_the_letter() {
     for (made, choices) in [("mailings.labels", json!({"text": "Ada"})), ("mailings.finish", json!({"records": "all"}))] {

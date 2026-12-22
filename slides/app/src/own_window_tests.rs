@@ -134,6 +134,42 @@ fn desktop_a_save_at_once_saves_the_files_own() {
     assert!(!w.link.unsaved(&w.app));
 }
 
+/// The link's work, and the drawing, each leave the file's own in front.
+#[test]
+fn desktop_another_deck_is_gone_within_the_frame() {
+    for drawing in [false, true] {
+        let (mut h, dir, ..) = report(&format!("frame-{drawing}"));
+        let other = dir.join("Other.pptx");
+        deck(&other, 6);
+        let ctx = h.ctx.clone();
+        let w = h.state_mut();
+        w.app.open_path(&other.to_string_lossy()).unwrap();
+        assert_eq!(slides(&w.app), 6, "control: the other one is in front");
+        if drawing {
+            ctx.run_ui(egui::RawInput::default(), |ui| crate::native::draw(&mut w.app, &mut w.shell, &w.link, ui)).drop_without_applying_deltas();
+        } else {
+            w.link.tick(&mut w.app, &ctx);
+        }
+        assert_eq!((slides(&h.state().app), open_decks(&h)), (2, 1), "drawing: {drawing}");
+    }
+}
+
+/// A file that opens only as a new presentation without a name (an outline) is not the window's own.
+#[test]
+fn desktop_an_outline_opened_as_slides_is_never_saved_over_it() {
+    let dir = temp_dir("own-outline");
+    let path = dir.join("notes.txt");
+    std::fs::write(&path, "First\nSecond\n").unwrap();
+    let link = Link::new(Box::new(LocalFile::open(path.clone())), folders(&dir));
+    let mut app = crate::native::make_app(&link, deckcraft_ui_egui::Services::default(), false);
+    let empty = app.session.active().unwrap().uid;
+    assert!(!link.open(&mut app));
+    assert_ne!(app.session.active().unwrap().uid, empty, "control: slides were made from it");
+    let save = app.services.host_save.as_mut().unwrap();
+    assert!(save("notes.pptx", b"slides", false).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"First\nSecond\n");
+}
+
 #[test]
 fn desktop_a_dropped_file_that_does_not_belong_changes_nothing_and_says_what_to_do() {
     for name in ["Other.deckcraft", "Other.odp", "Other.ppt", "paper.pdf", "letter.docx"] {
