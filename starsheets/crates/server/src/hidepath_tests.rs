@@ -1081,6 +1081,8 @@ async fn the_names_to_look_for_are_few() {
     let mut want = vec![drives[1].as_str(), "boss"];
     want.sort_unstable();
     assert_eq!(names, want, "the drive she is in ({}) is not looked for", drives[0]);
+    let finds = |drive: &str| a.names_any(json!({"folder": format!("{drive}/F1")}).to_string().as_bytes(), super::json_text);
+    assert!(finds(&drives[1]) && !finds(&drives[0]), "a reply that names only her own drive is sent as it came, without a rewrite");
 }
 
 /// Card 407: who is NOT blanked. Each person's own reply about places they may see comes back
