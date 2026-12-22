@@ -19,14 +19,14 @@ impl Home {
 
     pub(super) fn share_notices_arrived(&mut self, ctx: &egui::Context, list: Option<Vec<Notice>>) {
         if let Some(list) = list {
-            self.share_notices.arrived(ctx, list);
+            self.drv.share_notices.arrived(ctx, list);
         }
     }
 
     /// Every frame, after the message bar was drawn: a click on the notice sends ONE DELETE for
     /// that item and key, and Open then opens the item.
     pub(super) fn share_notice_ui(&mut self, ctx: &egui::Context) {
-        let Some(action) = self.share_notices.ui(ctx) else { return };
+        let Some(action) = self.drv.share_notices.ui(ctx) else { return };
         self.share_notice_acted(ctx, action);
     }
 

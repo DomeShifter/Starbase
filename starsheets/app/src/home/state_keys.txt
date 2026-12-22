@@ -152,11 +152,8 @@
 # not filled: home preview.element
 # not filled: home preview.playable
 # not filled: home shared_drives.activity.error
-# not filled: home shared_drives.activity.rows
 # not filled: home shared_drives.ask.refused
 # not filled: home shared_drives.move_in.asked
-# not filled: home shared_drives.notice
-# not filled: home shared_drives.share_notice.shown
 # not filled: home shared_drives.shown
 # not filled: home sharing
 # not filled: home tree.cut_rows
@@ -887,8 +884,15 @@ home shared_drives.move_in
 home shared_drives.move_in.asked
 home shared_drives.move_in.waiting
 home shared_drives.notice
+home shared_drives.notice.drive
+home shared_drives.notice.name
 home shared_drives.share_notice
 home shared_drives.share_notice.shown
+home shared_drives.share_notice.shown.canOpen
+home shared_drives.share_notice.shown.item
+home shared_drives.share_notice.shown.key
+home shared_drives.share_notice.shown.name
+home shared_drives.share_notice.shown.text
 home shared_drives.share_notice.waiting
 home shared_drives.shown
 home sharing

@@ -175,6 +175,7 @@ pub fn main() -> eframe::Result<()> {
 fn creator(start: Start) -> eframe::AppCreator<'static> {
     Box::new(move |cc| {
         let mut app = SheetApp::new(Session::new(), services());
+        app.session.thread_rule = Some(crate::notes::thread_rule());
         load_prefs(&mut app);
         starsheets_defaults(&mut app);
         // Update checks ask for Starbase's releases, and only when the person turned them on.

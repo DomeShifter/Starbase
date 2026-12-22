@@ -440,7 +440,7 @@ fn kittest_card303_added_notice_is_a_toast_with_open_and_dismiss() {
     let m = starbase_design::ui::message_bar::current(&ctx).expect("a toast");
     assert!(m.text.ends_with("added you to the shared drive Family"), "{}", m.text);
     assert_eq!((m.action.as_deref(), m.second.as_deref()), (Some("Open"), Some("Dismiss")));
-    assert_eq!(b.drive_notice.as_ref().map(|n| n.0.as_str()), Some("d3608b3f"));
+    assert_eq!(b.drv.drive_notice.as_ref().map(|n| n.0.as_str()), Some("d3608b3f"));
     // A later drives reload (any change reloads it) doesn't say it again this visit.
     starbase_design::ui::message_bar::clear(&ctx, drives::NOTICE_OWNER);
     b.drive_notice_arrived(&ctx, drives::parse_notices(&real(reply)));
@@ -460,12 +460,12 @@ fn kittest_card303_notices_show_one_after_another_and_dismiss_clears_only_the_sh
     b.drive_notice_arrived(&ctx, list);
     let text = |ctx: &egui::Context| starbase_design::ui::message_bar::current(ctx).map(|m| m.text);
     assert!(text(&ctx).unwrap().ends_with("Family"));
-    assert_eq!(b.drive_notice_queue.len(), 1, "Work waits");
+    assert_eq!(b.drv.drive_notice_queue.len(), 1, "Work waits");
     b.drive_notice_closed(&ctx, false);
     assert!(text(&ctx).unwrap().ends_with("Work"), "Dismiss shows the next one");
-    assert_eq!(b.drive_notice.as_ref().map(|n| n.0.as_str()), Some("d2"));
+    assert_eq!(b.drv.drive_notice.as_ref().map(|n| n.0.as_str()), Some("d2"));
     b.drive_notice_closed(&ctx, false);
-    assert!(b.drive_notice.is_none() && b.drive_notice_queue.is_empty());
+    assert!(b.drv.drive_notice.is_none() && b.drv.drive_notice_queue.is_empty());
 }
 
 // ---- Card 303 slice 7b: the grey "in <drive>" line on Search, Recent and Starred rows ----
