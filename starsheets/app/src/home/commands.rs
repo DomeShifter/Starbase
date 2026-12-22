@@ -10,7 +10,7 @@ impl Home {
     /// Every command Drive offers, in the order they are listed.
     pub(super) fn commands(&self) -> Vec<Command> {
         let up = self.up_view().is_some();
-        let mixed = self.mixed;
+        let mixed = self.sort.mixed;
         let c = |id: &str, label: &str, keys: &str| Command::new(id, label, keys);
         vec![
             c("go.mine", "Go › My Drive", ""),
@@ -27,7 +27,7 @@ impl Home {
             c("sort.name", "Sort › Sort by name", ""),
             c("sort.date", "Sort › Sort by date modified", ""),
             c("sort.size", "Sort › Sort by size", ""),
-            c("sort.flip", if self.descending { "Sort › Sort ascending" } else { "Sort › Sort descending" }, ""),
+            c("sort.flip", if self.sort.descending { "Sort › Sort ascending" } else { "Sort › Sort descending" }, ""),
             c("sort.folders", if mixed { "Sort › Keep folders at the top" } else { "Sort › Mix folders in with files" }, ""),
             c("help.search", "Help › Search every command", "Alt+/"),
             c("help.shortcuts", "Help › Keyboard shortcuts", "Ctrl+/"),
@@ -97,18 +97,18 @@ impl Home {
                     "sort.date" => 1,
                     _ => 2,
                 };
-                if self.sort_by != by {
-                    self.sort_by = by;
-                    self.descending = by != 0;
+                if self.sort.sort_by != by {
+                    self.sort.sort_by = by;
+                    self.sort.descending = by != 0;
                     self.save_sort();
                 }
             }
             "sort.flip" => {
-                self.descending = !self.descending;
+                self.sort.descending = !self.sort.descending;
                 self.save_sort();
             }
             "sort.folders" => {
-                self.mixed = !self.mixed;
+                self.sort.mixed = !self.sort.mixed;
                 self.save_sort();
             }
             "help.search" => self.finder.palette.open(Mode::Search),
@@ -121,6 +121,6 @@ impl Home {
     /// For the test hook: the sort now in force.
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn commands_state(&self) -> serde_json::Value {
-        serde_json::json!({ "sortBy": self.sort_by, "descending": self.descending, "mixed": self.mixed })
+        serde_json::json!({ "sortBy": self.sort.sort_by, "descending": self.sort.descending, "mixed": self.sort.mixed })
     }
 }

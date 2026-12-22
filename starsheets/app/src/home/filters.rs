@@ -92,8 +92,8 @@ mod tests {
         let mut home = Home::default();
         home.files = vec![f("a.xlsx", "ada/x", 1), f("b.docx", "ada", 2), f("c.xlsx", "ada", 3), f("d.pptx", "ada", 4), f("e.png", "ada", 5)];
         home.view = Some(View::Kind("sheet"));
-        home.sort_by = 1;
-        home.descending = true;
+        home.sort.sort_by = 1;
+        home.sort.descending = true;
         let names: Vec<String> = home.contents().1.iter().map(|r| r.name.clone()).collect();
         assert_eq!(names, ["c.xlsx", "a.xlsx"]);
         home.view = Some(View::Kind("slides"));

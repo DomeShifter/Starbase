@@ -132,3 +132,12 @@ fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Optio
 
 #[cfg(test)]
 mod wire_tests;
+
+/// Card 446: a mark of the rows (name, original place, delete time) a Bin page shows. The page
+/// sends it with Empty bin and the server works it out from its own Bin: another mark, another
+/// Bin. The order of the rows doesn't count.
+pub fn bin_mark<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str, i64)>) -> String {
+    let mut rows: Vec<_> = rows.into_iter().collect();
+    rows.sort_unstable();
+    starbase_design::save_sure::Fingerprint::of(serde_json::json!(rows).to_string().as_bytes()).to_text()
+}
