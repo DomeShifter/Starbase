@@ -2,12 +2,18 @@
 //! rest stays") against what the menu row really does: each test runs the row the menu runs and
 //! checks the sheet, then the words that say so. A command that changes breaks its sentence here.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use gridcraft_engine::core::CellRef;
 use gridcraft_ui_egui::{Services, SheetApp};
 use serde_json::json;
 
 use crate::menu_help::describe;
-use crate::shell::{entries, run_found};
+use crate::merge::MergeGuard;
+use crate::shell::{Shell, entries, run_found};
 
 fn sheet(cells: &[(&str, &str)]) -> SheetApp {
     let mut app = SheetApp::new(gridcraft_engine::Session::new(), Services::default());
@@ -24,6 +30,34 @@ fn choose(app: &mut SheetApp, range: &str, path: &str) {
     let e = entries().into_iter().find(|e| e.path == path).unwrap_or_else(|| panic!("no menu row {path}"));
     run_found(app, &egui::Context::default(), &e);
     assert!(app.message.is_none(), "{path}: {:?}", app.message);
+}
+
+type Page = Harness<'static, (SheetApp, Shell, MergeGuard)>;
+
+/// Chooses a row that may ask first, on a page that draws its question, and says whether it asked.
+fn choose_asking(cells: &[(&str, &str)], range: &str, path: &str) -> (Page, bool) {
+    let mut app = sheet(&[]);
+    app.fonts_ready = true;
+    // Text goes in as it is: a tab stays in its cell.
+    for (cell, v) in cells {
+        app.session.execute("range.setValues", json!({"range": cell, "values": [[v]], "parse": v.starts_with('=')})).unwrap();
+    }
+    app.session.execute("selection.set", json!({"range": range})).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 900.0)).allow_missing_glyphs().build_ui_state(
+        |ui, (app, shell, guard): &mut (SheetApp, Shell, MergeGuard)| {
+            shell.ui(app, ui);
+            let ctx = ui.ctx().clone();
+            guard.ui(app, &ctx);
+        },
+        (app, Shell::default(), MergeGuard::default()),
+    );
+    h.run_steps(4);
+    let e = entries().into_iter().find(|e| e.path == path).unwrap_or_else(|| panic!("no menu row {path}"));
+    let ctx = h.ctx.clone();
+    run_found(&mut h.state_mut().0, &ctx, &e);
+    h.run_steps(6);
+    let asked = h.query_by_label("Heads up!").is_some();
+    (h, asked)
 }
 
 fn at(app: &SheetApp, a1: &str) -> String {
@@ -90,16 +124,107 @@ fn automatic_shows_a_date_as_a_number_and_plain_text_keeps_the_next_typing() {
 }
 
 #[test]
-fn clear_formatting_unmerges_and_keeps_the_contents() {
-    let mut a = sheet(&[("A1", "word")]);
-    choose(&mut a, "A1:B1", "Format › Text › Bold");
-    choose(&mut a, "A1:B1", "Format › Merge cells › Merge all");
+fn clear_formatting_keeps_the_contents_and_does_not_always_unmerge() {
+    let path = "Format › Clear formatting";
     let merges = |a: &SheetApp| a.session.active().unwrap().wb.active().unwrap().merges.len();
-    assert!(bold(&a, "A1") && merges(&a) == 1, "positive control");
-    choose(&mut a, "A1:B1", "Format › Clear formatting");
-    assert!(!bold(&a, "A1") && merges(&a) == 0);
-    assert_eq!(at(&a, "A1"), "word");
-    says("Format › Clear formatting", &["unmerges", "contents stay"]);
+    for (with_bold, left) in [(true, 0), (false, 1)] {
+        let mut a = sheet(&[("A1", "word")]);
+        if with_bold {
+            choose(&mut a, "A1:B1", "Format › Text › Bold");
+        }
+        a.session.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+        assert!(bold(&a, "A1") == with_bold && merges(&a) == 1, "positive control");
+        choose(&mut a, "A1:B1", path);
+        assert!(!bold(&a, "A1"));
+        assert_eq!(merges(&a), left, "bold first: {with_bold}");
+        assert_eq!(at(&a, "A1"), "word");
+    }
+    says(path, &["Resets", "what the cells hold stays"]);
+    assert!(!describe(path).unwrap().contains("merge"), "it unmerges only sometimes, so it promises nothing");
+}
+
+#[test]
+fn a_total_takes_the_selected_cells_or_the_numbers_up_to_a_cell_without_one() {
+    for f in ["SUM", "AVERAGE", "COUNT", "MAX", "MIN"] {
+        let path = format!("Insert › Function › {f}");
+        let column = [("A1", "1"), ("A3", "3"), ("A4", "5")];
+        let mut a = sheet(&column);
+        choose(&mut a, "A5", &path);
+        assert_eq!(at(&a, "A5"), format!("={f}(A3:A4)"), "above, up to the empty A2");
+        let mut a = sheet(&column);
+        choose(&mut a, "A1:A4", &path);
+        assert_eq!(at(&a, "A5"), format!("={f}(A1:A4)"), "the selected cells, the gap too");
+        let mut a = sheet(&[("A1", "1"), ("C1", "3"), ("D1", "5")]);
+        choose(&mut a, "E1", &path);
+        assert_eq!(at(&a, "E1"), format!("={f}(C1:D1)"), "left, up to the empty B1");
+        let mut a = sheet(&[("A1", "1"), ("A2", "word"), ("A3", "3"), ("A4", "5")]);
+        choose(&mut a, "A5", &path);
+        assert_eq!(at(&a, "A5"), format!("={f}(A3:A4)"), "a word stops it as well as an empty cell");
+        says(&path, &["selected number", "above or left", "up to a cell without one"]);
+    }
+}
+
+#[test]
+fn merging_keeps_the_first_value_and_asks_before_losing_others() {
+    let several = [("B1", "two"), ("A2", "three"), ("B2", "four")];
+    for (how, one, kept) in
+        [("all", "into one", ["two", ""]), ("vertically", "each column", ["three", "two"]), ("horizontally", "each row", ["two", ""])]
+    {
+        let path = format!("Format › Merge cells › Merge {how}");
+        let (h, asked) = choose_asking(&several, "A1:B2", &path);
+        assert!(asked, "{path}: no question");
+        assert_eq!([at(&h.state().0, "A1"), at(&h.state().0, "B1")], ["", "two"], "{path}: nothing changes before the answer");
+        let mut h = h;
+        h.get_by_label("Merge").click();
+        h.run_steps(6);
+        assert_eq!([at(&h.state().0, "A1"), at(&h.state().0, "B1")], kept, "{path}: the first value, not the empty first cell");
+        let (h, asked) = choose_asking(&[("B2", "lone")], "A1:B2", &path);
+        assert!(!asked, "{path}: nothing is lost, so nothing to ask");
+        assert!(["A1", "B1", "A2"].iter().any(|c| at(&h.state().0, c) == "lone"), "{path}: a lone value is kept");
+        says(&path, &[one, "keeps the first value", "asks before losing others"]);
+    }
+}
+
+/// What each download holds of a sheet with a hidden row and column, the row as a click on it runs.
+#[test]
+fn downloads_hold_or_leave_out_hidden_rows_and_columns_as_they_say() {
+    let got: Rc<RefCell<Vec<Vec<u8>>>> = Rc::default();
+    let keep = got.clone();
+    let download = move |_: &str, bytes: &[u8]| keep.borrow_mut().push(bytes.to_vec());
+    let mut a = SheetApp::new(gridcraft_engine::Session::new(), Services { download: Some(Box::new(download)), ..Default::default() });
+    a.session.execute("file.new", json!({})).unwrap();
+    for (cell, v) in [("A1", "shown"), ("C1", "hiddencol"), ("A2", "hiddenrow"), ("A300", "last")] {
+        a.session.execute("cell.set", json!({"cell": cell, "input": v})).unwrap();
+    }
+    let pages = |a: &mut SheetApp| a.session.execute("file.exportPdf", json!({})).unwrap()["pages"].as_u64().unwrap();
+    a.session.execute("cell.set", json!({"cell": "AZ1", "input": "far right"})).unwrap();
+    let whole = pages(&mut a);
+    a.session.execute("home.hideColumns", json!({"cols": "C:AZ"})).unwrap();
+    let narrow = pages(&mut a);
+    a.session.execute("home.hideRows", json!({"rows": "2:299"})).unwrap();
+    assert!(whole > narrow && narrow > 1 && pages(&mut a) == 1, "hidden columns, then rows, take no room in the PDF: {whole}, {narrow}");
+
+    let mut file = |row: &str| {
+        got.borrow_mut().clear();
+        choose(&mut a, "A1", &format!("File › Download › {row}"));
+        assert_eq!(got.borrow().len(), 1, "{row}: one file");
+        got.borrow()[0].clone()
+    };
+    let (wb, _) = gridcraft_engine::io::open_bytes("t.xlsx", &file("Microsoft Excel (.xlsx)")).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    let text = |c: &str| sh.input_text(CellRef::parse(c).unwrap());
+    assert_eq!([text("C1"), text("A2")], ["hiddencol", "hiddenrow"]);
+    assert!(sh.is_col_hidden(2) && sh.is_row_hidden(1), "still hidden in Excel");
+    let page = String::from_utf8(file("Web page (.html)")).unwrap();
+    assert!(page.contains("shown") && !page.contains("hiddencol") && !page.contains("hiddenrow"), "{page}");
+    let csv = String::from_utf8(file("Comma-separated values (.csv)")).unwrap();
+    assert!(csv.contains("shown") && csv.contains("hiddencol") && csv.contains("hiddenrow"), "{csv}");
+
+    says("File › Download › Microsoft Excel (.xlsx)", &["all sheets", "hidden rows and columns come too, still hidden"]);
+    for row in ["PDF (.pdf)", "Web page (.html)"] {
+        says(&format!("File › Download › {row}"), &["hidden rows and columns are left out"]);
+    }
+    says("File › Download › Comma-separated values (.csv)", &["with its hidden rows and columns"]);
 }
 
 #[test]
@@ -128,7 +253,7 @@ fn sort_sheet_moves_whole_rows_and_spares_only_the_frozen_ones() {
 }
 
 #[test]
-fn sort_range_moves_just_the_selected_cells_or_the_whole_block() {
+fn sort_range_moves_just_the_selected_cells_or_the_whole_block_or_table() {
     let cells = [("A1", "Zoe"), ("B1", "z"), ("A2", "Al"), ("B2", "a")];
     let path = "Data › Sort range › Sort range by column {col} (A to Z)";
     let mut a = sheet(&cells);
@@ -137,7 +262,41 @@ fn sort_range_moves_just_the_selected_cells_or_the_whole_block() {
     let mut a = sheet(&cells);
     choose(&mut a, "A1", path);
     assert_eq!([at(&a, "A1"), at(&a, "A2"), at(&a, "B1"), at(&a, "B2")], ["Al", "Zoe", "a", "z"], "one cell: its whole block");
-    says(path, &["selected cells", "block"]);
+    let mut a = sheet(&[("A1", "Name"), ("B1", "Age"), ("A2", "Zoe"), ("B2", "1"), ("A3", "Al"), ("B3", "2")]);
+    a.session.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+    assert_eq!(a.session.active().unwrap().wb.active().unwrap().tables.len(), 1, "positive control");
+    choose(&mut a, "A2:A3", path);
+    assert_eq!(
+        [at(&a, "A2"), at(&a, "A3"), at(&a, "B2"), at(&a, "B3")],
+        ["Al", "Zoe", "2", "1"],
+        "in a table: all of it, not just the selected cells"
+    );
+    for order in ["A to Z", "Z to A"] {
+        says(&format!("Data › Sort range › Sort range by column {{col}} ({order})"), &["selected cells", "table", "one cell", "the whole block"]);
+    }
+}
+
+#[test]
+fn removing_duplicates_works_on_the_selected_cells_or_the_whole_block_or_table() {
+    let path = "Data › Data clean-up › Remove duplicates";
+    let cells = [("A1", "Name"), ("B1", "N"), ("A2", "Al"), ("B2", "1"), ("A3", "Al"), ("B3", "2"), ("A4", "Al"), ("B4", "1")];
+    let column = |a: &SheetApp, c: &str| [2, 3, 4].map(|r| at(a, &format!("{c}{r}")));
+    // Column A alone repeats twice; whole rows repeat once.
+    let mut a = sheet(&cells);
+    choose(&mut a, "A2:A4", path);
+    assert_eq!((column(&a, "A"), column(&a, "B")), (["Al", "", ""].map(String::from), ["1", "2", "1"].map(String::from)), "just the selected cells");
+    let mut a = sheet(&cells);
+    choose(&mut a, "A2", path);
+    assert_eq!(
+        (column(&a, "A"), column(&a, "B")),
+        (["Al", "Al", ""].map(String::from), ["1", "2", ""].map(String::from)),
+        "one cell: its whole block"
+    );
+    let mut a = sheet(&cells);
+    a.session.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
+    choose(&mut a, "A2:A4", path);
+    assert_eq!((column(&a, "A"), column(&a, "B")), (["Al", "Al", ""].map(String::from), ["1", "2", ""].map(String::from)), "in a table: all of it");
+    says(path, &["selected cells", "table", "one cell", "the whole block"]);
 }
 
 #[test]
@@ -153,10 +312,15 @@ fn randomise_leaves_the_formatting_where_it_is() {
 }
 
 #[test]
-fn split_text_splits_the_first_column_at_tabs_and_nowhere_else() {
-    let mut a = sheet(&[("A2", "c,d e")]);
-    a.session.execute("range.setValues", json!({"range": "A1", "values": [["a\tb"]], "parse": false})).unwrap();
-    choose(&mut a, "A1:A2", "Data › Split text to columns");
-    assert_eq!([at(&a, "A1"), at(&a, "B1"), at(&a, "A2"), at(&a, "B2")], ["a", "b", "c,d e", ""]);
-    says("Data › Split text to columns", &["first selected column", "tab"]);
+fn split_text_splits_the_first_column_at_tabs_keeps_formulas_and_asks_first() {
+    let path = "Data › Split text to columns";
+    let (h, asked) = choose_asking(&[("A1", "a\tb"), ("A2", "c,d e"), ("A3", "=1/3"), ("C1", "x\ty")], "A1:C3", path);
+    let a = &h.state().0;
+    assert!(!asked, "B1 is empty, so nothing to ask");
+    assert_eq!([at(a, "A1"), at(a, "B1"), at(a, "A2"), at(a, "B2")], ["a", "b", "c,d e", ""]);
+    assert_eq!([at(a, "A3"), at(a, "C1")], ["=1/3", "x\ty"], "a formula stays one, and only the first column is split");
+    let (h, asked) = choose_asking(&[("A1", "a\tb"), ("B1", "mine")], "A1", path);
+    assert!(asked, "B1 is filled: no question");
+    assert_eq!([at(&h.state().0, "A1"), at(&h.state().0, "B1")], ["a\tb", "mine"], "nothing changes before the answer");
+    says(path, &["first selected column", "tab", "keeps formulas", "asks before replacing"]);
 }
