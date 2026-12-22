@@ -24,7 +24,8 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::SystemTime;
 
-use wordcraft_ui_egui::{Services, WordApp};
+use starbase_design::own_doc::{NO_MERGE_HERE, NOT_THIS_WINDOW, Own, READ_AGAIN, Turn};
+use wordcraft_ui_egui::{FileDialogRequest, Services, WordApp};
 
 use crate::opening::{self, Got};
 
@@ -376,6 +377,8 @@ struct State {
     /// The file's password is asked for, over this document ([`opening::settled`]): until then the
     /// page is not the file, and nothing is saved.
     asking: Option<u64>,
+    /// Card 458: which of the engine's documents is the file's.
+    own: Own,
     /// An Open dialog on its way.
     picking: Option<Receiver<Option<PathBuf>>>,
     /// What the program should do next (see [`Request`]).
@@ -411,6 +414,7 @@ impl Link {
             retry: None,
             download_next: false,
             asking: None,
+            own: Own::default(),
             picking: None,
             requests: Vec::new(),
             server: None,
@@ -435,6 +439,18 @@ impl Link {
         // WordCraft takes its host save path only while `download` is set: then `host_save` gets
         // every file, and exports come back here.
         services.download = Some(Box::new(save_elsewhere));
+        // The engine's own Open would put the picked document in front of this one: Open is ours.
+        // (A dialog whose answer never comes counts as cancelled.)
+        if let Some(dialog) = services.file_dialog.take() {
+            let link = self.clone();
+            services.file_dialog = Some(Box::new(move |asked: FileDialogRequest| match &asked {
+                FileDialogRequest::Open { purpose } if purpose == "document" => {
+                    link.home();
+                    channel().1
+                }
+                _ => dialog(asked),
+            }));
+        }
         let link = self.clone();
         services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], _save_as: bool| {
             if !is_document(name) {
@@ -443,6 +459,10 @@ impl Link {
             if link.state.borrow().asking.is_some() {
                 return Err("This document isn't open yet, so nothing is saved".into());
             }
+            // Card 458: another document is never saved into this file, whoever asks.
+            if !link.state.borrow().own.may_save() {
+                return Err(NOT_THIS_WINDOW.into());
+            }
             if std::mem::take(&mut link.state.borrow_mut().download_next) {
                 let shown = link.name();
                 save_elsewhere(if shown.is_empty() { name } else { &shown }, bytes)?;
@@ -450,6 +470,56 @@ impl Link {
             link.save(name, bytes.to_vec());
             Ok(())
         }));
+    }
+
+    /// The window put document `id` there itself: it is the file's.
+    pub fn owns(&self, id: u64) {
+        self.state.borrow_mut().own.placed(id);
+    }
+
+    /// Card 458: the document in the window is the file's own, before anything is saved and after
+    /// every frame. While a password is asked, [`Self::opened`] says whose the page is.
+    pub fn keep_own(&self, app: &mut WordApp) {
+        let (mut own, asking) = {
+            let s = self.state.borrow();
+            (s.own, s.asking.is_some())
+        };
+        // The engine is not run while `state` is borrowed: it calls back into this link.
+        let turn = if asking { own.look(Some(app.session.document_id()), |id| app.session.is_open(id)) } else { opening::keep(app, &mut own) };
+        self.state.borrow_mut().own = own;
+        if asking {
+            return;
+        }
+        match turn {
+            Turn::Ours => {}
+            Turn::Back(_) => self.say(NO_MERGE_HERE.into()),
+            Turn::Gone => self.open_again(app),
+        }
+    }
+
+    /// The file's own document was closed, and a blank page stands there: the file is read again, or
+    /// what a failed save still holds is shown, which is newer.
+    fn open_again(&self, app: &mut WordApp) {
+        // Any other document still open was never a file here.
+        let page = app.session.document_id();
+        for other in app.session.documents().iter().map(|d| d.id).filter(|id| *id != page) {
+            if let Err(e) = app.session.close_document(other) {
+                log::warn!("another document stays open: {e}");
+            }
+        }
+        let kept = self.state.borrow().retry.as_ref().map(|(name, bytes, _)| (name.clone(), bytes.clone()));
+        let back = match kept {
+            Some((name, bytes)) => {
+                let got = opening::open(app, &name, &bytes);
+                self.opened(app, &got)
+            }
+            // A new document, never saved: the blank page is it.
+            None if self.name().is_empty() => false,
+            None => self.open(app),
+        };
+        if back {
+            self.say(READ_AGAIN.into());
+        }
     }
 
     /// Reads the file into the app. `false` when it can't: the reason is in the title row, and the
@@ -464,7 +534,7 @@ impl Link {
                 self.opened(app, &got)
             }
             Err(e) => {
-                self.not_opened(&format!("Couldn't open the document: {e}"));
+                self.not_opened(app, &format!("Couldn't open the document: {e}"));
                 false
             }
         }
@@ -476,10 +546,13 @@ impl Link {
         // The keyboard is the page's again, after a password question too.
         app.canvas.want_focus = !matches!(got, Got::Asking(_));
         match got {
-            Got::Shown => self.remember(),
+            Got::Shown => {
+                self.owns(app.session.document_id());
+                self.remember();
+            }
             Got::Asking(over) => self.state.borrow_mut().asking = Some(*over),
             Got::Failed(why) => {
-                self.not_opened(&format!("Couldn't open \"{}\" ({why})", self.name()));
+                self.not_opened(app, &format!("Couldn't open \"{}\" ({why})", self.name()));
                 return false;
             }
         }
@@ -487,11 +560,19 @@ impl Link {
     }
 
     /// The file is not on the page: what is typed there is a new document, and the file is never
-    /// written (card 418: the blank page was saved over it).
-    fn not_opened(&self, why: &str) {
+    /// written (card 418: the blank page was saved over it). Only while a failed save is still to be
+    /// written to the file does the link stay with it; then the blank page is nobody's.
+    fn not_opened(&self, app: &WordApp, why: &str) {
         let t = self.now();
         let mut s = self.state.borrow_mut();
         log::warn!("{why}");
+        let page = app.session.document_id();
+        if s.retry.is_some() {
+            s.own.stand_in(page);
+            s.notice = Some((format!("{why}. Your last changes are still being saved to it. This empty page isn't saved."), t));
+            return;
+        }
+        s.own.placed(page);
         s.store = Box::new(LocalFile::new_in(s.folders.documents.clone()));
         s.notice = Some((format!("{why}. This is a new document."), t));
     }
@@ -731,6 +812,7 @@ impl Link {
 
     /// Saves now, without waiting for the quiet moment (closing the window).
     pub fn save_now(&self, app: &mut WordApp) {
+        self.keep_own(app);
         self.state.borrow_mut().dirty_since = None;
         crate::shell::run(app, "file.save", serde_json::json!({}));
     }
@@ -743,6 +825,7 @@ impl Link {
     /// Every frame: news for the status line, a picked file to open, and the save made by itself
     /// once the document has been left alone for a moment.
     pub fn tick(&self, app: &mut WordApp, ctx: &egui::Context) {
+        self.keep_own(app);
         // Card 366: a pasted table cut to 63 columns says so in the title row, like other news.
         if let Some(note) = crate::shell::take_paste_note(app) {
             self.news(note);

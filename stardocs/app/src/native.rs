@@ -9,10 +9,12 @@
 
 use std::path::{Path, PathBuf};
 
+use starbase_design::own_doc::{DROPPED, NOT_FOR_DOCS, take_doors};
 use wordcraft_engine::Session;
 use wordcraft_ui_egui::{FileDialogAnswer, FileDialogRequest, HostChrome, Services, WordApp};
 
 use crate::localfile::{self, Folders, Link, LocalFile, Request};
+use crate::opening;
 use crate::serverfile::ServerDoc;
 
 /// The desktop entry's app id (packaging/linux), also the window's Wayland app id / X11 class.
@@ -314,6 +316,7 @@ pub fn make_app(link: &Link, services: Services, stored_prefs: Option<&str>) -> 
         crate::shell::docs_defaults(&mut doc);
         app.replace_startup_document(doc);
     }
+    link.owns(app.session.document_id());
     app
 }
 
@@ -338,18 +341,15 @@ pub fn open_here(app: &mut WordApp, link: &mut Link, path: PathBuf, folders: &Fo
 }
 
 /// The window's work before it draws: its keys, WordCraft's own work, the link's.
-pub fn work(app: &mut WordApp, _shell: &mut crate::shell::Shell, link: &Link, ctx: &egui::Context) {
+pub fn work(app: &mut WordApp, shell: &mut crate::shell::Shell, link: &Link, ctx: &egui::Context) {
     use egui::{Key, KeyboardShortcut, Modifiers};
-    // Docs' Ctrl+O is the Open dialog (WordCraft's would open the file in another window of
-    // its own, without our menus); Ctrl+S saves now.
-    let (open, save) = ctx.input_mut(|i| {
-        (
-            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O)),
-            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)),
-        )
-    });
-    if open {
-        link.home();
+    // Card 458: the keys by which WordCraft would put another document in front (Ctrl+O, Ctrl+N…)
+    // do what our own menu does; Ctrl+S saves now.
+    let mac = ctx.os().is_mac();
+    let (door, save) =
+        ctx.input_mut(|i| (take_doors(&mut i.events, mac), i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S))));
+    if let Some(door) = door {
+        shell.door(app, ctx, Some(link), door);
     }
     if save {
         link.save_now(app);
@@ -358,15 +358,22 @@ pub fn work(app: &mut WordApp, _shell: &mut crate::shell::Shell, link: &Link, ct
     link.tick(app, ctx);
 }
 
-/// Files dropped on the window: a document opens (here, or in a window of its own); pictures and
-/// other files go to WordCraft, which inserts them.
+/// Files dropped on the window: a document opens (here, or in a window of its own); a picture goes
+/// to WordCraft, which inserts it. Anything else would open as another document, or become a mail
+/// merge list: it is left alone, and the title row says what to do.
 pub fn drops(link: &Link, raw: &mut egui::RawInput) {
     for f in std::mem::take(&mut raw.dropped_files) {
         let p = f.path().to_path_buf();
         if p.is_file() && p.extension().and_then(|e| e.to_str()).is_some_and(|e| localfile::DOC_EXTS.contains(&e.to_ascii_lowercase().as_str())) {
             link.open_path(p);
-        } else {
+            continue;
+        }
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if opening::drop_belongs(&name) {
             raw.dropped_files.push(f);
+        } else {
+            let why = opening::turned_away(&name);
+            link.say(if why == DROPPED { NOT_FOR_DOCS } else { why }.into());
         }
     }
 }
@@ -375,6 +382,7 @@ pub fn drops(link: &Link, raw: &mut egui::RawInput) {
 pub fn draw(app: &mut WordApp, shell: &mut crate::shell::Shell, link: &Link, ui: &mut egui::Ui) {
     shell.ui(app, ui, Some(link));
     app.ui(ui);
+    link.keep_own(app);
 }
 
 struct Desktop {

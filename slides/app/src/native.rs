@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use deckcraft_engine::Session;
 use deckcraft_ui_egui::{Services, SlideApp};
+use starbase_design::own_doc::{NOT_FOR_SLIDES, take_doors};
 
 use crate::localfile::{self, Folders, Link, LocalFile, Request};
 use crate::serverfile::ServerDoc;
@@ -304,11 +305,10 @@ pub fn make_app(link: &Link, services: Services, new: bool) -> SlideApp {
     if let Err(e) = app.start_for_host() {
         log::error!("new presentation: {e}");
     }
+    // Until a file is there the empty one stands in, and is never saved over it.
+    link.stands_in(&app);
     if new {
-        let blank = app.session.active().map(|d| d.doc.clone()).and_then(|doc| deckcraft_engine::cmd::file::save_bytes(&doc, "pptx").ok());
-        if let Some(bytes) = blank {
-            app.open_from_host(Some(localfile::NEW_NAME), &bytes);
-        }
+        link.new_deck(&mut app);
     }
     app
 }
@@ -405,10 +405,15 @@ impl Desktop {
 }
 
 /// The window's work before it draws: its keys, DeckCraft's own work, the link's.
-pub fn work(app: &mut SlideApp, _shell: &mut crate::shell::Shell, link: &Link, ctx: &egui::Context) {
-    let (open, save) = take_shortcuts(ctx);
-    if open {
-        link.home();
+pub fn work(app: &mut SlideApp, shell: &mut crate::shell::Shell, link: &Link, ctx: &egui::Context) {
+    use egui::{Key, KeyboardShortcut, Modifiers};
+    // Card 458: the keys by which DeckCraft would put another presentation in front (Ctrl+O, Ctrl+N…)
+    // do what our own menu does; Ctrl+S saves now.
+    let mac = ctx.os().is_mac();
+    let (door, save) =
+        ctx.input_mut(|i| (take_doors(&mut i.events, mac), i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S))));
+    if let Some(door) = door {
+        shell.door(app, link, door);
     }
     if save {
         link.save_now(app);
@@ -417,15 +422,18 @@ pub fn work(app: &mut SlideApp, _shell: &mut crate::shell::Shell, link: &Link, c
     link.tick(app, ctx);
 }
 
-/// Files dropped on the window: a presentation opens (here, or in a window of its own); pictures
-/// and other files go to DeckCraft, which inserts them.
+/// Files dropped on the window: a presentation opens (here, or in a window of its own); a picture,
+/// a sound or an outline goes to DeckCraft, which inserts it. Anything else is left alone, and the
+/// title row says what to do.
 pub fn drops(link: &Link, raw: &mut egui::RawInput) {
     for f in std::mem::take(&mut raw.dropped_files) {
         let p = f.path().to_path_buf();
         if p.is_file() && localfile::is_presentation(&p.to_string_lossy()) {
             link.open_path(p);
-        } else {
+        } else if p.file_name().is_some_and(|n| crate::own::drop_belongs(&n.to_string_lossy())) {
             raw.dropped_files.push(f);
+        } else {
+            link.say(NOT_FOR_SLIDES.into());
         }
     }
 }
@@ -434,18 +442,7 @@ pub fn drops(link: &Link, raw: &mut egui::RawInput) {
 pub fn draw(app: &mut SlideApp, shell: &mut crate::shell::Shell, link: &Link, ui: &mut egui::Ui) {
     shell.ui(app, ui, Some(link));
     app.ui(ui);
-}
-
-/// Ctrl+O and Ctrl+S, taken before DeckCraft sees them: Open is ours (DeckCraft's would open the
-/// file as a second presentation in this window, without our saves); Save saves now.
-fn take_shortcuts(ctx: &egui::Context) -> (bool, bool) {
-    use egui::{Key, KeyboardShortcut, Modifiers};
-    ctx.input_mut(|i| {
-        (
-            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O)),
-            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)),
-        )
-    })
+    link.keep_own(app);
 }
 
 impl eframe::App for Desktop {

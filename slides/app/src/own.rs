@@ -1,5 +1,5 @@
 //! Card 458: the page saves one file, and DeckCraft can hold several presentations. The rule is the
-//! shared `own_doc`; this is DeckCraft's side of it, without the browser, so it is tested natively.
+//! shared `own_doc`; this is DeckCraft's side of it, for the browser and the desktop program.
 
 use deckcraft_ui_egui::SlideApp;
 use starbase_design::own_doc::{Own, Turn};
@@ -33,7 +33,6 @@ pub fn keep(app: &mut SlideApp, own: &mut Own) -> Turn {
 /// Opens the file's `bytes` on the page, which is then the file's own. False: they could not be
 /// opened, and whose the page is has not changed. An empty page that stood there goes, also with
 /// something on it: it was never the file, and left open behind it would count as unsaved for ever.
-#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
 pub fn open(app: &mut SlideApp, own: &mut Own, name: &str, bytes: &[u8]) -> bool {
     let before = shown(app);
     app.open_from_host(Some(name), bytes);

@@ -1897,7 +1897,6 @@ impl Shell {
     }
 
     /// Card 458: a key by which the engine would open another document does what our menu does.
-    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(crate) fn door(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>, door: starbase_design::own_doc::Door) {
         use starbase_design::own_doc::Door;
         match door {

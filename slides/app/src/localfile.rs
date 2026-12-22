@@ -24,6 +24,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::SystemTime;
 
 use deckcraft_ui_egui::{Services, SlideApp};
+use starbase_design::own_doc::{NOT_THIS_WINDOW, ONE_IN_WINDOW, Own, READ_AGAIN, Turn};
 
 use crate::shell::{Drive as _, Saved};
 
@@ -328,6 +329,8 @@ struct State {
     notice: Option<(String, f64)>,
     dirty_since: Option<f64>,
     retry: Option<(String, Vec<u8>, f64)>,
+    /// Card 458: which of the engine's presentations is the file's.
+    own: Own,
     /// An Open dialog on its way.
     picking: Option<Receiver<Option<PathBuf>>>,
     requests: Vec<Request>,
@@ -365,6 +368,7 @@ impl Link {
             notice: None,
             dirty_since: None,
             retry: None,
+            own: Own::default(),
             picking: None,
             requests: Vec::new(),
             server: None,
@@ -394,6 +398,10 @@ impl Link {
         let link = self.clone();
         services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], _save_as: bool| {
             if is_presentation(name) {
+                // Card 458: another presentation is never saved into this file, whoever asks.
+                if !link.state.borrow().own.may_save() {
+                    return Err(NOT_THIS_WINDOW.into());
+                }
                 link.save(name, bytes.to_vec());
                 return Ok(());
             }
@@ -404,6 +412,87 @@ impl Link {
             }
             save_elsewhere(name, bytes)
         }));
+        // The engine's own Open would put the picked presentation in front of this one: Open is ours.
+        if let Some(mut pick) = services.pick_open.take() {
+            let link = self.clone();
+            services.pick_open = Some(Box::new(move |purpose: &str| {
+                if purpose == "open" {
+                    link.home();
+                    return None;
+                }
+                pick(purpose)
+            }));
+        }
+    }
+
+    /// The empty presentation in the window is not the file, and is never saved over it.
+    pub fn stands_in(&self, app: &SlideApp) {
+        if let Some(uid) = crate::own::shown(app) {
+            self.state.borrow_mut().own.stand_in(uid);
+        }
+    }
+
+    /// Makes the empty presentation in the window a new one: named, and the window's own.
+    pub fn new_deck(&self, app: &mut SlideApp) {
+        let blank = app.session.active().map(|d| d.doc.clone()).and_then(|doc| deckcraft_engine::cmd::file::save_bytes(&doc, "pptx").ok());
+        if let Some(bytes) = blank {
+            self.place(app, NEW_NAME, &bytes);
+        }
+    }
+
+    /// Opens `bytes` in the window, which is then the file's own. False: they could not be opened, or
+    /// only as a repaired copy without a name, which is not the file and is never saved over it.
+    fn place(&self, app: &mut SlideApp, name: &str, bytes: &[u8]) -> bool {
+        let mut own = self.state.borrow().own;
+        let opened = crate::own::open(app, &mut own, name, bytes);
+        self.state.borrow_mut().own = own;
+        if opened && app.session.active().is_some_and(|d| d.path.as_deref() == Some(name)) {
+            return true;
+        }
+        if opened {
+            self.stands_in(app);
+        }
+        false
+    }
+
+    /// Card 458: the presentation in the window is the file's own, before anything is saved and
+    /// after every frame.
+    pub fn keep_own(&self, app: &mut SlideApp) {
+        let mut own = self.state.borrow().own;
+        let turn = crate::own::keep(app, &mut own);
+        self.state.borrow_mut().own = own;
+        match turn {
+            Turn::Ours => {}
+            Turn::Back(_) => self.say(ONE_IN_WINDOW.into()),
+            Turn::Gone => self.open_again(app),
+        }
+    }
+
+    /// The file's own presentation was closed: the file is read again, or what a failed save still
+    /// holds is shown, which is newer.
+    fn open_again(&self, app: &mut SlideApp) {
+        // Any other presentation still open was never a file here.
+        while !app.session.documents().is_empty() {
+            app.session.close_document(0);
+        }
+        if let Err(e) = app.start_for_host() {
+            log::error!("an empty presentation: {e}");
+            return;
+        }
+        self.stands_in(app);
+        let kept = self.state.borrow().retry.as_ref().map(|(name, bytes, _)| (name.clone(), bytes.clone()));
+        let back = match kept {
+            Some((name, bytes)) => self.show(app, &name, &bytes),
+            // A new presentation, never saved.
+            None if self.name().is_empty() => {
+                self.new_deck(app);
+                false
+            }
+            None => self.open(app),
+        };
+        if back {
+            self.say(READ_AGAIN.into());
+        }
     }
 
     /// Reads the file into the app (taking the place of the empty presentation it started
@@ -412,22 +501,30 @@ impl Link {
         let read = self.state.borrow_mut().store.read();
         let name = self.name();
         match read {
-            Ok(bytes) => {
-                app.open_from_host(Some(&name), &bytes);
-                let opened = app.session.active().is_some_and(|d| d.path.as_deref() == Some(name.as_str()));
-                if opened {
-                    self.remember();
-                } else {
-                    let why = app.status.as_ref().map(|(m, _)| m.clone()).unwrap_or_else(|| "not a presentation Starbase Slides can read".into());
-                    self.fail(&format!("Couldn't open \"{name}\": {why}"));
-                }
-                opened
-            }
+            Ok(bytes) => self.show(app, &name, &bytes),
             Err(e) => {
                 self.fail(&format!("Couldn't open the presentation: {e}"));
                 false
             }
         }
+    }
+
+    /// Puts the file's `bytes` in the window; when they do not open, the title row says why.
+    fn show(&self, app: &mut SlideApp, name: &str, bytes: &[u8]) -> bool {
+        let opened = self.place(app, name, bytes);
+        if opened {
+            self.remember();
+        } else {
+            let why = app.status.as_ref().map(|(m, _)| m.clone()).unwrap_or_else(|| "not a presentation Starbase Slides can read".into());
+            self.fail(&format!("Couldn't open \"{name}\": {why}"));
+        }
+        opened
+    }
+
+    /// Shows `msg` in the title row at once.
+    pub fn say(&self, msg: String) {
+        let t = self.now();
+        self.state.borrow_mut().notice = Some((msg, t));
     }
 
     fn remember(&self) {
@@ -476,6 +573,7 @@ impl Link {
 
     /// Saves now, without waiting for the quiet moment (Ctrl+S, closing the window).
     pub fn save_now(&self, app: &mut SlideApp) {
+        self.keep_own(app);
         self.state.borrow_mut().dirty_since = None;
         if let Err(e) = app.run("file.save", serde_json::json!({})) {
             app.set_status(e);
@@ -490,6 +588,7 @@ impl Link {
     /// Every frame: news for the status line, a picked file to open, and the save made by itself
     /// once the presentation has been left alone for a moment (never during a slideshow).
     pub fn tick(&self, app: &mut SlideApp, ctx: &egui::Context) {
+        self.keep_own(app);
         let news = std::mem::take(&mut self.state.borrow_mut().news);
         let t = self.now();
         for msg in news {
