@@ -194,7 +194,7 @@ impl Home {
                 }
             } else if (self.list || self.view == Some(View::Storage)) && !order.is_empty() {
                 self.list_ui(ui, &order, &mut clicked_item);
-            } else if self.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
+            } else if self.sort.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
                 // Folders mixed in with files: everything as cards, in the sort's order.
                 let fo: HashMap<&str, &FolderRow> = folders.iter().map(|f| (f.path.as_str(), f)).collect();
                 let fi: HashMap<&str, &FileRow> = files.iter().map(|f| (f.id.as_str(), f)).collect();
@@ -642,7 +642,7 @@ impl Home {
             }
             left.push(HeadItem::Count { longest: full.clone(), full, short });
         }
-        let sort = ["Name", "Date modified", "Size"].get(self.sort_by as usize).unwrap_or(&"Name").to_string();
+        let sort = ["Name", "Date modified", "Size"].get(self.sort.sort_by as usize).unwrap_or(&"Name").to_string();
         let view = (self.view != Some(View::Storage)).then_some(if self.list { 0 } else { 1 });
         let path: Vec<String> = crumbs.iter().map(|c| c.0.clone()).collect();
         let nav = [!self.back.is_empty(), !self.forward.is_empty(), self.up_view().is_some()];
