@@ -1,0 +1,30 @@
+# Quick checks that a build is repeatable (card 352): one Rust version (rust-toolchain.toml) in every workflow and the build
+# image, and complete Cargo.lock files in all three workspaces. Nothing is compiled.
+name: Rust version
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: One Rust version everywhere
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/check-rust-version.py --self-test
+      - run: python3 scripts/check-rust-version.py
+
+  locks:
+    name: Cargo.lock files are complete
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust
+      - run: scripts/check-lock-files.sh
+      - run: scripts/check-lock-files.sh --self-test

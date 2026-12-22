@@ -1,0 +1,12 @@
+#!/bin/sh
+# The version of every tool the builds use, one per line.
+rustc -V
+cargo -V
+rustup component list --installed
+for tool in "trunk --version" "twiggy --version" "gcc --version" "x86_64-w64-mingw32-gcc --version" "gdb --version" \
+  "ffmpeg -version" "exiftool -ver" "rsvg-convert --version" "appstreamcli --version" "desktop-file-validate --version" "git --version"; do
+  echo "${tool%% *}: $($tool 2>&1 | head -1)"
+done
+for package in libgtk-3-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libasound2-dev pkg-config xvfb file; do
+  dpkg-query -W -f '${Package} ${Version}\n' "$package"
+done
