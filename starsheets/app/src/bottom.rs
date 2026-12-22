@@ -65,6 +65,9 @@ pub struct Bottom {
     /// How wide the quick sum was last frame: the tabs get the rest (to-do 2 row 28: a fixed
     /// 220 px left a gap when it was short or hidden).
     quick_w: f32,
+    /// How many times the quick sum was worked out.
+    #[cfg(test)]
+    worked_out: u32,
 }
 
 /// How long the tab strip takes to slide after a click on ◀ or ▶ (seconds).
@@ -591,6 +594,10 @@ impl Bottom {
             return 0.0;
         }
         let st = gridcraft_engine::display::stats(sh, &d.selection.ranges);
+        #[cfg(test)]
+        {
+            self.worked_out += 1;
+        }
         if st.count == 0 {
             return 0.0;
         }
@@ -626,6 +633,10 @@ fn sum_menu(ui: &mut Ui, labels: &[String], shown: QuickSum) -> Option<QuickSum>
     let now = QuickSum::ALL.iter().position(|q| *q == shown);
     crate::shell::pick_rows(ui, 220.0, labels, now).map(|i| QuickSum::ALL[i])
 }
+
+#[cfg(test)]
+#[path = "bottom_sum_tests.rs"]
+mod quick_sum_tests;
 
 #[cfg(test)]
 mod sum_menu_tests {
