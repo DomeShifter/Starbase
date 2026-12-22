@@ -879,6 +879,8 @@ pub struct Account {
     renew_at: Option<f64>,
     renew_waiting: Option<f64>,
     last_input: f64,
+    /// When the page last got a key or text (ms): the sign-in box waits for a pause (card 424).
+    last_key: f64,
     last_check: f64,
     /// Card 424: when it was last asked who is signed in now, and the answer (username, name).
     last_who: f64,
@@ -1724,7 +1726,12 @@ impl Account {
         self.signed_in_again(ctx);
         self.renew_in_background(ctx);
         let leaving = LEAVING.with(|l| l.get());
-        if SIGN_IN.with(|s| std::mem::take(&mut *s.borrow_mut())) && !leaving && !matches!(self.dialog, Dialog::Setup | Dialog::SignUp) {
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Key { .. } | egui::Event::Ime(_)))) {
+            self.last_key = now_ms();
+        }
+        if SIGN_IN.with(|s| *s.borrow()) && !crate::signin_again::box_may_open(now_ms(), self.last_key) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        } else if SIGN_IN.with(|s| std::mem::take(&mut *s.borrow_mut())) && !leaving && !matches!(self.dialog, Dialog::Setup | Dialog::SignUp) {
             self.open(Dialog::SignIn);
         }
     }

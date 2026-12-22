@@ -251,6 +251,10 @@ def run(app, scen):
             if app == "notes":
                 note()
         put(w2)
+        if app in BOX:
+            time.sleep(1)
+            stolen = pg.evaluate("document.getElementById('ss_username').value")
+            rec("the sign-in box took none of the typing", stolen == "", (stolen, w2, s.snapshot("editing")))
 
         def said():
             """What the page says about saving (the app's own state)."""

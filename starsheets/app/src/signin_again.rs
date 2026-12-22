@@ -5,6 +5,15 @@
 /// Shown on the sign-in box while it covers something not saved yet.
 pub const KEPT: &str = "What isn't saved on this page is kept. Sign in again to save it.";
 
+/// The box takes the keyboard, so it opens only after a pause this long in typing (ms): the rest of a
+/// word would go into its username field.
+pub const TYPING_PAUSE_MS: f64 = 1500.0;
+
+/// Whether the sign-in box may open now; `last_key`: the last key or text the page got (ms).
+pub fn box_may_open(now: f64, last_key: f64) -> bool {
+    now - last_key >= TYPING_PAUSE_MS
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
     /// Nobody yet.
