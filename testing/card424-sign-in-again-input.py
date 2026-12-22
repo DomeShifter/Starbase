@@ -169,7 +169,7 @@ def undo():
             A.ok("POST", f"/api/files/{fid}/sharing", {"people": {bu: "edit"}})
             has = lambda w: cells_with(A.ok("GET", f"/api/files/{fid}"), w) == 1
             s.sign_in(au, ap)
-            s.pg.add_init_script("(() => { const W = window.WebSocket; window.__got = []; window.WebSocket = class extends W { constructor(...a) { super(...a); this.addEventListener('message', m => { if (typeof m.data === 'string' && m.data.includes('Can\'t undo')) window.__got.push(m.data); }); } }; })()")
+            s.pg.add_init_script("(() => { const W = window.WebSocket; window.__got = []; window.WebSocket = class extends W { constructor(...a) { super(...a); this.addEventListener('message', m => { if (typeof m.data === 'string' && m.data.includes('t undo: someone has changed')) window.__got.push(m.data); }); } }; })()")
 
             def cell(w):
                 s.wait_for(lambda: s.snapshot("live") and s.snapshot("saveStatus") == "Saved", 30)
