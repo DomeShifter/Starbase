@@ -542,15 +542,21 @@ fn smart_fill_click_begun_on_another_sheet_or_file_fills_nothing() {
     for other_file in [false, true] {
         let mut h = names();
         copy_sheet(&mut h);
-        h.run_steps(2);
+        // The other file was open before, so its card is there in the first frame.
+        let first = h.state().app.session.active_index();
+        copy_file(&mut h);
+        h.run_steps(4);
+        let second = h.state().app.session.active_index();
+        h.state_mut().app.session.set_active(first);
+        h.run_steps(4);
         let at = h.get_by_label("Accept").rect().center();
         press_or_release(&mut h, at, true);
         if other_file {
-            copy_file(&mut h);
+            h.state_mut().app.session.set_active(second);
         } else {
             h.state_mut().app.session.active_mut().unwrap().wb.set_active_sheet(1);
         }
-        h.run_steps(3);
+        h.step();
         assert_eq!(h.get_by_label("Accept").rect().center(), at, "the same card in the same place");
         press_or_release(&mut h, at, false);
         h.run_steps(2);
