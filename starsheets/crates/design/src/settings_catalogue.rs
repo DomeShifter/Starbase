@@ -212,7 +212,7 @@ pub const SECTIONS: &[Section] = &[
         app: Some(App::Sheets),
         title: "Formats for new sheets",
         apply: Apply::Save,
-        note: Some("New spreadsheets start with these. A spreadsheet that is already open keeps its own."),
+        note: Some("These apply to new spreadsheets and to the one open here. Others already open keep theirs."),
         owner_only: false,
         body: Body::Rows,
         settings: &[
