@@ -378,6 +378,7 @@ async fn access_sweep_websockets() {
             client: "t1".into(),
             protocol: starsheets_sync::PROTOCOL,
             have: None,
+            page: None,
         })
         .unwrap()
     };

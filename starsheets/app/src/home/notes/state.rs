@@ -635,6 +635,19 @@ impl Notes {
         self.dirty || self.op_out || !self.ops.is_empty()
     }
 
+    /// Leaving the page now would lose something: anything [`Self::unsent`] (a failed or refused save
+    /// stays so), or words still in the Take-a-note box or in the note that is open (card 424).
+    pub(in crate::home) fn unsaved_work(&self) -> bool {
+        let words = |s: &str| !s.trim().is_empty();
+        let open = self.can_edit()
+            && self.editor.as_ref().is_some_and(|e| {
+                let now = (e.title.clone(), e.text.clone(), e.items.clone(), e.colour.clone(), e.labels.clone(), e.pinned);
+                let kept = self.book.as_ref().and_then(|b| b.get(&e.id)).map(content);
+                kept.as_ref() != Some(&now) || words(&e.new_item) || words(&e.new_label)
+            });
+        self.unsent() || open || words(&self.draft_title) || words(&self.draft_text)
+    }
+
     /// A save goes only once every queued Bin op is answered: ops first, so a save never runs ahead
     /// of (or crosses) a delete or restore the person did before typing more.
     pub(super) fn save_may_go(&self) -> bool {

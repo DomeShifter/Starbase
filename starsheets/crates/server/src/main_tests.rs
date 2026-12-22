@@ -1827,6 +1827,7 @@ async fn removing_a_device_ends_its_live_connection() {
         client: "t1".into(),
         protocol: starsheets_sync::PROTOCOL,
         have: None,
+        page: None,
     })
     .unwrap();
     let mut frame = vec![0x81u8];

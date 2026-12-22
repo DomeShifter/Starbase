@@ -712,7 +712,10 @@ impl Kanban {
         self.take_board(merged.board, version);
         self.base = Some(theirs);
         self.dirty = true;
-        self.error = None;
+        // Somebody else is signed in (card 424): only Retry sends it, not a newer board.
+        if self.error_kind != Some(kanban_save::Failure::OtherPerson) {
+            self.error = None;
+        }
     }
 
     /// Once every few seconds while the tab is showing: read the board and compare its version.

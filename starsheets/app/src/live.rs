@@ -142,6 +142,8 @@ pub struct Live {
     /// The server said this person may not open the file (any more): stop connecting, keep
     /// showing what's here, change nothing.
     denied: bool,
+    /// Card 424: the server's words when somebody else is signed in now, said once until it lets us in.
+    said_other: Option<String>,
     /// Card 177 B4: the file's folder is being moved (band, read-only).
     moving: crate::moving::Watch,
     /// Changes too big to send (`sync::fits`): dropped and said at the next frame.
@@ -184,6 +186,7 @@ impl Default for Live {
             sent_place_at: 0.0,
             can_edit: true,
             denied: false,
+            said_other: None,
             moving: Default::default(),
             too_big: RefCell::default(),
             too_big_moved: Default::default(),
@@ -389,6 +392,7 @@ impl Live {
                         client: self.client.clone(),
                         protocol: sync::PROTOCOL,
                         have,
+                        page: starbase_design::page_person::current(),
                     });
                 }
                 false
@@ -424,6 +428,7 @@ impl Live {
         match m {
             ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you } => {
                 self.have = None;
+                self.said_other = None;
                 // The server's name for this connection: Applied with it is our own change.
                 self.you = you;
                 let current = app.session.active().map(|d| d.wb.clone());
@@ -568,7 +573,13 @@ impl Live {
             // Nothing to undo or redo: nothing happens, as in Google Sheets (it was a dialog
             // that had to be closed before the keyboard worked again).
             ToClient::Message { text } if text == sync::NOTHING_TO_UNDO || text == sync::NOTHING_TO_REDO => false,
+            // Answered instead of a Welcome (somebody else is signed in now): what is typed stays, and
+            // the reconnects that go on asking don't open the same window again.
+            ToClient::Message { text } if self.said_other.as_ref() == Some(&text) => false,
             ToClient::Message { text } => {
+                if self.failures > 0 {
+                    self.said_other = Some(text.clone());
+                }
                 app.message = Some(("Starbase Sheets".into(), text));
                 false
             }

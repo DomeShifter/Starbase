@@ -63,6 +63,9 @@ pub enum ToServer {
         /// server's copy is that version, Welcome doesn't send the workbook again.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         have: Option<String>,
+        /// Card 424: the username this page was loaded for, once it knows (older tabs send none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<String>,
     },
     /// A change made on top of the server's revision `base`.
     Change {

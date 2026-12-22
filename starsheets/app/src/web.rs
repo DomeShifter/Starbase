@@ -21,6 +21,7 @@ pub fn start() {
         crate::public::start(token);
         return;
     }
+    starbase_design::page_person::install();
     crate::fonts::install();
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
     launch(Box::new(move |cc| {

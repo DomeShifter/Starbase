@@ -97,6 +97,7 @@ mod newfile;
 mod noapp_literal_tests;
 mod notes;
 mod oidc;
+mod page_person;
 #[cfg(test)]
 mod page_person_route_tests;
 #[cfg(test)]
@@ -2216,11 +2217,19 @@ async fn hide_paths_out(aliases: Arc<hidepath::Aliases>, resp: Response<Body>) -
 }
 
 async fn handle_paths(State(app): State<Shared>, req: Request) -> Response<Body> {
+    let parts: Vec<String> = req.uri().path().split('/').filter(|x| !x.is_empty()).map(str::to_string).collect();
+    // Card 424: a page loaded for somebody else writes nothing as the person signed in now. Before
+    // every route, "New" included; `Me` is there for every `/api/` request but the public links.
+    if parts.first().is_some_and(|a| a == "api")
+        && let Some(Me(me)) = req.extensions().get::<Me>()
+        && let Some(no) = page_person::refusal(&app, req.headers(), me.as_ref(), req.method().as_str(), &parts[1..])
+    {
+        return no;
+    }
     // A new file from the "New" popup (card 293): made through the upload path below.
     if req.method() == Method::POST && req.uri().path() == "/api/new" {
         return newfile::handle(app, req).await;
     }
-    let parts: Vec<String> = req.uri().path().split('/').filter(|x| !x.is_empty()).map(str::to_string).collect();
     let touches = parts.first().is_some_and(|a| a == "api") && listcache::may_change(req.method().as_str(), &parts[1..]);
     // Card 312 P2: any finished API write (stars, albums, Keep, marks, moves...) dates the kept
     // Look-alikes answers of this server folder; a GET never does, nor a POST that only reads
@@ -2231,7 +2240,8 @@ async fn handle_paths(State(app): State<Shared>, req: Request) -> Response<Body>
     // it can change (listcache::scope_of; no person = every list).
     let me = req.extensions().get::<Me>().and_then(|m| m.0.as_ref()).map(|u| u.username.clone());
     let method = req.method().as_str().to_string();
-    let out = handle_inner(State(app), req).await;
+    let mut out = handle_inner(State(app), req).await;
+    page_person::name(&mut out, me.as_deref());
     if let Some(root) = root {
         photos::lookalike_cache::changed(&root);
     }

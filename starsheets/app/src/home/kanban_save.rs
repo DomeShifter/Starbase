@@ -48,6 +48,8 @@ pub(super) enum Failure {
     SignedOut,
     /// Not allowed (403): trying again can't help.
     NotAllowed,
+    /// Somebody else signed in on this browser (card 424): kept, and sent only by Retry.
+    OtherPerson,
     /// The server answered with an error (500, 413...).
     Server,
 }
@@ -59,6 +61,9 @@ impl Failure {
     pub(super) fn of(answer: Result<u16, String>, reason: &str) -> (Failure, String) {
         use starbase_design::save::{Reply, classify};
         let status = answer.as_ref().ok().copied();
+        if status == Some(starbase_design::page_person::STATUS) && !reason.is_empty() {
+            return (Failure::OtherPerson, reason.to_string());
+        }
         match classify(answer, reason) {
             Reply::Offline(_) => (Failure::Offline, Failure::Offline.words(None, None)),
             Reply::SignedOut => (Failure::SignedOut, Failure::SignedOut.words(None, None)),
@@ -76,7 +81,8 @@ impl Failure {
             (Failure::SignedOut, ..) => "You've been signed out. Sign in again; your changes are kept here.".into(),
             (Failure::NotAllowed, Some(said), _) => said.into(),
             (Failure::NotAllowed, None, _) => "You're not allowed to change this board.".into(),
-            (Failure::Server, Some(said), _) => said.into(),
+            (Failure::Server | Failure::OtherPerson, Some(said), _) => said.into(),
+            (Failure::OtherPerson, None, _) => "Somebody else is signed in now. Your changes are kept here.".into(),
             (Failure::Server, None, Some(code)) => {
                 format!("The server had a problem (error {code}). Your changes are kept; click the save icon to try again.")
             }

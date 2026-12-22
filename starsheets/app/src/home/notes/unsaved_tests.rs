@@ -1,0 +1,89 @@
+//! Card 424: the browser asks before a tab with unsaved notes closes, and a save refused because
+//! somebody else signed in waits for "Try again" with the typing kept.
+
+use super::book::Notebook;
+use super::state::{Editor, Notes, Response};
+
+const OTHER: &str = "You're signed in as Ben now. This page belongs to Ann: sign in as Ann to save it.";
+
+fn open() -> Notes {
+    let mut book = Notebook::default();
+    assert!(book.add("a", "Milk", "words", "t1"));
+    Notes { id: "f1".into(), version: "v1".into(), writable: true, book: Some(book), ..Notes::default() }
+}
+
+/// What typing in the open note and Done do to the notebook.
+fn edit(n: &mut Notes) {
+    n.book.as_mut().unwrap().notes[0].text = "more words".into();
+    n.dirty = true;
+}
+
+#[test]
+fn notes_unsaved_asks_while_anything_typed_is_not_on_the_server() {
+    let mut n = open();
+    assert!(!n.unsaved_work(), "nothing typed");
+    n.draft_text = "  ".into();
+    assert!(!n.unsaved_work(), "an empty box");
+    n.draft_text = "eggs".into();
+    assert!(n.unsaved_work(), "words in the Take-a-note box");
+    n.draft_text.clear();
+    n.draft_title = "Shop".into();
+    assert!(n.unsaved_work(), "a title in the box");
+    n.draft_title.clear();
+    let note = n.book.as_ref().unwrap().get("a").cloned().unwrap();
+    n.editor = Some(Editor::of(&note));
+    assert!(!n.unsaved_work(), "a note only opened");
+    for field in 0..4 {
+        let mut e = Editor::of(&note);
+        match field {
+            0 => e.title.push('!'),
+            1 => e.text.push('!'),
+            2 => e.new_item = "row".into(),
+            _ => e.new_label = "home".into(),
+        }
+        n.editor = Some(e);
+        assert!(n.unsaved_work(), "typed in the open note ({field})");
+    }
+    n.writable = false;
+    assert!(!n.unsaved_work(), "a viewer's note can't be changed");
+    n.writable = true;
+    n.editor = None;
+    n.queue_op("a", "bin");
+    assert!(n.unsaved_work(), "a delete not sent yet");
+}
+
+#[test]
+fn notes_unsaved_a_refused_or_unanswered_save_is_kept_and_sent_once_by_try_again() {
+    for error in [OTHER, "please sign in", "the file server can't be reached"] {
+        let mut n = open();
+        edit(&mut n);
+        assert_eq!(n.next_send(false), (None, true));
+        assert!(n.begin_save().is_some());
+        n.pending = true;
+        assert!(n.unsaved_work(), "a save on its way (or never answered)");
+        n.take_answers(vec![("f1".into(), Response::Failed(error.into()))]);
+        assert_eq!(n.error.as_deref(), Some(error), "said in the server's words");
+        assert!(n.unsaved_work(), "{error}: kept, and closing asks");
+        assert_eq!(n.next_send(false), (None, false), "{error}: never by itself");
+        // The right person is back: one save, then nothing is left to send or to ask about.
+        assert_eq!(n.next_send(true), (None, true));
+        assert!(n.begin_save().is_some());
+        (n.pending, n.error) = (true, None);
+        assert_eq!(n.next_send(true), (None, false), "not twice");
+        n.take_answers(vec![("f1".into(), Response::Saved("v2".into()))]);
+        assert_eq!(n.next_send(false), (None, false));
+        assert!(!n.unsaved_work(), "saved");
+    }
+}
+
+/// A delete refused for the same reason stays queued, says why and waits.
+#[test]
+fn notes_unsaved_a_refused_delete_stays_queued() {
+    let mut n = open();
+    n.queue_op("a", "bin");
+    assert!(n.next_op().is_some());
+    let said = serde_json::json!({"error": OTHER, "other_person": true});
+    n.take_answers(vec![("f1".into(), Response::Reply("item", 422, said))]);
+    assert_eq!((n.ops.len(), n.op_held, n.error.as_deref()), (1, true, Some(OTHER)));
+    assert!(n.unsaved_work() && n.next_op().is_none());
+}
