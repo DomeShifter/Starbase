@@ -91,7 +91,7 @@ fn another_presentation_is_never_saved_and_the_files_own_comes_back_unsaved() {
 fn a_new_one_goes_away_too_and_a_closed_file_is_gone() {
     let mut p = page();
     let report = shown(&p.app);
-    p.app.run("file.new", json!({})).expect("Ctrl+N");
+    p.app.run("file.new", json!({})).expect("made");
     assert!(matches!(p.keep(), Turn::Back(_)));
     assert_eq!(shown(&p.app), report);
 
