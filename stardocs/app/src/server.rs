@@ -474,7 +474,10 @@ impl Link {
         let link = self.clone();
         // Every download goes through here: only the file itself is handed out under its name.
         let download = Rc::new(move |name: &str, bytes: &[u8]| match (no_download(link.page()), &browser) {
-            (Some(why), _) => Err(why.to_string()),
+            (Some(why), _) => {
+                link.news(why.to_string());
+                Err(why.to_string())
+            }
             (None, Some(d)) => d(name, bytes),
             (None, None) => Err("downloads are unavailable".into()),
         });
@@ -489,9 +492,7 @@ impl Link {
             let asked = std::mem::take(&mut link.state.borrow_mut().download_next);
             if asked {
                 let shown = link.state.borrow().name.clone();
-                if let Err(why) = download(if shown.is_empty() { name } else { &shown }, bytes) {
-                    link.news(why);
-                }
+                let _ = download(if shown.is_empty() { name } else { &shown }, bytes);
             }
             // An earlier version on show (version history) is never saved over the document.
             if !link.previewing() {

@@ -10,6 +10,18 @@ ada types in a real browser; bob saves through the API; failed and held requests
       the kept ones become one copy, and they are not offered again when the file is opened again.
   cut / text / locked : a damaged file, a text file named .docx, a locked file after Cancel. WANTED: the page
       says why, typing does nothing, the file stays byte for byte.
+      Download there gives no file (an empty one under the real name, before).
+  password : the right password typed in the real question. WANTED: it opens, edits are saved, and typing the
+      password is not answered with "This document isn't open yet".
+  held : a save is on its way while she restores a version. WANTED: as restore.
+  signedout : as restore, and signed out before the restored file is read. WANTED: she is told, the page stays
+      (her words are not saved yet), and once signed in again it ends as restore does.
+  guestback : as back, for someone who may edit the file but add nothing to its folder.
+  refused : the server refuses a save (403) though she may still edit, then Send. WANTED: the bar comes back
+      with the reason, and Send works once saves do.
+  folder : the file's folder is moved while a save keeps failing. WANTED: saved in the same file, no copy.
+  commenter : someone who may only comment, and the file changes before their comment is saved. WANTED: the file
+      stays as it was changed, no copy, they are told, and the next comment is saved.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, zipfile
@@ -18,7 +30,8 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast"]
+CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter"]
+GUESTS = ("guest", "guestback", "commenter")  # bob has the page, on ada's file
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
 _api = {}
@@ -43,6 +56,19 @@ def replaced(b, old, new):
     return out.getvalue()
 
 
+def with_words(b, text):
+    """The .docx `b` with a first paragraph `text`."""
+    src, out = zipfile.ZipFile(io.BytesIO(b)), io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for i in src.infolist():
+            d = src.read(i.filename)
+            if i.filename == "word/document.xml":
+                assert d.count(b"<w:body>") == 1, "no body"
+                d = d.replace(b"<w:body>", b"<w:body><w:p><w:r><w:t>" + text.encode() + b"</w:t></w:r></w:p>")
+            z.writestr(i, d)
+    return out.getvalue()
+
+
 def api(s, user):
     """`user`'s own requests, without a page."""
     if user not in _api:
@@ -59,21 +85,32 @@ class Doc:
     def __init__(self, s, case):
         self.s, self.case, self.res = s, case, {}
         self.save_error = self.cut = False  # the server answers 500 to saves / nothing gets through
+        self.refuse = self.out = False      # 403 to saves / 401 to reading the file and to making a copy
         self.save_delay = 0                 # seconds before a save goes on
         self.hold, self.held, self.puts = False, [], []
         self.stem = f"c418-{case}-{secrets.token_hex(3)}"
-        guest = case == "guest"  # bob has the page, on ada's file
+        guest = case in GUESTS
         self.owner = api(s, "ada")
         self.other = self.owner if guest else api(s, "bob")
-        r = self.owner.post(s.base + f"/api/new?kind=doc&name={self.stem}&folder=&token={self.stem}")
+        folder = ""
+        if case == "folder":
+            for f in ("from", "to"):
+                r = self.owner.post(s.base + f"/api/folders?name={self.stem}-{f}&path=ada")
+                s.need(r.status in (200, 201), f"folder {f}", (r.status, r.text()[:200]))
+            folder = f"ada/{self.stem}-from"
+        r = self.owner.post(s.base + f"/api/new?kind=doc&name={self.stem}&folder={folder}&token={self.stem}")
         s.need(r.status < 300, "document made", (r.status, r.text()[:200]))
         self.fid = r.json()["id"]
-        self.share(self.fid)
+        if case == "commenter":
+            a = self.owner.get(f"{s.base}/api/files/{self.fid}")
+            r = self.owner.put(f"{s.base}/api/files/{self.fid}", data=with_words(a.body(), "OLDTEXT"), headers={"If-Match": a.headers["etag"]})
+            s.need(r.status == 200, "words in it", (r.status, r.text()[:200]))
+        self.share(self.fid, "comment" if case == "commenter" else "edit")
         self.open(self.fid)
         s.need(s.wait_for(lambda: self.page() == "live" and self.shell().get("title"), 40), "opened")
 
-    def share(self, fid):
-        r = self.owner.post(self.s.base + f"/api/files/{fid}/sharing", data='{"people":{"bob":"edit"}}', headers=J)
+    def share(self, fid, role):
+        r = self.owner.post(self.s.base + f"/api/files/{fid}/sharing", data=json.dumps({"people": {"bob": role}}), headers=J)
         self.s.need(r.status < 400, "shared with bob", (r.status, r.text()[:200]))
 
     def open(self, fid):
@@ -82,6 +119,8 @@ class Doc:
         if not s.pg.is_closed():
             s.pg.close(run_before_unload=False)
         s.pg = s.ctx.new_page()
+        self.downloads = []
+        s.pg.on("download", lambda d: self.downloads.append(d.suggested_filename))
         s.pg.route("**/api/**", self.meet)
         s.open("docs", path=f"/docs/?file={fid}&test")
         s.pg.wait_for_timeout(1500)
@@ -90,6 +129,10 @@ class Doc:
         r = route.request
         if self.cut:
             return route.abort()
+        copies = r.method == "POST" and "/api/files?" in r.url
+        if self.out and (copies or (r.method == "GET" and re.search(r"/api/files/[0-9a-f]+$", r.url))):
+            self.res["signed out was met"] = True
+            return route.fulfill(status=401, body='{"error":"not signed in"}', headers=J)
         saves = r.method == "PUT" and re.search(r"/api/files/[0-9a-f]+$", r.url)
         if saves:
             self.puts.append((self.save_error, r.headers.get("if-match", "")))
@@ -99,7 +142,9 @@ class Doc:
                 return None
             if self.save_delay:
                 self.s.pg.wait_for_timeout(self.save_delay * 1000)
-        if self.save_error and (saves or (r.method == "POST" and "/api/files?" in r.url)):
+        if self.refuse and saves:
+            return route.fulfill(status=403, body='{"error":"not allowed just now"}', headers=J)
+        if self.save_error and (saves or copies):
             return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
         return route.continue_()
 
@@ -154,15 +199,20 @@ class Doc:
 
 
 def failed_save(d):
-    """back, restore, guest."""
-    s, how = d.s, "back" if d.case == "back" else "restore"
+    """back, restore, held, signedout, guest, guestback."""
+    s, how = d.s, "back" if d.case in ("back", "guestback") else "restore"
     with s.setup():
         d.typed_and_saved("ADAONE")
-        d.save_error = True
-        d.typed("ADATWO")
-        s.need(s.wait_for(lambda: any(bad for bad, _ in d.puts), 30, 0.2), "a save failed")
-        d.put_as_bob("ADAONE", "BOBNEW")
-        s.need("BOBNEW" in d.server(), "bob's words are the file")
+        if d.case == "held":
+            d.hold = True
+            d.typed("ADATWO")
+            s.need(s.wait_for(lambda: d.held, 20, 0.2), "a save is on its way")
+        else:
+            d.save_error = True
+            d.typed("ADATWO")
+            s.need(s.wait_for(lambda: any(bad for bad, _ in d.puts), 30, 0.2), "a save failed")
+            d.put_as_bob("ADAONE", "BOBNEW")
+            s.need("BOBNEW" in d.server(), "bob's words are the file")
     s.click_text("save-icon")
     rows = lambda: sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and t not in ("history:row-0", "history:row-current"))  # noqa: E731
     assert s.wait_for(rows, 20, 0.2), "no older version in the panel"
@@ -171,11 +221,19 @@ def failed_save(d):
     oldest = f"history:row-{kept[-1]['v']}"
     s.click_text(oldest if oldest in rows() else rows()[-1])
     assert s.wait_for(lambda: d.page() == "older" and "ADATWO" not in d.text(), 20, 0.2), "the older version never showed"
+    d.out = d.case == "signedout"
     s.click_text("history:close" if how == "back" else "history:restore")
     s.pg.wait_for_timeout(2000)
+    if d.out:
+        d.res["told she is signed out"] = d.notice_has("you're signed out")
+        s.shot("signedout-told")
+        d.res["the page stayed"] = "/docs/" in s.pg.url and d.page() == "returning"
+        d.out = False
     d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
     d.save_error = False
-    d.res["she is told"] = d.notice_has(f'{d.stem}.docx" was restored' if how == "restore" else "Someone else changed", "(conflicted copy)", *(["in your own files"] if d.case == "guest" else []), secs=60)
+    if d.held:
+        d.held[0].continue_()
+    d.res["she is told"] = d.notice_has(f'{d.stem}.docx" was restored' if how == "restore" else "Someone else changed", "(conflicted copy)", *(["in your own files"] if d.case in GUESTS else []), secs=60)
     s.shot(f"{d.case}-told")
     d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 20)) and "ADATWO" in d.server(d.copies()[0])
     d.res["then saved"] = bool(s.wait_for(d.saved, 20))
@@ -222,12 +280,97 @@ def send(d):
     d.res["not offered again"] = not d.shell().get("unsent")
 
 
+def refused(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("FIRST")
+        d.cut = True
+        d.typed("KEPT")
+        s.need(s.wait_for(lambda: d.shell().get("saved") == "offline", 20), "offline")
+        s.pg.close(run_before_unload=False)
+        d.cut = False
+        d.open(d.fid)
+        s.need(s.wait_for(lambda: d.shell().get("unsent"), 30), "the bar")
+        n, d.refuse = len(d.puts), True
+        d.typed("TYPED")
+        s.need(s.wait_for(lambda: len(d.puts) > n, 20, 0.2), "a save was refused")
+        s.pg.wait_for_timeout(1500)
+    s.click_text("save:unsent-send")
+    d.res["she is told"] = d.notice_has("Not sent: your newest changes aren't saved yet", secs=15)
+    s.shot("refused-told")
+    d.res["the bar is back"] = bool(d.shell().get("unsent"))
+    d.res["nothing lost meanwhile"] = "TYPED" in d.text() and not d.saved()
+    d.refuse = False
+    d.type(" MORE")
+    d.res["the next save goes through"] = bool(s.wait_for(lambda: "TYPED MORE" in d.server() and d.saved(), 40))
+    s.click_text("save:unsent-send")
+    d.res["then Send makes one copy"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 30)) and "KEPT" in d.server(d.copies()[0])
+    d.res["the file keeps the newer words"] = "TYPED MORE" in d.server() and "KEPT" not in d.server()
+
+
+def folder(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.save_error = True
+        d.typed("ADATWO")
+        s.need(s.wait_for(lambda: any(bad for bad, _ in d.puts), 30, 0.2), "a save failed")
+        r = d.owner.post(s.base + f"/api/folders/move?path=ada/{d.stem}-from&to=ada/{d.stem}-to")
+        s.need(r.status == 200, "folder moved", (r.status, r.text()[:200]))
+        at = lambda: d.owner.get(f"{s.base}/api/files/{d.fid}").headers.get("x-folder", "").strip('"')  # noqa: E731
+        s.need(s.wait_for(lambda: at() == f"ada/{d.stem}-to/{d.stem}-from", 20), "the file is in the new place", at())
+    d.save_error = False
+    d.res["saved in the same file"] = bool(s.wait_for(lambda: "ADATWO" in d.server() and d.saved(), 60))
+    d.typed("THREE")
+    d.res["and the next edit"] = bool(s.wait_for(lambda: "THREE" in d.server() and d.saved(), 40))
+    d.res["no needless copy"] = d.copies() == []
+
+
+def commenter(d):
+    s = d.s
+    parts = lambda: b"".join(z.read(n) for z in [zipfile.ZipFile(io.BytesIO(d.bytes()))] for n in z.namelist() if "comments" in n)  # noqa: E731
+    with s.setup():
+        s.need(s.wait_for(lambda: "OLDTEXT" in d.text(), 20), "the words are on the page")
+        d.save_error = True
+        s.hook("review.newComment", text="CFIRST")
+        s.need(s.wait_for(lambda: any(bad for bad, _ in d.puts), 30, 0.2), "a comment's save failed")
+        d.put_as_bob("OLDTEXT", "NEWTEXT")  # here: ada
+    d.save_error = False
+    d.res["told it was opened again"] = d.notice_has("while you were commenting, so it was opened again", secs=60)
+    s.shot("commenter-told")
+    d.res["the newer file is on the page"] = bool(s.wait_for(lambda: d.page() == "live" and "NEWTEXT" in d.text(), 30))
+    d.res["the file is untouched, no copy"] = "NEWTEXT" in d.server() and b"CFIRST" not in parts() and d.copies() == []
+    s.hook("review.newComment", text="CSECOND")
+    d.res["the next comment is saved"] = bool(s.wait_for(lambda: b"CSECOND" in parts() and d.saved(), 40)) and "NEWTEXT" in d.server()
+
+
+def password(d, fid, data):
+    s = d.s
+    early = []
+    s.pg.keyboard.type("p", delay=50)
+    for _ in range(8):
+        early.append(d.shell().get("notice") or "")
+        s.pg.wait_for_timeout(200)
+    s.pg.keyboard.type("w", delay=50)
+    s.shot("password-typed")
+    d.res["not told the page isn't open"] = not any("isn't open yet" in n for n in [*early, d.shell().get("notice") or ""])
+    s.key("Enter")
+    d.res["it opens"] = bool(s.wait_for(lambda: d.page() == "live" and "WHOLE" in d.text(), 30))
+    s.shot("password-opened")
+    d.typed("AFTER")
+    d.res["an edit is saved"] = bool(s.wait_for(lambda: d.bytes(fid) != data and d.saved(), 40))
+    now = d.bytes(fid)
+    print(f"  still locked: {now[:2] != b'PK'}", flush=True)
+    d.res["with everything in it"] = now[:2] != b"PK" or ("WHOLE" in words(now) and "AFTER" in words(now))
+    d.res["no copy"] = d.copies() == []
+
+
 def unreadable(d):
-    """cut, text, locked."""
+    """cut, text, locked, password."""
     s, kind = d.s, d.case
     with s.setup():
         d.typed_and_saved("WHOLE")
-        if kind == "locked":  # the engine itself saves it with a password
+        if kind in ("locked", "password"):  # the engine itself saves it with a password
             before = d.bytes()
             s.hook("file.save", password="pw")
             s.need(s.wait_for(lambda: d.bytes() != before and d.bytes()[:2] != b"PK", 30), "the file is locked now")
@@ -239,6 +382,9 @@ def unreadable(d):
         fid = r.json()["id"]
         s.need(d.bytes(fid) == data, "the server holds the test file")
     d.open(fid)
+    if kind == "password":
+        s.pg.wait_for_timeout(3000)
+        return password(d, fid, data)
     if kind == "locked":
         s.pg.wait_for_timeout(3000)
         s.shot("locked-question")
@@ -250,6 +396,10 @@ def unreadable(d):
     d.type("GONE")
     s.pg.wait_for_timeout(8000)
     d.res["nothing can be typed"] = "gone" not in d.text().lower() and d.page() == "not opened"
+    s.hook("stardocs.download")
+    s.hook("stardocs.downloadAs", ext="odt")
+    s.pg.wait_for_timeout(3000)
+    d.res["no empty file is downloaded"] = d.downloads == []
     s.key("ctrl+s")
     s.pg.wait_for_timeout(3000)
     d.res["the file is untouched"] = d.bytes(fid) == data and len(d.puts) == n
@@ -260,6 +410,8 @@ def fast(d):
     s = d.s
     with s.setup():
         d.typed_and_saved("START")
+        s.hook("stardocs.downloadAs", ext="odt")
+        s.need(s.wait_for(lambda: d.downloads, 20), "control: an open document does download")
     d.save_delay = 3
     before = len(d.puts)
     for i in range(8):
@@ -286,10 +438,10 @@ def main():
         try:
             with Session(br, base=os.environ.get("SBK_BASE"), outdir="shots", theme="light") as s:
                 with s.setup():
-                    s.sign_in(*(("bob", PASSWORDS["bob"]) if case == "guest" else ("ada",)))
+                    s.sign_in(*(("bob", PASSWORDS["bob"]) if case in GUESTS else ("ada",)))
                     d = Doc(s, case)
                 res = d.res
-                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "fast": fast}.get(case, failed_save)(d)
+                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False
