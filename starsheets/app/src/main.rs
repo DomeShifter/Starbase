@@ -55,6 +55,8 @@ mod smartfill_account_tests;
 #[cfg(test)]
 mod smartfill_setting_tests;
 #[cfg(test)]
+mod stale_change_tests;
+#[cfg(test)]
 mod suggest_switches_tests;
 mod unload_guard;
 // The web app's "continue to" after sign-in; its check is also tested natively.
@@ -162,6 +164,7 @@ mod updates;
 mod versions;
 #[cfg(target_arch = "wasm32")]
 mod web;
+mod workbookmark;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {

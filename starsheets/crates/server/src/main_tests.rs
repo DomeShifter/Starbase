@@ -89,9 +89,19 @@ fn address() -> String {
 
 /// A made-up username per call, as `address()` is for addresses. The wrong-try limit
 /// (`login-user:<name>`) is one table for the whole test process, so a test that COUNTS wrong
-/// tries must use a name no other test uses (`try_limit_names_tests.rs` checks that it does).
+/// tries, or asks every route there is, must use a name no other test uses
+/// (`try_limit_names_tests.rs` checks that it does).
 pub(crate) fn fresh_user(prefix: &str) -> String {
-    format!("{prefix}{}", store::random_hex(6))
+    let name = format!("{prefix}{}", store::random_hex(6));
+    FRESH.lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone());
+    name
+}
+
+/// Every name `fresh_user` gave out.
+static FRESH: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+pub(crate) fn is_fresh(name: &str) -> bool {
+    FRESH.lock().unwrap_or_else(|e| e.into_inner()).contains(name)
 }
 
 pub(crate) struct Got {
@@ -128,10 +138,15 @@ pub(crate) fn cookie_of(g: &Got) -> String {
 
 /// A server with its owner ("boss"), signed in: (app, address, owner's cookie).
 pub(crate) async fn owned() -> (Shared, String, String) {
+    owned_as("boss").await
+}
+
+/// [`owned`], its owner called `name` (a `fresh_user` for a test that uses up their tries).
+pub(crate) async fn owned_as(name: &str) -> (Shared, String, String) {
     let app = app(true);
     let ip = address();
     let code = auth::setup_code(&app.store);
-    let g = post(&app, &ip, "/api/setup", "", json!({"code": code, "username": "boss", "name": "Boss", "password": "bosspassword"})).await;
+    let g = post(&app, &ip, "/api/setup", "", json!({"code": code, "username": name, "name": "Boss", "password": "bosspassword"})).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
     (app, ip, cookie_of(&g))
 }

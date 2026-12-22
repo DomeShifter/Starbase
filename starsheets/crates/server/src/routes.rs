@@ -64,7 +64,7 @@ pub enum Owner {
     PhotosLocked,
     Photos,
     Backup,
-    /// "Add sheets" to a workbook (`add_sheets()` in main.rs).
+    /// "Add sheets" to a workbook (`add_sheets()` in media.rs).
     AddSheets,
     /// Per-file media: thumbnails, pictures, previews, playable copies, audio tags, zips.
     Media,

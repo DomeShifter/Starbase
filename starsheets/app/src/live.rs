@@ -395,6 +395,11 @@ impl Live {
                         page: starbase_design::page_person::current(),
                     });
                 }
+                // Card 419: only Hello goes out before the Welcome is in. A change sent earlier
+                // was sent again with everything pending then; the server took it twice, asked
+                // for it as a finished state (whole sheets), and that state wrote over what
+                // others had typed since.
+                self.open = false;
                 false
             }
             Event::Closed => {
@@ -456,6 +461,7 @@ impl Live {
                         self.acked.clear();
                         self.seq = seq;
                         self.joined = true;
+                        self.open = true;
                         self.failures = 0;
                         self.sent_place = None;
                         self.rebuild(app, None);
