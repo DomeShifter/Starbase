@@ -22,21 +22,30 @@ fn server() -> std::rc::Rc<FakeServer> {
 #[test]
 fn lazy_whole_list_read_forgets_what_was_asked_and_keeps_the_rest() {
     let s = server();
+    s.on_fn(Method::Get, "api/files?folder=*", |_| Reply::Hold);
     let mut d = Driver::drive(&s);
     assert_eq!(d.home().lazy.extra_folders, [MUSIC, FILMS]);
+    let reads = || s.sent(Method::Get, "api/files?folder=*").len();
+    assert_eq!(reads(), 2, "each extra folder's first level is read once, straight away");
     {
         let l = &mut d.home_mut().lazy;
-        l.asked.insert(format!("{MUSIC}\n"));
+        l.asked.insert(format!("{MUSIC}\nsong"));
+        l.asked.insert(format!("{MUSIC}/Rock\n"));
         l.done.insert(MUSIC.into());
         l.failed.insert(FILMS.into());
         l.capped.insert("song".into());
         l.scope_all = true;
     }
+    d.frames(4);
+    assert_eq!(reads(), 2, "not read again while nothing changed");
     let ctx = d.h.ctx.clone();
     d.home_mut().refresh(&ctx);
     d.frames(4);
+    assert_eq!(reads(), 4, "both are read again after the whole list");
     let l = &d.home().lazy;
-    assert!(l.asked.is_empty(), "each folder is read again when shown");
+    let mut asked: Vec<&str> = l.asked.iter().map(String::as_str).collect();
+    asked.sort();
+    assert_eq!(asked, [format!("{FILMS}\n"), format!("{MUSIC}\n")], "the search and the folder below are forgotten");
     assert!(l.done.contains(MUSIC) && l.failed.contains(FILMS) && l.capped.contains("song") && l.scope_all);
 }
 
