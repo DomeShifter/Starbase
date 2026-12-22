@@ -26,6 +26,8 @@ use std::time::SystemTime;
 
 use wordcraft_ui_egui::{Services, WordApp};
 
+use crate::opening::{self, Got};
+
 /// How long the document must sit unchanged before it saves by itself (milliseconds).
 const QUIET_MS: f64 = 2000.0;
 /// How long after a failed save it is tried again (milliseconds).
@@ -162,22 +164,24 @@ impl Store for LocalFile {
                 {
                     return Err(WriteError::ChangedElsewhere);
                 }
+                write_atomic(p, bytes).map_err(|e| WriteError::Other(format!("{}: {e}", p.display())))?;
                 p.clone()
             }
             None => {
                 std::fs::create_dir_all(&self.dir).map_err(|e| WriteError::Other(format!("{}: {e}", self.dir.display())))?;
-                unique(&self.dir, name)
+                let path = claim(&self.dir, name).map_err(|e| WriteError::Other(format!("{}: {e}", self.dir.display())))?;
+                write_claimed(&path, bytes).map_err(|e| WriteError::Other(format!("{}: {e}", path.display())))?;
+                path
             }
         };
-        write_atomic(&path, bytes).map_err(|e| WriteError::Other(format!("{}: {e}", path.display())))?;
         self.seen = version_of(&path);
         self.path = Some(path);
         Ok(())
     }
 
     fn keep_copy(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let path = unique(&self.dir, name);
-        write_atomic(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let path = claim(&self.dir, name).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        write_claimed(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         self.seen = version_of(&path);
         self.path = Some(path);
         Ok(())
@@ -201,22 +205,37 @@ impl Store for LocalFile {
 
     fn copy(&mut self) -> Result<Copied, String> {
         let src = self.path.clone().ok_or("the document isn't saved yet")?;
-        let dest = unique(&self.dir, &format!("Copy of {}", self.name()));
-        std::fs::copy(&src, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        let dest = claim(&self.dir, &format!("Copy of {}", self.name())).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        std::fs::copy(&src, &dest).map_err(|e| {
+            let _ = std::fs::remove_file(&dest);
+            format!("{}: {e}", dest.display())
+        })?;
         Ok(Copied::Local(dest))
     }
 }
 
-/// `dir/name`, or `dir/name (2)`, `(3)`… when a file of that name is already there.
-fn unique(dir: &Path, name: &str) -> PathBuf {
+/// Claims `dir/name`, or `dir/name (2)`, `(3)`… when a file of that name is already there, by making
+/// it empty: two windows never get the same name. [`write_claimed`] then fills it.
+fn claim(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     let (stem, ext) = split(name);
     let mut path = dir.join(format!("{stem}{ext}"));
     let mut n = 2;
-    while path.exists() {
+    loop {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
         path = dir.join(format!("{stem} ({n}){ext}"));
         n += 1;
     }
-    path
+}
+
+/// Writes a claimed file; a failed write gives the name back.
+fn write_claimed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic(path, bytes).inspect_err(|_| {
+        let _ = std::fs::remove_file(path);
+    })
 }
 
 /// Writes `bytes` to a temporary file beside `path` and renames it over `path`, so a failed or
@@ -332,6 +351,9 @@ struct State {
     dirty_since: Option<f64>,
     retry: Option<(String, Vec<u8>, f64)>,
     download_next: bool,
+    /// The file's password is asked for, over this document ([`opening::settled`]): until then the
+    /// page is not the file, and nothing is saved.
+    asking: Option<u64>,
     /// An Open dialog on its way.
     picking: Option<Receiver<Option<PathBuf>>>,
     /// What the program should do next (see [`Request`]).
@@ -366,6 +388,7 @@ impl Link {
             dirty_since: None,
             retry: None,
             download_next: false,
+            asking: None,
             picking: None,
             requests: Vec::new(),
             server: None,
@@ -395,6 +418,9 @@ impl Link {
             if !is_document(name) {
                 return save_elsewhere(name, bytes);
             }
+            if link.state.borrow().asking.is_some() {
+                return Err("This document isn't open yet, so nothing is saved".into());
+            }
             if std::mem::take(&mut link.state.borrow_mut().download_next) {
                 let shown = link.name();
                 save_elsewhere(if shown.is_empty() { name } else { &shown }, bytes)?;
@@ -404,30 +430,49 @@ impl Link {
         }));
     }
 
-    /// Reads the file into the app. `false` (and the reason in the title row) when it can't.
+    /// Reads the file into the app. `false` when it can't: the reason is in the title row, and the
+    /// blank page is a new document ([`Self::not_opened`]). `true` also while its password is asked
+    /// for: [`Self::tick`] sees what comes of that.
     pub fn open(&self, app: &mut WordApp) -> bool {
         let read = self.state.borrow_mut().store.read();
         let name = self.name();
         match read {
             Ok(bytes) => {
-                let data = wordcraft_engine::cmd::insert::base64_encode(&bytes);
-                match app.run("file.open", serde_json::json!({"path": name, "data": data})) {
-                    Ok(_) => {
-                        app.session.dirty = false;
-                        self.remember();
-                        true
-                    }
-                    Err(e) => {
-                        self.fail(&format!("Couldn't open \"{name}\": {e}"));
-                        false
-                    }
-                }
+                let got = opening::open(app, &name, &bytes);
+                self.opened(app, &got)
             }
             Err(e) => {
-                self.fail(&format!("Couldn't open the document: {e}"));
+                self.not_opened(&format!("Couldn't open the document: {e}"));
                 false
             }
         }
+    }
+
+    /// What became of opening the file. `false`: it is not on the page, and won't be.
+    fn opened(&self, app: &mut WordApp, got: &Got) -> bool {
+        self.state.borrow_mut().asking = None;
+        match got {
+            Got::Shown => {
+                app.canvas.want_focus = true;
+                self.remember();
+            }
+            Got::Asking(over) => self.state.borrow_mut().asking = Some(*over),
+            Got::Failed(why) => {
+                self.not_opened(&format!("Couldn't open \"{}\" ({why})", self.name()));
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The file is not on the page: what is typed there is a new document, and the file is never
+    /// written (card 418: the blank page was saved over it).
+    fn not_opened(&self, why: &str) {
+        let t = self.now();
+        let mut s = self.state.borrow_mut();
+        log::warn!("{why}");
+        s.store = Box::new(LocalFile::new_in(s.folders.documents.clone()));
+        s.notice = Some((format!("{why}. This is a new document."), t));
     }
 
     fn remember(&self) {
@@ -685,6 +730,11 @@ impl Link {
             }
             drop(s);
             app.status(msg);
+        }
+        let asked = self.state.borrow().asking;
+        if let Some(over) = asked {
+            let Some(got) = opening::settled(app, over) else { return };
+            self.opened(app, &got);
         }
         let picked = {
             let mut s = self.state.borrow_mut();

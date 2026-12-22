@@ -140,22 +140,24 @@ impl Store for LocalFile {
                 {
                     return Err(WriteError::ChangedElsewhere);
                 }
+                write_atomic(p, bytes).map_err(|e| WriteError::Other(format!("{}: {e}", p.display())))?;
                 p.clone()
             }
             None => {
                 std::fs::create_dir_all(&self.dir).map_err(|e| WriteError::Other(format!("{}: {e}", self.dir.display())))?;
-                unique(&self.dir, name)
+                let path = claim(&self.dir, name).map_err(|e| WriteError::Other(format!("{}: {e}", self.dir.display())))?;
+                write_claimed(&path, bytes).map_err(|e| WriteError::Other(format!("{}: {e}", path.display())))?;
+                path
             }
         };
-        write_atomic(&path, bytes).map_err(|e| WriteError::Other(format!("{}: {e}", path.display())))?;
         self.seen = version_of(&path);
         self.path = Some(path);
         Ok(())
     }
 
     fn keep_copy(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let path = unique(&self.dir, name);
-        write_atomic(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let path = claim(&self.dir, name).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        write_claimed(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         self.seen = version_of(&path);
         self.path = Some(path);
         Ok(())
@@ -178,16 +180,28 @@ impl Store for LocalFile {
     }
 }
 
-/// `dir/name`, or `dir/name (2)`, `(3)`… when a file of that name is already there.
-fn unique(dir: &Path, name: &str) -> PathBuf {
+/// Claims `dir/name`, or `dir/name (2)`, `(3)`… when a file of that name is already there, by making
+/// it empty: two windows never get the same name. [`write_claimed`] then fills it.
+fn claim(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     let (stem, ext) = split(name);
     let mut path = dir.join(format!("{stem}{ext}"));
     let mut n = 2;
-    while path.exists() {
+    loop {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
         path = dir.join(format!("{stem} ({n}){ext}"));
         n += 1;
     }
-    path
+}
+
+/// Writes a claimed file; a failed write gives the name back.
+fn write_claimed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic(path, bytes).inspect_err(|_| {
+        let _ = std::fs::remove_file(path);
+    })
 }
 
 /// Writes `bytes` to a temporary file beside `path` and renames it over `path`, so a failed or
