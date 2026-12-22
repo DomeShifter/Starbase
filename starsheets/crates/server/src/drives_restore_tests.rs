@@ -205,7 +205,52 @@ async fn a_new_backup_folder_can_not_lie_among_the_files() {
         assert_eq!(r.status, 200, "control: outside: {}", r.json);
     }
     let v = boss_gets(&w, "/api/backup").await.json;
-    assert_eq!((&v["set_up"], &v["among_files"]), (&json!(true), &json!(false)), "{v}");
+    assert_eq!((&v["set_up"], &v["among_files"]), (&json!(true), &json!(null)), "{v}");
+}
+
+/// A slip in the path gets the answer it always had, not one about where the files are.
+#[tokio::test]
+async fn a_mistyped_backup_folder_is_told_what_is_wrong_with_it() {
+    let w = world().await;
+    let away = crate::testapp::temp_folder("c407-typed");
+    let none = away.join("none/New");
+    for (to, said) in [
+        ("backups", "Give the whole path of the folder, starting with /."),
+        (none.to_str().unwrap(), "That folder doesn't exist, and neither does the one it would go in."),
+    ] {
+        let r = backup_to(&w, std::path::Path::new(to)).await;
+        assert_eq!((r.status, &r.json["error"]), (400, &json!(said)), "{to}");
+    }
+}
+
+/// Files kept in a folder of the data folder, backups beside them: refused too, in words that fit.
+#[test]
+fn a_backup_folder_in_the_data_folder_beside_the_files_is_told_so() {
+    let base = crate::testapp::temp_folder("c407-beside");
+    let root = base.join("files");
+    std::fs::create_dir_all(root.join("ann")).unwrap();
+    let said = |to: &std::path::Path| crate::backup::refuse_among_the_files(to.to_str().unwrap(), &base, &root).unwrap_err();
+    assert!(said(&root.join("ann/B")).starts_with("That folder lies inside the files Starbase shows."), "{}", said(&root.join("ann/B")));
+    assert!(said(&base.join("B")).starts_with("That folder lies inside Starbase's data folder."), "{}", said(&base.join("B")));
+}
+
+/// The backup folder was outside when it was chosen; later a folder that holds it is linked in for
+/// someone. No backups at all would be worse: they go on, and Settings says it.
+#[tokio::test]
+async fn backups_go_on_when_a_folder_that_holds_them_is_linked_in_later() {
+    let w = world().await;
+    let away = std::fs::canonicalize(crate::testapp::temp_folder("c407-later")).unwrap();
+    assert_eq!(backup_to(&w, &away.join("B")).await.status, 200);
+    let (ok, said) = backed_up_now(&w).await;
+    assert!(ok, "control: {said}");
+    assert_eq!(boss_gets(&w, "/api/backup").await.json["among_files"], json!(null), "control: outside");
+    let link = std::fs::canonicalize(&w.app.store.root).unwrap().join(format!("{}/starbase-mounts/Nas", w.boss_is));
+    std::fs::create_dir_all(&link).unwrap();
+    crate::mounts::fake_mount_of(&away.join("B"), "8:77", "/vol/B", "ext4");
+    crate::mounts::fake_mount_of(&link, "8:77", "/vol", "ext4");
+    assert_eq!(boss_gets(&w, "/api/backup").await.json["among_files"], json!("files"), "said in Settings");
+    let (ok, said) = backed_up_now(&w).await;
+    assert!(ok, "{said}");
 }
 
 /// A link swapped in after the folder was chosen: the backup itself looks again.
@@ -240,7 +285,7 @@ async fn an_older_backup_folder_among_the_files_keeps_working_and_is_named() {
         s.extend(json!({"to": to.to_str().unwrap(), "key": key, "on": false}).as_object().unwrap().clone());
     })
     .unwrap();
-    assert_eq!(boss_gets(&w, "/api/backup").await.json["among_files"], json!(true));
+    assert_eq!(boss_gets(&w, "/api/backup").await.json["among_files"], json!("files"));
     let (ok, said) = backed_up_now(&w).await;
     assert!(ok, "{said}");
     assert_eq!(backup_to(&w, &to).await.status, 200, "saving the other choices still works");

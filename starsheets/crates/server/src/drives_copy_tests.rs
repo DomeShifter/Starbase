@@ -374,6 +374,26 @@ async fn a_folder_the_list_does_not_hold_is_not_taken_into_ones_own_files() {
         assert_eq!((r.status, &r.json["error"]), (403, &json!(NOT_LISTED)), "{act}: {}", r.json);
         assert!(go(&format!("Old/Plain {act}")).await.status < 300, "control: {act}, spelled as in the list");
     }
+    // A new name, or another place in the same space, given to a folder by another spelling of its
+    // own (short names on a Windows share) would leave a drive's part with an ordinary name.
+    std::fs::create_dir_all(w.app.store.full("Old/Plain name")).unwrap();
+    std::fs::create_dir_all(w.app.store.full("Old/Deep")).unwrap();
+    crate::listcache::changed();
+    boss_gets(&w, "/api/files").await;
+    for act in ["rename?name=New&path=", "move?to=Old%2FDeep&path="] {
+        let go = async |from: &str| boss_posts(&w, &format!("/api/folders/{act}{}", enc(from)), json!({})).await;
+        let r = go("old/plain name").await;
+        assert_eq!((r.status, &r.json["error"]), (403, &json!(NOT_LISTED)), "{act}: {}", r.json);
+        let listed = if act.starts_with("rename") { "Old/Plain name" } else { "Old/New" };
+        assert!(go(listed).await.status < 300, "control: {act}, spelled as in the list");
+        crate::listcache::changed();
+        boss_gets(&w, "/api/files").await;
+    }
+    // A file that is gone, in a "move many": the job's own words, not those for a folder.
+    let r = boss_posts(&w, "/api/files/batch", json!({"op": "move", "items": [{"id": "nosuchid", "folder": boss}]})).await;
+    let job = r.json["job"].as_str().unwrap_or_else(|| panic!("{}", r.json)).to_string();
+    let r = until(&w, &format!("/api/files/batch/{job}"), |v| v["failed"].as_array().is_some_and(|f| !f.is_empty())).await;
+    assert_eq!(r["failed"][0]["why"], json!("It is no longer there."), "{r}");
     // A file of a folder outside every space moves as before.
     std::fs::write(w.app.store.full("Old/Loose.csv"), b"a\n").unwrap();
     crate::listcache::changed();

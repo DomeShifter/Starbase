@@ -1100,9 +1100,20 @@ pub fn fake_mount_at(path: &std::path::Path, fstype: &str) {
     FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_path_buf(), Some(mount));
 }
 
+/// The same, with the disk and the folder of it that are mounted there.
+#[cfg(test)]
+pub fn fake_mount_of(path: &std::path::Path, device: &str, source: &str, fstype: &str) {
+    let mount = Mount { device: device.as_bytes().to_vec(), source: PathBuf::from(source), fstype: fstype.as_bytes().to_vec() };
+    FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_path_buf(), Some(mount));
+}
+
 fn mount_table() -> MountTable {
+    read_mounts(parse_mount_table)
+}
+
+fn read_mounts(parse: fn(&[u8]) -> MountTable) -> MountTable {
     #[allow(unused_mut)]
-    let mut table = fs::read("/proc/self/mountinfo").map_or_else(|_| HashMap::new(), |info| parse_mount_table(&info));
+    let mut table = fs::read("/proc/self/mountinfo").map_or_else(|_| HashMap::new(), |info| parse(&info));
     #[cfg(test)]
     table.extend(FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|(k, v)| (k.clone(), v.clone())));
     table
@@ -1112,7 +1123,7 @@ fn mount_table() -> MountTable {
 /// and `..` followed; also when it is part of a disk or share that is linked in there from elsewhere.
 /// Err: it can't be told.
 pub fn shown_by_the_app(dir: &std::path::Path, tops: &[&std::path::Path]) -> io::Result<bool> {
-    shown_with(dir, tops, &mount_table())
+    shown_with(dir, tops, &read_mounts(top_mounts))
 }
 
 fn shown_with(dir: &std::path::Path, tops: &[&std::path::Path], table: &MountTable) -> io::Result<bool> {
@@ -1433,6 +1444,11 @@ fn parse_mount_table(info: &[u8]) -> MountTable {
         mounts.entry(target).and_modify(|stack| *stack = None).or_insert_with(|| Some(Mount { device: device.to_vec(), source, fstype }));
     }
     mounts
+}
+
+/// As [`parse_mount_table`], but where mounts are stacked the last one: what is seen there.
+fn top_mounts(info: &[u8]) -> MountTable {
+    parse_mount_table(info)
 }
 
 fn mount_path(path: &[u8]) -> Option<PathBuf> {
