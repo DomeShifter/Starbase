@@ -199,6 +199,10 @@ fn a_save_refused_over_the_version_the_file_still_has_waits_for_the_next_try() {
     l.heard(&a, "v1", Ok(409), None, "being moved");
     assert_eq!(l.told(&a, "v1", Told::Nothing(NoAnswer::Limit)), offline("no answer"));
     assert_eq!(l.told(&a, "v1", is("v2", None)), Step::Conflict);
+    // Only the version that was refused waits: over another one that a save of ours names it goes now.
+    let mut l = unclear("B", "v2");
+    l.heard(&a, "v1", Ok(409), None, "");
+    assert_eq!(l.told(&a, "v1", is("v2", None)), Step::Put("v2".into()));
 }
 
 #[test]
@@ -253,7 +257,7 @@ fn one_content_is_hashed_once_however_often_it_is_tried() {
         l.heard(&a, "v1", Ok(200), Some("v1"), "");
     };
     assert_eq!(hashed(plain), 0);
-    // Refused, asked, refused again, no answer, and the next try with the same content.
+    // Refused, asked, not sent again; then the next try with the same content, and no answer.
     let mut kept = None;
     let long = || {
         l.begin(&a, "v1");
