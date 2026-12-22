@@ -990,17 +990,7 @@ impl Link {
             (s.held, was)
         };
         if held {
-            // Refused, so said: it would otherwise look like lost typing.
-            let typed = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))));
-            if typed && matches!(self.page(), Page::Returning { .. }) {
-                self.news("This document isn't open yet, so nothing can be typed".into());
-            }
-            // Every frame, not only the first: what arrives is a new session (not viewing).
-            if !app.session.view.viewing {
-                crate::shell::set_mode(app, crate::shell::Mode::Viewing);
-            }
-            app.session.dirty = false;
-            self.state.borrow_mut().dirty_since = None;
+            self.hold_page(app, ctx);
             return;
         }
         // Card 177 B4: the folder is being moved: read-only (typing refused) until it ends. Card
@@ -1079,6 +1069,21 @@ impl Link {
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
+    }
+
+    /// The page is not the file: it refuses typing, and nothing of it counts as a change.
+    fn hold_page(&self, app: &mut WordApp, ctx: &egui::Context) {
+        // Refused, so said: it would otherwise look like lost typing.
+        let typed = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))));
+        if typed && matches!(self.page(), Page::Returning { .. }) {
+            self.news("This document isn't open yet, so nothing can be typed".into());
+        }
+        // Every frame, not only the first: what arrives is a new session (not viewing).
+        if !app.session.view.viewing {
+            crate::shell::set_mode(app, crate::shell::Mode::Viewing);
+        }
+        app.session.dirty = false;
+        self.state.borrow_mut().dirty_since = None;
     }
 
     /// Draws the preview picture once everything is saved (from what is on screen, which then
