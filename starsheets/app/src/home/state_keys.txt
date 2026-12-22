@@ -1,4 +1,6 @@
 # not filled: home activity
+# not filled: home bin.names
+# not filled: home bin.of
 # not filled: home board_to_open
 # not filled: home extra_folders
 # not filled: home files[].line
@@ -327,6 +329,11 @@ home bigMove.name
 home bigMove.phase
 home bigMove.reloaded
 home bigMove.to
+home bin
+home bin.names
+home bin.of
+home bin.question
+home bin.read
 home bin_confirm
 home bin_count
 home board_to_open

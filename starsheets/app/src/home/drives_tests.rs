@@ -97,7 +97,7 @@ fn kittest_card303_editor_new_is_live() {
 
 fn bin_page(mut home: Home, id: &str) -> egui_kittest::Harness<'static, Home> {
     home.view = Some(View::DriveBin(id.into()));
-    home.bin = vec![BinRow { name: "trip.pdf".into(), original: format!("+{id}/Trips/trip.pdf"), deleted: 0, folder: false }];
+    home.seed_bin(vec![BinRow { name: "trip.pdf".into(), original: format!("+{id}/Trips/trip.pdf"), deleted: 0, folder: false }]);
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
         |ui, h: &mut Home| {
             h.frame_for_test_with(ui, |h, ui| {
@@ -201,15 +201,16 @@ fn kittest_card303_stale_empty_bin_dialog_never_empties_a_drive_bin() {
     let s = FakeServer::new();
     let mut d = Driver::drive(&s);
     d.home_mut().drv.drives = Some(vec![drive("tp01", "Team plans", "owner", 4)]);
-    d.home_mut().bin = vec![BinRow { name: "a.pdf".into(), original: "a.pdf".into(), deleted: 0, folder: false }];
     d.home_mut().view = Some(View::Bin);
+    d.home_mut().seed_bin(vec![BinRow { name: "a.pdf".into(), original: "a.pdf".into(), deleted: 0, folder: false }]);
     d.frames(4);
     d.click("Empty bin");
     d.frames(4);
-    d.expect_text("Delete forever?");
+    d.expect_text("Empty your bin?");
     d.home_mut().view = Some(View::DriveBin("tp01".into()));
     d.frames(6);
-    d.expect_no_text("Delete forever?");
+    d.expect_no_text("Empty your bin?");
+    d.expect_no_text("Empty the bin of");
     assert!(d.home().confirm_purge.is_none(), "the dialog for My bin is closed");
     assert!(s.sent(Method::Delete, "api/bin").is_empty(), "no DELETE was sent for the drive bin");
 }
@@ -235,7 +236,9 @@ fn kittest_card303_drives_load_once_the_first_files_reply_sets_accounts() {
 
 fn main_page(mut home: Home, view: View) -> egui_kittest::Harness<'static, Home> {
     home.view = Some(view);
-    home.bin = vec![BinRow { name: "trip.pdf".into(), original: "+ks03/Trips/trip.pdf".into(), deleted: 0, folder: false }];
+    if home.bin_view() {
+        home.seed_bin(vec![BinRow { name: "trip.pdf".into(), original: "+ks03/Trips/trip.pdf".into(), deleted: 0, folder: false }]);
+    }
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
         |ui, h: &mut Home| {
             h.frame_for_test_with(ui, |h, ui| {
