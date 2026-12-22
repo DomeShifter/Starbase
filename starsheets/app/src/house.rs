@@ -1046,9 +1046,14 @@ pub fn note(ui: &mut Ui, text: &str) {
 /// Days the server keeps things in the Bin (server `store::BIN_DAYS`).
 pub const BIN_DAYS: u32 = 30;
 
+/// How long the Bin keeps things, in words: the Bin's line before its number of items is known.
+pub fn bin_kept() -> String {
+    format!("Items in the Bin are deleted for good after {BIN_DAYS} days.")
+}
+
 /// The Bin's line under its title (card 170 mockup frame 16).
 pub fn bin_meta(n: usize) -> String {
-    format!("{n} {} · Items in the Bin are deleted for good after {BIN_DAYS} days.", if n == 1 { "item" } else { "items" })
+    format!("{n} {} · {}", if n == 1 { "item" } else { "items" }, bin_kept())
 }
 
 /// The Bin's header, the one used by every Bin in Drive (web home and desktop file browser):
