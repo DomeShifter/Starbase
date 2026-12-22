@@ -8,25 +8,33 @@ use crate::store::Method;
 const MUSIC: &str = "bob/starbase-mounts/Music";
 const FILMS: &str = "bob/starbase-mounts/Films";
 
+/// The whole list names two extra folders; a read of one folder (`?folder=`) gets no answer.
 fn server() -> std::rc::Rc<FakeServer> {
     let s = FakeServer::new();
-    s.on(
-        Method::Get,
-        "api/files",
-        json!({"admin": false, "extra_folders": [MUSIC, FILMS], "files": [], "folder_info": {}, "folders": ["bob"], "moving": {}, "people": [],
-            "shared": {"files": [], "folders": [], "roles": {}}, "space": "bob"}),
-    );
+    s.on_fn(Method::Get, "api/files", |r| {
+        if r.query("folder").is_some() {
+            return Reply::Hold;
+        }
+        Reply::Json(
+            200,
+            json!({"admin": false, "extra_folders": [MUSIC, FILMS], "files": [], "folder_info": {}, "folders": ["bob"], "moving": {}, "people": [],
+                "shared": {"files": [], "folders": [], "roles": {}}, "space": "bob"}),
+        )
+    });
     s
+}
+
+/// How many reads of one folder were sent so far.
+fn folder_reads(s: &FakeServer) -> usize {
+    s.sent(Method::Get, "api/files").iter().filter(|r| r.query("folder").is_some()).count()
 }
 
 #[test]
 fn lazy_whole_list_read_forgets_what_was_asked_and_keeps_the_rest() {
     let s = server();
-    s.on_fn(Method::Get, "api/files?folder=*", |_| Reply::Hold);
     let mut d = Driver::drive(&s);
     assert_eq!(d.home().lazy.extra_folders, [MUSIC, FILMS]);
-    let reads = || s.sent(Method::Get, "api/files?folder=*").len();
-    assert_eq!(reads(), 2, "each extra folder's first level is read once, straight away");
+    assert_eq!(folder_reads(&s), 2, "each extra folder's first level is read once, straight away");
     {
         let l = &mut d.home_mut().lazy;
         l.asked.insert(format!("{MUSIC}\nsong"));
@@ -37,11 +45,11 @@ fn lazy_whole_list_read_forgets_what_was_asked_and_keeps_the_rest() {
         l.scope_all = true;
     }
     d.frames(4);
-    assert_eq!(reads(), 2, "not read again while nothing changed");
+    assert_eq!(folder_reads(&s), 2, "not read again while nothing changed");
     let ctx = d.h.ctx.clone();
     d.home_mut().refresh(&ctx);
     d.frames(4);
-    assert_eq!(reads(), 4, "both are read again after the whole list");
+    assert_eq!(folder_reads(&s), 4, "both are read again after the whole list");
     let l = &d.home().lazy;
     let mut asked: Vec<&str> = l.asked.iter().map(String::as_str).collect();
     asked.sort();
@@ -66,11 +74,12 @@ fn lazy_late_answers_mark_only_their_own_folder_and_search() {
 #[test]
 fn lazy_changed_folder_alone_is_read_again() {
     let s = server();
-    s.on_fn(Method::Get, "api/files?folder=*", |_| Reply::Hold);
     let mut d = Driver::drive(&s);
     let ctx = d.h.ctx.clone();
     d.home_mut().lazy.asked.extend([format!("{MUSIC}\n"), format!("{MUSIC}\nsong"), format!("{FILMS}\n")]);
+    let before = folder_reads(&s);
     d.home_mut().folder_changed(&ctx, MUSIC);
+    assert_eq!(folder_reads(&s), before + 1, "one read, of that folder");
     let l = &d.home().lazy;
     assert!(!l.asked.contains(&format!("{MUSIC}\nsong")), "its searches are asked again too");
     assert!(l.asked.contains(&format!("{MUSIC}\n")), "it is being read now");
