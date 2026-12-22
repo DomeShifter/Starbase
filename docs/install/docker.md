@@ -177,8 +177,36 @@ files**; its files come back into a new folder in that drive.
 - When the server itself is lost, rebuild it from a backup as below: accounts, drives and who is in
   them come back together, so every drive's members have it again.
 - A drive that was deleted, or whose member list is damaged, can't be restored in the app. Someone
-  with access to the machine and the recovery key takes its folder out of the backup with restic:
-  it is `starbase/+<id>`, and the drive's name is in the file `.drive.json` inside it.
+  with access to the machine and the recovery key puts it back by hand, as below.
+
+### Put a deleted shared drive back
+
+A shared drive is the folder `+<id>` in the data folder; its name and its members are in the file
+`.drive.json` inside it. With that folder back in its place the drive is there again for everyone who
+was in it when the backup was made (not for accounts removed since).
+
+1. Find a backup from when the drive still held its files, and take the drives out of it:
+
+   ```sh
+   restic -r /mnt/backup-disk/starbase-backups snapshots
+   restic -r /mnt/backup-disk/starbase-backups restore <backup> --target /tmp/drives --include '/starbase/+*'
+   grep -o '"name": *"[^"]*"' /tmp/drives/starbase/+*/.drive.json      # which folder is which drive
+   ```
+
+2. Stop Starbase, copy the drive's folder into the data folder, give it to Starbase's user and start
+   again:
+
+   ```sh
+   docker stop starbase
+   ls -d ~/starbase/data/+<id>      # must say there is no such folder
+   sudo cp -a /tmp/drives/starbase/+<id> ~/starbase/data/
+   sudo chown -R 1000:1000 ~/starbase/data/+<id>
+   docker start starbase
+   ```
+
+   When the folder is still there and only its member list is damaged, copy just that file:
+   `sudo cp /tmp/drives/starbase/+<id>/.drive.json ~/starbase/data/+<id>/`, then the last two lines.
+3. Delete `/tmp/drives`: it holds the files of every shared drive.
 
 ### With restic, without Starbase
 
@@ -217,8 +245,8 @@ accounts, passwords and files come back.
    avatar › Backups…, same folder, tick **That folder has backups from before: use my recovery
    key**, type the key, **Set up backups**. New backups join the old ones.
 
-(Don't set up a fresh owner on an empty server and use Restore in the app for this: it only
-looks for that owner's own folder.)
+(Don't set up a fresh owner on an empty server and use Restore in the app for this: accounts and
+shared drives don't come back that way.)
 
 ## Updating
 

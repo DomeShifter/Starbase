@@ -12,11 +12,11 @@ fn a_restore_says_how_many_shared_drives_were_left_out() {
     };
     let copied = format!("Copied 12 files into the folder \"{folder}\".");
     assert_eq!(said(0, json!([])), copied);
-    assert_eq!(said(1, json!([])), format!("{copied} 1 shared drive was left out because you are not in it."));
+    assert_eq!(said(1, json!([])), format!("{copied} 1 shared drive was left out: you are not in it, or it no longer exists."));
     assert_eq!(
         said(2, json!(["ann/Box/Beach.csv"])),
         format!(
-            "{copied} 2 shared drives were left out because you are not in them. \
+            "{copied} 2 shared drives were left out: you are not in them, or they no longer exist. \
              1 file couldn't be restored because their backup pieces were deleted: ann/Box/Beach.csv"
         )
     );

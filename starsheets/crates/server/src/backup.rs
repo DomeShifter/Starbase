@@ -866,7 +866,8 @@ pub fn restore_skipping(
         .map_err(|e| unreadable("list", e))?
         .filter(move |r| r.as_ref().map_or(true, |(p, n)| visible(p) && whole(p, n)));
     let dest_s = dest.to_string_lossy().into_owned();
-    let target = LocalDestination::new(&dest_s, true, !node.is_dir()).map_err(|e| format!("Can't make the folder for the restored files: {e}"))?;
+    let target = LocalDestination::new(&dest_s, true, !node.is_dir())
+        .map_err(|e| went_wrong("The folder for the restored files couldn't be made.", "restore folder", e))?;
     let opts = RestoreOptions::default();
     // rustic can panic on a piece that's gone (card 212): a plain message, never a crash.
     let guard = |f: &mut dyn FnMut() -> Result<(), String>| {

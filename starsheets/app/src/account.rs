@@ -4335,8 +4335,8 @@ fn restored_words(v: &Json) -> String {
     // Card 407 (James, 22 Dec): how many, never which.
     match v["drives_left_out"].as_u64().unwrap_or(0) {
         0 => {}
-        1 => said.push_str(" 1 shared drive was left out because you are not in it."),
-        n => said.push_str(&format!(" {n} shared drives were left out because you are not in them.")),
+        1 => said.push_str(" 1 shared drive was left out: you are not in it, or it no longer exists."),
+        n => said.push_str(&format!(" {n} shared drives were left out: you are not in them, or they no longer exist.")),
     }
     // Card 212: files whose backup pieces were deleted outside Starbase are named.
     let left = v["skipped_count"].as_u64().unwrap_or(0);
