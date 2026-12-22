@@ -90,7 +90,9 @@ pub fn keep(app: &mut WordApp, own: &mut Own) -> Turn {
 pub fn blank(app: &mut WordApp) -> u64 {
     let mut blank = app.session.blank_document();
     crate::shell::docs_defaults(&mut blank);
-    app.session.set_document(blank);
+    // Not the session alone: the next frame would take it for a switch, and close the question about
+    // a password that opening the file again may ask.
+    app.replace_startup_document(blank);
     app.session.path = None;
     app.session.dirty = false;
     app.session.document_id()
