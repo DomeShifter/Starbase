@@ -519,7 +519,12 @@ fn desktop_the_engines_save_as_makes_a_copy() {
         w.link.connect(&mut w.app.services);
         crate::localfile::ELSEWHERE.set(Some(Vec::new()));
         new_slide(&mut h);
-        h.state_mut().app.run("app.saveAsDialog", json!({})).unwrap();
+        let app = &mut h.state_mut().app;
+        if picked.ends_with("pptx") {
+            app.save_as_dialog("pptx");
+        } else {
+            app.run("app.saveAsDialog", json!({})).unwrap();
+        }
         h.run_steps(3);
         assert!(!place.exists(), "{picked}: written past the program");
         let asked = crate::localfile::ELSEWHERE.take().unwrap();
