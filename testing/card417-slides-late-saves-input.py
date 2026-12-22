@@ -15,7 +15,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["open", "back", "restore", "cut", "slow", "moving", "fast"]
+CASES = ["open", "back", "restore", "fast"]  # "cut", "slow", "moving": card 417 part 2, named on the command line until then
 PASSWORDS = {"bob": "bobspassword"}
 J = {"content-type": "application/json"}
 _bob = {}
@@ -61,7 +61,7 @@ class Deck:
         self.fid = r.json()["id"]
         r = s.ctx.request.post(s.base + f"/api/files/{self.fid}/sharing", data='{"people":{"bob":"edit"}}', headers=J)
         s.need(r.status < 400, "shared with bob", (r.status, r.text()[:200]))
-        s.pg.route("**/api/files/**", self.meet)
+        s.pg.route("**/api/files**", self.meet)
         s.open("slides", path=f"/slides/?file={self.fid}&test")
         s.need(s.wait_for(lambda: self.shell().get("serverName") and self.dump(), 40), "opened")
         s.pg.wait_for_timeout(2000)
@@ -75,6 +75,8 @@ class Deck:
                 return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
             if self.save_delay:
                 self.s.pg.wait_for_timeout(self.save_delay * 1000)
+        elif r.method == "POST" and "/api/files?" in r.url and self.save_error:
+            return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
         elif r.method == "GET" and mine and self.reads:
             how, self.reads = self.reads, None
             if how == "cut":
@@ -139,7 +141,9 @@ class Deck:
         s = self.s
         rows = lambda: sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and t not in ("history:row-0", "history:row-current"))  # noqa: E731
         assert s.wait_for(rows, 20, 0.2), "no older version in the panel"
-        oldest = f"history:row-{self.get(f'/api/files/{self.fid}/versions').json()['versions'][-1]['v']}"
+        kept = self.get(f"/api/files/{self.fid}/versions").json()
+        kept = kept["versions"] if isinstance(kept, dict) else kept
+        oldest = f"history:row-{kept[-1]['v']}"
         s.click_text(oldest if oldest in rows() else rows()[-1])
         assert s.wait_for(lambda: self.page() == "older" and gone not in self.dump(), 20, 0.2), "the older version never showed"
 
@@ -174,6 +178,8 @@ def failed_save(d):
     d.res["newer file untouched"] = "ADATWO" not in t and ("BOBNEW" not in t if how == "restore" else "BOBNEW" in t)
     d.res["page shows the right one"] = ("ADATWO" in d.dump()) == (how != "restore") and "BOBNEW" not in d.dump()
     # Work goes on: the next edit is saved without another copy.
+    if d.shell().get("historyOpen"):
+        s.click_text("history:close")
     d.type("AFTER")
     where = d.fid if how == "restore" else d.copies()[0]
     d.res["next edit saved"] = bool(s.wait_for(lambda: "AFTER" in d.server(where), 40)) and len(d.copies()) == 1

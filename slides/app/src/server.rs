@@ -454,10 +454,13 @@ impl Link {
     }
 
     /// Typing not handed over yet is saved before something else goes on the page. False: it could
-    /// not be, so it must stay there.
+    /// not be, so it must stay there (what a viewer types is never saved: nothing to wait for).
     fn save_typing(&self, app: &mut SlideApp) -> bool {
-        let live = self.state.borrow().page == Page::Live;
-        if live
+        let ours = {
+            let s = self.state.borrow();
+            s.page == Page::Live && !s.view_only
+        };
+        if ours
             && app.session.active().is_some_and(|d| d.is_dirty())
             && let Err(e) = app.run("file.save", json!({}))
         {
