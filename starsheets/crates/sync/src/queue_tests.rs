@@ -258,9 +258,10 @@ fn queue_keeps_her_typing_over_an_arriving_change() {
     assert_eq!(["B1", "B2"].map(|c| cell(&a.s, c)), ["ben", "ada 2"]);
 }
 
-fn quick_redo(s: &mut Session) {
-    s.execute("edit.redo", json!({})).unwrap();
-    assert!(s.sync_log.as_ref().unwrap().is_empty(), "no step");
+/// Runs a command that changes nothing here, so nothing is logged or sent.
+fn no_step(s: &mut Session, id: &str) {
+    s.execute(id, json!({})).unwrap();
+    assert!(s.sync_log.as_ref().unwrap().is_empty(), "{id}: no step");
 }
 
 #[test]
@@ -276,8 +277,10 @@ fn queue_leaves_undo_and_redo_to_the_server() {
     assert!(matches!(h.send[..], [ToServer::Undo]));
     assert_eq!(cell(&a.s, "B2"), "two", "back until the server answers");
     // Redo before anything came back: the screen already shows what redo gives, so the engine logs
-    // no step and the server is not asked (as in live.rs; whether to change it is S2b's).
-    quick_redo(&mut a.s);
+    // no step and the server is not asked; nor for an undo of that redo (as in live.rs; whether to
+    // change it is S2b's).
+    no_step(&mut a.s, "edit.redo");
+    no_step(&mut a.s, "edit.undo");
     assert_eq!(cell(&a.s, "B2"), "two");
     // Once something arrived, redo is asked for, and what arrived stays on screen.
     a.run("edit.undo", json!({}), true);
@@ -289,6 +292,8 @@ fn queue_leaves_undo_and_redo_to_the_server() {
     assert_eq!(["B2", "C1"].map(|c| cell(&a.s, c)), ["two", "ben"]);
     assert_eq!(a.q.pending.len(), 2, "neither is a waiting change");
     // In a document that is not on screen, only the asking.
+    let mut a = Ada::join(&server);
+    a.run("cell.set", typed("B1", "one"), true);
     let mut st = step(&mut a.s, "edit.undo", json!({}));
     st.doc += 1;
     let h = a.q.step(&mut a.s, st, true);
