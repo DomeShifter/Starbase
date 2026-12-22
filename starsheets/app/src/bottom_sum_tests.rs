@@ -144,6 +144,7 @@ fn quick_sum_follows_a_filter() {
 #[test]
 fn quick_sum_follows_a_filter_view_opened_and_closed() {
     let mut h = sheets();
+    run(&mut h, "selection.set", json!({"range": "A1:B5"}));
     filterviews::run(&mut h.state_mut().0, "panel:filterViewNew", &json!({}));
     h.state_mut().0.run("data.filterBy", json!({"column": "A", "values": ["Red"], "view": 1})).unwrap();
     filterviews::run(&mut h.state_mut().0, "panel:filterViewClose", &json!({}));
@@ -178,6 +179,9 @@ fn quick_sum_follows_the_sheet() {
     run(&mut h, "range.setValues", json!({"range": "B2", "values": [[100], [200]]}));
     run(&mut h, "selection.set", json!({"range": "B2:B5"}));
     assert_shows(&h, "300");
+    run(&mut h, "sheet.activate", json!({"sheet": 0}));
+    run(&mut h, "selection.set", json!({"range": "B2:B5"}));
+    // From here each sheet remembers its selection: only the open sheet differs.
     for _ in 0..2 {
         run(&mut h, "sheet.activate", json!({"sheet": 0}));
         assert_shows(&h, "15");
