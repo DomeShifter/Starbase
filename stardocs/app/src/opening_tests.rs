@@ -55,26 +55,52 @@ fn a_locked_file_is_open_only_once_its_password_was_right() {
 }
 
 /// The page is held read-only without comments and suggestions while a file is read (Viewing): the
-/// document that arrives shows them again, for whoever opens it.
+/// document that arrives shows them again, for whoever opens it. WordCraft opens it beside a page
+/// with a name (the browser's title row names the blank one) and in place of an untouched one.
 #[test]
 fn comments_and_suggestions_show_in_the_document_that_arrives() {
     use crate::shell::{Mode, set_mode};
-    for mode in [Mode::Editing, Mode::Suggesting] {
-        for commenting in [false, true] {
-            let mut a = app();
-            set_mode(&mut a, Mode::Viewing);
-            assert!(!a.session.view.show_markup, "control: hidden while held");
-            assert_eq!(open(&mut a, "a.docx", &docx("Hello", None)), Got::Shown);
-            if commenting {
-                a.execute("view.commenting", serde_json::json!({"value": true})).expect("commenting");
+    for named in [true, false] {
+        for mode in [Mode::Editing, Mode::Suggesting] {
+            for commenting in [false, true] {
+                let mut a = held(named);
+                assert!(!a.session.view.show_markup, "control: hidden while held");
+                assert_eq!(open(&mut a, "a.docx", &docx("Hello", None)), Got::Shown);
+                assert!(!a.session.view.viewing, "both ways end the same: named {named}");
+                if commenting {
+                    a.execute("view.commenting", serde_json::json!({"value": true})).expect("commenting");
+                }
+                set_mode(&mut a, mode);
+                assert!(a.session.view.show_markup, "named {named}, commenting {commenting}");
             }
-            set_mode(&mut a, mode);
-            assert!(a.session.view.show_markup, "commenting {commenting}");
+        }
+        let mut a = held(named);
+        open(&mut a, "a.docx", &docx("Hello", None));
+        set_mode(&mut a, Mode::Viewing);
+        assert!(!a.session.view.show_markup, "an older version is still shown without them: named {named}");
+    }
+}
+
+/// A blank page held while a file is read, named by the title row or not.
+fn held(named: bool) -> WordApp {
+    let mut a = app();
+    if named {
+        a.session.file_name = Some("Untitled document".into());
+    }
+    crate::shell::set_mode(&mut a, crate::shell::Mode::Viewing);
+    a
+}
+
+/// The document arrives by itself: it must not take the keyboard from the box being typed in (the
+/// title), or the rest of the name goes into the document.
+#[test]
+fn the_document_that_arrives_does_not_take_the_keyboard() {
+    for named in [true, false] {
+        for had in [false, true] {
+            let mut a = held(named);
+            a.canvas.want_focus = had;
+            assert_eq!(open(&mut a, "a.docx", &docx("Hello", None)), Got::Shown);
+            assert_eq!(a.canvas.want_focus, had, "named {named}");
         }
     }
-    let mut a = app();
-    set_mode(&mut a, Mode::Viewing);
-    open(&mut a, "a.docx", &docx("Hello", None));
-    set_mode(&mut a, Mode::Viewing);
-    assert!(!a.session.view.show_markup, "an older version is still shown without them");
 }

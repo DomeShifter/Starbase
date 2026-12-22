@@ -26,6 +26,10 @@ ada types in a real browser; bob saves through the API; failed and held requests
       version's, nothing is saved, and the document's next save downloads nothing by itself.
   marks : a document with a comment is opened, and again after a look at an older version. WANTED: the comment
       shows beside the page both times.
+  early / earlycommenter : version history opened while the file is still being read, closed once it is there.
+      WANTED: read-only while the history shows, then an edit (a commenter: a comment) is saved.
+  title : a new name typed in the title box while the file arrives. WANTED: every letter is in the name, none
+      in the document, and Enter renames the file.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, zipfile
@@ -34,8 +38,9 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks"]
-GUESTS = ("guest", "guestback", "commenter")  # bob has the page, on ada's file
+CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title"]
+COMMENTERS = ("commenter", "earlycommenter")
+GUESTS = ("guest", "guestback", *COMMENTERS)  # bob has the page, on ada's file
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
 _api = {}
@@ -92,6 +97,7 @@ class Doc:
         self.refuse = self.out = False      # 403 to saves / 401 to reading the file and to making a copy
         self.save_delay = 0                 # seconds before a save goes on
         self.hold, self.held, self.puts = False, [], []
+        self.slow_read, self.reads = False, []  # the reading of the file waits in `reads`
         self.stem = f"c418-{case}-{secrets.token_hex(3)}"
         guest = case in GUESTS
         self.owner = api(s, "ada")
@@ -105,11 +111,11 @@ class Doc:
         r = self.owner.post(s.base + f"/api/new?kind=doc&name={self.stem}&folder={folder}&token={self.stem}")
         s.need(r.status < 300, "document made", (r.status, r.text()[:200]))
         self.fid = r.json()["id"]
-        if case == "commenter":
+        if case in COMMENTERS:
             a = self.owner.get(f"{s.base}/api/files/{self.fid}")
             r = self.owner.put(f"{s.base}/api/files/{self.fid}", data=with_words(a.body(), "OLDTEXT"), headers={"If-Match": a.headers["etag"]})
             s.need(r.status == 200, "words in it", (r.status, r.text()[:200]))
-        self.share(self.fid, "comment" if case == "commenter" else "edit")
+        self.share(self.fid, "comment" if case in COMMENTERS else "edit")
         self.open(self.fid)
         s.need(s.wait_for(lambda: self.page() == "live" and self.shell().get("title"), 40), "opened")
 
@@ -139,6 +145,9 @@ class Doc:
         if self.out and (copies or (r.method == "GET" and re.search(r"/api/files/[0-9a-f]+$", r.url))):
             self.res["signed out was met"] = True
             return route.fulfill(status=401, body='{"error":"not signed in"}', headers=J)
+        if self.slow_read and r.method == "GET" and r.url.split("?")[0].endswith(f"/api/files/{self.fid}"):
+            self.reads.append(route)
+            return None
         saves = r.method == "PUT" and re.search(r"/api/files/[0-9a-f]+$", r.url)
         if saves:
             self.puts.append((self.save_error, r.headers.get("if-match", "")))
@@ -199,6 +208,24 @@ class Doc:
         a = self.other.get(f"{s.base}/api/files/{self.fid}")
         b = self.other.put(f"{s.base}/api/files/{self.fid}", data=replaced(a.body(), old, new), headers={"If-Match": a.headers["etag"]})
         assert b.status == 200, f"bob's save: {b.status} {b.text()[:200]}"
+
+    def open_slowly(self):
+        """The file in a new tab, its reading held until [`arrive`]."""
+        self.slow_read = True
+        self.open(self.fid)
+        self.s.need(self.s.wait_for(lambda: self.reads, 20, 0.2), "the file is being read")
+        self.s.need(self.page() == "returning" and self.shell().get("mode") == "viewing", "the page is held", (self.page(), self.shell().get("mode")))
+
+    def arrive(self, text):
+        self.slow_read = False
+        for route in self.reads:
+            route.continue_()
+        self.reads = []
+        assert self.s.wait_for(lambda: self.page() == "live" and text in self.text(), 30, 0.1), "the file never arrived"
+
+    def comments(self):
+        z = zipfile.ZipFile(io.BytesIO(self.bytes()))
+        return b"".join(z.read(n) for n in z.namelist() if "comments" in n)
 
     def notice_has(self, *parts, secs=40):
         return bool(self.s.wait_for(lambda: all(p in (self.shell().get("notice") or "") for p in parts), secs, 0.2))
@@ -386,6 +413,67 @@ def marks(d):
     s.shot("marks-after")
 
 
+def early(d):
+    """early, earlycommenter."""
+    s, words_there = d.s, "OLDTEXT" if d.case in COMMENTERS else "ADAONE"
+    with s.setup():
+        if d.case == "early":
+            d.typed_and_saved("ADAONE")
+        d.open_slowly()
+    s.hook("stardocs.versionHistory")
+    shown = lambda: (d.shell().get("dialogs") or {}).get("versionHistory")  # noqa: E731
+    assert s.wait_for(shown, 10, 0.2), "the history never opened"
+    assert d.page() == "returning", "the file arrived too soon: nothing is proved"
+    s.pg.wait_for_timeout(1000)
+    d.arrive(words_there)
+    s.pg.wait_for_timeout(1500)
+    d.res["read-only while the history shows"] = bool(shown()) and d.shell().get("mode") == "viewing"
+    s.shot(f"{d.case}-history")
+    s.click_text("history:close")
+    want = "commenting" if d.case in COMMENTERS else "editing"
+    d.res[f"then {want}"] = bool(s.wait_for(lambda: not shown() and d.shell().get("mode") == want, 10, 0.2))
+    if d.case in COMMENTERS:
+        s.hook("review.newComment", text="CEARLY")
+        d.res["a comment is saved"] = bool(s.wait_for(lambda: b"CEARLY" in d.comments() and d.saved(), 40))
+    else:
+        d.type(" LATER")
+        d.res["an edit is saved"] = bool(s.wait_for(lambda: "LATER" in d.server() and d.saved(), 40))
+    s.shot(f"{d.case}-after")
+    d.res["no copy"] = d.copies() == []
+
+
+def title(d):
+    s = d.s
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.open_slowly()
+        s.need(s.wait_for(lambda: "header:name" in (s.snapshot("targets") or {}), 20), "the title is there")
+    n = len(d.puts)
+    s.click_text("header:name")
+    assert s.wait_for(lambda: d.shell().get("renaming") is not None, 10, 0.2), "the title box never opened"
+    s.pg.keyboard.press("Control+a")
+    name = f"{d.stem}-zebra"
+    s.pg.keyboard.type(name[:6], delay=60)
+    assert d.page() == "returning", "the file arrived too soon: nothing is proved"
+    d.slow_read = False
+    for route in d.reads:
+        route.continue_()
+    # The file arrives somewhere in the middle of these letters.
+    s.pg.keyboard.type(name[6:-5], delay=150)
+    assert s.wait_for(lambda: d.page() == "live" and "ADAONE" in d.text(), 30, 0.1), "the file never arrived"
+    s.pg.keyboard.type(name[-5:], delay=150)
+    s.pg.wait_for_timeout(500)
+    print(f"  box={d.shell().get('renaming')!r} text={d.text()!r}", flush=True)
+    d.res["every letter is in the name"] = d.shell().get("renaming") == name
+    s.shot("title-typed")
+    s.key("Enter")
+    d.res["renamed"] = bool(s.wait_for(lambda: d.shell().get("title") == f"{name}.docx", 20))
+    s.pg.wait_for_timeout(4000)
+    d.res["nothing went into the document"] = d.text().split() == ["ADAONE"] and d.server().split() == ["ADAONE"] and len(d.puts) == n
+    d.typed_and_saved("LATER")
+    d.res["no copy"] = d.copies() == []
+
+
 def commenter(d):
     s = d.s
     parts = lambda: b"".join(z.read(n) for z in [zipfile.ZipFile(io.BytesIO(d.bytes()))] for n in z.namelist() if "comments" in n)  # noqa: E731
@@ -502,7 +590,7 @@ def main():
                     s.sign_in(*(("bob", PASSWORDS["bob"]) if case in GUESTS else ("ada",)))
                     d = Doc(s, case)
                 res = d.res
-                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks}.get(case, failed_save)(d)
+                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False

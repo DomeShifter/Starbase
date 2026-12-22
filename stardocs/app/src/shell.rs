@@ -1029,6 +1029,16 @@ pub fn set_mode(app: &mut WordApp, mode: Mode) {
     }
 }
 
+/// The version history shows the document read-only: the mode to go back to when it closes (from
+/// the one `kept` so far), and the mode to switch to now.
+pub(crate) fn history_mode(open: bool, kept: Option<Mode>, now: Mode, _held: bool) -> (Option<Mode>, Option<Mode>) {
+    match (open, kept) {
+        (true, None) => (Some(now), Some(Mode::Viewing)),
+        (true, Some(_)) => (kept, (now != Mode::Viewing).then_some(Mode::Viewing)),
+        (false, mode) => (None, mode),
+    }
+}
+
 /// StarDocs' own menu commands, which [`run_menu`] handles itself.
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the test hook's, browser and tests only"))]
 fn is_own(id: &str) -> bool {
@@ -1780,17 +1790,11 @@ impl Shell {
         // Checked every frame, not only when the history opens: showing an older version loads
         // it as a new session (not viewing), and in Chromium that can land after the history
         // opened, which left the old version editable.
-        match (self.history.open, self.history_mode) {
-            (true, None) => {
-                self.history_mode = Some(Mode::of(app));
-                set_mode(app, Mode::Viewing);
-            }
-            (true, Some(_)) if Mode::of(app) != Mode::Viewing => set_mode(app, Mode::Viewing),
-            (false, Some(mode)) => {
-                self.history_mode = None;
-                set_mode(app, mode);
-            }
-            _ => {}
+        let held = link.is_some_and(Link::previewing);
+        let (kept, mode) = history_mode(self.history.open, self.history_mode, Mode::of(app), held);
+        self.history_mode = kept;
+        if let Some(mode) = mode {
+            set_mode(app, mode);
         }
     }
 
