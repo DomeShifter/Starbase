@@ -200,7 +200,8 @@ fn smart_fill_card_follows_the_sheet_and_the_cell() {
     let s = &mut h.state_mut().app.session;
     s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
     s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
-    s.execute("range.setValues", json!({"range": "A1", "values": [["Mary Shelley", "Mary"], ["Jane Austen", "Jane"], ["Emily Bronte", null]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Mary Shelley", "Mary"], ["Jane Austen", "Jane"], ["Emily Bronte", null]]}))
+        .unwrap();
     s.execute("selection.set", json!({"range": "B3"})).unwrap();
     h.step();
     assert_card(&h, &["Emily"]);
@@ -223,7 +224,11 @@ const EMPTY_AREA: &str = "None yet: use Add.";
 /// A pivot table (rows Region, values Sales) with the active cell in it: Columns and Filters are empty.
 fn pivot() -> Sheets {
     let mut s = session(json!([["Region", "Team", "Sales"], ["North", "Red", 1], ["South", "Blue", 2]]), "A1");
-    s.execute("insert.pivotTable", json!({"source": "Sheet1!$A$1:$C$3", "destination": "Sheet1!H3", "name": "P", "rows": ["Region"], "values": ["Sales"]})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"source": "Sheet1!$A$1:$C$3", "destination": "Sheet1!H3", "name": "P", "rows": ["Region"], "values": ["Sales"]}),
+    )
+    .unwrap();
     s.execute("selection.set", json!({"range": "H3"})).unwrap();
     let h = page(s);
     assert_empty_areas(&h, 2);
