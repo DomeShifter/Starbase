@@ -1940,13 +1940,15 @@ fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, pa
                     (None, false) => None,
                 };
                 let b = starbase_design::ui::menu_sub_button(icon, label, icons::icon("arrow_right"), theme::text(), width);
-                egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
+                let (r, _) = egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
                     let width = menu_items_in(app, ui, sub, &format!("{path} › {label}"), menus);
                     // Data › Filter views also lists the sheet's views.
                     if *label == "Filter views" {
                         filterviews::menu_list(app, ui, width);
                     }
                 });
+                // Its own name for tests: a row in it, or a toolbar button, may read the same.
+                house::target(ui.ctx(), &format!("submenu:{label}"), r.rect);
             }
             Sep => menu_sep_width(ui, width),
         }

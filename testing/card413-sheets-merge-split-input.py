@@ -129,8 +129,8 @@ def run(browser, base):
 
         # 3. The Format menu asks the same; Escape is no.
         select(s, "A1:B2", "A1")
-        s.click("Format")
-        s.click("Merge cells")
+        s.click("menu:Format")
+        s.click("submenu:Merge cells")
         s.click("Merge vertically")
         ok("menu: the question is shown", s.wait_for(lambda: shown("Merge") and shown("Cancel"), secs=6))
         s.key("Escape")
@@ -140,14 +140,14 @@ def run(browser, base):
         # 4. Split text to columns.
         split = {"F1": "=1/3", "F2": "x\ty", "G2": "mine"}
         select(s, "F1:F2", "F1")
-        s.click("Data")
+        s.click("menu:Data")
         s.click("Split text to columns")
         ok("split: the question is shown", s.wait_for(lambda: shown("Split") and shown("Cancel"), secs=6))
         s.shot(f"{browser}-c414-question")
         s.click("Cancel")
         both("split, Cancel: nothing changed", "F1:G2", split)
         select(s, "F1:F2", "F1")
-        s.click("Data")
+        s.click("menu:Data")
         s.click("Split text to columns")
         s.click("Split")
         ok("split: it says what was left", s.wait_for(lambda: shown("Close"), secs=6))

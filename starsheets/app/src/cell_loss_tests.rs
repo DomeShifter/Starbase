@@ -86,6 +86,15 @@ fn parents(row: &str) -> Vec<&'static str> {
     if row == SPLIT { vec!["Data"] } else { vec!["Format", "Merge cells"] }
 }
 
+/// Opens a menu of the menu bar and its sub-menus with real clicks, by their own names: the
+/// toolbar's merge button is called "Merge cells" too.
+fn open_menu(h: &mut Page, path: &[&str]) {
+    click_named(h, &format!("menu:{}", path[0]));
+    for sub in &path[1..] {
+        click_named(h, &format!("submenu:{sub}"));
+    }
+}
+
 /// Clicks the menu button named `text`. A row's label also holds its icon's gap and its shortcut, so
 /// it is found by what it contains: of several, the shortest, and of equals the one drawn last (menus
 /// are drawn over the page).
@@ -118,10 +127,8 @@ fn click_named(h: &mut Page, name: &str) {
 fn choose(h: &mut Page, way: Way, row: &str) {
     match way {
         Menu => {
-            for p in parents(row) {
-                click_menu(h, p);
-            }
-            click_menu(h, row);
+            open_menu(h, &parents(row));
+            click_named(h, row);
         }
         Search => {
             h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Slash);
@@ -271,9 +278,7 @@ fn every_row_does_the_same_from_search_the_menus_as_from_a_click() {
             continue;
         }
         let (mut clicked, mut searched) = (page(&cells, "A1:B2"), page(&cells, "A1:B2"));
-        for p in &path {
-            click_menu(&mut clicked, p);
-        }
+        open_menu(&mut clicked, &path);
         // By its exact name: "Number" is both a sub-menu and a row in it.
         let named = crate::menuactions::label(&clicked.state().0.session, label);
         let before = all(&clicked);
