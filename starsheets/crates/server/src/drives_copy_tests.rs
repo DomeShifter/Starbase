@@ -214,7 +214,10 @@ async fn an_album_shows_no_picture_of_a_drive_in_a_second_copy_to_an_outsider() 
         std::fs::write(w.app.store.full(dir).join("Pic.jpg"), b"\xff\xd8\xff\xd9").unwrap();
     }
     crate::listcache::changed();
-    owner_in(&w, Some("viewer")).await;
+    // Photos reads the folder now (a test server has no file watcher).
+    crate::photos::service(&w.app.store).expect("photos").enable("Elsewhere", &w.boss_is).unwrap();
+    // Control: bob in the drive too.
+    w.members(json!([["ann", "manager"], [w.boss_is, "viewer"], [w.bob_is, "viewer"]])).await;
     boss_gets(&w, "/api/files").await;
     let id_of = |dir: &str| w.app.store.index().iter().find(|(_, p)| **p == format!("{dir}/Pic.jpg")).unwrap().0.clone();
     let (secret, plain) = (id_of(&copy), id_of("Elsewhere/ann/Box"));
@@ -224,10 +227,26 @@ async fn an_album_shows_no_picture_of_a_drive_in_a_second_copy_to_an_outsider() 
     all[0]["files"] = json!([secret, plain]);
     all[0]["members"] = json!([[w.bob_is, "viewer"]]);
     assert!(crate::photos::albums::save_for(&w.app, &w.boss_is, all).is_ok());
-    let r = w.ask("GET", &format!("/api/photos/albums/{}/{al}", w.boss_is), &w.bob, vec![]).await;
-    let said = String::from_utf8_lossy(&r.bytes).to_string();
-    assert!(said.contains(&plain), "control: bob gets the album's other picture: {} {said}", r.status);
-    assert!(!said.contains(&secret), "{said}");
+    let album = format!("/api/photos/albums/{}/{al}", w.boss_is);
+    let shown = async || {
+        let r = w.ask("GET", &album, &w.bob, vec![]).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        let has = |id: &str| r.json["photos"].as_array().unwrap().iter().any(|p| p["id"] == json!(id));
+        ((has(&plain), has(&secret)), r)
+    };
+    // An album shows a picture once Photos has read it, a moment after it was asked to.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let (got, r) = shown().await;
+        if got == (true, true) {
+            break;
+        }
+        assert!(std::time::Instant::now() < end, "control: bob, in the drive, gets both pictures: {}", r.json);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    owner_in(&w, Some("viewer")).await;
+    let (got, r) = shown().await;
+    assert_eq!(got, (true, false), "bob, taken out of the drive: {}", r.json);
     w.quiet(&r, "the album");
 }
 

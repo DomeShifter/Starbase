@@ -13,7 +13,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::sharing::Access;
-use crate::store::{Store, space_of};
+use crate::store::Store;
 
 /// Instead of a name, in a sentence of the server's.
 pub const UNSEEN: &str = "something in a shared drive you are not in";
@@ -112,7 +112,7 @@ pub fn homes(store: &Store) -> std::collections::HashSet<String> {
     #[cfg(test)]
     if crate::hidepath::shown_whole::sources_off(&store.root) {
         // No top folder is judged a second copy.
-        return store.folder_index().values().map(|p| space_of(p).to_string()).collect();
+        return store.folder_index().values().map(|p| crate::store::space_of(p).to_string()).collect();
     }
     let gone = crate::drives::retired(store).unwrap_or_default();
     crate::auth::users(store).into_iter().map(|u| u.username).chain(gone.into_keys()).collect()
