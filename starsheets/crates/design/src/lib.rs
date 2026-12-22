@@ -701,6 +701,9 @@ pub mod header;
 pub mod headerfit;
 #[cfg(feature = "egui")]
 pub mod key_order;
+pub mod key_order_late;
+#[cfg(test)]
+mod key_order_late_tests;
 #[cfg(all(test, feature = "egui"))]
 mod key_order_tests;
 /// Card 319 v3 S5b: what arrives on each kept copy (rule 8 target order), pure.

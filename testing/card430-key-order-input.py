@@ -5,6 +5,8 @@ also when several keys arrive within one drawn frame.
               slow page: accents from dead keys right after Enter, the tab hidden in the middle of typing, a click on
               another cell, a drag right after fast typing, an arrow after each digit, and Ctrl+V held down
   tab         only the Tab cases of the proof
+  fast, dead_keys, hidden_tab, arrows, click, drag, held_paste   only these cases ("fast": the 60-value ones). Firefox
+              needs more than the browser kit's 2 GB for all of them in one go: run "fast" and the others apart
   measure     how often it goes wrong: 200 values per case at normal typing speed (8 keys a second, about 95 words a
               minute) and at 20, 50, 80 and 120 keys a second, on a page at its own pace and on one that draws slowly.
               Prints counts; wrong cells are not a FAIL here.
@@ -17,7 +19,9 @@ each one, so several never share a frame there and the fault stayed unseen.
 A slow page is made by handing out animation frames only every N ms. The keys themselves are still taken when they are
 pressed, as with a page that draws a big sheet slowly, so several wait for the same frame.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card430-key-order-input.py [measure]
-Exit 1 on any FAIL, 3 when the test itself is broken (keys never shared a frame, a control not noticed)."""
+Every case runs whatever the earlier ones gave, and ends in its own RESULT line (PASS, FAIL or INVALID). A wrong cell also
+prints what the browser did around that value: each key, what it was sent to, the text that came of it, and the frames.
+Exit 1 on any FAIL, else 3 when a case itself was broken (keys never shared a frame, a control not noticed)."""
 import io, json, os, secrets, subprocess, sys, time, zipfile
 from urllib.parse import quote
 from starbase_browser import session
@@ -25,10 +29,15 @@ from starbase_browser import session
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 MEASURE, NORMAL = "measure" in sys.argv[1:], "normal" in sys.argv[1:]
 TAB = "tab" in sys.argv[1:]  # only the Tab cases
-FAILS = []
+ONLY = [a for a in sys.argv[1:] if a in ("dead_keys", "hidden_tab", "arrows", "click", "drag", "held_paste", "fast")]
+FAILS, INVALIDS = [], []
 # Frames no closer together than window.__gap ms; counts key presses per drawn frame.
-FRAMES = r"""(() => { const raf = window.requestAnimationFrame.bind(window); window.__gap = 0; window.__keys = 0; window.__total = 0; window.__shared = 0; window.__most = 0; let last = 0;
- window.requestAnimationFrame = f => { const go = () => raf(t => { last = performance.now(); if (window.__keys > 1) window.__shared++; window.__most = Math.max(window.__most, window.__keys); window.__keys = 0; f(t); });
+FRAMES = r"""(() => { const who = () => { const a = document.activeElement; return a ? a.tagName.toLowerCase() : '-'; };
+ window.__log = []; const note = window.__note = what => window.__log.push(performance.now().toFixed(1) + ' ' + what);
+ for (const t of ['keydown', 'keypress', 'beforeinput', 'input', 'compositionstart', 'compositionend', 'focusin'])
+   window.addEventListener(t, e => note(t + ' ' + (e.key || e.data || '') + ' @' + who()), true);
+ const raf = window.requestAnimationFrame.bind(window); window.__gap = 0; window.__keys = 0; window.__total = 0; window.__shared = 0; window.__most = 0; let last = 0;
+ window.requestAnimationFrame = f => { const go = () => raf(t => { last = performance.now(); if (window.__keys > 1) window.__shared++; window.__most = Math.max(window.__most, window.__keys); window.__keys = 0; note('FRAME'); f(t); note('frame end'); });
    const left = window.__gap - (performance.now() - last); if (left > 1) return setTimeout(go, left); return go(); };
  window.__times = []; let seen = 0; const probe = t => { if (seen && window.__probe) window.__times.push(t - seen); seen = t; raf(probe); }; raf(probe);
  window.addEventListener('keydown', () => { window.__keys++; window.__total++; }, true); })();"""
@@ -39,7 +48,20 @@ def check(ok, what, d=""):
     if not ok: FAILS.append(what)
 
 
-def invalid(why): print("INVALID: " + why, flush=True); sys.exit(3)
+class Invalid(Exception): pass
+
+
+def invalid(why): raise Invalid(why)
+
+
+def attempt(name, f, *args):
+    """One case: its own result, and the next one runs whatever it was."""
+    before = len(FAILS)
+    try: f(*args)
+    except Exception as e:  # also a browser error: the case could not be judged
+        INVALIDS.append(name); print(f"INVALID: {name}: {type(e).__name__ if not isinstance(e, Invalid) else ''} {str(e)[:600]}", flush=True)
+        print(f"RESULT INVALID {name}", flush=True); return
+    print(f"RESULT {'FAIL' if len(FAILS) > before else 'PASS'} {name}", flush=True)
 
 
 def big_xlsx():
@@ -94,7 +116,7 @@ def main():
             col = "V" if big else "A"
             new_sheet(big); run("selection.set", range=f"{col}1")
             p.evaluate(f"() => {{ window.__gap = {gap}; window.__shared = 0; window.__most = 0; window.__total = 0; window.__times = []; window.__probe = true; }}")
-            want, keys, took, late = {}, [], 0, 0.0
+            want, keys, took, late, behind = {}, [], 0, 0.0, 0.0
 
             def send():
                 nonlocal took
@@ -105,15 +127,16 @@ def main():
             def settled(at):
                 """Waits until the page has had no new key for 1 s and has taken them all: the last one brings it to
                 cell `at`. Setting the selection earlier would put the values still waiting elsewhere. Says how late."""
-                nonlocal late
-                seen, since, end = None, time.time(), time.time() + 60
+                nonlocal late, behind
+                here, seen, since, end = 0.0, None, time.time(), time.time() + 60
                 while time.time() < end:
                     now = p.evaluate("window.__total"); st = state()
                     if now != seen: seen, since = now, time.time()
                     elif st.get("active") == at and not st.get("editor") and time.time() - since > 1: break
-                    elif st.get("active") != at: late = max(late, time.time() - since)
+                    elif st.get("active") != at: here = time.time() - since
                     time.sleep(0.1)
                 else: check(False, f"{b}: {key}, every key taken within 60 s", f"at {state().get('active')}, not {at}")
+                late = max(late, here); behind += here
             for n in range(count):
                 text = f"{chr(97 + n % 26) * 2}{n:02d}"
                 want[f"{col}{n + 1}" if key == "Enter" else f"{chr(65 + n % 20)}{n // 20 + 1}"] = text
@@ -133,7 +156,16 @@ def main():
             wrong = sorted(k for k in set(want) | set(got) if want.get(k) != got.get(k))
             print(f"CASE {b} {'BIG ' if big else ''}{key} asked={rate}/s real={sent / took:.0f}/s frame>={gap}ms frame time={mid}ms (slowest 5%: {slow}ms) load5={open('/proc/loadavg').read().split()[1]} "
                   f"last key taken {late:.1f} s after it was typed values={count} wrong={len(wrong)} per 1000={1000 * len(wrong) / count:.0f} "
-                  f"frames with several keys={shared} most keys in a frame={most} e.g. {[(k, want.get(k), got.get(k)) for k in wrong[:3]]}", flush=True)
+                  f"frames with several keys={shared} most keys in a frame={most} e.g. {[f'{k}: typed {want.get(k)}, shown {got.get(k)}' for k in wrong[:3]]}", flush=True)
+            if wrong:
+                log = p.evaluate("window.__log"); downs = [i for i, l in enumerate(log) if l.split()[1] == "keydown"]
+                for k in [k for k in wrong if k in want][:3]:
+                    n = list(want).index(k) * 5  # four letters and the key that ends them
+                    print(f"  what the browser did for {k} (typed {want[k]}, shown {got.get(k)}), from the key before it:", flush=True)
+                    for l in log[downs[max(n - 1, 0)]:downs[min(n + 4, len(downs) - 1)] + 3]: print("    " + l, flush=True)
+            if gap and not MEASURE and not NORMAL:  # about a frame a value: two frames each would not keep up
+                most_time = 1.5 * count * mid / 1000 + 1
+                check(took + behind <= most_time, f"{b}: {key} on a slow page keeps up with the typing", f"{took + behind:.1f} s from the first key to the last value, at most {most_time:.1f} s")
             return wrong, shared, want
 
         def xdo(*args): subprocess.run(["xdotool", *map(str, args)], check=True)
@@ -143,29 +175,37 @@ def main():
             return p.evaluate("""([x, y]) => window.mozInnerScreenX !== undefined ? [Math.round(mozInnerScreenX + x), Math.round(mozInnerScreenY + y)]
                 : [Math.round(screenX + (outerWidth - innerWidth) / 2 + x), Math.round(screenY + outerHeight - innerHeight + y)]""", [x, y])
 
-        def slow(gap): p.evaluate(f"() => {{ window.__gap = {gap}; window.__shared = 0; window.__total = 0; }}")
+        def slow(gap): p.evaluate(f"() => {{ window.__gap = {gap}; window.__shared = 0; window.__most = 0; window.__total = 0; }}")
 
         def rest(secs=4): time.sleep(secs); slow(0); time.sleep(1)
 
         def shared():
-            n = p.evaluate("window.__shared")
-            if n < 2: invalid(f"only {n} frames had several keys: nothing proven")
+            n, most = p.evaluate("[window.__shared, window.__most]")  # one long frame can take a whole burst
+            if n < 1 or most < 4: invalid(f"{n} frames had several keys, at most {most}: nothing proven")
 
-        def edges():
-            burst = ["key", "--delay", 15]
-            # ê and ü with dead keys, first thing after Enter.
+        burst = ["key", "--delay", 15]
+
+        def dead_keys():
+            """ê and ü with dead keys, first thing after Enter. The same keys in a plain text field first: they work there."""
             subprocess.run(["setxkbmap", "-layout", "us", "-variant", "intl"], check=True); time.sleep(0.5)
+            plain = c.new_page(); plain.set_content("<input id=i autofocus>"); plain.bring_to_front(); plain.click("#i")
+            xdo("key", "--delay", 60, "dead_circumflex", "e", "dead_diaeresis", "u"); time.sleep(0.5); made = plain.evaluate("i.value"); plain.close(); p.bring_to_front()
+            if made != "êü": invalid(f"the test's keyboard has no dead keys: a plain text field got {made!r}")
             new_sheet(); run("selection.set", range="A1"); slow(200); want = {}
             keys = []
             for n in range(12):
                 dead, letter, seen = (("dead_circumflex", "e", "ê"), ("dead_diaeresis", "u", "ü"))[n % 2]
                 keys += [dead, letter, "t", "Return"]; want[f"A{n + 1}"] = seen + "t"
             xdo(*burst, *keys); time.sleep(4); shared(); rest(1); got = cells("A1:C20")
-            if not any("ê" in t or "ü" in t for t in got.values()): invalid(f"the dead keys made no accents here: {got}")
             check(got == want, f"{b}: ê and ü from dead keys right after Enter", got)
-            subprocess.run(["setxkbmap", "-layout", "us"], check=True); time.sleep(0.5)
+            if got != want:  # whether it is the speed: the same, one key at a time on a page at its own pace
+                new_sheet(); run("selection.set", range="A1"); p.evaluate("window.__log.length = 0"); xdo("key", "--delay", 250, *keys[:8]); time.sleep(1)
+                print(f"  the same keys typed slowly, a quarter of a second apart: {cells('A1:C20')}", flush=True)
+                for l in p.evaluate("window.__log"):
+                    if "rame" not in l: print("    " + l, flush=True)
 
-            # The tab is hidden while keys wait for their frame, and shown again.
+        def hidden_tab():
+            """The tab is hidden while keys wait for their frame, and shown again."""
             new_sheet(); run("selection.set", range="A1"); slow(700)
             xdo(*burst, *[k for n in range(8) for k in ("w", str(n), "Return")])
             other = c.new_page(); other.bring_to_front(); time.sleep(0.2); real = p.evaluate("document.hidden")
@@ -176,14 +216,16 @@ def main():
             other.close(); p.bring_to_front(); time.sleep(1); shared(); rest(); got = cells("A1:C20")
             check(got == {f"A{n + 1}": f"w{n}" for n in range(8)}, f"{b}: the tab hidden in the middle of typing ({'really hidden' if real else 'told it is hidden'})", got)
 
-            # An arrow after each digit.
+        def arrows():
+            """An arrow after each digit."""
             new_sheet(); run("selection.set", range="A1"); slow(200)
             xdo(*burst, *[k for n in range(18) for k in (str(n % 9 + 1), "Right")]); t0 = time.time()
             while time.time() - t0 < 40 and state().get("active") != "S1": time.sleep(0.2)
             took = time.time() - t0; shared(); rest(1); got = cells("A1:T3")
             check(got == {f"{chr(65 + n)}1": str(n % 9 + 1) for n in range(18)}, f"{b}: a digit and an arrow, 18 times", f"done {took:.1f} s after the last key, {got}")
 
-            # Type, click another cell, type.
+        def click():
+            """Type, click another cell, type."""
             new_sheet(); at = screen(640, 520)
             xdo("mousemove", *at, "click", 1); time.sleep(1); xdo("key", "--delay", 150, "m", "Return"); time.sleep(1)
             there = next((a for a, t in cells("A1:T60").items() if t == "m"), None)
@@ -193,7 +235,8 @@ def main():
             time.sleep(3); shared(); rest(); got = cells("A1:T60"); below = there[0] + str(int(there[1:]) + 1)
             check(got == {"A1": "1", "A2": "2", "A3": "3", there: "zz", below: "y"}, f"{b}: type, click another cell, type", got)
 
-            # A drag right after fast typing selects: Delete then empties more than one cell.
+        def drag():
+            """A drag right after fast typing selects: Delete then empties more than one cell."""
             new_sheet(); a, z = screen(500, 420), screen(800, 520)
             run("selection.set", range="D5:T60"); full = 0
             for row in range(5, 40):
@@ -204,7 +247,8 @@ def main():
             check([got.get(f"A{n}") for n in (1, 2, 3)] == ["1", "2", "3"] and full - left >= 4, f"{b}: a drag right after fast typing selects", f"emptied {full - left} of {full}")
             p.screenshot(path=os.path.join(s.shots, f"{b}-drag.png"))
 
-            # Ctrl+V held: the pasting stops when the key is let go, and what is typed next is taken at once.
+        def held_paste():
+            """Ctrl+V held: the pasting stops when the key is let go, and what is typed next is taken at once."""
             new_sheet(); run("cell.set", cell="A1", input="tea"); run("selection.set", range="A1")
             xdo("key", "ctrl+c"); time.sleep(1); run("selection.set", range="B1"); slow(300)
             p.evaluate("() => { window.__pastes = 0; document.addEventListener('paste', () => window.__pastes++, true); }")
@@ -225,19 +269,26 @@ def main():
                                    ("Enter", 8, 100), ("Enter", 20, 100), ("Enter", 8, 250), ("Enter", 20, 250),
                                    ("Tab", 8, 0), ("Tab", 20, 0), ("Tab", 50, 0), ("Tab", 120, 0), ("Tab", 8, 100)): case(key, rate, gap, 200)
             return
-        for key in ("Tab",) if TAB else ("Enter", "Tab"):
-            wrong, several, want = case(key, 40, 150, 60)
-            if several < 20: invalid(f"only {several} frames had several keys: nothing proven")
-            check(not wrong, f"{b}: {key}, many keys in one frame: all 60 values are in their own cells", wrong[:8])
-            p.screenshot(path=os.path.join(s.shots, f"{b}-{key}.png"))
-            wrong, _, want = case(key, 40, 0, 60)
-            check(not wrong, f"{b}: {key}, the page's own pace: all 60 values are in their own cells", wrong[:8])
-        if not TAB: edges()
-        # The comparison sees a wrong cell.
-        run("cell.set", cell="A1", input="planted")
-        if cells("A1:T5").get("A1") == want["A1"]: invalid("a wrong value was not noticed")
+        def fast(key, gap):
+            wrong, several, want = case(key, 40, gap, 60)
+            if gap and several < 20: invalid(f"only {several} frames had several keys: nothing proven")
+            check(not wrong, f"{b}: {key}, {'many keys in one frame' if gap else 'the page is at its own pace'}: all 60 values are in their own cells", wrong[:8])
+            p.screenshot(path=os.path.join(s.shots, f"{b}-{key}-{gap}.png"))
+            # The comparison sees a wrong cell.
+            run("cell.set", cell="A1", input="planted")
+            if cells("A1:T5").get("A1") == want["A1"]: invalid("a wrong value was not noticed")
+
+        for key in () if ONLY and "fast" not in ONLY else ("Tab",) if TAB else ("Enter", "Tab"):
+            for gap in (150, 0): attempt(f"{b}: {key}, {'slow page' if gap else 'own pace'}", fast, key, gap)
+        if TAB: return
+        for f in (dead_keys, hidden_tab, arrows, click, drag, held_paste):
+            if ONLY and f.__name__ not in ONLY: continue
+            attempt(f"{b}: {f.__name__}", f)
+            for undo in (["xdotool", "keyup", "ctrl", "keyup", "v", "mouseup", "1"], ["setxkbmap", "-layout", "us", "-variant", ""]): subprocess.run(undo)
+            time.sleep(0.5)
 
 
-main()
-print("DONE fails:", FAILS, flush=True)
-sys.exit(1 if FAILS else 0)
+try: main()
+except Invalid as e: INVALIDS.append("setup"); print("INVALID: " + str(e), flush=True)
+print("DONE fails:", FAILS, "invalid:", INVALIDS, flush=True)
+sys.exit(1 if FAILS else 3 if INVALIDS else 0)
