@@ -68,6 +68,8 @@ mod findpath;
 #[cfg(test)]
 mod folder_leak_tests;
 mod folderlive;
+#[cfg(test)]
+mod gate_tests;
 mod grammar;
 mod guard;
 mod hidepath;
