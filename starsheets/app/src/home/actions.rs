@@ -302,7 +302,7 @@ impl Home {
     pub(super) fn delete_saying(&mut self, ctx: &egui::Context, items: Vec<Item>, label: String) {
         // Many files: one job on the server, followed on the job bar (card 189, batch.rs).
         let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
-        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.as_ref().is_none_or(|j| j.settled) {
+        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.job.as_ref().is_none_or(|j| j.settled) {
             return self.bin_as_job(ctx, files);
         }
         let group = self.undo.start(label, items.len(), true);
@@ -464,7 +464,7 @@ impl Home {
     /// Moves items into `folder` as one action that Ctrl+Z or the note's Undo can undo (undo.rs).
     fn move_items(&mut self, ctx: &egui::Context, items: Vec<Item>, folder: &str) {
         let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
-        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.as_ref().is_none_or(|j| j.settled) {
+        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.job.as_ref().is_none_or(|j| j.settled) {
             return self.move_as_job(ctx, files, folder);
         }
         let place = self.folder_label(folder);
