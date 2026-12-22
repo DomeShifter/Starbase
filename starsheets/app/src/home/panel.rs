@@ -24,6 +24,22 @@ pub(super) const TAB_VERSIONS: usize = 3;
 /// At this page width or less the panel is a bottom sheet.
 pub(super) const SHEET_BELOW: f32 = 640.0;
 
+/// What the panel remembers besides the item it shows (card 348 H7). The item itself stays in
+/// `Home.details`: six files read it.
+#[derive(Default)]
+pub(super) struct DetailsPanel {
+    /// The tab shown, an index into [`TABS`].
+    pub(super) tab: usize,
+    /// The "Turn off the public link?" question is open for this item (card 236).
+    pub(super) confirm_public: Option<Item>,
+    /// The "Stop sharing?" question is open for this item.
+    pub(super) confirm_stop: Option<Item>,
+    /// The Activity list once it arrives (file id, list).
+    pub(super) activity: Option<(String, Json)>,
+    /// Details › Versions: the file's history (file id, the shared version client with the panel's state).
+    pub(super) versions: Option<(String, starbase_design::ui::version_client::Client)>,
+}
+
 /// One thing asked for in the panel's Sharing tab.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ShareAct {
@@ -80,7 +96,7 @@ impl Home {
         if self.details.as_ref().map(|d| &d.0) != Some(&item) {
             self.show_details(ctx, item);
         }
-        self.details_tab = tab;
+        self.panel.tab = tab;
     }
 
     /// Asks the server again who has the item in the panel (after a change or an Undo).
@@ -128,8 +144,8 @@ impl Home {
                     crate::share::share_item(ctx, folder, &key, &self.folder_link(&key), &name);
                 }
             }
-            ShareAct::PublicOff => self.confirm_public = Some(item.clone()),
-            ShareAct::StopAll => self.confirm_stop = Some(item.clone()),
+            ShareAct::PublicOff => self.panel.confirm_public = Some(item.clone()),
+            ShareAct::StopAll => self.panel.confirm_stop = Some(item.clone()),
             ShareAct::Role(u, _) | ShareAct::Remove(u) => {
                 let Some((body, back)) = change_bodies(share, &act) else { return };
                 let who = self.person(u);
@@ -149,7 +165,7 @@ impl Home {
     /// The panel, beside the list in `area` (or a bottom sheet when `sheet`), and its questions.
     pub(super) fn panel_ui(&mut self, ctx: &egui::Context, area: Rect, sheet: bool) {
         let Some((item, access)) = self.details.clone() else {
-            self.confirm_public = None;
+            self.panel.confirm_public = None;
             return;
         };
         let Some((title, rows, access_lines)) = self.detail_rows(&item, access.as_ref()) else {
@@ -167,8 +183,8 @@ impl Home {
                 _ => is_file,
             })
             .collect();
-        if !tabs.contains(&self.details_tab) {
-            self.details_tab = TAB_DETAILS;
+        if !tabs.contains(&self.panel.tab) {
+            self.panel.tab = TAB_DETAILS;
         }
         let share = self.share_of(&item, access.as_ref());
         let may = self.may_share_item(&item);
@@ -181,7 +197,7 @@ impl Home {
         let look = crate::theme::look();
         let body = |ui: &mut Ui| {
             if tabs.len() > 1 {
-                let mut i = tabs.iter().position(|t| *t == self.details_tab).unwrap_or(0);
+                let mut i = tabs.iter().position(|t| *t == self.panel.tab).unwrap_or(0);
                 let labels: Vec<&str> = tabs.iter().map(|t| TABS[*t]).collect();
                 // Four tabs are wider than a narrow panel: the strip scrolls sideways instead of widening the whole body.
                 let rects = egui::ScrollArea::horizontal()
@@ -190,24 +206,24 @@ impl Home {
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| house::tabs_rects(ui, &mut i, &labels).1)
                     .inner;
-                self.details_tab = tabs[i];
+                self.panel.tab = tabs[i];
                 for (l, r) in labels.iter().zip(&rects) {
                     house::target(ui.ctx(), &format!("details tab {l}"), *r);
                 }
                 ui.add_space(house::M);
             }
-            match self.details_tab {
+            match self.panel.tab {
                 TAB_SHARING => self.sharing_tab(ui, &item, &key, &share, may, &mut act),
                 TAB_VERSIONS => {
                     // A narrow bottom sheet is shorter than the list: the whole tab scrolls (the rows were out of reach at 640).
                     version_act = egui::ScrollArea::vertical()
                         .id_salt("drive_panel_versions")
                         .auto_shrink([false, false])
-                        .show(ui, |ui| history::ui(ui, self.versions.as_mut().map(|(_, c)| c)))
+                        .show(ui, |ui| history::ui(ui, self.panel.versions.as_mut().map(|(_, c)| c)))
                         .inner;
                 }
                 TAB_ACTIVITY if is_file => {
-                    let list = self.activity.as_ref().map(|(_, j)| j);
+                    let list = self.panel.activity.as_ref().map(|(_, j)| j);
                     activity::ui(ui, list);
                 }
                 TAB_ACTIVITY => house::note(ui, "Activity is kept for files; open a file in this folder to see what happened to it."),
@@ -258,7 +274,7 @@ impl Home {
         }
         self.stop_sharing_dialog(ctx, &title, &share);
         self.public_off_dialog(ctx, &title);
-        let asking = self.confirm_stop.is_some() || self.confirm_public.is_some();
+        let asking = self.panel.confirm_stop.is_some() || self.panel.confirm_public.is_some();
         if !open || (!asking && starbase_design::typing::escape_pressed(ctx)) {
             self.details = None;
         }
@@ -386,15 +402,15 @@ impl Home {
 
     /// "Turn off the public link?": the address can't come back (a new link gets a new one).
     fn public_off_dialog(&mut self, ctx: &egui::Context, name: &str) {
-        let Some(item) = self.confirm_public.clone() else { return };
+        let Some(item) = self.panel.confirm_public.clone() else { return };
         let line = format!(
             "Anyone with the public address of \"{name}\" won't be able to open it any more. The people it's shared with keep their access. A new public link would get a new address."
         );
         match house::confirm(ctx, "sharing:public", "Turn off the public link?", &line, "Turn off") {
             starbase_design::ui::Confirm::Open => {}
-            starbase_design::ui::Confirm::Cancel => self.confirm_public = None,
+            starbase_design::ui::Confirm::Cancel => self.panel.confirm_public = None,
             starbase_design::ui::Confirm::Yes => {
-                self.confirm_public = None;
+                self.panel.confirm_public = None;
                 self.post_sharing(ctx, &item, &serde_json::json!({ "public": { "on": false } }), String::new(), None);
             }
         }
@@ -402,13 +418,13 @@ impl Home {
 
     /// "Stop sharing?": names who loses access; Cancel keeps the share, the red button ends it.
     pub(super) fn stop_sharing_dialog(&mut self, ctx: &egui::Context, name: &str, share: &MyShare) {
-        let Some(item) = self.confirm_stop.clone() else { return };
+        let Some(item) = self.panel.confirm_stop.clone() else { return };
         let line = format!("{} will lose access to \"{}\". You can share it again later.", self.sharing_names(share), name);
         match house::confirm(ctx, "sharing:confirm", "Stop sharing?", &line, "Stop sharing") {
             starbase_design::ui::Confirm::Open => {}
-            starbase_design::ui::Confirm::Cancel => self.confirm_stop = None,
+            starbase_design::ui::Confirm::Cancel => self.panel.confirm_stop = None,
             starbase_design::ui::Confirm::Yes => {
-                self.confirm_stop = None;
+                self.panel.confirm_stop = None;
                 self.post_sharing(ctx, &item, &share.stop_body(), String::new(), None);
             }
         }

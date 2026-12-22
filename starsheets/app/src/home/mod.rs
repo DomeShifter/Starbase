@@ -385,13 +385,8 @@ pub struct Home {
     sort: listing::Sort,
     /// Details: the item shown, and who has access to it (from the server) once known.
     details: Option<(Item, Option<Json>)>,
-    /// Details: 0 = Details, 1 = Activity; and the Activity list once it arrives (file id, list).
-    details_tab: usize,
-    /// The panel's "Turn off the public link?" question is open for this item (card 236).
-    confirm_public: Option<Item>,
-    activity: Option<(String, Json)>,
-    /// Details › Versions: the file's history (file id, the shared version client with the panel's state).
-    versions: Option<(String, starbase_design::ui::version_client::Client)>,
+    /// The panel's tab, its lists and its questions (card 348 H7, panel.rs).
+    panel: panel::DetailsPanel,
     /// The search box and the quick finder (card 348 H5, search.rs).
     finder: search::SearchState,
     /// How the grid was last laid out and drawn (card 348 H6b, items.rs).
@@ -429,8 +424,6 @@ pub struct Home {
     dragging: Option<Vec<Item>>,
     /// The "Delete forever?" question and which empty page was drawn (card 348 H3c, bin.rs).
     purge: bin::Purge,
-    /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
-    confirm_stop: Option<Item>,
     /// Moving files between drives and folders (card 348 H2, drive_move.rs).
     moves: drive_move::MoveState,
     /// The shared New popup (card 293), open from New, a home pill or `?new=`.
@@ -2362,7 +2355,7 @@ impl Home {
                 }
                 Reply::Activity(id, v) => {
                     if matches!(&self.details, Some((Item::File(i), _)) if *i == id) {
-                        self.activity = Some((id, v));
+                        self.panel.activity = Some((id, v));
                     }
                 }
                 Reply::Versions(id, v) => {
@@ -2373,7 +2366,7 @@ impl Home {
                             None if v.get("error").is_some() => Err("history failed".to_string()),
                             None => Ok(starbase_design::ui::version_client::Listing::parse(&v)),
                         };
-                        let c = match &mut self.versions {
+                        let c = match &mut self.panel.versions {
                             Some((have, c)) if *have == id => c,
                             slot => &mut slot.insert((id, history::new_client())).1,
                         };
