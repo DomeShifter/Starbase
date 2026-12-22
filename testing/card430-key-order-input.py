@@ -74,6 +74,7 @@ def tally(name, want, got):
     b, case = name.split(); known = 0 < len(wrong) <= KNOWN.get((b, case), 0) and not other
     if known: KNOWNS.append(name); print(f"KNOWN card 444: {name}: {len(wrong)} of {len(want)} values lost their accent, nothing else is wrong", flush=True)
     else: check(not wrong and not other, f"{name}: accents from dead keys", got)
+    return wrong, other
 
 
 def attempt(name, f, *args):
