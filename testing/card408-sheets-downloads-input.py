@@ -61,6 +61,11 @@ def content(ext, data):
 
 def run(browser, base):
     wrong = []
+    started = time.time()
+
+    def saved(ext):
+        """Files the Save dialog wrote in this run (it starts in the home folder)."""
+        return [f for f in Path.home().glob(f"ui-sheets-*.{ext}") if f.stat().st_mtime >= started]
 
     def ok(name, cond, detail=""):
         if not cond:
@@ -118,9 +123,9 @@ def run(browser, base):
                 time.sleep(1)
                 subprocess.run(["xdotool", "windowfocus", "--sync", next(iter(new))], timeout=10)
                 subprocess.run(["xdotool", "key", "Return"])
-                s.wait_for(lambda: list(Path.home().glob(f"ui-sheets-*.{ext}")), secs=15)
+                s.wait_for(lambda: saved(ext), secs=15)
                 time.sleep(1)
-                files = list(Path.home().glob(f"ui-sheets-*.{ext}"))
+                files = saved(ext)
                 ok(f"{how}: one file saved", len(files) == 1, files)
                 data = files[0].read_bytes() if files else b""
                 for f in files:
