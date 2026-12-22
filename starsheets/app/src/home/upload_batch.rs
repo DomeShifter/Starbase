@@ -293,7 +293,7 @@ impl UploadBatch {
     /// Files not on the server yet that only this page holds: starting it again would lose them.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn holds_files(&self) -> bool {
-        false
+        self.items.iter().any(|u| u.bytes.is_some() && !matches!(u.status, Status::Done | Status::Skipped))
     }
     /// Still to be sent or being sent now.
     pub fn busy(&self) -> bool {

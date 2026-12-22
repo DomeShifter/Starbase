@@ -583,6 +583,9 @@ impl Live {
             // the reconnects that go on asking don't open the same window again.
             ToClient::Message { text } if self.said_other.as_ref() == Some(&text) => false,
             ToClient::Message { text } => {
+                // Perhaps because somebody else is signed in: the account looks, and starts a page with
+                // nothing unsaved again.
+                crate::account::somebody_else();
                 if self.failures > 0 {
                     self.said_other = Some(text.clone());
                 }

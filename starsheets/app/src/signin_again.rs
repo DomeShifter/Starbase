@@ -3,7 +3,7 @@
 //! app of this page (Drive, Photos, Notes, Kanban, Sheets). `account.rs` asks the server and acts.
 
 /// Shown on the sign-in box while it covers something not saved yet.
-pub const KEPT: &str = "Your text on this page is kept. Sign in again to save it.";
+pub const KEPT: &str = "What isn't saved on this page is kept. Sign in again to save it.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {

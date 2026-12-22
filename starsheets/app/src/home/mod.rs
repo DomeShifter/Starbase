@@ -44,6 +44,8 @@ mod folderwatch;
 mod header;
 mod history;
 #[cfg(test)]
+mod holds_work_tests;
+#[cfg(test)]
 mod hookgate_tests;
 mod input;
 mod items;
@@ -1672,6 +1674,12 @@ impl Home {
     #[cfg(target_arch = "wasm32")]
     pub fn in_kanban(&self) -> bool {
         self.kanban.is_some()
+    }
+
+    /// Card 424: starting the page again would lose picture edits not saved, or files not sent yet.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn holds_work(&self) -> bool {
+        self.photos.editor.as_ref().is_some_and(photo_edit::Editor::dirty) || self.photos.up.batch.holds_files() || self.uploads.holds_files()
     }
 
     /// Something typed on the home screen is not saved yet (an open Kanban card or board, card 94; a note, card 424):

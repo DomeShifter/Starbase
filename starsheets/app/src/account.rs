@@ -44,6 +44,10 @@ thread_local! {
     static CHECK: RefCell<bool> = const { RefCell::new(false) };
     /// Card 424: a save waits for the page's person to sign in again (said each frame it does).
     static WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A write was refused: somebody else is signed in now (files.rs `fetch`, live.rs).
+    static OTHER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Drive or Photos holds picture edits or files a page start would lose (web.rs, each frame).
+    static HOLDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How often the page's person came back without the page starting again.
     static CAME_BACK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// A cell is being typed in (web.rs): not a moment to leave the page.
@@ -79,6 +83,22 @@ pub fn ask_sign_in() {
 /// the page's person is signed in again, in this tab or another, and counts it in [`came_back`].
 pub fn wait_for_sign_in() {
     WAITS.with(|w| w.set(true));
+}
+
+/// A write was refused because the page is somebody else's: with nothing unsaved it is started again,
+/// as the person who is signed in now.
+pub fn somebody_else() {
+    OTHER.with(|o| o.set(true));
+}
+
+/// See `Home::holds_work`.
+pub fn set_holds_work(on: bool) {
+    HOLDS.with(|h| h.set(on));
+}
+
+/// Whether starting the page again would lose something.
+fn holds_unsaved() -> bool {
+    crate::unload_guard::on() || HOLDS.with(std::cell::Cell::get)
 }
 
 /// Goes up each time the page's own person is signed in again: whatever waited sends itself once.
@@ -862,6 +882,8 @@ pub struct Account {
     last_check: f64,
     /// Card 424: when it was last asked who is signed in now, and the answer (username, name).
     last_who: f64,
+    /// A refused write asked for that look, and it is not answered yet.
+    other: bool,
     who_now: Rc<RefCell<Option<Whoever>>>,
     /// A renewal before the session ended didn't work (the provider wanted to ask something):
     /// no new try before it ends.
@@ -1713,11 +1735,13 @@ impl Account {
     fn signed_in_again(&mut self, ctx: &egui::Context) {
         const EVERY_MS: f64 = 5000.0;
         let waits = WAITS.with(|w| w.replace(false));
+        let refused = OTHER.with(|o| o.replace(false));
+        self.other |= refused;
         let Some(w) = web_sys::window() else { return };
-        let Some(page) = starbase_design::page_person::current().filter(|_| waits || self.dom_sign_in) else { return };
+        let Some(page) = starbase_design::page_person::current().filter(|_| waits || self.other || self.dom_sign_in) else { return };
         let form = js_sys::Reflect::get(&w, &"__ssBack".into()).is_ok_and(|v| v.is_truthy());
         let _ = js_sys::Reflect::set(&w, &"__ssBack".into(), &false.into());
-        if form || now_ms() - self.last_who > EVERY_MS {
+        if form || refused || now_ms() - self.last_who > EVERY_MS {
             self.last_who = now_ms();
             let (out, ctx) = (self.who_now.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
@@ -1731,10 +1755,11 @@ impl Account {
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(1000));
         let Some(now) = self.who_now.borrow_mut().take() else { return };
+        let other = std::mem::take(&mut self.other);
         use crate::signin_again::{Next, next};
         let page_name = me().filter(|m| m.username == page).map_or_else(|| page.clone(), |m| m.name);
         let who = now.as_ref().map(|(m, _)| (m.username.as_str(), m.name.as_str()));
-        match next(Some((&page, &page_name)), who, waits || crate::unload_guard::on()) {
+        match next(Some((&page, &page_name)), who, waits || holds_unsaved()) {
             Next::GoOn => {
                 if let Some((me, left)) = now {
                     ME.with(|m| *m.borrow_mut() = Some(me));
@@ -1753,7 +1778,7 @@ impl Account {
             }
             // Without the box, the app that waits says it itself.
             Next::Say(words) if self.dom_sign_in => self.box_keeps(true, Some((&words, &page))),
-            Next::Reload if self.dom_sign_in => reload(),
+            Next::Reload if self.dom_sign_in || other => reload(),
             Next::Say(_) | Next::Reload | Next::Wait => {}
         }
     }
@@ -1813,8 +1838,8 @@ impl Account {
             SIGN_IN.with(|s| *s.borrow_mut() = false);
         }
         let since = *self.renew_waiting.get_or_insert(now);
-        let unsaved = web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"__ssUnsaved".into()).ok()).is_some_and(|v| v.is_truthy())
-            || crate::unload_guard::on();
+        let unsaved =
+            web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"__ssUnsaved".into()).ok()).is_some_and(|v| v.is_truthy()) || holds_unsaved();
         let typing = TYPING.with(|t| *t.borrow());
         // Any text field with focus (share, rename, new folder ...) or any dialog open: the
         // renewal leaves the page, so what was typed there would be lost.
@@ -3704,7 +3729,7 @@ impl Account {
             }
         }
         if want {
-            self.box_keeps(starbase_design::page_person::current().is_some() && crate::unload_guard::on(), None);
+            self.box_keeps(starbase_design::page_person::current().is_some() && holds_unsaved(), None);
         }
         if want && js_sys::Reflect::get(&w, &"__ssWantSignUp".into()).is_ok_and(|v| v.is_truthy()) {
             let _ = js_sys::Reflect::set(&w, &"__ssWantSignUp".into(), &false.into());

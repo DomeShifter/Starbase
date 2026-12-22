@@ -8,7 +8,7 @@ fn another_persons_role_never_reaches_the_page() {
     let ask = &source[source.find("fn ask_role(").expect("ask_role")..];
     let ask = &ask[..ask.find("\n    }\n").expect("its end")];
     let asked = ask.find("let got = fetch(\"GET\", &url").expect("the ask");
-    let guard = ask.find("page_person::for_other").expect("an answer for somebody else is dropped");
+    let guard = ask.find("page_person::answered_other").expect("an answer for somebody else is dropped");
     // The answer is judged before anything reads it.
     let used = ask.find("matches!(got").expect("the first use");
     assert!(asked < guard && guard < used, "{asked} {guard} {used}");

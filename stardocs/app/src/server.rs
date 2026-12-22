@@ -285,6 +285,10 @@ impl Link {
         link.state.borrow_mut().watch.begin();
         wasm_bindgen_futures::spawn_local(async move {
             let got = fetch("GET", &url, None, None).await;
+            // Card 424: somebody else is signed in on this browser now. What they may do with the
+            // document is not this page's: a failed ask, asked again.
+            let got =
+                got.and_then(|r| if starbase_design::page_person::answered_other(&r.1) { Err("answered to somebody else".into()) } else { Ok(r) });
             let ok = matches!(got, Ok((200 | 403 | 404, ..)));
             let first = link.state.borrow_mut().watch.answered(now(), ok);
             // Card 303: taken away from this document while it is open: read-only, and said so.

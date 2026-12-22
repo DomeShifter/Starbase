@@ -18,15 +18,16 @@ pub const STATUS: u16 = 422;
 
 /// Whether a reply answered somebody else than the page's person (`said`: its [`PERSON`]). What it says
 /// about that person (their role, "no access") is not about this page's.
-pub fn for_other(_said: Option<&str>, _page: Option<&str>) -> bool {
-    false
+pub fn for_other(said: Option<&str>, page: Option<&str>) -> bool {
+    matches!((said, page), (Some(said), Some(page)) if said != page)
 }
 
 /// The refusal in words. `now`: who is signed in; `page`: whose page it is, if known; `saves`: the
 /// request carried something typed or made here, which must stay on the page.
-pub fn refused(now: &str, page: Option<&str>, _saves: bool) -> String {
+pub fn refused(now: &str, page: Option<&str>, saves: bool) -> String {
     let (whose, who) = page.map_or(("someone else", "them"), |p| (p, p));
-    format!("You're signed in as {now} now. This page belongs to {whose}: sign in as {who} to save it.")
+    let what = if saves { format!("sign in as {who} to save it") } else { format!("reload it to go on as {now}, or sign in as {who}") };
+    format!("You're signed in as {now} now. This page belongs to {whose}: {what}.")
 }
 
 /// Whether a request to `url` gets the header: one that writes, to this site (`origin`) only.
@@ -36,7 +37,7 @@ pub(crate) fn marks(method: &str, url: &str, origin: &str) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{current, install};
+pub use web::{answered_other, current, install};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -51,6 +52,11 @@ mod web {
     /// Whose page this is, once a reply has said it.
     pub fn current() -> Option<String> {
         PAGE.with(|p| p.borrow().clone())
+    }
+
+    /// [`super::for_other`] for a reply this page got.
+    pub fn answered_other(headers: &web_sys::Headers) -> bool {
+        super::for_other(headers.get(super::PERSON).ok().flatten().as_deref(), current().as_deref())
     }
 
     /// Wraps `window.fetch`. Call once, before the page's first request.

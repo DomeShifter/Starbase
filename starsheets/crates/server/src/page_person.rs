@@ -14,7 +14,8 @@ fn differs(page: &[u8], me: &auth::User) -> bool {
     page != me.username.as_bytes()
 }
 
-/// Why `me` may not act for a page that said it belongs to `page`; `None`: it is their own.
+/// Why `me` may not act for a page that said it belongs to `page` (`saves`: see `refused`); `None`:
+/// it is their own.
 /// The names are ones any signed-in person can list (the Share window's `GET /api/users`).
 pub(crate) fn why_not(app: &App, page: &[u8], me: &auth::User, saves: bool) -> Option<String> {
     if !differs(page, me) {
@@ -32,7 +33,9 @@ pub(crate) fn refusal(app: &App, headers: &HeaderMap, me: Option<&auth::User>, m
     if !routes::is_change(m, p) || routes::any_page(m, p) {
         return None;
     }
-    let why = headers.get_all(HEADER).iter().find_map(|page| why_not(app, page.as_bytes(), me, true))?;
+    // What carries a file, a note or a picture's edits is typed or made on the page; the rest is not.
+    let saves = matches!(routes::body(m, p), routes::Body::File | routes::Body::PhotosEdit);
+    let why = headers.get_all(HEADER).iter().find_map(|page| why_not(app, page.as_bytes(), me, saves))?;
     Some(send_json(&json!({ "error": why, "other_person": true }), STATUS))
 }
 
