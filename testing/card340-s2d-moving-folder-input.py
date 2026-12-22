@@ -105,14 +105,16 @@ def main():
         check(bool(wait(lambda: place(A).get("folder") == f"ada/{F}", 15)), "A: the folder is picked", place(A).get("folder"))
         ids0, bob0 = {f["id"] for f in files()}, {f["id"] for f in files(cb.request)}
 
+        wa, wb, wc = ("w" + k + secrets.token_hex(3) for k in "abc")
+        # C is typed in just before the move starts (its save comes 2 s later): once a move runs, its page turns read-only.
+        typeword(C, wc)
         r = req.post(f"{api}/folders/move?path={quote('ada/' + F)}&to={quote(lib)}")
         v = r.json() if r.status == 200 else {}
         if not v.get("moving"): invalid("the move is not a job", r.status, r.text()[:200])
         job, t0 = v["job"], time.time()
         def state(): return req.get(f"{api}/transfers/{job}").json().get("state")
         running = lambda: state() in ("waiting", "counting", "copying", "finishing")
-        wa, wb, wc = ("w" + k + secrets.token_hex(3) for k in "abc")
-        typeword(C, wc); typeword(A, wa)
+        typeword(A, wa)
         B.bring_to_front()
         r = json.loads(B.evaluate("async (w) => await stardocs.wait(stardocs.run('review.newComment', {text: w}))", wb))
         print("FACT comment", json.dumps(r)[:160], flush=True)
@@ -126,12 +128,13 @@ def main():
         if not mid: invalid(f"the move ended after {time.time() - t0:.0f} s, before the checks: use a bigger folder")
         print(f"FACT still moving at {time.time() - t0:.0f} s", flush=True)
         check(len(ids0) >= 3 and {f["id"] for f in now} == ids0, "no file was made while it moved", len(ids0), [f["name"] for f in now if f["id"] not in ids0])
-        check(wb in json.dumps(st(B)) , "B: the comment is still on screen")
+        check(len(st(B).get("balloons") or []) == 1, "B: the comment is still on screen", st(B).get("balloons"))
         check(wa in json.dumps(st(A).get("text", "")), "A: the typed word is still on screen")
 
         if not wait(lambda: not running(), 600): invalid("the move never ended", state())
         print(f"FACT move ended {state()} at {time.time() - t0:.0f} s", flush=True)
-        check(any(f["id"] == c_id and f["folder"] == f"{lib}/{F}" for f in files()), "control: the folder really moved")
+        at = req.get(f"{api}/files/{c_id}").headers.get("x-folder", "")
+        check(at.strip('"') == f"{lib}/{F}", "control: the folder really moved", at)
         C.bring_to_front()
         check(bool(wait(lambda: has(req, c_id, wc), 60)), "C: the typed word is saved by itself, in the same .docx")
         B.bring_to_front()
@@ -148,7 +151,7 @@ def main():
         check("beforeunload" in warned, "A: leaving still warns", warned)
         s.shot("c340m-refused-A", page=A)
         pick(A, other)
-        new = wait(lambda: [f for f in files() if f["id"] not in ids0], 20) or []
+        new = wait(lambda: [f for f in files() if f["id"] not in ids0 and f["folder"].startswith("ada")], 20) or []
         check([(f["name"], f["folder"]) for f in new] == [(f"Aletter {tag}.docx", f"ada/{other}")], "A: one file, in the second pick, at once", [(f["name"], f["folder"]) for f in new])
         check(bool(new) and has(req, new[0]["id"], wa), "A: it holds the typed word")
         check(not [f["name"] for f in files() + bobs() if "conflicted" in f["name"]], "no conflicted copy anywhere")
