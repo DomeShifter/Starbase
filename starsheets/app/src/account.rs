@@ -28,6 +28,9 @@ pub struct Me {
     pub version: String,
 }
 
+/// Who is signed in now (nobody: `None`), and the seconds their single sign-on session has left.
+type Whoever = Option<(Me, Option<f64>)>;
+
 thread_local! {
     static ME: RefCell<Option<Me>> = const { RefCell::new(None) };
     /// Set when a request came back "please sign in".
@@ -859,7 +862,7 @@ pub struct Account {
     last_check: f64,
     /// Card 424: when it was last asked who is signed in now, and the answer (username, name).
     last_who: f64,
-    who_now: Rc<RefCell<Option<Option<(Me, Option<f64>)>>>>,
+    who_now: Rc<RefCell<Option<Whoever>>>,
     /// A renewal before the session ended didn't work (the provider wanted to ask something):
     /// no new try before it ends.
     renew_held: bool,
