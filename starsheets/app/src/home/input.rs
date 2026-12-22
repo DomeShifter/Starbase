@@ -79,9 +79,23 @@ impl Home {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn keep_listening(_ctx: &egui::Context) {}
 
+    /// Card 446: other words in the search box, another list: what it doesn't show is no longer
+    /// selected, so a key (Delete) never takes a file that is not on the screen.
+    fn let_go_of_unseen(&mut self) {
+        if self.finder.selected_for == self.finder.search {
+            return;
+        }
+        self.finder.selected_for = self.finder.search.clone();
+        if !self.selected.is_empty() {
+            let shown = self.order();
+            self.selected.retain(|i| shown.contains(i));
+        }
+    }
+
     pub(super) fn keys(&mut self, ctx: &egui::Context) {
         self.mouse_buttons(ctx);
         Self::keep_listening(ctx);
+        self.let_go_of_unseen();
         if self.renaming.is_some()
             || ctx.memory(|m| m.focused()).is_some()
             || self.moves.pending_move.is_some()

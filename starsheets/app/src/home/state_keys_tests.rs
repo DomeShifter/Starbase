@@ -91,7 +91,7 @@ fn filled() -> Driver {
         h.details = Some((a.clone(), None));
         h.confirm_public = Some(a.clone());
         h.versions = Some(("b1".into(), starbase_design::ui::version_client::Client::default()));
-        h.confirm_purge = Some(None);
+        h.open_purge(None);
         h.empty_kind = Some("folder");
         h.batch.job = Some(super::batch::Job::default());
         h.big.jobs = vec![super::bigmove::BigJob::default()];

@@ -1167,7 +1167,7 @@ pub(in crate::home) mod tests {
         assert!(h.query_by_label("Things in the bin are deleted for good after 30 days.").is_none());
         h.get_by_label("Empty bin").click();
         h.run();
-        assert_eq!(h.state().confirm_purge, Some(None));
+        assert_eq!(h.state().purge_state(), Some("all"));
     }
 
     /// kittest: at 640 px a deep path's crumbs (and the "…" fold) stay inside the window, Sort under them.
