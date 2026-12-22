@@ -47,8 +47,27 @@ pub fn slug(menu: &str) -> String {
 pub struct WebFontLoader {
     requested: std::collections::HashSet<String>,
     previews: bool,
-    /// The open workbooks (uid, revision) last looked at: the fonts they use change only with it.
+    open: OpenWorkbooks,
+}
+
+/// The open workbooks last looked through for fonts: the fonts they use change only with them.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Default)]
+pub struct OpenWorkbooks {
     seen: Option<Vec<(u64, u64)>>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl OpenWorkbooks {
+    /// Whether a workbook changed, opened or closed since the last call (true the first time).
+    pub fn changed(&mut self, app: &gridcraft_ui_egui::SheetApp) -> bool {
+        let key: Vec<(u64, u64)> = app.session.documents().iter().map(|d| (d.uid, d.revision)).collect();
+        if self.seen.as_ref() == Some(&key) {
+            return false;
+        }
+        self.seen = Some(key);
+        true
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -60,11 +79,9 @@ impl WebFontLoader {
         }
         // Looking through every style of every open workbook each frame is wasted work on a big
         // file: only when a workbook changed (or another was opened).
-        let key: Vec<(u64, u64)> = app.session.documents().iter().map(|d| (d.uid, d.revision)).collect();
-        if self.seen.as_ref() == Some(&key) {
+        if !self.open.changed(app) {
             return;
         }
-        self.seen = Some(key);
         for name in app.used_fonts() {
             if self.requested.contains(&name) {
                 continue;
