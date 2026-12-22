@@ -4,6 +4,9 @@ use crate::store::Store;
 use std::collections::HashMap;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+#[path = "live_stale_tests.rs"]
+mod stale;
+
 pub(crate) struct Tab {
     name: String,
     pub(crate) rx: UnboundedReceiver<String>,
@@ -93,7 +96,7 @@ pub(crate) fn edit(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_jso
             let fp = sync::change_fingerprint(&st.before, &st.after);
             Change::Cmd { sheet: st.sheet, sel: st.selection, id: st.id, params: st.params, locale: sync::InputLocale::current(), fp }
         } else {
-            Change::State { patch: sync::make_patch(&st.before, &st.after) }
+            sync::state_change(&st.id, &st.before, &st.after)
         };
         t.cseq += 1;
         app.rooms.send(app, file, RoomMsg::From { client: t.name.clone(), msg: ToServer::Change { cseq: t.cseq, base: t.seq, change } });
@@ -452,13 +455,17 @@ fn a_wrong_replay_asks_for_the_finished_state() {
         locale: sync::InputLocale::current(),
         fp: "not the right one".into(),
     };
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: 0, change } });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, change } });
     assert!(matches!(next(&mut a), ToClient::NeedState { cseq: 1 }));
     // Until the state comes, its next change is dropped; the state is accepted.
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "B9", "input": "later"}));
     let wb = a.session.active().unwrap().wb.clone();
     let patch = sync::make_patch(&wb, &wb);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: 0, change: Change::State { patch } } });
+    app.rooms.send(
+        &app,
+        &file,
+        RoomMsg::From { client: "a".into(), msg: ToServer::Change { cseq: 1, base: a.seq, change: Change::State { patch } } },
+    );
     assert_eq!(take_applied(&mut a), ("a".into(), 1));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -502,7 +509,7 @@ fn the_first_edit_of_a_new_file_can_be_undone() {
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "A5", "input": "=SUM(1,2)"}));
     take_applied(&mut a);
     assert_ne!(print(&a), start);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(None) });
     assert_eq!(take_applied(&mut a).0, "", "the undo is done by the server, not answered with a message");
     assert_eq!(print(&a), start);
     let _ = std::fs::remove_dir_all(dir);
@@ -517,9 +524,9 @@ fn undo_only_your_own_latest_change() {
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "A5", "input": "a's"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "b".into(), msg: ToServer::Undo });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "b".into(), msg: ToServer::Undo(None) });
     assert!(matches!(next(&mut b), ToClient::Message { .. }));
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(None) });
     for t in [&mut a, &mut b] {
         assert_eq!(take_applied(t).0, "", "undo comes from the server");
     }
@@ -532,7 +539,7 @@ fn undo_only_your_own_latest_change() {
     edit(&app, &file, &mut b, "cell.set", json!({"cell": "B7", "input": "b's"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(None) });
     take_applied(&mut a);
     take_applied(&mut b);
     let csv = |t: &Tab| {
@@ -547,7 +554,7 @@ fn undo_only_your_own_latest_change() {
     edit(&app, &file, &mut b, "cell.set", json!({"cell": "C8", "input": "b over"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(None) });
     assert!(matches!(next(&mut a), ToClient::Message { text } if text == sync::UNDO_CHANGED));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -586,12 +593,12 @@ fn a_tab_cannot_pass_itself_off_as_another() {
     take_applied(&mut viewer);
     // Another editor with the same tab id can't undo the first editor's change.
     let mut mal = join_as(&app, &file, "c3", "tab1", person("mal"), true);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "c3".into(), msg: ToServer::Undo });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "c3".into(), msg: ToServer::Undo(None) });
     assert!(matches!(next(&mut mal), ToClient::Message { text } if text == "Nothing to undo."));
     // Nor can a connection that isn't in the room.
-    app.rooms.send(&app, &file, RoomMsg::From { client: "ghost".into(), msg: ToServer::Undo });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "ghost".into(), msg: ToServer::Undo(None) });
     // The editor's own undo works (the first thing after the refused ones).
-    app.rooms.send(&app, &file, RoomMsg::From { client: "c1".into(), msg: ToServer::Undo });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "c1".into(), msg: ToServer::Undo(None) });
     assert_eq!(take_applied(&mut ed).0, "", "undo comes from the server");
     let _ = std::fs::remove_dir_all(dir);
 }
