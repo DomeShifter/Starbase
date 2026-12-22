@@ -199,6 +199,8 @@ impl<B> SaveLoop<B> {
         // The tries so far are kept in `tries` for the next wait, should this one fail too.
         let (bytes, _) = self.retry.take()?;
         self.busy = true;
+        // On its way again: what the last try said is over (its success would keep a "not saved").
+        self.status = Status::Saving;
         Some(bytes)
     }
 
