@@ -146,6 +146,8 @@ pub struct Live {
     moving: crate::moving::Watch,
     /// Changes too big to send (`sync::fits`): dropped and said at the next frame.
     too_big: RefCell<Vec<u64>>,
+    /// One of them could move cells (`sync::could_move`).
+    too_big_moved: std::cell::Cell<bool>,
 }
 
 impl Default for Live {
@@ -184,6 +186,7 @@ impl Default for Live {
             denied: false,
             moving: Default::default(),
             too_big: RefCell::default(),
+            too_big_moved: Default::default(),
         }
     }
 }
@@ -313,10 +316,13 @@ impl Live {
         }
         let too_big = std::mem::take(&mut *self.too_big.borrow_mut());
         if !too_big.is_empty() {
+            let shown = app.session.active().map(|d| d.wb.clone());
             self.pending.retain(|p| !too_big.contains(&p.cseq));
             self.rebuild(app, None);
+            let closed = close_draft(app, shown, self.too_big_moved.take());
+            let kept = self.pending.iter().any(|p| p.cseq > too_big[0]);
             let why = "That change is too big to send to the server in one go, so it was undone here. Try it in smaller parts.";
-            app.message = sync::refusal_box(Some(""), why, too_big.len() > 1).map(|text| ("Change not saved".into(), text));
+            app.message = sync::refusal_box(Some(""), why, too_big.len() > 1 || closed, kept).map(|text| ("Change not saved".into(), text));
             changed = true;
         }
         if changed {
@@ -503,9 +509,13 @@ impl Live {
                     self.rebuild(app, None);
                     false
                 } else {
-                    self.rebuild_without(app, None, Some(cseq)) || self.undo_after >= cseq
+                    let shown = app.session.active().map(|d| d.wb.clone());
+                    let (gave_up, moved) = self.rebuild_without(app, None, Some(&p));
+                    let closed = close_draft(app, shown, moved);
+                    gave_up || closed || self.undo_after >= cseq
                 };
-                if let Some(text) = sync::refusal_box(Some(&p.id), &why, followed) {
+                let kept = self.pending.iter().any(|p| p.cseq > cseq);
+                if let Some(text) = sync::refusal_box(Some(&p.id), &why, followed, kept) {
                     app.message = Some(("Change not saved".into(), text));
                 }
                 true
@@ -515,7 +525,7 @@ impl Live {
                 let mut from = false;
                 for p in self.pending.iter_mut() {
                     if p.cseq == cseq {
-                        p.change = Change::State { patch: sync::make_patch(&p.before, &p.after) };
+                        p.change = sync::state_change(&p.id, &p.before, &p.after);
                         from = true;
                     }
                     if from {
@@ -633,9 +643,11 @@ impl Live {
     }
 
     /// The same, giving up what was done after our `refused` change unless it only adds
-    /// (`sync::only_adds`). Whether anything was given up.
-    fn rebuild_without(&mut self, app: &mut SheetApp, remote: Option<&Change>, refused: Option<u64>) -> bool {
-        let Some(confirmed) = self.confirmed.clone() else { return false };
+    /// (`sync::only_adds`). Whether anything was given up, and whether it or the refused change
+    /// could move cells.
+    fn rebuild_without(&mut self, app: &mut SheetApp, remote: Option<&Change>, refused: Option<&Pending>) -> (bool, bool) {
+        let mut moved = refused.is_some_and(|r| sync::could_move(&r.change));
+        let Some(confirmed) = self.confirmed.clone() else { return (false, moved) };
         let mut gave_up = false;
         // The sheet of a cell being typed in, by name: a sheet that arrives from the server as a
         // whole (on reconnecting, or changed by another tab) is a new sheet to GridCraft, which
@@ -658,8 +670,9 @@ impl Live {
         let mut kept = VecDeque::new();
         for mut p in self.pending.drain(..) {
             let Some(before) = app.session.active().map(|d| d.wb.clone()) else { break };
-            if refused.is_some_and(|r| p.cseq > r) && !sync::only_adds(&before, &p.change) {
+            if refused.is_some_and(|r| p.cseq > r.cseq) && !sync::only_adds(&before, &p.change, moved) {
                 gave_up = true;
+                moved |= sync::could_move(&p.change);
                 continue;
             }
             if sync::apply(&mut app.session, &p.change).is_err() {
@@ -686,7 +699,7 @@ impl Live {
             e.sheet_uid = d.wb.sheets[i].uid.get();
             e.sheet_order = gridcraft_ui_egui::editor::sheet_order(&d.wb);
         }
-        gave_up
+        (gave_up, moved)
     }
 
     /// Other people's selections on this sheet, in their colours; their name shows for a few
@@ -741,17 +754,17 @@ impl Live {
             // again on reconnecting, over and over): dropped and said instead.
             if !sync::fits(&t, packed.as_deref()) {
                 log::warn!("live editing: a message of {} bytes is too big to send", t.len());
-                if let ToServer::Change { cseq, .. } = m {
-                    self.too_big.borrow_mut().push(*cseq);
+                if let ToServer::Change { cseq, change, .. } = m {
+                    self.drop_change(*cseq, change);
                 }
                 return;
             }
             // What was done after one that was too big goes with it, as after a refusal.
             if let ToServer::Change { cseq, change, .. } = m
                 && !self.too_big.borrow().is_empty()
-                && !self.confirmed.as_ref().is_some_and(|wb| sync::only_adds(wb, change))
+                && !self.confirmed.as_ref().is_some_and(|wb| sync::only_adds(wb, change, self.too_big_moved.get()))
             {
-                self.too_big.borrow_mut().push(*cseq);
+                self.drop_change(*cseq, change);
                 return;
             }
             let _ = match packed {
@@ -759,6 +772,11 @@ impl Live {
                 None => ws.send_with_str(&t),
             };
         }
+    }
+
+    fn drop_change(&self, cseq: u64, change: &Change) {
+        self.too_big.borrow_mut().push(cseq);
+        self.too_big_moved.set(self.too_big_moved.get() || sync::could_move(change));
     }
 
     fn disconnect(&mut self) {
@@ -824,6 +842,23 @@ impl Live {
     }
 }
 
+/// After a refusal: closes the cell being typed in when Enter would now type over something the
+/// person never saw, or in another place (`sync::draft_stays`). `shown`: the workbook on screen
+/// before. Whether it was closed.
+fn close_draft(app: &mut SheetApp, shown: Option<Arc<Workbook>>, moved: bool) -> bool {
+    let (Some(e), Some(d), Some(shown)) = (app.editor.as_ref(), app.session.active(), shown) else { return false };
+    if e.doc != d.uid {
+        return false;
+    }
+    let sheet = e.sheet_in(&d.wb).and_then(|i| d.wb.sheet(i));
+    let was = sheet.and_then(|sh| shown.sheets.iter().find(|s| s.name == sh.name));
+    if sync::draft_stays(was.and_then(|s| s.cell(e.cell)), sheet.and_then(|s| s.cell(e.cell)), moved) {
+        return false;
+    }
+    app.cancel_edit();
+    true
+}
+
 /// What a step becomes on the wire: the command itself when it replays exactly, else the
 /// finished state of what it changed.
 fn make_change(
@@ -838,7 +873,7 @@ fn make_change(
         let fp = sync::change_fingerprint(before, after);
         Change::Cmd { sheet, sel, id: id.to_string(), params, locale: sync::InputLocale::current(), fp }
     } else {
-        Change::State { patch: sync::make_patch(before, after) }
+        sync::state_change(id, before, after)
     }
 }
 

@@ -180,6 +180,9 @@ pub struct Patch {
     /// What array formulas spill on the sheets sent whole (JSON leaves it out).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spills: Vec<SheetSpill>,
+    /// The command that made it (`state_change`). Empty: a tab that doesn't say, or the server.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
 }
 
 /// The values array formulas spill on one sheet (`sheet`: its index), which a workbook's JSON
@@ -566,7 +569,12 @@ pub fn make_patch(before: &Workbook, after: &Workbook) -> Patch {
             }
         })
         .collect();
-    Patch { rest: whole(&rest), sheets, spills }
+    Patch { rest: whole(&rest), sheets, spills, by: String::new() }
+}
+
+/// A tab's change by command `id` as its finished state.
+pub fn state_change(id: &str, before: &Workbook, after: &Workbook) -> Change {
+    Change::State { patch: Patch { by: id.to_string(), ..make_patch(before, after) } }
 }
 
 pub fn apply_patch(current: &Workbook, patch: &Patch) -> Result<Workbook, String> {
@@ -839,7 +847,12 @@ pub fn is_typing(change: &Change) -> bool {
 /// earlier one of its changes was refused. What it saw then was never in the file: rows it had
 /// "emptied" by cut and paste still hold what was cut. So only typing into a cell that is empty in
 /// `wb`, the server's copy; anything else, or a cell that can't be told, may take something away.
-pub fn only_adds(wb: &Workbook, change: &Change) -> bool {
+/// `moved`: one of the refused changes `could_move` cells, so the typing may mean another place.
+/// The server and the tab both decide with this.
+pub fn only_adds(wb: &Workbook, change: &Change, moved: bool) -> bool {
+    if moved {
+        return false;
+    }
     let Change::Cmd { sheet, params, .. } = change else { return false };
     let plain = is_typing(change) && params.get("sheet").is_none() && params.get("array").is_none_or(|a| a == &Json::Bool(false));
     let at = params.get("cell").and_then(Json::as_str).and_then(gridcraft_engine::core::CellRef::parse);
@@ -847,14 +860,79 @@ pub fn only_adds(wb: &Workbook, change: &Change) -> bool {
     sh.cell(at).is_none_or(|c| !c.has_content())
 }
 
+/// Commands after which every cell is still at the same address, on the same sheet number.
+const STAY_PUT: &[&str] = &[
+    "cell.set",
+    "cell.toggleCheckbox",
+    "range.setValues",
+    "range.fill",
+    "edit.paste",
+    "edit.pasteSpecial",
+    "edit.formatPainter",
+    "edit.clearAll",
+    "edit.clearFormats",
+    "edit.clearContents",
+    "edit.clearComments",
+    "edit.clearHyperlinks",
+    "edit.fillDown",
+    "edit.fillRight",
+    "edit.fillUp",
+    "edit.fillLeft",
+    "edit.autoFill",
+    "edit.fillSeries",
+    "edit.flashFill",
+    "edit.replace",
+    "home.bold",
+    "home.italic",
+    "home.underline",
+    "home.strikethrough",
+    "home.fontName",
+    "home.fontSize",
+    "home.fontColor",
+    "home.fillColor",
+    "home.borders",
+    "home.formatCells",
+    "home.numberFormat",
+    "home.wrapText",
+    "home.rowHeight",
+    "home.columnWidth",
+    "home.autofitRowHeight",
+    "home.autofitColumnWidth",
+    "insert.picture",
+    "insert.link",
+    "review.newComment",
+    "review.replyComment",
+    "formulas.calculateNow",
+    "formulas.calculateSheet",
+];
+
+/// Card 401: whether a cell may have another address, or its sheet another number, after `change`
+/// (sheets, rows, columns or cells added, deleted, moved or sorted). A command not known to leave
+/// everything in its place counts, and so does a finished state that doesn't say what made it.
+pub fn could_move(change: &Change) -> bool {
+    let id = match change {
+        Change::Cmd { id, .. } => id,
+        Change::State { patch } => &patch.by,
+    };
+    !STAY_PUT.contains(&id.as_str())
+}
+
+/// Card 401: whether a cell still being typed in when a refusal arrives may stay open. `shown` is
+/// the cell as the tab showed it, `now` as it is in the file. Not when cells may have `moved`, nor
+/// when it holds something there that the person never saw: Enter would type over that.
+pub fn draft_stays(shown: Option<&gridcraft_engine::model::Cell>, now: Option<&gridcraft_engine::model::Cell>, moved: bool) -> bool {
+    !moved && (now.is_none_or(|c| !c.has_content()) || shown == now)
+}
+
 /// The one box a tab shows for a refused change and everything it had to undo with it. `id`: the
 /// refused change's command, None when it went with an earlier refusal, which said so already.
-/// `followed`: what was done after it was undone too.
-pub fn refusal_box(id: Option<&str>, why: &str, followed: bool) -> Option<String> {
+/// `followed`: something done after it was undone too; `kept`: something done after it was not.
+pub fn refusal_box(id: Option<&str>, why: &str, followed: bool, kept: bool) -> Option<String> {
     let id = id?;
-    match followed {
-        true => Some(format!("{why} What you did right after it was not done either.")),
-        false => say_refusal(id, why).then(|| why.to_string()),
+    match (followed, kept) {
+        (true, false) => Some(format!("{why} What you did right after it was not done either.")),
+        (true, true) => Some(format!("{why} Some of what you did right after it was not done either.")),
+        (false, _) => say_refusal(id, why).then(|| why.to_string()),
     }
 }
 

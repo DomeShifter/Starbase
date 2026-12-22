@@ -489,6 +489,22 @@ fn stale_typing_never_lands_on_another_sheet_or_row() {
     }
 }
 
+/// A tab from before this rule doesn't say which command made its finished state: it may have been
+/// one that moves cells, so what is typed after it is refused with it.
+#[test]
+fn stale_typing_after_an_unnamed_refused_state_is_refused() {
+    let (app, file, dir, mut a, mut b) = ada_and_ben();
+    ben_types(&app, &file, &mut b);
+    let wb = a.session.active().unwrap().wb.clone();
+    a.cseq += 1;
+    state(&app, &file, &a, a.cseq, sync::make_patch(&wb, &wb));
+    assert_eq!(answer_last(&mut a), Err(OTHERS.into()));
+    does(&app, &file, &mut a, &[("cell.set", json!({"cell": "D7", "input": "hers"}))]);
+    assert_eq!(answer_last(&mut a), Err(OTHERS.into()));
+    assert_eq!(cell(&live(&app, &file), "D7"), "");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Only the tab that was refused is held back: not the same person's other tab, and not the same
 /// tab once it has reconnected (it got the file as it is now).
 #[test]

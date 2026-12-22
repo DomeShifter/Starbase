@@ -612,6 +612,9 @@ struct Refused {
     at: u64,
     /// The revision of the first refusal the tab had not heard of when the later ones came.
     first: u64,
+    /// The revision of the last one that could move cells or sheets (`sync::could_move`), 0: none.
+    /// Until the tab has heard of it, what it types may mean another place.
+    moved_at: u64,
     /// Why its later changes are refused too, and who made the file's last change.
     why: &'static str,
     last: String,
@@ -1080,7 +1083,7 @@ impl Room {
     /// the refusal has a revision of its own (tabs from before this rule do the same).
     fn unheard(&self, client: &str, base: u64, change: &Change) -> Option<(&'static str, String)> {
         let r = self.refused.get(&self.tab_key(client))?;
-        let lands = base >= r.at || self.wb().is_some_and(|wb| sync::only_adds(&wb, change));
+        let lands = base >= r.at || self.wb().is_some_and(|wb| sync::only_adds(&wb, change, base < r.moved_at));
         (!lands).then(|| (r.why, r.last.clone()))
     }
 
@@ -1100,18 +1103,22 @@ impl Room {
         !told
     }
 
-    /// Refuses a change (`why`; `after`: the words for what this tab did after it). The revision
+    /// Refuses `change`. `why` is also what the tab is told about what it did after it, unless the
+    /// words only fit this change. The revision
     /// goes up with an empty change, for this tab only: its screen may show the refused change over
     /// newer work until it hears of this, so whatever it sends before then is older than this
     /// revision (`late`, `unheard`).
-    fn refuse(&mut self, client: &str, cseq: u64, base: u64, why: &str, after: &'static str, last: String) {
+    fn refuse(&mut self, client: &str, cseq: u64, base: u64, change: &Change, why: &str, last: String) {
         let Some(wb) = self.wb() else { return };
         self.to(client, &ToClient::Rejected { cseq, why: why.into() });
         let tab = self.tab_key(client);
         let behind = self.seq.checked_sub(base).map_or("unknown".to_string(), |n| n.to_string());
         self.revision(last.clone(), tab.clone(), Made::Refusal);
-        let first = self.refused.get(&tab).map(|r| r.first).filter(|first| base < *first).unwrap_or(self.seq);
-        self.refused.insert(tab, Refused { at: self.seq, first, why: after, last: last.clone(), undo_told: false });
+        let before = self.refused.get(&tab);
+        let first = before.map(|r| r.first).filter(|first| base < *first).unwrap_or(self.seq);
+        let moved_at = if sync::could_move(change) { self.seq } else { before.map_or(0, |r| r.moved_at) };
+        let after = [sync::LATE, sync::LATE_OTHERS].into_iter().find(|w| *w == why).unwrap_or(sync::AFTER_REFUSED);
+        self.refused.insert(tab, Refused { at: self.seq, first, moved_at, why: after, last: last.clone(), undo_told: false });
         // Named after whoever made the last change, so "Last edit by" stays right.
         let change = Change::State { patch: sync::make_patch(&wb, &wb) };
         self.to(client, &ToClient::Applied { seq: self.seq, client: last, cseq: 0, change });
@@ -1149,7 +1156,7 @@ impl Room {
             && !sync::server_allows(id)
         {
             let (why, last) = (format!("The server doesn't run \"{id}\" for a tab."), self.last_conn());
-            self.refuse(client, cseq, base, &why, sync::AFTER_REFUSED, last);
+            self.refuse(client, cseq, base, &change, &why, last);
             return;
         }
         // From here this change is answered: only NeedState (below) makes the tab wait again.
@@ -1159,11 +1166,11 @@ impl Room {
         if matches!(change, Change::State { .. })
             && let Some((why, last)) = self.late(client, base)
         {
-            self.refuse(client, cseq, base, why, why, last);
+            self.refuse(client, cseq, base, &change, why, last);
             return;
         }
         if let Some((why, last)) = self.unheard(client, base, &change) {
-            self.refuse(client, cseq, base, why, why, last);
+            self.refuse(client, cseq, base, &change, why, last);
             return;
         }
         let Some(before) = self.wb() else { return };
@@ -1173,7 +1180,7 @@ impl Room {
                 self.to(client, &ToClient::Rejected { cseq, why });
             } else {
                 let last = self.last_conn();
-                self.refuse(client, cseq, base, &why, sync::AFTER_REFUSED, last);
+                self.refuse(client, cseq, base, &change, &why, last);
             }
             return;
         }
