@@ -25,6 +25,8 @@ mod bottom;
 #[cfg(any(target_arch = "wasm32", test))]
 mod busyrule;
 mod calcpreview;
+#[cfg(test)]
+mod cell_loss_tests;
 mod cfpanel;
 mod chartpanel;
 mod colourpicker;
