@@ -146,7 +146,7 @@ def main():
         q = s.ctx.new_page()
         q.route(re.compile(rf"/api/files/{rid2}$"), lambda route: held.append(route))
         s.goto(f"/docs/?file={rid2}&test", page=q)
-        check(bool(wait(lambda: held, 20)), "control: the .rtf's own read is held back", len(held))
+        check(bool(wait(lambda: (q.evaluate("1"), held)[1], 20)), "control: the .rtf's own read is held back", len(held))
         cmd(q, "stardocs.bin", {})
         check(bool(wait(lambda: "isn't open yet" in str(st(q).get("notice")), 10)), "Move to bin before it is read says so", repr(st(q).get("notice")))
         check(f"{stem2}.rtf" in names2(), "Move to bin before it is read leaves the .rtf", names2())
