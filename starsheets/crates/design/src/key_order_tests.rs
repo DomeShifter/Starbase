@@ -254,6 +254,24 @@ fn a_held_paste_stops_when_the_key_is_let_go() {
 }
 
 #[test]
+fn an_arrow_waits_until_the_widget_that_just_got_the_keyboard_has_claimed_it() {
+    for k in ["ArrowRight", "Tab", "S-Tab"] {
+        let ctx = Context::default();
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("cell")));
+        let mut raw = RawInput { events: keys(&format!("a<{k}>b")), ..Default::default() };
+        let mut out = Vec::new();
+        // No frame is drawn here, so the widget never claims its keys: the wait still ends.
+        for _ in 0..3 {
+            step(&ctx, &mut raw, Place::Page);
+            out.push(show(&std::mem::take(&mut raw.events)));
+        }
+        let shown = Key::from_name(k.trim_start_matches("S-")).unwrap().name();
+        assert_eq!(out, ["a".to_string(), String::new(), format!("<{shown}>b")], "{k}");
+    }
+    assert_eq!(frames("a<ArrowRight>b", Place::Page).len(), 1, "nothing has just got the keyboard: no wait");
+}
+
+#[test]
 fn a_composition_over_several_frames_stays_whole() {
     let preedit = |t: &str| Event::Ime(egui::ImeEvent::Preedit { text: t.into(), active_range_chars: None });
     let commit = Event::Ime(egui::ImeEvent::Commit("にほん".into()));

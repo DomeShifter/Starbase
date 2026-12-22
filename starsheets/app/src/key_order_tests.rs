@@ -231,3 +231,35 @@ fn a_tab_hidden_in_the_middle_of_typing_keeps_the_order() {
     burst(&mut h, "4⏎");
     assert_eq!(cells(&h, ["A1", "A2", "A3", "A4"]), ["1", "2", "3", "4"]);
 }
+
+/// One key a frame, with `idle` empty frames after each, or everything in one frame (`None`).
+fn type_paced(h: &mut Harness, s: &str, idle: Option<usize>) {
+    let Some(idle) = idle else { return burst(h, s) };
+    for c in s.chars() {
+        let mut key = keys(&c.to_string());
+        // Shift is let go in a later frame than the Tab.
+        let up = if c == '⇤' { key.split_off(2) } else { Vec::new() };
+        frame(h, key);
+        frame(h, up);
+        (0..idle).for_each(|_| frame(h, vec![]));
+    }
+    burst(h, "");
+}
+
+/// Also when an arrow or Shift+Tab comes in the frame after a cell opened or closed: egui gave the
+/// keyboard to the scroll bar then, and the letters after it were lost.
+#[test]
+fn the_same_keys_reach_the_same_cells_however_the_frames_fall() {
+    for (typed, want) in [
+        ("1→2⏎", ["1", "2", "", ""]),
+        ("12→34→→5⏎", ["12", "34", "", "5"]),
+        ("a1⇥b2⇥c3⇤d4⏎", ["a1", "d4", "c3", ""]),
+        ("1→2⇥3→4⏎", ["1", "2", "3", "4"]),
+    ] {
+        for idle in [None, Some(0), Some(1), Some(3)] {
+            let mut h = harness();
+            type_paced(&mut h, typed, idle);
+            assert_eq!(cells(&h, ["A1", "B1", "C1", "D1"]), want, "{typed}, empty frames between the keys: {idle:?}");
+        }
+    }
+}
