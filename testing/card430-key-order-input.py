@@ -2,11 +2,10 @@
 """Card 430: values typed in Sheets with a real keyboard, Enter or Tab after each, land in the cells they were typed for,
 also when several keys arrive within one drawn frame.
   (default)   the proof: 60 values per case, on a page that draws every 150 ms and at the page's own pace; then, on the
-              slow page: accents from dead keys right after Enter, the tab hidden in the middle of typing, a click on
-              another cell, a drag right after fast typing, an arrow after each digit, and Ctrl+V held down
+              slow page: accents from dead keys right after Enter (and inside a value, typed calmly), the tab hidden in
+              the middle of typing, a click on another cell, a drag right after fast typing, an arrow after each digit, and Ctrl+V held down
   tab         only the Tab cases of the proof
-  fast, dead_keys, hidden_tab, arrows, click, drag, held_paste   only these cases ("fast": the 60-value ones). Firefox
-              needs more than the browser kit's 2 GB for all of them in one go: run "fast" and the others apart
+  fast, dead_keys, accent_inside, hidden_tab, arrows, click, drag, held_paste   only these cases ("fast": the 60-value ones)
   measure     how often it goes wrong: 200 values per case at normal typing speed (8 keys a second, about 95 words a
               minute) and at 20, 50, 80 and 120 keys a second, on a page at its own pace and on one that draws slowly.
               Prints counts; wrong cells are not a FAIL here.
@@ -29,7 +28,9 @@ from starbase_browser import session
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 MEASURE, NORMAL = "measure" in sys.argv[1:], "normal" in sys.argv[1:]
 TAB = "tab" in sys.argv[1:]  # only the Tab cases
-ONLY = [a for a in sys.argv[1:] if a in ("dead_keys", "hidden_tab", "arrows", "click", "drag", "held_paste", "fast")]
+# A browser of its own for each group: Firefox needs more than the browser kit's 2 GB for all cases in one.
+GROUPS = (("fast",), ("dead_keys", "accent_inside", "hidden_tab", "arrows"), ("click", "drag", "held_paste"))
+ONLY = [a for a in sys.argv[1:] if any(a in g for g in GROUPS)]
 FAILS, INVALIDS = [], []
 # Frames no closer together than window.__gap ms; counts key presses per drawn frame.
 FRAMES = r"""(() => { const who = () => { const a = document.activeElement; return a ? a.tagName.toLowerCase() : '-'; };
@@ -80,7 +81,8 @@ def big_xlsx():
     return out.getvalue()
 
 
-def main():
+def main(group=()):
+    """One browser: `group` names its cases."""
     b = os.environ.get("SBK_BROWSER") or "chromium"
     with session(browser=b, verify_theme=False) as s:
         c, p = s.ctx, s.page
@@ -185,13 +187,16 @@ def main():
 
         burst = ["key", "--delay", 15]
 
-        def dead_keys():
-            """ê and ü with dead keys, first thing after Enter. The same keys in a plain text field first: they work there."""
+        def accents():
+            """A keyboard with dead keys; the same keys in a plain text field first: they work there."""
             subprocess.run(["setxkbmap", "-layout", "us", "-variant", "intl"], check=True); time.sleep(0.5)
             plain = c.new_page(); plain.set_content("<input id=i autofocus>"); plain.bring_to_front(); plain.click("#i")
             xdo("key", "--delay", 60, "dead_circumflex", "e", "dead_diaeresis", "u"); time.sleep(0.5); made = plain.evaluate("i.value"); plain.close(); p.bring_to_front()
             if made != "êü": invalid(f"the test's keyboard has no dead keys: a plain text field got {made!r}")
-            new_sheet(); run("selection.set", range="A1"); slow(200); want = {}
+
+        def dead_keys():
+            """ê and ü with dead keys, first thing after Enter."""
+            accents(); new_sheet(); run("selection.set", range="A1"); slow(200); want = {}
             keys = []
             for n in range(12):
                 dead, letter, seen = (("dead_circumflex", "e", "ê"), ("dead_diaeresis", "u", "ü"))[n % 2]
@@ -203,6 +208,15 @@ def main():
                 print(f"  the same keys typed slowly, a quarter of a second apart: {cells('A1:C20')}", flush=True)
                 for l in p.evaluate("window.__log"):
                     if "rame" not in l: print("    " + l, flush=True)
+
+        def accent_inside():
+            """ê as the second letter, at a calm typing speed on a page at its own pace: the cell has 250 ms to open."""
+            accents(); new_sheet(); run("selection.set", range="A1")
+            xdo("key", "--delay", 250, *["f", "dead_circumflex", "e", "t", "e", "Return"] * 5); time.sleep(1); got = cells("A1:C20")
+            check(got == {f"A{n + 1}": "fête" for n in range(5)}, f"{b}: an accent from a dead key inside a value", got)
+            if len(set(got.values())) != 1 or "fête" not in got.values():
+                for l in p.evaluate("window.__log"):
+                    if l.split()[1] in ("keydown", "input", "focusin", "compositionstart"): print("    " + l, flush=True)
 
         def hidden_tab():
             """The tab is hidden while keys wait for their frame, and shown again."""
@@ -278,17 +292,20 @@ def main():
             run("cell.set", cell="A1", input="planted")
             if cells("A1:T5").get("A1") == want["A1"]: invalid("a wrong value was not noticed")
 
-        for key in () if ONLY and "fast" not in ONLY else ("Tab",) if TAB else ("Enter", "Tab"):
+        for key in () if "fast" not in group else ("Tab",) if TAB else ("Enter", "Tab"):
             for gap in (150, 0): attempt(f"{b}: {key}, {'slow page' if gap else 'own pace'}", fast, key, gap)
-        if TAB: return
-        for f in (dead_keys, hidden_tab, arrows, click, drag, held_paste):
-            if ONLY and f.__name__ not in ONLY: continue
+        for f in (dead_keys, accent_inside, hidden_tab, arrows, click, drag, held_paste):
+            if f.__name__ not in group: continue
             attempt(f"{b}: {f.__name__}", f)
             for undo in (["xdotool", "keyup", "ctrl", "keyup", "v", "mouseup", "1"], ["setxkbmap", "-layout", "us", "-variant", ""]): subprocess.run(undo)
             time.sleep(0.5)
 
 
-try: main()
-except Invalid as e: INVALIDS.append("setup"); print("INVALID: " + str(e), flush=True)
+for g in ((),) if MEASURE or NORMAL else (("fast",),) if TAB else GROUPS:
+    g = tuple(c for c in g if not ONLY or c in ONLY)
+    if not g and not (MEASURE or NORMAL): continue
+    try: main(g)
+    except Exception as e:  # the browser or the sign-in: the next group still runs
+        INVALIDS.append(f"setup {g}"); print(f"INVALID: setup {g}: {type(e).__name__} {str(e)[:600]}", flush=True)
 print("DONE fails:", FAILS, "invalid:", INVALIDS, flush=True)
 sys.exit(1 if FAILS else 3 if INVALIDS else 0)
