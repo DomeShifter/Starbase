@@ -105,7 +105,8 @@ fn shown(store: &Store, me: &str, access: &Access, n: &Value) -> Option<Value> {
         "folder" => {
             let path = store.folder_index().get(key)?.clone();
             let role = access.given_folder_role(&path);
-            if role == Role::None {
+            // Card 407: a share on a drive's part of a second copy gives someone outside the drive nothing.
+            if role == Role::None || access.unseen_drive(&path).is_some() {
                 return None;
             }
             (path.rsplit('/').next()?.to_string(), role.name().into())

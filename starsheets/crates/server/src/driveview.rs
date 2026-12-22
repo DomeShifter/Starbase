@@ -26,22 +26,24 @@ pub struct DriveView<'a> {
     store: &'a Store,
     who: String,
     access: OnceCell<Arc<Access>>,
+    /// [`Self::any_hidden`], worked out once.
+    any: OnceCell<bool>,
 }
 
 impl<'a> DriveView<'a> {
     /// `who`: the account's name (an unknown or empty one is in no drive).
     pub fn of(store: &'a Store, who: &str) -> DriveView<'a> {
-        DriveView { store, who: who.to_string(), access: OnceCell::new() }
+        DriveView { store, who: who.to_string(), access: OnceCell::new(), any: OnceCell::new() }
     }
 
-    /// `path` lies in (or is) a shared drive this person is not in.
+    /// `path` lies in (or is) a shared drive this person is not in, by the access rule itself
+    /// ([`Access::unseen_drive`]): in a second copy of the files too, never in someone's own space.
     pub fn hides(&self, path: &str) -> bool {
         #[cfg(test)]
         if crate::hidepath::shown_whole::sources_off(&self.store.root) {
             return false;
         }
-        let space = space_of(path);
-        self.store.spaces && crate::drives::is_drive_space(space) && !self.access().folder_listed(space)
+        crate::sharing::may_be_in_a_drive(self.store, path) && self.access().unseen_drive(path).is_some()
     }
 
     /// Some piece of `path`, at any depth, is a drive this person is not in: a path from outside the
@@ -66,11 +68,14 @@ impl<'a> DriveView<'a> {
         })
     }
 
-    /// The server holds a drive this person is not in (a folder list that can't be read: it may).
+    /// The server holds a drive this person is not in, or what is left of one in a second copy of
+    /// the files (a folder list that can't be read: it may).
     fn any_hidden(&self) -> bool {
-        self.store.spaces
-            && std::fs::read_dir(&self.store.root)
-                .map_or(true, |mut dir| dir.any(|e| e.map_or(true, |e| self.hides(&e.file_name().to_string_lossy()))))
+        let look = || {
+            std::fs::read_dir(&self.store.root).map_or(true, |mut dir| dir.any(|e| e.map_or(true, |e| self.hides(&e.file_name().to_string_lossy()))))
+                || self.store.folder_index().values().any(|p| self.hides(p))
+        };
+        self.store.spaces && *self.any.get_or_init(look)
     }
 
     /// Why an item failed, for the person whose job it was. `places`: where it was and where it
