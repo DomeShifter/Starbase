@@ -1120,8 +1120,8 @@ fn read_mounts(parse: fn(&[u8]) -> MountTable) -> MountTable {
 }
 
 /// Card 407: `dir` (it, or the folder it would be made in, must exist) lies in one of `tops`, links
-/// and `..` followed; also when it is part of a disk or share that is linked in there from elsewhere.
-/// Err: it can't be told.
+/// and `..` followed; also when it is part of a disk or share that is linked in there from elsewhere
+/// (NFS: only when a folder mounted there is the very one it lies in). Err: it can't be told.
 pub fn shown_by_the_app(dir: &std::path::Path, tops: &[&std::path::Path]) -> io::Result<bool> {
     shown_with(dir, tops, &read_mounts(top_mounts))
 }
@@ -1138,24 +1138,29 @@ fn shown_with(dir: &std::path::Path, tops: &[&std::path::Path], table: &MountTab
         Ok(_) => fs::canonicalize(dir)?,
     };
     let unknown = || io::Error::other("the mounts of this server can't be read");
-    // The disk or share a path is on, and where on it.
-    let on_disk = |path: &std::path::Path| {
-        let (at, mount) = path.ancestors().find_map(|a| table.get(a).map(|m| (a, m)))?;
-        let mount = mount.as_ref()?;
-        Some((mount.device.as_slice(), mount.source.join(path.strip_prefix(at).ok()?)))
-    };
-    let (disk, place) = on_disk(&real).ok_or_else(unknown)?;
+    let on = |path: &std::path::Path| path.ancestors().find_map(|a| table.get(a).map(|m| (a.to_path_buf(), m.as_ref())));
+    // Where on its disk or share a path is.
+    let place = |path: &std::path::Path, at: &std::path::Path, m: &Mount| path.strip_prefix(at).map(|below| m.source.join(below)).ok();
+    let (at, disk) = on(&real).and_then(|(at, m)| Some((at, m?))).ok_or_else(unknown)?;
+    // NFS gives `/` as the folder of every mount, so two folders of one server look like one place.
+    let places_tell = !matches!(disk.fstype.as_slice(), b"nfs" | b"nfs4");
+    let real_place = place(&real, &at, disk).ok_or_else(unknown)?;
+    // The folders themselves, whatever they are called: another spelling (a disk that ignores upper
+    // and lower case), or a second mount of the same folder.
+    let above: Vec<(u64, u64)> = real.ancestors().filter_map(|a| fs::metadata(a).ok()).map(|m| (m.dev(), m.ino())).collect();
+    let holds = |folder: &std::path::Path| fs::metadata(folder).map(|m| above.contains(&(m.dev(), m.ino())));
     for top in tops {
         let top = fs::canonicalize(top)?;
-        let same = fs::metadata(&top).map(|m| (m.dev(), m.ino()))?;
-        // By the folder itself too: another spelling, where the disk ignores upper and lower case.
-        let above = real.ancestors().filter_map(|a| fs::metadata(a).ok()).any(|m| (m.dev(), m.ino()) == same);
-        let (top_disk, top_place) = on_disk(&top).ok_or_else(unknown)?;
-        let linked = table.iter().filter(|(at, _)| at.starts_with(&top)).filter_map(|(_, m)| m.as_ref());
-        if above
-            || real.starts_with(&top)
-            || (disk == top_disk && place.starts_with(&top_place))
-            || linked.into_iter().any(|m| m.device == disk && place.starts_with(&m.source))
+        let (top_at, top_disk) = on(&top).and_then(|(at, m)| Some((at, m?))).ok_or_else(unknown)?;
+        let one_disk = |m: &Mount| m.device == disk.device;
+        let top_holds = places_tell && one_disk(top_disk) && place(&top, &top_at, top_disk).is_some_and(|p| real_place.starts_with(p));
+        // Only mounts of the backup folder's own disk are looked at: another one may not answer.
+        let mut linked =
+            table.iter().filter(|(at, _)| at.starts_with(&top)).filter_map(|(at, m)| Some((at, m.as_ref()?))).filter(|(_, m)| one_disk(m));
+        if real.starts_with(&top)
+            || holds(&top)?
+            || top_holds
+            || linked.any(|(at, m)| (places_tell && real_place.starts_with(&m.source)) || holds(at).unwrap_or(false))
         {
             return Ok(true);
         }
@@ -1436,19 +1441,25 @@ pub fn fake_mount(store: &Store, path: &str) {
 
 fn parse_mount_table(info: &[u8]) -> MountTable {
     let mut mounts = HashMap::new();
-    for line in info.split(|b| *b == b'\n') {
-        let mut fields = line.split(|b| *b == b' ').skip(2);
-        let (Some(device), Some(source), Some(target)) = (fields.next(), fields.next(), fields.next()) else { continue };
-        let (Some(source), Some(target)) = (mount_path(source), mount_path(target)) else { continue };
-        let fstype = fields.skip_while(|f| *f != b"-").nth(1).unwrap_or_default().to_vec();
-        mounts.entry(target).and_modify(|stack| *stack = None).or_insert_with(|| Some(Mount { device: device.to_vec(), source, fstype }));
+    for (target, mount) in mount_lines(info) {
+        mounts.entry(target).and_modify(|stack| *stack = None).or_insert(Some(mount));
     }
     mounts
 }
 
+/// Each mount and where it is, in the order they were made.
+fn mount_lines(info: &[u8]) -> impl Iterator<Item = (PathBuf, Mount)> {
+    info.split(|b| *b == b'\n').filter_map(|line| {
+        let mut fields = line.split(|b| *b == b' ').skip(2);
+        let (device, source, target) = (fields.next()?.to_vec(), mount_path(fields.next()?)?, mount_path(fields.next()?)?);
+        let fstype = fields.skip_while(|f| *f != b"-").nth(1).unwrap_or_default().to_vec();
+        Some((target, Mount { device, source, fstype }))
+    })
+}
+
 /// As [`parse_mount_table`], but where mounts are stacked the last one: what is seen there.
 fn top_mounts(info: &[u8]) -> MountTable {
-    parse_mount_table(info)
+    mount_lines(info).map(|(target, mount)| (target, Some(mount))).collect()
 }
 
 fn mount_path(path: &[u8]) -> Option<PathBuf> {

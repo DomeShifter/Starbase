@@ -504,7 +504,7 @@ async fn gate(
                         }
                         // Card 303 S2: shared drive rules (the refusal only). Shares end when the
                         // move lands, in the store (sharing::after_move_landed, I2).
-                        Ok(f) => a.drive_move(&path, &f),
+                        Ok(f) => a.file_move(&path, &f),
                     };
                     if let Some(why) = why {
                         refused.insert(id.to_string(), json!(why));
@@ -589,7 +589,7 @@ async fn gate(
                         need(role, if store::space_of(&target) == store::space_of(&path) { Role::Edit } else { Role::Owner })?;
                         // Card 303 S2: shared drive rules (the refusal only). Shares end when the
                         // move lands, under the store lock (sharing::after_move_landed, I2).
-                        if let Some(why) = a.drive_move(&path, &target) {
+                        if let Some(why) = a.file_move(&path, &target) {
                             return Err(error(403, why));
                         }
                     }
@@ -720,6 +720,11 @@ async fn gate(
                         // Card 303 S2 (I8): only the drive routes act on a drive's own folder.
                         if a.drive_fixed(&path) {
                             return Err(error(403, sharing::DRIVE_FIXED));
+                        }
+                        if sub == ["rename"]
+                            && let Some(why) = a.not_listed(&path)
+                        {
+                            return Err(error(403, why));
                         }
                     }
                     (["move"], "POST") => {
@@ -1092,6 +1097,7 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                         }
                         // The folder in use stays, wherever it lies (a new key for it, say).
                         if s.get("to").and_then(Value::as_str) != Some(to.as_str()) {
+                            backup::path_makes_sense(&to).map_err(bad)?;
                             backup::refuse_among_the_files(&to, &base, &app.store.root).map_err(bad)?;
                             outside = true;
                         }
@@ -1100,7 +1106,7 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     backup::update(&base, |s| {
                         s.insert("to".into(), json!(to));
                         if outside {
-                            s.insert(backup::OUTSIDE.into(), json!(to));
+                            s.insert(backup::OUTSIDE.into(), backup::outside_now(&to));
                         }
                         s.insert("key".into(), json!(key));
                         s.insert("hour".into(), json!(hour));

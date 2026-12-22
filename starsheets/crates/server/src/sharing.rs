@@ -873,20 +873,30 @@ impl Access {
         if self.spaces { unseen_drive(&self.drives, &self.homes, path) } else { None }
     }
 
-    /// Card 407: `from` lies outside every space and holds part of a drive I'm not in (a second copy
-    /// of the files). Taken into someone's space, the drive's part would become an ordinary folder.
-    /// `Some(why)` refuses, also a `from` the list does not hold exactly so: what is in it is not
-    /// known (put there a moment ago, or another spelling on a disk that ignores case).
-    pub fn takes_unseen_drive(&self, from: &str, to: &str) -> Option<&'static str> {
-        let (space, home) = (crate::store::space_of(from), |s: &str| self.homes.contains(s));
-        if !self.auth || !self.spaces || self.in_drive(from) || home(space) || space == crate::store::space_of(to) {
+    /// Card 407: the folder `from` lies outside every space and is not in the list of folders exactly
+    /// so: what is in it is not known (put there a moment ago, or another spelling of a drive's part
+    /// on a disk that ignores case or has short names). `Some(why)` refuses. Only for folders: a file
+    /// is asked for by its id, and its path comes from the list itself.
+    pub fn not_listed(&self, from: &str) -> Option<&'static str> {
+        if !self.auth || !self.spaces || self.in_drive(from) || self.homes.contains(crate::store::space_of(from)) {
             return None;
         }
-        if self.folder_ids.keys().any(|p| crate::mounts::within(p, from) && self.unseen_drive(p).is_some()) {
-            return Some(HOLDS_A_DRIVE);
-        }
-        let listed = self.folder_ids.contains_key(from) || self.file_paths.values().any(|p| p == from);
+        let listed = self.folder_ids.contains_key(from);
         (!listed).then_some(NOT_LISTED)
+    }
+
+    /// Card 407: the folder `from` lies outside every space and holds part of a drive I'm not in (a
+    /// second copy of the files). Taken into someone's space, the drive's part would become an
+    /// ordinary folder. `Some(why)` refuses, also a `from` that is [`Self::not_listed`].
+    pub fn takes_unseen_drive(&self, from: &str, to: &str) -> Option<&'static str> {
+        if let Some(why) = self.not_listed(from) {
+            return Some(why);
+        }
+        let space = crate::store::space_of(from);
+        if !self.auth || !self.spaces || self.in_drive(from) || self.homes.contains(space) || space == crate::store::space_of(to) {
+            return None;
+        }
+        self.folder_ids.keys().any(|p| crate::mounts::within(p, from) && self.unseen_drive(p).is_some()).then_some(HOLDS_A_DRIVE)
     }
 
     /// Card 356 S1b: the ONE check for a folder named in a request, by path or by id. Someone
@@ -997,9 +1007,12 @@ impl Access {
     /// or another drive I manage), never someone else's, not even for the server owner. Out of a
     /// drive: only into my own files, a server folder given to me, or another drive.
     pub fn drive_move(&self, from: &str, to: &str) -> Option<&'static str> {
-        if let Some(why) = self.takes_unseen_drive(from, to) {
-            return Some(why);
-        }
+        self.takes_unseen_drive(from, to).or_else(|| self.file_move(from, to))
+    }
+
+    /// [`Self::drive_move`] for a file, `from` being its path in the list: it holds no folder, and
+    /// "move many" asks this for each file, so nothing here goes through the whole list.
+    pub fn file_move(&self, from: &str, to: &str) -> Option<&'static str> {
         if !self.in_drive(from) && !self.in_drive(to) {
             return None;
         }

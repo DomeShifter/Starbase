@@ -28,11 +28,16 @@ pub fn restored_words(v: &Json) -> String {
     said
 }
 
-/// Under the backup folder (card 407): one chosen before that was refused lies among the files.
-pub fn backups_among_files_line(v: &Json) -> Option<&'static str> {
-    (v["among_files"] == true).then_some(
-        "This folder lies inside the files Starbase shows. Backups still run, but someone who can open it there and has the recovery key can read everyone's files and every shared drive. Choose a folder outside them.",
-    )
+/// Under the backup folder (card 407): one that lies among the files, chosen before that was refused
+/// or linked in there since.
+pub fn backups_among_files_line(v: &Json) -> Option<String> {
+    let place = match v["among_files"].as_str()? {
+        "files" => "the files Starbase shows",
+        _ => "Starbase's data folder",
+    };
+    Some(format!(
+        "This folder lies inside {place}. Backups still run, but someone who can open it there and has the recovery key can read everyone's files and every shared drive. Choose a folder somewhere else."
+    ))
 }
 
 #[cfg(test)]
