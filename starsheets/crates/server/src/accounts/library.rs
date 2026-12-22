@@ -229,7 +229,9 @@ pub(crate) async fn route(
             let from = json["from"].as_str().map(str::to_string);
             blocking(app, move |a| {
                 let store = &a.store;
-                let listed = || send_json(&json!({"folders": mounts::server_folders(store)}), 200);
+                // Never one inside a shared drive, as in the backup settings: its name is for members.
+                let given_out = |f: &mounts::ServerFolder| !crate::sharing::drive_top(&f.path);
+                let listed = || send_json(&json!({"folders": mounts::server_folders(store).into_iter().filter(given_out).collect::<Vec<_>>()}), 200);
                 let done = match (m.as_str(), notice, folder) {
                     ("GET", true, _) => return send_json(&json!({"folders": mounts::notices(store, &user.username)}), 200),
                     ("DELETE", true, _) => mounts::clear_notices(store, &user.username).map(|_| ()),

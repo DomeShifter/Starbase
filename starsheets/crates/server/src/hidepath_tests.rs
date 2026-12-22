@@ -1064,6 +1064,85 @@ fn a_drive_missing_from_the_folder_list_is_still_hidden() {
     }
 }
 
+/// Card 407: a drive's folder in a second copy of the files (`Elsewhere/+<id>/Plans`) is hidden
+/// too, as a value and as a key, for the server's owner and for everyone else; the same piece inside
+/// a person's own space, or in something shared with them, is a folder they can open: it stays.
+#[tokio::test]
+async fn a_drive_deeper_in_a_path_is_hidden_too() {
+    let (app, _, _) = owned().await;
+    let boss = crate::auth::users(&app.store).into_iter().find(|u| u.owner).unwrap();
+    let pairs = vec![("ada/Given".to_string(), "~f1/Given".to_string())];
+    let bob = super::Aliases::new(pairs, "bob".into(), vec!["ada".into()], vec![], None);
+    let shown = |a: &super::Aliases, path: &str| -> Value {
+        let body = json!({"folder": path, "roles": {path: "view"}}).to_string();
+        a.outbound(body.as_bytes()).map_or_else(|| serde_json::from_str(&body).unwrap(), |b| serde_json::from_slice(&b).unwrap())
+    };
+    let owner = super::Aliases::for_person(&app.store, &boss);
+    for a in [&owner, &bob] {
+        for path in ["Elsewhere/+abc123/Plans", "Old/Copy/+abc123/Plans/Sub"] {
+            assert_eq!(shown(a, path), json!({"folder": "", "roles": {}}), "{}: {path}", a.me);
+        }
+        for path in [format!("{}/Back/+abc123/Plans", a.me), "Elsewhere/+Music/x".into(), "Elsewhere/+abc1/x".into()] {
+            assert_eq!(shown(a, &path), json!({"folder": path, "roles": {path.as_str(): "view"}}), "{}: {path}", a.me);
+        }
+    }
+    let kept = "~f1/Given/+abc123/x";
+    assert_eq!(shown(&bob, "ada/Given/+abc123/x"), json!({"folder": kept, "roles": {kept: "view"}}), "shared with bob");
+}
+
+/// Card 407: a folder ann named `+202612` looks like a drive's, but lies in an account's own space:
+/// the server's owner, who sees everyone's files, still reads it and what is in it. The same name
+/// under a folder that is nobody's space (a second copy of the files) is hidden.
+#[tokio::test]
+async fn a_folder_in_someones_space_that_looks_like_a_drive_stays_for_the_owner() {
+    let (app, ip, boss) = owned().await;
+    let r = post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword1"})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let owner = crate::auth::users(&app.store).into_iter().find(|u| u.owner).unwrap();
+    let a = super::Aliases::for_person(&app.store, &owner);
+    let reply = |path: &str| json!({"folder": path, "roles": {path: "view"}}).to_string();
+    assert!(a.outbound(reply("ann/+202612/Trip").as_bytes()).is_none(), "ann's own folder is sent as it is");
+    let hidden = a.outbound(reply("Elsewhere/+202612/Trip").as_bytes()).expect("control: rewritten");
+    assert_eq!(serde_json::from_slice::<Value>(&hidden).unwrap(), json!({"folder": "", "roles": {}}));
+}
+
+/// Card 407: a folder whose own name holds a mark that ends a path in a sentence is hidden whole,
+/// and the sentence goes on after it.
+#[tokio::test]
+async fn a_folder_named_with_a_comma_is_hidden_whole_in_a_sentence() {
+    let (app, ip, boss) = owned().await;
+    for u in ["ada", "bob"] {
+        let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+    }
+    let ada = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ada", "password": "adapassword1"})).await);
+    let id = post(&app, &ip, "/api/drives", &ada, json!({"name": "Team"})).await.json["id"].as_str().unwrap().to_string();
+    let user = |n: &str| crate::auth::users(&app.store).into_iter().find(|u| u.username == n).unwrap();
+    let owner = crate::auth::users(&app.store).into_iter().find(|u| u.owner).unwrap();
+    for name in ["Plans, SECRET", "Plans (SECRET)", "Plans. SECRET", "Plans; SECRET", "Plan's SECRET", "Plans"] {
+        for top in [format!("+{id}"), "ada".to_string()] {
+            let r = send(&app, &ip, "POST", &format!("/api/folders?path={}&name={}", enc(&top), enc(name)), &ada, &[], vec![]).await;
+            assert!(r.status < 300, "{name}: {}", r.json);
+            for tail in ["", "/x.csv"] {
+                let text = format!("Couldn't move {top}/{name}{tail}: disk full, sorry");
+                let want = format!("Couldn't move {}: disk full, sorry", super::OUTSIDE);
+                let shown = |u: &crate::auth::User| super::shown_text(&app.store, Some(u), &text);
+                assert_eq!(shown(&user("ada")), text, "ada reads her own");
+                assert_eq!(shown(&user("bob")), want, "bob: {text}");
+                // The server's owner sees every folder but a drive's.
+                assert_eq!(shown(&owner), if top == "ada" { text.clone() } else { want }, "the owner: {text}");
+            }
+        }
+    }
+    // `ada/Plans` alone is shared with bob: its neighbours' names still end where they end.
+    let r = post(&app, &ip, "/api/folders/sharing?path=ada%2FPlans", &ada, json!({"people": {"bob": "view"}})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let reads = |text: &str| super::shown_text(&app.store, Some(&user("bob")), text);
+    assert_eq!(reads("see ada/Plans, SECRET/x.csv: gone"), format!("see {}: gone", super::OUTSIDE));
+    let own = reads("see ada/Plans, or ask");
+    assert!(own.starts_with("see ~") && own.ends_with("/Plans, or ask"), "the shared one reads as before: {own}");
+}
+
 /// Card 407: the names to look for are top folder names, each once, and never a drive the person
 /// is in (so their long lists are not taken apart for nothing).
 #[tokio::test]
@@ -1166,4 +1245,24 @@ fn more_accounts_do_not_multiply_the_scan() {
         assert_eq!(few, many, "{folder}: lookups with 10 and with 1000 more accounts");
         assert!(old_many > 20 * old_few, "{folder}: control: the old rewrite went from {old_few} to {old_many}");
     }
+}
+
+/// Card 407 slice 2: the server's owner's replies pass the last step too. Only a drive they are not
+/// in is looked for, so a long list costs one pass for a `+`; nothing else in it is touched.
+#[tokio::test]
+async fn the_owners_replies_hide_only_drives_they_are_not_in() {
+    let (app, _, _) = crate::tests::owned().await;
+    let boss = crate::auth::users(&app.store).into_iter().find(|u| u.owner).unwrap();
+    let a = super::Aliases::for_person(&app.store, &boss);
+    let rows: Vec<Value> = (0..5000).map(|i| json!({"folder": format!("ann/Year/Month {i}"), "name": "1+1/2 +abc/"})).collect();
+    let list = json!({"files": rows}).to_string();
+    STEPS.with(|n| n.set(0));
+    assert!(a.outbound(list.as_bytes()).is_none(), "nothing to hide: the reply is sent as it came");
+    assert!(STEPS.with(|n| n.get()) < 10, "no search by name: {}", STEPS.with(|n| n.get()));
+    let reply = json!({"folder": "+0123456789abcdef/Plans", "own": {"folder": "ann/Private"}, "name": "+0123456789abcdef/Plans",
+        "error": "no such folder +0123456789abcdef/Plans, see ann/Private"});
+    let out: Value = serde_json::from_slice(&a.outbound(reply.to_string().as_bytes()).expect("rewritten")).unwrap();
+    let want = json!({"folder": "", "own": {"folder": "ann/Private"}, "name": "+0123456789abcdef/Plans",
+        "error": format!("no such folder {}, see ann/Private", super::OUTSIDE)});
+    assert_eq!(out, want, "paths and the server's own words; a person's own text is never touched");
 }
