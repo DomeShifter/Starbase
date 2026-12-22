@@ -276,7 +276,7 @@ async fn the_owner_inside_a_share_sees_shared_with_me() {
 
 /// Card 318: every "being moved" refusal the sweep below makes bob hit, by name. The guard test
 /// (`card318_every_busy_refusal_goes_through_place`) ties each store call site to these.
-const CARD318_ROWS: [&str; 16] = [
+const CARD318_ROWS: [&str; 17] = [
     "save file",
     "rename file",
     "delete file",
@@ -284,6 +284,7 @@ const CARD318_ROWS: [&str; 16] = [
     "copy file in",
     "first save as .docx",
     "first save as .docx, folder picked",
+    "first save as .docx, own file into the moving folder",
     "new file",
     "new folder",
     "rename folder",
@@ -310,6 +311,9 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
     let into = enc("ann/Private/Holiday 2026");
     let up = send(&app, &ip, "POST", &format!("/api/files?name=Letter.rtf&as_is=1&folder={into}"), &ann, &[], b"{\\rtf1 hi}".to_vec()).await;
     let letter = up.json["id"].as_str().unwrap_or_else(|| panic!("upload Letter.rtf: {}", up.json)).to_string();
+    // bob's own file, which is not moving: only the check on the folder it goes INTO can refuse it.
+    let up = send(&app, &ip, "POST", "/api/files?name=Own.rtf&as_is=1&folder=bob", &bob, &[], b"{\\rtf1 hi}".to_vec()).await;
+    let own_letter = up.json["id"].as_str().unwrap_or_else(|| panic!("upload Own.rtf: {}", up.json)).to_string();
     pause_next(&app.store);
     let job = move_as_job(&app.store, "folders/move?path=ann/Private&to=ann/Work");
     wait_job_copying(&app.store, &job);
@@ -323,6 +327,12 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
         ("copy file in", "POST", format!("/api/files/{beach}/copy?folder={}", enc(&sub)), vec![]),
         ("first save as .docx", "POST", format!("/api/files/{letter}/docx"), b"PK\x03\x04 docx".to_vec()),
         ("first save as .docx, folder picked", "POST", format!("/api/files/{letter}/docx?folder={}", enc(&sub)), b"PK\x03\x04 docx".to_vec()),
+        (
+            "first save as .docx, own file into the moving folder",
+            "POST",
+            format!("/api/files/{own_letter}/docx?folder={}", enc(&sub)),
+            b"PK\x03\x04 docx".to_vec(),
+        ),
         ("new file", "POST", format!("/api/files?name=N.csv&as_is=1&folder={}", enc(&si)), b"a\n".to_vec()),
         ("new folder", "POST", format!("/api/folders?path={}&name=Sub", enc(&si)), vec![]),
         ("rename folder", "POST", format!("/api/folders/rename?path={}&name=D2", enc(&sub)), vec![]),
@@ -401,6 +411,7 @@ fn card318_every_busy_refusal_goes_through_place() {
                 "copy file in",
                 "first save as .docx",
                 "first save as .docx, folder picked",
+                "first save as .docx, own file into the moving folder",
                 "new file",
                 "new folder",
                 "rename folder",
