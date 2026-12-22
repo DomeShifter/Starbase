@@ -37,7 +37,6 @@ const NOT_ROUTE_WORDS: &[&str] = &[
     "close_call",
     "csv",
     "dark",
-    "docx",
     "edit",
     "enabled",
     "expires",
@@ -302,7 +301,7 @@ pub(crate) fn file_id_routes() -> Vec<(String, String)> {
             "x1"
         };
         u = u.replace("{x}", slot);
-        if u.ends_with("/move") || u.ends_with("/copy") {
+        if u.ends_with("/move") || u.ends_with("/copy") || u.ends_with("/docx") {
             u.push_str("?folder=bob");
         } else if u.ends_with("/rename") {
             u.push_str("?name=x.csv");
@@ -405,7 +404,14 @@ impl World {
         let n = self.next();
         // Card 356 S2: Photos rows get a real picture, so each answer is the route's own.
         let (name, bytes) =
-            if pattern.starts_with("/api/photos/") { (format!("sweep{n}.jpg"), tiny_jpeg()) } else { (format!("sweep{n}.csv"), b"a,1\n".to_vec()) };
+            if pattern.starts_with("/api/photos/") {
+                (format!("sweep{n}.jpg"), tiny_jpeg())
+            } else if pattern.ends_with("/docx") {
+                // Card 340 S2d: only a .doc/.rtf has this route, so its answers are the route's own.
+                (format!("sweep{n}.rtf"), b"{\\rtf1 a}".to_vec())
+            } else {
+                (format!("sweep{n}.csv"), b"a,1\n".to_vec())
+            };
         let people = json!({"people": {"vic": "view", "cam": "comment", "eve": "edit"}});
         let face_row = pattern.starts_with("/api/photos/people/face/");
         let bytes = if face_row || check == "person" { tiny_jpeg_n(n) } else { bytes };
@@ -491,7 +497,7 @@ fn uri_for(r: &Row, id: &str, who: &str) -> String {
                 u.push_str(&format!("&to={}", enc(home)));
             }
         }
-        "file" if u.ends_with("/move") || u.ends_with("/copy") => u.push_str(&format!("?folder={}", enc(home))),
+        "file" if u.ends_with("/move") || u.ends_with("/copy") || u.ends_with("/docx") => u.push_str(&format!("?folder={}", enc(home))),
         _ => {}
     }
     u

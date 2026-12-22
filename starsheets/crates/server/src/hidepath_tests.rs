@@ -598,6 +598,14 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
     let up = hit("POST", &format!("/api/files?name=Up.csv&as_is=1&folder={}", enc(&root)), b"x,y\n".to_vec()).await;
     let id = up.json["id"].as_str().unwrap_or_else(|| panic!("upload: {}", up.json)).to_string();
     let day = format!("{root}/Day1");
+    // Card 340 S2d: a .rtf's first Save in Docs, beside it and into a picked folder: the answer
+    // names the folder as bob is shown it.
+    let up = hit("POST", &format!("/api/files?name=Up.rtf&as_is=1&folder={}", enc(&root)), b"{\\rtf1 a}".to_vec()).await;
+    let rtf = up.json["id"].as_str().unwrap_or_else(|| panic!("upload: {}", up.json)).to_string();
+    for (query, at) in [(String::new(), &root), (format!("?folder={}", enc(&day)), &day)] {
+        let r = hit("POST", &format!("/api/files/{rtf}/docx{query}"), b"PK\x03\x04 docx".to_vec()).await;
+        assert_eq!((r.status, &r.json["folder"]), (201, &json!(at)), "{}", r.json);
+    }
     for (m, url) in [
         ("GET", format!("/api/files?folder={}", enc(&day))),
         ("GET", format!("/api/files?folder={}&q=Beach", enc(&root))),
@@ -646,8 +654,8 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
         hit("POST", &format!("/api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original)), vec![]).await;
     }
     hit("GET", "/api/files", vec![]).await;
-    // Every unconditional call above (45: lists, 4 moves x 3, the list after them, lazy, upload,
-    // the 22-route table, two batches, delete, two bins, the last list); batch polls and the
+    // Every unconditional call above (48: lists, 4 moves x 3, the list after them, lazy, upload,
+    // the .rtf and its two first saves, the 22-route table, two batches, delete, two bins, the last list); batch polls and the
     // restore come on top.
-    assert!(seen >= 45, "the sweep asked {seen} routes");
+    assert!(seen >= 48, "the sweep asked {seen} routes");
 }

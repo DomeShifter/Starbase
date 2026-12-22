@@ -71,6 +71,7 @@ POST	/api/files/{file}/kanban/{x}/bin	file	Edit	y	run
 POST	/api/files/{file}/kanban/{x}/restore	file	Edit	y	run	
 POST	/api/files/{file}/kanban/{x}/forget	file	Owner	y	run	
 POST	/api/files/{file}/copy	file	View	y	run	target must be Edit
+POST	/api/files/{file}/docx	file	View	y	run	.doc/.rtf only; target must be Edit
 POST	/api/files/{file}/move	file	Edit	y	run	target must be Edit
 GET	/api/files/{file}/activity	file	View	y	run	
 GET	/api/files/{file}/place	file	View	y	run	
