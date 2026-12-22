@@ -110,7 +110,8 @@ async fn only_members_see_the_drive_bin_and_only_a_manager_empties_it() {
     assert_eq!(r.status, 404, "non-member empty: {}", r.json);
     assert_eq!(bin_count(&app, &id), 1, "nothing deleted");
     // The Manager empties it.
-    let r = send(&app, &ip, "DELETE", &format!("/api/bin?drive={id}"), &ann, &[], vec![]).await;
+    let shown = bin_rows(&app, &ip, &ann, Some(&id)).await;
+    let r = forget(&app, &ip, &ann, &empty(&shown, Some(&id))).await;
     assert_eq!(r.status, 200, "Manager empty: {}", r.json);
     assert_eq!(get(&app, &ip, &format!("/api/bin?drive={id}"), &ann).await.json.as_array().map(Vec::len), Some(0));
 }
@@ -235,7 +236,8 @@ async fn leave_and_delete_follow_the_manager_rules() {
     // Binned is not empty (Q2): the Bin must be emptied too.
     bin_file(&app, &ip, &bob, &fid).await;
     assert_eq!(delete(&app, &ip, &ann, &id).await.status, 409, "Bin not empty");
-    assert_eq!(send(&app, &ip, "DELETE", &format!("/api/bin?drive={id}"), &ann, &[], vec![]).await.status, 200);
+    let shown = bin_rows(&app, &ip, &ann, Some(&id)).await;
+    assert_eq!(forget(&app, &ip, &ann, &empty(&shown, Some(&id))).await.status, 200);
     assert_eq!(leave(&app, &ip, &bob, &id, false).await.status, 200);
     // Empty, last Manager: a confirm first, then leaving deletes it.
     let r = leave(&app, &ip, &ann, &id, false).await;
@@ -309,4 +311,132 @@ async fn the_server_owner_is_told_when_a_drive_falls_to_them() {
     let still = get(&app, &ip, "/api/drives", &boss).await;
     assert_eq!(still.json["notices"].as_array().map(Vec::len), Some(1), "an unshown kind is never cleared: {}", still.json);
     assert_eq!(send(&app, &ip, "DELETE", "/api/drives/notices", &boss, &[], vec![]).await.status, 400, "no id, nothing cleared");
+}
+
+/// The Bin as its page gets it: (name, original, deleted) per row, newest first.
+async fn bin_rows(app: &Shared, ip: &str, who: &str, drive: Option<&str>) -> Vec<(String, String, i64)> {
+    let r = get(app, ip, &format!("/api/bin{}", drive.map(|d| format!("?drive={d}")).unwrap_or_default()), who).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let s = |v: &Value| v.as_str().unwrap().to_string();
+    r.json.as_array().unwrap().iter().map(|x| (s(&x["name"]), s(&x["original"]), x["deleted"].as_i64().unwrap())).collect()
+}
+
+async fn forget(app: &Shared, ip: &str, who: &str, query: &str) -> Got {
+    send(app, ip, "DELETE", &format!("/api/bin?{query}"), who, &[], vec![]).await
+}
+
+// Card 446: the page says which file it means (where it was, when it was deleted); another file
+// under that name is never deleted for it.
+#[tokio::test]
+async fn card446_delete_forever_refuses_another_file_of_the_same_name() {
+    let (app, ip, _boss, ann, _bob, _cy, _dan, id) = team().await;
+    for folder in ["ann".to_string(), format!("+{id}")] {
+        let fid = upload(&app, &ip, &ann, &folder, "Budget.csv", b"a,1\n").await;
+        bin_file(&app, &ip, &ann, &fid).await;
+    }
+    let mine = bin_rows(&app, &ip, &ann, None).await;
+    let team = bin_rows(&app, &ip, &ann, Some(&id)).await;
+    assert_eq!((mine.len(), team.len()), (1, 1));
+    let (name, from, at) = &team[0];
+    let one = |from: &str, at: String| format!("drive={id}&name={}&expect={}&deleted={at}", enc(name), enc(from));
+    for (bad, code) in [(one(&mine[0].1, at.to_string()), 409), (one(from, (at + 1).to_string()), 409), (one(from, "soon".into()), 400)] {
+        let r = forget(&app, &ip, &ann, &bad).await;
+        assert_eq!(r.status, code, "{bad}: {}", r.json);
+        assert_eq!(bin_rows(&app, &ip, &ann, Some(&id)).await, team, "{bad}: the drive's file stays");
+        assert_eq!(bin_rows(&app, &ip, &ann, None).await, mine, "{bad}: and mine");
+    }
+    let r = forget(&app, &ip, &ann, &one(from, at.to_string())).await;
+    assert_eq!(r.status, 200, "the file the page showed goes: {}", r.json);
+    assert!(bin_rows(&app, &ip, &ann, Some(&id)).await.is_empty());
+    assert_eq!(bin_rows(&app, &ip, &ann, None).await, mine);
+    // An old page that says no more than the name still works.
+    assert_eq!(forget(&app, &ip, &ann, &format!("name={}", enc(&mine[0].0))).await.status, 200);
+}
+
+#[tokio::test]
+async fn card446_a_delete_that_deletes_nothing_is_no_ok() {
+    let (app, ip, _boss, ann, _bob, _cy, _dan, _id) = team().await;
+    let fid = upload(&app, &ip, &ann, "ann", "Once.csv", b"a,1\n").await;
+    bin_file(&app, &ip, &ann, &fid).await;
+    assert_eq!(forget(&app, &ip, &ann, "name=Never.csv").await.status, 404);
+    assert_eq!(forget(&app, &ip, &ann, "name=Once.csv").await.status, 200);
+    assert_eq!(forget(&app, &ip, &ann, "name=Once.csv").await.status, 404, "it is gone already");
+}
+
+/// The query Empty bin sends for the rows its page showed, made by the app's own code.
+fn empty(rows: &[(String, String, i64)], drive: Option<&str>) -> String {
+    let mark = starbase_api::bin_mark(rows.iter().map(|(n, o, d)| (n.as_str(), o.as_str(), *d)));
+    let newest = rows.iter().map(|r| r.2).max().unwrap_or(0);
+    format!("newest={newest}&shown={mark}{}", drive.map(|d| format!("&drive={d}")).unwrap_or_default())
+}
+
+// Card 446: Empty bin deletes what the page showed, never what came in after.
+#[tokio::test]
+async fn card446_empty_bin_leaves_what_the_page_did_not_show() {
+    let (app, ip, _boss, ann, bob, _cy, _dan, id) = team().await;
+    let folder = format!("+{id}");
+    for n in ["One.csv", "Two.csv"] {
+        let fid = upload(&app, &ip, &ann, &folder, n, b"a,1\n").await;
+        bin_file(&app, &ip, &ann, &fid).await;
+    }
+    let shown = bin_rows(&app, &ip, &ann, Some(&id)).await;
+    let newest = shown[0].2;
+    // Bob bins a file while the page is open: in the same second its time alone doesn't tell.
+    let fid = upload(&app, &ip, &bob, &folder, "Late.csv", b"a,1\n").await;
+    bin_file(&app, &ip, &bob, &fid).await;
+    let change = |f: &dyn Fn(&mut Value)| {
+        let path = app.store.root.join(".starsheets/bin.json");
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        f(&mut v);
+        std::fs::write(&path, v.to_string()).unwrap();
+    };
+    let key = |n: &str| format!("+{id}/{n}");
+    change(&|v| v[key("Late.csv")]["deleted"] = json!(newest));
+    let all = bin_rows(&app, &ip, &ann, Some(&id)).await;
+    assert_eq!(all.len(), 3);
+    let r = forget(&app, &ip, &ann, &empty(&shown, Some(&id))).await;
+    assert_eq!(r.status, 409, "three where the page showed two: {}", r.json);
+    // One goes and another comes: the number is right, the files are not.
+    let swapped: Vec<_> = [("Gone.csv".to_string(), format!("+{id}/Gone.csv"), newest)].into_iter().chain(all[1..].iter().cloned()).collect();
+    assert_eq!(forget(&app, &ip, &ann, &empty(&swapped, Some(&id))).await.status, 409, "same number, other files");
+    assert_eq!(forget(&app, &ip, &ann, &format!("drive={id}&newest=x&shown=1")).await.status, 400);
+    assert_eq!(bin_rows(&app, &ip, &ann, Some(&id)).await, all, "nothing deleted");
+    change(&|v| v[key("Late.csv")]["deleted"] = json!(newest + 1));
+    let r = forget(&app, &ip, &ann, &empty(&shown, Some(&id))).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let left = bin_rows(&app, &ip, &ann, Some(&id)).await;
+    assert_eq!(left.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["Late.csv"], "Bob's file stays");
+    assert_eq!(forget(&app, &ip, &ann, &empty(&left, Some(&id))).await.status, 200);
+    assert!(bin_rows(&app, &ip, &ann, Some(&id)).await.is_empty());
+}
+
+// Card 446: a page from before the update can stand on the wrong Bin and says nothing of what it
+// showed: in a shared drive it deletes nothing. My own Bin works as before.
+#[tokio::test]
+async fn card446_an_old_page_deletes_nothing_for_good_in_a_shared_drive() {
+    let (app, ip, _boss, ann, _bob, _cy, _dan, id) = team().await;
+    for folder in ["ann".to_string(), format!("+{id}")] {
+        let fid = upload(&app, &ip, &ann, &folder, "Budget.csv", b"a,1\n").await;
+        bin_file(&app, &ip, &ann, &fid).await;
+    }
+    let team = bin_rows(&app, &ip, &ann, Some(&id)).await;
+    let (name, from, at) = (&team[0].0, enc(&team[0].1), team[0].2);
+    for q in [
+        String::new(),
+        format!("&newest={at}"),
+        "&shown=1".into(),
+        format!("&name={name}"),
+        format!("&name={name}&expect={from}"),
+        format!("&name={name}&deleted={at}"),
+    ] {
+        for drive in [format!("drive={id}"), format!("space=%2B{id}")] {
+            let r = forget(&app, &ip, &ann, &format!("{drive}{q}")).await;
+            assert_eq!(r.status, 409, "{drive}{q}: {}", r.json);
+            assert!(r.json["error"].as_str().unwrap().contains("Reload this page"), "{}", r.json);
+        }
+    }
+    assert_eq!(bin_rows(&app, &ip, &ann, Some(&id)).await, team);
+    assert_eq!(forget(&app, &ip, &ann, "").await.status, 200);
+    assert!(bin_rows(&app, &ip, &ann, None).await.is_empty(), "control: mine is emptied");
+    assert_eq!(bin_rows(&app, &ip, &ann, Some(&id)).await, team);
 }
