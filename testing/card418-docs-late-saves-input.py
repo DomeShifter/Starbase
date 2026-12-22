@@ -24,6 +24,8 @@ ada types in a real browser; bob saves through the API; failed and held requests
       stays as it was changed, no copy, they are told, and the next comment is saved.
   older : Download > Word and .odt while an older version shows. WANTED: the downloaded words are the older
       version's, nothing is saved, and the document's next save downloads nothing by itself.
+  marks : a document with a comment is opened, and again after a look at an older version. WANTED: the comment
+      shows beside the page both times.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, zipfile
@@ -32,7 +34,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older"]
+CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks"]
 GUESTS = ("guest", "guestback", "commenter")  # bob has the page, on ada's file
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
@@ -364,6 +366,26 @@ def older(d):
     d.res["no download by itself"] = len(d.downloads) == 2 and "NEWWORD" in d.server()
 
 
+def marks(d):
+    s = d.s
+    shows = lambda: bool(s.wait_for(lambda: d.page() == "live" and len(s.snapshot("balloons") or []) == 1, 20))  # noqa: E731
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        s.hook("review.newComment", text="REMARK")
+        s.need(s.wait_for(lambda: b"REMARK" in b"".join(zipfile.ZipFile(io.BytesIO(d.bytes())).read(n) for n in zipfile.ZipFile(io.BytesIO(d.bytes())).namelist() if "comments" in n) and d.saved(), 40), "the comment is saved")
+    d.open(d.fid)
+    d.res["the comment shows when opened"] = shows()
+    s.click_text("save-icon")
+    rows = lambda: sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and t not in ("history:row-0", "history:row-current"))  # noqa: E731
+    assert s.wait_for(rows, 20, 0.2), "no older version in the panel"
+    s.click_text(rows()[0])
+    assert s.wait_for(lambda: d.page() == "older", 20, 0.2), "the older version never showed"
+    s.pg.wait_for_timeout(2000)
+    s.click_text("history:close")
+    d.res["and after version history"] = shows()
+    s.shot("marks-after")
+
+
 def commenter(d):
     s = d.s
     parts = lambda: b"".join(z.read(n) for z in [zipfile.ZipFile(io.BytesIO(d.bytes()))] for n in z.namelist() if "comments" in n)  # noqa: E731
@@ -372,6 +394,7 @@ def commenter(d):
         d.save_error = True
         s.hook("review.newComment", text="CFIRST")
         s.need(s.wait_for(lambda: any(bad for bad, _ in d.puts), 30, 0.2), "a comment's save failed")
+        s.need(s.wait_for(lambda: len(s.snapshot("balloons") or []) == 1, 10), "their comment shows")
         d.put_as_bob("OLDTEXT", "NEWTEXT")  # here: ada
     d.save_error = False
     d.res["told it was opened again"] = d.notice_has("while you were commenting, so it was opened again", secs=60)
@@ -479,7 +502,7 @@ def main():
                     s.sign_in(*(("bob", PASSWORDS["bob"]) if case in GUESTS else ("ada",)))
                     d = Doc(s, case)
                 res = d.res
-                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older}.get(case, failed_save)(d)
+                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False

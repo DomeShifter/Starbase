@@ -53,3 +53,28 @@ fn a_locked_file_is_open_only_once_its_password_was_right() {
     assert_eq!(settled(&mut a, before), Some(Got::Shown));
     assert_eq!(text(&a), "Secret");
 }
+
+/// The page is held read-only without comments and suggestions while a file is read (Viewing): the
+/// document that arrives shows them again, for whoever opens it.
+#[test]
+fn comments_and_suggestions_show_in_the_document_that_arrives() {
+    use crate::shell::{Mode, set_mode};
+    for mode in [Mode::Editing, Mode::Suggesting] {
+        for commenting in [false, true] {
+            let mut a = app();
+            set_mode(&mut a, Mode::Viewing);
+            assert!(!a.session.view.show_markup, "control: hidden while held");
+            assert_eq!(open(&mut a, "a.docx", &docx("Hello", None)), Got::Shown);
+            if commenting {
+                a.execute("view.commenting", serde_json::json!({"value": true})).expect("commenting");
+            }
+            set_mode(&mut a, mode);
+            assert!(a.session.view.show_markup, "commenting {commenting}");
+        }
+    }
+    let mut a = app();
+    set_mode(&mut a, Mode::Viewing);
+    open(&mut a, "a.docx", &docx("Hello", None));
+    set_mode(&mut a, Mode::Viewing);
+    assert!(!a.session.view.show_markup, "an older version is still shown without them");
+}
