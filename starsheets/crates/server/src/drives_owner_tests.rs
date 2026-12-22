@@ -192,6 +192,53 @@ async fn backups_name_no_drive_to_an_owner_outside() {
     assert_eq!((r.status, &r.json["skipped_count"], &r.json["skipped"]), (200, &json!(2), &json!(["ann/Box/Beach.csv"])), "{}", r.json);
 }
 
+/// Review 1: the owner's file list when a second copy of the files lies among the ones in use. What
+/// goes is exactly the drive's folders and files in that copy, with no blank left behind; folders
+/// people named with a `+` themselves, even one that looks like a drive's, stay as they are.
+#[tokio::test]
+async fn the_file_list_loses_only_the_drive_in_a_second_copy() {
+    let w = world().await;
+    let boss = w.boss_is.as_str();
+    let mut mine = Vec::new();
+    for (space, who) in [(boss, &w.boss), ("ann", &w.ann)] {
+        for name in ["+202612", "+Notes"] {
+            let r = w.ask("POST", &format!("/api/folders?path={space}&name={}", enc(name)), who, vec![]).await;
+            assert!(r.status < 300, "{name}: {}", r.json);
+            let at = format!("{space}/{name}");
+            let up = send(&w.app, &w.ip, "POST", &format!("/api/files?name=In.csv&as_is=1&folder={}", enc(&at)), who, &[], b"a\n".to_vec()).await;
+            assert!(up.status < 300, "{}", up.json);
+            mine.push(at);
+        }
+    }
+    let copy = format!("Elsewhere/{}", w.plans());
+    for dir in [&copy, "Elsewhere/ann/Box"] {
+        std::fs::create_dir_all(w.app.store.full(dir)).unwrap();
+        std::fs::write(w.app.store.full(dir).join("Copied.csv"), b"a\n").unwrap();
+    }
+    crate::listcache::changed();
+    let root = &w.app.store.root;
+    crate::hidepath::shown_whole::set(root, true, true);
+    let before = boss_gets(&w, "/api/files").await.json;
+    crate::hidepath::shown_whole::set(root, false, false);
+    let after = boss_gets(&w, "/api/files").await;
+    w.quiet(&after, "the owner's file list");
+    let list = |v: &Value, key: &str| v[key].as_array().unwrap().clone();
+    let in_copy = |p: &Value| p.as_str().unwrap().starts_with(&format!("Elsewhere/+{}", w.drive));
+    // Before: the two folders and the file in them were named. After: everything but those.
+    let gone: Vec<Value> = list(&before, "folders").into_iter().filter(|f| in_copy(f)).collect();
+    assert_eq!(gone, [json!(format!("Elsewhere/+{}", w.drive)), json!(copy)], "named before");
+    assert_eq!(list(&before, "files").iter().filter(|f| in_copy(&f["folder"])).count(), 1, "its file was listed before");
+    let mut want = before.clone();
+    want["folders"].as_array_mut().unwrap().retain(|f| !in_copy(f));
+    want["files"].as_array_mut().unwrap().retain(|f| !in_copy(&f["folder"]));
+    want["folder_info"].as_object_mut().unwrap().retain(|f, _| !in_copy(&json!(f)));
+    assert_eq!(after.json, want, "nothing else changes");
+    for at in &mine {
+        assert!(list(&after.json, "folders").contains(&json!(at)), "{at} stays readable");
+        assert!(list(&after.json, "files").iter().any(|f| f["folder"] == json!(at)), "and the file in it");
+    }
+}
+
 /// Review 1: a server folder that sits inside the drive (set up by hand) is not listed by its bare
 /// name, as in the backup settings; the others are.
 #[tokio::test]

@@ -1716,9 +1716,11 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
             (None, None) => {}
         }
     }
+    // Card 407: a second copy of the files among the ones in use holds the drives too.
+    let view = driveview::DriveView::of(&app.store, me.map_or("", |u| u.username.as_str()));
     // This person's marks on one file; None = not listed for them.
     let marks = |id: &str, folder: &str| -> Option<FileMarks> {
-        if !a.file_listed(id) {
+        if !a.file_listed(id) || view.hides_in_copy(folder) {
             return None;
         }
         let sharing = a.my_file_share(id, public.contains(id)).map(|mut mine| {
@@ -1767,7 +1769,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         .unwrap_or_default()
         .into_iter()
         .filter_map(|f| f.as_str().map(str::to_string))
-        .filter(|f| a.folder_listed(f))
+        .filter(|f| a.folder_listed(f) && !view.hides_in_copy(f))
         .collect();
     let info: serde_json::Map<String, Value> = folders
         .iter()

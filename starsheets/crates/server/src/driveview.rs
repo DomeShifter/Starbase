@@ -50,6 +50,13 @@ impl<'a> DriveView<'a> {
         path.split('/').any(|piece| piece.strip_prefix('+').is_some_and(crate::drives::id_ok) && self.hides(piece))
     }
 
+    /// `path` lies in a second copy of the files kept among the ones in use (`Elsewhere/+<id>/Plans`),
+    /// in a drive this person is not in. Never in an account's own space: a folder someone there
+    /// named `+202612` is an ordinary folder.
+    pub fn hides_in_copy(&self, path: &str) -> bool {
+        path.contains("/+") && self.hides_inside(path) && !an_account(self.store, space_of(path))
+    }
+
     fn access(&self) -> &Access {
         self.access.get_or_init(|| {
             let user = crate::auth::users(self.store).into_iter().find(|u| u.username == self.who);
@@ -99,6 +106,11 @@ impl<'a> DriveView<'a> {
             _ => false,
         }
     }
+}
+
+/// `space` is the own space of someone with an account here.
+pub fn an_account(store: &Store, space: &str) -> bool {
+    crate::auth::users(store).iter().any(|u| u.username == space)
 }
 
 /// Every text in `v` emptied, but for the ids (a file's, a transfer job's).

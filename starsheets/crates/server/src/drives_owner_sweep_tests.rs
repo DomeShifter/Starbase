@@ -48,6 +48,7 @@ const NO_DATA: &[(&str, &str)] = &[
 const NAMED: &[&str] = &[
     "/api/backup/list",
     "/api/backup/people",
+    "/api/files",
     "/api/files/batch",
     "/api/files/batch/{job}",
     "/api/files/uploads",

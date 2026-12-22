@@ -207,7 +207,8 @@ impl Aliases {
     ///
     /// Also true outside every space (a second copy of the files beside the one in use:
     /// `Elsewhere/+<id>/Plans`) when ANY piece is a shared drive they are not in. Not inside a place
-    /// that is theirs or shared with them: they can open that folder, and a blank would only lose it.
+    /// that is theirs or shared with them, nor (for the server's owner, who sees everyone's files) in
+    /// any account's space: `ann/+202612` is a folder ann named, and a blank would only lose it.
     fn is_hidden(&self, s: &str) -> bool {
         if s.starts_with('~') || !s.contains('/') {
             return false;
@@ -220,7 +221,9 @@ impl Aliases {
         if self.is_other(space) {
             return !self.reachable(s);
         }
-        !drive_name(space) && s.split('/').skip(1).any(|piece| drive_name(piece) && !self.in_that_drive(piece))
+        !drive_name(space)
+            && s.split('/').skip(1).any(|piece| drive_name(piece) && !self.in_that_drive(piece))
+            && !self.store.as_ref().is_some_and(|store| crate::driveview::an_account(store, space))
     }
 
     /// `s` (someone else's path) lies inside something this person can reach.
