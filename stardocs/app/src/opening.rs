@@ -23,7 +23,7 @@ pub fn open(app: &mut WordApp, name: &str, bytes: &[u8]) -> Got {
     match app.run("file.open", serde_json::json!({ "path": name, "data": data })) {
         Err(e) => {
             log::warn!("{name} did not open: {e}");
-            shown(app)
+            Got::Failed(DAMAGED)
         }
         Ok(_) if app.session.document_id() == before => Got::Asking(before),
         Ok(_) => shown(app),
@@ -35,8 +35,7 @@ pub fn settled(app: &mut WordApp, before: u64) -> Option<Got> {
     if app.dialog.is_some() {
         return None;
     }
-    let _ = before;
-    Some(shown(app))
+    Some(if app.session.document_id() == before { Got::Failed(LOCKED) } else { shown(app) })
 }
 
 /// Opening a file is not a change to it.

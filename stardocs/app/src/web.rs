@@ -147,7 +147,7 @@ pub fn start() {
                         prefs.keep_own_author(&app.session.author, &own);
                     }
                     if let Some(link) = &link {
-                        link.open(inbox.clone());
+                        link.open();
                     }
                     // `?test`: window.stardocs for agents and scripts (testhook.rs, TESTING.md).
                     let test = crate::testhook::TestHook::install(&cc.egui_ctx);

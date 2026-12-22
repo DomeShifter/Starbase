@@ -1485,6 +1485,8 @@ impl Shell {
             },
         });
         state["find"] = find;
+        // Card 418: "live" (the file), "older", "returning" or "not opened".
+        state["page"] = json!(link.map(Link::page_word));
         state
     }
 

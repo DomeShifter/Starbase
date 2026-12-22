@@ -60,9 +60,11 @@ pub enum Step {
 }
 
 pub fn next_step(page: Page, busy: bool, kept: bool) -> Step {
-    let _ = (busy, kept);
     match page {
         Page::Live | Page::Older | Page::NotOpened => Step::Nothing,
+        Page::Returning { .. } if busy => Step::Wait,
+        Page::Returning { restored: true } if kept => Step::PutAside,
+        Page::Returning { restored: false } if kept => Step::ShowKept,
         Page::Returning { .. } => Step::Read,
     }
 }
@@ -70,8 +72,7 @@ pub fn next_step(page: Page, busy: bool, kept: bool) -> Step {
 /// Whether the unsent changes of an earlier visit may take the page now, after Send: they go over
 /// their own version, so nothing else may be unsaved or on its way.
 pub fn may_send_unsent(page: Page, typing: bool, unsaved: bool) -> bool {
-    let _ = (page, typing, unsaved);
-    true
+    page == Page::Live && !typing && !unsaved
 }
 
 /// Content to become a copy beside the file.
@@ -123,11 +124,13 @@ impl Saves {
         };
         match self.run.answered(result, now) {
             After::Send(mut next) => {
-                next.base = version.unwrap_or_else(|| "the version read last".into());
+                if let Some(version) = version {
+                    next.base = version;
+                }
                 Some(next)
             }
             After::Idle => {
-                let _ = refused;
+                self.refused = refused;
                 None
             }
         }
@@ -135,8 +138,7 @@ impl Saves {
 
     /// The failed save to try again now, unless the page cannot save (`blocked`).
     pub fn due(&mut self, now: f64, blocked: bool) -> Option<Save> {
-        let _ = blocked;
-        self.run.due(now).map(|s| Save { base: "the version read last".into(), ..s })
+        if blocked { None } else { self.run.due(now) }
     }
 
     /// Something waits for its time to be tried again.
@@ -154,9 +156,7 @@ impl Saves {
     pub fn put_aside(&mut self, restored: bool) {
         if let Some(save) = self.kept().cloned() {
             self.drop_pending();
-            self.run.queue(save.clone());
-            self.run.answered(Err((save, Reply::Changed)), 0.0);
-            let _ = restored;
+            self.aside.push(Aside { bytes: save.bytes, restored, next: 0.0 });
         }
     }
 
