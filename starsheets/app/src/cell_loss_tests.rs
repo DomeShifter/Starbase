@@ -86,14 +86,28 @@ fn parents(row: &str) -> Vec<&'static str> {
     if row == SPLIT { vec!["Data"] } else { vec!["Format", "Merge cells"] }
 }
 
+/// Clicks the menu button named `text`. A row's label also holds its icon's gap and its shortcut, so
+/// it is found by what it contains: of several, the shortest, and of equals the one drawn last (menus
+/// are drawn over the page).
+fn click_menu(h: &mut Page, text: &str) {
+    let label = |n: &egui_kittest::Node| n.accesskit_node().label().unwrap_or_default();
+    let mut found: Vec<_> = h.query_all_by_label_contains(text).filter(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).collect();
+    found.reverse();
+    let Some(n) = found.iter().min_by_key(|n| label(n).trim().len()) else {
+        let all: Vec<String> = h.query_all_by_role(egui::accesskit::Role::Button).map(|n| label(&n)).collect();
+        panic!("no button {text:?}; on screen: {all:?}")
+    };
+    n.click();
+    h.run_steps(4);
+}
+
 fn choose(h: &mut Page, way: Way, row: &str) {
     match way {
         Menu => {
             for p in parents(row) {
-                h.get_by_label(p).click();
-                h.run_steps(4);
+                click_menu(h, p);
             }
-            h.get_by_label(row).click();
+            click_menu(h, row);
         }
         Search => {
             h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Slash);
@@ -110,7 +124,7 @@ fn choose(h: &mut Page, way: Way, row: &str) {
                 h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
             }
             h.run_steps(4);
-            h.get_by_label(row).click();
+            click_menu(h, row);
         }
     }
     h.run_steps(6);
@@ -249,16 +263,10 @@ fn every_row_does_the_same_from_search_the_menus_as_from_a_click() {
             continue;
         }
         let (mut clicked, mut searched) = (page(&cells, "A1:B2"), page(&cells, "A1:B2"));
-        // Sub-menus of one name stand in more than one menu: click down the row's own path.
         for p in &path {
-            clicked.query_all_by_label(p).last().unwrap_or_else(|| panic!("{path:?}: {p}")).click();
-            clicked.run_steps(4);
+            click_menu(&mut clicked, p);
         }
-        let Some(row) = clicked.query_all_by_label_contains(label).filter(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).last()
-        else {
-            panic!("{path:?} › {label}: not drawn")
-        };
-        row.click();
+        click_menu(&mut clicked, label.split('|').next().unwrap());
         clicked.run_steps(6);
         let entry = entries().into_iter().find(|e| e.path == format!("{} › {label}", path.join(" › "))).unwrap();
         let ctx = searched.ctx.clone();
