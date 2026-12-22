@@ -350,6 +350,7 @@ fn try_again_while_a_quiet_read_is_out_says_loading() {
     s.on_fn(Method::Get, "api/files", |_| Reply::Hold);
     let ctx = d.h.ctx.clone();
     d.home_mut().relist_quiet(&ctx);
+    d.frames(2); // the wish goes out with the next frame
     assert!(d.home().list_flight.out && !d.home().loading, "a quiet read is out");
     d.click("Try again");
     d.frames(3);
