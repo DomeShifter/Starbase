@@ -36,6 +36,10 @@ impl<'a> DriveView<'a> {
 
     /// `path` lies in (or is) a shared drive this person is not in.
     pub fn hides(&self, path: &str) -> bool {
+        #[cfg(test)]
+        if crate::hidepath::shown_whole::sources_off(&self.store.root) {
+            return false;
+        }
         let space = space_of(path);
         self.store.spaces && crate::drives::is_drive_space(space) && !self.access().folder_listed(space)
     }

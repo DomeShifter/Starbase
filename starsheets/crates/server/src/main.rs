@@ -2124,7 +2124,13 @@ async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Ar
     let known = req.extensions().get::<Me>().cloned();
     let (me, aliases) = crate::lockstat::spawn_blocking(move || {
         let me = known.map_or_else(|| current_user(&a2, &headers), |Me(u)| u);
-        let aliases = me.as_ref().map(|u| hidepath::Aliases::for_person(&a2.store, u));
+        let aliases = me.as_ref().and_then(|u| {
+            #[cfg(test)]
+            if u.owner && hidepath::shown_whole::last_step_off(&a2.store.root) {
+                return hidepath::Aliases::for_user(&a2.store, u);
+            }
+            Some(hidepath::Aliases::for_person(&a2.store, u))
+        });
         (me, aliases)
     })
     .await

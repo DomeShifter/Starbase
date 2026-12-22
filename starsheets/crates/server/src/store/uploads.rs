@@ -380,8 +380,8 @@ impl Store {
                         continue;
                     }
                     // The fsynced count (read only: nothing is made or cut here).
-                    // Card 407: the person was taken out of the drive it goes to: still listed, so it can
-                    // be cancelled, but its folder (the key starts with it) is not named.
+                    // Card 407: the person was taken out of the drive it goes to: still listed (it is
+                    // theirs and holds space), but its folder (the key starts with it) is not named.
                     let (key, folder) = if view.hides(&u.folder) { ("", "") } else { (u.key.as_str(), u.folder.as_str()) };
                     list.push(json!({"upload": u.id, "key": key, "folder": folder, "name": u.name, "size": u.size, "offset": u.done}));
                 }

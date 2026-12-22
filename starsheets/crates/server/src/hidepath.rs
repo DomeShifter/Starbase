@@ -618,6 +618,30 @@ pub fn shown_text(store: &Store, user: Option<&crate::auth::User>, text: &str) -
     Aliases::for_person(store, u).outbound_text(text).unwrap_or_else(|| text.to_string())
 }
 
+/// Card 407 tests: servers (by root) whose OWNER is answered as before slice 2: without the last
+/// step, and/or without the names left out where they are read (driveview.rs).
+#[cfg(test)]
+pub(crate) mod shown_whole {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+
+    static ON: LazyLock<Mutex<HashMap<PathBuf, (bool, bool)>>> = LazyLock::new(Default::default);
+
+    pub(crate) fn set(root: &Path, last_step_off: bool, sources_off: bool) {
+        ON.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf(), (last_step_off, sources_off));
+    }
+    fn get(root: &Path) -> (bool, bool) {
+        ON.lock().unwrap_or_else(|e| e.into_inner()).get(root).copied().unwrap_or_default()
+    }
+    pub(crate) fn last_step_off(root: &Path) -> bool {
+        get(root).0
+    }
+    pub(crate) fn sources_off(root: &Path) -> bool {
+        get(root).1
+    }
+}
+
 #[cfg(test)]
 #[path = "hidepath_tests.rs"]
 mod tests;
