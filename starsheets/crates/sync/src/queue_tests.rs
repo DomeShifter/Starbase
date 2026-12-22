@@ -2,7 +2,7 @@
 //! and after its move here. Ada is the tab; the server is a session that takes her messages after
 //! a trip through JSON. The two ignored tests say what slice S2b changes.
 use super::*;
-use crate::{LATE_OTHERS, fingerprint, make_patch, set_workbook, workbook_from_json, workbook_json};
+use crate::{LATE_OTHERS, fingerprint, workbook_from_json, workbook_json};
 use gridcraft_engine::core::CellRef;
 use serde_json::{Value as Json, json};
 
