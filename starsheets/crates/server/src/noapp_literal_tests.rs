@@ -46,8 +46,8 @@ fn no_test_builds_an_app_by_hand() {
     let mut bad = Vec::new();
     for f in files {
         let name = f.file_name().unwrap().to_string_lossy().to_string();
-        // testapp.rs builds the App; this file talks about it; main.rs builds the real one.
-        if ["testapp.rs", "noapp_literal_tests.rs", "main.rs"].contains(&name.as_str()) || ALLOWED.contains(&name.as_str()) {
+        // testapp.rs builds the App; this file talks about it; start.rs builds the real one.
+        if ["testapp.rs", "noapp_literal_tests.rs", "start.rs"].contains(&name.as_str()) || ALLOWED.contains(&name.as_str()) {
             continue;
         }
         for line in literals(&std::fs::read_to_string(&f).unwrap()) {

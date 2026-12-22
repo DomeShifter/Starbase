@@ -71,7 +71,7 @@ impl Home {
             "photoPaste": self.photo_paste_log,
             // The shared "Press Ctrl+V now" card is showing (a menu Paste on http, card 108).
             "pastePromptShown": starbase_clipboard::prompt_shown(),
-            "move_to": self.move_to.as_ref().map(|m| { let mut j = crate::folderpick::snapshot_of(&m.flow.pick); j["cut"] = json!(m.flow.cut); j["error"] = json!(m.flow.error); j["current_rows"] = json!(m.flow.rows().iter().filter(|r| r.current).map(|r| r.name.clone()).collect::<Vec<_>>()); j["count"] = json!(m.items.len()); j }),
+            "move_to": self.moves.move_to.as_ref().map(|m| { let mut j = crate::folderpick::snapshot_of(&m.flow.pick); j["cut"] = json!(m.flow.cut); j["error"] = json!(m.flow.error); j["current_rows"] = json!(m.flow.rows().iter().filter(|r| r.current).map(|r| r.name.clone()).collect::<Vec<_>>()); j["count"] = json!(m.items.len()); j }),
             "clipboard": self.clipboard.as_ref().map(|(items, cut)| json!({ "count": items.len(), "cut": cut })),
             // The music bar (musicbar.rs): null while closed.
             "musicBar": self.music.as_ref().map(|m| m.test_state()),
@@ -91,8 +91,8 @@ impl Home {
             // Card 184: ("search_stats": "search" is the typed text) how many folders/files the search matched before only the first SEARCH_SHOWN
             // of each were shown, and the search last sent to the server for text matches.
             "drive_rows_drawn": self.drive_rows_drawn,
-            "search_stats": json!({ "matches": [self.search_matches.get().0, self.search_matches.get().1], "shown_cap": super::SEARCH_SHOWN, "asked": self.asked, "runs": self.memo.borrow().search_runs }),
-            "lazy": json!({ "asked": self.lazy_asked.len(), "capped": self.lazy_capped.contains(self.search.trim()) }),
+            "search_stats": json!({ "matches": [self.finder.search_matches.get().0, self.finder.search_matches.get().1], "shown_cap": super::SEARCH_SHOWN, "asked": self.asked, "runs": self.memo.borrow().search_runs }),
+            "lazy": json!({ "asked": self.lazy_asked.len(), "capped": self.lazy_capped.contains(self.finder.search.trim()) }),
             // Which empty page was drawn ("folder", "recent", "starred", "search", "shared", "kind", "bin",
             // "missing", "loading", "unreachable") or null;
             // buttons are targets "empty:Upload files" / "empty:New folder". The bin's "Delete forever?" dialog:
@@ -120,9 +120,9 @@ impl Home {
             // The "Change who owns it?" question while a move waits for an answer (null otherwise).
             "move_ask": self.move_ask_text(),
             "activity": self.activity.as_ref().map(|(_, v)| super::activity::rows(v)),
-            "search": self.search,
+            "search": self.finder.search,
             // Files whose text matched the search, with the snippet shown for each.
-            "found": self.found.iter().map(|(id, s)| json!({ "id": id, "snippet": s })).collect::<Vec<_>>(),
+            "found": self.finder.found.iter().map(|(id, s)| json!({ "id": id, "snippet": s })).collect::<Vec<_>>(),
             "apps_open": apps_open,
             "filters": { "kind": self.filters.kind, "who": self.filters.who, "when": self.filters.when },
             // The "Sharing" view's rows in the order shown: [{kind, key, name, with, people, link,
@@ -169,7 +169,7 @@ impl Home {
                 let path = text("path").ok_or("home:folder needs {path}")?;
                 self.go_folder(&path);
             }
-            "home:search" => self.search = text("text").unwrap_or_default(),
+            "home:search" => self.finder.search = text("text").unwrap_or_default(),
             // {kind: folder|sheet|doc|slides|image|pdf|null, who: 0..2, when: 0..4}
             "home:filter" => {
                 self.filters.kind = super::filters::KINDS.iter().map(|(k, _)| *k).find(|k| Some(*k) == text("kind").as_deref());
