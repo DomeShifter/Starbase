@@ -52,6 +52,7 @@ const NAMED: &[&str] = &[
     "/api/files/batch/{job}",
     "/api/files/uploads",
     "/api/photos/status",
+    "/api/storage",
     "/api/transfers",
     "/api/transfers/{job}",
 ];
@@ -269,6 +270,11 @@ async fn changed(w: &World, own: &Own) -> Vec<String> {
 async fn sweep_the_owner_taken_out_of_a_drive() {
     let w = world().await;
     owner_in(&w, Some("editor")).await;
+    // A second copy of the files beside the one in use: a move that failed half way, or the old
+    // folder kept after one. It holds the drives too.
+    std::fs::create_dir_all(w.app.base.join("Elsewhere").join(w.plans())).unwrap();
+    std::fs::create_dir_all(w.app.base.join("Elsewhere/ann/Box")).unwrap();
+    crate::listcache::changed();
     let own = own_everything(&w, &w.plans()).await;
     let asks = questions(&w, &own);
     let changed_inside = changed(&w, &own).await;
@@ -278,6 +284,9 @@ async fn sweep_the_owner_taken_out_of_a_drive() {
     for (pattern, uri) in &asks {
         let r = w.ask("GET", uri, &w.boss, vec![]).await;
         w.quiet(&r, &format!("the owner, taken out of the drive: GET {uri}"));
+        if pattern == "/api/storage" {
+            assert!(r.json["folders"].as_array().unwrap().contains(&json!("Elsewhere")), "the copy itself can be chosen: {}", r.json);
+        }
         if answered(&r) {
             empty.remove(pattern);
         } else if let Some(why) = empty.get_mut(pattern) {

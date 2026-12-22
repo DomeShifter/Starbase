@@ -192,6 +192,24 @@ async fn backups_name_no_drive_to_an_owner_outside() {
     assert_eq!((r.status, &r.json["skipped_count"], &r.json["skipped"]), (200, &json!(2), &json!(["ann/Box/Beach.csv"])), "{}", r.json);
 }
 
+/// Review 1: a server folder that sits inside the drive (set up by hand) is not listed by its bare
+/// name, as in the backup settings; the others are.
+#[tokio::test]
+async fn server_folders_name_none_inside_a_drive() {
+    let w = world().await;
+    let own = format!("{}/starbase-mounts/Films", w.boss_is);
+    for path in [&format!("+{}/starbase-mounts/{SECRET}", w.drive), &own] {
+        std::fs::create_dir_all(w.app.store.full(path)).unwrap();
+        crate::mounts::fake_mount(&w.app.store, path);
+    }
+    let all = crate::mounts::server_folders(&w.app.store);
+    assert!(all.iter().any(|f| f.name == SECRET), "control: the server knows it");
+    let r = boss_gets(&w, "/api/server-folders").await;
+    w.quiet(&r, "the server's folders");
+    let names: Vec<&Value> = r.json["folders"].as_array().unwrap().iter().map(|f| &f["path"]).collect();
+    assert_eq!(names, [&json!(own)], "the others stay");
+}
+
 /// S2: a storage move that fails inside the drive, or because the new folder holds one of its name.
 #[tokio::test]
 async fn a_failed_storage_move_names_no_drive_to_an_owner_outside() {
