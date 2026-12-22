@@ -99,3 +99,33 @@ async fn an_item_in_a_hidden_drive_keeps_its_ids_only() {
     DriveView::of(&app.store, "boss").job_row(&mut deep);
     assert_eq!(deep, json!({"id": "f1", "name": "", "undo": {"folder": ""}}));
 }
+
+/// Part 3a: the drive's part of a second copy of the files is judged like the drive itself, and a
+/// folder in someone's own space that only looks like a drive's is theirs.
+#[tokio::test]
+async fn a_second_copy_is_hidden_in_a_persons_own_records_too() {
+    let (app, top) = with_drive().await;
+    let copy = format!("Old/{top}/Plans");
+    let gone = "Old/+0123456789abcdef/Plans";
+    let view = |who: &str, path: &str| DriveView::of(&app.store, who).hides(path);
+    assert!(view("boss", &copy) && view("nobody", &copy) && !view("ann", &copy));
+    assert!(view("boss", gone) && view("ann", gone), "a drive that is gone");
+    assert!(!view("boss", "ann/+202612/Trip") && !view("ann", "ann/+202612/Trip"), "ann's own folder");
+    let row = json!({"id": "f1", "name": "a.csv", "folder": copy});
+    let shown = |who: &str| {
+        let mut r = row.clone();
+        DriveView::of(&app.store, who).job_row(&mut r);
+        r
+    };
+    assert_eq!((shown("ann"), shown("boss")), (row.clone(), json!({"id": "f1", "name": "", "folder": ""})));
+    let named = json!("Something called \u{201c}x\u{201d} is there now.");
+    let why = |who: &str, places: &[&str], known: bool| DriveView::of(&app.store, who).why(&named, places, known);
+    assert_eq!(why("boss", &["boss/a", &copy], true), json!(UNSEEN_WHY));
+    assert_eq!(why("ann", &["ann/a"], false), named, "control: nothing is hidden from ann");
+    // Only a second copy is left of a drive: an item whose place isn't known may have been in it.
+    std::fs::create_dir_all(app.store.full(gone)).unwrap();
+    app.store.rewalk_unlocked(app.lock).unwrap();
+    assert!(app.store.folder_index().values().any(|p| p == gone), "it is in the folder list");
+    assert_eq!(why("ann", &["ann/a"], false), json!(UNSEEN_WHY), "it may have been in there");
+    assert_eq!(why("ann", &["ann/a"], true), named, "every place is known and ann's own");
+}

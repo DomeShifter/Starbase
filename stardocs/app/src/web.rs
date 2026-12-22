@@ -62,7 +62,13 @@ pub fn start() {
         }
         // WebGL2 through glow: no WebGPU path, a smaller download (docs/research/wordcraft-trim.md).
         let options = eframe::WebOptions::default();
-        let result = eframe::WebRunner::new()
+        let runner = eframe::WebRunner::new();
+        // Card 403: a crash, also one while starting, puts a message with Reload over the page.
+        let crash = starbase_design::crash::watch({
+            let runner = runner.clone();
+            move || runner.has_panicked()
+        });
+        let result = runner
             .start(
                 canvas,
                 options,
@@ -188,6 +194,9 @@ pub fn start() {
                 }),
             )
             .await;
+        if result.is_ok() {
+            crash.started(|target, name, mut heard| runner.add_event_listener::<web_sys::Event>(target, name, move |_, _| heard()).is_ok());
+        }
         // Ready only once the runner is up: starting can still fail after the app is made.
         if let Some(bridge) = &bridge {
             match &result {
@@ -716,7 +725,7 @@ fn guard_unload(dirty: Rc<Cell<bool>>, saves: AsyncSaves) -> Result<(), String> 
     let on_unload = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(move |e: web_sys::BeforeUnloadEvent| {
         // A save still in the browser's picker hasn't written anything yet, nor has one still on
         // its way to the Starbase server (or one that failed there).
-        if crate::shell::should_guard_unload(dirty.get(), saves.pending() > 0, crate::server::unsaved()) {
+        if !starbase_design::crash::reloading() && crate::shell::should_guard_unload(dirty.get(), saves.pending() > 0, crate::server::unsaved()) {
             e.prevent_default();
             // Older browsers ask only when `returnValue` is set.
             e.set_return_value("unsaved changes");

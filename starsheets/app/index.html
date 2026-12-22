@@ -261,9 +261,10 @@
     // Leaving while a change isn't saved yet: the browser asks first (files.rs sets the flag).
     window.__ssUnsaved = false;
     // Closing the tab with a change not yet saved: ask the app to save now (and keep the browser's
-    // "Leave page?" question so there is time). Hiding the tab saves at once too.
+    // "Leave page?" question so there is time). Hiding the tab saves at once too. Not for the crash
+    // message's Reload (design/src/crash.rs): that app cannot save any more, and the message said so.
     window.__ssFlushNow = false;
-    window.addEventListener('beforeunload', (e) => { if (window.__ssUnsaved) { window.__ssFlushNow = true; e.preventDefault(); e.returnValue = ''; } });
+    window.addEventListener('beforeunload', (e) => { if (window.__ssUnsaved && !window.__sbReloading) { window.__ssFlushNow = true; e.preventDefault(); e.returnValue = ''; } });
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && window.__ssUnsaved) window.__ssFlushNow = true; });
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') window.__ssShown = true; });
     // Pasting: the clipboard's HTML flavour, for the app to read with the paste (eframe passes on
