@@ -114,17 +114,31 @@ pub struct SmartFill {
     /// Counts the suggestions that replaced another one: the card's buttons are new ones then, so
     /// a click begun on the old card never fills what the new one shows.
     turn: u64,
+    /// The card as it was last drawn (file, sheet, suggestion); `None` when the last frame had none.
+    on_screen: Option<(u64, usize, Suggestion)>,
     /// Columns closed with ✕ (sheet, column), until the file changes.
     dismissed: Vec<(usize, u32)>,
     file: Option<u64>,
 }
 
 impl SmartFill {
-    /// Works the suggestion out again if the workbook, the sheet or the cell is another one.
-    /// Returns whether the card of this very cell now says something else (or opens or closes): a
-    /// key pressed in this frame was meant for what was there before.
-    pub fn refresh(&mut self, app: &SheetApp) -> bool {
+    /// Whether Ctrl+Alt+Y, pressed in this frame, may fill: only what the card had on the screen
+    /// when the key was pressed. Someone else's change can arrive in the same frame, or have closed
+    /// the card just before; then nothing is filled. With the suggestions turned off there is no
+    /// card, and the key does what the menu's Smart Fill does.
+    pub fn key_fills(&mut self, app: &SheetApp) -> bool {
+        if off() {
+            return true;
+        }
+        self.refresh(app);
         let Some(d) = app.session.active() else { return false };
+        let seen = self.on_screen.as_ref();
+        seen.is_some_and(|(file, sheet, s)| *file == d.uid && *sheet == d.wb.active_sheet() && self.shown.as_ref() == Some(s))
+    }
+
+    /// Works the suggestion out again if the workbook, the sheet or the cell is another one.
+    fn refresh(&mut self, app: &SheetApp) {
+        let Some(d) = app.session.active() else { return };
         if self.file != Some(d.uid) {
             self.file = Some(d.uid);
             self.dismissed.clear();
@@ -134,25 +148,23 @@ impl SmartFill {
             // suggestion out again when it is turned back on.
             self.shown = None;
             self.from = None;
-            return false;
+            return;
         }
         let (sheet, at) = (d.wb.active_sheet(), d.selection.active);
-        let same_place = self.from.as_ref().is_some_and(|(_, s, c)| *s == sheet && *c == at);
-        if same_place && self.from.as_ref().is_some_and(|(m, ..)| m.matches(d)) {
-            return false;
+        if self.from.as_ref().is_some_and(|(m, s, c)| *s == sheet && *c == at && m.matches(d)) {
+            return;
         }
         self.from = Some((WorkbookMark::of(d), sheet, at));
         let old = std::mem::replace(&mut self.shown, suggestion(app));
-        let another = old != self.shown;
-        self.turn += u64::from(another);
-        another && same_place
+        self.turn += u64::from(old != self.shown);
     }
 
     pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         // The other two suggestion switches (card 392 slice 2) follow what is kept.
         apply(app);
         self.refresh(app);
-        let Some(sheet) = app.session.active().map(|d| d.wb.active_sheet()) else { return };
+        self.on_screen = None;
+        let Some((file, sheet)) = app.session.active().map(|d| (d.uid, d.wb.active_sheet())) else { return };
         let Some(s) = self.shown.clone() else { return };
         if app.editor.is_some() || app.dialog.is_some() || self.dismissed.contains(&(sheet, s.at.col)) {
             return;
@@ -185,6 +197,8 @@ impl SmartFill {
             });
         if close || starbase_design::typing::escape_pressed(ctx) {
             self.dismissed.push((sheet, s.at.col));
+        } else {
+            self.on_screen = Some((file, sheet, s));
         }
         if fill {
             accept(app);
