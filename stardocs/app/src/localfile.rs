@@ -497,6 +497,10 @@ impl Link {
     pub fn previewing(&self) -> bool {
         false
     }
+    #[cfg_attr(not(test), allow(dead_code, reason = "the test state only"))]
+    pub fn page_word(&self) -> &'static str {
+        "live"
+    }
     pub fn show_version(&self, _v: &str) {}
     pub fn end_preview(&self) {}
     pub fn restore_version(&self, _v: &str) {}

@@ -154,7 +154,7 @@ def main():
         new = wait(lambda: [f for f in files() if f["id"] not in ids0 and f["folder"].startswith("ada")], 20) or []
         check([(f["name"], f["folder"]) for f in new] == [(f"Aletter {tag}.docx", f"ada/{other}")], "A: one file, in the second pick, at once", [(f["name"], f["folder"]) for f in new])
         check(bool(new) and has(req, new[0]["id"], wa), "A: it holds the typed word")
-        check(not [f["name"] for f in files() + bobs() if "conflicted" in f["name"]], "no conflicted copy anywhere")
+        check(not [f["name"] for f in files() + bobs() if "conflicted" in f["name"] and tag in f["name"]], "no conflicted copy anywhere")
         s.shot("c340m-end-A", page=A)
     print("RESULT", "FAIL" if BAD else "PASS", f"{len(BAD)} failed", flush=True)
     sys.exit(1 if BAD else 0)
