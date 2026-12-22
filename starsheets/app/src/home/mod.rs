@@ -29,6 +29,8 @@ mod audioface;
 mod batch;
 mod bigmove;
 mod bin;
+#[cfg(test)]
+mod bin_tests;
 mod drive_move;
 #[cfg(test)]
 mod drive_move_tests;
