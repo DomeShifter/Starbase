@@ -15,9 +15,7 @@ const LOADING_ID: &str = "starsheets_loading";
 pub fn start() {
     // Card 355 S3f: a public link is decided before anything else starts, so none of the editor's
     // start-up (host bridge, preferences, sign-in) can run in it.
-    if let Some(window) = web_sys::window()
-        && let Some(token) = crate::public::token(&window.location().search().unwrap_or_default(), &window.location().hash().unwrap_or_default())
-    {
+    if let Some(token) = public_token() {
         crate::public::start(token);
         return;
     }
@@ -81,6 +79,12 @@ pub fn start() {
     }));
 }
 
+/// The public link this page was opened with, if any.
+fn public_token() -> Option<String> {
+    let location = web_sys::window()?.location();
+    crate::public::token(&location.search().unwrap_or_default(), &location.hash().unwrap_or_default())
+}
+
 /// Runs one app in the page's canvas (the editor, or the public viewer): the WebGPU limits, the loading screen.
 pub(crate) fn launch(make: eframe::AppCreator<'static>) {
     wasm_bindgen_futures::spawn_local(async {
@@ -109,7 +113,18 @@ pub(crate) fn launch(make: eframe::AppCreator<'static>) {
         {
             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
         }
-        let result = eframe::WebRunner::new().start(canvas, options, make).await;
+        let runner = eframe::WebRunner::new();
+        // Card 403: a crash, also one while starting, puts a message with Reload over the page. Not in
+        // the public viewer: the words are about unsaved changes, which a visitor has none of.
+        let editor = public_token().is_none();
+        let crash = editor.then(|| {
+            let runner = runner.clone();
+            starbase_design::crash::watch(move || runner.has_panicked())
+        });
+        let result = runner.start(canvas, options, make).await;
+        if let (Ok(()), Some(crash)) = (&result, &crash) {
+            crash.started(|target, name, mut heard| runner.add_event_listener::<web_sys::Event>(target, name, move |_, _| heard()).is_ok());
+        }
         if let Some(el) = document.get_element_by_id(LOADING_ID) {
             match result {
                 // After the first frame is on screen, so the bare page never shows between the two (card 256).

@@ -752,6 +752,10 @@ mod blocks_check;
 
 pub mod browser;
 pub mod browser_keys;
+/// Card 403: the message and Reload button a crashed page shows; plain page elements, no egui.
+pub mod crash;
+#[cfg(test)]
+mod crash_tests;
 pub mod drive;
 #[cfg(any(feature = "settings", feature = "history-client"))]
 pub mod drive_reason;
