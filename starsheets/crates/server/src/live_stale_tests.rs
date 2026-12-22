@@ -528,6 +528,49 @@ fn stale_an_undo_before_the_refusal_is_heard_undoes_nothing_else() {
     }
 }
 
+/// The boxes ("Message") this tab has been sent so far, without waiting for more: asking the room for
+/// its workbook first means it has dealt with everything sent before.
+fn told_by_now(app: &Shared, file: &str, t: &mut Tab) -> Vec<String> {
+    live(app, file);
+    let mut said = Vec::new();
+    while let Ok(m) = t.rx.try_recv() {
+        if let ToClient::Message { text } = serde_json::from_str(&m).unwrap() {
+            said.push(text);
+        }
+    }
+    said
+}
+
+/// The old tab is told at the very press that was not done, not at the next one (which counts), and
+/// only that tab: not Ben, and not her own other tab. A new tab shows its own box, so never.
+#[test]
+fn stale_a_refused_undo_is_told_at_once_and_only_to_its_tab() {
+    for redo in [false, true] {
+        for old_tab in [true, false] {
+            let what = format!("redo: {redo}, old: {old_tab}");
+            let (app, file, dir, mut a, mut b) = ada_and_ben();
+            let mut phone = join(&app, &file, "phone");
+            ben_types(&app, &file, &mut b);
+            paste(&app, &file, &mut a);
+            assert_eq!(answer_last(&mut a), Err(OTHERS.into()), "{what}");
+            for t in [&mut a, &mut b, &mut phone] {
+                assert_eq!(told_by_now(&app, &file, t), Vec::<String>::new(), "{what}: {} before any undo", t.name);
+            }
+            let heard = if old_tab { None } else { Some(a.seq) };
+            for press in 1..=3 {
+                let msg = if redo { ToServer::Redo(heard) } else { ToServer::Undo(heard) };
+                app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg });
+                let want = if old_tab && press == 1 { vec![sync::UNDO_AFTER_REFUSED.to_string()] } else { Vec::new() };
+                assert_eq!(told_by_now(&app, &file, &mut a), want, "{what}: press {press}");
+            }
+            for t in [&mut b, &mut phone] {
+                assert_eq!(told_by_now(&app, &file, t), Vec::<String>::new(), "{what}: {}", t.name);
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 /// Paste, delete rows, both refused; the tab has heard of the first refusal only and presses undo.
 /// It gave up the row delete by itself then, so this undo is meant for the step before.
 #[test]
