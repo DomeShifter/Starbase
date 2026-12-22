@@ -187,34 +187,188 @@ fn smart_fill_click_survives_a_change_elsewhere() {
     assert_eq!((cell(&h, "B3").as_str(), cell(&h, "B4").as_str()), ("Grace", "Edsger"));
 }
 
-/// Moving to another cell is not a change of the card: the key works on that cell at once.
-#[test]
-fn smart_fill_key_works_right_after_moving() {
-    let mut h = names();
-    h.state_mut().app.session.execute("selection.set", json!({"range": "B4"})).unwrap();
-    h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND | Modifiers::ALT, Key::Y);
-    h.run_steps(3);
-    assert_eq!(cell(&h, "B4"), "Edsger");
+/// Ctrl+Alt+Y arrives in the next frame drawn, together with whatever else arrived before it.
+/// (`key_press_modifiers` won't do here: it draws a frame for the modifiers before the key.)
+fn press_key(h: &mut Sheets) {
+    let modifiers = Modifiers::CTRL | Modifiers::COMMAND | Modifiers::ALT;
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::Key { key: Key::Y, physical_key: None, pressed, repeat: false, modifiers });
+    }
+}
+
+#[track_caller]
+fn assert_filled(h: &Sheets, b3: &str, b4: &str) {
+    assert_eq!((cell(h, "B3").as_str(), cell(h, "B4").as_str()), (b3, b4));
+}
+
+fn katherine() -> (&'static str, Value) {
+    set("A3", json!([["Katherine Johnson"]]))
 }
 
 /// Ctrl+Alt+Y in the very frame the change arrives was pressed for the old card.
 #[test]
 fn smart_fill_key_does_not_fill_what_the_card_did_not_show() {
-    for theirs in [set("A3", json!([["Katherine Johnson"]])), set("B3", json!([["Gracie"]]))] {
+    for (theirs, b3) in [(katherine(), ""), (set("B3", json!([["Grace"]])), "Grace")] {
         let mut h = names();
-        arrives(&mut h.state_mut().app.session, std::slice::from_ref(&theirs));
-        h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND | Modifiers::ALT, Key::Y);
+        arrives(&mut h.state_mut().app.session, &[theirs]);
+        press_key(&mut h);
         h.step();
         h.run_steps(2);
-        assert_eq!(cell(&h, "B4"), "", "nothing is filled");
+        assert_filled(&h, b3, "");
     }
-    // The key does fill when the card showed the values.
+}
+
+/// One frame later the card has shown the new values, and the key fills those.
+#[test]
+fn smart_fill_key_fills_the_new_card_once_it_was_drawn() {
     let mut h = names();
-    arrives(&mut h.state_mut().app.session, &[set("A3", json!([["Katherine Johnson"]]))]);
+    arrives(&mut h.state_mut().app.session, &[katherine()]);
     h.step();
-    h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND | Modifiers::ALT, Key::Y);
+    assert_card(&h, &["Katherine", "Edsger"]);
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "Katherine", "Edsger");
+}
+
+/// Their change closed the card: the key, pressed for it a moment later, fills nothing. (They typed
+/// what the pattern gives, so filling B4 from B3 would be possible.)
+#[test]
+fn smart_fill_key_fills_nothing_after_a_change_closed_the_card() {
+    for frames in [1, 5] {
+        let mut h = names();
+        arrives(&mut h.state_mut().app.session, &[set("B3", json!([["Grace"]]))]);
+        h.run_steps(frames);
+        assert!(h.query_by_label("Accept").is_none(), "the card is closed");
+        press_key(&mut h);
+        h.run_steps(3);
+        assert_filled(&h, "Grace", "");
+    }
+}
+
+/// A change and its undo, with the key in the frame of either: only what was on the screen.
+#[test]
+fn smart_fill_key_with_an_undo_in_between() {
+    let mut h = names();
+    arrives(&mut h.state_mut().app.session, &[katherine()]);
+    h.step();
+    assert_card(&h, &["Katherine"]);
+    let grace = set("A3", json!([["Grace Hopper"]]));
+    arrives(&mut h.state_mut().app.session, std::slice::from_ref(&grace));
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "", "");
+    assert_card(&h, &["Grace"]);
+    // Both between two frames: the card never said anything but Grace, so Grace it is.
+    arrives(&mut h.state_mut().app.session, &[katherine()]);
+    arrives(&mut h.state_mut().app.session, &[grace]);
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "Grace", "Edsger");
+}
+
+/// This tab's own undo, in the frame of the key.
+#[test]
+fn smart_fill_key_in_the_frame_of_an_own_undo() {
+    let mut h = names();
+    let (cmd, p) = katherine();
+    h.state_mut().app.session.execute(cmd, p).unwrap();
+    h.step();
+    assert_card(&h, &["Katherine"]);
+    h.state_mut().app.session.execute("edit.undo", json!({})).unwrap();
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "", "");
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "Grace", "Edsger");
+}
+
+/// Another cell, sheet or file has a card of its own: the key waits until that one was drawn.
+#[test]
+fn smart_fill_key_after_moving_waits_for_the_card() {
+    let mut h = names();
+    h.state_mut().app.session.execute("selection.set", json!({"range": "B4"})).unwrap();
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "", "");
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "Grace", "Edsger");
+
+    // A copy of the sheet, and a copy of the file, offer the very same values.
+    let mut h = names();
+    let s = &mut h.state_mut().app.session;
+    let d = s.active_mut().unwrap();
+    let book = Arc::make_mut(&mut d.wb);
+    let mut copy = Arc::new((*book.sheets[0]).clone());
+    Arc::make_mut(&mut copy).name = "Two".into();
+    book.sheets.push(copy);
+    h.step();
+    h.state_mut().app.session.active_mut().unwrap().wb.set_active_sheet(1);
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "", "");
+    let s = &mut h.state_mut().app.session;
+    let (copy, selection) = (wb(s).clone(), s.active().unwrap().selection.clone());
+    s.new_workbook();
+    let d = s.active_mut().unwrap();
+    (d.wb, d.selection) = (copy, selection);
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "", "");
+    press_key(&mut h);
+    h.step();
+    assert_filled(&h, "Grace", "Edsger");
+}
+
+/// Put away with Escape, the card is not on the screen: the key fills nothing. With the suggestions
+/// turned off there never is a card, and the key does what the menu does.
+#[test]
+fn smart_fill_key_without_a_card() {
+    let mut h = names();
+    let escape = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    h.input_mut().events.push(escape);
+    h.step();
+    for _ in 0..3 {
+        press_key(&mut h);
+        h.step();
+        assert!(h.query_by_label("Accept").is_none(), "put away");
+        assert_filled(&h, "", "");
+    }
+
+    crate::smartfill::set_off(true);
+    press_key(&mut h);
+    h.run_steps(2);
+    crate::smartfill::set_off(false);
+    assert_filled(&h, "Grace", "Edsger");
+}
+
+/// A whole click in the frame of the change, and one with a change and its undo inside it: each
+/// began on a card that is gone.
+#[test]
+fn smart_fill_click_in_the_frame_of_a_change() {
+    let mut h = names();
+    let at = h.get_by_label("Accept").rect().center();
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.push(Event::PointerMoved(at));
+    h.step();
+    arrives(&mut h.state_mut().app.session, &[katherine()]);
+    h.input_mut().events.extend([button(true), button(false)]);
+    h.step();
+    h.run_steps(2);
+    assert_filled(&h, "", "");
+    h.input_mut().events.push(button(true));
+    h.step();
+    for theirs in [set("A3", json!([["Grace Hopper"]])), katherine()] {
+        arrives(&mut h.state_mut().app.session, &[theirs]);
+        h.step();
+    }
+    h.input_mut().events.push(button(false));
     h.run_steps(3);
-    assert_eq!((cell(&h, "B3").as_str(), cell(&h, "B4").as_str()), ("Katherine", "Edsger"));
+    assert_filled(&h, "", "");
+    h.input_mut().events.extend([button(true), button(false)]);
+    h.run_steps(3);
+    assert_filled(&h, "Katherine", "Edsger");
 }
 
 /// The open sheet and the active cell change without a new workbook: each is looked at by itself.
