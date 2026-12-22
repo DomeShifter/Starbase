@@ -256,15 +256,15 @@ async fn the_file_list_loses_only_the_drive_in_a_second_copy() {
 
 /// The switch these tests turn the hiding off with drops the file list kept from before it. (It did
 /// not: with no change on the whole test server between two asks, the second got the first's list,
-/// made with the hiding off.) The kept answer here is dated far ahead, so no other test's change
-/// drops it: without the switch it is given again, with it never.
+/// made with the hiding off.) The kept answer here is dated far ahead (`put_ahead`), so neither time
+/// nor another test's change drops it: without the switch it is given again, with it never.
 #[tokio::test]
 async fn switching_the_hiding_drops_the_kept_file_list() {
     let w = world().await;
     let root = &w.app.store.root;
     let key = || crate::listcache::key(root, &w.boss_is, "GET", &["files".to_string()], &Default::default()).unwrap();
     crate::hidepath::shown_whole::set(root, true, true);
-    crate::listcache::put(key(), u64::MAX / 2, br#"{"files":[{"name":"Kept.csv"}]}"#.to_vec().into());
+    crate::listcache::put_ahead(key(), br#"{"files":[{"name":"Kept.csv"}]}"#.to_vec().into());
     // What other tests' requests do in between, now and then: someone's own mark, then any change.
     crate::listcache::touched(crate::listcache::Touched::Mine("someone-else"));
     crate::listcache::changed();
