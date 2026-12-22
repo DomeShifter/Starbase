@@ -602,6 +602,16 @@ impl Link {
         }
     }
 
+    /// The browser's server link only (a `.doc`/`.rtf` before its first save, card 340 S2d).
+    #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
+    pub fn first_pick_open(&self) -> bool {
+        false
+    }
+
+    /// See [`Self::first_pick_open`].
+    #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
+    pub fn take_first_pick(&self) {}
+
     pub fn name(&self) -> String {
         self.state.borrow().store.name()
     }

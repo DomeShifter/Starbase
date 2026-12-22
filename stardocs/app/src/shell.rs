@@ -2515,7 +2515,13 @@ impl Shell {
             starbase_design::ui::place_move::click();
         }
         let tint = |n: &str, c: egui::Color32| icons::icon(n).map(|i| i.tint(c));
-        starbase_design::ui::place_move::ui_with_bar(ui.ctx(), info.kind == starbase_savestate::SaveKind::Saved, look, &tint, &target);
+        // Before a `.doc`/`.rtf`'s first save there is nothing to leave behind: a folder can be picked
+        // with edits waiting, and again after the server refused the last pick (card 340 S2d).
+        let may_move = info.kind == starbase_savestate::SaveKind::Saved || link.is_some_and(Link::first_pick_open);
+        starbase_design::ui::place_move::ui_with_bar(ui.ctx(), may_move, look, &tint, &target);
+        if let Some(l) = link {
+            l.take_first_pick();
+        }
         self.bar = Some((info.kind.word(), ""));
         self.header = Some((out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
         if out.comments {
