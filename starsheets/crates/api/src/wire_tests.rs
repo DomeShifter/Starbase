@@ -4,7 +4,7 @@
 
 use serde_json::json;
 
-use super::{FileRow, FolderInfo, Role, role_name};
+use super::{FileRow, FolderInfo, Role, bin_mark, role_name};
 
 fn row() -> FileRow {
     FileRow {
@@ -99,4 +99,15 @@ fn a_folders_unknown_or_malformed_role_reads_as_viewer() {
         assert_eq!(info.role, want, "{odd}");
         assert_eq!(info.colour, None, "the wrong-kind colour drops only itself");
     }
+}
+
+#[test]
+fn card446_the_bins_mark_tells_its_rows_apart_but_not_their_order() {
+    let (a, b) = (("Budget.xlsx", "ada/Budget.xlsx", 5), ("Diary.txt", "ada/Diary.txt", 4));
+    let mark = bin_mark([a, b]);
+    assert_eq!(mark, bin_mark([b, a]));
+    for other in [vec![a], vec![], vec![a, b, b], vec![a, ("Diary.txt", "ada/Old/Diary.txt", 4)], vec![a, ("Diary.txt", "ada/Diary.txt", 3)]] {
+        assert_ne!(mark, bin_mark(other));
+    }
+    assert!(mark.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'), "goes into an address as it is: {mark}");
 }
