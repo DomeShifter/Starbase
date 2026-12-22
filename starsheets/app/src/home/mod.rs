@@ -104,6 +104,8 @@ mod refresh_coalesce_tests;
 #[cfg(test)]
 mod role_fail_closed_tests;
 mod search;
+#[cfg(test)]
+mod search_tests;
 mod sharing;
 mod sidebar;
 #[cfg(test)]
