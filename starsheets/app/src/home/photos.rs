@@ -21,6 +21,8 @@ pub(super) mod albums;
 mod compare_exact;
 mod compare_model;
 mod compare_ui;
+#[cfg(test)]
+mod default_tests;
 mod dispatch;
 mod dupcard;
 mod dups;
