@@ -902,7 +902,7 @@ impl Link {
             // Perhaps a folder move: asked at once, so the page says so.
             self.state.borrow_mut().watch.now();
         }
-        let why = match next(answer, &said) {
+        let why = match next(answer, &said, self.restoring()) {
             Next::Saved => return Answer::Stored(self.took(&body)),
             // Our own Restore, not someone else, may be what changed the file: the save is kept
             // until that is known, and is then put aside or tried again.

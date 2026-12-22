@@ -2,7 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
 use crate::savequeue::{
-    Answer, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copy_in_own_files, may_save, may_show, next, next_step, typed_too_early,
+    Answer, Copied, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copied, copy_in_own_files, may_read, may_save, may_show, next, next_step,
+    typed_too_early,
 };
 
 const WAIT: f64 = 15_000.0;
@@ -219,19 +220,21 @@ fn s417b_page_is_saved_only_when_it_is_the_file_and_can_be() {
 /// Only the server's "changed elsewhere" is a conflict; a folder being moved is a failed save.
 #[test]
 fn s417b_only_changed_elsewhere_makes_a_copy() {
-    let moving = "Its folder is being moved; try again when that finishes.";
+    let moving = "\u{201c}Team\u{201d} is being moved. Try again when it has finished.";
     let said = |t: &str| Next::TryAgain(t.to_string());
     for (answer, why, want) in [
         (Ok(200), "", Next::Saved),
         (Ok(201), "", Next::Saved),
         (Ok(409), "changed elsewhere", Next::KeepCopy),
-        (Ok(409), moving, said("Not saved: Its folder is being moved; try again when that finishes")),
+        (Ok(409), moving, said("Not saved: \u{201c}Team\u{201d} is being moved. Try again when it has finished")),
         (Ok(401), "sign in", Next::SignedOut),
         (Ok(403), "You can only view that.", Next::NotAllowed),
         (Ok(500), "disk full", said("Not saved (disk full)")),
         (Err("cut".to_string()), "", said("Not saved: couldn't reach the server (cut)")),
     ] {
-        assert_eq!(next(answer.clone(), why), want, "{answer:?} {why}");
+        assert_eq!(next(answer.clone(), why, false), want, "{answer:?} {why}");
+        let restoring = if want == Next::KeepCopy { Next::AwaitRestore } else { want };
+        assert_eq!(next(answer.clone(), why, true), restoring, "a Restore is on its way: {answer:?} {why}");
     }
 }
 
@@ -276,5 +279,34 @@ fn s417b_only_typing_on_the_slide_is_too_early() {
     }
     for page in [Page::Live, Page::Live.look(), RESTORED.look()] {
         assert!(!typed_too_early(page, false, false), "{page:?}");
+    }
+}
+
+/// A save overtaken by our own Restore is not blamed on someone else, and never takes the page.
+#[test]
+fn s417b_copy_takes_the_page_only_when_its_content_is_on_it() {
+    assert_eq!(copied(Page::Live, false), Copied::Open);
+    for page in [Page::Live.look(), BACK] {
+        assert_eq!(copied(page, false), Copied::Beside { restored: false }, "{page:?}");
+    }
+    for page in [RESTORED, RESTORED.look()] {
+        assert_eq!(copied(page, false), Copied::Beside { restored: true }, "{page:?}");
+    }
+    for page in [Page::Live, Page::Live.look(), BACK, RESTORED] {
+        assert_eq!(copied(page, true), Copied::Beside { restored: true }, "{page:?}, a Restore is on its way");
+    }
+}
+
+/// A big presentation on a slow line is read once: only a read without any answer is asked again.
+#[test]
+fn s417b_file_is_not_asked_for_again_while_it_arrives() {
+    for (now, next, out, want, why) in [
+        (100.0, 0.0, None, true, "nothing is under way"),
+        (100.0, 200.0, None, false, "a read just failed"),
+        (100.0, 0.0, Some((90.0, false)), false, "asked a moment ago"),
+        (100.0, 0.0, Some((70.0, false)), true, "no answer for so long"),
+        (900.0, 0.0, Some((70.0, true)), false, "its answer is arriving"),
+    ] {
+        assert_eq!(may_read(now, next, out, 30.0), want, "{why}");
     }
 }
