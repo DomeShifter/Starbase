@@ -1,7 +1,7 @@
 //! The save rules of a server presentation (cards 329 and 417), as tables and short histories.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
-use crate::savequeue_stub::{Answer, Page, Save, SaveQueue, Step, may_show, next_step};
+use crate::savequeue::{Answer, Page, Save, SaveQueue, Step, may_show, next_step};
 
 const WAIT: f64 = 15_000.0;
 const BACK: Page = Page::Returning { restored: false };

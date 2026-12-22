@@ -1,130 +1,168 @@
 //! The server save queue, without the browser: one save on its way, the newest one waiting, and
-//! one that failed, to try again. Plain data so it is tested on the desktop (card 329).
+//! one kept to try again. Plain data so it is tested on the desktop (cards 329 and 417).
+//!
+//! Every save carries the version its content was made on ([`Save::base`]). That version moves only
+//! with this page's own saves, never because the file was read again: a kept save then gets the
+//! server's 409, and becomes a conflicted copy instead of replacing someone's newer work.
 
-/// One presentation's saves. `retry` holds a failed save and the time (ms) it failed.
+/// Content to save, and the file version it was made on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Save {
+    pub bytes: Vec<u8>,
+    pub base: String,
+}
+
+/// What became of a save that was sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// It is what this page goes on with, at this version (the file, or a copy now open).
+    Stored(String),
+    /// Kept as a copy beside the file; the page stays with the file.
+    Copied,
+    /// Not saved; worth trying again.
+    TryAgain,
+    /// Not saved and trying again can't help (403). Still kept, and still unsaved.
+    Refused,
+}
+
+/// What is on the page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    /// The file (or this person's own newer content of it): it can be edited and saved.
+    #[default]
+    Live,
+    /// An older version, from Version history.
+    Older,
+    /// On the way back to the file (`restored`: a version was just restored). What is on the page is
+    /// not the file, so nothing is edited or saved.
+    Returning { restored: bool },
+}
+
+/// What to do next on the way back to the file ([`next_step`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Nothing,
+    /// A save is on its way: its answer decides.
+    Wait,
+    /// The person's own unsaved content comes back on the page, on its own version.
+    ShowKept,
+    /// The kept save is older than the Restore: it becomes a copy, never a save.
+    PutAside,
+    Read,
+}
+
+pub fn next_step(page: Page, busy: bool, kept: bool) -> Step {
+    match page {
+        Page::Live | Page::Older => Step::Nothing,
+        Page::Returning { .. } if busy => Step::Wait,
+        Page::Returning { restored: true } if kept => Step::PutAside,
+        Page::Returning { restored: false } if kept => Step::ShowKept,
+        Page::Returning { .. } => Step::Read,
+    }
+}
+
+/// Whether a file that was just read may go on the page. `first`: nothing was opened yet;
+/// `same_base`: the page's version is still the one it had when the read began.
+pub fn may_show(page: Page, first: bool, same_base: bool, unsaved: bool) -> bool {
+    match page {
+        _ if first => true,
+        Page::Live => same_base && !unsaved,
+        Page::Older => false,
+        Page::Returning { .. } => true,
+    }
+}
+
+/// One presentation's saves.
 #[derive(Default)]
 pub struct SaveQueue {
     busy: bool,
-    waiting: Option<Vec<u8>>,
-    retry: Option<(Vec<u8>, f64)>,
+    waiting: Option<Save>,
+    /// The save kept to try again, and the time (ms) it failed.
+    retry: Option<(Save, f64)>,
+    /// Content put aside at a Restore, each to become a copy, and the time (ms) that last failed.
+    aside: Vec<(Vec<u8>, f64)>,
+    copying: bool,
 }
 
 impl SaveQueue {
-    /// Something is not on the server yet: on its way, waiting, or failed.
+    /// Something is not on the server yet: on its way, waiting, kept, or to become a copy.
     pub fn unsaved(&self) -> bool {
-        self.busy || self.waiting.is_some() || self.retry.is_some()
+        self.busy || self.waiting.is_some() || self.retry.is_some() || !self.aside.is_empty()
+    }
+
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
+    /// The save kept to try again.
+    pub fn kept(&self) -> Option<&Save> {
+        self.retry.as_ref().map(|(s, _)| s)
     }
 
     /// A new save: `Some` = send it now (the queue is then busy); `None` = it waits for the one on
     /// its way, replacing any older waiting one.
-    pub fn queue(&mut self, bytes: Vec<u8>) -> Option<Vec<u8>> {
+    pub fn queue(&mut self, save: Save) -> Option<Save> {
         self.retry = None;
         if self.busy {
-            self.waiting = Some(bytes);
+            self.waiting = Some(save);
             return None;
         }
         self.busy = true;
-        Some(bytes)
+        Some(save)
     }
 
-    /// The save on its way has its answer at `now` (ms); a failed one hands its bytes back.
-    /// `Some` = the save that waited, to send next (the queue stays busy).
-    pub fn answered(&mut self, result: Result<(), Vec<u8>>, now: f64) -> Option<Vec<u8>> {
-        if let Err(bytes) = result {
-            self.retry = Some((bytes, now));
-        }
-        if let Some(next) = self.waiting.take() {
-            // Newer bytes go now: a failed older save must never be sent after them.
-            self.retry = None;
+    /// `save` has its `answer` at `now` (ms). `Some` = the save that waited, to send next (the queue
+    /// stays busy); it was typed on top of `save`, so it goes over the version that one made.
+    pub fn answered(&mut self, save: Save, answer: Answer, now: f64) -> Option<Save> {
+        if let Some(mut next) = self.waiting.take() {
+            // Newer content goes now: a failed older save must never be sent after it.
+            if let Answer::Stored(version) = answer {
+                next.base = version;
+            }
             return Some(next);
         }
         self.busy = false;
+        self.retry = match answer {
+            Answer::Stored(_) | Answer::Copied => None,
+            Answer::TryAgain => Some((save, now)),
+            Answer::Refused => Some((save, f64::INFINITY)),
+        };
         None
     }
 
-    /// The failed save to try again, if idle and `wait` ms have passed. It is queued again by the
-    /// caller (through [`SaveQueue::queue`]), which clears it here.
-    pub fn take_due(&mut self, now: f64, wait: f64) -> Option<Vec<u8>> {
-        match &self.retry {
-            Some((_, at)) if !self.busy && now - at >= wait => self.retry.take().map(|(b, _)| b),
-            _ => None,
-        }
-    }
-
-    /// [`SaveQueue::take_due`] for the page's tick: while the page cannot save (`blocked`: a
-    /// version preview is open or a folder move is running) the failed save stays queued, so the
-    /// newest edits are sent once it can again (card 329 review M1).
-    pub fn take_due_unless(&mut self, now: f64, wait: f64, blocked: bool) -> Option<Vec<u8>> {
-        if blocked {
+    /// The kept save, to send now (the queue is then busy): once `wait` ms have passed, and not
+    /// while the page cannot save (`blocked`: a folder move, or the way back to the file).
+    pub fn take_due_unless(&mut self, now: f64, wait: f64, blocked: bool) -> Option<Save> {
+        if blocked || self.busy || self.retry.as_ref().is_none_or(|(_, at)| now - at < wait) {
             return None;
         }
-        self.take_due(now, wait)
+        self.busy = true;
+        self.retry.take().map(|(s, _)| s)
     }
 
-    /// A failed save is waiting for its time.
+    /// The kept save becomes a copy ([`SaveQueue::take_aside`]).
+    pub fn put_aside(&mut self) {
+        self.aside.extend(self.retry.take().map(|(s, _)| (s.bytes, f64::NEG_INFINITY)));
+    }
+
+    /// Content to make a copy of now; it stays unsaved until [`SaveQueue::aside_done`].
+    pub fn take_aside(&mut self, now: f64, wait: f64) -> Option<Vec<u8>> {
+        let (bytes, _) = self.aside.first().filter(|(_, at)| !self.copying && now - at >= wait)?;
+        self.copying = true;
+        Some(bytes.clone())
+    }
+
+    pub fn aside_done(&mut self, made: bool, now: f64) {
+        self.copying = false;
+        if made {
+            self.aside.remove(0);
+        } else if let Some(first) = self.aside.first_mut() {
+            first.1 = now;
+        }
+    }
+
+    /// Something waits for its time to be tried again.
     pub fn retrying(&self) -> bool {
-        self.retry.is_some()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const WAIT: f64 = 15_000.0;
-
-    /// Card 329: A is on its way, B waits, A fails, B is sent and saved. Fifteen seconds later
-    /// nothing may be sent again: A's older bytes must never replace B's.
-    #[test]
-    fn failed_older_save_is_never_resent_after_a_newer_one_saved() {
-        let mut q = SaveQueue::default();
-        assert_eq!(q.queue(b"A".to_vec()), Some(b"A".to_vec()));
-        assert_eq!(q.queue(b"B".to_vec()), None, "B waits for A");
-        let next = q.answered(Err(b"A".to_vec()), 1_000.0);
-        assert_eq!(next, Some(b"B".to_vec()), "B goes next");
-        assert_eq!(q.answered(Ok(()), 2_000.0), None, "B saved");
-        assert_eq!(q.take_due(2_000.0 + 2.0 * WAIT, WAIT), None, "A is never sent again");
-        assert!(!q.unsaved(), "everything is on the server");
-    }
-
-    /// A failed save with nothing newer is still tried again, once, after the wait.
-    #[test]
-    fn newest_failed_save_is_retried_once() {
-        let mut q = SaveQueue::default();
-        assert_eq!(q.queue(b"A".to_vec()), Some(b"A".to_vec()));
-        assert_eq!(q.answered(Err(b"A".to_vec()), 1_000.0), None);
-        assert!(q.unsaved() && q.retrying());
-        assert_eq!(q.take_due(1_000.0 + WAIT - 1.0, WAIT), None, "not yet");
-        assert_eq!(q.take_due(1_000.0 + WAIT, WAIT), Some(b"A".to_vec()));
-        assert_eq!(q.take_due(1_000.0 + 2.0 * WAIT, WAIT), None, "taken once");
-    }
-
-    /// B fails too after A failed: only B (the newest) is kept to try again.
-    #[test]
-    fn only_the_newest_failed_save_is_kept() {
-        let mut q = SaveQueue::default();
-        q.queue(b"A".to_vec());
-        q.queue(b"B".to_vec());
-        assert_eq!(q.answered(Err(b"A".to_vec()), 1_000.0), Some(b"B".to_vec()));
-        assert_eq!(q.answered(Err(b"B".to_vec()), 2_000.0), None);
-        assert_eq!(q.take_due(2_000.0 + WAIT, WAIT), Some(b"B".to_vec()));
-    }
-
-    /// Review M1: an edit, a failed save, then a preview or folder move while the retry is due.
-    /// The retry must stay queued (still unsaved) and go out once the preview closes or the move ends.
-    #[test]
-    fn due_retry_is_kept_while_preview_or_move_and_saved_after() {
-        let mut q = SaveQueue::default();
-        assert_eq!(q.queue(b"NEWEST".to_vec()), Some(b"NEWEST".to_vec()));
-        assert_eq!(q.answered(Err(b"NEWEST".to_vec()), 1_000.0), None);
-        let due = 1_000.0 + WAIT;
-        assert_eq!(q.take_due_unless(due, WAIT, true), None, "blocked: not sent");
-        assert!(q.unsaved() && q.retrying(), "the newest edits are still kept");
-        assert_eq!(q.take_due_unless(due + 5_000.0, WAIT, true), None, "still blocked");
-        assert_eq!(
-            q.take_due_unless(due + 6_000.0, WAIT, false),
-            Some(b"NEWEST".to_vec()),
-            "preview closed or move ended: the newest content is saved"
-        );
+        self.retry.is_some() || !self.aside.is_empty()
     }
 }

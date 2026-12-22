@@ -16,6 +16,8 @@ pub enum Show {
     Version(Vec<u8>),
     /// Back to the file as it is now (re-read from the server).
     Current,
+    /// The same, after a Restore (or its Undo) changed the file.
+    Restored,
 }
 
 enum Reply {
@@ -69,6 +71,13 @@ impl Panel {
         self.client.panel.toast = toast;
         // Compare and Make a copy are not offered in Slides yet.
         self.client.panel.can_copy = false;
+    }
+
+    /// The page moved to another file (a conflicted copy): the open panel shows that one's versions.
+    pub fn follow(&mut self, id: &str, ctx: &egui::Context) {
+        if self.client.open && !self.previewing() && self.id != id {
+            self.start(id, ctx);
+        }
     }
 
     /// Runs one of the shared client's requests: the call, and what its answer does.
@@ -141,7 +150,7 @@ impl Panel {
                     } else {
                         self.client.restored(&id);
                     }
-                    self.show.push(Show::Current);
+                    self.show.push(Show::Restored);
                     // Find the "Before restore" version the server just kept, for Undo.
                     self.run(ctx, Req::Load);
                 }
