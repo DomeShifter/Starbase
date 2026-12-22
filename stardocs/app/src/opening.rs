@@ -100,7 +100,7 @@ pub fn blank(app: &mut WordApp) -> u64 {
 /// else would open beside it, or silently become a mail merge list.
 pub fn drop_belongs(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    !name.is_empty() || PICTURES.iter().any(|e| lower.ends_with(e)) || wordcraft_fonts::is_font_file_name(&lower)
+    PICTURES.iter().any(|e| lower.ends_with(e)) || wordcraft_fonts::is_font_file_name(&lower)
 }
 
 /// The pictures the engine takes from a drop.

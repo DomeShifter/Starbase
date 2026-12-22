@@ -34,7 +34,7 @@ pub fn keep(app: &mut SlideApp, own: &mut Own) -> Turn {
 /// everything but another presentation, which would open beside it.
 pub fn drop_belongs(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    !name.is_empty() || ![".pptx", ".potx", ".ppsx", ".deckcraft", ".slidecraft"].iter().any(|e| lower.ends_with(e))
+    ![".pptx", ".potx", ".ppsx", ".deckcraft", ".slidecraft"].iter().any(|e| lower.ends_with(e))
 }
 
 #[cfg(test)]

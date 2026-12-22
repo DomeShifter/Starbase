@@ -39,16 +39,14 @@ impl Own {
         self.shown = shown;
         match self.own {
             Some(own) if shown == Some(own) => Turn::Ours,
-            Some(own) if is_open(own) && shown.is_none() && shown.is_some() => Turn::Back(own),
-            None => Turn::Gone,
-            _ => Turn::Ours,
+            Some(own) if is_open(own) => Turn::Back(own),
+            _ => Turn::Gone,
         }
     }
 
     /// Whether what is on the page may be saved into the file. Not known is no.
     pub fn may_save(&self) -> bool {
-        // As before card 458: whatever is on the page.
-        true
+        self.own.is_some() && self.own == self.shown
     }
 }
 
@@ -68,9 +66,6 @@ pub enum Door {
 fn door(key: egui::Key, m: egui::Modifiers, mac: bool) -> Option<Door> {
     use egui::Key;
     let ctrl = m.command || m.ctrl;
-    if key != egui::Key::F35 {
-        return None;
-    }
     match key {
         Key::O | Key::F12 if ctrl && !m.alt && !m.shift => Some(Door::Open),
         Key::F2 if ctrl && m.alt && !m.shift => Some(Door::Open),
