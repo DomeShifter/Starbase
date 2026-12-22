@@ -123,6 +123,26 @@ fn accented_letters_keep_their_place() {
     assert_eq!(cells(&h, ["A1", "A2"]), ["fête", "être"]);
 }
 
+/// Firefox, 22 December: `^` and `e` right after an Enter were composed while the cell was closing. The
+/// grid had the keys when the finished letter came, takes only plain text, and the cell showed "t".
+#[test]
+fn an_accent_composed_as_the_cell_closes_is_not_lost() {
+    let preedit = Event::Ime(egui::ImeEvent::Preedit { text: "¨".into(), active_range_chars: None });
+    let commit = Event::Ime(egui::ImeEvent::Commit("ü".into()));
+    for later in [false, true] {
+        let mut h = harness();
+        burst(&mut h, "a");
+        h.input_mut().events.extend(keys("⏎"));
+        h.input_mut().events.push(preedit.clone());
+        if later {
+            burst(&mut h, "");
+        }
+        h.input_mut().events.push(commit.clone());
+        burst(&mut h, "t⏎x⏎");
+        assert_eq!(cells(&h, ["A1", "A2", "A3"]), ["a", "üt", "x"], "finished in a later frame: {later}");
+    }
+}
+
 #[test]
 fn two_hundred_values_in_a_few_slow_frames_are_all_in_their_cells() {
     let mut h = harness();
