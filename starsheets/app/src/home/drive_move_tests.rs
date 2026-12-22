@@ -445,6 +445,7 @@ fn kittest_card303_added_notice_is_a_toast_with_open_and_dismiss() {
     starbase_design::ui::message_bar::clear(&ctx, drives::NOTICE_OWNER);
     b.drive_notice_arrived(&ctx, drives::parse_notices(&real(reply)));
     assert!(starbase_design::ui::message_bar::current(&ctx).is_none(), "told once");
+    assert!(b.drv.drive_notice_queue.is_empty(), "told once: nothing is waiting to be shown again");
     assert!(drives::parse_notices(&real(r#"{"drives":[],"notices":[]}"#)).is_empty());
 }
 
@@ -519,4 +520,50 @@ fn kittest_card303_drive_file_menu_has_show_in_the_drive() {
     assert_eq!(b.show_in_drive_target(&Item::File("cc0105d6670a73db".into())), None, "not in a listing");
     b.view = Some(View::Starred);
     assert!(b.show_in_drive_target(&Item::File("cc0105d6670a73db".into())).is_some());
+}
+
+// Card 348 H1c (review of #1394): when the bar times out on a notice, it is not shown again this
+// visit, and the next waiting one takes its place.
+#[test]
+fn kittest_card348_a_notice_the_bar_timed_out_on_is_not_shown_again_and_the_next_one_shows() {
+    let reply = r#"{"drives":[],"notices":[{"kind":"added","drive":"d1","name":"Family","by":"ann","at":1},{"kind":"added","drive":"d2","name":"Work","by":"ann","at":2}]}"#;
+    let mut b = home();
+    let ctx = egui::Context::default();
+    b.drive_notice_arrived(&ctx, drives::parse_notices(&real(reply)));
+    let text = |ctx: &egui::Context| starbase_design::ui::message_bar::current(ctx).map(|m| m.text);
+    assert!(text(&ctx).unwrap().ends_with("Family"), "the first notice shows");
+    assert_eq!(b.drv.drive_notice_queue.len(), 1, "Work waits");
+    // The bar times out: nothing is on show any more, and no button was clicked.
+    starbase_design::ui::message_bar::clear(&ctx, drives::NOTICE_OWNER);
+    assert!(text(&ctx).is_none());
+    b.drive_notice_ui(&ctx);
+    assert!(text(&ctx).unwrap().ends_with("Work"), "the next notice shows after the time-out");
+    assert_eq!(b.drv.drive_notice.as_ref().map(|n| n.0.as_str()), Some("d2"));
+    assert!(b.drv.drive_notice_queue.is_empty());
+    // The timed-out one is not queued again by a later reload of the drives.
+    b.drive_notice_arrived(&ctx, drives::parse_notices(&real(reply)));
+    assert!(b.drv.drive_notice_queue.is_empty(), "Family is not shown again this visit");
+    assert_eq!(b.drv.drive_notice.as_ref().map(|n| n.0.as_str()), Some("d2"));
+}
+
+// Card 348 H1c: the drive answers reach the screen's memory through the inbox, in the order they
+// arrive, and a failed one leaves the box open with the server's words (then a retry can work).
+#[test]
+fn kittest_card348_drive_answers_in_the_inbox_set_the_drives_and_a_refusal_reopens_the_box() {
+    let reply = r#"{"drives":[{"id":"d3608b3f","members":3,"name":"Family","role":"viewer"}],"notices":[]}"#;
+    let mut b = home();
+    let ctx = egui::Context::default();
+    let said = |b: &Home, r: drives::Reply| b.inbox.borrow_mut().push(Reply::Drive(r));
+    said(&b, drives::Reply::List(Some(drives::parse_drives(&real(reply))), Vec::new()));
+    b.logic(&ctx);
+    assert_eq!(b.drv.drives.as_ref().map(|d| d.iter().map(|d| d.name.as_str()).collect::<Vec<_>>()), Some(vec!["Family"]));
+    // The server refuses a new drive: the box opens again with its words.
+    said(&b, drives::Reply::Made(Err("A drive with that name already exists.".into())));
+    b.logic(&ctx);
+    assert_eq!(b.drv.new_drive.as_deref(), Some(""));
+    assert_eq!(b.drv.new_drive_err.as_deref(), Some("A drive with that name already exists."));
+    // A failed reload (no answer) shows no drives section instead of a stale one.
+    said(&b, drives::Reply::List(None, Vec::new()));
+    b.logic(&ctx);
+    assert!(b.drv.drives.is_none());
 }
