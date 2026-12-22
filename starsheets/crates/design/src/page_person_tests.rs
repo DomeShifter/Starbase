@@ -19,8 +19,14 @@ fn page_person_marks_only_writes_to_this_site() {
 
 #[test]
 fn page_person_words_name_both_people() {
-    assert_eq!(refused("Ben", Some("Ann"), true), "You're signed in as Ben now. This page belongs to Ann: sign in as Ann to save it.");
-    assert_eq!(refused("Ben", None, true), "You're signed in as Ben now. This page belongs to someone else: sign in as them to save it.");
+    assert_eq!(
+        refused("Ben", Some("Ann"), true),
+        "You're signed in as Ben now. This page belongs to Ann: sign in as Ann to save it, or reload the page to go on as Ben without it."
+    );
+    assert_eq!(
+        refused("Ben", None, true),
+        "You're signed in as Ben now. This page belongs to someone else: sign in as them to save it, or reload the page to go on as Ben without it."
+    );
     let other = "You're signed in as Ben now. This page belongs to Ann: reload it to go on as Ben, or sign in as Ann.";
     assert_eq!(refused("Ben", Some("Ann"), false), other);
 }

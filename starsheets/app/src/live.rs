@@ -581,8 +581,8 @@ impl Live {
             ToClient::Message { text } if text == sync::NOTHING_TO_UNDO || text == sync::NOTHING_TO_REDO => false,
             // Answered instead of a Welcome (somebody else is signed in now): what is typed stays, and
             // the reconnects that go on asking don't open the same window again.
-            ToClient::Message { text } if self.said_other.as_ref() == Some(&text) => false,
-            ToClient::Message { text } => {
+            ToClient::Message { text } | ToClient::OtherPerson { text } if self.said_other.as_ref() == Some(&text) => false,
+            ToClient::Message { text } | ToClient::OtherPerson { text } => {
                 // Perhaps because somebody else is signed in: the account looks, and starts a page with
                 // nothing unsaved again.
                 crate::account::somebody_else();

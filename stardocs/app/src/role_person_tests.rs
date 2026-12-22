@@ -14,3 +14,14 @@ fn another_persons_role_never_reaches_the_page() {
     let used = ask.find("matches!(got").expect("the first use");
     assert!(asked < guard && guard < used, "{asked} {guard} {used}");
 }
+
+/// The file read again while somebody else, without access, is signed in: their "no access" must not
+/// turn this page read-only.
+#[test]
+#[allow(clippy::expect_used)]
+fn another_persons_refused_read_leaves_the_page_alone() {
+    let source = include_str!("server.rs");
+    let read = &source[..source.find("Couldn't open the document (").expect("the read")];
+    let read = &read[read.rfind("fetch(").expect("the ask")..];
+    assert!(read.contains("page_person::answered_other"), "{read}");
+}

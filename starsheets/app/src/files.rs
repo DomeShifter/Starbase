@@ -1361,7 +1361,7 @@ pub(crate) async fn fetch_with_timeout(
     if status == 401 && serde_json::from_slice::<Json>(&bytes).is_ok_and(|v| v["renew"].as_bool() == Some(true)) {
         crate::account::renewal_needed();
     }
-    if status == starbase_design::page_person::STATUS {
+    if crate::signin_again::says_other_person(status, &bytes) {
         crate::account::somebody_else();
     }
     Ok((status, headers, bytes))

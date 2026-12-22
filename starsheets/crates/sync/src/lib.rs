@@ -147,6 +147,9 @@ pub enum ToClient {
     Saved { at: i64 },
     /// Something to tell the person ("Can't undo: …").
     Message { text: String },
+    /// Instead of a Welcome: the page belongs to somebody else than the person signed in now (card 424).
+    /// The tab keeps what it has, says `text` and tries again.
+    OtherPerson { text: String },
     /// The file was renamed or moved (by anyone, here or elsewhere): its name and folder now.
     /// `binned`: it went to the bin (changes aren't saved until it's restored).
     Moved { name: String, folder: String, binned: bool },

@@ -129,7 +129,10 @@ async fn page_person_annes_typing_is_not_saved_as_ben() {
     // Ben may edit the file, but the page is Ann's: refused in words, the file as it was.
     let no = w.ask("PUT", &uri, &w.ben, Some("s424sann"), &[("if-match", &v1)], b"two").await;
     assert_eq!(no.status, REFUSED, "{:?}", no.json);
-    assert_eq!(no.json["error"], "You're signed in as Ben Hur now. This page belongs to Ann Lee: sign in as Ann Lee to save it.");
+    assert_eq!(
+        no.json["error"],
+        "You're signed in as Ben Hur now. This page belongs to Ann Lee: sign in as Ann Lee to save it, or reload the page to go on as Ben Hur without it."
+    );
     assert_eq!(w.ask("GET", &uri, &w.ann, None, &[], b"").await.bytes, b"one");
     // Ann is back: the same save goes through, once.
     let yes = w.ask("PUT", &uri, &w.ann, Some("s424sann"), &[("if-match", &v1)], b"two").await;
@@ -203,11 +206,17 @@ async fn page_person_is_ignored_with_sign_in_off() {
 async fn page_person_replies_name_the_person_only_when_never_kept() {
     let w = world("s424h").await;
     let name = |g: &Got| g.headers.get(PERSON).map(|v| v.to_str().unwrap().to_string());
-    for uri in ["/api/info", "/api/files", "/api/notes"] {
+    let made = w.ask("POST", "/api/files?name=t.docx&as_is=1", &w.ann, None, &[], b"PK").await;
+    let file = format!("/api/files/{}", made.json["id"].as_str().unwrap());
+    for uri in ["/api/info", "/api/files", "/api/notes", file.as_str()] {
         let g = w.ask("GET", uri, &w.ann, None, &[], b"").await;
         assert_eq!((g.status, name(&g).as_deref()), (200, Some("s424hann")), "{uri}");
         assert_eq!(g.headers[header::CACHE_CONTROL], "no-store", "{uri}");
     }
+    // Refused for Ben: the reply says it was him, so Ann's page does not take it for hers.
+    let no = w.ask("GET", &file, &w.ben, None, &[], b"").await;
+    assert!(matches!(no.status, 403 | 404), "{}", no.status);
+    assert_eq!(name(&no).as_deref(), Some("s424hben"));
     assert_eq!(name(&w.ask("GET", "/api/info", "", None, &[], b"").await), None, "signed out");
     let mut kept = 0;
     for uri in ["/api/avatar/s424hann", "/api/home-start", "/api/public/nosuch"] {
@@ -230,8 +239,8 @@ async fn page_person_a_sheet_reopened_as_ben_does_not_join() {
     let id = made.json["id"].as_str().unwrap().to_string();
     let share = w.ask("POST", &format!("/api/files/{id}/sharing"), &w.ann, None, &[], br#"{"people":{"s424lben":"edit"}}"#).await;
     assert_eq!(share.status, 200, "{:?}", share.json);
-    let join = |page: Option<&'static str>| {
-        let (app, ben, id) = (w.app.clone(), w.ben.clone(), id.clone());
+    let join_file = |page: Option<&'static str>, id: &str| {
+        let (app, ben, id) = (w.app.clone(), w.ben.clone(), id.to_string());
         async move {
             let mut hello = json!({"t": "hello", "c": {"file": id, "build": "test", "client": "t1", "protocol": starsheets_sync::PROTOCOL}});
             if let Some(p) = page {
@@ -243,12 +252,19 @@ async fn page_person_a_sheet_reopened_as_ben_does_not_join() {
             next_text(&mut s, Duration::from_secs(10)).await.expect("an answer").to_string()
         }
     };
+    let join = |page| join_file(page, &id);
     let no = join(Some("s424lann")).await;
+    let kind = |t: &str| serde_json::from_str::<serde_json::Value>(t).unwrap()["t"].as_str().unwrap().to_string();
+    assert_eq!(kind(&no), "other_person", "the page asks who is signed in only after this one: {no}");
     assert!(no.contains("This page belongs to Ann Lee") && !no.contains("no_access") && !no.contains("welcome"), "{no}");
     for page in [Some("s424lben"), None] {
         let yes = join(page).await;
         assert!(yes.contains("welcome"), "{page:?}: {yes}");
     }
+    // A sheet that can't be read is an ordinary message: his own page has no reason to start again (and again).
+    let bad = w.ask("POST", "/api/files?name=bad.xlsx&as_is=1", &w.ben, None, &[], b"not a sheet").await;
+    let said = join_file(Some("s424lben"), bad.json["id"].as_str().unwrap()).await;
+    assert_eq!(kind(&said), "message", "{said}");
 }
 
 /// "My Bin" is whoever is signed in: Ann's Bin page must not empty, delete from or restore from Ben's.

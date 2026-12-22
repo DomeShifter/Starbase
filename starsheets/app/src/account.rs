@@ -1764,11 +1764,16 @@ impl Account {
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(1000));
         let Some(now) = self.who_now.borrow_mut().take() else { return };
-        let other = std::mem::take(&mut self.other);
-        use crate::signin_again::{Next, next};
+        self.other = false;
+        use crate::signin_again::{Asked, Next, next};
+        let asked = match (self.dom_sign_in, waits) {
+            (true, _) => Asked::Box { kept: self.box_kept },
+            (false, true) => Asked::Save,
+            (false, false) => Asked::Refusal,
+        };
         let page_name = me().filter(|m| m.username == page).map_or_else(|| page.clone(), |m| m.name);
         let who = now.as_ref().map(|(m, _)| (m.username.as_str(), m.name.as_str()));
-        match next(Some((&page, &page_name)), who, waits || holds_unsaved(), self.box_kept) {
+        match next(Some((&page, &page_name)), who, waits || holds_unsaved(), asked) {
             Next::GoOn => {
                 if let Some((me, left)) = now {
                     ME.with(|m| *m.borrow_mut() = Some(me));
@@ -1787,8 +1792,8 @@ impl Account {
             }
             // Without the box, the app that waits says it itself.
             Next::Say(words) if self.dom_sign_in => self.box_keeps(true, Some((&words, &page))),
-            Next::Reload if self.dom_sign_in || other => reload(),
-            Next::Say(_) | Next::Reload | Next::Wait => {}
+            Next::Reload => reload(),
+            Next::Say(_) | Next::Wait => {}
         }
     }
 

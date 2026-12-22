@@ -16,7 +16,7 @@ pub fn box_may_open(now: f64, last_key: f64) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
-    /// Nobody yet.
+    /// Nothing to do now: nobody is signed in yet, or a refusal came to the page's own person.
     Wait,
     /// The page's own person: the box closes, the page goes on and sends what waits, without loading again.
     GoOn,
@@ -26,10 +26,28 @@ pub enum Next {
     Say(String),
 }
 
+/// Why the page looks who is signed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// The sign-in box covers the page. `kept`: it said that what is on the page is kept (it may have
+    /// been sent since: a sheet connects again by itself).
+    Box { kept: bool },
+    /// A save waits for a sign-in.
+    Save,
+    /// The server refused something because somebody else is signed in.
+    Refusal,
+}
+
+/// Whether a reply is the server's refusal of another person's page: only when it says so, the status
+/// has other uses too (a song whose tags can't be read).
+pub fn says_other_person(status: u16, _body: &[u8]) -> bool {
+    status == starbase_design::page_person::STATUS
+}
+
 /// `page`: the username the page was loaded for and their name; `now`: who is signed in (same);
-/// `unsaved`: leaving the page would lose something; `kept`: the box said that what is on the page is
-/// kept (it may have been sent since: a sheet connects again by itself).
-pub fn next(page: Option<(&str, &str)>, now: Option<(&str, &str)>, unsaved: bool, kept: bool) -> Next {
+/// `unsaved`: leaving the page would lose something.
+pub fn next(page: Option<(&str, &str)>, now: Option<(&str, &str)>, unsaved: bool, asked: Asked) -> Next {
+    let kept = matches!(asked, Asked::Box { kept: true });
     match (now, page) {
         (None, _) => Next::Wait,
         (Some(_), None) => Next::Reload,
