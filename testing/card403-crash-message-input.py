@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-22T10:07:07Z
+# Last updated: 2026-12-22T11:37:39Z
 """Card 403: a crashed page says so and offers Reload, in Sheets, Docs and Slides; a page that only looks dead does not.
 Real input, Chromium and Firefox. In each app, on a freshly opened file:
   quiet   no message, and the app still answers, after each of: 6 s of blocked page (slow page), all of the browser's
@@ -109,33 +109,39 @@ def run(browser, base, app, name):
 
         def enter_offline(app):
             network(False)
-            change(app)
+            type_in(app)
             s.pg.keyboard.press("Enter")
             time.sleep(4)  # longer than any save waits before it starts
             s.need(s.pg.evaluate(ASKS) is True, "the entered change is still unsaved")
             if app == "sheets":
                 s.need(s.pg.evaluate("window.__ssUnsaved") is True, "Sheets' own page guard is on")
 
-        def change(app):
+        def type_in(app):
             s.click_xy(640, 430)
             s.pg.keyboard.type("not saved yet", delay=20)
             if app == "slides":
                 s.hook("slide.new")  # a click there may not land in a text box
-            s.need(s.wait_for(lambda: s.pg.evaluate(ASKS), secs=5), "there are unsaved changes")
+
+        def once_unsaved(act):
+            """Does `act` in the very moment there are unsaved changes: asked from here, a save could get in between."""
+            s.pg.evaluate("([asks, act]) => { asks = eval(asks); act = eval(act); window.__did = 0; const t = setInterval(() => {"
+                          " if (asks()) { clearInterval(t); window.__did = 1; act(); } }, 10); }", [ASKS, act])
 
         def leaving(app, name):
             """The control for "Reload asks nothing": with no crash, the browser does ask."""
-            change(app)
             asked.clear()
-            s.pg.evaluate("window.__before = 1; setTimeout(() => location.reload(), 0)")
+            s.pg.evaluate("window.__before = 1")
+            type_in(app)
+            once_unsaved("() => location.reload()")
             back = s.wait_for(lambda: s.pg.evaluate(f"!window.__before && !!window.{name}"), secs=90)
             ok(f"{app}: a page that did not crash still asks 'Leave site?'", back and asked == ["beforeunload"], asked)
             quiet(app, "leaving with unsaved changes")
 
         def crash(app, name, how, ground, entered=False):
             ok(f"{app} {how}: no message before the crash", page() == {"n": 0}, page())
-            (enter_offline if entered else change)(app)
-            s.pg.evaluate(f"window.{name}.crash('{how}')")
+            (enter_offline if entered else type_in)(app)
+            once_unsaved(f"() => window.{name}.crash('{how}')")
+            s.need(s.wait_for(lambda: s.pg.evaluate("window.__did") == 1, secs=5, every=0.1), "there were unsaved changes to crash with")
             how += " entered offline" if entered else ""
             asked.clear()
             s.wait_for(lambda: page()["n"], secs=15)
@@ -214,7 +220,7 @@ def run(browser, base, app, name):
         s.pg.evaluate("localStorage.setItem('starbase.scheme', 'light')")
         s.pg.route_web_socket("**/*", socket)  # from the next load on: the trap's Reload
         crash(app, name, "trap", "rgb(255, 255, 255)")
-        crash(app, name, "panic", "rgb(255, 255, 255)", entered=True)
+        crash(app, name, "panic", "rgb(14, 18, 38)", entered=True)  # every load starts dark (Session's theme)
     return wrong
 
 
