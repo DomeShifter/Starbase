@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Card 424: a sign-in ends while someone types. What is typed is never saved as somebody else and never lost.
+
+Per app (Docs, Slides, Sheets, Kanban, Notes), in SBK_BROWSER (chromium or firefox):
+ other  Anna's sign-in ends, she types on; Ben, who MAY edit the file, signs in on the same browser (another tab):
+        nothing is saved for 40 s, the page says whose it is, closing would ask. Anna signs in again there: saved once.
+ box    (Sheets, Kanban, Notes: the shared sign-in box) the box says the text is kept; Ben signs in IN THE BOX: it stays
+        and says whose text it is, nothing saved; Anna signs in in the box: it closes, no "leave page?", the page is the
+        same one (not loaded again), saved once.
+ close  Notes: closing the tab with the refused save asks first.
+The end = that session removed on the server and its cookie dropped. Every "not saved" uses the reader that saw the
+first typing and later sees the second. Args: [APPS comma [SCENARIOS comma]].  Run by starbase-browser-kit."""
+import http.client  # noqa: F401  (urllib errors carry its messages)
+import io, json, os, secrets, sys, time, urllib.error, urllib.request, zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path.home() / ".claude/tools"))
+from starbase_ui import Session, dig
+
+NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
+J = {"content-type": "application/json"}
+APPS = (sys.argv[1] if len(sys.argv) > 1 else "docs,slides,sheets,kanban,notes").split(",")
+SCEN = (sys.argv[2] if len(sys.argv) > 2 else "other,box,close").split(",")
+BOX = ("sheets", "kanban", "notes")
+res = []
+
+
+class Api:
+    """A person's own sign-in outside the browser."""
+
+    def __init__(self, base, user=None, pw=None, cookie=""):
+        self.base, self.cookie = base, cookie
+        if user:
+            r, h, _ = self.call("POST", "/api/login", {"username": user, "password": pw})
+            assert r == 200, (user, r)
+            self.cookie = "; ".join(v.split(";")[0] for k, v in h if k.lower() == "set-cookie" and "=;" not in v)
+
+    def call(self, m, path, body=None, headers=None):
+        rq = urllib.request.Request(self.base + path, method=m, data=None if body is None else json.dumps(body).encode(),
+                                    headers={**J, "Cookie": self.cookie, "Origin": self.base, **(headers or {})})
+        try:
+            with urllib.request.urlopen(rq, timeout=30) as r:
+                return r.status, r.getheaders(), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, list(e.headers.items()), e.read()
+
+    def ok(self, m, path, body=None, headers=None):
+        r = self.call(m, path, body, headers)
+        assert r[0] in (200, 201), (m, path, r[0], r[2][:200])
+        return r[2]
+
+
+def words_in(b):
+    """The text of a file: the parts of a zip (docx, pptx, xlsx) or the bytes."""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(b))
+        return "\n".join(z.read(n).decode("utf8", "replace") for n in z.namelist() if n.endswith((".xml", ".json")))
+    except zipfile.BadZipFile:
+        return b.decode("utf8", "replace")
+
+
+def run(app, scen):
+    with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
+        br = os.environ.get("SBK_BROWSER") or "chromium"
+
+        def rec(what, ok, d=""):
+            res.append(bool(ok))
+            print(("PASS " if ok else "FAIL ") + f"[{br}] {app} {scen}: {what}", "" if ok else str(d)[:400], flush=True)
+
+        with s.setup():
+            ada = Api(s.base, "ada", "adapassword")
+
+            def person(tag):
+                u, p = tag + secrets.token_hex(3), "pw-" + secrets.token_hex(8)
+                ada.ok("POST", "/api/users", {"username": u, "name": u.capitalize(), "password": p})
+                return u, p, Api(s.base, u, p)
+
+            (au, ap, A), (bu, bp, B) = person("anna"), person("ben")
+            kind = {"docs": "doc", "slides": "slides", "kanban": "board", "notes": "notes", "sheets": "sheet"}[app]
+            fid = json.loads(A.ok("POST", f"/api/new?kind={kind}&name=c424-{app}-{secrets.token_hex(3)}&folder=&token=t{secrets.token_hex(6)}"))["id"]
+            root = f"/api/{'notes' if app == 'notes' else 'files'}/{fid}"
+
+            def read():
+                return words_in(A.ok("GET", root))
+
+            if app == "notes":
+                A.ok("PUT", root + "/share", {"people": {bu: "edit"}})
+            else:
+                A.ok("POST", root + "/sharing", {"people": {bu: "edit"}})
+            assert B.call("GET", root)[0] == 200, "Ben may open it"
+            if app == "kanban":
+                v = json.loads(A.ok("GET", root))
+                row = next(f for f in json.loads(A.ok("GET", "/api/files"))["files"] if f["id"] == fid)
+                v["columns"][0]["cards"] = [{"title": "Card one", "number": None, "description": "start", "label": "", "due": "", "checklist": []}]
+                A.ok("PUT", root, v, {"If-Match": row["version"]})
+            s.sign_in(au, ap)
+            pg, asked = s.pg, []
+
+            def on_dialog(d):
+                asked.append(d.type)
+                d.accept()
+
+            pg.on("dialog", on_dialog)
+            pg.add_init_script("(() => { const W = window.WebSocket; window.__ws = []; window.WebSocket = class extends W { constructor(...a) { super(...a); window.__ws.push(this); } }; })()")
+            path = {"docs": f"/docs/?file={fid}&test", "slides": f"/slides/?file={fid}&test", "kanban": f"/?test=&board={fid}", "notes": f"/?test=&notes={fid}", "sheets": f"/?file={fid}&test"}[app]
+            s.open("sheets" if app == "sheets" else "drive", path=path)
+            time.sleep(4)
+            w1, w2 = "aa" + secrets.token_hex(4), "zz" + secrets.token_hex(4)
+
+            def note():
+                s.click_text("notes:card:0")
+                s.need_text("notes:note-title")
+                s.click_text("notes:note-title")
+                pg.keyboard.press("End")
+
+            if app == "docs":
+                q = (s.snapshot("pageRects") or [[200, 150, 800, 400]])[0]
+                s.click_xy(q[0] + q[2] / 2, q[1] + 120)
+            elif app == "slides":
+                i = s.hook("insert.textBox", rect=[100, 60, 500, 60])
+                s.hook("text.edit", id=i.get("id"))
+                time.sleep(.8)
+            elif app == "sheets":
+                s.wait_for(lambda: s.snapshot("live") and s.snapshot("saveStatus") == "Saved", 30)
+                s.click_xy(400, 330)
+            elif app == "kanban":
+                s.need_text("kanban:card:0:0")
+                s.click_text("kanban:expand:0:0")
+                s.need_text("kanban:card-description")
+                s.click_text("kanban:card-description")
+                pg.keyboard.press("Control+End")
+            else:
+                s.need_text("notes:new-text")
+                s.click_text("notes:new-text")
+                pg.keyboard.type("first")
+                s.click_text("notes:new-title")
+                pg.keyboard.type("Note")
+                s.click_text("notes:add")
+                time.sleep(3)
+                note()
+
+            def put(w):
+                pg.keyboard.type(" " + w if app != "sheets" else w, delay=40)
+                if app == "sheets":
+                    pg.keyboard.press("Enter")
+                if app == "notes":
+                    s.click_text("notes:note-done")
+
+            put(w1)
+            assert s.wait_for(lambda: w1 in read(), 40), "typing before the end is on the server"
+            time.sleep(3)
+            pg.evaluate("window.__same = 1")
+            # The end: this one session, and its cookie.
+            ck = [c for c in s.ctx.cookies() if "session" in c["name"] and c["value"]]
+            assert len(ck) == 1, [c["name"] for c in ck]
+            page = Api(s.base, cookie=f"{ck[0]['name']}={ck[0]['value']}")
+            page.call("POST", "/api/logout", {})
+            assert page.call("GET", "/api/users")[0] == 401
+            s.ctx.clear_cookies()
+            if app == "sheets":
+                assert pg.evaluate("(() => { const o = window.__ws.filter(w => w.readyState === 1); o.forEach(w => w.close()); return o.length; })()"), "a live connection to cut"
+                pg.wait_for_timeout(300)
+            if app == "notes":
+                note()
+        put(w2)
+
+        def said():
+            """What the page says about saving (the app's own state)."""
+            x = s.snapshot() or {}
+            here = {"docs": x.get("shell"), "slides": x.get("shell"), "kanban": dig(x, "home", "kanban"), "notes": dig(x, "home", "notes")}.get(app, x)
+            return json.dumps(here if app != "kanban" else (here or {}).get("error"), ensure_ascii=False)
+
+        def box():
+            return pg.evaluate("(() => { const e = document.getElementById('ss_signin_back'); return e && getComputedStyle(e).display !== 'none' ? e.innerText.replace(/\\s+/g, ' ') : ''; })()")
+
+        def tab(u, p):
+            assert s.ctx.request.post(s.base + "/api/login", data=json.dumps({"username": u, "password": p}), headers=J).status == 200
+
+        def in_box(u, p):
+            pg.fill("#ss_username", u)
+            pg.fill("#ss_password", p)
+            pg.click("#ss_signin_go")
+
+        def saved_as_anna():
+            rec("Anna is back: saved by itself", s.wait_for(lambda: w2 in read(), 45), said())
+            time.sleep(6)
+            rec("saved once", read().count(w2) == 1, read().count(w2))
+            act = A.call("GET", f"/api/files/{fid}/activity")[2].decode("utf8", "replace") if app != "notes" else ""
+            rec("nothing in the file's history by Ben", bu not in act, act)
+            rec("no new file for Ben", not [f for f in json.loads(B.ok("GET", "/api/files"))["files"] if "conflict" in f["name"]])
+
+        whose = f"This page belongs to {au.capitalize()}"
+        if scen == "other":
+            time.sleep(4)
+            tab(bu, bp)
+            time.sleep(40)
+            rec("not saved as Ben", w2 not in read())
+            rec("says whose page it is", whose in said() + box() + json.dumps(s.snapshot() or {}, ensure_ascii=False), said() + box())
+            s.shot(f"{br}-{app}-other")
+            tab(au, ap)
+            saved_as_anna()
+            rec("no sign-in box left", s.wait_for(lambda: not box(), 15), box())
+        elif scen == "box":
+            rec("the box shows and says the text is kept", s.wait_for(lambda: "Your text on this page is kept" in box(), 70), box() + said())
+            in_box(bu, bp)
+            rec("Ben in the box: it says whose text it is", s.wait_for(lambda: whose in box(), 20), box())
+            time.sleep(10)
+            rec("not saved as Ben", w2 not in read())
+            s.shot(f"{br}-{app}-box")
+            in_box(au, ap)
+            rec("Anna in the box: it closes", s.wait_for(lambda: not box(), 20), box())
+            saved_as_anna()
+            rec("the page was not loaded again, and nothing asked", pg.evaluate("window.__same") == 1 and not asked, asked)
+        else:
+            time.sleep(4)
+            h = s.ctx.new_page()
+            pg.close(run_before_unload=True)
+            h.wait_for_timeout(5000)
+            rec("closing asks first", "beforeunload" in asked, asked)
+
+
+for a in APPS:
+    for c in SCEN:
+        if (c == "box" and a not in BOX) or (c == "close" and a != "notes"):
+            continue
+        run(a, c)
+        Session._open = False
+print(f"{sum(res)}/{len(res)} passed")
+sys.exit(0 if res and all(res) else 1)
