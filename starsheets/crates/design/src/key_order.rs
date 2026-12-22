@@ -52,8 +52,23 @@ pub fn step(ctx: &Context, raw: &mut RawInput, place: Place) {
         before_focus_key(ctx, &events[..end], place)
     };
     let rest = events.split_off(end);
+    if place == Place::Grid && !hidden {
+        composed_as_typed(&mut events);
+    }
     raw.events = events;
     put_back(ctx, rest);
+}
+
+/// An accent or a word from an input method that was begun in a cell and finished after it closed: the
+/// grid opens a cell only for typed text, and would drop it.
+fn composed_as_typed(events: &mut [Event]) {
+    for e in events {
+        if let Event::Ime(egui::ImeEvent::Commit(text)) = e
+            && !text.is_empty()
+        {
+            *e = Event::Text(std::mem::take(text));
+        }
+    }
 }
 
 /// A widget says which arrows and Tabs are its own only in the frame after it got the keyboard; before
