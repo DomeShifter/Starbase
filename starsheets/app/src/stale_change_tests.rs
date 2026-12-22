@@ -173,6 +173,30 @@ fn smart_fill_never_fills_what_a_click_began_before() {
     assert_eq!(cell(&h, "B3"), "Katherine");
 }
 
+/// Someone typing elsewhere leaves the card as it is, and a click on it counts.
+#[test]
+fn smart_fill_click_survives_a_change_elsewhere() {
+    let mut h = names();
+    let at = h.get_by_label("Accept").rect().center();
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([Event::PointerMoved(at), button(true)]);
+    h.step();
+    arrives(&mut h.state_mut().app.session, &[set("F20", json!([["hello"]]))]);
+    h.input_mut().events.push(button(false));
+    h.run_steps(3);
+    assert_eq!((cell(&h, "B3").as_str(), cell(&h, "B4").as_str()), ("Grace", "Edsger"));
+}
+
+/// Moving to another cell is not a change of the card: the key works on that cell at once.
+#[test]
+fn smart_fill_key_works_right_after_moving() {
+    let mut h = names();
+    h.state_mut().app.session.execute("selection.set", json!({"range": "B4"})).unwrap();
+    h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND | Modifiers::ALT, Key::Y);
+    h.run_steps(3);
+    assert_eq!(cell(&h, "B4"), "Edsger");
+}
+
 /// Ctrl+Alt+Y in the very frame the change arrives was pressed for the old card.
 #[test]
 fn smart_fill_key_does_not_fill_what_the_card_did_not_show() {
@@ -274,6 +298,26 @@ fn pivot_panel_follows_an_undo_in_a_live_file() {
     sync::apply(&mut h.state_mut().app.session, &Change::State { patch }).unwrap();
     h.step();
     assert_empty_areas(&h, 2);
+}
+
+/// Two pivot tables on one sheet: moving from one to the other changes nothing but the cell.
+#[test]
+fn pivot_panel_follows_the_table_the_cell_is_in() {
+    let mut h = pivot();
+    h.state_mut()
+        .app
+        .session
+        .execute(
+            "insert.pivotTable",
+            json!({"source": "Sheet1!$A$1:$C$3", "destination": "Sheet1!P3", "name": "Q", "rows": ["Region"], "columns": ["Team"], "values": ["Sales"]}),
+        )
+        .unwrap();
+    for (at, empty) in [("P3", 1), ("H3", 2), ("P3", 1)] {
+        let d = h.state_mut().app.session.active_mut().unwrap();
+        d.selection = gridcraft_engine::Selection::at(CellRef::parse(at).unwrap());
+        h.step();
+        assert_empty_areas(&h, empty);
+    }
 }
 
 /// Two sheets may each have a pivot table called P (a duplicated sheet).

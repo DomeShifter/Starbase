@@ -121,8 +121,8 @@ pub struct SmartFill {
 
 impl SmartFill {
     /// Works the suggestion out again if the workbook, the sheet or the cell is another one.
-    /// Returns whether the card that was open for this very cell now says something else (or
-    /// closes): a key pressed in this frame was meant for the old card.
+    /// Returns whether the card of this very cell now says something else (or opens or closes): a
+    /// key pressed in this frame was meant for what was there before.
     pub fn refresh(&mut self, app: &SheetApp) -> bool {
         let Some(d) = app.session.active() else { return false };
         if self.file != Some(d.uid) {
@@ -143,7 +143,7 @@ impl SmartFill {
         }
         self.from = Some((WorkbookMark::of(d), sheet, at));
         let old = std::mem::replace(&mut self.shown, suggestion(app));
-        let another = old.is_some() && old != self.shown;
+        let another = old != self.shown;
         self.turn += u64::from(another);
         another && same_place
     }
