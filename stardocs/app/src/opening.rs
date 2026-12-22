@@ -38,10 +38,16 @@ pub fn settled(app: &mut WordApp, before: u64) -> Option<Got> {
     Some(if app.session.document_id() == before { Got::Failed(LOCKED) } else { shown(app) })
 }
 
-/// Opening a file is not a change to it. The new session takes over how the last one was shown, and
-/// the held page (Viewing) hid comments and suggestions: they show again, unless Viewing is chosen.
+/// Opening a file is not a change to it. The document takes over how the held page was shown
+/// (Viewing, without comments and suggestions) when it takes its place, and part of it when it opens
+/// beside it: both ways it starts editable, with them shown. Not through `shell::run`: that gives the
+/// page the keyboard, and the letters being typed in the title box would go into the document.
 fn shown(app: &mut WordApp) -> Got {
-    crate::shell::run(app, "review.markup", serde_json::json!({ "value": "all" }));
+    for (id, value) in [("view.viewing", false.into()), ("review.markup", "all".into())] as [(&str, serde_json::Value); 2] {
+        if let Err(e) = app.run(id, serde_json::json!({ "value": value })) {
+            log::warn!("{id}: {e}");
+        }
+    }
     app.ui.backstage = false;
     app.session.dirty = false;
     Got::Shown

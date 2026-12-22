@@ -1030,9 +1030,11 @@ pub fn set_mode(app: &mut WordApp, mode: Mode) {
 }
 
 /// The version history shows the document read-only: the mode to go back to when it closes (from
-/// the one `kept` so far), and the mode to switch to now.
-pub(crate) fn history_mode(open: bool, kept: Option<Mode>, now: Mode, _held: bool) -> (Option<Mode>, Option<Mode>) {
+/// the one `kept` so far), and the mode to switch to now. While the page is held (`held`: the file is
+/// still being read) its Viewing is not the reader's own, so it is not kept.
+pub(crate) fn history_mode(open: bool, kept: Option<Mode>, now: Mode, held: bool) -> (Option<Mode>, Option<Mode>) {
     match (open, kept) {
+        (true, None) if held => (None, (now != Mode::Viewing).then_some(Mode::Viewing)),
         (true, None) => (Some(now), Some(Mode::Viewing)),
         (true, Some(_)) => (kept, (now != Mode::Viewing).then_some(Mode::Viewing)),
         (false, mode) => (None, mode),
