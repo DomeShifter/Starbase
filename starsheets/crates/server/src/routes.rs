@@ -416,7 +416,7 @@ pub static ROUTES: &[Route] = &[
 ];
 
 /// Card 336 S5: whether every row the store answers names the rule it is judged by.
-const fn store_rows_name_a_rule(rows: &[Route]) -> bool {
+pub(crate) const fn store_rows_name_a_rule(rows: &[Route]) -> bool {
     let mut i = 0;
     while i < rows.len() {
         if matches!(rows[i].owner, Owner::Store) && rows[i].gate.is_none() {
