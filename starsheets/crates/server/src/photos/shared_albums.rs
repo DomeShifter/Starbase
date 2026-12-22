@@ -123,7 +123,7 @@ impl<'a> Sight<'a> {
             // A removed account sees nothing (never the "no sign-in" everything).
             let acc = self.accs.entry(who.clone()).or_insert_with(|| user_named(a, &who).map(|u| sharing::Access::new(&a.store, a.auth, Some(&u))));
             if let Some(s) = acc.as_ref().and_then(|acc| seen(a, acc, file)) {
-                if sharing::in_a_drive(&a.store, &s.1) && sharing::Access::path_for(&a.store, a.auth, self.viewer.as_ref(), file).is_none() {
+                if sharing::may_be_in_a_drive(&a.store, &s.1) && sharing::Access::path_for(&a.store, a.auth, self.viewer.as_ref(), file).is_none() {
                     return None;
                 }
                 return Some(s);

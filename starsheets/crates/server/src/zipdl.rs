@@ -84,11 +84,7 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
         }
         if acc.folder_role(&f) < sharing::Role::View {
             // Review 7 (Low): a drive one is not in answers as one that does not exist.
-            return Err(if sharing::in_a_drive(&app.store, &f) {
-                error(404, "no such folder")
-            } else {
-                error(403, "You don't have access to that.")
-            });
+            return Err(if acc.unseen_drive(&f).is_some() { error(404, "no such folder") } else { error(403, "You don't have access to that.") });
         }
         let top = unique(&mut taken, &store::base_of(&f));
         let prefix = format!("{f}/");
