@@ -141,6 +141,11 @@ impl<B> SaveLoop<B> {
         self.retry.as_ref().map(|r| r.1)
     }
 
+    /// The failed save waiting to be tried again.
+    pub fn kept(&self) -> Option<&B> {
+        self.retry.as_ref().map(|r| &r.0)
+    }
+
     /// A new save. `Some` = send it now (the loop is then busy); `None` = it waits for the one on
     /// its way, replacing any older waiting one. A newer save replaces one that failed.
     pub fn queue(&mut self, bytes: B) -> Option<B> {
