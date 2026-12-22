@@ -706,6 +706,8 @@ mod binroles;
 pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
+#[cfg(test)]
+mod error_words_tests;
 mod file_list;
 #[cfg(test)]
 mod file_list_tests;
@@ -1025,6 +1027,13 @@ pub fn space_of(relpath: &str) -> &str {
 }
 
 type Index = BTreeMap<String, String>;
+
+/// The disk could not tell whether `path` is there, so no id changes. The words can reach someone who
+/// may not know that folder (card 407): they say what went wrong, the server's log says where.
+fn kept_as_they_are(what: &str, path: &str) -> io::Error {
+    eprintln!("ids: {what}: {path:?}");
+    io::Error::other(format!("{what}; ids are kept as they are"))
+}
 
 /// `<file><suffix>` beside a JSON map file.
 fn beside(path: &Path, suffix: &str) -> PathBuf {
@@ -2895,8 +2904,8 @@ impl Store {
         let m = match probe(self.lstat(rel)) {
             Probe::Present(m) => m,
             // Listed by the walk, gone now: changed under it, so this pass acts on nothing.
-            Probe::Absent => return Err(io::Error::other(format!("{rel} went away during the walk; ids are kept as they are"))),
-            Probe::Unknown(e) => return Err(io::Error::other(format!("could not check {rel} ({e}); ids are kept as they are"))),
+            Probe::Absent => return Err(kept_as_they_are("something went away during the walk", rel)),
+            Probe::Unknown(e) => return Err(kept_as_they_are(&format!("something could not be checked ({e})"), rel)),
         };
         #[cfg(unix)]
         let t = {
@@ -2930,13 +2939,13 @@ impl Store {
                     } else {
                         rd
                     };
-                    let rd = rd.map_err(|e| io::Error::other(format!("could not list {up} ({e}); ids are kept as they are")))?;
+                    let rd = rd.map_err(|e| kept_as_they_are(&format!("a folder could not be listed ({e})"), up))?;
                     let empty = rd.flatten().all(|e| e.file_name().to_string_lossy().starts_with('.'));
                     cache.insert(up.to_string(), empty);
                     return Ok(empty);
                 }
                 Probe::Present(_) => return Ok(false),
-                Probe::Unknown(e) => return Err(io::Error::other(format!("could not check {up} ({e}); ids are kept as they are"))),
+                Probe::Unknown(e) => return Err(kept_as_they_are(&format!("something could not be checked ({e})"), up)),
             }
         }
         Ok(false)
@@ -4184,7 +4193,7 @@ impl Store {
                 // drops it) and the server stamps newly binned cards itself.
                 let kept = if is_board(&path) {
                     let who = qs(q, "who").unwrap_or("");
-                    let now = format!("{}Z", crate::photos::routes::iso(now() as i64));
+                    let now = format!("{}Z", crate::clock::iso(now() as i64));
                     // Review M2: an unreadable board fails the save (never "no Bin"); M1/M3/M5: refused
                     // saves write nothing.
                     let refused = |(code, msg): crate::kanbanbin::Refused| Ok(Reply::Json(json!({"error": msg, "name": base_of(&path)}), code));
@@ -4221,7 +4230,7 @@ impl Store {
                     Ok(b) => b,
                     Err(e) => return refused(e),
                 };
-                let now = format!("{}Z", crate::photos::routes::iso(now() as i64));
+                let now = format!("{}Z", crate::clock::iso(now() as i64));
                 let id = card.parse::<u64>().unwrap_or(0);
                 match crate::kanbanbin::item_op(&stored, what, id, qs(q, "binned"), &now, who, &crate::auth::account_id(self, who)) {
                     Ok((bytes, card)) => {

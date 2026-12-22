@@ -1944,6 +1944,12 @@ impl Photos {
         }
     }
 
+    /// Card 407 tests: the watcher state text, as a failed watch leaves it.
+    #[cfg(test)]
+    pub(crate) fn set_watching(&self, said: &str) {
+        *self.watching.lock().unwrap_or_else(|e| e.into_inner()) = said.to_string();
+    }
+
     /// The watcher state text (test hook, card 185).
     #[cfg(test)]
     pub(crate) fn watching_now(&self) -> String {
