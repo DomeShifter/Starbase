@@ -39,10 +39,14 @@ PAGE_ERRORS = []  # what the page threw and nobody caught: every case fails on o
 FRAMES = r"""(() => { const who = () => { const a = document.activeElement; return a ? a.tagName.toLowerCase() : '-'; };
  window.__log = []; const note = window.__note = what => window.__log.push(performance.now().toFixed(1) + ' ' + what);
  for (const t of ['keydown', 'keypress', 'beforeinput', 'input', 'compositionstart', 'compositionend', 'focusin'])
-   window.addEventListener(t, e => note(t + ' ' + (e.key || e.data || '') + ' @' + who()), true);
+   window.addEventListener(t, e => note(t + ' ' + (e.key || e.data || '') + (e.isComposing ? ' composing' : '') + ' @' + who()), true);
  const raf = window.requestAnimationFrame.bind(window); window.__gap = 0; window.__keys = 0; window.__total = 0; window.__shared = 0; window.__most = 0; let last = 0;
- window.requestAnimationFrame = f => { const go = () => raf(t => { last = performance.now(); if (window.__keys > 1) window.__shared++; window.__most = Math.max(window.__most, window.__keys); window.__keys = 0; note('FRAME'); f(t); note('frame end'); });
-   const left = window.__gap - (performance.now() - last); if (left > 1) return setTimeout(go, left); return go(); };
+ // A frame asked for can be called off, as the drawing library does when the tab is hidden: under its own number, whether
+ // it still waits for its turn or is already with the browser.
+ const caf = window.cancelAnimationFrame.bind(window), asked = new Map(); let number = 0;
+ window.cancelAnimationFrame = n => { const a = asked.get(n); if (a) { clearTimeout(a.wait); if (a.frame) caf(a.frame); asked.delete(n); } };
+ window.requestAnimationFrame = f => { const n = ++number, a = {}; asked.set(n, a); const go = () => a.frame = raf(t => { asked.delete(n); last = performance.now(); if (window.__keys > 1) window.__shared++; window.__most = Math.max(window.__most, window.__keys); window.__keys = 0; note('FRAME'); f(t); note('frame end'); });
+   const left = window.__gap - (performance.now() - last); if (left > 1) a.wait = setTimeout(go, left); else go(); return n; };
  window.__times = []; let seen = 0; const probe = t => { if (seen && window.__probe) window.__times.push(t - seen); seen = t; raf(probe); }; raf(probe);
  window.addEventListener('keydown', () => { window.__keys++; window.__total++; }, true); })();"""
 
@@ -219,7 +223,10 @@ def main(group=()):
                 dead, letter, seen = (("dead_circumflex", "e", "ê"), ("dead_diaeresis", "u", "ü"))[n % 2]
                 keys += [dead, letter, "t", "Return"]; want[f"A{n + 1}"] = seen + "t"
             xdo(*burst, *keys); time.sleep(4); shared(); rest(1); got = cells("A1:C20")
-            tally(f"{b} dead_keys", want, got)
+            if tally(f"{b} dead_keys", want, got)[1]:  # a letter gone altogether
+                print("  every key and what came of it:", flush=True)
+                for l in p.evaluate("window.__log"):
+                    if l.split()[1] != "frame": print("    " + l, flush=True)
             check(got == want, f"{b}: ê and ü from dead keys right after Enter", got)
             if got != want and REPEAT == 1:  # whether it is the speed: the same, one key at a time on a page at its own pace
                 new_sheet(); run("selection.set", range="A1"); p.evaluate("window.__log.length = 0"); xdo("key", "--delay", 250, *keys[:8]); time.sleep(1)
