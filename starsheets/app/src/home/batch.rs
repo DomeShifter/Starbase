@@ -57,6 +57,15 @@ pub(super) struct Job {
     pub cancelling: bool,
 }
 
+/// Home's state for the many-file job (card 348 H3b).
+#[derive(Default)]
+pub(super) struct Batches {
+    /// The job on the job bar.
+    pub(super) job: Option<Job>,
+    /// Asked the server for a job left running (page reload) once.
+    pub(super) checked: bool,
+}
+
 impl Job {
     fn kind(&self) -> JobKind {
         match self.op.as_str() {
@@ -169,7 +178,8 @@ impl Home {
     /// Move to bin on many files: one job.
     pub(super) fn bin_as_job(&mut self, ctx: &egui::Context, ids: Vec<String>) {
         let names = ids.iter().filter_map(|id| Some((id.clone(), self.file(id)?.name.clone()))).collect();
-        self.batch = Some(Job { op: "bin".into(), total: ids.len(), state: "running".into(), photos: self.photos.on, names, ..Default::default() });
+        self.batch.job =
+            Some(Job { op: "bin".into(), total: ids.len(), state: "running".into(), photos: self.photos.on, names, ..Default::default() });
         self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(bin_body(&ids)), BatchAsk::Started);
         self.selected.clear();
     }
@@ -178,7 +188,7 @@ impl Home {
     pub(super) fn move_as_job(&mut self, ctx: &egui::Context, ids: Vec<String>, folder: &str) {
         let names = ids.iter().filter_map(|id| Some((id.clone(), self.file(id)?.name.clone()))).collect();
         let place = self.folder_label(folder);
-        self.batch =
+        self.batch.job =
             Some(Job { op: "move".into(), place, total: ids.len(), state: "running".into(), photos: self.photos.on, names, ..Default::default() });
         self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(move_body(&ids, folder)), BatchAsk::Started);
         self.selected.clear();
@@ -187,7 +197,7 @@ impl Home {
     /// Undo of a big Move: one move job back, followed on the same bar.
     pub(super) fn unmove_as_job(&mut self, ctx: &egui::Context, items: Vec<Json>) {
         let place = items.first().and_then(|i| i["folder"].as_str()).map(|f| self.folder_label(f)).unwrap_or_default();
-        self.batch =
+        self.batch.job =
             Some(Job { op: "move".into(), place, total: items.len(), state: "running".into(), photos: self.photos.on, ..Default::default() });
         self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(unmove_body(&items)), BatchAsk::Started);
     }
@@ -195,7 +205,7 @@ impl Home {
     /// Undo of a big Bin: one restore job, followed on the same bar.
     pub(super) fn restore_as_job(&mut self, ctx: &egui::Context, items: Vec<(String, String)>) {
         let names = items.iter().map(|(b, o)| (b.clone(), name_of(o).to_string())).collect();
-        self.batch =
+        self.batch.job =
             Some(Job { op: "restore".into(), total: items.len(), state: "running".into(), photos: self.photos.on, names, ..Default::default() });
         self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(restore_body(&items)), BatchAsk::Started);
     }
@@ -206,7 +216,7 @@ impl Home {
         let mine = self.my_space();
         match (ask, r) {
             (BatchAsk::Started, Ok(v)) => {
-                if let Some(j) = self.batch.as_mut() {
+                if let Some(j) = self.batch.job.as_mut() {
                     j.id = v["job"].as_str().unwrap_or("").to_string();
                     j.next_poll = now + POLL_EVERY / 2.0;
                     // Cancel clicked before the server named the job: send it now.
@@ -217,29 +227,29 @@ impl Home {
                 }
             }
             (BatchAsk::Started, Err(e)) => {
-                self.batch = None;
+                self.batch.job = None;
                 self.error = Some(e);
             }
             (BatchAsk::Status, Ok(v)) => {
-                if let Some(j) = self.batch.as_mut().filter(|j| v["job"].as_str() == Some(j.id.as_str())) {
+                if let Some(j) = self.batch.job.as_mut().filter(|j| v["job"].as_str() == Some(j.id.as_str())) {
                     j.polling = false;
                     j.next_poll = now + POLL_EVERY;
                     j.update(&v, &mine);
                 }
             }
             (BatchAsk::Status, Err(_)) => {
-                if let Some(j) = self.batch.as_mut() {
+                if let Some(j) = self.batch.job.as_mut() {
                     j.polling = false;
                     j.next_poll = now + POLL_EVERY * 3.0;
                 }
             }
             (BatchAsk::Mine, Ok(v)) => {
-                if self.batch.is_none()
+                if self.batch.job.is_none()
                     && let Some(r) = v.as_array().into_iter().flatten().find(|r| r["state"] == "running")
                 {
                     let mut j = Job { reloaded: true, photos: self.photos.on, next_poll: now + POLL_EVERY, ..Default::default() };
                     j.update(r, &mine);
-                    self.batch = Some(j);
+                    self.batch.job = Some(j);
                 }
             }
             (BatchAsk::Cancel, Err(e)) => self.error = Some(e),
@@ -251,11 +261,11 @@ impl Home {
     /// the server while it runs, and settles it once when it ends.
     pub(super) fn job_ui(&mut self, ctx: &egui::Context, page: egui::Rect) {
         let now = ctx.input(|i| i.time);
-        if !self.batch_checked {
-            self.batch_checked = true;
+        if !self.batch.checked {
+            self.batch.checked = true;
             self.batch_call(ctx, Method::Get, "api/files/batch".into(), None, BatchAsk::Mine);
         }
-        let Some(job) = self.batch.as_mut() else { return };
+        let Some(job) = self.batch.job.as_mut() else { return };
         let running = job.job_state() == JobState::Running;
         if running && !job.id.is_empty() && !job.polling && now >= job.next_poll {
             job.polling = true;
@@ -283,7 +293,7 @@ impl Home {
                 self.photos.list(ctx, &self.store, &f);
             }
         }
-        let Some(job) = self.batch.as_mut() else { return };
+        let Some(job) = self.batch.job.as_mut() else { return };
         let bar = job.bar();
         let width = starbase_design::ui::job_bar_width(page.width());
         let at = egui::pos2(
@@ -310,13 +320,13 @@ impl Home {
                     self.batch_call(ctx, Method::Post, url, None, BatchAsk::Cancel);
                 }
             } else {
-                self.batch = None;
+                self.batch.job = None;
                 self.undo(ctx);
             }
             return;
         }
         if job.settled && now >= job.until {
-            self.batch = None;
+            self.batch.job = None;
         } else if job.settled {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
