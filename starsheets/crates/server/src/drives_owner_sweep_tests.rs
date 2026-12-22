@@ -215,16 +215,6 @@ async fn sweep_the_owner_taken_out_of_a_drive() {
             *why = format!("{} {}", r.status, String::from_utf8_lossy(&r.bytes).chars().take(90).collect::<String>());
         }
     }
-    let allowed: BTreeSet<&str> = NO_DATA.iter().map(|(p, _)| *p).collect();
-    let new: Vec<_> = empty.iter().filter(|(p, _)| !allowed.contains(p.as_str())).collect();
-    let stale: Vec<_> = allowed.iter().filter(|p| !empty.contains_key(**p)).collect();
-    assert!(
-        new.is_empty(),
-        "stale: {stale:?}; changed in the drive: {changed_inside:?}; routes that had nothing to say, so prove nothing (give them data, or list them with a reason): {new:#?}"
-    );
-    assert!(changed_inside.is_empty(), "in the drive these are not what they were: {changed_inside:?}");
-    assert!(stale.is_empty(), "these do answer now, take them off NO_DATA: {stale:?}");
-
     // Control: with the hiding off, the same questions name the drive on every route it was on.
     let root = &w.app.store.root;
     shown_whole::set(root, true, true);
@@ -235,6 +225,17 @@ async fn sweep_the_owner_taken_out_of_a_drive() {
             named.insert(pattern.as_str());
         }
     }
+    shown_whole::set(root, false, false);
+
+    let allowed: BTreeSet<&str> = NO_DATA.iter().map(|(p, _)| *p).collect();
+    let new: Vec<_> = empty.iter().filter(|(p, _)| !allowed.contains(p.as_str())).collect();
+    let stale: Vec<_> = allowed.iter().filter(|p| !empty.contains_key(**p)).collect();
+    assert!(
+        new.is_empty(),
+        "stale: {stale:?}; named with the hiding off: {named:?}; changed in the drive: {changed_inside:?}; routes that had nothing to say, so prove nothing (give them data, or list them with a reason): {new:?}"
+    );
+    assert!(changed_inside.is_empty(), "in the drive these are not what they were: {changed_inside:?}");
+    assert!(stale.is_empty(), "these do answer now, take them off NO_DATA: {stale:?}");
     assert_eq!(named, NAMED.iter().copied().collect::<BTreeSet<_>>(), "the routes that need the hiding");
     // The last step alone still takes every PATH out, whatever a source forgets.
     shown_whole::set(root, false, true);
