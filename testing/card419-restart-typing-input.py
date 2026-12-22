@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Card 419: two people type in one spreadsheet (real keyboard) while the server restarts, 5 times. Nothing typed may be
 lost or be there twice: both screens and the file hold exactly what was typed, and each round's inserted row is there once.
-The browser can't restart the server: whoever runs this restarts the test container (as a release does, `docker restart
--t 10`) each time a line "RESTART NOW <n>" is printed.
-Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card419-restart-typing-input.py
+The browser can't restart the server, so there are two ways to run it:
+  restart    (argument) whoever runs this restarts the test container (as a release does, `docker restart -t 10`) each time
+             a line "RESTART NOW <n>" is printed: the whole of card 419
+  (default)  the check cuts both people's connections itself: only the tabs' half (they come back, send what is not
+             answered once, and nobody's typing is written over)
+Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card419-restart-typing-input.py [restart] [rounds=7]
 Exit 1 on any FAIL, 3 when the test itself is broken (no restart seen, no live connection)."""
 import io, json, os, re, secrets, sys, time, zipfile
 import xml.etree.ElementTree as ET
@@ -12,14 +15,15 @@ from starbase_browser import session, _store_js, _login, J
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 ROUNDS = int(next((a[7:] for a in sys.argv[1:] if a.startswith("rounds=")), 5))
+RESTART = "restart" in sys.argv[1:]
 FAILS = []
 # Notes what goes over the live connection (for the report of a failure) without changing anything.
-SPY = r"""(() => { const P = WebSocket.prototype, od = Object.getOwnPropertyDescriptor(P, 'onmessage'), send = P.send; window.__welcomes = 0; window.__log = [];
+SPY = r"""(() => { const P = WebSocket.prototype, od = Object.getOwnPropertyDescriptor(P, 'onmessage'), send = P.send; window.__welcomes = 0; window.__log = []; window.__live = null;
  const note = (way, d) => { if (typeof d !== 'string') { window.__log.push([Math.round(performance.now()), way, 'binary']); return; }
    const j = JSON.parse(d), c = j.c || {}; if (j.t === 'welcome' && way === 'got') window.__welcomes++;
    if (['presence', 'people', 'check'].includes(j.t)) return;
    const q = c.change && c.change.c && c.change.c.params; window.__log.push([Math.round(performance.now()), way, j.t, c.client, c.cseq, c.base, c.seq, q && (q.cell || '') + '=' + (q.input || '')]); };
- P.send = function (d) { note('sent', d); return send.call(this, d); };
+ P.send = function (d) { if (typeof d === 'string' && d.includes('"hello"')) window.__live = this; note('sent', d); return send.call(this, d); };
  Object.defineProperty(P, 'onmessage', { configurable: true, get() { return od.get.call(this); }, set(f) {
    od.set.call(this, f && (e => { note('got', e.data); f.call(this, e); })); } }); })();"""
 
@@ -117,14 +121,17 @@ def main():
             seen = [p.evaluate("window.__welcomes") for p in (pa, pb)]
             run(pa, "selection.set", range=f"C{rows['C']}"); run(pb, "selection.set", range=f"F{rows['F']}")
             for k in range(1, 16):
-                if k == 4: print(f"RESTART NOW {n}", flush=True)
+                if k == 4 and RESTART: print(f"RESTART NOW {n}", flush=True)
+                elif k == 4:  # once everything is answered: an answer lost in a cut is another matter than a stop
+                    time.sleep(1)
+                    for p in (pa, pb): p.evaluate("window.__live.close()")
                 type_one(pa, "C", f"a{n}x{k}"); type_one(pb, "F", f"b{n}x{k}")
                 if k == 5:  # a change that would show if it were done twice
                     run(pb, "home.insertRows", range="A110")
                     want.pop(f"A{119 + n}", None); want[f"A{120 + n}"] = "marker"
                 time.sleep(0.12)
             back = wait(lambda: all(p.evaluate("window.__welcomes") > w for p, w in zip((pa, pb), seen)), 90)
-            if not back: invalid(f"round {n}: no restart seen (nobody restarted the server, or a tab did not come back)")
+            if not back: invalid(f"round {n}: the tabs did not both come back (with `restart`: did anybody restart the server?)")
             got = {}
 
             def same():
