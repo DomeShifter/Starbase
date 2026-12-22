@@ -560,3 +560,35 @@ fn card446_a_bin_that_never_answers_says_so() {
     d.frames(3);
     assert_eq!(rows(&d), MINE);
 }
+
+/// Search on a page, pick a result, then erase the words: the file is no longer on the screen, so
+/// Delete must not take it.
+#[test]
+fn card446_clearing_the_search_lets_go_of_what_is_no_longer_shown() {
+    let s = FakeServer::new();
+    let file = |id: &str, name: &str, folder: &str| json!({"changed_by": "ada", "folder": folder, "id": id, "modified": 1796921719, "name": name, "owner": "ada", "role": "owner", "shared": false, "size": 4, "starred": false, "version": "18eff2c8a4eef00b-4"});
+    s.on(
+        Method::Get,
+        "api/files",
+        json!({"admin": true, "extra_folders": [], "files": [file("f1", "Letter.txt", "ada"), file("f2", "Lecture.txt", "ada/Work")],
+            "folder_info": {}, "folders": ["ada", "ada/Work"], "moving": {}, "people": [],
+            "shared": {"files": [], "folders": [], "roles": {}}, "space": "ada"}),
+    );
+    s.on(Method::Get, "api/bin", mine());
+    let all = [super::Item::File("f1".into()), super::Item::File("f2".into())];
+    for (view, kept) in [(View::Bin, vec![]), (View::Mine("ada".into()), vec![all[0].clone()])] {
+        let mut d = Driver::drive(&s);
+        open(&mut d, view.clone());
+        d.home_mut().finder.search = "le".into();
+        d.frames(3);
+        d.home_mut().selected = all.to_vec();
+        d.frames(3);
+        assert_eq!(d.home().selected, all, "both are on the results page");
+        d.home_mut().finder.search.clear();
+        d.key(egui::Key::Delete);
+        d.frames(3);
+        let sent: Vec<_> = s.writes().iter().filter(|r| r.method == Method::Delete).map(|r| r.url.clone()).collect();
+        assert_eq!(sent.len(), kept.len(), "{view:?}: only what is on the screen goes: {sent:?}");
+        assert!(sent.iter().all(|u| u.contains("f1")), "{view:?}: {sent:?}");
+    }
+}
