@@ -17,7 +17,16 @@ pub enum Got {
     Failed(&'static str),
 }
 
+/// The document arrives by itself: the keyboard stays where it is. (WordCraft gives it to the page of
+/// every document it opens, and the letters being typed in the title box went into the document.)
 pub fn open(app: &mut WordApp, name: &str, bytes: &[u8]) -> Got {
+    let want_focus = app.canvas.want_focus;
+    let got = open_file(app, name, bytes);
+    app.canvas.want_focus = want_focus;
+    got
+}
+
+fn open_file(app: &mut WordApp, name: &str, bytes: &[u8]) -> Got {
     let before = app.session.document_id();
     let data = wordcraft_engine::cmd::insert::base64_encode(bytes);
     match app.run("file.open", serde_json::json!({ "path": name, "data": data })) {
@@ -40,8 +49,7 @@ pub fn settled(app: &mut WordApp, before: u64) -> Option<Got> {
 
 /// Opening a file is not a change to it. The document takes over how the held page was shown
 /// (Viewing, without comments and suggestions) when it takes its place, and part of it when it opens
-/// beside it: both ways it starts editable, with them shown. Not through `shell::run`: that gives the
-/// page the keyboard, and the letters being typed in the title box would go into the document.
+/// beside it: both ways it starts editable, with them shown.
 fn shown(app: &mut WordApp) -> Got {
     for (id, value) in [("view.viewing", false.into()), ("review.markup", "all".into())] as [(&str, serde_json::Value); 2] {
         if let Err(e) = app.run(id, serde_json::json!({ "value": value })) {
