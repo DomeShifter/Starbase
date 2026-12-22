@@ -362,7 +362,99 @@ fn desktop_a_closed_document_with_a_save_that_failed_keeps_its_words() {
 /// the words are saved all the same.
 #[test]
 fn desktop_a_failed_save_is_not_lost_behind_a_cancelled_password() {
-    let dir = temp_dir("own-stuck-locked");
+    let (mut h, dir, path, clock, in_the_way) = stuck_diary("stuck-locked");
+    h.state_mut().app.dialog = None; // Cancel
+    steps(&mut h, 3);
+    assert!(notice(&h).contains("Diary.docx"), "{}", notice(&h));
+    std::fs::remove_dir(&in_the_way).unwrap();
+    type_text(&mut h, "Blank ");
+    wait_for_save(&mut h, &clock);
+    clock.set(clock.get() + 20_000.0);
+    steps(&mut h, 3);
+    assert_eq!(locked_words(&path), "Last words Secret");
+    assert_eq!(files_in(&dir), ["Diary.docx", "home"]);
+    assert_eq!(files_in(&folders(&dir).documents), ["Blank.docx"], "what was typed on the empty page is a new document");
+    assert!(notice(&h).contains("new document"), "and it says so: {}", notice(&h));
+}
+
+fn locked_words(path: &Path) -> String {
+    let doc = wordcraft_engine::io::open_bytes_in("a.docx", &std::fs::read(path).unwrap(), Some("pw"), &Default::default()).unwrap().0;
+    doc.plain_text(wordcraft_doc::StoryRef::Body).trim().to_string()
+}
+
+/// The window's X, or the Close that Ctrl+W sends. True: the window stays open.
+fn x_is_refused(h: &mut Harness<'static, Win>) -> bool {
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    h.step();
+    h.output().viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::CancelClose))
+}
+
+/// A new document whose first save fails (a file stands where its folder goes) has no file yet and
+/// counts as saved for the engine: another file never takes its place.
+#[test]
+fn desktop_a_new_document_not_saved_yet_is_never_replaced() {
+    for what in ["words", "picture"] {
+        let dir = temp_dir(&format!("own-first-{what}"));
+        let docs = folders(&dir).documents;
+        std::fs::create_dir_all(docs.parent().unwrap()).unwrap();
+        std::fs::write(&docs, b"in the way").unwrap();
+        let other = dir.join("Other.docx");
+        fixture(&other, "Other");
+        let others = std::fs::read(&other).unwrap();
+        let clock = Clock::default();
+        let mut h = window(&dir, None, &clock);
+        if what == "words" {
+            type_text(&mut h, "Shopping list");
+        } else {
+            drop_file(&mut h, &dir, "photo.png", &wordcraft_engine::cmd::insert::base64_decode(PNG).unwrap());
+        }
+        wait_for_save(&mut h, &clock);
+        assert!(matches!(h.state().link.saved(), Saved::Failed(_)) && !h.state().app.session.dirty, "{what}: control: its save failed");
+        let page = h.state().app.session.document_id();
+        let w = h.state_mut();
+        assert!(!crate::native::open_here(&mut w.app, &mut w.link, other.clone(), &folders(&dir)), "{what}: the other one needs a window of its own");
+        assert_eq!(h.state().app.session.document_id(), page, "{what}");
+        std::fs::remove_file(&docs).unwrap();
+        clock.set(clock.get() + 20_000.0);
+        steps(&mut h, 3);
+        let made = files_in(&docs);
+        assert_eq!(made.len(), 1, "{what}: {made:?}");
+        let bytes = std::fs::read(docs.join(&made[0])).unwrap();
+        if what == "words" {
+            assert_eq!(words(&docs.join(&made[0])), "Shopping list");
+        } else {
+            assert!(bytes.windows(11).any(|b| b == b"word/media/"), "the picture is in it");
+        }
+        assert!(std::fs::read(&other).unwrap() == others, "{what}");
+    }
+}
+
+#[test]
+fn desktop_a_file_opens_in_a_window_that_holds_nothing_and_in_no_other() {
+    let dir = temp_dir("own-here");
+    let other = dir.join("Other.docx");
+    fixture(&other, "Other");
+    let clock = Clock::default();
+    for (typed, here) in [("", true), ("Mine ", false)] {
+        let mut h = window(&dir, None, &clock);
+        if !typed.is_empty() {
+            type_text(&mut h, typed);
+        }
+        let w = h.state_mut();
+        assert_eq!(crate::native::open_here(&mut w.app, &mut w.link, other.clone(), &folders(&dir)), here, "{typed:?}");
+        assert_eq!(body_text(&h).trim(), if here { "Other" } else { "Mine" });
+        assert_eq!(h.state().link.location(), here.then(|| other.clone()));
+    }
+    let (mut h, dir, ..) = report("here-used");
+    let w = h.state_mut();
+    assert!(!crate::native::open_here(&mut w.app, &mut w.link, other.clone(), &folders(&dir)), "a window with a file");
+    assert_eq!(body_text(&h).trim(), "Report");
+}
+
+/// "Diary.docx" (password "pw") with a save that failed, then closed by the engine: its password is
+/// asked for again. The answer's last part stands in the way of saving.
+fn stuck_diary(tag: &str) -> (Harness<'static, Win>, PathBuf, PathBuf, Clock, PathBuf) {
+    let dir = temp_dir(&format!("own-{tag}"));
     let path = dir.join("Diary.docx");
     locked(&path);
     let clock = Clock::default();
@@ -376,19 +468,95 @@ fn desktop_a_failed_save_is_not_lost_behind_a_cancelled_password() {
     std::fs::create_dir(&in_the_way).unwrap();
     type_text(&mut h, "Last words ");
     wait_for_save(&mut h, &clock);
-    assert!(matches!(h.state().link.saved(), Saved::Failed(_)), "control: the save failed");
     h.state_mut().app.run("file.close", json!({ "force": true })).unwrap();
     steps(&mut h, 3);
     assert!(h.state().app.dialog.is_some(), "control: the password is asked for");
-    h.state_mut().app.dialog = None; // Cancel
-    steps(&mut h, 3);
-    assert!(notice(&h).contains("Diary.docx"), "{}", notice(&h));
+    assert_eq!(locked_words(&path), "Secret", "control: the save failed");
+    (h, dir, path, clock, in_the_way)
+}
+
+/// Closing the window writes what a failed save still holds, also while the password is asked for
+/// and behind the empty page after Cancel, whose own words become a new document.
+#[test]
+fn desktop_closing_writes_the_words_of_a_failed_save_first() {
+    for cancelled in [false, true] {
+        let (mut h, dir, path, _, in_the_way) = stuck_diary(&format!("close-{cancelled}"));
+        if cancelled {
+            h.state_mut().app.dialog = None;
+            steps(&mut h, 3);
+            type_text(&mut h, "Blank ");
+        }
+        assert!(x_is_refused(&mut h), "{cancelled}: it still can't be saved: the window stays");
+        assert_eq!(locked_words(&path), "Secret", "{cancelled}: control");
+        std::fs::remove_dir(&in_the_way).unwrap();
+        assert!(!x_is_refused(&mut h), "{cancelled}: it can: the window closes");
+        assert_eq!(locked_words(&path), "Last words Secret", "{cancelled}");
+        let docs = folders(&dir).documents;
+        let made = if docs.exists() { files_in(&docs) } else { Vec::new() };
+        assert_eq!(made, if cancelled { vec!["Blank.docx".to_string()] } else { Vec::new() }, "{cancelled}");
+    }
+}
+
+/// The X of the window itself: what isn't saved is saved; when that fails it stays open, once.
+#[test]
+fn desktop_the_windows_x_saves_and_stays_open_once_when_that_fails() {
+    let (mut h, dir, path, _) = report("x");
+    let in_the_way = dir.join(format!(".Report.docx.{}.tmp", std::process::id()));
+    std::fs::create_dir(&in_the_way).unwrap();
+    type_text(&mut h, "Last words ");
+    assert!(x_is_refused(&mut h));
+    assert!(notice(&h).contains("Close again to quit without saving"), "{}", notice(&h));
+    assert!(!x_is_refused(&mut h), "closing again quits");
+    assert_eq!(words(&path), "Report", "control: nothing could be saved");
     std::fs::remove_dir(&in_the_way).unwrap();
-    type_text(&mut h, "Blank ");
-    wait_for_save(&mut h, &clock);
-    clock.set(clock.get() + 20_000.0);
+    type_text(&mut h, "More ");
+    assert!(!x_is_refused(&mut h), "it can be saved: it closes at once");
+    assert!(words(&path).contains("Last words") && words(&path).contains("More"));
+}
+
+/// File › Download › Word while nothing may be saved: no Save window opens at a later save.
+#[test]
+fn desktop_a_refused_download_does_not_come_back_later() {
+    let dir = temp_dir("own-download");
+    let path = dir.join("Diary.docx");
+    locked(&path);
+    let clock = Clock::default();
+    let mut h = started_on(&dir, &path, &clock);
+    crate::localfile::ELSEWHERE.set(Some(Vec::new()));
+    let w = h.state_mut();
+    w.link.download_next();
+    w.link.save_now(&mut w.app);
+    w.app.dialog = None; // Cancel: a new document
     steps(&mut h, 3);
-    let doc = wordcraft_engine::io::open_bytes_in("a.docx", &std::fs::read(&path).unwrap(), Some("pw"), &Default::default()).unwrap().0;
-    assert_eq!(doc.plain_text(wordcraft_doc::StoryRef::Body).trim(), "Last words Secret");
-    assert_eq!(files_in(&dir), ["Diary.docx", "home"]);
+    type_text(&mut h, "Shopping list");
+    wait_for_save(&mut h, &clock);
+    assert_eq!(files_in(&folders(&dir).documents), ["Shopping list.docx"], "control: a good save");
+    assert_eq!(crate::localfile::ELSEWHERE.take().unwrap().len(), 0, "a Save window nobody asked for");
+    // Asked for when it can be saved: one Save window.
+    crate::localfile::ELSEWHERE.set(Some(Vec::new()));
+    let w = h.state_mut();
+    w.link.download_next();
+    w.link.save_now(&mut w.app);
+    let asked = crate::localfile::ELSEWHERE.take().unwrap();
+    assert_eq!(asked.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Shopping list.docx"]);
+}
+
+/// An OpenDocument file stays one.
+#[test]
+fn desktop_an_odt_is_saved_as_an_odt() {
+    let dir = temp_dir("own-odt");
+    let path = dir.join("Report.odt");
+    let odt = |bytes: &[u8]| bytes.windows(39).any(|b| b == b"application/vnd.oasis.opendocument.text");
+    std::fs::write(&path, wordcraft_engine::io::save_bytes_with("a.odt", &wordcraft_doc::Document::from_text("Report"), None, &Default::default()).unwrap())
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert!(odt(&before), "control");
+    let clock = Clock::default();
+    let mut h = window(&dir, Some(path.clone()), &clock);
+    type_text(&mut h, "Typed ");
+    wait_for_save(&mut h, &clock);
+    let after = std::fs::read(&path).unwrap();
+    assert!(after != before && odt(&after), "saved, as what it was");
+    let doc = wordcraft_engine::io::open_bytes("a.odt", &after).unwrap();
+    assert_eq!(doc.plain_text(wordcraft_doc::StoryRef::Body).trim(), "Typed Report");
 }

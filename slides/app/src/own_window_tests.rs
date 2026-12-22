@@ -391,3 +391,173 @@ fn desktop_the_empty_deck_shown_for_a_damaged_file_is_never_saved() {
     wait_and_save(&mut h, &clock);
     assert!(std::fs::read(&path).unwrap() == before, "the file, byte for byte");
 }
+
+/// The window's X, or the Close that Ctrl+W sends. True: the window stays open.
+fn x_is_refused(h: &mut Harness<'static, Win>) -> bool {
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    h.step();
+    h.output().viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::CancelClose))
+}
+
+/// A new presentation whose first save fails (a file stands where its folder goes) has no file yet
+/// and counts as saved for the engine: another file never takes its place.
+#[test]
+fn desktop_a_new_deck_not_saved_yet_is_never_replaced() {
+    let dir = temp_dir("own-first");
+    let docs = folders(&dir).documents;
+    std::fs::create_dir_all(docs.parent().unwrap()).unwrap();
+    std::fs::write(&docs, b"in the way").unwrap();
+    let other = dir.join("Other.pptx");
+    deck(&other, 6);
+    let clock: Clock = Rc::default();
+    let mut h = window(&dir, None, &clock);
+    new_slide(&mut h);
+    wait_and_save(&mut h, &clock);
+    assert!(matches!(h.state().link.saved(), Saved::Failed(_)) && !crate::localfile::dirty(&h.state().app), "control: its save failed");
+    let w = h.state_mut();
+    assert!(!crate::native::open_here(&mut w.app, &mut w.link, other.clone(), &folders(&dir)), "the other one needs a window of its own");
+    assert_eq!(slides(&h.state().app), 2);
+    std::fs::remove_file(&docs).unwrap();
+    clock.set(clock.get() + 20_000.0);
+    h.run_steps(3);
+    assert_eq!(names(&docs), [NEW_NAME]);
+    assert_eq!((on_disk(&docs.join(NEW_NAME)), on_disk(&other)), (2, 6));
+}
+
+#[test]
+fn desktop_a_file_opens_in_a_window_that_holds_nothing_and_in_no_other() {
+    let dir = temp_dir("own-here");
+    let other = dir.join("Other.pptx");
+    deck(&other, 6);
+    let clock: Clock = Rc::default();
+    for (changed, here) in [(false, true), (true, false)] {
+        let mut h = window(&dir, None, &clock);
+        if changed {
+            new_slide(&mut h);
+        }
+        let w = h.state_mut();
+        assert_eq!(crate::native::open_here(&mut w.app, &mut w.link, other.clone(), &folders(&dir)), here, "changed: {changed}");
+        assert_eq!(slides(&h.state().app), if here { 6 } else { 2 });
+        assert_eq!(h.state().link.location(), here.then(|| other.clone()));
+    }
+    let (mut h, dir, ..) = report("here-used");
+    let w = h.state_mut();
+    assert!(!crate::native::open_here(&mut w.app, &mut w.link, other.clone(), &folders(&dir)), "a window with a file");
+    assert_eq!(slides(&h.state().app), 2);
+}
+
+/// "Report.pptx" with a save of a third slide that failed, and an empty presentation in its place
+/// (what the failed save holds could not be shown), with a fourth slide on it. The answer's last
+/// part stands in the way of saving.
+fn stuck_behind_an_empty_one(tag: &str) -> (Harness<'static, Win>, PathBuf, PathBuf, Clock, PathBuf) {
+    let (mut h, dir, path, clock) = report(tag);
+    let in_the_way = dir.join(format!(".Report.pptx.{}.tmp", std::process::id()));
+    std::fs::create_dir(&in_the_way).unwrap();
+    new_slide(&mut h);
+    wait_and_save(&mut h, &clock);
+    assert!(matches!(h.state().link.saved(), Saved::Failed(_)), "control: the save failed");
+    h.state().link.stands_in(&h.state().app);
+    new_slide(&mut h);
+    wait_and_save(&mut h, &clock);
+    assert_eq!(on_disk(&path), 2, "control");
+    (h, dir, path, clock, in_the_way)
+}
+
+/// Once the failed save is written, by itself or when the window closes, what stands in its place is
+/// a new presentation, and is saved too.
+#[test]
+fn desktop_work_on_the_empty_deck_becomes_a_new_one_once_the_file_is_saved() {
+    for closing in [false, true] {
+        let (mut h, dir, path, clock, in_the_way) = stuck_behind_an_empty_one(&format!("empty-{closing}"));
+        if closing {
+            assert!(x_is_refused(&mut h), "it still can't be saved: the window stays");
+        }
+        std::fs::remove_dir(&in_the_way).unwrap();
+        if closing {
+            assert!(!x_is_refused(&mut h), "it can: the window closes");
+        } else {
+            clock.set(clock.get() + 20_000.0);
+            h.run_steps(3);
+            wait_and_save(&mut h, &clock);
+        }
+        assert_eq!(on_disk(&path), 3, "closing: {closing}: the file has its own work");
+        let docs = folders(&dir).documents;
+        assert!(docs.exists(), "closing: {closing}: the other work is not saved");
+        assert_eq!(names(&docs), [NEW_NAME], "closing: {closing}");
+        assert_eq!(on_disk(&docs.join(NEW_NAME)), 4, "closing: {closing}");
+        assert!(notice(&h).contains("new presentation"), "closing: {closing}: it says so: {}", notice(&h));
+        assert_eq!(open_decks(&h), 1);
+    }
+}
+
+/// The X of the window itself: what isn't saved is saved; when that fails it stays open, once.
+#[test]
+fn desktop_the_windows_x_saves_and_stays_open_once_when_that_fails() {
+    let (mut h, dir, path, _) = report("x");
+    let in_the_way = dir.join(format!(".Report.pptx.{}.tmp", std::process::id()));
+    std::fs::create_dir(&in_the_way).unwrap();
+    new_slide(&mut h);
+    assert!(x_is_refused(&mut h));
+    assert!(notice(&h).contains("Close again to quit without saving"), "{}", notice(&h));
+    assert!(!x_is_refused(&mut h), "closing again quits");
+    assert_eq!(on_disk(&path), 2, "control: nothing could be saved");
+    std::fs::remove_dir(&in_the_way).unwrap();
+    new_slide(&mut h);
+    assert!(!x_is_refused(&mut h), "it can be saved: it closes at once");
+    assert_eq!(on_disk(&path), 4);
+}
+
+/// The engine's Save As (its File page) makes a copy, and the window goes on saving its own file.
+#[test]
+fn desktop_the_engines_save_as_makes_a_copy() {
+    for picked in ["Report.deckcraft", "Kept.pptx"] {
+        let (mut h, dir, path, clock) = report(&format!("save-as-{picked}"));
+        let place = dir.join(picked);
+        let w = h.state_mut();
+        let to = place.to_string_lossy().into_owned();
+        w.app.services.pick_save = Some(Box::new(move |_: &str| Some(to.clone())));
+        w.link.connect(&mut w.app.services);
+        crate::localfile::ELSEWHERE.set(Some(Vec::new()));
+        new_slide(&mut h);
+        h.state_mut().app.run("app.saveAsDialog", json!({})).unwrap();
+        h.run_steps(3);
+        assert!(!place.exists(), "{picked}: written past the program");
+        let asked = crate::localfile::ELSEWHERE.take().unwrap();
+        assert_eq!(asked.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Report.pptx"], "{picked}: one copy asked for");
+        let copy = dir.join("home/copy.pptx");
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        std::fs::write(&copy, &asked[0].1).unwrap();
+        assert_eq!(on_disk(&copy), 3, "{picked}: as it is now");
+        new_slide(&mut h);
+        wait_and_save(&mut h, &clock);
+        assert_eq!(on_disk(&path), 4, "{picked}: the window's own file, with all of it");
+        assert_eq!(h.state().link.saved(), Saved::Done, "{picked}");
+        // An export asks where, as before.
+        let pick = h.state_mut().app.services.pick_save.as_mut().unwrap();
+        assert_eq!(pick("Report.pdf"), Some(place.to_string_lossy().into_owned()), "{picked}");
+    }
+}
+
+/// A template or a slideshow file stays one.
+#[test]
+fn desktop_a_potx_or_ppsx_is_saved_as_what_it_was() {
+    for ext in ["potx", "ppsx"] {
+        let dir = temp_dir(&format!("own-{ext}"));
+        let path = dir.join(format!("Report.{ext}"));
+        let made = dir.join("made.pptx");
+        deck(&made, 2);
+        let mut app = SlideApp::new(deckcraft_engine::Session::new(), deckcraft_ui_egui::Services::default());
+        app.open_from_host(Some("made.pptx"), &std::fs::read(&made).unwrap());
+        let doc = app.session.active().unwrap().doc.clone();
+        std::fs::write(&path, deckcraft_engine::cmd::file::save_bytes(&doc, ext).unwrap()).unwrap();
+        let clock: Clock = Rc::default();
+        let mut h = window(&dir, Some(path.clone()), &clock);
+        new_slide(&mut h);
+        wait_and_save(&mut h, &clock);
+        assert_eq!(on_disk(&path), 3, "{ext}: control: saved");
+        let doc = h.state().app.session.active().unwrap().doc.clone();
+        let bytes = |format| deckcraft_engine::cmd::file::save_bytes(&doc, format).unwrap();
+        assert!(bytes(ext) != bytes("pptx"), "{ext}: control: they differ");
+        assert!(std::fs::read(&path).unwrap() == bytes(ext), "{ext}: saved as what it was");
+    }
+}

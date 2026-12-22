@@ -325,22 +325,26 @@ fn is_blank(app: &WordApp, link: &Link) -> bool {
     link.location().is_none() && !app.session.dirty && app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).trim().is_empty()
 }
 
-/// Opens `path` in this window, which holds nothing yet. When it does not open, the window keeps its
-/// own new document, and says why.
-pub fn open_here(app: &mut WordApp, link: &mut Link, path: PathBuf, folders: &Folders) {
+/// Opens `path` in this window; `false` when the window holds something already, and is left as it
+/// is. When the file does not open, the window keeps its own new document, and says why.
+pub fn open_here(app: &mut WordApp, link: &mut Link, path: PathBuf, folders: &Folders) -> bool {
+    if !is_blank(app, link) {
+        return false;
+    }
     let new = Link::new(Box::new(LocalFile::open(path)), folders.clone());
     new.connect(&mut app.services);
     if new.open(app) {
         *link = new;
-        return;
+        return true;
     }
     link.connect(&mut app.services);
     if let Some(why) = new.notice() {
         link.say(why);
     }
+    true
 }
 
-/// The window's work before it draws: its keys, WordCraft's own work, the link's.
+/// The window's work before it draws, and before it closes: its keys, WordCraft's own work, the link's.
 pub fn work(app: &mut WordApp, shell: &mut crate::shell::Shell, link: &Link, ctx: &egui::Context) {
     use egui::{Key, KeyboardShortcut, Modifiers};
     // Card 458: the keys by which WordCraft would put another document in front (Ctrl+O, Ctrl+N…)
@@ -361,6 +365,14 @@ pub fn work(app: &mut WordApp, shell: &mut crate::shell::Shell, link: &Link, ctx
     }
     app.logic(ctx);
     link.tick(app, ctx);
+    closing(app, link, ctx);
+}
+
+/// Closing the window ([`may_close`]): it stays open when that says no.
+fn closing(app: &mut WordApp, link: &Link, ctx: &egui::Context) {
+    if ctx.input(|i| i.viewport().close_requested()) && !may_close(app, link) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    }
 }
 
 /// Whether the window may close: what isn't saved yet is saved first. If that fails it stays open
@@ -461,11 +473,9 @@ impl Desktop {
         if self.link.location().as_deref() == Some(path.as_path()) {
             return;
         }
-        if !is_blank(&self.app, &self.link) {
+        if !open_here(&mut self.app, &mut self.link, path.clone(), &self.folders) {
             spawn(Some(&path));
-            return;
         }
-        open_here(&mut self.app, &mut self.link, path, &self.folders);
     }
 
     /// A first start: once the screen's size is known, 80 % of it, around the window's centre.
@@ -520,9 +530,6 @@ impl eframe::App for Desktop {
         }
         self.save_prefs();
         self.fit_screen(ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && !may_close(&mut self.app, &self.link) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {

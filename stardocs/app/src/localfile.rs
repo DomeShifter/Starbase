@@ -979,6 +979,10 @@ impl Link {
 /// An export or File › Download: the system's Save dialog, on its own thread so the window
 /// keeps drawing; the file is written when a place is chosen.
 fn save_elsewhere(name: &str, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(test)]
+    if ELSEWHERE.with_borrow_mut(|asked| asked.as_mut().map(|a| a.push((name.to_string(), bytes.to_vec()))).is_some()) {
+        return Ok(());
+    }
     let (name, bytes) = (name.to_string(), bytes.to_vec());
     std::thread::Builder::new()
         .name("save dialog".into())
@@ -992,6 +996,12 @@ fn save_elsewhere(name: &str, bytes: &[u8]) -> Result<(), String> {
         })
         .map(|_| ())
         .map_err(|e| format!("couldn't show the Save dialog: {e}"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// In a test that sets it: the files [`save_elsewhere`] asked a place for, instead of its dialog.
+    pub static ELSEWHERE: RefCell<Option<Vec<(String, Vec<u8>)>>> = const { RefCell::new(None) };
 }
 
 /// A fresh folder for a test.

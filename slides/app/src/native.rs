@@ -318,6 +318,24 @@ fn is_blank(app: &SlideApp, link: &Link) -> bool {
     link.location().is_none() && !localfile::dirty(app) && link.name().is_empty()
 }
 
+/// Opens `path` in this window; `false` when the window holds something already, and is left as it
+/// is. When the file does not open, the window keeps its own new presentation, and says why.
+pub fn open_here(app: &mut SlideApp, link: &mut Link, path: PathBuf, folders: &Folders) -> bool {
+    if !is_blank(app, link) {
+        return false;
+    }
+    let new = Link::new(Box::new(LocalFile::open(path)), folders.clone());
+    new.set_server(link.server());
+    let mut opened = make_app(&new, services(), false);
+    if new.open(&mut opened) {
+        *app = opened;
+        *link = new;
+    } else if let Some(why) = new.notice().or_else(|| opened.status.as_ref().map(|(m, _)| m.clone())) {
+        app.set_status(why);
+    }
+    true
+}
+
 struct Desktop {
     app: SlideApp,
     shell: crate::shell::Shell,
@@ -369,18 +387,8 @@ impl Desktop {
         if self.link.location().as_deref() == Some(path.as_path()) {
             return;
         }
-        if !is_blank(&self.app, &self.link) {
+        if !open_here(&mut self.app, &mut self.link, path.clone(), &self.folders) {
             spawn(Some(&path));
-            return;
-        }
-        let link = Link::new(Box::new(LocalFile::open(path)), self.folders.clone());
-        link.set_server(self.server.as_ref().map(|s| s.url.clone()));
-        let mut app = make_app(&link, services(), false);
-        if link.open(&mut app) {
-            self.app = app;
-            self.link = link;
-        } else if let Some(why) = link.notice().or_else(|| app.status.as_ref().map(|(m, _)| m.clone())) {
-            self.app.set_status(why);
         }
     }
 
@@ -401,7 +409,7 @@ impl Desktop {
     }
 }
 
-/// The window's work before it draws: its keys, DeckCraft's own work, the link's.
+/// The window's work before it draws, and before it closes: its keys, DeckCraft's own work, the link's.
 pub fn work(app: &mut SlideApp, shell: &mut crate::shell::Shell, link: &Link, ctx: &egui::Context) {
     use egui::{Key, KeyboardShortcut, Modifiers};
     // Card 458: the keys by which DeckCraft would put another presentation in front (Ctrl+O, Ctrl+N…)
@@ -422,6 +430,14 @@ pub fn work(app: &mut SlideApp, shell: &mut crate::shell::Shell, link: &Link, ct
     }
     app.logic(ctx);
     link.tick(app, ctx);
+    closing(app, link, ctx);
+}
+
+/// Closing the window ([`may_close`]): it stays open when that says no.
+fn closing(app: &mut SlideApp, link: &Link, ctx: &egui::Context) {
+    if ctx.input(|i| i.viewport().close_requested()) && !may_close(app, link) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    }
 }
 
 /// Whether the window may close: what isn't saved yet is saved first. If that fails it stays open
@@ -484,9 +500,6 @@ impl eframe::App for Desktop {
             }
         }
         self.fit_screen(ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && !may_close(&mut self.app, &self.link) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
