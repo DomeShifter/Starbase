@@ -1196,10 +1196,10 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
         }
         starbase_design::header::Part::Menu(i) => {
             let (title, items) = MENUS[i];
-            Some(starbase_design::header::menu_title(ui, look, title, None, |ui| menu_items(app, ui, items)))
+            Some(starbase_design::header::menu_title(ui, look, title, None, |ui| menu_items(app, ui, items, title)))
         }
         starbase_design::header::Part::MoreGroup(i) => {
-            menu_items(app, ui, MENUS[i].1);
+            menu_items(app, ui, MENUS[i].1, MENUS[i].0);
             None
         }
         starbase_design::header::Part::BeforeShare => None,
@@ -1880,8 +1880,19 @@ pub fn entry_ids() -> Vec<&'static str> {
     out
 }
 
-/// Draws a menu's entries; returns its width.
-fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item]) -> f32 {
+/// Draws a menu's entries; returns its width. `path` is the menu's raw path ("Edit", "Edit › Move"):
+/// each row's hover tip is the sentence for `path › label` (card 396), read with the raw label,
+/// before `{row}` / `{col}` are filled in. Sub-menu titles get none: hovering one opens it.
+pub(crate) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str) -> f32 {
+    menu_items_in(app, ui, items, path, None)
+}
+
+/// [`menu_items`] of a sub-menu: `parents` is the box round the menus it opened from. The tips open
+/// beside all of them.
+fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, parents: Option<egui::Rect>) -> f32 {
+    // Menus are pop-ups; anywhere else (the tests' bare rows) the area is the whole page.
+    let own = Some(ui.layer_id()).filter(|l| l.order == egui::Order::Foreground).and_then(|l| ui.ctx().memory(|m| m.area_rect(l.id)));
+    let menus = own.map(|o| parents.map_or(o, |p| p.union(o)));
     let with_icons = items.iter().any(|i| match i {
         Cmd(l, ..) | CmdWith(l, ..) | Sub(l, _) => menu_icon(l).is_some(),
         Sep => false,
@@ -1891,7 +1902,8 @@ fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item]) -> f32 {
         match item {
             Cmd(label, id, keys) if is_merge(id) => {
                 let on = crate::merge::enabled(app, id);
-                if ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(label, keys, with_icons))).inner.clicked() {
+                let r = ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(label, keys, with_icons))).inner;
+                if crate::menu_help::hover(r, &format!("{path} › {label}"), menus).clicked() {
                     ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::merge::REQUEST), id.to_string()));
                     ui.close();
                 }
@@ -1900,6 +1912,7 @@ fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item]) -> f32 {
                 let on = entry_enabled(app, id);
                 let text = crate::menuactions::label(&app.session, label);
                 let r = ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(&text, keys, with_icons))).inner;
+                let r = crate::menu_help::hover(r, &format!("{path} › {label}"), menus);
                 house::target(ui.ctx(), &text, r.rect);
                 // View › Show the menus: a tick while the menus show (card 52).
                 if *id == "panel:compact" && !ui.ctx().data(|m| m.get_temp::<bool>(egui::Id::unique(COMPACT_STATE))).unwrap_or(false) {
@@ -1930,7 +1943,7 @@ fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item]) -> f32 {
                 };
                 let b = starbase_design::ui::menu_sub_button(icon, label, icons::icon("arrow_right"), theme::text(), width);
                 egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
-                    let width = menu_items(app, ui, sub);
+                    let width = menu_items_in(app, ui, sub, &format!("{path} › {label}"), menus);
                     // Data › Filter views also lists the sheet's views.
                     if *label == "Filter views" {
                         filterviews::menu_list(app, ui, width);
