@@ -592,3 +592,13 @@ fn card446_clearing_the_search_lets_go_of_what_is_no_longer_shown() {
         assert!(sent.iter().all(|u| u.contains("f1")), "{view:?}: {sent:?}");
     }
 }
+
+#[test]
+fn card446_a_bin_page_says_once_how_long_things_stay() {
+    let (_, _, mut d) = world();
+    for v in [View::Bin, drive_bin()] {
+        open(&mut d, v.clone());
+        assert_eq!(d.h.query_all_by_label_contains("30 days").count(), 1, "{v:?}");
+    }
+    d.expect_text("Managers and Editors can restore");
+}
