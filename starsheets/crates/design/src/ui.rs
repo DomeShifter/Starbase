@@ -389,7 +389,8 @@ impl Pill {
 impl egui::Widget for Pill {
     fn ui(self, ui: &mut Ui) -> Response {
         let font = self.font.clone().unwrap_or_else(|| ui_font(ui.style(), text::BODY));
-        let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
+        let colour = if ui.is_enabled() { self.text } else { self.off };
+        let galley = ui.painter().layout_no_wrap(self.label.clone(), font, colour);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let width = self.width(ui);
         let (rect, response) = ui.allocate_exact_size(vec2(width, self.height.unwrap_or_else(|| size::BUTTON_HEIGHT.max(min.y))), Sense::click());
@@ -405,7 +406,6 @@ impl egui::Widget for Pill {
             } else {
                 self.fill
             };
-            let colour = if enabled { self.text } else { self.off };
             // egui already fades a disabled ui; the greyed fill and text are the disabled look, so
             // paint them at full strength (a faded grey on grey was nearly invisible in light).
             let mut painter = ui.painter().clone();
