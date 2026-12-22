@@ -114,7 +114,8 @@ pub fn touched(t: Touched) {
     }
     for (k, (g, _, b)) in cache.iter_mut() {
         if *g >= old && !may_hold(k, b, t) {
-            *g = old + 1;
+            // (Only a test's answer is dated later than now: `put_ahead`.)
+            *g = (*g).max(old + 1);
         }
     }
 }
@@ -233,7 +234,7 @@ pub fn put(key: String, gen_at_start: u64, b: Bytes) {
     // before a change is still kept for its few seconds, for the requests already waiting on it.
     cache.retain(|_, (_, at, _)| at.elapsed() < TTL);
     if cache.len() >= MAX_ENTRIES {
-        cache.retain(|_, (g, at, _)| *g == now && at.elapsed() < TTL);
+        cache.retain(|_, (g, at, _)| *g >= now && at.elapsed() < TTL);
         if cache.len() >= MAX_ENTRIES {
             cache.clear();
         }
@@ -242,6 +243,14 @@ pub fn put(key: String, gen_at_start: u64, b: Bytes) {
         return;
     }
     cache.insert(key, (gen_at_start, Instant::now(), b));
+}
+
+/// Tests only: keeps an answer that neither time nor another test's change makes too old; only its
+/// own key going out of use ([`folder_changed`]) ends it.
+#[cfg(test)]
+pub fn put_ahead(key: String, b: Bytes) {
+    let far = Instant::now() + Duration::from_secs(3600);
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (u64::MAX / 2, far, b));
 }
 
 /// The right to work out this key's answer: held while building, so others wait for it (not

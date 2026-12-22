@@ -11,6 +11,9 @@ mod sweep;
 // Card 407 part 3: a second copy of the files.
 #[path = "drives_copy_tests.rs"]
 mod copies;
+// Restoring from a backup.
+#[path = "drives_restore_tests.rs"]
+mod restore;
 
 /// The server's owner in the drive with this role, or out of it.
 async fn owner_in(w: &World, role: Option<&str>) {
@@ -173,7 +176,7 @@ async fn backups_name_no_drive_to_an_owner_outside() {
     let folders = |v: &Value| -> Vec<String> { v.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect() };
     let restore = async || boss_posts(&w, "/api/backup/restore", json!({"id": id, "whose": ""})).await;
 
-    owner_in(&w, Some("viewer")).await;
+    owner_in(&w, Some("manager")).await;
     let r = boss_gets(&w, "/api/backup/list").await.json;
     assert_eq!((&r[0]["damaged"]["count"], r[0]["damaged"]["files"].as_array().map(Vec::len)), (&json!(62), Some(50)), "control: {r}");
     assert!(w.named(&r.to_string()).is_some(), "control: in the drive");
@@ -193,7 +196,8 @@ async fn backups_name_no_drive_to_an_owner_outside() {
     assert_eq!(folders(&r.json), whose.into_iter().filter(|p| !p.starts_with('+')).collect::<Vec<_>>(), "nobody else is missing");
     let r = restore().await;
     w.quiet(&r, "a restore of everyone's files");
-    assert_eq!((r.status, &r.json["skipped_count"], &r.json["skipped"]), (200, &json!(2), &json!(["ann/Box/Beach.csv"])), "{}", r.json);
+    // Part 3: nothing of the drive is restored, so what was lost in it is not part of the count.
+    assert_eq!((r.status, &r.json["skipped_count"], &r.json["skipped"]), (200, &json!(1), &json!(["ann/Box/Beach.csv"])), "{}", r.json);
 }
 
 /// Review 1: the owner's file list when a second copy of the files lies among the ones in use. What
@@ -252,15 +256,18 @@ async fn the_file_list_loses_only_the_drive_in_a_second_copy() {
 
 /// The switch these tests turn the hiding off with drops the file list kept from before it. (It did
 /// not: with no change on the whole test server between two asks, the second got the first's list,
-/// made with the hiding off.) The kept answer here is dated far ahead, so no other test's change
-/// drops it: without the switch it is given again, with it never.
+/// made with the hiding off.) The kept answer here is dated far ahead (`put_ahead`), so neither time
+/// nor another test's change drops it: without the switch it is given again, with it never.
 #[tokio::test]
 async fn switching_the_hiding_drops_the_kept_file_list() {
     let w = world().await;
     let root = &w.app.store.root;
     let key = || crate::listcache::key(root, &w.boss_is, "GET", &["files".to_string()], &Default::default()).unwrap();
     crate::hidepath::shown_whole::set(root, true, true);
-    crate::listcache::put(key(), u64::MAX / 2, br#"{"files":[{"name":"Kept.csv"}]}"#.to_vec().into());
+    crate::listcache::put_ahead(key(), br#"{"files":[{"name":"Kept.csv"}]}"#.to_vec().into());
+    // What other tests' requests do in between, now and then: someone's own mark, then any change.
+    crate::listcache::touched(crate::listcache::Touched::Mine("someone-else"));
+    crate::listcache::changed();
     let kept = async || boss_gets(&w, "/api/files").await.json["files"][0]["name"] == json!("Kept.csv");
     assert!(kept().await, "control: the kept list is given");
     crate::hidepath::shown_whole::set(root, false, false);

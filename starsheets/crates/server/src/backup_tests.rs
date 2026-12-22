@@ -10,7 +10,7 @@ fn tmp(name: &str) -> PathBuf {
 static TURN: Mutex<()> = Mutex::new(());
 
 fn restore(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<u64, String> {
-    restore_skipping(base, id, inside, dest).map(|r| r.0)
+    restore_skipping(base, id, inside, dest, &|_| None).map(|r| r.0)
 }
 
 fn run_one(base: &Path, root: &Path) -> Result<String, String> {
@@ -432,13 +432,13 @@ fn deleted_pieces_mark_the_damaged_backups_and_restore_brings_back_the_rest() {
     assert_eq!(people(&fx.base).unwrap(), vec!["james"]);
     assert_eq!((marks[1]["unreadable"].clone(), marks[1]["files"].clone()), (json!(false), json!(["james/f1.bin"])));
     // The third backup: f0 and f2 come back, f1 is named; never a crash.
-    let (n, skipped) = restore_skipping(&fx.base, l[1]["id"].as_str().unwrap(), "james", &fx.base.join("r3")).unwrap();
+    let (n, skipped, _) = restore_skipping(&fx.base, l[1]["id"].as_str().unwrap(), "james", &fx.base.join("r3"), &|_| None).unwrap();
     assert_eq!((n, skipped), (2, vec!["james/f1.bin".to_string()]));
     assert!(fx.base.join("r3/f2.bin").is_file() && !fx.base.join("r3/f1.bin").exists());
     assert!(!fx.base.join("r3/f1.bin.repaired").exists(), "never a short copy of a damaged file");
     assert!(plain(&restore(&fx.base, l[2]["id"].as_str().unwrap(), "james", &fx.base.join("r2")).unwrap_err()).contains("can't be restored"));
     // The new backup put f1's pieces back from the live file.
-    let (_, skipped) = restore_skipping(&fx.base, l[0]["id"].as_str().unwrap(), "james", &fx.base.join("r0")).unwrap();
+    let (_, skipped, _) = restore_skipping(&fx.base, l[0]["id"].as_str().unwrap(), "james", &fx.base.join("r0"), &|_| None).unwrap();
     assert!(skipped.is_empty());
     assert_eq!(std::fs::read(fx.base.join("r0/f1.bin")).unwrap(), std::fs::read(fx.root.join("james/f1.bin")).unwrap());
     // The keep rules work again (no "Tree ID not found" every night).
@@ -459,9 +459,20 @@ fn an_emptied_index_is_mended_and_every_backup_restores() {
     assert!(!plain(&run_one(&fx.base, &fx.root).unwrap()).contains("damaged"));
     for (k, b) in list(&fx.base).unwrap().iter().enumerate() {
         assert!(b["damaged"].is_null());
-        let (_, skipped) = restore_skipping(&fx.base, b["id"].as_str().unwrap(), "james", &fx.base.join(format!("r{k}"))).unwrap();
+        let (_, skipped, _) = restore_skipping(&fx.base, b["id"].as_str().unwrap(), "james", &fx.base.join(format!("r{k}")), &|_| None).unwrap();
         assert!(skipped.is_empty());
     }
+}
+
+/// Card 407: the disk's own words name the place on the server; a drive's Manager reads this too.
+#[test]
+fn a_folder_that_cant_be_made_is_told_without_its_place() {
+    let fx = three("c407-dest");
+    std::fs::write(fx.base.join("blocker"), b"a file").unwrap();
+    let id = list(&fx.base).unwrap()[0]["id"].as_str().unwrap().to_string();
+    let said = restore(&fx.base, &id, "james", &fx.base.join("blocker/r")).unwrap_err();
+    assert_eq!(said, "The folder for the restored files couldn't be made. The server's log has the details.");
+    assert!(restore(&fx.base, &id, "james", &fx.base.join("r")).is_ok(), "control: the same backup in a folder that can be made");
 }
 
 #[test]
@@ -530,12 +541,13 @@ fn delete_frees_the_space_only_that_backup_held_at_once() {
     assert!(frees(&fx.base, &l[2]).unwrap() < 10_000, "the oldest holds nothing of its own");
     let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
     {
-        let _busy = reserve("x").unwrap();
+        let _busy = waiting(|| reserve(BUSY)).unwrap();
         assert_eq!(delete(&fx.base, &l[0]).unwrap_err(), BUSY);
     }
-    assert!(delete(&fx.base, &l[0]).unwrap() > 50_000);
+    // TURN doesn't keep the route tests out: between these steps one of them may hold the slot.
+    assert!(waiting(|| delete(&fx.base, &l[0])).unwrap() > 50_000);
     assert_eq!(ids(&fx), l[1..].to_vec());
-    assert_eq!(delete(&fx.base, &l[0]).unwrap_err(), "That backup isn't there any more.");
+    assert_eq!(waiting(|| delete(&fx.base, &l[0])).unwrap_err(), "That backup isn't there any more.");
 }
 
 #[test]
