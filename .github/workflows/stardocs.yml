@@ -77,7 +77,7 @@ jobs:
         run: sed -i 's/data-wasm-opt="z"/data-wasm-opt="0"/' index.html && grep -q 'data-wasm-opt="0"' index.html
       - name: Build
         working-directory: stardocs/app
-        run: df -h / && trunk build --release
+        run: df -h / && trunk build --release --locked
       - name: Record build info
         run: |
           printf '{"commit":"%s","wordcraft":"%s","built":"%s"}\n' "$GITHUB_SHA" "$(sed -n 's/^commit = "\(.*\)"/\1/p' upstream.pin)" "$(date -u +%FT%TZ)" > dist/build.json
@@ -117,14 +117,14 @@ jobs:
           workspaces: stardocs
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy, web app (our code only, --no-deps; WordCraft is linted upstream)
-        run: cargo clippy -p stardocs --no-deps --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy -p stardocs --no-deps --target wasm32-unknown-unknown --locked -- -D warnings
       - name: Clippy, desktop program (our code only)
-        run: cargo clippy -p stardocs --no-deps -- -D warnings
+        run: cargo clippy -p stardocs --no-deps --locked -- -D warnings
       - name: Tests (window tests and local mode)
-        run: cargo test -p stardocs
+        run: cargo test -p stardocs --locked
       - name: Desktop program starts and stays up (debug build, a headless X server, 20 s)
         run: |
-          cargo build -p stardocs
+          cargo build -p stardocs --locked
           target/debug/stardocs --version
           export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
           set +e; timeout 20 xvfb-run -a target/debug/stardocs; code=$?; set -e
@@ -160,9 +160,9 @@ jobs:
           workspaces: stardocs
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
-        run: cargo build --release -p stardocs
+        run: cargo build --release -p stardocs --locked
       - name: Local mode tests (open, type, autosave, reopen, conflict copy)
-        run: cargo test --release -p stardocs local
+        run: cargo test --release -p stardocs local --locked
       - name: Starts and stays up (a headless X server, 20 s)
         run: |
           target/release/stardocs --version

@@ -65,7 +65,7 @@ jobs:
         # (docs/privacy.md); other builds say 0.0.0-dev.
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then export STARBASE_VERSION="${GITHUB_REF_NAME#v}"; fi
-          cargo build --release -p starsheets -p starbase-open
+          cargo build --release -p starsheets -p starbase-open --locked
       - name: Version and the C library it needs
         run: |
           target/release/starsheets --version
@@ -112,7 +112,7 @@ jobs:
         # (docs/privacy.md); other builds say 0.0.0-dev.
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then export STARBASE_VERSION="${GITHUB_REF_NAME#v}"; fi
-          cargo build --release -p stardocs
+          cargo build --release -p stardocs --locked
       - name: Version and the C library it needs
         run: |
           target/release/stardocs --version
@@ -153,7 +153,7 @@ jobs:
           workspaces: slides
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
-        run: cargo build --release -p starslides
+        run: cargo build --release -p starslides --locked
       - name: Version and the C library it needs
         run: |
           target/release/starslides --version

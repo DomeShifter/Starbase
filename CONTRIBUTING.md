@@ -67,6 +67,17 @@ locally: CI confirms, it shouldn't be the place where problems are found.
 The first runs after a change build without a cache. The Flatpak build is the exception: it uses the
 Rust that comes with its SDK.
 
+### The lock files
+
+Every build and test uses the versions in `Cargo.lock` exactly (`--locked`), so what is tested is what is
+shipped. `scripts/check-lock-files.sh` checks the three files on every pull request, without building. When it
+says a file does not match (after a new dependency, a new shared crate or an engine update):
+
+    cd stardocs    # or starsheets, slides
+    scripts/fetch-upstream.sh && cargo metadata --format-version 1 > /dev/null
+
+and commit the changed `Cargo.lock`. This adds what is missing and leaves the other versions alone.
+
 ### Outdated and unsafe packages
 
 `packages.yml` runs every Monday, and by hand from the Actions tab. It checks the three `Cargo.lock`
