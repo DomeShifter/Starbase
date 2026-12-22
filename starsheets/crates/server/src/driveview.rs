@@ -13,7 +13,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::sharing::Access;
-use crate::store::{Store, space_of};
+use crate::store::Store;
 
 /// Instead of a name, in a sentence of the server's.
 pub const UNSEEN: &str = "something in a shared drive you are not in";
@@ -26,35 +26,30 @@ pub struct DriveView<'a> {
     store: &'a Store,
     who: String,
     access: OnceCell<Arc<Access>>,
+    /// [`Self::any_hidden`], worked out once.
+    any: OnceCell<bool>,
 }
 
 impl<'a> DriveView<'a> {
     /// `who`: the account's name (an unknown or empty one is in no drive).
     pub fn of(store: &'a Store, who: &str) -> DriveView<'a> {
-        DriveView { store, who: who.to_string(), access: OnceCell::new() }
+        DriveView { store, who: who.to_string(), access: OnceCell::new(), any: OnceCell::new() }
     }
 
-    /// `path` lies in (or is) a shared drive this person is not in.
+    /// `path` lies in (or is) a shared drive this person is not in, by the access rule itself
+    /// ([`Access::unseen_drive`]): in a second copy of the files too, never in someone's own space.
     pub fn hides(&self, path: &str) -> bool {
         #[cfg(test)]
         if crate::hidepath::shown_whole::sources_off(&self.store.root) {
             return false;
         }
-        let space = space_of(path);
-        self.store.spaces && crate::drives::is_drive_space(space) && !self.access().folder_listed(space)
+        crate::sharing::may_be_in_a_drive(self.store, path) && self.access().unseen_drive(path).is_some()
     }
 
     /// Some piece of `path`, at any depth, is a drive this person is not in: a path from outside the
     /// files in use, say a second copy of them (`Elsewhere/+<id>/Plans`).
     pub fn hides_inside(&self, path: &str) -> bool {
         path.split('/').any(|piece| piece.strip_prefix('+').is_some_and(crate::drives::id_ok) && self.hides(piece))
-    }
-
-    /// `path` lies in a second copy of the files kept among the ones in use (`Elsewhere/+<id>/Plans`),
-    /// in a drive this person is not in. Never in an account's own space: a folder someone there
-    /// named `+202612` is an ordinary folder.
-    pub fn hides_in_copy(&self, path: &str) -> bool {
-        path.contains("/+") && self.hides_inside(path) && !an_account(self.store, space_of(path))
     }
 
     fn access(&self) -> &Access {
@@ -73,11 +68,14 @@ impl<'a> DriveView<'a> {
         })
     }
 
-    /// The server holds a drive this person is not in (a folder list that can't be read: it may).
+    /// The server holds a drive this person is not in, or what is left of one in a second copy of
+    /// the files (a folder list that can't be read: it may).
     fn any_hidden(&self) -> bool {
-        self.store.spaces
-            && std::fs::read_dir(&self.store.root)
-                .map_or(true, |mut dir| dir.any(|e| e.map_or(true, |e| self.hides(&e.file_name().to_string_lossy()))))
+        let look = || {
+            std::fs::read_dir(&self.store.root).map_or(true, |mut dir| dir.any(|e| e.map_or(true, |e| self.hides(&e.file_name().to_string_lossy()))))
+                || self.store.folder_index().values().any(|p| self.hides(p))
+        };
+        self.store.spaces && *self.any.get_or_init(look)
     }
 
     /// Why an item failed, for the person whose job it was. `places`: where it was and where it
@@ -108,9 +106,16 @@ impl<'a> DriveView<'a> {
     }
 }
 
-/// `space` is the own space of someone with an account here.
-pub fn an_account(store: &Store, space: &str) -> bool {
-    crate::auth::users(store).iter().any(|u| u.username == space)
+/// The names of everyone's own space: the accounts here, and the ones removed (their folder may
+/// still lie where it was). Names that can't be read are left out: nothing more is shown for it.
+pub fn homes(store: &Store) -> std::collections::HashSet<String> {
+    #[cfg(test)]
+    if crate::hidepath::shown_whole::sources_off(&store.root) {
+        // No top folder is judged a second copy.
+        return store.folder_index().values().map(|p| crate::store::space_of(p).to_string()).collect();
+    }
+    let gone = crate::drives::retired(store).unwrap_or_default();
+    crate::auth::users(store).into_iter().map(|u| u.username).chain(gone.into_keys()).collect()
 }
 
 /// Every text in `v` emptied, but for the ids (a file's, a transfer job's).
