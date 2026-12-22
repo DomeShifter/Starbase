@@ -1,18 +1,17 @@
 //! Live editing in the tab (docs/live-editing.md). While a file from the server is open, this
 //! tab keeps a WebSocket to the server's room for it: each change made here is shown at once and
-//! sent; changes from other tabs and people arrive in the server's order. When one arrives before
-//! ours are confirmed, the tab goes back to the server's copy, applies it and replays its own
-//! unconfirmed changes on top. The server saves the file, so the tab's own autosave is off.
+//! sent; changes from other tabs and people arrive in the server's order. What waits for the
+//! server's answer, and what an arriving change does to it, is the queue's (sync/src/queue.rs).
+//! The server saves the file, so the tab's own autosave is off.
 //! A server without live editing (an older one) is noticed and the tab saves as before.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
-use starsheets_sync::{self as sync, Change, ToClient, ToServer};
+use starsheets_sync::queue::{Heard, Queue};
+use starsheets_sync::{self as sync, ToClient, ToServer};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::Closure;
 
@@ -81,15 +80,6 @@ enum Event {
     Closed,
 }
 
-struct Pending {
-    cseq: u64,
-    /// The command it was, whatever it travels as.
-    id: String,
-    change: Change,
-    before: Arc<Workbook>,
-    after: Arc<Workbook>,
-}
-
 pub struct Live {
     /// The open file is a new spreadsheet whose first edits were kept to be sent as changes, and
     /// live editing has not connected since.
@@ -111,15 +101,8 @@ pub struct Live {
     client: String,
     open: bool,
     joined: bool,
-    seq: u64,
-    confirmed: Option<Arc<Workbook>>,
-    /// Our changes the server confirmed since `confirmed` was last brought up to date.
-    acked: Vec<Change>,
-    pending: VecDeque<Pending>,
-    /// A column or row resize still being dragged: its steps are merged into one change, sent when
-    /// the mouse is released, so one drag is one undo step on the server (to-do 2 row 13).
-    held: Option<gridcraft_engine::SyncStep>,
-    cseq: u64,
+    /// Our changes the server has not confirmed, and the server's copy they go on top of.
+    queue: Queue,
     retry_at: f64,
     failures: u32,
     /// This server has no live editing (or runs another build): the tab saves as before.
@@ -160,12 +143,7 @@ impl Default for Live {
             client: format!("{:012x}", (js_sys::Math::random() * 2f64.powi(48)) as u64),
             open: false,
             joined: false,
-            seq: 0,
-            confirmed: None,
-            acked: Vec::new(),
-            pending: VecDeque::new(),
-            held: None,
-            cseq: 0,
+            queue: Queue::default(),
             retry_at: 0.0,
             failures: 0,
             unsupported: false,
@@ -190,38 +168,6 @@ fn now_ms() -> f64 {
 }
 
 impl Live {
-    /// Drag-resizing a column or row runs the width command every frame. Those steps are held and
-    /// merged (first `before`, latest width and `after`) while the button is down, then go as one.
-    fn merge_resizes(&mut self, steps: Vec<gridcraft_engine::SyncStep>, doc: u64, dragging: bool) -> Vec<gridcraft_engine::SyncStep> {
-        let resize = |id: &str| matches!(id, "home.columnWidth" | "home.rowHeight");
-        let same_lines = |a: &gridcraft_engine::SyncStep, b: &gridcraft_engine::SyncStep| {
-            a.id == b.id && a.sheet == b.sheet && a.params.get("cols") == b.params.get("cols") && a.params.get("rows") == b.params.get("rows")
-        };
-        let mut out = Vec::with_capacity(steps.len());
-        for st in steps {
-            if st.doc == doc && resize(&st.id) {
-                match self.held.take() {
-                    Some(mut h) if same_lines(&h, &st) => {
-                        h.params = st.params;
-                        h.after = st.after;
-                        self.held = Some(h);
-                    }
-                    other => {
-                        out.extend(other);
-                        self.held = Some(st);
-                    }
-                }
-            } else {
-                out.extend(self.held.take());
-                out.push(st);
-            }
-        }
-        if !dragging {
-            out.extend(self.held.take());
-        }
-        out
-    }
-
     pub fn logic(&mut self, app: &mut SheetApp, ctx: &egui::Context, files: &crate::files::Files) {
         let target = files.linked().filter(|(doc, _)| app.session.document_index(*doc).is_some());
         if target != self.file {
@@ -279,28 +225,11 @@ impl Live {
         }
         let views = sheet_views(app);
         let log = app.session.sync_log.get_or_insert_with(Vec::new);
-        let steps = self.merge_resizes(std::mem::take(log), doc, ctx.input(|i| i.pointer.primary_down()));
+        let steps = self.queue.merge_resizes(std::mem::take(log), doc, ctx.input(|i| i.pointer.primary_down()));
         let mut changed = false;
         for st in steps.into_iter().filter(|s| s.doc == doc) {
-            match st.id.as_str() {
-                // Undo and redo are the server's: put this tab's own undo back and ask.
-                "edit.undo" | "edit.redo" => {
-                    if app.session.active().is_some_and(|d| d.uid == doc) {
-                        sync::restore_workbook(&mut app.session, &st.before);
-                        changed = true;
-                    }
-                    self.send(&if st.id == "edit.undo" { ToServer::Undo } else { ToServer::Redo });
-                }
-                _ => {
-                    let change = make_change(&st.id, st.sheet, st.selection.clone(), st.params.clone(), &st.before, &st.after);
-                    self.cseq += 1;
-                    let p = Pending { cseq: self.cseq, id: st.id, change, before: st.before, after: st.after };
-                    if self.joined && self.open {
-                        self.send(&ToServer::Change { cseq: p.cseq, base: self.seq, change: p.change.clone() });
-                    }
-                    self.pending.push_back(p);
-                }
-            }
+            let heard = self.queue.step(&mut app.session, st, self.joined && self.open);
+            changed |= self.act(app, None, heard);
         }
         let events: Vec<Event> = std::mem::take(&mut *self.inbox.borrow_mut());
         for ev in events {
@@ -308,8 +237,9 @@ impl Live {
         }
         let too_big = std::mem::take(&mut *self.too_big.borrow_mut());
         if !too_big.is_empty() {
-            self.pending.retain(|p| !too_big.contains(&p.cseq));
-            self.rebuild(app, None);
+            let typing_on = typing_sheet(app);
+            let heard = self.queue.drop_changes(&mut app.session, &too_big);
+            self.act(app, typing_on, heard);
             app.message = Some((
                 "Change not saved".into(),
                 "That change is too big to send to the server in one go, so it was undone here. Try it in smaller parts.".into(),
@@ -353,13 +283,13 @@ impl Live {
             .cloned()
             .collect();
         OTHERS.with(|o| *o.borrow_mut() = others);
-        let unsaved = !self.pending.is_empty() || self.held.is_some();
+        let unsaved = self.queue.unsaved();
         let (state, text) =
             crate::liveline::save_line(self.joined, self.can_edit, self.open, unsaved || self.server_dirty, unsaved, self.moving.reason());
         let status = LiveStatus { doc, status: SaveStatus::new(state, text), unsaved, saved_at: self.saved_at, last_edit: self.last_edit.clone() };
         STATUS.with(|s| *s.borrow_mut() = Some(status));
         // Once connected the edits have been sent (Welcome sends everything pending).
-        self.new_file &= !self.joined && !self.pending.is_empty();
+        self.new_file &= !self.joined && !self.queue.is_empty();
         NEW_UNSENT.with(|n| *n.borrow_mut() = self.new_file.then_some(doc));
         if !self.open {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -372,7 +302,7 @@ impl Live {
                 self.open = true;
                 if let Some((doc, id)) = &self.file {
                     // Only while the tab's copy is still the file as opened.
-                    let untouched = self.pending.is_empty() && app.session.active().is_some_and(|d| d.uid == *doc && Arc::ptr_eq(&d.wb, &d.saved));
+                    let untouched = self.queue.is_empty() && app.session.active().is_some_and(|d| d.uid == *doc && Arc::ptr_eq(&d.wb, &d.saved));
                     let have = self.have.clone().filter(|_| untouched);
                     self.send(&ToServer::Hello {
                         file: id.clone(),
@@ -438,27 +368,20 @@ impl Live {
                 app.session.read_only = crate::moving::read_only(can_edit, self.moving.on());
                 match wb {
                     Ok(wb) => {
-                        self.confirmed = Some(wb);
-                        self.acked.clear();
-                        self.seq = seq;
                         self.joined = true;
                         self.failures = 0;
                         self.sent_place = None;
-                        self.rebuild(app, None);
-                        restore_draft(app, self.file.as_ref().map(|(_, id)| id.as_str()).unwrap_or(""));
+                        let typing_on = typing_sheet(app);
                         // Everything not confirmed goes (again) on top of what the server has.
-                        let resend: Vec<ToServer> =
-                            self.pending.iter().map(|p| ToServer::Change { cseq: p.cseq, base: seq, change: p.change.clone() }).collect();
-                        for r in resend {
-                            self.send(&r);
-                        }
+                        let heard = self.queue.welcome(&mut app.session, seq, wb);
+                        self.act(app, typing_on, heard);
+                        restore_draft(app, self.file.as_ref().map(|(_, id)| id.as_str()).unwrap_or(""));
                     }
                     Err(e) => log::error!("live editing: {e}"),
                 }
                 true
             }
             ToClient::Applied { seq, client, cseq, change } => {
-                self.seq = seq;
                 self.server_dirty = true;
                 // Who made it, for "Last edit … by …": you, someone here, or the server's own work.
                 let by = if client == self.you {
@@ -467,73 +390,35 @@ impl Live {
                     self.people.iter().find(|p| p.client == client).map(|p| p.name.clone()).unwrap_or_else(|| "someone".into())
                 };
                 self.last_edit = Some(sync::LastEdit { by, at: (js_sys::Date::now() / 1000.0) as i64 });
-                if client == self.you {
-                    if self.pending.front().is_some_and(|p| p.cseq == cseq) {
-                        let p = self.pending.pop_front();
-                        if self.pending.is_empty() {
-                            self.confirmed = app.session.active().map(|d| d.wb.clone());
-                            self.acked.clear();
-                        } else if let Some(p) = p {
-                            self.acked.push(p.change);
-                        }
-                    }
-                    false
-                } else if self.pending.is_empty() && self.acked.is_empty() {
-                    if let Err(e) = sync::apply(&mut app.session, &change) {
-                        log::warn!("live editing: couldn't apply a change ({e}); asking for the file again");
-                        self.send(&ToServer::Resync);
-                    }
-                    self.confirmed = app.session.active().map(|d| d.wb.clone());
-                    true
-                } else {
-                    self.rebuild(app, Some(&change));
-                    true
-                }
+                let typing_on = typing_sheet(app);
+                let heard = self.queue.applied(&mut app.session, seq, client == self.you, cseq, &change);
+                self.act(app, typing_on, heard)
             }
             ToClient::Rejected { cseq, why } => {
-                let say = self.pending.iter().find(|p| p.cseq == cseq).is_none_or(|p| sync::say_refusal(&p.id, &why));
-                self.pending.retain(|p| p.cseq != cseq);
-                self.rebuild(app, None);
+                let typing_on = typing_sheet(app);
+                let (heard, say) = self.queue.rejected(&mut app.session, cseq, &why);
+                let changed = self.act(app, typing_on, heard);
                 if say {
                     app.message = Some(("Change not saved".into(), why));
                 }
-                true
+                changed
             }
             ToClient::NeedState { cseq } => {
-                let mut resend = Vec::new();
-                let mut from = false;
-                for p in self.pending.iter_mut() {
-                    if p.cseq == cseq {
-                        p.change = Change::State { patch: sync::make_patch(&p.before, &p.after) };
-                        from = true;
-                    }
-                    if from {
-                        resend.push(ToServer::Change { cseq: p.cseq, base: self.seq, change: p.change.clone() });
-                    }
-                }
-                for r in resend {
-                    self.send(&r);
-                }
-                false
+                let heard = self.queue.need_state(cseq);
+                self.act(app, None, heard)
             }
             ToClient::Reset { seq, workbook, spills } => {
                 let current = app.session.active().map(|d| d.wb.clone());
                 if let Ok(wb) = sync::workbook_from_parts(&workbook, &spills, current.as_deref()) {
-                    self.confirmed = Some(Arc::new(wb));
-                    self.acked.clear();
-                    self.seq = seq;
                     self.server_dirty = true;
-                    self.rebuild(app, None);
+                    let typing_on = typing_sheet(app);
+                    let heard = self.queue.reset(&mut app.session, seq, Arc::new(wb));
+                    self.act(app, typing_on, heard);
                 }
                 true
             }
             ToClient::Check { seq, hash } => {
-                if seq == self.seq
-                    && self.pending.is_empty()
-                    && self.acked.is_empty()
-                    && let Some(d) = app.session.active()
-                    && sync::fingerprint(&d.wb) != hash
-                {
+                if self.queue.differs(&app.session, seq, &hash) {
                     log::warn!("live editing: this tab's copy differs from the server's; getting it again");
                     self.send(&ToServer::Resync);
                 }
@@ -585,7 +470,7 @@ impl Live {
             ToClient::NoAccess { text } => {
                 self.denied = true;
                 self.disconnect();
-                self.pending.clear();
+                self.queue.clear();
                 self.people.clear();
                 app.session.read_only = true;
                 app.message = Some(("No access".into(), text));
@@ -597,7 +482,7 @@ impl Live {
                 let key = format!("starsheets_reload_{}", sync::BUILD);
                 let storage = web_sys::window().and_then(|w| w.session_storage().ok().flatten());
                 let tried = storage.as_ref().and_then(|s| s.get_item(&key).ok().flatten()).is_some();
-                if !tried && self.pending.is_empty() {
+                if !tried && self.queue.is_empty() {
                     if let Some(s) = &storage {
                         let _ = s.set_item(&key, "1");
                     }
@@ -615,46 +500,17 @@ impl Live {
         }
     }
 
-    /// Back to the server's copy (plus our confirmed changes and `remote`), then our unconfirmed
-    /// changes on top, each again from where it now starts.
-    fn rebuild(&mut self, app: &mut SheetApp, remote: Option<&Change>) {
-        let Some(confirmed) = self.confirmed.clone() else { return };
-        // The sheet of a cell being typed in, by name: a sheet that arrives from the server as a
-        // whole (on reconnecting, or changed by another tab) is a new sheet to GridCraft, which
-        // would then throw the typing away as "the sheet was deleted".
-        let typing_on = app
-            .editor
-            .as_ref()
-            .and_then(|e| app.session.active().filter(|d| d.uid == e.doc).and_then(|d| d.wb.sheet(e.sheet)).map(|sh| sh.name.clone()));
-        sync::restore_workbook(&mut app.session, &confirmed);
-        for c in std::mem::take(&mut self.acked) {
-            let _ = sync::apply(&mut app.session, &c);
-        }
-        if let Some(r) = remote
-            && let Err(e) = sync::apply(&mut app.session, r)
-        {
+    /// Does what the queue asks for after a step or a message; whether the workbook changed.
+    /// `typing_on`: the sheet being typed on before it (`typing_sheet`).
+    fn act(&self, app: &mut SheetApp, typing_on: Option<String>, heard: Heard) -> bool {
+        if let Some(e) = &heard.problem {
             log::warn!("live editing: couldn't apply a change ({e}); asking for the file again");
-            self.send(&ToServer::Resync);
         }
-        self.confirmed = app.session.active().map(|d| d.wb.clone());
-        let mut kept = VecDeque::new();
-        for mut p in self.pending.drain(..) {
-            let Some(before) = app.session.active().map(|d| d.wb.clone()) else { break };
-            if sync::apply(&mut app.session, &p.change).is_err() {
-                // It no longer applies (its sheet went): the server will reject it too.
-                kept.push_back(p);
-                continue;
-            }
-            let Some(after) = app.session.active().map(|d| d.wb.clone()) else { break };
-            if let Change::Cmd { fp, .. } = &mut p.change {
-                *fp = sync::change_fingerprint(&before, &after);
-            }
-            p.before = before;
-            p.after = after;
-            kept.push_back(p);
+        for m in &heard.send {
+            self.send(m);
         }
-        self.pending = kept;
-        if let (Some(name), Some(d)) = (typing_on, app.session.active())
+        if heard.rebuilt
+            && let (Some(name), Some(d)) = (typing_on, app.session.active())
             && let Some(e) = app.editor.as_mut()
             && e.doc == d.uid
             && e.sheet_in(&d.wb).is_none()
@@ -664,6 +520,7 @@ impl Live {
             e.sheet_uid = d.wb.sheets[i].uid.get();
             e.sheet_order = gridcraft_ui_egui::editor::sheet_order(&d.wb);
         }
+        heard.changed
     }
 
     /// Other people's selections on this sheet, in their colours; their name shows for a few
@@ -793,22 +650,12 @@ impl Live {
     }
 }
 
-/// What a step becomes on the wire: the command itself when it replays exactly, else the
-/// finished state of what it changed.
-fn make_change(
-    id: &str,
-    sheet: usize,
-    sel: gridcraft_engine::selection::Selection,
-    params: serde_json::Value,
-    before: &Workbook,
-    after: &Workbook,
-) -> Change {
-    if sync::replayable(id) && sync::server_allows(id) {
-        let fp = sync::change_fingerprint(before, after);
-        Change::Cmd { sheet, sel, id: id.to_string(), params, locale: sync::InputLocale::current(), fp }
-    } else {
-        Change::State { patch: sync::make_patch(before, after) }
-    }
+/// The sheet of a cell being typed in, by name: a sheet that arrives from the server as a whole
+/// (on reconnecting, or changed by another tab) is a new sheet to GridCraft, which would then
+/// throw the typing away as "the sheet was deleted". `act` puts the cell back on it.
+fn typing_sheet(app: &SheetApp) -> Option<String> {
+    let e = app.editor.as_ref()?;
+    app.session.active().filter(|d| d.uid == e.doc).and_then(|d| d.wb.sheet(e.sheet)).map(|sh| sh.name.clone())
 }
 
 /// ws(s)://<this site>/api/live, next to the page (the app may live in a sub-folder).
