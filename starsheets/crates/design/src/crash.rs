@@ -39,6 +39,9 @@ impl Watch {
         let crashed = seen.panicked || (seen.error && seen.answers == Some(false));
         crashed && !std::mem::replace(&mut self.shown, true)
     }
+
+    /// The message is on the page: never again.
+    pub fn drawn(&mut self) {}
 }
 
 /// The message as page elements, in the house colours: the page's ground, the text in the middle,

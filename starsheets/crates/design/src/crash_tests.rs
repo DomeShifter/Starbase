@@ -7,7 +7,7 @@ const FINE: Look = Look { panicked: false, error: false, answers: Some(true) };
 
 #[test]
 fn crash_message_says_the_agreed_words_with_one_button() {
-    assert_eq!(MESSAGE, "Starbase stopped working. Changes from the last few seconds may not be saved.");
+    assert_eq!(MESSAGE, "Starbase stopped working. Changes that were not saved yet may be lost.");
     assert_eq!(RELOAD, "Reload");
     for dark in [false, true] {
         let page = html(dark);
@@ -34,6 +34,7 @@ fn crash_message_shows_once_after_a_panic() {
     assert!(!watch.look(FINE));
     let panicked = Look { panicked: true, ..FINE };
     assert!(watch.look(panicked), "the first look after the crash shows it");
+    watch.drawn();
     for _ in 0..3 {
         assert!(!watch.look(panicked), "never a second one");
     }
@@ -51,7 +52,25 @@ fn crash_message_shows_when_the_app_stopped_without_a_panic() {
     let mut watch = Watch::default();
     let stopped = Look { panicked: false, error: true, answers: Some(false) };
     assert!(watch.look(stopped));
+    watch.drawn();
     assert!(!watch.look(stopped), "once");
+}
+
+/// A message that could not be drawn is tried again at the next looks, though the browser reports
+/// its error only once; and not for ever.
+#[test]
+fn crash_message_is_tried_again_until_it_is_drawn() {
+    let stopped = Look { panicked: false, error: true, answers: Some(false) };
+    let later = Look { error: false, answers: None, ..stopped };
+    let mut watch = Watch::default();
+    assert!(watch.look(stopped));
+    assert!(watch.look(later), "the first drawing failed: again");
+    watch.drawn();
+    assert!(!watch.look(later), "drawn: never a second one");
+
+    let mut watch = Watch::default();
+    let tries = (0..100).filter(|_| watch.look(stopped)).count();
+    assert_eq!(tries, 10, "a drawing that always fails is given up");
 }
 
 #[test]
@@ -89,4 +108,10 @@ fn crash_message_is_wired_into_every_app() {
         let guard = if app == "Sheets" { sheets_guard } else { web.as_str() };
         assert!(guard.contains("!starbase_design::crash::reloading()"), "{app}: Reload would ask 'Leave site?'");
     }
+    // Sheets' page has a guard of its own (changes on their way to the server).
+    let page = include_str!("../../../app/index.html");
+    let guards: Vec<&str> = page.lines().filter(|l| l.contains("addEventListener('beforeunload'")).collect();
+    assert_eq!(guards.len(), 1, "{guards:?}");
+    assert!(guards[0].contains("if (window.__ssUnsaved && !window.__sbReloading)"), "Reload would ask 'Leave site?': {}", guards[0]);
+    assert!(include_str!("crash.rs").contains("Reflect::set(&window, &\"__sbReloading\".into(), &true.into())"), "Reload does not tell the page");
 }
