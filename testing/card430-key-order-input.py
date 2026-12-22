@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Card 430: values typed in Sheets with a real keyboard, Enter or Tab after each, land in the cells they were typed for,
 also when several keys arrive within one drawn frame.
-  (default)   the proof: 60 values per case, on a page that draws every 150 ms and at the page's own pace
+  (default)   the proof: 60 values per case, on a page that draws every 150 ms and at the page's own pace; then, on the
+              slow page: accents from dead keys right after Enter, the tab hidden in the middle of typing, a click on
+              another cell and a drag right after fast typing
   measure     how often it goes wrong: 200 values per case at normal typing speed (8 keys a second, about 95 words a
               minute) and at 20, 50, 80 and 120 keys a second, on a page at its own pace and on one that draws slowly.
               Prints counts; wrong cells are not a FAIL here.
   normal      1000 values at 8 keys a second on the page at its own pace, then 200 each with frames at least 33, 50, 100
-              and 200 ms apart: wrong cells per 1000 values at which frame time. Only means something on a quiet machine.
+              and 200 ms apart, then 200 in a big sheet (20,000 rows of 20 columns, 40,000 formulas): wrong cells per 1000
+              values at which frame time. Only means something on a quiet machine.
 Each result names the time between the browser's frames while typing (median and the slowest 5%) and the machine's load.
 The keys come from the X server (xdotool), as from a real keyboard: Playwright's own keys wait for Chromium to answer
 each one, so several never share a frame there and the fault stayed unseen.
@@ -14,7 +17,7 @@ A slow page is made by handing out animation frames only every N ms. The keys th
 pressed, as with a page that draws a big sheet slowly, so several wait for the same frame.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card430-key-order-input.py [measure]
 Exit 1 on any FAIL, 3 when the test itself is broken (keys never shared a frame, a control not noticed)."""
-import json, os, secrets, subprocess, sys, time
+import io, json, os, secrets, subprocess, sys, time, zipfile
 from urllib.parse import quote
 from starbase_browser import session
 
@@ -37,6 +40,22 @@ def check(ok, what, d=""):
 def invalid(why): print("INVALID: " + why, flush=True); sys.exit(3)
 
 
+def big_xlsx():
+    """20,000 rows: 18 columns of numbers and 2 of formulas."""
+    rows = "".join(f'<row r="{r}">' + "".join(f'<c r="{chr(65 + c)}{r}"><v>{r * (c + 3) % 997}</v></c>' for c in range(18))
+                   + f'<c r="S{r}"><f>SUM(A{r}:R{r})</f></c><c r="T{r}"><f>S{r}*2</f></c></row>' for r in range(1, 20001))
+    ns, rel = "http://schemas.openxmlformats.org", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    ct = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", f'<Types xmlns="{ns}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="{ct}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{ct}.worksheet+xml"/></Types>')
+        z.writestr("_rels/.rels", f'<Relationships xmlns="{ns}/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        z.writestr("xl/workbook.xml", f'<workbook xmlns="{ns}/spreadsheetml/2006/main" xmlns:r="{rel}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{ns}/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+        z.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="{ns}/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>')
+    return out.getvalue()
+
+
 def main():
     b = os.environ.get("SBK_BROWSER") or "chromium"
     with session(browser=b, verify_theme=False) as s:
@@ -49,9 +68,13 @@ def main():
             r = json.loads(p.evaluate(f"async () => await starsheets.wait(starsheets.run({json.dumps(name)},{json.dumps(params)}))"))
             if "err" in r: invalid(f"command {name}: {r}")
 
-        def new_sheet():
-            r = c.request.post(s.base + f"/api/new?kind=sheet&name={quote(s.unique('c430'))}&folder=&token=r{secrets.token_hex(5)}")
-            fid = r.json()["id"]; s.goto(f"/?file={fid}&test", page=p); end = time.time() + 90
+        def new_sheet(big=False):
+            name = quote(s.unique("c430"))
+            r = (c.request.post(s.base + f"/api/files?folder=&name={name}.xlsx", data=big_xlsx()) if big else
+                 c.request.post(s.base + f"/api/new?kind=sheet&name={name}&folder=&token=r{secrets.token_hex(5)}"))
+            if not r.ok: invalid(f"new sheet: {r.status} {r.text()[:200]}")
+            fid = r.json()["id"]
+            s.goto(f"/?file={fid}&test", page=p); end = time.time() + 90
             while time.time() < end:
                 try:
                     if state().get("fileId") == fid: break
@@ -64,9 +87,10 @@ def main():
             run("selection.set", range=rng); st = state()
             return {a: t for a, t in (st.get("cells") or st.get("selection_cells") or []) if t}
 
-        def case(key, rate, gap, count):
+        def case(key, rate, gap, count, big=False):
             """Types `count` values, `rate` keys a second, and compares every cell."""
-            new_sheet(); run("selection.set", range="A1")
+            col = "V" if big else "A"
+            new_sheet(big); run("selection.set", range=f"{col}1")
             p.evaluate(f"() => {{ window.__gap = {gap}; window.__shared = 0; window.__most = 0; window.__total = 0; window.__times = []; window.__probe = true; }}")
             want, keys, took = {}, [], 0
 
@@ -85,7 +109,7 @@ def main():
                     elif time.time() - since > 3: break
             for n in range(count):
                 text = f"{chr(97 + n % 26) * 2}{n:02d}"
-                want[f"A{n + 1}" if key == "Enter" else f"{chr(65 + n % 20)}{n // 20 + 1}"] = text
+                want[f"{col}{n + 1}" if key == "Enter" else f"{chr(65 + n % 20)}{n // 20 + 1}"] = text
                 keys += [*text, "Return" if key == "Enter" else "Tab"]
                 if key == "Tab" and n % 20 == 19:  # the next row
                     send(); settled(); run("selection.set", range=f"A{n // 20 + 2}")
@@ -97,15 +121,77 @@ def main():
             if len(frames) < 10: invalid(f"only {len(frames)} frame times")
             mid, slow = (max(gap, round(frames[int(len(frames) * q)])) for q in (0.5, 0.95))
             got = {}
-            for row in range(1, count + 6, 100): got.update(cells(f"A{row}:T{row + 99}"))
+            for row in range(1, count + 6, 100): got.update(cells(f"{col}{row}:{'V' if big else 'T'}{row + 99}"))
             wrong = sorted(k for k in set(want) | set(got) if want.get(k) != got.get(k))
-            print(f"CASE {b} {key} asked={rate}/s real={sent / took:.0f}/s frame>={gap}ms frame time={mid}ms (slowest 5%: {slow}ms) load5={open('/proc/loadavg').read().split()[1]} "
+            print(f"CASE {b} {'BIG ' if big else ''}{key} asked={rate}/s real={sent / took:.0f}/s frame>={gap}ms frame time={mid}ms (slowest 5%: {slow}ms) load5={open('/proc/loadavg').read().split()[1]} "
                   f"values={count} wrong={len(wrong)} per 1000={1000 * len(wrong) / count:.0f} "
                   f"frames with several keys={shared} most keys in a frame={most} e.g. {[(k, want.get(k), got.get(k)) for k in wrong[:3]]}", flush=True)
             return wrong, shared, want
 
+        def xdo(*args): subprocess.run(["xdotool", *map(str, args)], check=True)
+
+        def screen(x, y):
+            """Where a point of the page is on the X screen."""
+            return p.evaluate("""([x, y]) => window.mozInnerScreenX !== undefined ? [Math.round(mozInnerScreenX + x), Math.round(mozInnerScreenY + y)]
+                : [Math.round(screenX + (outerWidth - innerWidth) / 2 + x), Math.round(screenY + outerHeight - innerHeight + y)]""", [x, y])
+
+        def slow(gap): p.evaluate(f"() => {{ window.__gap = {gap}; window.__shared = 0; window.__total = 0; }}")
+
+        def rest(secs=4): time.sleep(secs); slow(0); time.sleep(1)
+
+        def shared():
+            n = p.evaluate("window.__shared")
+            if n < 2: invalid(f"only {n} frames had several keys: nothing proven")
+
+        def edges():
+            burst = ["key", "--delay", 15]
+            # ê and ü with dead keys, first thing after Enter.
+            subprocess.run(["setxkbmap", "-layout", "us", "-variant", "intl"], check=True); time.sleep(0.5)
+            new_sheet(); run("selection.set", range="A1"); slow(200); want = {}
+            keys = []
+            for n in range(12):
+                dead, letter, seen = (("dead_circumflex", "e", "ê"), ("dead_diaeresis", "u", "ü"))[n % 2]
+                keys += [dead, letter, "t", "Return"]; want[f"A{n + 1}"] = seen + "t"
+            xdo(*burst, *keys); time.sleep(4); shared(); rest(1); got = cells("A1:C20")
+            if not any("ê" in t or "ü" in t for t in got.values()): invalid(f"the dead keys made no accents here: {got}")
+            check(got == want, f"{b}: ê and ü from dead keys right after Enter", got)
+            subprocess.run(["setxkbmap", "-layout", "us"], check=True); time.sleep(0.5)
+
+            # The tab is hidden while keys wait for their frame, and shown again.
+            new_sheet(); run("selection.set", range="A1"); slow(700)
+            xdo(*burst, *[k for n in range(8) for k in ("w", str(n), "Return")])
+            other = c.new_page(); other.bring_to_front(); time.sleep(0.2); real = p.evaluate("document.hidden")
+            if not real:  # the test browser says "visible" to every tab: tell the page as its own tests do
+                p.evaluate("() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); }")
+            time.sleep(4)
+            if not real: p.evaluate("() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); }")
+            other.close(); p.bring_to_front(); time.sleep(1); shared(); rest(); got = cells("A1:C20")
+            check(got == {f"A{n + 1}": f"w{n}" for n in range(8)}, f"{b}: the tab hidden in the middle of typing ({'really hidden' if real else 'told it is hidden'})", got)
+
+            # Type, click another cell, type.
+            new_sheet(); at = screen(640, 520)
+            xdo("mousemove", *at, "click", 1); time.sleep(1); xdo("key", "--delay", 150, "m", "Return"); time.sleep(1)
+            there = next((a for a, t in cells("A1:T60").items() if t == "m"), None)
+            if not there: invalid("the click chose no cell")
+            run("selection.set", range="A1"); slow(300)
+            xdo(*burst, "1", "Return", "2", "Return", "3", "mousemove", *at, "click", 1, *burst, "z", "z", "Return", "y", "Return")
+            time.sleep(3); shared(); rest(); got = cells("A1:T60"); below = there[0] + str(int(there[1:]) + 1)
+            check(got == {"A1": "1", "A2": "2", "A3": "3", there: "zz", below: "y"}, f"{b}: type, click another cell, type", got)
+
+            # A drag right after fast typing selects: Delete then empties more than one cell.
+            new_sheet(); a, z = screen(500, 420), screen(800, 520)
+            run("selection.set", range="D5:T60"); full = 0
+            for row in range(5, 40):
+                for column in "DEFGHIJ": run("cell.set", cell=f"{column}{row}", input="f"); full += 1
+            run("selection.set", range="A1"); slow(300)
+            xdo(*burst, "1", "Return", "2", "Return", "3", "Return", "mousemove", *a, "mousedown", 1, "mousemove", (a[0] + z[0]) // 2, (a[1] + z[1]) // 2, "mousemove", *z, "mouseup", 1)
+            time.sleep(3); shared(); xdo("key", "Delete"); rest(); got = cells("A1:T60"); left = sum(t == "f" for t in got.values())
+            check([got.get(f"A{n}") for n in (1, 2, 3)] == ["1", "2", "3"] and full - left >= 4, f"{b}: a drag right after fast typing selects", f"emptied {full - left} of {full}")
+            p.screenshot(path=os.path.join(s.shots, f"{b}-drag.png"))
+
         if NORMAL:
             for gap, count in ((0, 1000), (33, 200), (50, 200), (100, 200), (200, 200)): case("Enter", 8, gap, count)
+            case("Enter", 8, 0, 200, big=True)
             return
         if MEASURE:
             for key, rate, gap in (("Enter", 8, 0), ("Enter", 20, 0), ("Enter", 50, 0), ("Enter", 80, 0), ("Enter", 120, 0),
@@ -119,6 +205,7 @@ def main():
             p.screenshot(path=os.path.join(s.shots, f"{b}-{key}.png"))
             wrong, _, want = case(key, 40, 0, 60)
             check(not wrong, f"{b}: {key}, the page's own pace: all 60 values are in their own cells", wrong[:8])
+        edges()
         # The comparison sees a wrong cell.
         run("cell.set", cell="A1", input="planted")
         if cells("A1:T5").get("A1") == want["A1"]: invalid("a wrong value was not noticed")
