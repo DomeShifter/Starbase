@@ -23,6 +23,9 @@ pub enum Item {
 }
 use Item::{Cmd, CmdWith, Sep, Sub};
 
+/// What a download holds, at the right of its row (card 408).
+const THIS_SHEET: &str = "This sheet";
+
 /// The menu bar: Sheets' order and wording, items limited to commands GridCraft already has.
 pub const MENUS: &[(&str, &[Item])] = &[
     (
@@ -36,10 +39,11 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Sub(
                 "Download",
                 &[
-                    Cmd("Microsoft Excel (.xlsx)", "file.saveAs", ""),
-                    Cmd("PDF (.pdf)", "file.exportPdf", ""),
-                    Cmd("Web page (.html)", "file.exportHtml", ""),
-                    Cmd("Comma-separated values (.csv)", "file.exportCsv", ""),
+                    // On the right: what the file holds (card 408).
+                    Cmd("Microsoft Excel (.xlsx)", "file.saveAs", "All sheets"),
+                    Cmd("PDF (.pdf)", "file.exportPdf", THIS_SHEET),
+                    Cmd("Web page (.html)", "file.exportHtml", THIS_SHEET),
+                    Cmd("Comma-separated values (.csv)", "file.exportCsv", THIS_SHEET),
                 ],
             ),
             Sep,
@@ -1663,6 +1667,12 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
             ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::altcolours::REQUEST), true));
             return;
         }
+        // The engine's own commands write to a file path, which a web page hasn't got (card 408):
+        // without one, the same export the Excel and PDF rows get, a browser download.
+        "file.exportHtml" | "file.exportCsv" if params.get("path").is_none() => {
+            gridcraft_ui_egui::backstage::export_as(app, if id == "file.exportCsv" { "csv" } else { "html" });
+            return;
+        }
         _ => {}
     }
     if !id.starts_with("panel:") && !id.starts_with("ui:") && !matches!(id, "edit.copy" | "edit.cut" | "edit.paste") {
@@ -1897,7 +1907,8 @@ fn menu_items_in(app: &mut SheetApp, ui: &mut Ui, items: &[Item], path: &str, pa
         Cmd(l, ..) | CmdWith(l, ..) | Sub(l, _) => menu_icon(l).is_some(),
         Sep => false,
     });
-    let width = menu_style(ui, with_icons);
+    // File › Download's rows say what the file holds: they need the wide menu, icons or not.
+    let width = menu_style(ui, with_icons || items.iter().any(|i| matches!(i, Cmd(_, _, THIS_SHEET))));
     for item in items {
         match item {
             Cmd(label, id, keys) if is_merge(id) => {
