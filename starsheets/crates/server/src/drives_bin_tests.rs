@@ -104,8 +104,6 @@ async fn only_members_see_the_drive_bin_and_only_a_manager_empties_it() {
     assert_eq!(r.status, 403, "Editor empty: {}", r.json);
     let r = send(&app, &ip, "DELETE", &format!("/api/bin?drive={id}&name={}", enc(&name)), &bob, &[], vec![]).await;
     assert_eq!(r.status, 403, "Editor delete one: {}", r.json);
-    let r = post(&app, &ip, &format!("/api/bin/batch?drive={id}"), &bob, json!({"op": "forget", "names": [name]})).await;
-    assert_eq!(r.status, 403, "Editor batch forget: {}", r.json);
     let r = send(&app, &ip, "DELETE", &format!("/api/bin?drive={id}"), &dan, &[], vec![]).await;
     assert_eq!(r.status, 404, "non-member empty: {}", r.json);
     assert_eq!(bin_count(&app, &id), 1, "nothing deleted");

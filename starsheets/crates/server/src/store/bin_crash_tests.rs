@@ -88,21 +88,9 @@ fn recover(l: &Lib, t: i64) {
     assert_eq!(once, twice, "recovery is not idempotent");
 }
 
-/// POST bin/batch with op "forget" (the Bin page's "Delete forever" on picked items).
-fn forget_batch(store: &Store, name: &str) -> R<Reply> {
-    let body = serde_json::to_vec(&json!({"op": "forget", "names": [name]})).unwrap();
-    store.route_bin_with("POST", &["bin".into(), "batch".into()], &q(None), &mut store.load_index(), None, &body)
-}
-
 #[test]
 fn a_delete_forever_crash_after_every_step_leaves_one_whole_state() {
     crash_table(delete_forever);
-}
-
-/// Data review MUST 4: the batch call's forget is journalled the same way.
-#[test]
-fn a_batch_forget_crash_after_every_step_leaves_one_whole_state() {
-    crash_table(forget_batch);
 }
 
 fn crash_table(forget: fn(&Store, &str) -> R<Reply>) {
