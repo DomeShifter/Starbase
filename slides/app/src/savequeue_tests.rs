@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
 use crate::savequeue::{
-    Answer, Copied, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copied, copy_in_own_files, may_read, may_save, may_show, next, next_step,
+    Answer, Copied, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copied, copy_in_own_files, may_save, may_show, next, next_step,
     typed_too_early,
 };
 
@@ -294,19 +294,5 @@ fn s417b_copy_takes_the_page_only_when_its_content_is_on_it() {
     }
     for page in [Page::Live, Page::Live.look(), BACK, RESTORED] {
         assert_eq!(copied(page, true), Copied::Beside { restored: true }, "{page:?}, a Restore is on its way");
-    }
-}
-
-/// A big presentation on a slow line is read once: only a read without any answer is asked again.
-#[test]
-fn s417b_file_is_not_asked_for_again_while_it_arrives() {
-    for (now, next, out, want, why) in [
-        (100.0, 0.0, None, true, "nothing is under way"),
-        (100.0, 200.0, None, false, "a read just failed"),
-        (100.0, 0.0, Some((90.0, false)), false, "asked a moment ago"),
-        (100.0, 0.0, Some((70.0, false)), true, "no answer for so long"),
-        (900.0, 0.0, Some((70.0, true)), false, "its answer is arriving"),
-    ] {
-        assert_eq!(may_read(now, next, out, 30.0), want, "{why}");
     }
 }

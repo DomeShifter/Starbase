@@ -68,12 +68,6 @@ pub fn copied(page: Page, restoring: bool) -> Copied {
     }
 }
 
-/// Whether to ask for the file (again) at `now`, on the way back to it. `next`: not before then;
-/// `out`: when the read under way began, and whether its answer is arriving, which is never cut off.
-pub fn may_read(now: f64, next: f64, out: Option<(f64, bool)>, wait: f64) -> bool {
-    now >= next && out.is_none_or(|(began, arriving)| !arriving && now - began >= wait)
-}
-
 /// What closing or opening Version history asks of the page ([`back_to_file`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Go {

@@ -25,7 +25,7 @@
 //! [`RETRY_MS`]; leaving the page asks first while anything is not yet on the server.
 
 use crate::savequeue::{
-    Answer, Copied, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copied, copy_in_own_files, may_read, may_save, may_show, next, next_step,
+    Answer, Copied, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copied, copy_in_own_files, may_save, may_show, next, next_step,
     typed_too_early,
 };
 use std::cell::RefCell;
@@ -46,10 +46,8 @@ const QUIET_MS: f64 = 2000.0;
 const RETRY_MS: f64 = 15_000.0;
 /// How long after a failed read of the current file (back from an older version) it is read again.
 const REREAD_MS: f64 = 5_000.0;
-/// How long the way back may take before the person is told; a read without any answer is given up
-/// and asked again after [`READ_AGAIN_MS`].
+/// How long the way back may take before the person is told.
 const SLOW_MS: f64 = 8_000.0;
-const READ_AGAIN_MS: f64 = 30_000.0;
 /// Typing while the file is not back on the page: it goes nowhere, so it is said.
 const NOT_OPEN: &str = "This presentation isn't open yet, so nothing can be typed";
 const TRYING: &str = "Trying again by itself; keep this tab open.";
@@ -133,29 +131,12 @@ struct Opened {
     base: String,
 }
 
-/// A read of the file on the way back.
-struct Reading {
-    began: f64,
-    /// The server has answered, and the file is arriving.
-    arriving: bool,
-    abort: Option<web_sys::AbortController>,
-}
-
-impl Drop for Reading {
-    /// One that is given up doesn't go on taking up the line.
-    fn drop(&mut self) {
-        if let Some(a) = &self.abort {
-            a.abort();
-        }
-    }
-}
-
 /// The way back to the file, while [`Page::Returning`] (times in ms).
 #[derive(Default)]
 struct Return {
     since: f64,
-    /// The read under way; the next one starts no sooner than `next`.
-    reading: Option<Reading>,
+    /// The file was asked for: never again before that read has failed, and no sooner than `next`.
+    reading: bool,
     next: f64,
     /// The person was told that it takes long, or that a read failed.
     told: bool,
@@ -265,13 +246,7 @@ impl Link {
             return None;
         }
         let folder = query_param("folder").unwrap_or_default();
-        let state = Rc::new(RefCell::new(State {
-            id,
-            folder,
-            page: Page::Returning { restored: false },
-            back: Return { since: now(), ..Return::default() },
-            ..Default::default()
-        }));
+        let state = Rc::new(RefCell::new(State { id, folder, ..Default::default() }));
         CURRENT.with(|c| *c.borrow_mut() = Some(state.clone()));
         let link = Self { state, ctx, dialogs: Rc::default() };
         link.ask_who();
@@ -410,23 +385,11 @@ impl Link {
     }
 
     async fn read(&self, id: &str) {
-        let (cycle, base, signal) = {
+        let (cycle, base) = {
             let s = self.state.borrow();
-            let signal = s.back.reading.as_ref().and_then(|r| r.abort.as_ref()).map(web_sys::AbortController::signal);
-            (s.cycle, s.version.clone(), signal)
+            (s.cycle, s.version.clone())
         };
-        let arriving = || {
-            if !signal.as_ref().is_some_and(web_sys::AbortSignal::aborted)
-                && let Some(r) = &mut self.state.borrow_mut().back.reading
-            {
-                r.arriving = true;
-            }
-        };
-        let got = fetch_with("GET", &api(&format!("api/files/{id}")), None, None, signal.as_ref(), arriving).await;
-        if signal.as_ref().is_some_and(web_sys::AbortSignal::aborted) {
-            return;
-        }
-        match got {
+        match fetch("GET", &api(&format!("api/files/{id}")), None, None).await {
             Ok((200, headers, bytes)) => {
                 let name = header(&headers, "X-File-Name")
                     .map(|n| serde_json::from_str::<String>(&n).unwrap_or(n))
@@ -454,7 +417,7 @@ impl Link {
             }
             Err(e) => {
                 let why = format!("Couldn't reach the server: {e}");
-                self.not_read(cycle, &why);
+                if base.is_empty() { self.fail(&why) } else { self.not_read(cycle, &why) }
             }
         }
         self.ctx.request_repaint();
@@ -465,11 +428,6 @@ impl Link {
     fn signed_out(&self, cycle: u64) {
         if unsaved() {
             return self.not_read(cycle, "Couldn't open the presentation: you're signed out. Sign in on the home screen in another tab");
-        }
-        {
-            let mut s = self.state.borrow_mut();
-            s.back.reading = None;
-            s.back.next = now() + REREAD_MS;
         }
         sign_in_and_return();
     }
@@ -483,7 +441,7 @@ impl Link {
         }
         let again = matches!(s.page, Page::Returning { .. });
         if again {
-            s.back.reading = None;
+            s.back.reading = false;
             s.back.next = now() + REREAD_MS;
             s.back.told = true;
         }
@@ -568,7 +526,13 @@ impl Link {
                     self.set_page(older);
                 }
             }
-            Show::Current => {
+            Show::Restored(file) if self.id().as_ref() == Some(&file) => {
+                if self.save_typing(app) {
+                    self.set_page(Page::Returning { restored: true });
+                }
+            }
+            // Or the page has moved on to a copy, which that Restore did not change.
+            Show::Current | Show::Restored(_) => {
                 let go = {
                     let s = self.state.borrow();
                     back_to_file(s.page, s.dirty || s.saves.unsaved())
@@ -578,13 +542,6 @@ impl Link {
                     // Shown only if nothing here is unsaved by then.
                     Go::ReadQuietly => self.open(app),
                     Go::Back(page) => self.set_page(page),
-                }
-            }
-            // The page has moved on to a copy, which that Restore did not change.
-            Show::Restored(file) if self.id().as_ref() != Some(&file) => {}
-            Show::Restored(_) => {
-                if self.save_typing(app) {
-                    self.set_page(Page::Returning { restored: true });
                 }
             }
         }
@@ -616,10 +573,8 @@ impl Link {
             Step::Read => {
                 let start = {
                     let mut s = self.state.borrow_mut();
-                    let start = may_read(t, s.back.next, s.back.reading.as_ref().map(|r| (r.began, r.arriving)), READ_AGAIN_MS);
-                    if start {
-                        s.back.reading = Some(Reading { began: t, arriving: false, abort: web_sys::AbortController::new().ok() });
-                    }
+                    let start = !s.back.reading && t >= s.back.next;
+                    s.back.reading |= start;
                     start
                 };
                 if start {
@@ -1270,20 +1225,7 @@ fn header(h: &web_sys::Headers, name: &str) -> Option<String> {
 
 /// One request to the server, with the page's sign-in cookie: (status, headers, body).
 pub(crate) async fn fetch(method: &str, url: &str, if_match: Option<&str>, body: Option<&[u8]>) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
-    fetch_with(method, url, if_match, body, None, || {}).await
-}
-
-/// [`fetch`], given up through `signal`; `answered` is called when the answer begins to arrive.
-async fn fetch_with(
-    method: &str,
-    url: &str,
-    if_match: Option<&str>,
-    body: Option<&[u8]>,
-    signal: Option<&web_sys::AbortSignal>,
-    answered: impl FnOnce(),
-) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
     let init = web_sys::RequestInit::new();
-    init.set_signal(signal);
     init.set_method(method);
     init.set_credentials(web_sys::RequestCredentials::SameOrigin);
     let headers = web_sys::Headers::new().map_err(|e| format!("{e:?}"))?;
@@ -1302,7 +1244,6 @@ async fn fetch_with(
         .map_err(|_| "the network request failed".to_string())?
         .dyn_into()
         .map_err(|_| "bad reply")?;
-    answered();
     let buf = JsFuture::from(resp.array_buffer().map_err(|e| format!("{e:?}"))?).await.map_err(|e| format!("{e:?}"))?;
     Ok((resp.status(), resp.headers(), js_sys::Uint8Array::new(&buf).to_vec()))
 }

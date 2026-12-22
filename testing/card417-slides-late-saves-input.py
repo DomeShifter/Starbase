@@ -10,8 +10,7 @@ ada types in a real browser; bob saves through the API; failed, slow and cut req
   refused : one save is answered 403. WANTED: said, not sent again by itself, still unsaved; the next edit goes.
   inflight : her save is on its way when she restores, and is answered before the Restore is. WANTED: no word of
       "someone else"; one copy, called hers from before the Restore.
-  early : typing before the file has arrived. WANTED: it goes nowhere and says so; nothing is saved by itself.
-  silent : as slow, but the first read is never answered: it is given up and asked again after 30 s.
+  viewer / missing : ordinary openings, by someone who may only view, and of a file that is gone.
   cut / slow : back from an older version while the current file gets no answer (or a late one): typing does
       nothing and says so, a message shows, the newest file comes back by itself and can then be edited.
   moving : the folder moves while she types: the words are on the server once it ends, never "saved" before.
@@ -23,7 +22,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["open", "back", "restore", "own", "signout", "refused", "inflight", "early", "cut", "slow", "silent", "moving", "fast"]
+CASES = ["open", "back", "restore", "own", "signout", "refused", "inflight", "viewer", "missing", "cut", "slow", "moving", "fast"]
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
 MOVING = "\u201cTeam\u201d is being moved. Try again when it has finished."  # the server's words (place.rs, moving_text)
@@ -56,9 +55,10 @@ def replaced(b, old, new, only=".xml"):
 
 
 def titled(b):
-    """A blank presentation has no text box to type in: this puts one with TITLE on its slide."""
+    """A blank presentation has no text box to type in: this puts one with TITLE on its slide, as high as
+    its text (typing makes a higher one shrink, and the next double-click would miss it)."""
     box = """<p:sp><p:nvSpPr><p:cNvPr id="99" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1219200" y="1371600"/>\
-<a:ext cx="9753600" cy="1714500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:p>\
+<a:ext cx="9753600" cy="702000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:p>\
 <a:pPr algn="ctr"/><a:r><a:rPr lang="en-GB" sz="4000"/><a:t>TITLE</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>"""
     return replaced(b, "</p:spTree>", box, only="ppt/slides/slide1.xml")
 
@@ -75,9 +75,9 @@ class Deck:
         self.reads = None            # what the next read of the file meets: "cut" / "slow"
         self.refuse = False          # the server answers 403 to saves
         self.hold = None             # [] : saves and the Restore's answer are kept here until let go
-        self.held, self.moving, self.refused, self.puts = [], False, 0, []
+        self.held, self.moving, self.refused, self.puts, self.gets = [], False, 0, [], 0
         self.stem = f"c417-{case}-{secrets.token_hex(3)}"
-        ada = self.api("ada") if case == "own" else s.ctx.request
+        ada = self.api("ada") if case in ("own", "viewer") else s.ctx.request
 
         def ask(what, method, path, **kw):
             r = ada.fetch(s.base + path, method=method, **kw)
@@ -91,7 +91,7 @@ class Deck:
             folder = f"ada/{self.stem}-team"
             ask("folder made", "POST", f"/api/folders?path={q(folder)}")
         self.fid = ask("presentation made", "POST", f"/api/files?folder={q(folder)}&name={self.stem}.pptx", data=data).json()["id"]
-        ask("shared with bob", "POST", f"/api/files/{self.fid}/sharing", data='{"people":{"bob":"edit"}}', headers=J)
+        ask("shared with bob", "POST", f"/api/files/{self.fid}/sharing", data=json.dumps({"people": {"bob": "view" if case == "viewer" else "edit"}}), headers=J)
         s.pg.route("**/api/files**", self.meet)
         s.open("slides", path=f"/slides/?file={self.fid}&test")
         s.need(s.wait_for(lambda: self.shell().get("serverName") and self.dump(), 40), "opened")
@@ -100,6 +100,7 @@ class Deck:
     def meet(self, route):
         r = route.request
         mine = r.url.split("?")[0].endswith(f"/api/files/{self.fid}")
+        self.gets += r.method == "GET" and mine
         if r.method == "PUT" and re.search(r"/api/files/[0-9a-f]+$", r.url):
             self.puts.append((self.save_error, r.headers.get("if-match", "")))
             if self.save_error:
@@ -160,7 +161,7 @@ class Deck:
         return [f for f in self.get("/api/files").json()["files"] if self.stem in f["name"] and "conflicted" in f["name"]]
 
     def edit(self):
-        self.s.pg.mouse.dblclick(758, 320)
+        self.s.pg.mouse.dblclick(758, 282)
         self.s.pg.wait_for_timeout(500)
         self.s.pg.keyboard.press("Control+End")
 
@@ -201,8 +202,13 @@ class Deck:
         s.click_text(oldest if oldest in rows() else rows()[-1])
         assert s.wait_for(lambda: self.page() == "older" and gone not in self.dump(), 20, 0.2), "the older version never showed"
 
+    def said(self):
+        """The title row's message, and the save icon's own words (a failed save's are only there)."""
+        sh = self.shell()
+        return f"{sh.get('notice') or ''} / {sh.get('saved') or ''}"
+
     def notice_has(self, *parts, secs=40):
-        return bool(self.s.wait_for(lambda: all(p in (self.shell().get("notice") or "") for p in parts), secs, 0.2))
+        return bool(self.s.wait_for(lambda: all(p in self.said() for p in parts), secs, 0.2))
 
 
 def failed_save(d):
@@ -230,7 +236,7 @@ def failed_save(d):
     d.save_error = False
     kept = f'{d.stem}.pptx" was restored' if restored else "Someone else changed"
     d.res["she is told"] = d.notice_has(kept, "(conflicted copy)", *(["in your own files"] if how == "own" else []))
-    print("  told:", d.shell().get("notice"), flush=True)
+    print("  told:", d.said(), flush=True)
     s.shot(f"{how}-told")
     d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 20)) and "ADATWO" in d.server(d.copies()[0])
     if how == "own":
@@ -250,7 +256,7 @@ def failed_save(d):
 
 
 def slow_way_back(d):
-    """cut, slow, silent."""
+    """cut, slow."""
     s = d.s
     with s.setup():
         d.typed_and_saved("FIRST")
@@ -259,7 +265,7 @@ def slow_way_back(d):
         s.need(s.wait_for(lambda: "NEWEST" in d.dump(), 40), "newest file on the page")
         s.click_text("save-icon")
         d.pick_oldest("NEWEST")
-    d.reads = d.case
+    d.reads, gets = d.case, d.gets
     s.click_text("history:close")
     assert s.wait_for(lambda: d.reads is None, 10, 0.1), "the page never read the current file"
     if d.case == "cut":  # read again after 5 s
@@ -272,10 +278,11 @@ def slow_way_back(d):
     if d.case != "cut":
         d.res["a plain message"] = d.notice_has("slow to answer", secs=15)
         s.shot(f"{d.case}-message")
-    if d.case == "slow":
+        s.pg.wait_for_timeout(25000)  # however long it takes, it is not asked twice
+        d.res["asked once"] = len(d.held) == 1 and d.gets == gets + 1
         for r in d.held:
             r.continue_()
-    d.res["the newest file comes back"] = bool(s.wait_for(lambda: d.page() == "live" and "NEWEST" in d.dump(), 45 if d.case == "silent" else 20, 0.2))
+    d.res["the newest file comes back"] = bool(s.wait_for(lambda: d.page() == "live" and "NEWEST" in d.dump(), 20, 0.2))
     d.res["nothing was saved meanwhile"] = "NEWEST" in d.server() and "EDIT" not in d.server()
     s.hook("slide.new")
     before = len(d.puts)
@@ -317,7 +324,7 @@ def inflight(d):
     d.hold = None
     save.continue_()  # the server: changed elsewhere
     s.pg.wait_for_timeout(3000)
-    d.res["nobody is blamed, no copy yet"] = "Someone else" not in (d.shell().get("notice") or "") and d.copies() == []
+    d.res["nobody is blamed, no copy yet"] = "Someone else" not in d.said() and d.copies() == []
     d.res["still unsaved"] = d.shell().get("saved") != "saved"
     restore.fulfill(response=answer)
     d.res["she is told"] = d.notice_has(f'{d.stem}.pptx" was restored', "(conflicted copy)")
@@ -327,27 +334,35 @@ def inflight(d):
     d.res["the restored file stays"] = "ADATWO" not in d.server() and "ADATWO" not in d.dump() and d.saved()
 
 
-def early(d):
+def viewer(d):
+    """An ordinary opening by someone who may only view: shown, read only, nothing sent or asked twice."""
+    s = d.s
+    s.pg.wait_for_timeout(12000)  # past the "slow to answer" and "read again" times
+    d.res["the file is shown, read only"] = "TITLE" in d.dump() and d.shell().get("viewOnly") is True and d.page() == "live"
+    d.edit()
+    s.pg.keyboard.type("EDIT", delay=20)
+    s.pg.wait_for_timeout(5000)
+    s.shot("viewer")
+    d.res["nothing saved, no message"] = d.puts == [] and d.server() == "TITLE" and not d.shell().get("notice")
+    d.res["read once"] = d.gets == 1
+
+
+def missing(d):
+    """An ordinary opening of a file that is not there (any more)."""
     s = d.s
     with s.setup():
-        d.reads = "slow"
+        r = s.ctx.request.delete(s.base + f"/api/files/{d.fid}")
+        s.need(r.status < 300, "deleted", r.status)
+        r = s.ctx.request.get(s.base + f"/api/files/{d.fid}")
+        s.need(r.status == 404, "gone", r.status)
+        d.gets = 0
         s.open("slides", path=f"/slides/?file={d.fid}&test")
-        s.need(s.wait_for(lambda: d.held and d.page() == "returning", 40, 0.2), "the page waits for its file")
-    before = len(d.puts)
-    d.edit()
-    s.pg.keyboard.type("EARLY", delay=20)
-    d.res["it is said"] = d.notice_has("isn't open yet", secs=3)
-    s.hook("slide.new")
-    s.shot("early")
-    for r in d.held:
-        r.continue_()
-    d.res["the file comes"] = bool(s.wait_for(lambda: d.page() == "live" and "TITLE" in d.dump(), 30, 0.2))
-    s.pg.wait_for_timeout(8000)
-    d.res["only the file is open"] = len(s.snapshot("documents") or []) == 1
-    d.res["nothing saved by itself"] = len(d.puts) == before and "EARLY" not in d.server()
-    d.typed_and_saved("LATER")
-    s.pg.wait_for_timeout(6000)
-    d.res["one edit, one save"] = len(d.puts) - before <= 2
+    d.res["it is said"] = d.notice_has("Couldn't open the presentation", secs=20)
+    print("  told:", d.said(), flush=True)
+    s.shot("missing")
+    s.pg.wait_for_timeout(12000)
+    d.res["read only, asked once"] = d.shell().get("viewOnly") is True and d.gets == 1
+    d.res["nothing saved"] = d.puts == []
 
 
 def moving(d):
@@ -358,7 +373,7 @@ def moving(d):
     n, d.moving, told = 0, True, False
     while n < 40 and not d.shell().get("viewOnly"):
         s.pg.keyboard.type("x")
-        told |= "Not saved: \u201cTeam\u201d is being moved" in (d.shell().get("notice") or "")
+        told |= "Not saved: \u201cTeam\u201d is being moved" in d.said()
         s.pg.wait_for_timeout(350)
         n += 1
     assert d.shell().get("viewOnly"), "the page never noticed the move"
@@ -372,7 +387,7 @@ def moving(d):
     d.moving = False
     d.res["saved after the move"] = bool(s.wait_for(lambda: "LATE" in d.server() and d.saved(), 40))
     d.res["no copy"] = d.copies() == []
-    d.res["the move is no conflict"] = d.refused == 0 or "changed" not in (d.shell().get("notice") or "")
+    d.res["the move is no conflict"] = d.refused == 0 or "changed" not in d.said()
 
 
 def fast(d):
@@ -406,10 +421,10 @@ def main():
         try:
             with Session(br, base=os.environ.get("SBK_BASE"), outdir="shots", theme="light") as s:
                 with s.setup():
-                    s.sign_in("bob", PASSWORDS["bob"]) if case == "own" else s.sign_in("ada")
+                    s.sign_in("bob", PASSWORDS["bob"]) if case in ("own", "viewer") else s.sign_in("ada")
                     d = Deck(s, case)
                 res = d.res
-                {"cut": slow_way_back, "slow": slow_way_back, "silent": slow_way_back, "refused": refused, "inflight": inflight, "early": early, "moving": moving, "fast": fast}.get(case, failed_save)(d)
+                {"cut": slow_way_back, "slow": slow_way_back, "refused": refused, "inflight": inflight, "viewer": viewer, "missing": missing, "moving": moving, "fast": fast}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False

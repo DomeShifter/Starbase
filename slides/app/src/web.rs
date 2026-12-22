@@ -100,6 +100,9 @@ pub fn start() {
                     } else if let Err(e) = app.run("file.new", serde_json::json!({})).map(|_| crate::fonts::default_look(&mut app.session)) {
                         log::error!("new presentation: {e}");
                     }
+                    if let Some(link) = &link {
+                        link.open(&mut app);
+                    }
                     if app_bridge.is_some()
                         && let Some(author) = query_param("author")
                     {
