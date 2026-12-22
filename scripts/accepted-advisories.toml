@@ -1,0 +1,17 @@
+# Known problems in our packages that we have looked at and live with for now (scripts/check-packages.py, card 352).
+# An entry counts for exactly this package and version. After look_again the weekly check reports it again: look at it
+# anew, then update the package or set a later date. Only for a problem that cannot reach us; anything else gets fixed.
+
+[[accepted]]
+id = "RUSTSEC-2023-0071"
+package = "rsa"
+version = "0.9.10"
+reason = "Leaks a private key through timing. The server only checks other services' signatures with public keys; private keys are used in oidc_tests.rs alone. openidconnect needs this version."
+look_again = 2027-03-22
+
+[[accepted]]
+id = "RUSTSEC-2026-0620"
+package = "curve25519-dalek"
+version = "5.0.0"
+reason = "Wrong results only in builds with the AVX-512 backend switched on (a build flag or target-cpu=native). None of our builds sets one."
+look_again = 2027-03-22

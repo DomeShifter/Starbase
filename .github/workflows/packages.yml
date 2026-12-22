@@ -1,0 +1,101 @@
+# Weekly: which packages in the three Cargo.lock files have a known vulnerability, and which have a newer version (card 352).
+# A red weekly run opens one issue, or updates it. A pull request that changes these files runs the check too: there a
+# vulnerable package is only a warning, but a lock file that could not be checked is a failure.
+# Dependabot cannot do this for us: the workspaces need the engines that fetch-upstream.sh downloads (see dependabot.yml).
+name: Packages
+on:
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/packages.yml", "scripts/check-packages.py", "scripts/packages-issue.sh", "scripts/accepted-advisories.toml"]
+
+permissions:
+  contents: read
+
+env:
+  AUDIT_VERSION: v0.23.0
+  AUDIT_SHA256: b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59
+
+jobs:
+  unsafe:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install cargo-audit
+        run: |
+          name=cargo-audit-x86_64-unknown-linux-gnu-$AUDIT_VERSION
+          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/audit.tgz" "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2F$AUDIT_VERSION/$name.tgz"
+          echo "$AUDIT_SHA256  $RUNNER_TEMP/audit.tgz" | sha256sum -c -
+          mkdir -p "$HOME/audit-bin" && tar xzf "$RUNNER_TEMP/audit.tgz" -C "$HOME/audit-bin" --strip-components=1 "$name/cargo-audit"
+          echo "$HOME/audit-bin" >> "$GITHUB_PATH"
+      - name: A known-bad package is reported
+        run: |
+          python3 scripts/check-packages.py --self-test
+          python3 scripts/check-packages.py --known-bad
+          scripts/packages-issue.sh --self-test
+      - name: Check the three lock files
+        run: |
+          rc=0; python3 scripts/check-packages.py --report "$RUNNER_TEMP/packages.md" || rc=$?
+          if [ $rc = 1 ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "::warning::A package has a known vulnerability: see this run's summary"; rc=0
+          fi
+          exit $rc
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: packages-report
+          path: ${{ runner.temp }}/packages.md
+          if-no-files-found: ignore
+          retention-days: 30
+
+  outdated:
+    name: Newer versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [starsheets, stardocs, slides]
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch the engine at the pinned commit of our fork
+        run: scripts/fetch-upstream.sh
+      - uses: ./.github/actions/rust
+      # A dry run: Cargo.lock stays as it is. "Updating" lines fit our version rules; "available" ones need a change in a Cargo.toml.
+      - name: List packages with a newer version
+        shell: bash
+        run: |
+          CARGO_TERM_COLOR=never cargo update --dry-run --verbose 2>&1 | tee "$RUNNER_TEMP/update.txt"
+          grep -qE "Locking [0-9]+ packages?" "$RUNNER_TEMP/update.txt" || { echo "::error::cargo update gave no result"; exit 1; }
+          {
+            echo "## Newer versions: ${{ matrix.app }}"
+            echo "$(grep -cE '^ +Updating .* -> ' "$RUNNER_TEMP/update.txt") can be updated now; $(grep -cE '^ +Unchanged .*available: ' "$RUNNER_TEMP/update.txt") more have a newer version outside our version rules."
+            echo; echo "<details><summary>List</summary>"; echo; echo '```'; grep -E ' -> |available: ' "$RUNNER_TEMP/update.txt" || true; echo '```'; echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  issue:
+    name: Tell us about a red weekly run
+    needs: [unsafe, outdated]
+    if: ${{ failure() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        continue-on-error: true # there is none when the run stopped earlier; the issue then says so
+        with:
+          name: packages-report
+          path: report
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/packages-issue.sh report/packages.md "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
