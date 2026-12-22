@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::filename::{display_name, rename_to, stem};
 use crate::versions::{CURRENT, Req};
 use egui::{RichText, Ui, vec2};
 use gridcraft_engine::model::Workbook;
@@ -674,10 +675,7 @@ impl Files {
         }
         let Some(l) = self.link.clone() else { return };
         let Some(d) = app.session.active().filter(|d| d.uid == l.doc) else { return };
-        let want = display_name(d);
-        if want == stem(&l.name) || want.trim().is_empty() {
-            return;
-        }
+        let Some(want) = rename_to(d, &l.name) else { return };
         self.renaming = true;
         send(Method::Post, format!("{API}/{}/rename?name={}", l.id, enc(&want)), None, None, self.inbox.clone(), ctx.clone(), |_, _, body| {
             let v: Json = serde_json::from_slice(&body).unwrap_or_default();
@@ -966,16 +964,6 @@ impl Files {
     }
 }
 
-/// The name a workbook is saved under: an imported file's own name (renaming it in the title
-/// changes that), else its title.
-fn display_name(d: &gridcraft_engine::DocState) -> String {
-    match d.path.as_deref() {
-        Some(p) => stem(p.rsplit(['/', '\\']).next().unwrap_or(p)),
-        // An imported file's title can carry its extension ("Data.csv"): the server file is .xlsx.
-        None => stem(&d.title),
-    }
-}
-
 impl Files {
     /// File › Details, after Google Sheets: where the file is and when it was saved, and what it
     /// holds.
@@ -1156,14 +1144,6 @@ impl Files {
 
 /// Files from this size on show "Opening …" before they are read (smaller ones open at once).
 const OPENING_NOTICE_FROM: usize = 512 * 1024;
-
-/// A name without its spreadsheet extension (only known ones: "Budget v1.2" keeps its ".2").
-fn stem(name: &str) -> String {
-    match name.rsplit_once('.') {
-        Some((s, ext)) if ["xlsx", "xlsm", "xls", "csv", "tsv", "ods", "txt"].contains(&ext.to_ascii_lowercase().as_str()) => s.to_string(),
-        _ => name.to_string(),
-    }
-}
 
 pub(crate) fn enc(s: &str) -> String {
     js_sys::encode_uri_component(s).as_string().unwrap_or_default()
