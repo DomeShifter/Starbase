@@ -100,6 +100,8 @@ mod localstore;
 mod localstore_names_tests;
 mod menu_help;
 #[cfg(test)]
+mod menu_claims_tests;
+#[cfg(test)]
 mod menu_help_tests;
 #[cfg(test)]
 mod menu_hover_tests;
