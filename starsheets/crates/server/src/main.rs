@@ -3090,9 +3090,12 @@ async fn serve() {
             std::process::exit(1);
         }
     };
-    if let Err(e) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(shutdown()).await {
-        eprintln!("server stopped: {e}");
-    }
+    // Card 419: at a stop every open spreadsheet saves what it has unsaved (live_stop.rs).
+    let (halt, halted) = tokio::sync::oneshot::channel::<()>();
+    let serving = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(async {
+        let _ = halted.await;
+    });
+    live::stop::serve_until(at_stop.clone(), serving.into_future(), halt, shutdown()).await;
     // Card 276: a clean stop leaves every file as an older version reads it (no journal beside it).
     let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _c = spaces::CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
