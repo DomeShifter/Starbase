@@ -4,23 +4,27 @@
 Per app (Docs, Slides, Sheets, Kanban, Notes), in SBK_BROWSER (chromium or firefox):
  other  Anna's sign-in ends, she types on; Ben, who MAY edit the file, signs in on the same browser (another tab):
         nothing is saved for 40 s, the page says whose it is, closing would ask. Anna signs in again there: saved once.
- box    (Sheets, Kanban, Notes: the shared sign-in box) the box says the text is kept; Ben signs in IN THE BOX: it stays
+ box    (Sheets, Kanban, Notes: the shared sign-in box) the box says what isn't saved is kept; Ben signs in IN THE BOX: it stays
         and says whose text it is, nothing saved; Anna signs in in the box: it closes, no "leave page?", the page is the
         same one (not loaded again), saved once.
+ view, none  as other, but Ben may only view the file, or has no access to it: his role is never taken for Anna's, so once
+        she is back what she typed is saved, and what she types next too.
+ idle   Nothing unsaved: Ben signs in in another tab, then stars a file in Anna's still open Drive. Not starred for
+        her; the page starts again as Ben by itself, without a question.
  close  Notes: closing the tab with the refused save asks first.
 The end = that session removed on the server and its cookie dropped. Every "not saved" uses the reader that saw the
 first typing and later sees the second. Args: [APPS comma [SCENARIOS comma]].  Run by starbase-browser-kit."""
-import http.client  # noqa: F401  (urllib errors carry its messages)
 import io, json, os, secrets, sys, time, urllib.error, urllib.request, zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
-from starbase_ui import Session, dig
+from starbase_ui import Session, context_menu, dig
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 J = {"content-type": "application/json"}
-APPS = (sys.argv[1] if len(sys.argv) > 1 else "docs,slides,sheets,kanban,notes").split(",")
-SCEN = (sys.argv[2] if len(sys.argv) > 2 else "other,box,close").split(",")
+APPS = (sys.argv[1] if len(sys.argv) > 1 else "docs,slides,sheets,kanban,notes,drive").split(",")
+SCEN = (sys.argv[2] if len(sys.argv) > 2 else "other,view,none,box,idle,close").split(",")
 BOX = ("sheets", "kanban", "notes")
 res = []
 
@@ -59,6 +63,62 @@ def words_in(b):
         return b.decode("utf8", "replace")
 
 
+def cells_with(b, w):
+    """How many cells of an .xlsx hold exactly `w` (a repeated text is stored once, so its count in the file says nothing)."""
+    z, ns, n = zipfile.ZipFile(io.BytesIO(b)), "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}", 0
+    text = lambda e: "".join(t.text or "" for t in e.iter(ns + "t"))
+    shared = [text(e) for e in ET.fromstring(z.read("xl/sharedStrings.xml")).iter(ns + "si")] if "xl/sharedStrings.xml" in z.namelist() else []
+    for name in z.namelist():
+        if name.startswith("xl/worksheets/sheet"):
+            for c in ET.fromstring(z.read(name)).iter(ns + "c"):
+                v = c.find(ns + "v")
+                got = shared[int(v.text)] if c.get("t") == "s" else text(c) if c.get("t") == "inlineStr" else (v.text if v is not None else "")
+                n += got == w
+    return n
+
+
+def idle():
+    """S1: the second person on the first one's open Drive tab, nothing unsaved."""
+    with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
+        br = os.environ.get("SBK_BROWSER") or "chromium"
+
+        def rec(what, ok, d=""):
+            res.append(bool(ok))
+            print(("PASS " if ok else "FAIL ") + f"[{br}] drive idle: {what}", "" if ok else str(d)[:400], flush=True)
+
+        with s.setup():
+            ada, who = Api(s.base, "ada", "adapassword"), []
+            for tag in ("anna", "ben"):
+                u, p = tag + secrets.token_hex(3), "pw-" + secrets.token_hex(8)
+                ada.ok("POST", "/api/users", {"username": u, "name": u.capitalize(), "password": p})
+                who.append((u, p, Api(s.base, u, p)))
+            (au, ap, A), (bu, bp, B) = who
+            file = "c424" + secrets.token_hex(3)
+            A.ok("POST", f"/api/new?kind=doc&name={file}&folder=&token=t{secrets.token_hex(6)}")
+            s.sign_in(au, ap)
+            asked = []
+            s.pg.on("dialog", lambda d: (asked.append(d.type), d.accept()))
+            s.open("drive")
+            s.need_text(f"item:{file}.docx")
+            s.pg.evaluate("window.__same = 1")
+            assert s.snapshot("account.user.username") == au
+            assert s.ctx.request.post(s.base + "/api/login", data=json.dumps({"username": bu, "password": bp}), headers=J).status == 200
+            time.sleep(3)
+            assert s.pg.evaluate("window.__same") == 1, "the page waits until Ben does something"
+            starred = lambda: next(f for f in json.loads(A.ok("GET", "/api/files"))["files"] if f["name"].startswith(file)).get("starred")
+            assert not starred()
+            menu(s, f"{file}.docx")
+        rec("the page starts again as Ben by itself", s.wait_for(lambda: s.snapshot("account.user.username") == bu, 40), s.snapshot("account"))
+        rec("it was loaded again, nothing asked", not s.pg.evaluate("window.__same") and not asked, asked)
+        rec("Anna's file is as it was", not starred())
+        s.shot(f"{br}-drive-idle")
+
+
+def menu(s, name):
+    """Anna's file > Star: a write, refused for Ben."""
+    context_menu(s, name, "Star")
+
+
 def run(app, scen):
     with Session(None, outdir=os.environ.get("SBK_SHOTS", "shots"), base=os.environ.get("SBK_BASE"), theme="light") as s:
         br = os.environ.get("SBK_BROWSER") or "chromium"
@@ -83,11 +143,10 @@ def run(app, scen):
             def read():
                 return words_in(A.ok("GET", root))
 
-            if app == "notes":
-                A.ok("PUT", root + "/share", {"people": {bu: "edit"}})
-            else:
-                A.ok("POST", root + "/sharing", {"people": {bu: "edit"}})
-            assert B.call("GET", root)[0] == 200, "Ben may open it"
+            if scen != "none":
+                may = "view" if scen == "view" else "edit"
+                A.ok(*(("PUT", root + "/share") if app == "notes" else ("POST", root + "/sharing")), {"people": {bu: may}})
+            assert (B.call("GET", root)[0] == 200) == (scen != "none"), "what Ben may open"
             if app == "kanban":
                 v = json.loads(A.ok("GET", root))
                 row = next(f for f in json.loads(A.ok("GET", "/api/files"))["files"] if f["id"] == fid)
@@ -184,24 +243,31 @@ def run(app, scen):
         def saved_as_anna():
             rec("Anna is back: saved by itself", s.wait_for(lambda: w2 in read(), 45), said())
             time.sleep(6)
-            rec("saved once", read().count(w2) == 1, read().count(w2))
-            act = A.call("GET", f"/api/files/{fid}/activity")[2].decode("utf8", "replace") if app != "notes" else ""
-            rec("nothing in the file's history by Ben", bu not in act, act)
+            n = cells_with(A.ok("GET", root), w2) if app == "sheets" else read().count(w2)
+            rec("saved once", n == 1, n)
+            if app != "notes":  # notebooks keep no versions by person
+                h = json.loads(A.ok("GET", f"/api/files/{fid}/history"))
+                by = [v.get("author") for v in [h["current"], *h["versions"]]]
+                rec("the versions name Anna, none names Ben", au in by and bu not in by, by)
             rec("no new file for Ben", not [f for f in json.loads(B.ok("GET", "/api/files"))["files"] if "conflict" in f["name"]])
 
         whose = f"This page belongs to {au.capitalize()}"
-        if scen == "other":
+        if scen in ("other", "view", "none"):
             time.sleep(4)
             tab(bu, bp)
             time.sleep(40)
             rec("not saved as Ben", w2 not in read())
             rec("says whose page it is", whose in said() + box() + json.dumps(s.snapshot() or {}, ensure_ascii=False), said() + box())
-            s.shot(f"{br}-{app}-other")
+            s.shot(f"{br}-{app}-{scen}")
             tab(au, ap)
             saved_as_anna()
             rec("no sign-in box left", s.wait_for(lambda: not box(), 15), box())
+            if app in ("docs", "slides"):
+                w3 = "yy" + secrets.token_hex(4)
+                put(w3)
+                rec("the page can still be typed in, and saves", s.wait_for(lambda: w3 in read(), 40), said())
         elif scen == "box":
-            rec("the box shows and says the text is kept", s.wait_for(lambda: "Your text on this page is kept" in box(), 70), box() + said())
+            rec("the box shows and says the text is kept", s.wait_for(lambda: "saved on this page is kept" in box(), 70), box() + said())
             in_box(bu, bp)
             rec("Ben in the box: it says whose text it is", s.wait_for(lambda: whose in box(), 20), box())
             time.sleep(10)
@@ -221,7 +287,11 @@ def run(app, scen):
 
 for a in APPS:
     for c in SCEN:
-        if (c == "box" and a not in BOX) or (c == "close" and a != "notes"):
+        if (c == "idle") != (a == "drive") or (c == "box" and a not in BOX) or (c == "close" and a != "notes") or (c == "view" and a not in ("docs", "slides")):
+            continue
+        if c == "idle":
+            idle()
+            Session._open = False
             continue
         run(a, c)
         Session._open = False
