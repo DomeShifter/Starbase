@@ -8,7 +8,7 @@ use deckcraft_ui_egui::{Services, SlideApp};
 use serde_json::json;
 use starbase_design::own_doc::{Door, NOT_THIS_FILE, Own, Turn};
 
-use super::{drop_belongs, keep, shown};
+use super::{drop_belongs, keep, open, shown};
 use crate::shell::{Drive, Saved, Shell};
 
 /// The page as the link sets it up: a file of its own, and what the server got.
@@ -103,9 +103,47 @@ fn a_new_one_goes_away_too_and_a_closed_file_is_gone() {
     assert!(!p.own.get().may_save());
 }
 
+/// The page before the first read: an empty presentation that is not the file.
+fn before_the_file() -> Page {
+    let mut p = page();
+    p.app = SlideApp::new(Session::new(), std::mem::take(&mut p.app.services));
+    p.app.start_for_host().expect("an empty one");
+    let mut own = Own::default();
+    own.stand_in(shown(&p.app).expect("the empty one"));
+    p.own.set(own);
+    p
+}
+
+#[test]
+fn a_file_that_does_not_open_is_never_overwritten_by_the_empty_page() {
+    let good = pptx();
+    for damaged in [&b"not a presentation"[..], &b""[..], &good[..good.len() / 2]] {
+        let mut p = before_the_file();
+        let empty = shown(&p.app);
+        let mut own = p.own.get();
+        assert!(!open(&mut p.app, &mut own, "Report.pptx", damaged), "control: it does not open");
+        p.own.set(own);
+        assert_eq!(shown(&p.app), empty);
+        assert_eq!(p.keep(), Turn::Ours, "the empty page stays, without a word about another file");
+
+        p.app.run("slide.new", json!({})).expect("someone works on it");
+        assert!(p.dirty(), "control: there is something to save");
+        p.look();
+        assert!(p.app.run("file.save", json!({})).is_err(), "Ctrl+S is refused");
+        assert!(p.sent.borrow().is_empty(), "the damaged file keeps its bytes");
+
+        let mut own = p.own.get();
+        assert!(open(&mut p.app, &mut own, "Report.pptx", &good), "control: a good one opens");
+        p.own.set(own);
+        p.app.run("slide.new", json!({})).expect("a change");
+        p.app.run("file.save", json!({})).expect("saved");
+        assert_eq!(p.sent.borrow().len(), 1, "and is saved");
+    }
+}
+
 #[test]
 fn a_dropped_presentation_does_not_belong_a_picture_does() {
-    for name in ["Other.pptx", "OTHER.PPTX", "a.potx", "a.ppsx", "a.deckcraft"] {
+    for name in ["Other.pptx", "OTHER.PPTX", "a.potx", "a.ppsx", "a.deckcraft", "a.ppt", "a.odp", "a.pptm", "a.docx", "a.pdf"] {
         assert!(!drop_belongs(name), "{name}");
     }
     for name in ["photo.png", "clip.mp4", "song.mp3", "outline.md", "outline.txt"] {
@@ -159,4 +197,20 @@ fn the_keys_do_what_the_menu_does_and_open_nothing_here() {
     assert!(shell.search_key, "the menu search");
     assert_eq!(p.app.session.documents().len(), 1);
     assert_eq!(p.keep(), Turn::Ours);
+}
+
+#[test]
+fn the_keys_do_nothing_while_a_slideshow_runs() {
+    let mut p = page();
+    let (mut shell, asked) = (Shell::new(crate::theme::Mode::Light), Asked::default());
+    p.app.start_show(0, false);
+    assert!(p.app.show.is_some(), "control: the show runs");
+    for door in [Door::Open, Door::New, Door::Search] {
+        shell.door(&mut p.app, &asked, door);
+    }
+    assert_eq!((asked.home.get(), asked.new.get(), shell.search_key), (0, 0, false));
+    assert!(p.app.show.is_some(), "and it goes on");
+    p.app.show = None;
+    shell.door(&mut p.app, &asked, Door::Open);
+    assert_eq!(asked.home.get(), 1, "after it they work again");
 }

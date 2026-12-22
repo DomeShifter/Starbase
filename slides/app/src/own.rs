@@ -30,6 +30,21 @@ pub fn keep(app: &mut SlideApp, own: &mut Own) -> Turn {
     turn
 }
 
+/// Opens the file's `bytes` on the page, which is then the file's own. False: they could not be
+/// opened, and whose the page is has not changed.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
+pub fn open(app: &mut SlideApp, own: &mut Own, name: &str, bytes: &[u8]) -> bool {
+    let before = shown(app);
+    app.open_from_host(Some(name), bytes);
+    match shown(app) {
+        Some(now) if Some(now) != before => {
+            own.placed(now);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Whether a file dropped on the page goes into the presentation (a picture, a sound, an outline):
 /// everything but another presentation, which would open beside it.
 pub fn drop_belongs(name: &str) -> bool {

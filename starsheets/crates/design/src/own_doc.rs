@@ -3,10 +3,16 @@
 //! several documents open inside, but the page saves only one file: another document that became the
 //! active one was saved into it.
 
-/// Said when another document was made here (mail merge, labels) and closed again.
+/// Said when another presentation was made here and closed again.
 pub const ONE_HERE: &str = "Only one file can be open in a tab, so the other one was closed. Your file is still open.";
+/// Docs' words for the same: what makes another document there is mail merge and labels.
+pub const NO_MERGE: &str = "Mail merge and labels, which make a new document, don't work in the browser yet. Your file is still open.";
+/// Said when the file's own document was closed on the page.
+pub const READ_AGAIN: &str = "Your file was closed here, so it is being opened again.";
 /// Said when a file is dropped on the page that would open as another document.
 pub const DROPPED: &str = "To open this file, add it to Drive first.";
+/// Said when a dropped picture is of a kind the document can't hold.
+pub const DROPPED_PICTURE: &str = "This kind of picture can't go in a document. Save it as a PNG or JPEG, then drop that here.";
 /// The engine's answer to a save of another document.
 pub const NOT_THIS_FILE: &str = "it isn't the file that is open in this tab";
 
@@ -32,6 +38,12 @@ impl Own {
     /// The page itself put document `id` there: it belongs to the file.
     pub fn placed(&mut self, id: u64) {
         *self = Own { own: Some(id), shown: Some(id) };
+    }
+
+    /// The page put document `id` there while there is no file on it (before the first read, or when
+    /// that could not be opened): it stays, and is never saved.
+    pub fn stand_in(&mut self, id: u64) {
+        self.placed(id);
     }
 
     /// `shown` is on the page now (`None`: no document at all).

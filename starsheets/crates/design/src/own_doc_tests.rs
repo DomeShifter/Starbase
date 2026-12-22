@@ -28,6 +28,18 @@ fn a_closed_document_is_gone_until_the_page_places_the_next() {
     assert!(own.may_save());
 }
 
+#[test]
+fn a_page_without_the_file_stays_and_is_never_saved() {
+    let mut own = Own::default();
+    own.stand_in(1);
+    assert!(!own.may_save(), "it is not the file");
+    assert_eq!(own.look(Some(1), |_| true), Turn::Ours, "but it stays on the page");
+    assert!(!own.may_save(), "however often it is looked at");
+    assert_eq!(own.look(Some(2), |_| true), Turn::Back(1));
+    own.placed(3);
+    assert!(own.may_save(), "the file is there now");
+}
+
 #[cfg(feature = "egui")]
 mod keys {
     use super::super::{Door, take_doors};

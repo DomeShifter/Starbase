@@ -4,10 +4,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use serde_json::json;
-use starbase_design::own_doc::{Door, NOT_THIS_FILE, Own, Turn};
+use starbase_design::own_doc::{DROPPED, DROPPED_PICTURE, Door, NOT_THIS_FILE, Own, Turn};
 use wordcraft_ui_egui::{Services, WordApp};
 
-use crate::opening::{Got, drop_belongs, keep, open};
+use crate::opening::{Got, drop_belongs, keep, open, turned_away};
 
 fn docx(text: &str) -> Vec<u8> {
     wordcraft_engine::io::save_bytes_with("a.docx", &wordcraft_doc::Document::from_text(text), None, &Default::default()).expect("saved")
@@ -135,6 +135,33 @@ fn a_dropped_document_or_list_does_not_belong_a_picture_does() {
     }
     for name in ["photo.png", "PHOTO.JPG", "a.webp", "a.emf", "Inter.ttf"] {
         assert!(drop_belongs(name), "{name}");
+    }
+}
+
+#[test]
+fn a_picture_that_cannot_go_in_is_not_sent_to_drive() {
+    for name in ["plan.svg", "IMG_1.HEIC", "a.heif", "a.avif", "scan.tif", "scan.tiff"] {
+        assert!(!drop_belongs(name), "{name}");
+        assert_eq!(turned_away(name), DROPPED_PICTURE, "{name}");
+    }
+    for name in ["Other.docx", "list.csv", "a.pdf", "noending", ""] {
+        assert_eq!(turned_away(name), DROPPED, "{name}");
+    }
+}
+
+/// Mail merge and labels make another document: it goes away and the letter is as it was.
+#[test]
+fn mail_merge_and_labels_leave_the_letter_on_the_page() {
+    for made in ["mailings.labels", "mailings.finish", "mailings.envelopes"] {
+        let mut p = page();
+        p.app.run("mailings.recipients", json!({"csv": "Name\nAda\nAlan"})).expect("a list");
+        p.typed("Dear ");
+        let letter = p.app.session.document_id();
+        p.app.run(made, json!({})).expect("made");
+        assert_ne!(p.app.session.document_id(), letter, "control: {made} makes another document");
+        assert_eq!(p.keep(), Turn::Back(letter), "{made}");
+        assert_eq!(p.text(), "Dear Report", "{made}");
+        assert!(p.sent.borrow().is_empty());
     }
 }
 

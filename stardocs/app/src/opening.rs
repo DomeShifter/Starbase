@@ -1,7 +1,7 @@
 //! A file's bytes on the page, and whether they really opened (card 418): a file that did not open
 //! leaves a blank page, which must never be saved over it.
 
-use starbase_design::own_doc::{Own, Turn};
+use starbase_design::own_doc::{DROPPED, Own, Turn};
 use wordcraft_ui_egui::WordApp;
 
 /// Why a file did not open, for "Couldn't open the document (…)".
@@ -101,6 +101,11 @@ pub fn blank(app: &mut WordApp) -> u64 {
 pub fn drop_belongs(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     PICTURES.iter().any(|e| lower.ends_with(e)) || wordcraft_fonts::is_font_file_name(&lower)
+}
+
+/// What is said about a dropped file that does not go in ([`drop_belongs`]).
+pub fn turned_away(_name: &str) -> &'static str {
+    DROPPED
 }
 
 /// The pictures the engine takes from a drop.
