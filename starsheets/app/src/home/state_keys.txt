@@ -1,7 +1,6 @@
 # not filled: home activity
 # not filled: home bin.names
 # not filled: home bin.of
-# not filled: home bin.question
 # not filled: home board_to_open
 # not filled: home extra_folders
 # not filled: home files[].line

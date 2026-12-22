@@ -7,6 +7,7 @@ a slow answer for the other Bin; Restore, Delete forever and Empty bin on the ri
 server's own Bin lists (`GET api/bin`), with a control that the same read does see a delete. Exit 1 on any FAIL."""
 import json, os, sys, time
 from urllib.parse import quote
+import starbase_ui as U
 from starbase_browser import session, _store_js, _login, J
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
@@ -72,7 +73,7 @@ class Hold:
 def main():
     b = os.environ.get("SBK_BROWSER") or "chromium"
     with session(browser=b, verify_theme=False) as s:
-        with s.setup():
+        with U.setup_phase("seed and open"):
             own = s.owner_ctx()
             D, tag = s.unique("c446-drive"), s.unique("c446")
             did = own.request.post(s.base + "/api/drives", headers=J, data=json.dumps({"name": D})).json()["id"]
