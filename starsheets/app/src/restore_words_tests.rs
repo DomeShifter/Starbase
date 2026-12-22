@@ -35,7 +35,7 @@ fn a_backup_folder_among_the_files_is_said_in_settings() {
     assert_eq!(backups_among_files_line(&json!({"to": "/backups", "among_files": null})), None);
     let line = backups_among_files_line(&json!({"to": "/data/boss/B", "among_files": "files"})).expect("said");
     assert!(line.starts_with("This folder lies inside the files Starbase shows."), "{line}");
-    assert!(line.contains("Backups still run") && line.contains("Choose a folder outside them."), "{line}");
+    assert!(line.contains("Backups still run") && line.contains("Choose a folder somewhere else."), "{line}");
     let line = backups_among_files_line(&json!({"to": "/data/B", "among_files": "data"})).expect("said");
     assert!(line.starts_with("This folder lies inside Starbase's data folder."), "{line}");
 }
