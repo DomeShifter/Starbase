@@ -81,6 +81,17 @@ impl BigJob {
     }
 }
 
+/// Home's state for big moves (card 348 H3a).
+#[derive(Default)]
+pub(super) struct BigMoves {
+    /// The moves and copies followed on the job bar.
+    pub(super) jobs: Vec<BigJob>,
+    /// Asked the server for jobs left running (page reload) once.
+    pub(super) checked: bool,
+    /// The failure note, and the move that "Try again" sends again.
+    pub(super) message: Option<(starbase_design::ui::Message, BigStart)>,
+}
+
 /// An answer about the big move.
 pub(super) enum BigAsk {
     Status,
@@ -98,10 +109,10 @@ impl Home {
     /// The server took a Move/Copy as a job (`v` is its answer): follow it on the bar.
     pub(super) fn big_started(&mut self, ctx: &egui::Context, start: BigStart, v: &Json) {
         let now = ctx.input(|i| i.time);
-        self.big_message = None;
+        self.big.message = None;
         // A finished move's "Undo" card gives way to the new one.
-        self.big.retain(BigJob::running);
-        self.big.push(BigJob {
+        self.big.jobs.retain(BigJob::running);
+        self.big.jobs.push(BigJob {
             start,
             id: v["job"].as_str().unwrap_or("").to_string(),
             phase: "waiting".into(),
@@ -114,7 +125,7 @@ impl Home {
         let now = ctx.input(|i| i.time);
         match (ask, r) {
             (BigAsk::Status, Ok(v)) => {
-                if let Some(j) = self.big.iter_mut().find(|j| v["job"].as_str() == Some(j.id.as_str())) {
+                if let Some(j) = self.big.jobs.iter_mut().find(|j| v["job"].as_str() == Some(j.id.as_str())) {
                     j.polling = false;
                     j.next_poll = now + POLL_EVERY;
                     j.update(&v);
@@ -122,7 +133,7 @@ impl Home {
             }
             (BigAsk::Status, Err(_)) => {
                 // Whose answer failed isn't known: every job asks again a little later.
-                for j in self.big.iter_mut().filter(|j| j.polling) {
+                for j in self.big.jobs.iter_mut().filter(|j| j.polling) {
                     j.polling = false;
                     j.next_poll = now + POLL_EVERY * 3.0;
                 }
@@ -137,7 +148,7 @@ impl Home {
                     })
                     .collect();
                 for r in running {
-                    if r["job"].as_str().is_some_and(|id| self.big.iter().any(|j| j.id == id)) {
+                    if r["job"].as_str().is_some_and(|id| self.big.jobs.iter().any(|j| j.id == id)) {
                         continue;
                     }
                     let kind = if r["kind"] == "copy" { BigKind::Copy } else { BigKind::Move };
@@ -145,7 +156,7 @@ impl Home {
                     let start = BigStart { kind, name: r["name"].as_str().unwrap_or("").to_string(), to, ..Default::default() };
                     let mut j = BigJob { start, reloaded: true, next_poll: now + POLL_EVERY, ..Default::default() };
                     j.update(r);
-                    self.big.push(j);
+                    self.big.jobs.push(j);
                 }
             }
             (BigAsk::Cancel, Err(e)) => self.error = Some(e),
@@ -158,13 +169,13 @@ impl Home {
     /// One move: its own bar. Two or more running: ONE card with a line per move (card 177 B4).
     pub(super) fn big_ui(&mut self, ctx: &egui::Context, page: egui::Rect) {
         let now = ctx.input(|i| i.time);
-        if !self.big_checked {
-            self.big_checked = true;
+        if !self.big.checked {
+            self.big.checked = true;
             self.big_call(ctx, Method::Get, "api/transfers".into(), BigAsk::Mine);
         }
         self.big_message_ui(ctx);
-        for i in 0..self.big.len() {
-            let job = &mut self.big[i];
+        for i in 0..self.big.jobs.len() {
+            let job = &mut self.big.jobs[i];
             if job.running() && !job.id.is_empty() && !job.polling && now >= job.next_poll {
                 job.polling = true;
                 let url = format!("api/transfers/{}", job.id);
@@ -172,14 +183,14 @@ impl Home {
             }
         }
         let (mut ended, mut ok) = (false, false);
-        for job in self.big.iter_mut().filter(|j| !j.running() && !j.settled) {
+        for job in self.big.jobs.iter_mut().filter(|j| !j.running() && !j.settled) {
             job.settled = true;
             job.until = starbase_design::ui::Message::new(now, "big-move", "", Some("Undo")).until;
             let s = job.start.clone();
             if job.phase == "failed" {
                 let (text, retry) = starbase_design::ui::big_move_failure(s.kind, &s.name, &s.to, &job.message, job.bytes);
                 let until = starbase_design::ui::Message::new(now, "big-move", &text, retry.then_some("Try again")).until;
-                self.big_message = Some((
+                self.big.message = Some((
                     starbase_design::ui::Message { second: None, text, action: retry.then(|| "Try again".to_string()), owner: "drive".into(), until },
                     s.clone(),
                 ));
@@ -198,23 +209,23 @@ impl Home {
             ended = true;
             ok = true;
         }
-        self.big.retain(|j| j.phase != "gone");
+        self.big.jobs.retain(|j| j.phase != "gone");
         if ended {
             self.refresh(ctx);
             if ok {
                 self.reload_access(ctx);
             }
         }
-        let running: Vec<usize> = (0..self.big.len()).filter(|&i| self.big[i].running()).collect();
+        let running: Vec<usize> = (0..self.big.jobs.len()).filter(|&i| self.big.jobs[i].running()).collect();
         // What is on the card: the running moves together, or one job (the running one, else the
         // latest that ended, which keeps its done/Undo words for a while).
-        let shown = running.first().copied().or(self.big.len().checked_sub(1));
+        let shown = running.first().copied().or(self.big.jobs.len().checked_sub(1));
         let Some(shown) = shown else { return };
         let bar = if running.len() >= 2 {
-            let rows = running.iter().map(|&i| self.big[i].row()).collect();
-            starbase_design::ui::big_moves_bar(rows, running.iter().all(|&i| self.big[i].start.kind == BigKind::Copy))
+            let rows = running.iter().map(|&i| self.big.jobs[i].row()).collect();
+            starbase_design::ui::big_moves_bar(rows, running.iter().all(|&i| self.big.jobs[i].start.kind == BigKind::Copy))
         } else {
-            self.big[shown].bar()
+            self.big.jobs[shown].bar()
         };
         let width = starbase_design::ui::job_bar_width(page.width());
         let at = egui::pos2(
@@ -224,15 +235,15 @@ impl Home {
         let out = starbase_design::ui::job_bar(ctx, at, width, &bar);
         if let Some(r) = out.bar {
             house::target(ctx, "bigmove-bar", r);
-            if ctx.pointer_hover_pos().is_some_and(|p| r.contains(p)) && self.big[shown].settled {
-                self.big[shown].until = self.big[shown].until.max(now + 1.0);
+            if ctx.pointer_hover_pos().is_some_and(|p| r.contains(p)) && self.big.jobs[shown].settled {
+                self.big.jobs[shown].until = self.big.jobs[shown].until.max(now + 1.0);
             }
         }
         for (n, r) in &out.row_actions {
             house::target(ctx, &format!("bigmove-bar:cancel{n}"), *r);
         }
         if let Some(n) = out.row_clicked.filter(|&n| n < running.len()) {
-            let job = &mut self.big[running[n]];
+            let job = &mut self.big.jobs[running[n]];
             job.cancelling = true;
             let url = format!("api/transfers/{}/cancel", job.id);
             self.big_call(ctx, Method::Post, url, BigAsk::Cancel);
@@ -243,31 +254,31 @@ impl Home {
         }
         if out.action_clicked {
             if bar.state == JobState::Running {
-                let job = &mut self.big[shown];
+                let job = &mut self.big.jobs[shown];
                 job.cancelling = true;
                 let url = format!("api/transfers/{}/cancel", job.id);
                 self.big_call(ctx, Method::Post, url, BigAsk::Cancel);
             } else {
-                self.big.clear();
+                self.big.jobs.clear();
                 self.undo(ctx);
             }
             return;
         }
         if running.is_empty() {
-            if self.big[shown].settled && now >= self.big[shown].until {
-                self.big.clear();
-            } else if self.big[shown].settled {
+            if self.big.jobs[shown].settled && now >= self.big.jobs[shown].until {
+                self.big.jobs.clear();
+            } else if self.big.jobs[shown].settled {
                 ctx.request_repaint_after(std::time::Duration::from_millis(300));
             }
         } else if running.len() == 1 {
             // Moves that ended while one still runs have nothing to show any more.
-            self.big.retain(BigJob::running);
+            self.big.jobs.retain(BigJob::running);
         }
     }
 
     /// The failure note (house message bar): "Try again" sends the same move again.
     fn big_message_ui(&mut self, ctx: &egui::Context) {
-        let Some((m, start)) = self.big_message.take() else { return };
+        let Some((m, start)) = self.big.message.take() else { return };
         let mut msg = Some(m);
         let out = starbase_design::ui::message_bar(ctx, crate::theme::look(), &mut msg);
         house::name_message_targets(ctx, &out);
@@ -279,7 +290,7 @@ impl Home {
                 Err(e) => Reply::Big(BigAsk::Cancel, Err(e.1)),
             });
         } else if !out.closed && msg.is_some() {
-            self.big_message = msg.map(|m| (m, start));
+            self.big.message = msg.map(|m| (m, start));
         }
     }
 }
@@ -318,7 +329,7 @@ mod tests {
     }
 
     fn drive_with(jobs: Vec<BigJob>) -> egui_kittest::Harness<'static, Home> {
-        let mut home = Home { view: Some(View::Mine("ada".into())), big_checked: true, big: jobs, ..Default::default() };
+        let mut home = Home { view: Some(View::Mine("ada".into())), big: BigMoves { jobs, checked: true, message: None }, ..Default::default() };
         home.vo.size = 0;
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
@@ -367,7 +378,7 @@ mod tests {
         let mut h = drive_with(three());
         h.query_all_by_label("Cancel").nth(1).unwrap().click();
         h.run();
-        assert!(h.state().big[1].cancelling && !h.state().big[0].cancelling && !h.state().big[2].cancelling);
+        assert!(h.state().big.jobs[1].cancelling && !h.state().big.jobs[0].cancelling && !h.state().big.jobs[2].cancelling);
         h.get_by_label("Cancelling\u{2026}");
         server_says(&mut h, "b", "cancelled");
         h.run();
