@@ -33,6 +33,61 @@ pub(super) struct DriveState {
     pub(super) drive_notice_queue: std::collections::VecDeque<(String, String, String)>,
 }
 
+/// The answers about shared drives that come back to Home's inbox (card 348 H1c; were eight loose
+/// `Home` reply kinds). Inside this file `Reply` is this enum; Home's own is `super::Reply`.
+pub(super) enum Reply {
+    /// `api/drives` (card 303); None = no shared drives on this server.
+    List(Option<Vec<DriveInfo>>, Vec<(String, String, String)>),
+    /// A move into a drive: the drive's members (`GET api/drives/<id>`), or None when the server
+    /// could not say.
+    MoveMembers(u64, Result<Json, Option<String>>),
+    /// A move into a drive: one item's sharing (index).
+    MoveShare(u64, usize, Result<Json, Option<String>>),
+    /// A new shared drive was made (its id) or refused (why).
+    Made(Result<String, String>),
+    /// A drive's members (`api/drives/<id>`), the accounts (`api/users`), and the server's answer to
+    /// a member save, Leave or Delete: (what, status, body).
+    Detail(String, Json),
+    Users(Json),
+    /// A page of a drive's Activity: (drive id, an older page, status, body).
+    Activity(String, bool, u16, Json),
+    Answer(Step, u16, Json),
+}
+
+impl From<Reply> for super::Reply {
+    fn from(r: Reply) -> Self {
+        super::Reply::Drive(r)
+    }
+}
+
+impl Home {
+    /// One answer about shared drives arrived (each arm is what Home's inbox did before the move).
+    pub(super) fn take_drive_reply(&mut self, ctx: &egui::Context, r: Reply) {
+        match r {
+            Reply::List(d, n) => {
+                self.drv.drives = d;
+                self.drive_notice_arrived(ctx, n);
+            }
+            Reply::MoveMembers(seq, v) => self.drive_move_answer(seq, v.map(|v| (None, v))),
+            Reply::MoveShare(seq, i, v) => self.drive_move_answer(seq, v.map(|v| (Some(i), v))),
+            Reply::Made(Ok(id)) => {
+                self.load_drives(ctx);
+                if !id.is_empty() {
+                    self.navigate(View::Drive(id.clone(), format!("+{id}")));
+                }
+            }
+            Reply::Detail(id, v) => self.take_drive_detail(&id, v),
+            Reply::Users(v) => self.take_drive_users(v),
+            Reply::Activity(id, older, status, v) => self.take_drive_activity(&id, older, status, &v),
+            Reply::Answer(step, status, v) => self.take_drive_answer(ctx, step, status, &v),
+            Reply::Made(Err(e)) => {
+                self.drv.new_drive = Some(String::new());
+                self.drv.new_drive_err = Some(e);
+            }
+        }
+    }
+}
+
 /// One drive I'm in, as `GET api/drives` lists it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct DriveInfo {
@@ -138,10 +193,10 @@ impl Home {
         call_any(&self.store, &self.inbox, ctx, Method::Get, "api/drives".into(), None, |r| match r {
             Ok(b) => {
                 let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                Reply::Drives(Some(parse_drives(&v)), parse_notices(&v))
+                Reply::List(Some(parse_drives(&v)), parse_notices(&v)).into()
             }
             // A server without shared drives (or one that can't answer) shows no section.
-            Err(_) => Reply::Drives(None, Vec::new()),
+            Err(_) => Reply::List(None, Vec::new()).into(),
         });
     }
 
@@ -199,7 +254,7 @@ impl Home {
     pub(super) fn drive_notice_closed(&mut self, ctx: &egui::Context, open: bool) {
         let Some((id, _)) = self.drv.drive_notice.take() else { return };
         let body = serde_json::to_vec(&serde_json::json!({ "drive": id })).ok();
-        call_any(&self.store, &self.inbox, ctx, Method::Delete, "api/drives/notices".into(), body, |_| Reply::DriveMade(Ok(String::new())));
+        call_any(&self.store, &self.inbox, ctx, Method::Delete, "api/drives/notices".into(), body, |_| Reply::Made(Ok(String::new())).into());
         if open {
             self.navigate(View::Drive(id.clone(), format!("+{id}")));
         }
@@ -364,11 +419,11 @@ impl Home {
         if create || enter {
             let body = serde_json::json!({ "name": name.trim(), "request_id": format!("{:x}", ctx.input(|i| i.time.to_bits())) });
             call_any(&self.store, &self.inbox, ctx, Method::Post, "api/drives".into(), Some(body.to_string().into_bytes()), |r| match r {
-                Ok(b) => Reply::DriveMade(Ok(serde_json::from_slice::<Json>(&b)
-                    .ok()
-                    .and_then(|v| v["id"].as_str().map(str::to_string))
-                    .unwrap_or_default())),
-                Err((_, e)) => Reply::DriveMade(Err(e)),
+                Ok(b) => {
+                    Reply::Made(Ok(serde_json::from_slice::<Json>(&b).ok().and_then(|v| v["id"].as_str().map(str::to_string)).unwrap_or_default()))
+                        .into()
+                }
+                Err((_, e)) => Reply::Made(Err(e)).into(),
             });
             self.drv.new_drive_err = None;
             return;
@@ -511,7 +566,7 @@ impl Home {
                     Ok((s, b)) => (s, serde_json::from_slice(&b).unwrap_or_default()),
                     Err(e) => (0, serde_json::json!({ "error": e })),
                 };
-                inbox.borrow_mut().push(Reply::DriveActivity(id, before.is_some(), s, v));
+                inbox.borrow_mut().push(Reply::Activity(id, before.is_some(), s, v).into());
                 c2.request_repaint();
             }),
         );
@@ -648,7 +703,7 @@ impl DriveAsk {
 }
 
 impl Home {
-    /// One drive request; the answer comes back as `Reply::DriveAnswer(step, status, body)`.
+    /// One drive request; the answer comes back as `Reply::Answer(step, status, body)`.
     pub(super) fn drive_call(&self, ctx: &egui::Context, method: Method, url: String, body: Option<Json>, step: Step) {
         let (inbox, c2) = (self.inbox.clone(), ctx.clone());
         self.store.call_if(
@@ -662,7 +717,7 @@ impl Home {
                     Ok((s, b)) => (s, serde_json::from_slice(&b).unwrap_or_default()),
                     Err(e) => (0, serde_json::json!({ "error": e })),
                 };
-                inbox.borrow_mut().push(Reply::DriveAnswer(step, s, v));
+                inbox.borrow_mut().push(Reply::Answer(step, s, v).into());
                 c2.request_repaint();
             }),
         );
@@ -670,8 +725,8 @@ impl Home {
 
     fn get_drive(&self, ctx: &egui::Context, url: String, make: impl FnOnce(Json) -> Reply + 'static) {
         call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| match r {
-            Ok(b) => make(serde_json::from_slice(&b).unwrap_or_default()),
-            Err(_) => make(Json::Null),
+            Ok(b) => make(serde_json::from_slice(&b).unwrap_or_default()).into(),
+            Err(_) => make(Json::Null).into(),
         });
     }
 
@@ -685,8 +740,8 @@ impl Home {
         });
         self.drv.drive_members = Some(DriveMembers { id: d.id.clone(), name: d.name.clone(), detail: None, users: None, dialog });
         let id = d.id.clone();
-        self.get_drive(ctx, format!("api/drives/{}", enc(&d.id)), move |v| Reply::DriveDetail(id, v));
-        self.get_drive(ctx, "api/users".into(), Reply::DriveUsers);
+        self.get_drive(ctx, format!("api/drives/{}", enc(&d.id)), move |v| Reply::Detail(id, v));
+        self.get_drive(ctx, "api/users".into(), Reply::Users);
     }
 
     pub(super) fn take_drive_detail(&mut self, id: &str, v: Json) {
