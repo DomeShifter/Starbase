@@ -3,6 +3,7 @@
 //! other person as viewer and with no access); this keeps its one guard in place.
 
 #[test]
+#[allow(clippy::expect_used)]
 fn another_persons_role_never_reaches_the_page() {
     let source = include_str!("server.rs");
     let ask = &source[source.find("fn ask_role(").expect("ask_role")..];
