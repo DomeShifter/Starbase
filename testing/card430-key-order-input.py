@@ -62,7 +62,7 @@ def tally(name, want, got):
     """How many values are wrong, and how many of those are anything else than the accent alone being gone."""
     bare = str.maketrans("êü", "eu"); wrong = [a for a in want if got.get(a) != want[a]]
     other = [f"{a}: typed {want.get(a)}, shown {got.get(a)}" for a in sorted(set(want) | set(got)) if got.get(a) not in (want.get(a), want.get(a, "").translate(bare))]
-    print(f"ACCENTS {name} wrong={len(wrong)} of={len(want)} other={len(other)} {other[:4]}", flush=True)
+    print(f"ACCENTS {name} wrong={len(wrong)} of={len(want)} other={len(other)} {other[:4]} load1={open('/proc/loadavg').read().split()[0]}", flush=True)
     return len(wrong), other
 
 
@@ -221,7 +221,7 @@ def main(group=()):
             xdo(*burst, *keys); time.sleep(4); shared(); rest(1); got = cells("A1:C20")
             tally(f"{b} dead_keys", want, got)
             check(got == want, f"{b}: ê and ü from dead keys right after Enter", got)
-            if got != want:  # whether it is the speed: the same, one key at a time on a page at its own pace
+            if got != want and REPEAT == 1:  # whether it is the speed: the same, one key at a time on a page at its own pace
                 new_sheet(); run("selection.set", range="A1"); p.evaluate("window.__log.length = 0"); xdo("key", "--delay", 250, *keys[:8]); time.sleep(1)
                 print(f"  the same keys typed slowly, a quarter of a second apart: {cells('A1:C20')}", flush=True)
                 for l in p.evaluate("window.__log"):
@@ -233,7 +233,7 @@ def main(group=()):
             xdo("key", "--delay", 250, *["f", "dead_circumflex", "e", "t", "e", "Return"] * 5); time.sleep(1); got = cells("A1:C20")
             tally(f"{b} accent_inside", {f"A{n + 1}": "fête" for n in range(5)}, got)
             check(got == {f"A{n + 1}": "fête" for n in range(5)}, f"{b}: an accent from a dead key inside a value", got)
-            if len(set(got.values())) != 1 or "fête" not in got.values():
+            if REPEAT == 1 and (len(set(got.values())) != 1 or "fête" not in got.values()):
                 for l in p.evaluate("window.__log"):
                     if l.split()[1] in ("keydown", "input", "focusin", "compositionstart"): print("    " + l, flush=True)
 
@@ -315,12 +315,12 @@ def main(group=()):
             for gap in (150, 0): attempt(f"{b}: {key}, {'slow page' if gap else 'own pace'}", fast, key, gap)
         for f in (dead_keys, accent_inside, hidden_tab, arrows, click, drag, held_paste):
             if f.__name__ not in group: continue
-            for _ in range(REPEAT if f in (dead_keys, accent_inside) else 1): attempt(f"{b}: {f.__name__}", f)
+            attempt(f"{b}: {f.__name__}", f)
             for undo in (["xdotool", "keyup", "ctrl", "keyup", "v", "mouseup", "1"], ["setxkbmap", "-layout", "us", "-variant", ""]): subprocess.run(undo)
             time.sleep(0.5)
 
 
-for g in ((),) if MEASURE or NORMAL else (("fast",),) if TAB else GROUPS:
+for g in ((),) if MEASURE or NORMAL else (("fast",),) if TAB else (("dead_keys", "accent_inside"),) * REPEAT if REPEAT > 1 else GROUPS:
     g = tuple(c for c in g if not ONLY or c in ONLY)
     if not g and not (MEASURE or NORMAL): continue
     try: main(g)
