@@ -230,6 +230,29 @@ fn each_use_of_the_clipboard_ends_its_frame() {
     assert_eq!(frames_of(typed, Place::Grid), ["a", "[p]"], "the paste is for the cell the a opened");
 }
 
+/// Ctrl+V as the browser sends it: the key, then the paste; held, both again without a release.
+fn ctrl_v(times: usize) -> Vec<Event> {
+    let m = Modifiers::CTRL | Modifiers::COMMAND;
+    let mut out: Vec<Event> =
+        (0..times).flat_map(|_| [key(Key::V, true, m), Event::Paste("p".into()), Event::PointerMoved(egui::pos2(1.0, 1.0))]).collect();
+    out.push(key(Key::V, false, m));
+    out
+}
+
+#[test]
+fn a_held_paste_stops_when_the_key_is_let_go() {
+    for place in [Place::Grid, CELL, Place::Box, Place::Page] {
+        assert_eq!(frames_of(then(ctrl_v(3), keys("x")), place), ["<V>[p]~<V>[p]~<V>[p]", "~x"], "{place:?}: the repeats share a frame");
+        assert_eq!(frames_of(then(ctrl_v(1), ctrl_v(1)), place), ["<V>[p]", "~<V>[p]~"], "{place:?}: pressed twice is two pastes");
+        let desktop = vec![Event::Paste("p".into()); 3];
+        assert_eq!(frames_of(desktop, place), ["[p][p][p]"], "{place:?}: the desktop sends no key with a paste");
+        let other = then(ctrl_v(1)[..2].to_vec(), then(keys("<+Enter>"), ctrl_v(1)));
+        assert_eq!(frames_of(other, place)[0], "<V>[p]", "{place:?}: another key between them");
+    }
+    let typed = then(keys("a"), ctrl_v(2));
+    assert_eq!(frames_of(typed, Place::Grid), ["a", "<V>[p]~<V>[p]~"], "the first paste still waits for the cell the a opened");
+}
+
 #[test]
 fn a_composition_over_several_frames_stays_whole() {
     let preedit = |t: &str| Event::Ime(egui::ImeEvent::Preedit { text: t.into(), active_range_chars: None });

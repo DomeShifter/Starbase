@@ -1159,4 +1159,26 @@ mod tests {
         assert_eq!(files.path(&app), Some(dir.join("Untitled spreadsheet.xlsx")));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Card 430: keys that wait for their frame when the home screen opens are for it, not for the
+    /// spreadsheet opened next.
+    #[test]
+    fn key_order_keys_that_wait_do_not_reach_the_next_sheet() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.session.new_workbook();
+        let mut shell = NativeShell::new(app, None, LocalFiles::default());
+        let mut frame = |shell: &mut NativeShell, events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput { events, ..Default::default() };
+            eframe::App::raw_input_hook(shell, &ctx, &mut raw);
+            raw.events
+        };
+        let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let text = |t: &str| egui::Event::Text(t.into());
+        assert_eq!(frame(&mut shell, vec![text("1"), enter.clone(), text("2")]), [text("1"), enter]);
+        shell.home = Some(crate::home::Home::with_store(crate::store::Backend(std::rc::Rc::new(crate::store::Silent))));
+        assert_eq!(frame(&mut shell, vec![]), [text("2")], "the home screen gets it");
+        shell.home = None;
+        assert_eq!(frame(&mut shell, vec![]), [], "nothing is left for the next sheet");
+    }
 }
