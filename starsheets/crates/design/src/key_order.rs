@@ -37,6 +37,8 @@ fn held_id() -> Id {
 
 /// Leaves in `raw` what this frame may take and keeps the rest for the next one.
 pub fn step(ctx: &Context, raw: &mut RawInput, place: Place) {
+    #[cfg(target_arch = "wasm32")]
+    crate::key_order_late::install();
     let mut events = ctx.data_mut(|d| d.remove_temp::<Vec<Event>>(held_id())).unwrap_or_default();
     let waited = !events.is_empty();
     events.append(&mut raw.events);
