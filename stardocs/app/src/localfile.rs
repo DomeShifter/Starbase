@@ -234,8 +234,17 @@ fn claim(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
 /// Writes a claimed file; a failed write gives the name back.
 fn write_claimed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomic(path, bytes).inspect_err(|_| {
-        let _ = std::fs::remove_file(path);
+        give_back(path);
     })
+}
+
+/// Removes a claimed file that could not be written. `false`: it is still there.
+fn give_back(path: &Path) -> bool {
+    #[cfg(test)]
+    if tests::NO_REMOVING.get() {
+        return false;
+    }
+    std::fs::remove_file(path).is_ok()
 }
 
 /// Writes `bytes` to a temporary file beside `path` and renames it over `path`, so a failed or
@@ -873,6 +882,61 @@ pub fn temp_dir(tag: &str) -> PathBuf {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
     use super::*;
+
+    thread_local! {
+        /// A folder where files can be made but not removed (some shares are like that).
+        pub static NO_REMOVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// A folder where writing "Notes.docx" fails and its claimed file can't be removed, until the
+    /// returned path (in the way of the temporary file) is gone.
+    fn stuck(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = temp_dir(tag);
+        let in_the_way = dir.join(format!(".Notes.docx.{}.tmp", std::process::id()));
+        std::fs::create_dir(&in_the_way).unwrap();
+        NO_REMOVING.set(true);
+        (dir, in_the_way)
+    }
+
+    fn all_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut all: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()))
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn desktop_a_name_that_could_not_be_written_is_used_again() {
+        for copy in [false, true] {
+            let (dir, in_the_way) = stuck(&format!("again-{copy}"));
+            let mut f = LocalFile::new_in(dir.clone());
+            let mut save = |bytes: &[u8]| if copy { f.keep_copy("Notes.docx", bytes).is_ok() } else { f.write("Notes.docx", bytes).is_ok() };
+            for n in 0..3 {
+                assert!(!save(b"mine"), "control: try {n} fails");
+                assert_eq!(all_files(&dir), [("Notes.docx".to_string(), Vec::new())], "try {n} left another empty file");
+            }
+            std::fs::remove_dir(&in_the_way).unwrap();
+            assert!(save(b"mine"));
+            assert_eq!(all_files(&dir), [("Notes.docx".to_string(), b"mine".to_vec())]);
+        }
+    }
+
+    #[test]
+    fn desktop_a_claimed_name_someone_else_filled_is_never_written_over() {
+        let (dir, in_the_way) = stuck("filled");
+        let mut f = LocalFile::new_in(dir.clone());
+        assert!(f.write("Notes.docx", b"mine").is_err(), "control: the write fails");
+        std::fs::write(dir.join("Notes.docx"), b"theirs").unwrap();
+        std::fs::remove_dir(&in_the_way).unwrap();
+        f.write("Notes.docx", b"mine").unwrap();
+        assert_eq!(std::fs::read(dir.join("Notes.docx")).unwrap(), b"theirs");
+        assert_eq!(std::fs::read(f.location().unwrap()).unwrap(), b"mine");
+        assert_eq!(all_files(&dir).len(), 2);
+    }
 
     #[test]
     fn a_write_replaces_the_file_whole_and_leaves_no_temporary_file() {

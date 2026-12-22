@@ -554,6 +554,21 @@ fn desktop_file_that_does_not_open_is_never_written_over() {
     }
 }
 
+/// Docs opened empty, then File › Open on a damaged file: the usual way to meet one.
+#[test]
+fn desktop_blank_window_says_which_file_did_not_open() {
+    let dir = temp_dir("damaged-blank");
+    let path = dir.join("Report.docx");
+    std::fs::write(&path, b"Just some notes, not a Word file.\n").unwrap();
+    let clock = Clock::default();
+    let mut h = window(&dir, None, &clock);
+    let w = h.state_mut();
+    crate::native::open_here(&mut w.app, &mut w.link, path.clone(), &folders(&dir));
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("Couldn't open \"Report.docx\"").is_some(), "nothing on the page: {:?}", h.state().link.notice());
+    typing_goes_to_a_new_document(&mut h, &dir, &path, &clock, "blank window");
+}
+
 /// A Word file that needs the password "pw".
 fn locked(path: &Path) {
     let doc = wordcraft_doc::Document::from_text("Secret");
