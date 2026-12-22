@@ -3,7 +3,7 @@
 also when several keys arrive within one drawn frame.
   (default)   the proof: 60 values per case, on a page that draws every 150 ms and at the page's own pace; then, on the
               slow page: accents from dead keys right after Enter, the tab hidden in the middle of typing, a click on
-              another cell and a drag right after fast typing
+              another cell, a drag right after fast typing, and Ctrl+V held down
   measure     how often it goes wrong: 200 values per case at normal typing speed (8 keys a second, about 95 words a
               minute) and at 20, 50, 80 and 120 keys a second, on a page at its own pace and on one that draws slowly.
               Prints counts; wrong cells are not a FAIL here.
@@ -188,6 +188,18 @@ def main():
             time.sleep(3); shared(); xdo("key", "Delete"); rest(); got = cells("A1:T60"); left = sum(t == "f" for t in got.values())
             check([got.get(f"A{n}") for n in (1, 2, 3)] == ["1", "2", "3"] and full - left >= 4, f"{b}: a drag right after fast typing selects", f"emptied {full - left} of {full}")
             p.screenshot(path=os.path.join(s.shots, f"{b}-drag.png"))
+
+            # Ctrl+V held: the pasting stops when the key is let go, and what is typed next is taken at once.
+            new_sheet(); run("cell.set", cell="A1", input="tea"); run("selection.set", range="A1")
+            xdo("key", "ctrl+c"); time.sleep(1); run("selection.set", range="B1"); slow(300)
+            p.evaluate("() => { window.__pastes = 0; document.addEventListener('paste', () => window.__pastes++, true); }")
+            xdo("keydown", "ctrl", *["keydown", "v", "sleep", "0.03"] * 60, "keyup", "v", "keyup", "ctrl", *burst, "Right", "z", "Return")
+            t0 = time.time()
+            while time.time() - t0 < 60 and state().get("active") != "C2": time.sleep(0.2)
+            took = time.time() - t0; pastes = p.evaluate("window.__pastes")
+            if pastes < 20: invalid(f"held Ctrl+V made only {pastes} pastes")
+            rest(1); got = cells("A1:E5")
+            check(got == {"A1": "tea", "B1": "tea", "C1": "z"} and took < 5, f"{b}: Ctrl+V held on a slow page stops with the key", f"{pastes} pastes, done {took:.1f} s after the key was let go, {got}")
 
         if NORMAL:
             for gap, count in ((0, 1000), (33, 200), (50, 200), (100, 200), (200, 200)): case("Enter", 8, gap, count)
