@@ -82,6 +82,25 @@ fn s417_restore_turns_the_kept_save_into_a_copy() {
     assert!(!q.unsaved(), "kept as a copy");
 }
 
+/// Going back, or a Restore, while the save is still on its way: its answer is waited for, and only
+/// then does the queue say which way it goes.
+#[test]
+fn s417_way_back_waits_for_the_save_on_its_way() {
+    let step = |q: &SaveQueue, page| next_step(page, q.busy(), q.kept().is_some());
+    for (answer, back, restored) in [
+        (stored("v2"), Step::Read, Step::Read),
+        (Answer::Copied, Step::Read, Step::Read),
+        (Answer::TryAgain, Step::ShowKept, Step::PutAside),
+        (Answer::Refused, Step::ShowKept, Step::PutAside),
+    ] {
+        let mut q = SaveQueue::default();
+        let sent = q.queue(save("A", "v1")).unwrap();
+        assert_eq!((step(&q, BACK), step(&q, RESTORED)), (Step::Wait, Step::Wait));
+        q.answered(sent, answer.clone(), 1_000.0);
+        assert_eq!((step(&q, BACK), step(&q, RESTORED)), (back, restored), "{answer:?}");
+    }
+}
+
 /// Editing the restored file while the copy is still to be made loses neither.
 #[test]
 fn s417_new_save_does_not_drop_what_was_put_aside() {
