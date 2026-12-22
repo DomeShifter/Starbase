@@ -8,9 +8,9 @@ name: StarDocs
 on:
   push:
     branches: [main]
-    paths: ["stardocs/**", "starsheets/crates/connect/**", "starsheets/crates/savestate/**", "starsheets/crates/design/**", ".github/workflows/stardocs.yml", "rustfmt.toml"]
+    paths: ["stardocs/**", "starsheets/crates/connect/**", "starsheets/crates/savestate/**", "starsheets/crates/design/**", ".github/workflows/stardocs.yml", "rust-toolchain.toml", ".github/actions/rust/**", "rustfmt.toml"]
   pull_request:
-    paths: ["stardocs/**", "starsheets/crates/connect/**", "starsheets/crates/savestate/**", "starsheets/crates/design/**", ".github/workflows/stardocs.yml", "rustfmt.toml"]
+    paths: ["stardocs/**", "starsheets/crates/connect/**", "starsheets/crates/savestate/**", "starsheets/crates/design/**", ".github/workflows/stardocs.yml", "rust-toolchain.toml", ".github/actions/rust/**", "rustfmt.toml"]
   workflow_dispatch:
   workflow_call: # from release.yml (the Starbase image)
 
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Fetch WordCraft at the pinned commit of our fork
         run: scripts/fetch-upstream.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           targets: wasm32-unknown-unknown
       # Caches: shared by key across jobs and workflows that build the same thing, saved only on
@@ -105,7 +105,7 @@ jobs:
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends, and a headless X server with OpenGL
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config xvfb libgl1-mesa-dri libxkbcommon-x11-0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           targets: wasm32-unknown-unknown
           components: clippy, rustfmt
@@ -153,7 +153,7 @@ jobs:
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends, and a headless X server with OpenGL
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config xvfb libgl1-mesa-dri libxkbcommon-x11-0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: stardocs-native-release-2204

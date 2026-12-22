@@ -1,0 +1,27 @@
+# Installs the Rust version in rust-toolchain.toml, so every job on every system uses the same one.
+# Needs the checkout first. Prints the version in the job's log.
+name: Rust
+description: The Rust version from rust-toolchain.toml
+inputs:
+  targets:
+    description: Extra targets, separated by commas
+    default: ""
+  components:
+    description: Extra components, separated by commas
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+        COMPONENTS: ${{ inputs.components }}
+      run: |
+        version=$("$GITHUB_WORKSPACE/scripts/rust-version.sh")
+        args=()
+        for t in ${TARGETS//,/ }; do args+=(--target "$t"); done
+        for c in ${COMPONENTS//,/ }; do args+=(--component "$c"); done
+        rustup toolchain install "$version" --profile minimal --no-self-update ${args[@]+"${args[@]}"}
+        rustup default "$version"
+        cd "$GITHUB_WORKSPACE" && rustc -V
+        [[ "$(rustc -V)" == "rustc $version "* ]] || { echo "::error::this job runs $(rustc -V), not $version"; exit 1; }

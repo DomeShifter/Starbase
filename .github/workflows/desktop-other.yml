@@ -13,6 +13,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/desktop-other.yml"
+      - "rust-toolchain.toml"
+      - ".github/actions/rust/**"
       - "starsheets/crates/connect/**"
       - "**/localstore.rs"
       - "**/localfile.rs"
@@ -78,7 +80,7 @@ jobs:
           python3 --version
       - name: Fetch the engine at the pinned commit of our fork
         run: scripts/fetch-upstream.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
