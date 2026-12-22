@@ -1331,6 +1331,15 @@ fn refusal_box_is_said_once_and_names_what_followed() {
     assert!(refusal_box(Some("formulas.calculateNow"), LATE, true, false).is_some());
 }
 
+/// Card 401: a second Calculate now given up with a refused one is no lost work; anything else is.
+#[test]
+fn is_recalculation_is_only_calculate_now_and_calculate_sheet() {
+    assert!(is_recalculation("formulas.calculateNow") && is_recalculation("formulas.calculateSheet"));
+    for id in ["formulas.calculationOptions", "edit.paste", "cell.set", ""] {
+        assert!(!is_recalculation(id), "{id}");
+    }
+}
+
 /// Card 401: a cell being typed in when a refusal arrives closes if Enter would type over something
 /// the person never saw, or in another place.
 #[test]
@@ -1350,4 +1359,16 @@ fn draft_stays_only_where_enter_types_over_nothing_unseen() {
         assert_eq!(draft_stays(shown, now, false), stays, "{shown:?} -> {now:?}");
         assert!(!draft_stays(shown, now, true), "moved: {shown:?} -> {now:?}");
     }
+    // A formula being edited stays open when only its result changed, not when the formula did.
+    let result_of = |formula: &str, d1: &str| {
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        s.execute("cell.set", json!({"cell": "D1", "input": d1})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": formula})).unwrap();
+        s.active().unwrap().wb.sheets[0].cell(gridcraft_engine::core::CellRef::parse("A1").unwrap()).unwrap().clone()
+    };
+    let (one, none) = (result_of("=COUNTA(D1:D9)", "x"), result_of("=COUNTA(D1:D9)", ""));
+    assert_ne!(one.value, none.value);
+    assert!(draft_stays(Some(&one), Some(&none), false));
+    assert!(!draft_stays(Some(&one), Some(&result_of("=COUNTA(D1:D8)", "")), false));
 }

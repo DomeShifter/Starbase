@@ -643,7 +643,7 @@ impl Live {
     }
 
     /// The same, giving up what was done after our `refused` change unless it only adds
-    /// (`sync::only_adds`). Whether anything was given up, and whether it or the refused change
+    /// (`sync::only_adds`). Whether anything the person did was given up, and whether it or the refused change
     /// could move cells.
     fn rebuild_without(&mut self, app: &mut SheetApp, remote: Option<&Change>, refused: Option<&Pending>) -> (bool, bool) {
         let mut moved = refused.is_some_and(|r| sync::could_move(&r.change));
@@ -671,7 +671,7 @@ impl Live {
         for mut p in self.pending.drain(..) {
             let Some(before) = app.session.active().map(|d| d.wb.clone()) else { break };
             if refused.is_some_and(|r| p.cseq > r.cseq) && !sync::only_adds(&before, &p.change, moved) {
-                gave_up = true;
+                gave_up |= !sync::is_recalculation(&p.id);
                 moved |= sync::could_move(&p.change);
                 continue;
             }

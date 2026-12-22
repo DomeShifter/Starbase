@@ -332,15 +332,18 @@ fn all_there(app: &Shared, file: &str, what: &str) {
     }
 }
 
-/// The tab catches up: it reads everything sent to it so far (asking the room for its workbook first
-/// means it has dealt with all that came before) and shows the file as it is now.
+/// The tab catches up: it reads everything up to the answer to one more typed cell and shows the
+/// file as it is now. Taken or refused, that cell brings a revision: the newest one. (Asking the room
+/// for its workbook first means it has dealt with all that was sent before.)
 fn hears(app: &Shared, file: &str, t: &mut Tab) {
-    let now = live(app, file);
+    does(app, file, t, &[("cell.set", json!({"cell": "H9", "input": "x"}))]);
+    let (now, old) = (live(app, file), t.seq);
     while let Ok(m) = t.rx.try_recv() {
         if let ToClient::Applied { seq, .. } = serde_json::from_str(&m).unwrap() {
             t.seq = seq;
         }
     }
+    assert!(t.seq > old, "a newer revision was heard");
     sync::restore_workbook(&mut t.session, &now);
 }
 

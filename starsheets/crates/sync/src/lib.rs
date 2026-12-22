@@ -919,9 +919,10 @@ pub fn could_move(change: &Change) -> bool {
 
 /// Card 401: whether a cell still being typed in when a refusal arrives may stay open. `shown` is
 /// the cell as the tab showed it, `now` as it is in the file. Not when cells may have `moved`, nor
-/// when it holds something there that the person never saw: Enter would type over that.
+/// when it holds something there that the person never saw: Enter would type over that. A formula
+/// whose result changed is still the same cell.
 pub fn draft_stays(shown: Option<&gridcraft_engine::model::Cell>, now: Option<&gridcraft_engine::model::Cell>, moved: bool) -> bool {
-    !moved && (now.is_none_or(|c| !c.has_content()) || shown == now)
+    !moved && (now.is_none_or(|c| !c.has_content()) || same_cell(shown, now))
 }
 
 /// The one box a tab shows for a refused change and everything it had to undo with it. `id`: the
@@ -939,7 +940,12 @@ pub fn refusal_box(id: Option<&str>, why: &str, followed: bool, kept: bool) -> O
 /// Whether the tab says that the server refused its change `id`. Calculate now (F9) also travels
 /// as whole sheets, but the person changed nothing: a late one is dropped without a word.
 pub fn say_refusal(id: &str, why: &str) -> bool {
-    !(matches!(id, "formulas.calculateNow" | "formulas.calculateSheet") && (why == LATE || why == LATE_OTHERS))
+    !(is_recalculation(id) && (why == LATE || why == LATE_OTHERS))
+}
+
+/// Calculate now or Calculate sheet: nothing the person did is lost when it is not done.
+pub fn is_recalculation(id: &str) -> bool {
+    matches!(id, "formulas.calculateNow" | "formulas.calculateSheet")
 }
 
 /// A new spreadsheet's first trip to the server. `log` holds what the tab did before the file
