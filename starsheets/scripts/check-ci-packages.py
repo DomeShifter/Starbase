@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fails when a crate in crates/ is missing from the package list the checks run on (card 352).
+"""Fails when a crate in crates/ is missing from the package list the checks run on, or the list names a crate that is gone (card 352).
 Four crates were in no list, so their tests never ran before a merge. The list is SS_CRATES in
 .github/workflows/starsheets.yml; the Test, Formatting, Clippy and debug build steps all use it.
   check-ci-packages.py                 check the workflow's list
@@ -7,7 +7,7 @@ Four crates were in no list, so their tests never ran before a merge. The list i
   check-ci-packages.py --ran LOG       read the output of the Test step: every crate's tests ran, and the
                                        app's Kanban tests are in it (card 165); prints the counts
   check-ci-packages.py --self-test     prove that a missing crate is reported
-Fix: add "-p <package name>" for the new crate to the list named in the message.
+Fix: add "-p <package name>" for the new crate to the list named in the message, or take the deleted one out.
 """
 import pathlib, re, sys, tempfile
 
@@ -33,9 +33,17 @@ def crates(root):
     return found, errors
 
 
-def missing(found, flags, where):
+def differences(found, flags, where):
+    """Crates the list leaves out, and names in the list that are no crate (any more); the app itself is not in crates/."""
     listed = set(re.findall(r"-p\s+(\S+)", flags))
-    return [f"crates/{d}: package {n} is not in {where}" for d, n in found.items() if n not in listed]
+    return [f"crates/{d}: package {n} is not in {where}" for d, n in found.items() if n not in listed] + \
+           [f"{where} names {n}, but no folder in crates/ has that package" for n in sorted(listed - {"starsheets", *found.values()})]
+
+
+def runs(text, command):
+    """True when a line really runs the command: not a comment, and its failure is not swallowed by `||`."""
+    lines = (re.sub(r"(^|\s)#.*", "", line) for line in text.splitlines())
+    return any(command in line and "||" not in line.split(command, 1)[1] for line in lines)
 
 
 def check(root, workflow, extra):
@@ -45,17 +53,17 @@ def check(root, workflow, extra):
     text = workflow.read_text()
     m = re.search(r"^  SS_CRATES: >-\n((?:    .*\n)+)", text, re.M)
     if m:
-        errors += missing(found, m.group(1), "SS_CRATES (.github/workflows/starsheets.yml)")
+        errors += differences(found, m.group(1), "SS_CRATES (.github/workflows/starsheets.yml)")
     else:
         errors.append("starsheets.yml: SS_CRATES not found")
-    errors += [f"starsheets.yml: no step runs `{u}`" for u in USES if u not in text]
+    errors += [f"starsheets.yml: no step runs `{u}` (a comment, or one followed by `||`, does not count)" for u in USES if not runs(text, u)]
     if extra is not None:
-        errors += missing(found, extra, "the list given with --list")
+        errors += differences(found, extra, "the list given with --list")
     return found, errors
 
 
 def sections(log):
-    """{test program: (tests run, names)} from `cargo test` output (2>&1)."""
+    """{test program: [tests run, names, tests failed]} from `cargo test` output (2>&1)."""
     out, cur = {}, None
     for line in re.sub(r"\x1b\[[0-9;]*m", "", log).splitlines():
         if m := re.match(r"\s+Running .*[/\\]([\w-]+)-[0-9a-f]+(?:\.exe)?\)$", line):
@@ -64,21 +72,24 @@ def sections(log):
             cur = "doc-tests " + m.group(1)
         else:
             if cur and (m := re.match(r"test (\S+).* \.\.\. ", line)):
-                out.setdefault(cur, [0, []])[1].append(m.group(1))
+                out.setdefault(cur, [0, [], 0])[1].append(m.group(1))
             if cur and (m := re.match(r"test result: .* (\d+) passed; (\d+) failed", line)):
-                out.setdefault(cur, [0, []])[0] += int(m.group(1)) + int(m.group(2))
+                program = out.setdefault(cur, [0, [], 0])
+                program[0] += int(m.group(1)) + int(m.group(2))
+                program[2] += int(m.group(2))
     return out
 
 
 def ran(found, log):
-    """(summary lines, errors): a crate with no test program in the log, or none that ran a test, is an error."""
+    """(summary lines, errors): a crate with no test program in the log, or none that ran a test, is an error; so is a failed test."""
     got = sections(log)
     names = {n: n.replace("-", "_") for n in ["starsheets", *found.values()]}
     errors = [f"no test of {n} ran" for n, p in names.items() if not got.get(p, [0])[0]]
+    errors += [f"{v[2]} failed in {p}" for p, v in got.items() if v[2]]
     kanban = sum("kanban" in t for t in got.get("starsheets", [0, []])[1])
     if kanban < 12:
         errors.append(f"fewer than 12 Kanban tests ran natively ({kanban})")
-    total = sum(n for n, _ in got.values())
+    total = sum(v[0] for v in got.values())
     return [f"{total} tests ran in {len(names)} packages; Kanban tests: {kanban}",
             "per package: " + ", ".join(f"{n} {got.get(p, [0])[0]}" for n, p in names.items())], errors
 
@@ -97,10 +108,18 @@ def self_test():
 
         assert run("-p x-one -p x-two", "-p x-two -p x-one") == []
         assert len(run("-p x-one")) == 1 and "crates/two" in run("-p x-one")[0]
-        assert len(run("-p x-one -p x-two-more")) == 1, "a longer name must not count"
+        longer = run("-p x-one -p x-two-more")
+        assert len(longer) == 2 and "crates/two" in longer[0] and "x-two-more" in longer[1], "a longer name must not count"
         assert len(run("-p x-one -p x-two", "-p x-two")) == 1
         assert len(run("-p x-one -p x-two", "")) == 2, "an empty list is a list with nothing in it"
         assert len(run("-p x-one -p x-two", uses=USES[1:])) == 1
+        assert run("-p x-one -p x-two", "-p starsheets -p x-one -p x-two") == [], "the app is not in crates/"
+        gone = run("-p x-one -p x-two -p x-gone")
+        assert len(gone) == 1 and "x-gone" in gone[0], "a listed crate without a folder"
+        assert len(run("-p x-one -p x-two", "-p x-one -p x-two -p x-gone")) == 1
+        for spoiled in ("# " + USES[0], "- run: true # " + USES[0], USES[0] + " || true", USES[0] + " 2>&1 | tee log || :"):
+            assert len(run("-p x-one -p x-two", uses=[spoiled, *USES[1:]])) == 1, spoiled
+        assert run("-p x-one -p x-two", uses=["- run: " + USES[0] + " 2>&1 | tee log", *USES[1:]]) == []
         (root / "crates" / "three").mkdir()
         assert run("-p x-one -p x-two") == [], "an empty left-over folder is no crate"
         (root / "crates" / "three" / "lib.rs").write_text("")
@@ -115,6 +134,8 @@ def self_test():
     assert ran(crate, app)[1] == ["no test of x-one ran"]
     assert ran(crate, app + head.format("x_one") + result.format(0))[1] == ["no test of x-one ran"]
     assert len(ran(crate, app.replace("kanban::t1 ", "other::t1 ") + one)[1]) == 1, "11 Kanban tests are too few"
+    failing = one.replace("3 passed; 0 failed", "2 passed; 1 failed")
+    assert ran(crate, app + failing)[1] == ["1 failed in x_one"]
     assert len(ran(crate, "")[1]) == 3, "an empty log is a failure"
     print("check-ci-packages: self-test OK")
 

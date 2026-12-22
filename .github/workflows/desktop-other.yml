@@ -13,6 +13,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/desktop-other.yml"
+      - "rust-toolchain.toml"
+      - ".github/actions/rust/**"
       - "starsheets/crates/connect/**"
       - "**/localstore.rs"
       - "**/localfile.rs"
@@ -78,7 +80,7 @@ jobs:
           python3 --version
       - name: Fetch the engine at the pinned commit of our fork
         run: scripts/fetch-upstream.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
@@ -90,12 +92,12 @@ jobs:
       # Our code only, warnings as errors: cfg(unix)-only code that leaves something unused on
       # Windows or macOS shows up here.
       - name: Clippy (our code)
-        run: cargo clippy ${{ matrix.tests }} --no-deps -- -D warnings
+        run: cargo clippy ${{ matrix.tests }} --no-deps --locked -- -D warnings
       - name: Build
-        run: cargo build --release -p ${{ matrix.app }}
+        run: cargo build --release -p ${{ matrix.app }} --locked
       # --release: the tests reuse the release build's dependencies instead of a second build.
       - name: Tests
-        run: cargo test --release ${{ matrix.tests }}
+        run: cargo test --release ${{ matrix.tests }} --locked
       - name: Version
         run: |
           target/release/${{ matrix.app }} --version
