@@ -2,8 +2,25 @@
 //! model server that loses, delays and doubles requests in many random orders.
 
 use super::*;
-use crate::save::After;
+use crate::save::{After, RETRY_SECS, Status};
+use std::cell::Cell;
 use std::collections::BTreeMap;
+
+thread_local! {
+    /// Contents hashed so far by this test.
+    pub(super) static HASHED: Cell<u32> = const { Cell::new(0) };
+}
+
+impl From<&str> for Content {
+    fn from(text: &str) -> Self {
+        text.as_bytes().to_vec().into()
+    }
+}
+
+/// The content as words, for the log.
+fn words(text: &[u8]) -> String {
+    format!("{:?}", String::from_utf8_lossy(text))
+}
 
 fn print(text: &str) -> Fingerprint {
     Fingerprint::of(text.as_bytes())
@@ -20,7 +37,7 @@ fn offline(why: &str) -> Step {
 const LOST: Result<u16, NoAnswer> = Err(NoAnswer::Limit);
 
 /// A loop whose save of `text` over `named` got no answer.
-fn unclear(text: &str, named: &str) -> SaveLoop<Vec<u8>> {
+fn unclear(text: &str, named: &str) -> SaveLoop<Content> {
     let mut l = SaveLoop::default();
     assert_eq!(l.begin(&text.into(), named), Step::Put(named.into()));
     assert_eq!(l.heard(&text.into(), named, LOST, None, ""), offline("no answer"));
@@ -39,7 +56,7 @@ fn a_fingerprint_is_the_length_and_the_sha256() {
 
 #[test]
 fn nothing_unclear_saves_as_before_without_a_question() {
-    let mut l: SaveLoop<Vec<u8>> = SaveLoop::default();
+    let mut l: SaveLoop<Content> = SaveLoop::default();
     assert_eq!(l.begin(&"A".into(), "v1"), Step::Put("v1".into()));
     assert_eq!(l.heard(&"A".into(), "v1", Ok(200), Some("v2"), ""), Step::Saved("v2".into()));
     assert_eq!(l.begin(&"B".into(), "v2"), Step::Put("v2".into()));
@@ -117,7 +134,7 @@ fn a_saves_answer_says_stored_not_stored_or_unclear() {
         (Ok(422), None, false),
         (Ok(428), None, false),
     ] {
-        let mut l: SaveLoop<Vec<u8>> = SaveLoop::default();
+        let mut l: SaveLoop<Content> = SaveLoop::default();
         let step = l.heard(&"A".into(), "v1", answer.clone(), version, "why");
         assert_eq!(matches!(step, Step::Saved(_)), version == Some("v2"), "{answer:?}");
         if version != Some("v2") {
@@ -135,7 +152,7 @@ fn a_saves_answer_says_stored_not_stored_or_unclear() {
 fn a_save_sent_twice_is_known_again_whichever_answer_came() {
     // The first of the two is in as v2; only the refusal of the second is heard, then B is typed.
     for refusal in [401, 409] {
-        let mut l: SaveLoop<Vec<u8>> = SaveLoop::default();
+        let mut l: SaveLoop<Content> = SaveLoop::default();
         l.heard(&"A".into(), "v1", Ok(refusal), None, "");
         l.begin(&"B".into(), "v1");
         assert_eq!(l.heard(&"B".into(), "v1", Ok(409), None, ""), Step::Ask(vec![print("B"), print("A")]), "{refusal}");
@@ -145,20 +162,22 @@ fn a_save_sent_twice_is_known_again_whichever_answer_came() {
 
 #[test]
 fn a_refusal_is_asked_about_three_times_then_waits_for_the_next_try() {
-    let mut l: SaveLoop<Vec<u8>> = SaveLoop::default();
-    let a = "A".into();
+    // Every time the file has moved on to another save of A, sent more than once.
+    let (mut l, a, b) = (unclear("A", "v0"), "A".into(), "B".into());
+    let mut at = 1;
     for _ in 0..2 {
         // The next try has its own three.
-        l.begin(&a, "v1");
+        l.begin(&b, "v0");
         for _ in 0..MOST_REFUSALS {
-            assert_eq!(l.heard(&a, "v1", Ok(409), None, "being moved"), Step::Ask(vec![print("A")]));
-            assert_eq!(l.told(&a, "v1", is("v1", None)), Step::Put("v1".into()));
+            assert_eq!(l.heard(&b, &format!("v{at}"), Ok(409), None, "changed"), Step::Ask(vec![print("B"), print("A")]));
+            at += 1;
+            assert_eq!(l.told(&b, "v0", is(&format!("v{at}"), Some("A"))), Step::Put(format!("v{at}")));
         }
-        assert_eq!(l.heard(&a, "v1", Ok(409), None, "being moved"), Step::Not(Reply::Failed("being moved".into())));
+        assert_eq!(l.heard(&b, &format!("v{at}"), Ok(409), None, "changed"), Step::Not(Reply::Failed("changed".into())));
     }
     // A real conflict is one after one question, and with a server that has no question.
     for told in [is("v2", None), Told::OldServer] {
-        let mut l: SaveLoop<Vec<u8>> = SaveLoop::default();
+        let mut l: SaveLoop<Content> = SaveLoop::default();
         l.begin(&a, "v1");
         l.heard(&a, "v1", Ok(409), None, "");
         assert_eq!(l.told(&a, "v1", told), Step::Conflict);
@@ -166,10 +185,108 @@ fn a_refusal_is_asked_about_three_times_then_waits_for_the_next_try() {
 }
 
 #[test]
+fn a_save_refused_over_the_version_the_file_still_has_waits_for_the_next_try() {
+    let mut l: SaveLoop<Content> = SaveLoop::default();
+    let a = "A".into();
+    assert_eq!(l.begin(&a, "v1"), Step::Put("v1".into()));
+    for _ in 0..2 {
+        assert_eq!(l.heard(&a, "v1", Ok(409), None, "being moved"), Step::Ask(vec![print("A")]));
+        assert_eq!(l.told(&a, "v1", is("v1", None)), Step::Not(Reply::Failed("being moved".into())), "not again at once");
+        assert_eq!(l.begin(&a, "v1"), Step::Ask(vec![print("A")]));
+        assert_eq!(l.told(&a, "v1", is("v1", None)), Step::Put("v1".into()), "the next try sends it");
+    }
+    // Someone else's save meanwhile is still a conflict, and no answer is still "not known".
+    l.heard(&a, "v1", Ok(409), None, "being moved");
+    assert_eq!(l.told(&a, "v1", Told::Nothing(NoAnswer::Limit)), offline("no answer"));
+    assert_eq!(l.told(&a, "v1", is("v2", None)), Step::Conflict);
+    // Only the version that was refused waits: over another one that a save of ours names it goes now.
+    let mut l = unclear("B", "v2");
+    l.heard(&a, "v1", Ok(409), None, "");
+    assert_eq!(l.told(&a, "v1", is("v2", None)), Step::Put("v2".into()));
+}
+
+#[test]
+fn a_file_being_moved_gets_one_upload_per_try() {
+    // For five minutes every save is refused, and the file stays as it was.
+    let (mut l, mut now, mut uploads) = (SaveLoop::default(), 0.0, vec![]);
+    let mut bytes: Content = l.queue("A".into()).expect("sent now");
+    loop {
+        let (mut step, mut sent) = (l.begin(&bytes, "v1"), 0);
+        let result = loop {
+            step = match step {
+                Step::Ask(_) => l.told(&bytes, "v1", is("v1", None)),
+                Step::Put(v) => {
+                    sent += 1;
+                    let (status, new) = if now < 300.0 { (409, None) } else { (200, Some("v2")) };
+                    l.heard(&bytes, &v, Ok(status), new, "being moved")
+                }
+                Step::Saved(_) => break Ok(()),
+                Step::Not(why) => break Err((bytes.clone(), why)),
+                Step::Conflict => panic!("a copy, though nobody changed the file"),
+            };
+        };
+        uploads.push(sent);
+        let saved = result.is_ok();
+        assert!(matches!(l.answered(result, now), After::Idle));
+        if saved {
+            break;
+        }
+        now = l.retry_at().expect("tried again");
+        bytes = l.due(now).expect("its time");
+    }
+    // At 0, 2, 6, 14, 30, 60 ... 300 seconds.
+    assert_eq!(uploads, [1; 14]);
+    assert_eq!(l.status(), &Status::Saved);
+}
+
+/// How many contents `run` hashes.
+fn hashed(run: impl FnOnce()) -> u32 {
+    let before = HASHED.get();
+    run();
+    HASHED.get() - before
+}
+
+#[test]
+fn one_content_is_hashed_once_however_often_it_is_tried() {
+    let mut l: SaveLoop<Content> = SaveLoop::default();
+    let (a, b): (Content, Content) = ("A".into(), "B".into());
+    let holds_a = is("v2", Some("A"));
+    // A save that just works needs none.
+    let plain = || {
+        l.begin(&a, "v1");
+        l.heard(&a, "v1", Ok(200), Some("v1"), "");
+    };
+    assert_eq!(hashed(plain), 0);
+    // Refused, asked, not sent again; then the next try with the same content, and no answer.
+    let mut kept = None;
+    let long = || {
+        l.begin(&a, "v1");
+        l.heard(&a, "v1", Ok(409), None, "");
+        l.told(&a, "v1", is("v1", None));
+        l.answered(Err((a.clone(), Reply::Failed("".into()))), 0.0);
+        let again = l.due(RETRY_SECS[0]).expect("its time");
+        l.begin(&again, "v1");
+        l.told(&again, "v1", is("v1", None));
+        l.heard(&again, "v1", LOST, None, "");
+        kept = Some(again);
+    };
+    assert_eq!(hashed(long), 1);
+    // Other content is never taken for it.
+    let mut asked = None;
+    let other = || {
+        asked = Some(l.begin(&b, "v1"));
+        assert_eq!(l.told(&b, "v1", holds_a.clone()), Step::Put("v2".into()));
+    };
+    assert_eq!(hashed(other), 1);
+    assert_eq!(asked, Some(Step::Ask(vec![print("B"), print("A")])));
+    assert_eq!(kept.map(|k| k.print()), Some(print("A")));
+}
+
+#[test]
 fn no_question_names_more_than_the_server_takes() {
     let mut l = unclear("0", "v1");
     for n in 1..40 {
-        l.heard(&n.to_string().into(), "v1", LOST, None, "");
+        l.heard(&n.to_string().as_str().into(), "v1", LOST, None, "");
     }
     let Step::Ask(prints) = l.begin(&"new".into(), "v1") else { panic!("asks") };
     assert_eq!(prints.len(), MOST_SENT);
@@ -193,7 +310,7 @@ fn a_new_file_starts_clean_or_with_what_was_sent_to_make_it() {
 
 #[test]
 fn limits_follow_size_and_double_up_to_ten_minutes() {
-    let mut l: SaveLoop<Vec<u8>> = SaveLoop::default();
+    let mut l: SaveLoop<Content> = SaveLoop::default();
     assert_eq!((l.save_limit(SMALL - 1, false), l.save_limit(SMALL - 1, true)), (20.0, 20.0));
     assert_eq!((l.save_limit(20_000_000, false), l.save_limit(20_000_000, true)), (45.0, 50.0));
     assert_eq!(l.ask_limit(), 15.0);
@@ -219,11 +336,11 @@ fn limits_follow_size_and_double_up_to_ten_minutes() {
 #[test]
 fn a_save_queued_behind_big_uploads_lands_in_the_end() {
     // Each time it joins the queue it waits 100 s for its turn; the question is answered at once.
-    let (mut l, mut now, bytes) = (SaveLoop::default(), 0.0, b"A".to_vec());
+    let (mut l, mut now, bytes): (_, _, Content) = (SaveLoop::default(), 0.0, "A".into());
     l.queue(bytes.clone());
     let mut step = l.begin(&bytes, "v1");
     while now < 3600.0 {
-        let limit = l.save_limit(bytes.len(), true);
+        let limit = l.save_limit(bytes.bytes().len(), true);
         step = match step {
             Step::Ask(_) => l.told(&bytes, "v1", is("v1", None)),
             Step::Put(v) if limit < 100.0 => {
@@ -232,7 +349,7 @@ fn a_save_queued_behind_big_uploads_lands_in_the_end() {
             }
             Step::Put(_) => return,
             Step::Not(why) => {
-                assert_eq!(l.answered(Err((bytes.clone(), why)), now), After::Idle);
+                assert!(matches!(l.answered(Err((bytes.clone(), why)), now), After::Idle));
                 now = l.retry_at().expect("tried again");
                 l.due(now).expect("its time");
                 l.begin(&bytes, "v1")
@@ -328,17 +445,23 @@ struct Tab {
     file: usize,
     /// The version of its last sure save (or of opening).
     version: String,
-    saves: SaveLoop<Vec<u8>>,
+    saves: SaveLoop<Content>,
     screen: Vec<u8>,
     /// Everything it has had on screen.
     seen: Vec<Vec<u8>>,
     /// The request on its way: its content, itself, and when the tab stops waiting.
-    doing: Option<(Vec<u8>, Ask, f64)>,
+    doing: Option<(Content, Ask, f64)>,
+    /// The versions its saves named in this try.
+    named: Vec<String>,
     try_no: u32,
     token: Option<u32>,
     tried: Vec<Fingerprint>,
     /// It says "Saved" and nothing newer was typed.
     says_saved: bool,
+    /// What is on screen was typed here, not read from the file.
+    typed: bool,
+    /// The last save was "not allowed": not tried again by itself.
+    barred: bool,
 }
 
 struct World {
@@ -354,8 +477,9 @@ struct World {
     count: u32,
     log: Vec<String>,
     wrong: Option<String>,
-    /// Questions, conflicts, other people's saves, late saves refused: shows the model does its work.
-    met: [u32; 4],
+    /// Questions, conflicts, other people's saves, late saves refused, other people's restores, files
+    /// read again, saves started again by hand: shows the model does its work.
+    met: [u32; 7],
 }
 
 impl World {
@@ -369,10 +493,13 @@ impl World {
             screen: start.clone(),
             seen: vec![start.clone()],
             doing: None,
+            named: vec![],
             try_no: 0,
             token: None,
             tried: vec![],
             says_saved: false,
+            typed: false,
+            barred: false,
         };
         let tabs = (0..=rng.below(2)).map(|_| tab()).collect();
         World {
@@ -388,7 +515,7 @@ impl World {
             count: 1,
             log: vec![],
             wrong: None,
-            met: [0; 4],
+            met: [0; 7],
         }
     }
 
@@ -423,17 +550,17 @@ impl World {
 
     fn write(&mut self, file: usize, by: usize, text: Vec<u8>) -> String {
         let last = self.files[file].last().expect("never empty");
-        let (last_by, last_text) = (last.by, String::from_utf8_lossy(&last.text).into_owned());
+        let (last_by, last_text) = (last.by, words(&last.text));
         if by != OTHER {
             if last_by != by && !self.tabs[by].seen.contains(&last.text) {
-                self.fail(format!("tab {by} overwrote {last_text:?}, which it never had"));
+                self.fail(format!("tab {by} overwrote {last_text}, which it never had"));
             }
             if self.tabs[by].says_saved && self.tabs[by].file == file {
                 self.fail(format!("tab {by}: a late save landed over what it calls saved"));
             }
         }
         let version = self.fresh();
-        self.note(format!("file {file} v{version} = {:?} by {by}", String::from_utf8_lossy(&text)));
+        self.note(format!("file {file} v{version} = {} by {by}", words(&text)));
         self.files[file].push(Write { version, by, text });
         version.to_string()
     }
@@ -449,9 +576,11 @@ impl World {
         }
         let luck = if self.calm { 99 } else { self.rng.below(30) };
         if luck == 0 {
+            // Refused before anything is written.
+            let status = [400, 401, 403, 404, 408, 413][self.rng.below(6) as usize];
             return Some(match ask {
-                Ask::Holds(_) => Got::Told(Told::refused(401, true, "")),
-                _ => Got::Save(401, None),
+                Ask::Holds(_) => Got::Told(Told::refused(status, true, "refused")),
+                _ => Got::Save(status, None),
             });
         }
         let got = match ask {
@@ -479,7 +608,7 @@ impl World {
                 Some(&file) => Got::Made { file, version: self.version(file), already: true },
                 None => {
                     let (file, version) = (self.files.len(), self.fresh());
-                    self.note(format!("copy {file} v{version} = {:?} by {tab}", String::from_utf8_lossy(&text)));
+                    self.note(format!("copy {file} v{version} = {} by {tab}", words(&text)));
                     self.files.push(vec![Write { version, by: tab, text }]);
                     self.copies.insert(token, file);
                     Got::Made { file, version: version.to_string(), already: false }
@@ -496,13 +625,13 @@ impl World {
         Some(got)
     }
 
-    fn send(&mut self, tab: usize, text: Vec<u8>, ask: Ask, limit: f64) {
+    fn send(&mut self, tab: usize, text: Content, ask: Ask, limit: f64) {
         let t = &mut self.tabs[tab];
         t.try_no += 1;
         t.doing = Some((text, ask.clone(), self.now + limit));
         let (try_no, file) = (t.try_no, t.file);
         let what = match &ask {
-            Ask::Put { named, text } => format!("save {:?} over v{named}", String::from_utf8_lossy(text)),
+            Ask::Put { named, text } => format!("save {} over v{named}", words(text)),
             Ask::Holds(prints) => format!("ask about {}", prints.len()),
             Ask::Copy { token, .. } => format!("copy, token {token}"),
         };
@@ -510,9 +639,11 @@ impl World {
         self.post(Mail::ToServer { tab, try_no, file, ask });
     }
 
-    fn start(&mut self, tab: usize, text: Vec<u8>) {
+    fn start(&mut self, tab: usize, text: Content) {
         let t = &mut self.tabs[tab];
         t.says_saved = false;
+        t.barred = false;
+        t.named.clear();
         let step = match self.rule {
             Rule::Sure => t.saves.begin(&text, &t.version),
             Rule::Today => Step::Put(t.version.clone()),
@@ -520,7 +651,7 @@ impl World {
         self.act(tab, text, step);
     }
 
-    fn act(&mut self, tab: usize, text: Vec<u8>, step: Step) {
+    fn act(&mut self, tab: usize, text: Content, step: Step) {
         let t = &mut self.tabs[tab];
         let file = t.file;
         match step {
@@ -530,17 +661,23 @@ impl World {
                 self.send(tab, text, Ask::Holds(prints), limit);
             }
             Step::Put(named) => {
-                let limit = t.saves.save_limit(text.len(), true);
+                let limit = t.saves.save_limit(text.bytes().len(), true);
+                let again = t.named.contains(&named);
+                t.named.push(named.clone());
+                if again {
+                    self.fail(format!("tab {tab} saves over v{named} twice in one try"));
+                }
                 if blind(&named) {
                     self.fail(format!("tab {tab} saves over any version"));
                 }
-                self.send(tab, text.clone(), Ask::Put { named, text }, limit);
+                let ask = Ask::Put { named, text: text.bytes().to_vec() };
+                self.send(tab, text, ask, limit);
             }
             Step::Saved(version) => {
                 t.version = version.clone();
-                t.says_saved = text == t.screen;
+                t.says_saved = text.bytes() == t.screen;
                 self.note(format!("tab {tab}: saved as v{version}"));
-                if !self.files[file].iter().any(|w| w.version.to_string() == version && w.text == text) {
+                if !self.files[file].iter().any(|w| w.version.to_string() == version && w.text == text.bytes()) {
                     self.fail(format!("tab {tab} says saved, but v{version} is something else"));
                 }
                 self.done(tab, Ok(()));
@@ -549,25 +686,63 @@ impl World {
                 let base = t.version.parse().unwrap_or(0);
                 let token = t.token.unwrap_or(self.count + 1);
                 t.token = Some(token);
-                t.tried.push(Fingerprint::of(&text));
+                t.tried.push(text.print());
                 self.count = self.count.max(token);
                 self.met[1] += 1;
                 if !self.files[file].iter().any(|w| w.version > base && w.by != tab) {
                     self.fail(format!("tab {tab} makes a copy, but nobody else saved"));
                 }
-                self.send(tab, text.clone(), Ask::Copy { token, text }, SMALL_SECS);
+                let ask = Ask::Copy { token, text: text.bytes().to_vec() };
+                self.send(tab, text, ask, SMALL_SECS);
             }
             Step::Not(why) => {
+                t.barred = matches!(why, Reply::NotAllowed(_));
                 self.note(format!("tab {tab}: not saved, {why:?}"));
                 self.done(tab, Err((text, why)));
             }
         }
     }
 
-    fn done(&mut self, tab: usize, result: Result<(), (Vec<u8>, Reply)>) {
-        if let After::Send(next) = self.tabs[tab].saves.answered(result, self.now) {
-            self.start(tab, next);
+    fn done(&mut self, tab: usize, result: Result<(), (Content, Reply)>) {
+        let saved = result.is_ok();
+        match self.tabs[tab].saves.answered(result, self.now) {
+            After::Send(next) => self.start(tab, next),
+            After::Idle if saved && *self.tabs[tab].saves.status() != Status::Saved => {
+                self.fail(format!("tab {tab}: saved, but the status does not say so"));
+            }
+            After::Idle => {}
         }
+    }
+
+    /// The tab reads its file again (none of its saves is on its way as far as it knows): what
+    /// waited or failed is dropped, and a new conflict makes a new copy.
+    fn read_again(&mut self, tab: usize) {
+        let file = self.tabs[tab].file;
+        let (version, text) = (self.version(file), self.files[file].last().expect("never empty").text.clone());
+        self.met[5] += 1;
+        self.note(format!("tab {tab} reads file {file} again: v{version}"));
+        let t = &mut self.tabs[tab];
+        t.saves.drop_pending();
+        t.version = version;
+        t.seen.push(text.clone());
+        t.screen = text;
+        t.token = None;
+        t.tried.clear();
+        (t.says_saved, t.typed, t.barred) = (false, false, false);
+    }
+
+    /// Saves what is on screen.
+    fn save(&mut self, tab: usize) {
+        let t = &mut self.tabs[tab];
+        if let Some(text) = t.saves.queue(t.screen.clone().into()) {
+            self.start(tab, text);
+        }
+    }
+
+    /// Not saved, and it will not try again by itself.
+    fn stopped(&self, tab: usize) -> bool {
+        let t = &self.tabs[tab];
+        t.barred && t.typed && !t.saves.unsaved()
     }
 
     /// The tab's request has its answer, or was given up.
@@ -639,12 +814,9 @@ impl World {
         }
         t.screen = text.clone();
         t.seen.push(text.clone());
-        t.says_saved = false;
-        let send = t.saves.queue(text.clone());
-        self.note(format!("tab {tab} types {:?}", String::from_utf8_lossy(&text)));
-        if let Some(text) = send {
-            self.start(tab, text);
-        }
+        (t.says_saved, t.typed) = (false, true);
+        self.note(format!("tab {tab} types {}", words(&text)));
+        self.save(tab);
     }
 
     fn second(&mut self) {
@@ -660,28 +832,43 @@ impl World {
             if !self.calm && self.rng.one_in(15) {
                 self.edit(tab);
             }
+            if !self.calm && self.now >= self.down_until && !self.tabs[tab].saves.busy() && self.rng.one_in(80) {
+                self.read_again(tab);
+            }
+            // The person saves once more; in the calm it is allowed again.
+            if self.stopped(tab) && (self.calm || self.rng.one_in(5)) {
+                self.met[6] += 1;
+                self.save(tab);
+            }
         }
     }
 
-    fn run(mut self, others: bool) -> Result<[u32; 4], String> {
+    fn run(mut self, others: bool) -> Result<[u32; 7], String> {
         for _ in 0..300 {
             self.second();
             if others && self.rng.one_in(60) {
                 let (file, n) = (self.rng.below(self.files.len() as u64) as usize, self.fresh());
                 self.met[2] += 1;
-                self.write(file, OTHER, format!("other {n}").into_bytes());
+                let text = if self.rng.one_in(3) {
+                    self.met[4] += 1;
+                    let kept = self.rng.below(self.files[file].len() as u64) as usize;
+                    self.files[file][kept].text.clone()
+                } else {
+                    format!("other {n}").into_bytes()
+                };
+                self.write(file, OTHER, text);
             }
         }
         self.calm = true;
         self.note("calm".into());
         let mut left = 3000;
-        while left > 0 && (!self.mail.is_empty() || self.tabs.iter().any(|t| t.saves.unsaved())) {
+        while left > 0 && (!self.mail.is_empty() || (0..self.tabs.len()).any(|t| self.tabs[t].saves.unsaved() || self.stopped(t))) {
             self.second();
             left -= 1;
         }
         for tab in 0..self.tabs.len() {
             let t = &self.tabs[tab];
-            if t.seen.len() > 1 && !t.says_saved {
+            if t.typed && !t.says_saved {
                 self.fail(format!("tab {tab}: its last text was never saved"));
             }
         }
@@ -692,8 +879,8 @@ impl World {
     }
 }
 
-fn seeds(rule: Rule, others: bool) -> Result<[u32; 4], String> {
-    let mut met = [0; 4];
+fn seeds(rule: Rule, others: bool) -> Result<[u32; 7], String> {
+    let mut met = [0; 7];
     for seed in 1..=2000 {
         let one = World::new(seed, rule).run(others).map_err(|e| format!("seed {seed}, other people {others}: {e}"))?;
         for (all, n) in met.iter_mut().zip(one) {
@@ -707,9 +894,10 @@ fn seeds(rule: Rule, others: bool) -> Result<[u32; 4], String> {
 fn no_order_of_lost_late_and_doubled_requests_loses_an_edit_or_makes_a_false_copy() {
     for others in [false, true] {
         let met = seeds(Rule::Sure, others).unwrap_or_else(|e| panic!("{e}"));
-        // Not vacuous: it asked, late saves were refused, and with other people it did make copies.
-        assert!(met[0] > 1000 && met[3] > 500, "{met:?}");
-        assert!(!others || (met[1] > 200 && met[2] > 1000), "{met:?}");
+        // Not vacuous: it asked, late saves were refused, files were read again, saves "not allowed"
+        // were started again; and with other people it did make copies, also after a restore.
+        assert!(met[0] > 1000 && met[3] > 500 && met[5] > 1000 && met[6] > 10, "{met:?}");
+        assert!(!others || (met[1] > 200 && met[2] > 1000 && met[4] > 1000), "{met:?}");
     }
 }
 

@@ -55,6 +55,8 @@ mod drives_bin_tests;
 #[cfg(test)]
 mod drives_moves_tests;
 #[cfg(test)]
+mod drives_names_tests;
+#[cfg(test)]
 mod drives_preview_tests;
 #[cfg(test)]
 mod drives_recent_tests;
@@ -123,6 +125,8 @@ mod testapp;
 #[cfg(test)]
 mod testapp_tests;
 mod thumbs;
+#[cfg(test)]
+mod try_limit_names_tests;
 mod twostep;
 #[cfg(test)]
 mod user_once_socket_tests;
@@ -1799,13 +1803,17 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
     }
     // Card 177 B2: big moves running now that this person can see, as {what: the folder it is
     // going to}. Drive greys these (and all inside them) with "Moving to ..."; the store refuses
-    // any change to them (409) until the move ends.
+    // any change to them (409) until the move ends. Someone who isn't in the shared drive it is
+    // going to (the server's owner too, D7) reads that it moves, not where to (card 407).
     let moving: serde_json::Map<String, Value> = app
         .store
         .moves_running()
         .into_iter()
         .filter(|(src, _)| a.folder_listed(src) || a.folder_listed(&store::parent_of(src)))
-        .map(|(src, to)| (src, json!(to)))
+        .map(|(src, to)| {
+            let to = if a.in_drive(&to) && !a.folder_listed(&to) { String::new() } else { to };
+            (src, json!(to))
+        })
         .collect();
     result["moving"] = Value::Object(moving);
     result["extra_folders"] = json!(extra);
