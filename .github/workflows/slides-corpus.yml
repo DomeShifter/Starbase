@@ -45,7 +45,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/deckcraft-bin
-          key: deckcraft-cli-${{ env.DECKCRAFT_COMMIT }}-ubuntu-24.04-v1
+          key: deckcraft-cli-${{ env.DECKCRAFT_COMMIT }}-${{ hashFiles('rust-toolchain.toml') }}-ubuntu-24.04-v1
 
       - name: Fetch DeckCraft at the pinned tag
         if: steps.cli-cache.outputs.cache-hit != 'true'

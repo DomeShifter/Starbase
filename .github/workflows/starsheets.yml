@@ -107,8 +107,8 @@ jobs:
             ~/cargo-home/registry
             ~/cargo-home/git
             starsheets/target
-          key: server-${{ hashFiles('starsheets/Cargo.lock') }}
-          restore-keys: server-
+          key: server-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('starsheets/Cargo.lock') }}
+          restore-keys: server-${{ hashFiles('rust-toolchain.toml') }}-
       # Built inside Debian 13, the same C library as the Docker image and Debian servers.
       - name: Build
         run: |
@@ -135,7 +135,7 @@ jobs:
             ~/cargo-home/registry
             ~/cargo-home/git
             starsheets/target
-          key: server-${{ hashFiles('starsheets/Cargo.lock') }}
+          key: server-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('starsheets/Cargo.lock') }}
       - name: Same answers as the old Python server
         run: python3 crates/server/tests/parity.py server-bin/amd64/starsheets-server
       - uses: actions/upload-artifact@v7

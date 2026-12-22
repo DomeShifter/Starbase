@@ -3,6 +3,8 @@
 #   docker run --rm starbase-rust-build:<date> build-box-versions     # what is in it
 # Written on 2026-12-22 from the container in use until then, whose additions to the official Rust image had been
 # installed by hand (card 352). What that container had and this leaves out: caches (trunk, ONNX Runtime, apt lists).
+# NOT BUILT YET: nobody has made an image from this recipe so far. Build it under a new name and compare the output of
+# build-box-versions with the old container's before using it; then take this line out.
 # Keep outside the image, as volumes: the sources and build output, cargo's registry and git folders.
 # RUST_VERSION is the one in rust-toolchain.toml: scripts/check-rust-version.py fails when they differ.
 ARG RUST_VERSION=1.100.0

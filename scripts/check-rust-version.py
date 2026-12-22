@@ -8,6 +8,7 @@ import pathlib, re, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 IMAGE = "docker/build-box/Dockerfile"
+OURS = pathlib.Path(".github/actions/rust/action.yml")
 
 
 def check(root):
@@ -15,14 +16,17 @@ def check(root):
     if not m:
         return ["rust-toolchain.toml: no line like channel = \"1.2.3\""]
     version, errors = m.group(1), []
-    files = sorted((root / ".github" / "workflows").glob("*.y*ml"))
+    files = sorted((root / ".github" / "workflows").glob("*.y*ml")) + sorted((root / ".github" / "actions").rglob("*.y*ml"))
     if not files:
         errors.append("no workflows found")
     for f in files:
         for n, line in enumerate(f.read_text().splitlines(), 1):
             line = re.sub(r"(^|\s)#.*", "", line)
-            if re.search(r"rust-toolchain@|setup-rust-toolchain|rustup (default|toolchain|update|install)|cargo \+|rust:\d", line):
-                errors.append(f"{f.name}:{n}: picks its own Rust version: {line.strip()[:80]}")
+            if f == root / OURS and '"$version"' in line:
+                continue  # installs what scripts/rust-version.sh printed
+            if re.search(r"rust-toolchain@|setup-rust-toolchain|rustup (default|toolchain|update|install|run)|RUSTUP_TOOLCHAIN"
+                         r"|\b(cargo|rustc) \+|\brust:(?!\$\(\S*scripts/rust-version\.sh\))[\w$]", line):
+                errors.append(f"{f.relative_to(root)}:{n}: picks its own Rust version: {line.strip()[:80]}")
     m = re.search(r"^ARG RUST_VERSION=(\S+)$", (root / IMAGE).read_text(), re.M)
     if not m or m.group(1) != version:
         errors.append(f"{IMAGE}: ARG RUST_VERSION is {m.group(1) if m else 'missing'}, rust-toolchain.toml says {version}")
@@ -44,9 +48,17 @@ def self_test():
         assert run("- uses: ./.github/actions/rust") == []
         assert run("# was dtolnay/rust-toolchain@stable") == [], "a comment runs nothing"
         for bad in ("- uses: dtolnay/rust-toolchain@stable", "- run: rustup default stable", "- run: cargo +nightly build",
-                    "- run: docker run library/rust:1.2.3-trixie"):
+                    "- run: docker run library/rust:1.2.3-trixie", "- run: docker run rust:latest", "image: rust:trixie",
+                    "- run: docker run rust:$VERSION", "- run: rustup run nightly cargo test", "RUSTUP_TOOLCHAIN: beta"):
             assert len(run(bad)) == 1, bad
+        assert run('- run: docker run "library/rust:$(../scripts/rust-version.sh)-trixie" true') == []
         assert len(run("- uses: ./.github/actions/rust", image="1.2.4")) == 1
+        (root / OURS).parent.mkdir(parents=True)
+        (root / OURS).write_text('run: rustup default "$version"\n')
+        assert run("- uses: ./.github/actions/rust") == []
+        (root / OURS).write_text("run: rustup default stable\n")
+        assert len(run("- uses: ./.github/actions/rust")) == 1, "actions are read too"
+        (root / OURS).unlink()
         assert len(run("- uses: ./.github/actions/rust", channel="stable")) == 1
     print("check-rust-version: self-test OK")
 
