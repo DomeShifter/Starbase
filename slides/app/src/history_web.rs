@@ -16,14 +16,18 @@ pub enum Show {
     Version(Vec<u8>),
     /// Back to the file as it is now (re-read from the server).
     Current,
+    /// The same, after a Restore (or its Undo) changed the file with this id.
+    Restored(String),
 }
 
 enum Reply {
     List(Result<Listing, String>, bool),
     Bytes(Vec<u8>),
-    Restored(String),
+    /// The version, and the file it was restored in.
+    Restored(String, String),
     Reload,
-    Failed(String),
+    /// What went wrong; `true`: a Restore did.
+    Failed(String, bool),
 }
 
 pub struct Panel {
@@ -34,6 +38,8 @@ pub struct Panel {
     show: Vec<Show>,
     /// The restore in flight is an Undo (no second "Restored" message).
     undoing: bool,
+    /// The file a Restore was asked for that has no answer yet.
+    asked: Option<String>,
     pub note: Option<String>,
     /// Height of the bar + read-only strip last frame (the room reserved above the slide).
     strip_h: f32,
@@ -41,7 +47,16 @@ pub struct Panel {
 
 impl Default for Panel {
     fn default() -> Self {
-        Panel { inbox: Rc::default(), id: String::new(), client: Client::default(), show: Vec::new(), undoing: false, note: None, strip_h: 0.0 }
+        Panel {
+            inbox: Rc::default(),
+            id: String::new(),
+            client: Client::default(),
+            show: Vec::new(),
+            undoing: false,
+            asked: None,
+            note: None,
+            strip_h: 0.0,
+        }
     }
 }
 
@@ -71,10 +86,21 @@ impl Panel {
         self.client.panel.can_copy = false;
     }
 
+    /// The page moved to another file (a conflicted copy): the open panel shows that one's versions.
+    pub fn follow(&mut self, id: &str, ctx: &egui::Context) {
+        if self.client.open && !self.previewing() && self.id != id {
+            self.start(id, ctx);
+        }
+    }
+
     /// Runs one of the shared client's requests: the call, and what its answer does.
-    fn run(&self, ctx: &egui::Context, req: Req) {
+    fn run(&mut self, ctx: &egui::Context, req: Req) {
         let Some((method, url)) = vc::request("api/files", &self.id, &req) else { return };
-        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+        let restore = matches!(req, Req::Restore(_));
+        if restore {
+            self.asked = Some(self.id.clone());
+        }
+        let (inbox, ctx, file) = (self.inbox.clone(), ctx.clone(), self.id.clone());
         let url = api(&url);
         wasm_bindgen_futures::spawn_local(async move {
             let post = method == Method::Post;
@@ -83,19 +109,24 @@ impl Panel {
                     Req::Load | Req::Undo => Reply::List(Ok(Listing::parse_bytes(&body)), false),
                     Req::More(_) => Reply::List(Ok(Listing::parse_bytes(&body)), true),
                     Req::Show(_) | Req::Copy(_) => Reply::Bytes(body),
-                    Req::Restore(v) => Reply::Restored(v),
+                    Req::Restore(v) => Reply::Restored(v, file),
                     Req::Name(..) => Reply::Reload,
                     Req::Close => return,
                 },
                 Ok((code, ..)) => match req {
                     Req::Load | Req::More(_) => Reply::List(Err(format!("Couldn't load the version history ({code})")), matches!(req, Req::More(_))),
-                    _ => Reply::Failed(format!("Couldn't {} ({code}).", what(&req))),
+                    _ => Reply::Failed(format!("Couldn't {} ({code}).", what(&req)), restore),
                 },
-                Err(e) => Reply::Failed(format!("Couldn't reach the server: {e}")),
+                Err(e) => Reply::Failed(format!("Couldn't reach the server: {e}"), restore),
             };
             inbox.borrow_mut().push(r);
             ctx.request_repaint();
         });
+    }
+
+    /// A Restore of the file `id` was asked for, and the page does not know its outcome yet.
+    pub fn restoring(&self, id: &str) -> bool {
+        self.asked.as_deref() == Some(id) || self.show.iter().any(|s| matches!(s, Show::Restored(f) if f == id))
     }
 
     /// What to show after this frame (taken once).
@@ -122,7 +153,8 @@ impl Panel {
     /// Draws the panel, the bar + read-only strip over the page, and the Undo message; returns
     /// the named rectangles for the test hook. `area` is the page under the menus.
     pub fn ui(&mut self, ctx: &egui::Context, look: &Look, area: egui::Rect) -> Vec<(String, egui::Rect)> {
-        for r in std::mem::take(&mut *self.inbox.borrow_mut()) {
+        let replies = std::mem::take(&mut *self.inbox.borrow_mut());
+        for r in replies {
             match r {
                 Reply::List(page, more) => {
                     self.client.loaded(page, more);
@@ -133,7 +165,8 @@ impl Panel {
                         self.show.push(Show::Version(b));
                     }
                 }
-                Reply::Restored(id) => {
+                Reply::Restored(id, file) => {
+                    self.asked = None;
                     if std::mem::take(&mut self.undoing) {
                         self.client.close();
                         self.client.take_reqs();
@@ -141,12 +174,15 @@ impl Panel {
                     } else {
                         self.client.restored(&id);
                     }
-                    self.show.push(Show::Current);
+                    self.show.push(Show::Restored(file));
                     // Find the "Before restore" version the server just kept, for Undo.
                     self.run(ctx, Req::Load);
                 }
                 Reply::Reload => self.run(ctx, Req::Load),
-                Reply::Failed(e) => {
+                Reply::Failed(e, restore) => {
+                    if restore {
+                        self.asked = None;
+                    }
                     self.client.panel.restoring = false;
                     self.note = Some(e);
                 }
