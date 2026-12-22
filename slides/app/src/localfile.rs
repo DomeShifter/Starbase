@@ -336,6 +336,8 @@ struct State {
     refused: Option<Content>,
     /// Card 458: which of the engine's presentations is the file's.
     own: Own,
+    /// DeckCraft's Save As was asked for ([`Link::save_copy`]).
+    copy_next: bool,
     /// An Open dialog on its way.
     picking: Option<Receiver<Option<PathBuf>>>,
     requests: Vec<Request>,
@@ -375,6 +377,7 @@ impl Link {
             retry: None,
             refused: None,
             own: Own::default(),
+            copy_next: false,
             picking: None,
             requests: Vec::new(),
             server: None,
@@ -427,6 +430,18 @@ impl Link {
                     return None;
                 }
                 pick(purpose)
+            }));
+        }
+        // So is its Save As, which writes a presentation itself, past this link, and goes on with
+        // that file. Exports still ask where.
+        if let Some(mut pick) = services.pick_save.take() {
+            let link = self.clone();
+            services.pick_save = Some(Box::new(move |name: &str| {
+                if is_presentation(name) || name.to_lowercase().ends_with(".deckcraft") {
+                    link.state.borrow_mut().copy_next = true;
+                    return None;
+                }
+                pick(name)
             }));
         }
     }
@@ -586,6 +601,47 @@ impl Link {
         }
     }
 
+    /// Writes what a failed save still holds to its file. An empty presentation that stood there
+    /// meanwhile ([`Self::stands_in`]) is then a new one, with what was made on it.
+    pub fn save_kept(&self, app: &mut SlideApp) {
+        self.keep_own(app);
+        let Some((name, bytes, _)) = self.state.borrow_mut().retry.take() else { return };
+        self.save(&name, bytes);
+        let stood_in = {
+            let s = self.state.borrow();
+            s.retry.is_none() && s.own.is_empty()
+        };
+        if !stood_in {
+            return;
+        }
+        let (file, changed) = (self.name(), dirty(app));
+        self.new_deck(app);
+        if self.state.borrow().own.is_empty() {
+            return;
+        }
+        {
+            let mut s = self.state.borrow_mut();
+            s.store = Box::new(LocalFile::new_in(s.folders.documents.clone()));
+        }
+        if changed {
+            self.save_now(app);
+        }
+        self.say(format!("Your last changes are saved in \"{file}\". This is a new presentation."));
+    }
+
+    /// DeckCraft's Save As: a copy where the person chooses. The window goes on with its own file.
+    fn save_copy(&self, app: &SlideApp) {
+        let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
+        let name = self.name();
+        let (stem, _) = split(if name.is_empty() { NEW_NAME } else { &name });
+        let asked = deckcraft_engine::cmd::file::save_bytes(&doc, "pptx")
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| save_elsewhere(&format!("{stem}.pptx"), &bytes));
+        if let Err(e) = asked {
+            self.say(format!("Couldn't save a copy: {e}"));
+        }
+    }
+
     /// Whether closing was refused for this very failure, so that closing again quits: not when a save
     /// has worked since, nor when the document has changed since.
     pub fn refused(&self, app: &SlideApp) -> bool {
@@ -607,6 +663,9 @@ impl Link {
     /// once the presentation has been left alone for a moment (never during a slideshow).
     pub fn tick(&self, app: &mut SlideApp, ctx: &egui::Context) {
         self.keep_own(app);
+        if std::mem::take(&mut self.state.borrow_mut().copy_next) {
+            self.save_copy(app);
+        }
         let news = std::mem::take(&mut self.state.borrow_mut().news);
         let t = self.now();
         for msg in news {
@@ -638,19 +697,16 @@ impl Link {
         if let Some(path) = picked {
             self.state.borrow_mut().requests.push(Request::Open(path));
         }
-        let again = {
-            let mut s = self.state.borrow_mut();
-            match &s.retry {
-                Some((.., at)) if t - at >= RETRY_MS => s.retry.take().map(|(name, bytes, _)| (name, bytes)),
-                Some(_) => {
-                    ctx.request_repaint_after(std::time::Duration::from_secs(1));
-                    None
-                }
-                None => None,
+        let again = match &self.state.borrow().retry {
+            Some((.., at)) if t - at >= RETRY_MS => true,
+            Some(_) => {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                false
             }
+            None => false,
         };
-        if let Some((name, bytes)) = again {
-            self.save(&name, bytes);
+        if again {
+            self.save_kept(app);
         }
         let since = {
             let mut s = self.state.borrow_mut();

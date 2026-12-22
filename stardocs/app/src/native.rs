@@ -320,9 +320,10 @@ pub fn make_app(link: &Link, services: Services, stored_prefs: Option<&str>) -> 
     app
 }
 
-/// Whether the window holds nothing yet: a new document no one has typed in.
+/// Whether the window holds nothing yet: a new document no one has typed in, and no save that
+/// failed (the engine counts that work as saved).
 fn is_blank(app: &WordApp, link: &Link) -> bool {
-    link.location().is_none() && !app.session.dirty && app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).trim().is_empty()
+    link.location().is_none() && !link.unsaved(app) && app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).trim().is_empty()
 }
 
 /// Opens `path` in this window; `false` when the window holds something already, and is left as it
@@ -382,12 +383,15 @@ pub fn may_close(app: &mut WordApp, link: &Link) -> bool {
         return true;
     }
     let again = link.refused(app);
-    link.save_now(app);
+    link.save_kept(app);
+    if link.unsaved(app) {
+        link.save_now(app);
+    }
     if !link.unsaved(app) || again {
         return true;
     }
     link.refuse(app);
-    link.say("The document couldn't be saved. Close again to quit without saving.".into());
+    link.say("The document couldn't be saved. Close again to quit without saving: your last changes will be lost.".into());
     false
 }
 

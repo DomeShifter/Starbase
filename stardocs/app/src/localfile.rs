@@ -456,6 +456,8 @@ impl Link {
         }
         let link = self.clone();
         services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], _save_as: bool| {
+            // Asked for with this save, whatever becomes of it: never with a later one.
+            let copy = std::mem::take(&mut link.state.borrow_mut().download_next);
             if !is_document(name) {
                 return save_elsewhere(name, bytes);
             }
@@ -466,7 +468,7 @@ impl Link {
             if !link.state.borrow().own.may_save() {
                 return Err(NOT_THIS_WINDOW.into());
             }
-            if std::mem::take(&mut link.state.borrow_mut().download_next) {
+            if copy {
                 let shown = link.name();
                 save_elsewhere(if shown.is_empty() { name } else { &shown }, bytes)?;
             }
@@ -820,6 +822,23 @@ impl Link {
         crate::shell::run(app, "file.save", serde_json::json!({}));
     }
 
+    /// Writes what a failed save still holds to its file. An empty page that stood there meanwhile
+    /// ([`Self::not_opened`]) is then a new document, with what was typed on it.
+    pub fn save_kept(&self, app: &mut WordApp) {
+        self.keep_own(app);
+        let Some((name, bytes, _)) = self.state.borrow_mut().retry.take() else { return };
+        self.save(&name, bytes);
+        let t = self.now();
+        let mut s = self.state.borrow_mut();
+        if s.retry.is_some() || !s.own.is_empty() {
+            return;
+        }
+        let file = s.store.name();
+        s.own.placed(app.session.document_id());
+        s.store = Box::new(LocalFile::new_in(s.folders.documents.clone()));
+        s.notice = Some((format!("Your last changes are saved in \"{file}\". This page is a new document."), t));
+    }
+
     /// Whether closing was refused for this very failure, so that closing again quits: not when a save
     /// has worked since, nor when the document has changed since.
     pub fn refused(&self, app: &WordApp) -> bool {
@@ -880,19 +899,16 @@ impl Link {
         if let Some(path) = picked {
             self.open_path(path);
         }
-        let again = {
-            let mut s = self.state.borrow_mut();
-            match &s.retry {
-                Some((.., at)) if t - at >= RETRY_MS => s.retry.take().map(|(name, bytes, _)| (name, bytes)),
-                Some(_) => {
-                    ctx.request_repaint_after(std::time::Duration::from_secs(1));
-                    None
-                }
-                None => None,
+        let again = match &self.state.borrow().retry {
+            Some((.., at)) if t - at >= RETRY_MS => true,
+            Some(_) => {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                false
             }
+            None => false,
         };
-        if let Some((name, bytes)) = again {
-            self.save(&name, bytes);
+        if again {
+            self.save_kept(app);
         }
         let since = {
             let mut s = self.state.borrow_mut();

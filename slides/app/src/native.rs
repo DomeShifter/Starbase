@@ -313,9 +313,10 @@ pub fn make_app(link: &Link, services: Services, new: bool) -> SlideApp {
     app
 }
 
-/// Whether the window holds nothing yet: a new presentation no one has changed.
+/// Whether the window holds nothing yet: a new presentation no one has changed, and no save that
+/// failed (the engine counts that work as saved).
 fn is_blank(app: &SlideApp, link: &Link) -> bool {
-    link.location().is_none() && !localfile::dirty(app) && link.name().is_empty()
+    link.location().is_none() && !link.unsaved(app) && link.name().is_empty()
 }
 
 /// Opens `path` in this window; `false` when the window holds something already, and is left as it
@@ -447,12 +448,15 @@ pub fn may_close(app: &mut SlideApp, link: &Link) -> bool {
         return true;
     }
     let again = link.refused(app);
-    link.save_now(app);
+    link.save_kept(app);
+    if link.unsaved(app) {
+        link.save_now(app);
+    }
     if !link.unsaved(app) || again {
         return true;
     }
     link.refuse(app);
-    link.say("The presentation couldn't be saved. Close again to quit without saving.".into());
+    link.say("The presentation couldn't be saved. Close again to quit without saving: your last changes will be lost.".into());
     false
 }
 
