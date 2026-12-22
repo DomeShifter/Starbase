@@ -371,3 +371,78 @@ fn a_split_that_does_nothing_says_so() {
     assert!(h.state().0.message.as_ref().is_some_and(|m| m.1.contains("merged cells")), "{:?}", h.state().0.message);
     assert!(all(&h) == before);
 }
+
+/// Two ranges over each other (Ctrl+drag): refused in plain words instead of losing the value.
+#[test]
+fn overlapping_ranges_are_refused_with_a_message() {
+    for way in [Menu, Search, Toolbar] {
+        for row in ["Merge all", "Merge vertically"] {
+            let mut h = page(&[("A3", "lone")], "A2:A3,A1:A3");
+            let before = all(&h);
+            choose(&mut h, way, row);
+            assert!(!asked(&h), "{way:?} {row}: there is nothing to say yes to");
+            assert!(h.state().0.message.as_ref().is_some_and(|m| m.1.contains("overlap")), "{way:?} {row}: {:?}", h.state().0.message);
+            assert!(all(&h) == before, "{way:?} {row}: the value is still there");
+        }
+    }
+}
+
+/// Someone else fills another of the cells while the question is open.
+#[test]
+fn merging_asks_again_when_something_else_would_be_lost_than_it_said() {
+    let mut h = page(&[("A1", "one")], "A1:B2");
+    note(&mut h, "B1");
+    choose(&mut h, Menu, "Merge all");
+    assert!(asked(&h) && h.query_by_label_contains("top-leftmost").is_none(), "only the note is asked about");
+    h.state_mut().0.session.execute("cell.set", json!({"cell": "B2", "input": "theirs"})).unwrap();
+    answer(&mut h, "Merge");
+    assert!(asked(&h) && h.query_by_label_contains("top-leftmost").is_some(), "asked again, about the value too");
+    assert_eq!((value(&h, "B2"), merges(&h).len()), (Value::text("theirs"), 0));
+    // The same cell with something else in it is not what the question was about either.
+    h.state_mut().0.session.execute("cell.set", json!({"cell": "B2", "input": "newer"})).unwrap();
+    answer(&mut h, "Merge");
+    assert!(asked(&h));
+    assert_eq!((value(&h, "B2"), merges(&h).len()), (Value::text("newer"), 0));
+    answer(&mut h, "Merge");
+    assert!(!asked(&h));
+    assert_eq!((value(&h, "A1"), value(&h, "B2"), merges(&h)), (Value::text("one"), Value::Empty, vec!["A1:B2".to_string()]));
+}
+
+/// Someone else inserts or deletes a row while the question is open: other cells are under it now.
+#[test]
+fn a_row_inserted_or_deleted_meanwhile_is_asked_about_again() {
+    for (row, button, cells) in [
+        ("Merge all", "Merge", [("A1", "one"), ("A2", "two"), ("A3", "three"), ("A4", "four")]),
+        (SPLIT, "Split", [("A1", "a\tb"), ("B1", "one"), ("B2", "two"), ("A2", "c\td")]),
+    ] {
+        for (cmd, rows) in [("home.insertRows", "2"), ("home.deleteRows", "1")] {
+            let mut h = page(&cells, "A1:A2");
+            choose(&mut h, Menu, row);
+            assert!(asked(&h), "{row}");
+            h.state_mut().0.session.execute(cmd, json!({"rows": rows})).unwrap();
+            h.state_mut().0.session.execute("selection.set", json!({"range": "A1:A2"})).unwrap();
+            let before = all(&h);
+            answer(&mut h, button);
+            assert!(all(&h) == before, "{row}, {cmd}: nothing goes on the old yes");
+            assert!(asked(&h) || h.state().0.message.is_some(), "{row}, {cmd}: and it says so");
+        }
+    }
+}
+
+/// "Don't show this again" on a question about comments is no yes to losing values.
+#[test]
+fn quiet_about_comments_is_not_quiet_about_values() {
+    let mut h = page(&[("A1", "one"), ("D1", "x"), ("D2", "y")], "A1:A2");
+    note(&mut h, "A2");
+    choose(&mut h, Menu, "Merge all");
+    h.get_by_label("Don't show this again for 5 minutes").click();
+    h.run_steps(2);
+    answer(&mut h, "Merge");
+    undo(&mut h);
+    choose(&mut h, Menu, "Merge all");
+    assert!(!asked(&h) && merges(&h) == ["A1:A2"], "quiet about comments, as chosen");
+    h.state_mut().0.session.execute("selection.set", json!({"range": "D1:D2"})).unwrap();
+    choose(&mut h, Menu, "Merge all");
+    assert!(asked(&h), "a value would be lost");
+    assert_eq!(value(&h, "D2"), Value::text("y"));
+}
