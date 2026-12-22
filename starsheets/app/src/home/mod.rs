@@ -376,8 +376,6 @@ pub struct Home {
     folderwatch: folderwatch::FolderWatch,
     /// The left-bar folder tree (card tree, PR 2): expanded rows, "Find a folder", focus.
     ftree: crate::foldertree::Tree,
-    /// The narrow-window "Menu" drawer (folders; Drive's pages join it later) is open.
-    menu_open: bool,
     list: bool,
     /// List columns and grid cards (viewopts.rs).
     vo: viewopts::ViewOpts,
@@ -394,16 +392,8 @@ pub struct Home {
     versions: Option<(String, starbase_design::ui::version_client::Client)>,
     /// The search box and the quick finder (card 348 H5, search.rs).
     finder: search::SearchState,
-    /// Whether grid cards carry a second line (date on, or an owner/snippet line somewhere): sets the card height.
-    card_sub: bool,
-    /// Card 231: the grid's card width, height and picture height as last laid out (the size's
-    /// range fitted to the width), so every card, the on-screen rows and the test hook agree.
-    grid_card: Option<(f32, f32, f32)>,
-    /// Card 234 test hook: every grid fit this frame, (width fitted, columns, card width).
-    #[cfg(test)]
-    fit_log: Vec<(f32, usize, f32)>,
-    /// Rows or tiles of the folder drawn in the last frame (card 191 test hook: only those on screen).
-    drive_rows_drawn: usize,
+    /// How the grid was last laid out and drawn (card 348 H6b, items.rs).
+    grid: items::GridLayout,
     /// The search last sent to the server for text matches.
     asked: String,
     /// The search typed, and when it last changed (ms): the server is asked once it has been
@@ -458,8 +448,6 @@ pub struct Home {
     file_preview: Option<filepreview::FilePreview>,
     /// The music bar at the bottom (musicbar.rs): there only once a sound file was opened.
     music: Option<musicbar::MusicBar>,
-    /// Where each file was last drawn (id → screen rect), for the test hook's real clicks.
-    tile_rects: HashMap<String, egui::Rect>,
     /// The rows of the last right-click menu drawn (label, screen rect), for the test hook's real clicks.
     menu_rects: Vec<(String, egui::Rect)>,
     /// What Ctrl+Z undoes, and the "Moved to … Undo" note (undo.rs).
@@ -3407,7 +3395,7 @@ mod kanban_home_tests {
         h.step();
         h.step();
         assert!(!h.state().list, "cards, not the list view");
-        let rects = h.state().tile_rects.clone();
+        let rects = h.state().grid.tile_rects.clone();
         assert!(rects.contains_key("b1") && rects.contains_key("b2") && !rects.contains_key("s1"), "board cards drawn: {rects:?}");
         assert!(rects["b2"].top() <= rects["b1"].top() && rects["b2"].left() < rects["b1"].left(), "newest board first");
         let at = rects["b2"].center();
