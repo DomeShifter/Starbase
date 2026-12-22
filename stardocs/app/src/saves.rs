@@ -37,13 +37,47 @@ pub enum Page {
     /// The file (or this person's own newer content of it): it can be edited and saved.
     #[default]
     Live,
-    /// An older version, from Version history.
-    Older,
+    /// An older version, from Version history. `restored` as in [`Page::Returning`], when she
+    /// looked at another one before the restored file was back.
+    Older { restored: bool },
     /// On the way to the file as it is now (`restored`: a version was just restored). What is on
     /// the page is not the file, so nothing is edited or saved.
     Returning { restored: bool },
     /// The file could not be opened: the page is blank, and is never saved over it.
     NotOpened,
+}
+
+impl Page {
+    fn restored(self) -> bool {
+        matches!(self, Page::Older { restored: true } | Page::Returning { restored: true })
+    }
+
+    /// An older version is picked.
+    pub fn look(self) -> Page {
+        Page::Older { restored: self.restored() }
+    }
+
+    /// Back from it, to the file.
+    pub fn back(self) -> Page {
+        Page::Returning { restored: self.restored() }
+    }
+}
+
+/// What happens to a save that became a copy because the file had changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Copied {
+    /// Its content is on the page, which goes on with the copy.
+    Open,
+    /// The page stays with the file. `restored`: it was this page's own Restore that changed it.
+    Beside { restored: bool },
+}
+
+/// `restoring`: a Restore was asked for and the file is not on its way back yet.
+pub fn copied(page: Page, restoring: bool) -> Copied {
+    match page {
+        Page::Live if !restoring => Copied::Open,
+        _ => Copied::Beside { restored: restoring || page.restored() },
+    }
 }
 
 /// What to do next on the way to the file ([`next_step`]).
@@ -61,7 +95,7 @@ pub enum Step {
 
 pub fn next_step(page: Page, busy: bool, kept: bool) -> Step {
     match page {
-        Page::Live | Page::Older | Page::NotOpened => Step::Nothing,
+        Page::Live | Page::Older { .. } | Page::NotOpened => Step::Nothing,
         Page::Returning { .. } if busy => Step::Wait,
         Page::Returning { restored: true } if kept => Step::PutAside,
         Page::Returning { restored: false } if kept => Step::ShowKept,

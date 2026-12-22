@@ -1,5 +1,5 @@
 //! Card 418: which version each save goes over, and what may take the page.
-use super::{Answer, Page, Save, Saves, Step, may_send_unsent, next_step};
+use super::{Answer, Copied, Page, Save, Saves, Step, copied, may_send_unsent, next_step};
 use starbase_design::save::Reply;
 
 fn save(text: &str, base: &str) -> Save {
@@ -12,6 +12,31 @@ fn failed() -> Answer {
 
 const RETURNING: Page = Page::Returning { restored: false };
 const RESTORED: Page = Page::Returning { restored: true };
+const OLDER: Page = Page::Older { restored: false };
+
+/// Looking at yet another version before the restored file is back does not make the older unsaved
+/// work something to go on with.
+#[test]
+fn a_restore_is_remembered_while_other_versions_are_looked_at() {
+    assert_eq!(Page::Live.look().back(), RETURNING);
+    assert_eq!(RESTORED.look().look().back(), RESTORED);
+    assert_eq!(next_step(RESTORED.look().back(), false, true), Step::PutAside);
+}
+
+/// A save overtaken by our own Restore is not blamed on someone else, and never takes the page.
+#[test]
+fn a_copy_takes_the_page_only_when_its_content_is_on_it() {
+    assert_eq!(copied(Page::Live, false), Copied::Open);
+    for page in [OLDER, RETURNING, Page::NotOpened] {
+        assert_eq!(copied(page, false), Copied::Beside { restored: false }, "{page:?}");
+    }
+    for page in [RESTORED, RESTORED.look()] {
+        assert_eq!(copied(page, false), Copied::Beside { restored: true }, "{page:?}");
+    }
+    for page in [Page::Live, OLDER, RETURNING, RESTORED, Page::NotOpened] {
+        assert_eq!(copied(page, true), Copied::Beside { restored: true }, "{page:?}");
+    }
+}
 
 /// Typing on while a save is on its way: the next one goes over the version that save made, so it
 /// is never taken for a conflict.
@@ -82,7 +107,7 @@ fn the_way_back_never_drops_or_misplaces_unsaved_work() {
     ] {
         assert_eq!(next_step(page, busy, kept), want, "{page:?} busy {busy} kept {kept}");
     }
-    for page in [Page::Live, Page::Older, Page::NotOpened] {
+    for page in [Page::Live, OLDER, RESTORED.look(), Page::NotOpened] {
         for (busy, kept) in [(false, false), (false, true), (true, false), (true, true)] {
             assert_eq!(next_step(page, busy, kept), Step::Nothing, "{page:?}");
         }
@@ -116,7 +141,7 @@ fn work_from_before_a_restore_becomes_a_copy() {
 #[test]
 fn unsent_changes_take_the_page_only_when_nothing_else_is_unsaved() {
     assert!(may_send_unsent(Page::Live, false, false));
-    for page in [Page::Live, Page::Older, RETURNING, RESTORED, Page::NotOpened] {
+    for page in [Page::Live, OLDER, RETURNING, RESTORED, Page::NotOpened] {
         for (typing, unsaved) in [(false, false), (false, true), (true, false), (true, true)] {
             let free = page == Page::Live && !typing && !unsaved;
             assert_eq!(may_send_unsent(page, typing, unsaved), free, "{page:?} typing {typing} unsaved {unsaved}");
