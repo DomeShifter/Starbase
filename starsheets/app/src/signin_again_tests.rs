@@ -11,7 +11,7 @@ fn signin_again_goes_on_only_as_the_same_person_and_never_reloads_over_unsaved_t
     // Two people may share a name: the username decides.
     assert!(matches!(next(ANN, Some(("ann2", "Ann Lee")), true, false), Next::Say(_)));
     // Nobody yet, or no answer from the server: the page waits.
-    for (page, unsaved) in [(ANN, true, false), (ANN, false), (None, false)] {
+    for (page, unsaved) in [(ANN, true), (ANN, false), (None, false)] {
         assert_eq!(next(page, None, unsaved, false), Next::Wait);
     }
     // Nothing to lose, or a page nobody was signed in on: started again, as before.

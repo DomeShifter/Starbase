@@ -3,7 +3,7 @@
 
 Per app (Docs, Slides, Sheets, Kanban, Notes), in SBK_BROWSER (chromium or firefox):
  other  Anna's sign-in ends, she types on; Ben, who MAY edit the file, signs in on the same browser (another tab):
-        nothing is saved for 40 s, the page says whose it is, closing would ask. Anna signs in again there: saved once.
+        nothing is saved for 25 s, the page says whose it is, closing would ask. Anna signs in again there: saved once.
  box    (Sheets, Kanban, Notes: the shared sign-in box) the box says what isn't saved is kept; Ben signs in IN THE BOX: it stays
         and says whose text it is, nothing saved; Anna signs in in the box: it closes, no "leave page?", the page is the
         same one (not loaded again), saved once.
@@ -285,7 +285,7 @@ def run(app, scen):
         if scen in ("other", "view", "none"):
             time.sleep(4)
             tab(bu, bp)
-            time.sleep(40)
+            time.sleep(25)  # two role checks (10 s) and a few tries again
             rec("not saved as Ben", w2 not in read())
             rec("says whose page it is", whose in said() + box() + json.dumps(s.snapshot() or {}, ensure_ascii=False), said() + box())
             s.shot(f"{br}-{app}-{scen}")
