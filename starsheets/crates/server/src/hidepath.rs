@@ -221,9 +221,8 @@ impl Aliases {
         if self.is_other(space) {
             return !self.reachable(s);
         }
-        !drive_name(space)
-            && s.split('/').skip(1).any(|piece| drive_name(piece) && !self.in_that_drive(piece))
-            && !self.store.as_ref().is_some_and(|store| crate::driveview::an_account(store, space))
+        // The access rule itself, on the view this answer already has (nothing is read per path).
+        s.contains("/+") && s.split('/').skip(1).any(drive_name) && self.view().is_none_or(|a| a.unseen_drive(s).is_some())
     }
 
     /// `s` (someone else's path) lies inside something this person can reach.
@@ -624,10 +623,10 @@ pub fn shown_folder(store: &Store, user: Option<&crate::auth::User>, folder: &st
     let Some(u) = user else { return folder.to_string() };
     let a = Access::cached(store, true, Some(u), false);
     // Card 303 D7: a shared drive's folder shows only to its members, the server owner too.
-    if a.in_drive(folder) {
-        return if a.folder_role(folder) > crate::sharing::Role::None { folder.to_string() } else { String::new() };
+    if a.unseen_drive(folder).is_some() {
+        return String::new();
     }
-    if a.admin() || crate::store::space_of(folder) == u.username {
+    if a.in_drive(folder) || a.admin() || crate::store::space_of(folder) == u.username {
         return folder.to_string();
     }
     Aliases::for_access(&a, &[]).and_then(|x| x.to_shown(folder)).unwrap_or_default()

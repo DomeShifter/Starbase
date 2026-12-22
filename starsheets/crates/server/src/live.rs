@@ -288,6 +288,11 @@ fn live_role_at(app: &crate::App, user: Option<&crate::auth::User>, file: &str, 
     if a.in_drive(&now) {
         return a.folder_role(&now);
     }
+    // Card 407: a drive's part of a second copy of the files. The view leaves such a file out, and
+    // `file_role` gives the server's owner every id it doesn't know, so it is asked here first.
+    if a.unseen_drive(&now).is_some() {
+        return Role::None;
+    }
     match a.file_paths.get(file) {
         Some(stored) if *stored != now => Role::None,
         _ => a.file_role(file),
