@@ -2,16 +2,15 @@
 //! all sheets, then the tabs (click to switch, right-click or ▾ for the tab menu, double-click to
 //! rename), and on the right the quick sum of the selection (click to choose what it shows).
 
-use std::sync::{Arc, Weak};
-
 use egui::{Align, Button, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
 use gridcraft_engine::DocState;
 use gridcraft_engine::core::RangeRef;
 use gridcraft_engine::display::{self, Stats};
-use gridcraft_engine::model::{Color, Sheet, Visibility, Workbook};
+use gridcraft_engine::model::{Color, Sheet, Visibility};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
+use crate::workbookmark::WorkbookMark;
 use crate::{house, icons, theme};
 
 /// What the quick-sum box shows.
@@ -78,16 +77,8 @@ pub struct Bottom {
 }
 
 /// The selection's numbers and what they were worked out from.
-///
-/// The workbook's address stands for its contents. Every change goes through `Arc::make_mut` or
-/// puts a new `Arc` in place, and while this `Weak` is alive `make_mut` can't edit in place (it
-/// moves the workbook to a new address) and the old address can't be reused. So the same address
-/// means the same contents, also after what the engine's `revision` misses: Calculate now, live
-/// changes from others, filter views. Only the active sheet changes in place, so it is kept too.
-/// Never keep an `Arc` here: with a second one, each change would copy the workbook.
 struct KeptStats {
-    from: Weak<Workbook>,
-    doc: u64,
+    from: WorkbookMark,
     sheet: usize,
     ranges: Vec<RangeRef>,
     stats: Stats,
@@ -612,10 +603,9 @@ impl Bottom {
     fn selection_stats(&mut self, d: &DocState, sh: &Sheet) -> Stats {
         let sheet = d.wb.active_sheet();
         if let Some(k) = &self.kept {
-            let same_workbook = k.from.as_ptr() == Arc::as_ptr(&d.wb) && k.doc == d.uid;
             let same_sheet = k.sheet == sheet;
             let same_ranges = k.ranges == d.selection.ranges;
-            if same_workbook && same_sheet && same_ranges {
+            if k.from.matches(d) && same_sheet && same_ranges {
                 return k.stats.clone();
             }
         }
@@ -624,7 +614,7 @@ impl Bottom {
             self.worked_out += 1;
         }
         let stats = display::stats(sh, &d.selection.ranges);
-        self.kept = Some(KeptStats { from: Arc::downgrade(&d.wb), doc: d.uid, sheet, ranges: d.selection.ranges.clone(), stats: stats.clone() });
+        self.kept = Some(KeptStats { from: WorkbookMark::of(d), sheet, ranges: d.selection.ranges.clone(), stats: stats.clone() });
         stats
     }
 

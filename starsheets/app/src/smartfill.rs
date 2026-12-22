@@ -9,6 +9,7 @@ use gridcraft_engine::core::CellRef;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
+use crate::workbookmark::WorkbookMark;
 use crate::{house, theme};
 
 /// Examples needed above the cell before a suggestion shows, as Sheets waits for a pattern.
@@ -106,35 +107,52 @@ pub fn apply(app: &mut SheetApp) {
 /// The card's state between frames.
 #[derive(Default)]
 pub struct SmartFill {
-    /// What the suggestion was worked out from (file, revision, sheet, cell), so it is worked
-    /// out again only when one of them changes.
-    key: Option<(u64, u64, usize, CellRef)>,
+    /// What the suggestion was worked out from (workbook, sheet, cell), so it is worked out again
+    /// only when one of them changes.
+    from: Option<(WorkbookMark, usize, CellRef)>,
     pub(crate) shown: Option<Suggestion>,
+    /// Counts the suggestions that replaced another one: the card's buttons are new ones then, so
+    /// a click begun on the old card never fills what the new one shows.
+    turn: u64,
     /// Columns closed with ✕ (sheet, column), until the file changes.
     dismissed: Vec<(usize, u32)>,
     file: Option<u64>,
 }
 
 impl SmartFill {
-    pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
-        // The other two suggestion switches (card 392 slice 2) follow what is kept.
-        apply(app);
-        let Some(d) = app.session.active() else { return };
-        let key = (d.uid, d.revision, d.wb.active_sheet(), d.selection.active);
+    /// Works the suggestion out again if the workbook, the sheet or the cell is another one.
+    /// Returns whether the card that was open for this very cell now says something else (or
+    /// closes): a key pressed in this frame was meant for the old card.
+    pub fn refresh(&mut self, app: &SheetApp) -> bool {
+        let Some(d) = app.session.active() else { return false };
         if self.file != Some(d.uid) {
             self.file = Some(d.uid);
             self.dismissed.clear();
         }
-        let sheet = key.2;
         if off() {
             // Turned off (here or in File > Settings): the card goes at once, and works the
             // suggestion out again when it is turned back on.
             self.shown = None;
-            self.key = None;
-        } else if self.key != Some(key) {
-            self.key = Some(key);
-            self.shown = suggestion(app);
+            self.from = None;
+            return false;
         }
+        let (sheet, at) = (d.wb.active_sheet(), d.selection.active);
+        let same_place = self.from.as_ref().is_some_and(|(_, s, c)| *s == sheet && *c == at);
+        if same_place && self.from.as_ref().is_some_and(|(m, ..)| m.matches(d)) {
+            return false;
+        }
+        self.from = Some((WorkbookMark::of(d), sheet, at));
+        let old = std::mem::replace(&mut self.shown, suggestion(app));
+        let another = old.is_some() && old != self.shown;
+        self.turn += u64::from(another);
+        another && same_place
+    }
+
+    pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
+        // The other two suggestion switches (card 392 slice 2) follow what is kept.
+        apply(app);
+        self.refresh(app);
+        let Some(sheet) = app.session.active().map(|d| d.wb.active_sheet()) else { return };
         let Some(s) = self.shown.clone() else { return };
         if app.editor.is_some() || app.dialog.is_some() || self.dismissed.contains(&(sheet, s.at.col)) {
             return;
@@ -163,7 +181,7 @@ impl SmartFill {
             .pivot(Align2::LEFT_TOP)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                house::card_frame().show(ui, |ui| card_body(ui, &s, &mut close, &mut fill));
+                house::card_frame().show(ui, |ui| ui.push_id(self.turn, |ui| card_body(ui, &s, &mut close, &mut fill)));
             });
         if close || starbase_design::typing::escape_pressed(ctx) {
             self.dismissed.push((sheet, s.at.col));

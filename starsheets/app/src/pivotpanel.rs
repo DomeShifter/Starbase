@@ -12,6 +12,7 @@ use egui::{RichText, Ui};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
 
+use crate::workbookmark::WorkbookMark;
 use crate::{house, theme};
 
 const PANEL_W: f32 = 320.0;
@@ -86,8 +87,9 @@ pub struct PivotPanel {
     pub just_opened: bool,
     /// Closed with ✕ while in this pivot (it opens again in another one).
     closed_for: Option<String>,
-    /// What `pivot.fields` said, for (file, revision, pivot).
-    info: Option<((u64, u64, String), Json)>,
+    /// What `pivot.fields` said, for (workbook, sheet, pivot): two sheets may each have a pivot
+    /// table of that name, and the open one's is meant.
+    info: Option<(WorkbookMark, usize, String, Json)>,
     /// A calculated field being added or changed: (old name, name, formula).
     calc: Option<(Option<String>, String, String)>,
     condition: Condition,
@@ -124,12 +126,19 @@ impl PivotPanel {
     }
 
     fn info(&mut self, app: &mut SheetApp, name: &str) -> Option<Json> {
-        let key = app.session.active().map(|d| (d.uid, d.revision, name.to_string()))?;
-        if self.info.as_ref().is_none_or(|(k, _)| *k != key) {
-            let v = app.session.run("pivot.fields", json!({ "pivot": name, "items": true })).ok()?;
-            self.info = Some((key, v));
+        let d = app.session.active()?;
+        let sheet = d.wb.active_sheet();
+        if let Some((from, on, pivot, v)) = &self.info
+            && from.matches(d)
+            && *on == sheet
+            && pivot == name
+        {
+            return Some(v.clone());
         }
-        self.info.as_ref().map(|(_, v)| v.clone())
+        let from = WorkbookMark::of(d);
+        let v = app.session.run("pivot.fields", json!({ "pivot": name, "items": true })).ok()?;
+        self.info = Some((from, sheet, name.to_string(), v.clone()));
+        Some(v)
     }
 
     fn run(&mut self, app: &mut SheetApp, cmd: &str, p: Json) {

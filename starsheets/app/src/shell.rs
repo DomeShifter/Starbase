@@ -698,7 +698,8 @@ impl Shell {
         if let Some(found) = self.help.ui(app, &ctx) {
             run_found(app, &ctx, &found);
         }
-        sheets_keys(app, &ctx);
+        let card_changed = self.smart.refresh(app);
+        sheets_keys(app, &ctx, card_changed);
         self.smart.ui(app, &ctx);
         crate::formulaimages::fetch_wanted(&ctx);
         if !self.started {
@@ -1733,8 +1734,9 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
 
 /// Sheets' keys that GridCraft doesn't have, taken before the grid sees them: Ctrl+/ (keyboard
 /// shortcuts), Alt+/ (search the menus), Ctrl+Alt+M (comment), Ctrl+Alt+Y (Smart Fill) and
-/// Ctrl+Shift+V (paste values only).
-fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context) {
+/// Ctrl+Shift+V (paste values only). `card_changed`: the open Smart Fill card says something else
+/// since the last frame, so its key was pressed for values that are gone and fills nothing.
+fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context, card_changed: bool) {
     use egui::{Key, KeyboardShortcut, Modifiers};
     let (help, search, comment, smart) = ctx.input_mut(|i| {
         (
@@ -1744,7 +1746,7 @@ fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context) {
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::Y)),
         )
     });
-    if smart && app.editor.is_none() {
+    if smart && !card_changed && app.editor.is_none() {
         run_entry(app, ctx, "panel:smartFill");
     }
     if comment {

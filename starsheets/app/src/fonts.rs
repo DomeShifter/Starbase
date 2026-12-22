@@ -4,6 +4,9 @@
 
 use starbase_design::fonts::roboto::{BOLD, BOLD_ITALIC, ITALIC, MEDIUM, REGULAR};
 
+#[cfg(any(target_arch = "wasm32", test))]
+use crate::workbookmark::WorkbookMark;
+
 /// Call before the app builds its fonts.
 pub fn install() {
     gridcraft_ui_egui::theme::set_host_faces(vec![
@@ -54,18 +57,18 @@ pub struct WebFontLoader {
 #[cfg(any(target_arch = "wasm32", test))]
 #[derive(Default)]
 pub struct OpenWorkbooks {
-    seen: Option<Vec<(u64, u64)>>,
+    seen: Option<Vec<WorkbookMark>>,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
 impl OpenWorkbooks {
     /// Whether a workbook changed, opened or closed since the last call (true the first time).
     pub fn changed(&mut self, app: &gridcraft_ui_egui::SheetApp) -> bool {
-        let key: Vec<(u64, u64)> = app.session.documents().iter().map(|d| (d.uid, d.revision)).collect();
-        if self.seen.as_ref() == Some(&key) {
+        let docs = app.session.documents();
+        if self.seen.as_ref().is_some_and(|seen| seen.len() == docs.len() && seen.iter().zip(docs).all(|(m, d)| m.matches(d))) {
             return false;
         }
-        self.seen = Some(key);
+        self.seen = Some(docs.iter().map(WorkbookMark::of).collect());
         true
     }
 }
