@@ -221,9 +221,10 @@ impl Aliases {
         if self.is_other(space) {
             return !self.reachable(s);
         }
-        !drive_name(space)
-            && s.split('/').skip(1).any(|piece| drive_name(piece) && !self.in_that_drive(piece))
-            && !self.store.as_ref().is_some_and(|store| crate::driveview::homes(store).contains(space))
+        // The access rule itself, on the view this answer already has (nothing is read per path).
+        s.contains("/+")
+            && s.split('/').skip(1).any(drive_name)
+            && self.view().is_none_or(|a| a.unseen_drive(s).is_some())
     }
 
     /// `s` (someone else's path) lies inside something this person can reach.

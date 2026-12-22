@@ -1178,7 +1178,8 @@ impl Access {
         let named = |s: &Share| s.people.iter().any(|(p, _)| *p == me);
         // Card 303 S2 (I3): nothing in a shared drive is ever "shared with me" (members reach it
         // through the drive itself), so an old share can never surface it.
-        let not_mine = |p: &str| crate::store::space_of(p) != me && !self.in_drive(p);
+        // Card 407: nor is a drive's part of a second copy of the files, for someone outside the drive.
+        let not_mine = |p: &str| crate::store::space_of(p) != me && !self.in_drive(p) && self.unseen_drive(p).is_none();
         let folder_named = |p: &str| self.folders.get(p).is_some_and(named);
         let above_named = |p: &str| {
             let mut q = crate::store::parent_of(p);
@@ -1211,7 +1212,7 @@ impl Access {
     pub fn reachable_roots(&self) -> (Vec<String>, Vec<String>) {
         let me = self.me().to_string();
         let gives = |s: &Share| s.link != Role::None || s.people.iter().any(|(p, r)| *p == me && *r > Role::None);
-        let not_mine = |p: &str| crate::store::space_of(p) != me && !self.in_drive(p);
+        let not_mine = |p: &str| crate::store::space_of(p) != me && !self.in_drive(p) && self.unseen_drive(p).is_none();
         let folder_gives = |p: &str| self.folders.get(p).is_some_and(gives);
         let above_gives = |p: &str| {
             let mut q = crate::store::parent_of(p);
