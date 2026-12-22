@@ -1212,6 +1212,10 @@ impl Shell {
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the browser's and tests'"))]
     pub(crate) fn door(&mut self, app: &mut SlideApp, drive: &dyn Drive, door: starbase_design::own_doc::Door) {
         use starbase_design::own_doc::Door;
+        // The page is not to be left, nor a box opened behind the slides, in the middle of a show.
+        if app.show.is_some() {
+            return;
+        }
         match door {
             Door::Open => self.run(app, Some(drive), "slides.home", json!({})),
             Door::New => self.run(app, Some(drive), "slides.new", json!({})),

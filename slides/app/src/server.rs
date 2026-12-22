@@ -33,7 +33,7 @@ use std::rc::Rc;
 
 use deckcraft_ui_egui::{Services, SlideApp};
 use serde_json::json;
-use starbase_design::own_doc::{NOT_THIS_FILE, ONE_HERE, Own, Turn};
+use starbase_design::own_doc::{NOT_THIS_FILE, ONE_HERE, Own, READ_AGAIN, Turn};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen_futures::JsFuture;
 
@@ -333,7 +333,7 @@ impl Link {
     fn maybe_thumb(&self, app: &SlideApp, ctx: &egui::Context, t: f64) {
         let (id, version) = {
             let s = self.state.borrow();
-            if !s.thumb.pending() || s.view_only || s.page != Page::Live {
+            if !s.thumb.pending() || s.view_only || s.page != Page::Live || !s.own.may_save() {
                 return;
             }
             if s.saves.unsaved() || s.dirty {
@@ -390,10 +390,11 @@ impl Link {
         }
     }
 
-    /// The page put this presentation there itself: it is the file's.
-    pub fn owns(&self, app: &SlideApp) {
+    /// The empty presentation the page starts with: it stays until the file is there, and is never
+    /// saved over it.
+    pub fn stands_in(&self, app: &SlideApp) {
         if let Some(uid) = crate::own::shown(app) {
-            self.state.borrow_mut().own.placed(uid);
+            self.state.borrow_mut().own.stand_in(uid);
         }
     }
 
@@ -408,11 +409,13 @@ impl Link {
             s.page
         };
         match (turn, page) {
-            (Turn::Ours, _) | (Turn::Gone, Page::Returning { .. }) => return,
-            (Turn::Back(_), _) => {}
-            (Turn::Gone, Page::Live | Page::Older { .. }) => self.set_page(Page::Returning { restored: page.restored() }),
+            (Turn::Ours, _) | (Turn::Gone, Page::Returning { .. }) => {}
+            (Turn::Back(_), _) => self.news(ONE_HERE.into()),
+            (Turn::Gone, Page::Live | Page::Older { .. }) => {
+                self.set_page(Page::Returning { restored: page.restored() });
+                self.news(READ_AGAIN.into());
+            }
         }
-        self.news(ONE_HERE.into());
     }
 
     /// Reads the presentation from the server and queues it to open.
@@ -518,12 +521,12 @@ impl Link {
     /// that are not saved. False: they could not be opened, and the page is as it was.
     fn swap(&self, app: &mut SlideApp, name: &str, bytes: &[u8]) -> bool {
         let old = app.session.active().map(|d| (d.uid, d.is_dirty()));
-        app.open_from_host(Some(name), bytes);
-        let new = app.session.active().map(|d| d.uid);
-        if new.is_none() || new == old.map(|o| o.0) {
+        let mut own = self.state.borrow().own;
+        if !crate::own::open(app, &mut own, name, bytes) {
             return false;
         }
-        self.owns(app);
+        self.state.borrow_mut().own = own;
+        let new = crate::own::shown(app);
         let at = |app: &SlideApp, uid| app.session.documents().iter().position(|d| Some(d.uid) == uid);
         if let Some((uid, dirty)) = old
             && (!dirty || self.state.borrow().page != Page::Live)
@@ -542,7 +545,7 @@ impl Link {
     fn save_typing(&self, app: &mut SlideApp) -> bool {
         let ours = {
             let s = self.state.borrow();
-            s.page == Page::Live && !s.view_only
+            s.page == Page::Live && !s.view_only && s.own.may_save()
         };
         if ours
             && app.session.active().is_some_and(|d| d.is_dirty())
@@ -648,7 +651,10 @@ impl Link {
             }
             first
         };
-        if !self.swap(app, &o.name, &o.bytes) && !first {
+        if !self.swap(app, &o.name, &o.bytes) {
+            if first && self.state.borrow().page == Page::Live {
+                return self.not_opened(o);
+            }
             return self.not_read(o.cycle, "Couldn't open the presentation");
         }
         {
@@ -661,6 +667,20 @@ impl Link {
         if let Some(id) = self.id() {
             self.ask_role(&id);
             self.ask_thumb(&id);
+        }
+    }
+
+    /// The file is there but could not be opened: the empty page stands there and is not the file, so
+    /// no version is known and nothing is saved ([`Self::stands_in`]). Said until it opens.
+    fn not_opened(&self, o: &Opened) {
+        {
+            let mut s = self.state.borrow_mut();
+            s.name = o.name.clone();
+            s.folder = o.folder.clone();
+        }
+        self.fail("Couldn't open the presentation (the file is damaged, or isn't really a presentation)");
+        if let Some(id) = self.id() {
+            self.ask_role(&id);
         }
     }
 
@@ -780,7 +800,7 @@ impl Link {
         }
         self.maybe_thumb(app, ctx, t);
         let mut s = self.state.borrow_mut();
-        if !dirty || !may_save(s.page, s.view_only, s.moving) || s.id.is_none() || app.show.is_some() {
+        if !dirty || !may_save(s.page, s.view_only, s.moving) || !s.own.may_save() || s.id.is_none() || app.show.is_some() {
             s.dirty_since = None;
             return;
         }

@@ -51,7 +51,7 @@ const QUIET_MS: f64 = 2000.0;
 use crate::opening::{self, Got};
 use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
-use starbase_design::own_doc::{NOT_THIS_FILE, ONE_HERE, Own, Turn};
+use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::ui::version_client as vc;
 
@@ -545,6 +545,7 @@ impl Link {
             return;
         }
         if turn == Turn::Gone {
+            // Not said when nothing is read again: the page was blank, or the file never opened.
             let (page, again) = {
                 let s = self.state.borrow();
                 (s.page, s.id.is_some() || s.saves.unsaved())
@@ -552,10 +553,10 @@ impl Link {
             match page {
                 Page::Live if again => self.set_page(Page::Returning { restored: false }),
                 Page::Older { .. } => self.set_page(page.back()),
-                _ => {}
+                _ => return,
             }
         }
-        self.news(ONE_HERE.into());
+        self.news(if turn == Turn::Gone { READ_AGAIN } else { NO_MERGE }.into());
         self.ctx.request_repaint();
     }
 

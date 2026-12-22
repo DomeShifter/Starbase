@@ -8,9 +8,12 @@ ada has Report open and types; then, within the 2 s before the save made by itse
          all her words, none of the other file's; she is told to add it to Drive.
   list : (Docs) a .csv is dropped. WANTED: the same words, nothing changes.
   picture : a picture is dropped. WANTED: it is in the file, as before.
-  made : the engine makes another document by itself (as mail merge does). WANTED: as drop, she is told that
-         only one file can be open.
+  made : the engine makes another document by itself (as mail merge does). WANTED: as drop, she is told
+         that this doesn't work here (Docs), or that only one file can be open (Slides).
   failing : as made, while saves fail (500), then work again. WANTED: her words are saved, no copy.
+  damaged : (Slides) Report is cut in half on the server. WANTED: she is told it couldn't be opened, and whatever
+         she does to the empty page, by itself or with Ctrl+S nothing is saved over it.
+  show : (Slides) Ctrl+O while a slideshow runs. WANTED: nothing happens, the show goes on.
 Every "nothing of the other file" check has its control: the same read finds her own words in the same file.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [app:case,…]."""
 import base64, html, io, json, os, re, secrets, subprocess, sys, time, traceback, zipfile
@@ -19,10 +22,10 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = [f"docs:{c}" for c in ("open", "drop", "list", "picture", "made", "failing")] + [f"slides:{c}" for c in ("open", "drop", "picture", "made", "failing")]
+CASES = [f"docs:{c}" for c in ("open", "drop", "list", "picture", "made", "failing")] + [f"slides:{c}" for c in ("open", "drop", "picture", "made", "failing", "damaged", "show")]
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 TO_DRIVE = "To open this file, add it to Drive first."
-ONE_HERE = "Only one file can be open in a tab"
+ONE_HERE = {"docs": "Mail merge and labels", "slides": "Only one file can be open in a tab"}
 KIND = {"docs": ("doc", "docx", "word/document.xml"), "slides": ("slides", "pptx", "ppt/slides/slide1.xml")}
 BOX = """<p:sp><p:nvSpPr><p:cNvPr id="99" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1219200" y="1371600"/>\
 <a:ext cx="9753600" cy="702000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:p>\
@@ -61,13 +64,20 @@ class Page:
         s.need(r.status < 300, "blank made", (r.status, r.text()[:200]))
         blank = s.ctx.request.get(f"{s.base}/api/files/{r.json()['id']}").body()
         self.other = with_words(blank, app, "OTHERFILE")
-        r = s.ctx.request.post(f"{s.base}/api/files?folder=&name={self.stem}-Report.{self.ext}", data=with_words(blank, app, "REPORT"))
+        self.mine = with_words(blank, app, "REPORT")
+        if case == "damaged":
+            self.mine = self.mine[: len(self.mine) // 2]
+        r = s.ctx.request.post(f"{s.base}/api/files?folder=&name={self.stem}-Report.{self.ext}", data=self.mine)
         s.need(r.status < 300, "Report made", (r.status, r.text()[:200]))
         self.fid = r.json()["id"]
         s.pg.route("**/api/files/**", self.meet)
         s.pg.on("filechooser", lambda c: self.pickers.append(c))
         s.pg.on("dialog", self.answer)
         s.open(app, path=f"/{app}/?file={self.fid}&test")
+        if case == "damaged":
+            s.need(s.wait_for(lambda: (s.snapshot("documents") or []) and s.snapshot("shell.serverName") != "Presentation", 40), "the page is up")
+            s.pg.wait_for_timeout(4000)
+            return
         s.need(s.wait_for(lambda: "REPORT" in self.text(), 40), "Report is on the page")
         s.pg.wait_for_timeout(2000)
         self.type("FIRST")
@@ -224,11 +234,42 @@ def made(p):
         s.need(s.wait_for(lambda: True in p.puts, 20, 0.2), "a save failed")
         p.type("LATER")
     s.hook("file.new")
-    p.res["she is told"] = bool(s.wait_for(lambda: ONE_HERE in p.notice(), 10, 0.1))
+    p.res["she is told"] = bool(s.wait_for(lambda: ONE_HERE[p.app] in p.notice(), 10, 0.1))
     s.shot(f"{p.app}-{p.case}")
     p.type("MORE") if p.res["she is told"] else s.pg.keyboard.type("MORE")
     p.fail = False
     p.end(*(["LAST", "LATER", "MORE"] if failing else ["LAST", "MORE"]))
+
+
+def damaged(p):
+    s, res = p.s, p.res
+    said = lambda: " ".join(str(s.snapshot(f"shell.{k}") or "") for k in ("notice", "saved"))  # noqa: E731
+    res["she is told"] = bool(s.wait_for(lambda: "Couldn't open the presentation" in said(), 10, 0.2))
+    s.shot(f"{p.app}-damaged")
+    s.hook("slide.new")
+    s.need(s.wait_for(lambda: any(d["dirty"] for d in s.snapshot("documents") or []), 5, 0.1), "the empty page has a change")
+    s.pg.wait_for_timeout(6000)
+    s.pg.keyboard.press("Control+s")
+    s.pg.wait_for_timeout(4000)
+    res["no save was sent"] = not p.puts
+    res["the file has its bytes"] = p.bytes() == p.mine
+    res["no other file made"] = len(p.files()) == 2
+    print(f"  said={said()!r} versions={p.versions()} files={p.files()}", flush=True)
+
+
+def show(p):
+    s, res = p.s, p.res
+    s.hook("show.fromStart")
+    s.need(s.wait_for(lambda: s.snapshot("showing"), 10, 0.2), "the show runs")
+    s.pg.keyboard.press("Control+o")
+    s.pg.wait_for_timeout(3000)
+    res["the show goes on"] = f"file={p.fid}" in s.pg.url and bool(s.snapshot("showing"))
+    res["nothing was asked or picked"] = not p.pickers and "beforeunload" not in p.asked
+    s.hook("show.end")
+    s.need(s.wait_for(lambda: not s.snapshot("showing"), 10, 0.2), "the show has ended")
+    s.pg.keyboard.press("Control+o")
+    s.pg.wait_for_timeout(4000)
+    res["after it Ctrl+O goes to Drive"] = f"/{p.app}/" not in s.pg.url
 
 
 def smoke(p):
@@ -255,7 +296,7 @@ def main():
                     s.sign_in("ada")
                     p = Page(s, app, case)
                 res = p.res
-                {"open": opened, "drop": dropped, "list": dropped_list, "picture": picture}.get(case, made)(p)
+                {"open": opened, "drop": dropped, "list": dropped_list, "picture": picture, "damaged": damaged, "show": show}.get(case, made)(p)
                 if case == "drop" and all(res.values()):
                     smoke(p)
         except Exception as e:

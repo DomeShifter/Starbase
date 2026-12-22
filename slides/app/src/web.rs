@@ -107,7 +107,7 @@ pub fn start() {
                         log::error!("new presentation: {e}");
                     }
                     if let Some(link) = &link {
-                        link.owns(&app);
+                        link.stands_in(&app);
                         link.open(&mut app);
                     }
                     if app_bridge.is_some()

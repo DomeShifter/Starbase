@@ -466,10 +466,11 @@ impl eframe::App for WebShell {
             let ctx = ui.ctx().clone();
             let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
             for f in dropped {
+                let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 if let Some(link) = &self.link
-                    && !f.path().file_name().is_some_and(|n| crate::opening::drop_belongs(&n.to_string_lossy()))
+                    && !crate::opening::drop_belongs(&name)
                 {
-                    link.news(starbase_design::own_doc::DROPPED.into());
+                    link.news(crate::opening::turned_away(&name).into());
                     ctx.request_repaint();
                     continue;
                 }

@@ -135,6 +135,8 @@ fn a_file_that_does_not_open_is_never_overwritten_by_the_empty_page() {
         let mut own = p.own.get();
         assert!(open(&mut p.app, &mut own, "Report.pptx", &good), "control: a good one opens");
         p.own.set(own);
+        assert_eq!(p.app.session.documents().len(), 1, "the empty page is gone, with what was done on it");
+        assert!(!p.dirty() && shown(&p.app) != empty, "the file is on the page, with nothing to save");
         p.app.run("slide.new", json!({})).expect("a change");
         p.app.run("file.save", json!({})).expect("saved");
         assert_eq!(p.sent.borrow().len(), 1, "and is saved");

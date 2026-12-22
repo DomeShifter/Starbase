@@ -21,6 +21,8 @@ pub const NOT_THIS_FILE: &str = "it isn't the file that is open in this tab";
 pub struct Own {
     own: Option<u64>,
     shown: Option<u64>,
+    /// `own` is an empty page, not the file ([`Own::stand_in`]).
+    empty: bool,
 }
 
 /// What to do about the document on the page ([`Own::look`]).
@@ -37,13 +39,13 @@ pub enum Turn {
 impl Own {
     /// The page itself put document `id` there: it belongs to the file.
     pub fn placed(&mut self, id: u64) {
-        *self = Own { own: Some(id), shown: Some(id) };
+        *self = Own { own: Some(id), shown: Some(id), empty: false };
     }
 
     /// The page put document `id` there while there is no file on it (before the first read, or when
     /// that could not be opened): it stays, and is never saved.
     pub fn stand_in(&mut self, id: u64) {
-        self.placed(id);
+        *self = Own { own: Some(id), shown: Some(id), empty: true };
     }
 
     /// `shown` is on the page now (`None`: no document at all).
@@ -56,9 +58,14 @@ impl Own {
         }
     }
 
+    /// Whether the page put an empty document there instead of the file ([`Own::stand_in`]).
+    pub fn is_empty(&self) -> bool {
+        self.empty
+    }
+
     /// Whether what is on the page may be saved into the file. Not known is no.
     pub fn may_save(&self) -> bool {
-        self.own.is_some() && self.own == self.shown
+        !self.empty && self.own.is_some() && self.own == self.shown
     }
 }
 
