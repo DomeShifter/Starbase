@@ -76,6 +76,10 @@ mod serverfile;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
+#[cfg(test)]
+mod savequeue_stub;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod savequeue_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
 
