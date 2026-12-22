@@ -329,6 +329,8 @@ struct State {
     notice: Option<(String, f64)>,
     dirty_since: Option<f64>,
     retry: Option<(String, Vec<u8>, f64)>,
+    /// A close was refused, because a save had failed ([`Link::refused`]).
+    refused: bool,
     /// Card 458: which of the engine's presentations is the file's.
     own: Own,
     /// An Open dialog on its way.
@@ -368,6 +370,7 @@ impl Link {
             notice: None,
             dirty_since: None,
             retry: None,
+            refused: false,
             own: Own::default(),
             picking: None,
             requests: Vec::new(),
@@ -578,6 +581,16 @@ impl Link {
         if let Err(e) = app.run("file.save", serde_json::json!({})) {
             app.set_status(e);
         }
+    }
+
+    /// Whether closing was refused before, so that closing again quits.
+    pub fn refused(&self, _app: &SlideApp) -> bool {
+        self.state.borrow().refused
+    }
+
+    /// Closing was refused: the save of what is in the window failed.
+    pub fn refuse(&self, _app: &SlideApp) {
+        self.state.borrow_mut().refused = true;
     }
 
     /// Something isn't written yet: unsaved changes, or a save that failed.

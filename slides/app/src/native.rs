@@ -327,8 +327,6 @@ struct Desktop {
     title: String,
     /// Frames left to size the window to the screen (a first start), 0 once done.
     size_frames: u32,
-    /// A close was refused once because the presentation couldn't be saved: the next one quits.
-    close_refused: bool,
     /// The Starbase server this computer is connected to (File › Connect to a server…).
     server: Option<starbase_connect::Server>,
     connect: crate::connect::ConnectDialog,
@@ -361,7 +359,6 @@ impl Desktop {
             folders,
             title: String::new(),
             size_frames: if fit_screen { SIZE_FRAMES } else { 0 },
-            close_refused: false,
             server,
             connect: crate::connect::ConnectDialog::default(),
         }
@@ -428,16 +425,17 @@ pub fn work(app: &mut SlideApp, shell: &mut crate::shell::Shell, link: &Link, ct
 }
 
 /// Whether the window may close: what isn't saved yet is saved first. If that fails it stays open
-/// once, saying why; closing again (`refused`) quits.
-pub fn may_close(app: &mut SlideApp, link: &Link, refused: &mut bool) -> bool {
+/// once, saying why; closing again quits ([`Link::refused`]).
+pub fn may_close(app: &mut SlideApp, link: &Link) -> bool {
     if !link.unsaved(app) {
         return true;
     }
+    let again = link.refused(app);
     link.save_now(app);
-    if !link.unsaved(app) || *refused {
+    if !link.unsaved(app) || again {
         return true;
     }
-    *refused = true;
+    link.refuse(app);
     link.say("The presentation couldn't be saved. Close again to quit without saving.".into());
     false
 }
@@ -486,7 +484,7 @@ impl eframe::App for Desktop {
             }
         }
         self.fit_screen(ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && !may_close(&mut self.app, &self.link, &mut self.close_refused) {
+        if ctx.input(|i| i.viewport().close_requested()) && !may_close(&mut self.app, &self.link) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
     }

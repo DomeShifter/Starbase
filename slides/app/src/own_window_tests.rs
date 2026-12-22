@@ -246,12 +246,11 @@ fn desktop_ctrl_w_closes_the_window_and_loses_nothing() {
     assert_eq!(asked, [1, 0, 1]);
     assert_eq!(open_decks(&h), 1);
     let w = h.state_mut();
-    let mut refused = false;
-    assert!(!crate::native::may_close(&mut w.app, &w.link, &mut refused), "it can't be saved: the window stays");
+    assert!(!crate::native::may_close(&mut w.app, &w.link), "it can't be saved: the window stays");
     assert!(w.link.notice().unwrap().contains("couldn't be saved"), "and says so");
-    assert!(crate::native::may_close(&mut w.app, &w.link, &mut refused), "closing again quits");
+    assert!(crate::native::may_close(&mut w.app, &w.link), "closing again quits");
     std::fs::remove_dir(&in_the_way).unwrap();
-    assert!(crate::native::may_close(&mut w.app, &w.link, &mut false), "it can be saved: it closes");
+    assert!(crate::native::may_close(&mut w.app, &w.link), "it can be saved: it closes");
     assert_eq!(on_disk(&path), 3);
 }
 
@@ -264,6 +263,40 @@ fn desktop_ctrl_w_does_nothing_during_a_slideshow() {
     h.step();
     assert!(!h.output().viewport_output.values().flat_map(|v| &v.commands).any(|c| matches!(c, egui::ViewportCommand::Close)));
     assert!(h.state().app.show.is_some() && open_decks(&h) == 1);
+}
+
+fn may_close(h: &mut Harness<'static, Win>) -> bool {
+    let w = h.state_mut();
+    crate::native::may_close(&mut w.app, &w.link)
+}
+
+/// "Close again to quit" is said about one failed save: a later one asks again.
+#[test]
+fn desktop_a_later_failed_save_asks_again_before_closing() {
+    let (mut h, dir, path, clock) = report("asks-again");
+    let in_the_way = dir.join(format!(".Report.pptx.{}.tmp", std::process::id()));
+    std::fs::create_dir(&in_the_way).unwrap();
+    new_slide(&mut h);
+    assert!(!may_close(&mut h), "the save fails: the window stays");
+    std::fs::remove_dir(&in_the_way).unwrap();
+    clock.set(clock.get() + 20_000.0);
+    h.run_steps(3);
+    assert_eq!(on_disk(&path), 3, "control: the save worked");
+    assert!(!h.state().link.unsaved(&h.state().app));
+
+    // The same words, saved again by hand: that save fails.
+    std::fs::create_dir(&in_the_way).unwrap();
+    let w = h.state_mut();
+    w.link.save_now(&mut w.app);
+    assert!(!may_close(&mut h), "another failure: it asks again");
+    assert!(may_close(&mut h), "closing again quits");
+
+    // Changed after it asked, with no save that worked in between.
+    new_slide(&mut h);
+    wait_and_save(&mut h, &clock);
+    assert!(!may_close(&mut h), "work it never asked about: it asks again");
+    assert!(may_close(&mut h), "closing again quits");
+    assert_eq!(on_disk(&path), 3, "control: the later saves failed");
 }
 
 /// The engine closes the presentation (its File page can): the file is read again, and stays the window's own.

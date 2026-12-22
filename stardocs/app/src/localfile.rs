@@ -377,6 +377,8 @@ struct State {
     /// The file's password is asked for, over this document ([`opening::settled`]): until then the
     /// page is not the file, and nothing is saved.
     asking: Option<u64>,
+    /// A close was refused, because a save had failed ([`Link::refused`]).
+    refused: bool,
     /// Card 458: which of the engine's documents is the file's.
     own: Own,
     /// An Open dialog on its way.
@@ -414,6 +416,7 @@ impl Link {
             retry: None,
             download_next: false,
             asking: None,
+            refused: false,
             own: Own::default(),
             picking: None,
             requests: Vec::new(),
@@ -815,6 +818,16 @@ impl Link {
         self.keep_own(app);
         self.state.borrow_mut().dirty_since = None;
         crate::shell::run(app, "file.save", serde_json::json!({}));
+    }
+
+    /// Whether closing was refused before, so that closing again quits.
+    pub fn refused(&self, _app: &WordApp) -> bool {
+        self.state.borrow().refused
+    }
+
+    /// Closing was refused: the save of what is in the window failed.
+    pub fn refuse(&self, _app: &WordApp) {
+        self.state.borrow_mut().refused = true;
     }
 
     /// Something isn't written yet: unsaved changes, or a save that failed.
