@@ -1001,6 +1001,80 @@ async fn outbound_matches_the_old_rewrite_for_a_real_member() {
     let shown = v["folders"].as_array().unwrap();
     assert_eq!((&shown[0], &shown[3], &shown[4]), (&json!(""), &json!("bob/Mine"), &json!(format!("{}/Plans", drives[0]))), "{v}");
     assert!(shown[1].as_str().is_some_and(|s| s.starts_with('~') && s.ends_with("/Holiday 2026/Day")), "{v}");
+    // Card 407: the drive bob is not in: no folder name, no key, no words.
+    assert_eq!(shown[5], json!(""), "{v}");
+    let out = format!("{}/Plans", drives[1]);
+    assert!(!String::from_utf8_lossy(&got).contains(&out), "{v}");
+    assert_eq!(v["roles"][format!("{}/Plans", drives[0])], json!("view"), "the drive he is in keeps its key: {v}");
+    assert!(v["error"].as_str().is_some_and(|e| e.ends_with(&format!(" to {}: disk full", super::OUTSIDE))), "{v}");
+}
+
+/// `f`'s answer, or a failed test when it takes over 5 seconds (a loop that never ends).
+fn in_time<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(f()));
+    rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or_else(|e| panic!("{what}: {e}"))
+}
+
+/// Card 407: a top folder whose name starts with (or holds) a quote or another mark that ends a
+/// path in the server's words. The rewrite ends, and hides the whole path, not the first piece.
+#[test]
+fn a_top_folder_named_with_a_quote_is_hidden_and_the_rewrite_ends() {
+    for top in ["'old", "\"old", "`old", "o'neil", "a, b", "a: b", "x (1)"] {
+        let a = super::Aliases::new(vec![], "bob".into(), vec![top.to_string()], vec![], None);
+        // First without the loop: a length of 0 would go round for ever, filling the memory.
+        assert_ne!(a.other_path_at(&format!("{top}/Secret/x")), Some(0), "{top}: a path of no length");
+        let text = format!("Couldn't move {top}/Secret/x: disk full");
+        let got = in_time(top, move || a.outbound_text(&text));
+        assert_eq!(got.as_deref(), Some("Couldn't move a folder outside the share: disk full"), "{top}");
+    }
+}
+
+/// Card 407: who is NOT blanked. Each person's own reply about places they may see comes back
+/// untouched: a drive's Manager, Editor and Viewer, a server folder given to someone; the server's
+/// owner has no rewrite at all. The same places are blanked for someone who has none of them.
+#[tokio::test]
+async fn people_who_may_see_a_place_read_it_as_before() {
+    let (app, ip, boss) = owned().await;
+    for u in ["ada", "bob", "cy", "dan"] {
+        let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+    }
+    let ada = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ada", "password": "adapassword1"})).await);
+    let id = post(&app, &ip, "/api/drives", &ada, json!({"name": "Team"})).await.json["id"].as_str().unwrap().to_string();
+    let version = send(&app, &ip, "GET", &format!("/api/drives/{id}"), &ada, &[], vec![]).await.json["version"].clone();
+    let body = serde_json::to_vec(&json!({"members": [["ada", "manager"], ["bob", "editor"], ["cy", "viewer"]], "version": version})).unwrap();
+    let r = send(&app, &ip, "PUT", &format!("/api/drives/{id}/members"), &ada, &[], body).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let r = send(&app, &ip, "POST", &format!("/api/folders?path=%2B{id}&name=Plans"), &ada, &[], vec![]).await;
+    assert!(r.status < 300, "{}", r.json);
+    let user = |n: &str| crate::auth::users(&app.store).into_iter().find(|u| u.username == n).unwrap();
+    // A top folder that belongs to no account (one that was removed), with a folder in it.
+    std::fs::create_dir_all(app.store.full("oldperson/Secret")).unwrap();
+    // A server folder given to cy.
+    let given = "cy/starbase-mounts/Given";
+    std::fs::create_dir_all(app.store.full(&format!("{given}/Films"))).unwrap();
+    let key = crate::mounts::account_key(&app.store, &user("cy")).unwrap();
+    app.store.save_json(&app.store.meta().join("mounts.json"), &json!({ key: { "gg": given } })).unwrap();
+    crate::mounts::fake_mount(&app.store, given);
+    let _ = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
+    assert!(app.store.folder_index().values().any(|p| p == "oldperson/Secret"), "the folder is listed on the server");
+
+    let reply = |path: &str| {
+        let body = json!({"folders": [path], "roles": {path: "view"}, "moving": {path: path}, "error": format!("Couldn't open {path}: busy")});
+        serde_json::to_vec(&body).unwrap()
+    };
+    let rewrite = |who: &str, path: &str| super::Aliases::for_user(&app.store, &user(who)).expect(who).outbound(&reply(path));
+    let (plans, films) = (format!("+{id}/Plans"), format!("{given}/Films"));
+    for (who, path) in [("ada", &plans), ("bob", &plans), ("cy", &plans), ("cy", &films)] {
+        assert_eq!(rewrite(who, path), None, "{who} reads {path} as before");
+    }
+    assert!(super::Aliases::for_user(&app.store, &user("boss")).is_none(), "the server's owner has no rewrite");
+    for (who, path) in [("dan", plans.as_str()), ("dan", &films), ("ada", "oldperson/Secret"), ("dan", "oldperson/Secret")] {
+        let got = rewrite(who, path).unwrap_or_else(|| panic!("{who} is shown {path}"));
+        let want = json!({"folders": [""], "roles": {}, "moving": {}, "error": format!("Couldn't open {}: busy", super::OUTSIDE)});
+        assert_eq!(serde_json::from_slice::<Value>(&got).unwrap(), want, "{who}: {path}");
+    }
 }
 
 /// Card 391: a hundred times the accounts and shares, the same reply: the same number of lookups.

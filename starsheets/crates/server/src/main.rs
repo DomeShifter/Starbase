@@ -55,6 +55,8 @@ mod drives_bin_tests;
 #[cfg(test)]
 mod drives_moves_tests;
 #[cfg(test)]
+mod drives_names_tests;
+#[cfg(test)]
 mod drives_preview_tests;
 #[cfg(test)]
 mod drives_recent_tests;
