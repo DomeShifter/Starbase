@@ -268,6 +268,15 @@ fn an_arrow_waits_until_the_widget_that_just_got_the_keyboard_has_claimed_it() {
         let shown = Key::from_name(k.trim_start_matches("S-")).unwrap().name();
         assert_eq!(out, ["a".to_string(), String::new(), format!("<{shown}>b")], "{k}");
     }
+    // Each cell's box has the same id, so only the place tells that a cell has just opened.
+    let ctx = Context::default();
+    let mut raw = RawInput { events: keys("1<ArrowRight>2"), ..Default::default() };
+    let mut out = Vec::new();
+    for place in [Place::Grid, CELL, CELL, Place::Grid] {
+        step(&ctx, &mut raw, place);
+        out.push(show(&std::mem::take(&mut raw.events)));
+    }
+    assert_eq!(out, ["1", "", "<Right>", "2"]);
     assert_eq!(frames("a<ArrowRight>b", Place::Page).len(), 1, "nothing has just got the keyboard: no wait");
 }
 
