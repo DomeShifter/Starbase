@@ -1,0 +1,128 @@
+//! Card 407 slice 2: records the server keeps FOR one person (their mass jobs, transfers and
+//! unfinished uploads) or shows its owner (Photos status, backups, a failed storage move) can name
+//! a shared drive's folder after that person left the drive, or when they never were in it (D7,
+//! card 303: the server's owner too sees only the drives they are in). The last step of every reply
+//! (hidepath.rs) blanks PATHS; what is here is for the bare names, which no path gives away, and
+//! is applied where the record is read.
+//!
+//! Fails closed: a drive whose record can't be read, or is gone, has no members, so it is hidden.
+
+use std::cell::OnceCell;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::sharing::Access;
+use crate::store::{Store, space_of};
+
+/// Instead of a name, in a sentence of the server's.
+pub const UNSEEN: &str = "something in a shared drive you are not in";
+/// Instead of the reason an item or a job failed, when that names something in such a drive.
+pub const UNSEEN_WHY: &str = "It couldn't be done. It may be in a shared drive you are not in.";
+
+/// Which shared drives `who` may read names of. Their rights are read once, and only when
+/// something really lies in a drive, so on a server without drives this costs nothing.
+pub struct DriveView<'a> {
+    store: &'a Store,
+    who: String,
+    access: OnceCell<Arc<Access>>,
+}
+
+impl<'a> DriveView<'a> {
+    /// `who`: the account's name (an unknown or empty one is in no drive).
+    pub fn of(store: &'a Store, who: &str) -> DriveView<'a> {
+        DriveView { store, who: who.to_string(), access: OnceCell::new() }
+    }
+
+    /// `path` lies in (or is) a shared drive this person is not in.
+    pub fn hides(&self, path: &str) -> bool {
+        #[cfg(test)]
+        if crate::hidepath::shown_whole::sources_off(&self.store.root) {
+            return false;
+        }
+        let space = space_of(path);
+        self.store.spaces && crate::drives::is_drive_space(space) && !self.access().folder_listed(space)
+    }
+
+    /// Some piece of `path`, at any depth, is a drive this person is not in: a path from outside the
+    /// files in use, say a second copy of them (`Elsewhere/+<id>/Plans`).
+    pub fn hides_inside(&self, path: &str) -> bool {
+        path.split('/').any(|piece| piece.strip_prefix('+').is_some_and(crate::drives::id_ok) && self.hides(piece))
+    }
+
+    /// `path` lies in a second copy of the files kept among the ones in use (`Elsewhere/+<id>/Plans`),
+    /// in a drive this person is not in. Never in an account's own space: a folder someone there
+    /// named `+202612` is an ordinary folder.
+    pub fn hides_in_copy(&self, path: &str) -> bool {
+        path.contains("/+") && self.hides_inside(path) && !an_account(self.store, space_of(path))
+    }
+
+    fn access(&self) -> &Access {
+        self.access.get_or_init(|| {
+            let user = crate::auth::users(self.store).into_iter().find(|u| u.username == self.who);
+            Access::cached(self.store, true, user.as_ref(), false)
+        })
+    }
+
+    /// Free text (an error of the disk, say) holds the top folder of such a drive, wherever.
+    pub fn named_in(&self, text: &str) -> bool {
+        text.match_indices('+').any(|(k, _)| {
+            let id = &text[k + 1..];
+            let id = &id[..id.find(|c: char| !matches!(c, '0'..='9' | 'a'..='f')).unwrap_or(id.len())];
+            crate::drives::id_ok(id) && self.hides(&text[k..=k + id.len()])
+        })
+    }
+
+    /// The server holds a drive this person is not in (a folder list that can't be read: it may).
+    fn any_hidden(&self) -> bool {
+        self.store.spaces
+            && std::fs::read_dir(&self.store.root)
+                .map_or(true, |mut dir| dir.any(|e| e.map_or(true, |e| self.hides(&e.file_name().to_string_lossy()))))
+    }
+
+    /// Why an item failed, for the person whose job it was. `places`: where it was and where it
+    /// was to go, as far as known; `all_known` = nothing is missing there. A reason that names
+    /// something is kept only when none of its places is hidden; with a place unknown, only when
+    /// no drive is hidden from this person at all.
+    pub fn why(&self, why: &Value, places: &[&str], all_known: bool) -> Value {
+        // A reason that names something quotes it or gives its path; the fixed ones do neither.
+        let names = why.as_str().is_none_or(|w| w.contains(['\u{201c}', '"', '/']));
+        let hidden = names && (places.iter().any(|p| self.hides(p)) || (!all_known && self.any_hidden()));
+        if hidden { Value::from(UNSEEN_WHY) } else { why.clone() }
+    }
+
+    /// One finished item of a mass job: when any place in it is hidden, only its ids are left.
+    pub fn job_row(&self, row: &mut Value) {
+        if self.names_hidden(row) {
+            blank(row);
+        }
+    }
+
+    fn names_hidden(&self, v: &Value) -> bool {
+        match v {
+            Value::String(s) => self.hides(s),
+            Value::Array(a) => a.iter().any(|x| self.names_hidden(x)),
+            Value::Object(o) => o.values().any(|x| self.names_hidden(x)),
+            _ => false,
+        }
+    }
+}
+
+/// `space` is the own space of someone with an account here.
+pub fn an_account(store: &Store, space: &str) -> bool {
+    crate::auth::users(store).iter().any(|u| u.username == space)
+}
+
+/// Every text in `v` emptied, but for the ids (a file's, a transfer job's).
+fn blank(v: &mut Value) {
+    match v {
+        Value::String(s) => s.clear(),
+        Value::Array(a) => a.iter_mut().for_each(blank),
+        Value::Object(o) => o.iter_mut().filter(|(k, _)| *k != "id" && *k != "transfer").for_each(|(_, x)| blank(x)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+#[path = "driveview_tests.rs"]
+mod tests;

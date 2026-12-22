@@ -47,17 +47,13 @@ const NOT_ROUTE_WORDS: &[&str] = &[
     "enabled",
     "expires",
     "folder",
-    "frees",
-    "fresh",
     "gif",
     "high",
     "imported",
     "jpeg",
     "jpg",
-    "key",
     "left",
     "libx264",
-    "list",
     "md",
     "media",
     "no_download",
@@ -69,7 +65,6 @@ const NOT_ROUTE_WORDS: &[&str] = &[
     "pptx",
     "reading",
     "right",
-    "run",
     "sface",
     "ttf",
     "txt",
@@ -339,7 +334,7 @@ fn table_against_routes(listed: &[(String, String)], routes: &[Route]) -> Vec<St
 /// already in the table with another method.
 #[test]
 fn access_sweep_table_matches_the_route_table() {
-    let listed: Vec<(String, String)> = all_routes().into_iter().map(|(m, p, _)| (m, p)).collect();
+    let listed: Vec<(String, String)> = listed_routes().into_iter().map(|(m, p, _)| (m, p)).collect();
     let wrong = table_against_routes(&listed, ROUTES);
     assert!(wrong.is_empty(), "add the row with its check and role, or remove the one that is gone: {}", wrong.join(" ;; "));
     // Positive controls: with one route taken off either side, the same comparison names it.
@@ -362,7 +357,7 @@ fn access_sweep_exceptions_are_still_true() {
             "main.rs does not answer {p} itself any more"
         );
     }
-    let all: Vec<(String, String)> = all_routes().into_iter().map(|(m, p, _)| (m, p)).collect();
+    let all: Vec<(String, String)> = listed_routes().into_iter().map(|(m, p, _)| (m, p)).collect();
     for (s, why) in LEFTOVER_ROWS {
         assert!(ROUTES.iter().any(|r| shape(r.path) == *s), "{s} ({why}) is not a row of ROUTES any more");
         let taken = all.iter().find(|(m, p)| crate::routes::lookup(m, &words_of(p)).is_some_and(|r| shape(r.path) == *s));
@@ -418,9 +413,23 @@ pub(crate) fn file_id_routes() -> Vec<(String, String)> {
     out
 }
 
-/// Card 407: every `(METHOD, pattern, check)` of the table, for the drive names sweep.
-pub(crate) fn all_routes() -> Vec<(String, String, String)> {
+/// Every `(METHOD, pattern, check)` of the table, to look at only: to ASK them, [`all_routes`].
+fn listed_routes() -> Vec<(String, String, String)> {
     rows().into_iter().flat_map(|r| r.methods.into_iter().map(move |m| (m, r.pattern.clone(), r.check.clone()))).collect()
+}
+
+/// Card 407: every `(METHOD, pattern, check)` of the table, for a sweep that asks them all with
+/// `cookie` (empty: signed out). Asking them all uses up that person's tries (a wrong device code,
+/// a wrong password, link previews, ...), which the whole test process counts by username, so the
+/// person must be a `fresh_user`: anyone else is refused here (`try_limit_names_tests.rs`).
+pub(crate) fn all_routes(app: &Shared, cookie: &str) -> Vec<(String, String, String)> {
+    if !cookie.is_empty() {
+        let mut heads = axum::http::HeaderMap::new();
+        heads.insert(axum::http::header::COOKIE, cookie.parse().unwrap());
+        let who = crate::current_user(app, &heads).expect("the sweep's person is signed in").username;
+        assert!(crate::tests::is_fresh(&who), "a sweep over every route signed in as {who:?} uses up tries other tests need: use fresh_user");
+    }
+    listed_routes()
 }
 
 fn enc(s: &str) -> String {
