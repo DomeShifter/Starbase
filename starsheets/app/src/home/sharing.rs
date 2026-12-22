@@ -174,7 +174,7 @@ impl Home {
         let mut clicked_item = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if rows.is_empty() {
-                let text = if self.loading {
+                let text = if self.loading && !self.list_flight.known {
                     "Loading…"
                 } else {
                     "You aren't sharing anything right now. Right-click a file or folder and choose Share… to share it; it then shows here."
