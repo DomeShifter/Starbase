@@ -1,0 +1,87 @@
+//! Card 403: the words, the look and the "real crash only, once" rule of the crash message.
+
+use crate::crash::{Look, MESSAGE, RELOAD, Watch, html};
+use crate::deep_space::{DARK, LIGHT};
+
+const FINE: Look = Look { panicked: false, error: false, answers: Some(true) };
+
+#[test]
+fn crash_message_says_the_agreed_words_with_one_button() {
+    assert_eq!(MESSAGE, "Starbase stopped working. Changes from the last few seconds may not be saved.");
+    assert_eq!(RELOAD, "Reload");
+    for dark in [false, true] {
+        let page = html(dark);
+        assert_eq!(page.matches(MESSAGE).count(), 1, "{page}");
+        assert_eq!(page.matches("<button").count(), 1, "{page}");
+        assert!(page.contains(&format!(">{RELOAD}</button>")), "{page}");
+    }
+}
+
+#[test]
+fn crash_message_follows_light_and_dark() {
+    for (dark, p) in [(false, LIGHT), (true, DARK)] {
+        let page = html(dark);
+        for colour in [p.bg, p.text, p.fill, p.on, p.hover, p.pressed] {
+            assert!(page.contains(&format!("#{colour:06X}")), "dark {dark}: no #{colour:06X} in {page}");
+        }
+        assert!(crate::contrast(p.text, p.bg) >= 4.5 && crate::contrast(p.on, p.fill) >= 4.5, "dark {dark}");
+    }
+}
+
+#[test]
+fn crash_message_shows_once_after_a_panic() {
+    let mut watch = Watch::default();
+    assert!(!watch.look(FINE));
+    let panicked = Look { panicked: true, ..FINE };
+    assert!(watch.look(panicked), "the first look after the crash shows it");
+    for _ in 0..3 {
+        assert!(!watch.look(panicked), "never a second one");
+    }
+}
+
+#[test]
+fn crash_message_shows_when_starting_panicked() {
+    assert!(Watch::default().look(Look { panicked: true, error: true, answers: None }));
+}
+
+/// Out of memory stops the program without a panic: the browser reports an error and the app,
+/// stopped halfway through a frame, takes no more events.
+#[test]
+fn crash_message_shows_when_the_app_stopped_without_a_panic() {
+    let mut watch = Watch::default();
+    let stopped = Look { panicked: false, error: true, answers: Some(false) };
+    assert!(watch.look(stopped));
+    assert!(!watch.look(stopped), "once");
+}
+
+#[test]
+fn crash_message_never_shows_without_a_crash() {
+    let mut watch = Watch::default();
+    for (what, seen) in [
+        ("a page that is fine, slow, hidden or was asleep", FINE),
+        ("still loading", Look { answers: None, ..FINE }),
+        ("an error in the page while the app goes on", Look { error: true, ..FINE }),
+        ("an error while loading", Look { error: true, answers: None, ..FINE }),
+        ("busy with no error (the browser's print window)", Look { answers: Some(false), ..FINE }),
+    ] {
+        for _ in 0..100 {
+            assert!(!watch.look(seen), "{what}");
+        }
+    }
+    assert!(watch.look(Look { panicked: true, ..FINE }), "and the same watch still sees a crash");
+}
+
+/// The start-up is browser-only code, so its wiring is read from the source: every app keeps its
+/// runner and watches it before starting, and gives the test hook its way to force a crash.
+#[test]
+fn crash_message_is_wired_into_every_app() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    for app in ["starsheets", "stardocs", "slides"] {
+        let read = |file: &str| std::fs::read_to_string(root.join(app).join("app/src").join(file)).expect("source");
+        let web: String = read("web.rs").split_whitespace().collect();
+        let at = |needle: &str| web.find(needle).unwrap_or_else(|| panic!("{app}: no {needle} in web.rs"));
+        assert!(at("crash::watch(") < at(".start(canvas"), "{app}: watched before it starts");
+        assert!(at(".start(canvas") < at(".started("), "{app}: can be asked once it has started");
+        assert!(read("testhook.rs").contains("crash::install_test("), "{app}: no crash in the test hook");
+    }
+}
