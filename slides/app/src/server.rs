@@ -410,8 +410,7 @@ impl Link {
         match (turn, page) {
             (Turn::Ours, _) | (Turn::Gone, Page::Returning { .. }) => return,
             (Turn::Back(_), _) => {}
-            (Turn::Gone, Page::Live) => self.set_page(Page::Returning { restored: false }),
-            (Turn::Gone, Page::Older { .. }) => self.set_page(page.back()),
+            (Turn::Gone, Page::Live | Page::Older { .. }) => self.set_page(Page::Returning { restored: page.restored() }),
         }
         self.news(ONE_HERE.into());
     }
