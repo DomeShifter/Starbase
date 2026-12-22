@@ -89,7 +89,7 @@ class Deck:
         folder = ""
         if case == "own":
             folder = f"ada/{self.stem}-team"
-            ask("folder made", "POST", f"/api/folders?path={q(folder)}")
+            ask("folder made", "POST", f"/api/folders?path=ada&name={self.stem}-team")
         self.fid = ask("presentation made", "POST", f"/api/files?folder={q(folder)}&name={self.stem}.pptx", data=data).json()["id"]
         ask("shared with bob", "POST", f"/api/files/{self.fid}/sharing", data=json.dumps({"people": {"bob": "view" if case == "viewer" else "edit"}}), headers=J)
         s.pg.route("**/api/files**", self.meet)
