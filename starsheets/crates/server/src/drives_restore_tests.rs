@@ -61,11 +61,14 @@ async fn an_owner_restores_only_the_drives_they_are_in() {
     let r = restore(&w, &w.boss, of_drive.clone()).await;
     let never = restore(&w, &w.boss, json!({"id": id, "whose": "+0123456789ab"})).await;
     assert_eq!((r.status, &r.bytes), (404, &never.bytes), "{}", r.json);
+    let said = "That shared drive isn't available to you. Ask one of its Managers to add you, then restore again.";
+    assert_eq!(r.json["error"], json!(said), "what to do instead, and no name");
     // In the drive but not its Manager: may read it, may not write a copy into it.
     for role in ["viewer", "editor"] {
         owner_in(&w, Some(role)).await;
         let r = restore(&w, &w.boss, of_drive.clone()).await;
         assert_eq!(r.status, 403, "{role}: {}", r.json);
+        assert!(r.json["error"].as_str().unwrap().contains("Choose \"Everyone's files\""), "{role}: {}", r.json);
         assert!(!boss_gets(&w, "/api/backup/people").await.json.to_string().contains(&w.drive), "{role}: not offered");
     }
     assert_eq!(below(&w, &format!("+{}", w.drive)), before);

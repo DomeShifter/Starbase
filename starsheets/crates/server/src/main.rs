@@ -1068,7 +1068,8 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
             // Card 407 (D7): a backup holds every shared drive; its owner reads names only of the
             // drives they are in.
             let view = driveview::DriveView::of(&app.store, me.as_ref().map_or("", |u| u.username.as_str()));
-            let access = sharing::Access::cached(&app.store, app.auth, me.as_ref(), false);
+            // Read now, not kept: what a restore copies stays in someone's files.
+            let access = sharing::Access::new(&app.store, app.auth, me.as_ref());
             let manages = |space: &str| access.in_drive(space) && access.folder_role(space) == sharing::Role::Owner;
             let whose = json.get("whose").and_then(Value::as_str).map(str::trim);
             let may = owner || if what == "list" { access.manages_a_drive() } else { whose.is_some_and(manages) };
@@ -1163,7 +1164,7 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     // not in it, it is no drive at all.
                     if let Some(drive) = whose.filter(|w| access.in_drive(w) && !manages(w)) {
                         let seen = access.unseen_drive(drive).is_none();
-                        return Err(if seen { (403, ONLY_MANAGERS_RESTORE.into()) } else { (404, drives::NOT_AVAILABLE.into()) });
+                        return Err(if seen { (403, ONLY_MANAGERS_RESTORE.into()) } else { (404, NO_DRIVE_TO_RESTORE.into()) });
                     }
                     // Past the checks above, someone else's choice is a drive they manage.
                     let whose = backup::whose_folder(asker, true, whose).map_err(|e| (403, e))?;
@@ -1240,7 +1241,10 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
 
 const OWNER_BACKUPS: &str = "Only the owner of this server can look after backups.";
 const CANT_READ_BACKUPS: &str = "The backups can't be read right now. The server's owner can see why.";
-const ONLY_MANAGERS_RESTORE: &str = "Only the drive's Managers can restore it from a backup.";
+const ONLY_MANAGERS_RESTORE: &str =
+    "Only the drive's Managers can restore it on its own. Choose \"Everyone's files\" to get back a copy of what is in it.";
+/// Not in the drive, or there is no such drive: the same words.
+const NO_DRIVE_TO_RESTORE: &str = "That shared drive isn't available to you. Ask one of its Managers to add you, then restore again.";
 
 /// What GET backup answers; `version` is what a save must send back as `If-Match`.
 fn backup_settings(app: &App, base: &Path) -> Value {
