@@ -12,7 +12,7 @@
 use crate::deep_space::{DARK, LIGHT};
 
 /// What the page says.
-pub const MESSAGE: &str = "Starbase stopped working. Changes from the last few seconds may not be saved.";
+pub const MESSAGE: &str = "Starbase stopped working. Changes that were not saved yet may be lost.";
 /// The one button.
 pub const RELOAD: &str = "Reload";
 
@@ -27,21 +27,34 @@ pub struct Look {
     pub answers: Option<bool>,
 }
 
-/// Decides when the message appears: at the first look that finds a crash, and only once.
+/// How often drawing the message is tried (one try per look) before giving up.
+const TRIES: u8 = 10;
+
+/// Decides when the message appears: at the first look that finds a crash, and only once. A drawing
+/// that failed (the browser may be out of memory too) is tried again at the next looks.
 #[derive(Debug, Default)]
 pub struct Watch {
-    shown: bool,
+    /// Kept, because the browser reports an error only once.
+    crashed: bool,
+    tries: u8,
+    drawn: bool,
 }
 
 impl Watch {
-    /// Whether to show the message now.
+    /// Whether to draw the message now; [`Self::drawn`] says that it worked.
     pub fn look(&mut self, seen: Look) -> bool {
-        let crashed = seen.panicked || (seen.error && seen.answers == Some(false));
-        crashed && !std::mem::replace(&mut self.shown, true)
+        self.crashed |= seen.panicked || (seen.error && seen.answers == Some(false));
+        if !self.crashed || self.drawn || self.tries == TRIES {
+            return false;
+        }
+        self.tries += 1; // counted first: a try can end in the middle
+        true
     }
 
     /// The message is on the page: never again.
-    pub fn drawn(&mut self) {}
+    pub fn drawn(&mut self) {
+        self.drawn = true;
+    }
 }
 
 /// The message as page elements, in the house colours: the page's ground, the text in the middle,
@@ -134,8 +147,8 @@ mod web {
         let look = Closure::<dyn FnMut()>::new(move || {
             let error = error.take();
             let answers = if error { ask.borrow().as_ref().and_then(Ask::answers) } else { None };
-            if watch.look(Look { panicked: panicked(), error, answers }) {
-                show();
+            if watch.look(Look { panicked: panicked(), error, answers }) && show().is_some() {
+                watch.drawn();
             }
         });
         let _ = window.add_event_listener_with_callback("error", on_error.as_ref().unchecked_ref());
@@ -158,24 +171,27 @@ mod web {
         RELOADING.get()
     }
 
-    fn show() {
-        let Some(window) = web_sys::window() else { return };
-        let Some(document) = window.document() else { return };
-        let Some(body) = document.body() else { return };
-        let Ok(cover) = document.create_element("div") else { return };
+    /// Puts the message on the page, whole or not at all (`None`).
+    fn show() -> Option<()> {
+        let window = web_sys::window()?;
+        let document = window.document()?;
+        let body = document.body()?;
+        let cover = document.create_element("div").ok()?;
         let system_dark = window.match_media("(prefers-color-scheme: dark)").ok().flatten().is_some_and(|m| m.matches());
         cover.set_id("sb-crash");
         cover.set_inner_html(&html(crate::scheme::load().is_dark(system_dark)));
-        let _ = body.append_child(&cover);
+        let button = cover.query_selector("button").ok()??;
         let reload = Closure::<dyn FnMut()>::new(|| {
             let Some(window) = web_sys::window() else { return };
             RELOADING.set(true);
+            // Sheets' page has a guard of its own (index.html).
+            let _ = js_sys::Reflect::set(&window, &"__sbReloading".into(), &true.into());
             let _ = window.location().reload();
         });
-        if let Ok(Some(button)) = cover.query_selector("button") {
-            let _ = button.add_event_listener_with_callback("click", reload.as_ref().unchecked_ref());
-        }
+        button.add_event_listener_with_callback("click", reload.as_ref().unchecked_ref()).ok()?;
+        body.append_child(&cover).ok()?;
         reload.forget();
+        Some(())
     }
 
     #[cfg(feature = "egui")]

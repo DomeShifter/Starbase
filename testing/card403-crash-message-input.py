@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-22T06:09:25Z
+# Last updated: 2026-12-22T10:07:07Z
 """Card 403: a crashed page says so and offers Reload, in Sheets, Docs and Slides; a page that only looks dead does not.
 Real input, Chromium and Firefox. In each app, on a freshly opened file:
   quiet   no message, and the app still answers, after each of: 6 s of blocked page (slow page), all of the browser's
@@ -9,6 +9,7 @@ Real input, Chromium and Firefox. In each app, on a freshly opened file:
   panic   the test hook crashes the app inside a frame: the message appears once, with the agreed words, over the whole
           page; it stays one; a real click on Reload brings the working app back, with no "Leave site?" question.
   trap    the same for a stop with no panic (what running out of memory does), in the light look.
+  entered the same with a change that was entered (Enter pressed) while offline, so it never reached the server.
 The quiet checks and the crash checks use the same read, in the same page: the crash is their positive control.
 Run: starbase-browser-kit run JOB testing/card403-crash-message-input.py [chromium|firefox]"""
 import os
@@ -22,7 +23,7 @@ sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
-WORDS = "Starbase stopped working. Changes from the last few seconds may not be saved."
+WORDS = "Starbase stopped working. Changes that were not saved yet may be lost."
 APPS = {"sheets": "starsheets", "docs": "stardocs", "slides": "starslides"}
 READ = """() => { const all = document.querySelectorAll('#sb-crash'), c = all[0]; if (!c) return {n: all.length};
   const r = c.getBoundingClientRect(), b = c.querySelectorAll('button'), q = b[0].getBoundingClientRect(), p = c.querySelector('p');
@@ -95,6 +96,26 @@ def run(browser, base, app, name):
             state = s.snapshot()
             ok(f"{app}: the app still answers after {what}", isinstance(state, dict) and len(state) > 0, state)
 
+        cut = [False]  # whether the network is cut
+
+        def network(on):
+            cut[0] = not on
+            s.ctx.set_offline(not on)
+
+        def socket(ws):
+            """Sheets sends its changes over a WebSocket, which set_offline leaves open: while cut, nothing goes out."""
+            server = ws.connect_to_server()
+            ws.on_message(lambda m: None if cut[0] else server.send(m))
+
+        def enter_offline(app):
+            network(False)
+            change(app)
+            s.pg.keyboard.press("Enter")
+            time.sleep(4)  # longer than any save waits before it starts
+            s.need(s.pg.evaluate(ASKS) is True, "the entered change is still unsaved")
+            if app == "sheets":
+                s.need(s.pg.evaluate("window.__ssUnsaved") is True, "Sheets' own page guard is on")
+
         def change(app):
             s.click_xy(640, 430)
             s.pg.keyboard.type("not saved yet", delay=20)
@@ -111,10 +132,11 @@ def run(browser, base, app, name):
             ok(f"{app}: a page that did not crash still asks 'Leave site?'", back and asked == ["beforeunload"], asked)
             quiet(app, "leaving with unsaved changes")
 
-        def crash(app, name, how, ground):
+        def crash(app, name, how, ground, entered=False):
             ok(f"{app} {how}: no message before the crash", page() == {"n": 0}, page())
-            change(app)
+            (enter_offline if entered else change)(app)
             s.pg.evaluate(f"window.{name}.crash('{how}')")
+            how += " entered offline" if entered else ""
             asked.clear()
             s.wait_for(lambda: page()["n"], secs=15)
             seen = page()
@@ -125,9 +147,12 @@ def run(browser, base, app, name):
             ok(f"{app} {how}: over the whole page, in the middle", seen["whole"] and seen["top"] and seen["middle"], seen)
             ok(f"{app} {how}: ground {ground}", seen["ground"] == ground, seen)
             s.need(s.pg.evaluate(ASKS) is True, "there are unsaved changes: leaving any other way would ask")
-            ok(f"{app} {how}: in Starbase's own font", s.wait_for(lambda: s.pg.evaluate(FONT), secs=10), s.pg.evaluate(FONT))
+            if entered:
+                network(True)  # so that Reload can load; the stopped app sends nothing any more
+            else:
+                ok(f"{app} {how}: in Starbase's own font", s.wait_for(lambda: s.pg.evaluate(FONT), secs=10), s.pg.evaluate(FONT))
             address = s.pg.url
-            s.shot(f"card403-{app}-{how}-{browser}")
+            s.shot(f"card403-{app}-{how.replace(' ', '-')}-{browser}")
             time.sleep(4)
             ok(f"{app} {how}: still one message", page()["n"] == 1, page())
             s.pg.evaluate("window.__before = 1")
@@ -187,7 +212,9 @@ def run(browser, base, app, name):
         leaving(app, name)
         crash(app, name, "panic", "rgb(14, 18, 38)")
         s.pg.evaluate("localStorage.setItem('starbase.scheme', 'light')")
+        s.pg.route_web_socket("**/*", socket)  # from the next load on: the trap's Reload
         crash(app, name, "trap", "rgb(255, 255, 255)")
+        crash(app, name, "panic", "rgb(255, 255, 255)", entered=True)
     return wrong
 
 
