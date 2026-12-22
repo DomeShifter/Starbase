@@ -232,7 +232,10 @@ impl eframe::App for WebShell {
                 link.typed_too_early();
             }
             raw.events.retain(|e| {
-                !matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut | egui::Event::Ime(_))
+                !matches!(
+                    e,
+                    egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut | egui::Event::Ime(_)
+                )
             });
         }
         if crate::shell::take_alt_slash(&mut raw.events) {

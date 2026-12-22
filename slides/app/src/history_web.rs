@@ -46,7 +46,16 @@ pub struct Panel {
 
 impl Default for Panel {
     fn default() -> Self {
-        Panel { inbox: Rc::default(), id: String::new(), client: Client::default(), show: Vec::new(), undoing: false, asked: false, note: None, strip_h: 0.0 }
+        Panel {
+            inbox: Rc::default(),
+            id: String::new(),
+            client: Client::default(),
+            show: Vec::new(),
+            undoing: false,
+            asked: false,
+            note: None,
+            strip_h: 0.0,
+        }
     }
 }
 
@@ -141,7 +150,8 @@ impl Panel {
     /// Draws the panel, the bar + read-only strip over the page, and the Undo message; returns
     /// the named rectangles for the test hook. `area` is the page under the menus.
     pub fn ui(&mut self, ctx: &egui::Context, look: &Look, area: egui::Rect) -> Vec<(String, egui::Rect)> {
-        for r in std::mem::take(&mut *self.inbox.borrow_mut()) {
+        let replies = std::mem::take(&mut *self.inbox.borrow_mut());
+        for r in replies {
             match r {
                 Reply::List(page, more) => {
                     self.client.loaded(page, more);

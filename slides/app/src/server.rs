@@ -892,8 +892,7 @@ impl Link {
             Next::KeepCopy if self.restoring() => return Answer::TryAgain,
             Next::KeepCopy => match self.keep_copy(bytes).await {
                 Ok((body, copy)) => {
-                    let kept =
-                        format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
+                    let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
                     let page = self.state.borrow().page;
                     // The page goes on with the copy only if that content is what is on it.
                     if page == Page::Live {
