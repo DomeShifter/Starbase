@@ -230,7 +230,7 @@ def failed_save(d):
     s.pg.wait_for_timeout(2000)
     if d.out:
         d.res["told she is signed out"] = d.notice_has("You're signed out: sign in on the home screen")
-        s.shot("signedout-told")
+        s.shot("signedout-said")
         d.res["the page stayed"] = "/docs/" in s.pg.url and d.page() == "returning"
         d.out = False
     d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
