@@ -1159,3 +1159,23 @@ fn more_accounts_do_not_multiply_the_scan() {
         assert!(old_many > 20 * old_few, "{folder}: control: the old rewrite went from {old_few} to {old_many}");
     }
 }
+
+/// Card 407 slice 2: the server's owner's replies pass the last step too. Only a drive they are not
+/// in is looked for, so a long list costs one pass for a `+`; nothing else in it is touched.
+#[tokio::test]
+async fn the_owners_replies_hide_only_drives_they_are_not_in() {
+    let (app, _, _) = crate::tests::owned().await;
+    let boss = crate::auth::users(&app.store).into_iter().find(|u| u.owner).unwrap();
+    let a = super::Aliases::for_person(&app.store, &boss);
+    let rows: Vec<Value> = (0..5000).map(|i| json!({"folder": format!("ann/Year/Month {i}"), "name": "1+1/2 +abc/"})).collect();
+    let list = json!({"files": rows}).to_string();
+    STEPS.with(|n| n.set(0));
+    assert!(a.outbound(list.as_bytes()).is_none(), "nothing to hide: the reply is sent as it came");
+    assert!(STEPS.with(|n| n.get()) < 10, "no search by name: {}", STEPS.with(|n| n.get()));
+    let reply = json!({"folder": "+0123456789abcdef/Plans", "own": {"folder": "ann/Private"}, "name": "+0123456789abcdef/Plans",
+        "error": "no such folder +0123456789abcdef/Plans, see ann/Private"});
+    let out: Value = serde_json::from_slice(&a.outbound(reply.to_string().as_bytes()).expect("rewritten")).unwrap();
+    let want = json!({"folder": "", "own": {"folder": "ann/Private"}, "name": "+0123456789abcdef/Plans",
+        "error": format!("no such folder {}, see ann/Private", super::OUTSIDE)});
+    assert_eq!(out, want, "paths and the server's own words; a person's own text is never touched");
+}

@@ -310,3 +310,44 @@ async fn r2_use_is_refused_during_a_move() {
     assert_eq!(crate::chosen_root(&app.base), None, "the folder in use is unchanged");
     let _ = std::fs::remove_dir_all(&app.base);
 }
+
+/// Card 407: with a shared drive the person is not in, no error names it or anything in it, and
+/// still says what went wrong: here a copy that doesn't match, whose clean-up then fails too.
+#[test]
+fn a_failed_move_names_nothing_inside_a_hidden_top_folder() {
+    let go = |hidden: &dyn Fn(&str) -> bool| {
+        let b = base();
+        let (old, new) = (b.join("Old"), b.join("New"));
+        std::fs::create_dir_all(old.join("+x/Plans")).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(old.join("+x/Plans/a.csv"), b"one").unwrap();
+        let copy = new.join("+x/Plans/a.csv");
+        let step = std::cell::Cell::new(0);
+        let said = storemove::move_store(&b, &old, &new, "New", hidden, &|_: &Stage| {
+            if step.get() == 0 && copy.exists() {
+                // The copy differs from the file it was made from.
+                std::fs::remove_file(&copy).unwrap();
+                std::fs::write(&copy, b"two").unwrap();
+                step.set(1);
+            } else if step.get() == 1 && !copy.exists() {
+                // Something lands in the half-made copy while it is taken away.
+                std::fs::write(copy.with_file_name("late"), b"x").unwrap();
+                step.set(2);
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(step.get(), 2, "both faults happened: {said}");
+        assert_eq!(std::fs::read(old.join("+x/Plans/a.csv")).unwrap(), b"one", "the old folder is whole");
+        let _ = std::fs::remove_dir_all(&b);
+        said
+    };
+    let said = go(&|_| false);
+    assert!(said.contains("the copy of a.csv doesn't match") && said.contains("from the new folder (+x)"), "control: {said}");
+    let said = go(&|top| top == "+x");
+    for name in ["a.csv", "Plans", "+x"] {
+        assert!(!said.contains(name), "it names {name}: {said}");
+    }
+    let unseen = crate::driveview::UNSEEN;
+    assert!(said.contains(&format!("the copy of {unseen} doesn't match")) && said.contains(&format!("from the new folder ({unseen})")), "{said}");
+}

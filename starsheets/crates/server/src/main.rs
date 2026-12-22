@@ -2124,13 +2124,12 @@ async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Ar
     let known = req.extensions().get::<Me>().cloned();
     let (me, aliases) = crate::lockstat::spawn_blocking(move || {
         let me = known.map_or_else(|| current_user(&a2, &headers), |Me(u)| u);
-        let aliases = me.as_ref().and_then(|u| {
-            #[cfg(test)]
-            if u.owner && hidepath::shown_whole::last_step_off(&a2.store.root) {
-                return hidepath::Aliases::for_user(&a2.store, u);
-            }
-            Some(hidepath::Aliases::for_person(&a2.store, u))
-        });
+        #[cfg(test)]
+        if let Some(u) = me.as_ref().filter(|u| u.owner && hidepath::shown_whole::last_step_off(&a2.store.root)) {
+            let before = hidepath::Aliases::for_user(&a2.store, u);
+            return (me, before);
+        }
+        let aliases = me.as_ref().map(|u| hidepath::Aliases::for_person(&a2.store, u));
         (me, aliases)
     })
     .await
@@ -2138,10 +2137,6 @@ async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Ar
     let mut req = req;
     req.extensions_mut().insert(Me(me));
     let Some(aliases) = aliases else { return Ok((req, None)) };
-    // The server's owner is never shown a stand-in, so none comes back in a request.
-    if !aliases.has_stand_ins() {
-        return Ok((req, Some(Arc::new(aliases))));
-    }
     let (mut parts, body) = req.into_parts();
     if let Some(uri) = aliases.inbound_uri(&parts.uri) {
         parts.uri = uri;

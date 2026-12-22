@@ -158,11 +158,6 @@ impl Aliases {
         Aliases { owner: Some(owner), ..Aliases::new(vec![], user.username.clone(), vec![], vec![], None) }
     }
 
-    /// Whether this person is shown any stand-in (which their requests then carry back).
-    pub fn has_stand_ins(&self) -> bool {
-        !self.pairs.is_empty()
-    }
-
     fn view(&self) -> Option<&Arc<Access>> {
         let late = self.owner.as_ref().map(|o| o.access.get_or_init(|| Access::cached(&o.store, true, Some(&o.user), false)));
         self.reach.as_ref().or(late)

@@ -121,6 +121,7 @@ async fn the_owners_old_jobs_stop_naming_the_drive() {
     // The jobs are still there with how they ended, so the job bar can close them.
     let r = boss_gets(&w, &moved_url).await.json;
     assert_eq!((&r["state"], &r["moved"], &r["results"][0]["id"]), (&json!("done"), &json!(1), &json!(own)), "{r}");
+    assert_eq!((&r["results"][0]["name"], &r["results"][0]["undo"]["as"]), (&json!(""), &json!("")), "what lies in the drive is not named: {r}");
     let r = boss_gets(&w, &refused_url).await.json;
     assert_eq!((&r["failed"][0]["id"], r["failed"][0]["why"].as_str().is_some_and(|s| !s.is_empty())), (&json!(named), true), "{r}");
     let r = boss_gets(&w, &carried_url).await.json;
