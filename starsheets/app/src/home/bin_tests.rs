@@ -166,19 +166,43 @@ fn card446_a_late_answer_for_the_other_bin_is_dropped() {
 }
 
 #[test]
-fn card446_an_older_answer_for_the_same_bin_is_dropped() {
+fn card446_an_answer_from_an_earlier_visit_is_dropped() {
     let (s, now, mut d) = world();
     now.set(Now::Holds);
     open(&mut d, View::Bin);
     now.set(Now::Answers);
-    let ctx = d.h.ctx.clone();
-    d.home_mut().load_bin(&ctx);
-    d.frames(4);
+    open(&mut d, View::Recent);
+    open(&mut d, View::Bin);
     assert_eq!(rows(&d), MINE);
     let old = json!([row("ada", "Long gone.txt", "ada", 1796900000)]);
     assert_eq!(s.answer_held("api/bin", |_| Reply::Json(200, old.clone())), 1);
     d.frames(4);
     assert_eq!(rows(&d), MINE, "a list asked for earlier never replaces a newer one");
+}
+
+/// A Bin on a slow server folder: wishes to read it again wait for the read that is out, so its
+/// answer is shown however often the page asks.
+#[test]
+fn card446_a_slow_bin_is_read_once_at_a_time_and_still_shows() {
+    let (s, now, mut d) = world();
+    now.set(Now::Holds);
+    let before = s.sent(Method::Get, "api/bin").len();
+    let reads = |s: &FakeServer| s.sent(Method::Get, "api/bin").len() - before;
+    open(&mut d, View::Bin);
+    let ctx = d.h.ctx.clone();
+    for _ in 0..3 {
+        d.home_mut().load_bin(&ctx);
+        d.frames(2);
+    }
+    assert_eq!(reads(&s), 1, "one read out");
+    s.answer_held("api/bin", |_| Reply::Json(200, mine()));
+    d.frames(3);
+    assert_eq!(rows(&d), MINE);
+    assert_eq!(reads(&s), 2, "then once more for all the wishes");
+    s.answer_held("api/bin", |_| Reply::Json(200, json!([])));
+    d.frames(3);
+    assert_eq!(rows(&d), [""; 0]);
+    assert_eq!(reads(&s), 2);
 }
 
 #[test]
@@ -252,6 +276,137 @@ fn card446_the_same_name_in_both_bins_goes_to_the_bin_shown() {
     let sent = s.sent(Method::Delete, "api/bin");
     assert_eq!(sent.len(), 1);
     assert_eq!((sent[0].query("name"), sent[0].query("drive")), (some("Budget.xlsx"), some("tp01")));
+    // The server compares these with what is in the Bin now, and refuses another file.
+    assert_eq!((sent[0].query("expect"), sent[0].query("deleted")), (some("%2Btp01%2FMoney%2FBudget.xlsx"), some("1796921800")));
+}
+
+/// Empty bin tells the server what was on show: the newest row's time and a mark of the rows.
+#[test]
+fn card446_empty_bin_sends_what_was_shown() {
+    let mut marks = vec![];
+    for (view, drive, newest) in [(View::Bin, None, "1796921719"), (drive_bin(), Some("tp01"), "1796921800")] {
+        let (s, _, mut d) = world();
+        open(&mut d, view);
+        d.click("Empty bin");
+        d.frames(3);
+        assert!(click_target(&mut d, "bin_purge:ok"));
+        let sent = s.sent(Method::Delete, "api/bin");
+        assert_eq!(sent.len(), 1);
+        let q = |k: &str| sent[0].query(k);
+        assert_eq!((q("drive").as_deref(), q("newest").as_deref(), q("name")), (drive, Some(newest), None));
+        marks.push(q("shown").expect("a mark of the rows shown"));
+    }
+    assert_ne!(marks[0], marks[1]);
+}
+
+/// She read "2 items"; another file comes in before her Yes: it is asked again, with 3.
+#[test]
+fn card446_the_question_closes_when_the_list_changes() {
+    let (s, _, mut d) = world();
+    open(&mut d, View::Bin);
+    d.click("Empty bin");
+    d.frames(3);
+    d.expect_text("2 items will be gone.");
+    let ctx = d.h.ctx.clone();
+    d.home_mut().load_bin(&ctx);
+    d.frames(3);
+    d.expect_text("2 items will be gone.");
+    let more = json!([row("ada", "New.txt", "ada", 1796921999), mine()[0], mine()[1]]);
+    s.on(Method::Get, "api/bin", more);
+    d.home_mut().load_bin(&ctx);
+    d.frames(3);
+    d.expect_no_text("will be gone.");
+    assert!(s.sent(Method::Delete, "api/bin").is_empty());
+    d.click("Empty bin");
+    d.frames(3);
+    d.expect_text("3 items will be gone.");
+}
+
+/// Drive's own Back button changes the page while the frame is drawn, before the list is synced.
+#[test]
+fn card446_not_even_the_first_frame_calls_the_other_bin_empty() {
+    let (s, now, mut d) = world();
+    open(&mut d, drive_bin());
+    open(&mut d, View::Bin);
+    now.set(Now::Holds);
+    let back = d.h.get_by_label_contains("Back (").rect().center();
+    d.h.event(egui::Event::PointerMoved(back));
+    d.h.step();
+    for pressed in [true, false] {
+        let modifiers = egui::Modifiers::NONE;
+        d.h.event(egui::Event::PointerButton { pos: back, button: egui::PointerButton::Primary, pressed, modifiers });
+        d.h.step();
+        d.expect_no_text(EMPTY);
+        d.expect_no_text(&house::bin_meta(0));
+    }
+    assert_eq!(d.home().view, Some(drive_bin()), "the click went back");
+    // The list is still my Bin's here: the next frame syncs it.
+    assert!(!d.home().bin_ready() && d.home().bin_rows().is_empty());
+    d.frames(2);
+    s.answer_held("api/bin", |r| Reply::Json(200, bin_of(r.query("drive"))));
+    d.frames(3);
+    assert_eq!(rows(&d), TEAM);
+}
+
+#[test]
+fn card446_a_double_click_on_restore_sends_once() {
+    let (s, _, mut d) = world();
+    open(&mut d, View::Bin);
+    s.on_fn(Method::Post, "api/bin/restore", |_| Reply::Hold);
+    for _ in 0..2 {
+        assert!(click_target(&mut d, "bin:restore:Budget.xlsx"));
+    }
+    assert!(click_target(&mut d, "bin:restore:Diary.txt"));
+    let names: Vec<_> = s.sent(Method::Post, "api/bin/restore").iter().filter_map(|r| r.query("name")).collect();
+    assert_eq!(names, ["Budget.xlsx", "Diary.txt"]);
+    // Refused: it can be tried again.
+    s.answer_held("api/bin/restore", |_| Reply::Json(409, json!({"error": "The folder is gone."})));
+    d.frames(3);
+    assert!(click_target(&mut d, "bin:restore:Budget.xlsx"));
+    assert_eq!(s.sent(Method::Post, "api/bin/restore").len(), 3);
+}
+
+#[test]
+fn card446_the_question_fits_with_a_very_long_drive_name() {
+    let (_, _, mut d) = world();
+    for name in ["Plans ".repeat(33), "P".repeat(200)] {
+        d.home_mut().drv.drives.as_mut().unwrap()[0].name = name;
+        open(&mut d, drive_bin());
+        for ask in ["Empty bin", "bin:purge:Plan.txt"] {
+            if ask == "Empty bin" {
+                d.click(ask);
+                d.frames(3);
+            } else {
+                assert!(click_target(&mut d, ask));
+            }
+            let t = house::targets(&d.h.ctx);
+            for b in ["bin_purge:cancel", "bin_purge:ok"] {
+                let (x, y) = (t[b][0].as_f64().unwrap(), t[b][1].as_f64().unwrap());
+                assert!((400.0..900.0).contains(&x) && (0.0..790.0).contains(&y), "{ask} {b} at {x},{y}");
+            }
+            assert!(click_target(&mut d, "bin_purge:cancel"));
+        }
+    }
+}
+
+/// The server refused (something changed in the Bin): the reason shows and the list is read again.
+#[test]
+fn card446_a_refusal_says_why_and_reads_the_bin_again() {
+    const WHY: &str = "The Bin has changed since you opened it, so nothing was deleted.";
+    for button in ["bin:restore:Budget.xlsx", "bin:purge:Budget.xlsx"] {
+        let (s, _, mut d) = world();
+        open(&mut d, View::Bin);
+        s.on_fn(Method::Delete, "api/bin", |_| Reply::Json(409, json!({"error": WHY})));
+        s.on_fn(Method::Post, "api/bin/restore", |_| Reply::Json(409, json!({"error": WHY})));
+        let reads = s.sent(Method::Get, "api/bin").len();
+        s.on(Method::Get, "api/bin", json!([row("ada", "Diary.txt", "ada", 1796921700)]));
+        assert!(click_target(&mut d, button));
+        click_target(&mut d, "bin_purge:ok");
+        d.frames(3);
+        d.expect_text(WHY);
+        assert_eq!(s.sent(Method::Get, "api/bin").len(), reads + 1, "{button}");
+        assert_eq!(rows(&d), ["Diary.txt"], "{button}");
+    }
 }
 
 #[test]
@@ -385,4 +540,64 @@ fn card446_coming_back_to_the_same_bin_reads_it_again() {
     d.frames(3);
     assert_eq!(rows(&d), ["New.txt"]);
     assert_eq!(d.home().bin_state()["names"], json!(["New.txt"]));
+}
+
+/// A read that hangs is told, with Try again; its answer still counts if it comes after all.
+#[test]
+fn card446_a_bin_that_never_answers_says_so() {
+    let (s, now, mut d) = world();
+    now.set(Now::Holds);
+    open(&mut d, View::Bin);
+    d.home_mut().age_bin_read(59_000.0);
+    d.frames(2);
+    d.expect_no_text("Try again");
+    d.home_mut().age_bin_read(2_000.0);
+    d.frames(2);
+    d.expect_text("answer in time.");
+    d.expect_no_text(EMPTY);
+    s.answer_held("api/bin", |_| Reply::Json(200, mine()));
+    d.frames(3);
+    assert_eq!(rows(&d), MINE);
+}
+
+/// Search on a page, pick a result, then erase the words: the file is no longer on the screen, so
+/// Delete must not take it.
+#[test]
+fn card446_clearing_the_search_lets_go_of_what_is_no_longer_shown() {
+    let s = FakeServer::new();
+    let file = |id: &str, name: &str, folder: &str| json!({"changed_by": "ada", "folder": folder, "id": id, "modified": 1796921719, "name": name, "owner": "ada", "role": "owner", "shared": false, "size": 4, "starred": false, "version": "18eff2c8a4eef00b-4"});
+    s.on(
+        Method::Get,
+        "api/files",
+        json!({"admin": true, "extra_folders": [], "files": [file("f1", "Letter.txt", "ada"), file("f2", "Lecture.txt", "ada/Work")],
+            "folder_info": {}, "folders": ["ada", "ada/Work"], "moving": {}, "people": [],
+            "shared": {"files": [], "folders": [], "roles": {}}, "space": "ada"}),
+    );
+    s.on(Method::Get, "api/bin", mine());
+    let all = [super::Item::File("f1".into()), super::Item::File("f2".into())];
+    for (view, kept) in [(View::Bin, vec![]), (View::Mine("ada".into()), vec![all[0].clone()])] {
+        let mut d = Driver::drive(&s);
+        open(&mut d, view.clone());
+        d.home_mut().finder.search = "le".into();
+        d.frames(3);
+        d.home_mut().selected = all.to_vec();
+        d.frames(3);
+        assert_eq!(d.home().selected, all, "both are on the results page");
+        d.home_mut().finder.search.clear();
+        d.key(egui::Key::Delete);
+        d.frames(3);
+        let sent: Vec<_> = s.writes().iter().filter(|r| r.method == Method::Delete).map(|r| r.url.clone()).collect();
+        assert_eq!(sent.len(), kept.len(), "{view:?}: only what is on the screen goes: {sent:?}");
+        assert!(sent.iter().all(|u| u.contains("f1")), "{view:?}: {sent:?}");
+    }
+}
+
+#[test]
+fn card446_a_bin_page_says_once_how_long_things_stay() {
+    let (_, _, mut d) = world();
+    for v in [View::Bin, drive_bin()] {
+        open(&mut d, v.clone());
+        assert_eq!(d.h.query_all_by_label_contains("30 days").count(), 1, "{v:?}");
+    }
+    d.expect_text("Managers and Editors can restore");
 }

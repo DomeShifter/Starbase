@@ -9,6 +9,8 @@ use std::collections::HashMap;
 pub(super) struct SearchState {
     /// The words in the search box.
     pub(super) search: String,
+    /// The words the selection was last checked against (input.rs).
+    pub(super) selected_for: String,
     /// Alt+/ (search every command) and Ctrl+/ (keyboard shortcuts): commands.rs.
     pub(super) palette: starbase_cmdsearch::Palette,
     /// Files whose text holds the search words (id → snippet), for the search in `found_for`.
