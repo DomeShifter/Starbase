@@ -114,8 +114,11 @@ async fn an_editor_delete_shows_in_both_bins_and_undo_works() {
         let r = w.go(&w.ben, "DELETE", uri).await;
         assert!(r.status == 403 || uri == "/api/bin", "{uri}: {} {}", r.status, r.json);
     }
-    let r = post(&w.app, &w.ip, "/api/bin/batch?space=ann", &w.ben, json!({"op": "forget", "names": ["Plan.txt"]})).await;
-    assert_eq!(r.status, 403, "{}", r.json);
+    // Nobody deletes for good through the batch call (card 446: it can't say what the page showed).
+    for (who, uri) in [(&w.ben, "/api/bin/batch?space=ann"), (&w.ann, "/api/bin/batch")] {
+        let r = post(&w.app, &w.ip, uri, who, json!({"op": "forget", "names": ["Plan.txt"]})).await;
+        assert_eq!(r.status, 400, "{}", r.json);
+    }
     assert_eq!(names(&w.go(&w.ann, "GET", "/api/bin").await), ["Plan.txt"], "still there");
 
     // Ben's Undo: exactly what the delete reply said, in Ann's space.
@@ -310,14 +313,15 @@ async fn the_listing_pages_searches_batches_and_counts() {
     assert_eq!((s.json["count"].as_i64(), s.json["bytes"].as_u64()), (Some(1), Some(30)), "{}", s.json);
     let s = post(&w.app, &w.ip, "/api/bin/summary", &w.ann, json!({"names": ["Dir", "File6.txt", "Nope"]})).await;
     assert_eq!((s.json["count"].as_i64(), s.json["bytes"].as_u64()), (Some(2), Some(170)), "{}", s.json);
-    // Batch restore: each answers on its own; forget is the owner's.
+    // Batch restore: each answers on its own.
     let r = post(&w.app, &w.ip, "/api/bin/batch", &w.ann, json!({"op": "restore", "names": ["File3.txt", "Dir", "Gone.txt"]})).await;
     let ok: Vec<(String, bool)> =
         r.json["results"].as_array().unwrap().iter().map(|x| (x["name"].as_str().unwrap().into(), x["ok"].as_bool().unwrap())).collect();
     assert_eq!(ok, [("File3.txt".into(), true), ("Dir".into(), true), ("Gone.txt".into(), false)], "{}", r.json);
     assert!(w.app.store.full("ann/Own/File3.txt").is_file() && w.app.store.full("ann/Dir/inner.txt").is_file());
-    let r = post(&w.app, &w.ip, "/api/bin/batch", &w.ann, json!({"op": "forget", "names": ["File4.txt", "File5.txt"]})).await;
-    assert!(r.json["results"].as_array().unwrap().iter().all(|x| x["ok"] == true), "{}", r.json);
+    for n in ["File4.txt", "File5.txt"] {
+        assert_eq!(w.go(&w.ann, "DELETE", &format!("/api/bin?name={n}")).await.status, 200);
+    }
     assert_eq!(w.go(&w.ann, "GET", "/api/bin/summary").await.json["count"], 4);
     // Who deleted it, as the server stamped it.
     let g = w.go(&w.ann, "GET", "/api/bin?search=File6").await;
@@ -460,10 +464,9 @@ async fn a_batch_put_back_keeps_the_mark_of_an_item_still_copying() {
     assert!(store.test_bin_records()["ann/Old.txt"].get("restoring").is_some(), "{:?}", store.test_bin_records());
     let g = w.go(&w.ann, "GET", "/api/bin").await;
     assert_eq!((names(&g), g.json[0]["restoring"].as_bool()), (vec!["Old.txt".to_string()], Some(true)), "{}", g.json);
-    let f = post(&w.app, &w.ip, "/api/bin/batch", &w.ann, json!({"op": "forget", "names": ["Old.txt"]})).await;
-    assert_eq!((f.json["results"][0]["ok"].as_bool(), f.json["results"][0]["code"].as_u64()), (Some(false), Some(409)), "{}", f.json);
-    assert_eq!(w.go(&w.ann, "DELETE", "/api/bin?name=Old.txt").await.status, 200);
-    assert_eq!(w.go(&w.ann, "DELETE", "/api/bin").await.status, 200);
+    // Card 446: a delete that deletes nothing says so.
+    assert_eq!(w.go(&w.ann, "DELETE", "/api/bin?name=Old.txt").await.status, 409);
+    assert_eq!(w.go(&w.ann, "DELETE", "/api/bin").await.status, 409);
     let t = crate::store::now() as i64;
     store.purge_bins(t - 3600);
     let run = store.purge_bins(t);
