@@ -34,9 +34,11 @@ mod bin_roles_tests;
 #[cfg(test)]
 mod binpurge_route_tests;
 mod changesource;
+mod clock;
 mod commenting;
 mod compress;
 mod contentsearch;
+mod cookies;
 #[cfg(test)]
 mod device_others_tests;
 mod devices;
@@ -91,6 +93,7 @@ mod lockstat;
 #[cfg(test)]
 mod lockstat_route_tests;
 mod log;
+mod media;
 mod members;
 mod mounts;
 mod newfile;
@@ -106,6 +109,7 @@ mod playable;
 mod preview;
 mod publicdeck;
 mod publiclink;
+mod respond;
 #[cfg(test)]
 mod role_first_tests;
 mod routes;
@@ -115,6 +119,7 @@ mod routes_tests;
 mod session_route_tests;
 mod sharenotices;
 mod sharing;
+mod site;
 mod spaces;
 #[cfg(test)]
 mod sso_devices_route_tests;
@@ -142,7 +147,7 @@ mod zipdl;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -153,6 +158,9 @@ use axum::http::{HeaderMap, Method, Response, header};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 
+use cookies::{cookie_reply, json_with_cookies, named_cookie, oidc_cookie, see_other, session_cookies};
+use respond::{error, field, json_ascii, opt_field, reply, send_json, send_json_bytes, send_json_parts, too_many, wrong};
+use site::serve_site;
 use store::{Bad, Reply, Store};
 
 /// The biggest file that can be sent (uploads, saves); live.rs uses it for its messages too.
@@ -166,11 +174,6 @@ const BIG_WAIT: Duration = Duration::from_secs(600);
 static BIG_AT_ONCE: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(3));
 /// Password hashes worked out at once (Argon2 is slow and uses memory on purpose).
 static ARGON_AT_ONCE: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(4));
-/// The wait after a wrong password or code, to slow down guessing.
-#[cfg(not(test))]
-const WRONG_WAIT: Duration = Duration::from_millis(1500);
-#[cfg(test)]
-const WRONG_WAIT: Duration = Duration::from_millis(10);
 /// The session cookie over plain HTTP (a home network), and over HTTPS: the `__Host-` prefix
 /// means only this exact site can set it (not a sibling or parent domain). Over HTTPS the plain
 /// name isn't read at all (guard::drop_plain_cookies), so a session from before the prefix
@@ -227,74 +230,6 @@ fn setting_from(name: &str, get: impl Fn(&str) -> Option<String>) -> Option<Stri
     match name.strip_prefix("STARBASE_").or_else(|| name.strip_prefix("STARSHEETS_")) {
         Some(rest) => get(&format!("STARBASE_{rest}")).or_else(|| get(&format!("STARSHEETS_{rest}"))),
         None => get(name),
-    }
-}
-
-// ---------------------------------------------------------------- responses
-
-/// JSON text with every non-ASCII character escaped, so it can go in an HTTP header
-/// (what Python's json.dumps does by default).
-fn json_ascii(s: &str) -> String {
-    let mut out = String::new();
-    for c in serde_json::to_string(s).unwrap_or_default().chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            let mut buf = [0u16; 2];
-            for u in c.encode_utf16(&mut buf) {
-                out.push_str(&format!("\\u{u:04x}"));
-            }
-        }
-    }
-    out
-}
-
-fn send_json(v: &Value, code: u16) -> Response<Body> {
-    send_json_bytes(serde_json::to_vec(v).unwrap_or_default(), code)
-}
-
-/// JSON already written out (e.g. with kept text put in as it is).
-fn send_json_bytes(body: impl Into<axum::body::Bytes>, code: u16) -> Response<Body> {
-    json_reply(code).body(Body::from(body.into())).unwrap()
-}
-
-/// JSON written out in pieces, sent one after another without being joined into one buffer
-/// (card 364 slice 5: a kept, shared list text is never copied per request).
-fn send_json_parts(parts: Vec<axum::body::Bytes>, code: u16) -> Response<Body> {
-    let len: usize = parts.iter().map(|p| p.len()).sum();
-    let stream = futures_util::stream::iter(parts.into_iter().map(Ok::<_, std::io::Error>));
-    json_reply(code).header(header::CONTENT_LENGTH, len).body(Body::from_stream(stream)).unwrap()
-}
-
-/// The head every JSON reply has.
-fn json_reply(code: u16) -> axum::http::response::Builder {
-    Response::builder().status(code).header(header::CONTENT_TYPE, "application/json; charset=utf-8").header(header::CACHE_CONTROL, "no-store")
-}
-
-fn error(code: u16, msg: &str) -> Response<Body> {
-    send_json(&json!({"error": msg}), code)
-}
-
-fn reply(r: Result<Reply, Bad>) -> Response<Body> {
-    match r {
-        Ok(Reply::Json(v, code)) => send_json(&v, code),
-        Ok(Reply::List(list, code)) => send_json_bytes(list.to_bytes(), code),
-        Ok(Reply::File { data, name, version, folder, modified }) => {
-            let mut b = Response::builder()
-                .status(200)
-                .header(header::CONTENT_TYPE, "application/octet-stream")
-                .header(header::CACHE_CONTROL, "no-store")
-                .header("X-File-Name", json_ascii(&name))
-                .header("X-Folder", json_ascii(&folder))
-                .header("X-Modified", modified.to_string());
-            if !version.is_empty() {
-                b = b.header(header::ETAG, version);
-            }
-            // The apps read files with fetch(); a browser sent here directly saves the file
-            // rather than showing it.
-            b.header(header::CONTENT_DISPOSITION, "attachment").body(Body::from(data)).unwrap()
-        }
-        Err(e) => error(e.code, &e.msg),
     }
 }
 
@@ -395,76 +330,6 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn session_cookie(value: &str, max_age: u64, secure: bool) -> String {
-    if secure {
-        format!("{HOST_COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict; Secure")
-    } else {
-        format!("{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict")
-    }
-}
-
-/// The Set-Cookie lines for a session (the first is the session itself): over HTTPS the old
-/// name is cleared too; signing out (`value` empty) clears both names.
-fn session_cookies(value: &str, max_age: u64, secure: bool) -> Vec<String> {
-    let mut v = vec![session_cookie(value, max_age, secure)];
-    if secure {
-        v.push(session_cookie("", 0, false));
-    } else if value.is_empty() {
-        v.push(session_cookie("", 0, true));
-    }
-    v
-}
-
-/// A JSON answer that sets cookies.
-fn json_with_cookies(body: Value, cookies: &[String]) -> Response<Body> {
-    let mut b = Response::builder().status(200).header(header::CONTENT_TYPE, "application/json").header(header::CACHE_CONTROL, "no-store");
-    for c in cookies {
-        b = b.header(header::SET_COOKIE, c);
-    }
-    b.body(Body::from(serde_json::to_vec(&body).unwrap_or_default())).unwrap()
-}
-
-fn cookie_reply(value: &str, max_age: u64, body: Value, secure: bool) -> Response<Body> {
-    json_with_cookies(body, &session_cookies(value, max_age, secure))
-}
-
-/// Sends the browser on to `location` (single sign-on), setting `cookies`.
-fn see_other(location: &str, cookies: &[String]) -> Response<Body> {
-    // Built without a fallible builder: an address a header can't hold (only visible ASCII can)
-    // goes to "/" instead of panicking (safe_next already refuses such addresses).
-    let mut r = Response::new(Body::empty());
-    *r.status_mut() = axum::http::StatusCode::SEE_OTHER;
-    let h = r.headers_mut();
-    h.insert(header::LOCATION, header::HeaderValue::from_str(location).unwrap_or(header::HeaderValue::from_static("/")));
-    h.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
-    for c in cookies {
-        if let Ok(v) = header::HeaderValue::from_str(c) {
-            h.append(header::SET_COOKIE, v);
-        }
-    }
-    r
-}
-
-/// The cookie that ties a sign-in at the identity provider to this browser. SameSite=Lax: the
-/// provider sends the browser back from its own site, and a Strict cookie wouldn't come along.
-/// Over HTTPS it has the `__Host-` prefix, so a sibling subdomain can't plant its own (which
-/// would sign this browser in as someone else).
-fn oidc_cookie(value: &str, max_age: u64, secure: bool) -> String {
-    if secure {
-        format!("{}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax; Secure", oidc::HOST_COOKIE)
-    } else {
-        format!("{}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax", oidc::COOKIE)
-    }
-}
-
-fn named_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    let cookies = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(";");
-    cookies.split(';').find_map(|part| {
-        let (n, value) = part.trim().split_once('=')?;
-        (n == name && !value.is_empty()).then(|| value.to_string())
-    })
-}
-
 /// Card 187: requests use the file ids kept in memory, so files put in or taken out by hand (over
 /// the network share) are found by a walk every few minutes (`STARBASE_REWALK_SECS`, default 180,
 /// 0 = never). The walk and its checks run WITHOUT the store lock and at idle disk priority; only
@@ -527,29 +392,11 @@ pub(crate) async fn slow<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'stat
     crate::lockstat::spawn_blocking(f).await.ok()
 }
 
-pub(crate) fn too_many() -> Response<Body> {
-    error(429, "Too many tries. Wait a few minutes, then try again.")
-}
-
 fn session_reply(app: &App, user: &auth::User, secure: bool) -> Response<Body> {
     match auth::new_session(&app.store, &user.username) {
         Ok(t) => cookie_reply(&t, auth::SESSION_DAYS * 86400, json!({ "ok": true, "user": user.json() }), secure),
         Err(_) => error(500, "storage error"),
     }
-}
-
-fn field(body: &Value, key: &str) -> String {
-    body.get(key).and_then(Value::as_str).unwrap_or("").to_string()
-}
-
-fn opt_field(body: &Value, key: &str) -> Option<String> {
-    body.get(key).and_then(Value::as_str).map(str::to_string)
-}
-
-/// Waits a moment after a wrong password or code (slows down guessing), then says so.
-pub(crate) async fn wrong(code: u16, why: &str) -> Response<Body> {
-    tokio::time::sleep(WRONG_WAIT).await;
-    error(code, why)
 }
 
 // ---------------------------------------------------------------- desktop apps
@@ -1426,266 +1273,6 @@ async fn backup_schedule(app: Shared) {
     }
 }
 
-/// POST /api/files/ID/add-sheets: copies the sheets of the spreadsheet in the body (?name= gives
-/// its type) to the end of file ID, through its live room. Needs edit rights on ID.
-async fn add_sheets(app: &Shared, me: Option<auth::User>, file: String, q: &HashMap<String, String>, body: Bytes) -> Response<Body> {
-    let (app2, f2, me2) = (app.clone(), file.clone(), me.clone());
-    let (role, path) = blocking(app, move |a| {
-        (sharing::file_role(&a.store, a.auth, me2.as_ref(), &f2), sharing::Access::path_for(&a.store, a.auth, me2.as_ref(), &f2).unwrap_or_default())
-    })
-    .await
-    .unwrap_or_default();
-    // Card 356 S2: the role first (no access answers like a made-up file), then the file type.
-    if role == sharing::Role::None {
-        return error(404, "no such file");
-    }
-    if role < sharing::Role::Edit {
-        return error(403, "You can only view that spreadsheet.");
-    }
-    // A .csv (or other one-sheet type) can't hold another tab.
-    if !matches!(path.rsplit_once('.').map(|(_, e)| e.to_lowercase()).as_deref(), Some("xlsx" | "xlsm" | "ods")) {
-        return error(400, "That file can only hold one sheet (it's a .csv or similar). Pick an .xlsx spreadsheet, or copy to a new spreadsheet.");
-    }
-    let name = q.get("name").cloned().unwrap_or_else(|| "sheet.xlsx".into());
-    let by = me.map(|u| u.username).unwrap_or_default();
-    let r = crate::lockstat::spawn_blocking(move || app2.rooms.add_sheets(&app2, &file, name, body.to_vec(), by)).await;
-    match r {
-        Ok(Ok(names)) => send_json(&json!({ "ok": true, "sheets": names }), 200),
-        Ok(Err(why)) => error(400, &why),
-        Err(_) => error(500, "server error"),
-    }
-}
-
-/// Card 312 S3: one Drive tile drawing at a time per file version (server folder, id, version):
-/// twenty tiles asked for at once make one picture, the rest wait for it here (never on the
-/// store lock) and then find it kept. The entry goes when the last one waiting is done.
-fn one_drawing<T>(root: &Path, id: &str, version: &str, f: impl FnOnce() -> T) -> T {
-    type Turns = std::sync::Mutex<HashMap<(PathBuf, String, String), Arc<std::sync::Mutex<()>>>>;
-    static TURNS: LazyLock<Turns> = LazyLock::new(Default::default);
-    let key = (root.to_path_buf(), id.to_string(), version.to_string());
-    let turn = TURNS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default().clone();
-    let out = {
-        let _mine = turn.lock().unwrap_or_else(|e| e.into_inner());
-        f()
-    };
-    // Turns are cloned and let go only under the table's lock, so the count is exact here:
-    // ours and the table's means nobody else is waiting for this one.
-    let mut all = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    if Arc::strong_count(&turn) == 2 {
-        all.remove(&key);
-    }
-    drop(turn);
-    drop(all);
-    out
-}
-
-/// Tests (card 312 S3): how many Drive tiles were drawn per file id.
-#[cfg(test)]
-static TILE_DRAWS: LazyLock<std::sync::Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
-
-/// GET /api/files/ID/thumb: the file's preview picture (thumbs.rs), drawn if there isn't one for
-/// this version yet (a document's is the one StarDocs sent, if it shows this version). Outside the store lock while drawing. 404: no picture (the app shows an icon).
-/// `?dark=1`: a document's dark picture when StarDocs sent one (dark paper, light text, its
-/// pictures untouched: card 258), else the light one.
-async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &HeaderMap, dark: bool) -> Response<Body> {
-    /// Draws one picture (run on a blocking thread).
-    type DrawJob = Box<dyn FnOnce(&App) -> Result<Vec<u8>, String> + Send>;
-    enum Got {
-        Have(Vec<u8>, String),
-        Draw(String, PathBuf, String),
-        Photo(String, String),
-        Video(String, String),
-        Pdf(PathBuf, String),
-    }
-    // Card 312 S3: who may see it is judged on the kept view (`Access::cached`, built again the
-    // moment a share, account, mount or settings file changes) and the file is read WITHOUT the
-    // store lock, so Drive tiles never wait behind a walk or a save. `None`: the view doesn't
-    // have the file where it is now (moved by hand a moment ago): the old way, under the lock.
-    let (a, me2, f2) = (app.clone(), me.clone(), file.clone());
-    let quick = crate::lockstat::spawn_blocking(move || -> Option<Result<Got, Response<Body>>> {
-        let acc = sharing::Access::cached(&a.store, a.auth, me2.as_ref(), false);
-        if acc.file_role(&f2) < sharing::Role::View {
-            return Some(Err(error(403, "You don't have access to that.")));
-        }
-        let path = acc.file_paths.get(&f2).cloned()?;
-        if a.auth && sharing::in_a_drive(&a.store, &path) && acc.folder_role(&path) == sharing::Role::None {
-            return Some(Err(error(404, "no such file")));
-        }
-        a.store.safe_file(&path)?;
-        Some(look(&a, &f2, path, dark))
-    })
-    .await;
-    let got = match quick {
-        Ok(Some(got)) => got,
-        Ok(None) => {
-            let f2 = file.clone();
-            blocking(app, move |app| -> Result<Got, Response<Body>> {
-                if sharing::file_role(&app.store, app.auth, me.as_ref(), &f2) < sharing::Role::View {
-                    return Err(error(403, "You don't have access to that."));
-                }
-                let path = sharing::Access::path_for(&app.store, app.auth, me.as_ref(), &f2).ok_or_else(|| error(404, "no such file"))?;
-                look(app, &f2, path, dark)
-            })
-            .await
-            .unwrap_or_else(|| Err(error(500, "server error")))
-        }
-        Err(_) => Err(error(500, "server error")),
-    };
-    /// What there is to show for `path` (id `f2`): a kept picture, or what to draw it from.
-    fn look(app: &App, f2: &str, path: String, dark: bool) -> Result<Got, Response<Body>> {
-        let full = app.store.full(&path);
-        let version = app.store.version_of(&full).map_err(|_| error(404, "no such file"))?;
-        let media = photos::media_of(&path);
-        if media.is_some_and(|(kind, _)| photos::video::is_video(kind)) {
-            return Ok(Got::Video(path, version));
-        }
-        if let Some(png) = dark.then(|| thumbs::cached_look(&app.store, f2, &version, true)).flatten() {
-            return Ok(Got::Have(png, format!("{version}/dark")));
-        }
-        if let Some(png) = thumbs::cached(&app.store, f2, &version) {
-            return Ok(Got::Have(png, version));
-        }
-        // Photos use their thumbnail as a tile. PDFs show the top of page 1.
-        if media.is_some_and(|(_, thumbs)| thumbs) {
-            return Ok(Got::Photo(path, version));
-        }
-        if path.to_ascii_lowercase().ends_with(".pdf") {
-            if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(u64::MAX) > thumbs::MAX_PDF {
-                return Err(error(404, "too big for a picture"));
-            }
-            return Ok(Got::Pdf(full, version));
-        }
-        if !store::is_editable(&path) && !store::is_board(&path) {
-            return Err(error(404, "no picture for this kind of file"));
-        }
-        // A document's picture comes from StarDocs (put_thumb); none for this version yet.
-        if store::is_doc(&path) {
-            // The last picture is kept until the new one arrives (card 266).
-            if let Some((png, old)) = thumbs::stale_look(&app.store, f2, dark) {
-                return Ok(Got::Have(png, old));
-            }
-            return Err(error(404, "no picture of this version yet"));
-        }
-        if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0) > thumbs::MAX_READ {
-            return Err(error(404, "too big for a picture"));
-        }
-        Ok(Got::Draw(store::base_of(&path), full, version))
-    }
-    let (png, version) = match got {
-        Err(resp) => return resp,
-        Ok(Got::Have(png, v)) => (png, v),
-        Ok(Got::Video(path, v)) => {
-            let app = app.clone();
-            let wanted = v.clone();
-            match crate::lockstat::spawn_blocking(move || thumbs::video_poster(&app.store, &file, &path, &wanted)).await {
-                Ok(Ok(png)) => (png, v),
-                _ => return error(404, "no poster"),
-            }
-        }
-        Ok(got) => {
-            let (store_root, f3) = (app.clone(), file.clone());
-            let read = |full: &Path| std::fs::read(full).map_err(|_| "no such file".to_string());
-            let (job, v): (DrawJob, String) = match got {
-                Got::Draw(name, full, v) => (Box::new(move |_| thumbs::from_bytes(&name, &read(&full)?)), v),
-                Got::Photo(path, v) => (Box::new(move |a| thumbs::tile(&photos::drive_thumb(&a.store, &path)?)), v),
-                Got::Pdf(full, v) => (Box::new(move |_| thumbs::from_pdf(read(&full)?)), v),
-                Got::Have(..) | Got::Video(..) => unreachable!(),
-            };
-            let v2 = v.clone();
-            let drawn = crate::lockstat::spawn_blocking(move || {
-                // Card 312 S3: one drawing per file version; the others that asked meanwhile
-                // wait for it and send the picture it kept.
-                one_drawing(&store_root.store.root, &f3, &v2, || {
-                    if let Some(png) = thumbs::cached(&store_root.store, &f3, &v2) {
-                        return Ok(png);
-                    }
-                    #[cfg(test)]
-                    {
-                        *TILE_DRAWS.lock().unwrap_or_else(|e| e.into_inner()).entry(f3.clone()).or_insert(0) += 1;
-                    }
-                    let png = job(&store_root)?;
-                    let _ = thumbs::keep(&store_root.store, &f3, &v2, &png);
-                    Ok::<_, String>(png)
-                })
-            })
-            .await;
-            match drawn {
-                Ok(Ok(png)) => (png, v),
-                _ => return error(404, "no picture"),
-            }
-        }
-    };
-    let etag = format!("\"{}/{version}\"", thumbs::DRAW_TAG);
-    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
-        return Response::builder().status(304).header(header::ETAG, etag).body(Body::empty()).unwrap();
-    }
-    Response::builder()
-        .status(200)
-        .header(header::CONTENT_TYPE, "image/png")
-        .header(header::CACHE_CONTROL, "private, no-cache")
-        .header(header::ETAG, etag)
-        .body(Body::from(png))
-        .unwrap()
-}
-
-/// GET /api/files/ID/picture: a picture's 1024-pixel version (JPEG, or PNG when it has
-/// transparency), what the Drive's viewer shows of pictures the browser can't read (TIFF).
-/// `?size=256` gives the small one, still the whole picture (never cropped like /thumb's card tile:
-/// Photos' My Files tiles). 404: not a picture thumbnails are made of.
-async fn picture(app: &Shared, me: Option<auth::User>, file: String, size: u32) -> Response<Body> {
-    let got = blocking(app, move |app| -> Result<String, Response<Body>> {
-        if sharing::file_role(&app.store, app.auth, me.as_ref(), &file) < sharing::Role::View {
-            return Err(error(403, "You don't have access to that."));
-        }
-        let path = sharing::Access::path_for(&app.store, app.auth, me.as_ref(), &file).ok_or_else(|| error(404, "no such file"))?;
-        if !photos::media_of(&path).is_some_and(|(_, thumbs)| thumbs) {
-            return Err(error(404, "no picture for this kind of file"));
-        }
-        Ok(path)
-    })
-    .await
-    .unwrap_or_else(|| Err(error(500, "server error")));
-    let path = match got {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
-    let a = app.clone();
-    let made = crate::lockstat::spawn_blocking(move || photos::drive_picture(&a.store, &path, size)).await;
-    let Ok(Ok(bytes)) = made else {
-        return error(404, "no picture");
-    };
-    let kind = if bytes.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
-    Response::builder()
-        .status(200)
-        .header(header::CONTENT_TYPE, kind)
-        .header(header::CACHE_CONTROL, "private, no-cache")
-        .body(Body::from(bytes))
-        .unwrap()
-}
-
-/// PUT /api/files/ID/thumb?version=V: StarDocs' picture of the top of page 1 of document ID,
-/// taken right after saving version V (thumbs::take says what's refused). `&dark=1`: the same
-/// picture drawn for dark mode, kept beside the light one.
-async fn put_thumb(app: &Shared, me: Option<auth::User>, file: String, q: &HashMap<String, String>, body: Bytes) -> Response<Body> {
-    let version = q.get("version").cloned().unwrap_or_default();
-    let dark = q.get("dark").is_some_and(|v| v == "1");
-    let r = blocking(app, move |a| {
-        let role = sharing::file_role(&a.store, a.auth, me.as_ref(), &file);
-        let path = sharing::Access::path_for(&a.store, a.auth, me.as_ref(), &file);
-        match path {
-            // Card 356 S2: no access answers like a made-up file.
-            None => Err(Bad::new(404, "no such file")),
-            Some(path) => thumbs::take(&a.store, role, &file, &path, &version, &body, dark),
-        }
-    })
-    .await;
-    match r {
-        Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
-        Some(Err(b)) => error(b.code, &b.msg),
-        None => error(500, "server error"),
-    }
-}
-
 /// After a files request, with accounts: the file list shows only what the person may see, with
 /// who owns each thing, their role, stars and when they last opened it, and the tops of "Shared
 /// with me".
@@ -1931,152 +1518,6 @@ fn start_fields(store: &Store, me: &auth::User) -> serde_json::Map<String, Value
         out.insert("photo_library".into(), path(roots.photos));
     }
     out
-}
-
-// ---------------------------------------------------------------- the web app's files
-
-fn is_hashed(name: &str) -> bool {
-    let b = name.as_bytes();
-    (0..b.len()).any(|i| {
-        b[i] == b'-'
-            && b.len() > i + 17
-            && b[i + 1..i + 17].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
-            && matches!(b[i + 17], b'.' | b'_')
-    })
-}
-
-/// The 16-hex-digit hash segment of a versioned dictionary URL.
-fn is_spell_hash(s: &str) -> bool {
-    s.len() == 16 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
-
-/// The app page of a public link's viewer (`?view=public`, card 355 S3a): the browser sends no
-/// request to another site (a tracking picture in a shared file, a stray fetch), so the link,
-/// which the page holds, goes nowhere else. No `script-src`/`default-src`: the app's WebAssembly
-/// and inline start-up script keep working.
-const PUBLIC_VIEWER_CSP: &str = "connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'self'";
-
-async fn serve_site(site: &Path, path: &str, query: Option<&str>, headers: &HeaderMap) -> Response<Body> {
-    let mut rel = PathBuf::new();
-    let mut escapes = false;
-    // `/spell/<hash>/<lang>/...`: the dictionary files under a URL with the build's hash in it,
-    // kept by the browser for good. The hash is dropped here; the plain `/spell/<lang>/...` still works.
-    let mut versioned = false;
-    for (i, c) in Path::new(path.trim_start_matches('/')).components().enumerate() {
-        match c {
-            Component::Normal(p) if i == 1 && rel.as_os_str() == "spell" && is_spell_hash(&p.to_string_lossy()) => versioned = true,
-            Component::Normal(p) => rel.push(p),
-            Component::ParentDir => escapes = true,
-            _ => {}
-        }
-    }
-    if rel.as_os_str().is_empty() {
-        rel.push("index.html");
-    }
-    let mut full = site.join(&rel);
-    // A folder with its own page (StarDocs in docs/) serves that page.
-    if !escapes && full.is_dir() && full.join("index.html").is_file() {
-        // `/docs` → `docs/`: the page's files are relative to its folder. The redirect is
-        // relative too, so a proxy serving everything under a path of its own still works.
-        if !path.ends_with('/') {
-            let name = rel.file_name().unwrap_or_default().to_string_lossy();
-            let to = format!("{name}/{}", query.map(|q| format!("?{q}")).unwrap_or_default());
-            return Response::builder().status(308).header(header::LOCATION, to).body(Body::empty()).unwrap();
-        }
-        full = full.join("index.html");
-    }
-    if escapes || !full.is_file() {
-        let base = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if base.contains('.') {
-            return error(404, "not found");
-        }
-        full = site.join("index.html");
-        if !full.is_file() {
-            return error(404, "not found");
-        }
-    }
-    let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let kind = match full.extension().and_then(|e| e.to_str()) {
-        Some("wasm") => "application/wasm".to_string(),
-        Some("ttf") => "font/ttf".to_string(),
-        Some("otf") => "font/otf".to_string(),
-        Some("woff2") => "font/woff2".to_string(),
-        _ => mime_guess::from_path(&full).first_or_octet_stream().to_string(),
-    };
-    // Pre-compressed copies sit next to the file (release workflow): brotli first, then gzip.
-    let accepted = accepted_encodings(headers);
-    let mut served = full.clone();
-    let mut encoding = None;
-    for (token, ext) in [("br", "br"), ("gzip", "gz")] {
-        let cand = PathBuf::from(format!("{}.{ext}", full.display()));
-        if accepted.iter().any(|a| a == token) && cand.is_file() {
-            served = cand;
-            encoding = Some(token);
-            break;
-        }
-    }
-    let Ok(file) = tokio::fs::File::open(&served).await else {
-        return error(404, "not found");
-    };
-    let Ok(meta) = file.metadata().await else {
-        return error(404, "not found");
-    };
-    let mut b = Response::builder().status(200).header(header::CONTENT_TYPE, kind).header("X-Content-Type-Options", "nosniff");
-    b = b.header(header::VARY, "Accept-Encoding");
-    if let Some(e) = encoding {
-        b = b.header(header::CONTENT_ENCODING, e);
-    }
-    if query == Some("view=public") {
-        b = b.header(header::CONTENT_SECURITY_POLICY, PUBLIC_VIEWER_CSP);
-    }
-    if name == "index.html" || name == "build.json" {
-        b = b.header(header::CACHE_CONTROL, "no-cache");
-    } else if versioned || is_hashed(&name) {
-        b = b.header(header::CACHE_CONTROL, "public, max-age=31536000, immutable");
-    } else {
-        // Fonts and other files without a hash in the name: kept by the browser but checked
-        // on every use (ETag, a 304 costs a few bytes), so an update is never stale.
-        let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-        let tag = format!("\"{:x}-{:x}-{}\"", meta.len(), mtime, encoding.unwrap_or("id"));
-        if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim() == tag)) {
-            return Response::builder()
-                .status(304)
-                .header(header::ETAG, tag)
-                .header(header::CACHE_CONTROL, "no-cache")
-                .header(header::VARY, "Accept-Encoding")
-                .body(Body::empty())
-                .unwrap();
-        }
-        b = b.header(header::ETAG, tag).header(header::CACHE_CONTROL, "no-cache");
-    }
-    // Streamed from disk in 64 KiB pieces, never the whole file in memory.
-    let stream = futures_util::stream::unfold(file, |mut f| async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = vec![0u8; 64 * 1024];
-        match f.read(&mut buf).await {
-            Ok(0) | Err(_) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)), f))
-            }
-        }
-    });
-    // fuse(): the compression layer polls the body once more after its end, and a bare unfold
-    // panics then (the app's own .js/.html came out cut short, so the page never started: card 202).
-    b.header(header::CONTENT_LENGTH, meta.len()).body(Body::from_stream(futures_util::StreamExt::fuse(stream))).unwrap()
-}
-
-/// The content codings a request accepts (`gzip, br;q=0.5`; a coding with q=0 is refused).
-fn accepted_encodings(headers: &HeaderMap) -> Vec<String> {
-    let v = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or("");
-    v.split(',')
-        .filter_map(|part| {
-            let mut it = part.split(';');
-            let name = it.next()?.trim().to_ascii_lowercase();
-            let refused = it.any(|p| p.trim().strip_prefix("q=").is_some_and(|q| q.trim().parse::<f32>().is_ok_and(|q| q <= 0.0)));
-            (!name.is_empty() && !refused).then_some(name)
-        })
-        .collect()
 }
 
 // ---------------------------------------------------------------- requests
@@ -3137,9 +2578,12 @@ async fn serve() {
             std::process::exit(1);
         }
     };
-    if let Err(e) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(shutdown()).await {
-        eprintln!("server stopped: {e}");
-    }
+    // Card 419: at a stop every open spreadsheet saves what it has unsaved (live_stop.rs).
+    let (halt, halted) = tokio::sync::oneshot::channel::<()>();
+    let serving = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(async {
+        let _ = halted.await;
+    });
+    live::stop::serve_until(at_stop.clone(), serving.into_future(), halt, shutdown()).await;
     // Card 276: a clean stop leaves every file as an older version reads it (no journal beside it).
     let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _c = spaces::CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());

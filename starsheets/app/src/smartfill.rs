@@ -1,14 +1,18 @@
 //! Smart Fill, as in Google Sheets: after you type a few entries in a column next to data
 //! ("Ada" beside "Ada Lovelace", "Alan" beside "Alan Turing"), the rest of the column shows the
 //! suggested values in grey and a small card beside the next cell offers to fill them. Accept (or Ctrl+Alt+Y) fills it as one
-//! undo step; ✕ hides it for that column. Tools › Suggestion controls turns the card off.
+//! undo step; ✕ hides it for that column. With no card showing, Ctrl+Alt+Y brings it up first, also where it does not come by
+//! itself (one example, a cell further down), and the next press fills. Tools › Suggestion controls turns the card off.
 //! The pattern is GridCraft's Flash Fill (`fill::flash_fill_preview`, StarSheets 0097).
+
+use std::rc::Rc;
 
 use egui::{Align2, Button, RichText, vec2};
 use gridcraft_engine::core::CellRef;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
+use crate::workbookmark::WorkbookMark;
 use crate::{house, theme};
 
 /// Examples needed above the cell before a suggestion shows, as Sheets waits for a pattern.
@@ -17,6 +21,8 @@ const EXAMPLES: u32 = 2;
 const SHOWN: usize = 3;
 /// How many suggested values are previewed in their cells (the rest fill on Accept).
 const PREVIEW_CELLS: usize = 200;
+/// Ctrl+Alt+Y with nothing to suggest: the words GridCraft uses for Tools › Smart Fill.
+const NO_PATTERN: &str = "We looked at all the data next to your selection and didn't see a pattern for filling in values for you.";
 /// The preview's grey (suggested text, as Google greys it).
 const PREVIEW: egui::Color32 = theme::BOX;
 
@@ -33,7 +39,6 @@ pub struct Suggestion {
 /// with data to their left, and a pattern fits them all.
 pub fn suggestion(app: &SheetApp) -> Option<Suggestion> {
     let d = app.session.active()?;
-    let sheet = d.wb.active_sheet();
     let sh = d.wb.active()?;
     let at = d.selection.active;
     if at.col == 0 || !d.selection.is_single_cell() || !sh.value(at).is_empty() || at.row < EXAMPLES {
@@ -43,7 +48,15 @@ pub fn suggestion(app: &SheetApp) -> Option<Suggestion> {
     if !left_full(at.row) || (1..=EXAMPLES).any(|k| sh.value(CellRef::new(at.row - k, at.col)).is_empty() || !left_full(at.row - k)) {
         return None;
     }
-    let cells = gridcraft_engine::fill::flash_fill_preview(&d.wb, sheet, at);
+    pattern(app)
+}
+
+/// What Smart Fill can fill for the active cell, with one example or more anywhere in its column:
+/// what [`accept`] would write.
+fn pattern(app: &SheetApp) -> Option<Suggestion> {
+    let d = app.session.active()?;
+    let at = d.selection.active;
+    let cells = gridcraft_engine::fill::flash_fill_preview(&d.wb, d.wb.active_sheet(), at);
     (!cells.is_empty()).then_some(Suggestion { at, cells })
 }
 
@@ -106,37 +119,98 @@ pub fn apply(app: &mut SheetApp) {
 /// The card's state between frames.
 #[derive(Default)]
 pub struct SmartFill {
-    /// What the suggestion was worked out from (file, revision, sheet, cell), so it is worked
+    /// What the suggestion was worked out from (workbook, sheet, cell, asked for), so it is worked
     /// out again only when one of them changes.
-    key: Option<(u64, u64, usize, CellRef)>,
-    pub(crate) shown: Option<Suggestion>,
+    from: Option<(WorkbookMark, usize, CellRef, bool)>,
+    pub(crate) shown: Option<Rc<Suggestion>>,
+    /// The file and the sheet's name the card is for. (A sheet's place moves when others add sheets, and
+    /// its `uid` is a new one after each change from someone else.)
+    place: Option<(u64, String)>,
+    /// Counts the cards: another suggestion, sheet or file is another card. Its buttons are new
+    /// ones then, so a click begun on the old card never fills what the new one shows.
+    turn: u64,
+    /// The card (its `turn`) the last frame drew; `None` when it had none.
+    on_screen: Option<u64>,
+    /// The cell Ctrl+Alt+Y asked for a card for: it shows there with any pattern, also after ✕.
+    asked: Option<CellRef>,
     /// Columns closed with ✕ (sheet, column), until the file changes.
     dismissed: Vec<(usize, u32)>,
-    file: Option<u64>,
 }
 
 impl SmartFill {
-    pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
-        // The other two suggestion switches (card 392 slice 2) follow what is kept.
-        apply(app);
-        let Some(d) = app.session.active() else { return };
-        let key = (d.uid, d.revision, d.wb.active_sheet(), d.selection.active);
-        if self.file != Some(d.uid) {
-            self.file = Some(d.uid);
-            self.dismissed.clear();
+    /// Ctrl+Alt+Y was pressed: whether it fills now. It fills only what the card had on the screen
+    /// when the key was pressed: someone else's change can arrive in the same frame, or have closed
+    /// the card just before. With no such card this press shows it (and the cell, if that was
+    /// scrolled away), or says that there is no pattern. With the suggestions turned off there is
+    /// no card, and the key does what the menu's Smart Fill does.
+    pub fn key(&mut self, app: &mut SheetApp, ctx: &egui::Context) -> bool {
+        if off() {
+            return true;
         }
-        let sheet = key.2;
+        if app.dialog.is_some() {
+            return false;
+        }
+        self.refresh(app);
+        if self.shown.is_some() && self.on_screen == Some(self.turn) {
+            self.asked = None;
+            return true;
+        }
+        self.asked = app.session.active().map(|d| d.selection.active);
+        self.refresh(app);
+        if self.shown.is_some() {
+            app.grid.ensure_visible = true;
+            ctx.request_repaint();
+        } else {
+            house::toast(ctx, NO_PATTERN);
+        }
+        false
+    }
+
+    /// Works the suggestion out again if the workbook, the sheet or the cell is another one.
+    fn refresh(&mut self, app: &SheetApp) {
+        let Some(d) = app.session.active() else { return };
+        let name = d.wb.active().map_or("", |sh| sh.name.as_str());
+        if self.place.as_ref().is_none_or(|(file, sheet)| *file != d.uid || sheet != name) {
+            if self.place.as_ref().is_none_or(|(file, _)| *file != d.uid) {
+                self.dismissed.clear();
+            }
+            self.place = Some((d.uid, name.to_string()));
+            self.turn += 1;
+            self.asked = None;
+        }
         if off() {
             // Turned off (here or in File > Settings): the card goes at once, and works the
             // suggestion out again when it is turned back on.
             self.shown = None;
-            self.key = None;
-        } else if self.key != Some(key) {
-            self.key = Some(key);
-            self.shown = suggestion(app);
+            self.from = None;
+            self.asked = None;
+            return;
         }
+        let (sheet, at) = (d.wb.active_sheet(), d.selection.active);
+        self.asked = self.asked.filter(|c| *c == at);
+        let asked = self.asked.is_some();
+        if self.from.as_ref().is_some_and(|(m, s, c, a)| *s == sheet && *c == at && *a == asked && m.matches(d)) {
+            return;
+        }
+        self.from = Some((WorkbookMark::of(d), sheet, at, asked));
+        let new = if asked { pattern(app) } else { suggestion(app) }.map(Rc::new);
+        if new != self.shown {
+            self.turn += 1;
+            self.shown = new;
+        }
+        if self.shown.is_none() {
+            self.asked = None;
+        }
+    }
+
+    pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
+        // The other two suggestion switches (card 392 slice 2) follow what is kept.
+        apply(app);
+        self.refresh(app);
+        self.on_screen = None;
+        let Some(sheet) = app.session.active().map(|d| d.wb.active_sheet()) else { return };
         let Some(s) = self.shown.clone() else { return };
-        if app.editor.is_some() || app.dialog.is_some() || self.dismissed.contains(&(sheet, s.at.col)) {
+        if app.editor.is_some() || app.dialog.is_some() || (self.asked.is_none() && self.dismissed.contains(&(sheet, s.at.col))) {
             return;
         }
         let Some(rect) = crate::linkcard::cell_rect(app, s.at) else { return };
@@ -163,14 +237,22 @@ impl SmartFill {
             .pivot(Align2::LEFT_TOP)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                house::card_frame().show(ui, |ui| card_body(ui, &s, &mut close, &mut fill));
+                house::card_frame().show(ui, |ui| ui.push_id(self.turn, |ui| card_body(ui, &s, &mut close, &mut fill)));
             });
         if close || starbase_design::typing::escape_pressed(ctx) {
-            self.dismissed.push((sheet, s.at.col));
+            self.asked = None;
+            // Only a card that would come back by itself is kept away: closing one that was asked
+            // for leaves the column as it was.
+            if suggestion(app).is_some() {
+                self.dismissed.push((sheet, s.at.col));
+            }
+        } else {
+            self.on_screen = Some(self.turn);
         }
         if fill {
             accept(app);
             self.shown = None;
+            self.asked = None;
         }
     }
 }
