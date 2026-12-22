@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::store::job_test::{move_as_job, pause_next, resume_job, wait_job, wait_job_copying};
-use crate::tests::{Got, cookie_of, owned, post, send};
+use crate::tests::{Got, cookie_of, fresh_user, owned_as, post, send};
 
 const SECRET: &str = "ZZDRIVEPLANS";
 
@@ -33,14 +33,19 @@ struct World {
     /// ann's file in `ann/Box` (shared with bob: Can edit) and the drive's own file.
     boxed: String,
     inside: String,
+    /// The usernames of the two who ask every route, the server's owner and bob: made up for each
+    /// test, since a sweep uses up tries the whole test process counts by username.
+    boss_is: String,
+    bob_is: String,
 }
 
 /// ann (Manager), cy (Viewer) and eve (Editor) in the drive; bob and the server owner in nothing.
 /// `ann/Box` is shared with bob (edit) and cy (view).
 async fn world() -> World {
-    let (app, ip, boss) = owned().await;
+    let (boss_is, bob_is) = (fresh_user("boss"), fresh_user("bob"));
+    let (app, ip, boss) = owned_as(&boss_is).await;
     let mut cookies = Vec::new();
-    for u in ["ann", "bob", "cy", "eve"] {
+    for u in ["ann", &bob_is, "cy", "eve"] {
         let pw = format!("{u}{u}password1");
         let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": pw})).await;
         assert_eq!(r.status, 200, "make {u}: {}", r.json);
@@ -50,7 +55,7 @@ async fn world() -> World {
     let [ann, bob, cy, eve] = <[String; 4]>::try_from(cookies).unwrap();
     let r = post(&app, &ip, "/api/drives", &ann, json!({"name": "Team"})).await;
     let drive = r.json["id"].as_str().unwrap_or_else(|| panic!("drive: {}", r.json)).to_string();
-    let mut w = World { app, ip, boss, ann, bob, cy, eve, drive, boxed: String::new(), inside: String::new() };
+    let mut w = World { app, ip, boss, ann, bob, cy, eve, drive, boxed: String::new(), inside: String::new(), boss_is, bob_is };
     w.members(json!([["ann", "manager"], ["cy", "viewer"], ["eve", "editor"]])).await;
     for (at, name) in [("ann".to_string(), "Box"), (format!("+{}", w.drive), SECRET)] {
         let r = w.ask("POST", &format!("/api/folders?path={}&name={name}", enc(&at)), &w.ann, vec![]).await;
@@ -58,7 +63,7 @@ async fn world() -> World {
     }
     w.boxed = w.upload("ann/Box", "Beach.csv").await;
     w.inside = w.upload(&w.plans(), "Inside.csv").await;
-    let g = post(&w.app, &w.ip, "/api/folders/sharing?path=ann%2FBox", &w.ann, json!({"people": {"bob": "edit", "cy": "view"}})).await;
+    let g = post(&w.app, &w.ip, "/api/folders/sharing?path=ann%2FBox", &w.ann, json!({"people": {w.bob_is.as_str(): "edit", "cy": "view"}})).await;
     assert_eq!(g.status, 200, "{}", g.json);
     w
 }
@@ -167,7 +172,7 @@ async fn sweep(w: &World, who: &str, cookie: &str, job: &str) -> usize {
         "items": [{"id": inside, "folder": w.plans()}], "folder": w.plans(), "path": w.plans(), "to": w.plans(), "folders": [w.plans()],
     });
     let mut asked = 0;
-    for (method, pattern, check) in crate::access_sweep_tests::all_routes() {
+    for (method, pattern, check) in crate::access_sweep_tests::all_routes(&w.app, cookie) {
         // Signing out would end the sweep's own session.
         if pattern == "/api/logout" || (who == "the server's owner" && owner_skips(&method, &check)) {
             continue;
@@ -267,7 +272,7 @@ async fn sweep_no_route_names_a_drive_folder_to_an_outsider() {
         let r = w.ask("POST", &format!("/api/files/{}/move?folder={}", w.boxed, enc(&to)), &w.ann, b"{}".to_vec()).await;
         assert_eq!(r.status, 200, "ann moves the file to {to}: {}", r.json);
     }
-    let g = post(&w.app, &w.ip, "/api/folders/sharing?path=ann%2FBox", &w.ann, json!({"people": {"bob": "edit"}})).await;
+    let g = post(&w.app, &w.ip, "/api/folders/sharing?path=ann%2FBox", &w.ann, json!({"people": {w.bob_is.as_str(): "edit"}})).await;
     assert_eq!(g.status, 200, "{}", g.json);
     let hers = w.ask("GET", &format!("/api/files/{}/activity", w.boxed), &w.ann, vec![]).await;
     assert!(w.named(&String::from_utf8_lossy(&hers.bytes)).is_some(), "control: ann's activity names the drive folder: {}", hers.json);
@@ -312,7 +317,7 @@ async fn a_removed_members_old_jobs_stop_naming_the_drive_folder() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_open_file_moved_into_a_drive_names_nothing_to_the_others() {
     let w = world().await;
-    let mut tabs: Vec<_> = ["ann", "bob", "boss"]
+    let mut tabs: Vec<_> = ["ann", &w.bob_is, &w.boss_is]
         .into_iter()
         .map(|n| (n, crate::live::tests::join_as(&w.app, &w.boxed, n, n, Some(w.user(n)), true), String::new()))
         .collect();
@@ -348,12 +353,13 @@ async fn a_live_message_names_a_drive_folder_to_members_only() {
     let shown = |name: &str| crate::hidepath::shown_text(&w.app.store, Some(&w.user(name)), &text);
     assert_eq!(shown("ann"), text, "a Manager reads it as it is");
     assert_eq!(shown("eve"), format!("Couldn't save: {}/Beach.csv: disk full. See a folder outside the share", w.plans()), "an Editor");
-    for who in ["bob", "boss"] {
+    let boss = w.boss_is.as_str();
+    for who in [w.bob_is.as_str(), boss] {
         assert!(w.named(&shown(who)).is_none(), "{who} reads: {}", shown(who));
     }
-    assert!(shown("boss").ends_with("ann/Box/x"), "nothing else changes for the server's owner: {}", shown("boss"));
+    assert!(shown(boss).ends_with("ann/Box/x"), "nothing else changes for the server's owner: {}", shown(boss));
     // Taken into the drive, the server's owner reads the folder like every member.
-    w.members(json!([["ann", "manager"], ["boss", "viewer"]])).await;
-    assert_eq!(shown("boss"), text, "the server's owner, in the drive");
+    w.members(json!([["ann", "manager"], [boss, "viewer"]])).await;
+    assert_eq!(shown(boss), text, "the server's owner, in the drive");
     assert!(w.named(&shown("eve")).is_none(), "eve, taken out of the drive, reads: {}", shown("eve"));
 }

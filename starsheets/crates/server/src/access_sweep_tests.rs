@@ -309,8 +309,17 @@ pub(crate) fn file_id_routes() -> Vec<(String, String)> {
     out
 }
 
-/// Card 407: every `(METHOD, pattern, check)` of the table, for the drive names sweep.
-pub(crate) fn all_routes() -> Vec<(String, String, String)> {
+/// Card 407: every `(METHOD, pattern, check)` of the table, for a sweep that asks them all with
+/// `cookie` (empty: signed out). Asking them all uses up that person's tries (a wrong device code,
+/// a wrong password, link previews, ...), which the whole test process counts by username, so the
+/// person must be a `fresh_user`: anyone else is refused here (`try_limit_names_tests.rs`).
+pub(crate) fn all_routes(app: &Shared, cookie: &str) -> Vec<(String, String, String)> {
+    if !cookie.is_empty() {
+        let mut heads = axum::http::HeaderMap::new();
+        heads.insert(axum::http::header::COOKIE, cookie.parse().unwrap());
+        let who = crate::current_user(app, &heads).expect("the sweep's person is signed in").username;
+        assert!(crate::tests::is_fresh(&who), "a sweep over every route signed in as {who:?} uses up tries other tests need: use fresh_user");
+    }
     rows().into_iter().flat_map(|r| r.methods.into_iter().map(move |m| (m, r.pattern.clone(), r.check.clone()))).collect()
 }
 

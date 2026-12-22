@@ -11,7 +11,7 @@ mod sweep;
 /// The server's owner in the drive with this role, or out of it.
 async fn owner_in(w: &World, role: Option<&str>) {
     let mut list = vec![json!(["ann", "manager"]), json!(["cy", "viewer"]), json!(["eve", "editor"])];
-    list.extend(role.map(|r| json!(["boss", r])));
+    list.extend(role.map(|r| json!([w.boss_is, r])));
     w.members(Value::Array(list)).await;
 }
 
@@ -62,7 +62,7 @@ async fn photos_status_names_no_drive_folder_to_an_owner_outside() {
     let w = world().await;
     let svc = crate::photos::service(&w.app.store).expect("photos");
     svc.enable(&w.plans(), "ann").unwrap();
-    svc.enable("boss", "boss").unwrap();
+    svc.enable(&w.boss_is, &w.boss_is).unwrap();
     let watching = format!("inotify, with rescans for some folders (No space left on device about [\"/data/{}\"])", w.plans());
     svc.set_watching(&watching);
     owner_in(&w, Some("viewer")).await;
@@ -72,12 +72,13 @@ async fn photos_status_names_no_drive_folder_to_an_owner_outside() {
     owner_in(&w, None).await;
     let r = boss_gets(&w, "/api/photos/status").await;
     w.quiet(&r, "Photos status");
-    assert_eq!(r.json["folders"], json!(["boss"]), "the folders the owner may see stay, nothing blank");
+    assert_eq!(r.json["folders"], json!([w.boss_is]), "the folders the owner may see stay, nothing blank");
     assert_eq!(r.json["watching"], json!("inotify, with rescans for some folders"));
     // An error about a folder of their own is told whole.
-    svc.set_watching("inotify, with rescans for some folders (gone about [\"/data/boss\"])");
+    let gone = format!("inotify, with rescans for some folders (gone about [\"/data/{}\"])", w.boss_is);
+    svc.set_watching(&gone);
     let r = boss_gets(&w, "/api/photos/status").await;
-    assert_eq!(r.json["watching"], json!("inotify, with rescans for some folders (gone about [\"/data/boss\"])"));
+    assert_eq!(r.json["watching"], json!(gone));
 }
 
 /// M2: what the owner's own jobs and uploads keep, after they were taken out of the drive.
@@ -85,19 +86,19 @@ async fn photos_status_names_no_drive_folder_to_an_owner_outside() {
 async fn the_owners_old_jobs_stop_naming_the_drive() {
     let w = world().await;
     owner_in(&w, Some("editor")).await;
-    let store = &w.app.store;
-    let (own, named) = (boss_uploads(&w, "boss", "Own.csv").await, boss_uploads(&w, "boss", &format!("{SECRET}.csv")).await);
+    let (store, boss) = (&w.app.store, w.boss_is.as_str());
+    let (own, named) = (boss_uploads(&w, boss, "Own.csv").await, boss_uploads(&w, boss, &format!("{SECRET}.csv")).await);
     let moved = boss_moves(&w, json!({"id": own, "folder": w.plans()})).await;
     // This one fails, and its reason names the file: "“ZZDRIVEPLANS.csv” has been moved ...".
-    let refused = boss_moves(&w, json!({"id": named, "folder": w.plans(), "from": "boss/Elsewhere.csv"})).await;
+    let refused = boss_moves(&w, json!({"id": named, "folder": w.plans(), "from": format!("{boss}/Elsewhere.csv")})).await;
     // One that has nothing to do with the drive, failing the same way.
-    let plain = boss_uploads(&w, "boss", "Plain.csv").await;
-    assert!(boss_posts(&w, "/api/folders?path=boss&name=Mine", json!({})).await.status < 300);
-    let mine = boss_moves(&w, json!({"id": plain, "folder": "boss/Mine", "from": "boss/Elsewhere.csv"})).await;
+    let plain = boss_uploads(&w, boss, "Plain.csv").await;
+    assert!(boss_posts(&w, &format!("/api/folders?path={boss}&name=Mine"), json!({})).await.status < 300);
+    let mine = boss_moves(&w, json!({"id": plain, "folder": format!("{boss}/Mine"), "from": format!("{boss}/Elsewhere.csv")})).await;
     // The drive folder itself, moved inside the drive as a transfer that a restart stopped.
     let other = w.ask("POST", &format!("/api/folders?path={}&name=Other", enc(&format!("+{}", w.drive))), &w.ann, vec![]).await;
     assert!(other.status < 300, "{}", other.json);
-    let carried = move_as_job(store, &format!("folders/copy?path={}&to=+{}/Other&who=boss", w.plans(), w.drive));
+    let carried = move_as_job(store, &format!("folders/copy?path={}&to=+{}/Other&who={boss}", w.plans(), w.drive));
     let carried_url = format!("/api/transfers/{carried}");
     until(&w, &carried_url, ended).await;
     let mut rec = store.load_transfers()[&carried].clone();
