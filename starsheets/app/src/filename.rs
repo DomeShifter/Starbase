@@ -22,7 +22,12 @@ pub(crate) fn display_name(d: &DocState) -> String {
 }
 
 /// The name to give the server's file `server_name`, or `None` when the title still is that file's.
+/// Opening "Report.xlsx.xlsx" titles it "Report.xlsx": that is its name, not one with an ending to
+/// take off, so the title is compared as it is first.
 pub(crate) fn rename_to(d: &DocState, server_name: &str) -> Option<String> {
+    if d.path.is_none() && d.title == stem(server_name) {
+        return None;
+    }
     let want = display_name(d);
     (want != stem(server_name) && !want.trim().is_empty()).then_some(want)
 }
