@@ -60,6 +60,80 @@ fn not_allowed_is_not_tried_again() {
 }
 
 #[test]
+fn a_try_again_that_works_says_saved_whatever_failed_before() {
+    for reply in [Reply::Failed("500".into()), Reply::SignedOut, Reply::Offline("down".into())] {
+        let mut l = SaveLoop::default();
+        l.queue(1);
+        l.answered(Err((1, reply.clone())), 0.0);
+        l.due(2.0).expect("its time");
+        assert_eq!(l.status(), &Status::Saving, "on its way again after {reply:?}");
+        // Failing once more says so again.
+        l.answered(Err((1, Reply::Failed("still".into()))), 2.0);
+        assert_eq!(l.status(), &Status::Failed("still".into()));
+        l.due(6.0).expect("its time");
+        l.answered(Ok(()), 6.0);
+        assert_eq!(l.status(), &Status::Saved, "after {reply:?}");
+        assert!(!l.unsaved());
+    }
+    // An outcome the app itself set during the save stays.
+    let mut l = SaveLoop::default();
+    l.queue(1);
+    l.answered(Err((1, Reply::Failed("500".into()))), 0.0);
+    l.due(2.0).expect("its time");
+    l.set_status(Status::Failed("view only".into()));
+    l.answered(Ok(()), 2.0);
+    assert_eq!(l.status(), &Status::Failed("view only".into()));
+}
+
+/// The word Docs keeps itself beside its loop (`Link::save`, `run`, `send` and `took` in its
+/// server.rs); it never reads [`SaveLoop::status`].
+#[derive(Default)]
+struct Docs {
+    saves: SaveLoop<u32>,
+    shown: Status,
+}
+
+impl Docs {
+    fn run(&mut self, reply: &Reply, now: f64) {
+        self.shown = Status::Saving;
+        match reply {
+            Reply::Saved => {}
+            Reply::Offline(_) => self.shown = Status::Offline,
+            Reply::Failed(why) => self.shown = Status::Failed(why.clone()),
+            other => unreachable!("{other:?}"),
+        }
+        let result = if *reply == Reply::Saved { Ok(()) } else { Err((0, reply.clone())) };
+        self.saves.answered(result, now);
+        if self.shown == Status::Saving {
+            self.shown = Status::Saved;
+        }
+    }
+}
+
+#[test]
+fn the_loop_and_docs_say_the_same() {
+    let (failed, offline) = (Reply::Failed("500".into()), Reply::Offline("down".into()));
+    for tries in [
+        vec![Reply::Saved],
+        vec![failed.clone(), Reply::Saved],
+        vec![offline.clone(), Reply::Saved],
+        vec![failed.clone(), offline.clone(), failed, Reply::Saved],
+        vec![offline.clone(), offline],
+    ] {
+        let (mut d, mut now) = (Docs::default(), 0.0);
+        d.saves.queue(0);
+        for (n, reply) in tries.iter().enumerate() {
+            if n > 0 {
+                now = d.saves.retry_at().expect("tried again");
+                d.saves.due(now).expect("its time");
+            }
+            d.run(reply, now);
+            assert_eq!(d.saves.status(), &d.shown, "{tries:?}, try {n}");
+        }
+    }
+}
+
+#[test]
 fn answers_are_sorted_for_the_app() {
     assert_eq!(classify(Ok(200), ""), Reply::Saved);
     assert_eq!(classify(Ok(201), ""), Reply::Saved);

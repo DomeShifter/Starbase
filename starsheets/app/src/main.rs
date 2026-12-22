@@ -30,6 +30,8 @@ mod chartpanel;
 mod colourpicker;
 #[cfg(test)]
 mod dark_colours_tests;
+#[cfg(test)]
+mod downloads_tests;
 mod hookgate;
 #[cfg(test)]
 mod house_targets_tests;
@@ -76,6 +78,8 @@ mod folderpick;
 mod foldertree;
 mod fonts;
 mod formulaimages;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod grid_enter_arrow_tests;
 mod home;
 mod hostdata;
 mod house;
@@ -97,6 +101,8 @@ mod localstore_names_tests;
 mod menu_help;
 #[cfg(test)]
 mod menu_help_tests;
+#[cfg(test)]
+mod menu_hover_tests;
 mod menuactions;
 mod merge;
 mod messages;
