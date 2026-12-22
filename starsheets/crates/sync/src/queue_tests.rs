@@ -159,12 +159,10 @@ fn queue_sends_what_waited_again_after_a_reconnect() {
     // Sent once more, in order, on the server's revision; `take` checks each fingerprint.
     assert_eq!(sent(&h.send), [(1, 11, false), (2, 11, false), (3, 11, false)]);
     assert!(!a.q.is_empty(), "sent is not confirmed");
-    let answers: Vec<_> = h.send.iter().zip(11..).map(|(m, base)| {
+    for (m, base) in h.send.iter().zip(11..) {
         let ToServer::Change { cseq, change, .. } = m.clone() else { unreachable!() };
-        server.take(&ToServer::Change { cseq, base, change })
-    });
-    for (n, answer) in answers.collect::<Vec<_>>().into_iter().enumerate() {
-        a.confirmed(12 + n as u64, answer);
+        let answer = server.take(&ToServer::Change { cseq, base, change });
+        a.confirmed(base + 1, answer);
     }
     assert!(a.q.is_empty() && !a.q.unsaved());
     assert_eq!(fingerprint(&wb(&a.s)), fingerprint(&wb(&server.s)));
