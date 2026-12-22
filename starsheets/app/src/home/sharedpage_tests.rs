@@ -306,3 +306,53 @@ fn the_first_read_and_try_again_say_loading() {
     d.expect_text("Loading what\u{2019}s shared with you");
     d.expect_no_text(NOTHING_SHARED);
 }
+
+/// The top of a shared drive just joined, and of a folder just shared with me, is not in the list
+/// yet when it is opened from its notice: it says Loading, not "This folder is empty" with Upload.
+/// Once listed (as the server does: a drive's top is a folder row `+<id>`) and empty, it says so
+/// and keeps saying so while the list is read again.
+#[test]
+fn a_drive_or_shared_folder_not_in_the_list_yet_says_loading() {
+    let listed = || {
+        let mut v = empty_list();
+        v["folders"] = json!(["bob", "bob/Empty", "+d3608b3f", "~f7"]);
+        v["folder_info"]["+d3608b3f"] = json!({"id": "f8", "owner": "+d3608b3f", "role": "edit"});
+        v["folder_info"]["~f7"] = json!({"id": "f7", "owner": "ada", "role": "view"});
+        v["shared"] = json!({"folders": ["~f7"], "files": [], "roles": {"~f7": "view"}});
+        v
+    };
+    for view in [View::Drive("d3608b3f".into(), "+d3608b3f".into()), View::Shared(Some("~f7".into()))] {
+        let (s, mut d) = drive_with_the_next_read_out();
+        read_again(&mut d);
+        d.home_mut().navigate(view);
+        d.frames(3);
+        d.expect_text("Loading your files");
+        d.expect_no_text("This folder is empty");
+        s.answer_held("api/files", |_| Reply::Json(200, listed()));
+        d.frames(3);
+        d.expect_text("This folder is empty");
+        read_again(&mut d);
+        d.expect_text("This folder is empty");
+        d.expect_no_text("Loading");
+    }
+}
+
+/// Try again pressed while a quiet read (someone else's change) is out waits for that answer: it
+/// says Loading, not that nothing is there.
+#[test]
+fn try_again_while_a_quiet_read_is_out_says_loading() {
+    let s = FakeServer::new();
+    s.on(Method::Get, "api/files", json!({"files": [{"id": "x"}], "folders": []}));
+    let mut d = Driver::drive(&s);
+    d.home_mut().navigate(View::Shared(None));
+    d.frames(3);
+    d.expect_text("Couldn\u{2019}t load what\u{2019}s shared with you");
+    s.on_fn(Method::Get, "api/files", |_| Reply::Hold);
+    let ctx = d.h.ctx.clone();
+    d.home_mut().relist_quiet(&ctx);
+    assert!(d.home().list_flight.out && !d.home().loading, "a quiet read is out");
+    d.click("Try again");
+    d.frames(3);
+    d.expect_text("Loading what\u{2019}s shared with you");
+    d.expect_no_text(NOTHING_SHARED);
+}
