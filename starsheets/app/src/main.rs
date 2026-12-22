@@ -71,6 +71,10 @@ mod errortip;
 mod external;
 #[cfg(target_arch = "wasm32")]
 mod filebrowser;
+#[cfg(any(target_arch = "wasm32", test))]
+mod filename;
+#[cfg(test)]
+mod filename_tests;
 #[cfg(target_arch = "wasm32")]
 mod files;
 mod findreplace;
