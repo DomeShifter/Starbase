@@ -97,7 +97,7 @@ impl Home {
             // "missing", "loading", "unreachable") or null;
             // buttons are targets "empty:Upload files" / "empty:New folder". The bin's "Delete forever?" dialog:
             // null, "all" (Empty bin) or the item's name; its buttons are targets "bin_purge:cancel" / "bin_purge:ok".
-            "empty": if self.unreachable_shown().is_some() && self.empty_kind.is_some() { Some("unreachable") } else { self.empty_kind },
+            "empty": if self.unreachable_shown().is_some() && self.purge.empty_kind.is_some() { Some("unreachable") } else { self.purge.empty_kind },
             "bin_confirm": self.purge_state(),
             "bin_count": self.bin_rows().len(),
             // Card 446: whose Bin the list is ("" = mine, "drive=<id>"), "waiting" / "ready" / "failed",

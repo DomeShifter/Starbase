@@ -427,10 +427,8 @@ pub struct Home {
     /// The shared top bar as last drawn (card 200, test hook `home.top`).
     top_shown: Option<header::TopShown>,
     dragging: Option<Vec<Item>>,
-    /// The bin's "Delete forever?" dialog: what it asked about.
-    confirm_purge: Option<bin::PurgeAsk>,
-    /// Which empty page was drawn in the last frame ("folder", "recent", "starred", "search", "bin", ...), for the test hook.
-    empty_kind: Option<&'static str>,
+    /// The "Delete forever?" question and which empty page was drawn (card 348 H3c, bin.rs).
+    purge: bin::Purge,
     /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
     confirm_stop: Option<Item>,
     /// Moving files between drives and folders (card 348 H2, drive_move.rs).
@@ -1541,7 +1539,7 @@ impl Home {
             self.back.push(old);
         }
         self.forward.clear();
-        self.confirm_purge = None;
+        self.purge.confirm = None;
         self.view = Some(v);
         self.selected.clear();
         self.finder.search.clear();

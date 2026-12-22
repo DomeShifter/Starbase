@@ -248,11 +248,11 @@ fn card446_a_question_opened_in_one_bin_is_gone_in_the_other() {
     // Empty bin asked in mine, the drive's list there at once: the question doesn't move with it.
     d.click("Empty bin");
     d.frames(3);
-    assert!(d.home().confirm_purge.is_some());
+    assert!(d.home().purge.confirm.is_some());
     d.home_mut().go_back();
     d.frames(4);
     assert_eq!(rows(&d), TEAM);
-    assert!(d.home().confirm_purge.is_none(), "it asked about my Bin");
+    assert!(d.home().purge.confirm.is_none(), "it asked about my Bin");
     assert!(s.sent(Method::Delete, "api/bin").is_empty());
 }
 
@@ -478,7 +478,7 @@ fn card446_a_row_of_another_bin_is_never_sent() {
         d.home_mut().open_purge(Some(row.clone()));
         d.frames(3);
         d.expect_no_text("Delete forever?");
-        assert!(d.home().confirm_purge.is_none());
+        assert!(d.home().purge.confirm.is_none());
     }
     assert!(s.sent(Method::Post, "api/bin/restore").is_empty(), "the drive's own Budget is another file");
     // Control: the drive's own row is sent.

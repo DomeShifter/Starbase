@@ -50,6 +50,16 @@ pub(super) struct PurgeAsk {
     rows: Vec<BinRow>,
 }
 
+/// Emptying the Bin, as Home remembers it (card 348 H3c).
+#[derive(Default)]
+pub(super) struct Purge {
+    /// The bin's "Delete forever?" dialog: what it asked about.
+    pub(super) confirm: Option<PurgeAsk>,
+    /// Which empty page was drawn in the last frame ("folder", "recent", "starred", "search", "bin", ...), for the test hook.
+    /// Any Drive page's, not only the Bin's.
+    pub(super) empty_kind: Option<&'static str>,
+}
+
 /// The rows of a `GET /api/bin` answer. Anything but a list is a failed read, never an empty Bin.
 fn read_rows(b: &[u8]) -> Result<Vec<BinRow>, String> {
     let v: Json = serde_json::from_slice(b).unwrap_or_default();
@@ -121,7 +131,7 @@ impl Home {
             self.bin.read = BinRead::Waiting;
             self.bin.restoring.clear();
             self.bin.out = None;
-            self.confirm_purge = None;
+            self.purge.confirm = None;
             if shown.is_some() {
                 self.selected.clear();
             }
@@ -177,7 +187,7 @@ impl Home {
     /// Open the "Delete forever?" dialog for the bin shown now (`None` = the whole bin).
     pub(super) fn open_purge(&mut self, which: Option<BinRow>) {
         let all = which.is_none();
-        self.confirm_purge = Some(PurgeAsk { all, rows: which.map_or_else(|| self.bin_rows().to_vec(), |r| vec![r]) });
+        self.purge.confirm = Some(PurgeAsk { all, rows: which.map_or_else(|| self.bin_rows().to_vec(), |r| vec![r]) });
     }
 
     /// The `&drive=<id>` a request about the Bin shown ends with ("" for mine).
@@ -252,20 +262,20 @@ impl Home {
 
     /// The shared "Delete forever?" dialog for one bin item or the whole bin.
     fn purge_dialog(&mut self, ctx: &egui::Context) {
-        let Some(ask) = self.confirm_purge.clone() else { return };
+        let Some(ask) = self.purge.confirm.clone() else { return };
         // Checked in every frame, so also in the one that sends: what is asked about must be on
         // show in the Bin the page names.
         let Some(url) = self.purge_url(&ask) else {
-            self.confirm_purge = None;
+            self.purge.confirm = None;
             return;
         };
         let (title, line) = self.purge_words(&ask);
         match house::confirm(ctx, "bin_purge", &title, &line, "Delete forever") {
             starbase_design::ui::Confirm::Yes => {
                 self.change_bin(ctx, Method::Delete, url);
-                self.confirm_purge = None;
+                self.purge.confirm = None;
             }
-            starbase_design::ui::Confirm::Cancel => self.confirm_purge = None,
+            starbase_design::ui::Confirm::Cancel => self.purge.confirm = None,
             starbase_design::ui::Confirm::Open => {}
         }
     }
@@ -277,7 +287,7 @@ impl Home {
                 ui.label(RichText::new("Loading\u{2026}").color(theme::text_dim()));
             }
             BinRead::Failed(why) => {
-                self.empty_kind = Some("error");
+                self.purge.empty_kind = Some("error");
                 let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
                 let line = format!("{} Check your connection, then try again.", items::sentence(&why));
                 let page = starbase_design::ui::error_page(ui, theme::look(), icon, "Couldn\u{2019}t load this bin", line.trim_start(), None);
@@ -289,7 +299,7 @@ impl Home {
                 }
             }
             BinRead::Ready => {
-                self.empty_kind = Some("bin");
+                self.purge.empty_kind = Some("bin");
                 house::empty_state(ui, Some("delete"), "The bin is empty", "Things you delete wait here for 30 days.", None);
             }
         }
@@ -307,14 +317,14 @@ impl Home {
             "of": self.bin.ask.as_ref().map(|a| &a.of),
             "read": read,
             "names": self.bin_rows().iter().map(|r| &r.name).collect::<Vec<_>>(),
-            "question": self.confirm_purge.as_ref().map(|a| self.purge_words(a)),
+            "question": self.purge.confirm.as_ref().map(|a| self.purge_words(a)),
         })
     }
 
     /// The question for the test hook: "all" (Empty bin) or the item's name.
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(super) fn purge_state(&self) -> Option<&str> {
-        self.confirm_purge.as_ref().map(|a| if a.all { "all" } else { a.rows.first().map_or("", |r| r.name.as_str()) })
+        self.purge.confirm.as_ref().map(|a| if a.all { "all" } else { a.rows.first().map_or("", |r| r.name.as_str()) })
     }
 
     /// Tests only: the read that is out was sent `ms` earlier.
@@ -332,7 +342,7 @@ impl Home {
     }
 
     pub(super) fn bin_ui(&mut self, ui: &mut Ui) {
-        self.empty_kind = None;
+        self.purge.empty_kind = None;
         self.purge_dialog(ui.ctx());
         // The count line and Empty bin are in the page's top section now (card 250, items.rs).
         let may_purge = self.bin_purge_allowed();
