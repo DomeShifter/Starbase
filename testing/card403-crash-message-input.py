@@ -100,11 +100,11 @@ def run(browser, base, app, name):
             s.pg.keyboard.type("not saved yet", delay=20)
             if app == "slides":
                 s.hook("slide.new")  # a click there may not land in a text box
+            s.need(s.wait_for(lambda: s.pg.evaluate(ASKS), secs=5), "there are unsaved changes")
 
         def leaving(app, name):
             """The control for "Reload asks nothing": with no crash, the browser does ask."""
             change(app)
-            s.need(s.wait_for(lambda: s.pg.evaluate(ASKS), secs=5), "there are unsaved changes")
             asked.clear()
             s.pg.evaluate("window.__before = 1; setTimeout(() => location.reload(), 0)")
             back = s.wait_for(lambda: s.pg.evaluate(f"!window.__before && !!window.{name}"), secs=90)
