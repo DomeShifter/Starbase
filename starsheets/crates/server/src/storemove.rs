@@ -108,8 +108,21 @@ fn plain(e: &Fault) -> String {
 
 /// Moves everything in `old` (the folder in use) into `new`, then chooses `to` (= `new` inside
 /// `base`). On any failure the old folder stays whole and in use; the error says so plainly.
-pub(crate) fn move_store(base: &Path, old: &Path, new: &Path, to: &str, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> Result<(), String> {
+/// `hidden`: which names at the top of `old` the errors may not give away (nor anything inside
+/// them): the shared drives the person asking is not in (card 407).
+pub(crate) fn move_store(
+    base: &Path,
+    old: &Path,
+    new: &Path,
+    to: &str,
+    hidden: &dyn Fn(&str) -> bool,
+    hook: &dyn Fn(&Stage) -> Result<(), Fault>,
+) -> Result<(), String> {
     busy(base)?;
+    let said = |p: &Path| match p.strip_prefix(old).ok().and_then(|r| r.components().next()) {
+        Some(top) if hidden(&top.as_os_str().to_string_lossy()) => crate::driveview::UNSEEN.to_string(),
+        _ => name_of(p),
+    };
     let (Some(from_rel), Some(_)) = (rel_of(base, old), rel_of(base, new)) else {
         return Err("That folder isn't inside the storage area.".into());
     };
@@ -132,8 +145,7 @@ pub(crate) fn move_store(base: &Path, old: &Path, new: &Path, to: &str, hook: &d
     }
     names.sort();
     // A link counts as there (even one pointing nowhere): never copied over, never removed.
-    let clash: Vec<String> =
-        names.iter().filter(|n| std::fs::symlink_metadata(new.join(n)).is_ok()).map(|n| n.to_string_lossy().into_owned()).collect();
+    let clash: Vec<String> = names.iter().filter(|n| std::fs::symlink_metadata(new.join(n)).is_ok()).map(|n| said(&old.join(n))).collect();
     if !clash.is_empty() {
         return Err(format!("That folder already has {} in it. Choose an empty folder, or tidy it first.", clash.join(", ")));
     }
@@ -146,11 +158,11 @@ pub(crate) fn move_store(base: &Path, old: &Path, new: &Path, to: &str, hook: &d
         return stopped();
     }
     // VERIFIED: written only once the whole copy is checked, before the switch.
-    let copied =
-        copy_all(old, new, names, hook).and_then(|()| j.write(base, VERIFIED).map_err(|e| Fault::Fail(format!("making a note of the move: {e}"))));
+    let copied = copy_all(old, new, names, &said, hook)
+        .and_then(|()| j.write(base, VERIFIED).map_err(|e| Fault::Fail(format!("making a note of the move: {e}"))));
     match copied {
         Err(Fault::Crash) => return stopped(),
-        Err(f) => return Err(roll_back(base, old, new, &j, &format!("Couldn't copy everything to the new folder ({}).", plain(&f)), hook)),
+        Err(f) => return Err(roll_back(base, old, new, &j, &format!("Couldn't copy everything to the new folder ({}).", plain(&f)), &said, hook)),
         Ok(()) => {}
     }
     if let Err(Fault::Crash) = hook(&Stage::Step) {
@@ -164,7 +176,7 @@ pub(crate) fn move_store(base: &Path, old: &Path, new: &Path, to: &str, hook: &d
                 "Couldn't switch to the new folder ({e}). The copy there is complete and checked, and the next start of Starbase switches to it; until then your files are all still in the old folder too."
             ));
         }
-        return Err(roll_back(base, old, new, &j, &format!("Couldn't switch to the new folder ({e})."), hook));
+        return Err(roll_back(base, old, new, &j, &format!("Couldn't switch to the new folder ({e})."), &said, hook));
     }
     if let Err(Fault::Crash) = hook(&Stage::Step) {
         return stopped();
@@ -182,12 +194,13 @@ pub(crate) fn move_store(base: &Path, old: &Path, new: &Path, to: &str, hook: &d
 
 /// A failure (not a stop) while the journal says COPYING: the partial copy goes, the old folder
 /// stays whole and in use. Returns the message for the owner.
-fn roll_back(base: &Path, old: &Path, new: &Path, j: &Journal, why: &str, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> String {
+fn roll_back(base: &Path, old: &Path, new: &Path, j: &Journal, why: &str, said_of: Naming, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> String {
     let mut said = format!("{why} Nothing was moved: your files are all still in the old folder, and Starbase keeps using it.");
     match remove_listed(new, old, &j.names, hook) {
         Err(()) => return "stopped".into(),
         Ok(stuck) if stuck.is_empty() => clear(base),
         Ok(stuck) => {
+            let stuck: Vec<String> = stuck.iter().map(|n| said_of(&old.join(n))).collect();
             // The journal stays (COPYING): the next start tries again.
             said.push_str(&format!(" Some half-made copies couldn't be removed from the new folder ({}); you can delete those.", stuck.join(", ")));
         }
@@ -220,21 +233,28 @@ impl Journal {
     }
 }
 
+/// What an entry of the old folder is called in an error.
+type Naming<'a> = &'a dyn Fn(&Path) -> String;
+
+fn name_of(p: &Path) -> String {
+    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 /// Steps 3 and 4: every listed entry copied, then the whole copy checked against the old one.
-fn copy_all(old: &Path, new: &Path, names: &[OsString], hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> Result<(), Fault> {
+fn copy_all(old: &Path, new: &Path, names: &[OsString], said: Naming, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> Result<(), Fault> {
     for n in names {
-        copy(&old.join(n), &new.join(n), hook)?;
+        copy(&old.join(n), &new.join(n), said, hook)?;
     }
     for n in names {
-        same(&old.join(n), &new.join(n)).map_err(Fault::Fail)?;
+        same(&old.join(n), &new.join(n), said).map_err(Fault::Fail)?;
     }
     hook(&Stage::Copied)
 }
 
 /// Copies `from` to `to` (which must not exist): folders entry by entry, links as links, files as
 /// a hard link (same disk) or a flushed copy with the modified time kept.
-fn copy(from: &Path, to: &Path, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> Result<(), Fault> {
-    let fail = |what: &str, e: std::io::Error| Fault::Fail(format!("{what} {}: {e}", from.file_name().unwrap_or_default().to_string_lossy()));
+fn copy(from: &Path, to: &Path, said: Naming, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> Result<(), Fault> {
+    let fail = |what: &str, e: std::io::Error| Fault::Fail(format!("{what} {}: {e}", said(from)));
     let meta = std::fs::symlink_metadata(from).map_err(|e| fail("reading", e))?;
     let kind = meta.file_type();
     if kind.is_symlink() {
@@ -248,7 +268,7 @@ fn copy(from: &Path, to: &Path, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> R
         }
         kids.sort();
         for k in kids {
-            copy(&from.join(&k), &to.join(&k), hook)?;
+            copy(&from.join(&k), &to.join(&k), said, hook)?;
         }
         let _ = std::fs::set_permissions(to, meta.permissions());
         if let Ok(d) = std::fs::File::open(to) {
@@ -276,15 +296,15 @@ fn copy(from: &Path, to: &Path, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> R
             }
         }
     } else {
-        return Err(Fault::Fail(format!("{} isn't a file or a folder", from.file_name().unwrap_or_default().to_string_lossy())));
+        return Err(Fault::Fail(format!("{} isn't a file or a folder", said(from))));
     }
     hook(&Stage::Step)
 }
 
 /// Whether `to` holds exactly what `from` does: kinds, link targets, sizes and bytes (a hard
 /// link to the same file on the same disk is the same bytes), and no entry missing or extra.
-fn same(from: &Path, to: &Path) -> Result<(), String> {
-    let differ = || format!("the copy of {} doesn't match", from.file_name().unwrap_or_default().to_string_lossy());
+fn same(from: &Path, to: &Path, said: Naming) -> Result<(), String> {
+    let differ = || format!("the copy of {} doesn't match", said(from));
     let a = std::fs::symlink_metadata(from).map_err(|e| e.to_string())?;
     let b = std::fs::symlink_metadata(to).map_err(|_| differ())?;
     let (ka, kb) = (a.file_type(), b.file_type());
@@ -309,7 +329,7 @@ fn same(from: &Path, to: &Path) -> Result<(), String> {
             return Err(differ());
         }
         for k in kids {
-            same(&from.join(&k), &to.join(&k))?;
+            same(&from.join(&k), &to.join(&k), said)?;
         }
     } else {
         if !kb.is_file() || a.len() != b.len() {
@@ -462,7 +482,7 @@ pub(crate) fn recover_with(base: &Path, hook: &dyn Fn(&Stage) -> Result<(), Faul
         // Nothing of the old copy is removed yet. Check the new copy again first: a save that
         // reached the old folder after the switch (before the restart) makes them differ.
         let differ: Vec<String> =
-            names.iter().filter(|n| same(&old.join(n), &new.join(n)).is_err()).map(|n| n.to_string_lossy().into_owned()).collect();
+            names.iter().filter(|n| same(&old.join(n), &new.join(n), &name_of).is_err()).map(|n| n.to_string_lossy().into_owned()).collect();
         if step() {
             return stopped();
         }
