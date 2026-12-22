@@ -349,7 +349,7 @@ fn searched(loaded: bool) -> Home {
     let (files, folders) = parse_rows(&real(SEARCH_REPLY)).expect("the real reply reads");
     h.files = files;
     h.folders = folders;
-    h.search = "te".into();
+    h.finder.search = "te".into();
     if loaded {
         h.drv.drives = Some(drives::parse_drives(&real(DRIVES_REPLY)));
     }
@@ -480,7 +480,7 @@ fn kittest_card303_search_recent_starred_rows_say_in_the_drive() {
     assert_eq!(b.drive_row_line(&own), None, "search: my own file has no drive line");
     assert_eq!(b.card_sub_text(&drv), "in Team", "the card shows the same line");
     // Recent and Starred, no search text.
-    b.search.clear();
+    b.finder.search.clear();
     for v in [View::Recent, View::Starred] {
         b.view = Some(v);
         assert_eq!(b.drive_row_line(&drv).as_deref(), Some("in Team"));
@@ -492,7 +492,7 @@ fn kittest_card303_search_recent_starred_rows_say_in_the_drive() {
     // The drive list not loaded: a generic name, never the raw id.
     let mut b = searched(false);
     assert_eq!(b.drive_row_line(&drv).as_deref(), Some("in a shared drive"));
-    b.search.clear();
+    b.finder.search.clear();
     assert!(b.drive_row_line(&drive_file()).is_none(), "My files view: nothing");
 }
 
@@ -516,7 +516,7 @@ fn kittest_card303_drive_file_menu_has_show_in_the_drive() {
     assert_eq!(menu(searched(true), "6f5e355e8ed3c6ff"), (false, true), "own file: Share, no Show in");
     let mut b = searched(true);
     assert_eq!(b.show_in_drive_target(&Item::File("cc0105d6670a73db".into())), Some(("d3608b3f".to_string(), "+d3608b3f".to_string())));
-    b.search.clear();
+    b.finder.search.clear();
     assert_eq!(b.show_in_drive_target(&Item::File("cc0105d6670a73db".into())), None, "not in a listing");
     b.view = Some(View::Starred);
     assert!(b.show_in_drive_target(&Item::File("cc0105d6670a73db".into())).is_some());
