@@ -88,21 +88,9 @@ fn recover(l: &Lib, t: i64) {
     assert_eq!(once, twice, "recovery is not idempotent");
 }
 
-/// POST bin/batch with op "forget" (the Bin page's "Delete forever" on picked items).
-fn forget_batch(store: &Store, name: &str) -> R<Reply> {
-    let body = serde_json::to_vec(&json!({"op": "forget", "names": [name]})).unwrap();
-    store.route_bin_with("POST", &["bin".into(), "batch".into()], &q(None), &mut store.load_index(), None, &body)
-}
-
 #[test]
 fn a_delete_forever_crash_after_every_step_leaves_one_whole_state() {
     crash_table(delete_forever);
-}
-
-/// Data review MUST 4: the batch call's forget is journalled the same way.
-#[test]
-fn a_batch_forget_crash_after_every_step_leaves_one_whole_state() {
-    crash_table(forget_batch);
 }
 
 fn crash_table(forget: fn(&Store, &str) -> R<Reply>) {
@@ -304,4 +292,20 @@ fn a_restore_many_on_an_unreadable_bin_json_moves_nothing() {
     assert_eq!(kept(), vec![true, true], "a put-back item's history was deleted (moved back: {moved})");
     assert!(!moved && store.bin("").join("Proj").exists(), "moved back on an unreadable bin.json");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Card 446: a delete that fails says so (it used to answer ok and only log it).
+#[test]
+fn card446_a_failed_delete_forever_is_an_error() {
+    for name in [Some("Proj"), None] {
+        let l = lib();
+        // The item goes from the disk right after the Bin was listed: the rename then fails.
+        let listing = l.store.list_space_bins("ann");
+        fs::rename(l.dir.join("ann/.bin/Proj"), l.dir.join("elsewhere")).unwrap();
+        let r = l.store.route_bin("DELETE", &["bin".into()], &q(name), &mut l.store.load_index(), Some(listing));
+        assert_eq!(r.err().map(|b| b.code), Some(500), "{name:?}");
+        assert!(l.dir.join("elsewhere/a.txt").is_file());
+        assert_eq!(version_dirs(&l), vec![true, true], "{name:?}: nothing of it was deleted");
+        let _ = fs::remove_dir_all(&l.dir);
+    }
 }

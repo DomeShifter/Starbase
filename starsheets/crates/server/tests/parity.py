@@ -230,6 +230,12 @@ ALLOWED_WORDING = [
      "card 148: the same plain words whether it is gone or not yours to see"),
 ]
 
+# Answers changed on purpose: (method, path, Python status, Rust status, Rust text, why).
+ALLOWED_ANSWER = [
+    ("DELETE", "/api/bin?name=nope", 200, 404, "That isn't in the Bin any more.",
+     "card 446: a delete for good that deleted nothing says so"),
+]
+
 def compare(label, steps, auth):
     results, trees = [], []
     for cmd in ([sys.executable, "-u", PY], [RUST]):
@@ -265,6 +271,9 @@ def compare(label, steps, auth):
             for m, p, old, new, _ in ALLOWED_WORDING:
                 if a[0] == m and a[1].startswith(p) and a[3]["error"] == old and b[3].get("error") == new:
                     b = (*b[:3], {**b[3], "error": old}, b[4])
+        for m, p, old, new, words, _ in ALLOWED_ANSWER:
+            if a[:3] == (m, p, old) and b[2] == new and b[3] == {"error": words}:
+                b = a
         a_cmp, b_cmp = list(a), list(b)
         # A file restored from the bin keeps its id in the Rust server (its versions and sharing
         # come back); files.py gave it a new one. Ids are compared as names, so drop them here.
