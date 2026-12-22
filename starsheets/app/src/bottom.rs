@@ -5,10 +5,10 @@
 use std::sync::{Arc, Weak};
 
 use egui::{Align, Button, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
+use gridcraft_engine::DocState;
 use gridcraft_engine::core::RangeRef;
 use gridcraft_engine::display::{self, Stats};
 use gridcraft_engine::model::{Color, Sheet, Visibility, Workbook};
-use gridcraft_engine::DocState;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
