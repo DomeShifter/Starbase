@@ -760,11 +760,13 @@ impl<'a> Old<'a> {
     }
 
     fn other_path_at(&self, s: &str) -> Option<usize> {
-        self.others.iter().find(|o| s.strip_prefix(o.as_str()).is_some_and(|r| r.starts_with('/')))?;
+        let space = self.others.iter().find(|o| s.strip_prefix(o.as_str()).is_some_and(|r| r.starts_with('/')))?;
         let mut end = s.len();
         for stop in ["\"", "'", "`", "\n", "\r", ": ", ". ", ", ", "; ", " ("] {
-            if let Some(k) = s.find(stop) {
-                end = end.min(k);
+            // Card 407: looked for after the space's own name (it was the whole of `s`, so a name
+            // holding one of these showed the rest of the path, or never ended).
+            if let Some(k) = s[space.len()..].find(stop) {
+                end = end.min(space.len() + k);
             }
         }
         if end == s.len() && s.ends_with('.') {
@@ -1028,6 +1030,57 @@ fn a_top_folder_named_with_a_quote_is_hidden_and_the_rewrite_ends() {
         let got = in_time(top, move || a.outbound_text(&text));
         assert_eq!(got.as_deref(), Some("Couldn't move a folder outside the share: disk full"), "{top}");
     }
+}
+
+/// Card 407: an empty shared path (a damaged record) is no path: the rewrite ends.
+#[test]
+fn an_empty_shared_path_does_not_stop_the_rewrite() {
+    let a = super::Aliases::new(vec![(String::new(), "~x".into())], "bob".into(), vec!["ada".into()], vec![], None);
+    let got = in_time("an empty path", move || a.outbound_text("see ada/Taxes: gone"));
+    assert_eq!(got.as_deref(), Some("see a folder outside the share: gone"));
+}
+
+/// Card 407: a shared drive the folder list doesn't hold (new, deleted, its disk away) is hidden
+/// by its name alone; anything that only looks a little like one is left as it is.
+#[test]
+fn a_drive_missing_from_the_folder_list_is_still_hidden() {
+    let a = super::Aliases::new(vec![], "bob".into(), vec![], vec![], None);
+    let folder = |path: &str| a.outbound(json!({"n": 1, "folder": path}).to_string().as_bytes()).map(|b| String::from_utf8(b).unwrap());
+    let longest = "0123456789abcdef0123456789abcdef";
+    for path in ["+abc123/Plans".to_string(), "+abc123/Plans/Sub".into(), format!("+{longest}/Plans")] {
+        assert_eq!(folder(&path).as_deref(), Some(r#"{"folder":"","n":1}"#), "{path}");
+        assert_eq!(a.outbound_text(&format!("Moved to {path}: ok")).as_deref(), Some("Moved to a folder outside the share: ok"), "{path}");
+    }
+    for path in ["+abc1/Plans".to_string(), "+Team/Plans".into(), "abc123/Plans".into(), "bob/+abc123".into(), format!("+{longest}0/Plans")] {
+        assert_eq!(folder(&path), None, "{path}");
+    }
+}
+
+/// Card 407: the names to look for are top folder names, each once, and never a drive the person
+/// is in (so their long lists are not taken apart for nothing).
+#[tokio::test]
+async fn the_names_to_look_for_are_few() {
+    let (app, ip, boss) = owned().await;
+    let r = post(&app, &ip, "/api/users", &boss, json!({"username": "ada", "name": "ada", "password": "adapassword1"})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let ada = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ada", "password": "adapassword1"})).await);
+    let mut drives = Vec::new();
+    for who in [&ada, &boss] {
+        let id = post(&app, &ip, "/api/drives", who, json!({"name": "Team"})).await.json["id"].as_str().unwrap().to_string();
+        for n in 0..5 {
+            let r = send(&app, &ip, "POST", &format!("/api/folders?path=%2B{id}&name=F{n}"), who, &[], vec![]).await;
+            assert!(r.status < 300, "{}", r.json);
+        }
+        drives.push(format!("+{id}"));
+    }
+    assert!(app.store.folder_index().len() >= 10, "many folders");
+    let me = crate::auth::users(&app.store).into_iter().find(|u| u.username == "ada").unwrap();
+    let a = super::Aliases::for_user(&app.store, &me).unwrap();
+    let mut names: Vec<&str> = a.others.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    let mut want = vec![drives[1].as_str(), "boss"];
+    want.sort_unstable();
+    assert_eq!(names, want, "the drive she is in ({}) is not looked for", drives[0]);
 }
 
 /// Card 407: who is NOT blanked. Each person's own reply about places they may see comes back
