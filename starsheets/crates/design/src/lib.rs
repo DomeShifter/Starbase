@@ -699,6 +699,13 @@ mod comment_rule_tests;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
+#[cfg(feature = "egui")]
+pub mod key_order;
+pub mod key_order_late;
+#[cfg(test)]
+mod key_order_late_tests;
+#[cfg(all(test, feature = "egui"))]
+mod key_order_tests;
 /// Card 319 v3 S5b: what arrives on each kept copy (rule 8 target order), pure.
 pub mod lookalike_arrive;
 /// Card 368 S3b-A2: the three lead decisions of 17 Dec on the giver rule, table tests.
@@ -763,6 +770,10 @@ pub mod reconnect;
 /// Card 303: when an open Docs or Slides file asks for its role again; no egui.
 pub mod role_watch;
 pub mod save;
+/// Card 349: what Docs and Slides decide around a save, written once; no egui.
+pub mod save_rules;
+#[cfg(test)]
+mod save_rules_tests;
 pub mod save_sure;
 pub mod scheme;
 /// Settings that follow your account (card 142): the fixed list, limits and merge; no egui.
