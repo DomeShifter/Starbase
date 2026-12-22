@@ -1087,6 +1087,10 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
             let rel = f.strip_prefix(current.as_str()).unwrap_or(f).trim_start_matches('/');
             !rel.split('/').next().is_some_and(|top| top.starts_with('+'))
         });
+        // A second copy of the files (a move that failed half way, the old folder kept) holds the
+        // drives too, deeper down.
+        let view = driveview::DriveView::of(&app.store, me.as_ref().map_or("", |u| u.username.as_str()));
+        folders.retain(|f| !view.hides_inside(f));
         let ready: Vec<String> = folders.iter().filter(|f| has_starsheets(&app.base.join(f))).cloned().collect();
         return send_json(
             &json!({ "location": app.location, "current": current, "folders": folders, "has_files": ready, "top_has_files": has_starsheets(&app.base) }),

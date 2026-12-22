@@ -44,6 +44,12 @@ impl<'a> DriveView<'a> {
         self.store.spaces && crate::drives::is_drive_space(space) && !self.access().folder_listed(space)
     }
 
+    /// Some piece of `path`, at any depth, is a drive this person is not in: a path from outside the
+    /// files in use, say a second copy of them (`Elsewhere/+<id>/Plans`).
+    pub fn hides_inside(&self, path: &str) -> bool {
+        path.split('/').any(|piece| piece.strip_prefix('+').is_some_and(crate::drives::id_ok) && self.hides(piece))
+    }
+
     fn access(&self) -> &Access {
         self.access.get_or_init(|| {
             let user = crate::auth::users(self.store).into_iter().find(|u| u.username == self.who);

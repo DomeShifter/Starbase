@@ -16,6 +16,19 @@ async fn with_drive() -> (crate::Shared, String) {
     (app, top)
 }
 
+/// A path from outside the files in use: any piece counts, but only one that is a drive's name.
+#[tokio::test]
+async fn a_drive_deeper_in_a_path_is_hidden_from_everyone_not_in_it() {
+    let (app, top) = with_drive().await;
+    let view = |who: &str, path: &str| DriveView::of(&app.store, who).hides_inside(path);
+    for path in [top.clone(), format!("Old/{top}"), format!("Old/{top}/Plans"), format!("A/B/{top}/Plans")] {
+        assert!(!view("ann", &path) && view("boss", &path) && view("", &path), "{path}");
+    }
+    for path in ["Old/+music", "Old/ann/Box", "Old/x+abc123/y", ""] {
+        assert!(!view("boss", path), "no drive in it: {path:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_drive_is_hidden_from_everyone_not_known_to_be_in_it() {
     let (app, top) = with_drive().await;

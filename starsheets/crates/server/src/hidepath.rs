@@ -41,10 +41,11 @@ pub struct Aliases {
     /// The server's owner: their view, read only when an answer names a shared drive (most never
     /// do, and it is their every request).
     owner: Option<OwnerView>,
+    /// The server's files, to look a folder up by name in a text (None in unit tests).
+    store: Option<Store>,
 }
 
 struct OwnerView {
-    store: Store,
     user: crate::auth::User,
     access: std::sync::OnceLock<Arc<Access>>,
 }
@@ -80,7 +81,7 @@ impl Aliases {
         for (i, (real, _)) in pairs.iter().enumerate() {
             by_real.entry(real.clone()).or_insert(i);
         }
-        Aliases { pairs, me, others: others.into_iter().collect(), files: files.into_iter().collect(), by_real, reach, owner: None }
+        Aliases { pairs, me, others: others.into_iter().collect(), files: files.into_iter().collect(), by_real, reach, owner: None, store: None }
     }
 
     /// None: nothing to hide for this person (the server's owner, sign-in off, or nobody else
@@ -139,7 +140,8 @@ impl Aliases {
                 accounts.push(top.to_string());
             }
         }
-        Self::for_access(&Access::cached(store, true, Some(user), false), &accounts)
+        let shares = Self::for_access(&Access::cached(store, true, Some(user), false), &accounts)?;
+        Some(Aliases { store: Some(same_store(store)), ..shares })
     }
 
     /// What is hidden from this signed-in person, the server's owner too: the last step of every
@@ -153,13 +155,13 @@ impl Aliases {
     /// For the server's owner, who sees every real path: hides only the folders of shared drives
     /// they are not in (D7, card 303).
     fn drives_only(store: &Store, user: &crate::auth::User) -> Aliases {
-        let store = Store { root: store.root.clone(), keep: store.keep, spaces: store.spaces };
-        let owner = OwnerView { store, user: user.clone(), access: std::sync::OnceLock::new() };
-        Aliases { owner: Some(owner), ..Aliases::new(vec![], user.username.clone(), vec![], vec![], None) }
+        let owner = OwnerView { user: user.clone(), access: std::sync::OnceLock::new() };
+        Aliases { owner: Some(owner), store: Some(same_store(store)), ..Aliases::new(vec![], user.username.clone(), vec![], vec![], None) }
     }
 
     fn view(&self) -> Option<&Arc<Access>> {
-        let late = self.owner.as_ref().map(|o| o.access.get_or_init(|| Access::cached(&o.store, true, Some(&o.user), false)));
+        let owner = self.owner.as_ref().zip(self.store.as_ref());
+        let late = owner.map(|(o, store)| o.access.get_or_init(|| Access::cached(store, true, Some(&o.user), false)));
         self.reach.as_ref().or(late)
     }
 
@@ -202,16 +204,23 @@ impl Aliases {
     /// True: `s` is a path in someone else's space that this person may NOT be shown: no
     /// stand-in covers it, it isn't a file shared with them on its own, and they don't reach it
     /// another way. Everything not proven reachable is refused (an allow-list).
+    ///
+    /// Also true outside every space (a second copy of the files beside the one in use:
+    /// `Elsewhere/+<id>/Plans`) when ANY piece is a shared drive they are not in. Not inside a place
+    /// that is theirs or shared with them: they can open that folder, and a blank would only lose it.
     fn is_hidden(&self, s: &str) -> bool {
         if s.starts_with('~') || !s.contains('/') {
             return false;
         }
         let space = crate::store::space_of(s);
         step();
-        if space == self.me || !self.is_other(space) {
+        if space == self.me {
             return false;
         }
-        !self.reachable(s)
+        if self.is_other(space) {
+            return !self.reachable(s);
+        }
+        !drive_name(space) && s.split('/').skip(1).any(|piece| drive_name(piece) && !self.in_that_drive(piece))
     }
 
     /// `s` (someone else's path) lies inside something this person can reach.
@@ -315,10 +324,13 @@ impl Aliases {
         let mut i = 0;
         while i < s.len() {
             // Only a whole path: `bob/Team` never matches inside `bob/Team2` or `xbob/Team`.
-            let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
             let starts_word = !s[..i].chars().next_back().is_some_and(word);
             if let Some((real, alias)) = self.pairs.iter().find(|(real, _)| {
-                starts_word && !real.is_empty() && s[i..].starts_with(real.as_str()) && !s[i + real.len()..].chars().next().is_some_and(word)
+                starts_word
+                    && !real.is_empty()
+                    && s[i..].starts_with(real.as_str())
+                    && !s[i + real.len()..].starts_with(word)
+                    && !self.a_longer_name(&s[i..], real)
             }) {
                 out.push_str(alias);
                 i += real.len();
@@ -346,11 +358,14 @@ impl Aliases {
     /// server's sentence goes on: a quote, a line end, or ": ", ". ", ", ", "; ", " (", and a
     /// full stop at the very end. Never 0: those marks are looked for after the space's own name,
     /// which may hold one itself (a top folder named `'old`). None: `s` doesn't start with someone
-    /// else's space.
+    /// else's space. A folder the server knows is passed whole first: its own name may hold one of
+    /// those marks (`Plans, May`).
     fn other_path_at(&self, s: &str) -> Option<usize> {
         step();
         let (space, rest) = s.split_once('/').filter(|(space, _)| self.is_other(space))?;
-        let start = space.len() + 1;
+        let known = self.known_folder_at(s);
+        let start = known.max(space.len() + 1);
+        let rest = s.get(start..).unwrap_or(rest);
         let mut end = s.len();
         for stop in ["\"", "'", "`", "\n", "\r", ": ", ". ", ", ", "; ", " ("] {
             if let Some(k) = rest.find(stop) {
@@ -361,6 +376,19 @@ impl Aliases {
             end -= 1;
         }
         Some(end)
+    }
+
+    /// The length of the longest folder on the server that `s` starts with; 0 = none.
+    fn known_folder_at(&self, s: &str) -> usize {
+        let whole = |p: &&String| s.strip_prefix(p.as_str()).is_some_and(|rest| !rest.starts_with(word));
+        self.store.as_ref().map_or(0, |store| store.folder_index().values().filter(whole).map(String::len).max().unwrap_or(0))
+    }
+
+    /// `s` starts with the shared folder `real`, but names another one whose name goes on:
+    /// `ada/Plans, May` where only `ada/Plans` is shared.
+    fn a_longer_name(&self, s: &str, real: &str) -> bool {
+        let rest = &s[real.len()..];
+        !rest.is_empty() && !rest.starts_with('/') && self.known_folder_at(s) > real.len()
     }
 
     /// A path found in the server's words (its end is a guess): reachable if it, or a folder
@@ -550,6 +578,15 @@ pub const INBOUND_KEYS: &[&str] = &[
     "original",
     "expect",
 ];
+
+/// A letter of a name in a text: a path that goes on with one is another path.
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
+}
+
+fn same_store(store: &Store) -> Store {
+    Store { root: store.root.clone(), keep: store.keep, spaces: store.spaces }
+}
 
 /// `space` is a shared drive's top folder as this server names them (`+<id>`).
 fn drive_name(space: &str) -> bool {
