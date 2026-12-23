@@ -109,7 +109,9 @@ def main(origin, app, link=False):
         def button(names, want, what):
             """Presses a copy button; `want` is part of what must be on the clipboard."""
             for how in HOW:
-                put_old(); at = target(*names); p.evaluate(f"window.__refuse = {json.dumps(how == 'refused')}; window.__refused = 0"); click(*at); time.sleep(0.8)
+                put_old(); at, was = target(*names), None
+                while at != was: time.sleep(0.7); at, was = target(*names), at  # the window grows once the public link is there
+                p.evaluate(f"window.__refuse = {json.dumps(how == 'refused')}; window.__refused = 0"); click(*at); time.sleep(0.8)
                 refused = p.evaluate("window.__refused"); p.evaluate("window.__refuse = false"); shot(f"{what}-{how}"); got = clipboard()
                 if how == "works": check(want in got, f"{tag}: {what} reaches the clipboard", f"wanted {want!r}, got {got!r}")
                 elif got != "OLD" or not refused: raise Invalid(f"{what}: the clipboard was to refuse: asked {refused} times, holds {got!r}")
