@@ -210,7 +210,7 @@ fn what_a_commenters_answer_says_is_told() {
     };
     let text = "Not saved: what you changed in the text. You can only comment on this document. Copy what you typed, then load the page again.";
     let unread = "Not saved: perhaps not all of it, the server's answer can't be read. Copy what you typed, then load the page again.";
-    let comment = |may: &str| format!("Not saved: a change to a comment. You can only {may}.");
+    let comment = |may: &str| format!("Not saved: a change to a comment. You can only {may}. Load the page again to go on.");
     let one = "Your comment is saved, but its place in the text couldn't be found. It stays in the Comments panel.";
     let two = "2 of your comments are saved, but their places in the text couldn't be found. They stay in the Comments panel.";
     for (v, not_saved, note) in [

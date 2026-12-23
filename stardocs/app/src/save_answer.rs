@@ -91,7 +91,7 @@ pub fn told(answer: &serde_json::Value) -> Told {
     .map(|(_, may)| *may)
     .collect();
     if !may.is_empty() {
-        lines.push(format!("Not saved: a change to a comment. You can only {}.", may.join(", and ")));
+        lines.push(format!("Not saved: a change to a comment. You can only {}. Load the page again to go on.", may.join(", and ")));
     }
     let read = left.is_null() || (left["text"].is_boolean() && ["deleted", "changed", "resolved"].iter().all(|what| left[*what].is_array()));
     if lines.is_empty() && !(answer.is_object() && read) {

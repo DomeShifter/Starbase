@@ -291,7 +291,7 @@ def others(d):
     d.res["his own is saved"] = d.comes(lambda: (on(d.bytes(), "Bobs own") or "").startswith("Sleep"))
     print("  his own on:", repr(on(d.bytes(), "Bobs own")), flush=True)
     d.res["ada's is as she wrote it"] = on(d.bytes(), "Adas remark") == "Sleep" and on(d.bytes(), "Bobs version") is None
-    want = "Not saved: a change to a comment. You can only change your own comments."
+    want = "Not saved: a change to a comment. You can only change your own comments. Load the page again to go on."
     d.res["he is told"] = d.comes(lambda: d.bar() == want, 10)
     s.pg.wait_for_timeout(3000)
     d.res["never Saved"] = d.shell().get("saved") == "failed: " + want
