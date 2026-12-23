@@ -141,7 +141,9 @@ impl Room {
 
     /// Ada clicks the price of row `row` and types, without Enter.
     fn ada_types(&mut self, row: &str, draft: Draft) {
-        let at = place(&wb(&self.ada.state().session), row, "Price").unwrap().1;
+        let (sheet, at) = place(&wb(&self.ada.state().session), row, "Price").unwrap();
+        self.ada.state_mut().run("sheet.activate", json!({"sheet": sheet})).unwrap();
+        self.ada.run_steps(2);
         self.click(at);
         match draft {
             Value => self.keys("hers"),
