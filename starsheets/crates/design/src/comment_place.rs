@@ -2,12 +2,14 @@
 //! the page and the server. Plain text in, a place out; formatting plays no part. Never on other
 //! text: what can't be told for certain is [`Found::Unsure`].
 //!
-//! 1. Exactly one paragraph differs: all others are where they were.
+//! 1. Exactly one paragraph was edited, or one was put in: all others stayed. Beside an equal one it
+//!    can't be told which of the two is new.
 //! 2. Else a fixed point is a text that is there once, before and now (also the beginning and the
 //!    end). A long one is found wherever it went, any other paragraph only when all from the fixed
 //!    point before it to the one after it is the same.
 //! 3. An edited paragraph is looked for between its two fixed points, by its unchanged letters; a
-//!    short or repeated one only when it stands there alone, before and now.
+//!    short or repeated one only when it stands there alone, before and now. Never when a paragraph
+//!    there reads like an old one: that one may have been moved there.
 //! 4. Gone: nothing of it is left there, and its paragraph is nowhere else.
 //!
 //! The caller takes out what isn't text: WordCraft keeps comment marks and other objects as
@@ -96,8 +98,10 @@ struct Known {
 }
 
 fn found_again(old: &[&str], new: &[&str]) -> Known {
-    if old.len() == new.len() && old.iter().zip(new).filter(|(a, b)| a != b).count() == 1 {
-        let same: Vec<_> = (0..old.len()).map(|i| (old[i] == new[i]).then_some(i)).collect();
+    let (one, other) = (unchanged(old, new, false), unchanged(old, new, true));
+    if (new.len() == old.len() || new.len() == old.len() + 1) && one.0 + one.1 + 1 == new.len() {
+        let stayed = |ends, i| still(ends, old.len(), new.len(), i);
+        let same: Vec<_> = (0..old.len()).map(|i| stayed(one, i).filter(|n| stayed(other, i) == Some(*n))).collect();
         return Known { fixed: same.clone(), same };
     }
     let (in_old, in_new) = (places(old), places(new));
@@ -218,6 +222,9 @@ fn letters_left(old: &[&str], new: &[&str], known: &Known, para: usize, from: us
     // A few letters of many: other text that happens to begin or end with the same ones.
     let all = letters(a[skip + from..skip + to].iter().copied());
     if kept * 3 < all || (kept < 3 && kept * 2 < all) || cuts_a_letter(&b, s) || cuts_a_letter(&b, e) {
+        return None;
+    }
+    if new[gap.new.0..gap.new.1].iter().any(|t| old.contains(t)) {
         return None;
     }
     let spot = |at: usize| {
