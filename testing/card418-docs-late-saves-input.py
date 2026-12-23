@@ -431,7 +431,8 @@ def firstsave(d):
         s.need("OLDLETTER" in d.text(), "the letter is open")
         d.typed("ADAONE")
         s.need(s.wait_for(lambda: d.puts, 20, 0.2), "its first save was refused")
-    d.res["she is told what to do"] = d.notice_has("Another folder can be picked with the folder icon", secs=15) or "Another folder can be picked" in json.dumps(d.shell())
+    # The save's own words say it (not the title row's message); they give way to "Saving" during each try.
+    d.res["she is told what to do"] = bool(s.wait_for(lambda: "Another folder can be picked with the folder icon" in (d.shell().get("saved") or ""), 15, 0.2))
     print("  told:", d.shell().get("notice"), "/", d.shell().get("saved"), flush=True)
     s.shot("firstsave-told")
     s.pg.wait_for_timeout(3000)
