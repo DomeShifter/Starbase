@@ -7,9 +7,9 @@ use std::sync::Arc;
 use super::http::get;
 use super::tests::tmp;
 use super::{Config, Photos, is_owner, not_set_up_told};
+use crate::Shared;
 use crate::auth::{self, User};
 use crate::store::Store;
-use crate::Shared;
 
 fn user(name: &str, owner: bool) -> User {
     User { username: name.into(), name: name.into(), colour: "#123456".into(), owner }
@@ -21,7 +21,14 @@ fn an_unwritable_cache_folder_is_told_to_the_owner_only() {
     // A cache "folder" below a plain file can never be made (not-a-directory), root or not.
     let file = s.root.join("in-the-way");
     std::fs::write(&file, b"x").unwrap();
-    let cfg = Config { workers: 1, child_memory: super::decode::CHILD_MEMORY, rescan: None, cache: Some(file.join("sub")), cache_cap: 1 << 30, watch: false };
+    let cfg = Config {
+        workers: 1,
+        child_memory: super::decode::CHILD_MEMORY,
+        rescan: None,
+        cache: Some(file.join("sub")),
+        cache_cap: 1 << 30,
+        watch: false,
+    };
     let short = super::not_set_up().to_string();
     let (ada, bob) = (user("ada", true), user("bob", false));
     // before anything failed: everybody gets the short sentence (a positive control)
@@ -36,7 +43,14 @@ fn an_unwritable_cache_folder_is_told_to_the_owner_only() {
     assert_eq!(super::admin_unavailable_for(&s), told, "the owner-only status page");
     let other = Store { root: tmp("cache-fault-other"), keep: 3, spaces: true };
     assert_eq!(not_set_up_told(&other, true), short, "another store is not told about this one");
-    let ok = Config { workers: 1, child_memory: super::decode::CHILD_MEMORY, rescan: None, cache: Some(s.root.join("cache-ok")), cache_cap: 1 << 30, watch: false };
+    let ok = Config {
+        workers: 1,
+        child_memory: super::decode::CHILD_MEMORY,
+        rescan: None,
+        cache: Some(s.root.join("cache-ok")),
+        cache_cap: 1 << 30,
+        watch: false,
+    };
     Photos::start(&s, ok).unwrap();
     assert_eq!(not_set_up_told(&s, true), short, "fixed: the next start clears it");
 }
