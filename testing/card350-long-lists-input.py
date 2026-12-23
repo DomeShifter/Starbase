@@ -155,7 +155,8 @@ def main():
         click(p, card or "album-card:")
         click(p, "pill-Add photos")
         every = lambda: {int(k): v for k, v in drawn(p, "picker:tile:").items()}
-        first_at = wait(p, lambda: every().get(0)) or [0, 0]
+        wait(p, lambda: len(picker(p).get("ids") or []) >= N)  # "Loading" above the grid is gone, the grid has moved up
+        first_at = wait(p, lambda: still(p, "picker:tile:0")) or [0, 0]
         tiles = lambda: {k: v for k, v in every().items() if first_at[1] - 52 < v[1] < first_at[1] + 368}
         check(wait(p, lambda: 0 in tiles() and len(picker(p).get("ids") or []) >= N), "Add photos lists the pictures", len(picker(p).get("ids") or []))
         shot("add-photos")
