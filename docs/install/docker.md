@@ -164,6 +164,11 @@ last 7 days, 4 weeks and 12 months.
 `-e TZ=Europe/London` to the `docker run` (with Compose, `TZ: "Europe/London"` under
 `environment:`), using your own zone name. Check the dialog afterwards to see it took.
 
+**"Starbase can't tell whether that folder lies outside its own files"**: a new backup folder has to lie
+outside the data folder, and Starbase reads `/proc/self/mountinfo` to check that. The message means it
+could not (`/proc` is not there in a bare chroot, for example); the server's log has the reason. Run
+Starbase in its container or as an ordinary service. Backups that are set up already go on.
+
 **Restoring files.** Restore (same dialog) copies files from a backup into a new folder, "Restored
 from backup <date>", so nothing is overwritten. Under **Whose files** the owner picks their own,
 one other person's, or everyone's.
@@ -190,7 +195,7 @@ was in it when the backup was made (not for accounts removed since).
    ```sh
    restic -r /mnt/backup-disk/starbase-backups snapshots
    restic -r /mnt/backup-disk/starbase-backups restore <backup> --target /tmp/drives --include '/starbase/+*'
-   grep -o '"name": *"[^"]*"' /tmp/drives/starbase/+*/.drive.json      # which folder is which drive
+   grep -oH '"name": *"[^"]*"' /tmp/drives/starbase/+*/.drive.json      # which folder is which drive
    ```
 
 2. Stop Starbase, copy the drive's folder into the data folder, give it to Starbase's user and start
@@ -206,7 +211,8 @@ was in it when the backup was made (not for accounts removed since).
 
    When the folder is still there and only its member list is damaged, copy just that file:
    `sudo cp /tmp/drives/starbase/+<id>/.drive.json ~/starbase/data/+<id>/`, then the last two lines.
-3. Delete `/tmp/drives`: it holds the files of every shared drive.
+3. Then check the drive's members: someone taken out since the backup is in it again.
+4. Delete `/tmp/drives`: it holds the files of every shared drive.
 
 ### With restic, without Starbase
 

@@ -19,7 +19,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustic_backend::BackendOptions;
 use rustic_core::{
@@ -39,7 +38,9 @@ const SKIP: &[&str] = &["!*.tmp", "!.moving-*", "!**/.starbase-restoring-*", "!.
 /// is made again, and restic compares a backup with the last one from the same host.
 const HOST: &str = "starbase";
 
-static RUNNING: AtomicBool = AtomicBool::new(false);
+/// The servers (by their data folder) with a backup running, or one being deleted or started again.
+/// A program is one server; the tests run many side by side.
+static RUNNING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 /// Settings file reads and writes, one at a time.
 static FILE: Mutex<()> = Mutex::new(());
 
@@ -49,8 +50,8 @@ pub fn settings_path(base: &Path) -> PathBuf {
     base.join(".starsheets-backup.json")
 }
 
-pub fn running() -> bool {
-    RUNNING.load(Ordering::SeqCst)
+pub fn running(base: &Path) -> bool {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains(base)
 }
 
 pub fn load(base: &Path) -> Map<String, Value> {
@@ -313,11 +314,11 @@ fn mend(base: &Path, to: &str, key: &str) -> Result<usize, String> {
 }
 
 /// Takes the one backup slot for work other than a backup (delete, start again).
-fn reserve(busy: &str) -> Result<Run, String> {
-    if RUNNING.swap(true, Ordering::SeqCst) {
+fn reserve(base: &Path, busy: &str) -> Result<Run, String> {
+    if !RUNNING.lock().unwrap_or_else(|e| e.into_inner()).insert(base.to_path_buf()) {
         return Err(busy.into());
     }
-    Ok(Run { _reserved: () })
+    Ok(Run { reserved: base.to_path_buf() })
 }
 
 fn folder_and_key(base: &Path) -> Result<(String, String), String> {
@@ -364,7 +365,7 @@ pub fn frees(base: &Path, id: &str) -> Result<u64, String> {
 /// Deletes backup `id` and frees the space only it used straight away (no Undo, card 212).
 /// Returns the bytes freed.
 pub fn delete(base: &Path, id: &str) -> Result<u64, String> {
-    let _run = reserve(BUSY)?;
+    let _run = reserve(base, BUSY)?;
     let (to, key) = folder_and_key(base)?;
     let repo = open(&to, &key)?;
     let snaps = repo.get_all_snapshots().map_err(|e| unreadable("snapshots", e))?;
@@ -387,7 +388,7 @@ pub fn delete(base: &Path, id: &str) -> Result<u64, String> {
 /// "Start new backups here" (card 212): a damaged or emptied folder gets a new set of backups,
 /// locked with the same recovery key. Only restic's own parts are removed.
 pub fn fresh(base: &Path) -> Result<(), String> {
-    let _run = reserve(BUSY)?;
+    let _run = reserve(base, BUSY)?;
     let (to, key) = folder_and_key(base)?;
     let dir = Path::new(&to);
     match found(dir) {
@@ -411,13 +412,97 @@ pub fn fresh(base: &Path) -> Result<(), String> {
     .map_err(|e| went_wrong("The new backups couldn't be started.", "settings", e))
 }
 
-/// Checks a folder chosen for backups and gets it ready: an empty (or new) folder becomes a new
-/// backup store locked with `key`; one that already holds backups must open with `key`.
-pub fn prepare(to: &str, key: &str) -> Result<&'static str, String> {
+/// Card 407: where among Starbase's own files `to` lies, if it does: "files" (what it shows) or
+/// "data" (elsewhere in the data folder, which the owner can choose as the files). Backups hold every
+/// shared drive, and the owner has their key: from there they could be downloaded and opened at home.
+fn among_the_files(to: &str, base: &Path, root: &Path) -> std::io::Result<Option<&'static str>> {
+    for (top, place) in [(root, "files"), (base, "data")] {
+        if crate::mounts::shown_by_the_app(Path::new(to), &[top])? {
+            return Ok(Some(place));
+        }
+    }
+    Ok(None)
+}
+
+/// Refuses a newly chosen folder among the files, or one that can't be told.
+pub fn refuse_among_the_files(to: &str, base: &Path, root: &Path) -> Result<(), String> {
+    match among_the_files(to, base, root) {
+        Ok(None) => Ok(()),
+        Ok(Some(place)) => Err(lies_inside(place)),
+        Err(e) => Err(went_wrong(
+            "Starbase can't tell whether that folder lies outside its own files, so it can't be used for backups: see \"Backups\" in the install guide.",
+            "where",
+            e,
+        )),
+    }
+}
+
+fn lies_inside(place: &str) -> String {
+    let place = if place == "files" { "the files Starbase shows" } else { "Starbase's data folder" };
+    format!(
+        "That folder lies inside {place}. Backups hold everyone's files and every shared drive, so choose another folder, best on another disk or share."
+    )
+}
+
+/// The folder in use lies among the files (chosen before this was refused, or linked in since):
+/// said in Settings.
+pub fn lies_among_the_files(to: &str, base: &Path, root: &Path) -> Option<&'static str> {
+    if to.is_empty() { None } else { among_the_files(to, base, root).ok().flatten() }
+}
+
+/// The setting that says what [`outside_now`] answered when the folder was found outside the files.
+pub const OUTSIDE: &str = "outside";
+
+/// The backup folder `to` and the folder it really is, links followed.
+pub fn outside_now(to: &str) -> Value {
+    json!({ "to": to, "is": std::fs::canonicalize(to).ok() })
+}
+
+/// Before a backup: once outside the files, `to` may not become a link to a folder among them. The
+/// same folder as before goes on whatever was linked in since, and so does one chosen before this
+/// was asked: no backups at all would be worse, and Settings says where it lies. For the same reason
+/// it goes on, with a line in the log, when that can't be told or can't be remembered.
+fn still_outside(base: &Path, to: &str, was: Option<&Value>, root: &Path) -> Result<(), String> {
+    let now = outside_now(to);
+    if was == Some(&now) {
+        return Ok(());
+    }
+    match among_the_files(to, base, root) {
+        Ok(None) => {
+            let saved = update(base, |s| {
+                s.insert(OUTSIDE.into(), now);
+            });
+            if let Err(e) = saved {
+                eprintln!("backup: settings: {e}");
+            }
+            Ok(())
+        }
+        Ok(Some(place)) if was.is_some_and(|w| w["to"] == now["to"]) => Err(lies_inside(place)),
+        Ok(Some(_)) => Ok(()),
+        Err(e) => {
+            eprintln!("backup: can't tell whether the backup folder lies among the files: {e}");
+            Ok(())
+        }
+    }
+}
+
+/// Slips in a backup folder's path, before anything else is asked about it.
+pub fn path_makes_sense(to: &str) -> Result<(), String> {
     let dir = Path::new(to);
     if !dir.is_absolute() {
         return Err("Give the whole path of the folder, starting with /.".into());
     }
+    if !dir.is_dir() && !dir.parent().is_some_and(Path::is_dir) {
+        return Err("That folder doesn't exist, and neither does the one it would go in.".into());
+    }
+    Ok(())
+}
+
+/// Checks a folder chosen for backups and gets it ready: an empty (or new) folder becomes a new
+/// backup store locked with `key`; one that already holds backups must open with `key`.
+pub fn prepare(to: &str, key: &str) -> Result<&'static str, String> {
+    path_makes_sense(to)?;
+    let dir = Path::new(to);
     match found(dir) {
         Found::Store => {
             open(to, key)?;
@@ -430,9 +515,6 @@ pub fn prepare(to: &str, key: &str) -> Result<&'static str, String> {
         }
         Found::Empty => {}
         Found::Missing => {
-            if !dir.parent().is_some_and(Path::is_dir) {
-                return Err("That folder doesn't exist, and neither does the one it would go in.".into());
-            }
             std::fs::create_dir(dir).map_err(|e| format!("Can't make that folder: {e}"))?;
         }
     }
@@ -449,12 +531,12 @@ pub fn prepare(to: &str, key: &str) -> Result<&'static str, String> {
 
 /// Reserves the one backup slot before starting work, including work handed to a thread.
 pub struct Run {
-    _reserved: (),
+    reserved: PathBuf,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
-        RUNNING.store(false, Ordering::SeqCst);
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.reserved);
     }
 }
 
@@ -465,7 +547,7 @@ pub fn start(base: &Path) -> Result<Run, String> {
     if !enabled(&read_settings(base)) {
         return Err(DISABLED.into());
     }
-    reserve("A backup is running already.")
+    reserve(base, "A backup is running already.")
 }
 
 impl Run {
@@ -517,6 +599,9 @@ fn run_inner(base: &Path, root: &Path, why: &str, left_out: &[String]) -> Result
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?.to_string();
     let key = s.get("key").and_then(Value::as_str).ok_or("There is no recovery key.")?.to_string();
     let dir = Path::new(&to);
+    if dir.is_dir() {
+        still_outside(base, &to, s.get(OUTSIDE), root)?;
+    }
     let mut fresh = "";
     match found(dir) {
         Found::Store => {}
@@ -835,6 +920,10 @@ pub fn restore_skipping(
     };
     let all = inside.is_empty();
     let visible = move |p: &Path| {
+        // Card 407: an old second copy of the files has its own: accounts, versions, the ids.
+        if p.components().any(|c| c.as_os_str() == ".starsheets") {
+            return false;
+        }
         let mut parts = p.components();
         if all && parts.next().is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
             return false;

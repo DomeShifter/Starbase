@@ -119,8 +119,7 @@ async fn the_access_rule_covers_a_second_copy_and_no_ones_own_folder() {
     assert_eq!(sees(&view(&w.boss_is), &copy), all, "in the drive: as before");
     // bob, given folders of the second copy by name: still nothing of the drive's part.
     for dir in [copy.as_str(), "Elsewhere/ann/Box"] {
-        let r = boss_posts(&w, &format!("/api/folders/sharing?path={}", enc(dir)), json!({"people": {w.bob_is.as_str(): "edit"}})).await;
-        assert_eq!(r.status, 200, "{dir}: {}", r.json);
+        given_before(&w, dir, Role::None);
     }
     let bobs = view(&w.bob_is);
     assert_eq!((bobs.folder_role("Elsewhere/ann/Box"), bobs.folder_listed("Elsewhere/ann/Box")), (Role::Edit, true), "control");
@@ -163,8 +162,9 @@ async fn a_public_link_opens_no_drive_file_in_a_second_copy() {
     for (folder, opens) in [("Elsewhere/ann/Box", true), (copy.as_str(), false)] {
         let row = list["files"].as_array().unwrap().iter().find(|f| f["folder"] == json!(folder)).unwrap();
         let id = row["id"].as_str().unwrap();
-        let made = boss_posts(&w, &format!("/api/files/{id}/sharing"), json!({"public": {"on": true}})).await;
-        let token = made.json["public"]["token"].as_str().unwrap_or_else(|| panic!("{}", made.json)).to_string();
+        // As one made before a drive's part of a copy could not be shared any more.
+        crate::publiclink::update(&w.app.store, id, &json!({"public": {"on": true}})).unwrap();
+        let token = crate::publiclink::describe(&w.app.store, id)["token"].as_str().expect("a link").to_string();
         let r = w.ask("GET", &format!("/api/public/{token}/download"), "", vec![]).await;
         assert_eq!(r.status == 200, opens, "{folder}: {} {}", r.status, r.json);
     }
@@ -250,6 +250,16 @@ async fn an_album_shows_no_picture_of_a_drive_in_a_second_copy_to_an_outsider() 
     w.quiet(&r, "the album");
 }
 
+/// `dir` shared with bob by name (and by this General access), as it could be before a drive's part
+/// of a second copy was refused; bob is told, as the route does.
+fn given_before(w: &World, dir: &str, link: Role) {
+    let store = &w.app.store;
+    let id = store.folder_index().iter().find(|(_, p)| *p == dir).unwrap_or_else(|| panic!("no id for {dir}")).0.clone();
+    let share = crate::sharing::Share { people: vec![(w.bob_is.clone(), Role::Edit)], link, ..Default::default() };
+    crate::sharing::set(store, crate::sharing::Item::Folder(&id), &share).unwrap();
+    crate::sharenotices::told(store, &w.bob_is, "folder", &id, &w.boss_is, "edit").unwrap();
+}
+
 /// The id of the file at `path`, as the server's list has it.
 fn id_at(w: &World, path: &str) -> String {
     w.app.store.index().iter().find(|(_, p)| *p == path).unwrap_or_else(|| panic!("no id for {path}")).0.clone()
@@ -292,13 +302,8 @@ async fn a_share_on_a_drives_part_of_a_second_copy_names_it_to_no_outsider() {
     let copy = second_copy(&w);
     owner_in(&w, Some("viewer")).await;
     boss_gets(&w, "/api/files").await;
-    for (dir, body) in [
-        (copy.as_str(), json!({"people": {w.bob_is.as_str(): "edit"}, "link": "view"})),
-        ("Elsewhere/ann/Box", json!({"people": {w.bob_is.as_str(): "edit"}})),
-    ] {
-        let r = boss_posts(&w, &format!("/api/folders/sharing?path={}", enc(dir)), body).await;
-        assert_eq!(r.status, 200, "{dir}: {}", r.json);
-    }
+    given_before(&w, &copy, Role::View);
+    given_before(&w, "Elsewhere/ann/Box", Role::None);
     let bob = w.user(&w.bob_is);
     let roots = || {
         let a = Access::new(&w.app.store, true, Some(&bob));
@@ -342,6 +347,160 @@ async fn the_owners_old_jobs_in_a_second_copy_stop_naming_the_drive() {
     assert!(r.json["moved"] == json!(1) && w.named(&r.json.to_string()).is_some(), "control: in the drive: {}", r.json);
     owner_in(&w, None).await;
     w.quiet(&boss_gets(&w, &url).await, "the owner's own job");
+}
+
+/// A folder named in a request has to be one the server's list holds, spelled the same way: on a
+/// disk that ignores upper and lower case `old/files` is `Old/Files`, and one put there a moment ago
+/// was never looked through.
+#[tokio::test]
+async fn a_folder_the_list_does_not_hold_is_not_taken_into_ones_own_files() {
+    let w = world().await;
+    std::fs::create_dir_all(w.app.store.full("Old/Plain copy")).unwrap();
+    std::fs::create_dir_all(w.app.store.full("Old/Plain move")).unwrap();
+    crate::listcache::changed();
+    owner_in(&w, None).await;
+    boss_gets(&w, "/api/files").await;
+    let boss = w.boss_is.as_str();
+    let user = w.user(boss);
+    const NOT_LISTED: &str = "That folder isn't in the list of files yet. Reload the page and try again.";
+    let view = Access::cached(&w.app.store, true, Some(&user), false);
+    std::fs::create_dir_all(w.app.store.full(&format!("Old/Just now/{}", w.plans()))).unwrap();
+    for from in ["Old/Just now", "old/plain copy", "OLD/Plain copy"] {
+        assert_eq!(view.drive_move(from, boss), Some(NOT_LISTED), "{from}");
+    }
+    for act in ["copy", "move"] {
+        let go = async |from: &str| boss_posts(&w, &format!("/api/folders/{act}?path={}&to={boss}", enc(from)), json!({})).await;
+        let r = go(&format!("old/plain {act}")).await;
+        assert_eq!((r.status, &r.json["error"]), (403, &json!(NOT_LISTED)), "{act}: {}", r.json);
+        assert!(go(&format!("Old/Plain {act}")).await.status < 300, "control: {act}, spelled as in the list");
+    }
+    // A new name, or another place in the same space, given to a folder by another spelling of its
+    // own (short names on a Windows share) would leave a drive's part with an ordinary name.
+    std::fs::create_dir_all(w.app.store.full("Old/Plain name")).unwrap();
+    std::fs::create_dir_all(w.app.store.full("Old/Deep")).unwrap();
+    crate::listcache::changed();
+    boss_gets(&w, "/api/files").await;
+    for act in ["rename?name=New&path=", "move?to=Old%2FDeep&path="] {
+        let go = async |from: &str| boss_posts(&w, &format!("/api/folders/{act}{}", enc(from)), json!({})).await;
+        let r = go("old/plain name").await;
+        assert_eq!((r.status, &r.json["error"]), (403, &json!(NOT_LISTED)), "{act}: {}", r.json);
+        let listed = if act.starts_with("rename") { "Old/Plain name" } else { "Old/New" };
+        assert!(go(listed).await.status < 300, "control: {act}, spelled as in the list");
+        crate::listcache::changed();
+        boss_gets(&w, "/api/files").await;
+    }
+    // A file that is gone, in a "move many": the job's own words, not those for a folder.
+    let r = boss_posts(&w, "/api/files/batch", json!({"op": "move", "items": [{"id": "nosuchid", "folder": boss}]})).await;
+    let job = r.json["job"].as_str().unwrap_or_else(|| panic!("{}", r.json)).to_string();
+    let r = until(&w, &format!("/api/files/batch/{job}"), |v| v["failed"].as_array().is_some_and(|f| !f.is_empty())).await;
+    assert_eq!(r["failed"][0]["why"], json!("It is no longer there."), "{r}");
+    // A file of a folder outside every space moves as before.
+    std::fs::write(w.app.store.full("Old/Loose.csv"), b"a\n").unwrap();
+    crate::listcache::changed();
+    boss_gets(&w, "/api/files").await;
+    let r = boss_posts(&w, &format!("/api/files/{}/move?folder={boss}", id_at(&w, "Old/Loose.csv")), json!({})).await;
+    assert!(r.status < 300, "control: a file: {}", r.json);
+}
+
+/// The drive's folder in the copy, its id in capitals: the same drive, so not to be renamed into an
+/// ordinary folder, not listed and not named.
+#[tokio::test]
+async fn a_drives_part_spelled_in_capitals_is_still_the_drives() {
+    // An id of digits only (1 in 43) has no other spelling: the last check would prove nothing.
+    let w = loop {
+        let w = world().await;
+        if w.drive.bytes().any(|b| b.is_ascii_alphabetic()) {
+            break w;
+        }
+    };
+    let id = format!("ab{}", &w.drive[2..]);
+    let (lower, upper) = (format!("Elsewhere/+{id}"), format!("Elsewhere/+{}", id.to_uppercase()));
+    std::fs::create_dir_all(w.app.store.full(&format!("{upper}/{SECRET}"))).unwrap();
+    std::fs::create_dir_all(w.app.store.full("Elsewhere/+Music")).unwrap();
+    crate::listcache::changed();
+    owner_in(&w, None).await;
+    let r = boss_gets(&w, "/api/files").await;
+    let told = r.json.to_string();
+    assert!(!told.contains(SECRET) && !told.contains(&upper[10..]), "the list: {told}");
+    assert!(told.contains("Elsewhere/+Music"), "control: a folder that is no drive's");
+    let user = w.user(&w.boss_is);
+    let view = Access::new(&w.app.store, true, Some(&user));
+    for path in [&lower, &upper] {
+        assert_eq!(view.unseen_drive(path), Some(&path[10..]), "{path}");
+        let plans = format!("{path}/{SECRET}");
+        let body = json!({"folder": plans, "roles": {plans.as_str(): "view"}}).to_string();
+        let shown = crate::hidepath::Aliases::for_person(&w.app.store, &user).outbound(body.as_bytes()).expect("rewritten");
+        assert_eq!(serde_json::from_slice::<Value>(&shown).unwrap(), json!({"folder": "", "roles": {}}), "{path}");
+    }
+    let r = boss_posts(&w, &format!("/api/folders/rename?path={}&name=Plain", enc(&upper)), json!({})).await;
+    assert_eq!(r.status, 403, "{}", r.json);
+    assert!(w.app.store.full(&upper).is_dir() && !w.app.store.full("Elsewhere/Plain").exists(), "it keeps its name");
+    let r = boss_posts(&w, "/api/folders/rename?path=Elsewhere%2F%2BMusic&name=Plain", json!({})).await;
+    assert!(r.status < 300, "control: {}", r.json);
+    // Someone in the drive has it under either spelling.
+    std::fs::create_dir_all(w.app.store.full(&format!("Elsewhere/+{}", w.drive.to_uppercase()))).unwrap();
+    owner_in(&w, Some("viewer")).await;
+    let view = Access::new(&w.app.store, true, Some(&user));
+    assert_eq!(view.unseen_drive(&format!("Elsewhere/+{}/x", w.drive.to_uppercase())), None, "in the drive");
+}
+
+/// A share or a public link on a drive's part of a second copy would start to work without a word
+/// once the item is moved out: refused, as in the drive itself. An old one can still be taken away.
+#[tokio::test]
+async fn a_drives_part_of_a_second_copy_can_not_be_shared() {
+    let w = world().await;
+    let copy = second_copy(&w);
+    owner_in(&w, Some("viewer")).await;
+    boss_gets(&w, "/api/files").await;
+    let bob = w.bob_is.as_str();
+    let public = json!({"public": {"on": true}});
+    let adds = [json!({"people": {bob: "view"}}), json!({"link": "view"}), json!({"people": {bob: "remove", "cy": "view"}, "link": "none"})];
+    let (in_drive, beside) = (id_at(&w, &format!("{copy}/Copied.csv")), id_at(&w, "Elsewhere/ann/Box/Plain.csv"));
+    let of = |file: &str, dir: &str| (format!("/api/files/{file}/sharing"), format!("/api/folders/sharing?path={}", enc(dir)));
+    let (file, folder) = of(&in_drive, &copy);
+    for (uri, body) in adds.iter().map(|b| (&folder, b)).chain(adds.iter().chain([&public]).map(|b| (&file, b))) {
+        let r = boss_posts(&w, uri, body.clone()).await;
+        assert_eq!((r.status, &r.json["error"]), (403, &json!(crate::sharing::DRIVE_NO_SHARES)), "{uri} {body}");
+    }
+    assert!(!crate::sharing::get(&w.app.store, crate::sharing::Item::File(&in_drive)).is_shared(), "nothing was kept");
+    assert!(crate::publiclink::describe(&w.app.store, &in_drive)["token"].as_str().is_none(), "no link was made");
+    let (file, folder) = of(&beside, "Elsewhere/ann/Box");
+    for (uri, body) in [(&folder, &adds[0]), (&file, &adds[0]), (&file, &public)] {
+        assert_eq!(boss_posts(&w, uri, body.clone()).await.status, 200, "control: beside the drive's part: {uri} {body}");
+    }
+    // One from before.
+    given_before(&w, &copy, Role::View);
+    crate::publiclink::update(&w.app.store, &in_drive, &public).unwrap();
+    let (file, folder) = of(&in_drive, &copy);
+    let r = boss_posts(&w, &folder, json!({"people": {bob: "remove"}, "link": "none"})).await;
+    assert_eq!((r.status, &r.json["people"].as_array().unwrap().iter().any(|p| p["username"] == json!(bob))), (200, &false), "{}", r.json);
+    let r = boss_posts(&w, &file, json!({"public": {"on": false}})).await;
+    assert_eq!((r.status, &r.json["public"]["on"]), (200, &json!(false)), "{}", r.json);
+}
+
+/// A folder ABOVE the drive's part is shared with bob, and the drive's part is on the move: his list
+/// does not show it by its bare name either.
+#[tokio::test]
+async fn a_share_of_the_folder_above_does_not_name_the_drives_part() {
+    let w = world().await;
+    std::fs::create_dir_all(w.app.store.full(&format!("Old/Files/{}", w.plans()))).unwrap();
+    std::fs::create_dir_all(w.app.store.full("Old/Files/Sub")).unwrap();
+    crate::listcache::changed();
+    boss_gets(&w, "/api/files").await;
+    given_before(&w, "Old/Files", Role::None);
+    let part = format!("Old/Files/+{}", w.drive);
+    let shown = |path: &str| {
+        let a = crate::hidepath::Aliases::for_user(&w.app.store, &w.user(&w.bob_is)).expect("bob has a share");
+        let body = json!({"moving": {path: ""}, "folder": path}).to_string();
+        a.outbound(body.as_bytes()).map_or(body, |b| String::from_utf8(b).unwrap())
+    };
+    let sub = shown("Old/Files/Sub");
+    assert!(sub.contains("/Sub") && !sub.contains("Old/"), "control: what is shared, by its stand-in: {sub}");
+    for path in [part.clone(), format!("Old/Files/{}", w.plans())] {
+        assert_eq!(serde_json::from_str::<Value>(&shown(&path)).unwrap(), json!({"moving": {}, "folder": ""}), "{path}");
+    }
+    w.members(json!([["ann", "manager"], [w.bob_is, "viewer"]])).await;
+    assert!(shown(&part).contains(&format!("+{}", w.drive)), "control: in the drive");
 }
 
 /// What the rule costs a list of 20,000 files, in ordinary folders and in a folder of ann's whose
