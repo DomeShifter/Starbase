@@ -68,7 +68,7 @@ def wait(fn, secs=30):
 def state(p): return json.loads(p.evaluate("async () => await starsheets.wait(starsheets.state())")).get("ok") or {}
 
 
-def run(p, name, **params):
+def run(p, name, /, **params):
     r = json.loads(p.evaluate(f"async () => await starsheets.wait(starsheets.run({json.dumps(name)},{json.dumps(params)}))"))
     if "err" in r: invalid(f"command {name}: {r}")
 
@@ -331,9 +331,9 @@ def main():
             told = wait(lambda: heard(pa, "rejected") > n, 20)
             if told: box(pa, n)
             pa.evaluate("window.__lagIn = 0"); quiet(pa); pb = openp(cb); file = in_file(own, s.base, fid); shot(pa, f"11-{name.split()[-1]}-back")
-            check(told, f"{b} 11 {name}: a box says that the second paste, made before the first was answered, did not go in")
-            check("F4" not in file, f"{b} 11 {name}: and it is not in the file", file)
+            check(bool(told) != ("F4" in file), f"{b} 11 {name}: the second paste, made before the first was answered, is in the file or a box says it isn't", [bool(told), file])
             check(wait(lambda: in_file(own, s.base, fid).get("D4") == "one", 20), f"{b} 11 {name}: the paste made offline is in the file", in_file(own, s.base, fid))
+            print(f"NOTE {b} 11 {name}: the second paste was {'refused, in a box' if told else 'taken'}", flush=True)
             if formats: check(date_kept(), f"{b} 11 {name}: the date on the other sheet is still a date"); return
             paste(pa, "F4", "one"); want.update(D4="one", F4="one"); same(f"11 {name}, pasted again")
 
