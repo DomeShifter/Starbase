@@ -216,10 +216,18 @@ def between(origin):
                 if not t: raise Invalid(f"no {name}: {sorted(state()['targets'])[:60]}")
                 click(t[0] + t[2] / 2, t[1] + t[3] / 2) if len(t) == 4 else click(*t)
 
+            def link():
+                """Share's Copy link, pressed once the window has its size (it grows when the server answered)."""
+                at, was = state()["targets"].get("share: copy link"), None
+                while at != was or not at: time.sleep(0.7); at, was = state()["targets"].get("share: copy link"), at
+                target("share: copy link"); says = "Copied" in state()["targets"]; w.shot(os.path.join(s.shots, f"{tag}-link.png".replace(" ", "-")))
+                if not says: raise Invalid("the Share window does not say Copied")
+                keys("Escape")
+
             def copy(where):
                 if where == "another tab": keys("ctrl+t"); time.sleep(0.6); keys(*"tabtext"); keys("ctrl+a", "ctrl+c"); keys("ctrl+w"); time.sleep(0.6); return "tabtext"
                 if where == "the address bar": keys("ctrl+l"); keys("ctrl+a", "ctrl+c"); return "file=" + fid
-                if where == "Share, Copy link": target("Share"); time.sleep(1.5); target("share: copy link"); keys("Escape"); return "file=" + fid
+                if where == "Share, Copy link": target("Share"); time.sleep(1.5); link(); return "file=" + fid
                 if where == "nothing": return None
                 o = s.browser.browser_type.launch(headless=False); others.append(o); q = o.new_page(); q.set_content("<title>other-window</title><textarea id=t>wintext</textarea>"); time.sleep(1.5)
                 out("windowfocus", out("search", "--onlyvisible", "--name", "other-window").split()[-1]); time.sleep(0.6); q.click("#t"); keys("ctrl+a", "ctrl+c"); front(); return "wintext"  # stays open: on Linux the clipboard goes with its program
