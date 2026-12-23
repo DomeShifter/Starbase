@@ -50,7 +50,6 @@ mod versions;
 mod who;
 mod wordcount;
 
-#[cfg(any(target_arch = "wasm32", test))]
 mod opening;
 #[cfg(any(target_arch = "wasm32", test))]
 mod save_answer;
@@ -112,6 +111,9 @@ mod paste_limits_tests;
 mod paste_table_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
+// Card 458: only the file's own document is saved.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod own_tests;
 // Card 359: deleting all of a comment's text deletes the comment (and its replies).
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod comment_delete_tests;

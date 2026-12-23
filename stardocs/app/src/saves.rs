@@ -1,22 +1,16 @@
 //! One document's saves and what is on the page, without the browser, so the rules are tested on
-//! the desktop (card 418; the same rules and names as Slides' `savequeue.rs`, card 417). The
-//! sending, waiting and trying again is the house loop ([`SaveLoop`]).
+//! the desktop (card 418). What Slides decides the same way is in `starbase_design::save_rules`
+//! (card 349); the sending, waiting and trying again is the house loop ([`SaveLoop`]).
 //!
 //! Every save carries the version its content was made on ([`Save::base`]). That version moves only
 //! with this page's own saves, never because the file was read again: a kept save then gets the
 //! server's 409, and becomes a conflicted copy instead of replacing someone's newer work.
 
 use starbase_design::save::{After, Reply, SaveLoop};
+pub use starbase_design::save_rules::{Copied, Page, Save, Step, copied, next_step, typed_too_early};
 
 /// How long after a copy could not be made it is tried again (seconds).
 const COPY_RETRY: f64 = 15.0;
-
-/// Content to save, and the file version it was made on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Save {
-    pub bytes: Vec<u8>,
-    pub base: String,
-}
 
 /// What became of a save that was sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,78 +23,6 @@ pub enum Answer {
     TryAgain(Reply),
     /// Not saved, and trying again can't help. Still kept, and still unsaved.
     Refused,
-}
-
-/// What is on the page.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Page {
-    /// The file (or this person's own newer content of it): it can be edited and saved.
-    #[default]
-    Live,
-    /// An older version, from Version history. `restored` as in [`Page::Returning`], when she
-    /// looked at another one before the restored file was back.
-    Older { restored: bool },
-    /// On the way to the file as it is now (`restored`: a version was just restored). What is on
-    /// the page is not the file, so nothing is edited or saved.
-    Returning { restored: bool },
-    /// The file could not be opened: the page is blank, and is never saved over it.
-    NotOpened,
-}
-
-impl Page {
-    fn restored(self) -> bool {
-        matches!(self, Page::Older { restored: true } | Page::Returning { restored: true })
-    }
-
-    /// An older version is picked.
-    pub fn look(self) -> Page {
-        Page::Older { restored: self.restored() }
-    }
-
-    /// Back from it, to the file.
-    pub fn back(self) -> Page {
-        Page::Returning { restored: self.restored() }
-    }
-}
-
-/// What happens to a save that became a copy because the file had changed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Copied {
-    /// Its content is on the page, which goes on with the copy.
-    Open,
-    /// The page stays with the file. `restored`: it was this page's own Restore that changed it.
-    Beside { restored: bool },
-}
-
-/// `restoring`: a Restore was asked for and the file is not on its way back yet.
-pub fn copied(page: Page, restoring: bool) -> Copied {
-    match page {
-        Page::Live if !restoring => Copied::Open,
-        _ => Copied::Beside { restored: restoring || page.restored() },
-    }
-}
-
-/// What to do next on the way to the file ([`next_step`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    Nothing,
-    /// A save is on its way: its answer decides.
-    Wait,
-    /// The person's own unsaved content comes back on the page, on its own version.
-    ShowKept,
-    /// The kept save is older than the Restore: it becomes a copy, never a save.
-    PutAside,
-    Read,
-}
-
-pub fn next_step(page: Page, busy: bool, kept: bool) -> Step {
-    match page {
-        Page::Live | Page::Older { .. } | Page::NotOpened => Step::Nothing,
-        Page::Returning { .. } if busy => Step::Wait,
-        Page::Returning { restored: true } if kept => Step::PutAside,
-        Page::Returning { restored: false } if kept => Step::ShowKept,
-        Page::Returning { .. } => Step::Read,
-    }
 }
 
 /// Whether the unsent changes of an earlier visit may take the page now, after Send: they go over
@@ -125,12 +47,6 @@ pub fn send_step(page: Page, typing: bool, saves: &Saves) -> SendStep {
     }
     let refused = page == Page::Live && !typing && saves.refused.is_some();
     if refused || page == Page::NotOpened { SendStep::OfferAgain } else { SendStep::Wait }
-}
-
-/// Whether letters typed now were meant for a page that is on its way. `asking`: a question (the
-/// file's password) is open; `in_a_box`: a text box has the keyboard.
-pub fn typed_too_early(page: Page, asking: bool, in_a_box: bool) -> bool {
-    matches!(page, Page::Returning { .. }) && !asking && !in_a_box
 }
 
 /// Why nothing can be downloaded now: a download is what is on the page, and there is nothing real

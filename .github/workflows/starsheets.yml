@@ -6,9 +6,9 @@ on:
   push:
     branches: [main]
     tags: ["starsheets-v*"]
-    paths: ["starsheets/**", "stardocs/app/src/**", "slides/app/src/**", ".github/workflows/starsheets.yml"] # blocks_check scans Docs/Slides too (2026-11-30)
+    paths: ["starsheets/**", "stardocs/app/src/**", "slides/app/src/**", ".github/workflows/starsheets.yml", "rust-toolchain.toml", ".github/actions/rust/**"] # blocks_check scans Docs/Slides too (2026-11-30)
   pull_request:
-    paths: ["starsheets/**", "stardocs/app/src/**", "slides/app/src/**", ".github/workflows/starsheets.yml"] # blocks_check scans Docs/Slides too (2026-11-30)
+    paths: ["starsheets/**", "stardocs/app/src/**", "slides/app/src/**", ".github/workflows/starsheets.yml", "rust-toolchain.toml", ".github/actions/rust/**"] # blocks_check scans Docs/Slides too (2026-11-30)
   workflow_dispatch:
   workflow_call: # from release.yml (the Starbase image)
 
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Fetch GridCraft at the pinned commit of our fork
         run: scripts/fetch-upstream.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           targets: wasm32-unknown-unknown
       # Caches: shared by key across jobs and workflows that build the same thing, saved only on
@@ -82,7 +82,7 @@ jobs:
         run: sed -i 's/data-wasm-opt="z"/data-wasm-opt="0"/' index.html && grep -q 'data-wasm-opt="0"' index.html
       - name: Build
         working-directory: starsheets/app
-        run: trunk build --release
+        run: trunk build --release --locked
       - name: Record build info
         run: |
           printf '{"commit":"%s","upstream":"%s","built":"%s"}\n' "$GITHUB_SHA" "$(sed -n 's/^tag = "\(.*\)"/\1/p' upstream.pin)" "$(date -u +%FT%TZ)" > dist/build.json
@@ -107,21 +107,22 @@ jobs:
             ~/cargo-home/registry
             ~/cargo-home/git
             starsheets/target
-          key: server-${{ hashFiles('starsheets/Cargo.lock') }}
-          restore-keys: server-
+          key: server-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('starsheets/Cargo.lock') }}
+          restore-keys: server-${{ hashFiles('rust-toolchain.toml') }}-
       # Built inside Debian 13, the same C library as the Docker image and Debian servers.
       - name: Build
         run: |
           mkdir -p ~/cargo-home
-          docker run --rm -v "$PWD":/src -v ~/cargo-home:/cargo-home -e CARGO_HOME=/cargo-home -e STARSHEETS_BUILD -w /src mirror.gcr.io/library/rust:1.100.0-trixie bash -c '
+          docker run --rm -v "$PWD":/src -v ~/cargo-home:/cargo-home -e CARGO_HOME=/cargo-home -e STARSHEETS_BUILD -w /src "mirror.gcr.io/library/rust:$(../scripts/rust-version.sh)-trixie" bash -c '
             set -e
+            rustc -V
             apt-get update -qq && apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross >/dev/null
             rustup target add aarch64-unknown-linux-gnu
             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
             # --features ml: face recognition (Photos > People). ort links ONNX Runtime statically from
             # the pyke prebuilt archive (fetched at build time, SHA-256 checked by ort-sys); the binary then
             # needs only glibc and libstdc++6 (both in debian slim). Desktop/Flatpak builds never enable it.
-            cargo build --release -p starsheets-server --features ml --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu
+            cargo build --release -p starsheets-server --features ml --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu --locked
             mkdir -p server-bin/amd64 server-bin/arm64
             cp target/x86_64-unknown-linux-gnu/release/starsheets-server server-bin/amd64/
             cp target/aarch64-unknown-linux-gnu/release/starsheets-server server-bin/arm64/
@@ -134,7 +135,7 @@ jobs:
             ~/cargo-home/registry
             ~/cargo-home/git
             starsheets/target
-          key: server-${{ hashFiles('starsheets/Cargo.lock') }}
+          key: server-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('starsheets/Cargo.lock') }}
       - name: Same answers as the old Python server
         run: python3 crates/server/tests/parity.py server-bin/amd64/starsheets-server
       - uses: actions/upload-artifact@v7
@@ -156,7 +157,7 @@ jobs:
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config libxkbcommon-x11-0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
@@ -174,7 +175,7 @@ jobs:
           python3 scripts/check-ci-packages.py
       - name: Test
         shell: bash # with pipefail: a red test run must not be hidden by tee
-        run: cargo test -p starsheets $SS_CRATES 2>&1 | tee "$RUNNER_TEMP/tests.log"
+        run: cargo test -p starsheets $SS_CRATES --locked 2>&1 | tee "$RUNNER_TEMP/tests.log"
       - name: Kanban tests ran (card 165)
         # The Kanban model, merge and notice tests must be in the native run, and no browser-only file may hold
         # tests that never run (the ratchet in scripts/wasm-only-tests.txt only goes down). Counted in the app's
@@ -185,10 +186,10 @@ jobs:
       # Web-only helpers (accounts, sharing, web fonts, the spelling list download) are behind
       # cfg(target_arch = "wasm32"), so the desktop build has no unused code either.
       - name: Clippy (desktop app)
-        run: cargo clippy -p starsheets -- -D warnings
+        run: cargo clippy -p starsheets --locked -- -D warnings
       - name: Desktop app builds and starts (debug build)
         run: |
-          cargo build -p starsheets $SS_CRATES
+          cargo build -p starsheets $SS_CRATES --locked
           target/debug/starsheets --version
           target/debug/starsheets --help
 
@@ -211,14 +212,14 @@ jobs:
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config libxkbcommon-x11-0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: starsheets-native-release-2204
           workspaces: starsheets
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
-        run: cargo build --release -p starsheets
+        run: cargo build --release -p starsheets --locked
       - name: It starts
         run: |
           target/release/starsheets --version
@@ -246,7 +247,7 @@ jobs:
       # starbase-open asks its one question with the system's dialogs (rfd: Wayland/GTK).
       - name: System libraries for the desktop dialogs
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           targets: wasm32-unknown-unknown
           components: clippy, rustfmt
@@ -259,9 +260,9 @@ jobs:
         # Our packages only: GridCraft (upstream/) keeps its own formatting.
         run: cargo fmt -p starsheets $SS_CRATES --check
       - name: Clippy (web app)
-        run: cargo clippy -p starsheets -p starbase-photo-edit -p starbase-spell -p starbase-grammar -p starbase-grammar-worker --features starbase-grammar/web -p starbase-design --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy -p starsheets -p starbase-photo-edit -p starbase-spell -p starbase-grammar -p starbase-grammar-worker --features starbase-grammar/web -p starbase-design --target wasm32-unknown-unknown --locked -- -D warnings
       - name: Clippy (server and sync, with tests)
-        run: cargo clippy $SS_CRATES --all-targets -- -D warnings
+        run: cargo clippy $SS_CRATES --all-targets --locked -- -D warnings
 
   speed:
     # Speed and memory check on a big many-tab workbook (crates/sync/examples/bench.rs): the
@@ -274,14 +275,14 @@ jobs:
       - uses: actions/checkout@v7
       - name: Fetch GridCraft at the pinned commit of our fork
         run: scripts/fetch-upstream.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: starsheets-speed
           workspaces: starsheets
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Speed check
-        run: cargo run --release -p starsheets-sync --example bench
+        run: cargo run --release -p starsheets-sync --example bench --locked
 
   gridcraft:
     # GridCraft's own tests, on our fork's pinned commit: every crate, including the Google
@@ -297,7 +298,7 @@ jobs:
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config libxkbcommon-x11-0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: gridcraft-native-dev

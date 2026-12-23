@@ -2,8 +2,7 @@
 """Card 249, real input (Chromium + Firefox, light): the app home pages (Docs, Sheets) follow the Sort menu.
 Seeds 3 files per kind with distinct names and upload times, opens the kind page, picks every Sort option through the
 real Sort menu and reads the row order from the target rects (y position).
-Usage: card249_home_sort_input.py --testn N [--browsers chromium,firefox]
-One-off: delete at merge (the unit test an_app_home_follows_the_sort_menu stays)."""
+Usage: card249_home_sort_input.py --testn N [--browsers chromium,firefox]"""
 import argparse, sys, time
 from pathlib import Path
 from urllib.parse import quote

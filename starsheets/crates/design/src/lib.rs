@@ -727,6 +727,8 @@ pub mod lookalike_versions;
 #[cfg(feature = "note")]
 pub mod note;
 pub mod note_ids;
+/// Card 458: which open document is the file's, and the ways in for another one.
+pub mod own_doc;
 #[cfg(all(feature = "egui", feature = "note"))]
 pub mod rich_note;
 /// No egui in its rules: the server uses them too (card 159); the egui note is gated inside.
@@ -770,6 +772,10 @@ pub mod reconnect;
 /// Card 303: when an open Docs or Slides file asks for its role again; no egui.
 pub mod role_watch;
 pub mod save;
+/// Card 349: what Docs and Slides decide around a save, written once; no egui.
+pub mod save_rules;
+#[cfg(test)]
+mod save_rules_tests;
 pub mod save_sure;
 pub mod scheme;
 /// Settings that follow your account (card 142): the fixed list, limits and merge; no egui.

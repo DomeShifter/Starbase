@@ -3,6 +3,23 @@
 use super::*;
 use crate::foldertree;
 
+/// Home's state for the folder tree's extra folders, read one at a time (card 348 H4).
+#[derive(Default)]
+pub(super) struct LazyTree {
+    /// The extra folders granted to me (card 133): Drive lists them on the left. Their contents
+    /// come one folder at a time when opened (`api/files?folder=`), never with the whole list.
+    pub(super) extra_folders: Vec<String>,
+    /// Extra-folder listings asked for ("folder\nsearch").
+    pub(super) asked: HashSet<String>,
+    /// The searches whose answer was cut short (each answer says so, replies can arrive in any order).
+    pub(super) capped: HashSet<String>,
+    /// Extra folders whose first listing came back, or failed (the tree's Loading / Failed rows).
+    pub(super) done: HashSet<String>,
+    pub(super) failed: HashSet<String>,
+    /// Drive's "how much to show" switch: true = Include subfolders (remembered, `tree_scope_drive`).
+    pub(super) scope_all: bool,
+}
+
 /// A row of Photos' "+ New" menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PhotoNew {
@@ -324,9 +341,9 @@ impl Home {
     pub(super) fn load_of(&self, pre: &str, path: &str) -> foldertree::Load {
         if pre != "x" {
             foldertree::Load::Ready
-        } else if self.lazy_failed.contains(path) {
+        } else if self.lazy.failed.contains(path) {
             foldertree::Load::Failed
-        } else if self.lazy_asked.contains(&format!("{path}\n")) && !self.lazy_done.contains(path) {
+        } else if self.lazy.asked.contains(&format!("{path}\n")) && !self.lazy.done.contains(path) {
             foldertree::Load::Loading
         } else {
             foldertree::Load::Ready
@@ -336,10 +353,10 @@ impl Home {
     /// Read a server folder that could not be read again (its menu row, or the page's Try again).
     pub(super) fn retry_folder(&mut self, p: &str) {
         // The folder itself, or the server folder above it whose read failed.
-        let failed: Vec<String> = self.lazy_failed.iter().filter(|f| under(p, f)).cloned().collect();
+        let failed: Vec<String> = self.lazy.failed.iter().filter(|f| under(p, f)).cloned().collect();
         for f in failed {
-            self.lazy_failed.remove(&f);
-            self.lazy_asked.remove(&format!("{f}\n"));
+            self.lazy.failed.remove(&f);
+            self.lazy.asked.remove(&format!("{f}\n"));
         }
     }
 
@@ -367,7 +384,7 @@ impl Home {
         // A folder inside a server folder that could not be read can't be reached either (not "missing").
         let load = if !extra {
             foldertree::Load::Ready
-        } else if self.lazy_failed.iter().any(|f| under(p, f)) {
+        } else if self.lazy.failed.iter().any(|f| under(p, f)) {
             foldertree::Load::Failed
         } else {
             self.load_of("x", p)
@@ -381,7 +398,7 @@ impl Home {
         if !self.accounts {
             return Vec::new();
         }
-        self.extra_folders.iter().filter(|p| self.mine_root() != Some(p.as_str())).cloned().collect()
+        self.lazy.extra_folders.iter().filter(|p| self.mine_root() != Some(p.as_str())).cloned().collect()
     }
 
     /// Every row the tree may show (it only lists the expanded ones).
@@ -632,7 +649,7 @@ pub(in crate::home) mod tests {
         for (p, role) in [("me", "owner"), ("me/Docs", "owner"), ("me/Docs/Tax 2026", "owner"), ("sam", "viewer"), ("sam/Holiday 2024", "viewer")] {
             h.folders.push(FolderRow { path: p.into(), role: role.into(), ..Default::default() });
         }
-        h.extra_folders = vec!["nas".into()];
+        h.lazy.extra_folders = vec!["nas".into()];
         h.shared_folders = vec!["sam/Holiday 2024".into()];
         h
     }
@@ -1000,7 +1017,7 @@ pub(in crate::home) mod tests {
         let line = |h: &Home| foldertree::count_line(h.scope(), here, Some(all), true, ("item", "items"), foldertree::Who::Me);
         assert_eq!(line(&h), "2 items in this folder · 5 with subfolders");
         assert_eq!(h.contents().1.len(), 1);
-        h.scope_all = true;
+        h.lazy.scope_all = true;
         assert_eq!(line(&h), "5 items with subfolders · 2 in this folder");
         assert_eq!(h.contents().1.len(), 3);
         let f3 = h.files[2].clone();
@@ -1027,7 +1044,7 @@ pub(in crate::home) mod tests {
         assert_eq!(h.state().head_shown["chip"], "Only you");
         h.get_by_label("Include subfolders").click();
         h.run();
-        assert!(h.state().scope_all);
+        assert!(h.state().lazy.scope_all);
         assert!(h.query_by_label("3 items, 2 from subfolders").is_some());
     }
 
@@ -1079,11 +1096,11 @@ pub(in crate::home) mod tests {
     fn failed_and_loading_server_folder() {
         let mut home = seeded();
         home.accounts = true;
-        home.extra_folders = vec!["nas".into()];
-        home.lazy_asked.insert("nas\n".into());
+        home.lazy.extra_folders = vec!["nas".into()];
+        home.lazy.asked.insert("nas\n".into());
         let row = |h: &Home| h.tree_nodes().into_iter().find(|n| n.id == "x:nas").expect("nas row").load;
         assert_eq!(row(&home), foldertree::Load::Loading);
-        home.lazy_failed.insert("nas".into());
+        home.lazy.failed.insert("nas".into());
         assert_eq!(row(&home), foldertree::Load::Failed);
         home.view = Some(View::Mine("nas".into()));
         assert_eq!(home.unreachable_shown().as_deref(), Some("nas"));
@@ -1099,20 +1116,20 @@ pub(in crate::home) mod tests {
     fn unreachable_folder_page_and_try_again() {
         let mut home = seeded();
         home.accounts = true;
-        home.extra_folders = vec!["nas".into()];
-        home.lazy_asked.insert("nas\n".into());
-        home.lazy_failed.insert("nas".into());
+        home.lazy.extra_folders = vec!["nas".into()];
+        home.lazy.asked.insert("nas\n".into());
+        home.lazy.failed.insert("nas".into());
         home.view = Some(View::Mine("nas".into()));
         let mut h = egui_kittest::Harness::builder().build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
         h.run();
-        assert_eq!(h.state().empty_kind, Some("unreachable"));
+        assert_eq!(h.state().purge.empty_kind, Some("unreachable"));
         assert!(h.query_by_label("Can\u{2019}t reach this folder").is_some());
         let line = super::super::items::unreachable_line(&h.state().folder_label("nas"));
         assert!(h.query_by_label(&line).is_some());
         h.get_by_label("Try again").click();
         h.run();
-        assert!(!h.state().lazy_failed.contains("nas"));
-        assert!(!h.state().lazy_asked.contains("nas\n"));
+        assert!(!h.state().lazy.failed.contains("nas"));
+        assert!(!h.state().lazy.asked.contains("nas\n"));
         let mut other = seeded();
         other.view = Some(View::Mine("a/gone".into()));
         assert_eq!(other.unreachable_shown(), None);
@@ -1126,22 +1143,22 @@ pub(in crate::home) mod tests {
         let mut home = seeded();
         home.accounts = true;
         home.space = "ada".into();
-        home.extra_folders = vec!["nas".into()];
-        home.lazy_asked.insert("nas\n".into());
-        home.lazy_failed.insert("nas".into());
+        home.lazy.extra_folders = vec!["nas".into()];
+        home.lazy.asked.insert("nas\n".into());
+        home.lazy.failed.insert("nas".into());
         home.view = Some(View::Mine("nas/sub".into()));
         let words: Vec<String> = home.title().into_iter().map(|(l, _)| l).collect();
         assert_eq!(words, ["My files", "nas", "sub"]);
         assert_eq!(home.title()[0].1, Some(View::Mine("ada".into())), "My files opens My files");
         let mut h = egui_kittest::Harness::builder().build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
         h.run();
-        assert_eq!(h.state().empty_kind, Some("unreachable"));
+        assert_eq!(h.state().purge.empty_kind, Some("unreachable"));
         assert!(h.state().unreachable_shown().is_some(), "the hook reports unreachable while this page shows");
         h.get_by_label("Try again").click();
         h.run();
-        h.state_mut().lazy_asked.insert("nas/sub\n".into());
+        h.state_mut().lazy.asked.insert("nas/sub\n".into());
         h.run();
-        assert_eq!(h.state().empty_kind, Some("loading"), "a folder being read again is not missing");
+        assert_eq!(h.state().purge.empty_kind, Some("loading"), "a folder being read again is not missing");
         assert!(h.query_by_label("This folder doesn\u{2019}t exist or was moved").is_none());
     }
 

@@ -211,7 +211,7 @@ fn kittest_card303_stale_empty_bin_dialog_never_empties_a_drive_bin() {
     d.frames(6);
     d.expect_no_text("Empty your bin?");
     d.expect_no_text("Empty the bin of");
-    assert!(d.home().confirm_purge.is_none(), "the dialog for My bin is closed");
+    assert!(d.home().purge.confirm.is_none(), "the dialog for My bin is closed");
     assert!(s.sent(Method::Delete, "api/bin").is_empty(), "no DELETE was sent for the drive bin");
 }
 
