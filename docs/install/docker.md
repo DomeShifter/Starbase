@@ -52,7 +52,7 @@ run the `chown`, then `docker start starbase`.
 Download [docker/compose.yml](../../docker/compose.yml) into an empty folder, then:
 
 ```sh
-mkdir starbase-data && sudo chown 1000:1000 starbase-data
+mkdir starbase-data photos-cache && sudo chown 1000:1000 starbase-data photos-cache
 docker compose up -d
 docker compose logs starbase   # shows the setup code
 ```
