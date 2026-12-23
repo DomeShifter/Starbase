@@ -195,7 +195,7 @@ fn ext(name: &str) -> String {
 /// Where changes made over someone else's go: "Budget.csv" → "Budget (conflicted copy).csv"
 /// (the same name in Starbase Sheets and Docs, on disk and on the server).
 pub(crate) fn conflict_name(name: &str) -> String {
-    format!("{} (conflicted copy){}", stem(name), ext(name))
+    starbase_design::save_rules::conflicted_copy(&stem(name), &ext(name))
 }
 
 /// "Budget.xlsx" → "Budget".

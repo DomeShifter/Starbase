@@ -6,9 +6,9 @@
 //! server's 409, and becomes a conflicted copy instead of replacing someone's newer work. What Docs
 //! decides the same way is in `starbase_design::save_rules` (card 349).
 
-pub use starbase_design::save_rules::{Copied, Page, Save, Step, copied, next_step, typed_too_early};
+pub use starbase_design::save_rules::{Copied, Next, Page, Save, Step, copied, copy_in_own_files, next_step, typed_too_early};
 
-use starbase_design::save_rules::CHANGED;
+use starbase_design::save_rules::{self, Who};
 
 /// What became of a save that was sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,40 +41,15 @@ pub fn back_to_file(page: Page, unsaved: bool) -> Go {
     }
 }
 
-/// What the server's answer to a save means (the same rules as Docs' `save_answer.rs`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Next {
-    Saved,
-    /// Someone else saved first: this version is kept as a "(conflicted copy)".
-    KeepCopy,
-    /// Our own Restore, not someone else, may be what changed the file: kept until that is known,
-    /// and then put aside or tried again.
-    AwaitRestore,
-    SignedOut,
-    NotAllowed,
-    /// Kept and tried again by itself; the words say why.
-    TryAgain(String),
-}
-
-/// `answer`: the HTTP status, or a network error. `why`: the server's words for a refusal.
-/// `restoring` as in [`copied`].
+/// [`save_rules::next`] for a presentation, which has no first save of another kind of file and nobody
+/// who may only comment. Slides has no "Offline" yet: it says so in its own words, as a failed save.
 pub fn next(answer: Result<u16, String>, why: &str, restoring: bool) -> Next {
-    match answer {
-        Ok(200 | 201) => Next::Saved,
-        Ok(409) if why == CHANGED && restoring => Next::AwaitRestore,
-        Ok(409) if why == CHANGED => Next::KeepCopy,
-        Ok(409) => Next::TryAgain(format!("Not saved: {}", why.trim_end_matches('.'))),
-        Ok(401) => Next::SignedOut,
-        Ok(403) => Next::NotAllowed,
-        Ok(_) => Next::TryAgain(format!("Not saved ({why})")),
-        Err(e) => Next::TryAgain(format!("Not saved: couldn't reach the server ({e})")),
+    let answered = answer.is_ok();
+    match save_rules::next(answer, why, Who { restoring, ..Who::default() }) {
+        Next::Offline(why) if answered => Next::TryAgain(format!("Not saved ({why})")),
+        Next::Offline(why) => Next::TryAgain(format!("Not saved: couldn't reach the server ({why})")),
+        next => next,
     }
-}
-
-/// Whether a copy the server did not make in `folder` (the answer's `code`) goes in the person's own
-/// files instead: they may change the file but not add one beside it, or that folder is gone.
-pub fn copy_in_own_files(code: u16, folder: &str) -> bool {
-    matches!(code, 403 | 404) && !folder.is_empty()
 }
 
 /// Whether the page's content may be handed over to save now. If not, it stays unsaved on the page:

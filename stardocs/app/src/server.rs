@@ -49,10 +49,12 @@ const NOTICE_MS: f64 = 20_000.0;
 const QUIET_MS: f64 = 2000.0;
 
 use crate::opening::{self, Got};
+use crate::save_answer::copy_in_own_files;
 use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
+use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
 use starbase_design::ui::version_client as vc;
 
 /// How long after a failed read of the file it is read again (milliseconds).
@@ -1404,10 +1406,14 @@ impl Link {
             let answer = fetch("POST", &api(&url), None, None).await;
             link.state.borrow_mut().restoring = false;
             match answer {
-                Ok((200, ..)) => {
-                    // Unless the page has moved on to a copy, which this did not change.
-                    if link.id().as_ref() == Some(&id) {
-                        link.state.borrow_mut().restored = true;
+                Ok((200, _, body)) => {
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    {
+                        let State { id: now, folder, restored, .. } = &mut *link.state.borrow_mut();
+                        // Unless the page has moved on to a copy, which this did not change.
+                        if restored_place(&id, v["folder"].as_str(), now.as_deref(), folder) {
+                            *restored = true;
+                        }
                     }
                     link.load_history(None);
                 }
@@ -1441,7 +1447,7 @@ impl Link {
             let (name, folder) = (link.name(), link.state.borrow().folder.clone());
             let copy = format!("Copy of {name}");
             let mut r = link.create(&folder, &copy, &bytes).await;
-            if matches!(r, Ok((403, ..))) {
+            if matches!(&r, Ok((code, ..)) if copy_in_own_files(*code, &folder)) {
                 r = link.create("", &copy, &bytes).await;
             }
             match r {
@@ -1560,11 +1566,11 @@ impl Link {
     /// can't add any there: the server's answer, and what to call the copy.
     async fn keep_copy(&self, name: &str, bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
         let folder = self.state.borrow().folder.clone();
-        let (stem, ext) = split(name);
-        // The same name Starbase Sheets uses; the server makes it free.
-        let copy = format!("{stem} (conflicted copy){ext}");
+        let (stem, ext) = split_or(name, ".docx");
+        // The server makes the name free.
+        let copy = conflicted_copy(&stem, &ext);
         let mut made = self.create(&folder, &copy, bytes).await?;
-        let elsewhere = matches!(made.0, 403 | 404) && !folder.is_empty();
+        let elsewhere = copy_in_own_files(made.0, &folder);
         if elsewhere {
             made = self.create("", &copy, bytes).await?;
         }
@@ -1572,7 +1578,7 @@ impl Link {
             (200 | 201, _, body) => {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 let copy = v["name"].as_str().unwrap_or(&copy);
-                let words = format!("\"{copy}\"{}", if elsewhere { " in your own files" } else { "" });
+                let words = copy_words(copy, elsewhere, &folder, v["folder"].as_str());
                 Ok((body, words))
             }
             (code, _, body) => Err(reason(code, &body)),
@@ -1623,13 +1629,24 @@ impl Link {
             }
             None => self.create(&folder, &name, bytes).await,
         };
-        use crate::save_answer::{Next, next, renamed_meanwhile};
+        use crate::save_answer::{Next, Who, next, renamed_meanwhile, restoring};
         let (answer, body) = match r {
             Ok((code, _, body)) => (Ok(code), body),
             Err(e) => (Err(e), Vec::new()),
         };
         let said = reason(answer.as_ref().copied().unwrap_or(0), &body);
-        let why = match next(answer, &said, importing.is_some(), self.comment_only()) {
+        let step = {
+            let mut s = self.state.borrow_mut();
+            let who = Who { first_save: importing.is_some(), commenter: s.comment_only, restoring: restoring(s.restoring, s.restored) };
+            let step = next(answer, &said, who);
+            if step.says_place() {
+                let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let State { id, folder, .. } = &mut *s;
+                take_place(None, v["folder"].as_str(), id, folder);
+            }
+            step
+        };
+        let why = match step {
             Next::Saved => {
                 let typed = importing.as_ref().and_then(|_| renamed_meanwhile(&name, &self.name()));
                 let stored = self.took(&body);
@@ -1678,6 +1695,9 @@ impl Link {
                 self.reopen();
                 return Answer::Copied;
             }
+            // Kept until the Restore has its answer ([`Self::come_back`]): then it becomes a copy, or
+            // is sent again.
+            Next::AwaitRestore => return Answer::TryAgain(Reply::Changed),
             Next::KeepCopy => match self.keep_copy(&name, bytes).await {
                 Ok((body, copy)) => {
                     let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
@@ -1801,18 +1821,15 @@ impl Link {
         }
         // Where the server put it (a `.docx` from a `.doc`/`.rtf` may be in the person's own
         // folder, card 340 S2d): the folder icon and a later "keep a copy" follow.
-        if let Some(folder) = v.get("folder").and_then(|x| x.as_str()) {
-            s.folder = folder.to_string();
-        }
-        if let Some(id) = v.get("id").and_then(|x| x.as_str())
-            && s.id.as_deref() != Some(id)
-        {
+        let State { id, folder, .. } = &mut *s;
+        if take_place(v["id"].as_str(), v["folder"].as_str(), id, folder) {
             // Changes of an earlier visit belong to the file this came from: offered there again.
             s.unsent = None;
-            s.id = Some(id.to_string());
             s.import_from = None;
             s.first_folder = None;
-            if let Some(h) = web_sys::window().and_then(|w| w.history().ok()) {
+            if let Some(id) = &s.id
+                && let Some(h) = web_sys::window().and_then(|w| w.history().ok())
+            {
                 let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
             }
         }
@@ -1874,13 +1891,6 @@ fn is_document(name: &str) -> bool {
 /// `copy`: what to call the copy ([`Link::keep_copy`]).
 fn restored_words(name: &str, copy: &str) -> String {
     format!("\"{name}\" was restored. Your changes from before that are kept as {copy}.")
-}
-
-fn split(name: &str) -> (String, String) {
-    match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
-        _ => (name.to_string(), ".docx".to_string()),
-    }
 }
 
 fn set_title(name: &str) {
