@@ -46,7 +46,7 @@ fn same_sheet(shown: &Workbook, i: usize, now: &Workbook) -> Option<usize> {
     let name = &shown.sheet(i)?.name;
     let new = |j: &usize| now.sheet(*j).is_some_and(|sh| !shown.sheets.iter().any(|s| s.uid.get() == sh.uid.get()));
     let renamed = || now.sheets.len() == shown.sheets.len() && now.sheet(i).is_some_and(|sh| !shown.sheets.iter().any(|s| s.name == sh.name));
-    now.sheets.iter().position(|sh| sh.name == *name).filter(new).or_else(|| Some(i).filter(|_| renamed()).filter(new))
+    now.sheets.iter().position(|sh| sh.name == *name).filter(new).or_else(|| renamed().then_some(i).filter(new))
 }
 
 /// What was typed in a cell that GridCraft could not enter anywhere: the box says so in our words.
