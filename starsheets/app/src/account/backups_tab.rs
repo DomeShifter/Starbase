@@ -212,7 +212,7 @@ impl Backups {
                     house::text_box(ui, "Recovery key (xxxx-xxxx-…)", &mut self.old_key, "Recovery key (xxxx-xxxx-…)");
                 }
             }
-            if !set_up && v["enabled"].is_null() {
+            if !set_up {
                 house::gap(ui);
                 let r = ui.add_enabled(!view.busy, house::secondary("Set up backups"));
                 house::target(ctx, "Set up backups", r.rect);

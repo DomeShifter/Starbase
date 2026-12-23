@@ -93,7 +93,7 @@ impl Backups {
     /// The window's Save (card 510), whichever tab is open: the changed choices of backups that are
     /// set up. It never sets them up: that has its own button.
     pub(crate) fn window_save(&mut self) -> Option<Json> {
-        if self.waiting() || self.set_up() == Some(false) { self.send() } else { None }
+        if self.set_up() == Some(true) && self.waiting() { self.send() } else { None }
     }
 
     /// "Set up backups" on the tab: the folder shown, for the first time.
@@ -103,7 +103,7 @@ impl Backups {
 
     /// Something was chosen for backups that were never set up: Save doesn't keep that.
     pub(crate) fn not_kept(&self) -> bool {
-        self.set_up().is_none() && self.settings.is_some()
+        self.set_up() == Some(false) && self.waiting()
     }
 
     /// What to send, one at a time: nothing while the server hasn't answered the last one.
@@ -145,7 +145,7 @@ impl Backups {
     /// Whether the window closes after a save: nothing to look at (`stays`), nothing typed since, and
     /// nothing else in the window that waits for Save (`others`, Sheets' own choices too).
     pub(crate) fn closes(&self, stays: bool, others: usize) -> bool {
-        !stays && !self.waiting() && others < usize::MAX
+        !stays && !self.waiting() && others == 0
     }
 
     /// The window closed: what was typed and not saved is put back, open questions are gone.
@@ -181,7 +181,7 @@ pub(crate) struct Took {
 impl Backups {
     /// An answer about the settings, asked when `changes` stood at `asked`: None when it is too old.
     pub(crate) fn take_answer(&mut self, asked: u64, v: Json) -> Option<Took> {
-        (asked <= self.changes).then(|| self.take_settings(v))
+        (asked == self.changes).then(|| self.take_settings(v))
     }
 
     /// The settings as the server has them now.
@@ -271,7 +271,7 @@ pub(crate) const NOT_KEPT: &str =
 /// "Back up now" had no answer: (words, it's an error). Out of time is no failure: the server may well
 /// be backing up, and refuses a second one meanwhile.
 pub(crate) fn run_unanswered(out_of_time: bool, e: String) -> (String, bool) {
-    if out_of_time && e.is_empty() { ("The server hasn't answered yet. The backup may still be running.".into(), false) } else { (e, true) }
+    if out_of_time { ("The server hasn't answered yet. The backup may still be running.".into(), false) } else { (e, true) }
 }
 
 /// The answers the Backups tab waits for (card 348 A2b; were nine loose `Account` reply kinds). Inside this
