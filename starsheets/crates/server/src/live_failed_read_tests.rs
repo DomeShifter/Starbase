@@ -248,8 +248,8 @@ async fn another_drive_that_stays_unreadable_holds_nobody_up() {
     std::fs::write(drive, serde_json::to_vec(&rec).unwrap()).unwrap();
     w.share(false);
     w.app.rooms.recheck_access();
-    for who in 1..PEOPLE.len() {
-        let got = typed(&w, who, &mut tabs[who], "too late").unwrap_err();
+    for (who, t) in tabs.iter_mut().enumerate().skip(1) {
+        let got = typed(&w, who, t, "too late").unwrap_err();
         assert!(got.contains("NoAccess"), "cut off at once: {got}");
     }
     typed(&w, 0, &mut tabs[0], "still here").unwrap();
