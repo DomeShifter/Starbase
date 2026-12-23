@@ -75,7 +75,8 @@ pub(crate) fn retired(store: &Store) -> Option<HashMap<String, i64>> {
 
 /// Account removal, first step (D13): `username` is retired now. A record that can't be read is
 /// never overwritten (its names would be lost): the error stops the removal's later steps.
-pub(crate) fn retire_name(store: &Store, username: &str) -> io::Result<()> {
+/// `owner` = the server owner.
+pub(crate) fn retire_name(store: &Store, username: &str, owner: &str) -> io::Result<()> {
     if username.is_empty() {
         return Ok(());
     }
@@ -93,7 +94,6 @@ pub(crate) fn retire_name(store: &Store, username: &str) -> io::Result<()> {
             crate::drive_activity::note_at(store, &id, at, json!({ "by": username, "kind": "left", "reason": "account" }));
         }
     }
-    let owner = crate::sharing::server_owner(store);
     if owner.is_empty() || owner == username {
         return Ok(());
     }
@@ -107,7 +107,7 @@ pub(crate) fn retire_name(store: &Store, username: &str) -> io::Result<()> {
     if !told.is_empty() {
         // The handover itself needs no write (it is worked out from the record on every read),
         // so a failed notice never leaves a drive half handed over: it is logged and skipped.
-        let told_owner = crate::spaces::try_update_prefs(store, &owner, |prefs| {
+        let told_owner = crate::spaces::try_update_prefs(store, owner, |prefs| {
             let list = prefs.entry(NOTICES).or_insert_with(|| json!([]));
             if let Some(a) = list.as_array_mut() {
                 a.extend(told);
