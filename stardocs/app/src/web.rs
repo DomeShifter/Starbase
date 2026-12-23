@@ -153,6 +153,7 @@ pub fn start() {
                         prefs.keep_own_author(&app.session.author, &own);
                     }
                     if let Some(link) = &link {
+                        link.owns(app.session.document_id());
                         link.open();
                     }
                     // `?test`: window.stardocs for agents and scripts (testhook.rs, TESTING.md).
@@ -408,6 +409,14 @@ impl eframe::App for WebShell {
         // Grammar is asked only for a document this person can change (signed in, not view-only).
         let editable = self.link.as_ref().is_some_and(|l| !l.view_only());
         self.grammar.tick(ctx, editable);
+        // Card 458: the keys by which the engine would put another document on the page do what our
+        // own menu does.
+        let mac = ctx.os().is_mac();
+        if self.link.is_some()
+            && let Some(door) = ctx.input_mut(|i| starbase_design::own_doc::take_doors(&mut i.events, mac))
+        {
+            self.shell.door(&mut self.app, ctx, self.link.as_ref(), door);
+        }
         self.app.logic(ctx);
         if let Some(link) = &self.link {
             // Comments and tracked changes are signed with the server account's name; the name
@@ -458,6 +467,14 @@ impl eframe::App for WebShell {
             let ctx = ui.ctx().clone();
             let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
             for f in dropped {
+                let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                if let Some(link) = &self.link
+                    && !crate::opening::drop_belongs(&name)
+                {
+                    link.news(crate::opening::turned_away(&name).into());
+                    ctx.request_repaint();
+                    continue;
+                }
                 let inbox = self.inbox.clone();
                 let ctx = ctx.clone();
                 wasm_bindgen_futures::spawn_local(async move {
@@ -474,6 +491,9 @@ impl eframe::App for WebShell {
         }
         self.shell.ui(&mut self.app, ui, self.link.as_ref());
         self.app.ui(ui);
+        if let Some(link) = &self.link {
+            link.keep_own(&mut self.app);
+        }
         crate::pasting::end_frame();
         // The page's right-click menu entries as test targets ("context: Copy", …).
         let items = ui.ctx().data_mut(|d| d.remove_temp::<Vec<(String, egui::Rect)>>(egui::Id::unique(wordcraft_ui_egui::CONTEXT_MENU_ITEMS)));

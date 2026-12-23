@@ -34,6 +34,7 @@ use std::rc::Rc;
 
 use deckcraft_ui_egui::{Services, SlideApp};
 use serde_json::json;
+use starbase_design::own_doc::{NOT_THIS_FILE, ONE_HERE, Own, READ_AGAIN, Turn};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen_futures::JsFuture;
 
@@ -193,6 +194,8 @@ struct State {
     page: Page,
     cycle: u64,
     back: Return,
+    /// Card 458: which of the engine's presentations is the file's.
+    own: Own,
     /// When the first-slide preview picture is due (ms), and when the last one went.
     thumb: starbase_design::thumb::ThumbPlan,
     /// The picture drawn for the saved version, kept so leaving the page can send it without a
@@ -331,7 +334,7 @@ impl Link {
     fn maybe_thumb(&self, app: &SlideApp, ctx: &egui::Context, t: f64) {
         let (id, version) = {
             let s = self.state.borrow();
-            if !s.thumb.pending() || s.view_only || s.page != Page::Live {
+            if !s.thumb.pending() || s.view_only || s.page != Page::Live || !s.own.may_save() {
                 return;
             }
             if s.saves.unsaved() || s.dirty {
@@ -366,6 +369,10 @@ impl Link {
     pub fn connect(&self, services: &mut Services) {
         let link = self.clone();
         services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], _save_as: bool| {
+            // Card 458: another presentation is never saved into this file, whoever asks.
+            if !link.state.borrow().own.may_save() {
+                return Err(NOT_THIS_FILE.into());
+            }
             if is_presentation(name) {
                 return link.save(bytes.to_vec());
             }
@@ -376,6 +383,40 @@ impl Link {
             }
             Err(format!("{name} isn't a presentation file"))
         }));
+        // The engine's own Open would put the picked presentation beside this one: Open is Drive's.
+        if let Some(mut pick) = services.open_async.take() {
+            let link = self.clone();
+            services.open_async =
+                Some(Box::new(move |purpose: &str, request: u64| if purpose == "open" { link.home() } else { pick(purpose, request) }));
+        }
+    }
+
+    /// The empty presentation the page starts with: it stays until the file is there, and is never
+    /// saved over it.
+    pub fn stands_in(&self, app: &SlideApp) {
+        if let Some(uid) = crate::own::shown(app) {
+            self.state.borrow_mut().own.stand_in(uid);
+        }
+    }
+
+    /// Card 458: the presentation on the page is the file's own, before anything is saved and after
+    /// every frame.
+    pub fn keep_own(&self, app: &mut SlideApp) {
+        let mut own = self.state.borrow().own;
+        let turn = crate::own::keep(app, &mut own);
+        let page = {
+            let mut s = self.state.borrow_mut();
+            s.own = own;
+            s.page
+        };
+        match (turn, page) {
+            (Turn::Ours, _) | (Turn::Gone, Page::Returning { .. } | Page::NotOpened) => {}
+            (Turn::Back(_), _) => self.news(ONE_HERE.into()),
+            (Turn::Gone, Page::Live | Page::Older { .. }) => {
+                self.set_page(Page::Returning { restored: page.restored() });
+                self.news(READ_AGAIN.into());
+            }
+        }
     }
 
     /// Reads the presentation from the server and queues it to open.
@@ -481,11 +522,12 @@ impl Link {
     /// that are not saved. False: they could not be opened, and the page is as it was.
     fn swap(&self, app: &mut SlideApp, name: &str, bytes: &[u8]) -> bool {
         let old = app.session.active().map(|d| (d.uid, d.is_dirty()));
-        app.open_from_host(Some(name), bytes);
-        let new = app.session.active().map(|d| d.uid);
-        if new.is_none() || new == old.map(|o| o.0) {
+        let mut own = self.state.borrow().own;
+        if !crate::own::open(app, &mut own, name, bytes) {
             return false;
         }
+        self.state.borrow_mut().own = own;
+        let new = crate::own::shown(app);
         let at = |app: &SlideApp, uid| app.session.documents().iter().position(|d| Some(d.uid) == uid);
         if let Some((uid, dirty)) = old
             && (!dirty || self.state.borrow().page != Page::Live)
@@ -504,7 +546,7 @@ impl Link {
     fn save_typing(&self, app: &mut SlideApp) -> bool {
         let ours = {
             let s = self.state.borrow();
-            s.page == Page::Live && !s.view_only
+            s.page == Page::Live && !s.view_only && s.own.may_save()
         };
         if ours
             && app.session.active().is_some_and(|d| d.is_dirty())
@@ -610,12 +652,19 @@ impl Link {
             }
             first
         };
-        if !self.swap(app, &o.name, &o.bytes) && !first {
+        if !self.swap(app, &o.name, &o.bytes) {
+            if first && self.state.borrow().page == Page::Live {
+                return self.not_opened(o);
+            }
             return self.not_read(o.cycle, "Couldn't open the presentation");
         }
         {
             let mut s = self.state.borrow_mut();
             s.version = o.version.clone();
+            if first {
+                // An earlier read may have failed; nothing was saved before the file was here.
+                s.saved = Saved::Nothing;
+            }
             s.name = o.name.clone();
             s.folder = o.folder.clone();
         }
@@ -623,6 +672,20 @@ impl Link {
         if let Some(id) = self.id() {
             self.ask_role(&id);
             self.ask_thumb(&id);
+        }
+    }
+
+    /// The file is there but could not be opened: the empty page stands there and is not the file, so
+    /// no version is known and nothing is saved ([`Self::stands_in`]). Said until it opens.
+    fn not_opened(&self, o: &Opened) {
+        {
+            let mut s = self.state.borrow_mut();
+            s.name = o.name.clone();
+            s.folder = o.folder.clone();
+        }
+        self.fail("Couldn't open the presentation (the file is damaged, or isn't really a presentation)");
+        if let Some(id) = self.id() {
+            self.ask_role(&id);
         }
     }
 
@@ -656,6 +719,7 @@ impl Link {
     /// Every frame, before DeckCraft's: open what the server sent, sign comments with the
     /// signed-in person's name, show news.
     pub fn before(&self, app: &mut SlideApp) {
+        self.keep_own(app);
         // Version history: an older version shown read only, or back to the file as it is now.
         let shows = self.dialogs.borrow_mut().1.take_show();
         for show in shows {
@@ -689,6 +753,7 @@ impl Link {
     /// Every frame, after DeckCraft's: the save made by itself once the presentation has been
     /// left alone for a moment, and failed saves tried again.
     pub fn tick(&self, app: &mut SlideApp, ctx: &egui::Context) {
+        self.keep_own(app);
         let t = now();
         // Card 177 B4 (a folder move) and card 303 (a role change): the role is asked again every
         // 10 s while the tab is shown, and at once after a refused save.
@@ -740,7 +805,7 @@ impl Link {
         }
         self.maybe_thumb(app, ctx, t);
         let mut s = self.state.borrow_mut();
-        if !dirty || !may_save(s.page, s.view_only, s.moving) || s.id.is_none() || app.show.is_some() {
+        if !dirty || !may_save(s.page, s.view_only, s.moving) || !s.own.may_save() || s.id.is_none() || app.show.is_some() {
             s.dirty_since = None;
             return;
         }
@@ -756,7 +821,8 @@ impl Link {
         }
     }
 
-    fn news(&self, msg: String) {
+    /// Something to tell the person, in the title row.
+    pub fn news(&self, msg: String) {
         self.state.borrow_mut().news.push(msg);
         self.ctx.request_repaint();
     }
@@ -1058,6 +1124,12 @@ impl crate::shell::Drive for Link {
         let s = self.state.borrow();
         if let Some(lost) = &s.lost {
             return Some(lost.clone());
+        }
+        // The file is not on the page, and why: the save state beside it only says "Can't save".
+        if s.own.is_empty()
+            && let Saved::Failed(why) = &s.saved
+        {
+            return Some(why.clone());
         }
         s.notice.as_ref().filter(|(_, at)| now() - at < NOTICE_MS).map(|(m, _)| m.clone())
     }

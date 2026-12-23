@@ -51,6 +51,7 @@ const QUIET_MS: f64 = 2000.0;
 use crate::opening::{self, Got};
 use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
+use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_in_own_files, copy_words, split_or, take_place};
 use starbase_design::ui::version_client as vc;
@@ -96,7 +97,7 @@ pub fn unsaved() -> bool {
     CURRENT.with(|c| {
         c.borrow().as_ref().is_some_and(|s| {
             let s = s.borrow();
-            s.saves.unsaved()
+            s.saves.unsaved() || s.left
         })
     })
 }
@@ -212,6 +213,10 @@ struct State {
     page: Page,
     cycle: u64,
     held: bool,
+    /// Card 458: which of the engine's documents is the file's. `left`: another one stood in front
+    /// of typing that is not saved yet (asked about on leaving).
+    own: Own,
+    left: bool,
     /// The older version picked is on the page (not while it is read, nor when it did not open).
     version_shown: bool,
     /// The file is being read; after a failed read it is read again at `read_next` (ms).
@@ -487,10 +492,20 @@ impl Link {
         let keep = download.clone();
         services.download = Some(Box::new(move |name: &str, bytes: &[u8]| keep(name, bytes)));
         services.async_saves = None;
+        // The engine's own Open would put the picked document beside this one: Open is Drive's.
+        if let Some(pick) = services.open_async.take() {
+            let link = self.clone();
+            services.open_async = Some(Box::new(move |purpose: &str| if purpose == "document" { link.home() } else { pick(purpose) }));
+        }
         let link = self.clone();
         services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], _save_as: bool| {
             if !is_document(name) {
                 return download(name, bytes);
+            }
+            // Card 458: another document is never saved into this file, whoever asks (Ctrl+S goes
+            // straight from the engine to here).
+            if !link.state.borrow().own.may_save() {
+                return Err(NOT_THIS_FILE.into());
             }
             let asked = std::mem::take(&mut link.state.borrow_mut().download_next);
             if asked {
@@ -503,6 +518,47 @@ impl Link {
             }
             Ok(())
         }));
+    }
+
+    /// The page put document `id` there itself: it is the file's.
+    pub fn owns(&self, id: u64) {
+        self.state.borrow_mut().own.placed(id);
+    }
+
+    /// Card 458: the document on the page is the file's own, before anything is saved and after every
+    /// frame. While a password is asked, [`Self::come_back`] places the document it opens.
+    pub fn keep_own(&self, app: &mut WordApp) {
+        let (mut own, asking) = {
+            let s = self.state.borrow();
+            (s.own, s.placing.is_some())
+        };
+        // The engine is not run while `state` is borrowed: it calls back into this link.
+        let turn = if asking { own.look(Some(app.session.document_id()), |id| app.session.is_open(id)) } else { opening::keep(app, &mut own) };
+        {
+            let mut s = self.state.borrow_mut();
+            s.own = own;
+            s.left = !asking && matches!(turn, Turn::Back(_)) && app.session.dirty && s.page == Page::Live && !s.view_only;
+        }
+        if asking {
+            return;
+        }
+        if turn == Turn::Ours {
+            return;
+        }
+        if turn == Turn::Gone {
+            // Not said when nothing is read again: the page was blank, or the file never opened.
+            let (page, again) = {
+                let s = self.state.borrow();
+                (s.page, s.id.is_some() || s.saves.unsaved())
+            };
+            match page {
+                Page::Live if again => self.set_page(Page::Returning { restored: false }),
+                Page::Older { .. } => self.set_page(page.back()),
+                _ => return,
+            }
+        }
+        self.news(if turn == Turn::Gone { READ_AGAIN } else { NO_MERGE }.into());
+        self.ctx.request_repaint();
     }
 
     /// Reads the document from the server; it goes on the page in the next frame.
@@ -606,6 +662,9 @@ impl Link {
             Got::Failed(why) => Some(*why),
             _ => None,
         };
+        if failed.is_none() {
+            self.owns(app.session.document_id());
+        }
         match (a.what, failed) {
             (What::File { version, folder }, failed) => {
                 {
@@ -629,11 +688,7 @@ impl Link {
                 match failed {
                     None => self.set_page(Page::Live),
                     Some(why) => {
-                        let mut blank = app.session.blank_document();
-                        crate::shell::docs_defaults(&mut blank);
-                        app.session.set_document(blank);
-                        app.session.path = None;
-                        app.session.dirty = false;
+                        self.owns(opening::blank(app));
                         self.no_document(a.cycle, format!("Couldn't open the document ({why})"));
                     }
                 }
@@ -973,6 +1028,7 @@ impl Link {
     /// Every frame: news for the status line, and the save made by itself once the document has
     /// been left alone for a moment.
     pub fn tick(&self, app: &mut WordApp, ctx: &egui::Context) {
+        self.keep_own(app);
         // Card 366: a pasted table cut to 63 columns says so in the title row, like other news.
         if let Some(note) = crate::shell::take_paste_note(app) {
             self.news(note);
@@ -1410,7 +1466,8 @@ impl Link {
         });
     }
 
-    fn news(&self, msg: String) {
+    /// Something to tell the person, in the title row.
+    pub fn news(&self, msg: String) {
         self.state.borrow_mut().news.push(msg);
     }
 

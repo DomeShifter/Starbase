@@ -181,7 +181,7 @@ impl Home {
             && row(ui, "history", "Version history", "", single)
         {
             self.show_details(ui.ctx(), item.clone());
-            self.details_tab = super::panel::TAB_VERSIONS;
+            self.panel.tab = super::panel::TAB_VERSIONS;
             ui.close();
         }
         house::menu_sep(ui);
@@ -724,9 +724,9 @@ impl Home {
 
     pub(super) fn show_details(&mut self, ctx: &egui::Context, item: Item) {
         self.details = Some((item.clone(), None));
-        self.details_tab = super::panel::TAB_DETAILS;
-        self.activity = None;
-        self.versions = None;
+        self.panel.tab = super::panel::TAB_DETAILS;
+        self.panel.activity = None;
+        self.panel.versions = None;
         // Everyone who can see the file sees its versions (card 151); the server says who may restore.
         if let Item::File(id) = &item {
             reload_history(&self.store, &self.inbox, ctx, id, None);

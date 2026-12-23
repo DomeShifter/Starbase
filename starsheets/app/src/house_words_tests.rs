@@ -319,6 +319,7 @@ const DOCS_SLIDES_SOURCES: &[(&str, &str)] = &[
     ("slides/app/src/localfile.rs", include_str!("../../../slides/app/src/localfile.rs")),
     ("slides/app/src/main.rs", include_str!("../../../slides/app/src/main.rs")),
     ("slides/app/src/native.rs", include_str!("../../../slides/app/src/native.rs")),
+    ("slides/app/src/own.rs", include_str!("../../../slides/app/src/own.rs")),
     ("slides/app/src/pasteprompt.rs", include_str!("../../../slides/app/src/pasteprompt.rs")),
     ("slides/app/src/presenter.rs", include_str!("../../../slides/app/src/presenter.rs")),
     ("slides/app/src/public.rs", include_str!("../../../slides/app/src/public.rs")),
