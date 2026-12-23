@@ -6,7 +6,7 @@
 //! server's 409, and becomes a conflicted copy instead of replacing someone's newer work. What Docs
 //! decides the same way is in `starbase_design::save_rules` (card 349).
 
-pub use starbase_design::save_rules::{Copied, Page, Save, Step, copied, next_step, typed_too_early};
+pub use starbase_design::save_rules::{Copied, Page, Save, Step, copied, copy_in_own_files, next_step, typed_too_early};
 
 use starbase_design::save_rules::CHANGED;
 
@@ -69,12 +69,6 @@ pub fn next(answer: Result<u16, String>, why: &str, restoring: bool) -> Next {
         Ok(_) => Next::TryAgain(format!("Not saved ({why})")),
         Err(e) => Next::TryAgain(format!("Not saved: couldn't reach the server ({e})")),
     }
-}
-
-/// Whether a copy the server did not make in `folder` (the answer's `code`) goes in the person's own
-/// files instead: they may change the file but not add one beside it, or that folder is gone.
-pub fn copy_in_own_files(code: u16, folder: &str) -> bool {
-    matches!(code, 403 | 404) && !folder.is_empty()
 }
 
 /// Whether the page's content may be handed over to save now. If not, it stays unsaved on the page:

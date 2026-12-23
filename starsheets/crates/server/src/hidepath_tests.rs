@@ -1266,3 +1266,144 @@ async fn the_owners_replies_hide_only_drives_they_are_not_in() {
         "error": format!("no such folder {}, see ann/Private", super::OUTSIDE)});
     assert_eq!(out, want, "paths and the server's own words; a person's own text is never touched");
 }
+
+/// Card 349 slice 2: what Docs and Slides are told about places when they save and keep a copy. The
+/// answers here are the ones their own tests are built on (save_rules_tests.rs and the apps' tests).
+#[tokio::test]
+async fn copy_place_is_what_the_server_says_after_every_save() {
+    let (app, ip, boss) = owned().await;
+    for u in ["ada", "bob"] {
+        let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+    }
+    let login = |u: &'static str| {
+        let (app, ip) = (app.clone(), ip.clone());
+        async move { cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": u, "password": format!("{u}password1")})).await) }
+    };
+    let (ada, bob) = (login("ada").await, login("bob").await);
+    for (at, name) in [("ada", "Private"), ("ada/Private", "Team"), ("ada/Private/Team", "Later")] {
+        let r = send(&app, &ip, "POST", &format!("/api/folders?path={}&name={}", enc(at), enc(name)), &ada, &[], vec![]).await;
+        assert!(r.status < 300, "folder {name}: {}", r.json);
+    }
+    let make = async |who: &str, folder: &str, name: &str| {
+        send(&app, &ip, "POST", &format!("/api/files?name={}&as_is=1&folder={}", enc(name), enc(folder)), who, &[], b"a,b\n".to_vec()).await
+    };
+    let place = |r: &Got| serde_json::from_str::<String>(r.headers["x-folder"].to_str().unwrap()).unwrap();
+    // One save by bob, over the version he has: the answer.
+    let save = async |id: &str| {
+        let seen = send(&app, &ip, "GET", &format!("/api/files/{id}"), &bob, &[], vec![]).await;
+        let version = seen.headers["etag"].to_str().unwrap().to_string();
+        let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &bob, &[("if-match", version.as_str())], b"c,d\n".to_vec()).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        no_leak(&r, "a save's answer");
+        (place(&seen), r.json["folder"].as_str().unwrap().to_string())
+    };
+
+    // A file shared on its own: bob is told a stand-in without a name, which takes no copy of his (403);
+    // a copy without a folder is in his own files.
+    let alone = make(&ada, "ada/Private", "Alone.csv").await.json["id"].as_str().unwrap().to_string();
+    let g = post(&app, &ip, &format!("/api/files/{alone}/sharing"), &ada, json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let (opened, saved) = save(&alone).await;
+    assert!(opened.starts_with('~') && !opened.contains('/'), "{opened}");
+    assert_eq!(saved, opened);
+    assert_eq!(make(&bob, &opened, "Alone (conflicted copy).csv").await.status, 403);
+    let copy = make(&bob, "", "Alone (conflicted copy).csv").await;
+    assert_eq!((copy.status, &copy.json["folder"], &copy.json["name"]), (201, &json!("bob"), &json!("Alone (conflicted copy).csv")));
+
+    // A folder he may change: the copy goes beside the file, and after ada moves the file a save says
+    // where it is now, without a new id.
+    let team = make(&ada, "ada/Private/Team", "Plan.csv").await.json["id"].as_str().unwrap().to_string();
+    let share = |role: &'static str| post(&app, &ip, "/api/folders/sharing?path=ada%2FPrivate%2FTeam", &ada, json!({"people": {"bob": role}}));
+    assert_eq!(share("edit").await.status, 200);
+    let (opened, saved) = save(&team).await;
+    assert!(opened.starts_with('~') && opened.ends_with("/Team"), "{opened}");
+    assert_eq!(saved, opened);
+    let r = send(&app, &ip, "POST", &format!("/api/files/{team}/move?folder={}", enc("ada/Private/Team/Later")), &ada, &[], vec![]).await;
+    assert!(r.status < 300, "{}", r.json);
+    let (_, now) = save(&team).await;
+    assert_eq!(now, format!("{opened}/Later"), "the folder it is in now");
+    let copy = make(&bob, &now, "Plan (conflicted copy).csv").await;
+    assert_eq!((copy.status, &copy.json["folder"]), (201, &json!(now)));
+
+    // A folder he may only view refuses the copy (403); his own files take it.
+    assert_eq!(share("view").await.status, 200);
+    assert_eq!(make(&bob, &now, "Plan (conflicted copy).csv").await.status, 403);
+    assert_eq!(make(&bob, "", "Plan (conflicted copy).csv").await.json["folder"], json!("bob"));
+}
+
+/// Card 349 slice 2: a save refused because someone else changed the file says where the file is now,
+/// so the copy goes beside it, also when it was moved since this page last heard; and it tells
+/// someone who was given only the file nothing about its folder.
+#[tokio::test]
+async fn copy_place_of_a_refused_save_is_where_the_file_is_now() {
+    let (app, ip, boss) = owned().await;
+    for u in ["ada", "bob"] {
+        let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+    }
+    let login = |u: &'static str| {
+        let (app, ip) = (app.clone(), ip.clone());
+        async move { cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": u, "password": format!("{u}password1")})).await) }
+    };
+    let (ada, bob) = (login("ada").await, login("bob").await);
+    let call = async |who: &str, method: &str, uri: String, body: &[u8]| send(&app, &ip, method, &uri, who, &[], body.to_vec()).await;
+    for (at, name) in [("ada", "Private"), ("ada/Private", "Team"), ("ada/Private/Team", "Old"), ("ada/Private/Team", "New")] {
+        let r = call(&ada, "POST", format!("/api/folders?path={}&name={}", enc(at), enc(name)), b"").await;
+        assert!(r.status < 300, "folder {name}: {}", r.json);
+    }
+    let copy_into = async |folder: &str| {
+        call(&bob, "POST", format!("/api/files?name={}&as_is=1&folder={}", enc("Plan (conflicted copy).csv"), enc(folder)), b"bob\n").await
+    };
+    // ada changes the file (after `moved`); bob's save is still on the version he opened: its answer.
+    let stale_save = async |id: &str, moved: Option<&str>| {
+        let seen = call(&bob, "GET", format!("/api/files/{id}"), b"").await;
+        let opened = seen.headers["etag"].to_str().unwrap().to_string();
+        if let Some(to) = moved {
+            let r = call(&ada, "POST", format!("/api/files/{id}/move?folder={}", enc(to)), b"").await;
+            assert!(r.status < 300, "{}", r.json);
+        }
+        let now = call(&ada, "GET", format!("/api/files/{id}"), b"").await.headers["etag"].to_str().unwrap().to_string();
+        let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ada, &[("if-match", now.as_str())], b"ada, longer\n".to_vec()).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &bob, &[("if-match", opened.as_str())], b"bob\n".to_vec()).await;
+        assert_eq!((r.status, &r.json["error"]), (409, &json!("changed elsewhere")), "{}", r.json);
+        no_leak(&r, "a refused save's answer");
+        assert_eq!(call(&ada, "GET", format!("/api/files/{id}"), b"").await.bytes, b"ada, longer\n", "ada's version stays");
+        let folder: String = serde_json::from_str(seen.headers["x-folder"].to_str().unwrap()).unwrap();
+        (folder, r.json["folder"].clone())
+    };
+    let make = async |folder: &str, name: &str| {
+        let r = call(&ada, "POST", format!("/api/files?name={name}&as_is=1&folder={}", enc(folder)), b"first\n").await;
+        r.json["id"].as_str().unwrap().to_string()
+    };
+
+    // Given only the file: a stand-in without a name, whatever ada does with it, which takes no copy.
+    let alone = make("ada/Private", "Alone.csv").await;
+    let g = post(&app, &ip, &format!("/api/files/{alone}/sharing"), &ada, json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    for moved in [None, Some("ada/Private/Team/New")] {
+        let (_, now) = stale_save(&alone, moved).await;
+        let now = now.as_str().unwrap_or_else(|| panic!("no folder in the answer, {moved:?}"));
+        assert!(now.starts_with('~') && !now.contains('/'), "{now}");
+        assert_eq!(copy_into(now).await.status, 403, "{now}");
+    }
+
+    // A folder he may change: moved by ada since he opened it.
+    let plan = make("ada/Private/Team/Old", "Plan.csv").await;
+    let g = post(&app, &ip, "/api/folders/sharing?path=ada%2FPrivate%2FTeam", &ada, json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let (old, now) = stale_save(&plan, Some("ada/Private/Team/New")).await;
+    assert!(old.starts_with('~') && old.ends_with("/Team/Old"), "{old}");
+    assert_eq!(now, json!(old.replace("/Old", "/New")), "where the file is now");
+    let copy = copy_into(now.as_str().unwrap()).await;
+    assert_eq!((copy.status, &copy.json["folder"]), (201, &now), "{}", copy.json);
+
+    // The folder is gone when the copy is made: 404 (the apps then ask for his own files).
+    let r = call(&ada, "DELETE", format!("/api/folders?path={}", enc("ada/Private/Team/Old")), b"").await;
+    assert!(r.status < 300, "{} {}", r.status, r.json);
+    let gone = copy_into(&old).await;
+    assert_eq!(gone.status, 404, "{}", gone.json);
+    no_leak(&gone, "a copy into a folder that is gone");
+    assert_eq!(copy_into("").await.json["folder"], json!("bob"));
+}
