@@ -351,6 +351,7 @@ cases! {
     a_merge_laid_over_her_cell, Value, [("edit.clearContents", json!({"range": "B4:B5"}))], [merged("B4:B5")], Parks;
 
     her_sheet_deleted, Value, two(), [("home.deleteSheet", json!({"sheet": 0}))], Deleted;
+    her_last_sheet_deleted, Value, [("home.insertSheet", json!({"name": "Two"})), ("sheet.move", json!({"sheet": 0, "to": 1})), ("sheet.activate", json!({"sheet": 1}))], [("home.deleteSheet", json!({"sheet": 1}))], Deleted;
 }
 
 /// Only the log of the insert tells it: nothing else in her row or column.
@@ -361,6 +362,7 @@ fn a_row_above_an_empty_place() {
     room.keys("hers");
     let ben = room.ben_does("home.insertRows", rows("2:2"));
     room.hears(&ben[0]);
+    assert!(room.ada.state().session.active().unwrap().edits.is_none(), "the log is off again");
     room.enter_and_check("a_row_above_an_empty_place", "r4", Value, Parks);
 }
 
@@ -425,7 +427,8 @@ fn the_whole_file_comes_again() {
 /// Something she did just before is still on its way when Ben's change comes in.
 #[test]
 fn while_her_last_change_is_on_its_way() {
-    for (id, p, end) in [("home.insertRows", rows("2:2"), Parks), ("cell.set", json!({"cell": "D15", "input": "ben"}), Enters)] {
+    let below = ("home.insertRows", rows("8:8"), Enters);
+    for (id, p, end) in [("home.insertRows", rows("2:2"), Parks), below, ("cell.set", json!({"cell": "D15", "input": "ben"}), Enters)] {
         let mut room = Room::new(&[]);
         let app = room.ada.state_mut();
         app.session.execute("cell.set", json!({"cell": "E9", "input": "first"})).unwrap();
@@ -475,15 +478,20 @@ fn a_paste_after_her_place_moved() {
     room.enter_and_check("a_paste_after_her_place_moved", "r4", Value, Parks);
 }
 
-/// F2 and Enter without typing, or Escape: nothing was typed, so nothing is said.
+/// F2 and Enter without typing or with everything taken out, or Escape: there is no text to show.
 #[test]
 fn nothing_typed_nothing_said() {
-    for key in [egui::Key::Enter, egui::Key::Escape] {
+    for (key, empty) in [(egui::Key::Enter, false), (egui::Key::Enter, true), (egui::Key::Escape, false)] {
         let mut room = Room::new(&[]);
         room.click(CellRef { row: 4, col: 1 });
         room.ada.key_press(egui::Key::F2);
         room.ada.run_steps(2);
-        assert!(room.ada.state().editor.is_some());
+        if empty {
+            room.ada.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            room.ada.key_press(egui::Key::Delete);
+            room.ada.run_steps(2);
+        }
+        assert_eq!(room.ada.state().editor.as_ref().unwrap().text.is_empty(), empty);
         let ben = room.ben_does("home.insertRows", rows("2:2"));
         room.hears(&ben[0]);
         let before = cells(&wb(&room.ada.state().session));

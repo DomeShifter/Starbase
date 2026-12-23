@@ -40,13 +40,12 @@ pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Cha
     }
 }
 
-/// Which sheet of `now` is sheet `i` of `shown`, come again as a new one: the new sheet with its
-/// name or, renamed by the same change, the new one in its place. None: it was deleted.
+/// Which sheet of `now` is sheet `i` of `shown`, come again as a new one: the one with its name or,
+/// renamed by the same change, the one in its place. None: it was deleted.
 fn same_sheet(shown: &Workbook, i: usize, now: &Workbook) -> Option<usize> {
     let name = &shown.sheet(i)?.name;
-    let new = |j: &usize| now.sheet(*j).is_some_and(|sh| !shown.sheets.iter().any(|s| s.uid.get() == sh.uid.get()));
     let renamed = || now.sheets.len() == shown.sheets.len() && now.sheet(i).is_some_and(|sh| !shown.sheets.iter().any(|s| s.name == sh.name));
-    now.sheets.iter().position(|sh| sh.name == *name).filter(new).or_else(|| renamed().then_some(i).filter(new))
+    now.sheets.iter().position(|sh| sh.name == *name).or_else(|| renamed().then_some(i))
 }
 
 /// What was typed in a cell that GridCraft could not enter anywhere: the box says so in our words.
