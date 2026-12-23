@@ -11,6 +11,7 @@ use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 use wasm_bindgen::JsCast;
 
+use crate::account_backups::Backups;
 use crate::account_pure::{
     FolderRow, PathAnswer, SettingsDraft, ago, backup_list_failed, backup_list_shown, backups_damaged_line, list_key, overlay_tags, settings_labels,
     storage_children, storage_folders, storage_has_files, stored_line,
@@ -900,32 +901,11 @@ pub struct Account {
     server_queue: std::collections::VecDeque<crate::server_folders::Call>,
     server_picker: Option<(String, starbase_design::ui::people_picker::PeoplePicker)>,
     shared_notes: Vec<String>,
-    backup: Option<Json>,
-    backup_list: Option<Vec<Json>>,
-    backup_to: String,
-    backup_on: bool,
-    backup_hour: usize,
-    backup_key: Option<String>,
-    backup_old_key: String,
-    backup_has_old: bool,
-    backup_armed: Option<String>,
-    /// Card 212: the backup whose Delete was clicked (it asks first), and what deleting it frees
-    /// (its id and size, from POST api/backup/frees).
-    backup_delete_ask: Option<String>,
-    backup_frees: Option<(String, String)>,
-    /// The files that open the backup folder were deleted outside Starbase: offer to start again.
-    backup_folder_damaged: bool,
-    backup_fresh_ask: bool,
-    backup_polled: f64,
-    /// The next Reply::Backup is the answer to our own save: no "Changed on another device".
-    backup_mine: bool,
+    /// The Backups tab's state (card 348, slice A2a).
+    backups: Backups,
     /// Whether the page had focus last frame (a change from false to true re-reads the open Settings tab).
     was_focused: bool,
     tags_polled: f64,
-    /// Whose files a restore brings back (owner, sign-in on): the people the backups hold
-    /// ({name, account}), and the choice (0 = your own, then each other person, then everyone).
-    backup_people: Vec<Json>,
-    backup_whose: usize,
     /// Your devices (or, for the owner from People, someone else's): whose ("" = your own), the
     /// list (None = loading) and the one a "Remove" was clicked on once.
     devices_of: String,
@@ -1141,9 +1121,9 @@ impl Account {
                 Reply::Conflict(v) => {
                     SYNC_STATE.with(|s| s.borrow_mut().conflicts += 1);
                     if v["current"].is_object() {
-                        self.backup_mine = false;
+                        self.backups.mine = false;
                         self.fill_backup_form(&v["current"]);
-                        self.backup = Some(v["current"].clone());
+                        self.backups.settings = Some(v["current"].clone());
                     } else if let Some(me) = me_from(&v["user"]) {
                         self.name = me.name.clone();
                         self.colour = me.colour.clone();
@@ -1286,10 +1266,10 @@ impl Account {
                     None => reload(),
                 },
                 Reply::Backup(v) => {
-                    let was_running = self.backup.as_ref().is_some_and(|b| b["running"].as_bool().unwrap_or(false));
-                    let first = self.backup.is_none();
-                    let mine = std::mem::take(&mut self.backup_mine);
-                    let changed = !first && v["version"] != self.backup.as_ref().map_or(Json::Null, |b| b["version"].clone());
+                    let was_running = self.backups.settings.as_ref().is_some_and(|b| b["running"].as_bool().unwrap_or(false));
+                    let first = self.backups.settings.is_none();
+                    let mine = std::mem::take(&mut self.backups.mine);
+                    let changed = !first && v["version"] != self.backups.settings.as_ref().map_or(Json::Null, |b| b["version"].clone());
                     if changed && !mine {
                         house::toast(ctx, CHANGED_ELSEWHERE);
                     }
@@ -1300,8 +1280,8 @@ impl Account {
                     let finished = was_running && !v["running"].as_bool().unwrap_or(false);
                     // Switched on or off: ask again (while off the list is asked quietly, card 211).
                     let enabled = v["enabled"].as_bool().unwrap_or(true);
-                    let switched = !first && self.backup.as_ref().is_some_and(|b| b["enabled"].as_bool().unwrap_or(true) != enabled);
-                    self.backup = Some(v);
+                    let switched = !first && self.backups.settings.as_ref().is_some_and(|b| b["enabled"].as_bool().unwrap_or(true) != enabled);
+                    self.backups.settings = Some(v);
                     if finished {
                         // The line at the top now says how it went.
                         self.done = None;
@@ -1387,40 +1367,40 @@ impl Account {
                 }
                 Reply::FaceModels => call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings),
                 Reply::BackupEnabled(enabled) => {
-                    if let Some(v) = &mut self.backup {
+                    if let Some(v) = &mut self.backups.settings {
                         v["enabled"] = json!(enabled);
                     }
-                    self.backup_mine = true;
+                    self.backups.mine = true;
                     call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
                     self.done = Some(if enabled { "Backups enabled." } else { "Backups turned off." }.into());
                 }
                 Reply::BackupList(l) => {
-                    self.backup_folder_damaged = false;
-                    self.backup_list = Some(l);
+                    self.backups.folder_damaged = false;
+                    self.backups.list = Some(l);
                 }
-                Reply::BackupFrees(id, size) => self.backup_frees = Some((id, size)),
+                Reply::BackupFrees(id, size) => self.backups.frees = Some((id, size)),
                 Reply::BackupListFailed(e) => {
-                    self.backup_folder_damaged = e.starts_with(BACKUP_FOLDER_DAMAGED);
-                    let enabled = self.backup.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true));
+                    self.backups.folder_damaged = e.starts_with(BACKUP_FOLDER_DAMAGED);
+                    let enabled = self.backups.settings.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true));
                     match backup_list_failed(enabled, e) {
-                        Ok(none) => self.backup_list = Some(none),
+                        Ok(none) => self.backups.list = Some(none),
                         Err(e) => self.error = Some(e),
                     }
                 }
                 Reply::BackupPeopleFailed(e) => {
-                    let enabled = self.backup.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true));
+                    let enabled = self.backups.settings.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true));
                     if let Err(e) = backup_list_failed(enabled, e) {
                         self.error = Some(e);
                     }
                 }
-                Reply::BackupPeople(p) => self.backup_people = p,
-                Reply::BackupKey(k) => self.backup_key = Some(k),
+                Reply::BackupPeople(p) => self.backups.people = p,
+                Reply::BackupKey(k) => self.backups.key = Some(k),
                 Reply::BackupDone(msg) => {
-                    self.backup_mine = true;
+                    self.backups.mine = true;
                     self.done = Some(msg);
                     self.error = None;
-                    self.backup_old_key.clear();
-                    self.backup_has_old = false;
+                    self.backups.old_key.clear();
+                    self.backups.has_old = false;
                     call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
                     self.ask_backup_list(ctx);
                 }
@@ -1460,7 +1440,7 @@ impl Account {
                     self.error = Some(e);
                     self.server_queue.clear();
                     // A failed save must not leave a switch (Backups > Extra folders) in the new position.
-                    if self.backup.is_some() {
+                    if self.backups.settings.is_some() {
                         call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
                     }
                 }
@@ -1522,12 +1502,12 @@ impl Account {
                     if self.settings_tab == 2 {
                         self.load_paths(ctx);
                     }
-                    self.backup = None;
-                    self.backup_list = None;
-                    self.backup_key = None;
-                    self.backup_armed = None;
-                    self.backup_people.clear();
-                    self.backup_whose = 0;
+                    self.backups.settings = None;
+                    self.backups.list = None;
+                    self.backups.key = None;
+                    self.backups.armed = None;
+                    self.backups.people.clear();
+                    self.backups.whose = 0;
                     if owner {
                         call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
                         self.load_owner_tab(ctx);
@@ -1750,9 +1730,9 @@ impl Account {
     }
 
     fn fill_backup_form(&mut self, v: &Json) {
-        self.backup_to = v["to"].as_str().filter(|t| !t.is_empty()).or(v["suggest"].as_str()).unwrap_or("").to_string();
-        self.backup_on = v["on"].as_bool().unwrap_or(true) || !v["set_up"].as_bool().unwrap_or(false);
-        self.backup_hour = v["hour"].as_u64().unwrap_or(3).min(23) as usize;
+        self.backups.to = v["to"].as_str().filter(|t| !t.is_empty()).or(v["suggest"].as_str()).unwrap_or("").to_string();
+        self.backups.on = v["on"].as_bool().unwrap_or(true) || !v["set_up"].as_bool().unwrap_or(false);
+        self.backups.hour = v["hour"].as_u64().unwrap_or(3).min(23) as usize;
     }
 
     /// The page has focus again (or was shown again): read the open Settings tab afresh, so a
@@ -1761,7 +1741,7 @@ impl Account {
     fn refocus(&mut self, ctx: &egui::Context) {
         SYNC_STATE.with(|s| s.borrow_mut().refreshes += 1);
         match self.dialog {
-            Dialog::Settings if self.settings_tab == 3 && self.backup.is_some() => {
+            Dialog::Settings if self.settings_tab == 3 && self.backups.settings.is_some() => {
                 call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
             }
             Dialog::Profile => call(&self.inbox, ctx, Method::Get, "api/info", None, |v| Reply::MeFresh(me_from(&v["user"]))),
@@ -3109,8 +3089,8 @@ impl Account {
         }
         if busy {
             house::note(ui, "Downloading face models…");
-            if ctx.input(|i| i.time) - self.backup_polled > 2.0 {
-                self.backup_polled = ctx.input(|i| i.time);
+            if ctx.input(|i| i.time) - self.backups.polled > 2.0 {
+                self.backups.polled = ctx.input(|i| i.time);
                 call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
             }
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
@@ -3127,7 +3107,7 @@ impl Account {
         let mut master = None;
         let mut show_key = false;
         let mut folder_switch: Option<(String, bool)> = None;
-        let Some(v) = self.backup.clone() else {
+        let Some(v) = self.backups.settings.clone() else {
             settings_dialog(ctx, &mut close, |ui| {
                 if self.settings_tabs(ui) {
                     return;
@@ -3146,17 +3126,17 @@ impl Account {
         let t = ctx.input(|i| i.time);
         if running {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
-            if t - self.backup_polled > 2.0 {
-                self.backup_polled = t;
+            if t - self.backups.polled > 2.0 {
+                self.backups.polled = t;
                 call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
             }
         }
-        let (list, key) = (self.backup_list.clone(), self.backup_key.clone());
+        let (list, key) = (self.backups.list.clone(), self.backups.key.clone());
         // "Whose files" (sign-in on): your own, each other person the backups hold, everyone's.
         let mine = me().map(|m| m.username).unwrap_or_default();
         let mut whose: Vec<(String, Option<String>)> = vec![("Your own files".into(), None)];
-        if self.auth && !self.backup_people.is_empty() {
-            for p in &self.backup_people {
+        if self.auth && !self.backups.people.is_empty() {
+            for p in &self.backups.people {
                 let name = p["name"].as_str().unwrap_or("");
                 if name != mine && !name.is_empty() {
                     let label = if let Some(drive) = p["drive"].as_str() {
@@ -3171,8 +3151,8 @@ impl Account {
             }
             whose.push(("Everyone's files".into(), Some(String::new())));
         }
-        if self.backup_whose >= whose.len() {
-            self.backup_whose = 0;
+        if self.backups.whose >= whose.len() {
+            self.backups.whose = 0;
         }
         let when = |iso: &str| format!("{} UTC", iso.replace('T', " ").chars().take(16).collect::<String>());
         settings_dialog(ctx, &mut close, |ui| {
@@ -3230,33 +3210,33 @@ impl Account {
                     "The whole path, as the server sees it (with Docker: a disk or share mounted into the container, such as /backups). Empty the first time.",
                 );
                 ui.add_space(house::S);
-                Self::field(ui, &mut self.backup_to, "/backups", false);
+                Self::field(ui, &mut self.backups.to, "/backups", false);
                 ui.add_space(house::S);
                 if let Some(line) = crate::restore_words::backups_among_files_line(&v) {
                     ui.label(RichText::new(line).size(house::BODY).color(house::ERROR));
                     ui.add_space(house::S);
                 }
                 house::gap(ui);
-                house::switch_row(ui, "settings:backup-daily", "Back up every day", "Runs once a day at the time below.", &mut self.backup_on, true);
+                house::switch_row(ui, "settings:backup-daily", "Back up every day", "Runs once a day at the time below.", &mut self.backups.on, true);
                 house::gap(ui);
                 let hours: Vec<String> = (0..24).map(|h| format!("{h:02}:00")).collect();
                 let labels: Vec<&str> = hours.iter().map(String::as_str).collect();
                 let zone = format!("Server time ({}).", v["timezone"].as_str().unwrap_or("UTC"));
-                let hour = &mut self.backup_hour;
+                let hour = &mut self.backups.hour;
                 house::setting_row(ui, "Time of day", &zone, |ui| house::select(ui, "backup_hour", 96.0, hour, &labels, &[]));
-                if !set_up || self.backup_has_old {
+                if !set_up || self.backups.has_old {
                     house::gap(ui);
                     house::switch_row(
                         ui,
                         "settings:backup-old",
                         "That folder has backups from before",
                         "Use my recovery key to open them.",
-                        &mut self.backup_has_old,
+                        &mut self.backups.has_old,
                         true,
                     );
-                    if self.backup_has_old {
+                    if self.backups.has_old {
                         ui.add_space(house::S);
-                        Self::field(ui, &mut self.backup_old_key, "Recovery key (xxxx-xxxx-…)", false);
+                        Self::field(ui, &mut self.backups.old_key, "Recovery key (xxxx-xxxx-…)", false);
                     }
                 }
                 if let Some(folders) = v["folders"].as_array().filter(|f| !f.is_empty()) {
@@ -3280,7 +3260,7 @@ impl Account {
                         let label = format!("{} › {}", f["account"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or(""));
                         if house::switch_row(ui, &format!("backups:folder:{path}"), &label, hint, &mut on, !self.busy).changed() {
                             folder_switch = Some((path.to_string(), on));
-                            if let Some(b) = &mut self.backup {
+                            if let Some(b) = &mut self.backups.settings {
                                 b["folders"][i]["included"] = json!(on);
                             }
                         }
@@ -3307,7 +3287,7 @@ impl Account {
                             if ui.add(house::link("Download")).clicked() {
                                 let text = format!(
                                     "Starbase backup recovery key\n\n{k}\n\nBackup folder: {}\nThe backups are a restic repository: restic or rustic can open them with this key as the password.\n",
-                                    self.backup_to
+                                    self.backups.to
                                 );
                                 if let Err(e) = crate::web::download_file("Starbase backup recovery key.txt", text.as_bytes()) {
                                     self.error = Some(e);
@@ -3332,7 +3312,7 @@ impl Account {
                         ui.horizontal(|ui| {
                             house::text(ui, "Whose files");
                             let labels: Vec<&str> = whose.iter().map(|(l, _)| l.as_str()).collect();
-                            house::select(ui, "backup_whose", 260.0, &mut self.backup_whose, &labels, &[0, labels.len() - 2]);
+                            house::select(ui, "backup_whose", 260.0, &mut self.backups.whose, &labels, &[0, labels.len() - 2]);
                         });
                         house::note(
                             ui,
@@ -3341,12 +3321,12 @@ impl Account {
                     }
                     let shown = backup_list_shown(enabled, list.as_deref());
                     let hurt = list.as_ref().map_or(0, |l| l.iter().filter(|b| b["damaged"].is_object()).count());
-                    let asked = self.backup_delete_ask.as_deref().map(|i| i.chars().take(8).collect::<String>());
+                    let asked = self.backups.delete_ask.as_deref().map(|i| i.chars().take(8).collect::<String>());
                     BACKUP_LIST_STATE.with(|s| {
                         *s.borrow_mut() = json!({
                             "shown": shown, "count": list.as_ref().map_or(0, Vec::len), "damaged": hurt, "deleteAsk": asked,
-                            "frees": self.backup_frees.as_ref().map(|f| f.1.clone()), "folderDamaged": self.backup_folder_damaged,
-                            "freshAsk": self.backup_fresh_ask,
+                            "frees": self.backups.frees.as_ref().map(|f| f.1.clone()), "folderDamaged": self.backups.folder_damaged,
+                            "freshAsk": self.backups.fresh_ask,
                         })
                     });
                     if shown == "off-list" {
@@ -3383,20 +3363,20 @@ impl Account {
                                         if del.clicked() {
                                             ask_delete = Some(id.clone());
                                         }
-                                        let armed = self.backup_armed.as_deref() == Some(id.as_str());
+                                        let armed = self.backups.armed.as_deref() == Some(id.as_str());
                                         let r = ui.add_enabled(!unreadable, house::link(if armed { "Click again to restore" } else { "Restore" }));
                                         house::target(ui.ctx(), &format!("settings:backups:restore:{short}"), r.rect);
                                         if r.clicked() {
                                             if armed {
                                                 restore = Some(id.clone());
                                             } else {
-                                                self.backup_armed = Some(id.clone());
+                                                self.backups.armed = Some(id.clone());
                                             }
                                         }
                                     });
                                 });
-                                if self.backup_delete_ask.as_deref() == Some(id.as_str()) {
-                                    let size = self.backup_frees.as_ref().filter(|(i, _)| *i == id).map(|(_, s)| s.clone());
+                                if self.backups.delete_ask.as_deref() == Some(id.as_str()) {
+                                    let size = self.backups.frees.as_ref().filter(|(i, _)| *i == id).map(|(_, s)| s.clone());
                                     let mut safe = match size {
                                         Some(s) => format!(
                                             "Frees about {s} (files only this backup holds). Your other backups are not affected. This can't be undone."
@@ -3419,8 +3399,8 @@ impl Account {
                             house::target(ctx, "settings:backups:note", r);
                         }
                     }
-                    if self.backup_folder_damaged {
-                        if self.backup_fresh_ask {
+                    if self.backups.folder_damaged {
+                        if self.backups.fresh_ask {
                             let answer = ui
                                 .add_enabled_ui(!self.busy, |ui| {
                                     house::confirm_inline(
@@ -3434,14 +3414,14 @@ impl Account {
                                 .inner;
                             match answer {
                                 Some(true) => fresh_now = true,
-                                Some(false) => self.backup_fresh_ask = false,
+                                Some(false) => self.backups.fresh_ask = false,
                                 None => {}
                             }
                         } else {
                             let r = ui.add_enabled(!self.busy, house::link("Start new backups here"));
                             house::target(ctx, "settings:backups:fresh", r.rect);
                             if r.clicked() {
-                                self.backup_fresh_ask = true;
+                                self.backups.fresh_ask = true;
                             }
                         }
                     }
@@ -3465,24 +3445,24 @@ impl Account {
         });
         if close || cancel || starbase_design::typing::escape_pressed(ctx) {
             self.dialog = Dialog::None;
-            self.backup_key = None;
+            self.backups.key = None;
         } else if self.busy {
             // One request at a time.
         } else if let Some(enabled) = master {
             self.busy = true;
             self.error = None;
-            let version = self.backup.as_ref().and_then(|b| b["version"].as_str()).map(str::to_string);
+            let version = self.backups.settings.as_ref().and_then(|b| b["version"].as_str()).map(str::to_string);
             call_if(&self.inbox, ctx, Method::Post, "api/backup", Some(json!({"enabled": enabled})), version, |v| {
                 Reply::BackupEnabled(v["enabled"].as_bool() == Some(true))
             });
         } else if save {
             self.busy = true;
             self.error = None;
-            let mut body = json!({ "to": self.backup_to.trim(), "on": self.backup_on, "hour": self.backup_hour });
-            if self.backup_has_old && !self.backup_old_key.trim().is_empty() {
-                body["key"] = json!(self.backup_old_key.trim());
+            let mut body = json!({ "to": self.backups.to.trim(), "on": self.backups.on, "hour": self.backups.hour });
+            if self.backups.has_old && !self.backups.old_key.trim().is_empty() {
+                body["key"] = json!(self.backups.old_key.trim());
             }
-            let version = self.backup.as_ref().and_then(|b| b["version"].as_str()).map(str::to_string);
+            let version = self.backups.settings.as_ref().and_then(|b| b["version"].as_str()).map(str::to_string);
             call_if(&self.inbox, ctx, Method::Post, "api/backup", Some(body), version, |v| {
                 Reply::BackupDone(match v["result"].as_str() {
                     Some("made") => "Backups are set up. Now keep a copy of the recovery key (below) somewhere else.".into(),
@@ -3493,38 +3473,38 @@ impl Account {
         } else if now {
             self.busy = true;
             self.error = None;
-            self.backup_polled = 0.0;
+            self.backups.polled = 0.0;
             call(&self.inbox, ctx, Method::Post, "api/backup/run", None, |_| Reply::BackupDone("Backup started.".into()));
         } else if let Some(id) = restore {
             self.busy = true;
             self.error = None;
-            self.backup_armed = None;
+            self.backups.armed = None;
             self.done = Some("Restoring…".into());
             let mut body = json!({ "id": id });
-            if let Some((_, Some(w))) = whose.get(self.backup_whose) {
+            if let Some((_, Some(w))) = whose.get(self.backups.whose) {
                 body["whose"] = json!(w);
             }
             call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| Reply::BackupDone(crate::restore_words::restored_words(&v)));
         } else if let Some(id) = ask_delete {
-            self.backup_delete_ask = Some(id.clone());
-            self.backup_frees = None;
+            self.backups.delete_ask = Some(id.clone());
+            self.backups.frees = None;
             call(&self.inbox, ctx, Method::Post, "api/backup/frees", Some(json!({ "id": id })), move |v| {
                 Reply::BackupFrees(id, v["size"].as_str().unwrap_or("").to_string())
             });
         } else if cancel_delete {
-            self.backup_delete_ask = None;
+            self.backups.delete_ask = None;
         } else if let Some(id) = delete {
             self.busy = true;
             self.error = None;
-            self.backup_delete_ask = None;
+            self.backups.delete_ask = None;
             call(&self.inbox, ctx, Method::Delete, &format!("api/backup/{id}"), None, |v| {
                 Reply::BackupDone(format!("Backup deleted: {} freed.", v["size"].as_str().unwrap_or("")))
             });
         } else if fresh_now {
             self.busy = true;
             self.error = None;
-            self.backup_fresh_ask = false;
-            self.backup_folder_damaged = false;
+            self.backups.fresh_ask = false;
+            self.backups.folder_damaged = false;
             call(&self.inbox, ctx, Method::Post, "api/backup/fresh", None, |_| {
                 Reply::BackupDone("New backups were started in that folder; the next backup fills it.".into())
             });
