@@ -143,7 +143,9 @@ mod web {
         crate::settings_sync::forget();
         wasm_bindgen_futures::spawn_local(async {
             let url = match fetch("POST", &api("api/logout"), None, None).await {
-                Ok((_, _, body)) => serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["logout_url"].as_str().map(str::to_string)),
+                Ok((_, _, body)) => {
+                    serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["logout_url"].as_str().map(str::to_string))
+                }
                 Err(_) => None,
             };
             if let Some(w) = web_sys::window() {
