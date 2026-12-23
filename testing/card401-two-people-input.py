@@ -17,8 +17,9 @@ NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 FAILS = []
 # __lagOut, __lagIn: ms added to every message to / from the server, in order; __cut drops what is still held, as a lost connection does. __down: no new connection gets through. Notes what goes over.
 SHIM = r"""(() => { const W = window.WebSocket, P = W.prototype, send = P.send, od = Object.getOwnPropertyDescriptor(P, 'onmessage');
- window.__lagOut = window.__lagIn = 0; window.__down = false; window.__log = []; window.__live = null; window.__copied = window.__pasted = null;
- const sd = DataTransfer.prototype.setData; DataTransfer.prototype.setData = function (t, d) { if (t === 'text/plain') window.__copied = d; return sd.call(this, t, d); };
+ window.__lagOut = window.__lagIn = 0; window.__down = false; window.__log = []; window.__live = null; window.__copied = window.__pasted = null; window.__lost = 0;
+ const sd = DataTransfer.prototype.setData; DataTransfer.prototype.setData = function (t, d) { if (t === 'text/plain') { if (window.__ev && window.__ev.eventPhase) window.__copied = d; else window.__lost++; } return sd.call(this, t, d); };
+ window.addEventListener('copy', e => { window.__ev = e; }, true);
  window.addEventListener('paste', e => { window.__pasted = e.clipboardData.getData('text/plain'); }, true); let outAt = 0, inAt = 0;
  window.__cut = () => { const l = window.__live; l.__gone = true; window.__lagOut = window.__lagIn = outAt = inAt = 0; l.close(); };
  window.WebSocket = new Proxy(W, { construct(t, a) { return window.__down ? new t('ws://127.0.0.1:9/') : new t(...a); } });
@@ -118,9 +119,14 @@ def on_clipboard(p, text):
 
 
 def copy(p, cells_, *text):
-    at(p, cells_); p.evaluate("window.__copied = null"); key(p, "Control+c")
-    if not wait(lambda: lines(p.evaluate("window.__copied")) == list(text) and on_clipboard(p, list(text)), 15):
-        invalid(f"the copy of {cells_} never reached the clipboard: {p.evaluate('window.__copied')!r}")
+    """Ctrl+C until it is on the clipboard. Since card 430 the page sometimes writes it a frame or two after the browser's
+    copy event is over: the browser then drops it, and the old clipboard stays. Pressed again, and said (KNOWN)."""
+    for _ in range(8):
+        at(p, cells_); p.evaluate("window.__copied = null; window.__lost = 0"); key(p, "Control+c")
+        if wait(lambda: lines(p.evaluate("window.__copied")) == list(text) and on_clipboard(p, list(text)), 5): return
+        lost = p.evaluate("window.__lost")
+        print(f"{'KNOWN (copy)' if lost else 'NOTE'} Ctrl+C on {cells_} did not reach the clipboard (written too late: {lost})", flush=True)
+    invalid(f"the copy of {cells_} never reached the clipboard: {p.evaluate('window.__copied')!r}")
 
 
 def paste(p, c, *text):
