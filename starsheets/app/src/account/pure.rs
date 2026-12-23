@@ -107,6 +107,17 @@ pub(crate) fn ago(secs: f64) -> String {
     format!("{n} {unit}s ago")
 }
 
+/// A Settings tab's one scroll area (card 205): the shared dialog scroll bar, its rect for the test hook.
+pub(crate) fn settings_scroll<R>(
+    ui: &mut egui::Ui,
+    area: egui::ScrollArea,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let out = starbase_design::ui::dialog_scroll(ui, area, body);
+    crate::house::target(ui.ctx(), "settings:scroll", out.inner_rect);
+    out
+}
+
 /// Choices made in the Settings window that wait for its Save (card 130). Each keeps what to put back on Cancel.
 #[derive(Default)]
 pub(crate) struct SettingsDraft {

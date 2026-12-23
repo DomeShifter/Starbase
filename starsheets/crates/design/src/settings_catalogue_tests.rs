@@ -530,3 +530,10 @@ fn s397c_shared_rows_have_a_sentence_and_their_settings_are_neighbours() {
         }
     }
 }
+
+/// Card 510: Backups is kept by the window's Save, like the other sections.
+#[test]
+fn s510_backups_is_kept_by_the_windows_save() {
+    let b = SECTIONS.iter().find(|s| s.id == "backups").expect("Backups");
+    assert_eq!(b.apply.pill(), "Kept when you press Save");
+}

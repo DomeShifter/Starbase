@@ -275,11 +275,22 @@ pub fn list_row(ui: &mut Ui, target_name: &str, row: &Row) -> Option<Action> {
 
 /// Confirm in the row (rare + large consequences, inside a settings list): the row turns into the
 /// question, a `muted` line on what stays safe, Cancel (text button) and `action` as a danger
-/// button. 56 px. `Some(true)` = confirmed, `Some(false)` = cancelled. Targets `<t>:confirm`, `<t>:cancel`.
+/// button. 56 px, or taller when the words need more lines: they are never cut off (card 510).
+/// `Some(true)` = confirmed, `Some(false)` = cancelled. Targets `<t>:confirm`, `<t>:cancel`.
 pub fn confirm_inline(ui: &mut Ui, target_name: &str, question: &str, safe: &str, action: &str) -> Option<bool> {
     let p = palette();
     let first = ui.cursor().top() <= ui.max_rect().top() + 0.5;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_TWO), Sense::hover());
+    let (yes, no) = (danger(action), text_button("Cancel"));
+    // The words' width is what the buttons leave, their height sets the row's.
+    let no_w = {
+        let words = ui.painter().layout_no_wrap("Cancel".into(), FontId::proportional(text::BODY), c(p.accent));
+        (words.size().x + 2.0 * ui.spacing().button_padding.x).max(64.0)
+    };
+    let words_w = (ui.available_width() - 2.0 * space::L - yes.width(ui) - no_w - 2.0 * space::S).max(space::XL);
+    let tall = |ui: &Ui, s: &str, size: f32| ui.painter().layout(s.to_string(), FontId::proportional(size), c(p.text), words_w).size().y;
+    let used = tall(ui, question, text::BODY) + if safe.is_empty() { 0.0 } else { 2.0 + tall(ui, safe, text::SMALL) };
+    let h = ROW_TWO.max(used + 2.0 * space::S);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, c(p.sel));
     if !first {
         ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c(p.line)));
@@ -289,21 +300,23 @@ pub fn confirm_inline(ui: &mut Ui, target_name: &str, question: &str, safe: &str
     let mut out = None;
     let mut right = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
     right.spacing_mut().item_spacing.x = space::S;
-    let yes = right.add(danger(action));
+    let yes = right.add(yes);
     target(ui.ctx(), &format!("{target_name}:confirm"), yes.rect);
     if yes.clicked() {
         out = Some(true);
     }
-    let no = right.add(text_button("Cancel"));
+    let no = right.add(no);
     target(ui.ctx(), &format!("{target_name}:cancel"), no.rect);
     if no.clicked() {
         out = Some(false);
     }
-    let left = Rect::from_min_max(inner.min, pos2((no.rect.left() - space::S).max(inner.left()), inner.bottom()));
-    let mut words = words_ui(ui, left, ROW_TWO, !safe.is_empty());
-    words.add(egui::Label::new(RichText::new(question).size(text::BODY).color(c(p.sel_text))).truncate());
+    let left = Rect::from_min_size(inner.min, vec2(words_w, h));
+    let mut words = ui.new_child(UiBuilder::new().max_rect(left).layout(Layout::top_down(Align::Min)));
+    words.spacing_mut().item_spacing.y = 2.0;
+    words.add_space(((h - used) / 2.0).max(0.0));
+    words.add(egui::Label::new(RichText::new(question).size(text::BODY).color(c(p.sel_text))).wrap());
     if !safe.is_empty() {
-        words.add(egui::Label::new(RichText::new(safe).size(text::SMALL).color(c(p.muted))).truncate());
+        words.add(egui::Label::new(RichText::new(safe).size(text::SMALL).color(c(p.muted))).wrap());
     }
     out
 }
@@ -721,6 +734,33 @@ mod tests {
             seen += 1;
         }
         assert!(seen >= 2, "no list rows in the gallery");
+    }
+
+    /// Card 510: a question with short words keeps its 56 px, one with long words grows and shows them all.
+    #[test]
+    fn s510_a_question_in_a_row_grows_with_its_words() {
+        const LONG: &str = "This is your only backup. Frees about 211 bytes (files only this backup holds). This can't be undone.";
+        let rows = std::cell::Cell::new(None);
+        let mut h = Harness::builder().with_size(vec2(520.0, 400.0)).build_ui(|ui| {
+            confirm_inline(ui, "short", "Take \"Music\" off this list?", "Your files stay where they are.", "Remove");
+            confirm_inline(ui, "long", "Delete the backup from 2026-12-23 10:53 UTC?", LONG, "Delete");
+            rows.set(super::super::target_rect(ui.ctx(), "short").zip(super::super::target_rect(ui.ctx(), "long")));
+        });
+        h.run();
+        let (short, long) = rows.get().expect("both rows are drawn");
+        assert_eq!(short.height(), ROW_TWO);
+        assert!(long.height() > ROW_TWO, "{long:?}");
+        let mut seen = 0;
+        for s in &h.output().shapes {
+            if let egui::Shape::Text(t) = &s.shape {
+                assert!(!t.galley.elided, "cut off: {}", t.galley.job.text);
+                if t.galley.job.text == LONG {
+                    assert!(long.contains_rect(t.galley.rect.translate(t.pos.to_vec2())));
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(seen, 1);
     }
 
     /// Dividers go between rows only: none above the first row and none under the last one, so

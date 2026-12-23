@@ -40,8 +40,6 @@ pub enum Apply {
     Save,
     /// Shows at once as a preview; Save keeps it, Cancel puts it back.
     PreviewSave,
-    /// The section has its own Save button (Backups).
-    OwnSave,
 }
 
 impl Apply {
@@ -51,7 +49,6 @@ impl Apply {
             Apply::Instant => "Applies at once",
             Apply::Save => "Kept when you press Save",
             Apply::PreviewSave => "Shows at once; Save keeps it",
-            Apply::OwnSave => "Has its own Save button",
         }
     }
 }
@@ -416,7 +413,7 @@ pub const SECTIONS: &[Section] = &[
         id: "backups",
         app: None,
         title: "Backups",
-        apply: Apply::OwnSave,
+        apply: Apply::Save,
         note: None,
         owner_only: true,
         body: Body::Old("Backups"),
