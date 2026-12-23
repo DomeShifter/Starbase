@@ -103,10 +103,13 @@ fn comment_place_says_when_its_text_is_gone() {
 
 #[test]
 fn comment_place_never_guesses() {
-    let rows: [Row; 30] = [
+    let rows: [Row; 33] = [
         ("equal ones, one too many", &["Yes", "[Yes]", "Yes"], &["Yes", "Yes"]),
         ("equal ones, one more", &["[Yes]", "Yes"], &["Yes", "Yes", "Yes"]),
         ("which of two words went", &["A", "very [very] good"], &["A", "very good"]),
+        ("the first of two words, one went", &["A", "[very] very good"], &["A", "very good"]),
+        ("one of two equal ones changed", &["Summary", "[Summary]"], &["Summary", "Intro"]),
+        ("only the empty line before it is the same", &["A", "", "[Yes]"], &["B", "C", "", "Yes"]),
         ("the paragraph above changed too", &["A", "One", "Two [words] here"], &["A", "One more", "Two words there"]),
         ("changed on both sides", &["A", "Two [words] here"], &["A", "Three words there"]),
         ("cut and put in another paragraph", &["A", "Two [words] here", "B", "C"], &["A", "Two here", "B", "C words"]),
@@ -243,21 +246,24 @@ struct Tally {
 impl Tally {
     /// A comment on a whole cell. Wrong is: another cell, unless a smallest change says so; ever the
     /// unchanged words of another old cell, when they are other words (an empty one has only its
-    /// place to go by); gone while its cell is there.
+    /// place to go by); gone while its cell is there. A long line that is there once, before and now,
+    /// is the same line wherever it is (decided).
     fn add(&mut self, old: &Rows, new: &Rows, columns: usize, para: usize) {
         let flat = |t: &Rows| -> Vec<String> { t.iter().flat_map(|(_, c)| c.clone()).collect() };
         let (a, b) = (flat(old), flat(new));
         let (a, b): (Vec<&str>, Vec<&str>) = (a.iter().map(String::as_str).collect(), b.iter().map(String::as_str).collect());
         let own = new.iter().position(|(o, _)| *o == Some(para / columns)).map(|r| r * columns + para % columns);
         let another = |n: usize| new[n / columns].0.is_some_and(|o| a[o * columns + n % columns] == b[n]) && b[n] != a[para] && !a[para].is_empty();
+        let times = |t: &[&str]| t.iter().filter(|x| **x == a[para]).count();
+        let moved = |n: usize| b[n] == a[para] && a[para].chars().count() >= 20 && times(&a) == 1 && times(&b) == 1;
         let span = Span { start: Spot { para, at: 0 }, end: Spot { para, at: a[para].chars().count() } };
         match find(&a, &b, span) {
             Found::At(now) if own == Some(now.start.para) && now.end.para == now.start.para => self.right += 1,
             Found::At(Span { start, end }) if start.para == end.para && !another(start.para) && smallest_change(&a, &b, para, start.para) => {}
+            Found::At(Span { start, end }) if start.para == end.para && moved(start.para) => {}
             Found::Gone if own.is_none_or(|own| b[own] != a[para]) => {}
             Found::Unsure => {
                 self.lost.push(format!("{para} of {a:?} -> {b:?}"));
-                let times = |t: &[&str]| t.iter().filter(|x| **x == a[para]).count();
                 if times(&b) != times(&a) + 1 {
                     self.unclear.push(format!("{para} of {a:?} -> {b:?}"));
                 }
