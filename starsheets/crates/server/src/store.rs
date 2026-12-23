@@ -21,6 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
+use caller::Asked;
 pub use caller::Caller;
 
 /// Days something stays in the bin before it's deleted for good.
@@ -3896,7 +3897,7 @@ impl Store {
             let r = if pieces {
                 self.route_uploads(method, p, q, by, body, &mut index)
             } else {
-                self.route_files(method, p, q, by, if_match, body, &mut index)
+                self.route_files(Asked { method, p, q, by, body }, if_match, &mut index)
             };
             // A failed upload may have added an id it never saved: the next read loads the file.
             if r.is_ok() {
@@ -3907,9 +3908,9 @@ impl Store {
         let mut index = self.load_index();
         let head = p.first().map(String::as_str);
         match head {
-            Some("files") => self.route_files(method, p, q, by, if_match, body, &mut index),
+            Some("files") => self.route_files(Asked { method, p, q, by, body }, if_match, &mut index),
             Some("folders") => self.route_folders(method, p, q, by, &mut index),
-            Some("bin") => self.route_bin_with(method, p, q, by, &mut index, None, body),
+            Some("bin") => self.route_bin_with(Asked { method, p, q, by, body }, &mut index, None),
             Some("transfers") => self.route_transfers(method, p, by),
             Some("usage") if p.len() == 1 && method == "GET" => self.storage(by),
             _ => Err(Bad::new(404, "not found")),
@@ -4087,16 +4088,8 @@ impl Store {
         FileList { files: out, rest }
     }
 
-    fn route_files(
-        &self,
-        method: &str,
-        p: &[String],
-        q: &HashMap<String, String>,
-        by: &Caller,
-        if_match: Option<&str>,
-        body: &[u8],
-        index: &mut Index,
-    ) -> R<Reply> {
+    fn route_files(&self, asked: Asked, if_match: Option<&str>, index: &mut Index) -> R<Reply> {
+        let Asked { method, p, q, by, body } = asked;
         // Many files as one job (card 189): store/batch.rs.
         if p.get(1).map(String::as_str) == Some("batch") {
             return self.route_batch(method, p, by, body);
@@ -4796,20 +4789,12 @@ impl Store {
         index: &mut Index,
         listed: Option<BinListing>,
     ) -> R<Reply> {
-        self.route_bin_with(method, p, q, by, index, listed, &[])
+        self.route_bin_with(Asked { method, p, q, by, body: &[] }, index, listed)
     }
 
     /// [`Self::route_bin`] with the request body (the batch call's names).
-    fn route_bin_with(
-        &self,
-        method: &str,
-        p: &[String],
-        q: &HashMap<String, String>,
-        by: &Caller,
-        index: &mut Index,
-        listed: Option<BinListing>,
-        body: &[u8],
-    ) -> R<Reply> {
+    fn route_bin_with(&self, asked: Asked, index: &mut Index, listed: Option<BinListing>) -> R<Reply> {
+        let Asked { method, p, q, by, body } = asked;
         let space = if self.spaces { rel(Some(&by.space))? } else { String::new() };
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return Err(Bad::new(400, "which bin?"));

@@ -3,6 +3,8 @@
 //! `gate` (main.rs) fills this in from the sign-in and its own checks, and [`Store::route`] reads
 //! it from here only. The request's address settings (`q`) hold what the person sent, so a
 //! `?who=` or `?refused=` in the address is just a setting nobody reads.
+use std::collections::HashMap;
+
 use serde_json::{Map, Value};
 
 use super::{Bad, R};
@@ -19,6 +21,17 @@ pub struct Caller {
     pub refused: Option<Map<String, Value>>,
     /// Whether they may put an earlier version back.
     pub can_restore: bool,
+}
+
+/// One request as [`Store::route`] got it, handed on whole: what was sent and who sent it.
+#[derive(Clone, Copy)]
+pub(super) struct Asked<'a> {
+    pub method: &'a str,
+    pub p: &'a [String],
+    /// What the person sent in the address; never who they are (that is `by`).
+    pub q: &'a HashMap<String, String>,
+    pub by: &'a Caller,
+    pub body: &'a [u8],
 }
 
 impl Caller {

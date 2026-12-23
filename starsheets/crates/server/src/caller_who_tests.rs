@@ -1,11 +1,11 @@
 //! Card 336 S6: with sign-in off nobody is asking, whatever name the address carries.
 use std::collections::HashMap;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::store::{Caller, Reply};
-use crate::tests::{app, owned, post, send};
-use crate::{auth, gate};
+use crate::tests::{Got, app, cookie_of, owned, post, send};
+use crate::{Shared, auth, gate};
 
 #[tokio::test]
 async fn a_made_up_who_is_nobody_with_sign_in_off() {
@@ -84,4 +84,44 @@ async fn the_store_reads_the_caller_never_the_address() {
     // Putting many back is into the caller's own Bin.
     let back = json!({"op": "restore", "items": ["Gone.txt"]}).to_string().into_bytes();
     assert_eq!((ask("POST", &["files", "batch"], &nobody, &back).0, ask("POST", &["files", "batch"], &me, &back).0), (400, 202));
+}
+
+/// The job's answer once it has ended.
+async fn ended(app: &Shared, ip: &str, who: &str, started: &Got) -> Value {
+    assert_eq!(started.status, 202, "{:?}", started.json);
+    let uri = format!("/api/files/batch/{}", started.json["job"].as_str().unwrap());
+    for _ in 0..500 {
+        let r = send(app, ip, "GET", &uri, who, &[], vec![]).await;
+        assert_eq!(r.status, 200, "{:?}", r.json);
+        if r.json["state"] != "running" {
+            return r.json;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the job never ended")
+}
+
+/// Undo of a many-file delete, as a member: what the job binned goes back from her own Bin.
+#[tokio::test]
+async fn a_member_puts_many_files_back() {
+    let (app, ip, boss) = owned().await;
+    let (mia, pw) = ("s336kmia", "s336kpassword");
+    assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": mia, "name": "Mia", "password": pw})).await.status, 200);
+    let mia = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": mia, "password": pw})).await);
+    let mut ids = Vec::new();
+    for name in ["One.txt", "Two.txt"] {
+        let made = send(&app, &ip, "POST", &format!("/api/files?name={name}&as_is=1"), &mia, &[], name.as_bytes().to_vec()).await;
+        ids.push(made.json["id"].as_str().unwrap().to_string());
+    }
+    let binned = ended(&app, &ip, &mia, &post(&app, &ip, "/api/files/batch", &mia, json!({"op": "bin", "ids": ids})).await).await;
+    assert_eq!((&binned["binned"], binned["results"].as_array().map(Vec::len)), (&json!(2), Some(2)), "{binned}");
+    let undo = json!({"op": "restore", "items": binned["results"]});
+    // The owner sending the same names looks in his own Bin, whatever the address says.
+    let not_his = ended(&app, &ip, &boss, &post(&app, &ip, "/api/files/batch?space=s336kmia&who=s336kmia", &boss, undo.clone()).await).await;
+    assert_eq!((&not_his["restored"], not_his["failed"].as_array().map(Vec::len)), (&json!(0), Some(2)), "{not_his}");
+    assert_ne!(send(&app, &ip, "GET", &format!("/api/files/{}", ids[0]), &mia, &[], vec![]).await.status, 200, "still in the Bin");
+    let back = ended(&app, &ip, &mia, &post(&app, &ip, "/api/files/batch", &mia, undo).await).await;
+    assert_eq!((&back["restored"], back["failed"].as_array().map(Vec::len)), (&json!(2), Some(0)), "{back}");
+    let list = send(&app, &ip, "GET", "/api/files", &mia, &[], vec![]).await.json.to_string();
+    assert!(list.contains("One.txt") && list.contains("Two.txt"), "{list}");
 }
