@@ -1171,6 +1171,12 @@ pub(crate) fn end_fail_anywhere(path: &Path) -> bool {
     FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()).remove(path).is_none()
 }
 
+/// Tests: the copy of `path` kept in memory goes, so the next reader reads the disk.
+#[cfg(test)]
+pub(crate) fn forget_kept(path: &Path) {
+    snap::forget(path);
+}
+
 /// `fs::read`, with the test hooks above.
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     #[cfg(test)]

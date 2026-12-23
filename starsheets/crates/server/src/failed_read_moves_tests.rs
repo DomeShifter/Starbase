@@ -1,0 +1,374 @@
+//! Card 514, second round: a change of folders, the Bin or an account is refused BEFORE anything
+//! on the disk has changed, or taken back whole. Every read of each records file fails once in
+//! turn, and every records file in turn can't be written half way.
+
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use super::*;
+use crate::tests::{Got, cookie_of, owned, post, send};
+
+const RECORDS: [&str; 7] = ["index.json", "folders.json", "bin.json", "sharing.json", "publiclinks.json", "users.json", "devices.json"];
+
+struct W {
+    app: Shared,
+    ip: String,
+    boss: String,
+    ann: String,
+    /// ann/Trip and ann/Trip/a.csv, both shared with bea.
+    folder: String,
+    file: String,
+}
+
+impl W {
+    fn record(&self, name: &str) -> Map<String, Value> {
+        crate::lockstat::as_request(|| self.app.store.load_json(&self.app.store.meta().join(name)))
+    }
+    /// The next reads come from the disk, not from the copy kept in memory.
+    fn arm(&self, name: &str, n: usize) {
+        let path = self.app.store.meta().join(name);
+        crate::store::forget_kept(&path);
+        crate::store::fail_read_anywhere(&path, n);
+    }
+    fn fired(&self, name: &str) -> bool {
+        crate::store::end_fail_anywhere(&self.app.store.meta().join(name))
+    }
+    /// No write of this records file works until [`Self::unblock`].
+    fn block(&self, name: &str) {
+        std::fs::create_dir_all(self.app.store.meta().join(format!("{name}.tmp/x"))).unwrap();
+    }
+    fn unblock(&self, name: &str) {
+        let _ = std::fs::remove_dir_all(self.app.store.meta().join(format!("{name}.tmp")));
+    }
+    /// Everything people have on the disk, and every record of it.
+    fn picture(&self) -> (BTreeMap<String, Vec<u8>>, Vec<Map<String, Value>>) {
+        fn walk(root: &Path, dir: &Path, meta: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p == meta {
+                    continue;
+                }
+                let name = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                if p.is_dir() {
+                    out.insert(name, b"folder".to_vec());
+                    walk(root, &p, meta, out);
+                } else {
+                    out.insert(name, std::fs::read(&p).unwrap());
+                }
+            }
+        }
+        let (s, mut disk) = (&self.app.store, BTreeMap::new());
+        walk(&s.root, &s.root, &s.meta(), &mut disk);
+        (disk, RECORDS.iter().map(|r| self.record(r)).collect())
+    }
+    async fn call(&self, method: &str, path: &str, who: &str) -> Got {
+        send(&self.app, &self.ip, method, path, who, &[], vec![]).await
+    }
+    fn at(&self) -> (String, String) {
+        let of = |name: &str, id: &str| self.record(name).get(id).and_then(Value::as_str).unwrap_or("gone").to_string();
+        (of("folders.json", &self.folder), of("index.json", &self.file))
+    }
+    /// The item is at `to` with its own ids and shares.
+    fn landed(&self, to: &str) {
+        let file = if to.ends_with(".csv") { to.to_string() } else { format!("{to}/a.csv") };
+        assert_eq!(std::fs::read(self.app.store.full(&file)).unwrap_or_default(), b"a\n", "{file} is there");
+        let (folder, at) = self.at();
+        assert_eq!(at, file, "the file kept its id");
+        assert!(to.ends_with(".csv") || folder == to, "the folder kept its id: {folder}, not {to}");
+        let shares = self.record("sharing.json");
+        assert!(shares["files"].get(&self.file).is_some() && shares["folders"].get(&self.folder).is_some(), "still shared: {shares:?}");
+    }
+}
+
+fn enc(path: &str) -> String {
+    path.replace('/', "%2F").replace(' ', "%20")
+}
+
+fn ok(g: &Got, what: &str) {
+    assert!(g.status < 300, "{what}: {} {}", g.status, g.json);
+}
+
+async fn world() -> W {
+    let (app, ip, boss) = owned().await;
+    for who in ["ann", "bea"] {
+        ok(&post(&app, &ip, "/api/users", &boss, json!({"username": who, "name": who, "password": "longpassword"})).await, "account");
+    }
+    let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "longpassword"})).await);
+    let mut w = W { app, ip, boss, ann, folder: String::new(), file: String::new() };
+    for name in ["Trip", "A", "B"] {
+        ok(&w.call("POST", &format!("/api/folders?path=ann&name={name}"), &w.ann).await, "folder");
+    }
+    let r = send(&w.app, &w.ip, "POST", "/api/files?name=a.csv&as_is=1&folder=ann%2FTrip", &w.ann, &[], b"a\n".to_vec()).await;
+    w.file = r.json["id"].as_str().unwrap().to_string();
+    w.folder = w.record("folders.json").iter().find(|(_, p)| *p == "ann/Trip").unwrap().0.clone();
+    let bea = json!({"people": {"bea": "view"}});
+    ok(&post(&w.app, &w.ip, &format!("/api/files/{}/sharing", w.file), &w.ann, bea.clone()).await, "share");
+    ok(&post(&w.app, &w.ip, "/api/folders/sharing?path=ann%2FTrip", &w.ann, bea).await, "share");
+    w
+}
+
+/// `plan(n)` makes the change ready and says (what to send, where it lands). With each read of
+/// `reads` failing once, and with each file of `writes` not writable: refused = everything as it
+/// was and the next try works; done = it landed with its ids and shares.
+async fn all_or_nothing(w: &W, reads: &[&str], writes: &[&str], plan: impl AsyncFn(usize) -> (String, String)) {
+    let mut round = 0;
+    for name in reads {
+        for n in 0.. {
+            assert!(n < 60, "more than 60 reads of {name}");
+            let (call, to) = plan(round).await;
+            round += 1;
+            let before = w.picture();
+            w.arm(name, n);
+            let got = w.call("POST", &call, &w.ann).await;
+            let fired = w.fired(name);
+            if got.status >= 300 {
+                assert!(fired, "no read failed, yet {call}: {} {}", got.status, got.json);
+                assert!(w.picture() == before, "{call}: read {n} of {name} failed, refused ({}), but something changed: {:?}", got.json, w.at());
+                assert!(!got.json.to_string().contains(".json"), "plain words: {}", got.json);
+                ok(&w.call("POST", &call, &w.ann).await, "the next try");
+            }
+            w.landed(&to);
+            if !fired {
+                assert!(n > 0, "{call} never reads {name}");
+                break;
+            }
+        }
+    }
+    for name in writes {
+        let (call, to) = plan(round).await;
+        round += 1;
+        let before = w.picture();
+        w.block(name);
+        let got = w.call("POST", &call, &w.ann).await;
+        w.unblock(name);
+        assert!(got.status >= 300, "{call}: {name} couldn't be written, yet {}", got.json);
+        assert!(w.picture() == before, "{call}: {name} not written, refused, but something changed: {:?}", w.at());
+        ok(&w.call("POST", &call, &w.ann).await, "the next try");
+        w.landed(&to);
+    }
+}
+
+#[tokio::test]
+async fn a_folder_rename_is_whole_or_refused() {
+    let w = world().await;
+    all_or_nothing(&w, &["folders.json", "index.json"], &["index.json", "folders.json"], async |n| {
+        (format!("/api/folders/rename?path={}&name=T{n}", enc(&w.at().0)), format!("ann/T{n}"))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_folder_move_is_whole_or_refused() {
+    let w = world().await;
+    all_or_nothing(&w, &["folders.json", "index.json"], &["index.json", "folders.json"], async |n| {
+        let to = ["ann/A", "ann/B"][n % 2];
+        (format!("/api/folders/move?path={}&to={}", enc(&w.at().0), enc(to)), format!("{to}/Trip"))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_file_rename_or_move_is_whole_or_refused() {
+    let w = world().await;
+    all_or_nothing(&w, &["index.json"], &["index.json"], async |n| {
+        let was = w.at().1;
+        (format!("/api/files/{}/rename?name=f{n}.csv", w.file), format!("{}/f{n}.csv", was.rsplit_once('/').unwrap().0))
+    })
+    .await;
+    all_or_nothing(&w, &["index.json"], &["index.json"], async |n| {
+        let (to, was) = (["ann/A", "ann/B"][n % 2], w.at().1);
+        (format!("/api/files/{}/move?folder={}", w.file, enc(to)), format!("{to}/{}", was.rsplit_once('/').unwrap().1))
+    })
+    .await;
+}
+
+/// The one name in ann's Bin.
+fn binned(w: &W) -> String {
+    w.record("bin.json").keys().next().unwrap().split_once('/').unwrap().1.to_string()
+}
+
+#[tokio::test]
+async fn putting_back_from_the_bin_is_whole_or_refused() {
+    let w = world().await;
+    let files = ["bin.json", "index.json", "folders.json"];
+    all_or_nothing(&w, &files, &["index.json", "folders.json", "bin.json"], async |_| {
+        ok(&w.call("DELETE", "/api/folders?path=ann%2FTrip", &w.ann).await, "to the Bin");
+        (format!("/api/bin/restore?name={}", enc(&binned(&w))), "ann/Trip".into())
+    })
+    .await;
+    // A single picture with its edits beside it.
+    let full = |p: &str| w.app.store.full(p);
+    std::fs::write(full("ann/Trip/a.csv.xmp"), b"edits").unwrap();
+    all_or_nothing(&w, &[], &["index.json", "bin.json"], async |_| {
+        ok(&w.call("DELETE", &format!("/api/files/{}", w.file), &w.ann).await, "to the Bin");
+        assert!(!full("ann/Trip/a.csv.xmp").exists(), "set-up: the edits went along");
+        (format!("/api/bin/restore?name={}", enc(&binned(&w))), "ann/Trip/a.csv".into())
+    })
+    .await;
+    assert_eq!(std::fs::read(full("ann/Trip/a.csv.xmp")).unwrap(), b"edits");
+}
+
+/// A move of many files runs as a job after the answer: it ends, and no file loses its id.
+#[tokio::test]
+async fn a_batch_move_never_stays_running_or_loses_ids() {
+    let w = world().await;
+    let mut round = 0;
+    for name in ["index.json", "batches.json"] {
+        for n in 0..60 {
+            let to = ["ann/A", "ann/B"][round % 2];
+            round += 1;
+            w.arm(name, n);
+            let got = post(&w.app, &w.ip, "/api/files/batch", &w.ann, json!({"op": "move", "folder": to, "ids": [w.file]})).await;
+            if got.status < 300 {
+                let job = got.json["job"].as_str().unwrap().to_string();
+                let mut state = json!("running");
+                for _ in 0..400 {
+                    let s = w.call("GET", &format!("/api/files/batch/{job}"), &w.ann).await;
+                    state = s.json["state"].clone();
+                    if s.status == 200 && state != "running" {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                assert_ne!(state, "running", "read {n} of {name} failed: the job never ends");
+            }
+            let fired = w.fired(name);
+            let at = w.at().1;
+            assert!(w.app.store.full(&at).is_file(), "read {n} of {name} failed: the id points at {at}, where no file is");
+            if !fired {
+                assert_eq!(at, format!("{to}/a.csv"));
+                break;
+            }
+        }
+    }
+}
+
+/// An account with a file, a share given and one got, and something in the Bin.
+async fn person(w: &W, name: &str) -> String {
+    ok(&post(&w.app, &w.ip, "/api/users", &w.boss, json!({"username": name, "name": name, "password": "longpassword"})).await, "account");
+    let me = cookie_of(&post(&w.app, &w.ip, "/api/login", "", json!({"username": name, "password": "longpassword"})).await);
+    let mut ids = Vec::new();
+    for f in ["keep.csv", "gone.csv"] {
+        let r = send(&w.app, &w.ip, "POST", &format!("/api/files?name={f}&as_is=1&folder={name}"), &me, &[], b"p\n".to_vec()).await;
+        ids.push(r.json["id"].as_str().unwrap().to_string());
+    }
+    ok(&w.call("DELETE", &format!("/api/files/{}", ids[1]), &me).await, "to the Bin");
+    ok(&post(&w.app, &w.ip, &format!("/api/files/{}/sharing", ids[0]), &me, json!({"people": {"bea": "view"}})).await, "share");
+    ok(&post(&w.app, &w.ip, &format!("/api/files/{}/sharing", w.file), &w.ann, json!({"people": {(name): "view"}})).await, "share");
+    ids.remove(0)
+}
+
+fn has_account(w: &W, name: &str) -> bool {
+    w.record("users.json")["users"].as_array().unwrap().iter().any(|u| u["username"] == name)
+}
+
+/// The removal is finished: their file went to the owner with its id, and no share names them.
+fn removed(w: &W, name: &str, file: &str) {
+    assert!(!has_account(w, name));
+    assert!(!w.app.store.full(name).join("keep.csv").exists(), "{name}'s folder went");
+    let index = w.record("index.json");
+    let at = index[file].as_str().unwrap();
+    assert!(at.starts_with("boss/Removed") && w.app.store.full(at).is_file(), "{at}");
+    let shares = w.record("sharing.json");
+    assert!(shares["files"].get(file).is_some(), "what they shared stays shared");
+    assert!(!Value::Object(shares).to_string().contains(&format!("\"{name}\"")), "{name} is still named in the shares");
+    assert!(!w.record("bin.json").keys().any(|k| k.starts_with(&format!("{name}/"))), "their Bin records went");
+}
+
+#[tokio::test]
+async fn removing_an_account_is_refused_first_or_can_be_finished() {
+    let w = world().await;
+    for (f, name) in ["sharing.json", "index.json", "folders.json", "bin.json", "users.json"].iter().enumerate() {
+        let mut refused = 0;
+        for n in 0.. {
+            assert!(n < 60, "more than 60 reads of {name}");
+            let who = format!("p{f}-{n}");
+            let file = person(&w, &who).await;
+            let before = w.picture();
+            let call = format!("/api/users?username={who}");
+            w.arm(name, n);
+            let got = w.call("DELETE", &call, &w.boss).await;
+            let fired = w.fired(name);
+            if got.status >= 300 {
+                assert!(fired, "{} {}", got.status, got.json);
+                refused += 1;
+                if has_account(&w, &who) {
+                    assert!(w.picture() == before, "read {n} of {name}: refused, but something changed");
+                }
+                ok(&w.call("DELETE", &call, &w.boss).await, &format!("read {n} of {name} failed ({}): the second try", got.json));
+            }
+            removed(&w, &who, &file);
+            if !fired {
+                assert!(refused > 0, "{name} is read");
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_removal_that_stopped_half_way_is_finished_by_the_next_try() {
+    let w = world().await;
+    for (n, name) in ["sharing.json", "index.json", "folders.json", "bin.json"].iter().enumerate() {
+        // Tried again: finished.
+        let who = format!("q{n}");
+        let file = person(&w, &who).await;
+        w.block(name);
+        let got = w.call("DELETE", &format!("/api/users?username={who}"), &w.boss).await;
+        assert!(got.status >= 300, "{name} can't be written: {}", got.json);
+        w.unblock(name);
+        ok(&w.call("DELETE", &format!("/api/users?username={who}"), &w.boss).await, &format!("{name}: the second try"));
+        removed(&w, &who, &file);
+        // Not tried again: a new account with that name never gets what the old one had.
+        let who = format!("r{n}");
+        let file = person(&w, &who).await;
+        w.block(name);
+        assert!(w.call("DELETE", &format!("/api/users?username={who}"), &w.boss).await.status >= 300);
+        let new = json!({"username": who, "name": "New", "password": "longpassword"});
+        let got = post(&w.app, &w.ip, "/api/users", &w.boss, new.clone()).await;
+        assert!(got.status >= 300 && !has_account(&w, &who), "{name}: a new account over the old one's things: {}", got.json);
+        w.unblock(name);
+        ok(&post(&w.app, &w.ip, "/api/users", &w.boss, new).await, "then it can be made");
+        ok(&w.call("DELETE", &format!("/api/users?username={who}"), &w.boss).await, "and removed");
+        removed(&w, &who, &file);
+    }
+    // A folder at the top that never was anybody's account is nothing to finish.
+    std::fs::create_dir_all(w.app.store.full("ghost")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(w.call("DELETE", "/api/users?username=ghost", &w.boss).await.status, 400);
+        assert_eq!(w.call("DELETE", "/api/users?username=..", &w.boss).await.status, 400);
+    }
+    assert!(w.app.store.full("ghost").is_dir());
+}
+
+#[tokio::test]
+async fn a_new_password_says_so_when_desktop_apps_stay_signed_in() {
+    let w = world().await;
+    let anns = || w.record("devices.json")["devices"].as_object().unwrap().values().filter(|d| d["user"] == "ann").count();
+    let set = async || post(&w.app, &w.ip, "/api/users/password", &w.boss, json!({"username": "ann", "password": "longpassword"})).await;
+    let mut told = 0;
+    for n in 0..60 {
+        crate::devices::new_token(&w.app.store, "ann", "Laptop", false).unwrap();
+        w.arm("devices.json", n);
+        let got = set().await;
+        let fired = w.fired("devices.json");
+        if got.status < 300 {
+            assert_eq!(anns(), 0, "read {n} failed: said done with a desktop app still signed in");
+        } else {
+            assert!(fired && got.json.to_string().contains("signed out"), "{}", got.json);
+            told += 1;
+            ok(&set().await, "once more");
+            assert_eq!(anns(), 0);
+        }
+        if !fired {
+            assert!(told > 0);
+            break;
+        }
+    }
+    crate::devices::new_token(&w.app.store, "ann", "Laptop", false).unwrap();
+    w.block("devices.json");
+    let got = set().await;
+    w.unblock("devices.json");
+    assert!(got.status >= 300 && anns() == 1, "{}", got.json);
+}
