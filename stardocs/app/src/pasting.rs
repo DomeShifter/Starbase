@@ -308,6 +308,20 @@ pub fn wire(services: &mut wordcraft_ui_egui::Services) {
     services.clipboard_html = Some(Box::new(|| HTML_SLOT.with(|s| s.borrow_mut().take())));
 }
 
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+/// Hooks the engine's own copies, with their formatting, to `bridge`, which says whether the clipboard took
+/// them. One it took never reaches `copy_out::end_frame`, so the message about a refused one is taken away
+/// here; one it refused comes there as plain text.
+pub fn wire_copy(services: &mut wordcraft_ui_egui::Services, ctx: egui::Context, bridge: impl Fn(&str, Option<&str>) -> bool + 'static) {
+    services.set_clipboard_rich = Some(Box::new(move |text, html, _rtf, _mathml| {
+        let ok = bridge(text, Some(html));
+        if ok {
+            starbase_design::copy_out::took(&ctx);
+        }
+        ok
+    }));
+}
+
 /// Remembers the engine's copy as Docs' own when it changed, or a copy happened last frame.
 fn remember_copies(app: &WordApp, ctx: &egui::Context) {
     let text = &app.session.clipboard_text;

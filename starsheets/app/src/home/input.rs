@@ -109,7 +109,7 @@ impl Home {
         if self.photo_folder().is_none() {
             let (copy, cut, paste) = ctx.input_mut(clip_keys);
             if (copy || cut) && !self.selected.is_empty() {
-                self.set_clipboard(self.selected.clone(), cut);
+                self.set_clipboard(ctx, self.selected.clone(), cut);
             }
             if paste && self.view_only_here() {
                 self.error = Some(super::VIEW_ONLY.into());

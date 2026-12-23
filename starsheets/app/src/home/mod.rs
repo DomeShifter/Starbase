@@ -35,6 +35,8 @@ mod bigmove_tests;
 mod bin;
 #[cfg(test)]
 mod bin_tests;
+#[cfg(test)]
+mod clip_mark_tests;
 mod drive_move;
 #[cfg(test)]
 mod drive_move_tests;
