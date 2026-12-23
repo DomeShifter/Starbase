@@ -302,9 +302,9 @@ def main():
             if not r.ok: invalid(f"download {r.status}")
             z = zipfile.ZipFile(io.BytesIO(r.body())); ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
             sheets = sorted(n for n in z.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n)); st = ET.fromstring(z.read("xl/styles.xml"))
-            if len(sheets) != 2: invalid(f"not two sheets {sheets}")
+            if len(sheets) != 2: return False  # not saved yet
             c = next((c for c in ET.fromstring(z.read(sheets[1])).iter(ns + "c") if c.get("r") == "B1"), None)
-            if c is None: invalid("B1 of the second sheet is gone")
+            if c is None: return False
             n = st.find(ns + "cellXfs")[int(c.get("s", 0))].get("numFmtId"); codes = {f.get("numFmtId"): f.get("formatCode") for f in st.iter(ns + "numFmt")}
             return codes.get(n) == "yyyy-mm-dd"
 
