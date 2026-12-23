@@ -16,6 +16,7 @@ use starsheets_sync::{self as sync, ToClient, ToServer};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::Closure;
 
+use crate::arrived;
 use crate::shell::{SaveState, SaveStatus};
 
 /// What the title bar shows for a live file, and whether closing the tab would lose changes.
@@ -238,7 +239,7 @@ impl Live {
             let heard = self.queue.step(&mut app.session, st, self.joined && self.open);
             changed |= self.act(app, None, &heard);
             if let Some((title, text)) = heard.says(None) {
-                app.message = Some((title.into(), text));
+                arrived::say(app, title, text, None);
             }
         }
         let events: Vec<Event> = std::mem::take(&mut *self.inbox.borrow_mut());
@@ -401,13 +402,16 @@ impl Live {
                         self.sent_place = None;
                         self.server_dirty = dirty;
                         self.save_problem = save_problem;
+                        if self.save_problem.is_none() {
+                            arrived::save_works(app);
+                        }
                         let (typing_on, shown) = (typing_sheet(app), on_screen(app));
                         // Everything the server did not get goes (again) on top of what it has.
                         let heard = self.queue.welcome(&mut app.session, seq, wb, &done);
                         self.act(app, typing_on, &heard);
                         let closed = heard.draft.and_then(|moved| close_draft(app, shown, moved));
                         if let Some((title, text)) = heard.says(closed.as_ref().map(|(cell, text)| (cell.as_str(), text.as_str()))) {
-                            app.message = Some((title.into(), text));
+                            arrived::say(app, title, text, None);
                         }
                         restore_draft(app, self.file.as_ref().map(|(_, id)| id.as_str()).unwrap_or(""));
                     }
@@ -437,7 +441,7 @@ impl Live {
             }
             ToClient::Undone { cseq, why } => {
                 if let Some(text) = self.queue.undone(cseq, why) {
-                    app.message = Some(("Starbase Sheets".into(), text));
+                    arrived::say(app, "Starbase Sheets", text, None);
                 }
                 false
             }
@@ -466,16 +470,18 @@ impl Live {
                 self.server_dirty = false;
                 self.save_problem = None;
                 self.saved_at = Some(at);
+                arrived::save_works(app);
                 false
             }
             ToClient::NotSaved { why } => {
                 self.server_dirty = true;
-                app.message = Some(("Starbase Sheets".into(), format!("Couldn't save: {why}")));
+                arrived::not_saved(app, &why);
                 self.save_problem = Some(why);
                 false
             }
             ToClient::SaveWorks => {
                 self.save_problem = None;
+                arrived::save_works(app);
                 false
             }
             // Answered instead of a Welcome (somebody else is signed in now): what is typed stays, and
@@ -485,11 +491,11 @@ impl Live {
                 // With nothing unsaved, the account starts the page again as that person.
                 crate::account::somebody_else();
                 self.said_other = Some(text.clone());
-                app.message = Some(("Starbase Sheets".into(), text));
+                arrived::say(app, "Starbase Sheets", text, None);
                 false
             }
             ToClient::Message { text } => {
-                app.message = Some(("Starbase Sheets".into(), text));
+                arrived::say(app, "Starbase Sheets", text, None);
                 false
             }
             // Renamed or moved (here, in another tab, or by someone else): show the new name and
@@ -504,10 +510,8 @@ impl Live {
                     app.message = Some(("Moved to the bin".into(), "This spreadsheet was moved to the bin. What you change now isn't saved. To keep working on it, restore it from the Bin on your home screen (the Files button); saving then carries on by itself.".into()));
                     self.binned = true;
                 } else if std::mem::take(&mut self.binned) {
-                    app.message = Some((
-                        "Back from the bin".into(),
-                        "This spreadsheet was restored from the bin, so your changes are being saved again.".into(),
-                    ));
+                    let text = "This spreadsheet was restored from the bin, so your changes are being saved again.";
+                    arrived::say(app, "Back from the bin", text.into(), None);
                 }
                 false
             }
@@ -716,12 +720,15 @@ fn on_screen(app: &SheetApp) -> Option<Arc<Workbook>> {
     app.session.active().map(|d| d.wb.clone())
 }
 
-/// The box for changes undone here (`why`), after closing the cell being typed in if it can't
+/// The message about changes undone here (`why`), after closing the cell being typed in if it can't
 /// stay open. `shown`: the workbook on screen before.
 fn say_undone(app: &mut SheetApp, shown: Option<Arc<Workbook>>, undone: &Refusal, why: &str) {
+    // Which cells: not when rows or columns moved too, then every cell below differs.
+    let place = shown.as_ref().zip(on_screen(app)).filter(|_| undone.draft != Some(true));
+    let place = place.and_then(|(shown, now)| arrived::cells_changed(shown, &now));
     let closed = undone.draft.and_then(|moved| close_draft(app, shown, moved)).is_some();
     if let Some(text) = undone.text(why, closed) {
-        app.message = Some(("Change not saved".into(), text));
+        arrived::say(app, "Change not saved", text, place);
     }
 }
 

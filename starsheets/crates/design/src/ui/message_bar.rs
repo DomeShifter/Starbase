@@ -210,6 +210,7 @@ pub fn is_bar_layer(id: egui::Id) -> bool {
         "starbase_reconnecting_bar",
         "starbase_updated_bar",
         "starbase_moving_bar",
+        "starbase_notice_bar",
     ]
     .into_iter()
     .any(|n| egui::Id::unique(n) == id)
@@ -227,6 +228,47 @@ pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, se
         .show(ctx, |ui| {
             out = bar_body(ui, look, width, words, Some(first), Some(second), false);
         });
+    out.bar = Some(area.response.rect);
+    out
+}
+
+/// A message that waits to be read, for something that arrived by itself while the person works
+/// (card 516): its title, its words, and a line with where, when and which of how many, with Close.
+/// It never takes a key or the keyboard, has no timer, and goes only when the caller drops it
+/// (`closed`). It sits inside `inside` (a sheet's cells), on its bottom edge or, with `top`, on its
+/// top one; menus and dialogs are drawn over it.
+pub fn notice_bar(ctx: &egui::Context, look: &Look, [title, words, foot]: [&str; 3], inside: Rect, top: bool) -> MessageBarOut {
+    let (bg, fg, act) = colours(look);
+    let width = message_bar_width(inside.width());
+    let gap = if top { space::S } else { MESSAGE_BAR_MARGIN };
+    let (pivot, at) = if top {
+        (Align2::CENTER_TOP, inside.center_top() + vec2(0.0, gap))
+    } else {
+        (Align2::CENTER_BOTTOM, inside.center_bottom() - vec2(0.0, gap))
+    };
+    let mut out = MessageBarOut::default();
+    let area = egui::Area::new(egui::Id::unique("starbase_notice_bar")).order(egui::Order::Middle).pivot(pivot).fixed_pos(at).show(ctx, |ui| {
+        let pad = space::L + space::XS;
+        let frame = Frame::new().fill(bg).corner_radius(CornerRadius::same(radius::PANEL)).shadow(super::shadow_of(deep_space::shadow::MENU));
+        frame.inner_margin(egui::Margin::symmetric(pad as i8, space::M as i8)).show(ui, |ui| {
+            ui.set_width((width - 2.0 * pad).max(0.0));
+            ui.spacing_mut().item_spacing.y = space::XS;
+            // Not selectable: a drag or Ctrl+C is always for the page behind.
+            let line = |t: RichText| egui::Label::new(t.color(fg)).wrap().selectable(false);
+            ui.add(line(RichText::new(title).font(crate::header::bold(ui.ctx(), text::BODY))));
+            out.words = Some(ui.add(line(RichText::new(words).size(text::BODY))).rect);
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW / 2.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().button_padding = vec2(ACTION_PAD, space::XS);
+                let label = RichText::new("Close").font(crate::header::bold(ui.ctx(), text::BODY)).color(act);
+                // Clicks only: with the keyboard on it, Enter or the space bar would press it.
+                let close = ui.add(egui::Button::new(label).frame(false).sense(egui::Sense::CLICK));
+                out.close = Some(close.rect);
+                // The second click of a double-click would close the next message unread.
+                out.closed = close.clicked() && !close.double_clicked() && !close.triple_clicked();
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(line(RichText::new(foot).size(text::NOTE))));
+            });
+        });
+    });
     out.bar = Some(area.response.rect);
     out
 }
