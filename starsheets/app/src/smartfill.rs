@@ -1,14 +1,18 @@
 //! Smart Fill, as in Google Sheets: after you type a few entries in a column next to data
 //! ("Ada" beside "Ada Lovelace", "Alan" beside "Alan Turing"), the rest of the column shows the
 //! suggested values in grey and a small card beside the next cell offers to fill them. Accept (or Ctrl+Alt+Y) fills it as one
-//! undo step; ✕ hides it for that column. With no card showing, Ctrl+Alt+Y brings it up first, also where it does not come by
-//! itself (one example, a cell further down), and the next press fills. Tools › Suggestion controls turns the card off.
+//! undo step; ✕ hides it for that column, and so does passing it by on two cells (card 493). With no card showing, Ctrl+Alt+Y
+//! brings it up first, also where it does not come by itself (one example, a cell further down, a column that is quiet), and the
+//! next press fills. Tools › Suggestion controls turns the card off.
 //! The pattern is GridCraft's Flash Fill (`fill::flash_fill_preview`, StarSheets 0097).
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use egui::{Align2, Button, RichText, vec2};
-use gridcraft_engine::core::CellRef;
+use gridcraft_engine::core::{CellRef, Value};
+use gridcraft_engine::display::cell_text;
+use gridcraft_engine::model::{Sheet, Workbook};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
@@ -17,6 +21,8 @@ use crate::{house, theme};
 
 /// Examples needed above the cell before a suggestion shows, as Sheets waits for a pattern.
 const EXAMPLES: u32 = 2;
+/// The cells of a column the card comes on by itself without being accepted, before the column goes quiet.
+const PASSED_BY: usize = 2;
 /// How many filled values the card shows.
 const SHOWN: usize = 3;
 /// How many suggested values are previewed in their cells (the rest fill on Accept).
@@ -36,7 +42,8 @@ pub struct Suggestion {
 }
 
 /// The suggestion for the active cell, if it is an empty cell under at least two typed entries
-/// with data to their left, and a pattern fits them all.
+/// with data to their left, a pattern fits two entries that are not a heading, and it offers more
+/// than the cell above once again.
 pub fn suggestion(app: &SheetApp) -> Option<Suggestion> {
     let d = app.session.active()?;
     let sh = d.wb.active()?;
@@ -48,7 +55,34 @@ pub fn suggestion(app: &SheetApp) -> Option<Suggestion> {
     if !left_full(at.row) || (1..=EXAMPLES).any(|k| sh.value(CellRef::new(at.row - k, at.col)).is_empty() || !left_full(at.row - k)) {
         return None;
     }
-    pattern(app)
+    let s = pattern(app)?;
+    let above = cell_text(&d.wb, sh, CellRef::new(at.row - 1, at.col));
+    (s.cells.iter().any(|(_, text)| *text != above) && two_entries_fit(&d.wb, sh, at)).then_some(s)
+}
+
+/// Whether the pattern for `at` has two entries behind it. GridCraft leaves the first row of the
+/// data out when the others fit a pattern without it, as a heading: with a heading and one entry
+/// that is always so. So with only two filled rows, the first of them at the top of the data, they
+/// must fit a pattern together. (The two rows above `at` are filled, see [`suggestion`].)
+fn two_entries_fit(wb: &Workbook, sh: &Sheet, at: CellRef) -> bool {
+    let src = at.col - 1;
+    let full = |row: u32, col: u32| !sh.value(CellRef::new(row, col)).is_empty();
+    let first = at.row - 2;
+    if first > 0 && full(first - 1, src) || (at.row + 1..).take_while(|row| full(*row, src)).any(|row| full(row, at.col)) {
+        return true;
+    }
+    // The same two rows under a row with nothing filled in: there GridCraft leaves none out.
+    let mut alone = Workbook::new();
+    let Some(copy) = alone.sheet_mut(0) else { return false };
+    for (row, from) in [at.row, first, first + 1].into_iter().enumerate() {
+        for (col, from_col) in [src, at.col].into_iter().enumerate() {
+            let text = cell_text(wb, sh, CellRef::new(from, from_col));
+            if !text.is_empty() {
+                copy.set_value(CellRef::new(row as u32, col as u32), Value::text(text.as_str()));
+            }
+        }
+    }
+    !gridcraft_engine::fill::flash_fill_preview(&alone, 0, CellRef::new(0, 1)).is_empty()
 }
 
 /// What Smart Fill can fill for the active cell, with one example or more anywhere in its column:
@@ -133,11 +167,51 @@ pub struct SmartFill {
     on_screen: Option<u64>,
     /// The cell Ctrl+Alt+Y asked for a card for: it shows there with any pattern, also after ✕.
     asked: Option<CellRef>,
-    /// Columns closed with ✕ (sheet, column), until the file changes.
-    dismissed: Vec<(usize, u32)>,
+    /// What became of the cards that came by themselves, by file, sheet name and column, while
+    /// the page is open.
+    offers: HashMap<(u64, String, u32), Offers>,
+    /// The cell such a card is for now: it stays there until the person goes to another cell.
+    staying: Option<CellRef>,
+}
+
+/// The cards of one column that came by themselves since the last Accept (card 493).
+#[derive(Default)]
+struct Offers {
+    /// The cells they came on.
+    cells: Vec<CellRef>,
+    /// One was closed with ✕ or Escape.
+    closed: bool,
 }
 
 impl SmartFill {
+    /// The offers of column `col` on the sheet the card is for.
+    fn column(&mut self, col: u32) -> &mut Offers {
+        let (file, sheet) = self.place.clone().unwrap_or_default();
+        self.offers.entry((file, sheet, col)).or_default()
+    }
+
+    /// Whether the card comes on `at` by itself: not in a column where one was closed, or passed
+    /// by on [`PASSED_BY`] cells. Counts the cell.
+    fn comes(&mut self, at: CellRef) -> bool {
+        if self.staying == Some(at) {
+            return true;
+        }
+        let offers = self.column(at.col);
+        if offers.closed || offers.cells.len() >= PASSED_BY {
+            return false;
+        }
+        if !offers.cells.contains(&at) {
+            offers.cells.push(at);
+        }
+        self.staying = Some(at);
+        true
+    }
+
+    /// Accepted: the column starts anew.
+    fn accepted(&mut self, col: u32) {
+        *self.column(col) = Offers::default();
+    }
+
     /// Ctrl+Alt+Y was pressed: whether it fills now. It fills only what the card had on the screen
     /// when the key was pressed: someone else's change can arrive in the same frame, or have closed
     /// the card just before. With no such card this press shows it (and the cell, if that was
@@ -151,8 +225,9 @@ impl SmartFill {
             return false;
         }
         self.refresh(app);
-        if self.shown.is_some() && self.on_screen == Some(self.turn) {
+        if let Some(s) = self.shown.clone().filter(|_| self.on_screen == Some(self.turn)) {
             self.asked = None;
+            self.accepted(s.at.col);
             return true;
         }
         self.asked = app.session.active().map(|d| d.selection.active);
@@ -171,12 +246,10 @@ impl SmartFill {
         let Some(d) = app.session.active() else { return };
         let name = d.wb.active().map_or("", |sh| sh.name.as_str());
         if self.place.as_ref().is_none_or(|(file, sheet)| *file != d.uid || sheet != name) {
-            if self.place.as_ref().is_none_or(|(file, _)| *file != d.uid) {
-                self.dismissed.clear();
-            }
             self.place = Some((d.uid, name.to_string()));
             self.turn += 1;
             self.asked = None;
+            self.staying = None;
         }
         if off() {
             // Turned off (here or in File > Settings): the card goes at once, and works the
@@ -188,6 +261,7 @@ impl SmartFill {
         }
         let (sheet, at) = (d.wb.active_sheet(), d.selection.active);
         self.asked = self.asked.filter(|c| *c == at);
+        self.staying = self.staying.filter(|c| *c == at);
         let asked = self.asked.is_some();
         if self.from.as_ref().is_some_and(|(m, s, c, a)| *s == sheet && *c == at && *a == asked && m.matches(d)) {
             return;
@@ -208,13 +282,15 @@ impl SmartFill {
         apply(app);
         self.refresh(app);
         self.on_screen = None;
-        let Some(sheet) = app.session.active().map(|d| d.wb.active_sheet()) else { return };
         let Some(s) = self.shown.clone() else { return };
-        if app.editor.is_some() || app.dialog.is_some() || (self.asked.is_none() && self.dismissed.contains(&(sheet, s.at.col))) {
+        if app.session.active().is_none() || app.editor.is_some() || app.dialog.is_some() {
             return;
         }
         let Some(rect) = crate::linkcard::cell_rect(app, s.at) else { return };
         if app.grid.cells_rect.is_some_and(|r| !r.contains(rect.left_top() + vec2(1.0, 1.0))) {
+            return;
+        }
+        if self.asked.is_none() && !self.comes(s.at) {
             return;
         }
         // Google's grey preview: each suggested value in its own cell, until accepted or hidden.
@@ -244,13 +320,15 @@ impl SmartFill {
             // Only a card that would come back by itself is kept away: closing one that was asked
             // for leaves the column as it was.
             if suggestion(app).is_some() {
-                self.dismissed.push((sheet, s.at.col));
+                self.column(s.at.col).closed = true;
+                self.staying = None;
             }
         } else {
             self.on_screen = Some(self.turn);
         }
         if fill {
             accept(app);
+            self.accepted(s.at.col);
             self.shown = None;
             self.asked = None;
         }

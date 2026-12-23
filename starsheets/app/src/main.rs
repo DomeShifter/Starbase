@@ -62,6 +62,8 @@ mod slowsheet_profile_tests;
 #[cfg(test)]
 mod smartfill_account_tests;
 #[cfg(test)]
+mod smartfill_quiet_tests;
+#[cfg(test)]
 mod smartfill_setting_tests;
 #[cfg(test)]
 mod stale_change_tests;
