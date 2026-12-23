@@ -1442,7 +1442,7 @@ async fn copy_place_after_a_restore_is_where_the_file_is_now() {
     assert!(r.status < 300, "{}", r.json);
 
     let list = call(&bob, "GET", format!("/api/files/{id}/versions"), b"").await;
-    let first = list.json["versions"][0]["v"].as_str().unwrap_or_else(|| panic!("no version: {}", list.json)).to_string();
+    let first = list.json[0]["v"].as_str().unwrap_or_else(|| panic!("no version: {}", list.json)).to_string();
     let r = call(&bob, "POST", format!("/api/files/{id}/versions/{first}/restore"), b"").await;
     assert_eq!(r.status, 200, "{}", r.json);
     no_leak(&r, "a Restore's answer");
