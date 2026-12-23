@@ -92,12 +92,13 @@ def main(origin, app, link=False):
         if not r.ok: raise Invalid(f"new file: {r.status} {r.text()[:200]}")
         fid = r.json()["id"]
         if link:
-            q = c.request.post(base + f"/api/files/{fid}/sharing", data={"public": {"on": True}}); public = (q.json().get("public") or {}).get("url") or ""; public = public.rsplit("/", 1)[-1]
+            q = c.request.post(base + f"/api/files/{fid}/sharing", data={"public": {"on": True}}); public = (q.json().get("public") or {}).get("token") or ""
             if not public: raise Invalid(f"no public link: {q.status} {q.text()[:200]}")
         if app == "album":
             q = c.request.post(base + "/api/photos/albums", data={"name": name, "files": []})
             if not q.ok: raise Invalid(f"new album: {q.status} {q.text()[:200]}")
-        s.goto("/?test" if app in ("drive", "notes", "album") else f"{path}?file={fid}&test", page=p); time.sleep(5)
+            me = next(x["username"] for x in c.request.get(base + f"/api/files/{fid}/sharing").json()["people"] if x["role"] == "owner"); album = f"/?app=photos&album={quote(me + '/' + str(q.json()['id']), safe='')}&test"
+        s.goto(album if app == "album" else "/?test" if app in ("drive", "notes", "album") else f"{path}?file={fid}&test", page=p); time.sleep(5)
         secure = p.evaluate("[isSecureContext, !!navigator.clipboard]")
         if secure != [origin == "secure"] * 2: raise Invalid(f"secure page and clipboard: {secure} on {origin}")
         put_old()
@@ -118,10 +119,7 @@ def main(origin, app, link=False):
             click(*target("Share", "bar:share")); time.sleep(1.5); button(["share: copy link"], fid, "Copy link"); button(["Copy public link"], public, "Copy public link")
             return
         if app == "album":
-            click(*target("bar:logo")); click(*target("bar:app:photos")); time.sleep(3); click(*target("Albums", "tab-Albums")); time.sleep(1.5)
-            card = next((k for k in state().get("targets") or {} if k.startswith("album-card:")), None)
-            if not card: raise Invalid("no album on the page")
-            click(*target(card)); click(*target("pill-Share")); time.sleep(1.5); button(["albumshare:copy link"], "album", "Copy link")
+            click(*target("pill-Share")); time.sleep(1.5); button(["albumshare:copy link"], "album", "Copy link")
             click(*target("albumshare:copy link")); check(bool(state().get("targets")), f"{tag}: the page still answers after Copy link"); return
         if app == "box":
             run = lambda cmd, **a: js(f"run({json.dumps(cmd)},{json.dumps(a)})")
