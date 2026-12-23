@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use gridcraft_engine::formula::adjust::Edit;
 use gridcraft_engine::model::Workbook;
 use gridcraft_engine::{Session, SyncStep};
 use serde_json::Value as Json;
@@ -81,9 +82,21 @@ pub struct Heard {
     pub undo: Option<String>,
     /// For the cell being typed in, as `Refusal::draft`, after either of the first two.
     pub draft: Option<bool>,
+    /// The rows, columns and cells someone else's change put in, took out or moved: the sheet's
+    /// name and the edit. Empty doesn't mean that nothing moved: a sort, for one, isn't listed.
+    pub edits: Vec<(String, Edit)>,
 }
 
 impl Heard {
+    /// Does someone else's change, and notes its `edits`.
+    fn apply(&mut self, s: &mut Session, change: &Change) -> Result<(), String> {
+        let log = |s: &mut Session, to| s.active_mut().and_then(|d| std::mem::replace(&mut d.edits, to));
+        let before = log(s, Some(Vec::new()));
+        let done = crate::apply(s, change);
+        self.edits = log(s, before).unwrap_or_default();
+        done
+    }
+
     /// The box after `welcome` (title, text), None when nothing is said. `closed`: the cell being
     /// typed in that was closed as well, and what was typed: that is always said.
     pub fn says(&self, closed: Option<(&str, &str)>) -> Option<(&'static str, String)> {
@@ -505,7 +518,7 @@ impl Queue {
             Heard::default()
         } else if self.pending.is_empty() && self.acked.is_empty() {
             let mut heard = Heard { changed: true, ..Heard::default() };
-            if let Err(e) = crate::apply(s, change) {
+            if let Err(e) = heard.apply(s, change) {
                 heard.problem = Some(e);
                 heard.send.push(ToServer::Resync);
             }
@@ -574,7 +587,7 @@ impl Queue {
             let _ = crate::apply(s, &c);
         }
         if let Some(r) = remote
-            && let Err(e) = crate::apply(s, r)
+            && let Err(e) = heard.apply(s, r)
         {
             heard.problem = Some(e);
             heard.send.push(ToServer::Resync);
