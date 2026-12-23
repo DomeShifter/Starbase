@@ -77,7 +77,7 @@ fn list_rows_skips_a_row_whose_id_moved_since_the_walk() {
 /// Calls POST files with a body, as an upload does.
 fn post_file(store: &Store, folder: &str, name: &str, body: &[u8]) -> (u16, Value) {
     let q: HashMap<String, String> = [("folder", folder), ("name", name), ("as_is", "1")].map(|(k, v)| (k.to_string(), v.to_string())).into();
-    match store.route("POST", &["files".into()], &q, None, body) {
+    match store.route_said("POST", &["files".into()], &q, None, body) {
         Ok(Reply::Json(v, code)) => (code, v),
         Err(b) => panic!("upload {name:?} refused: {} {}", b.code, b.msg),
         Ok(_) => panic!("upload {name:?}: not a JSON reply"),
@@ -154,7 +154,7 @@ fn card293_long_names_through_the_routes_keep_their_ending_and_never_overwrite()
     let (_, other) = post_file(&store, "", "short.docx", b"other");
     let id = other["id"].as_str().unwrap().to_string();
     let q: HashMap<String, String> = [("name", long.as_str())].map(|(k, v)| (k.to_string(), v.to_string())).into();
-    let r = store.route("POST", &["files".into(), id.clone(), "rename".into()], &q, None, b"");
+    let r = store.route_said("POST", &["files".into(), id.clone(), "rename".into()], &q, None, b"");
     let Ok(Reply::Json(v, 200)) = r else { panic!("rename failed") };
     let renamed_to = v["name"].as_str().unwrap().to_string();
     assert!(renamed_to.ends_with(" (2).docx") || renamed_to.ends_with(" (3).docx"), "{renamed_to}");
@@ -163,7 +163,7 @@ fn card293_long_names_through_the_routes_keep_their_ending_and_never_overwrite()
     let (_, pic) = post_file(&store, "", "pic.jpg", b"p");
     let pid = pic["id"].as_str().unwrap().to_string();
     let q: HashMap<String, String> = [("name", format!("{}.jpg", "P".repeat(260)))].map(|(k, v)| (k.to_string(), v)).into();
-    let Ok(Reply::Json(v, 200)) = store.route("POST", &["files".into(), pid, "rename".into()], &q, None, b"") else { panic!("rename pic") };
+    let Ok(Reply::Json(v, 200)) = store.route_said("POST", &["files".into(), pid, "rename".into()], &q, None, b"") else { panic!("rename pic") };
     assert!(v["name"].as_str().unwrap().ends_with(".jpg") && v["name"].as_str().unwrap().chars().count() <= 200);
     fs::remove_dir_all(&dir).ok();
 }
@@ -393,7 +393,7 @@ fn call(store: &Store, method: &str, url: &str) -> (u16, Value) {
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     let p: Vec<String> = path.split('/').map(str::to_string).collect();
     let q: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    match store.route(method, &p, &q, None, b"") {
+    match store.route_said(method, &p, &q, None, b"") {
         Ok(Reply::Json(v, code)) => (code, v),
         Ok(Reply::List(list, code)) => (code, list.to_value()),
         Ok(Reply::File { .. }) => (200, Value::Null),
@@ -1703,7 +1703,9 @@ fn a_rename_onto_a_held_path_drops_the_held_id() {
     assert!(code < 300, "{v}");
     let x = v["id"].as_str().unwrap().to_string();
     let q: HashMap<String, String> = [("name", "a.txt")].map(|(k, v)| (k.to_string(), v.to_string())).into();
-    let Ok(Reply::Json(r, 200)) = store.route("POST", &["files".into(), x.clone(), "rename".into()], &q, None, b"") else { panic!("rename refused") };
+    let Ok(Reply::Json(r, 200)) = store.route_said("POST", &["files".into(), x.clone(), "rename".into()], &q, None, b"") else {
+        panic!("rename refused")
+    };
     assert_eq!(r["name"], "a.txt", "{r}");
     let saved = store.load_index();
     assert_eq!(saved.get(&x).map(String::as_str), Some("Solo/a.txt"), "the renamed file keeps its own id");

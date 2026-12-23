@@ -246,8 +246,8 @@ fn an_item_that_cant_be_removed_stays_as_a_tombstone_and_is_retried() {
     // The Bin page still loads, and it can't be put back half-deleted.
     let p = |s: &str| s.split('/').map(str::to_string).collect::<Vec<_>>();
     let q = |s: &[(&str, &str)]| s.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<HashMap<_, _>>();
-    assert!(store.route("GET", &p("bin"), &q(&[("space", "ann")]), None, b"").is_ok());
-    let r = store.route("POST", &p("bin/restore"), &q(&[("space", "ann"), ("name", "Stuck")]), None, b"");
+    assert!(store.route_said("GET", &p("bin"), &q(&[("space", "ann")]), None, b"").is_ok());
+    let r = store.route_said("POST", &p("bin/restore"), &q(&[("space", "ann"), ("name", "Stuck")]), None, b"");
     assert!(r.is_err_and(|b| b.code == 404));
     // Fixed: the next run finishes it.
     fs::set_permissions(tomb[0].join("locked"), fs::Permissions::from_mode(0o755)).unwrap();

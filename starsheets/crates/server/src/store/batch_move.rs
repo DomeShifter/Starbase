@@ -88,7 +88,7 @@ impl Store {
                 let target = join(&folder, &name);
                 if cross {
                     // Across disks: a transfer job (card 179); the id follows when it lands.
-                    let Reply::Json(v, _) = self.job_on_claim(false, &path, &target, &[("who".to_string(), who.clone())].into())? else {
+                    let Reply::Json(v, _) = self.job_on_claim(false, &path, &target, &who)? else {
                         return Err(Bad::new(500, "no transfer job"));
                     };
                     running += 1;
@@ -193,7 +193,7 @@ impl Store {
 
     /// POST files/batch with `{"op": "move", "folder": f, "ids": […]}` and/or
     /// `"items": [{"id", "folder"?, "from"?, "as"?}, …]`. `refused` comes from main.rs.
-    pub(super) fn start_move(&self, who: &str, q: &HashMap<String, String>, v: &Value) -> R<Reply> {
+    pub(super) fn start_move(&self, by: &Caller, v: &Value) -> R<Reply> {
         let (ids, moves) = move_items(v);
         if ids.is_empty() {
             return Err(Bad::new(400, "no ids"));
@@ -204,8 +204,7 @@ impl Store {
         if moves.values().any(|m| m["folder"].as_str().unwrap_or("").is_empty()) {
             return Err(Bad::new(400, "which folder?"));
         }
-        let refused: Map<String, Value> = qs(q, "refused").and_then(|r| serde_json::from_str(r).ok()).unwrap_or_default();
-        let id = self.create_move(who, &ids, moves, &refused)?;
+        let id = self.create_move(&by.who, &ids, moves, by.checked()?)?;
         self.spawn_batch(&id);
         Ok(Reply::Json(json!({"job": id, "total": ids.len()}), 202))
     }

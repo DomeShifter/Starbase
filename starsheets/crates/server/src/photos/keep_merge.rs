@@ -768,7 +768,7 @@ fn write(l: &Look, out: Option<Vec<u8>>) -> Result<(String, Side), Response<Body
 /// Puts copy `id` in the bin through the store's own Bin (as the Files bin does).
 fn bin_one(a: &App, id: &str) -> Result<Value, String> {
     let p = ["files".to_string(), id.to_string()];
-    match a.store.route("DELETE", &p, &HashMap::new(), None, &[]) {
+    match a.store.route("DELETE", &p, &HashMap::new(), &store::Caller::default(), None, &[]) {
         Ok(store::Reply::Json(v, 200)) => Ok(json!({"id": id, "bin": v["bin"], "original": v["original"], "space": v["space"]})),
         Ok(store::Reply::Json(v, _)) => Err(v["error"].as_str().unwrap_or("It couldn't be binned.").to_string()),
         Ok(_) => Err("It couldn't be binned.".into()),
@@ -796,11 +796,10 @@ fn unbin_one(a: &App, acc: &sharing::Access, protect: &super::dups_keep::Protect
         return Err("Its folder isn't there any more.".into());
     }
     let exact = if exact { "1" } else { "0" };
-    let q: HashMap<String, String> = [("space", space), ("name", name.to_string()), ("expect", original.clone()), ("exact", exact.into())]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
-    match a.store.route("POST", &["bin".to_string(), "restore".to_string()], &q, None, &[]) {
+    let q: HashMap<String, String> =
+        [("name", name.to_string()), ("expect", original.clone()), ("exact", exact.into())].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    let by = store::Caller { space, ..Default::default() };
+    match a.store.route("POST", &["bin".to_string(), "restore".to_string()], &q, &by, None, &[]) {
         Ok(store::Reply::Json(v, 200)) => Ok(json!({"bin": name, "original": original, "path": v["path"]})),
         Ok(store::Reply::Json(v, _)) => Err(v["error"].as_str().unwrap_or("It couldn't be put back.").to_string()),
         Ok(_) => Err("It couldn't be put back.".into()),
