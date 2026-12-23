@@ -7,7 +7,7 @@ use serde_json::{Value as Json, json};
 
 use super::{
     Account, BACKUP_DELETE_NOTE, BACKUP_FOLDERS_STATE, BACKUP_LIST_STATE, BACKUP_NOTE_STATE, BACKUPS_OFF, BACKUPS_OFF_RESTORE, CHANGED_ELSEWHERE,
-    Dialog, call, call_with, me, settings_dialog, settings_room, settings_scroll,
+    Dialog, call, call_if, call_with, me, settings_dialog, settings_room, settings_scroll,
 };
 use crate::account_backups::{self as backups, Reply};
 use crate::account_pure::{backup_list_failed, backup_list_shown, backups_damaged_line};
