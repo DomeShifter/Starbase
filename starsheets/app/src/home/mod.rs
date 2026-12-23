@@ -107,6 +107,8 @@ mod frame_for_test_tests;
 mod new_folder_tests;
 mod panel;
 #[cfg(test)]
+mod panel_tests;
+#[cfg(test)]
 mod reconnect_tests;
 #[cfg(test)]
 mod refresh_coalesce_tests;
@@ -385,13 +387,8 @@ pub struct Home {
     sort: listing::Sort,
     /// Details: the item shown, and who has access to it (from the server) once known.
     details: Option<(Item, Option<Json>)>,
-    /// Details: 0 = Details, 1 = Activity; and the Activity list once it arrives (file id, list).
-    details_tab: usize,
-    /// The panel's "Turn off the public link?" question is open for this item (card 236).
-    confirm_public: Option<Item>,
-    activity: Option<(String, Json)>,
-    /// Details › Versions: the file's history (file id, the shared version client with the panel's state).
-    versions: Option<(String, starbase_design::ui::version_client::Client)>,
+    /// The panel's tab, its lists and its questions (card 348 H7, panel.rs).
+    panel: panel::DetailsPanel,
     /// The search box and the quick finder (card 348 H5, search.rs).
     finder: search::SearchState,
     /// How the grid was last laid out and drawn (card 348 H6b, items.rs).
@@ -427,12 +424,8 @@ pub struct Home {
     /// The shared top bar as last drawn (card 200, test hook `home.top`).
     top_shown: Option<header::TopShown>,
     dragging: Option<Vec<Item>>,
-    /// The bin's "Delete forever?" dialog: what it asked about.
-    confirm_purge: Option<bin::PurgeAsk>,
-    /// Which empty page was drawn in the last frame ("folder", "recent", "starred", "search", "bin", ...), for the test hook.
-    empty_kind: Option<&'static str>,
-    /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
-    confirm_stop: Option<Item>,
+    /// The "Delete forever?" question and which empty page was drawn (card 348 H3c, bin.rs).
+    purge: bin::Purge,
     /// Moving files between drives and folders (card 348 H2, drive_move.rs).
     moves: drive_move::MoveState,
     /// The shared New popup (card 293), open from New, a home pill or `?new=`.
@@ -1541,7 +1534,7 @@ impl Home {
             self.back.push(old);
         }
         self.forward.clear();
-        self.confirm_purge = None;
+        self.purge.confirm = None;
         self.view = Some(v);
         self.selected.clear();
         self.finder.search.clear();
@@ -2364,7 +2357,7 @@ impl Home {
                 }
                 Reply::Activity(id, v) => {
                     if matches!(&self.details, Some((Item::File(i), _)) if *i == id) {
-                        self.activity = Some((id, v));
+                        self.panel.activity = Some((id, v));
                     }
                 }
                 Reply::Versions(id, v) => {
@@ -2375,7 +2368,7 @@ impl Home {
                             None if v.get("error").is_some() => Err("history failed".to_string()),
                             None => Ok(starbase_design::ui::version_client::Listing::parse(&v)),
                         };
-                        let c = match &mut self.versions {
+                        let c = match &mut self.panel.versions {
                             Some((have, c)) if *have == id => c,
                             slot => &mut slot.insert((id, history::new_client())).1,
                         };

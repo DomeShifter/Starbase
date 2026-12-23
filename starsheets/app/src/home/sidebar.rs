@@ -1122,7 +1122,7 @@ pub(in crate::home) mod tests {
         home.view = Some(View::Mine("nas".into()));
         let mut h = egui_kittest::Harness::builder().build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
         h.run();
-        assert_eq!(h.state().empty_kind, Some("unreachable"));
+        assert_eq!(h.state().purge.empty_kind, Some("unreachable"));
         assert!(h.query_by_label("Can\u{2019}t reach this folder").is_some());
         let line = super::super::items::unreachable_line(&h.state().folder_label("nas"));
         assert!(h.query_by_label(&line).is_some());
@@ -1152,13 +1152,13 @@ pub(in crate::home) mod tests {
         assert_eq!(home.title()[0].1, Some(View::Mine("ada".into())), "My files opens My files");
         let mut h = egui_kittest::Harness::builder().build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
         h.run();
-        assert_eq!(h.state().empty_kind, Some("unreachable"));
+        assert_eq!(h.state().purge.empty_kind, Some("unreachable"));
         assert!(h.state().unreachable_shown().is_some(), "the hook reports unreachable while this page shows");
         h.get_by_label("Try again").click();
         h.run();
         h.state_mut().lazy.asked.insert("nas/sub\n".into());
         h.run();
-        assert_eq!(h.state().empty_kind, Some("loading"), "a folder being read again is not missing");
+        assert_eq!(h.state().purge.empty_kind, Some("loading"), "a folder being read again is not missing");
         assert!(h.query_by_label("This folder doesn\u{2019}t exist or was moved").is_none());
     }
 

@@ -26,7 +26,7 @@ impl Home {
     /// empty state, with Upload files and New folder where files can be added.
     pub(super) fn empty_page(&mut self, ui: &mut Ui, a_folder: bool) {
         if let Some(why) = self.load_failed.clone() {
-            self.empty_kind = Some("error");
+            self.purge.empty_kind = Some("error");
             let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
             let title = if self.view == Some(View::Shared(None)) {
                 "Couldn\u{2019}t load what\u{2019}s shared with you"
@@ -59,14 +59,14 @@ impl Home {
         };
         let reading = self.loading || self.list_flight.full;
         if reading && (!self.list_flight.known || not_listed) {
-            self.empty_kind = None;
+            self.purge.empty_kind = None;
             loading_page(ui, if self.view == Some(View::Shared(None)) { "what\u{2019}s shared with you" } else { "your files" });
             return;
         }
         // Card 170 frame 7: a server folder that doesn't answer (not a missing one) says so, with
         // Try again that reads it again. Targets: `drive:unreachable`, `drive:unreachable:retry`.
         if a_folder && let Some(p) = self.unreachable_shown() {
-            self.empty_kind = Some("unreachable");
+            self.purge.empty_kind = Some("unreachable");
             let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
             let page = starbase_design::ui::error_page(
                 ui,
@@ -95,7 +95,7 @@ impl Home {
                 // A server folder still being read (after Try again, or on first open) is not
                 // missing: it says Loading until the read answers (then the folder, or "Can't reach").
                 _ if a_folder && self.shown_state().1 == crate::foldertree::Load::Loading => {
-                    self.empty_kind = Some("loading");
+                    self.purge.empty_kind = Some("loading");
                     loading_page(ui, "your files");
                     return;
                 }
@@ -121,7 +121,7 @@ impl Home {
                 _ => ("other", "folder_open", "Nothing here yet", ""),
             }
         };
-        self.empty_kind = Some(kind);
+        self.purge.empty_kind = Some(kind);
         let can_add = kind == "folder" && here.is_some();
         match house::empty_page(ui, icon, title, hint, can_add, can_add) {
             Some(house::EmptyPick::Upload) => {
@@ -190,7 +190,7 @@ impl Home {
             if (folders.is_empty() && files.is_empty()) || (a_folder && self.unreachable_shown().is_some()) {
                 self.empty_page(ui, a_folder);
             } else {
-                self.empty_kind = None;
+                self.purge.empty_kind = None;
             }
             let order = self.shown_order();
             // Shared with me (card 316): always FOLDERS then FILES, whatever the list/card choice.
