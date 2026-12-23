@@ -289,9 +289,13 @@ def main():
             time.sleep(1); shot(pa, f"9-{kind}-notsaved-again")
             check(line(pa) == why, f"{b} 9 {kind}: after loading the page again it still says so", line(pa))
             check(in_file(own, s.base, fid).get("Z5") is None, f"{b} 9 {kind}: control: it is not in the file yet")
-            outside("writable")(); typing = 0
-            while typing < 60 and line(pa).startswith("Not saved"): typing += 1; type_in(pb, "Z6", f"on {typing}"); want["Z6"] = f"on {typing}"
-            check(0 < typing < 60 and not line(pa).startswith("Not saved"), f"{b} 9 {kind}: 'Not saved' goes while Ben still types", [typing, line(pa)]); shot(pa, f"9-{kind}-works-again")
+            # Ben types before saving works again and goes on, never 2 s without a key: the server then saves 30 s after the first
+            # unsaved change, but at least 10 s after the last failed try.
+            works = heard(pa, "save_works"); done = outside("writable"); typing, start, last, gap = 0, time.time(), time.time(), 0
+            while time.time() - start < 75 and line(pa).startswith("Not saved"):
+                typing += 1; type_in(pb, "Z6", f"on {typing}"); want["Z6"] = f"on {typing}"; gap, last = max(gap, time.time() - last), time.time()
+            done(); print(f"NOTE {b} {kind}: typed {typing} values in {time.time() - start:.0f} s, longest gap {gap:.1f} s; the server said that saving works while there was more to save: {heard(pa, 'save_works') - works}", flush=True)
+            check(typing > 0 and not line(pa).startswith("Not saved"), f"{b} 9 {kind}: 'Not saved' goes while Ben still types", [typing, line(pa)]); shot(pa, f"9-{kind}-works-again")
             check(wait(lambda: line(pa) == line(pb) == "Saved", 40), f"{b} 9 {kind}: once it could be saved, both say Saved", [line(pa), line(pb)])
             same(f"9 {kind}, saved after all")
 
