@@ -1944,7 +1944,7 @@ impl Room {
             let bytes = gridcraft_engine::io::save_bytes(wb, &name).map_err(|e| e.to_string())?;
             #[cfg(test)]
             if COPY_FAILS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|d| target.starts_with(d)) {
-                return Err("the folder is read-only".into());
+                return Err(format!("{folder} is read-only"));
             }
             store.write_file(&target, &bytes).map_err(|e| e.to_string())
         })();

@@ -1,10 +1,13 @@
 //! Card 401 S2a: the queue of waiting changes as it behaved in the browser-only live.rs, before
 //! and after its move here, slice S1's rules for a refused change included. Ada is the tab; the server is a session that takes her messages after
-//! a trip through JSON. The ignored test says what slice S2b changes.
+//! a trip through JSON.
 use super::*;
 use crate::{LATE, LATE_OTHERS, fingerprint, workbook_from_json, workbook_json};
 use gridcraft_engine::core::CellRef;
 use serde_json::{Value as Json, json};
+
+#[path = "queue_undo_tests.rs"]
+mod undo;
 
 fn session() -> Session {
     let mut s = Session::new();
@@ -577,11 +580,8 @@ fn queue_sends_a_drag_as_one_change_when_the_button_is_up() {
     assert!(q.unsaved(), "the last drag still goes");
 }
 
-// ---- wrong today, on purpose left so by the move: slice S2b makes these pass and drops #[ignore]
-
 #[test]
-#[ignore = "card 401 S2b: a paste made offline is put over the newer copy and sent as if made on it"]
-fn queue_s2b_an_old_paste_is_not_put_over_a_newer_copy() {
+fn queue_an_old_paste_is_not_put_over_a_newer_copy() {
     let mut server = Server::new();
     let mut a = Ada::join(&server);
     a.paste(false);

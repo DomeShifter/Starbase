@@ -8,6 +8,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 mod stale;
 #[path = "live_taken_tests.rs"]
 mod taken;
+#[path = "live_undo_tests.rs"]
+mod undo;
 
 type SaveHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
