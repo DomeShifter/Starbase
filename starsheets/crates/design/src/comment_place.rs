@@ -93,9 +93,11 @@ fn found_again(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
     let mut map: Vec<Option<usize>> = (0..old.len())
         .map(|i| {
             let (same_old, same_new) = (old_alone.get(old[i])?, new_alone.get(old[i])?);
-            // A neighbour that is the same: not the edge, not empty, not the same text again.
+            // A neighbour that is the same: not the edge, not empty, not the same text again, and
+            // only once in both texts (an owner's name stands beside every row of a table).
             let beside = |n: &usize| {
-                let same = |a: Option<&&str>, b: Option<&&str>| a == b && a.is_some_and(|t| !t.is_empty() && *t != old[i]);
+                let once = |t: &str| [&old_alone, &new_alone].iter().all(|all| all.get(t).is_some_and(|at| at.len() == 1));
+                let same = |a: Option<&&str>, b: Option<&&str>| a == b && a.is_some_and(|t| !t.is_empty() && *t != old[i] && once(t));
                 let before = |t: usize| t.checked_sub(1);
                 same(before(i).and_then(|b| old.get(b)), before(*n).and_then(|b| new.get(b))) || same(old.get(i + 1), new.get(n + 1))
             };
