@@ -1,5 +1,5 @@
 //! Card 430: a copy reaches the clipboard, or the person is told.
-use crate::copy_out::{Taken, answer, answered, begin, deliver, note_cut, taken};
+use crate::copy_out::{Taken, answer, answered, begin, deliver, note_cut, say, taken, took};
 use crate::ui::message_bar::current;
 use egui::{Context, Event, RawInput};
 use std::cell::RefCell;
