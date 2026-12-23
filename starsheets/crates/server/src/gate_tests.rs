@@ -118,7 +118,7 @@ async fn an_editor_does_not_do_what_only_the_owner_may() {
 /// Asked straight at the gate: over HTTP the store or an earlier step refuses these too and hides it.
 #[tokio::test]
 async fn the_gate_itself_guards_bins_drive_tops_and_unlisted_ids() {
-    let (app, ip, boss, vic, id) = shared_doc().await;
+    let (app, ip, _, vic, id) = shared_doc().await;
     // Only the owner of a space deletes in its Bin for good.
     let no = Err((403, json!({"error": "Only its owner can delete things there for good."})));
     assert_eq!(ask(&app, "DELETE", &["bin"], &[("space", "boss")], Some(VIC), Value::Null).await, no);
