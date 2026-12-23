@@ -25,6 +25,8 @@ mod activity;
 mod activity_tests;
 #[cfg(test)]
 mod api_listing_tests;
+#[cfg(test)]
+mod as_it_came_tests;
 mod audiotags;
 mod auth;
 mod avatar;
@@ -639,7 +641,13 @@ fn start_fields(store: &Store, me: &auth::User) -> serde_json::Map<String, Value
 type Upload = (Vec<String>, HashMap<String, String>, Bytes);
 
 /// See [`Upload`]; any other request passes through unchanged.
-fn template_upload(m: &str, p: Vec<String>, mut q: HashMap<String, String>, body: Bytes) -> Result<Upload, Response<Body>> {
+fn template_upload(
+    m: &str,
+    p: Vec<String>,
+    mut q: HashMap<String, String>,
+    body: Bytes,
+    english: starbase_templates::English,
+) -> Result<Upload, Response<Body>> {
     if p.first().map(String::as_str) != Some("templates") {
         return Ok((p, q, body));
     }
@@ -647,7 +655,7 @@ fn template_upload(m: &str, p: Vec<String>, mut q: HashMap<String, String>, body
         ("POST", [_, key]) => starbase_templates::find(key).ok_or_else(|| error(404, "no such template"))?,
         _ => return Err(error(404, "not found")),
     };
-    let bytes = starbase_templates::bytes(t.key).ok_or_else(|| error(404, "no such template"))?;
+    let bytes = starbase_templates::bytes_in(t.key, english).ok_or_else(|| error(404, "no such template"))?;
     q.insert("name".into(), starbase_templates::upload_name(t));
     q.remove("as_is");
     Ok((vec!["files".into()], q, Bytes::from_static(bytes)))
@@ -1032,7 +1040,12 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     };
     // New from a template: made exactly like an upload of the template's file, so the folder
     // checks, naming ("CV (copy).docx", then "(2)") and reply are the Drive's own.
-    let (p, q, body) = match template_upload(&m, p, q, body) {
+    let english = if p.first().map(String::as_str) == Some("templates") {
+        newfile::usual_english(&app, me.clone()).await
+    } else {
+        starbase_templates::English::default()
+    };
+    let (p, q, body) = match template_upload(&m, p, q, body, english) {
         Ok(x) => x,
         Err(resp) => return resp,
     };
