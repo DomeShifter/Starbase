@@ -799,6 +799,10 @@ fn a_date_the_program_brought_up_to_today_moves_no_comment() {
         lands(&s, &letter(&was, "Dear Ann", "Yes").replacen(&was, &format!("{start}{was}{end}"), 1), Some(old));
         let from = letter(&now, "Dear Ann", "Yes").replacen("<w:p>", &format!("<w:p>{start}"), 1).replacen(&now, &format!("{now}{end}"), 1);
         lands(&s, &from, Some(&format!("Keele, {old}")));
+        // On the word before the date, ending ahead of the space: only that word, never the date too.
+        let split = format!("Keele,</w:t></w:r>{end}<w:r><w:t xml:space=\"preserve\"> </w:t></w:r>");
+        let word = letter(&now, "Dear Ann", "Yes").replacen("<w:p>", &format!("<w:p>{start}"), 1).replacen("Keele, </w:t></w:r>", &split, 1);
+        lands(&s, &word, Some("Keele,"));
         // Ending or beginning inside the date, where the two read otherwise: still all of it (and the space before it).
         let (shown, cut) = if old.contains("May") { ("23 December 2026", "23 Dec") } else { ("16:45", "16:") };
         let halves = |mark: &str| now.replace(shown, &format!("{cut}</w:t></w:r>{mark}<w:r><w:t>{}", &shown[cut.len()..]));
