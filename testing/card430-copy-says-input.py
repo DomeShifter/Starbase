@@ -142,7 +142,7 @@ def main(origin, app, link=False):
                 click(700, 560); js(f"run('selection.set',{json.dumps({'range': 'A1'})})"); time.sleep(0.4)
             elif app == "notes":
                 if "notes:new-text" not in (state().get("targets") or {}): click(*target("bar:logo")); click(*target("bar:app:notes")); time.sleep(2)
-                click(*target("notes:new-text")); keys("ctrl+a", "BackSpace"); keys(*text); keys("ctrl+a")
+                click(*target("notes:new-text")); keys("ctrl+a", "BackSpace"); keys(*text); keys("ctrl+a"); time.sleep(1.5)  # a plain text box: Undo knows only what stood there for a second
             elif app == "docs": p.mouse.click(640, 400); time.sleep(0.4); keys("ctrl+a", "BackSpace"); keys(*text); keys("ctrl+a")
             elif app == "slides":
                 # A text box of its own each time, opened with a double click; the one before goes.
@@ -182,7 +182,7 @@ def main(origin, app, link=False):
                         if got != "OLD": raise Invalid(f"the clipboard was to refuse, it holds {got!r}")
                         if want == CUT_TEXT:
                             p.bring_to_front(); keys("ctrl+z"); keys("ctrl+a"); keys("ctrl+c"); got = clipboard()
-                            check(text in got, f"{case}: Undo brings the text back", got)
+                            check(text in got, f"{case}: Undo brings the text back", f"wanted {text!r}, got {got!r}")
                 except Invalid as e: INVALIDS.append(case); print(f"INVALID: {case} {how}: {e}", flush=True)
 
 
