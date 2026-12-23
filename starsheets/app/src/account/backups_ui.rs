@@ -7,10 +7,10 @@ use serde_json::{Value as Json, json};
 
 use super::{Account, CHANGED_ELSEWHERE, call, call_with};
 use crate::account_backups::{self as backups, Reply};
-use crate::theme;
 use crate::account_pure::backup_list_failed;
 use crate::files::Method;
 use crate::house;
+use crate::theme;
 
 /// How the server's message for a backup folder whose opening files were deleted starts (card 212).
 const BACKUP_FOLDER_DAMAGED: &str = "The backup folder is damaged";
