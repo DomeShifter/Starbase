@@ -216,6 +216,8 @@ def run(browser, base):
         newest, n = listed[0]["short"], len(listed)
         for dark in (False, True):
             if dark:
+                r = api.post(s.base + "/api/me/settings", data={"changes": {"scheme": {"v": "dark"}}})
+                s.need(r.status == 200, "the dark look is saved to the account", r.text()[:200])
                 s.ensure_theme(True)
             reopen()
             s.need(idle(n), "the list is there", kept())
@@ -251,6 +253,11 @@ def run(browser, base):
             ok("9 and no Loading", kept().get("shown") == "failed" and kept().get("folderDamaged") is True, kept())
             s.reach("settings:backups:fresh", clip=body_box())
             shot("9-damaged")
+            click("settings:backups:fresh")
+            ok("9 starting again asks first", s.wait_for(lambda: kept().get("freshAsk") is True, secs=10), kept())
+            s.reach("settings:backups:fresh-ask:cancel", clip=body_box())
+            shot("9-start-again-question")
+            click("settings:backups:fresh-ask:cancel")
         finally:
             aside.rename(config)
         reopen()
