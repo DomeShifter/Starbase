@@ -224,7 +224,7 @@ async fn status(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     };
     match off(shown).await.flatten() {
         Some(v) => send_json(&v, 200),
-        None => error(503, super::admin_unavailable_message()),
+        None => error(503, &super::admin_unavailable_for(&app.store)),
     }
 }
 
@@ -322,7 +322,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     })
     .await
     .flatten();
-    let Some((enabled, rows, waiting)) = got else { return error(503, super::not_set_up()) };
+    let Some((enabled, rows, waiting)) = got else { return error(503, &super::not_set_up_for(&app.store, app.auth, me.as_ref())) };
     // Where pictures were taken: for people who may edit, through their account (not a link).
     let places = role >= sharing::Role::Edit && named;
     let mut items: Vec<(String, Value)> = rows

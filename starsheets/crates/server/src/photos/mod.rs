@@ -76,6 +76,8 @@ pub mod keep_merge;
 pub mod library;
 #[cfg(test)]
 mod lock_guard_tests;
+#[cfg(test)]
+mod cache_fault_tests;
 pub mod locked;
 pub mod lookalike;
 pub mod lookalike_ai;
@@ -285,6 +287,35 @@ static INDEX_NEWER: AtomicBool = AtomicBool::new(false);
 /// What to tell people when Photos isn't running.
 pub(crate) fn not_set_up() -> &'static str {
     if INDEX_NEWER.load(Ordering::Relaxed) { index::NEWER_INDEX } else { NOT_SET_UP_MSG }
+}
+/// Photos' cache folder per store that could not be made or written (card 508): what the owner is
+/// told. Cleared when Photos starts.
+static CACHE_FAULT: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Default::default);
+fn cache_fault(root: &Path, set: Option<String>) {
+    let mut m = CACHE_FAULT.lock().unwrap_or_else(|e| e.into_inner());
+    match set {
+        Some(s) => m.insert(root.to_path_buf(), s),
+        None => m.remove(root),
+    };
+}
+/// The owner's words when the cache folder can't be written: where, and who must own it.
+fn cache_fault_words(cache: &Path, e: &std::io::Error) -> String {
+    format!(
+        "Photos can't write its cache folder {} ({e}). The folder must be owned by the user the server runs as (user 1000 in Docker: `sudo chown 1000:1000` on the folder you mounted at /cache).",
+        cache.display()
+    )
+}
+/// What `person` is told when Photos isn't running: the owner (everyone, when accounts are off)
+/// hears a cache folder that can't be written and who must own it; everyone else the short sentence.
+pub(crate) fn not_set_up_for(store: &Store, accounts_on: bool, me: Option<&crate::auth::User>) -> String {
+    let owner = !accounts_on || me.is_some_and(|u| u.owner);
+    let fault = owner.then(|| CACHE_FAULT.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root).cloned()).flatten();
+    fault.unwrap_or_else(|| not_set_up().to_string())
+}
+/// The owner-only status page's words: the cache folder fault when there is one, else the usual.
+pub(crate) fn admin_unavailable_for(store: &Store) -> String {
+    let fault = CACHE_FAULT.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root).cloned();
+    fault.unwrap_or_else(|| admin_unavailable_message().to_string())
 }
 pub(crate) fn admin_unavailable_message() -> &'static str {
     if INDEX_NEWER.load(Ordering::Relaxed) { index::NEWER_INDEX } else { NEEDS_LOCAL }
@@ -715,7 +746,11 @@ impl Photos {
             std::env::var_os("HOME").map(PathBuf::from),
         );
         eprintln!("Photos: index and thumbnails in {} ({why})", cache.display());
-        std::fs::create_dir_all(cache.join("thumbs")).map_err(|e| format!("{}: {e}", cache.display()))?;
+        if let Err(e) = std::fs::create_dir_all(cache.join("thumbs")) {
+            cache_fault(&store.root, Some(cache_fault_words(&cache, &e)));
+            return Err(format!("{}: {e}", cache.display()));
+        }
+        cache_fault(&store.root, None);
         let index = cache.join("index.sqlite");
         let (db, opened) = Index::open_or_rebuild(&index, &index_copy::copies(&index, Some(&store.meta()))).map_err(|e| e.to_string())?;
         match (&opened.aside, &opened.restored) {
