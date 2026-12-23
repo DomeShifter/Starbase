@@ -1,7 +1,8 @@
 //! Card 514: a change on the disk and its records happen together or not at all.
 //!
-//! A rename, a move and a put-back first change the disk and then save where things are now. A save refused in between used to leave a folder at its new place while its id
-//! (and so its shares, stars and links) stayed at the old one. So:
+//! A rename, a move and a put-back first change the disk and then save where things are now. A
+//! save refused in between used to leave a folder at its new place while its id (and so its
+//! shares, stars and links) stayed at the old one. So:
 //! 1. [`Store::before`] runs before the first change on the disk: it refuses when this request
 //!    has seen a read of these records fail, and keeps what they say now;
 //! 2. when a save fails after the change, [`Store::take_back`] writes the kept records back; the
@@ -9,17 +10,34 @@
 //!
 //! Callers hold the store lock from 1 to the end, so nobody else's change is written over. Only
 //! when the disk refuses the way back too does the item stay at its new place, and it is said.
+//!
+//! Many files at once do not go back: once the first has moved, everything is gone through and
+//! tried, and the first error is told at the end.
 
 use super::*;
 
 /// What the records said before a change.
 pub(crate) struct Before {
-    index: Index,
-    folders: Index,
-    others: Vec<(PathBuf, Map<String, Value>)>,
+    pub(super) index: Index,
+    pub(super) folders: Index,
+    pub(super) others: Vec<(PathBuf, Map<String, Value>)>,
+}
+
+/// Twice at most: a read or write that failed a moment ago may work now.
+pub(crate) fn twice(act: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    act().or_else(|_| act())
 }
 
 impl Store {
+    /// Saves a map of `path` that was read whole under this lock hold, before the first change on
+    /// the disk: a look at the file that failed since then doesn't refuse it.
+    pub(super) fn save_whole(&self, path: &Path, save: impl Fn() -> io::Result<()>) -> io::Result<()> {
+        twice(|| {
+            failed_reads::forgive(path);
+            save()
+        })
+    }
+
     /// Err when this request (or background step) could not read one of the records a change of
     /// files, folders or the Bin is built from: what it was given then is empty, not true.
     pub(crate) fn records_read(&self) -> io::Result<()> {
@@ -61,12 +79,13 @@ impl Store {
             return failed_reads::half_done();
         }
         *index = before.index;
-        // A second try each: the file read that failed a moment ago may work now.
-        let twice = |save: &dyn Fn() -> io::Result<()>| save().or_else(|_| save());
-        let mut saved = vec![twice(&|| self.save_index(index)), twice(&|| self.save_folders(&before.folders))];
+        let mut saved = vec![
+            self.save_whole(&self.index_path(), || self.save_index(index)),
+            self.save_whole(&self.folders_path(), || self.save_folders(&before.folders)),
+        ];
         for (path, map) in before.others {
             let was = Value::Object(map);
-            saved.push(twice(&|| self.save_json(&path, &was)));
+            saved.push(self.save_whole(&path, || self.save_json(&path, &was)));
         }
         crate::listcache::changed();
         match saved.into_iter().find_map(Result::err) {

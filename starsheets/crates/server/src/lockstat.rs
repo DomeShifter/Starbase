@@ -37,6 +37,9 @@ impl Acc {
     pub fn note_failed_read(&self, path: &Path) {
         self.failed_reads.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
     }
+    pub fn forgive_failed_read(&self, path: &Path) {
+        self.failed_reads.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+    }
     pub fn had_failed_read(&self, path: &Path) -> bool {
         self.failed_reads.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
     }

@@ -784,7 +784,7 @@ mod upload_cost_tests;
 mod uploads;
 #[cfg(test)]
 mod uploads_tests;
-mod whole_change;
+pub(crate) mod whole_change;
 pub(crate) use batch::moves::move_items as batch_move_items;
 #[cfg(test)]
 pub(crate) use batch::{job_is_parked, pause_jobs_after_chunk, release_jobs};
@@ -1986,7 +1986,7 @@ impl Store {
     /// ids and its copy) moves [`Self::ids_gen`], whoever writes it, so the background walk never
     /// applies a merge one of them overtook. Called by every writer of a whole file or a journal
     /// line ([`Self::write_json`], [`Self::append_json`], the fold before a journal starts), so a
-    /// caller that writes an id map straight through `save_json` (`spaces::rewrite_paths` on an
+    /// caller that writes an id map straight through `save_json` (`spaces::save_rewritten` on an
     /// account removal or the first-owner move) cannot forget it. Before the write: the count is
     /// read under the store lock, where these writes are.
     fn id_map_write(&self, path: &Path) {

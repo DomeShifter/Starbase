@@ -8,14 +8,14 @@
 //! The server's owner (the first account, who runs the server) can open and manage everything.
 //! With sign-in off everyone may do everything, as before.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
 use crate::auth::{self, User};
-use crate::store::{Store, now};
+use crate::store::{Store, now, whole_change::twice};
 
 static ACCESS_GEN: LazyLock<Mutex<HashMap<std::path::PathBuf, u64>>> = LazyLock::new(Default::default);
 
@@ -343,9 +343,14 @@ pub fn forget_within(store: &Store, root: &str) -> std::io::Result<()> {
     let (files, folders) = ids_within(store, root);
     // Card 514: ids or shares that could not be read are an error, never "nothing to end".
     store.records_read()?;
+    forget_ids(store, &files, &folders)
+}
+
+/// [`forget_within`] for these files and folders.
+fn forget_ids(store: &Store, files: &HashSet<String>, folders: &HashSet<String>) -> std::io::Result<()> {
     let mut all = store.try_load_json(&path(store))?;
     let mut changed = false;
-    for (group, ids) in [("files", &files), ("folders", &folders)] {
+    for (group, ids) in [("files", files), ("folders", folders)] {
         let Some(Value::Object(items)) = all.get_mut(group) else { continue };
         let before = items.len();
         items.retain(|id, _| !ids.contains(id));
@@ -1507,11 +1512,31 @@ pub fn no_file_id(store: &Store, file: &str) -> String {
 /// lose access"). Out of a drive it ends any left over from a crashed earlier landing. Idempotent:
 /// nothing to end changes nothing, so a redo after a crash is safe.
 pub fn after_move_landed(store: &Store, from: &str, to: &str) -> std::io::Result<()> {
-    if crate::store::space_of(from) == crate::store::space_of(to) || !(in_a_drive(store, to) || in_a_drive(store, from)) {
+    if crosses_a_drive(store, from, to) { end_all_within(store, to) } else { Ok(()) }
+}
+
+fn crosses_a_drive(store: &Store, from: &str, to: &str) -> bool {
+    crate::store::space_of(from) != crate::store::space_of(to) && (in_a_drive(store, to) || in_a_drive(store, from))
+}
+
+/// Every share and public link of what is at or under `root` ends. One that can't doesn't stop the
+/// other (card 514): both are tried, twice at most, and the first error is returned.
+pub fn end_all_within(store: &Store, root: &str) -> std::io::Result<()> {
+    let shares = twice(|| forget_within(store, root));
+    let links = twice(|| crate::publiclink::forget_within(store, root));
+    shares.and(links)
+}
+
+/// [`after_move_landed`] for many files, each (id, from, to): in one go and by id, so no failed
+/// look at one of them leaves the others shared (card 514).
+pub fn after_files_landed(store: &Store, landed: &[(String, String, String)]) -> std::io::Result<()> {
+    let ids: HashSet<String> = landed.iter().filter(|(_, from, to)| crosses_a_drive(store, from, to)).map(|(id, ..)| id.clone()).collect();
+    if ids.is_empty() {
         return Ok(());
     }
-    forget_within(store, to)?;
-    crate::publiclink::forget_within(store, to)
+    let shares = twice(|| forget_ids(store, &ids, &HashSet::new()));
+    let links = twice(|| crate::publiclink::forget_files(store, &ids));
+    shares.and(links)
 }
 
 /// Card 356: the answer (404) for a folder someone can't see, the same as for one that doesn't exist.

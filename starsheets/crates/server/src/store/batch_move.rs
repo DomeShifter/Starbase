@@ -36,8 +36,9 @@ impl Store {
     }
 
     /// One chunk of a move job (under the store lock). Returns where the next step starts (less
-    /// than the chunk's end when it waits for a transfer place), or None (tests: stopped dead).
-    pub(super) fn move_chunk(&self, id: &str, rec: &mut Value, ids: &[String], next: usize) -> io::Result<Option<usize>> {
+    /// than the chunk's end when it waits for a transfer place) and what could not be saved after files
+    /// had moved, or None (tests: stopped dead). An error = nothing moved.
+    pub(super) fn move_chunk(&self, id: &str, rec: &mut Value, ids: &[String], next: usize) -> io::Result<Option<(usize, io::Result<()>)>> {
         // Card 277: the names this step claims are filled or handed on by its end.
         let _claims = super::claims::Scope::enter();
         let who = s(rec, "who").to_string();
@@ -122,9 +123,12 @@ impl Store {
         rec["failed"] = Value::Object(failed.clone());
         rec["results"] = Value::Object(results.clone());
         rec["chunk"] = json!(true);
-        self.save_batch(id, rec)?;
-        let mut moved: Vec<(String, String)> = Vec::new();
-        let mut landed: Vec<(String, String)> = Vec::new();
+        // Card 514: checked again right before the first move: planning looks at the records too.
+        if let Err(e) = self.records_read().and_then(|()| self.save_batch(id, rec)) {
+            planned.iter().for_each(|(_, _, to)| self.free_reserved(to));
+            return Err(e);
+        }
+        let mut landed: Vec<(String, String, String)> = Vec::new();
         for (fid, from, to) in planned {
             let src = self.full(&from);
             match with_sidecar(&src, &sidecar_of(&src), &self.full(&to), false) {
@@ -133,8 +137,7 @@ impl Store {
                     results.insert(fid.clone(), result(&fid, &from, &to));
                     // Photos follows under the store lock, as a single Move (card 275).
                     crate::photolink::file_moved(self, &from, &to);
-                    landed.push((from, to.clone()));
-                    moved.push((fid, to));
+                    landed.push((fid, from, to));
                 }
                 Err(b) => {
                     failed.insert(fid, json!(b.msg));
@@ -145,28 +148,26 @@ impl Store {
         if CRASH_AFTER_RECORD.with(std::cell::Cell::get) {
             return Ok(None);
         }
-        if !moved.is_empty() {
-            self.save_index(&index)?;
-        }
+        // Card 514: from here on nothing returns early.
+        let saved = if landed.is_empty() { Ok(()) } else { self.save_whole(&self.index_path(), || self.save_index(&index)) };
         // Card 303 S2 (I2, M1): only items that LANDED end their sharing (a failed item keeps
         // it), once the ids are saved there.
-        for (from, to) in &landed {
-            crate::sharing::after_move_landed(self, from, to)?;
-        }
+        let ended = crate::sharing::after_files_landed(self, &landed);
         // Card 303 slice 7b-B: one line per drive per chunk, once everything above landed.
-        crate::drive_activity::note_moves(self, &who, &landed);
+        let moves: Vec<(String, String)> = landed.iter().map(|(_, from, to)| (from.clone(), to.clone())).collect();
+        crate::drive_activity::note_moves(self, &who, &moves);
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);
         rec["waiting"] = json!(stop.is_some());
         // Activity (Details): "moved it" per file, with its folder, as a single Move writes it.
         let mut by_folder: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (fid, to) in moved {
+        for (fid, _, to) in landed {
             by_folder.entry(parent_of(&to)).or_default().push(fid);
         }
         for (folder, fids) in by_folder {
             crate::activity::note_many(self, &fids, &who, "moved", &folder);
         }
-        Ok(Some(stop.unwrap_or(next + ids.len())))
+        Ok(Some((stop.unwrap_or(next + ids.len()), saved.and(ended))))
     }
 
     /// At start: a move chunk cut off by a restart. Moved before the stop: its id follows it now.

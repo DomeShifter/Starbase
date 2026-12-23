@@ -88,6 +88,11 @@ pub fn forget_within(store: &Store, root: &str) -> std::io::Result<()> {
     let ids = file_ids_within(store, std::slice::from_ref(&root.to_string()));
     // Card 514: ids or links that could not be read are an error, never "nothing to end".
     store.records_read()?;
+    forget_files(store, &ids)
+}
+
+/// Removes every public link to these files.
+pub fn forget_files(store: &Store, ids: &std::collections::HashSet<String>) -> std::io::Result<()> {
     let mut all = store.try_load_json(&path(store))?;
     let before = all.len();
     all.retain(|_, v| v["file"].as_str().is_none_or(|f| !ids.contains(f)));

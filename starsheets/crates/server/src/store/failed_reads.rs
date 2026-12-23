@@ -26,6 +26,9 @@ const HALF_DONE: &str = "This was moved, but Starbase couldn't save where it is 
 /// What the person is told when it was moved back, but not every record of it could be written.
 const BACK_UNSURE: &str = "This couldn't be saved and is back where it was. Check who it is shared with, then try again.";
 
+/// What the person is told when many files moved and something about them could not be saved.
+const LANDED: &str = "The files are at their new place, but not everything about them could be saved. Check who they are shared with.";
+
 #[derive(Debug)]
 struct NotSaved(&'static str);
 
@@ -47,6 +50,16 @@ pub(super) fn half_done() -> io::Error {
 
 pub(super) fn back_unsure() -> io::Error {
     io::Error::other(NotSaved(BACK_UNSURE))
+}
+
+/// `e` came after a change was made: the person is told what did happen.
+pub(crate) fn but(e: &io::Error, told: &'static str) -> io::Error {
+    eprintln!("{told} ({e})");
+    io::Error::other(NotSaved(told))
+}
+
+pub(super) fn landed(e: &io::Error) -> io::Error {
+    but(e, LANDED)
 }
 
 pub(crate) fn is_not_saved(e: &io::Error) -> bool {
@@ -98,6 +111,17 @@ pub(super) fn refuses(path: &Path) -> bool {
         }
         true
     })
+}
+
+/// A write of `path` is no longer refused for a failed read. Only for [`super::Store::save_whole`],
+/// whose map does not come from that read.
+pub(super) fn forgive(path: &Path) {
+    match crate::lockstat::current() {
+        Some(request) => request.forgive_failed_read(path),
+        None => HERE.with(|h| {
+            h.borrow_mut().remove(path);
+        }),
+    }
 }
 
 pub(crate) fn lock_taken() {

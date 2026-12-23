@@ -238,7 +238,7 @@ pub(crate) async fn route(
                     // A password set by the owner removes the person's single sign-on link: they
                     // link again themselves if they want it.
                     let u = auth::update_hashed(&app.store, &field(&json, "username"), None, None, hash)?;
-                    auth::drop_links(&app.store, &u.username)?;
+                    auth::sign_out_after_password(&app.store, &u.username, false)?;
                     Ok(u.json())
                 } else {
                     let hash = hash.unwrap_or_default();

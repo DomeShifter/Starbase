@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::auth::User;
 use crate::sharing::{self, Item, Role};
-use crate::store::{Store, join, now};
+use crate::store::{Store, join, now, whole_change::twice};
 
 fn layout_path(store: &Store) -> std::path::PathBuf {
     store.meta().join("layout.json")
@@ -144,14 +144,9 @@ pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, S
 /// off every share, and their stars and recent list go. A new account with the same name then
 /// starts empty. Returns where the folder went.
 fn retire_to(store: &Store, username: &str, owner: &str) -> io::Result<Option<String>> {
-    // Their notebooks come to the server owner first (card 311); if that can't be done, nothing
-    // else here happens (the route has already handed them over before removing the account, so
-    // this is a second, harmless pass).
-    // Shared drives first (card 303 D13): from now on no drive counts a member entry for this
-    // name made before now, so a later account with the same name inherits nothing.
-    crate::drives::retire_name(store, username, owner)?;
-    crate::notes::hand_over(store, username, username, owner).map_err(io::Error::other)?;
-    sharing::forget_person(store, username)?;
+    // Card 514: the account is gone, so a share that can't be taken off doesn't stop the rest: the
+    // folder must not wait here for a new account with this name. The first error is returned.
+    let shares = twice(|| sharing::forget_person(store, username));
     crate::commenting::forget_person(store, username);
     crate::photolink::forget_person(store, username);
     {
@@ -164,7 +159,7 @@ fn retire_to(store: &Store, username: &str, owner: &str) -> io::Result<Option<St
     }
     crate::words::forget(store, username);
     if !store.spaces || username.is_empty() || owner.is_empty() || owner == username || !store.full(username).is_dir() {
-        return Ok(None);
+        return shares.map(|()| None);
     }
     // Ids first, so the files and folders keep theirs (versions, and shares they gave, stay).
     store.synced_index()?;
@@ -176,14 +171,12 @@ fn retire_to(store: &Store, username: &str, owner: &str) -> io::Result<Option<St
     let bin_index = store.meta().join("bin.json");
     let mut bins = store.try_load_json(&bin_index)?;
     fs::rename(store.full(username), store.full(&to))?;
-    save_rewritten(store, ids)?;
+    let ids = save_rewritten(store, ids);
     // Their bin went along inside the folder; the bin list forgets it.
     let before = bins.len();
     bins.retain(|k, _| !k.starts_with(&format!("{username}/")));
-    if bins.len() != before {
-        store.save_json(&bin_index, &Value::Object(bins))?;
-    }
-    Ok(Some(to))
+    let bins = if bins.len() != before { store.save_json(&bin_index, &Value::Object(bins)) } else { Ok(()) };
+    shares.and(ids).and(bins).map(|()| Some(to))
 }
 
 fn free_name(store: &Store, space: &str, name: &str, is_dir: bool) -> io::Result<String> {
@@ -222,7 +215,8 @@ fn rewritten(store: &Store, moves: &[(String, String)]) -> io::Result<Vec<(std::
 }
 
 fn save_rewritten(store: &Store, lists: Vec<(std::path::PathBuf, Value)>) -> io::Result<()> {
-    lists.into_iter().try_for_each(|(path, ids)| store.save_json(&path, &ids))
+    // Each is tried whatever becomes of the other; the first error is returned.
+    lists.into_iter().map(|(path, ids)| store.save_json(&path, &ids)).fold(Ok(()), |first, now| first.and(now))
 }
 
 // ---------------------------------------------------------------- who changed what last
@@ -419,7 +413,10 @@ fn only_view_keys_changed(a: &Map<String, Value>, b: &Map<String, Value>) -> boo
 /// [`retire_to`] the server owner there is now.
 #[cfg(test)]
 pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
-    retire_to(store, username, &sharing::server_owner(store))
+    let owner = sharing::server_owner(store);
+    crate::drives::retire_name(store, username, &owner)?;
+    crate::notes::hand_over(store, username, username, &owner).map_err(io::Error::other)?;
+    retire_to(store, username, &owner)
 }
 
 #[cfg(test)]

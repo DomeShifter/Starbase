@@ -320,11 +320,12 @@ fn still_signed_in(done: &str) -> String {
 /// Changes someone's name, colour or password (`None` leaves it).
 #[cfg(test)]
 pub fn update(store: &Store, username: &str, name: Option<&str>, colour: Option<&str>, password: Option<&str>) -> Result<User, String> {
-    update_hashed(store, username, name, colour, password.map(hash_new).transpose()?)
+    let user = update_hashed(store, username, name, colour, password.map(hash_new).transpose()?)?;
+    if password.is_some() { sign_out_after_password(store, username, true).map(|()| user) } else { Ok(user) }
 }
 
-/// Changes someone's name, colour or password hash (from hash_new; `None` leaves it). A new
-/// password signs them out everywhere.
+/// Changes someone's name, colour or password hash (from hash_new; `None` leaves it). After a
+/// new password the caller also signs them out ([`sign_out_after_password`]).
 pub fn update_hashed(store: &Store, username: &str, name: Option<&str>, colour: Option<&str>, hash: Option<String>) -> Result<User, String> {
     let mut users = load(store);
     let u = users.iter_mut().find(|u| u.get("username").and_then(Value::as_str) == Some(username)).ok_or("No such person.")?;
@@ -334,16 +335,20 @@ pub fn update_hashed(store: &Store, username: &str, name: Option<&str>, colour: 
     if let Some(c) = colour {
         u.insert("colour".into(), json!(clean_colour(c).ok_or("That isn't a colour.")?));
     }
-    let new_password = hash.is_some();
     if let Some(h) = hash {
         u.insert("hash".into(), json!(h));
     }
     let user = to_user(u);
     save(store, &users).map_err(|e| e.to_string())?;
-    if new_password {
-        end_all_sessions(store, username).map_err(|_| still_signed_in("The new password is saved"))?;
-    }
     Ok(user)
+}
+
+/// After a new password was saved: `username` is signed out everywhere and, unless `keep_link`,
+/// their single sign-on link goes. Both are tried whatever becomes of the other (card 514).
+pub fn sign_out_after_password(store: &Store, username: &str, keep_link: bool) -> Result<(), String> {
+    let out = end_all_sessions(store, username).map_err(|_| still_signed_in("The new password is saved"));
+    let link = if keep_link { Ok(()) } else { drop_links(store, username) };
+    out.and(link.map_err(|_| "The new password is saved, but the single sign-on link couldn't be removed just now. Do it once more.".into()))
 }
 
 /// Takes `username` out of `all`, what users.json held when this removal began (card 514: never
