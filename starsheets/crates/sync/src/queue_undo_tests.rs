@@ -40,6 +40,26 @@ fn why(text: &str) -> Option<String> {
     Some(text.to_string())
 }
 
+/// The server stopped before it took a change and the undo of it. Pressed once more offline: the
+/// undo that waits is still for that change, not for the step before it.
+#[test]
+fn queue_undo_offline_leaves_the_change_an_undo_waits_for() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    a.run("cell.set", typed("B1", "one"), true);
+    a.run("cell.set", typed("B2", "two"), true);
+    undo(&mut a, true);
+    a.q.closed(crate::ALL_ANSWERED);
+    undo(&mut a, false);
+    assert_eq!(a.waits(), [1, 2]);
+    // What she types now is hers to take back.
+    a.run("cell.set", typed("B3", "three"), false);
+    undo(&mut a, false);
+    assert_eq!(cell(&a.s, "B3"), "");
+    let h = rejoin(&mut a, &server, &Done::default());
+    assert!(matches!(h.send[..], [ToServer::Change { .. }, ToServer::Change { cseq: two, .. }, ToServer::Undo { cseq, .. }] if cseq == two + 1));
+}
+
 /// What an undo says while there is no connection; later presses go on where they were.
 #[test]
 fn queue_undo_offline_says_it_cannot_be_done_now() {

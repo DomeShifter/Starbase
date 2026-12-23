@@ -235,7 +235,9 @@ impl Queue {
     fn undo_or_redo(&mut self, s: &mut Session, st: SyncStep, online: bool) -> Heard {
         let redo = st.id == "edit.redo";
         let shown = s.active().is_some_and(|d| d.uid == st.doc);
-        let ours = if redo { !self.taken_back.is_empty() } else { self.pending.back().is_some_and(|p| !p.sent) };
+        // Not a change an earlier undo is still waiting for: that one would then reach the step before.
+        let last_asked = self.asked.last().map_or(0, |a| a.cseq);
+        let ours = if redo { !self.taken_back.is_empty() } else { self.pending.back().is_some_and(|p| !p.sent && p.cseq > last_asked) };
         if !online && !ours {
             if shown {
                 // The engine's own list goes back too, or later presses would find nothing there.
@@ -262,7 +264,7 @@ impl Queue {
             heard.send.extend(self.pending.back().filter(|_| online).map(Pending::message));
             return heard;
         }
-        if !redo && let Some(p) = self.pending.pop_back_if(|p| !p.sent) {
+        if !redo && ours && let Some(p) = self.pending.pop_back() {
             self.put_back(s, &p.before);
             self.taken_back.push(p);
             return heard;
