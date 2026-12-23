@@ -22,7 +22,7 @@ impl Taken {
         match self {
             Taken::Copy => "Couldn't copy, press Ctrl+C again",
             Taken::CutLater => "Couldn't cut, press Ctrl+X again",
-            Taken::CutText => "Couldn't cut. Undo brings the text back",
+            Taken::CutText => "Couldn't cut. Undo brings it back",
         }
     }
 }

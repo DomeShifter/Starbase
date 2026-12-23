@@ -20,7 +20,7 @@ A = sys.argv[1:]
 pick = lambda *all_: [a for a in all_ if a in A] or list(all_)
 ORIGINS, APPS, HOW = pick("secure", "http"), pick("sheets", "docs", "slides", "notes", "drive", "links", "album", "box"), pick("works", "refused")
 HOOK = {"sheets": "starsheets", "docs": "stardocs", "slides": "starslides", "box": "starslides", "notes": "starsheets", "drive": "starsheets", "album": "starsheets"}
-COPY, CUT, CUT_TEXT = "Couldn't copy, press Ctrl+C again", "Couldn't cut, press Ctrl+X again", "Couldn't cut. Undo brings the text back"
+COPY, CUT, CUT_TEXT = "Couldn't copy, press Ctrl+C again", "Couldn't cut, press Ctrl+X again", "Couldn't cut. Undo brings it back"
 FAILS, INVALIDS, N = [], [], 0
 # A clipboard that refuses, while window.__refuse is on: the browser's own way, and what a page puts in a copy event.
 PAGE = r"""(() => { window.__refuse = false; window.__refused = 0; const no = () => { window.__refused++; };
@@ -175,8 +175,9 @@ def main(origin, app, link=False):
                     else:
                         p.evaluate("window.__refuse = true; window.__refused = 0"); go(way, what); time.sleep(0.8); m = said(); refused = p.evaluate("window.__refused"); p.evaluate("window.__refuse = false")
                         p.screenshot(path=os.path.join(s.shots, f"{b}-{origin}-{app}-{what}-{way}.png"))
-                        want = COPY if what == "copy" else CUT if app in ("sheets", "drive") else CUT_TEXT
-                        check(m == want, f"{case} refused by the clipboard is said", f"{m!r}; refused {refused} times")
+                        want = None if app == "drive" else COPY if what == "copy" else CUT if app == "sheets" else CUT_TEXT
+                        if app == "drive": check(m not in (COPY, CUT, CUT_TEXT) and refused, f"{case} refused by the clipboard: nothing is said, Ctrl+V in Drive works", f"{m!r}; refused {refused} times")
+                        else: check(m == want, f"{case} refused by the clipboard is said", f"{m!r}; refused {refused} times")
                         if not refused and m != want: print(f"NOTE {case}: the clipboard was never asked", flush=True)
                         got = clipboard()
                         if got != "OLD": raise Invalid(f"the clipboard was to refuse, it holds {got!r}")

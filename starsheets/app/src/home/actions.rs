@@ -336,7 +336,8 @@ impl Home {
         use starbase_design::copy_out::Taken;
         let n = items.len();
         let text = format!("Starbase: {n} item{} {}", if n == 1 { "" } else { "s" }, if cut { "cut" } else { "copied" });
-        let refused = Some(if cut { Taken::CutLater } else { Taken::Copy });
+        // Drive's Ctrl+V pastes these items whatever that clipboard holds; a Photos folder's takes a picture there first.
+        let refused = self.photo_folder().is_some().then_some(if cut { Taken::CutLater } else { Taken::Copy });
         self.store.clip_mark(ctx, &text, refused);
         self.clipboard = Some((items, cut));
     }
