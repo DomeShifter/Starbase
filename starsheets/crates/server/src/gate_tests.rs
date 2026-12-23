@@ -115,6 +115,35 @@ async fn an_editor_does_not_do_what_only_the_owner_may() {
     assert_eq!(by.refused, Some(Default::default()));
 }
 
+/// Asked straight at the gate: over HTTP the store or an earlier step refuses these too and hides it.
+#[tokio::test]
+async fn the_gate_itself_guards_bins_drive_tops_and_unlisted_ids() {
+    let (app, ip, boss, vic, id) = shared_doc().await;
+    // Only the owner of a space deletes in its Bin for good.
+    let no = Err((403, json!({"error": "Only its owner can delete things there for good."})));
+    assert_eq!(ask(&app, "DELETE", &["bin"], &[("space", "boss")], Some(VIC), Value::Null).await, no);
+    assert!(ask(&app, "DELETE", &["bin"], &[("space", "boss")], Some("boss"), Value::Null).await.is_ok(), "control: one's own Bin");
+    // A drive's own folder keeps its name, for its Manager too.
+    let made = post(&app, &ip, "/api/drives", &vic, json!({"name": "Vics"})).await;
+    let top = format!("+{}", made.json["id"].as_str().unwrap_or_else(|| panic!("no drive: {} {}", made.status, made.json)));
+    let g = send(&app, &ip, "POST", &format!("/api/folders?path=%2B{}&name=Plans", &top[1..]), &vic, &[], vec![]).await;
+    assert_eq!(g.status, 201, "{}", g.json);
+    let fixed = Err((403, json!({"error": crate::sharing::DRIVE_FIXED})));
+    for (m, p) in [("POST", &["folders", "rename"][..]), ("DELETE", &["folders"])] {
+        assert_eq!(ask(&app, m, p, &[("path", &top)], Some(VIC), Value::Null).await, fixed, "{m} {p:?}");
+        let inside = format!("{top}/Plans");
+        assert!(ask(&app, m, p, &[("path", &inside)], Some(VIC), Value::Null).await.is_ok(), "control: a folder in it, {m} {p:?}");
+    }
+    // The server owner holds every id, so one the list does not have is refused here.
+    let none = Err((404, json!({"error": "no such file"})));
+    assert_eq!(ask(&app, "GET", &["files", "0000aaaa"], &[], Some("boss"), Value::Null).await, none);
+    assert!(ask(&app, "GET", &["files", &id], &[], Some("boss"), Value::Null).await.is_ok(), "control: a file there is");
+    // So is one that was moved by hand into a drive he is not in, while the list still has the old place.
+    std::fs::rename(app.store.full("boss/Letter.docx"), app.store.full(&format!("{top}/Letter.docx"))).unwrap();
+    assert_eq!(app.store.index().get(&id).map(String::as_str), Some("boss/Letter.docx"), "the list lags");
+    assert_eq!(ask(&app, "GET", &["files", &id], &[], Some("boss"), Value::Null).await, none);
+}
+
 #[tokio::test]
 async fn a_viewer_cannot_send_can_restore() {
     let (app, ip, boss, vic, id) = shared_doc().await;
