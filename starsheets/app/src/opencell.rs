@@ -44,7 +44,7 @@ pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Cha
 /// renamed by the same change, the one in its place. None: it was deleted.
 fn same_sheet(shown: &Workbook, i: usize, now: &Workbook) -> Option<usize> {
     let name = &shown.sheet(i)?.name;
-    let renamed = || now.sheets.len() == shown.sheets.len() && now.sheet(i).is_some_and(|sh| !shown.sheets.iter().any(|s| s.name == sh.name));
+    let renamed = || now.sheet(i).is_some_and(|sh| !shown.sheets.iter().any(|s| s.name == sh.name));
     now.sheets.iter().position(|sh| sh.name == *name).or_else(|| renamed().then_some(i))
 }
 

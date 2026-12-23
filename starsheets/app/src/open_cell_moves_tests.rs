@@ -342,6 +342,7 @@ cases! {
     her_column_deleted, Value, [], [("home.deleteColumns", cols("B:B"))], Parks;
     cells_inserted_above, Value, [], [("home.insertCells", json!({"range": "A2:E2", "shift": "down"}))], Parks;
     range_sorted, Value, [], [("data.sort", sorted())], Parks;
+    range_sorted_her_column_empty, Value, [("edit.clearContents", json!({"range": "B2:B10"}))], [("data.sort", sorted())], Parks;
     range_sorted_formula, Formula, [], [("data.sort", sorted())], Parks;
     her_row_cut_and_pasted_away, Value, [], [("edit.cut", json!({"range": "A5:E5"})), ("edit.paste", json!({"at": "A15"}))], Parks;
     inserted_and_deleted_again, Value, [], [("home.insertRows", rows("2:2")), ("home.deleteRows", rows("2:2"))], Parks;
@@ -364,6 +365,17 @@ fn a_row_above_an_empty_place() {
     room.hears(&ben[0]);
     assert!(room.ada.state().session.active().unwrap().edits.is_none(), "the log is off again");
     room.enter_and_check("a_row_above_an_empty_place", "r4", Value, Parks);
+}
+
+/// Her row holds nothing else: her column tells it.
+#[test]
+fn sorted_around_an_empty_row() {
+    let mut room = Room::new(&[("edit.clearContents", json!({"range": "A5:E5"}))]);
+    room.click(CellRef { row: 4, col: 1 });
+    room.keys("hers");
+    let ben = room.ben_does("data.sort", json!({"range": "B1:B10", "header": true, "keys": [{"column": "B", "order": "desc"}]}));
+    room.hears(&ben[0]);
+    room.enter_and_check("sorted_around_an_empty_row", "r4", Value, Parks);
 }
 
 /// Ben does `id` and takes it back while she types: the server sends a finished state that doesn't
@@ -391,6 +403,12 @@ fn ben_undoes_a_row_above() {
 #[test]
 fn ben_undoes_something_elsewhere() {
     while_ben_undoes("ben_undoes_something_elsewhere", "cell.set", json!({"cell": "D15", "input": "ben"}), Enters);
+}
+
+/// As when he types there: her Enter counts.
+#[test]
+fn ben_undoes_a_value_in_her_cell() {
+    while_ben_undoes("ben_undoes_a_value_in_her_cell", "cell.set", json!({"cell": "B5", "input": "ben"}), Enters);
 }
 
 #[test]
