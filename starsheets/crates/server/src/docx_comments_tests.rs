@@ -951,6 +951,8 @@ fn a_comment_from_one_blank_to_the_next() {
     let s = format!("{intro}{PIC}{PIC}{last}");
     assert_eq!(went(&s, &format!("{intro}{}{}{last}", opens(PIC), ends(PIC))), Some((1, "\u{fffc}¶\u{fffc}".to_string())));
     assert_eq!(went(&s, &format!("{intro}{PIC}{}{}{last}", opens(PIC), ends(PIC))), None, "one more above");
+    let three = format!("{intro}{PIC}{PIC}{PIC}{last}");
+    assert_eq!(went(&three, &format!("{intro}{}{}{last}", opens(PIC), ends(PIC))), None, "one fewer above");
     // With letters in it, it goes by them: what is put in or taken out below or above them moves nothing.
     let at_start = |p: &str| p.replacen("<w:p>", &format!("<w:p>{end}"), 1);
     assert_eq!(went(&s, &format!("{}{}{last}", para("In[tro"), at_start(PIC))), Some((0, "tro¶".to_string())));
