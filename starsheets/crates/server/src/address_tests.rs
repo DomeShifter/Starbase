@@ -106,7 +106,7 @@ async fn addresses_in_any_odd_form_are_refused_for_every_prefix() {
 }
 
 #[tokio::test]
-async fn addresses_in_odd_form_do_nothing_for_a_signed_in_person() {
+async fn addresses_in_odd_form_are_refused_when_signed_in() {
     let (app, ip, boss) = owned().await;
     let mut who = vec![];
     for u in ["s531ann", "s531ben"] {
@@ -126,7 +126,7 @@ async fn addresses_in_odd_form_do_nothing_for_a_signed_in_person() {
             assert!(refused(&g), "{m} {uri} ({what}): {} {}", g.status, g.json);
         }
     }
-    assert_eq!(send(&app, &ip, "GET", &path, ben, &[], vec![]).await.bytes, b"one", "a refused request wrote something");
+    assert_eq!(send(&app, &ip, "GET", &path, ben, &[], vec![]).await.bytes, b"one", "the file is unchanged");
     // Positive control: written the plain way, both work.
     let g = send(&app, &ip, "PUT", &path, ben, &[("if-match", "*")], b"two".to_vec()).await;
     assert_eq!(g.status, 200, "{}", g.json);
@@ -201,6 +201,7 @@ async fn addresses_in_odd_form_are_refused_over_a_real_connection() {
         ("/api/info", "200"),
         ("//api/info", "400"),
         ("/%61pi/info", "400"),
+        ("/api/%32fa", "400"),
         ("/./api/info", "400"),
         ("http://localhost//api/info", "400"),
         ("http://localhost/api/info", "200"),
