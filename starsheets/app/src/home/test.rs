@@ -290,9 +290,9 @@ impl Home {
             }
             "home:photos:sub" | "home:photos:order" => {
                 if id == "home:photos:sub" {
-                    pm.sub = flag("on", true);
+                    pm.sub.0 = flag("on", true);
                 } else {
-                    pm.newest_first = flag("newest", true);
+                    pm.newest_first.0 = flag("newest", true);
                 }
                 if let Some(f) = folder {
                     pm.pics.clear();
