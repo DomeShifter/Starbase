@@ -86,7 +86,47 @@ pub fn upload_name(t: &Template) -> String {
     format!("{} (copy).{}", t.name, t.kind.ext())
 }
 
-/// The template's file.
+/// The English a document starts in (card 499): the two Starbase's `spell` setting has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum English {
+    #[default]
+    British,
+    American,
+}
+
+impl English {
+    /// The one with this code; British for anything else, as the setting's own default.
+    pub fn of(code: &str) -> Self {
+        if code == "en-US" { English::American } else { English::British }
+    }
+}
+
+/// [`bytes`] for someone whose usual language is `english` (only documents name one).
+pub fn bytes_in(key: &str, english: English) -> Option<&'static [u8]> {
+    match (english, key) {
+        (English::American, "cv") => Some(include_bytes!("../files/cv-us.docx")),
+        (English::American, "letter") => Some(include_bytes!("../files/letter-us.docx")),
+        (English::American, "meeting-notes") => Some(include_bytes!("../files/meeting-notes-us.docx")),
+        _ => bytes(key),
+    }
+}
+
+/// [`blank`] for someone whose usual language is `english`.
+pub fn blank_in(kind: Kind, english: English) -> &'static [u8] {
+    match (english, kind) {
+        (English::American, Kind::Document) => include_bytes!("../files/blank-document-us.docx"),
+        _ => blank(kind),
+    }
+}
+
+/// Whether `file` is one of the documents above, byte for byte: made here and not saved since.
+pub fn is_own_document(file: &[u8]) -> bool {
+    [English::British, English::American]
+        .into_iter()
+        .any(|e| file == blank_in(Kind::Document, e) || of(Kind::Document).any(|t| bytes_in(t.key, e) == Some(file)))
+}
+
+/// The template's file (a document's is British; see [`bytes_in`]).
 pub fn bytes(key: &str) -> Option<&'static [u8]> {
     Some(match key {
         "cv" => include_bytes!("../files/cv.docx"),
@@ -114,7 +154,7 @@ pub fn preview(key: &str) -> Option<&'static [u8]> {
 }
 
 /// The blank file behind "New › Document / Spreadsheet / Presentation" (card 293): an empty
-/// page, an empty "Sheet1", one empty slide.
+/// page (British; see [`blank_in`]), an empty "Sheet1", one empty slide.
 pub fn blank(kind: Kind) -> &'static [u8] {
     match kind {
         Kind::Document => include_bytes!("../files/blank-document.docx"),

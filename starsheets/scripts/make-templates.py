@@ -48,18 +48,35 @@ def heading(t):
     return para(t, size=28, bold=True, before=240, after=80, colour="1F4E79")
 
 
+# The styles of a new document in Docs (card 499): Roboto 11 for the text and the headings, as
+# `docs_look` in stardocs/app/src/shell.rs gives its own (card 143). Printed by Docs' own writer:
+# the ignored test `print_the_styles` in stardocs/app/src/new_file_tests.rs.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs-styles.xml"), encoding="utf-8") as f:
+    STYLES = f.read().strip()
+BRITISH = '<w:lang w:val="en-GB"'
+assert STYLES.count(BRITISH) == 1
+
+
 def docx(name, paras):
+    """`<name>.docx` for British English and `<name>-us.docx` for American: same page, another language."""
+    docx_in(f"{name}.docx", paras, STYLES)
+    docx_in(f"{name}-us.docx", paras, STYLES.replace(BRITISH, '<w:lang w:val="en-US"'))
+
+
+def docx_in(name, paras, styles):
     body = "".join(paras)
     sect = ('<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" '
             'w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr>')
     write(name, [
-        ("[Content_Types].xml", f'<Types xmlns="{CT}">{RELS_CT}<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
+        ("[Content_Types].xml", f'<Types xmlns="{CT}">{RELS_CT}<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'),
         ("_rels/.rels", rels([(f"{REL}/officeDocument", "word/document.xml")])),
+        ("word/_rels/document.xml.rels", rels([(f"{REL}/styles", "styles.xml")])),
+        ("word/styles.xml", styles),
         ("word/document.xml", f'<w:document xmlns:w="{W}"><w:body>{body}{sect}</w:body></w:document>'),
     ])
 
 
-docx("cv.docx", [
+docx("cv", [
     title("Your Name"),
     para("Town, Country  ·  you@example.com  ·  01234 567890", colour="595959"),
     heading("Profile"),
@@ -78,7 +95,7 @@ docx("cv.docx", [
     para("Skill one  ·  Skill two  ·  Skill three  ·  Languages"),
 ])
 
-docx("letter.docx", [
+docx("letter", [
     para("Your Name"),
     para("Your street, Town, Postcode", after=360),
     para("Their Name"),
@@ -94,7 +111,7 @@ docx("letter.docx", [
     para("Your Name"),
 ])
 
-docx("meeting-notes.docx", [
+docx("meeting-notes", [
     title("Meeting notes"),
     para("Date: 1 January 2026   ·   Time: 10:00   ·   Place: room or video link", colour="595959"),
     para("Attendees: Name, Name, Name", colour="595959"),
@@ -112,7 +129,7 @@ docx("meeting-notes.docx", [
 ])
 
 # The blank document behind "New › Document" (card 293): one empty paragraph.
-docx("blank-document.docx", [para("")])
+docx("blank-document", [para("")])
 
 # ------------------------------------------------------------------ spreadsheets
 

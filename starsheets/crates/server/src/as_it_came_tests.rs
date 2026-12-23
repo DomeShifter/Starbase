@@ -110,6 +110,37 @@ async fn a_document_made_here_gets_no_such_version() {
     assert_eq!(d.names(&id).await, [CAME]);
 }
 
+/// A blank document or template handed out before card 499, and not saved since, is ours as well.
+#[tokio::test]
+async fn an_untouched_document_made_before_is_ours() {
+    let d = Desk::new().await;
+    let before: [&[u8]; 4] = [
+        include_bytes!("testdata/before-499-blank-document.docx"),
+        include_bytes!("testdata/before-499-letter.docx"),
+        include_bytes!("testdata/before-499-cv.docx"),
+        include_bytes!("testdata/before-499-meeting-notes.docx"),
+    ];
+    for (i, file) in before.into_iter().enumerate() {
+        let id = d.upload(&format!("Old{i}.docx"), file).await;
+        assert_eq!(d.save(&d.boss, &id, b"typed").await, 200);
+        assert_eq!(d.names(&id).await, [""], "file {i}");
+        // Control: one byte more and it is somebody's file.
+        let id = d.upload(&format!("Other{i}.docx"), &[file, b"x"].concat()).await;
+        assert_eq!(d.save(&d.boss, &id, b"typed").await, 200);
+        assert_eq!(d.names(&id).await, [CAME], "file {i}");
+    }
+}
+
+/// A copy holds what came from outside, so its own first save keeps that too.
+#[tokio::test]
+async fn a_copy_of_a_word_file_is_kept_as_it_came_too() {
+    let d = Desk::new().await;
+    let id = d.upload("Essay.docx", WORD).await;
+    let copy = d.post(&format!("/api/files/{id}/copy"), b"").await["id"].as_str().unwrap().to_string();
+    assert_eq!(d.save(&d.boss, &copy, b"typed").await, 200);
+    assert_eq!((d.names(&copy).await, d.names(&id).await), (vec![CAME.to_string()], vec![]));
+}
+
 /// Only Word files: nothing else loses tracked changes at a save here.
 #[tokio::test]
 async fn other_files_keep_their_history_as_before() {

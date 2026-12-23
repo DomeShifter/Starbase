@@ -305,6 +305,34 @@ fn stamp() -> String {
 /// `current` describes the file as it is now until the next save makes it a version.
 const VERSIONS_META: &str = "versions.json";
 
+/// The name of the version kept of a Word file as it came from outside (card 499). Docs drops some
+/// of Word's tracked changes when it saves (rows, cells, styles), so what they were stays findable:
+/// a named version is never thinned out ([`thin`]).
+const AS_IT_CAME: &str = "As it came";
+/// On `current` in a file's [`VERSIONS_META`]: Docs itself wrote what the file holds now.
+const MADE_HERE: &str = "made_here";
+/// The blank document and the letter, CV and meeting-notes templates handed out until card 499
+/// (SHA-256): documents made from them and not saved since are ours too.
+const EARLIER_OWN: [&str; 4] = [
+    "e6dc445260734acee939648f52410e45e233c5038fdc31f8199229f0984dea49",
+    "b904dfba18b0105754d3cfe9bfa5a8ff0649e3d7fee923f6c0e6a6a54fa3fa01",
+    "ab6bb28e24503624375ddc3398bb6625a7990696005f3ed24ae5d4c371e3f39c",
+    "5a70a9c9ac235d0dd4570548a2404e1fe28948f32549db372bf0ae24520dccd8",
+];
+/// No blank document or template of ours is bigger than this: a bigger file is not read for it.
+const OWN_AT_MOST: u64 = 64 * 1024;
+
+/// Whether the file holds a blank document or template of ours, untouched. One that can't be read is
+/// not known to be ours.
+fn is_own_document(path: &Path) -> bool {
+    use sha2::{Digest, Sha256};
+    if !fs::metadata(path).is_ok_and(|m| m.len() <= OWN_AT_MOST) {
+        return false;
+    }
+    let Ok(file) = fs::read(path) else { return false };
+    starbase_templates::is_own_document(&file) || EARLIER_OWN.contains(&hex::encode(Sha256::digest(&file)).as_str())
+}
+
 /// The longest version name.
 const MAX_VERSION_NAME: usize = 100;
 /// Biggest file (bytes) whose versions get a change summary.
@@ -3501,7 +3529,6 @@ impl Store {
             }
             crate::summary::summarize(&fs::read(&prev).ok()?, &fs::read(path).ok()?, &ext)
         });
-        fs::copy(path, folder.join(&file))?;
         let current = match meta.remove("current") {
             Some(Value::Object(m)) => m,
             _ => Map::new(),
@@ -3518,7 +3545,28 @@ impl Store {
                 entry.insert(key.into(), v.clone());
             }
         }
-        meta.insert(file, Value::Object(entry));
+        // The first save over a Word file: it is kept by name, whoever saves and whatever they may
+        // do, unless Docs made it. Not known to be ours = from outside.
+        let came = existing.is_empty()
+            && [".docx", ".docm"].contains(&ext.as_str())
+            && current.get(MADE_HERE) != Some(&json!(true))
+            && !is_own_document(path);
+        if came {
+            // A name the person gave it stays: it keeps the version just as well.
+            entry.entry("name").or_insert_with(|| json!(AS_IT_CAME));
+            // The name is on disk before the version is, and the version appears whole: after a
+            // crash there is a named original, or none yet and the next save keeps it.
+            meta.insert(file.clone(), Value::Object(entry));
+            self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta.clone()))?;
+            let half = folder.join(".as-it-came.tmp");
+            let _ = fs::remove_file(&half);
+            fs::copy(path, &half)?;
+            fs::File::open(&half)?.sync_all()?;
+            fs::rename(&half, folder.join(&file))?;
+        } else {
+            fs::copy(path, folder.join(&file))?;
+            meta.insert(file, Value::Object(entry));
+        }
         thin(&folder, &mut meta, self.keep, now() as i64)?;
         self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta))
     }
@@ -4327,6 +4375,10 @@ impl Store {
                 index.insert(new_id.clone(), new_path.clone());
                 self.add_index_entry(index, &new_id, &new_path)?;
                 let version = self.version_of(&self.full(&new_path))?;
+                // Docs wrote this one, and what came from outside stays beside it. Not noted (a
+                // full disk) = its first save keeps one named version too many.
+                let vdir = self.versions().join(&new_id);
+                let _ = fs::create_dir_all(&vdir).and_then(|()| self.save_json(&vdir.join(VERSIONS_META), &json!({"current": {MADE_HERE: true}})));
                 let beside = folder == parent;
                 Ok(Reply::Json(json!({"id": new_id, "name": name, "folder": folder, "version": version, "beside": beside}), 201))
             }
