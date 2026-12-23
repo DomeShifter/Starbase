@@ -191,8 +191,7 @@ fn text_formatting_and_alternate_content_in_the_sent_body_are_ignored() {
     let out = attack(&ac, &[]);
     nowhere(&out, "EVIL");
     // Hidden, coloured and resized text; an altChunk. (A text change is refused: `changed_text_…`.)
-    let fmt = MARKED
-        .replace("<w:t>world</w:t>", "<w:rPr><w:vanish/><w:color w:val=\"FFFFFF\"/><w:sz w:val=\"2\"/></w:rPr><w:t>world</w:t>")
+    let fmt = MARKED.replace("<w:t>world</w:t>", "<w:rPr><w:vanish/><w:color w:val=\"FFFFFF\"/><w:sz w:val=\"2\"/></w:rPr><w:t>world</w:t>")
         + "<w:altChunk r:id=\"rId9\"/>";
     let out = attack(&fmt, &[("word/afchunk.html", "<p>EVILA</p>")]);
     for needle in ["vanish", "FFFFFF", "w:sz", "altChunk", "EVIL"] {
@@ -651,7 +650,9 @@ fn a_no_break_space_at_a_texts_end_stays() {
     );
     let d = part(&merged(&s, &u), "word/document.xml");
     assert!(
-        d.contains("<w:t xml:space=\"preserve\">\u{a0}Hello </w:t></w:r><w:commentRangeStart w:id=\"0\"/><w:r><w:t xml:space=\"preserve\">world</w:t>"),
+        d.contains(
+            "<w:t xml:space=\"preserve\">\u{a0}Hello </w:t></w:r><w:commentRangeStart w:id=\"0\"/><w:r><w:t xml:space=\"preserve\">world</w:t>"
+        ),
         "{d}"
     );
     assert!(d.contains("<w:t xml:space=\"preserve\">\u{a0}</w:t>"), "{d}");
@@ -663,7 +664,8 @@ fn a_no_break_space_at_a_texts_end_stays() {
 fn changed_text_is_refused_not_dropped() {
     let s = server(PLAIN, &[]);
     let nice = comment(5, "Mal", "Nice", "10000001");
-    for (from, to) in [("Second", "Second, and more"), ("Second", ""), ("Second", "Second\u{a0}"), ("<w:t>Second</w:t>", "<w:t>Second</w:t><w:br/>")] {
+    for (from, to) in [("Second", "Second, and more"), ("Second", ""), ("Second", "Second\u{a0}"), ("<w:t>Second</w:t>", "<w:t>Second</w:t><w:br/>")]
+    {
         for (body, comments) in [(PLAIN, ""), (MARKED, nice.as_str())] {
             assert!(body.contains(from));
             let e = merge(&s, &sent(&body.replace(from, to), comments, "", &[]), &me()).unwrap_err();

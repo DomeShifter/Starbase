@@ -12,8 +12,9 @@
 //!   `commentsExtended.xml`. Where a comment sits comes from its `commentRangeStart` /
 //!   `commentRangeEnd` marks in the sent document: each is turned into (paragraph number, characters
 //!   before it), and the marks are put at that place in the server's document, splitting a run if
-//!   they fall inside one. The paragraphs up to the last one used must read the same in both
-//!   files, else the save is refused. A reply without marks of its own goes beside its parent's.
+//!   they fall inside one. The paragraphs up to that place must read the same in both files. A
+//!   reply without marks of its own goes beside its parent's. One whose place can't be told that
+//!   way (no marks, in a text box or a note) is kept without a place, never left out (card 495).
 //! - **The commenter's own comments** (ones the server recorded them adding this way, still
 //!   under their name; a display name alone could be copied): new text, resolved or not, or
 //!   deleted (with their marks, their entries in commentsIds / commentsExtensible, and the
@@ -28,7 +29,9 @@
 //!   keeps them and sends them with every later save ([`Me::alias`]), so its own ids never have
 //!   to change: a sent id named there is read as the server's.
 //!
-//! Everything else in the sent file is ignored, including changes to other people's comments.
+//! What the person changed and may not is never dropped in silence (cards 482 and 495): other text
+//! refuses the save; a change to somebody else's comment refuses it too when there is nothing else in
+//! it, and is named in [`Merged::left_out`] when there is. Everything else in the sent file is ignored.
 //! After building, the server's text is checked to be unchanged (a guard against a mistake here).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -95,6 +98,43 @@ pub struct Merged {
     /// sent id is the commenter's program's own (before [`Me::alias`]); an entry mapping an id to
     /// itself means "no longer renamed".
     pub ids: BTreeMap<u32, u32>,
+    pub left_out: LeftOut,
+}
+
+/// Changes to comments that are not this person's to change, by the sent file's ids. ("Changed" is
+/// by the words: the program writes other people's comments again in its own way.)
+#[derive(Debug, Default, PartialEq)]
+pub struct LeftOut {
+    /// Also their own, when somebody else's reply hangs on it.
+    pub deleted: Vec<u32>,
+    pub changed: Vec<u32>,
+    pub resolved: Vec<u32>,
+}
+
+impl LeftOut {
+    /// Why it can't be saved (`None`: nothing was left out).
+    fn why(&self) -> Option<String> {
+        let what = [
+            (&self.deleted, "delete your own comments that nobody else answered"),
+            (&self.changed, "change your own comments"),
+            (&self.resolved, "resolve your own comments"),
+        ];
+        let said: Vec<&str> = what.iter().filter(|(ids, _)| !ids.is_empty()).map(|(_, may)| *may).collect();
+        (!said.is_empty()).then(|| format!("you can only {}", said.join(", and ")))
+    }
+}
+
+/// A document's words, to tell whether somebody changed its text: paragraph by paragraph, without
+/// what the program may write in another way than the file it opened (outer spaces, objects, two
+/// kinds of hyphen, symbol letters, empty paragraphs).
+fn words(doc: &str) -> Result<Vec<String>, String> {
+    let d = parse(doc)?;
+    let letter = |c: char| match c {
+        ' ' | '\u{AD}' | '\u{FFFC}' | '\u{FFFD}' | '\u{E000}'..='\u{F8FF}' => None,
+        '\u{2011}' => Some('-'),
+        c => Some(c),
+    };
+    Ok(walk(&d)?.0.iter().map(|p| p.text.chars().filter_map(letter).collect::<String>()).filter(|t| !t.is_empty()).collect())
 }
 
 /// The server's document with the commenter's comment changes from `sent`, or `None` when there
@@ -139,9 +179,20 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
         None => BTreeMap::new(),
     };
     let u_comments = match &u_com {
-        Some(t) => comments(&parse(t)?),
+        Some(t) => {
+            let d = parse(t)?;
+            let read = comments(&d);
+            // One without a number, or two with the same: one of them would be left out.
+            if read.len() != d.root_element().children().filter(|n| is(n, W, "comment")).count() {
+                return Err("a comment can't be read".into());
+            }
+            read
+        }
         None => BTreeMap::new(),
     };
+    if words(&s_doc)? != words(&u_doc)? {
+        return Err("you can't change the text".into());
+    }
     // The sent ids as the server's (`me.alias`), and back (for the reply).
     let taken = s_comments.keys().next_back().copied();
     let to_server = rename(&me.alias, u_comments.keys().copied().collect(), taken)?;
@@ -216,8 +267,22 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
     if new.iter().chain(edited.keys()).any(long) {
         return Err("a comment is too long".into());
     }
+    // Somebody else's, changed in the sent file (by the sent file's ids).
+    let ours: HashMap<u32, u32> = me.alias.iter().map(|(sent, id)| (*id, *sent)).collect();
+    let sent_id = |id: u32| ours.get(&id).copied().unwrap_or(id);
+    let theirs = |differs: &dyn Fn(u32, &Comment, &Comment) -> bool| -> Vec<u32> {
+        let both = s_comments.iter().filter(|(id, _)| !mine(id)).filter_map(|(id, s)| Some((*id, s, u_comments.get(id)?)));
+        both.filter(|(id, s, u)| differs(*id, s, u)).map(|(id, ..)| sent_id(id)).collect()
+    };
+    let bare = |c: &Comment| c.paras.iter().flat_map(|p| p.chars()).filter(|c| !c.is_whitespace()).collect::<String>();
+    let left_out = LeftOut {
+        deleted: s_comments.keys().filter(|id| !u_comments.contains_key(id) && !deleted.contains(id)).map(|id| sent_id(*id)).collect(),
+        changed: theirs(&|_, s, u| bare(s) != bare(u)),
+        // A thread is resolved by its first comment.
+        resolved: theirs(&|id, _, _| s_parent(id).is_none() && u_state(id).is_some_and(|u| u.done != s_state(id).is_some_and(|s| s.done))),
+    };
     if new.is_empty() && deleted.is_empty() && edited.is_empty() && done_changed.is_empty() {
-        return Ok(None);
+        return left_out.why().map_or(Ok(None), Err);
     }
 
     // ---- document.xml: take out the deleted comments' marks, then put in the new ones.
@@ -251,39 +316,30 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
         first_mark.entry((id, m.start)).or_insert(m.para.map(|p| (p, m.off)));
     }
     let mut places: BTreeMap<u32, (Place, Place)> = BTreeMap::new();
+    // So many paragraphs from the top read the same: a place in them is the same place.
+    let alike = u_paras.iter().zip(&d1_paras).take_while(|(u, s)| u.text == s.text).count();
     for id in &new {
         let find = |start: bool| first_mark.get(&(*id, start)).copied().flatten();
         if let (Some(a), Some(b)) = (find(true), find(false))
             && a <= b
+            && b.0 < alike
         {
             places.insert(*id, (a, b));
         }
     }
-    let last_para = places.values().map(|(_, b)| b.0).max();
-    if let Some(last) = last_para {
-        let same = last < u_paras.len() && last < d1_paras.len() && (0..=last).all(|i| u_paras[i].text == d1_paras[i].text);
-        if !same {
-            return Err("the document changed while you were commenting: open it again".into());
-        }
-    }
-    // Which new comments are kept: placed, or a reply that can sit beside its parent.
-    let mut keep: Vec<u32> = Vec::new();
+    // Every new comment is kept: at its place, a reply beside its parent, else without a place.
+    let keep = &new;
     let mut beside: Vec<(u32, u32)> = Vec::new(); // (reply, existing parent)
-    for id in &new {
+    for id in keep {
         if places.contains_key(id) {
-            keep.push(*id);
             continue;
         }
         match parent_ok(*id) {
             Some(p) if places.contains_key(&p) => {
                 let at = places[&p];
                 places.insert(*id, at);
-                keep.push(*id);
             }
-            Some(p) if s_comments.contains_key(&p) && !deleted.contains(&p) => {
-                beside.push((*id, p));
-                keep.push(*id);
-            }
+            Some(p) if s_comments.contains_key(&p) => beside.push((*id, p)),
             _ => {}
         }
     }
@@ -292,7 +348,7 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
     let used_max = if keep.is_empty() { None } else { largest_id(&mut szip)? };
     let mut sid_of: HashMap<u32, u32> = HashMap::new();
     let mut next = used_max.map_or(Some(0), |m| m.checked_add(1));
-    for id in &keep {
+    for id in keep {
         let n = next.filter(|n| *n <= MAX_ID).ok_or("no free comment id")?;
         sid_of.insert(*id, n);
         next = n.checked_add(1);
@@ -307,7 +363,6 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
         }
     }
     let mut edits = place(&doc1, &d1_paras, &cuts)?;
-    let mut placed_beside: HashSet<u32> = HashSet::new();
     // The existing comments' marks, found in one pass.
     let mut starts: HashMap<u32, Node> = HashMap::new();
     let mut refruns: HashMap<u32, Node> = HashMap::new();
@@ -331,10 +386,8 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
             let n = sid(*id);
             edits.push(Edit { at: s.range().end..s.range().end, seq, text: format!("<{w}:commentRangeStart {w}:id=\"{n}\"/>") });
             edits.push(Edit { at: r.range().end..r.range().end, seq, text: end_marks(&w, n) });
-            placed_beside.insert(*id);
         }
     }
-    keep.retain(|id| places.contains_key(id) || placed_beside.contains(id));
     let doc2 = apply(&doc1, edits)?;
     drop(u_parsed);
     // The guard: the text reads exactly as on the server.
@@ -353,7 +406,7 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
     let mut fresh = || fresh_id(&mut taken);
     let mut pid_of: HashMap<u32, String> = s_pid.clone();
     let mut need_pid: HashSet<u32> = HashSet::new();
-    for id in &keep {
+    for id in keep {
         pid_of.insert(*id, fresh());
     }
     for id in edited.keys() {
@@ -443,7 +496,7 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
                 new_comments_part = true;
                 let mut s =
                     format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:comments xmlns:w=\"{W}\" xmlns:w14=\"{W14}\">");
-                for id in &keep {
+                for id in keep {
                     s.push_str(&new_comment("w", "w14", sid(*id), &u_comments[id].paras, pid_of.get(id).map_or("", String::as_str), &me.date));
                 }
                 s.push_str("</w:comments>");
@@ -615,7 +668,7 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
             (sent != sid(*id) || sent != *id).then_some((sent, sid(*id)))
         })
         .collect();
-    Ok(Some(Merged { bytes, own, ids }))
+    Ok(Some(Merged { bytes, own, ids, left_out }))
 }
 
 /// Takes the `deleted` comments out of commentsIds.xml and commentsExtensible.xml, and their
@@ -1149,11 +1202,16 @@ type Order = (u32, usize);
 /// A cut inside a run: (the run's child it is in, characters into that child, order, marks).
 type RunCut<'x> = (usize, usize, Order, &'x str);
 
+/// XML's own white space. A no-break space is none: Word keeps it at a text's ends (card 495).
+fn xml_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
 /// A w:t's text as Word shows it: without xml:space="preserve", the spaces at its two ends are
 /// dropped.
 fn shown_text<'a>(n: &Node<'a, '_>) -> &'a str {
     let raw = n.text().unwrap_or("");
-    if n.attribute(("http://www.w3.org/XML/1998/namespace", "space")) == Some("preserve") { raw } else { raw.trim_matches(char::is_whitespace) }
+    if n.attribute(("http://www.w3.org/XML/1998/namespace", "space")) == Some("preserve") { raw } else { raw.trim_matches(xml_space) }
 }
 
 /// A place to put comment marks: paragraph, characters before, order, the marks.
@@ -1282,8 +1340,8 @@ fn split_run(src: &str, r: &Node, cuts: &[RunCut]) -> Result<String, String> {
         let (lo, hi) = if preserve {
             (0, chars.len())
         } else {
-            let lo = chars.iter().position(|ch| !ch.is_whitespace()).unwrap_or(chars.len());
-            let hi = chars.iter().rposition(|ch| !ch.is_whitespace()).map_or(lo, |i| i + 1);
+            let lo = chars.iter().position(|ch| !xml_space(*ch)).unwrap_or(chars.len());
+            let hi = chars.iter().rposition(|ch| !xml_space(*ch)).map_or(lo, |i| i + 1);
             (lo, hi.max(lo))
         };
         let mut from = 0;

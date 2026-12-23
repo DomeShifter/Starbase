@@ -11,6 +11,13 @@
 //!
 //! - The save must name the version it was made from (`If-Match`) and that must still be the
 //!   server's, else 409: comments are matched by id, which only holds for the same version.
+//! - Never answered "saved" for what was left out (cards 482 and 495; the page forgets what it kept
+//!   on a 200). Nothing kept: 403, and the page keeps it, unsaved. Some of it kept: 200 with
+//!   `"left_out"`, the comments (by the ids sent) whose deletion, change or resolving was not taken:
+//!   `{"deleted": [], "changed": [], "resolved": []}`.
+//! - `X-Docs-Mode` says how the page was open: `edit` (it may hold text or formatting its person
+//!   typed as an editor) is refused before anything is read. Without it (pages from before the
+//!   header) the two texts are compared, which can't see formatting or spaces.
 //! - What is sent may be at most 4 times the server's file plus 1 MB.
 //! - The file is read and rebuilt outside the server's store lock (a big document doesn't hold
 //!   up everyone else's files); the version is checked again under the lock before writing.
@@ -108,6 +115,7 @@ pub(crate) async fn put(
     file: String,
     if_match: Option<String>,
     ids: Option<String>,
+    mode: Option<String>,
     body: Bytes,
 ) -> Option<Response<Body>> {
     if !app.auth {
@@ -123,6 +131,9 @@ pub(crate) async fn put(
         let Some(path) = sharing::Access::path_for(&a.store, a.auth, Some(&me2), &file2) else { return First::Answer(error(404, "no such file")) };
         if !path.to_lowercase().ends_with(".docx") {
             return First::Answer(error(403, "You can only view that."));
+        }
+        if mode.is_some_and(|m| m != "comment") {
+            return First::Answer(error(403, "You can only comment on this document now, so changes to it can't be saved."));
         }
         let fpath = a.store.full(&path);
         let Ok(version) = a.store.version_of(&fpath) else { return First::Answer(error(404, "no such file")) };
@@ -211,11 +222,15 @@ pub(crate) async fn put(
         all.insert("owned".into(), Value::Object(owned));
         let _ = a.store.save_json(&log, &Value::Object(all));
         let _ = spaces::note_changed(&a.store, &file, &me.username);
+        let mut answer = json!({"version": version, "name": name, "folder": folder});
         if !merged.ids.is_empty() {
-            let ids: serde_json::Map<String, Value> = merged.ids.iter().map(|(sent, id)| (sent.to_string(), json!(id))).collect();
-            return send_json(&json!({"version": version, "name": name, "folder": folder, "ids": ids}), 200);
+            answer["ids"] = merged.ids.iter().map(|(sent, id)| (sent.to_string(), json!(id))).collect::<serde_json::Map<String, Value>>().into();
         }
-        send_json(&json!({"version": version, "name": name, "folder": folder}), 200)
+        let left = merged.left_out;
+        if left != crate::docx_comments::LeftOut::default() {
+            answer["left_out"] = json!({"deleted": left.deleted, "changed": left.changed, "resolved": left.resolved});
+        }
+        send_json(&answer, 200)
     })
     .await;
     Some(r.unwrap_or_else(|| error(500, "server error")))

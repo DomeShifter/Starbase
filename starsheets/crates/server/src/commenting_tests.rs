@@ -595,8 +595,10 @@ async fn a_change_to_somebody_elses_comment_is_never_answered_saved() {
     };
     let answered = {
         let with = c.replace("</w:comments>", &format!("{}</w:comments>", said(50, "Answer", "0000000E")));
-        let ext = part(&now.bytes, "word/commentsExtended.xml")
-            .replace("</w15:commentsEx>", &format!(r#"<w15:commentEx w15:paraId="0000000E" w15:paraIdParent="{pid}" w15:done="0"/></w15:commentsEx>"#));
+        let ext = part(&now.bytes, "word/commentsExtended.xml").replace(
+            "</w15:commentsEx>",
+            &format!(r#"<w15:commentEx w15:paraId="0000000E" w15:paraIdParent="{pid}" w15:done="0"/></w15:commentsEx>"#),
+        );
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let mut old = zip::ZipArchive::new(std::io::Cursor::new(&now.bytes)).unwrap();
         for i in 0..old.len() {
