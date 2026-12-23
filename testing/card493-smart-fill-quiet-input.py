@@ -161,6 +161,8 @@ def main():
         check(at not in (None, "B1"), "smoke: a click selects a cell", at)
         p.keyboard.type("hello", delay=40)
         p.keyboard.press("Enter")
+        if not wait(lambda: state(p).get("active") != at, 5):
+            invalid("smoke: Enter did not leave the cell")
         run(p, "selection.set", range=at)
         check(dict(state(p).get("cells") or []).get(at) == "hello", "smoke: typing lands in the cell", state(p).get("cells"))
         before = (state(p).get("activeXY") or [0, 0])[1]
