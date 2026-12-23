@@ -511,6 +511,7 @@ fn add_photos_draws_only_visible_tiles() {
     let n = r.tiles().len();
     assert!(n >= 16, "{n} tiles drawn");
     assert!(n < 100, "{n} tiles drawn");
+    assert!(r.pm.last_wanted.contains_key(&(ids[119].clone(), SMALL)), "the first 120 are asked for at once, as before");
     r.scroll(-1e6);
     let t = r.tiles();
     assert!(t.len() >= 16 && t.len() < 100, "{} tiles drawn at the end", t.len());
