@@ -118,7 +118,7 @@ pub fn next(answer: Result<u16, String>, why: &str, who: Who) -> Next {
 impl Next {
     /// The answer says where the file is now, and a copy made from this save goes there.
     pub fn says_place(&self) -> bool {
-        matches!(self, Next::KeepCopy)
+        matches!(self, Next::KeepCopy | Next::AwaitRestore)
     }
 }
 
@@ -215,6 +215,10 @@ pub fn take_place(answered_id: Option<&str>, answered_folder: Option<&str>, id: 
 
 /// A Restore of `file` was done, and its answer says that file is in `answered` now: a copy of what was
 /// not saved goes there. False when the page has moved on to another file, which it did not change.
-pub fn restored_place(file: &str, _answered: Option<&str>, id: Option<&str>, _folder: &mut String) -> bool {
-    id == Some(file)
+pub fn restored_place(file: &str, answered: Option<&str>, id: Option<&str>, folder: &mut String) -> bool {
+    let ours = id == Some(file);
+    if let Some(now) = answered.filter(|_| ours) {
+        *folder = now.to_string();
+    }
+    ours
 }

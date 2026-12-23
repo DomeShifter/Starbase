@@ -1446,7 +1446,7 @@ impl Link {
             let (name, folder) = (link.name(), link.state.borrow().folder.clone());
             let copy = format!("Copy of {name}");
             let mut r = link.create(&folder, &copy, &bytes).await;
-            if matches!(&r, Ok((code, ..)) if crate::save_answer::copy_in_own_files(*code, &folder)) {
+            if matches!(&r, Ok((code, ..)) if copy_in_own_files(*code, &folder)) {
                 r = link.create("", &copy, &bytes).await;
             }
             match r {

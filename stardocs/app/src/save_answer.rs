@@ -1,17 +1,12 @@
 //! What the page does with the server's answer to a save: pure, so it is tested natively (the
 //! page's own code, `server.rs`, only runs in a browser).
 
-pub use starbase_design::save_rules::{Next, Who, next};
+pub use starbase_design::save_rules::{Next, Who, copy_in_own_files, next};
 
 /// Who is saving, at the time of the answer. `restoring`: a Restore was asked for; `restored`: it was
 /// done, and the page has not started on its way back to the file.
-pub fn who(first_save: bool, commenter: bool, _restoring: bool, _restored: bool) -> Who {
-    Who { first_save, commenter, restoring: false }
-}
-
-/// Where "Copy of" an older version goes when the folder does not take it.
-pub fn copy_in_own_files(code: u16, _folder: &str) -> bool {
-    code == 403
+pub fn who(first_save: bool, commenter: bool, restoring: bool, restored: bool) -> Who {
+    Who { first_save, commenter, restoring: restoring || restored }
 }
 
 /// The request that makes a `.doc`/`.rtf`'s first save: `folder` is the one picked with the folder
