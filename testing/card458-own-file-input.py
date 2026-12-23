@@ -13,6 +13,9 @@ ada has Report open and types; then, within the 2 s before the save made by itse
   failing : as made, while saves fail (500), then work again. WANTED: her words are saved, no copy.
   damaged : (Slides) Report is cut in half on the server. WANTED: she is told it couldn't be opened, and whatever
          she does to the empty page, by itself or with Ctrl+S nothing is saved over it.
+  locked : (Docs) Report gets a password, and is closed by the engine. WANTED: the password is asked for, and
+         the question stays; after Cancel she is told; opened again it asks again, and stays; the right password
+         opens it, and what she types is saved, still locked.
   show : (Slides) Ctrl+O while a slideshow runs. WANTED: nothing happens, the show goes on.
 Every "nothing of the other file" check has its control: the same read finds her own words in the same file.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [app:case,…]."""
@@ -22,7 +25,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = [f"docs:{c}" for c in ("open", "drop", "list", "picture", "made", "failing")] + [f"slides:{c}" for c in ("open", "drop", "picture", "made", "failing", "damaged", "show")]
+CASES = [f"docs:{c}" for c in ("open", "drop", "list", "picture", "made", "failing", "locked")] + [f"slides:{c}" for c in ("open", "drop", "picture", "made", "failing", "damaged", "show")]
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 TO_DRIVE = "To open this file, add it to Drive first."
 ONE_HERE = {"docs": "Mail merge and labels", "slides": "Only one file can be open in a tab"}
@@ -259,6 +262,49 @@ def damaged(p):
     print(f"  said={p.notice()!r} versions={p.versions()} files={p.files()}", flush=True)
 
 
+def locked(p):
+    s, res = p.s, p.res
+    page = lambda: (s.snapshot("shell") or {}).get("page")  # noqa: E731
+    why = "it needs its password"
+
+    def asked(what, secs):
+        """The question is open, and stays: closed by itself, the page would be 'not opened'."""
+        s.need(s.wait_for(lambda: page() == "returning", 20, 0.1), f"{what}: the file is read again")
+        seen = set()
+        for _ in range(secs * 4):
+            s.pg.wait_for_timeout(250)
+            seen.add((page(), why in p.notice()))
+        s.shot(f"docs-locked-{what}")
+        res[f"{what}: the question stays"] = seen == {("returning", False)}
+        print(f"  {what}: {sorted(seen, key=str)} notice={p.notice()!r}", flush=True)
+
+    def answered(what):
+        s.pg.keyboard.type("pw", delay=60)
+        s.pg.keyboard.press("Enter")
+        res[f"{what}: the password opens it"] = bool(s.wait_for(lambda: page() == "live" and "FIRST" in p.text(), 20, 0.2))
+
+    with s.setup():
+        s.hook("file.save", password="pw")
+        s.need(s.wait_for(lambda: p.bytes()[:2] != b"PK", 30), "Report is locked now")
+        s.pg.wait_for_timeout(3000)
+        before = p.bytes()
+        s.need(page() == "live", "control: Report is on the page", page())
+    s.hook("file.close", force=True)
+    asked("closed", 6)
+    s.pg.keyboard.press("Escape")
+    res["cancelled: she is told"] = bool(s.wait_for(lambda: page() == "not opened" and why in p.notice(), 10, 0.2))
+    s.open("docs", path=f"/docs/?file={p.fid}&test")
+    asked("again", 6)
+    answered("again")
+    s.hook("file.close", force=True)
+    asked("closed-again", 6)
+    answered("closed-again")
+    res["nothing saved by that"] = p.bytes() == before
+    p.type("AFTER")
+    res["her words are saved, still locked"] = bool(s.wait_for(lambda: p.bytes() != before, 30)) and p.bytes()[:2] != b"PK"
+    res["no other file made"] = len(p.files()) == 2
+
+
 def show(p):
     s, res = p.s, p.res
     s.hook("show.fromStart")
@@ -298,7 +344,7 @@ def main():
                     s.sign_in("ada")
                     p = Page(s, app, case)
                 res = p.res
-                {"open": opened, "drop": dropped, "list": dropped_list, "picture": picture, "damaged": damaged, "show": show}.get(case, made)(p)
+                {"open": opened, "drop": dropped, "list": dropped_list, "picture": picture, "damaged": damaged, "locked": locked, "show": show}.get(case, made)(p)
                 if case == "drop" and all(res.values()):
                     smoke(p)
         except Exception as e:
