@@ -333,9 +333,11 @@ impl Home {
     /// Starbase's own Copy/Cut; a short text also goes on the computer's clipboard, so a picture
     /// copied there earlier is not what Ctrl+V pastes next.
     pub(super) fn set_clipboard(&mut self, ctx: &egui::Context, items: Vec<Item>, cut: bool) {
+        use starbase_design::copy_out::Taken;
         let n = items.len();
         let text = format!("Starbase: {n} item{} {}", if n == 1 { "" } else { "s" }, if cut { "cut" } else { "copied" });
-        self.store.clip_mark(ctx, &text, cut);
+        let refused = Some(if cut { Taken::CutLater } else { Taken::Copy });
+        self.store.clip_mark(ctx, &text, refused);
         self.clipboard = Some((items, cut));
     }
 

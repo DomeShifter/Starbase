@@ -44,7 +44,7 @@ fn a_copy_or_cut_nothing_took_is_said() {
     for (kind, words) in [
         (Taken::Copy, "Couldn't copy, press Ctrl+C again"),
         (Taken::CutLater, "Couldn't cut, press Ctrl+X again"),
-        (Taken::CutText, "Couldn't cut. Undo brings the text back"),
+        (Taken::CutText, "Couldn't cut. Undo brings it back"),
     ] {
         let ctx = Context::default();
         let left = frame(&ctx, vec![], &["one"], |ctx| deliver(ctx, None, kind, |_, _| false, None::<Write>));

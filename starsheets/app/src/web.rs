@@ -931,17 +931,20 @@ pub(crate) fn paste_catch(on: bool) {
 }
 
 /// Puts `text` on the computer's clipboard to stand for Starbase's own Copy or Cut (index.html
-/// `__sbClipMark`), and says so when the clipboard refuses it: a paste would bring something older.
-pub(crate) fn clip_mark(ctx: &egui::Context, text: &str, cut: bool) {
-    use starbase_design::copy_out::{Taken, say};
+/// `__sbClipMark`), and says `refused` when the clipboard does not take it.
+pub(crate) fn clip_mark(ctx: &egui::Context, text: &str, refused: Option<starbase_design::copy_out::Taken>) {
     let Some(w) = web_sys::window() else { return };
-    let taken = if cut { Taken::CutLater } else { Taken::Copy };
+    let say = move |ctx: &egui::Context| {
+        if let Some(refused) = refused {
+            starbase_design::copy_out::say(ctx, refused);
+        }
+    };
     let mark = js_sys::Reflect::get(&w, &"__sbClipMark".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok());
     let written = mark.and_then(|f| f.call1(&JsValue::NULL, &text.into()).ok()).and_then(|p| p.dyn_into::<js_sys::Promise>().ok());
     let Some(written) = written else {
         // Plain http: the page's copy bridge.
         if !page_copy(text, None) {
-            say(ctx, taken);
+            say(ctx);
         }
         return;
     };
@@ -949,7 +952,7 @@ pub(crate) fn clip_mark(ctx: &egui::Context, text: &str, cut: bool) {
     wasm_bindgen_futures::spawn_local(async move {
         if let Err(e) = wasm_bindgen_futures::JsFuture::from(written).await {
             log::warn!("copying files: {e:?}");
-            say(&ctx, taken);
+            say(&ctx);
         }
     });
 }
