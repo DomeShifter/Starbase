@@ -101,7 +101,8 @@ impl Deck {
     /// One frame of the page with these events, as `web.rs` hands them over.
     fn frame(&mut self, mut events: Vec<Event>) {
         let own = Own::of(&self.h.ctx, &self.h.state().app, self.http);
-        self.h.state_mut().once.frame(&mut events, &own);
+        let ctx = self.h.ctx.clone();
+        self.h.state_mut().once.frame(&ctx, &mut events, &own);
         self.h.input_mut().events.extend(events);
         self.h.step();
         for c in &self.h.output().platform_output.commands {
@@ -334,21 +335,103 @@ fn kittest_card430_ctrl_shift_v_pastes_once_without_the_look() {
     }
 }
 
+/// Ctrl+V twice, quickly or held down: as many pastes as the browser sends, in one frame or spread over more.
+#[test]
+fn kittest_card430_quick_and_held_ctrl_v_paste_each_time() {
+    let v = || key(Key::V, Modifiers::COMMAND, true);
+    let up = || key(Key::V, Modifiers::COMMAND, false);
+    let mark = || Event::Paste(MARK.into());
+    let quick = vec![
+        vec![vec![v(), mark(), up(), v(), mark(), up()]],
+        vec![vec![v(), mark(), up()], vec![v(), mark(), up()]],
+        vec![vec![v()], vec![mark(), up(), v()], vec![mark(), up()]],
+    ];
+    let held =
+        vec![vec![vec![v(), mark(), v(), mark(), v(), mark(), up()]], vec![vec![v(), mark()], vec![v(), mark()], vec![v(), mark()], vec![up()]]];
+    for (frames, more) in quick.into_iter().map(|f| (f, 2)).chain(held.into_iter().map(|f| (f, 3))) {
+        for (http, empty) in [(false, false), (true, false), (false, true)] {
+            let at = format!("http {http}, empty clipboard {empty}, {frames:?}");
+            let mut d = Deck::new();
+            d.http = http;
+            d.put(false);
+            d.copy(Way::Together);
+            for mut events in frames.clone() {
+                events.retain(|e| !empty || !matches!(e, Event::Paste(_)));
+                d.frame(events);
+            }
+            d.frame(vec![]);
+            d.frame(vec![]);
+            assert_eq!((d.slides().len(), d.things()), (3, 2 + more), "{at}");
+        }
+    }
+}
+
+/// The browser takes the text for the clipboard only while its own event lasts: Copy and Cut never wait, also
+/// behind a Ctrl+V that nothing answered, or one that waited already.
+#[test]
+fn card430_copy_and_cut_leave_in_the_frame_they_came_in() {
+    let ctx = egui::Context::default();
+    let v = key(Key::V, Modifiers::COMMAND, true);
+    for (k, event) in [(Key::C, Event::Copy), (Key::X, Event::Cut)] {
+        let press = key(k, Modifiers::COMMAND, true);
+        for before in [vec![], vec![v.clone()], vec![v.clone(), key(Key::V, Modifiers::COMMAND, false)]] {
+            let mut events = before.clone();
+            events.extend([press.clone(), event.clone()]);
+            let mut once = Once::default();
+            once.frame(&ctx, &mut events, &Own::default());
+            let mut want = before.clone();
+            want.push(event.clone());
+            assert_eq!(events, want, "in one frame");
+            let mut events = vec![];
+            once.frame(&ctx, &mut events, &Own::default());
+            assert_eq!(events, [], "nothing was kept");
+        }
+        for first in [vec![v.clone()], vec![v.clone(), press.clone()]] {
+            let mut once = Once::default();
+            once.frame(&ctx, &mut first.clone(), &Own::default());
+            let mut events = vec![press.clone(), event.clone()];
+            once.frame(&ctx, &mut events, &Own::default());
+            assert_eq!(events, [v.clone(), event.clone()], "after a key press that waited");
+        }
+    }
+}
+
+/// A waiting key press asks for the frame it waits for; without one it would wait for the next mouse move.
+#[test]
+fn card430_a_waiting_key_asks_for_the_next_frame() {
+    let ctx = egui::Context::default();
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    ctx.set_request_repaint_callback(move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    let times = || asked.swap(0, std::sync::atomic::Ordering::Relaxed);
+    let v = key(Key::V, Modifiers::COMMAND, true);
+    let mut once = Once::default();
+    times();
+    once.frame(&ctx, &mut vec![v.clone(), Event::Paste("a".into())], &Own::default());
+    assert_eq!(times(), 0, "nothing waits");
+    once.frame(&ctx, &mut vec![v], &Own::default());
+    assert!(times() > 0, "a key press waits");
+    once.frame(&ctx, &mut vec![], &Own::default());
+    assert_eq!(times(), 0, "it has gone");
+}
+
 /// Keys pressed right after a paste keep their place, and everything else passes in the same frame.
 #[test]
 fn card430_a_waiting_key_keeps_its_place() {
     let v = key(Key::V, Modifiers::COMMAND, true);
     let (a, enter) = (Event::Text("a".into()), key(Key::Enter, Modifiers::NONE, true));
-    let mut once = Once::default();
+    let (ctx, mut once) = (egui::Context::default(), Once::default());
     let mut events = vec![a.clone(), v.clone(), enter.clone()];
-    assert!(once.frame(&mut events, &Own::default()), "a frame must follow");
+    once.frame(&ctx, &mut events, &Own::default());
     assert_eq!(events, std::slice::from_ref(&a));
     events.clear();
-    assert!(!once.frame(&mut events, &Own::default()));
+    once.frame(&ctx, &mut events, &Own::default());
     assert_eq!(events, [v, enter]);
     for m in [Modifiers::NONE, Modifiers::ALT | Modifiers::COMMAND] {
         let mut events = vec![key(Key::V, m, true), key(Key::Delete, Modifiers::NONE, true), key(Key::Z, Modifiers::COMMAND, true)];
-        assert!(!once.frame(&mut events, &Own::default()), "not a paste or a cut");
-        assert_eq!(events.len(), 3);
+        once.frame(&ctx, &mut events, &Own::default());
+        assert_eq!(events.len(), 3, "not a paste or a cut: nothing waits");
     }
 }

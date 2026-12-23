@@ -249,9 +249,7 @@ impl eframe::App for WebShell {
         crate::emacs_keys::strip(ctx, raw);
         let only_here = web_sys::window().is_some_and(|w| !w.is_secure_context()) && starbase_clipboard::own_copy_current();
         let own = crate::once::Own::of(ctx, &self.app, only_here);
-        if self.once.frame(&mut raw.events, &own) {
-            ctx.request_repaint();
-        }
+        self.once.frame(ctx, &mut raw.events, &own);
         // Card 417: on the way back from an older version the page is not the file yet: keys go
         // nowhere, and typing is answered with why.
         if let Some(link) = self.link.as_ref().filter(|l| l.holds_keys()) {

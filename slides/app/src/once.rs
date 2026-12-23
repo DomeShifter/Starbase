@@ -65,9 +65,9 @@ pub struct Once {
 }
 
 impl Once {
-    /// Call with every frame's events, before anything else sees them. True while a key press waits: the next
-    /// frame must come soon.
-    pub fn frame(&mut self, events: &mut Vec<Event>, own: &Own) -> bool {
+    /// Call with every frame's events, before anything else sees them. While a key press waits it asks for the
+    /// next frame. Copy and Cut never wait: the browser takes the text for the clipboard only in that frame.
+    pub fn frame(&mut self, ctx: &egui::Context, events: &mut Vec<Event>, own: &Own) {
         let mut all: Vec<(bool, Event)> = self.held.drain(..).map(|e| (true, e)).collect();
         all.extend(events.drain(..).map(|e| (false, e)));
         if all.iter().any(|(_, e)| own.wins(e)) {
@@ -78,10 +78,11 @@ impl Once {
                 all.retain(|(_, e)| asked(e) != Some(ask));
             }
         }
-        if let Some(at) = all.iter().position(|(waited, e)| !waited && asked(e).is_some()) {
+        let must_go = all.iter().any(|(_, e)| matches!(e, Event::Copy | Event::Cut));
+        if !must_go && let Some(at) = all.iter().position(|(waited, e)| !waited && asked(e).is_some()) {
             self.held = all.split_off(at).into_iter().map(|(_, e)| e).collect();
+            ctx.request_repaint();
         }
         events.extend(all.into_iter().map(|(_, e)| e));
-        !self.held.is_empty()
     }
 }
