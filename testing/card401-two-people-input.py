@@ -21,6 +21,7 @@ from starbase_browser import session, _store_js, _login, J
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 FAILS = []
+SLOW = 4000  # ms: longer than it takes to paste after the other person typed, on a busy machine too (1500 was not)
 OUTSIDE = "outside" in sys.argv[1:]
 FROM = int(next((a[5:] for a in sys.argv[1:] if a.startswith("from=")), 1))
 # __lagOut, __lagIn: ms added to every message to / from the server, in order; __cut drops what is still held, as a lost connection does. __down: no new connection gets through. Notes what goes over.
@@ -187,7 +188,7 @@ def main():
 
         def box(p, n):
             """The refusal box is on screen: an empty corner of the sheet is dimmed until it is closed (and a picture)."""
-            if not wait(lambda: heard(p, "rejected") > n, 20): invalid("no refusal was provoked")
+            if not wait(lambda: heard(p, "rejected") > n, 20): invalid(f"no refusal was provoked; Ada's connection last: {p.evaluate('window.__log.slice(-8).map(m => [m.way, m.t, m.cseq, Math.round(m.n)])')}")
             time.sleep(0.6); shot(p, f"box{n}"); dim = corner(p); p.keyboard.press("Escape"); time.sleep(0.8)
             clear = corner(p); check(dim != clear and clear == corner(p), f"{b} box {n}: it was on screen, Escape closed it")
 
@@ -344,7 +345,7 @@ def main():
             same("2 Ben undoes his own typing, not Ada's paste")
 
             # 3. A late paste is refused: Ben's work stays, what she typed next in an empty cell too; then it works.
-            copy(pa, "A1:A2", "ada1", "ada2"); lag(pa, 1500)
+            copy(pa, "A1:A2", "ada1", "ada2"); lag(pa, SLOW)
             n = heard(pa, "rejected"); type_in(pb, "E5", "ben-e5"); paste(pa, "F4", "ada1", "ada2"); type_in(pa, "H1", "ada-h1")
             box(pa, n); lag(pa, 0); quiet(pa); want.update(E5="ben-e5", H1="ada-h1")
             same("3 a late paste refused, typing kept")
@@ -352,13 +353,13 @@ def main():
             same("3 the paste done again")
 
             # 4. A late paste and Ctrl+Z before she hears of the refusal: her step before it is not undone.
-            quiet(pa); lag(pa, 1500)
+            quiet(pa); lag(pa, SLOW)
             n = heard(pa, "rejected"); type_in(pb, "E6", "ben-e6"); paste(pa, "J4", "ada1", "ada2"); key(pa, "Control+z")
             box(pa, n); lag(pa, 0); quiet(pa); want["E6"] = "ben-e6"
             same("4 undo after a refused paste")
 
             # 5. A late paste, a row put in, and a cell still being typed in: all of it goes, and nothing lands elsewhere.
-            quiet(pa); lag(pa, 1500)
+            quiet(pa); lag(pa, SLOW)
             n = heard(pa, "rejected"); type_in(pb, "E7", "ben-e7"); paste(pa, "J4", "ada1", "ada2"); run(pa, "home.insertRows", rows="3:3")
             at(pa, "K9"); pa.bring_to_front(); pa.keyboard.type("half typed"); drawn(pa)
             box(pa, n); key(pa, "Enter"); key(pa, "Escape")  # Enter would put in what was left open; on a closed cell it opens it
