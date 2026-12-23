@@ -564,3 +564,95 @@ fn desktop_an_odt_is_saved_as_an_odt() {
     let doc = wordcraft_engine::io::open_bytes("a.odt", &after).unwrap();
     assert_eq!(doc.plain_text(wordcraft_doc::StoryRef::Body).trim(), "Typed Report");
 }
+
+/// "Close again to quit" holds as long as the title row says so, not for ever.
+#[test]
+fn desktop_closing_asks_again_once_the_sentence_has_gone() {
+    let (mut h, dir, path, clock) = report("asks-later");
+    std::fs::create_dir(dir.join(format!(".Report.docx.{}.tmp", std::process::id()))).unwrap();
+    type_text(&mut h, "Last words ");
+    assert!(x_is_refused(&mut h));
+    clock.set(clock.get() + 19_000.0);
+    assert!(notice(&h).contains("Close again"), "control: still said");
+    clock.set(clock.get() + 2_000.0);
+    assert!(!notice(&h).contains("Close again"), "control: gone");
+    assert!(x_is_refused(&mut h), "it asks again");
+    assert!(notice(&h).contains("Close again"), "and says so again: {}", notice(&h));
+    assert!(!x_is_refused(&mut h), "closing again quits");
+    assert_eq!(words(&path), "Report", "control: nothing could be saved");
+}
+
+/// The next Save window is answered with `place`.
+fn pick(place: Option<PathBuf>) {
+    crate::localfile::ELSEWHERE.set(Some(Vec::new()));
+    crate::localfile::PICKED.set(place);
+}
+
+fn asked_for() -> Vec<String> {
+    crate::localfile::ELSEWHERE.take().unwrap().into_iter().map(|(name, _)| name).collect()
+}
+
+/// The engine's Save As (its File page): a copy, and the window goes on with its own file.
+#[test]
+fn desktop_the_engines_save_as_makes_a_copy() {
+    for how in ["picked", "cancelled", "failed", "itself"] {
+        let (mut h, dir, path, clock) = report(&format!("save-as-{how}"));
+        let w = h.state_mut();
+        w.app.services.file_dialog =
+            Some(Box::new(|asked: FileDialogRequest| -> std::sync::mpsc::Receiver<FileDialogAnswer> { panic!("{asked:?}") }));
+        w.link.connect(&mut w.app.services);
+        let place = match how {
+            "picked" => Some(dir.join("Mine.docx")),
+            "failed" => Some(dir.join("no folder/Mine.docx")),
+            "itself" => Some(path.clone()),
+            _ => None,
+        };
+        pick(place);
+        type_text(&mut h, "Typed ");
+        h.state_mut().app.save_as_dialog();
+        steps(&mut h, 3);
+        assert_eq!(asked_for(), ["Copy of Report.docx"], "{how}");
+        let said = notice(&h);
+        match how {
+            "picked" => {
+                assert_eq!(said, "Saved a copy as \"Mine.docx\". \"Report.docx\" is still the file open here.");
+                assert_eq!(words(&dir.join("Mine.docx")), "Typed Report");
+            }
+            "failed" => assert!(said.starts_with("Couldn't save \"Mine.docx\": "), "{said}"),
+            "itself" => assert!(said.contains("is the file open in this window"), "{said}"),
+            _ => assert_eq!(said, ""),
+        }
+        assert_eq!(words(&path), "Report", "{how}: not by that");
+        assert!(h.state().link.unsaved(&h.state().app), "{how}: a copy is not a save");
+        wait_for_save(&mut h, &clock);
+        assert_eq!(words(&path), "Typed Report", "{how}: the window's own file");
+        let mut wanted = vec!["Report.docx".to_string(), "home".to_string()];
+        if how == "picked" {
+            wanted.insert(0, "Mine.docx".into());
+        }
+        assert_eq!(files_in(&dir), wanted, "{how}");
+    }
+}
+
+/// File › Download and the engine's exports: a file that could not be written is said.
+#[test]
+fn desktop_a_failed_download_or_export_is_said() {
+    let (mut h, dir, path, _) = report("export-fails");
+    let before = std::fs::read(&path).unwrap();
+    pick(Some(dir.join("no folder/Report.odt")));
+    let w = h.state_mut();
+    crate::download::download_as(&mut w.app, Some(&w.link), "odt", "").unwrap();
+    steps(&mut h, 2);
+    assert_eq!(asked_for(), ["Report.odt"]);
+    assert!(notice(&h).starts_with("Couldn't save \"Report.odt\": "), "{}", notice(&h));
+    // The engine's export has asked for its place already: it is not asked for twice.
+    for (to, works) in [("no folder/Report.pdf", false), ("Report.pdf", true)] {
+        h.state().link.say(String::new());
+        pick(None);
+        let r = h.state_mut().app.run("file.exportPdf", json!({ "path": dir.join(to).to_string_lossy() }));
+        assert_eq!((r.is_ok(), asked_for().len()), (works, 0), "{to}: {r:?}");
+        assert_eq!(notice(&h).starts_with("Couldn't save \"Report.pdf\": "), !works, "{to}: {}", notice(&h));
+        assert_eq!(dir.join(to).exists(), works, "{to}");
+    }
+    assert!(std::fs::read(&path).unwrap() == before);
+}

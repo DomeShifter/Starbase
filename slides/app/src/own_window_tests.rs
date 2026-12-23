@@ -539,7 +539,7 @@ fn desktop_the_engines_save_as_makes_a_copy() {
         h.run_steps(3);
         assert!(!place.exists(), "{picked}: written past the program");
         let asked = crate::localfile::ELSEWHERE.take().unwrap();
-        assert_eq!(asked.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Report.pptx"], "{picked}: one copy asked for");
+        assert_eq!(asked.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Copy of Report.pptx"], "{picked}: one copy asked for");
         let copy = dir.join("home/copy.pptx");
         std::fs::create_dir_all(dir.join("home")).unwrap();
         std::fs::write(&copy, &asked[0].1).unwrap();
@@ -576,4 +576,150 @@ fn desktop_a_potx_or_ppsx_is_saved_as_what_it_was() {
         assert!(bytes(ext) != bytes("pptx"), "{ext}: control: they differ");
         assert!(std::fs::read(&path).unwrap() == bytes(ext), "{ext}: saved as what it was");
     }
+}
+
+/// Closing during a slideshow: when that is refused the show ends, or the sentence is behind it.
+#[test]
+fn desktop_a_close_refused_during_a_slideshow_ends_the_show() {
+    let (mut h, dir, path, _) = report("x-show");
+    let in_the_way = dir.join(format!(".Report.pptx.{}.tmp", std::process::id()));
+    std::fs::create_dir(&in_the_way).unwrap();
+    new_slide(&mut h);
+    h.state_mut().app.start_show(0, false);
+    h.step();
+    assert!(h.state().app.show.is_some(), "control: the show runs");
+    assert!(x_is_refused(&mut h));
+    assert!(h.state().app.show.is_none(), "the sentence is behind the show");
+    assert!(notice(&h).contains("Close again to quit without saving"), "{}", notice(&h));
+    std::fs::remove_dir(&in_the_way).unwrap();
+    h.state_mut().app.start_show(0, false);
+    h.step();
+    assert!(!x_is_refused(&mut h), "it can be saved: the window closes, show or not");
+    assert_eq!(on_disk(&path), 3);
+}
+
+/// "Close again to quit" holds as long as the title row says so, not for ever.
+#[test]
+fn desktop_closing_asks_again_once_the_sentence_has_gone() {
+    let (mut h, dir, path, clock) = report("asks-later");
+    std::fs::create_dir(dir.join(format!(".Report.pptx.{}.tmp", std::process::id()))).unwrap();
+    new_slide(&mut h);
+    assert!(x_is_refused(&mut h));
+    clock.set(clock.get() + 19_000.0);
+    assert!(notice(&h).contains("Close again"), "control: still said");
+    clock.set(clock.get() + 2_000.0);
+    assert!(!notice(&h).contains("Close again"), "control: gone");
+    assert!(x_is_refused(&mut h), "it asks again");
+    assert!(notice(&h).contains("Close again"), "and says so again: {}", notice(&h));
+    assert!(!x_is_refused(&mut h), "closing again quits");
+    assert_eq!(on_disk(&path), 2, "control: nothing could be saved");
+}
+
+/// The next Save window is answered with `place`.
+fn pick(place: Option<PathBuf>) {
+    crate::localfile::ELSEWHERE.set(Some(Vec::new()));
+    crate::localfile::PICKED.set(place);
+}
+
+fn asked_for() -> Vec<String> {
+    crate::localfile::ELSEWHERE.take().unwrap().into_iter().map(|(name, _)| name).collect()
+}
+
+#[test]
+fn desktop_a_copy_says_how_it_went_and_never_replaces_the_open_file() {
+    for how in ["picked", "cancelled", "failed", "itself"] {
+        let (mut h, dir, path, clock) = report(&format!("copy-{how}"));
+        let w = h.state_mut();
+        w.app.services.pick_save = Some(Box::new(|name: &str| panic!("{name}")));
+        w.link.connect(&mut w.app.services);
+        pick(match how {
+            "picked" => Some(dir.join("Mine.pptx")),
+            "failed" => Some(dir.join("no folder/Mine.pptx")),
+            "itself" => Some(path.clone()),
+            _ => None,
+        });
+        new_slide(&mut h);
+        h.state_mut().app.save_as_dialog("pptx");
+        h.run_steps(3);
+        assert_eq!(asked_for(), ["Copy of Report.pptx"], "{how}");
+        let said = notice(&h);
+        match how {
+            "picked" => {
+                assert_eq!(said, "Saved a copy as \"Mine.pptx\". \"Report.pptx\" is still the file open here.");
+                assert_eq!(on_disk(&dir.join("Mine.pptx")), 3);
+            }
+            "failed" => assert!(said.starts_with("Couldn't save \"Mine.pptx\": "), "{said}"),
+            "itself" => assert!(said.contains("is the file open in this window"), "{said}"),
+            _ => assert_eq!(said, ""),
+        }
+        assert_eq!(on_disk(&path), 2, "{how}: not by that");
+        wait_and_save(&mut h, &clock);
+        assert_eq!(on_disk(&path), 3, "{how}: the window's own file");
+        assert!(!names(&dir).iter().any(|n| n.contains("conflicted")), "{how}: {:?}", names(&dir));
+    }
+}
+
+/// File › Download, and DeckCraft's own exports: a file that could not be written is said, and the
+/// open file is never the place.
+#[test]
+fn desktop_a_failed_download_or_export_is_said() {
+    let (mut h, dir, path, _) = report("export-fails");
+    let before = std::fs::read(&path).unwrap();
+    pick(Some(dir.join("no folder/Report.pdf")));
+    h.state_mut().app.services.download.as_mut().unwrap()("Report.pdf", b"%PDF");
+    h.run_steps(2);
+    assert_eq!(asked_for(), ["Report.pdf"]);
+    assert!(notice(&h).starts_with("Couldn't save \"Report.pdf\": "), "{}", notice(&h));
+
+    for (to, said) in
+        [(dir.join("no folder/Out.pdf"), "Couldn't export: "), (path.clone(), "\"Report.pptx\" is the file open"), (dir.join("Out.pdf"), "")]
+    {
+        h.state().link.say(String::new());
+        let w = h.state_mut();
+        let place = to.to_string_lossy().into_owned();
+        w.app.services.pick_save = Some(Box::new(move |_: &str| Some(place.clone())));
+        w.link.connect(&mut w.app.services);
+        let got = w.app.export_as("pdf", json!({}));
+        h.run_steps(2);
+        assert_eq!(got, said.is_empty(), "{}", to.display());
+        assert!(if said.is_empty() { notice(&h).is_empty() } else { notice(&h).starts_with(said) }, "{}: {}", to.display(), notice(&h));
+    }
+    assert!(dir.join("Out.pdf").exists());
+    assert!(std::fs::read(&path).unwrap() == before, "the open file");
+}
+
+/// The Open window offers three types, each saved as what it is (`desktop_a_potx_or_ppsx…`). A file of
+/// another type can only come from the command line: nothing is ever written into it.
+#[test]
+fn desktop_a_file_of_another_type_is_never_written() {
+    assert_eq!(crate::localfile::SLIDE_EXTS, ["pptx", "potx", "ppsx"]);
+    let (h, dir, path, _) = report("types");
+    let doc = h.state().app.session.active().unwrap().doc.clone();
+    for ext in ["ppt", "odp", "pptm", "txt", "md", "rtf", "deckcraft"] {
+        let file = dir.join(format!("Old.{ext}"));
+        let bytes = match ext {
+            "txt" | "md" => b"One\n\tTwo\n".to_vec(),
+            "rtf" | "deckcraft" => deckcraft_engine::cmd::file::save_bytes(&doc, ext).unwrap(),
+            // Really a presentation, under a name of a type that is not written.
+            _ => std::fs::read(&path).unwrap(),
+        };
+        std::fs::write(&file, &bytes).unwrap();
+        let clock: Clock = Rc::default();
+        let c = clock.clone();
+        let link = Link::new(Box::new(LocalFile::open(file.clone())), folders(&dir)).with_clock(move || c.get());
+        let mut app = crate::native::make_app(&link, deckcraft_ui_egui::Services::default(), false);
+        let opened = link.open(&mut app);
+        let mut h = drawn(app, link);
+        new_slide(&mut h);
+        wait_and_save(&mut h, &clock);
+        press_key(&mut h, egui::Key::S);
+        assert!(std::fs::read(&file).unwrap() == bytes, "{ext} (opened: {opened}): its bytes changed");
+        assert_ne!(h.state().link.saved(), Saved::Done, "{ext}: nothing was saved, so it isn't said");
+    }
+    // Control: the same steps do write a .pptx.
+    let clock: Clock = Rc::default();
+    let mut h = window(&dir, Some(path.clone()), &clock);
+    new_slide(&mut h);
+    wait_and_save(&mut h, &clock);
+    assert_eq!(on_disk(&path), 3);
 }

@@ -115,6 +115,13 @@ pub fn first_save_name(typed: &str) -> String {
     format!("{stem}.docx")
 }
 
+/// The request that makes a `.doc`/`.rtf`'s first save: `folder` is the one picked with the folder
+/// icon (`None`: the server chooses). `enc` writes a value for an address.
+pub fn first_save_path(original: &str, name: &str, folder: Option<&str>, enc: impl Fn(&str) -> String) -> String {
+    let there = folder.map(|f| format!("&folder={}", enc(f))).unwrap_or_default();
+    format!("api/files/{original}/docx?name={}{there}", enc(name))
+}
+
 /// The line after a legacy file's first Save when the copy is NOT beside the original: put where
 /// the person chose with the folder icon, or in their own folder because they can't add files to
 /// the original's folder (card 340 S2d).

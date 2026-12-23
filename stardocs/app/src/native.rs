@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use starbase_design::own_doc::{DROPPED, NOT_FOR_DOCS, take_close, take_doors};
+use starbase_design::own_doc::{CLOSE_AGAIN, DROPPED, NOT_FOR_DOCS, take_close, take_doors};
 use wordcraft_engine::Session;
 use wordcraft_ui_egui::{FileDialogAnswer, FileDialogRequest, HostChrome, Services, WordApp};
 
@@ -390,8 +390,7 @@ pub fn may_close(app: &mut WordApp, link: &Link) -> bool {
     if !link.unsaved(app) || again {
         return true;
     }
-    link.refuse(app);
-    link.say("The document couldn't be saved. Close again to quit without saving: your last changes will be lost.".into());
+    link.refuse(app, format!("The document couldn't be saved. {CLOSE_AGAIN}"));
     false
 }
 

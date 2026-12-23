@@ -24,7 +24,9 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::SystemTime;
 
-use starbase_design::own_doc::{NO_MERGE_HERE, NOT_THIS_WINDOW, Own, READ_AGAIN, Turn};
+use starbase_design::elsewhere::{Elsewhere, Open, put};
+use starbase_design::own_doc::{ANOTHER_TYPE, NO_MERGE_HERE, NOT_THIS_WINDOW, Own, READ_AGAIN, Turn, same_type};
+use starbase_templates::kinds;
 use wordcraft_ui_egui::{FileDialogRequest, Services, WordApp};
 
 use crate::opening::{self, Got};
@@ -77,6 +79,14 @@ pub trait Store {
     /// Writes `bytes` as a new file called `name` (made unique) beside this one, and carries on
     /// with that file.
     fn keep_copy(&mut self, name: &str, bytes: &[u8]) -> Result<(), String>;
+    /// The first save of a file of a type that is only read ([`Link::only_read`]): `bytes` become a new
+    /// Word file called `name` (made unique) beside it, and the store goes on with that one. The file
+    /// itself is not touched. The answer is what to say about it.
+    fn first_save(&mut self, name: &str, bytes: &[u8]) -> Result<String, String> {
+        let original = self.name();
+        self.keep_copy(name, bytes)?;
+        Ok(kinds::saved_beside_note(&self.name(), &original))
+    }
     /// Gives the file a new name (`stem` plus its own extension).
     fn rename(&mut self, stem: &str) -> Result<(), String>;
     /// File › Make a copy: copies the file as it is saved ("Copy of <name>", beside it).
@@ -283,11 +293,20 @@ fn split(name: &str) -> (String, String) {
     }
 }
 
-/// Whether a saved file is the document itself (a Word or OpenDocument package) rather than an
-/// export.
+/// Whether a file is saved in place (a Word or OpenDocument package). Any other type is only read, and
+/// saving under such a name is an export.
 fn is_document(name: &str) -> bool {
     let lower = name.to_lowercase();
     [".docx", ".docm", ".dotx", ".dotm", ".odt"].iter().any(|e| lower.ends_with(e))
+}
+
+/// What the first save of a file that is only read is called: `original` with .docx for its ending.
+fn word_name(original: &str) -> String {
+    let stem = match original.rsplit_once('.') {
+        Some((stem, end)) if DOC_EXTS.contains(&end.to_ascii_lowercase().as_str()) => stem,
+        _ => original,
+    };
+    kinds::first_save_name(stem)
 }
 
 /// The folders local mode uses.
@@ -377,8 +396,20 @@ struct State {
     /// The file's password is asked for, over this document ([`opening::settled`]): until then the
     /// page is not the file, and nothing is saved.
     asking: Option<u64>,
-    /// A close was refused, because a save had failed ([`Link::refused`]).
-    refused: Option<(u64, u64)>,
+    /// A close was refused, because a save had failed, and what was said ([`Link::refused`]).
+    refused: Option<((u64, u64), String)>,
+    /// The name typed in the title row for the first save of a file that is only read.
+    first_name: Option<String>,
+    /// A save in another type than the file's was refused: save it as what it is.
+    save_again: bool,
+    /// The engine's Save As was asked for, under this name ([`Link::save_copy`]).
+    copy_next: Option<String>,
+    /// Save windows on their way.
+    elsewhere: Elsewhere,
+    /// The document as the last [`Link::keep_own`] left it: with changes, and under which name.
+    before: (bool, Option<PathBuf>),
+    /// An export since then, which the engine takes for a save of the document.
+    exported: bool,
     /// Card 458: which of the engine's documents is the file's.
     own: Own,
     /// An Open dialog on its way.
@@ -417,6 +448,12 @@ impl Link {
             download_next: false,
             asking: None,
             refused: None,
+            first_name: None,
+            save_again: false,
+            copy_next: None,
+            elsewhere: Elsewhere::default(),
+            before: (false, None),
+            exported: false,
             own: Own::default(),
             picking: None,
             requests: Vec::new(),
@@ -441,7 +478,8 @@ impl Link {
         services.async_saves = None;
         // WordCraft takes its host save path only while `download` is set: then `host_save` gets
         // every file, and exports come back here.
-        services.download = Some(Box::new(save_elsewhere));
+        let link = self.clone();
+        services.download = Some(Box::new(move |name: &str, bytes: &[u8]| link.save_elsewhere(name, bytes, false)));
         // The engine's own Open would put the picked document in front of this one: Open is ours.
         // (A dialog whose answer never comes counts as cancelled.)
         if let Some(dialog) = services.file_dialog.take() {
@@ -449,6 +487,11 @@ impl Link {
             services.file_dialog = Some(Box::new(move |asked: FileDialogRequest| match &asked {
                 FileDialogRequest::Open { purpose } if purpose == "document" => {
                     link.home();
+                    channel().1
+                }
+                // Its Save As would go on with the picked file, past this link. Exports ask where.
+                FileDialogRequest::Save { name, .. } if is_document(name) => {
+                    link.state.borrow_mut().copy_next = Some(name.clone());
                     channel().1
                 }
                 _ => dialog(asked),
@@ -459,7 +502,8 @@ impl Link {
             // Asked for with this save, whatever becomes of it: never with a later one.
             let copy = std::mem::take(&mut link.state.borrow_mut().download_next);
             if !is_document(name) {
-                return save_elsewhere(name, bytes);
+                link.state.borrow_mut().exported = true;
+                return link.save_elsewhere(name, bytes, false);
             }
             if link.state.borrow().asking.is_some() {
                 return Err("This document isn't open yet, so nothing is saved".into());
@@ -468,9 +512,14 @@ impl Link {
             if !link.state.borrow().own.may_save() {
                 return Err(NOT_THIS_WINDOW.into());
             }
+            // Card 457: nor are bytes of another type (the engine's Save As makes Word files).
+            if !link.fits(name) {
+                link.state.borrow_mut().save_again = true;
+                return Err(ANOTHER_TYPE.into());
+            }
             if copy {
                 let shown = link.name();
-                save_elsewhere(if shown.is_empty() { name } else { &shown }, bytes)?;
+                link.save_elsewhere(if shown.is_empty() { name } else { &shown }, bytes, false)?;
             }
             link.save(name, bytes.to_vec());
             Ok(())
@@ -485,6 +534,23 @@ impl Link {
     /// Card 458: the document in the window is the file's own, before anything is saved and after
     /// every frame. While a password is asked, [`Self::opened`] says whose the page is.
     pub fn keep_own(&self, app: &mut WordApp) {
+        self.not_by_an_export(app);
+        self.keep_page(app);
+        self.state.borrow_mut().before = (app.session.dirty, app.session.path.clone());
+    }
+
+    /// An export is not a save of the document, though the engine counts some as one (.rtf): what
+    /// wasn't saved still isn't, and the document keeps its name.
+    fn not_by_an_export(&self, app: &mut WordApp) {
+        let mut s = self.state.borrow_mut();
+        if std::mem::take(&mut s.exported) {
+            let (dirty, path) = s.before.clone();
+            app.session.dirty |= dirty;
+            app.session.path = path;
+        }
+    }
+
+    fn keep_page(&self, app: &mut WordApp) {
         let (mut own, asking) = {
             let s = self.state.borrow();
             (s.own, s.asking.is_some())
@@ -499,6 +565,32 @@ impl Link {
             Turn::Ours => {}
             Turn::Back(_) => self.say(NO_MERGE_HERE.into()),
             Turn::Gone => self.open_again(app),
+        }
+    }
+
+    /// Whether the file is of a type that is only read (.doc, .rtf, .txt…): its first save makes a Word
+    /// file beside it, as in the browser, and the window goes on with that.
+    fn only_read(&self) -> bool {
+        let file = self.file_name();
+        !file.is_empty() && !is_document(&file)
+    }
+
+    /// The name of the file as it is on the disk or the server; empty before the first save.
+    fn file_name(&self) -> String {
+        self.state.borrow().store.name()
+    }
+
+    /// Whether bytes made for `name` are of the type of the file they would go into.
+    fn fits(&self, name: &str) -> bool {
+        self.file_name().is_empty() || same_type(&self.name(), name)
+    }
+
+    /// The engine writes the type its name for the document says: the name is the file's.
+    fn name_page(&self, app: &mut WordApp) {
+        let name = self.name();
+        let now = app.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        if !name.is_empty() && !now.is_some_and(|now| same_type(&now, &name)) {
+            app.session.path = Some(PathBuf::from(name));
         }
     }
 
@@ -532,7 +624,7 @@ impl Link {
     /// for: [`Self::tick`] sees what comes of that.
     pub fn open(&self, app: &mut WordApp) -> bool {
         let read = self.state.borrow_mut().store.read();
-        let name = self.name();
+        let name = self.file_name();
         match read {
             Ok(bytes) => {
                 let got = opening::open(app, &name, &bytes);
@@ -553,11 +645,12 @@ impl Link {
         match got {
             Got::Shown => {
                 self.owns(app.session.document_id());
+                self.name_page(app);
                 self.remember();
             }
             Got::Asking(over) => self.state.borrow_mut().asking = Some(*over),
             Got::Failed(why) => {
-                self.not_opened(app, &format!("Couldn't open \"{}\" ({why})", self.name()));
+                self.not_opened(app, &format!("Couldn't open \"{}\" ({why})", self.file_name()));
                 return false;
             }
         }
@@ -773,8 +866,13 @@ impl Link {
     #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
     pub fn take_first_pick(&self) {}
 
+    /// The name in the title row: the file's, or that of the Word file its first save makes.
     pub fn name(&self) -> String {
-        self.state.borrow().store.name()
+        if !self.only_read() {
+            return self.file_name();
+        }
+        let s = self.state.borrow();
+        s.first_name.clone().unwrap_or_else(|| word_name(&s.store.name()))
     }
 
     /// A local file is never offline (the browser's server link only, card 174).
@@ -808,6 +906,17 @@ impl Link {
     }
 
     pub fn rename(&self, stem: &str) {
+        // Not the file that is only read: the name is for the one its first save makes.
+        if self.only_read() {
+            let name = kinds::first_save_name(stem);
+            if name.starts_with('.') || name.contains(['/', '\\']) {
+                self.news(format!("Couldn't rename: \"{stem}\" can't be a file name"));
+                return;
+            }
+            self.news(format!("Its first save will be called \"{name}\"; the original keeps its name"));
+            self.state.borrow_mut().first_name = Some(name);
+            return;
+        }
         let r = self.state.borrow_mut().store.rename(stem);
         match r {
             Ok(()) => self.remember(),
@@ -818,7 +927,12 @@ impl Link {
     /// Saves now, without waiting for the quiet moment (closing the window).
     pub fn save_now(&self, app: &mut WordApp) {
         self.keep_own(app);
-        self.state.borrow_mut().dirty_since = None;
+        self.name_page(app);
+        {
+            let mut s = self.state.borrow_mut();
+            s.dirty_since = None;
+            s.save_again = false;
+        }
         crate::shell::run(app, "file.save", serde_json::json!({}));
     }
 
@@ -840,14 +954,57 @@ impl Link {
     }
 
     /// Whether closing was refused for this very failure, so that closing again quits: not when a save
-    /// has worked since, nor when the document has changed since.
+    /// has worked since, nor when the document has changed since, nor once the sentence that says so
+    /// has gone from the title row.
     pub fn refused(&self, app: &WordApp) -> bool {
-        self.state.borrow().refused == Some((app.session.document_id(), app.session.rev()))
+        let shown = self.notice();
+        let s = self.state.borrow();
+        s.refused.as_ref().is_some_and(|(was, said)| *was == (app.session.document_id(), app.session.rev()) && shown.as_ref() == Some(said))
     }
 
-    /// Closing was refused: the save of what is in the window failed.
-    pub fn refuse(&self, app: &WordApp) {
-        self.state.borrow_mut().refused = Some((app.session.document_id(), app.session.rev()));
+    /// Closing was refused, and `why` is said: the save of what is in the window failed.
+    pub fn refuse(&self, app: &WordApp, why: String) {
+        self.state.borrow_mut().refused = Some(((app.session.document_id(), app.session.rev()), why.clone()));
+        self.say(why);
+    }
+
+    /// The engine's Save As, under its `name`: a copy where the person chooses. The window goes on with
+    /// its own file.
+    fn save_copy(&self, app: &WordApp, name: &str) {
+        let own = self.name();
+        // In the file's own type; a Word template asked for as such stays one.
+        let name = if own.is_empty() || name.to_lowercase().ends_with(".dotx") { name } else { &own };
+        let password = app.session.password.as_ref().map(wordcraft_engine::Password::as_str);
+        let opts = wordcraft_engine::cmd::file::export_options(&app.session, &serde_json::json!({}));
+        let asked = wordcraft_engine::io::save_bytes_with(name, &app.session.doc, password, &opts)
+            .and_then(|bytes| self.save_elsewhere(&format!("Copy of {name}"), &bytes, true));
+        if let Err(e) = asked {
+            self.say(format!("Couldn't save a copy: {e}"));
+        }
+    }
+
+    /// A copy, an export or File › Download: written where the person chooses. A place the engine has
+    /// asked for already (its exports) is not asked for again.
+    fn save_elsewhere(&self, name: &str, bytes: &[u8], copy: bool) -> Result<(), String> {
+        if Path::new(name).is_absolute() {
+            let (here, own) = (self.location(), self.file_name());
+            let r = put(Path::new(name), bytes, copy, Open { path: here.as_deref(), name: &own }, write_atomic);
+            return r.map(|_| ()).inspect_err(|why| self.say(why.clone()));
+        }
+        let picked = ask_place(name, bytes)?;
+        self.state.borrow_mut().elsewhere.ask(picked, bytes.to_vec(), copy);
+        Ok(())
+    }
+
+    /// Writes what the Save windows have an answer for, and says how it went.
+    fn settle_elsewhere(&self, ctx: &egui::Context) {
+        let (here, own) = (self.location(), self.file_name());
+        let mut s = self.state.borrow_mut();
+        let said = s.elsewhere.settle(Open { path: here.as_deref(), name: &own }, write_atomic);
+        s.news.extend(said);
+        if !s.elsewhere.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
     }
 
     /// Something isn't written yet: unsaved changes, or a save that failed.
@@ -859,6 +1016,18 @@ impl Link {
     /// once the document has been left alone for a moment.
     pub fn tick(&self, app: &mut WordApp, ctx: &egui::Context) {
         self.keep_own(app);
+        let copy = self.state.borrow_mut().copy_next.take();
+        if let Some(name) = copy {
+            self.save_copy(app, &name);
+        }
+        self.settle_elsewhere(ctx);
+        if self.state.borrow().save_again {
+            self.save_now(app);
+            // Once: a save that still has another type is a failed one.
+            if std::mem::take(&mut self.state.borrow_mut().save_again) {
+                self.fail(&format!("Not saved: {ANOTHER_TYPE}"));
+            }
+        }
         // Card 366: a pasted table cut to 63 columns says so in the title row, like other news.
         if let Some(note) = crate::shell::take_paste_note(app) {
             self.news(note);
@@ -920,6 +1089,8 @@ impl Link {
         };
         if t - since >= QUIET_MS && !ctx.input(|i| i.pointer.any_down()) {
             self.save_now(app);
+            // What it has to say (a Word file made) is shown now, not at the next touch.
+            ctx.request_repaint();
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
@@ -945,15 +1116,20 @@ impl Link {
     /// is tried again after [`RETRY_MS`] unless a newer one comes.
     fn save(&self, name: &str, bytes: Vec<u8>) {
         let was_new = self.location().is_none();
+        let first = self.only_read().then(|| self.name());
         let r = {
             let mut s = self.state.borrow_mut();
             s.retry = None;
-            s.store.write(name, &bytes)
+            match &first {
+                // Never into the file itself, which is of another type (card 457).
+                Some(word) => s.store.first_save(word, &bytes).map(|note| s.news.push(note)).map_err(WriteError::Other),
+                None => s.store.write(name, &bytes),
+            }
         };
         let failed = match r {
             Ok(()) => None,
             Err(WriteError::ChangedElsewhere) => {
-                let old = self.name();
+                let old = self.file_name();
                 let (stem, ext) = split(&old);
                 // The same name Starbase Sheets uses; keep_copy makes it free.
                 let copy = format!("{stem} (conflicted copy){ext}");
@@ -978,8 +1154,9 @@ impl Link {
                     let mut s = self.state.borrow_mut();
                     s.saved = Saved::Done;
                     s.refused = None;
+                    s.first_name = None;
                 }
-                if was_new {
+                if was_new || first.is_some() {
                     self.remember();
                 }
             }
@@ -992,32 +1169,33 @@ impl Link {
     }
 }
 
-/// An export or File › Download: the system's Save dialog, on its own thread so the window
-/// keeps drawing; the file is written when a place is chosen.
-fn save_elsewhere(name: &str, bytes: &[u8]) -> Result<(), String> {
+/// The system's Save window, on its own thread so the window keeps drawing. The answer is the place
+/// chosen, `None` when cancelled. (`bytes` are for the tests, which see what is to be written.)
+#[cfg_attr(not(test), allow(unused_variables, reason = "the tests look at the bytes"))]
+fn ask_place(name: &str, bytes: &[u8]) -> Result<Receiver<Option<PathBuf>>, String> {
+    let (tx, rx) = channel();
     #[cfg(test)]
     if ELSEWHERE.with_borrow_mut(|asked| asked.as_mut().map(|a| a.push((name.to_string(), bytes.to_vec()))).is_some()) {
-        return Ok(());
+        let _ = tx.send(PICKED.take());
+        return Ok(rx);
     }
-    let (name, bytes) = (name.to_string(), bytes.to_vec());
+    let name = name.to_string();
     std::thread::Builder::new()
         .name("save dialog".into())
         .spawn(move || {
             let dialog = rfd::AsyncFileDialog::new().set_file_name(&name);
-            if let Some(file) = pollster::block_on(dialog.save_file())
-                && let Err(e) = write_atomic(file.path(), &bytes)
-            {
-                log::error!("couldn't save {}: {e}", file.path().display());
-            }
+            let _ = tx.send(pollster::block_on(dialog.save_file()).map(|f| f.path().to_path_buf()));
         })
-        .map(|_| ())
-        .map_err(|e| format!("couldn't show the Save dialog: {e}"))
+        .map_err(|e| format!("couldn't show the Save dialog: {e}"))?;
+    Ok(rx)
 }
 
 #[cfg(test)]
 thread_local! {
-    /// In a test that sets it: the files [`save_elsewhere`] asked a place for, instead of its dialog.
+    /// In a test that sets it: the files [`ask_place`] asked a place for, instead of its dialog.
     pub static ELSEWHERE: RefCell<Option<Vec<(String, Vec<u8>)>>> = const { RefCell::new(None) };
+    /// The place chosen in the next of those; `None`: cancelled.
+    pub static PICKED: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
 /// A fresh folder for a test.

@@ -124,3 +124,19 @@ mod keys {
         assert_eq!(events, vec![Event::Text("q".into()), Event::Text("q".into())], "the one before and the next one were typed");
     }
 }
+
+#[test]
+fn only_the_same_ending_is_the_same_type() {
+    for (a, b, same) in [
+        ("Report.docx", "Other.docx", true),
+        ("REPORT.ODT", "a.b.odt", true),
+        ("Report.odt", "Report.docx", false),
+        ("Report.docm", "Report.docx", false),
+        ("Report", "Report.docx", false),
+        ("Report", "Report", false),
+        ("", "", false),
+        ("/a.docx/Report", "/a.docx/Report", false),
+    ] {
+        assert_eq!((super::same_type(a, b), super::same_type(b, a)), (same, same), "{a:?} {b:?}");
+    }
+}

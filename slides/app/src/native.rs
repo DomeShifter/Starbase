@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use deckcraft_engine::Session;
 use deckcraft_ui_egui::{Services, SlideApp};
-use starbase_design::own_doc::{NOT_FOR_SLIDES, take_close, take_doors};
+use starbase_design::own_doc::{CLOSE_AGAIN, NOT_FOR_SLIDES, take_close, take_doors};
 
 use crate::localfile::{self, Folders, Link, LocalFile, Request};
 use crate::serverfile::ServerDoc;
@@ -458,8 +458,9 @@ pub fn may_close(app: &mut SlideApp, link: &Link) -> bool {
     if !link.unsaved(app) || again {
         return true;
     }
-    link.refuse(app);
-    link.say("The presentation couldn't be saved. Close again to quit without saving: your last changes will be lost.".into());
+    // The sentence is in the title row, which a slideshow covers.
+    app.show = None;
+    link.refuse(app, format!("The presentation couldn't be saved. {CLOSE_AGAIN}"));
     false
 }
 

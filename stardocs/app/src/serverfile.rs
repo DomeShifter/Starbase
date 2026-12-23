@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use starbase_connect::Reply;
+use starbase_templates::kinds::{first_save_path, is_legacy, saved_beside_note, saved_elsewhere_note};
 
 use crate::localfile::{Copied, Store, WriteError};
 
@@ -118,7 +119,8 @@ pub fn enc(s: &str) -> String {
 
 impl Store for ServerDoc {
     fn server_place(&self) -> Option<(String, String, String)> {
-        Some((self.id.clone(), self.name.clone(), self.folder.clone().unwrap_or_default()))
+        // A `.doc`/`.rtf` is only read, so it isn't moved from here either.
+        (!is_legacy(&self.name)).then(|| (self.id.clone(), self.name.clone(), self.folder.clone().unwrap_or_default()))
     }
 
     fn server_call(&self, method: &str, path: &str) -> Option<starbase_design::ui::place_move::Answer> {
@@ -184,6 +186,28 @@ impl Store for ServerDoc {
         }
         self.took(&r);
         Ok(())
+    }
+
+    /// The server makes the Word file (`POST api/files/<id>/docx`), beside the original or in the
+    /// person's own folder, and never writes the original.
+    fn first_save(&mut self, name: &str, bytes: &[u8]) -> Result<String, String> {
+        let original = self.name.clone();
+        let r = self.api.call("POST", &first_save_path(&enc(&self.id), name, None, enc), Some(bytes), None)?;
+        if !r.ok() {
+            return Err(reason(&r));
+        }
+        let v = r.json();
+        // Without its id the next save would go to the original.
+        if v.get("id").and_then(Value::as_str).is_none_or(str::is_empty) {
+            return Err("the server didn't say where the new file is".into());
+        }
+        self.name = name.to_string();
+        self.took(&r);
+        Ok(if v["beside"] == true {
+            saved_beside_note(&self.name, &original)
+        } else {
+            saved_elsewhere_note(&self.name, &original, "your own folder, as you can't add files beside it")
+        })
     }
 
     fn saved_text(&self) -> &'static str {

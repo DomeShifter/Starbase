@@ -50,12 +50,7 @@ pub fn next(answer: Result<u16, String>, why: &str, importing: bool, commenter: 
     }
 }
 
-/// The request that makes a `.doc`/`.rtf`'s first save: `folder` is the one picked with the folder
-/// icon (`None`: the server chooses). `enc` writes a value for an address.
-pub fn first_save_path(original: &str, name: &str, folder: Option<&str>, enc: impl Fn(&str) -> String) -> String {
-    let there = folder.map(|f| format!("&folder={}", enc(f))).unwrap_or_default();
-    format!("api/files/{original}/docx?name={}{there}", enc(name))
-}
+pub use starbase_templates::kinds::first_save_path;
 
 /// The name typed in the title row while the first save (sent as `sent`) was on its way, without
 /// its ending: the new file is then renamed to it. `None`: the name is still the one sent.

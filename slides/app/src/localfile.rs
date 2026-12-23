@@ -24,7 +24,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::SystemTime;
 
 use deckcraft_ui_egui::{Services, SlideApp};
-use starbase_design::own_doc::{NOT_THIS_WINDOW, ONE_IN_WINDOW, Own, READ_AGAIN, Turn};
+use starbase_design::elsewhere::{Elsewhere, Open, not_open};
+use starbase_design::own_doc::{ANOTHER_TYPE, NOT_THIS_WINDOW, ONE_IN_WINDOW, Own, READ_AGAIN, Turn, same_type};
 
 use crate::shell::{Drive as _, Saved};
 
@@ -333,11 +334,16 @@ struct State {
     dirty_since: Option<f64>,
     retry: Option<(String, Vec<u8>, f64)>,
     /// A close was refused, because a save had failed ([`Link::refused`]).
-    refused: Option<Content>,
+    /// And what was said about it.
+    refused: Option<(Content, String)>,
     /// Card 458: which of the engine's presentations is the file's.
     own: Own,
     /// DeckCraft's Save As was asked for ([`Link::save_copy`]).
     copy_next: bool,
+    /// Save windows on their way.
+    elsewhere: Elsewhere,
+    /// DeckCraft was given a place for an export: it says in its own status line how that went.
+    exporting: bool,
     /// An Open dialog on its way.
     picking: Option<Receiver<Option<PathBuf>>>,
     requests: Vec<Request>,
@@ -378,6 +384,8 @@ impl Link {
             refused: None,
             own: Own::default(),
             copy_next: false,
+            elsewhere: Elsewhere::default(),
+            exporting: false,
             picking: None,
             requests: Vec::new(),
             server: None,
@@ -399,9 +407,10 @@ impl Link {
     /// Saves go to the store, always as .pptx; exports and File › Download ask where with the
     /// system's dialog.
     pub fn connect(&self, services: &mut Services) {
-        services.download = Some(Box::new(|name: &str, bytes: &[u8]| {
-            if let Err(e) = save_elsewhere(name, bytes) {
-                log::error!("{e}");
+        let link = self.clone();
+        services.download = Some(Box::new(move |name: &str, bytes: &[u8]| {
+            if let Err(e) = link.save_elsewhere(name, bytes, false) {
+                link.say(format!("Couldn't save \"{name}\": {e}"));
             }
         }));
         let link = self.clone();
@@ -411,6 +420,11 @@ impl Link {
                 if !link.state.borrow().own.may_save() {
                     return Err(NOT_THIS_WINDOW.into());
                 }
+                // Nor are bytes of another type.
+                let file = link.name();
+                if !file.is_empty() && !same_type(&file, name) {
+                    return Err(ANOTHER_TYPE.into());
+                }
                 link.save(name, bytes.to_vec());
                 return Ok(());
             }
@@ -419,7 +433,7 @@ impl Link {
                     "Starbase keeps presentations as PowerPoint files (.pptx), so this one is saved as .pptx. Other formats: File › Download.".into(),
                 );
             }
-            save_elsewhere(name, bytes)
+            link.save_elsewhere(name, bytes, false)
         }));
         // The engine's own Open would put the picked presentation in front of this one: Open is ours.
         if let Some(mut pick) = services.pick_open.take() {
@@ -441,7 +455,14 @@ impl Link {
                     link.state.borrow_mut().copy_next = true;
                     return None;
                 }
-                pick(name)
+                let to = pick(name)?;
+                let here = link.location();
+                if let Err(why) = not_open(Path::new(&to), here.as_deref()) {
+                    link.say(why);
+                    return None;
+                }
+                link.state.borrow_mut().exporting = true;
+                Some(to)
             }));
         }
     }
@@ -633,25 +654,56 @@ impl Link {
     fn save_copy(&self, app: &SlideApp) {
         let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
         let name = self.name();
-        let (stem, _) = split(if name.is_empty() { NEW_NAME } else { &name });
-        let asked = deckcraft_engine::cmd::file::save_bytes(&doc, "pptx")
+        // In the file's own type.
+        let name = if is_presentation(&name) { name.as_str() } else { NEW_NAME };
+        let asked = deckcraft_engine::cmd::file::save_bytes(&doc, &split(name).1.trim_start_matches('.').to_lowercase())
             .map_err(|e| e.to_string())
-            .and_then(|bytes| save_elsewhere(&format!("{stem}.pptx"), &bytes));
+            .and_then(|bytes| self.save_elsewhere(&format!("Copy of {name}"), &bytes, true));
         if let Err(e) = asked {
             self.say(format!("Couldn't save a copy: {e}"));
         }
     }
 
-    /// Whether closing was refused for this very failure, so that closing again quits: not when a save
-    /// has worked since, nor when the document has changed since.
-    pub fn refused(&self, app: &SlideApp) -> bool {
-        let s = self.state.borrow();
-        s.refused.as_ref().zip(app.session.active()).is_some_and(|(was, d)| std::sync::Arc::ptr_eq(was, &d.doc))
+    /// A copy, an export or File › Download: written where the person chooses.
+    fn save_elsewhere(&self, name: &str, bytes: &[u8], copy: bool) -> Result<(), String> {
+        let picked = ask_place(name, bytes)?;
+        self.state.borrow_mut().elsewhere.ask(picked, bytes.to_vec(), copy);
+        Ok(())
     }
 
-    /// Closing was refused: the save of what is in the window failed.
-    pub fn refuse(&self, app: &SlideApp) {
-        self.state.borrow_mut().refused = app.session.active().map(|d| d.doc.clone());
+    /// Writes what the Save windows have an answer for, and says how it went; also an export that
+    /// DeckCraft could not write.
+    fn settle_elsewhere(&self, app: &SlideApp, ctx: &egui::Context) {
+        let (here, own) = (self.location(), self.name());
+        let mut s = self.state.borrow_mut();
+        let said = s.elsewhere.settle(Open { path: here.as_deref(), name: &own }, write_atomic);
+        s.news.extend(said);
+        if std::mem::take(&mut s.exporting)
+            && let Some((status, _)) = app.status.as_ref().filter(|(m, _)| !m.starts_with("Exported "))
+        {
+            s.news.push(format!("Couldn't export: {status}"));
+        }
+        if !s.elsewhere.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+
+    /// Whether closing was refused for this very failure, so that closing again quits: not when a save
+    /// has worked since, nor when the document has changed since, nor once the sentence that says so
+    /// has gone from the title row.
+    pub fn refused(&self, app: &SlideApp) -> bool {
+        let shown = crate::shell::Drive::notice(self);
+        let s = self.state.borrow();
+        s.refused
+            .as_ref()
+            .zip(app.session.active())
+            .is_some_and(|((was, said), d)| std::sync::Arc::ptr_eq(was, &d.doc) && shown.as_ref() == Some(said))
+    }
+
+    /// Closing was refused, and `why` is said: the save of what is in the window failed.
+    pub fn refuse(&self, app: &SlideApp, why: String) {
+        self.state.borrow_mut().refused = app.session.active().map(|d| (d.doc.clone(), why.clone()));
+        self.say(why);
     }
 
     /// Something isn't written yet: unsaved changes, or a save that failed.
@@ -666,6 +718,7 @@ impl Link {
         if std::mem::take(&mut self.state.borrow_mut().copy_next) {
             self.save_copy(app);
         }
+        self.settle_elsewhere(app, ctx);
         let news = std::mem::take(&mut self.state.borrow_mut().news);
         let t = self.now();
         for msg in news {
@@ -869,32 +922,33 @@ impl crate::shell::Drive for Link {
     }
 }
 
-/// An export or File › Download: the system's Save dialog, on its own thread so the window keeps
-/// drawing; the file is written when a place is chosen.
-fn save_elsewhere(name: &str, bytes: &[u8]) -> Result<(), String> {
+/// The system's Save window, on its own thread so the window keeps drawing. The answer is the place
+/// chosen, `None` when cancelled. (`bytes` are for the tests, which see what is to be written.)
+#[cfg_attr(not(test), allow(unused_variables, reason = "the tests look at the bytes"))]
+fn ask_place(name: &str, bytes: &[u8]) -> Result<Receiver<Option<PathBuf>>, String> {
+    let (tx, rx) = channel();
     #[cfg(test)]
     if ELSEWHERE.with_borrow_mut(|asked| asked.as_mut().map(|a| a.push((name.to_string(), bytes.to_vec()))).is_some()) {
-        return Ok(());
+        let _ = tx.send(PICKED.take());
+        return Ok(rx);
     }
-    let (name, bytes) = (name.to_string(), bytes.to_vec());
+    let name = name.to_string();
     std::thread::Builder::new()
         .name("save dialog".into())
         .spawn(move || {
             let dialog = rfd::AsyncFileDialog::new().set_file_name(&name);
-            if let Some(file) = pollster::block_on(dialog.save_file())
-                && let Err(e) = write_atomic(file.path(), &bytes)
-            {
-                log::error!("couldn't save {}: {e}", file.path().display());
-            }
+            let _ = tx.send(pollster::block_on(dialog.save_file()).map(|f| f.path().to_path_buf()));
         })
-        .map(|_| ())
-        .map_err(|e| format!("couldn't show the Save dialog: {e}"))
+        .map_err(|e| format!("couldn't show the Save dialog: {e}"))?;
+    Ok(rx)
 }
 
 #[cfg(test)]
 thread_local! {
-    /// In a test that sets it: the files [`save_elsewhere`] asked a place for, instead of its dialog.
+    /// In a test that sets it: the files [`ask_place`] asked a place for, instead of its dialog.
     pub static ELSEWHERE: RefCell<Option<Vec<(String, Vec<u8>)>>> = const { RefCell::new(None) };
+    /// The place chosen in the next of those; `None`: cancelled.
+    pub static PICKED: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
 /// A fresh folder for a test.

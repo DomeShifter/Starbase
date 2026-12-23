@@ -173,7 +173,10 @@ fn desktop_a_word_file_that_cannot_be_made_is_not_saved() {
     assert!(notice(&h).starts_with("Not saved: "), "{}", notice(&h));
     let w = h.state_mut();
     assert!(!crate::native::may_close(&mut w.app, &w.link), "the window stays");
-    assert_eq!((save_windows(), files_in(&dir)), (0, vec![format!(".Report.docx.{}.tmp", std::process::id()), "Report.rtf".to_string(), "home".to_string()]));
+    assert_eq!(
+        (save_windows(), files_in(&dir)),
+        (0, vec![format!(".Report.docx.{}.tmp", std::process::id()), "Report.rtf".to_string(), "home".to_string()])
+    );
     std::fs::remove_dir(&in_the_way).unwrap();
     clock.set(clock.get() + 20_000.0);
     steps(&mut h, 3);
@@ -243,4 +246,59 @@ fn desktop_an_export_never_counts_as_saved() {
     steps(&mut h, 2);
     wait_for_save(&mut h, &clock);
     assert_eq!((save_windows(), files_in(&dir)), (1, vec!["Report.txt".to_string(), "home".to_string()]));
+}
+
+/// A server's .rtf: the server makes the Word file, and the original is never written.
+#[test]
+fn desktop_a_servers_rtf_is_saved_as_a_word_file_by_the_server() {
+    use crate::localfile::Store;
+    use crate::serverfile::{Api, ServerDoc};
+    use starbase_connect::Reply;
+    type Asked = Rc<std::cell::RefCell<Vec<(String, String, Option<String>)>>>;
+    struct Server(Asked, Rc<Cell<&'static str>>);
+    impl Api for Server {
+        fn call(&self, method: &str, path: &str, body: Option<&[u8]>, if_match: Option<&str>) -> Result<Reply, String> {
+            if body.is_some() {
+                assert!(body.unwrap().starts_with(b"PK"), "a Word file");
+                self.0.borrow_mut().push((method.into(), path.into(), if_match.map(str::to_string)));
+            }
+            let mut r = Reply { status: 200, ..Default::default() };
+            if method == "GET" {
+                r.name = Some("Report.rtf".into());
+                r.etag = Some("v1".into());
+                r.body = bytes_of("rtf", &wordcraft_doc::Document::from_text("Report"));
+            } else {
+                r.status = if self.1.get().is_empty() { 500 } else { 201 };
+                r.body = self.1.get().as_bytes().to_vec();
+            }
+            Ok(r)
+        }
+    }
+    let made = r#"{"id":"new1","name":"Report (2).docx","folder":"Work","version":"d1","beside":true}"#;
+    let (asked, answer) = (Asked::default(), Rc::new(Cell::new("")));
+    let dir = temp_dir("types-server");
+    let clock = Clock::default();
+    let doc = ServerDoc::new(Box::new(Server(asked.clone(), answer.clone())), "abc", "");
+    assert!(doc.server_place().is_some(), "control: not known yet to be only read");
+    let mut h = window_store(&dir, Box::new(doc), true, &clock, 1400.0);
+    let first = ("POST".to_string(), "api/files/abc/docx?name=Report.docx".to_string(), None);
+
+    type_text(&mut h, "Typed ");
+    wait_for_save(&mut h, &clock);
+    assert!(matches!(h.state().link.saved(), Saved::Failed(_)) && h.state().link.unsaved(&h.state().app), "refused: not saved");
+    // An answer that doesn't say where the new file is: the next save must not go to the original.
+    answer.set("{}");
+    clock.set(clock.get() + 20_000.0);
+    steps(&mut h, 3);
+    assert!(h.state().link.unsaved(&h.state().app));
+    answer.set(made);
+    clock.set(clock.get() + 20_000.0);
+    steps(&mut h, 3);
+    assert_eq!(*asked.borrow(), [first.clone(), first.clone(), first]);
+    assert_eq!(notice(&h), "Saved as \"Report (2).docx\" beside \"Report.rtf\", which is unchanged.");
+    assert_eq!(h.state().link.name(), "Report (2).docx");
+    type_text(&mut h, "More ");
+    wait_for_save(&mut h, &clock);
+    assert_eq!(asked.borrow().last(), Some(&("PUT".to_string(), "api/files/new1".to_string(), Some("d1".to_string()))));
+    assert_eq!(asked.borrow().len(), 4);
 }

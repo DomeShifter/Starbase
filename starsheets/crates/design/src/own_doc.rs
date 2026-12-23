@@ -27,6 +27,18 @@ pub const NOT_THIS_WINDOW: &str = "it isn't the file that is open in this window
 /// The engine's answer to a save of another document.
 pub const NOT_THIS_FILE: &str = "it isn't the file that is open in this tab";
 
+/// The engine's answer to a save in another format than the file's.
+pub const ANOTHER_TYPE: &str = "it isn't the kind of file that is open in this window";
+/// Said when a save in the window failed and closing it was stopped once.
+pub const CLOSE_AGAIN: &str = "Close again to quit without saving: your last changes will be lost.";
+
+/// Whether two file names have the same ending, so that the bytes made for the one may be written
+/// into the other. A name without an ending is like no other.
+pub fn same_type(a: &str, b: &str) -> bool {
+    let end = |n: &str| n.rsplit_once('.').map(|(_, e)| e.to_lowercase()).filter(|e| !e.contains(['/', '\\']));
+    end(a).is_some_and(|a| Some(a) == end(b))
+}
+
 /// The document that belongs to the file, and the one on the page (the engine's own ids).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Own {
