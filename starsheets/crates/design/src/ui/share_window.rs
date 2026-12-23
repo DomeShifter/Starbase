@@ -492,6 +492,9 @@ impl ShareDialog {
     /// (the count shortens first; Copy link moves above when the window is too narrow for all three).
     fn draw_bottom(&mut self, ui: &mut Ui, look: &Look, width: f32, out: &mut ShareOut, close: &mut bool) {
         let now = ui.input(|i| i.time);
+        if let Some(ok) = crate::copy_out::answered(ui.ctx(), "link") {
+            self.copied(ok, now);
+        }
         let copied = self.copied_at.is_some_and(|t| now - t < 2.0);
         if self.copied_at.is_some() && !copied {
             self.copied_at = None;

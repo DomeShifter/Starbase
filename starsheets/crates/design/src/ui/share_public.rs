@@ -40,6 +40,8 @@ pub struct PublicDraft {
     /// The password box: empty keeps the old password.
     pub password: String,
     pub remove_password: bool,
+    /// What became of the last Copy public link.
+    pub copied: Option<bool>,
 }
 
 /// Where the extras were drawn, for test hooks.
@@ -189,13 +191,19 @@ impl ShareDialog {
                 let c = ui.add(secondary_button(look, "Copy public link").painted_icon(super::link_icon));
                 out.copy_public = Some(c.rect);
                 if c.clicked() {
-                    ui.ctx().copy_text(p.now.url.clone());
+                    p.copied = None;
+                    crate::copy_out::button(ui.ctx(), "public link", &p.now.url);
                 }
             };
             if wrap {
                 ui.vertical(row);
             } else {
                 ui.horizontal(row);
+            }
+            p.copied = crate::copy_out::answered(ui.ctx(), "public link").or(p.copied);
+            if let Some(ok) = p.copied {
+                let words = if ok { "Copied" } else { "Couldn't copy here: select the address above and press Ctrl+C." };
+                ui.label(RichText::new(words).size(text::NOTE).color(look.dim));
             }
         }
         // Each label sits on its own line above its box, left-aligned with it; the two groups wrap as wholes.

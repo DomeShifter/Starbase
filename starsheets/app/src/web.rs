@@ -459,6 +459,7 @@ impl eframe::App for WebShell {
             self.messages.ui(&mut self.app, &ctx);
             self.account.ui(&ctx);
             crate::house::style_tooltips(&ctx);
+            hand_out_copy(&ctx, false);
             return;
         }
         // Which box had the keyboard as this frame began (see the check before the grid).

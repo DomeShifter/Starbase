@@ -205,8 +205,7 @@ impl Share {
                 retry = true;
             }
             Some(ShareEvent::CopyLink) => {
-                let ok = copy_text(&d.link_url);
-                d.copied(ok, ctx.input(|i| i.time));
+                starbase_design::copy_out::button(ctx, "link", &d.link_url);
             }
             Some(save @ ShareEvent::Save { .. }) => {
                 if let Some(b) = save.to_body(d.public_change(), false) {
@@ -226,35 +225,4 @@ fn link_url(id: &str) -> String {
     let base = web_sys::window().and_then(|w| w.location().href().ok()).unwrap_or_default();
     let base = base.split(['?', '#']).next().unwrap_or("").to_string();
     format!("{base}?file={id}")
-}
-
-/// Copies `text`. Browsers offer the clipboard API only on https (or localhost), so on a plain
-/// http address this falls back to the old way: a hidden text box, selected, and "copy".
-/// It is newer than what was copied on a slide, so the next paste is this text (card 430).
-fn copy_text(text: &str) -> bool {
-    use wasm_bindgen::JsCast as _;
-    let Some(w) = web_sys::window() else { return false };
-    let nav = w.navigator();
-    let has_api = js_sys::Reflect::get(&nav, &"clipboard".into()).is_ok_and(|c| !c.is_undefined() && !c.is_null());
-    if has_api {
-        let _ = nav.clipboard().write_text(text);
-        starbase_clipboard::forget();
-        return true;
-    }
-    let Some(doc) = w.document() else { return false };
-    let Ok(area) = doc.create_element("textarea") else { return false };
-    let Ok(area) = area.dyn_into::<web_sys::HtmlTextAreaElement>() else { return false };
-    area.set_value(text);
-    let _ = area.set_attribute("style", "position:fixed;top:0;left:0;opacity:0");
-    let Some(body) = doc.body() else { return false };
-    if body.append_child(&area).is_err() {
-        return false;
-    }
-    area.select();
-    let done = doc.dyn_ref::<web_sys::HtmlDocument>().is_some_and(|d| d.exec_command("copy").unwrap_or(false));
-    area.remove();
-    if done {
-        starbase_clipboard::forget();
-    }
-    done
 }

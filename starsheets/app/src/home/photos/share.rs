@@ -193,11 +193,8 @@ impl AlbumShare {
             }
             Some(ShareEvent::CopyLink) => {
                 // The album's address (as before): Photos opens it by OWNER/ID.
-                #[cfg(target_arch = "wasm32")]
-                if let Some(w) = web_sys::window() {
-                    let _ = w.navigator().clipboard().write_text(&album_link(&self.key));
-                }
-                house::toast(ctx, "Link copied");
+                d.link_url = album_link(&self.key);
+                starbase_design::copy_out::button(ctx, "link", &d.link_url);
             }
             None => {}
         }

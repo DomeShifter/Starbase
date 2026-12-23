@@ -240,7 +240,7 @@ pub enum ShareEvent {
     Save { people: Vec<(String, &'static str)>, link: Option<&'static str> },
     /// Closed without saving (no changes, or "Discard").
     Close,
-    /// Copy [`ShareDialog::link_url`]; then call [`ShareDialog::copied`].
+    /// Copy [`ShareDialog::link_url`]; with `copy_out::button(ctx, "link", ..)`; the window hears the answer itself.
     CopyLink,
     /// The load failed and "Try again" was pressed: fetch again.
     Retry,

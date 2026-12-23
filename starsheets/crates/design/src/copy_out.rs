@@ -37,12 +37,51 @@ pub const AGAIN: &str = "Couldn't copy, try again";
 
 /// What became of [`button`]'s copy for `what`, once: whether the clipboard took it. A button says "Copied"
 /// only after this.
-pub fn answered(_ctx: &Context, _what: &'static str) -> Option<bool> {
-    None
+pub fn answered(ctx: &Context, what: &'static str) -> Option<bool> {
+    ctx.data_mut(|d| d.remove_temp(egui::Id::unique(("starbase_copy_button", what))))
 }
 
-#[cfg(test)]
-pub(crate) fn answer(_ctx: &Context, _what: &'static str, _ok: bool) {}
+/// The clipboard's answer to [`button`]. What it took is newer than what the app copied before, so a menu's
+/// Paste must not bring that.
+pub(crate) fn answer(ctx: &Context, what: &'static str, ok: bool) {
+    if ok {
+        starbase_clipboard::forget();
+    }
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("starbase_copy_button", what)), ok));
+    ctx.request_repaint();
+}
+
+/// Copies `text` for a button that says itself what became of it ([`answered`]): Copy link and the like.
+pub fn button(ctx: &Context, what: &'static str, text: &str) {
+    #[cfg(target_arch = "wasm32")]
+    match clipboard() {
+        Some(c) => {
+            let ctx = ctx.clone();
+            write(&c, text, move |ok| answer(&ctx, what, ok));
+        }
+        None => answer(ctx, what, starbase_clipboard::copy(text, None)),
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        ctx.copy_text(text.into());
+        answer(ctx, what, true);
+    }
+}
+
+/// The browser's own clipboard, which only an https page has.
+#[cfg(target_arch = "wasm32")]
+fn clipboard() -> Option<web_sys::Clipboard> {
+    web_sys::window().filter(|w| w.is_secure_context()).map(|w| w.navigator().clipboard())
+}
+
+/// Writes `text` there and tells `done` whether it was taken.
+#[cfg(target_arch = "wasm32")]
+fn write(clipboard: &web_sys::Clipboard, text: &str, done: impl FnOnce(bool) + 'static) {
+    let written = wasm_bindgen_futures::JsFuture::from(clipboard.write_text(text));
+    wasm_bindgen_futures::spawn_local(async move {
+        done(written.await.inspect_err(|e| log::warn!("copying: {e:?}")).is_ok());
+    });
+}
 
 /// What this frame says about copying: its own Ctrl+C and Ctrl+X, a cut an app did itself, and where the
 /// document's undo history stood at the end of the two frames before.
@@ -127,14 +166,11 @@ pub(crate) fn deliver(
 /// Call at the end of every frame of the browser's app, after everything that copies.
 #[cfg(target_arch = "wasm32")]
 pub fn end_frame(ctx: &Context, rich: Option<(String, String)>, taken: Taken) {
-    let clipboard = web_sys::window().filter(|w| w.is_secure_context()).map(|w| w.navigator().clipboard());
-    let write = clipboard.map(|clipboard| {
+    let write = clipboard().map(|c| {
         let ctx = ctx.clone();
         move |text: String| {
-            let done = wasm_bindgen_futures::JsFuture::from(clipboard.write_text(&text));
-            wasm_bindgen_futures::spawn_local(async move {
-                if let Err(e) = done.await {
-                    log::warn!("copying: {e:?}");
+            write(&c, &text, move |ok| {
+                if !ok {
                     say(&ctx, taken);
                 }
             });

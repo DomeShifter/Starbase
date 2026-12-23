@@ -290,8 +290,7 @@ impl Share {
             }
             Some(ShareEvent::Retry) => retry = true,
             Some(ShareEvent::CopyLink) => {
-                ctx.copy_text(d.link_url.clone());
-                d.copied(true, ctx.input(|i| i.time));
+                starbase_design::copy_out::button(ctx, "link", &d.link_url);
             }
             Some(save @ ShareEvent::Save { .. }) => {
                 if let Some(b) = save.to_body(d.public_change(), false) {
