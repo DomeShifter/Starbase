@@ -4178,7 +4178,8 @@ impl Store {
                     }
                     Some("*") => {}
                     Some(want) if want != self.version_of(&fpath)? => {
-                        return Ok(Reply::Json(json!({"error": "changed elsewhere", "name": base_of(&path)}), 409));
+                        // Where the file is now, too: the page's copy goes beside it.
+                        return Ok(Reply::Json(json!({"error": "changed elsewhere", "name": base_of(&path), "folder": parent_of(&path)}), 409));
                     }
                     Some(_) => {}
                 }

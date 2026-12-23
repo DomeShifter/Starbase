@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::filename::{display_name, rename_to, stem};
+use crate::filename::{copy_name, display_name, rename_to, stem};
 use crate::versions::{CURRENT, Req};
 use egui::{RichText, Ui, vec2};
 use gridcraft_engine::model::Workbook;
@@ -414,7 +414,7 @@ impl Files {
             Reply::Conflict { doc, sent, bytes } => {
                 // Someone saved this file elsewhere since we opened it: keep both.
                 // No date in the name: the server adds " (2)" if this name is taken too.
-                let name = format!("{} (conflicted copy)", self.link.as_ref().map_or("Untitled spreadsheet".into(), |l| stem(&l.name)));
+                let name = copy_name(self.link.as_ref().map(|l| l.name.as_str()));
                 app.message = Some((
                     "Saved as a copy".into(),
                     format!(
