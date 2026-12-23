@@ -4,17 +4,25 @@ connection for a while. After each part both screens and the file hold the same 
 was undone or refused (and said so). Real network and clipboard; one side's connection can be made slow on purpose.
 Known until slice S2b, so not done here: a paste made WHILE offline goes over what others did meanwhile.
 Part 7 cuts the connection when everything is answered; part 8 cuts it while a change is on its way, before and after the
-server got it. KNOWN lines (slice S2b mends them, they don't fail the run): a change whose answer was lost runs again, a
-Ctrl+Z that never arrived is not asked for again.
-Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card401-two-people-input.py
+server got it. KNOWN line (slice S2b-2 mends it, it doesn't fail the run): a Ctrl+Z that never arrived is not asked for again.
+Parts 9 and 10 (argument `outside`) need someone beside the test server: the check prints "OUTSIDE <n> <what>", and goes on
+when the file outside-<n> is there in the folder it runs in:
+  restart    the test server is restarted as a release does it (docker restart -t 10)
+  readonly   nothing can be written in its storage folder any more; `writable`: it can again
+  old        the server and the web app of the release before this one (their connection speaks another protocol); `new`: ours
+Part 9, for an .xlsx and for a .csv (which can't hold what the server remembers): an answer lost and a restart before the tab
+is back; a restart while both type; a save that fails, seen again after loading the page again. Part 10: a release while old tabs are open.
+Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card401-two-people-input.py [outside] [from=9|from=10]
 Exit 1 on any FAIL, 3 when the test itself is broken (no live connection, nothing copied, no refusal provoked)."""
-import io, json, os, re, secrets, sys, time, zipfile
+import csv, io, json, os, re, secrets, sys, time, zipfile
 import xml.etree.ElementTree as ET
 from urllib.parse import quote
 from starbase_browser import session, _store_js, _login, J
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 FAILS = []
+OUTSIDE = "outside" in sys.argv[1:]
+FROM = int(next((a[5:] for a in sys.argv[1:] if a.startswith("from=")), 1))
 # __lagOut, __lagIn: ms added to every message to / from the server, in order; __cut drops what is still held, as a lost connection does. __down: no new connection gets through. Notes what goes over.
 SHIM = r"""(() => { const W = window.WebSocket, P = W.prototype, send = P.send, od = Object.getOwnPropertyDescriptor(P, 'onmessage');
  window.__lagOut = window.__lagIn = 0; window.__down = false; window.__log = []; window.__live = null; window.__copied = window.__pasted = null; window.__lost = 0;
@@ -73,6 +81,9 @@ def cells(p):
 def in_file(ctx, base, fid):
     r = ctx.request.get(base + f"/api/files/{fid}")
     if not r.ok: invalid(f"download {r.status}")
+    if not r.body().startswith(b"PK"):
+        rows = csv.reader(io.StringIO(r.body().decode("utf-8-sig")))
+        return {f"{chr(65 + x)}{y}": v for y, row in enumerate(rows, 1) for x, v in enumerate(row) if v}
     z = zipfile.ZipFile(io.BytesIO(r.body())); ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
     ss = ["".join(t.text or "" for t in si.iter(ns + "t")) for si in ET.fromstring(z.read("xl/sharedStrings.xml"))] if "xl/sharedStrings.xml" in z.namelist() else []
     sheet = next(n for n in z.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n)); out = {}
@@ -136,6 +147,13 @@ def paste(p, c, *text):
     if lines(p.evaluate("window.__pasted")) != list(text): invalid(f"the browser pasted {p.evaluate('window.__pasted')!r} on {c}")
 
 
+def outside(what, _n=[0]):
+    """Asks whoever stands beside the server for `what`; returns what waits until it is done."""
+    _n[0] += 1; done = f"outside-{_n[0]}"
+    print(f"OUTSIDE {_n[0]} {what}", flush=True)
+    return lambda: wait(lambda: os.path.exists(done), 180) or invalid(f"nobody did: {what}")
+
+
 def main():
     b = os.environ.get("SBK_BROWSER") or "chromium"
     with session(browser=b, verify_theme=False) as s:
@@ -175,73 +193,6 @@ def main():
 
         def shot(p, n): p.bring_to_front(); p.screenshot(path=os.path.join(s.shots, f"{b}-{n}.png"))
 
-        # 1. Both type at the same time.
-        for i in range(1, 9):
-            for p, col, who in ((pa, "A", "ada"), (pb, "B", "ben")):
-                type_in(p, f"{col}{i}", f"{who}{i}"); want[f"{col}{i}"] = f"{who}{i}"
-        same("1 typing")
-
-        # 2. Ada pastes once Ben's work is in; Ben goes on typing. Then she undoes the paste, and does it again (Ctrl+Y).
-        quiet(pa); copy(pa, "A1:A2", "ada1", "ada2"); paste(pa, "D4", "ada1", "ada2")
-        if not wait(lambda: cells(pb).get("D5") == "ada2", 15): invalid(f"the paste did nothing (copying broken?) {cells(pa)}")
-        type_in(pb, "B10", "ben10"); want.update(D4="ada1", D5="ada2", B10="ben10")
-        same("2 a paste")
-        quiet(pa); key(pa, "Control+z"); type_in(pb, "B11", "ben11"); want["B11"] = "ben11"; del want["D4"], want["D5"]
-        same("2 the paste undone, Ben's typing kept")
-        quiet(pa); key(pa, "Control+y"); want.update(D4="ada1", D5="ada2")
-        same("2 the paste done again")
-        type_in(pb, "C1", "ben typo"); quiet(pb); key(pb, "Control+z")
-        same("2 Ben undoes his own typing, not Ada's paste")
-
-        # 3. A late paste is refused: Ben's work stays, what she typed next in an empty cell too; then it works.
-        copy(pa, "A1:A2", "ada1", "ada2"); lag(pa, 1500)
-        n = heard(pa, "rejected"); type_in(pb, "E5", "ben-e5"); paste(pa, "F4", "ada1", "ada2"); type_in(pa, "H1", "ada-h1")
-        box(pa, n); lag(pa, 0); quiet(pa); want.update(E5="ben-e5", H1="ada-h1")
-        same("3 a late paste refused, typing kept")
-        paste(pa, "F4", "ada1", "ada2"); want.update(F4="ada1", F5="ada2")
-        same("3 the paste done again")
-
-        # 4. A late paste and Ctrl+Z before she hears of the refusal: her step before it is not undone.
-        quiet(pa); lag(pa, 1500)
-        n = heard(pa, "rejected"); type_in(pb, "E6", "ben-e6"); paste(pa, "J4", "ada1", "ada2"); key(pa, "Control+z")
-        box(pa, n); lag(pa, 0); quiet(pa); want["E6"] = "ben-e6"
-        same("4 undo after a refused paste")
-
-        # 5. A late paste, a row put in, and a cell still being typed in: all of it goes, and nothing lands elsewhere.
-        quiet(pa); lag(pa, 1500)
-        n = heard(pa, "rejected"); type_in(pb, "E7", "ben-e7"); paste(pa, "J4", "ada1", "ada2"); run(pa, "home.insertRows", rows="3:3")
-        at(pa, "K9"); pa.bring_to_front(); pa.keyboard.type("half typed"); drawn(pa)
-        box(pa, n); key(pa, "Enter"); key(pa, "Escape")  # Enter would put in what was left open; on a closed cell it opens it
-        lag(pa, 0); quiet(pa); want["E7"] = "ben-e7"
-        same("5 a row and an open cell after a refused paste")
-
-        # 6. Ada is offline for a while: both go on typing, Ben pastes, puts a value where nobody else is, and undoes one.
-        w = heard(pa, "welcome"); pa.evaluate("window.__down = true; window.__live.close()"); time.sleep(1)
-        for i in range(1, 6):
-            type_in(pa, f"L{i}", f"off{i}"); type_in(pb, f"M{i}", f"on{i}"); want.update({f"L{i}": f"off{i}", f"M{i}": f"on{i}"})
-        copy(pb, "B1:B2", "ben1", "ben2"); paste(pb, "N4", "ben1", "ben2"); want.update(N4="ben1", N5="ben2")
-        type_in(pb, "N9", "gone"); quiet(pb); key(pb, "Control+z")
-        time.sleep(1); mine, his = cells(pa), cells(pb)
-        if "M1" in mine or "L1" in his or heard(pa, "welcome") > w: invalid(f"Ada was not offline {mine} {his}")
-        check(mine.get("L5") == "off5", f"{b} 6: Ada sees her own typing while offline", mine); shot(pa, "offline")
-        pa.evaluate("window.__down = false")
-        if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
-        same("6 back from offline")
-        quiet(pa); key(pa, "Control+z"); del want["L5"]
-        same("6 undo after coming back takes her last value only")
-
-        # 7. The connection is cut in the middle of quick typing on both sides, three times.
-        for k in range(3):
-            w = heard(pa, "welcome")
-            for i in range(1, 9):
-                if i == 4: quiet(pa); pa.evaluate("window.__live.close()")
-                for p, col, who in ((pa, "P", "a"), (pb, "Q", "b")):
-                    c = f"{col}{k * 8 + i}"; type_in(p, c, f"{who}{k}x{i}"); want[c] = f"{who}{k}x{i}"
-            if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
-        same("7 cut while typing")
-
-        # 8. Cut while something of Ada's is on its way. `before`: the server never got it; `after`: it did, she did not
-        # hear so. A row put in and Ben's own value on top of hers show whether anything ran twice.
         def settles(what, right, known):
             """Both screens and the file come to `right`; or to it with some of `known` ({words: change}), which is said."""
             ways = [(right, "")]
@@ -252,7 +203,7 @@ def main():
                 got.update(ada=cells(pa), ben=cells(pb), file=in_file(own, s.base, fid))
                 return next((w for w in ways if got["ada"] == got["ben"] == got["file"] == w[0]), None)
             time.sleep(3); first = wait(look, 30); time.sleep(5); way = look()
-            if way and first and way[0] == first[0] and way[1]: print(f"KNOWN (S2b) {b} {what}: {way[1]}", flush=True); shot(pa, "known-" + what.split(":")[0].replace(" ", "-"))
+            if way and first and way[0] == first[0] and way[1]: print(f"KNOWN (S2b-2) {b} {what}: {way[1]}", flush=True); shot(pa, "known-" + what.split(":")[0].replace(" ", "-"))
             else: check(way and first and way[0] == first[0], f"{b} {what}: there exactly once", {w: sorted(set(right.items()) ^ set(g.items()))[:10] for w, g in got.items()})
             want.clear(); want.update(way[0] if way else got["file"])
 
@@ -264,38 +215,208 @@ def main():
             for c in gone: d.pop(c, None)
             d.update(new); return d
 
-        type_in(pb, "A50", "marker"); want["A50"] = "marker"; same("8 before")
-        for when, held, row, low in (("before", "Out", 1, 50), ("after", "In", 2, 51)):
-            quiet(pa); quiet(pb); n = sent(pa, "change")
-            pa.evaluate(f"window.__lag{held} = 600000")
-            type_in(pa, f"T{row}", f"ada {when}"); run(pa, "home.insertRows", rows="40:40")
+        def openfile(kind):
+            """A new file of this kind, shared with Ben, open in both tabs."""
+            nonlocal fid, pa, pb
+            for p in (pa, pb): p.close()
+            name = s.unique("c401")
+            if kind == "csv": r = own.request.post(s.base + f"/api/files?name={quote(name)}.csv&as_is=1&folder=", headers={"Content-Type": "application/octet-stream"}, data=b"")
+            else: r = own.request.post(s.base + f"/api/new?kind=sheet&name={quote(name)}&folder=&token=r{secrets.token_hex(5)}")
+            if not r.ok: invalid(f"new {kind} {r.status} {r.text()[:200]}")
+            fid = r.json()["id"]
+            r = own.request.post(s.base + f"/api/files/{fid}/sharing", headers=J, data=json.dumps({"people": {"bob": "edit"}}))
+            if not r.ok: invalid(f"share {r.status}")
+            pa, pb = openp(ca), openp(cb); want.clear()
+
+        def a_box(p, name):
+            """Whether a box is on screen (it dims an empty corner until it is closed); it is closed then."""
+            time.sleep(1); shot(p, name); dim = corner(p); p.keyboard.press("Escape"); time.sleep(0.8); return dim != corner(p)
+
+        def line(p): return state(p).get("saveStatus", "")
+
+        def cut_restart_back(kind):
+            """Ada's typing and her row are in the file, she did not hear so, and the server restarts before she is back."""
+            type_in(pb, "A50", "marker"); want["A50"] = "marker"; same(f"9 {kind} before"); quiet(pa); quiet(pb)
+            n = sent(pa, "change"); pa.evaluate("window.__lagIn = 600000")
+            type_in(pa, "T2", "ada after"); run(pa, "home.insertRows", rows="40:40")
             if not wait(lambda: sent(pa, "change") == n + 2, 5): invalid(f"not two changes on their way {sent(pa, 'change') - n}")
-            want.pop(f"A{low}"); want[f"A{low + 1}"] = "marker"
-            if when == "after":
-                if not wait(lambda: cells(pb) == {**want, "T2": "ada after"}, 20): invalid(f"the server did not get it {cells(pb)}")
-                type_in(pb, "T2", "ben over"); want["T2"] = "ben over"; time.sleep(1)
-                if cells(pa).get("T2") != "ada after": invalid("Ada heard of it")
-                known = {"the row is there twice": lambda d: with_(d, ("A52",), A53="marker"),
-                         "her value was put over Ben's newer one": lambda d: with_(d, T2="ada after")}
-            else:
-                type_in(pb, "V1", "ben meanwhile"); want.update(T1="ada before", V1="ben meanwhile"); time.sleep(1)
-                if "T1" in cells(pb): invalid("the server got it")
-                known = {}
-            cut_and_back(); settles(f"8 typing and a row, cut {when} the server got them", dict(want), known)
-        for when, held, row in (("before", "Out", 1), ("after", "In", 2)):
-            type_in(pa, f"X{row}", f"stays {when}"); type_in(pa, f"Y{row}", f"undone {when}")
-            want.update({f"X{row}": f"stays {when}", f"Y{row}": f"undone {when}"}); same(f"8 undo, {when}")
-            quiet(pa); n = sent(pa, "undo"); pa.evaluate(f"window.__lag{held} = 600000"); key(pa, "Control+z")
-            if not wait(lambda: sent(pa, "undo") == n + 1, 5): invalid("no undo on its way")
-            undone = f"Y{row}"
-            if when == "after" and not wait(lambda: undone not in cells(pb), 20): invalid("the server did not get the undo")
-            if when == "before" and undone not in cells(pb): invalid("the server got the undo")
-            text = want.pop(undone)
-            known = {} if when == "after" else {"the undo was not done, without a word": lambda d: with_(d, **{undone: text})}
-            cut_and_back(); settles(f"8 undo, cut {when} the server got it", dict(want), known)
-        type_in(pa, "Z2", "ada last"); type_in(pb, "Z3", "ben last"); want.update(Z2="ada last", Z3="ben last"); same("8 after it all")
-        ok = wait(lambda: state(pa).get("saveStatus", "").startswith("Saved") and state(pb).get("saveStatus", "").startswith("Saved"), 20)
-        check(ok, f"{b}: the title row says Saved on both screens", [state(p).get("saveStatus") for p in (pa, pb)])
+            want.pop("A50"); want["A51"] = "marker"
+            if not wait(lambda: cells(pb) == {**want, "T2": "ada after"}, 20): invalid(f"the server did not get it {cells(pb)}")
+            type_in(pb, "T2", "ben over"); want["T2"] = "ben over"; quiet(pb)
+            if cells(pa).get("T2") != "ada after": invalid("Ada heard of it")
+            w, v = heard(pa, "welcome"), heard(pb, "welcome")
+            pa.evaluate("window.__down = true; window.__cut()"); outside("restart")()
+            if not wait(lambda: heard(pb, "welcome") > v, 90): invalid("Ben did not come back")
+            pa.evaluate("window.__down = false")
+            if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
+            time.sleep(1); shot(pa, f"9-{kind}-back"); can_copy(kind)
+            told = a_box(pa, f"9-{kind}-box")
+            if kind == "csv": check(told, f"{b} 9 csv: Ada is told that it can't be known whether her changes arrived")
+            else: check(not told, f"{b} 9 xlsx: Ada is told nothing, the server knows")
+            settles(f"9 {kind}, answer lost and a restart: Ada's row and Ben's newer value", dict(want), {})
+
+        def can_copy(kind):
+            """Whether the words in the box can be selected with the mouse and copied (said, not judged)."""
+            if kind != "csv": return
+            pa.evaluate("window.__copied = null; window.__lost = 0")
+            pa.mouse.move(420, 385); pa.mouse.down(); pa.mouse.move(600, 400, steps=5); pa.mouse.move(780, 440, steps=5); pa.mouse.up(); drawn(pa); shot(pa, "9-csv-selected")
+            key(pa, "Control+c"); time.sleep(0.5)
+            print(f"NOTE {b} copied from the box: {pa.evaluate('window.__copied')!r} (written too late: {pa.evaluate('window.__lost')})", flush=True)
+
+        def restart_while_typing(kind):
+            seen = [heard(p, "welcome") for p in (pa, pb)]; done = None
+            for i in range(1, 16):
+                if i == 4: done = outside("restart")
+                for p, col, who in ((pa, "K", "a"), (pb, "M", "b")): type_in(p, f"{col}{i}", f"{who}{i}"); want[f"{col}{i}"] = f"{who}{i}"
+                if i == 6: run(pb, "home.insertRows", rows="45:45"); want.pop("A51"); want["A52"] = "marker"
+            done()
+            if not wait(lambda: all(heard(p, "welcome") > w for p, w in zip((pa, pb), seen)), 90): invalid("the tabs did not both come back")
+            boxes = [a_box(p, f"9-{kind}-typing-{who}") for p, who in ((pa, "ada"), (pb, "ben"))]
+            check(not any(boxes), f"{b} 9 {kind}: a restart while both type, nobody is asked to check anything", boxes)
+            same(f"9 {kind}, a restart while both type")
+
+        def save_fails(kind):
+            quiet(pb); outside("readonly")(); type_in(pb, "Z5", "not yet"); want["Z5"] = "not yet"
+            if not wait(lambda: line(pa).startswith("Not saved: "), 40): return check(False, f"{b} 9 {kind}: the title row says why it isn't saved", line(pa))
+            why = line(pa); print(f"NOTE {b} {kind}: {why!r}", flush=True)
+            check(line(pb) == why, f"{b} 9 {kind}: both title rows say it isn't saved, and why", [line(pa), line(pb)])
+            boxes = [a_box(p, f"9-{kind}-notsaved-{who}") for p, who in ((pa, "ada"), (pb, "ben"))]; check(all(boxes), f"{b} 9 {kind}: a box says it too", boxes)
+            s.goto(f"/?file={fid}&test", page=pa)
+            if not wait(lambda: state(pa).get("fileId") == fid and heard(pa, "welcome") > 0, 90): invalid("no live connection after loading the page again")
+            time.sleep(1); shot(pa, f"9-{kind}-notsaved-again")
+            check(line(pa) == why, f"{b} 9 {kind}: after loading the page again it still says so", line(pa))
+            check(in_file(own, s.base, fid).get("Z5") is None, f"{b} 9 {kind}: control: it is not in the file yet")
+            outside("writable")()
+            check(wait(lambda: line(pa) == line(pb) == "Saved", 40), f"{b} 9 {kind}: once it could be saved, both say Saved", [line(pa), line(pb)])
+            same(f"9 {kind}, saved after all")
+
+        def release():
+            """Tabs of the release before this one are open and being typed in while ours starts."""
+            outside("old")(); openfile("xlsx")
+            for p in (pa, pb): p.evaluate("window.__old = true")
+            for i in range(1, 4):
+                for p, col, who in ((pa, "A", "ada"), (pb, "B", "ben")): type_in(p, f"{col}{i}", f"{who}{i}"); want[f"{col}{i}"] = f"{who}{i}"
+            same("10 the old release")
+            # Ada has a cell open; Ben goes on typing values.
+            at(pa, "D1"); pa.bring_to_front(); pa.keyboard.type("half typed"); drawn(pa); done = outside("new")
+            for i in range(4, 16): type_in(pb, f"B{i}", f"ben{i}"); want[f"B{i}"] = f"ben{i}"
+            done(); shot(pa, "10-ada-1"); shot(pb, "10-ben-1")
+            fresh = lambda p: p.evaluate("window.__old !== true") and heard(p, "welcome") > 0 and state(p).get("fileId") == fid
+            check(wait(lambda: fresh(pa), 90), f"{b} 10: Ada's old tab, with nothing waiting, loads the new release by itself"); time.sleep(2); shot(pa, "10-ada-2")
+            key(pa, "Enter"); time.sleep(1); mine = cells(pa)
+            check(mine.get("D1") == "half typed", f"{b} 10: the cell Ada had open is still there with her text", mine.get("D1")); want["D1"] = "half typed"
+            by_itself = wait(lambda: fresh(pb), 20); time.sleep(2); shot(pb, "10-ben-2")
+            print(f"NOTE {b} 10: Ben's tab, typed in all the time: {'loaded the new release by itself' if by_itself else 'stays on the old one'}, its line says {line(pb)!r}", flush=True)
+            theirs, file = cells(pb), in_file(own, s.base, fid)
+            print(f"NOTE {b} 10: missing on Ben's screen {sorted(set(want) - set(theirs))}, in the file {sorted(set(want) - set(file))}", flush=True)
+            check(all(theirs.get(f"B{i}") == f"ben{i}" for i in range(1, 16)), f"{b} 10: nothing Ben typed is gone from his screen", theirs)
+            if not by_itself:
+                s.goto(f"/?file={fid}&test", page=pb)
+                if not wait(lambda: fresh(pb), 90): invalid("Ben's tab does not load again")
+                time.sleep(2); shot(pb, "10-ben-3")
+            same("10 after the release")
+
+        if FROM <= 8:
+            # 1. Both type at the same time.
+            for i in range(1, 9):
+                for p, col, who in ((pa, "A", "ada"), (pb, "B", "ben")):
+                    type_in(p, f"{col}{i}", f"{who}{i}"); want[f"{col}{i}"] = f"{who}{i}"
+            same("1 typing")
+
+            # 2. Ada pastes once Ben's work is in; Ben goes on typing. Then she undoes the paste, and does it again (Ctrl+Y).
+            quiet(pa); copy(pa, "A1:A2", "ada1", "ada2"); paste(pa, "D4", "ada1", "ada2")
+            if not wait(lambda: cells(pb).get("D5") == "ada2", 15): invalid(f"the paste did nothing (copying broken?) {cells(pa)}")
+            type_in(pb, "B10", "ben10"); want.update(D4="ada1", D5="ada2", B10="ben10")
+            same("2 a paste")
+            quiet(pa); key(pa, "Control+z"); type_in(pb, "B11", "ben11"); want["B11"] = "ben11"; del want["D4"], want["D5"]
+            same("2 the paste undone, Ben's typing kept")
+            quiet(pa); key(pa, "Control+y"); want.update(D4="ada1", D5="ada2")
+            same("2 the paste done again")
+            type_in(pb, "C1", "ben typo"); quiet(pb); key(pb, "Control+z")
+            same("2 Ben undoes his own typing, not Ada's paste")
+
+            # 3. A late paste is refused: Ben's work stays, what she typed next in an empty cell too; then it works.
+            copy(pa, "A1:A2", "ada1", "ada2"); lag(pa, 1500)
+            n = heard(pa, "rejected"); type_in(pb, "E5", "ben-e5"); paste(pa, "F4", "ada1", "ada2"); type_in(pa, "H1", "ada-h1")
+            box(pa, n); lag(pa, 0); quiet(pa); want.update(E5="ben-e5", H1="ada-h1")
+            same("3 a late paste refused, typing kept")
+            paste(pa, "F4", "ada1", "ada2"); want.update(F4="ada1", F5="ada2")
+            same("3 the paste done again")
+
+            # 4. A late paste and Ctrl+Z before she hears of the refusal: her step before it is not undone.
+            quiet(pa); lag(pa, 1500)
+            n = heard(pa, "rejected"); type_in(pb, "E6", "ben-e6"); paste(pa, "J4", "ada1", "ada2"); key(pa, "Control+z")
+            box(pa, n); lag(pa, 0); quiet(pa); want["E6"] = "ben-e6"
+            same("4 undo after a refused paste")
+
+            # 5. A late paste, a row put in, and a cell still being typed in: all of it goes, and nothing lands elsewhere.
+            quiet(pa); lag(pa, 1500)
+            n = heard(pa, "rejected"); type_in(pb, "E7", "ben-e7"); paste(pa, "J4", "ada1", "ada2"); run(pa, "home.insertRows", rows="3:3")
+            at(pa, "K9"); pa.bring_to_front(); pa.keyboard.type("half typed"); drawn(pa)
+            box(pa, n); key(pa, "Enter"); key(pa, "Escape")  # Enter would put in what was left open; on a closed cell it opens it
+            lag(pa, 0); quiet(pa); want["E7"] = "ben-e7"
+            same("5 a row and an open cell after a refused paste")
+
+            # 6. Ada is offline for a while: both go on typing, Ben pastes, puts a value where nobody else is, and undoes one.
+            w = heard(pa, "welcome"); pa.evaluate("window.__down = true; window.__live.close()"); time.sleep(1)
+            for i in range(1, 6):
+                type_in(pa, f"L{i}", f"off{i}"); type_in(pb, f"M{i}", f"on{i}"); want.update({f"L{i}": f"off{i}", f"M{i}": f"on{i}"})
+            copy(pb, "B1:B2", "ben1", "ben2"); paste(pb, "N4", "ben1", "ben2"); want.update(N4="ben1", N5="ben2")
+            type_in(pb, "N9", "gone"); quiet(pb); key(pb, "Control+z")
+            time.sleep(1); mine, his = cells(pa), cells(pb)
+            if "M1" in mine or "L1" in his or heard(pa, "welcome") > w: invalid(f"Ada was not offline {mine} {his}")
+            check(mine.get("L5") == "off5", f"{b} 6: Ada sees her own typing while offline", mine); shot(pa, "offline")
+            pa.evaluate("window.__down = false")
+            if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
+            same("6 back from offline")
+            quiet(pa); key(pa, "Control+z"); del want["L5"]
+            same("6 undo after coming back takes her last value only")
+
+            # 7. The connection is cut in the middle of quick typing on both sides, three times.
+            for k in range(3):
+                w = heard(pa, "welcome")
+                for i in range(1, 9):
+                    if i == 4: quiet(pa); pa.evaluate("window.__live.close()")
+                    for p, col, who in ((pa, "P", "a"), (pb, "Q", "b")):
+                        c = f"{col}{k * 8 + i}"; type_in(p, c, f"{who}{k}x{i}"); want[c] = f"{who}{k}x{i}"
+                if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
+            same("7 cut while typing")
+
+            # 8. Cut while something of Ada's is on its way. `before`: the server never got it; `after`: it did, she did not
+            # hear so. A row put in and Ben's own value on top of hers show whether anything ran twice.
+            type_in(pb, "A50", "marker"); want["A50"] = "marker"; same("8 before")
+            for when, held, row, low in (("before", "Out", 1, 50), ("after", "In", 2, 51)):
+                quiet(pa); quiet(pb); n = sent(pa, "change")
+                pa.evaluate(f"window.__lag{held} = 600000")
+                type_in(pa, f"T{row}", f"ada {when}"); run(pa, "home.insertRows", rows="40:40")
+                if not wait(lambda: sent(pa, "change") == n + 2, 5): invalid(f"not two changes on their way {sent(pa, 'change') - n}")
+                want.pop(f"A{low}"); want[f"A{low + 1}"] = "marker"
+                if when == "after":
+                    if not wait(lambda: cells(pb) == {**want, "T2": "ada after"}, 20): invalid(f"the server did not get it {cells(pb)}")
+                    type_in(pb, "T2", "ben over"); want["T2"] = "ben over"; time.sleep(1)
+                    if cells(pa).get("T2") != "ada after": invalid("Ada heard of it")
+                else:
+                    type_in(pb, "V1", "ben meanwhile"); want.update(T1="ada before", V1="ben meanwhile"); time.sleep(1)
+                    if "T1" in cells(pb): invalid("the server got it")
+                cut_and_back(); settles(f"8 typing and a row, cut {when} the server got them", dict(want), {})
+            for when, held, row in (("before", "Out", 1), ("after", "In", 2)):
+                type_in(pa, f"X{row}", f"stays {when}"); type_in(pa, f"Y{row}", f"undone {when}")
+                want.update({f"X{row}": f"stays {when}", f"Y{row}": f"undone {when}"}); same(f"8 undo, {when}")
+                quiet(pa); n = sent(pa, "undo"); pa.evaluate(f"window.__lag{held} = 600000"); key(pa, "Control+z")
+                if not wait(lambda: sent(pa, "undo") == n + 1, 5): invalid("no undo on its way")
+                undone = f"Y{row}"
+                if when == "after" and not wait(lambda: undone not in cells(pb), 20): invalid("the server did not get the undo")
+                if when == "before" and undone not in cells(pb): invalid("the server got the undo")
+                text = want.pop(undone)
+                known = {} if when == "after" else {"the undo was not done, without a word": lambda d: with_(d, **{undone: text})}
+                cut_and_back(); settles(f"8 undo, cut {when} the server got it", dict(want), known)
+            type_in(pa, "Z2", "ada last"); type_in(pb, "Z3", "ben last"); want.update(Z2="ada last", Z3="ben last"); same("8 after it all")
+            ok = wait(lambda: state(pa).get("saveStatus", "").startswith("Saved") and state(pb).get("saveStatus", "").startswith("Saved"), 20)
+            check(ok, f"{b}: the title row says Saved on both screens", [state(p).get("saveStatus") for p in (pa, pb)])
+        for kind in ("xlsx", "csv") if OUTSIDE and FROM <= 9 else ():
+            openfile(kind); cut_restart_back(kind); restart_while_typing(kind); save_fails(kind)
+        if OUTSIDE: release()
+        else: print("SKIPPED parts 9 and 10 (argument `outside`)", flush=True)
         shot(pa, "end")
         # The check itself sees a missing value.
         run(pa, "cell.set", cell="Z1", input="not expected"); check(cells(pa) != want, "control: a difference is noticed")
