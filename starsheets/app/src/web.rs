@@ -386,6 +386,7 @@ impl eframe::App for WebShell {
         starbase_design::typing::install(ctx);
         crate::emacs_keys::strip(ctx, raw);
         drop_alt_text(raw);
+        starbase_design::copy_out::begin(ctx, &raw.events);
         self.input.raw_input(raw);
         self.autolink.saw_input(raw);
         crate::textmenu::raw_input(raw);
@@ -446,7 +447,7 @@ impl eframe::App for WebShell {
             self.share.ui(&ctx);
             self.account.ui(&ctx);
             crate::house::style_tooltips(&ctx);
-            copy_without_https(&ctx);
+            hand_out_copy(&ctx, false);
             return;
         }
         // "Restored … Undo" after a restore (version history is closed by then).
@@ -531,13 +532,11 @@ impl eframe::App for WebShell {
         crate::pasteprompt::ui(&ctx);
         crate::house::style_tooltips(&ctx);
         note_copies(ui.ctx());
-        copy_without_https(ui.ctx());
+        hand_out_copy(ui.ctx(), self.app.session.clipboard.as_ref().is_some_and(|c| c.cut));
         self.input.end_frame(&ctx);
     }
 }
 
-/// On plain http eframe can't copy (it needs a secure context): take this frame's copied text
-/// and give it to the shared copy bridge (`starbase_clipboard::copy`) instead.
 /// Remembers this frame's copied text for menu Paste (crate starbase-clipboard, which forgets it
 /// once the tab loses the focus: `watch_focus`).
 fn note_copies(ctx: &egui::Context) {
@@ -552,29 +551,24 @@ fn note_copies(ctx: &egui::Context) {
     }
 }
 
-fn copy_without_https(ctx: &egui::Context) {
-    // A copy from a note with formatting puts the text and its HTML form on the clipboard (card 171 slice 5).
-    if let Some((text, html)) = starbase_design::rich_note::edit::paste::take_copy() {
-        ctx.output_mut(|o| o.commands.retain(|c| !matches!(c, egui::OutputCommand::CopyText(_))));
-        page_copy(&text, Some(&html));
-        return;
+thread_local! {
+    /// The clipboard refused the cells copied or cut last (`copy_html`).
+    static CELLS_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Hands this frame's copy to the clipboard, or says that it was refused. A copy from a note with formatting
+/// has its HTML form too (card 171 slice 5). `cut_cells`: the cells copied last are cut.
+fn hand_out_copy(ctx: &egui::Context, cut_cells: bool) {
+    use starbase_design::copy_out;
+    let mut taken = copy_out::taken(ctx, 0);
+    if CELLS_REFUSED.take() {
+        taken = if cut_cells { copy_out::Taken::CutLater } else { copy_out::Taken::Copy };
+        // Refused later, by the browser's own way: nothing is left to try in this frame.
+        if !ctx.output(|o| o.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(_)))) {
+            copy_out::say(ctx, taken);
+        }
     }
-    if web_sys::window().is_none_or(|w| w.is_secure_context()) {
-        return;
-    }
-    let mut texts = Vec::new();
-    ctx.output_mut(|o| {
-        o.commands.retain(|c| match c {
-            egui::OutputCommand::CopyText(t) => {
-                texts.push(t.clone());
-                false
-            }
-            _ => true,
-        });
-    });
-    if let Some(t) = texts.pop() {
-        page_copy(&t, None);
-    }
+    copy_out::end_frame(ctx, starbase_design::rich_note::edit::paste::take_copy(), taken);
 }
 
 /// Puts text (and HTML) on the clipboard through the shared copy bridge (works on plain http);
@@ -654,9 +648,13 @@ fn take_menu_paste(app: &mut gridcraft_ui_egui::SheetApp) {
 
 fn services(inbox: Inbox, ctx: egui::Context) -> Services {
     let open_inbox = inbox.clone();
-    let picture_ctx = ctx.clone();
+    let (picture_ctx, copy_ctx) = (ctx.clone(), ctx.clone());
     Services {
-        copy_html: Some(Box::new(copy_html)),
+        copy_html: Some(Box::new(move |html, text| {
+            let done = copy_html(&copy_ctx, html, text);
+            CELLS_REFUSED.set(done.is_err());
+            done
+        })),
         // Menu Paste: the Paste standard (menu_paste_start; answered next frame, take_menu_paste).
         paste_start: Some(Box::new({
             let ctx = ctx.clone();
@@ -736,7 +734,7 @@ fn take_paste_html() -> Option<String> {
 }
 
 /// Start inside the copy gesture; deferring `write` can lose browser user activation.
-fn copy_html(html: &str, text: &str) -> Result<(), String> {
+fn copy_html(ctx: &egui::Context, html: &str, text: &str) -> Result<(), String> {
     crate::editmenu::remember_copy(text);
     let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
     let window = web_sys::window().ok_or("no window")?;
@@ -767,12 +765,14 @@ fn copy_html(html: &str, text: &str) -> Result<(), String> {
     }
     let item = web_sys::ClipboardItem::new_with_record_from_str_to_blob_promise(&data).map_err(js)?;
     let promise = clipboard.write(&js_sys::Array::of1(&item));
-    let text = text.to_owned();
+    let (text, ctx) = (text.to_owned(), ctx.clone());
     wasm_bindgen_futures::spawn_local(async move {
         if let Err(e) = wasm_bindgen_futures::JsFuture::from(promise).await {
             log::warn!("Rich clipboard write failed; trying plain text: {e:?}");
             if let Err(e) = wasm_bindgen_futures::JsFuture::from(clipboard.write_text(&text)).await {
                 log::error!("Plain-text clipboard fallback also failed: {e:?}");
+                CELLS_REFUSED.set(true);
+                ctx.request_repaint();
             }
         }
     });
@@ -929,12 +929,28 @@ pub(crate) fn paste_catch(on: bool) {
     }
 }
 
-/// Puts `text` on the computer's clipboard to stand for Starbase's own Copy (index.html `__sbClipMark`).
-pub(crate) fn clip_mark(text: &str) {
+/// Puts `text` on the computer's clipboard to stand for Starbase's own Copy or Cut (index.html
+/// `__sbClipMark`), and says so when the clipboard refuses it: a paste would bring something older.
+pub(crate) fn clip_mark(ctx: &egui::Context, text: &str, cut: bool) {
+    use starbase_design::copy_out::{Taken, say};
     let Some(w) = web_sys::window() else { return };
-    if let Some(f) = js_sys::Reflect::get(&w, &"__sbClipMark".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
-        let _ = f.call1(&JsValue::NULL, &text.into());
-    }
+    let taken = if cut { Taken::CutLater } else { Taken::Copy };
+    let mark = js_sys::Reflect::get(&w, &"__sbClipMark".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok());
+    let written = mark.and_then(|f| f.call1(&JsValue::NULL, &text.into()).ok()).and_then(|p| p.dyn_into::<js_sys::Promise>().ok());
+    let Some(written) = written else {
+        // Plain http: the page's copy bridge.
+        if !page_copy(text, None) {
+            say(ctx, taken);
+        }
+        return;
+    };
+    let ctx = ctx.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(e) = wasm_bindgen_futures::JsFuture::from(written).await {
+            log::warn!("copying files: {e:?}");
+            say(&ctx, taken);
+        }
+    });
 }
 
 /// Whether the page may read the computer's clipboard from a menu (an https page with the Clipboard API).

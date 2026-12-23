@@ -174,8 +174,8 @@ impl Store for Retrying {
     fn paste_pictures(&self, from_key: bool, got: Box<dyn FnOnce(Pasted)>) {
         self.inner.paste_pictures(from_key, got);
     }
-    fn clip_mark(&self, text: &str) {
-        self.inner.clip_mark(text);
+    fn clip_mark(&self, ctx: &egui::Context, text: &str, cut: bool) {
+        self.inner.clip_mark(ctx, text, cut);
     }
     fn paste_catch(&self, on: bool) {
         self.inner.paste_catch(on);

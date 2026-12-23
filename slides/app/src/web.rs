@@ -77,6 +77,8 @@ pub fn start() {
                         return Ok(Box::new(presenter) as Box<dyn eframe::App>);
                     }
                     starbase_clipboard::watch_focus();
+                    // Copying to other programs works on plain http too (card 430).
+                    starbase_clipboard::install_copy_bridge();
                     let inbox: Inbox = Inbox::default();
                     let appearance = watch_appearance(&cc.egui_ctx);
                     let mode = if appearance.get() { crate::theme::Mode::Dark } else { crate::theme::Mode::Light };
@@ -257,6 +259,7 @@ impl eframe::App for WebShell {
                 )
             });
         }
+        starbase_design::copy_out::begin(ctx, &raw.events);
         if crate::shell::take_alt_slash(&mut raw.events) {
             self.shell.search_key = true;
             ctx.request_repaint();
@@ -299,6 +302,9 @@ impl eframe::App for WebShell {
             link.keep_own(&mut self.app);
         }
         crate::pasteprompt::ui(ui.ctx());
+        let mark = self.app.session.active().map_or(0, |d| d.revision);
+        let taken = starbase_design::copy_out::taken(ui.ctx(), mark);
+        starbase_design::copy_out::end_frame(ui.ctx(), None, taken);
     }
 }
 

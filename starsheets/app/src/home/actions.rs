@@ -186,7 +186,7 @@ impl Home {
         }
         house::menu_sep(ui);
         if row(ui, "content_copy", "Copy", "Ctrl+C", !is_space) {
-            self.set_clipboard(targets.clone(), false);
+            self.set_clipboard(ui.ctx(), targets.clone(), false);
             ui.close();
         }
         if row(ui, "drive_file_move", "Move to…", "", can_edit && !is_space) {
@@ -206,7 +206,7 @@ impl Home {
             ui.close();
         }
         if row(ui, "content_cut", "Cut", "Ctrl+X", can_edit && !is_space) {
-            self.set_clipboard(targets.clone(), true);
+            self.set_clipboard(ui.ctx(), targets.clone(), true);
             ui.close();
         }
         if let Item::Folder(f) = item
@@ -332,9 +332,10 @@ impl Home {
 
     /// Starbase's own Copy/Cut; a short text also goes on the computer's clipboard, so a picture
     /// copied there earlier is not what Ctrl+V pastes next.
-    pub(super) fn set_clipboard(&mut self, items: Vec<Item>, cut: bool) {
+    pub(super) fn set_clipboard(&mut self, ctx: &egui::Context, items: Vec<Item>, cut: bool) {
         let n = items.len();
-        self.store.clip_mark(&format!("Starbase: {n} item{} {}", if n == 1 { "" } else { "s" }, if cut { "cut" } else { "copied" }));
+        let text = format!("Starbase: {n} item{} {}", if n == 1 { "" } else { "s" }, if cut { "cut" } else { "copied" });
+        self.store.clip_mark(ctx, &text, cut);
         self.clipboard = Some((items, cut));
     }
 
@@ -706,7 +707,7 @@ impl Home {
                 photos::Out::Folder(path, all) => self.photo_filter_folder(ctx, &path, all),
                 photos::Out::Delete(ids, n) => self.delete_saying(ctx, ids.into_iter().map(Item::File).collect(), bin_note(n, "pictures", "the Bin")),
                 photos::Out::Info(id) => self.show_details(ctx, Item::File(id)),
-                photos::Out::Copy(ids) => self.set_clipboard(ids.into_iter().map(Item::File).collect(), false),
+                photos::Out::Copy(ids) => self.set_clipboard(ctx, ids.into_iter().map(Item::File).collect(), false),
                 photos::Out::NewFolder => {
                     if let Some(folder) = self.photo_folder() {
                         let url = format!("api/folders?path={}&name=New%20folder", enc(&folder));

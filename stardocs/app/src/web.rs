@@ -451,6 +451,7 @@ impl eframe::App for WebShell {
     /// Forwards this frame's raw browser input to the app before widgets run.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::emacs_keys::strip(ctx, raw);
+        starbase_design::copy_out::begin(ctx, &raw.events);
         self.app.raw_input_hook(ctx, raw);
     }
 
@@ -500,28 +501,8 @@ impl eframe::App for WebShell {
         for (label, rect) in items.unwrap_or_default() {
             crate::shell::target(ui.ctx(), &format!("context: {label}"), rect);
         }
-        copy_without_https(ui.ctx());
-    }
-}
-
-/// On plain http eframe can't copy (it needs a secure context, #20): take this frame's copied
-/// text and give it to the shared copy bridge (`starbase_clipboard::copy`) instead.
-fn copy_without_https(ctx: &egui::Context) {
-    if web_sys::window().is_none_or(|w| w.is_secure_context()) {
-        return;
-    }
-    let mut texts = Vec::new();
-    ctx.output_mut(|o| {
-        o.commands.retain(|c| match c {
-            egui::OutputCommand::CopyText(t) => {
-                texts.push(t.clone());
-                false
-            }
-            _ => true,
-        });
-    });
-    if let Some(t) = texts.pop() {
-        starbase_clipboard::copy(&t, None);
+        let taken = starbase_design::copy_out::taken(ui.ctx(), self.app.session.undo_mark());
+        starbase_design::copy_out::end_frame(ui.ctx(), None, taken);
     }
 }
 
