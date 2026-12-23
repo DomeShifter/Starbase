@@ -33,6 +33,8 @@ mod backup;
 mod bin_roles_tests;
 #[cfg(test)]
 mod binpurge_route_tests;
+#[cfg(test)]
+mod caller_who_tests;
 mod changesource;
 mod clock;
 mod commenting;
