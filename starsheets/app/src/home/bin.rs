@@ -373,7 +373,8 @@ impl Home {
             // Every row keeps its own three ids (itself, Restore, Delete forever) while the list
             // moves, so a press on one row never counts as a click on another.
             ui.skip_ahead_auto_ids(3 * seen.start);
-            for b in self.bin_rows()[seen].to_vec() {
+            let rows = self.bin_rows()[seen].to_vec();
+            for b in rows {
                 let (r, _) = ui.allocate_exact_size(vec2(w, tall), Sense::hover());
                 let p = ui.painter().clone();
                 if let Some(img) = crate::icons::icon(if b.folder { "folder" } else { super::items::kind_icon(&b.original) }) {
