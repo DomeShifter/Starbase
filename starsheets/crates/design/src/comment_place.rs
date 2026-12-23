@@ -2,10 +2,13 @@
 //! the page and the server. Plain text in, a place out; formatting plays no part. Never on other
 //! text: what can't be told for certain is [`Found::Unsure`].
 //!
-//! A paragraph is found again by its text: the only long one with it; a short one or one of several
-//! equal ones only when a neighbour is the same too. What is left lies between two found ones:
-//! unchanged paragraphs at the beginning and end first, then unchanged letters, and what is left
-//! of the comment's text carries it.
+//! 1. Exactly one paragraph differs: all others are where they were.
+//! 2. Else a fixed point is a text that is there once, before and now (also the beginning and the
+//!    end). A long one is found wherever it went, any other paragraph only when all from the fixed
+//!    point before it to the one after it is the same.
+//! 3. An edited paragraph is looked for between its two fixed points, by its unchanged letters; a
+//!    short or repeated one only when it stands there alone, before and now.
+//! 4. Gone: nothing of it is left there, and its paragraph is nowhere else.
 //!
 //! The caller takes out what isn't text: WordCraft keeps comment marks and other objects as
 //! characters of the paragraph, and a mark that comes or goes would count as a change.
@@ -43,9 +46,9 @@ pub fn find(old: &[&str], new: &[&str], span: Span) -> Found {
     if old.iter().chain(new).any(|p| p.contains(PARA)) || span.start > span.end || !inside(span.start) || !inside(span.end) {
         return Found::Unsure;
     }
-    let map = found_again(old, new);
+    let known = found_again(old, new);
     if span.start == span.end {
-        return point(old, new, &map, span.start);
+        return point(old, new, &known, span.start);
     }
     // The first and the last letter of it that are still there.
     let mut first = None;
@@ -54,7 +57,7 @@ pub fn find(old: &[&str], new: &[&str], span: Span) -> Found {
     for para in span.start.para..=span.end.para {
         let from = if para == span.start.para { span.start.at } else { 0 };
         let to = if para == span.end.para { span.end.at } else { old[para].chars().count() };
-        let Some(left) = letters_left(old, new, &map, para, from, to) else { return Found::Unsure };
+        let Some(left) = letters_left(old, new, &known, para, from, to) else { return Found::Unsure };
         let words: String = old[para].chars().take(to).skip(from).collect();
         all += letters(words.chars());
         if let Some((a, b, stay)) = left {
@@ -62,9 +65,9 @@ pub fn find(old: &[&str], new: &[&str], span: Span) -> Found {
             last = Some(b);
             kept += stay;
         } else if from < to {
-            // As often in the text as before: it was moved, or stands in a paragraph changed twice.
+            // Still there, or its words are as often in the text as before: it may have been moved.
             let count = |t: &[&str]| t.iter().map(|p| p.matches(&words).count()).sum::<usize>();
-            if count(new) >= count(old) {
+            if new.contains(&old[para]) || count(new) >= count(old) {
                 return Found::Unsure;
             }
         }
@@ -74,7 +77,7 @@ pub fn find(old: &[&str], new: &[&str], span: Span) -> Found {
         return Found::Unsure;
     }
     // Text from elsewhere that now stands in between was never commented on.
-    let stranger = map.iter().enumerate().any(|(o, n)| {
+    let stranger = known.same.iter().enumerate().any(|(o, n)| {
         let within = n.is_some_and(|n| start.para < n && n < end.para);
         within && !(span.start.para..=span.end.para).contains(&o)
     });
@@ -84,59 +87,46 @@ pub fn find(old: &[&str], new: &[&str], span: Span) -> Found {
 /// A text with fewer letters than this ("Yes", a name, nothing) says little by itself.
 const SHORT: usize = 20;
 
-/// For each paragraph of `old`, the same one in `new` when that is certain. No two are the same one.
-fn found_again(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
-    let alone = |t: &[&str], i: usize| t[i].to_string();
-    let between = |t: &[&str], i: usize| (i.checked_sub(1).map(|b| t[b].to_string()), t[i].to_string(), t.get(i + 1).map(|n| n.to_string()));
-    let (old_alone, new_alone) = (places(old, alone), places(new, alone));
-    let (old_between, new_between) = (places(old, between), places(new, between));
-    let mut map: Vec<Option<usize>> = (0..old.len())
-        .map(|i| {
-            let (same_old, same_new) = (old_alone.get(old[i])?, new_alone.get(old[i])?);
-            // A neighbour that is the same: not the edge, not empty, not the same text again, and
-            // only once in both texts (an owner's name stands beside every row of a table).
-            let beside = |n: &usize| {
-                let once = |t: &str| [&old_alone, &new_alone].iter().all(|all| all.get(t).is_some_and(|at| at.len() == 1));
-                let same = |a: Option<&&str>, b: Option<&&str>| a == b && a.is_some_and(|t| !t.is_empty() && *t != old[i] && once(t));
-                let before = |t: usize| t.checked_sub(1);
-                same(before(i).and_then(|b| old.get(b)), before(*n).and_then(|b| new.get(b))) || same(old.get(i + 1), new.get(n + 1))
-            };
-            if let ([_], [n]) = (same_old.as_slice(), same_new.as_slice()) {
-                return Some(*n).filter(|n| old[i].chars().count() >= SHORT || beside(n));
-            }
-            let here = between(old, i);
-            if let (Some([_]), Some([n])) = (old_between.get(&here).map(Vec::as_slice), new_between.get(&here).map(Vec::as_slice)) {
-                return Some(*n).filter(beside);
-            }
-            let nth = same_old.iter().position(|o| *o == i)?;
-            if same_old.len() == same_new.len() { same_new.get(nth).copied().filter(beside) } else { None }
-        })
-        .collect();
-    one_each(&mut map);
-    // Between the found ones: what still stands at the beginning or end of the changed part.
-    let mut from = 0;
-    while from < map.len() {
-        if map[from].is_none()
-            && let Some(g) = gap(&map, new.len(), from)
-        {
-            let (a, b) = (&old[g.old.0..g.old.1], &new[g.new.0..g.new.1]);
-            for rel in 0..a.len() {
-                let read = |end_first: bool| still(unchanged(a, b, end_first), a.len(), b.len(), rel);
-                map[g.old.0 + rel] = read(false).filter(|n| read(true) == Some(*n)).map(|n| g.new.0 + n);
-            }
-            from = g.old.1;
-        }
-        from += 1;
-    }
-    one_each(&mut map);
-    map
+/// For each old paragraph its place in the new text, when that is certain.
+struct Known {
+    /// Found again, with the same text.
+    same: Vec<Option<usize>>,
+    /// The fixed points: what isn't found again lies between them.
+    fixed: Vec<Option<usize>>,
 }
 
-/// Two old paragraphs that would be one new one: neither is certain.
-fn one_each(map: &mut [Option<usize>]) {
-    let mut times: HashMap<usize, usize> = HashMap::new();
-    map.iter().flatten().for_each(|n| *times.entry(*n).or_default() += 1);
-    map.iter_mut().for_each(|m| *m = m.filter(|n| times.get(n) == Some(&1)));
+fn found_again(old: &[&str], new: &[&str]) -> Known {
+    if old.len() == new.len() && old.iter().zip(new).filter(|(a, b)| a != b).count() == 1 {
+        let same: Vec<_> = (0..old.len()).map(|i| (old[i] == new[i]).then_some(i)).collect();
+        return Known { fixed: same.clone(), same };
+    }
+    let (in_old, in_new) = (places(old), places(new));
+    let once = |t: &str| match (in_old.get(t)?.as_slice(), in_new.get(t)?.as_slice()) {
+        ([_], [n]) if !t.is_empty() => Some(*n),
+        _ => None,
+    };
+    let fixed: Vec<Option<usize>> = old.iter().map(|t| once(t)).collect();
+    // Counted from 1, so that the beginning is 0.
+    let mut points = vec![(0, 0)];
+    points.extend(fixed.iter().enumerate().filter_map(|(o, n)| Some((o + 1, (*n)? + 1))));
+    points.push((old.len() + 1, new.len() + 1));
+    let runs: Vec<bool> = points.windows(2).map(|p| new.get(p[0].1..p[1].1 - 1) == Some(&old[p[0].0..p[1].0 - 1])).collect();
+    let mut same = vec![None; old.len()];
+    for (p, _) in points.windows(2).zip(&runs).filter(|(_, equal)| **equal) {
+        for (rel, place) in same[p[0].0..p[1].0 - 1].iter_mut().enumerate() {
+            *place = Some(p[0].1 + rel);
+        }
+    }
+    for (p, around) in points[1..].iter().zip(runs.windows(2)) {
+        if is_long(old[p.0 - 1]) || (around[0] && around[1]) {
+            same[p.0 - 1] = Some(p.1 - 1);
+        }
+    }
+    Known { same, fixed }
+}
+
+fn is_long(text: &str) -> bool {
+    text.chars().count() >= SHORT
 }
 
 /// Where item `i` of `a_len` is among `b_len`, when it is in the unchanged beginning or end.
@@ -149,25 +139,30 @@ fn letters(text: impl Iterator<Item = char>) -> usize {
     text.filter(|c| !c.is_whitespace()).count()
 }
 
-/// The paragraphs by what `key` says of each.
-fn places<K: std::hash::Hash + Eq>(paras: &[&str], key: impl Fn(&[&str], usize) -> K) -> HashMap<K, Vec<usize>> {
-    let mut out: HashMap<K, Vec<usize>> = HashMap::new();
-    for i in 0..paras.len() {
-        out.entry(key(paras, i)).or_default().push(i);
-    }
+/// Where each text stands.
+fn places<'a>(paras: &[&'a str]) -> HashMap<&'a str, Vec<usize>> {
+    let mut out: HashMap<&str, Vec<usize>> = HashMap::new();
+    paras.iter().enumerate().for_each(|(i, t)| out.entry(t).or_default().push(i));
     out
 }
 
-/// The changed paragraphs around one, between the nearest found ones: first and end, old and new.
+/// The paragraphs around one, between the nearest fixed points: first and end, old and new.
 struct Gap {
     old: (usize, usize),
     new: (usize, usize),
 }
 
-fn gap(map: &[Option<usize>], new_len: usize, para: usize) -> Option<Gap> {
-    let before = (0..para).rev().find_map(|i| Some((i, map[i]?)));
-    let after = (para + 1..map.len()).find_map(|i| Some((i, map[i]?)));
-    let old = (before.map_or(0, |(o, _)| o + 1), after.map_or(map.len(), |(o, _)| o));
+impl Gap {
+    /// One paragraph before, and one now.
+    fn alone(&self) -> bool {
+        self.old.1 - self.old.0 == 1 && self.new.1 - self.new.0 == 1
+    }
+}
+
+fn gap(fixed: &[Option<usize>], new_len: usize, para: usize) -> Option<Gap> {
+    let before = (0..para).rev().find_map(|i| Some((i, fixed[i]?)));
+    let after = (para + 1..fixed.len()).find_map(|i| Some((i, fixed[i]?)));
+    let old = (before.map_or(0, |(o, _)| o + 1), after.map_or(fixed.len(), |(o, _)| o));
     let new = (before.map_or(0, |(_, n)| n + 1), after.map_or(new_len, |(_, n)| n));
     (new.0 <= new.1).then_some(Gap { old, new })
 }
@@ -184,14 +179,18 @@ fn unchanged<T: PartialEq>(a: &[T], b: &[T], end_first: bool) -> (usize, usize) 
 /// Where the first and last letters left of `from..to` in paragraph `para` are now (the end is
 /// after the last), and how many are left. `None`: can't tell; `Some(None)`: none is left.
 #[allow(clippy::option_option, reason = "can't tell, nothing left, and here are three answers")]
-fn letters_left(old: &[&str], new: &[&str], map: &[Option<usize>], para: usize, from: usize, to: usize) -> Option<Option<(Spot, Spot, usize)>> {
+fn letters_left(old: &[&str], new: &[&str], known: &Known, para: usize, from: usize, to: usize) -> Option<Option<(Spot, Spot, usize)>> {
     if from == to {
         return Some(None);
     }
-    if let Some(n) = map[para] {
+    if let Some(n) = known.same[para] {
         return Some(Some((Spot { para: n, at: from }, Spot { para: n, at: to }, letters(old[para].chars().take(to).skip(from)))));
     }
-    let gap = gap(map, new.len(), para)?;
+    let gap = gap(&known.fixed, new.len(), para)?;
+    let own = is_long(old[para]) && !new.contains(&old[para]) && old.iter().filter(|t| **t == old[para]).count() == 1;
+    if !own && !gap.alone() && gap.new.0 < gap.new.1 {
+        return None;
+    }
     let a: Vec<char> = old[gap.old.0..gap.old.1].join(PARA).chars().collect();
     let b: Vec<char> = new[gap.new.0..gap.new.1].join(PARA).chars().collect();
     let skip: usize = old[gap.old.0..para].iter().map(|p| p.chars().count() + 1).sum();
@@ -230,16 +229,16 @@ fn letters_left(old: &[&str], new: &[&str], map: &[Option<usize>], para: usize, 
 }
 
 /// A comment on no text at all (an empty cell): its paragraph, or the one now in its place.
-fn point(old: &[&str], new: &[&str], map: &[Option<usize>], spot: Spot) -> Found {
+fn point(old: &[&str], new: &[&str], known: &Known, spot: Spot) -> Found {
     let at = |para, at| Found::At(Span { start: Spot { para, at }, end: Spot { para, at } });
-    if let Some(n) = map[spot.para] {
+    if let Some(n) = known.same[spot.para] {
         return at(n, spot.at);
     }
-    let Some(gap) = gap(map, new.len(), spot.para) else { return Found::Unsure };
+    let Some(gap) = gap(&known.fixed, new.len(), spot.para) else { return Found::Unsure };
     if gap.new.0 == gap.new.1 {
-        return Found::Gone;
+        return if new.contains(&old[spot.para]) { Found::Unsure } else { Found::Gone };
     }
-    if gap.old.1 - gap.old.0 != 1 || gap.new.1 - gap.new.0 != 1 {
+    if !gap.alone() {
         return Found::Unsure;
     }
     let (a, b): (Vec<char>, Vec<char>) = (old[spot.para].chars().collect(), new[gap.new.0].chars().collect());
