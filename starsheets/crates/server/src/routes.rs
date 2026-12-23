@@ -51,7 +51,7 @@ pub enum Owner {
     Sso,
     /// Desktop-app sign-in and the list of connected desktop apps (accounts/device_api.rs).
     Devices,
-    /// Settings > Storage (`storage()` in main.rs).
+    /// Settings > Storage (storage_api.rs).
     Storage,
     /// How each storage folder hears about outside changes (owner only; dispatch.rs).
     StorageWatch,

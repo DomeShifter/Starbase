@@ -305,6 +305,10 @@ fn stamp() -> String {
 /// `current` describes the file as it is now until the next save makes it a version.
 const VERSIONS_META: &str = "versions.json";
 
+/// The name of the version kept of a Word file as it came from outside (card 499). Docs drops some
+/// of Word's tracked changes when it saves (rows, cells, styles), so what they were stays findable:
+/// a named version is never thinned out ([`thin`]).
+const AS_IT_CAME: &str = "As it came";
 /// The longest version name.
 const MAX_VERSION_NAME: usize = 100;
 /// Biggest file (bytes) whose versions get a change summary.
@@ -334,6 +338,19 @@ fn version_stem(name: &str) -> &str {
 /// A version file's lower-case extension with its dot ("" if none).
 fn version_ext(p: &Path) -> String {
     p.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default()
+}
+
+/// Whether a version that has a name holds exactly what the file does. One that can't be read
+/// doesn't count.
+fn named_already(folder: &Path, meta: &Map<String, Value>, path: &Path) -> bool {
+    let named = |n: &&String| meta.get(*n).is_some_and(|e| e["name"].as_str().is_some_and(|s| !s.is_empty()));
+    let len = |p: &Path| fs::metadata(p).ok().map(|m| m.len());
+    let size = len(path);
+    version_names(folder)
+        .iter()
+        .filter(named)
+        .map(|n| folder.join(n))
+        .any(|v| size.is_some() && len(&v) == size && matches!((fs::read(&v), fs::read(path)), (Ok(a), Ok(b)) if a == b))
 }
 
 /// Thins a file's versions the way Google Docs does: every version from the last day, the newest
@@ -726,6 +743,7 @@ mod kinds_tests;
 mod list_apply_tests;
 #[cfg(test)]
 mod list_unlocked_tests;
+mod origin;
 pub(crate) mod purge;
 #[cfg(test)]
 pub(crate) mod purge_lock_tests;
@@ -3473,9 +3491,18 @@ impl Store {
     /// copy remembers when that content was saved, who saved it (`spaces::last_change`, noted
     /// after every save) and the name it was given while it was the current version.
     pub fn keep_version(&self, fid: &str, path: &Path) -> io::Result<()> {
+        self.keep_version_before(fid, path, &[])
+    }
+
+    /// [`Self::keep_version`] when `incoming` is about to replace the file: a Word file from outside
+    /// that Docs saves over is kept as [`AS_IT_CAME`] (origin.rs says who wrote a file).
+    pub fn keep_version_before(&self, fid: &str, path: &Path, incoming: &[u8]) -> io::Result<()> {
         let saved = match fs::metadata(path) {
             Ok(m) if m.len() > 0 => mtime(&m).0,
-            _ => return Ok(()),
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            // Not looked at is not "nothing to keep": the save is refused.
+            Err(e) => return Err(e),
         };
         let folder = self.versions().join(fid);
         fs::create_dir_all(&folder)?;
@@ -3505,7 +3532,6 @@ impl Store {
             }
             crate::summary::summarize(&fs::read(&prev).ok()?, &fs::read(path).ok()?, &ext)
         });
-        fs::copy(path, folder.join(&file))?;
         let current = match meta.remove("current") {
             Some(Value::Object(m)) => m,
             _ => Map::new(),
@@ -3522,7 +3548,31 @@ impl Store {
                 entry.insert(key.into(), v.clone());
             }
         }
-        meta.insert(file, Value::Object(entry));
+        // A Word file from outside is kept by name before Docs first saves over it (or anyone, when
+        // nothing is kept yet), whoever saves and whatever they may do. Put back and saved over
+        // again it has its name already.
+        let came = [".docx", ".docm", ".dotx", ".dotm"].contains(&ext.as_str())
+            && (existing.is_empty() || origin::docs_wrote(io::Cursor::new(incoming)))
+            && origin::from_outside(path)
+            && !named_already(&folder, &meta, path);
+        if came {
+            // A name the person gave it stays: it keeps the version just as well.
+            entry.entry("name").or_insert_with(|| json!(AS_IT_CAME));
+            // The name is on disk before the version is, and the version appears whole: after a
+            // crash there is a named original, or none yet and the next save keeps it.
+            meta.insert(file.clone(), Value::Object(entry));
+            self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta.clone()))?;
+            let half = folder.join(".as-it-came.tmp");
+            let _ = fs::remove_file(&half);
+            let kept = fs::copy(path, &half).and_then(|_| fs::File::open(&half)?.sync_all()).and_then(|()| fs::rename(&half, folder.join(&file)));
+            if kept.is_err() {
+                let _ = fs::remove_file(&half);
+            }
+            kept?;
+        } else {
+            fs::copy(path, folder.join(&file))?;
+            meta.insert(file, Value::Object(entry));
+        }
         thin(&folder, &mut meta, self.keep, now() as i64)?;
         self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta))
     }
@@ -4190,7 +4240,7 @@ impl Store {
                 // Kanban and Notes autosaves retain the current file. Other writes keep their existing history policy.
                 if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban") || ext.eq_ignore_ascii_case("notes")) {
                     if is_editable(&path) || fs::metadata(&fpath).map_or(0, |m| m.len()) <= MAX_VERSIONED_OTHER {
-                        self.keep_version(fid, &fpath)?;
+                        self.keep_version_before(fid, &fpath, body)?;
                     } else {
                         self.copy_to_bin(&path, by.who.as_str())?;
                     }
@@ -4416,7 +4466,7 @@ impl Store {
                 }
                 fs::create_dir_all(&vdir)?;
                 self.save_json(&vdir.join(VERSIONS_META), &Value::Object(meta))?;
-                self.keep_version(fid, &fpath)?;
+                self.keep_version_before(fid, &fpath, &data)?;
                 self.write_file(&fpath, &data)?;
                 let mut meta = self.load_json(&vdir.join(VERSIONS_META));
                 meta.insert("current".into(), json!({"restored_from": from}));

@@ -25,10 +25,13 @@ mod activity;
 mod activity_tests;
 #[cfg(test)]
 mod api_listing_tests;
+#[cfg(test)]
+mod as_it_came_tests;
 mod audiotags;
 mod auth;
 mod avatar;
 mod backup;
+mod backup_api;
 #[cfg(test)]
 mod bin_roles_tests;
 #[cfg(test)]
@@ -129,6 +132,7 @@ mod spaces;
 #[cfg(test)]
 mod sso_devices_route_tests;
 mod start;
+mod storage_api;
 mod store;
 mod storemove;
 #[cfg(test)]
@@ -153,7 +157,7 @@ mod zipdl;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -164,9 +168,11 @@ use axum::http::{HeaderMap, Method, Response, header};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 
+use backup_api::backup_api;
 use cookies::{cookie_reply, json_with_cookies, named_cookie, oidc_cookie, see_other, session_cookies};
 use respond::{error, field, json_ascii, opt_field, reply, send_json, send_json_bytes, send_json_parts, too_many, wrong};
 use site::serve_site;
+use storage_api::{chosen_root, storage};
 use store::{Bad, Reply, Store};
 
 /// The biggest file that can be sent (uploads, saves); live.rs uses it for its messages too.
@@ -855,423 +861,6 @@ async fn gate(
     r.unwrap_or_else(|| Err(error(500, "server error")))
 }
 
-// ---------------------------------------------------------------- where files are kept
-
-/// The folder (inside the base folder) chosen to keep files in, from `<base>/.starsheets-root`;
-/// None or "" = the base folder itself.
-fn chosen_root(base: &Path) -> Option<String> {
-    let s = std::fs::read_to_string(base.join(".starsheets-root")).ok()?;
-    store::rel(Some(s.trim())).ok()
-}
-
-/// Folders inside the base folder someone could choose (not hidden ones), three levels deep.
-fn storage_folders(base: &Path) -> Vec<String> {
-    fn walk(base: &Path, here: &str, depth: usize, out: &mut Vec<String>) {
-        if depth > 3 || out.len() > 500 {
-            return;
-        }
-        let Ok(rd) = std::fs::read_dir(if here.is_empty() { base.to_path_buf() } else { base.join(here) }) else { return };
-        let mut dirs: Vec<String> = rd
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| !n.starts_with('.') && n != mounts::DIRECTORY)
-            .collect();
-        dirs.sort_by_key(|d| d.to_lowercase());
-        for d in dirs {
-            let p = store::join(here, &d);
-            out.push(p.clone());
-            walk(base, &p, depth + 1, out);
-        }
-    }
-    let mut out = Vec::new();
-    walk(base, "", 1, &mut out);
-    out
-}
-
-/// Whether a folder already holds StarSheets files (people's accounts).
-fn has_starsheets(dir: &Path) -> bool {
-    dir.join(".starsheets").join("users.json").is_file()
-}
-
-/// GET/POST /api/storage: where files are kept. The server's owner (or, while the server is
-/// being set up, whoever has the setup code: `code` in the query or the body; or anyone with
-/// sign-in off) can choose another folder inside the base folder: "move" takes everything there
-/// (files, versions, bin, accounts), "use" switches to StarSheets files already there. Refused
-/// while a spreadsheet is open. The server then restarts itself (exit; Docker starts it again)
-/// so nothing still points at the old place.
-async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: &HashMap<String, String>, ask: Ask) -> Response<Body> {
-    let setting_up = app.auth && !auth::any_users(&app.store);
-    if app.auth && !setting_up && !me.as_ref().is_some_and(|u| u.owner) {
-        return error(403, "Only the owner of this server can choose where files are kept.");
-    }
-    let current = chosen_root(&app.base).unwrap_or_default();
-    let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    if setting_up {
-        let code = if m == "GET" { q.get("code").cloned().unwrap_or_default() } else { field(&json, "code") };
-        let right = !code.trim().is_empty()
-            && blocking(app, move |a| same(code.trim().as_bytes(), auth::setup_code(&a.store).as_bytes())).await.unwrap_or(false);
-        if !right {
-            let tried = !q.get("code").is_none_or(|c| c.trim().is_empty()) || !field(&json, "code").trim().is_empty();
-            if tried && !guard::LIMITS.take(&guard::ip_key("setup", ask.ip), guard::SETUP_IP) {
-                return too_many();
-            }
-            if m == "GET" {
-                // The setup page asks again once the code is typed; until then, no folder list.
-                return send_json(
-                    &json!({ "location": app.location, "current": current, "folders": [], "has_files": [], "top_has_files": false, "locked": true }),
-                    200,
-                );
-            }
-            return wrong(401, "That setup code isn't right.").await;
-        }
-    }
-    if m == "GET" {
-        let base = app.base.clone();
-        let mut folders = crate::lockstat::spawn_blocking(move || storage_folders(&base)).await.unwrap_or_default();
-        // People's own folders (and what's in them) are StarSheets' own: never a place to choose.
-        let spaces: Vec<String> = auth::users(&app.store).into_iter().map(|u| store::join(&current, &u.username)).collect();
-        folders.retain(|f| !spaces.iter().any(|s| f == s || f.starts_with(&format!("{s}/"))));
-        // Card 303: shared drives (`+<id>` beside the spaces) are StarSheets' own too, and their
-        // names are only for members (D7): never listed here, not even to the server owner.
-        folders.retain(|f| {
-            let rel = f.strip_prefix(current.as_str()).unwrap_or(f).trim_start_matches('/');
-            !rel.split('/').next().is_some_and(|top| top.starts_with('+'))
-        });
-        // A second copy of the files (a move that failed half way, the old folder kept) holds the
-        // drives too, deeper down.
-        let view = driveview::DriveView::of(&app.store, me.as_ref().map_or("", |u| u.username.as_str()));
-        folders.retain(|f| !view.hides_inside(f));
-        let ready: Vec<String> = folders.iter().filter(|f| has_starsheets(&app.base.join(f))).cloned().collect();
-        return send_json(
-            &json!({ "location": app.location, "current": current, "folders": folders, "has_files": ready, "top_has_files": has_starsheets(&app.base) }),
-            200,
-        );
-    }
-    let Ok(to) = store::rel(json.get("folder").and_then(Value::as_str)) else { return error(400, "That isn't a folder name.") };
-    let mode = field(&json, "mode");
-    if to == current {
-        return send_json(&json!({ "ok": true, "restarting": false }), 200);
-    }
-    let app2 = app.clone();
-    let who = me.map(|u| u.username).unwrap_or_default();
-    let r = blocking(app, move |_| -> Result<(), String> {
-        if app2.rooms.open_count() > 0 {
-            return Err("A spreadsheet is open right now (in some tab, maybe someone else's). Close it and try again in a minute.".into());
-        }
-        // Review round 2: no switch of any kind while a move is not finished (storemove.rs).
-        storemove::busy(&app2.base)?;
-        let old = app2.store.root.clone();
-        let new = if to.is_empty() { app2.base.clone() } else { app2.base.join(&to) };
-        std::fs::create_dir_all(&new).map_err(|e| e.to_string())?;
-        match mode.as_str() {
-            "use" => {
-                if !has_starsheets(&new) && auth::any_users(&app2.store) {
-                    return Err("There are no Starbase files in that folder to switch to. Choose \"Move my files there\" instead.".into());
-                }
-            }
-            _ => {
-                // A folder inside the one in use is fine unless it is StarSheets' own (someone's
-                // folder, the bin, the hidden data).
-                if let Ok(rest) = new.strip_prefix(&old) {
-                    let first = rest.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
-                    if first.is_empty() || first.starts_with('.') || auth::users(&app2.store).iter().any(|u| u.username == first) {
-                        return Err("That folder belongs to Starbase itself. Pick another one.".into());
-                    }
-                }
-                // Card 331 B4: copy everything, check the copy, switch; the next start checks it
-                // again and removes the old copy (storemove.rs). A failure or a stop leaves the old
-                // folder whole and in use.
-                let n = std::sync::atomic::AtomicUsize::new(0);
-                let base = app2.base.clone();
-                let view = driveview::DriveView::of(&app2.store, &who);
-                let hidden = |top: &str| view.hides(top);
-                return storemove::move_store(&app2.base, &old, &new, &to, &hidden, &|s: &storemove::Stage| storemove::injected(&base, s, &n));
-            }
-        }
-        storemove::write_root(&app2.base, &to).map_err(|e| e.to_string())
-    })
-    .await
-    .unwrap_or_else(|| Err("server error".into()));
-    match r {
-        Ok(()) => {
-            log::note(
-                &app.store,
-                &format!(
-                    "files now kept in {:?}; restarting",
-                    if json["folder"].as_str().unwrap_or("").is_empty() { "the top folder" } else { json["folder"].as_str().unwrap_or("") }
-                ),
-            );
-            tokio::spawn(async {
-                tokio::time::sleep(Duration::from_millis(600)).await;
-                std::process::exit(0);
-            });
-            send_json(&json!({ "ok": true, "restarting": true }), 200)
-        }
-        Err(why) => error(400, &why),
-    }
-}
-
-// ---------------------------------------------------------------- backups
-
-/// /api/backup… (the owner only; anyone with sign-in off): scheduled, encrypted backups in
-/// restic's format (see backup.rs).
-/// GET backup: settings and how the last one went. GET backup/key: the recovery key.
-/// GET backup/list: the backups kept. POST backup {to, on, hour, key?}: choose the folder (an empty
-/// one is set up; one with backups in it opens with the key given, or this server's key).
-/// POST backup {enabled}: turn all new backups on or off, keeping settings and restore access.
-/// POST backup/folder {path, included}: put an extra folder (mounts.rs) in the backups or leave it out
-/// (GET backup lists them as `folders`). POST backup/run: one now. GET backup/people: whose folders the backups hold. POST
-/// backup/restore {id, whose?}: copies a folder out of backup ID into a new folder "Restored from
-/// backup <when>" (backup::whose_folder, restore_into): the asker's own, or (the owner) anyone's
-/// or "" everyone's. Shared drives the asker is not in are left out, and counted (card 407, James
-/// 22 Dec); one drive on its own (`whose` = `+<id>`) only for its Managers, who need not be the
-/// server's owner: for that they may also GET backup/list (when the backups were made, no more).
-async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, body: &[u8], if_match: Option<String>) -> Response<Body> {
-    let owner = !app.auth || me.as_ref().is_some_and(|u| u.owner);
-    let act = (m, p.get(1).map(String::as_str).unwrap_or(""));
-    // Someone else may ask only what a drive's Manager may; which drives they manage is read below.
-    if !owner && (me.is_none() || !matches!(act, ("GET", "list") | ("POST", "restore"))) {
-        return error(403, OWNER_BACKUPS);
-    }
-    let base = app.base.clone();
-    let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    let what = p.get(1).map(String::as_str).unwrap_or("");
-    let work = {
-        let app = app.clone();
-        let m = m.to_string();
-        let what = what.to_string();
-        move || -> Result<Value, (u16, String)> {
-            let bad = |e: String| (400u16, e);
-            // Card 407 (D7): a backup holds every shared drive; its owner reads names only of the
-            // drives they are in.
-            let view = driveview::DriveView::of(&app.store, me.as_ref().map_or("", |u| u.username.as_str()));
-            // Read now, not kept: what a restore copies stays in someone's files.
-            let access = sharing::Access::new(&app.store, app.auth, me.as_ref());
-            let manages = |space: &str| access.in_drive(space) && access.folder_role(space) == sharing::Role::Owner;
-            let whose = json.get("whose").and_then(Value::as_str).map(str::trim);
-            let may = owner || if what == "list" { access.manages_a_drive() } else { whose.is_some_and(manages) };
-            if !may {
-                return Err((403, OWNER_BACKUPS.into()));
-            }
-            match (m.as_str(), what.as_str()) {
-                // Not the owner: when, and nothing about how much there is or what was lost.
-                ("GET", "list") if !owner => {
-                    let all = backup::list(&base).map_err(|_| bad(CANT_READ_BACKUPS.into()))?;
-                    Ok(json!(all.iter().map(|b| json!({ "id": b["id"], "time": b["time"], "label": b["label"] })).collect::<Vec<_>>()))
-                }
-                ("GET", "") => Ok(backup_settings(&app, &base)),
-                ("POST", "folder") => {
-                    let path = json.get("path").and_then(Value::as_str).ok_or_else(|| bad("Which folder?".into()))?;
-                    let included = json.get("included").and_then(Value::as_bool).ok_or_else(|| bad("Expected included: true or false.".into()))?;
-                    let folder = mounts::set_backup(&app.store, path, included).map_err(|e| match e.kind() {
-                        std::io::ErrorKind::NotFound => (404, "That folder isn't one of the extra folders.".to_string()),
-                        _ => (500, e.to_string()),
-                    })?;
-                    log::note(
-                        &app.store,
-                        &format!("backups: extra folder {} {} the backup", folder.path, if included { "included in" } else { "left out of" }),
-                    );
-                    Ok(json!({ "ok": true, "folder": folder }))
-                }
-                ("GET", "key") => Ok(json!({ "key": backup::load(&base).get("key").cloned().unwrap_or(Value::Null) })),
-                ("GET", "list") => backup::list_naming(&base, &|n| !view.hides(n)).map(|l| json!(l)).map_err(bad),
-                ("POST", "") if json.get("enabled").is_some() => {
-                    backup_unchanged(&base, &if_match)?;
-                    let enabled = json["enabled"].as_bool().ok_or_else(|| bad("Expected a boolean backup setting.".into()))?;
-                    backup::update(&base, |s| {
-                        s.insert("enabled".into(), json!(enabled));
-                    })
-                    .map_err(|e| (500, e.to_string()))?;
-                    Ok(json!({ "ok": true, "enabled": enabled }))
-                }
-                ("POST", "") => {
-                    backup_unchanged(&base, &if_match)?;
-                    let to = json.get("to").and_then(Value::as_str).unwrap_or("").trim().trim_end_matches('/').to_string();
-                    let s = backup::load(&base);
-                    let mut key = s.get("key").and_then(Value::as_str).map(str::to_string);
-                    let given = json.get("key").and_then(Value::as_str).map(backup::clean_key).filter(|k| !k.is_empty());
-                    if given.is_some() {
-                        key = given;
-                    }
-                    let key = key.unwrap_or_else(backup::new_key);
-                    let hour = json.get("hour").and_then(Value::as_i64).unwrap_or(3).clamp(0, 23);
-                    let on = json.get("on").and_then(Value::as_bool).unwrap_or(true);
-                    let (mut said, mut outside) = ("saved", false);
-                    if s.get("to").and_then(Value::as_str) != Some(to.as_str()) || s.get("key").and_then(Value::as_str) != Some(key.as_str()) {
-                        if to.is_empty() {
-                            return Err(bad("Choose a folder for the backups.".into()));
-                        }
-                        // The folder in use stays, wherever it lies (a new key for it, say).
-                        if s.get("to").and_then(Value::as_str) != Some(to.as_str()) {
-                            backup::path_makes_sense(&to).map_err(bad)?;
-                            backup::refuse_among_the_files(&to, &base, &app.store.root).map_err(bad)?;
-                            outside = true;
-                        }
-                        said = backup::prepare(&to, &key).map_err(bad)?;
-                    }
-                    backup::update(&base, |s| {
-                        s.insert("to".into(), json!(to));
-                        if outside {
-                            s.insert(backup::OUTSIDE.into(), backup::outside_now(&to));
-                        }
-                        s.insert("key".into(), json!(key));
-                        s.insert("hour".into(), json!(hour));
-                        s.insert("on".into(), json!(on));
-                        // The disk the folder is on: an emptied folder starts again only there (card 212).
-                        if let Some(d) = backup::device(std::path::Path::new(&to)) {
-                            s.insert("dev".into(), json!(d));
-                        }
-                        if said == "made" {
-                            s.remove("damaged");
-                        }
-                    })
-                    .map_err(|e| (500, e.to_string()))?;
-                    log::note(&app.store, &format!("backups: {said} in {to}, daily at {hour}:00, {}", if on { "on" } else { "off" }));
-                    Ok(json!({ "ok": true, "result": said }))
-                }
-                ("POST", "run") => {
-                    let run = backup::start(&base).map_err(bad)?;
-                    let app2 = app.clone();
-                    std::thread::spawn(move || {
-                        let r = run.run(&app2.base, &app2.store.root, "now");
-                        log::note(&app2.store, &format!("backup (asked for): {}", r.unwrap_or_else(|e| format!("FAILED: {e}"))));
-                    });
-                    Ok(json!({ "ok": true, "running": true }))
-                }
-                ("POST", "restore") => {
-                    let id = json.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                    // Its errors name the backups' folder on the server: the owner's to know.
-                    let list = backup::list(&base).map_err(|e| bad(if owner { e } else { CANT_READ_BACKUPS.into() }))?;
-                    let Some(snap) = list.iter().find(|s| s["id"].as_str() == Some(id.as_str())) else {
-                        return Err(bad("That backup isn't there any more.".into()));
-                    };
-                    let asker = me.as_ref().map(|u| u.username.as_str());
-                    // One drive on its own goes back into that drive: its Managers' to do. To anyone
-                    // not in it, it is no drive at all.
-                    if let Some(drive) = whose.filter(|w| access.in_drive(w) && !manages(w)) {
-                        let seen = access.unseen_drive(drive).is_none();
-                        return Err(if seen { (403, ONLY_MANAGERS_RESTORE.into()) } else { (404, NO_DRIVE_TO_RESTORE.into()) });
-                    }
-                    // Past the checks above, someone else's choice is a drive they manage.
-                    let whose = backup::whose_folder(asker, true, whose).map_err(|e| (403, e))?;
-                    let label = snap["label"].as_str().unwrap_or("");
-                    let rel = backup::restore_into(label, &whose, asker, |p| app.store.full(p).exists());
-                    let closed = |path: &str| access.unseen_drive(path).map(str::to_string);
-                    let (files, skipped, drives) = backup::restore_skipping(&base, &id, &whose, &app.store.full(&rel), &closed).map_err(bad)?;
-                    log::note(
-                        &app.store,
-                        &format!("backup {}: restored {files} files into {rel:?}, {} left out", snap["short"].as_str().unwrap_or(""), skipped.len()),
-                    );
-                    let named: Vec<&String> = skipped.iter().take(10).collect();
-                    Ok(json!({
-                        "ok": true, "folder": rel, "files": files,
-                        "skipped": named, "skipped_count": skipped.len(), "drives_left_out": drives,
-                    }))
-                }
-                // Card 212: how much deleting a backup frees, deleting it (no Undo), and starting
-                // again in a folder whose backups were deleted outside Starbase.
-                ("POST", "frees") => {
-                    let id = json.get("id").and_then(Value::as_str).unwrap_or("");
-                    let bytes = backup::frees(&base, id).map_err(bad)?;
-                    Ok(json!({ "bytes": bytes, "size": backup::human(bytes) }))
-                }
-                ("POST", "fresh") => {
-                    backup::fresh(&base).map_err(|e| (if e == backup::BUSY { 409 } else { 400 }, e))?;
-                    log::note(&app.store, "backups: started a new set of backups (the old ones were deleted outside Starbase)");
-                    Ok(json!({ "ok": true }))
-                }
-                ("DELETE", id) if !id.is_empty() => {
-                    let freed = backup::delete(&base, id).map_err(|e| (if e == backup::BUSY { 409 } else { 400 }, e))?;
-                    let who = me.as_ref().map_or("someone", |u| u.username.as_str());
-                    log::note(
-                        &app.store,
-                        &format!("backup {}: deleted by {who}, {} freed", id.chars().take(8).collect::<String>(), backup::human(freed)),
-                    );
-                    Ok(json!({ "ok": true, "freed": freed, "size": backup::human(freed) }))
-                }
-                // Whose files the backups hold (one folder each), and which of them have an account; a
-                // shared drive, by its own name, only for its Managers (nobody else can restore it).
-                ("GET", "people") => {
-                    let have: Vec<String> = auth::users(&app.store).into_iter().map(|u| u.username).collect();
-                    let people = backup::people(&base).map_err(bad)?;
-                    Ok(json!(
-                        people
-                            .iter()
-                            .filter(|p| !access.in_drive(p) || manages(p))
-                            .map(|p| {
-                                let drive = p.strip_prefix('+').and_then(|id| drives::name_of(&app.store, id));
-                                json!({ "name": p, "account": have.contains(p), "drive": drive })
-                            })
-                            .collect::<Vec<_>>()
-                    ))
-                }
-                _ => Err((404, "not found".into())),
-            }
-        }
-    };
-    // Backups can be slow (a big NAS folder): off the async threads, and not under the store lock.
-    match crate::lockstat::spawn_blocking(work).await {
-        Ok(Ok(v)) => send_json(&v, 200),
-        // Another device changed the settings first: say so and hand back what is there now.
-        // A busy slot is also 409 (card 212), but a plain error: no `current`, so the page never
-        // mistakes it for a save refused because another device changed the settings.
-        Ok(Err((409, why))) if why != backup::BUSY => {
-            let mut v = json!({ "error": why, "current": backup_settings(app, &app.base) });
-            v["version"] = v["current"]["version"].clone();
-            send_json(&v, 409)
-        }
-        Ok(Err((code, why))) => error(code, &why),
-        Err(_) => error(500, "server error"),
-    }
-}
-
-const OWNER_BACKUPS: &str = "Only the owner of this server can look after backups.";
-const CANT_READ_BACKUPS: &str = "The backups can't be read right now. The server's owner can see why.";
-const ONLY_MANAGERS_RESTORE: &str =
-    "Only the drive's Managers can restore it on its own. Choose \"Everyone's files\" to get back a copy of what is in it.";
-/// Not in the drive, or there is no such drive: the same words.
-const NO_DRIVE_TO_RESTORE: &str = "That shared drive isn't available to you. Ask one of its Managers to add you, then restore again.";
-
-/// What GET backup answers; `version` is what a save must send back as `If-Match`.
-fn backup_settings(app: &App, base: &Path) -> Value {
-    let s = backup::load(base);
-    let suggest = ["/backups", "/backup"].into_iter().find(|d| Path::new(d).is_dir()).unwrap_or("");
-    json!({
-        "version": backup_version(&s),
-        "set_up": s.get("to").and_then(Value::as_str).is_some_and(|t| !t.is_empty()),
-        "enabled": backup::enabled(&s),
-        "on": s.get("on").and_then(Value::as_bool).unwrap_or(false),
-        "to": s.get("to").cloned().unwrap_or(json!("")),
-        "among_files": backup::lies_among_the_files(s.get("to").and_then(Value::as_str).unwrap_or(""), base, &app.store.root),
-        "hour": s.get("hour").and_then(Value::as_i64).unwrap_or(3),
-        "timezone": jiff::Zoned::now().time_zone().iana_name().unwrap_or("UTC"),
-        "running": backup::running(base),
-        "last": s.get("last").cloned().unwrap_or(Value::Null),
-        "last_ok": s.get("last_ok").cloned().unwrap_or(Value::Null),
-        "suggest": suggest,
-        // Card 303: never a folder inside a shared drive (its `+<id>` is for members only).
-        "folders": mounts::extra_folders(&app.store).into_iter().filter(|f| !sharing::drive_top(&f.path)).collect::<Vec<_>>(),
-    })
-}
-
-/// The version of the backup choices a window can save (on/off, folder, hour, master switch).
-fn backup_version(s: &serde_json::Map<String, Value>) -> String {
-    let to = s.get("to").and_then(Value::as_str).unwrap_or("");
-    let on = s.get("on").and_then(Value::as_bool).unwrap_or(false).to_string();
-    let hour = s.get("hour").and_then(Value::as_i64).unwrap_or(3).to_string();
-    auth::fingerprint(&[to, &on, &hour, &backup::enabled(s).to_string()])
-}
-
-/// A save that names the version it was made from (`If-Match`) is refused (409) when the settings
-/// have changed since. No header = an older client: let it through.
-fn backup_unchanged(base: &Path, if_match: &Option<String>) -> Result<(), (u16, String)> {
-    match if_match {
-        Some(v) if v.trim_matches('"') != backup_version(&backup::load(base)) => Err((409, "Changed on another device".into())),
-        _ => Ok(()),
-    }
-}
-
 /// After a files request, with accounts: the file list shows only what the person may see, with
 /// who owns each thing, their role, stars and when they last opened it, and the tops of "Shared
 /// with me".
@@ -1528,7 +1117,13 @@ fn start_fields(store: &Store, me: &auth::User) -> serde_json::Map<String, Value
 type Upload = (Vec<String>, HashMap<String, String>, Bytes);
 
 /// See [`Upload`]; any other request passes through unchanged.
-fn template_upload(m: &str, p: Vec<String>, mut q: HashMap<String, String>, body: Bytes) -> Result<Upload, Response<Body>> {
+fn template_upload(
+    m: &str,
+    p: Vec<String>,
+    mut q: HashMap<String, String>,
+    body: Bytes,
+    english: starbase_templates::English,
+) -> Result<Upload, Response<Body>> {
     if p.first().map(String::as_str) != Some("templates") {
         return Ok((p, q, body));
     }
@@ -1536,7 +1131,7 @@ fn template_upload(m: &str, p: Vec<String>, mut q: HashMap<String, String>, body
         ("POST", [_, key]) => starbase_templates::find(key).ok_or_else(|| error(404, "no such template"))?,
         _ => return Err(error(404, "not found")),
     };
-    let bytes = starbase_templates::bytes(t.key).ok_or_else(|| error(404, "no such template"))?;
+    let bytes = starbase_templates::bytes_in(t.key, english).ok_or_else(|| error(404, "no such template"))?;
     q.insert("name".into(), starbase_templates::upload_name(t));
     q.remove("as_is");
     Ok((vec!["files".into()], q, Bytes::from_static(bytes)))
@@ -1921,7 +1516,12 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     };
     // New from a template: made exactly like an upload of the template's file, so the folder
     // checks, naming ("CV (copy).docx", then "(2)") and reply are the Drive's own.
-    let (p, q, body) = match template_upload(&m, p, q, body) {
+    let english = if p.first().map(String::as_str) == Some("templates") {
+        newfile::usual_english(&app, me.clone()).await
+    } else {
+        starbase_templates::English::default()
+    };
+    let (p, q, body) = match template_upload(&m, p, q, body, english) {
         Ok(x) => x,
         Err(resp) => return resp,
     };
