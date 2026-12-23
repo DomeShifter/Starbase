@@ -103,6 +103,9 @@ use native_stubs::share;
 mod local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod menu_paste_tests;
+// Card 499: the server's blank document and templates, read by the real engine.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod new_file_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod paste_html_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

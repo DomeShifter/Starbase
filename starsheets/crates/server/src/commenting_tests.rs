@@ -172,6 +172,19 @@ async fn a_commenters_save_keeps_only_their_comment_and_no_route_changes_the_tex
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
+/// Card 499: a commenter's save may be the first over a Word file from outside, and their role may
+/// not name versions. The server does: the file as it came is kept by name all the same.
+#[tokio::test]
+async fn a_commenters_first_save_keeps_the_file_as_it_came() {
+    let (app, boss, ann, _, id, _) = setup().await;
+    let v = send(&app, "GET", &format!("/api/files/{id}"), &ann, None, vec![]).await.etag;
+    let g = send(&app, "PUT", &format!("/api/files/{id}"), &ann, Some(&v), commented(0, "Nice")).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let h = send(&app, "GET", &format!("/api/files/{id}/history"), &boss, None, vec![]).await.json;
+    assert_eq!((h["versions"].as_array().unwrap().len(), h["versions"][0]["name"].as_str()), (1, Some("As it came")), "{h}");
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
 async fn versions(app: &Shared, boss: &str, id: &str) -> usize {
     let g = send(app, "GET", &format!("/api/files/{id}/history"), boss, None, vec![]).await;
     g.json["versions"].as_array().map_or(0, Vec::len)

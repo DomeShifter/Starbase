@@ -201,3 +201,7 @@ mod tests;
 #[cfg(test)]
 #[path = "newfile_drive_tests.rs"]
 mod drive_tests;
+
+#[cfg(test)]
+#[path = "usual_language_tests.rs"]
+mod usual_language_tests;

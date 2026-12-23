@@ -25,6 +25,8 @@ mod activity;
 mod activity_tests;
 #[cfg(test)]
 mod api_listing_tests;
+#[cfg(test)]
+mod as_it_came_tests;
 mod audiotags;
 mod auth;
 mod avatar;
