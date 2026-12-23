@@ -16,15 +16,15 @@ pub enum Show {
     Version(Vec<u8>),
     /// Back to the file as it is now (re-read from the server).
     Current,
-    /// The same, after a Restore (or its Undo) changed the file with this id.
-    Restored(String),
+    /// The same, after a Restore (or its Undo) changed the file with this id, which is in this folder.
+    Restored(String, Option<String>),
 }
 
 enum Reply {
     List(Result<Listing, String>, bool),
     Bytes(Vec<u8>),
-    /// The version, and the file it was restored in.
-    Restored(String, String),
+    /// The version, the file it was restored in, and the folder that file is in.
+    Restored(String, String, Option<String>),
     Reload,
     /// What went wrong; `true`: a Restore did.
     Failed(String, bool),
@@ -109,7 +109,10 @@ impl Panel {
                     Req::Load | Req::Undo => Reply::List(Ok(Listing::parse_bytes(&body)), false),
                     Req::More(_) => Reply::List(Ok(Listing::parse_bytes(&body)), true),
                     Req::Show(_) | Req::Copy(_) => Reply::Bytes(body),
-                    Req::Restore(v) => Reply::Restored(v, file),
+                    Req::Restore(v) => {
+                        let said: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                        Reply::Restored(v, file, said["folder"].as_str().map(str::to_string))
+                    }
                     Req::Name(..) => Reply::Reload,
                     Req::Close => return,
                 },
@@ -126,7 +129,7 @@ impl Panel {
 
     /// A Restore of the file `id` was asked for, and the page does not know its outcome yet.
     pub fn restoring(&self, id: &str) -> bool {
-        self.asked.as_deref() == Some(id) || self.show.iter().any(|s| matches!(s, Show::Restored(f) if f == id))
+        self.asked.as_deref() == Some(id) || self.show.iter().any(|s| matches!(s, Show::Restored(f, _) if f == id))
     }
 
     /// What to show after this frame (taken once).
@@ -165,7 +168,7 @@ impl Panel {
                         self.show.push(Show::Version(b));
                     }
                 }
-                Reply::Restored(id, file) => {
+                Reply::Restored(id, file, folder) => {
                     self.asked = None;
                     if std::mem::take(&mut self.undoing) {
                         self.client.close();
@@ -174,7 +177,7 @@ impl Panel {
                     } else {
                         self.client.restored(&id);
                     }
-                    self.show.push(Show::Restored(file));
+                    self.show.push(Show::Restored(file, folder));
                     // Find the "Before restore" version the server just kept, for Undo.
                     self.run(ctx, Req::Load);
                 }

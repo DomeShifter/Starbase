@@ -194,3 +194,27 @@ fn only_what_really_opened_is_downloaded() {
         }
     }
 }
+
+/// Card 349 slice 3: refused while the page's own Restore was on its way. The work is kept, unsaved, over
+/// its own version; the Restore's answer decides: done, it becomes a copy; failed, it is sent again.
+#[test]
+fn a_save_refused_during_a_restore_waits_for_its_answer() {
+    for done in [true, false] {
+        let mut s = Saves::default();
+        let a = s.queue(save("a", "v1")).expect("sent at once");
+        assert_eq!(s.answered(a, Answer::TryAgain(Reply::Changed), 10.0), None);
+        assert!(s.unsaved(), "leaving the page asks first");
+        assert_eq!(s.kept(), Some(&save("a", "v1")));
+        assert_eq!(s.take_aside(11.0), None, "no copy yet");
+        let back = Page::Returning { restored: done };
+        assert_eq!(next_step(back, s.busy(), s.kept().is_some()), if done { Step::PutAside } else { Step::ShowKept });
+        if done {
+            s.put_aside(true);
+            assert_eq!(s.due(1000.0, false), None, "never a save over the restored file");
+            assert_eq!(s.take_aside(11.0), Some((b"a".to_vec(), true)));
+        } else {
+            assert_eq!(s.due(1000.0, false), Some(save("a", "v1")), "over the version it was made on");
+        }
+        assert!(s.unsaved());
+    }
+}
