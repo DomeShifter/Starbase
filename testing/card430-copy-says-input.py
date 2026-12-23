@@ -12,7 +12,8 @@ What Slides cuts and pastes is in card430-slides-once-input.py.
 Secure = http://localhost, which browsers treat like https. http = this machine's own address, where the browser gives the
 page no clipboard of its own (checked).
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card430-copy-says-input.py [args]
-Exit 1 on a FAIL, 3 when a case itself was broken."""
+A case that could not run is written down (NOT RUN) and the rest goes on; the last line names every FAIL and every case not run.
+Exit 1 on a FAIL, 3 when only cases that could not run are left."""
 import json, os, secrets, socket, struct, subprocess, sys, time, zlib
 from urllib.parse import quote
 from starbase_browser import session
@@ -25,7 +26,8 @@ HOOK = {"sheets": "starsheets", "docs": "stardocs", "slides": "starslides", "box
 COPY, CUT, CUT_TEXT = "Couldn't copy, press Ctrl+C again", "Couldn't cut, press Ctrl+X again", "Couldn't cut. Undo brings it back"
 LINK_NO, PUBLIC_NO = "Couldn't copy here: select the link above and press Ctrl+C.", "Couldn't copy here: select the address above and press Ctrl+C."
 part = lambda kind, d: struct.pack(">I", len(d)) + kind + d + struct.pack(">I", zlib.crc32(kind + d))
-PNG = b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 320, 240, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress((b"\0" + secrets.token_bytes(3) * 320) * 240)) + part(b"IEND", b"")
+# A new colour each time: a picture with the same bytes as one that is there already may be put with it.
+png = lambda: b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 320, 240, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress((b"\0" + secrets.token_bytes(3) * 320) * 240)) + part(b"IEND", b"")
 FAILS, INVALIDS, N = [], [], 0
 # A clipboard that refuses, while window.__refuse is on: the browser's own way, and what a page puts in a copy event.
 PAGE = r"""(() => { window.__refuse = false; window.__refused = 0; const no = () => { window.__refused++; };
@@ -104,12 +106,15 @@ def main(origin, app, link=False):
             if not q.ok: raise Invalid(f"new album: {q.status} {q.text()[:200]}")
             me = next(x["username"] for x in c.request.get(base + f"/api/files/{fid}/sharing").json()["people"] if x["role"] == "owner"); album = f"/?app=photos&album={quote(me + '/' + str(q.json()['id']), safe='')}&test"
         if app == "photos":
-            q = c.request.post(base + f"/api/files?name={quote(name)}.png&folder=&as_is=1", data=PNG, headers={"Content-Type": "application/octet-stream"})
+            q = c.request.post(base + f"/api/files?name={quote(name)}.png&folder=&as_is=1", data=png(), headers={"Content-Type": "application/octet-stream"})
             if not q.ok: raise Invalid(f"no picture: {q.status} {q.text()[:200]}")
-            for _ in range(30):
-                if name in c.request.get(base + "/api/photos?all=1").text(): break
+            pic, t0 = q.json().get("id"), time.time()
+            while True:
+                a = c.request.get(base + "/api/photos?all=1"); have = (a.json().get("photos") or []) if a.ok else []
+                if any(x.get("name") == name + ".png" or x.get("id") == pic for x in have): break
+                if time.time() - t0 > 240: raise Invalid(f"Photos does not list the picture {name}.png ({pic}) after 240 s: {a.status}, {len(have)} pictures, waiting {a.json().get('waiting') if a.ok else a.text()[:200]}, the last {[x.get('name') for x in have[-3:]]}; uploaded: {q.text()[:200]}")
                 time.sleep(1)
-            else: raise Invalid("Photos does not list the picture")
+            print(f"NOTE {tag}: Photos listed the picture after {time.time() - t0:.0f} s", flush=True)
         s.goto("/?app=photos&test" if app == "photos" else album if app == "album" else "/?test" if app in ("drive", "notes", "album") else f"{path}?file={fid}&test", page=p); time.sleep(5)
         secure = p.evaluate("[isSecureContext, !!navigator.clipboard]")
         if secure != [origin == "secure"] * 2: raise Invalid(f"secure page and clipboard: {secure} on {origin}")
@@ -173,7 +178,12 @@ def main(origin, app, link=False):
             click(*target(at))
         def picture():
             """A picture chosen with Ctrl and a click."""
-            x, y = target("photos:tile:0"); keys("Escape"); xdo("keydown", "ctrl"); click(x, y); xdo("keyup", "ctrl"); time.sleep(0.4)
+            end, at, items = time.time() + 30, None, []
+            while at is None and time.time() < end:
+                items = ((state().get("home") or {}).get("photos") or {}).get("items") or []; at = next((i for i, x in enumerate(items) if x.get("id") == pic or x.get("name") == name + ".png"), None)
+                if at is None: time.sleep(0.5)
+            if at is None: raise Invalid(f"the page does not show the picture {name}.png: {[x.get('name') for x in items[:8]]}")
+            x, y = target(f"photos:tile:{at}"); keys("Escape"); xdo("keydown", "ctrl"); click(x, y); xdo("keyup", "ctrl"); time.sleep(0.4)
         ways = [(way, what) for what in (("copy",) if app == "photos" else ("copy", "cut")) for way in (("key",) if app in ("drive", "notes", "photos") else ("key", "menu"))]
         letters = lambda: "q" + "".join(secrets.choice("bcdfghkmnpqrstvwz") for _ in range(7))
         go = lambda way, what: keys("ctrl+c" if what == "copy" else "ctrl+x") if way == "key" else menu(what.capitalize())
@@ -207,14 +217,17 @@ def main(origin, app, link=False):
                         if want == CUT_TEXT:
                             p.bring_to_front(); keys("ctrl+z"); keys("ctrl+a"); keys("ctrl+c"); got = clipboard()
                             check(text in got, f"{case}: Undo brings the text back", f"wanted {text!r}, got {got!r}")
-                except Invalid as e: INVALIDS.append(case); print(f"INVALID: {case} {how}: {e}", flush=True)
+                except Exception as e: INVALIDS.append(f"{case} {how}"); print(f"NOT RUN {case} {how}: {type(e).__name__} {str(e)[:600]}", flush=True)
 
 
 SECURE = os.environ.get("SBK_BASE", "http://localhost:3099")
 for origin in ORIGINS:
     for app in APPS:
-        try:
-            for a in ("sheets", "docs", "slides") if app == "links" else (app,): main(origin, a, app == "links")
-        except Exception as e: INVALIDS.append(f"{origin} {app}"); print(f"INVALID: {origin} {app}: {type(e).__name__} {str(e)[:600]}", flush=True)
-print(f"DONE checks {N} fails: {FAILS} invalid: {INVALIDS}", flush=True)
-sys.exit(1 if FAILS else 3 if INVALIDS or not N else 0)
+        for a in ("sheets", "docs", "slides") if app == "links" else (app,):
+            try: main(origin, a, app == "links")
+            except Exception as e: INVALIDS.append(f"{origin} {app} {a}"); print(f"NOT RUN {origin} {app} {a}: {type(e).__name__} {str(e)[:600]}", flush=True)
+# The kit calls a whole run invalid as soon as a line starts with "INVALID:", so that word comes only when nothing failed.
+last = f"{N} checks, {len(FAILS)} failed: {FAILS}, {len(INVALIDS)} not run: {INVALIDS}"
+if FAILS: print(f"ALL: {last}", flush=True); sys.exit(1)
+if INVALIDS or not N: print(f"INVALID: {last}", flush=True); sys.exit(3)
+print(f"DONE {last}", flush=True)

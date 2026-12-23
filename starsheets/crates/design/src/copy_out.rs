@@ -32,10 +32,13 @@ pub fn say(ctx: &Context, taken: Taken) {
     crate::ui::message_bar::say(ctx, "clipboard", taken.refused(), None);
 }
 
-/// The clipboard took a copy: the message about one it refused goes.
+/// The clipboard took a copy: the message about one it refused goes. Another frame only when there was one:
+/// after a big copy a frame costs time.
 pub fn took(ctx: &Context) {
-    crate::ui::message_bar::clear(ctx, "clipboard");
-    ctx.request_repaint();
+    if crate::ui::message_bar::current(ctx).is_some_and(|m| m.owner == "clipboard") {
+        crate::ui::message_bar::clear(ctx, "clipboard");
+        ctx.request_repaint();
+    }
 }
 
 /// Said by a button that copies, when the clipboard did not take it.

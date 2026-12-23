@@ -163,6 +163,21 @@ fn a_copy_that_works_takes_the_message_of_the_refused_one_away() {
 }
 
 #[test]
+fn a_copy_that_works_asks_for_a_frame_only_when_a_message_goes() {
+    let ctx = Context::default();
+    let settle = || (0..5).for_each(|_| drop(frame(&ctx, vec![], &[], |_| {})));
+    settle();
+    assert!(!ctx.has_requested_repaint(), "positive control: the page is at rest");
+    took(&ctx);
+    assert!(!ctx.has_requested_repaint(), "nothing to take away, no frame");
+    say(&ctx, Taken::Copy);
+    settle();
+    assert!(!ctx.has_requested_repaint(), "at rest with the message up");
+    took(&ctx);
+    assert!(ctx.has_requested_repaint(), "the message goes from the screen at once");
+}
+
+#[test]
 fn an_answer_nobody_was_there_for_is_dropped() {
     let ctx = Context::default();
     answer(&ctx, "link", true);
