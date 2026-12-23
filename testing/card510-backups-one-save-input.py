@@ -100,6 +100,8 @@ def run(browser, base):
             s.sign_in("ada")
             r = api.post(s.base + "/api/me/settings", data={"changes": {"scheme": {"v": "light"}}})
             s.need(r.status == 200, "the light look is saved to the account", r.text()[:200])
+            # The other browser may have been here: this throwaway server's own backup settings go.
+            (disk.parent / "data/.starsheets-backup.json").unlink(missing_ok=True)
             s.need(not server()["set_up"], "backups are not set up on this server yet", server())
             s.need(disk.is_dir(), "the server's cache is on this box", disk)
             s.pg.on("request", lambda q: "/api/backup" in q.url and sent.append((q.method, "/" + q.url.split("/", 3)[3], q.post_data)))
@@ -223,7 +225,9 @@ def run(browser, base):
             v = ((api.get(s.base + "/api/me/settings").json().get("settings") or {}).get("sheets.formats") or {}).get("v")
             return (json.loads(v) if isinstance(v, str) else (v or {})).get("locale")
 
-        s.need(locale() != 1, "Sheets doesn't show the US format yet", locale())
+        # Another one than the account has now (0 or none: UK, 1: US), so both browsers can use one server.
+        had = locale()
+        pick = "United Kingdom" if had == 1 else "United States"
         s.open("sheets")
         reopen()
         late.clear()
@@ -236,7 +240,7 @@ def run(browser, base):
         s.click_text("settings:tab:This spreadsheet")
         s.need(s.wait_for(lambda: "select:set_locale" in targets(), secs=20), "Sheets' own tab is open")
         s.click_text("select:set_locale")
-        s.click_text("select:set_locale:English (United States)")
+        s.click_text(f"select:set_locale:English ({pick})")
         s.click_text("settings:tab:Appearance")
         s.need(s.wait_for(lambda: "settings:tab:Appearance" in targets() and "select:set_locale" not in targets(), secs=10), "Appearance is open")
         late[0][0].fulfill(response=late[0][1])
@@ -247,7 +251,7 @@ def run(browser, base):
         time.sleep(1)
         shot("6-sheets-choice-waits")
         s.click_text("settings:save")
-        ok("6 and can still be saved", s.wait_for(lambda: locale() == 1, secs=20), locale())
+        ok("6 and can still be saved", s.wait_for(lambda: locale() != had, secs=20), (had, locale()))
         s.open("drive")
         reopen()
 

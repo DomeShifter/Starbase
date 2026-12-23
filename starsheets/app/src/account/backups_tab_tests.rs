@@ -263,8 +263,6 @@ fn s510_the_first_set_up_has_its_own_button() {
         h.run_steps(2);
         assert_eq!(h.state().sent, Vec::<Json>::new(), "Save sets nothing up");
         for _ in 0..2 {
-            h.get_by_label("Set up backups").scroll_to_me();
-            h.run_steps(10);
             h.get_by_label("Set up backups").click();
             h.run_steps(2);
         }

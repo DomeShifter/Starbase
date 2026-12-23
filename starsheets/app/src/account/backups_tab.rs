@@ -137,46 +137,43 @@ impl Backups {
                 "Starbase can back up files, versions, the bin and accounts daily to a folder you choose: best a disk or NAS share that isn't the one your files are on. Backups are locked with a recovery key.",
             );
             house::gap(ui);
-            if set_up {
-                let button = house::secondary("Back up now");
-                let width = ui.available_width() - if enabled { button.width(ui) + house::L } else { 0.0 };
-                let last = &v["last"];
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(width);
-                        if running {
-                            house::text(ui, "Backing up now…");
-                        } else if let Some(w) = last["when"].as_str() {
-                            let ok = last["ok"].as_bool().unwrap_or(false);
-                            let msg = last["message"].as_str().unwrap_or("");
-                            let line = if ok {
-                                format!("Last backup: {} · {msg}", when(w))
-                            } else {
-                                format!("The last backup failed ({}): {msg}", when(w))
-                            };
-                            ui.label(RichText::new(line).size(house::BODY).color(if ok { house::GREEN } else { house::ERROR }));
-                        } else {
-                            house::text(ui, "No backup made yet.");
-                        }
-                    });
-                    if enabled {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            // Never to the old folder without a word: changes are saved first.
-                            let r = ui.add_enabled(!view.busy && !running && !waiting, button);
-                            house::target(ctx, "Back up now", r.rect);
-                            act.now = r.clicked();
-                        });
+            // How the last backup went, and beside it what can be done now.
+            let name = if set_up { "Back up now" } else { "Set up backups" };
+            let button = Some(house::secondary(name)).filter(|_| enabled || !set_up);
+            let width = ui.available_width() - button.as_ref().map_or(0.0, |b| b.width(ui) + house::L);
+            let last = &v["last"];
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    if !set_up {
+                        house::text(ui, NOT_SET_UP);
+                    } else if running {
+                        house::text(ui, "Backing up now…");
+                    } else if let Some(w) = last["when"].as_str() {
+                        let ok = last["ok"].as_bool().unwrap_or(false);
+                        let msg = last["message"].as_str().unwrap_or("");
+                        let line =
+                            if ok { format!("Last backup: {} · {msg}", when(w)) } else { format!("The last backup failed ({}): {msg}", when(w)) };
+                        ui.label(RichText::new(line).size(house::BODY).color(if ok { house::GREEN } else { house::ERROR }));
+                    } else {
+                        house::text(ui, "No backup made yet.");
                     }
                 });
-                if enabled && waiting {
-                    let r = ui.scope(|ui| house::note(ui, SAVE_FIRST)).response.rect;
-                    house::target(ctx, "settings:backups:save-first", r);
+                if let Some(button) = button {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Never a backup to the old folder without a word: changes are saved first.
+                        let free = !view.busy && (!set_up || (!running && !waiting));
+                        let r = ui.add_enabled(free, button);
+                        house::target(ctx, name, r.rect);
+                        (act.now, act.set_up) = (set_up && r.clicked(), !set_up && r.clicked());
+                    });
                 }
-                house::gap(ui);
-            } else {
-                house::text(ui, NOT_SET_UP);
-                house::gap(ui);
+            });
+            if set_up && enabled && waiting {
+                let r = ui.scope(|ui| house::note(ui, SAVE_FIRST)).response.rect;
+                house::target(ctx, "settings:backups:save-first", r);
             }
+            house::gap(ui);
             house::section(ui, "Backup folder");
             house::note(
                 ui,
@@ -211,12 +208,6 @@ impl Backups {
                     ui.add_space(house::S);
                     house::text_box(ui, "Recovery key (xxxx-xxxx-…)", &mut self.old_key, "Recovery key (xxxx-xxxx-…)");
                 }
-            }
-            if !set_up {
-                house::gap(ui);
-                let r = ui.add_enabled(!view.busy, house::secondary("Set up backups"));
-                house::target(ctx, "Set up backups", r.rect);
-                act.set_up = r.clicked();
             }
             if let Some(folders) = v["folders"].as_array().filter(|f| !f.is_empty()) {
                 house::gap(ui);
