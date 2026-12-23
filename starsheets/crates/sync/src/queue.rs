@@ -187,7 +187,7 @@ impl Queue {
             return;
         }
         let bases = self.pending.iter_mut().chain(&mut self.taken_back).map(|p| &mut p.base);
-        bases.chain(self.held.iter_mut().map(|(_, base)| base)).filter(|base| **base == 0).for_each(|base| *base = seq);
+        bases.chain(self.held.iter_mut().map(|(_, base)| base)).for_each(|base| *base = seq);
     }
 
     /// The server sent its copy whole: the same as `opened_at` when it is what this tab opened,
