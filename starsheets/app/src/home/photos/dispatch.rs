@@ -33,10 +33,10 @@ pub(super) struct Dispatch {
     gaps: RefCell<Vec<f64>>,
 }
 
-impl Dispatch {
-    pub fn new(limit: usize) -> Rc<Dispatch> {
-        Rc::new(Dispatch {
-            limit: Cell::new(limit),
+impl Default for Dispatch {
+    fn default() -> Dispatch {
+        Dispatch {
+            limit: Cell::new(super::AT_ONCE),
             inflight: Cell::new(0),
             sent: Cell::new(0),
             hi: RefCell::default(),
@@ -44,9 +44,11 @@ impl Dispatch {
             pumping: Cell::new(false),
             freed_ms: Cell::new(None),
             gaps: RefCell::default(),
-        })
+        }
     }
+}
 
+impl Dispatch {
     #[cfg(any(test, target_arch = "wasm32"))]
     pub fn set_limit(&self, n: usize) {
         self.limit.set(n.max(1));

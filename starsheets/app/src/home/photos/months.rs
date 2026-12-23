@@ -203,7 +203,7 @@ impl PhotoMode {
         self.enabled = Some(true);
         self.can_enable = false;
         self.can_disable = false;
-        self.can_add = true;
+        self.can_add.0 = true;
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
         let moved = v["gen"].as_str().map(str::to_string) != self.list_gen;
         self.list_gen = v["gen"].as_str().map(str::to_string);
@@ -242,7 +242,7 @@ impl PhotoMode {
         if self.months.asked.insert(m.to_string(), self.list_request) == Some(self.list_request) {
             return;
         }
-        let order = if self.newest_first { "&desc=1" } else { "" };
+        let order = if self.newest_first.0 { "&desc=1" } else { "" };
         let (inbox, ctx2, request, month) = (self.inbox.clone(), ctx.clone(), self.list_request, m.to_string());
         store.call(
             ctx,
@@ -301,7 +301,7 @@ impl PhotoMode {
         let Some(p) = self.viewer.as_ref().and_then(|vw| self.pics.get(vw.index())) else { return };
         let (offset, _) = timeline::here_now();
         let m = key_of(timeline::day_of(p, offset));
-        let order = self.months.layout(self.newest_first);
+        let order = self.months.layout(self.newest_first.0);
         if let Some(i) = order.iter().position(|x| x.0 == m) {
             for j in [i.wrapping_sub(1), i + 1] {
                 if let Some((k, _, false)) = order.get(j) {
