@@ -266,6 +266,10 @@ fn two_tabs_and_a_save(pause: bool) {
     wait_until(|| all_in(&on_disk()));
     let saved = on_disk();
     assert!(all_in(&saved), "{saved}");
+    // The room may still be writing its notes beside the versions: ended, it has finished all of it.
+    let end = app.rooms.stop(&app, Duration::from_secs(60));
+    assert_eq!((end.copied, end.lost, end.late), (0, 0, 0), "{end:?}");
+    assert_eq!(on_disk(), saved, "nothing was left to save");
     // Every save kept what it replaced: the original first, and never the same contents twice.
     let copies = std::fs::read_dir(dir.join(".starsheets/versions").join(&file)).unwrap().flatten();
     let mut copies: Vec<_> = copies.map(|e| e.path()).filter(|p| p.extension().is_none_or(|e| e != "json")).collect();
