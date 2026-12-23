@@ -190,10 +190,9 @@ fn text_formatting_and_alternate_content_in_the_sent_body_are_ignored() {
     );
     let out = attack(&ac, &[]);
     nowhere(&out, "EVIL");
-    // Hidden, coloured and resized text; an altChunk; a text change after the comment.
+    // Hidden, coloured and resized text; an altChunk. (A text change is refused: `changed_text_…`.)
     let fmt = MARKED
         .replace("<w:t>world</w:t>", "<w:rPr><w:vanish/><w:color w:val=\"FFFFFF\"/><w:sz w:val=\"2\"/></w:rPr><w:t>world</w:t>")
-        .replace("<w:t>Second</w:t>", "<w:t>Second</w:t></w:r><w:r><w:t>EVILT</w:t>")
         + "<w:altChunk r:id=\"rId9\"/>";
     let out = attack(&fmt, &[("word/afchunk.html", "<p>EVILA</p>")]);
     for needle in ["vanish", "FFFFFF", "w:sz", "altChunk", "EVIL"] {
@@ -265,11 +264,11 @@ fn other_peoples_comments_stay_as_they_are() {
             ),
         ],
     );
-    // Deleted, edited or resolved by the commenter: nothing to do.
+    // Deleted, edited or resolved by the commenter: refused.
     let none = sent(PLAIN, "", "", &[]);
-    assert_eq!(merge(&s, &none, &me()).unwrap(), None, "can't delete Ann's");
+    assert!(merge(&s, &none, &me()).unwrap_err().contains("delete"), "can't delete Ann's");
     let edited = sent(marked_ann, &comment(0, "Ann", "EVIL", "10000001"), r#"<w15:commentEx w15:paraId="10000001" w15:done="1"/>"#, &[]);
-    assert_eq!(merge(&s, &edited, &me()).unwrap(), None, "can't edit or resolve Ann's");
+    assert!(merge(&s, &edited, &me()).unwrap_err().contains("change"), "can't edit or resolve Ann's");
     // A reply to Ann's (no marks of its own): beside her marks, linked to her comment.
     let reply = sent(
         marked_ann,
@@ -286,10 +285,10 @@ fn other_peoples_comments_stay_as_they_are() {
     assert!(part(&out, "word/comments.xml").contains("Ann says"));
     // Only a comment the server recorded as Mal's is his: one merely under his name isn't.
     let forged = sent(marked_ann, &comment(0, "Ann", "Ann says", "10000001"), r#"<w15:commentEx w15:paraId="10000001" w15:done="0"/>"#, &[]);
-    assert_eq!(merge(&out, &forged, &me()).unwrap(), None, "comment 1 isn't recorded as his");
+    assert!(merge(&out, &forged, &me()).unwrap_err().contains("delete"), "comment 1 isn't recorded as his");
     // Recorded with another date (the id used again for someone else's comment): not his either.
     let other = Me { own: [(1, "2020-01-01T00:00:00Z".to_string())].into_iter().collect(), ..me() };
-    assert_eq!(merge(&out, &forged, &other).unwrap(), None, "same id, another comment");
+    assert!(merge(&out, &forged, &other).unwrap_err().contains("delete"), "same id, another comment");
     // Mal now owns comment 1: may edit, resolve and delete it; Ann's stays.
     let edit = sent(
         marked_ann,
@@ -550,4 +549,140 @@ fn ids_stay_under_i32_max_and_the_id_scan_is_bounded() {
     assert!(e.contains("too large"), "{e}");
     // ... but only looked at when there is a new comment.
     assert!(merge(&huge, &sent(PLAIN, "", "", &[]), &me()).unwrap().is_none());
+}
+
+/// `server(body)` that already has `comments` (inside w:comments).
+fn server_with(body: &str, comments: &str) -> Vec<u8> {
+    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#;
+    server(body, &[("word/comments.xml", &format!("<w:comments {NS}>{comments}</w:comments>")), ("word/_rels/document.xml.rels", rels)])
+}
+
+/// Card 495: a new comment whose place isn't in the document's own text (no marks, only one, the
+/// wrong way round, in a text box) was left out while the page read "Saved". It is kept without a place.
+#[test]
+fn a_new_comment_without_a_place_is_kept() {
+    let s = server(PLAIN, &[]);
+    let box_ = r#"<w:p><w:r><w:t>Hello world</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r><w:r><w:pict><w:txbxContent><w:p><w:commentRangeStart w:id="5"/><w:r><w:t>In a box</w:t></w:r><w:commentRangeEnd w:id="5"/></w:p></w:txbxContent></w:pict></w:r></w:p>"#;
+    let one = PLAIN.replace("<w:r><w:t>Second", r#"<w:commentRangeStart w:id="5"/><w:r><w:t>Second"#);
+    let backwards = one.replace("<w:p><w:r><w:rPr>", r#"<w:p><w:commentRangeEnd w:id="5"/><w:r><w:rPr>"#);
+    for body in [PLAIN, box_, &one, &backwards] {
+        let out = merged(&s, &sent(body, &comment(5, "Mal", "Nice", "10000001"), "", &[]));
+        assert!(part(&out, "word/comments.xml").contains(">Nice<"), "{body}");
+        let d = part(&out, "word/document.xml");
+        assert!(!d.contains("comment"), "no place, so no marks: {d}");
+    }
+    // Beside one that has a place, and with a reply: all three are kept, and only that one is marked.
+    let u = sent(
+        MARKED,
+        &[(5, "Placed", "10000001"), (6, "Nowhere", "10000002"), (7, "Reply", "10000003")].map(|(i, t, p)| comment(i, "Mal", t, p)).concat(),
+        r#"<w15:commentEx w15:paraId="10000003" w15:paraIdParent="10000002" w15:done="0"/>"#,
+        &[],
+    );
+    let m = merge(&s, &u, &me()).unwrap().unwrap();
+    assert_eq!(m.ids, [(5, 0), (6, 1), (7, 2)].into_iter().collect());
+    assert_eq!(m.own.len(), 3, "all three are his");
+    let (c, d) = (part(&m.bytes, "word/comments.xml"), part(&m.bytes, "word/document.xml"));
+    assert!([">Placed<", ">Nowhere<", ">Reply<"].iter().all(|t| c.matches(t).count() == 1), "{c}");
+    assert_eq!((d.matches(r#"w:id="0""#).count(), d.matches(r#"w:id="1""#).count(), d.matches(r#"w:id="2""#).count()), (3, 0, 0), "{d}");
+    assert_eq!(part(&m.bytes, "word/commentsExtended.xml").matches("paraIdParent").count(), 1, "still a reply");
+    // Sent again with the ids of that answer: the same three, nothing new.
+    let again = Me { own: m.own.clone(), alias: m.ids.clone(), ..me() };
+    assert_eq!(merge(&m.bytes, &u, &again).unwrap(), None);
+}
+
+/// Card 495: a reply was left out when the comment it answers has no place, or can't be told.
+#[test]
+fn a_reply_is_kept_whatever_it_answers() {
+    let s = server_with(PLAIN, &comment(0, "Ann", "Ann says", "00000AAA"));
+    let ann = comment(0, "Ann", "Ann says", "10000001");
+    let ex = |pid: &str, parent: &str| format!(r#"<w15:commentEx w15:paraId="{pid}" w15:paraIdParent="{parent}" w15:done="0"/>"#);
+    let u = sent(PLAIN, &format!("{ann}{}", comment(1, "Mal", "Agreed", "10000002")), &ex("10000002", "10000001"), &[]);
+    let out = merged(&s, &u);
+    let (c, x) = (part(&out, "word/comments.xml"), part(&out, "word/commentsExtended.xml"));
+    assert!(c.contains(">Agreed<") && c.contains("Ann says"), "{c}");
+    assert!(x.contains(r#"w15:paraIdParent="00000AAA""#), "a reply to hers: {x}");
+    assert!(!part(&out, "word/document.xml").contains("comment"));
+    // Only a thread's first comment says whether it is resolved: her reply alone doesn't.
+    let done = ex("10000002", "10000001").replace("w15:done=\"0\"", "w15:done=\"1\"");
+    let u = sent(PLAIN, &format!("{ann}{}", comment(1, "Mal", "Agreed", "10000002")), &done, &[]);
+    assert_eq!(merge(&out, &u, &me()).unwrap(), None);
+    // To a comment that isn't there, and to a new reply: comments of their own.
+    let u = sent(
+        PLAIN,
+        &[comment(1, "Mal", "One", "10000002"), comment(2, "Mal", "Two", "10000003"), comment(3, "Mal", "Three", "10000004"), ann].concat(),
+        &[ex("10000002", "0000DEAD"), ex("10000003", "10000001"), ex("10000004", "10000003")].concat(),
+        &[],
+    );
+    let c = part(&merged(&s, &u), "word/comments.xml");
+    assert!([">One<", ">Two<", ">Three<"].iter().all(|t| c.contains(t)), "{c}");
+}
+
+/// Card 495: what was sent and can't be told apart is refused, not left out.
+#[test]
+fn a_sent_comment_that_cant_be_read_is_refused() {
+    let s = server(PLAIN, &[]);
+    let good = comment(5, "Mal", "Nice", "10000001");
+    for bad in [good.replace("w:id=\"5\"", "w:id=\"-5\""), good.replace("w:id=\"5\" ", ""), good.replace("Nice", "Twice")] {
+        assert!(merge(&s, &sent(MARKED, &format!("{good}{bad}"), "", &[]), &me()).is_err(), "{bad}");
+    }
+    assert!(merge(&s, &sent(MARKED, &good, "", &[]), &me()).is_ok());
+}
+
+/// Card 495, slice 1s point 3: without xml:space only XML's own spaces go at a text's ends. A
+/// no-break space is a letter there: a comment took it away.
+#[test]
+fn a_no_break_space_at_a_texts_end_stays() {
+    let s = server("<w:p><w:r><w:t> \u{a0}Hello world\u{a0} </w:t></w:r></w:p>", &[]);
+    let u = sent(
+        "<w:p><w:r><w:t xml:space=\"preserve\"> \u{a0}Hello </w:t></w:r><w:commentRangeStart w:id=\"1\"/><w:r><w:t>world</w:t></w:r><w:commentRangeEnd w:id=\"1\"/><w:r><w:t xml:space=\"preserve\">\u{a0} </w:t></w:r></w:p>",
+        &comment(1, "Mal", "Hi", "10000001"),
+        "",
+        &[],
+    );
+    let m = merge(&s, &u, &me()).unwrap().unwrap();
+    let d = part(&m.bytes, "word/document.xml");
+    assert_eq!(texts(&d), ["\u{a0}Hello world\u{a0}"], "{d}");
+    // As the program reads it (it keeps the outer space), so the place is not found again; without it, it is.
+    let u = sent(
+        "<w:p><w:r><w:t xml:space=\"preserve\">\u{a0}Hello </w:t></w:r><w:commentRangeStart w:id=\"1\"/><w:r><w:t>world</w:t></w:r><w:commentRangeEnd w:id=\"1\"/><w:r><w:t xml:space=\"preserve\">\u{a0}</w:t></w:r></w:p>",
+        &comment(1, "Mal", "Hi", "10000001"),
+        "",
+        &[],
+    );
+    let d = part(&merged(&s, &u), "word/document.xml");
+    assert!(
+        d.contains("<w:t xml:space=\"preserve\">\u{a0}Hello </w:t></w:r><w:commentRangeStart w:id=\"0\"/><w:r><w:t xml:space=\"preserve\">world</w:t>"),
+        "{d}"
+    );
+    assert!(d.contains("<w:t xml:space=\"preserve\">\u{a0}</w:t>"), "{d}");
+}
+
+/// Card 482 and 495: text typed by somebody who may only comment now was dropped while the page
+/// read "Saved". Refused, wherever it is, also beside a new comment.
+#[test]
+fn changed_text_is_refused_not_dropped() {
+    let s = server(PLAIN, &[]);
+    let nice = comment(5, "Mal", "Nice", "10000001");
+    for (from, to) in [("Second", "Second, and more"), ("Second", ""), ("Second", "Second\u{a0}"), ("<w:t>Second</w:t>", "<w:t>Second</w:t><w:br/>")] {
+        for (body, comments) in [(PLAIN, ""), (MARKED, nice.as_str())] {
+            assert!(body.contains(from));
+            let e = merge(&s, &sent(&body.replace(from, to), comments, "", &[]), &me()).unwrap_err();
+            assert!(e.contains("the text"), "{to}: {e}");
+        }
+    }
+    let more = format!("{MARKED}<w:p><w:r><w:t>Third</w:t></w:r></w:p>");
+    assert!(merge(&s, &sent(&more, &nice, "", &[]), &me()).is_err());
+}
+
+/// The program writes some things in another way than the file it opened. That is no change of the
+/// text: the comment is kept, without a place where the letters can't be counted alike.
+#[test]
+fn the_same_text_written_another_way_is_no_change() {
+    let theirs = "<w:p><w:r><w:t> co\u{ad}op\u{2011}ted </w:t></w:r></w:p><w:p/><w:p><w:r><w:t>Next</w:t><w:drawing/></w:r></w:p>";
+    let ours = r#"<w:p><w:r><w:t xml:space="preserve"> co</w:t><w:softHyphen/><w:t>op</w:t><w:noBreakHyphen/><w:t xml:space="preserve">ted </w:t></w:r></w:p><w:p><w:commentRangeStart w:id="5"/><w:r><w:t>Next</w:t></w:r><w:commentRangeEnd w:id="5"/></w:p>"#;
+    let s = server(theirs, &[]);
+    let out = merged(&s, &sent(ours, &comment(5, "Mal", "Nice", "10000001"), "", &[]));
+    assert!(part(&out, "word/comments.xml").contains(">Nice<"));
+    assert!(!part(&out, "word/document.xml").contains("comment"), "never on other text");
+    assert_eq!(merge(&s, &sent(&ours.replace("comment", "x"), "", "", &[]), &me()).unwrap(), None);
 }
