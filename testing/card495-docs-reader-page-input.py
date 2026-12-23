@@ -311,8 +311,10 @@ def noplace(d):
     d.res["Saved or not"] = d.shell().get("saved") == ("failed: " + want if text else "saved")
     s.shot("leftout-told" if text else "noplace-told")
     d.adds = {}
+    n = len(d.puts)
     d.comment("Another", 9)
-    d.res["the next save"] = d.comes(d.saved) and d.bar() == ("" if text else want)
+    d.res["the next save"] = d.comes(lambda: on(d.bytes(), "Another") is not None and d.saved()) and d.bar() == ("" if text else want)
+    print("  then:", d.puts[n:], d.shell().get("saved"), repr(d.bar()), flush=True)
 
 
 def unsent(d):

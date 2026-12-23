@@ -65,6 +65,8 @@ const REREAD_MS: f64 = 5_000.0;
 const TRYING: &str = "Trying again by itself; keep this tab open.";
 /// Who says on the message bar that something is not saved (card 495).
 const SAVE_BAR: &str = "docs-save";
+/// And that something saved needs a word: the next save doesn't take that down.
+const NOTE_BAR: &str = "docs-save-note";
 
 /// The server's files API, under which a document's history and versions live.
 const API: &str = "api/files";
@@ -705,8 +707,8 @@ impl Link {
                     s.generation += 1;
                     if matches!(s.saved, Saved::Failed(_)) && !s.saves.unsaved() {
                         s.saved = Saved::Nothing;
-                        starbase_design::ui::message_bar::clear(&self.ctx, SAVE_BAR);
                     }
+                    starbase_design::ui::message_bar::clear(&self.ctx, SAVE_BAR);
                 }
                 set_title(&self.name());
                 match failed {
@@ -1715,9 +1717,10 @@ impl Link {
                         if let Some(why) = &not_saved {
                             self.fail(why);
                         }
+                        let owner = if not_saved.is_some() { SAVE_BAR } else { NOTE_BAR };
                         let lines: Vec<String> = not_saved.into_iter().chain(note).collect();
                         if !lines.is_empty() {
-                            starbase_design::ui::message_bar::say_until_closed(&self.ctx, SAVE_BAR, &lines.join("\n"));
+                            starbase_design::ui::message_bar::say_until_closed(&self.ctx, owner, &lines.join("\n"));
                         }
                     }
                     if !kept {
@@ -1882,8 +1885,8 @@ impl Link {
         }
         if matches!(s.saved, Saved::Failed(_) | Saved::Offline) {
             s.saved = Saved::Saving;
-            starbase_design::ui::message_bar::clear(&self.ctx, SAVE_BAR);
         }
+        starbase_design::ui::message_bar::clear(&self.ctx, SAVE_BAR);
         s.thumb.after_save(now());
         let (name, version) = (s.name.clone(), s.version.clone());
         drop(s);
