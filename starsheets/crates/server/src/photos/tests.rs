@@ -667,6 +667,8 @@ mod allone_bytes_tests;
 mod allone_copy_tests;
 #[path = "b11_b13_tests.rs"]
 mod b11_b13_tests;
+#[path = "cache_fault_tests.rs"]
+mod cache_fault_tests;
 #[path = "counts_gen_tests.rs"]
 mod counts_gen_tests;
 #[path = "counts_roles_tests.rs"]

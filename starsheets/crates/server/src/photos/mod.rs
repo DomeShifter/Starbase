@@ -36,8 +36,6 @@ pub mod best_copy;
 mod best_copy_taken_tests;
 #[cfg(test)]
 mod best_copy_tests;
-#[cfg(test)]
-mod cache_fault_tests;
 pub mod copy_marks;
 #[cfg(test)]
 mod copy_marks_tests;

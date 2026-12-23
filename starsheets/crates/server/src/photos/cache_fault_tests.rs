@@ -5,10 +5,10 @@
 use std::sync::Arc;
 
 use super::http::get;
-use super::tests::tmp;
-use super::{Config, Photos, is_owner, not_set_up_told};
+use super::tmp;
 use crate::Shared;
 use crate::auth::{self, User};
+use crate::photos::{Config, Photos, is_owner, not_set_up_told};
 use crate::store::Store;
 
 fn user(name: &str, owner: bool) -> User {
@@ -23,13 +23,13 @@ fn an_unwritable_cache_folder_is_told_to_the_owner_only() {
     std::fs::write(&file, b"x").unwrap();
     let cfg = Config {
         workers: 1,
-        child_memory: super::decode::CHILD_MEMORY,
+        child_memory: crate::photos::decode::CHILD_MEMORY,
         rescan: None,
         cache: Some(file.join("sub")),
         cache_cap: 1 << 30,
         watch: false,
     };
-    let short = super::not_set_up().to_string();
+    let short = crate::photos::not_set_up().to_string();
     let (ada, bob) = (user("ada", true), user("bob", false));
     // before anything failed: everybody gets the short sentence (a positive control)
     assert_eq!(not_set_up_told(&s, is_owner(true, Some(&ada))), short);
@@ -40,12 +40,12 @@ fn an_unwritable_cache_folder_is_told_to_the_owner_only() {
     assert_eq!(not_set_up_told(&s, is_owner(true, Some(&bob))), short, "a non-owner");
     assert_eq!(not_set_up_told(&s, is_owner(true, None)), short, "signed out");
     assert_eq!(not_set_up_told(&s, is_owner(false, None)), told, "accounts off: the person is the owner");
-    assert_eq!(super::admin_unavailable_for(&s), told, "the owner-only status page");
+    assert_eq!(crate::photos::admin_unavailable_for(&s), told, "the owner-only status page");
     let other = Store { root: tmp("cache-fault-other"), keep: 3, spaces: true };
     assert_eq!(not_set_up_told(&other, true), short, "another store is not told about this one");
     let ok = Config {
         workers: 1,
-        child_memory: super::decode::CHILD_MEMORY,
+        child_memory: crate::photos::decode::CHILD_MEMORY,
         rescan: None,
         cache: Some(s.root.join("cache-ok")),
         cache_cap: 1 << 30,
@@ -64,9 +64,19 @@ async fn every_photos_route_tells_the_owner_and_only_the_owner() {
     for (u, n) in [("boss", "Boss"), ("ann", "Ann")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();
     }
-    // The default cache folder of this store can't be made: a plain file stands where it goes.
-    std::fs::create_dir_all(s.meta()).unwrap();
-    std::fs::write(s.meta().join("photos-cache"), b"x").unwrap();
+    // Photos can't make its cache folder (a plain file stands in the way), so it doesn't start.
+    std::fs::create_dir_all(&s.root).unwrap();
+    let file = s.root.join("in-the-way");
+    std::fs::write(&file, b"x").unwrap();
+    let cfg = Config {
+        workers: 1,
+        child_memory: crate::photos::decode::CHILD_MEMORY,
+        rescan: None,
+        cache: Some(file.join("sub")),
+        cache_cap: 1 << 30,
+        watch: false,
+    };
+    assert!(Photos::start(&s, cfg).is_err());
     let app: Shared = Arc::new(crate::App::for_test(s).build());
     let mut seen = 0;
     for uri in ["/api/photos?folder=boss", "/api/photos/scan-now", "/api/photos/status", "/api/photos/duplicates?folder=boss"] {
