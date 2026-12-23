@@ -110,10 +110,13 @@ def main(origin, app, link=False):
             if not q.ok: raise Invalid(f"no picture: {q.status} {q.text()[:200]}")
             pic, t0 = q.json().get("id"), time.time()
             while True:
+                # Opening the folder makes the server look there now. This account was made a moment ago, and a file
+                # put in a folder before the server watches it is otherwise found by the hourly round only.
+                c.request.get(base + "/api/photos?folder=" + quote(q.json().get("folder") or ""))
                 a = c.request.get(base + "/api/photos?all=1"); have = (a.json().get("photos") or []) if a.ok else []
                 if any(x.get("name") == name + ".png" or x.get("id") == pic for x in have): break
                 if time.time() - t0 > 240: raise Invalid(f"Photos does not list the picture {name}.png ({pic}) after 240 s: {a.status}, {len(have)} pictures, waiting {a.json().get('waiting') if a.ok else a.text()[:200]}, the last {[x.get('name') for x in have[-3:]]}; uploaded: {q.text()[:200]}")
-                time.sleep(1)
+                time.sleep(2)
             print(f"NOTE {tag}: Photos listed the picture after {time.time() - t0:.0f} s", flush=True)
         s.goto("/?app=photos&test" if app == "photos" else album if app == "album" else "/?test" if app in ("drive", "notes", "album") else f"{path}?file={fid}&test", page=p); time.sleep(5)
         secure = p.evaluate("[isSecureContext, !!navigator.clipboard]")
