@@ -323,7 +323,7 @@ def main():
             pb.close(); copy(pa, "A1", "one"); quiet(pa); before = max(seq(pa, "applied"), seq(pa, "welcome")); w, n = heard(pa, "welcome"), heard(pa, "rejected")
             pa.evaluate("window.__down = true; window.__live.close()"); time.sleep(1); paste(pa, "D4", "one"); shot(pa, f"11-{name.split()[-1]}-offline"); time.sleep(25)
             if heard(pa, "welcome") > w: invalid("Ada was not offline")
-            pa.evaluate(f"window.__lagIn = {SLOW}; window.__down = false")
+            pa.evaluate(f"window.__lagIn = {2 * SLOW}; window.__down = false")
             if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
             if seq(pa, "welcome") < before + 5_000_000: invalid(f"the file was not closed meanwhile {before} {seq(pa, 'welcome')}")
             answers = lambda: heard(pa, "applied") + heard(pa, "rejected")
