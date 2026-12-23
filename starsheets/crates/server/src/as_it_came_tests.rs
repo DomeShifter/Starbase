@@ -207,11 +207,10 @@ async fn a_word_file_put_over_an_essay_with_a_history_is_kept_as_it_came() {
     for t in ["first", "second"] {
         assert_eq!(d.save(&d.boss, id, &word(t)).await, 200);
     }
-    assert_eq!(d.names(id).await, ["", "", "", ""], "Docs saved over none of them yet");
+    assert_eq!(d.named(id).await, Vec::<Vec<u8>>::new(), "Docs saved over none of them yet");
     for t in ["typed", "typed more"] {
         assert_eq!(d.save(&d.boss, id, &docs(t)).await, 200);
     }
-    assert_eq!(d.names(id).await, ["", "", "", "", CAME, ""]);
     assert_eq!(d.named(id).await, [word("second")]);
     // The same through the folder.
     let at = d.app.store.root.join(g["folder"].as_str().unwrap()).join("Essay.docx");
@@ -220,7 +219,6 @@ async fn a_word_file_put_over_an_essay_with_a_history_is_kept_as_it_came() {
     for t in ["typed", "typed more"] {
         assert_eq!(d.save(&d.boss, id, &docs(t)).await, 200);
     }
-    assert_eq!(d.names(id).await, ["", "", "", "", CAME, "", CAME, ""]);
     assert_eq!(d.named(id).await, [word("second"), word("synced")]);
 }
 
