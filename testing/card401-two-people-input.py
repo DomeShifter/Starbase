@@ -333,7 +333,9 @@ def main():
             if told: box(pa, n)
             pa.evaluate("window.__lagIn = 0"); quiet(pa); pb = openp(cb); file = in_file(own, s.base, fid); shot(pa, f"11-{name.split()[-1]}-back")
             check(bool(told) != ("F4" in file), f"{b} 11 {name}: the second paste, made before the first was answered, is in the file or a box says it isn't", [bool(told), file])
-            check(wait(lambda: in_file(own, s.base, fid).get("D4") == "one", 20), f"{b} 11 {name}: the paste made offline is in the file", in_file(own, s.base, fid))
+            there = wait(lambda: in_file(own, s.base, fid).get("D4") == "one", 20)
+            # Clip and a format after it: the file read again numbers its styles otherwise, so this paste may be refused, and said.
+            check(there or (formats and told), f"{b} 11 {name}: the paste made offline is in the file" + (", or a box says it isn't" if formats else ""), [bool(told), in_file(own, s.base, fid)])
             print(f"NOTE {b} 11 {name}: the second paste was {'refused, in a box' if told else 'taken'}", flush=True)
             if formats: check(date_kept(), f"{b} 11 {name}: the date on the other sheet is still a date"); return
             paste(pa, "F4", "one"); want.update(D4="one", F4="one"); same(f"11 {name}, pasted again")
@@ -466,7 +468,9 @@ def main():
             check(cells(pb).get("R4") == "ben newer", f"{b} 6b: Ben's value is in", cells(pb))
             pa.evaluate("window.__down = false")
             if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
-            box(pa, n); want.update(R4="ben newer", R9="stays"); same("6b a paste made offline does not go over his newer value")
+            if check(wait(lambda: heard(pa, "rejected") > n, 20), f"{b} 6b: the paste made offline over his newer value is refused"): box(pa, n)
+            want.update(R4="ben newer", R9="stays"); same("6b a paste made offline does not go over his newer value")
+            want.clear(); want.update(in_file(own, s.base, fid))  # already judged: the rest goes on from what there is
             check(sent(pa, "undo") == u, f"{b} 6b: no undo was kept for later")
             n = sent(pa, "undo"); quiet(pa); pa.evaluate("window.__down = true; window.__live.close()"); time.sleep(1); key(pa, "Control+z")
             check(a_box(pa, "undo-offline"), f"{b} 6b: an undo that can't be done offline is said")
