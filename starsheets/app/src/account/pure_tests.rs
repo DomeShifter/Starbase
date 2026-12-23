@@ -131,7 +131,10 @@ mod removed_word_tests {
     fn every_folder_list_says_removed() {
         let src = include_str!("mod.rs");
         assert!(!src.contains(concat!("taken off", " the list.")));
-        assert!(src.matches("\"Folder removed.\"").count() >= 3);
+        // The rows of Your folders and of Settings > Photos (one shared list since card 170), and Server folders.
+        // It was three: card 170 also made Undo of an added folder say "Change undone.", as every other Undo does.
+        assert_eq!(src.matches("\"Folder removed.\"").count(), 2);
+        assert_eq!(src.matches("\"Folder removed from everyone.\"").count(), 1);
     }
 }
 
@@ -145,5 +148,17 @@ mod path_answer_tests {
         assert_eq!(PathAnswer::from_reply(400, &json!({"error": "No."}), "a"), PathAnswer::Refused("No.".into()));
         let w = PathAnswer::from_reply(409, &json!({"would_remove": [{"path": "u/a/b"}, {"path": "u/a/c"}]}), "a");
         assert!(matches!(w, PathAnswer::Warn(_, 2)), "{w:?}");
+    }
+}
+
+mod ago_tests {
+    use super::super::ago;
+
+    #[test]
+    fn how_long_ago_never_says_one_minutes() {
+        assert_eq!((ago(-5.0), ago(119.0)), ("just now".into(), "just now".into()));
+        assert_eq!((ago(120.0), ago(7199.0)), ("2 minutes ago".into(), "119 minutes ago".into()));
+        assert_eq!((ago(7200.0), ago(172_799.0)), ("2 hours ago".into(), "47 hours ago".into()));
+        assert_eq!(ago(172_800.0), "2 days ago");
     }
 }
