@@ -11,14 +11,16 @@ use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 use wasm_bindgen::JsCast;
 
-use crate::account_backups::Backups;
+use crate::account_backups::{self as backups, Backups};
 use crate::account_pure::{
-    FolderRow, PathAnswer, SettingsDraft, ago, backup_list_failed, backup_list_shown, backups_damaged_line, list_key, overlay_tags, settings_labels,
+    FolderRow, PathAnswer, SettingsDraft, ago, backup_list_shown, backups_damaged_line, list_key, overlay_tags, settings_labels,
     storage_children, storage_folders, storage_has_files, stored_line,
 };
 use crate::files::{Method, fetch};
 use crate::house;
 use crate::theme;
+
+mod backups_ui;
 
 /// Colours people can pick (the same ones the server hands out).
 const COLOURS: [starbase_design::Hex; 8] = starbase_design::people::PALETTE;
@@ -465,8 +467,8 @@ enum Reply {
     SetUp,
     /// The server is restarting in its new folder: wait for it, then start the page again.
     Restarting,
-    /// Backup settings and how the last one went (GET /api/backup).
-    Backup(Json),
+    /// An answer for the Backups tab (backups.rs).
+    Backups(backups::Reply),
     FaceSettings(Json),
     /// AI tag settings, download and progress (GET/POST /api/photos/tags).
     TagSettings(Json),
@@ -479,21 +481,7 @@ enum Reply {
     FaceModels,
     /// A Settings > Photos delete finished (card 147): "faces" or "tags".
     Forgot(&'static str),
-    BackupEnabled(bool),
     SettingsSaved(String),
-    /// The backups kept (GET /api/backup/list).
-    BackupList(Vec<Json>),
-    /// The backups list (or the people in it) couldn't be read: an error while backups are on,
-    /// nothing at all while they are off (card 211).
-    BackupListFailed(String),
-    BackupPeopleFailed(String),
-    /// Whose folders the backups hold (GET /api/backup/people).
-    BackupPeople(Vec<Json>),
-    BackupKey(String),
-    /// What deleting a backup frees: its id and the size in words (card 212).
-    BackupFrees(String, String),
-    /// Settings saved, a backup started or a restore done: say so and look again.
-    BackupDone(String),
     /// The desktop apps connected to an account (GET /api/devices).
     Devices(Vec<Json>),
     /// A desktop app was removed: say so and look again.
@@ -530,7 +518,7 @@ impl Reply {
             Reply::Storage(..) => A::Storage,
             Reply::SetUp => A::SetUp,
             Reply::Restarting => A::Restarting,
-            Reply::Backup(..) => A::Backup,
+            Reply::Backups(r) => r.answer(),
             Reply::FaceSettings(..) => A::FaceSettings,
             Reply::TagSettings(..) => A::TagSettings,
             Reply::TagSettingsSaved(..) => A::TagSettingsSaved,
@@ -540,15 +528,7 @@ impl Reply {
             Reply::FaceSettingsChanged(..) => A::FaceSettingsChanged,
             Reply::FaceModels => A::FaceModels,
             Reply::Forgot(..) => A::Forgot,
-            Reply::BackupEnabled(..) => A::BackupEnabled,
             Reply::SettingsSaved(..) => A::SettingsSaved,
-            Reply::BackupList(..) => A::BackupList,
-            Reply::BackupListFailed(..) => A::BackupListFailed,
-            Reply::BackupPeopleFailed(..) => A::BackupPeopleFailed,
-            Reply::BackupPeople(..) => A::BackupPeople,
-            Reply::BackupKey(..) => A::BackupKey,
-            Reply::BackupFrees(..) => A::BackupFrees,
-            Reply::BackupDone(..) => A::BackupDone,
             Reply::Devices(..) => A::Devices,
             Reply::DeviceGone(..) => A::DeviceGone,
             Reply::TwoStepState(..) => A::TwoStepState,
@@ -991,8 +971,6 @@ fn call_with(
 
 /// What Settings > Backups > Backups kept shows while backups are off and none can be listed.
 const BACKUPS_OFF: &str = "Backups are off.";
-/// How the server's message for a backup folder whose opening files were deleted starts (card 212).
-const BACKUP_FOLDER_DAMAGED: &str = "The backup folder is damaged";
 /// Under the backups list (card 212).
 const BACKUP_DELETE_NOTE: &str =
     "To remove a backup, use Delete here, not a file browser: backups share pieces, so deleting files by hand can damage other backups.";
@@ -1122,7 +1100,7 @@ impl Account {
                     SYNC_STATE.with(|s| s.borrow_mut().conflicts += 1);
                     if v["current"].is_object() {
                         self.backups.mine = false;
-                        self.fill_backup_form(&v["current"]);
+                        self.backups.fill_backup_form(&v["current"]);
                         self.backups.settings = Some(v["current"].clone());
                     } else if let Some(me) = me_from(&v["user"]) {
                         self.name = me.name.clone();
@@ -1265,31 +1243,7 @@ impl Account {
                     }),
                     None => reload(),
                 },
-                Reply::Backup(v) => {
-                    let was_running = self.backups.settings.as_ref().is_some_and(|b| b["running"].as_bool().unwrap_or(false));
-                    let first = self.backups.settings.is_none();
-                    let mine = std::mem::take(&mut self.backups.mine);
-                    let changed = !first && v["version"] != self.backups.settings.as_ref().map_or(Json::Null, |b| b["version"].clone());
-                    if changed && !mine {
-                        house::toast(ctx, CHANGED_ELSEWHERE);
-                    }
-                    if first || changed {
-                        self.fill_backup_form(&v);
-                    }
-                    let set_up = v["set_up"].as_bool().unwrap_or(false);
-                    let finished = was_running && !v["running"].as_bool().unwrap_or(false);
-                    // Switched on or off: ask again (while off the list is asked quietly, card 211).
-                    let enabled = v["enabled"].as_bool().unwrap_or(true);
-                    let switched = !first && self.backups.settings.as_ref().is_some_and(|b| b["enabled"].as_bool().unwrap_or(true) != enabled);
-                    self.backups.settings = Some(v);
-                    if finished {
-                        // The line at the top now says how it went.
-                        self.done = None;
-                    }
-                    if set_up && (first || finished || switched) {
-                        self.ask_backup_list(ctx);
-                    }
-                }
+                Reply::Backups(r) => self.take_backups_reply(ctx, r),
                 Reply::FaceSettings(v) => self.face_settings = Some(v),
                 Reply::TagSettings(v) | Reply::TagSettingsSaved(v) => self.tag_settings = Some(v),
                 Reply::Forgot(kind) => {
@@ -1366,44 +1320,6 @@ impl Account {
                     ctx.data_mut(|data| data.insert_temp(egui::Id::unique(FACES_SETTINGS_CHANGED), true));
                 }
                 Reply::FaceModels => call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings),
-                Reply::BackupEnabled(enabled) => {
-                    if let Some(v) = &mut self.backups.settings {
-                        v["enabled"] = json!(enabled);
-                    }
-                    self.backups.mine = true;
-                    call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
-                    self.done = Some(if enabled { "Backups enabled." } else { "Backups turned off." }.into());
-                }
-                Reply::BackupList(l) => {
-                    self.backups.folder_damaged = false;
-                    self.backups.list = Some(l);
-                }
-                Reply::BackupFrees(id, size) => self.backups.frees = Some((id, size)),
-                Reply::BackupListFailed(e) => {
-                    self.backups.folder_damaged = e.starts_with(BACKUP_FOLDER_DAMAGED);
-                    let enabled = self.backups.settings.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true));
-                    match backup_list_failed(enabled, e) {
-                        Ok(none) => self.backups.list = Some(none),
-                        Err(e) => self.error = Some(e),
-                    }
-                }
-                Reply::BackupPeopleFailed(e) => {
-                    let enabled = self.backups.settings.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true));
-                    if let Err(e) = backup_list_failed(enabled, e) {
-                        self.error = Some(e);
-                    }
-                }
-                Reply::BackupPeople(p) => self.backups.people = p,
-                Reply::BackupKey(k) => self.backups.key = Some(k),
-                Reply::BackupDone(msg) => {
-                    self.backups.mine = true;
-                    self.done = Some(msg);
-                    self.error = None;
-                    self.backups.old_key.clear();
-                    self.backups.has_old = false;
-                    call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
-                    self.ask_backup_list(ctx);
-                }
                 Reply::Restarting => {
                     self.dialog = Dialog::None;
                     self.restarting = Some(ctx.input(|i| i.time));
@@ -1441,7 +1357,7 @@ impl Account {
                     self.server_queue.clear();
                     // A failed save must not leave a switch (Backups > Extra folders) in the new position.
                     if self.backups.settings.is_some() {
-                        call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+                        call(&self.inbox, ctx, Method::Get, "api/backup", None, |v| backups::Reply::Settings(v).into());
                     }
                 }
                 Reply::Done(msg) => {
@@ -1509,7 +1425,7 @@ impl Account {
                     self.backups.people.clear();
                     self.backups.whose = 0;
                     if owner {
-                        call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+                        call(&self.inbox, ctx, Method::Get, "api/backup", None, |v| backups::Reply::Settings(v).into());
                         self.load_owner_tab(ctx);
                     }
                 }
@@ -1701,40 +1617,6 @@ impl Account {
         ctx.request_repaint_after(std::time::Duration::from_millis(1000));
     }
 
-    /// Puts what the server holds (GET api/backup) into the Backups form.
-    /// Asks for the backups kept (and, for the owner, whose folders are in them). While backups are
-    /// off a failure is quiet: the panel just says they're off (card 211).
-    fn ask_backup_list(&self, ctx: &egui::Context) {
-        call_with(
-            &self.inbox,
-            ctx,
-            Method::Get,
-            "api/backup/list",
-            None,
-            None,
-            |v| Reply::BackupList(v.as_array().cloned().unwrap_or_default()),
-            Reply::BackupListFailed,
-        );
-        if self.auth {
-            call_with(
-                &self.inbox,
-                ctx,
-                Method::Get,
-                "api/backup/people",
-                None,
-                None,
-                |v| Reply::BackupPeople(v.as_array().cloned().unwrap_or_default()),
-                Reply::BackupPeopleFailed,
-            );
-        }
-    }
-
-    fn fill_backup_form(&mut self, v: &Json) {
-        self.backups.to = v["to"].as_str().filter(|t| !t.is_empty()).or(v["suggest"].as_str()).unwrap_or("").to_string();
-        self.backups.on = v["on"].as_bool().unwrap_or(true) || !v["set_up"].as_bool().unwrap_or(false);
-        self.backups.hour = v["hour"].as_u64().unwrap_or(3).min(23) as usize;
-    }
-
     /// The page has focus again (or was shown again): read the open Settings tab afresh, so a
     /// window left open on this laptop shows what another laptop changed. Backups and "Your name
     /// and colour" are the tabs with values that live on the server.
@@ -1742,7 +1624,7 @@ impl Account {
         SYNC_STATE.with(|s| s.borrow_mut().refreshes += 1);
         match self.dialog {
             Dialog::Settings if self.settings_tab == 3 && self.backups.settings.is_some() => {
-                call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+                call(&self.inbox, ctx, Method::Get, "api/backup", None, |v| backups::Reply::Settings(v).into());
             }
             Dialog::Profile => call(&self.inbox, ctx, Method::Get, "api/info", None, |v| Reply::MeFresh(me_from(&v["user"]))),
             _ => {}
@@ -3128,7 +3010,7 @@ impl Account {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
             if t - self.backups.polled > 2.0 {
                 self.backups.polled = t;
-                call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+                call(&self.inbox, ctx, Method::Get, "api/backup", None, |v| backups::Reply::Settings(v).into());
             }
         }
         let (list, key) = (self.backups.list.clone(), self.backups.key.clone());
@@ -3453,7 +3335,7 @@ impl Account {
             self.error = None;
             let version = self.backups.settings.as_ref().and_then(|b| b["version"].as_str()).map(str::to_string);
             call_if(&self.inbox, ctx, Method::Post, "api/backup", Some(json!({"enabled": enabled})), version, |v| {
-                Reply::BackupEnabled(v["enabled"].as_bool() == Some(true))
+                backups::Reply::Enabled(v["enabled"].as_bool() == Some(true)).into()
             });
         } else if save {
             self.busy = true;
@@ -3464,17 +3346,18 @@ impl Account {
             }
             let version = self.backups.settings.as_ref().and_then(|b| b["version"].as_str()).map(str::to_string);
             call_if(&self.inbox, ctx, Method::Post, "api/backup", Some(body), version, |v| {
-                Reply::BackupDone(match v["result"].as_str() {
+                backups::Reply::Done(match v["result"].as_str() {
                     Some("made") => "Backups are set up. Now keep a copy of the recovery key (below) somewhere else.".into(),
                     Some("found") => "Found the backups in that folder; they'll carry on there.".into(),
                     _ => "Saved.".into(),
                 })
+                .into()
             });
         } else if now {
             self.busy = true;
             self.error = None;
             self.backups.polled = 0.0;
-            call(&self.inbox, ctx, Method::Post, "api/backup/run", None, |_| Reply::BackupDone("Backup started.".into()));
+            call(&self.inbox, ctx, Method::Post, "api/backup/run", None, |_| backups::Reply::Done("Backup started.".into()).into());
         } else if let Some(id) = restore {
             self.busy = true;
             self.error = None;
@@ -3484,12 +3367,12 @@ impl Account {
             if let Some((_, Some(w))) = whose.get(self.backups.whose) {
                 body["whose"] = json!(w);
             }
-            call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| Reply::BackupDone(crate::restore_words::restored_words(&v)));
+            call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| backups::Reply::Done(crate::restore_words::restored_words(&v)).into());
         } else if let Some(id) = ask_delete {
             self.backups.delete_ask = Some(id.clone());
             self.backups.frees = None;
             call(&self.inbox, ctx, Method::Post, "api/backup/frees", Some(json!({ "id": id })), move |v| {
-                Reply::BackupFrees(id, v["size"].as_str().unwrap_or("").to_string())
+                backups::Reply::Frees(id, v["size"].as_str().unwrap_or("").to_string()).into()
             });
         } else if cancel_delete {
             self.backups.delete_ask = None;
@@ -3498,7 +3381,7 @@ impl Account {
             self.error = None;
             self.backups.delete_ask = None;
             call(&self.inbox, ctx, Method::Delete, &format!("api/backup/{id}"), None, |v| {
-                Reply::BackupDone(format!("Backup deleted: {} freed.", v["size"].as_str().unwrap_or("")))
+                backups::Reply::Done(format!("Backup deleted: {} freed.", v["size"].as_str().unwrap_or(""))).into()
             });
         } else if fresh_now {
             self.busy = true;
@@ -3506,20 +3389,21 @@ impl Account {
             self.backups.fresh_ask = false;
             self.backups.folder_damaged = false;
             call(&self.inbox, ctx, Method::Post, "api/backup/fresh", None, |_| {
-                Reply::BackupDone("New backups were started in that folder; the next backup fills it.".into())
+                backups::Reply::Done("New backups were started in that folder; the next backup fills it.".into()).into()
             });
         } else if let Some((path, included)) = folder_switch {
             self.busy = true;
             self.error = None;
             call(&self.inbox, ctx, Method::Post, "api/backup/folder", Some(json!({ "path": path, "included": included })), move |_| {
-                Reply::BackupDone(if included {
+                backups::Reply::Done(if included {
                     "That folder is now in the backups.".into()
                 } else {
                     "That folder is now left out of the backups.".into()
                 })
+                .into()
             });
         } else if show_key {
-            call(&self.inbox, ctx, Method::Get, "api/backup/key", None, |v| Reply::BackupKey(v["key"].as_str().unwrap_or("").to_string()));
+            call(&self.inbox, ctx, Method::Get, "api/backup/key", None, |v| backups::Reply::Key(v["key"].as_str().unwrap_or("").to_string()).into());
         }
     }
 
