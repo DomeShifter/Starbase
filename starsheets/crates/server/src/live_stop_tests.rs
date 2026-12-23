@@ -87,7 +87,10 @@ fn stop_saves_every_open_file_with_changes_and_only_those() {
         assert!(read(&dir, name).contains(&format!("typed{i}")), "{name}");
     }
     assert_eq!(std::fs::metadata(dir.join("quiet.csv")).unwrap().modified().unwrap(), before, "not written");
-    assert!(!dir.join(".starsheets/versions").join(ids.last().unwrap()).exists(), "no new version");
+    let kept: Vec<String> = std::fs::read_dir(dir.join(".starsheets/versions").join(ids.last().unwrap()))
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+        .unwrap_or_default();
+    assert_eq!(kept, ["live.json"], "no new version, only the note of the revision it was opened at");
     for t in &mut tabs {
         rest(t);
     }

@@ -216,7 +216,14 @@ fn stale_a_revision_of_another_room_or_the_future_is_refused() {
 #[test]
 fn stale_a_replaced_file_is_not_pasted_over() {
     let (app, file, dir) = app();
+    // By the very same contents: nothing of anyone's is lost by the paste.
     let mut a = join(&app, &file, "a");
+    app.rooms.send(&app, &file, RoomMsg::Replaced);
+    paste(&app, &file, &mut a);
+    assert_eq!(answer_last(&mut a), Ok(()));
+    // By other contents.
+    let mut a = join(&app, &file, "b");
+    std::fs::write(dir.join("t.csv"), "other,b\n1,2\n").unwrap();
     app.rooms.send(&app, &file, RoomMsg::Replaced);
     paste(&app, &file, &mut a);
     assert_eq!(answer_last(&mut a), Err(CHANGED.into()));
