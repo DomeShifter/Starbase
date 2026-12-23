@@ -308,10 +308,15 @@ pub(crate) fn removed(w: &W, name: &str, file: &str) {
     assert!(!w.record("bin.json").keys().any(|k| k.starts_with(&format!("{name}/"))), "their Bin records went");
 }
 
+/// Unreadable before the first change = refused, nothing changed. A read that fails later (the
+/// account is gone then) is said, and nobody else's records go.
 #[tokio::test]
-async fn removing_an_account_is_refused_first_or_can_be_finished() {
+async fn removing_an_account_is_refused_before_anything_changes() {
     let w = world().await;
-    for (f, name) in ["sharing.json", "index.json", "folders.json", "bin.json", "users.json"].iter().enumerate() {
+    let anns = |w: &W| w.record("sharing.json")["folders"][&w.folder].clone();
+    for (f, name) in
+        ["sharing.json", "index.json", "folders.json", "bin.json", "publiclinks.json", "sessions.json", "devices.json"].iter().enumerate()
+    {
         let mut refused = 0;
         for n in 0.. {
             assert!(n < 60, "more than 60 reads of {name}");
@@ -322,56 +327,23 @@ async fn removing_an_account_is_refused_first_or_can_be_finished() {
             w.arm(name, n);
             let got = w.call("DELETE", &call, &w.boss).await;
             let fired = w.fired(name);
-            if got.status >= 300 {
-                assert!(fired, "{} {}", got.status, got.json);
+            if got.status < 300 {
+                removed(&w, &who, &file);
+            } else if has_account(&w, &who) {
                 refused += 1;
-                if has_account(&w, &who) {
-                    assert!(w.picture() == before, "read {n} of {name}: refused, but something changed");
-                }
-                ok(&w.call("DELETE", &call, &w.boss).await, &format!("read {n} of {name} failed ({}): the second try", got.json));
+                assert!(w.picture() == before, "read {n} of {name}: refused, but something changed");
+                ok(&w.call("DELETE", &call, &w.boss).await, "the next try");
+                removed(&w, &who, &file);
+            } else {
+                assert!(got.json.to_string().contains("The account is removed, but"), "{}", got.json);
             }
-            removed(&w, &who, &file);
+            assert!(anns(&w) == before.1[3]["folders"][&w.folder] && w.app.store.full(&w.at().1).is_file(), "ann keeps hers");
             if !fired {
                 assert!(refused > 0, "{name} is read");
                 break;
             }
         }
     }
-}
-
-#[tokio::test]
-async fn a_removal_that_stopped_half_way_is_finished_by_the_next_try() {
-    let w = world().await;
-    for (n, name) in ["sharing.json", "index.json", "folders.json", "bin.json"].iter().enumerate() {
-        // Tried again: finished.
-        let who = format!("q{n}");
-        let file = person(&w, &who).await;
-        w.block(name);
-        let got = w.call("DELETE", &format!("/api/users?username={who}"), &w.boss).await;
-        assert!(got.status >= 300, "{name} can't be written: {}", got.json);
-        w.unblock(name);
-        ok(&w.call("DELETE", &format!("/api/users?username={who}"), &w.boss).await, &format!("{name}: the second try"));
-        removed(&w, &who, &file);
-        // Not tried again: a new account with that name never gets what the old one had.
-        let who = format!("r{n}");
-        let file = person(&w, &who).await;
-        w.block(name);
-        assert!(w.call("DELETE", &format!("/api/users?username={who}"), &w.boss).await.status >= 300);
-        let new = json!({"username": who, "name": "New", "password": "longpassword"});
-        let got = post(&w.app, &w.ip, "/api/users", &w.boss, new.clone()).await;
-        assert!(got.status >= 300 && !has_account(&w, &who), "{name}: a new account over the old one's things: {}", got.json);
-        w.unblock(name);
-        ok(&post(&w.app, &w.ip, "/api/users", &w.boss, new).await, "then it can be made");
-        ok(&w.call("DELETE", &format!("/api/users?username={who}"), &w.boss).await, "and removed");
-        removed(&w, &who, &file);
-    }
-    // A folder at the top that never was anybody's account is nothing to finish.
-    std::fs::create_dir_all(w.app.store.full("ghost")).unwrap();
-    for _ in 0..2 {
-        assert_eq!(w.call("DELETE", "/api/users?username=ghost", &w.boss).await.status, 400);
-        assert_eq!(w.call("DELETE", "/api/users?username=..", &w.boss).await.status, 400);
-    }
-    assert!(w.app.store.full("ghost").is_dir());
 }
 
 #[tokio::test]

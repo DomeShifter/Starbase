@@ -1157,11 +1157,11 @@ pub fn purge_all(store: &Store) -> (usize, usize) {
 /// removal. A store root that isn't there (an unmounted NAS) is "can't hand over", never
 /// "nothing to hand over". Their own store is left untouched. Safe to run again.
 /// Callers hold the store lock.
-pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
+/// `who` = the name of `from`, for the notebooks' new names and the messages.
+pub fn hand_over(store: &Store, from: &str, who: &str, to: &str) -> Result<(), String> {
     if !store.spaces || from.is_empty() || to.is_empty() || from == to {
         return Ok(());
     }
-    let who = crate::auth::users(store).into_iter().find(|u| u.username == from).map_or(from.to_string(), |u| u.name);
     let refuse = |why: &str| format!("{who}'s notebooks couldn't be handed over: {why}. Nothing was changed.");
     // The store root first: a root that isn't there (an unmounted share) stops here instead of
     // looking like an account with no notebooks. A root that is there but has no folder yet for
@@ -1199,7 +1199,7 @@ pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
     let (mut oix, mut obin) = (oix0.clone(), obin0.clone());
     let mut written: Vec<PathBuf> = Vec::new();
     let mut saved = (false, false);
-    let done = copy_all(&spl, &opl, &six, &sfiles, sbin, &mut oix, &mut obin, &who, &mut written).map_err(|e| refuse(&e)).and_then(|moved| {
+    let done = copy_all(&spl, &opl, &six, &sfiles, sbin, &mut oix, &mut obin, who, &mut written).map_err(|e| refuse(&e)).and_then(|moved| {
         save_index(&opl, &oix).map_err(|e| refuse(&format!("the owner's list couldn't be saved ({e})")))?;
         saved.0 = true;
         save_obj(&opl, &opl.bin.join(BIN_INDEX), &obin).map_err(|e| refuse(&format!("the owner's Bin couldn't be saved ({e})")))?;

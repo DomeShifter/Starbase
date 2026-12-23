@@ -662,7 +662,7 @@ fn with_sidecar(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<()> {
 }
 
 /// Renames `from` back to `to`, where it was a moment ago; never over something there now.
-pub(crate) fn back_to(from: &Path, to: &Path) -> io::Result<()> {
+fn back_to(from: &Path, to: &Path) -> io::Result<()> {
     match fs::symlink_metadata(to) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
         Err(e) => Err(e),

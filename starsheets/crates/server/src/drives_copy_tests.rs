@@ -127,7 +127,7 @@ async fn the_access_rule_covers_a_second_copy_and_no_ones_own_folder() {
     owner_in(&w, None).await;
 
     // ann's account goes, her folder stays where it was (its move to the owner failed, say).
-    crate::drives::retire_name(&w.app.store, "ann").unwrap();
+    crate::drives::retire_name(&w.app.store, "ann", "boss").unwrap();
     crate::auth::remove(&w.app.store, "ann").unwrap();
     crate::listcache::changed();
     assert_eq!(sees(&view(&w.boss_is), "ann/+202612"), all, "her account is gone, her folder is not");

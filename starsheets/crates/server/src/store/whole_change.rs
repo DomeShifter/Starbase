@@ -1,7 +1,6 @@
 //! Card 514: a change on the disk and its records happen together or not at all.
 //!
-//! A rename, a move, a put-back and an account removal first change the disk and then save where
-//! things are now. A save refused in between used to leave a folder at its new place while its id
+//! A rename, a move and a put-back first change the disk and then save where things are now. A save refused in between used to leave a folder at its new place while its id
 //! (and so its shares, stars and links) stayed at the old one. So:
 //! 1. [`Store::before`] runs before the first change on the disk: it refuses when this request
 //!    has seen a read of these records fail, and keeps what they say now;
@@ -28,12 +27,8 @@ impl Store {
         if unread.iter().any(|p| failed_reads::refuses(p)) { Err(failed_reads::not_saved()) } else { Ok(()) }
     }
 
-    /// Every one of `names` (in the records folder) reads now, and did all through this request.
-    pub(crate) fn all_read(&self, names: &[&str]) -> io::Result<()> {
-        names.iter().try_for_each(|name| self.read_whole(name).map(|_| ()))
-    }
-
-    fn read_whole(&self, name: &str) -> io::Result<(PathBuf, Map<String, Value>)> {
+    /// One records file that reads now, and did all through this request.
+    pub(crate) fn read_whole(&self, name: &str) -> io::Result<(PathBuf, Map<String, Value>)> {
         let path = self.meta().join(name);
         if failed_reads::refuses(&path) {
             return Err(failed_reads::not_saved());
@@ -58,7 +53,8 @@ impl Store {
     }
 
     /// Saving failed with `e` after the disk changed. `back` = how moving the item back went: then
-    /// the records say again what they said, and the person is told `e`.
+    /// the records say again what they said, and the person is told `e` (or to check the sharing when
+    /// a record could not be written).
     pub(crate) fn take_back(&self, before: Before, index: &mut Index, e: io::Error, back: io::Result<()>) -> io::Error {
         if let Err(b) = back {
             eprintln!("a change that couldn't be saved ({e}) couldn't be taken back either: {b}");
@@ -72,10 +68,13 @@ impl Store {
             let was = Value::Object(map);
             saved.push(twice(&|| self.save_json(&path, &was)));
         }
-        for failed in saved.into_iter().filter_map(Result::err) {
-            eprintln!("a change was taken back on the disk, but a record of it could not be written: {failed}");
-        }
         crate::listcache::changed();
-        e
+        match saved.into_iter().find_map(Result::err) {
+            Some(failed) => {
+                eprintln!("a change was taken back on the disk, but a record of it could not be written: {failed}");
+                failed_reads::back_unsure()
+            }
+            None => e,
+        }
     }
 }

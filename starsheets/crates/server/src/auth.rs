@@ -61,15 +61,12 @@ fn sessions_path(store: &Store) -> std::path::PathBuf {
 /// person up several times, each a read and parse of the file). The copy is checked against the
 /// file's stamp on every call (snap.rs), so any change counts at once.
 pub(crate) fn load(store: &Store) -> Vec<Map<String, Value>> {
-    store
-        .load_json_kept(&users_path(store))
-        .get("users")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|u| u.as_object().cloned())
-        .collect()
+    accounts(&store.load_json_kept(&users_path(store)))
+}
+
+/// The accounts in `all`, what users.json holds.
+pub(crate) fn accounts(all: &Map<String, Value>) -> Vec<Map<String, Value>> {
+    all.get("users").and_then(Value::as_array).cloned().unwrap_or_default().into_iter().filter_map(|u| u.as_object().cloned()).collect()
 }
 
 pub(crate) fn save(store: &Store, users: &[Map<String, Value>]) -> std::io::Result<()> {
@@ -137,7 +134,7 @@ pub fn sign_up(store: &Store, username: &str, name: &str, password: &str, code: 
     add(store, username, name, password).map_err(|e| (400, e))
 }
 
-fn to_user(u: &Map<String, Value>) -> User {
+pub(crate) fn to_user(u: &Map<String, Value>) -> User {
     let s = |k: &str| u.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     User { username: s("username"), name: s("name"), colour: s("colour"), owner: u.get("owner").and_then(Value::as_bool).unwrap_or(false) }
 }
@@ -294,12 +291,12 @@ pub fn check_new(store: &Store, username: &str, name: &str) -> Result<(), String
 pub fn add_hashed(store: &Store, username: &str, name: &str, hash: String) -> Result<User, String> {
     let username = clean_username(username)?;
     let name = clean_display(name)?;
-    let mut users = load(store);
+    // Card 514: unreadable is an error, never "nobody has the name" (or "the first account").
+    let mut users = accounts(&store.try_load_json(&users_path(store)).map_err(|e| e.to_string())?);
     if users.iter().any(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str())) {
         return Err("That username is taken.".into());
     }
     let owner = users.is_empty();
-    crate::spaces::free_old_name(store, &username)?;
     let colour = starbase_design::people::css(starbase_design::people::person_colour(&username));
     let mut u = Map::new();
     u.insert("username".into(), json!(username));
@@ -349,20 +346,28 @@ pub fn update_hashed(store: &Store, username: &str, name: Option<&str>, colour: 
     Ok(user)
 }
 
-pub fn remove(store: &Store, username: &str) -> Result<(), String> {
-    let mut users = load(store);
+/// Takes `username` out of `all`, what users.json held when this removal began (card 514: never
+/// read a second time).
+pub fn remove_from(store: &Store, mut all: Map<String, Value>, username: &str) -> Result<(), String> {
+    let mut users = accounts(&all);
     let before = users.len();
     users.retain(|u| u.get("username").and_then(Value::as_str) != Some(username) || u.get("owner").and_then(Value::as_bool) == Some(true));
     if users.len() == before {
         return Err("That person can't be removed.".into());
     }
-    save(store, &users).map_err(|e| e.to_string())?;
+    all.insert("users".into(), json!(users));
+    store.save_json(&users_path(store), &Value::Object(all)).map_err(|e| e.to_string())?;
     // A sign-in left behind opens nothing: its account is gone (session_user).
     if let Err(e) = end_all_sessions(store, username) {
         eprintln!("account {username:?} removed; its sign-ins could not be cleared: {e}");
     }
     crate::avatar::remove(store, username);
     Ok(())
+}
+
+#[cfg(test)]
+pub fn remove(store: &Store, username: &str) -> Result<(), String> {
+    remove_from(store, store.load_json(&users_path(store)), username)
 }
 
 // ---------------------------------------------------------------- single sign-on (oidc.rs)
@@ -517,7 +522,8 @@ pub fn free_username(store: &Store, wanted: &str) -> String {
     if base.chars().count() < 2 {
         base = format!("user{base}");
     }
-    let taken: Vec<String> = users(store).into_iter().map(|u| u.username).collect();
+    // Only looks (card 514): [`add_linked`] checks the name against the accounts it saves.
+    let taken: Vec<String> = accounts(&store.try_load_json(&users_path(store)).unwrap_or_default()).iter().map(|u| to_user(u).username).collect();
     if !taken.contains(&base) {
         return base;
     }
@@ -530,12 +536,14 @@ pub fn free_username(store: &Store, wanted: &str) -> String {
 pub fn add_linked(store: &Store, wanted: &str, name: &str, iss: &str, sub: &str, owner: bool) -> Result<User, String> {
     let username = free_username(store, wanted);
     let name = clean_display(name).or_else(|_| clean_display(&username))?;
-    let mut users = load(store);
+    let mut users = accounts(&store.try_load_json(&users_path(store)).map_err(|e| e.to_string())?);
     if users.iter().any(|u| has_link(u, iss, sub)) {
         return Err("That sign-in is already linked to another account.".into());
     }
     let username = clean_username(&username)?;
-    crate::spaces::free_old_name(store, &username)?;
+    if users.iter().any(|u| u.get("username").and_then(Value::as_str) == Some(username.as_str())) {
+        return Err("That username is taken.".into());
+    }
     let colour = starbase_design::people::css(starbase_design::people::person_colour(&username));
     let mut u = Map::new();
     u.insert("username".into(), json!(username));
@@ -672,19 +680,21 @@ pub fn end_session(store: &Store, token: &str) {
 /// still there (card 514): the caller says so.
 pub fn end_all_sessions(store: &Store, username: &str) -> std::io::Result<()> {
     // Desktop apps connected to the account too (devices.rs).
-    crate::devices::remove_all(store, username)?;
+    let devices = crate::devices::remove_all(store, username);
     let mut sessions = store.try_load_json(&sessions_path(store))?;
     sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username));
-    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))
+    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
+    devices
 }
 
 /// Ends `username`'s sessions made through single sign-on (password ones stay).
 pub fn end_sso_sessions(store: &Store, username: &str) -> std::io::Result<()> {
     // Desktop apps allowed from such a session go with them (devices.rs).
-    crate::devices::remove_sso(store, username)?;
+    let devices = crate::devices::remove_sso(store, username);
     let mut sessions = store.try_load_json(&sessions_path(store))?;
     sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username) || v.get("sso").and_then(Value::as_bool) != Some(true));
-    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))
+    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
+    devices
 }
 
 /// Who a session cookie belongs to.

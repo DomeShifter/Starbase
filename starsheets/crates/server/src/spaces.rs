@@ -73,7 +73,7 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
         moves.push((name.clone(), join(&who, &target)));
     }
     // All at once: a later move must not catch a path an earlier one produced.
-    rewrite_paths(store, &moves)?;
+    save_rewritten(store, rewritten(store, &moves)?)?;
     let moved = moves.len();
     let _ = fs::remove_dir(store.full(&staging));
     // Bin: the old shared bin goes into the owner's bin.
@@ -112,69 +112,51 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
     Ok(moved)
 }
 
-/// Removes `username`'s account and puts away what they had ([`retire`]). Card 514: every record it
-/// writes is read first, so an unreadable one refuses with nothing changed; a removal that did
-/// stop after the account went is finished by the next try, and before the name is used again
-/// ([`free_old_name`]).
+/// Removes `username`'s account and puts away what they had ([`retire_to`]). Card 514: every list
+/// it changes is read before the first change, so an unreadable one refuses with nothing changed.
+/// Who they are, whether they are an owner and who gets their things come from that one read of
+/// the accounts; it is never read again.
 pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, String> {
-    const RECORDS: [&str; 8] =
-        ["users.json", "sharing.json", "index.json", "folders.json", "bin.json", "publiclinks.json", "sessions.json", "devices.json"];
-    store.all_read(&RECORDS).map_err(|e| e.to_string())?;
-    match crate::auth::users(store).iter().find(|u| u.username == username) {
-        Some(u) if !u.owner => {
-            // Shared drives first (card 303 D13): the name is retired before anything else, so a
-            // retired.json that can't be written stops the removal with the account still there.
-            crate::drives::retire_name(store, username).map_err(|e| e.to_string())?;
-            // Their notebooks come to the server owner first; if that can't finish, the account stays.
-            // Card 303 1b: a later step that fails says the drive memberships are already gone.
-            let after = |e: String| format!("{e} Their shared drive memberships were already removed.");
-            notes_to_owner(store, username).map_err(|e| after(e.to_string()))?;
-            crate::auth::remove(store, username).map_err(after)?;
-        }
-        None if was_removed(store, username)? => {}
-        _ => return Err("That person can't be removed.".into()),
+    let read = |name: &str| store.read_whole(name).map(|(_, map)| map).map_err(|e| e.to_string());
+    let all = read("users.json")?;
+    for name in ["sharing.json", "index.json", "folders.json", "bin.json", "publiclinks.json", "sessions.json", "devices.json"] {
+        read(name)?;
     }
-    put_away(store, username)
-        .map_err(|e| format!("The account is removed, but their files and shares aren't put away yet ({e}) Remove them once more to finish."))
+    let users: Vec<User> = crate::auth::accounts(&all).iter().map(crate::auth::to_user).collect();
+    let owner = users.iter().find(|u| u.owner).map(|u| u.username.as_str()).unwrap_or_default();
+    let them = users.iter().find(|u| u.username == username && !u.owner).ok_or("That person can't be removed.")?;
+    // Shared drives first (card 303 D13): the name is retired before anything else, so a
+    // retired.json that can't be written stops the removal with the account still there.
+    crate::drives::retire_name(store, username, owner).map_err(|e| e.to_string())?;
+    // Their notebooks come to the server owner first; if that can't finish, the account stays.
+    // Card 303 1b: a later step that fails says the drive memberships are already gone.
+    let after = |e: String| format!("{e} Their shared drive memberships were already removed.");
+    crate::notes::hand_over(store, username, &them.name, owner).map_err(after)?;
+    crate::auth::remove_from(store, all, username).map_err(after)?;
+    retire_to(store, username, owner).map_err(|e| {
+        eprintln!("account {username:?} removed, but not all they had is put away: {e}");
+        "The account is removed, but their files and shares may not all be put away yet.".to_string()
+    })
 }
 
-/// An account called `username` was removed (only [`remove_account`] retires a name, and only of
-/// an account that was there). Unreadable = an error.
-fn was_removed(store: &Store, username: &str) -> Result<bool, String> {
-    if !crate::auth::clean_username(username).is_ok_and(|name| name == username) {
-        return Ok(false);
-    }
-    let retired = crate::drives::retired(store).ok_or(crate::store::failed_reads::NOT_SAVED)?;
-    Ok(retired.contains_key(username))
-}
-
-/// What the removed account left behind: sign-ins, shares, folder. Safe to do again.
-fn put_away(store: &Store, username: &str) -> io::Result<Option<String>> {
-    crate::auth::end_all_sessions(store, username)?;
-    retire(store, username)
-}
-
-/// Before an account called `username` is made: a removal of the account that had the name before
-/// is finished, so the new one gets none of its files, shares or sign-ins (card 514).
-pub fn free_old_name(store: &Store, username: &str) -> Result<(), String> {
-    if was_removed(store, username)? {
-        put_away(store, username).map_err(|e| format!("The account that had this name before isn't put away yet. {e}"))?;
-    }
-    Ok(())
+/// [`retire_to`] the server owner there is now.
+#[cfg(test)]
+pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
+    retire_to(store, username, &sharing::server_owner(store))
 }
 
 /// After `username`'s account is removed: their folder goes into the server owner's folder as
 /// "Removed – <username>" (nothing is lost, and the owner decides what to keep), they are taken
 /// off every share, and their stars and recent list go. A new account with the same name then
 /// starts empty. Returns where the folder went.
-pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
+fn retire_to(store: &Store, username: &str, owner: &str) -> io::Result<Option<String>> {
     // Their notebooks come to the server owner first (card 311); if that can't be done, nothing
     // else here happens (the route has already handed them over before removing the account, so
     // this is a second, harmless pass).
     // Shared drives first (card 303 D13): from now on no drive counts a member entry for this
     // name made before now, so a later account with the same name inherits nothing.
-    crate::drives::retire_name(store, username)?;
-    notes_to_owner(store, username)?;
+    crate::drives::retire_name(store, username, owner)?;
+    crate::notes::hand_over(store, username, username, owner).map_err(io::Error::other)?;
     sharing::forget_person(store, username)?;
     crate::commenting::forget_person(store, username);
     crate::photos::shared_albums::forget_person(store, username);
@@ -187,36 +169,27 @@ pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
         RETIRED.lock().unwrap_or_else(|e| e.into_inner()).insert(path);
     }
     crate::words::forget(store, username);
-    let owner = sharing::server_owner(store);
     if !store.spaces || username.is_empty() || owner.is_empty() || owner == username || !store.full(username).is_dir() {
         return Ok(None);
     }
     // Ids first, so the files and folders keep theirs (versions, and shares they gave, stay).
-    let mut index = store.synced_index()?;
+    store.synced_index()?;
     store.synced_folders()?;
-    let name = free_name(store, &owner, &format!("Removed – {username}"), true)?;
-    let to = join(&owner, &name);
-    // Card 514: the folder and its records together, or neither.
-    let before = store.before(&index, &["bin.json"])?;
+    let name = free_name(store, owner, &format!("Removed – {username}"), true)?;
+    let to = join(owner, &name);
+    // Card 514: everything is read before the folder goes.
+    let ids = rewritten(store, &[(username.to_string(), to.clone())])?;
+    let bin_index = store.meta().join("bin.json");
+    let mut bins = store.try_load_json(&bin_index)?;
     fs::rename(store.full(username), store.full(&to))?;
-    let saved = rewrite_paths(store, &[(username.to_string(), to.clone())]).and_then(|()| {
-        // Their bin went along inside the folder; the bin list forgets it.
-        let bin_index = store.meta().join("bin.json");
-        let mut bins = store.try_load_json(&bin_index)?;
-        let n = bins.len();
-        bins.retain(|k, _| !k.starts_with(&format!("{username}/")));
-        if bins.len() == n { Ok(()) } else { store.save_json(&bin_index, &Value::Object(bins)) }
-    });
-    if let Err(e) = saved {
-        let back = crate::store::back_to(&store.full(&to), &store.full(username));
-        return Err(store.take_back(before, &mut index, e, back));
+    save_rewritten(store, ids)?;
+    // Their bin went along inside the folder; the bin list forgets it.
+    let before = bins.len();
+    bins.retain(|k, _| !k.starts_with(&format!("{username}/")));
+    if bins.len() != before {
+        store.save_json(&bin_index, &Value::Object(bins))?;
     }
     Ok(Some(to))
-}
-
-/// Hands `username`'s notebooks to the server owner ([`crate::notes::hand_over`]).
-pub fn notes_to_owner(store: &Store, username: &str) -> io::Result<()> {
-    crate::notes::hand_over(store, username, &sharing::server_owner(store)).map_err(io::Error::other)
 }
 
 fn free_name(store: &Store, space: &str, name: &str, is_dir: bool) -> io::Result<String> {
@@ -237,12 +210,11 @@ fn split_ext(name: &str) -> (String, String) {
     }
 }
 
-/// For every (top name, new path): points the ids at that name (and below) to the new path (and
-/// below), in the file and folder indexes, in one pass.
-fn rewrite_paths(store: &Store, moves: &[(String, String)]) -> io::Result<()> {
-    for file in ["index.json", "folders.json"] {
-        let path = store.meta().join(file);
-        let mut ids = store.try_load_json(&path)?;
+/// For every (top name, new path): the file and folder indexes with the ids at that name (and
+/// below) pointing at the new path (and below), in one pass. For [`save_rewritten`].
+fn rewritten(store: &Store, moves: &[(String, String)]) -> io::Result<Vec<(std::path::PathBuf, Value)>> {
+    let one = |file: &str| {
+        let (path, mut ids) = store.read_whole(file)?;
         for v in ids.values_mut() {
             let Some(p) = v.as_str() else { continue };
             let (top, tail) = p.split_once('/').map_or((p, None), |(t, r)| (t, Some(r)));
@@ -250,9 +222,13 @@ fn rewrite_paths(store: &Store, moves: &[(String, String)]) -> io::Result<()> {
                 *v = json!(tail.map_or(new.clone(), |t| format!("{new}/{t}")));
             }
         }
-        store.save_json(&path, &Value::Object(ids))?;
-    }
-    Ok(())
+        Ok((path, Value::Object(ids)))
+    };
+    ["index.json", "folders.json"].into_iter().map(one).collect()
+}
+
+fn save_rewritten(store: &Store, lists: Vec<(std::path::PathBuf, Value)>) -> io::Result<()> {
+    lists.into_iter().try_for_each(|(path, ids)| store.save_json(&path, &ids))
 }
 
 // ---------------------------------------------------------------- who changed what last

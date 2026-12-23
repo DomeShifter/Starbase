@@ -23,6 +23,9 @@ pub(crate) const NOT_SAVED: &str = "Starbase couldn't read its records a moment 
 /// What the person is told when a move could be neither saved nor taken back.
 const HALF_DONE: &str = "This was moved, but Starbase couldn't save where it is now. Check who it is shared with.";
 
+/// What the person is told when it was moved back, but not every record of it could be written.
+const BACK_UNSURE: &str = "This couldn't be saved and is back where it was. Check who it is shared with, then try again.";
+
 #[derive(Debug)]
 struct NotSaved(&'static str);
 
@@ -40,6 +43,10 @@ pub(crate) fn not_saved() -> io::Error {
 
 pub(super) fn half_done() -> io::Error {
     io::Error::other(NotSaved(HALF_DONE))
+}
+
+pub(super) fn back_unsure() -> io::Error {
+    io::Error::other(NotSaved(BACK_UNSURE))
 }
 
 pub(crate) fn is_not_saved(e: &io::Error) -> bool {

@@ -325,17 +325,18 @@ impl Store {
     }
 
     /// Every item in `space`'s Bins (its own and its server folders'): name -> that Bin folder.
-    fn bin_items(&self, space: &str) -> HashMap<String, PathBuf> {
+    /// Card 514: a Bin folder that can't be listed is an error, never empty.
+    fn bin_items(&self, space: &str) -> io::Result<HashMap<String, PathBuf>> {
         let mut out = HashMap::new();
         for dir in self.bins_of(space) {
-            for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            for e in Self::list_bin(&dir)?.into_iter().flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
                 if !n.starts_with('.') {
                     out.entry(n).or_insert_with(|| dir.clone());
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// One chunk of a restore-many job (under the store lock): every target name reserved and
@@ -345,7 +346,7 @@ impl Store {
         let space = s(rec, "space").to_string();
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
-        let items = self.bin_items(&space);
+        let items = self.bin_items(&space)?;
         // Card 514: the ids are read before anything moves too.
         self.load_index();
         self.load_folders();
@@ -467,27 +468,6 @@ impl Store {
         self.save_batch(id, &rec)
     }
 
-    /// Job `id` stopped at `why`: what its chunk had moved is finished (ids, records) and the job
-    /// closed. Card 514: in lock holds of its own, for what a failed read refused stays refused
-    /// until its hold ends; tried for about 12 minutes, then the next start does it.
-    fn stop_batch(&self, id: &str, why: &io::Error) {
-        eprintln!("batch {id}: stopped: {why}");
-        for wait in [0, 1, 5, 30, 120, 600] {
-            std::thread::sleep(std::time::Duration::from_secs(wait));
-            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let closed = self.try_load_json(&self.batches_path()).and_then(|mut all| {
-                let Some(mut rec) = all.remove(id).filter(|r| s(r, "state") == "running") else { return Ok(()) };
-                self.settle_chunk(&mut rec)?;
-                self.close_batch(id, rec, "failed", &format!("Something went wrong: {}.", why.to_string().trim_end_matches('.')))
-            });
-            crate::listcache::changed();
-            match closed {
-                Ok(()) => return,
-                Err(e) => eprintln!("batch {id}: couldn't be closed yet: {e}"),
-            }
-        }
-    }
-
     /// Runs job `id` on its own thread: one chunk per lock hold, a pause without it in between.
     pub(crate) fn spawn_batch(&self, id: &str) {
         let store = Store { root: self.root.clone(), keep: self.keep, spaces: self.spaces };
@@ -515,7 +495,12 @@ impl Store {
                     step
                 };
                 if let Err(e) = &step {
-                    store.stop_batch(&id, e);
+                    eprintln!("batch {id}: stopped: {e}");
+                    // Card 514: in a hold of its own: the step's still refuses a list that couldn't be read in it.
+                    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(rec) = store.batch_rec(&id) {
+                        let _ = store.close_batch(&id, rec, "failed", &format!("Something went wrong: {}.", e.to_string().trim_end_matches('.')));
+                    }
                 }
                 if !matches!(step, Ok(true)) {
                     break;
@@ -590,68 +575,70 @@ impl Store {
             if s(&rec, "state") != "running" {
                 continue;
             }
-            if rec["chunk"] == json!(true) {
-                if let Err(e) = self.settle_chunk(&mut rec) {
-                    // Card 514: its record stays as it is, and it is tried again without holding
-                    // up the start.
-                    let (store, id) = (Store { root: self.root.clone(), keep: self.keep, spaces: self.spaces }, id.clone());
-                    std::thread::spawn(move || store.stop_batch(&id, &e));
-                    continue;
+            if rec["chunk"] == json!(true) && s(&rec, "op") == "move" {
+                if let Err(e) = self.recover_move_chunk(&mut rec) {
+                    eprintln!("batch {id}: couldn't finish a cut-off chunk: {e}");
                 }
+                let _ = self.save_batch(&id, &rec);
+            } else if rec["chunk"] == json!(true) && s(&rec, "op") == "restore" {
+                // Moved before the stop: ids and records finished now. Not moved: the reserved
+                // name is freed and the next step tries it again.
+                let space = s(&rec, "space").to_string();
+                let pending = rec["pending"].as_object().cloned().unwrap_or_default();
+                let listed = self.bin_items(&space).and_then(|items| {
+                    // The Bin a record names may be on a share that is away now.
+                    let bins = self.try_load_json(&self.bin_index_path())?;
+                    let mut named = pending.keys().filter_map(|name| bins.get(&self.bin_key(&space, name)));
+                    named.try_for_each(|info| fs::metadata(self.record_bin(&space, info)).map(|_| ()))?;
+                    Ok(items)
+                });
+                let items = match listed {
+                    Ok(items) => items,
+                    Err(e) => {
+                        // Card 514: which items are back is not known: left for the next start.
+                        eprintln!("batch {id}: its Bin can't be read, left as it is: {e}");
+                        continue;
+                    }
+                };
+                let mut back = Vec::new();
+                for (name, t) in pending {
+                    let Some(t) = t.as_str() else { continue };
+                    if items.contains_key(&name) {
+                        self.free_reserved(t);
+                    } else {
+                        back.push((name, t.to_string()));
+                    }
+                }
+                let mut results = rec["results"].as_object().cloned().unwrap_or_default();
+                if let Err(e) = self.finish_restored(&space, &back, &mut results) {
+                    eprintln!("batch {id}: couldn't finish a cut-off chunk: {e}");
+                }
+                rec["results"] = Value::Object(results);
+                rec.as_object_mut().map(|o| o.remove("pending"));
+                rec["chunk"] = json!(false);
+                let _ = self.save_batch(&id, &rec);
+            } else if rec["chunk"] == json!(true) {
+                let ids = ids_of(&rec, "ids");
+                let next = rec["next"].as_u64().unwrap_or(0) as usize;
+                let chunk: BTreeSet<&str> = ids.iter().skip(next).take(BIN_CHUNK).map(String::as_str).collect();
+                let index = self.load_index();
+                let mut bins = self.load_json(&self.bin_index_path());
+                let n = bins.len();
+                bins.retain(|_, v| {
+                    let fid = v["files"][""].as_str().unwrap_or("");
+                    let still_there =
+                        chunk.contains(fid) && index.get(fid).is_some_and(|p| p == s(v, "original") && self.full(p).symlink_metadata().is_ok());
+                    !still_there
+                });
+                if bins.len() != n {
+                    let _ = self.save_json(&self.bin_index_path(), &Value::Object(bins));
+                }
+                rec["chunk"] = json!(false);
+                rec["resumed"] = json!(true);
                 let _ = self.save_batch(&id, &rec);
             }
             self.spawn_batch(&id);
         }
-    }
-
-    /// Brings the records in line with what a chunk cut off by a stop or an error had already
-    /// moved. An error leaves `rec` as it was, so it can be done again.
-    fn settle_chunk(&self, rec: &mut Value) -> io::Result<()> {
-        if rec["chunk"] != json!(true) {
-            return Ok(());
-        }
-        if s(rec, "op") == "move" {
-            return self.recover_move_chunk(rec);
-        }
-        if s(rec, "op") == "restore" {
-            // Moved before the stop: ids and records finished now. Not moved: the reserved
-            // name is freed and the next step tries it again.
-            let space = s(rec, "space").to_string();
-            let items = self.bin_items(&space);
-            let mut back = Vec::new();
-            for (name, t) in rec["pending"].as_object().cloned().unwrap_or_default() {
-                let Some(t) = t.as_str() else { continue };
-                if items.contains_key(&name) {
-                    self.free_reserved(t);
-                } else {
-                    back.push((name, t.to_string()));
-                }
-            }
-            let mut results = rec["results"].as_object().cloned().unwrap_or_default();
-            self.finish_restored(&space, &back, &mut results)?;
-            rec["results"] = Value::Object(results);
-            rec.as_object_mut().map(|o| o.remove("pending"));
-        } else {
-            let ids = ids_of(rec, "ids");
-            let next = rec["next"].as_u64().unwrap_or(0) as usize;
-            let chunk: BTreeSet<&str> = ids.iter().skip(next).take(BIN_CHUNK).map(String::as_str).collect();
-            let index = self.load_index();
-            self.records_read()?;
-            let mut bins = self.try_load_json(&self.bin_index_path())?;
-            let n = bins.len();
-            bins.retain(|_, v| {
-                let fid = v["files"][""].as_str().unwrap_or("");
-                let still_there =
-                    chunk.contains(fid) && index.get(fid).is_some_and(|p| p == s(v, "original") && self.full(p).symlink_metadata().is_ok());
-                !still_there
-            });
-            if bins.len() != n {
-                self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
-            }
-            rec["resumed"] = json!(true);
-        }
-        rec["chunk"] = json!(false);
-        Ok(())
     }
 
     fn batch_status(&self, id: &str, rec: &Value) -> Value {
