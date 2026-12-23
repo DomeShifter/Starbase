@@ -104,8 +104,10 @@ pub struct SaveLoop<B> {
     waiting: Option<B>,
     /// A save that failed, and when to try it again (seconds).
     retry: Option<(B, f64)>,
-    /// Failed tries in a row (picks the next wait from [`RETRY_SECS`]).
+    /// Failed tries in a row (picks the next wait from `waits`).
     tries: usize,
+    /// Seconds before each try again; the last one repeats.
+    waits: &'static [f64],
     status: Status,
     /// Saves whose answer never came ([`crate::save_sure`]); empty unless the app uses that rule.
     pub(crate) sure: crate::save_sure::Sure,
@@ -113,11 +115,16 @@ pub struct SaveLoop<B> {
 
 impl<B> Default for SaveLoop<B> {
     fn default() -> Self {
-        SaveLoop { busy: false, waiting: None, retry: None, tries: 0, status: Status::Nothing, sure: Default::default() }
+        Self::with_waits(&RETRY_SECS)
     }
 }
 
 impl<B> SaveLoop<B> {
+    /// With other waits between tries than the house's [`RETRY_SECS`] (Slides, card 349).
+    pub fn with_waits(waits: &'static [f64]) -> Self {
+        SaveLoop { busy: false, waiting: None, retry: None, tries: 0, waits, status: Status::Nothing, sure: Default::default() }
+    }
+
     pub fn status(&self) -> &Status {
         &self.status
     }
@@ -178,7 +185,7 @@ impl<B> SaveLoop<B> {
                     Reply::SignedOut => Status::Failed("signed out".into()),
                     Reply::Saved | Reply::Changed => Status::Saving,
                 };
-                let wait = RETRY_SECS[self.tries.min(RETRY_SECS.len() - 1)];
+                let wait = self.waits.get(self.tries).or(self.waits.last()).copied().unwrap_or(30.0);
                 self.tries += 1;
                 self.retry = Some((bytes, now + wait));
             }
