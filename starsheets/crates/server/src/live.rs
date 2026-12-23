@@ -489,9 +489,9 @@ async fn connection(
         crate::lockstat::spawn_blocking(move || {
             let seen = all_read(|| crate::sharing::seen_id(&app.store, app.auth, user.as_ref(), &asked))?;
             if seen != asked {
-                // Really not in that drive, or its record can't be read?
+                // Really not in that drive? A role after all: the first look was a guess.
                 let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
-                live_role(&app, user.as_ref(), &asked)?;
+                live_role(&app, user.as_ref(), &asked).filter(|role| *role == crate::sharing::Role::None)?;
             }
             Some(seen)
         })

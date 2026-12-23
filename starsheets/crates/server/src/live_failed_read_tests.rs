@@ -169,7 +169,7 @@ async fn a_failed_read_while_rights_are_checked_again_takes_nobodys_access() {
         }
         assert!((1..200).contains(&failed), "{name}: {failed} reads failed");
     }
-    assert!(wrong.is_empty(), "{} times: {:#?}", wrong.len(), &wrong[..wrong.len().min(12)]);
+    assert!(wrong.is_empty(), "{} times: {:?}", wrong.len(), &wrong[..wrong.len().min(12)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -424,7 +424,7 @@ async fn joining_during_a_failed_read_tries_again_and_brings_everything() {
             assert!(failed > 0 || !["users.json", "index.json", "sharing.json"].contains(&&*name), "{name}: read when joining");
         }
     }
-    assert!(wrong.is_empty(), "{} times: {:#?}", wrong.len(), &wrong[..wrong.len().min(12)]);
+    assert!(wrong.is_empty(), "{} times: {:?}", wrong.len(), &wrong[..wrong.len().min(12)]);
 }
 
 /// The other side: who has no access is told so, at once, when everything can be read.
