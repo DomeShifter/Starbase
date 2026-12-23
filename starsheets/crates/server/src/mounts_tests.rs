@@ -1043,3 +1043,84 @@ fn one_server_folder_can_go_to_two_accounts() {
     // An unknown account is refused.
     assert_eq!(give_folder(&f.store, path, "change", "owner", Some("nobody")).unwrap_err().kind(), io::ErrorKind::NotFound);
 }
+
+/// Card 407: a backup folder is one of the files too when the same part of a disk is linked in
+/// among them from elsewhere, though no path says so.
+#[test]
+fn a_folder_linked_in_among_the_files_is_among_them_under_its_other_name() {
+    let t = crate::testapp::temp_folder("c407-mounts");
+    let t = fs::canonicalize(&t).unwrap();
+    for d in ["data/ann/starbase-mounts/Work", "backups", "work", "work-too", "other"] {
+        fs::create_dir_all(t.join(d)).unwrap();
+    }
+    let at = |d: &str| t.join(d).display().to_string();
+    let table = |lines: &[(&str, &str, String)]| {
+        let text: String = lines.iter().map(|(disk, source, target)| format!("1 1 {disk} {source} {target} rw - ext4 /dev/x rw\n")).collect();
+        parse_mount_table(text.as_bytes())
+    };
+    let mounts = table(&[
+        ("0:1", "/", "/".into()),
+        ("8:1", "/srv/data", at("data")),
+        ("8:1", "/srv/backups", at("backups")),
+        ("8:2", "/work", at("data/ann/starbase-mounts/Work")),
+        ("8:2", "/work/backups", at("work")),
+        ("8:2", "/work-too", at("work-too")),
+        ("8:3", "/work", at("other")),
+    ]);
+    let data = t.join("data");
+    let shown = |d: &str| shown_with(&t.join(d), &[&data], &mounts).unwrap();
+    assert!(shown("work") && shown("work/New"), "part of the folder linked in for ann");
+    assert!(shown("data") && shown("data/ann/starbase-mounts/Work/New"));
+    for d in ["backups", "backups/New", "work-too", "other"] {
+        assert!(!shown(d), "{d}");
+    }
+    assert!(shown_with(&t.join("backups"), &[&data], &HashMap::new()).is_err(), "no mounts to read: not known");
+    assert!(shown_with(&t.join("none/New"), &[&data], &mounts).is_err(), "no such folder to make it in");
+}
+
+/// `shown_with` for folders of `t`, with these mounts (fstype, disk, folder of it, where).
+fn shown_there(t: &std::path::Path, to: &str, lines: &[(&str, &str, &str, &str)]) -> io::Result<bool> {
+    let text: String =
+        lines.iter().map(|(fstype, disk, source, at)| format!("1 1 {disk} {source} {} rw - {fstype} nas:/x rw\n", t.join(at).display())).collect();
+    shown_with(&t.join(to), &[&t.join("data")], &top_mounts(text.as_bytes()))
+}
+
+/// Card 407: for NFS the system always gives `/` as the mounted folder, so two folders of one NAS
+/// look like one place. Only the paths and the folders themselves tell them apart.
+#[test]
+fn two_folders_of_one_nfs_server_are_not_one_place() {
+    let t = fs::canonicalize(crate::testapp::temp_folder("c407-nfs")).unwrap();
+    for d in ["data/ann/starbase-mounts", "backups", "share/Team", "beside"] {
+        fs::create_dir_all(t.join(d)).unwrap();
+    }
+    for fstype in ["nfs", "nfs4"] {
+        let mounts = [(fstype, "0:50", "/", "data"), (fstype, "0:50", "/", "backups")];
+        for to in ["backups", "backups/New"] {
+            assert!(!shown_there(&t, to, &mounts).unwrap(), "{fstype}: {to} is beside the files");
+        }
+        assert!(shown_there(&t, "data/ann/New", &mounts).unwrap(), "{fstype}: control: inside by its path");
+    }
+    // The files on a local disk, another folder of the NAS linked in for ann.
+    let linked = [("ext4", "8:1", "/", "."), ("nfs4", "0:50", "/", "backups"), ("nfs4", "0:50", "/", "data/ann/starbase-mounts/Share")];
+    std::os::unix::fs::symlink(t.join("beside"), t.join("data/ann/starbase-mounts/Share")).unwrap();
+    assert!(!shown_there(&t, "backups", &linked).unwrap(), "another folder of the NAS is linked in");
+    // The very folder linked in (the same folder under two names, as two mounts of it are).
+    fs::remove_file(t.join("data/ann/starbase-mounts/Share")).unwrap();
+    std::os::unix::fs::symlink(t.join("share"), t.join("data/ann/starbase-mounts/Share")).unwrap();
+    let linked = [("ext4", "8:1", "/", "."), ("nfs4", "0:50", "/", "share"), ("nfs4", "0:50", "/", "data/ann/starbase-mounts/Share")];
+    assert!(shown_there(&t, "share/Team", &linked).unwrap(), "that folder itself is linked in");
+}
+
+/// An automount and what it mounted are two mounts on one spot: the last one is what is there.
+#[test]
+fn of_two_mounts_on_one_spot_the_last_one_counts() {
+    let t = fs::canonicalize(crate::testapp::temp_folder("c407-stacked")).unwrap();
+    for d in ["data", "backups"] {
+        fs::create_dir_all(t.join(d)).unwrap();
+    }
+    let auto = |at| ("autofs", "0:40", "/", at);
+    let beside = [auto("data"), ("ext4", "8:1", "/srv/data", "data"), auto("backups"), ("ext4", "8:1", "/srv/backups", "backups")];
+    assert!(!shown_there(&t, "backups/New", &beside).unwrap(), "beside the files");
+    let inside = [auto("data"), ("ext4", "8:1", "/srv", "data"), auto("backups"), ("ext4", "8:1", "/srv/backups", "backups")];
+    assert!(shown_there(&t, "backups/New", &inside).unwrap(), "a part of what is mounted as the files");
+}
