@@ -7,11 +7,12 @@ use crate::guard;
 use crate::tests::{app, owned, post, send};
 
 /// People's own folders and the shared drives (`+<id>`) are Starbase's own: the owner is not
-/// offered them, and can't put the files inside one.
+/// offered them, and can't put the files inside a person's folder. `+Music` is no drive's id: only the
+/// rule for `+` keeps it out, and not the one for drives they are not in.
 #[tokio::test]
 async fn the_owner_is_not_offered_starbases_own_folders() {
     let (app, ip, boss) = owned().await;
-    for dir in ["boss/Inner", "+202612", "Elsewhere"] {
+    for dir in ["boss/Inner", "+202612", "+Music", "Elsewhere"] {
         std::fs::create_dir_all(app.base.join(dir)).unwrap();
     }
     let r = send(&app, &ip, "GET", "/api/storage", &boss, &[], vec![]).await;
