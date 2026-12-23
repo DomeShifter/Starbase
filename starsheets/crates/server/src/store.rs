@@ -2735,7 +2735,7 @@ impl Store {
         index.values_mut().for_each(follow);
         self.save_index(index)?;
         transfer::crash_at(2)?;
-        crate::photos::folder_moved(self, old, new);
+        crate::photolink::folder_moved(self, old, new);
         let mut folders = self.load_folders();
         folders.values_mut().for_each(follow);
         self.save_folders(&folders)?;
@@ -4265,7 +4265,7 @@ impl Store {
                 let new = join(&folder, &name);
                 if new != path {
                     with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&new), false)?;
-                    crate::photos::file_moved(self, &path, &new);
+                    crate::photolink::file_moved(self, &path, &new);
                     index.insert(fid.to_string(), new.clone());
                     self.save_index(index)?;
                     crate::drive_activity::note_rename(self, by.who.as_str(), &path, &new);
@@ -4301,7 +4301,7 @@ impl Store {
                 let new = join(&folder, &name);
                 index.insert(fid.to_string(), new.clone());
                 self.save_index(index)?;
-                crate::photos::file_moved(self, &path, &new);
+                crate::photolink::file_moved(self, &path, &new);
                 // Card 303 S2 (I2): landed, so sharing ends now if it crossed into or out of a drive.
                 crate::sharing::after_move_landed(self, &path, &new)?;
                 crate::drive_activity::note_moves(self, by.who.as_str(), &[(path.clone(), new)]);
