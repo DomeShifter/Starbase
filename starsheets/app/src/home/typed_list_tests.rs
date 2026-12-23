@@ -162,12 +162,12 @@ fn a_lazy_part_that_does_not_read_is_a_failed_folder_read() {
     let mut d = Driver::drive(&s);
     let folder = "bob/starbase-mounts/Music";
     d.home_mut().take_lazy(json!({"lazy": folder, "folders": [], "files": [{"id": "m1", "name": "a.mp3", "folder": folder}]}));
-    assert!(d.home().lazy_failed.contains(folder), "a failed read of that folder (Try again)");
-    assert!(!d.home().lazy_done.contains(folder));
+    assert!(d.home().lazy.failed.contains(folder), "a failed read of that folder (Try again)");
+    assert!(!d.home().lazy.done.contains(folder));
     assert_eq!(d.home().error.as_deref(), Some(BAD));
     assert_eq!(names(&d), ["Mine.txt", "Theirs.txt"], "the rows shown stay");
     d.home_mut().take_lazy(json!({"lazy": folder, "folders": [], "files": [{"id": "m1", "name": "a.mp3", "folder": folder, "modified": 1, "size": 1, "version": "1-1"}]}));
-    assert!(!d.home().lazy_failed.contains(folder) && d.home().lazy_done.contains(folder), "a good part read again recovers");
+    assert!(!d.home().lazy.failed.contains(folder) && d.home().lazy.done.contains(folder), "a good part read again recovers");
     assert!(names(&d).contains(&"a.mp3".to_string()));
 }
 
