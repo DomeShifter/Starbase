@@ -8,13 +8,48 @@
 use deckcraft_ui_egui::{Inbox, InboxEvent};
 use starbase_clipboard as clip;
 
+thread_local! {
+    /// What was copied on a slide last, as told by DeckCraft: the engine has it with its look.
+    static FROM_SLIDE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 /// `Services::copied`: whatever went to the system clipboard from a Copy or Cut is our own copy.
 pub fn copied_hook() -> Box<dyn FnMut(&str)> {
-    Box::new(clip::remember)
+    Box::new(|text| {
+        clip::remember(text);
+        FROM_SLIDE.set(clip::own_copy());
+    })
 }
 
 fn push(inbox: &Inbox, text: String) {
     inbox.lock().unwrap_or_else(|e| e.into_inner()).push(InboxEvent::Paste(text));
+}
+
+/// The menu's Paste of `text`, which this page copied last: `false` when it was copied on a slide (the
+/// engine pastes its own copy), else it goes in as text, as Ctrl+V would bring it (a box of a dialog).
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn paste_own(inbox: &Inbox, text: String) -> bool {
+    let elsewhere = FROM_SLIDE.with_borrow(|t| t.as_ref() != Some(&text));
+    if elsewhere {
+        push(inbox, text);
+    }
+    elsewhere
+}
+
+/// Call at the end of every frame: remembers what it copied, from a text box too. The menu's Copy of a thing
+/// without text hands out nothing, which would leave older text on the clipboard: DeckCraft's mark goes there.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn note_copies(ctx: &egui::Context) {
+    ctx.output_mut(|o| {
+        for c in &mut o.commands {
+            if let egui::OutputCommand::CopyText(t) = c {
+                if t.is_empty() {
+                    *t = "\u{2060}".into();
+                }
+                clip::remember(t);
+            }
+        }
+    });
 }
 
 /// `Services::menu_paste`: `true` = handled here (a read is under way or the card shows),
@@ -36,7 +71,10 @@ pub fn menu_paste_hook(inbox: Inbox) -> Box<dyn FnMut() -> bool> {
 #[cfg(target_arch = "wasm32")]
 pub fn menu_paste_hook(inbox: Inbox, ctx: egui::Context) -> Box<dyn FnMut() -> bool> {
     Box::new(move || match clip::decide(clip::own_copy().as_deref(), clip::can_read(), false) {
-        clip::PasteRoute::Own(_) => false,
+        clip::PasteRoute::Own(text) => {
+            ctx.request_repaint();
+            paste_own(&inbox, text)
+        }
         clip::PasteRoute::Read => {
             read(inbox.clone(), ctx.clone());
             true

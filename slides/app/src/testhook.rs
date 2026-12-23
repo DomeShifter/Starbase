@@ -164,6 +164,8 @@ fn snapshot(app: &mut SlideApp, shell: &Shell, drive: Option<&dyn Drive>, ctx: &
     json!({
         "shell": shell.state(app, drive),
         "targets": crate::shell::targets(ctx),
+        // The message bar, as Docs' hook tells it (card 430: a copy that failed).
+        "bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action })),
         // Card 310: the folder icon by the title (place, Move dialog, Undo).
         "place": starbase_design::ui::place_move::test_state(),
         // Card 216: where the shared top bar drew the logo, search box and account picture.

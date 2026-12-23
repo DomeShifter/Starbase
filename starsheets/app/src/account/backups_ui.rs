@@ -305,8 +305,10 @@ impl Account {
                             ui.horizontal(|ui| {
                             ui.label(RichText::new(k).monospace().size(house::BODY).color(theme::text()));
                             if ui.add(house::link("Copy")).clicked() {
-                                ui.ctx().copy_text(k.clone());
-                                self.done = Some("Recovery key copied.".into());
+                                starbase_design::copy_out::button(ui.ctx(), "recovery key", k);
+                            }
+                            if let Some(ok) = starbase_design::copy_out::answered(ui.ctx(), "recovery key") {
+                                self.done = Some(if ok { "Recovery key copied." } else { starbase_design::copy_out::AGAIN }.into());
                             }
                             if ui.add(house::link("Download")).clicked() {
                                 let text = format!(
