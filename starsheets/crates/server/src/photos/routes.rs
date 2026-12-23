@@ -43,8 +43,34 @@ use crate::{Shared, auth, blocking, error, send_json, sharing, store};
 /// How long a thumbnail request waits for its picture to be read before answering 202.
 const WAIT: Duration = Duration::from_secs(3);
 
-/// `Some(answer)` for `/api/photos…`, `None` for anything else.
+/// `Some(answer)` for `/api/photos…`, `None` for anything else. The ONE place that tells the
+/// owner why Photos isn't set up (card 508): every "isn't set up" 503 of every Photos route goes
+/// through here, and only the owner's gets the cache-folder words (see `not_set_up_told`).
 pub async fn route(
+    app: &Shared,
+    m: &str,
+    p: &[String],
+    q: &HashMap<String, String>,
+    me: Option<auth::User>,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Option<Response<Body>> {
+    let owner = super::is_owner(app.auth, me.as_ref());
+    let resp = route_inner(app, m, p, q, me, headers, body).await?;
+    if resp.status().as_u16() != 503 || !owner {
+        return Some(resp);
+    }
+    let (parts, b) = resp.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(b, 1 << 16).await else { return Some(error(503, super::not_set_up())) };
+    let short = super::not_set_up();
+    let told = super::not_set_up_told(&app.store, true);
+    if told != short && String::from_utf8_lossy(&bytes).contains(short) {
+        return Some(error(503, &told));
+    }
+    Some(Response::from_parts(parts, Body::from(bytes)))
+}
+
+async fn route_inner(
     app: &Shared,
     m: &str,
     p: &[String],
@@ -261,7 +287,6 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         return super::library::counts(app, me).await;
     }
     let stars = stars_of(app, me.as_ref()).await;
-    let owner = super::is_owner(app.auth, me.as_ref());
     let q2 = q.clone();
     // Who may see the folder, and the store's ids of the files in it (under the store lock).
     let checked = blocking(app, move |a| -> Result<Checked, Response<Body>> {
@@ -323,7 +348,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     })
     .await
     .flatten();
-    let Some((enabled, rows, waiting)) = got else { return error(503, &super::not_set_up_told(&app.store, owner)) };
+    let Some((enabled, rows, waiting)) = got else { return error(503, super::not_set_up()) };
     // Where pictures were taken: for people who may edit, through their account (not a link).
     let places = role >= sharing::Role::Edit && named;
     let mut items: Vec<(String, Value)> = rows

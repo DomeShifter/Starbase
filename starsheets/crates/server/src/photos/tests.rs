@@ -856,7 +856,7 @@ mod vis_cache_tests;
 #[path = "visible_tests.rs"]
 mod visible_tests;
 
-mod http {
+pub(in crate::photos) mod http {
     use super::*;
     use crate::{Shared, auth, sharing};
     use axum::body::Body;
@@ -896,7 +896,7 @@ mod http {
         Got { status, headers, json: serde_json::from_slice(&bytes).unwrap_or(Value::Null), bytes }
     }
 
-    pub(super) async fn get(app: &Shared, uri: &str, who: Option<&str>, extra: &[(header::HeaderName, &str)]) -> Got {
+    pub(in crate::photos) async fn get(app: &Shared, uri: &str, who: Option<&str>, extra: &[(header::HeaderName, &str)]) -> Got {
         ask(app, "GET", uri, who, extra).await
     }
 
