@@ -256,20 +256,50 @@ fn field_guard_marks_in_a_fields_code() {
     // In a field in the code of another: that field's text is code, so the marks have no words, but stay.
     let nested = with(&format!("{}{}{}", code(" IF "), field("REF a", &format!("{START}{}{END}", run("1"))), code(" = 1 x y ")));
     assert_eq!(see_there(&nested), "see <a::a>Smith there");
-    // The same in a field that is itself in a field's text: before the inner one, in its place there.
-    let link = field("HYPERLINK &quot;http://example.com/a&quot;", &format!("{}{nested}", run("Mr ")));
-    assert_eq!(see_there(&link), "see Mr <a::a>Smith there");
 }
 
-/// Marks are kept in a field with more pieces than Docs keeps text of.
+/// Word starts a citation's text with the space before it: a comment that ends after that space is on the words
+/// before the field.
 #[test]
-fn field_guard_a_mark_past_the_last_piece_kept() {
-    let long = field("REF a", &format!("{START}{}{END}", run("a").repeat(100_001)));
-    let on = see_there(&long);
-    assert!(on.starts_with("see <a:aaa") && on.ends_with("aaa:a> there"), "{} letters, ending {:?}", on.len(), on.get(on.len() - 20..));
+fn field_guard_a_comment_that_ends_at_the_fields_first_word_does_not_grow() {
+    let f = field("CITATION Smi20", &format!("{}{END}{}", run(" "), run("(Smith 2020)")));
+    let body = format!("<w:p>{START}{}{f}</w:p>", run("see"));
+    assert_eq!(layout(&opened_and_saved(&word_file(&body), false).unwrap()), "<a:see:a> (Smith 2020)");
 }
 
 // The repair.
+
+/// A mark in the code of a field that is itself in a field's text: before the inner one, in its place there.
+#[test]
+fn field_comment_in_the_code_of_a_field_in_a_link() {
+    let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let code = r#"<w:r><w:instrText xml:space="preserve"> REF a </w:instrText></w:r>"#;
+    let inner = format!("{}{code}{START}{END}{}{}{}", mark("begin"), mark("separate"), run("Smith"), mark("end"));
+    let link = field("HYPERLINK &quot;http://example.com/a&quot;", &format!("{}{inner}", run("Mr ")));
+    assert_eq!(see_there(&link), "see Mr <a::a>Smith there");
+}
+
+#[test]
+fn field_comment_that_starts_after_the_fields_last_word() {
+    let f = field("REF a", &format!("{}{START}{}", run("Smith 2020"), run(" ")));
+    assert_eq!(see_there(&format!("{f}{}{END}", run("and"))), "see Smith 2020 <a:and:a> there");
+}
+
+#[test]
+fn field_comment_on_a_field_that_shows_only_a_space() {
+    assert_eq!(see_there(&field("REF a", &format!("{START}{}{END}", run(" ")))), "see <a: :a> there");
+}
+
+/// Marks are kept, in place, in a field with more pieces than Docs keeps text of.
+#[test]
+fn field_comment_past_the_last_piece_kept() {
+    let inside = format!("{START}{}{END}", run("a").repeat(100_001));
+    let link_in_a_reference = field("REF b", &field("HYPERLINK &quot;http://example.com/a&quot;", &inside));
+    for long in [field("REF a", &inside), link_in_a_reference] {
+        let on = see_there(&long);
+        assert!(on.starts_with("see <a:aaa") && on.ends_with("aaa:a> there"), "{} letters, ending {:?}", on.len(), on.get(on.len() - 20..));
+    }
+}
 
 #[test]
 fn field_comment_that_starts_just_before_the_fields_end() {
