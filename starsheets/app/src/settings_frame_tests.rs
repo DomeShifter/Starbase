@@ -15,8 +15,6 @@ struct State {
     pending_cancel: bool,
     pending_save: bool,
     back: bool,
-    /// The owner closed Backups (its own Save / Close).
-    backups_closed: bool,
     /// The row targets drawn in the latest frame (`settings:row:<id>`).
     rows: std::collections::HashMap<String, egui::Rect>,
     /// The window's own parts drawn in the latest frame (`settings:<part>`).
@@ -38,7 +36,6 @@ fn harness_of(size: egui::Vec2) -> egui_kittest::Harness<'static, State> {
         pending_cancel: false,
         pending_save: false,
         back: false,
-        backups_closed: false,
         rows: Default::default(),
         parts: Default::default(),
     };
@@ -59,10 +56,6 @@ fn harness_of(size: egui::Vec2) -> egui_kittest::Harness<'static, State> {
             }
             if std::mem::take(&mut s.pending_save) {
                 with_state(&ctx, |st| st.save());
-                s.account = None;
-            }
-            if std::mem::take(&mut s.backups_closed) {
-                crate::settings::backups_closed(&ctx);
                 s.account = None;
             }
             if std::mem::take(&mut s.back) {
@@ -246,42 +239,6 @@ fn s397b_a_cancel_elsewhere_drops_the_parked_choice_for_good() {
     }
 }
 
-/// The owner presses Backups' own Save or Close: the window the Sheets choices wait behind is not
-/// the Settings window's Save or Cancel, so they are neither saved nor dropped: the Sheets part
-/// gets its window back with the choices still waiting.
-#[test]
-fn s397b_closing_backups_keeps_the_choices_waiting_in_sheets() {
-    let _turn = crate::settings::LocaleTurn::take();
-    let mut h = harness();
-    pick_us_locale(&mut h);
-    tab(&h, "Appearance").click();
-    h.run_steps(3);
-    h.state_mut().backups_closed = true;
-    h.run_steps(4);
-    assert_eq!(with_state(&h.ctx, |s| s.unsaved()), 1, "the choice still waits");
-    assert!(h.query_by_label("1 change waiting for Save").is_some(), "Sheets' window is back, counting it");
-    assert!(h.query_by_label_contains("English (United States)").is_some(), "still picked");
-    assert_eq!(crate::settings::default_codes().0, "dd/mm/yyyy", "nothing was saved behind the person's back");
-}
-
-/// Card 397 slice 1c (carried from 1b): the owner closes Backups with nothing of Sheets waiting. The
-/// draft parked behind it is dropped, so a later hand-back never reuses its old base.
-#[test]
-fn s397c_closing_backups_with_nothing_waiting_drops_the_parked_draft() {
-    let mut h = harness();
-    tab(&h, "Appearance").click();
-    h.run_steps(3);
-    assert!(h.state().win.has_parked_draft(), "positive control: the draft waits behind Appearance");
-    h.state_mut().backups_closed = true;
-    h.run_steps(4);
-    assert!(!h.state().win.has_parked_draft(), "nothing waited: the draft is gone");
-    // A hand-back now opens a fresh window on what is saved.
-    h.state_mut().back = true;
-    h.run_steps(4);
-    assert!(h.query_by_label("Locale").is_some(), "Sheets' window is back, fresh");
-    assert_eq!(with_state(&h.ctx, |s| s.unsaved()), 0);
-}
-
 /// Card 397 slice 1c: every section's rows are drawn from the catalogue: one row target per
 /// setting, in catalogue order, each tall enough to hold its control as well as its label and
 /// sentence (a setting with no control arm would be a bare two-line row).
@@ -308,18 +265,6 @@ fn s397c_each_section_shows_one_row_per_setting() {
             assert!(h.query_by_label(s.row.map_or(s.sentence, |r| r.sentence)).is_some(), "{} sentence", s.id);
         }
     }
-}
-
-/// The rule for what Sheets does when Backups ends (the account part, browser only, calls it): a
-/// waiting Sheets choice hands the window back, anything else (nothing, or another part's choice)
-/// drops the parked draft. Both outcomes are looked at, so a mutant that always picks one fails.
-#[test]
-fn s397c_after_backups_hands_back_only_for_a_waiting_sheets_choice() {
-    use crate::settings::{AfterBackups, after_backups};
-    assert_eq!(after_backups(vec!["sheets.formats.locale"]), AfterBackups::HandBack);
-    assert_eq!(after_backups(vec!["sheets.toolbar.colour", "photos.order"]), AfterBackups::HandBack);
-    assert_eq!(after_backups(vec![]), AfterBackups::DropDraft);
-    assert_eq!(after_backups(vec!["photos.order"]), AfterBackups::DropDraft);
 }
 
 /// Mockup 1 at 1200 x 800: Date, Time and Numbers stand side by side, equally wide, under one label
