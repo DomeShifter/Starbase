@@ -356,13 +356,26 @@ impl Home {
             });
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let rows = self.bin_rows().to_vec();
-            if rows.is_empty() {
+            let n = self.bin_rows().len();
+            if n == 0 {
                 self.bin_without_rows(ui);
             }
-            let w = ui.available_width() - 8.0;
+            let (w, tall) = (ui.available_width() - 8.0, ROW + 6.0);
+            // Card 350: only the rows on screen (and a few either side) are copied and drawn; the
+            // page is as tall as with all of them. A row ends with its buttons, ROW below its top.
+            let step = ROW + ui.spacing().item_spacing.y;
+            let (at, clip) = (ui.cursor().min, ui.clip_rect());
+            let seen = starbase_design::virt::rows_in(clip.top() - at.y, clip.bottom() - at.y, step, n, 4);
+            if n > 0 {
+                ui.expand_to_include_rect(Rect::from_min_size(at, vec2(w, (n - 1) as f32 * step + tall)));
+            }
+            ui.add_space(seen.start as f32 * step);
+            // Every row keeps its own three ids (itself, Restore, Delete forever) while the list
+            // moves, so a press on one row never counts as a click on another.
+            ui.skip_ahead_auto_ids(3 * seen.start);
+            let rows = self.bin_rows()[seen].to_vec();
             for b in rows {
-                let (r, _) = ui.allocate_exact_size(vec2(w, ROW + 6.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(w, tall), Sense::hover());
                 let p = ui.painter().clone();
                 if let Some(img) = crate::icons::icon(if b.folder { "folder" } else { super::items::kind_icon(&b.original) }) {
                     img.paint_at(ui, Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), vec2(20.0, 20.0)));

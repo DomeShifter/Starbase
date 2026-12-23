@@ -77,7 +77,7 @@ pub(super) fn user_move(store: &Store, lock: &TimedMutex, id: &str, folder: &str
     let _g = lock.lock().unwrap();
     let q: HashMap<String, String> = [("folder".to_string(), folder.to_string())].into();
     let p = ["files".to_string(), id.to_string(), "move".to_string()];
-    assert!(store.route("POST", &p, &q, None, b"").is_ok(), "the move to {folder} works");
+    assert!(store.route_said("POST", &p, &q, None, b"").is_ok(), "the move to {folder} works");
 }
 
 /// (1) Fail-first: no disk check (`lstat`) of the merge runs while the store lock is held. On

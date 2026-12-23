@@ -10,6 +10,11 @@
 
 #[cfg(target_arch = "wasm32")]
 mod account;
+// Declared here, not in account/mod.rs: that file is built for the browser only, so its tests would never run.
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[path = "account/pure.rs"]
+mod account_pure;
 #[cfg(any(target_arch = "wasm32", test))]
 mod aitags;
 mod appearance;
@@ -56,6 +61,8 @@ mod slowsheet_parse_profile_tests;
 mod slowsheet_profile_tests;
 #[cfg(test)]
 mod smartfill_account_tests;
+#[cfg(test)]
+mod smartfill_quiet_tests;
 #[cfg(test)]
 mod smartfill_setting_tests;
 #[cfg(test)]
