@@ -11,13 +11,16 @@
 //!
 //! - The save must name the version it was made from (`If-Match`) and that must still be the
 //!   server's, else 409: comments are matched by id, which only holds for the same version.
-//! - Never answered "saved" for what was left out (cards 482 and 495; the page forgets what it kept
-//!   on a 200). Nothing kept: 403, and the page keeps it, unsaved. Some of it kept: 200 with
-//!   `"left_out"`, the comments (by the ids sent) whose deletion, change or resolving was not taken:
-//!   `{"deleted": [], "changed": [], "resolved": []}`.
+//! - Never answered "saved" in silence for what was left out (cards 482 and 495). A change to somebody
+//!   else's comment and nothing to keep: 403, and the page keeps it, unsaved. Else 200, with `"left_out"`
+//!   when something was: `{"text": true, "deleted": [], "changed": [], "resolved": []}`: whether the
+//!   document's text differed (it is never taken, and never refuses a comment), and the comments (by the
+//!   ids sent) whose deletion, change or resolving was not taken. `"no_place"`: the new comments (by the
+//!   ids sent) that were kept but whose place in the text could not be told.
 //! - `X-Docs-Mode` says how the page was open: `edit` (it may hold text or formatting its person
-//!   typed as an editor) is refused before anything is read. Without it (pages from before the
-//!   header) the two texts are compared, which can't see formatting or spaces.
+//!   typed as an editor) is refused before anything is read. Pages from before the header don't send
+//!   it: a text change is then named in the answer, but one of formatting, a note, a header or a text
+//!   box can't be told.
 //! - What is sent may be at most 4 times the server's file plus 1 MB.
 //! - The file is read and rebuilt outside the server's store lock (a big document doesn't hold
 //!   up everyone else's files); the version is checked again under the lock before writing.
@@ -48,6 +51,7 @@ use axum::body::{Body, Bytes};
 use axum::http::Response;
 use serde_json::{Value, json};
 
+use crate::docx_comments::LeftOut;
 use crate::sharing::Role;
 use crate::{Shared, auth, error, send_json, sharing, spaces, store};
 
@@ -173,9 +177,13 @@ pub(crate) async fn put(
     };
     let who =
         crate::docx_comments::Me { initials: initials(&name), name, date: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(), own, alias };
-    let merged = crate::lockstat::spawn_blocking(move || crate::docx_comments::merge(&old, &body, &who)).await;
+    let merged = crate::lockstat::spawn_blocking(move || {
+        let merged = crate::docx_comments::merge(&old, &body, &who)?;
+        Ok::<_, String>((merged, crate::docx_comments::other_text(&old, &body)))
+    })
+    .await;
     drop(turn);
-    let merged = match merged {
+    let (merged, text) = match merged {
         Ok(Ok(m)) => m,
         Ok(Err(why)) => return Some(error(403, &format!("Only your comments can be saved ({why})."))),
         Err(_) => return Some(error(500, "server error")),
@@ -192,9 +200,16 @@ pub(crate) async fn put(
         if now_version != version {
             return send_json(&json!({"error": "changed elsewhere", "name": name}), 409);
         }
+        let answer = |version: String, left: LeftOut| {
+            let mut answer = json!({"version": version, "name": name, "folder": folder});
+            if text || left != LeftOut::default() {
+                answer["left_out"] = json!({"text": text, "deleted": left.deleted, "changed": left.changed, "resolved": left.resolved});
+            }
+            answer
+        };
         let Some(merged) = merged else {
             // No comment changes: nothing written.
-            return send_json(&json!({"version": now_version, "name": name, "folder": folder}), 200);
+            return send_json(&answer(now_version, LeftOut::default()), 200);
         };
         let log = log_path(a);
         let mut all = a.store.load_json(&log);
@@ -222,16 +237,14 @@ pub(crate) async fn put(
         all.insert("owned".into(), Value::Object(owned));
         let _ = a.store.save_json(&log, &Value::Object(all));
         let _ = spaces::note_changed(&a.store, &file, &me.username);
-        let mut answer: serde_json::Map<String, Value> =
-            [("version", json!(version)), ("name", json!(name)), ("folder", json!(folder))].map(|(k, v)| (k.to_string(), v)).into_iter().collect();
+        let mut answer = answer(version, merged.left_out);
         if !merged.ids.is_empty() {
-            answer.insert("ids".into(), merged.ids.iter().map(|(sent, id)| (sent.to_string(), json!(id))).collect());
+            answer["ids"] = merged.ids.iter().map(|(sent, id)| (sent.to_string(), json!(id))).collect();
         }
-        let left = merged.left_out;
-        if left != crate::docx_comments::LeftOut::default() {
-            answer.insert("left_out".into(), json!({"deleted": left.deleted, "changed": left.changed, "resolved": left.resolved}));
+        if !merged.no_place.is_empty() {
+            answer["no_place"] = json!(merged.no_place);
         }
-        send_json(&Value::Object(answer), 200)
+        send_json(&answer, 200)
     })
     .await;
     Some(r.unwrap_or_else(|| error(500, "server error")))

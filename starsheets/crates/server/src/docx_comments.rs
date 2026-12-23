@@ -12,9 +12,11 @@
 //!   `commentsExtended.xml`. Where a comment sits comes from its `commentRangeStart` /
 //!   `commentRangeEnd` marks in the sent document: each is turned into (paragraph number, characters
 //!   before it), and the marks are put at that place in the server's document, splitting a run if
-//!   they fall inside one. The paragraphs up to that place must read the same in both files. A
-//!   reply without marks of its own goes beside its parent's. One whose place can't be told that
-//!   way (no marks, in a text box or a note) is kept without a place, never left out (card 495).
+//!   they fall inside one. The texts are compared by their letters, since the program writes a file in
+//!   its own way, and a paragraph that still reads otherwise is looked for by the shared rule
+//!   ([`comment_place`]), never on other text. A reply without marks of its own goes beside its
+//!   parent's. One whose place can't be told (no marks, in a text box or a note) is kept without a
+//!   place and named in [`Merged::no_place`], never left out (card 495).
 //! - **The commenter's own comments** (ones the server recorded them adding this way, still
 //!   under their name; a display name alone could be copied): new text, resolved or not, or
 //!   deleted (with their marks, their entries in commentsIds / commentsExtensible, and the
@@ -29,15 +31,19 @@
 //!   keeps them and sends them with every later save ([`Me::alias`]), so its own ids never have
 //!   to change: a sent id named there is read as the server's.
 //!
-//! What the person changed and may not is never dropped in silence (cards 482 and 495): other text
-//! refuses the save; a change to somebody else's comment refuses it too when there is nothing else in
-//! it, and is named in [`Merged::left_out`] when there is. Everything else in the sent file is ignored.
+//! What the person changed and may not is never dropped in silence (cards 482 and 495): a change to
+//! somebody else's comment refuses the save when there is nothing else in it, and is named in
+//! [`Merged::left_out`] when there is. Other text never refuses it (a person who may only comment can't
+//! type any, so it is the program's own rewriting) and is never taken: [`other_text`] says whether there
+//! is any. It reads the body's letters only: formatting, notes, headers and text boxes are ignored unsaid,
+//! as everything else in the sent file is.
 //! After building, the server's text is checked to be unchanged (a guard against a mistake here).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 
 use roxmltree::{Document, Node, ParsingOptions};
+use starbase_design::comment_rule::comment_place::{self, Found, Span, Spot};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
@@ -99,6 +105,8 @@ pub struct Merged {
     /// itself means "no longer renamed".
     pub ids: BTreeMap<u32, u32>,
     pub left_out: LeftOut,
+    /// New comments kept without a place in the text, by the sent file's ids.
+    pub no_place: Vec<u32>,
 }
 
 /// Changes to comments that are not this person's to change, by the sent file's ids. ("Changed" is
@@ -124,17 +132,26 @@ impl LeftOut {
     }
 }
 
-/// A document's words, to tell whether somebody changed its text: paragraph by paragraph, without
-/// what the program may write in another way than the file it opened (outer spaces, objects, two
-/// kinds of hyphen, symbol letters, empty paragraphs).
-fn words(doc: &str) -> Result<Vec<String>, String> {
-    let d = parse(doc)?;
-    let letter = |c: char| match c {
-        ' ' | '\u{AD}' | '\u{FFFC}' | '\u{FFFD}' | '\u{E000}'..='\u{F8FF}' => None,
-        '\u{2011}' => Some('-'),
-        c => Some(c),
+/// Whether the sent file's text differs from the server's, by the letters of its paragraphs
+/// ([`letters`]). `true` when one of them can't be read: then nobody can say it is the same.
+pub fn other_text(server: &[u8], sent: &[u8]) -> bool {
+    let texts = |file: &[u8], main: Option<&str>| -> Result<Vec<String>, String> {
+        let mut zip = open(file)?;
+        let name = match main {
+            Some(n) => n.to_string(),
+            None => main_part(&mut zip)?,
+        };
+        let doc = text(&read(&mut zip, &name)?.ok_or("no text part")?)?;
+        let d = parse(&doc)?;
+        Ok(walk(&d)?.0.iter().map(|p| letters(p).text).filter(|t| !t.is_empty()).collect())
     };
-    Ok(walk(&d)?.0.iter().map(|p| p.text.chars().filter_map(letter).collect::<String>()).filter(|t| !t.is_empty()).collect())
+    !matches!((texts(server, None), texts(sent, Some("word/document.xml"))), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The name of the package's text part.
+fn main_part(zip: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<String, String> {
+    let rels = read(zip, "_rels/.rels")?;
+    Ok(rels.as_deref().and_then(|r| target_of(r, "", REL_DOC)).unwrap_or_else(|| "word/document.xml".into()))
 }
 
 /// The server's document with the commenter's comment changes from `sent`, or `None` when there
@@ -143,8 +160,7 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
     let mut szip = open(server).map_err(|e| format!("the document on the server can't be read ({e})"))?;
     let mut uzip = open(sent)?;
     // The server's parts: the main document, its comments and their extra state.
-    let root_rels = read(&mut szip, "_rels/.rels")?;
-    let main = root_rels.as_deref().and_then(|r| target_of(r, "", REL_DOC)).unwrap_or_else(|| "word/document.xml".into());
+    let main = main_part(&mut szip)?;
     let dir = main.rsplit_once('/').map_or(String::new(), |(d, _)| format!("{d}/"));
     let rels_name = format!("{dir}_rels/{}.rels", main.rsplit('/').next().unwrap_or("document.xml"));
     let doc_rels = read(&mut szip, &rels_name)?;
@@ -174,25 +190,22 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
     let u_com = u_com.as_deref().map(text).transpose()?;
     let u_ext = u_ext.as_deref().map(text).transpose()?;
 
-    let s_comments = match &s_com {
+    // `s_odd`: the server's comments without a number of their own.
+    let (s_comments, s_odd) = match &s_com {
         Some(t) => comments(&parse(t)?),
-        None => BTreeMap::new(),
+        None => Default::default(),
     };
     let u_comments = match &u_com {
         Some(t) => {
-            let d = parse(t)?;
-            let read = comments(&d);
+            let (read, odd) = comments(&parse(t)?);
             // One without a number, or two with the same: one of them would be left out.
-            if read.len() != d.root_element().children().filter(|n| is(n, W, "comment")).count() {
+            if !odd.is_empty() {
                 return Err("a comment can't be read".into());
             }
             read
         }
         None => BTreeMap::new(),
     };
-    if words(&s_doc)? != words(&u_doc)? {
-        return Err("you can't change the text".into());
-    }
     // The sent ids as the server's (`me.alias`), and back (for the reply).
     let taken = s_comments.keys().next_back().copied();
     let to_server = rename(&me.alias, u_comments.keys().copied().collect(), taken)?;
@@ -220,7 +233,18 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
     let u_parent = |id: u32| u_state(id).and_then(|e| e.parent.as_deref()).and_then(|p| u_by_pid.get(p).copied());
 
     let mine = |id: &u32| me.own.get(id).is_some_and(|date| s_comments.get(id).is_some_and(|c| !c.date.is_empty() && c.date == *date));
-    let new: Vec<u32> = u_comments.keys().filter(|id| !s_comments.contains_key(id)).copied().collect();
+    // With a comment on the server whose number can't be read or is there twice, the program gives numbers
+    // of its own: a sent comment is then also known by its author and date, whatever its number.
+    let same_one = |s: &Comment, u: &Comment| s.author == u.author && s.date == u.date && (!s.date.is_empty() || same_words(s, u));
+    let known = |u: &Comment| !s_odd.is_empty() && s_comments.values().chain(&s_odd).any(|s| same_one(s, u));
+    // Sent under the number of the server's comment `id`, but another one of the server's.
+    let other_one = |id: u32| {
+        let exactly = |s: &Comment, u: &Comment| same_one(s, u) && same_words(s, u);
+        let (Some(s), Some(u)) = (s_comments.get(&id), u_comments.get(&id)) else { return false };
+        !s_odd.is_empty() && !exactly(s, u) && s_comments.values().chain(&s_odd).any(|s| exactly(s, u))
+    };
+    let (seen, new): (Vec<u32>, Vec<u32>) =
+        u_comments.keys().filter(|id| !s_comments.contains_key(id)).copied().partition(|id| known(&u_comments[id]));
     if new.len() > MAX_NEW {
         return Err("too many new comments at once".into());
     }
@@ -239,18 +263,18 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
     // A new reply's parent: an existing comment that stays, or a new one that is no reply itself.
     let parent_ok = |id: u32| -> Option<u32> {
         let p = u_parent(id).filter(|p| *p != id)?;
-        let existing = s_comments.contains_key(&p) && !deleted.contains(&p);
-        let new_top = !s_comments.contains_key(&p) && u_comments.contains_key(&p) && u_parent(p).is_none();
+        let existing = s_comments.contains_key(&p) && !deleted.contains(&p) && !other_one(p);
+        let new_top = new.contains(&p) && u_parent(p).is_none();
         (existing || new_top).then_some(p)
     };
     let edited: BTreeMap<u32, Vec<String>> = s_comments
         .iter()
-        .filter(|(id, c)| mine(id) && u_comments.get(id).is_some_and(|u| u.paras != c.paras))
+        .filter(|(id, c)| mine(id) && !other_one(**id) && u_comments.get(id).is_some_and(|u| u.paras != c.paras))
         .filter_map(|(id, _)| Some((*id, u_comments.get(id)?.paras.clone())))
         .collect();
     let done_changed: BTreeMap<u32, bool> = s_comments
         .keys()
-        .filter(|id| mine(id) && u_comments.contains_key(id))
+        .filter(|id| mine(id) && !other_one(**id) && u_comments.contains_key(id))
         .filter_map(|id| {
             let u = u_state(*id)?.done;
             (u != s_state(*id).is_some_and(|e| e.done)).then_some((*id, u))
@@ -269,18 +293,19 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
     }
     // Somebody else's, changed in the sent file (by the sent file's ids).
     let ours: HashMap<u32, u32> = me.alias.iter().map(|(sent, id)| (*id, *sent)).collect();
-    let sent_id = |id: u32| ours.get(&id).copied().unwrap_or(id);
+    let sent_id = |id: u32| back.get(&id).or_else(|| ours.get(&id)).copied().unwrap_or(id);
     let theirs = |differs: &dyn Fn(u32, &Comment, &Comment) -> bool| -> Vec<u32> {
-        let both = s_comments.iter().filter(|(id, _)| !mine(id)).filter_map(|(id, s)| Some((*id, s, u_comments.get(id)?)));
+        let both = s_comments.iter().filter(|(id, _)| !mine(id) && !other_one(**id)).filter_map(|(id, s)| Some((*id, s, u_comments.get(id)?)));
         both.filter(|(id, s, u)| differs(*id, s, u)).map(|(id, ..)| sent_id(id)).collect()
     };
-    let bare = |c: &Comment| c.paras.iter().flat_map(|p| p.chars()).filter(|c| !c.is_whitespace()).collect::<String>();
-    let left_out = LeftOut {
+    let mut left_out = LeftOut {
         deleted: s_comments.keys().filter(|id| !u_comments.contains_key(id) && !deleted.contains(id)).map(|id| sent_id(*id)).collect(),
-        changed: theirs(&|_, s, u| bare(s) != bare(u)),
+        changed: theirs(&|_, s, u| !same_words(s, u)),
         // A thread is resolved by its first comment.
         resolved: theirs(&|id, _, _| s_parent(id).is_none() && u_state(id).is_some_and(|u| u.done != s_state(id).is_some_and(|s| s.done))),
     };
+    let reworded = |u: &Comment| !s_comments.values().chain(&s_odd).any(|s| same_one(s, u) && same_words(s, u));
+    left_out.changed.extend(seen.iter().filter(|id| reworded(&u_comments[*id])).map(|id| sent_id(*id)));
     if new.is_empty() && deleted.is_empty() && edited.is_empty() && done_changed.is_empty() {
         return left_out.why().map_or(Ok(None), Err);
     }
@@ -316,15 +341,14 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
         first_mark.entry((id, m.start)).or_insert(m.para.map(|p| (p, m.off)));
     }
     let mut places: BTreeMap<u32, (Place, Place)> = BTreeMap::new();
-    // So many paragraphs from the top read the same: a place in them is the same place.
-    let alike = u_paras.iter().zip(&d1_paras).take_while(|(u, s)| u.text == s.text).count();
+    let (theirs, ours) = (Text::of(&u_paras), Text::of(&d1_paras));
     for id in &new {
         let find = |start: bool| first_mark.get(&(*id, start)).copied().flatten();
         if let (Some(a), Some(b)) = (find(true), find(false))
             && a <= b
-            && b.0 < alike
+            && let Some(at) = theirs.found_in(&ours, a, b)
         {
-            places.insert(*id, (a, b));
+            places.insert(*id, at);
         }
     }
     // Every new comment is kept: at its place, a reply beside its parent, else without a place.
@@ -380,8 +404,10 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
             }
         }
     }
+    let mut no_place: BTreeSet<u32> = keep.iter().filter(|id| !places.contains_key(id)).copied().collect();
     for (seq, (id, parent)) in beside.iter().enumerate() {
         if let (Some(s), Some(r)) = (starts.get(parent), refruns.get(parent)) {
+            no_place.remove(id);
             let seq = 1000 + seq as u32;
             let n = sid(*id);
             edits.push(Edit { at: s.range().end..s.range().end, seq, text: format!("<{w}:commentRangeStart {w}:id=\"{n}\"/>") });
@@ -668,7 +694,8 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
             (sent != sid(*id) || sent != *id).then_some((sent, sid(*id)))
         })
         .collect();
-    Ok(Some(Merged { bytes, own, ids, left_out }))
+    let no_place = no_place.into_iter().map(sent_id).collect();
+    Ok(Some(Merged { bytes, own, ids, left_out, no_place }))
 }
 
 /// Takes the `deleted` comments out of commentsIds.xml and commentsExtensible.xml, and their
@@ -1034,22 +1061,38 @@ struct Comment {
     date: String,
     /// The text, paragraph by paragraph (tabs as '\t', breaks as '\n').
     paras: Vec<String>,
+    /// The words without spaces, and the same without the copies kept for older programs (Word
+    /// writes an emoji that way), which our program leaves out.
+    bare: [String; 2],
     /// The last paragraph's id (w14:paraId), which commentsExtended refers to.
     para_id: Option<String>,
 }
 
-fn comments(d: &Document) -> BTreeMap<u32, Comment> {
+/// Whether the sent comment `u` says what the server's `s` does.
+fn same_words(s: &Comment, u: &Comment) -> bool {
+    s.bare.contains(&u.bare[0])
+}
+
+/// The comments by number, and those that have none of their own (it can't be read, or another has it too).
+fn comments(d: &Document) -> (BTreeMap<u32, Comment>, Vec<Comment>) {
     let mut out = BTreeMap::new();
+    let mut odd = Vec::new();
     for c in d.root_element().children().filter(|n| is(n, W, "comment")) {
-        let Some(id) = attr_id(&c) else { continue };
         // The comment's own paragraphs (not ones nested inside them, which would be read twice).
         let paras: Vec<Node> = c.children().filter(|n| is(n, W, "p")).collect();
         let mut texts = Vec::new();
+        let mut bare = [String::new(), String::new()];
         for p in &paras {
             let mut s = String::new();
             for n in p.descendants() {
                 if is(&n, W, "t") {
-                    s.push_str(n.text().unwrap_or(""));
+                    let t = n.text().unwrap_or("");
+                    s.push_str(t);
+                    let copy = n.ancestors().any(|a| is(&a, MC, "AlternateContent"));
+                    bare[..if copy { 1 } else { 2 }].iter_mut().for_each(|b| b.extend(t.chars().filter(|c| !c.is_whitespace())));
+                } else if let Some(hyphen) = hyphen(&n) {
+                    s.push(hyphen);
+                    bare.iter_mut().for_each(|b| b.push(hyphen));
                 } else if is(&n, W, "tab") && n.parent().is_some_and(|r| is(&r, W, "r")) {
                     s.push('\t');
                 } else if is(&n, W, "br") || is(&n, W, "cr") {
@@ -1059,17 +1102,24 @@ fn comments(d: &Document) -> BTreeMap<u32, Comment> {
             texts.push(s);
         }
         let para_id = paras.last().and_then(|p| p.attribute((W14, "paraId"))).map(str::to_uppercase);
-        out.insert(
-            id,
-            Comment {
-                author: c.attribute((W, "author")).unwrap_or("").to_string(),
-                date: c.attribute((W, "date")).unwrap_or("").to_string(),
-                paras: texts,
-                para_id,
-            },
-        );
+        let said = Comment {
+            author: c.attribute((W, "author")).unwrap_or("").to_string(),
+            date: c.attribute((W, "date")).unwrap_or("").to_string(),
+            paras: texts,
+            bare,
+            para_id,
+        };
+        odd.extend(match attr_id(&c) {
+            Some(id) => out.insert(id, said),
+            None => Some(said),
+        });
     }
-    out
+    (out, odd)
+}
+
+/// The character of a hyphen written as an element of its own.
+fn hyphen(n: &Node) -> Option<char> {
+    if is(n, W, "noBreakHyphen") { Some('\u{2011}') } else { is(n, W, "softHyphen").then_some('\u{AD}') }
 }
 
 struct Extra {
@@ -1100,6 +1150,101 @@ struct Para<'a, 'i> {
     /// (node, first character, characters): a w:t / w:delText, or a one-character item.
     items: Vec<(Node<'a, 'i>, usize, usize)>,
     len: usize,
+    /// The fields open here (their code; whether their result has begun), while it is read.
+    fields: Vec<(String, bool)>,
+    /// Characters (from, to) that are no text of the document's own: what stands in a field's code, and
+    /// the result of an unlocked DATE or TIME, which our program brings up to today on opening.
+    passing: Vec<(usize, usize)>,
+}
+
+impl Para<'_, '_> {
+    fn in_passing(&self) -> bool {
+        let date = |code: &str| code.split_whitespace().next().is_some_and(|n| n.eq_ignore_ascii_case("DATE") || n.eq_ignore_ascii_case("TIME"));
+        self.fields.iter().any(|(code, result)| !result || date(code))
+    }
+}
+
+/// A paragraph's letters, and where in it each stands: without what the program may write in another
+/// way than the file it opened (spaces, line ends, objects, soft hyphens, symbol letters, the kind of
+/// hyphen) and without [`Para::passing`].
+struct Letters {
+    text: String,
+    at: Vec<usize>,
+}
+
+fn letters(p: &Para) -> Letters {
+    let mut out = Letters { text: String::new(), at: Vec::new() };
+    let mut passing = p.passing.iter().peekable();
+    for (i, c) in p.text.chars().enumerate() {
+        while passing.next_if(|(_, to)| *to <= i).is_some() {}
+        let c = match c {
+            _ if passing.peek().is_some_and(|(from, _)| *from <= i) => continue,
+            ' ' | '\n' | '\r' | '\u{AD}' | '\u{FFFC}' | '\u{FFFD}' | '\u{2029}' | '\u{E000}'..='\u{F8FF}' => continue,
+            '\u{2011}' => '-',
+            c => c,
+        };
+        out.text.push(c);
+        out.at.push(i);
+    }
+    out
+}
+
+/// A document's paragraphs, to find a place of one in the other.
+struct Text<'p, 'a, 'i> {
+    paras: &'p [Para<'a, 'i>],
+    letters: Vec<Letters>,
+}
+
+impl<'p, 'a, 'i> Text<'p, 'a, 'i> {
+    fn of(paras: &'p [Para<'a, 'i>]) -> Self {
+        Text { paras, letters: paras.iter().map(letters).collect() }
+    }
+
+    /// What stands in paragraph `para` between its letters `k - 1` and `k`: where, and the characters.
+    fn between(&self, para: usize, k: usize) -> (usize, Vec<char>) {
+        let (p, at) = (&self.paras[para], &self.letters[para].at);
+        let from = k.checked_sub(1).map_or(0, |i| at[i] + 1);
+        let to = at.get(k).copied().unwrap_or(p.len);
+        (from, p.text.chars().take(to).skip(from).collect())
+    }
+
+    /// Where the text from `a` to `b` is in `new`, `None` when it can't be told.
+    fn found_in(&self, new: &Text, a: Place, b: Place) -> Option<(Place, Place)> {
+        let in_letters = |(para, off): Place| {
+            let k = self.letters[para].at.partition_point(|at| *at < off);
+            let (from, between) = self.between(para, k);
+            (k, off - from, between)
+        };
+        let ((ka, into_a, gap_a), (kb, into_b, gap_b)) = (in_letters(a), in_letters(b));
+        // The program may add or leave out an empty paragraph: they count only when the comment is on one.
+        let all = [a.0, b.0].iter().any(|p| self.letters[*p].text.is_empty());
+        let listed = |t: &Text| (0..t.letters.len()).filter(|i| all || !t.letters[*i].text.is_empty()).collect::<Vec<usize>>();
+        let (old_at, new_at) = (listed(self), listed(new));
+        let old: Vec<&str> = old_at.iter().map(|i| self.letters[*i].text.as_str()).collect();
+        let now: Vec<&str> = new_at.iter().map(|i| new.letters[*i].text.as_str()).collect();
+        let spot = |para: usize, at: usize| Some(Spot { para: old_at.binary_search(&para).ok()?, at });
+        let span = Span { start: spot(a.0, ka)?, end: spot(b.0, kb)? };
+        // All up to there reads the same: the same place.
+        let span = if now.get(..=span.end.para) == Some(&old[..=span.end.para]) {
+            span
+        } else if let Found::At(found) = comment_place::find(&old, &now, span) {
+            found
+        } else {
+            return None;
+        };
+        // Back among the characters: what stands between two letters may differ (a space, an object, a date).
+        let back = |s: Spot, into: usize, was: &[char], start: bool| {
+            let (from, is) = new.between(new_at[s.para], s.at);
+            let into = match into {
+                into if is == was => into,
+                0 => 0,
+                into if into == was.len() || !start => is.len(),
+                _ => 0,
+            };
+            (new_at[s.para], from + into)
+        };
+        Some((back(span.start, into_a, &gap_a, true), back(span.end, into_b, &gap_b, false)))
+    }
 }
 
 /// A comment mark: which comment, start or end, and where (paragraph, characters before it).
@@ -1139,7 +1284,7 @@ fn visit<'a, 'i>(n: Node<'a, 'i>, depth: usize, cur: Option<usize>, paras: &mut 
             return Ok(());
         }
         if w && name == "p" {
-            paras.push(Para { node: n, text: String::new(), items: Vec::new(), len: 0 });
+            paras.push(Para { node: n, text: String::new(), items: Vec::new(), len: 0, fields: Vec::new(), passing: Vec::new() });
             let idx = paras.len() - 1;
             for c in n.children().filter(Node::is_element) {
                 visit(c, depth + 1, Some(idx), paras, marks)?;
@@ -1154,6 +1299,9 @@ fn visit<'a, 'i>(n: Node<'a, 'i>, depth: usize, cur: Option<usize>, paras: &mut 
     let push = |paras: &mut Vec<Para<'a, 'i>>, node: Node<'a, 'i>, s: &str| {
         if let Some(para) = paras.get_mut(p) {
             let len = s.chars().count();
+            if para.in_passing() {
+                para.passing.push((para.len, para.len + len));
+            }
             para.items.push((node, para.len, len));
             para.text.push_str(s);
             para.len += len;
@@ -1164,7 +1312,34 @@ fn visit<'a, 'i>(n: Node<'a, 'i>, depth: usize, cur: Option<usize>, paras: &mut 
         return Ok(());
     }
     if w {
+        let locked = || matches!(n.attribute((W, "fldLock")), Some("1" | "true" | "on"));
+        // A locked field's result is kept as it is, whatever its code.
+        let code = |of: &str| if locked() { "locked".to_string() } else { of.to_string() };
         match name {
+            "fldChar" => {
+                let fields = &mut paras[p].fields;
+                match n.attribute((W, "fldCharType")) {
+                    Some("begin") => fields.push((code(""), false)),
+                    Some("separate") => fields.last_mut().into_iter().for_each(|f| f.1 = true),
+                    Some("end") => drop(fields.pop()),
+                    _ => {}
+                }
+                return Ok(());
+            }
+            "instrText" => {
+                if let Some(f) = paras[p].fields.last_mut().filter(|f| !f.1) {
+                    f.0.push_str(n.text().unwrap_or(""));
+                }
+                return Ok(());
+            }
+            "fldSimple" => {
+                paras[p].fields.push((code(n.attribute((W, "instr")).unwrap_or("")), true));
+                for c in n.children().filter(Node::is_element) {
+                    visit(c, depth + 1, cur, paras, marks)?;
+                }
+                paras[p].fields.pop();
+                return Ok(());
+            }
             "t" | "delText" => {
                 push(paras, n, shown_text(&n));
                 return Ok(());
@@ -1185,7 +1360,7 @@ fn visit<'a, 'i>(n: Node<'a, 'i>, depth: usize, cur: Option<usize>, paras: &mut 
                 push(paras, n, "\u{FFFD}");
                 return Ok(());
             }
-            "pPr" | "rPr" | "instrText" | "delInstrText" | "p" | "fldData" => return Ok(()),
+            "pPr" | "rPr" | "delInstrText" | "p" | "fldData" => return Ok(()),
             _ => {}
         }
     }
