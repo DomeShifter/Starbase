@@ -165,3 +165,7 @@ pub(crate) async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body:
         Err(why) => error(400, &why),
     }
 }
+
+#[cfg(test)]
+#[path = "storage_api_tests.rs"]
+mod tests;
