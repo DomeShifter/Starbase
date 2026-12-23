@@ -125,7 +125,7 @@ pub fn start() {
                     // Copying works on plain http too (#20): Ctrl+C/X and menu Copy fill the
                     // clipboard through the shared bridge, with the formatting as HTML.
                     starbase_clipboard::install_copy_bridge();
-                    app.services.set_clipboard_rich = Some(Box::new(|text, html, _rtf, _mathml| starbase_clipboard::copy(text, Some(html))));
+                    crate::pasting::wire_copy(&mut app.services, cc.egui_ctx.clone(), starbase_clipboard::copy);
                     app.autosave = false;
                     // Preferences from an earlier visit (#2132), as the desktop app reads `ui.json`.
                     let stored = stored_prefs();
