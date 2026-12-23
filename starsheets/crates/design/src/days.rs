@@ -79,7 +79,10 @@ fn month_word(word: &str) -> Option<i64> {
 }
 
 /// Reads a typed date: `2026-12-5`, `5/12/2026` (day first, UK), `5 Dec`, `5 Dec 2026`. A date
-/// without a year is in `today`'s year. `None` when it is no real date.
+/// without a year is the one NEAREST to `today` (last year's, this year's or next year's), so
+/// `5 Jan` typed on 23 Dec is next January, and `28 Dec` is still last December on 1 Jan. Half a
+/// year away, the nearer one wins; when both are equally near, the later one. `29 Feb` is the
+/// nearest year that has one. `None` when it is no real date.
 pub fn parse(text: &str, today: i64) -> Option<i64> {
     let t = text.trim();
     let num = |s: &str| s.trim().parse::<i64>().ok();
@@ -95,10 +98,19 @@ pub fn parse(text: &str, today: i64) -> Option<i64> {
     if words.len() == 2 || words.len() == 3 {
         let d = num(words[0])?;
         let m = month_word(words[1])?;
-        let y = if words.len() == 3 { num(words[2])? } else { ymd(today).0 };
-        return valid(y, m, d);
+        if words.len() == 3 {
+            return valid(num(words[2])?, m, d);
+        }
+        return nearest_year(m, d, today);
     }
     None
+}
+
+/// The real date `d` `m` in the year nearest to `today` (ties: the later year). Looks four years
+/// either way so a 29 Feb always finds a leap year.
+fn nearest_year(m: i64, d: i64, today: i64) -> Option<i64> {
+    let this = ymd(today).0;
+    (this - 4..=this + 4).filter_map(|y| valid(y, m, d)).min_by_key(|n| ((n - today).abs(), -n))
 }
 
 /// How a due date reads on a chip.
