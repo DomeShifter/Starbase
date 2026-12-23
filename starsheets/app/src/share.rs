@@ -272,6 +272,9 @@ impl Share {
                 house::target(ctx, name, r);
             }
         }
+        for (words, r) in o.copy_says.iter().chain(&x.copy_says) {
+            house::target(ctx, words, *r);
+        }
         for (u, tick, menu) in &o.rows {
             house::target(ctx, &format!("share: add {u}"), *tick);
             house::target(ctx, &format!("share: role {u}"), *menu);

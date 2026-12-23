@@ -173,6 +173,9 @@ impl AlbumShare {
         if let Some(r) = self.out.dialog {
             house::target(ctx, "albumshare:dialog", r);
         }
+        if let Some((words, r)) = self.out.copy_says {
+            house::target(ctx, words, r);
+        }
         for (u, tick, menu) in &self.out.rows {
             house::target(ctx, &format!("albumshare:person:{u}"), tick.union(*menu));
         }

@@ -13,7 +13,7 @@ Secure = http://localhost, which browsers treat like https. http = this machine'
 page no clipboard of its own (checked).
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card430-copy-says-input.py [args]
 Exit 1 on a FAIL, 3 when a case itself was broken."""
-import base64, json, os, secrets, socket, subprocess, sys, time
+import json, os, secrets, socket, struct, subprocess, sys, time, zlib
 from urllib.parse import quote
 from starbase_browser import session
 
@@ -24,7 +24,8 @@ ORIGINS, APPS, HOW = pick("secure", "http"), pick("sheets", "docs", "slides", "n
 HOOK = {"sheets": "starsheets", "docs": "stardocs", "slides": "starslides", "box": "starslides", "notes": "starsheets", "drive": "starsheets", "photos": "starsheets", "album": "starsheets"}
 COPY, CUT, CUT_TEXT = "Couldn't copy, press Ctrl+C again", "Couldn't cut, press Ctrl+X again", "Couldn't cut. Undo brings it back"
 LINK_NO, PUBLIC_NO = "Couldn't copy here: select the link above and press Ctrl+C.", "Couldn't copy here: select the address above and press Ctrl+C."
-PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAEBgIApD5fRAAAAABJRU5ErkJggg=="
+part = lambda kind, d: struct.pack(">I", len(d)) + kind + d + struct.pack(">I", zlib.crc32(kind + d))
+PNG = b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 320, 240, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress((b"\0" + secrets.token_bytes(3) * 320) * 240)) + part(b"IEND", b"")
 FAILS, INVALIDS, N = [], [], 0
 # A clipboard that refuses, while window.__refuse is on: the browser's own way, and what a page puts in a copy event.
 PAGE = r"""(() => { window.__refuse = false; window.__refused = 0; const no = () => { window.__refused++; };
@@ -103,8 +104,12 @@ def main(origin, app, link=False):
             if not q.ok: raise Invalid(f"new album: {q.status} {q.text()[:200]}")
             me = next(x["username"] for x in c.request.get(base + f"/api/files/{fid}/sharing").json()["people"] if x["role"] == "owner"); album = f"/?app=photos&album={quote(me + '/' + str(q.json()['id']), safe='')}&test"
         if app == "photos":
-            q = c.request.post(base + f"/api/files?name={quote(name)}.png&folder=", data=base64.b64decode(PNG), headers={"Content-Type": "application/octet-stream"})
+            q = c.request.post(base + f"/api/files?name={quote(name)}.png&folder=&as_is=1", data=PNG, headers={"Content-Type": "application/octet-stream"})
             if not q.ok: raise Invalid(f"no picture: {q.status} {q.text()[:200]}")
+            for _ in range(30):
+                if name in c.request.get(base + "/api/photos?all=1").text(): break
+                time.sleep(1)
+            else: raise Invalid("Photos does not list the picture")
         s.goto("/?app=photos&test" if app == "photos" else album if app == "album" else "/?test" if app in ("drive", "notes", "album") else f"{path}?file={fid}&test", page=p); time.sleep(5)
         secure = p.evaluate("[isSecureContext, !!navigator.clipboard]")
         if secure != [origin == "secure"] * 2: raise Invalid(f"secure page and clipboard: {secure} on {origin}")
