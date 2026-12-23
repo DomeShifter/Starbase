@@ -41,8 +41,14 @@ def wait(p, fn, secs=40):
     return None
 
 
+def still(p, name):
+    """Where a target is, once it has stopped moving (the side menu grows while its answers come in)."""
+    was = targets(p).get(name); p.wait_for_timeout(700)
+    return was if was and was == targets(p).get(name) else None
+
+
 def click(p, name):
-    tg = wait(p, lambda: targets(p).get(name), 30)
+    tg = wait(p, lambda: still(p, name), 30)
     if check(bool(tg), f"target {name} is drawn", sorted(targets(p))[:12] if not tg else ""):
         p.mouse.move(*tg[:2]); p.wait_for_timeout(300); p.mouse.click(*tg[:2]); p.wait_for_timeout(900)
     return bool(tg)
@@ -59,7 +65,7 @@ def drag_bar(p, xs, top, foot, moved):
     """Drags the scroll bar's handle from the top to the foot; the bar is a few points wide, so each x is tried."""
     for x in xs:
         p.mouse.move(x, top + 8); p.wait_for_timeout(300); p.mouse.down(); p.wait_for_timeout(100)
-        p.mouse.move(x, (top + foot) / 2, steps=8); p.mouse.move(x, foot + 60, steps=8); p.mouse.up(); p.wait_for_timeout(900)
+        p.mouse.move(x, (top + foot) / 2, steps=8); p.mouse.move(x, foot, steps=8); p.mouse.up(); p.wait_for_timeout(900)
         if moved():
             return True
     return False
@@ -121,7 +127,7 @@ def main():
         wheel(p, (700, 600), -4000, 6)
         check(names[0] in rows(), "and back to the top")
         x = drawn(p, "bin:purge:")[names[0]][0]; y0 = rows()[names[0]][1] - 23
-        check(drag_bar(p, [x + d for d in (98, 95, 101)], y0, 790, lambda: names[-1] in rows()), "the scroll bar reaches the last row", list(rows())[-3:])
+        check(drag_bar(p, [x + d for d in (98, 95, 101)], y0, 898, lambda: names[-1] in rows()), "the scroll bar reaches the last row", list(rows())[-3:])
         shot("bin-end")
         click(p, f"bin:purge:{names[-1]}")
         q = (home(p).get("bin") or {}).get("question") or ["", ""]
@@ -145,7 +151,7 @@ def main():
         got = p.evaluate("async () => await starsheets.wait(starsheets.run('home:photos', {on: true}))"); p.wait_for_timeout(2000)
         check(wait(p, lambda: "Albums" in targets(p) or "tab-Albums" in targets(p)), "Photos opens", got)
         click(p, "Albums" if "Albums" in targets(p) else "tab-Albums")
-        card = wait(p, lambda: next((t for t in targets(p) if t.startswith("album-card:")), None))
+        card = wait(p, lambda: next((t for t in targets(p) if t.startswith("album-card:") and t != "album-card:Favourites"), None))
         click(p, card or "album-card:")
         click(p, "pill-Add photos")
         every = lambda: {int(k): v for k, v in drawn(p, "picker:tile:").items()}
@@ -165,7 +171,7 @@ def main():
         wheel(p, over, -4000, 5)
         check(0 in tiles(), "and back to the top")
         check(ids[last] not in thumbs, "control: the last preview has not been asked for yet")
-        check(drag_bar(p, [t0[0] + 376 + d for d in (8, 12, 16, 20, 4)], t0[1] - 52, t0[1] + 368, lambda: last in tiles()), "the scroll bar reaches the last picture", sorted(tiles())[-3:])
+        check(drag_bar(p, [t0[0] + 376 + d for d in (8, 12, 16, 20, 4)], t0[1] - 52, t0[1] + 440, lambda: last in tiles()), "the scroll bar reaches the last picture", sorted(tiles())[-3:])
         check(wait(p, lambda: ids[last] in thumbs), "the last picture's preview comes")
         p.wait_for_timeout(1500); shot("add-photos-end")
         click(p, f"picker:tile:{last}")
