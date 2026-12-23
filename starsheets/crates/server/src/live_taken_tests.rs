@@ -5,6 +5,9 @@ use std::time::SystemTime;
 
 use super::*;
 
+#[path = "live_points_tests.rs"]
+mod points;
+
 /// A server on this folder (another one: as after a restart) and the id of its file.
 fn serve(dir: &Path) -> (Shared, String) {
     let store = Store { root: dir.to_path_buf(), keep: 3, spaces: false };
