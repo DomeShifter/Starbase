@@ -798,6 +798,13 @@ fn a_date_the_program_brought_up_to_today_moves_no_comment() {
         lands(&s, &letter(&now, "Dear Ann", "Yes").replacen(&now, &format!("{start}{now}{end}"), 1), Some(old));
         let from = letter(&now, "Dear Ann", "Yes").replacen("<w:p>", &format!("<w:p>{start}"), 1).replacen(&now, &format!("{now}{end}"), 1);
         lands(&s, &from, Some(&format!("Keele, {old}")));
+        // Ending or beginning inside the date, where the two read otherwise: still all of it.
+        let (shown, cut) = if old.contains("May") { ("23 December 2026", "23 Dec") } else { ("16:45", "16:") };
+        let halves = |mark: &str| now.replace(shown, &format!("{cut}</w:t></w:r>{mark}<w:r><w:t>{}", &shown[cut.len()..]));
+        let upto = letter(&now, "Dear Ann", "Yes").replacen("<w:p>", &format!("<w:p>{start}"), 1).replacen(&now, &halves(end), 1);
+        lands(&s, &upto, Some(&format!("Keele, {old}")));
+        let onward = letter(&now, "Dear]", "Yes").replacen(&now, &halves(start), 1);
+        lands(&letter(&was, "Dear", "Yes"), &onward, Some(&format!("{old}¶Dear")));
     }
 }
 
@@ -809,6 +816,8 @@ fn a_fields_code_is_no_text() {
     let flat = date_field(" IF Ann = 1 ", "", "Dear Ann");
     let body = |f: &str, t: &str| format!("<w:p>{f}</w:p>{}{}", para("Yes"), para(t));
     lands(&body(&whole, "Yes"), &body(&flat, "[Yes]"), Some("Yes"));
+    let said = |shown: &str| other_text(&server(&body(&whole, "Yes"), &[]), &sent(&body(&flat, shown), "", "", &[]));
+    assert!(!said("Yes") && said("No"), "and the answer speaks of other text only when there is some");
 }
 
 /// Card 495, review: the program writes the two hyphens as elements of their own, and "co‑opted"
@@ -858,8 +867,10 @@ fn a_colleagues_comment_with_a_bad_number_never_becomes_the_readers() {
     assert_eq!((c.matches("<w:comment ").count(), c.matches(r#"w:author="Mal""#).count()), (5, 1), "{c}");
     assert_eq!((m.own.len(), marked(&m.bytes, 5).as_deref()), (1, Some("world")));
     // Changed by the reader: named as somebody else's, never taken.
-    let evil = theirs.replace("First", "EVIL").replace("Fourth", "EVIL");
-    assert!(merge(&s, &sent(PLAIN, &evil, "", &[]), &me()).unwrap_err().contains("change"));
+    for one in ["First", "Second", "Third", "Fourth"] {
+        let evil = theirs.replace(one, "EVIL");
+        assert!(merge(&s, &sent(PLAIN, &evil, "", &[]), &me()).unwrap_err().contains("change"), "{one}");
+    }
     // The reader's own comment has the number the program gave Ann's: hers is not written over it.
     let own = Me { own: [(0, "2026-01-02T09:00:00Z".to_string())].into_iter().collect(), ..me() };
     assert_eq!(merge(&s, &sent(PLAIN, &theirs, "", &[]), &own).unwrap(), None);
