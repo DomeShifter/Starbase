@@ -95,12 +95,12 @@ fn comment_place_says_when_its_text_is_gone() {
         assert_eq!(go(old, new).0, Found::Gone, "{what}: {old:?} -> {new:?}");
     }
     // The same call finds a text that is there.
-    assert!(matches!(go(&["One", "Two [words] here"], &["Two words here"]).0, Found::At(_)));
+    assert!(matches!(go(&["One", "Two [words] here"], &["One", "Two words here"]).0, Found::At(_)));
 }
 
 #[test]
 fn comment_place_never_guesses() {
-    let rows: [Row; 26] = [
+    let rows: [Row; 27] = [
         ("equal ones, one too many", &["Yes", "[Yes]", "Yes"], &["Yes", "Yes"]),
         ("equal ones, one more", &["[Yes]", "Yes"], &["Yes", "Yes", "Yes"]),
         ("which of two words went", &["A", "very [very] good"], &["A", "very good"]),
@@ -140,7 +140,16 @@ fn comment_place_never_guesses() {
         ),
         ("another sentence that begins the same", &["A", "[We should not sell the house this year.]", "B"], &["A", "We had lunch", "B"]),
         ("another short word", &["A", "[Yes]", "B"], &["A", "Yak", "B"]),
-        ("most of it deleted", &["A", "[Much longer than the other one", "End] here", "B"], &["A", "End here", "B"]),
+        (
+            "most of it deleted",
+            &["A", "[Much longer than the other one here", "End] of it all still stands here", "B"],
+            &["A", "End of it all still stands here", "B"],
+        ),
+        (
+            "the second of its two sentences is another one",
+            &["A", "[The first line is the same as before", "The plan is bad and must be stopped.]", "B"],
+            &["A", "The first line is the same as before", "The cat sat on the mat.", "B"],
+        ),
         ("a paragraph's end inside one", &["A", "\u{2029}[words]"], &["A", "\u{2029}words"]),
         ("half of a joined emoji", &["A", "[\u{1F44D}\u{1F3FB}]", "B"], &["A", "\u{1F44D}\u{1F3FD}", "B"]),
     ];
