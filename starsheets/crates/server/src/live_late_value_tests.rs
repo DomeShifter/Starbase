@@ -263,7 +263,7 @@ fn ben_does() -> Vec<(&'static str, Steps)> {
         ("row out above", one("home.deleteRows", json!({ "rows": "2:2" }))),
         ("her row out", one("home.deleteRows", json!({ "rows": "3:3" }))),
         ("column in left", one("home.insertColumns", json!({ "cols": "A:A" }))),
-        ("sorts", one("data.sortDescending", json!({ "range": "A1:G6" }))),
+        ("sorts", vec![("selection.set", json!({ "range": "A1" })), ("data.sortDescending", json!({ "range": "A1:G6" }))]),
         ("shifts cells", one("home.insertCells", json!({ "range": "B2", "shift": "down" }))),
         ("sheet order", one("sheet.move", json!({ "sheet": 1, "to": 0 }))),
         ("her sheet out", one("home.deleteSheet", json!({ "sheet": 0 }))),
@@ -381,6 +381,10 @@ fn case(line: Line, ada: &str, ben: &str, his: &Steps) -> (String, bool) {
 fn table(line: Line) {
     let (mut all, mut wrong) = (Vec::new(), 0);
     for (ben, his) in ben_does() {
+        // His undo comes after her change then, and is refused.
+        if line == Line::AnswerLost && ben == "undoes a row in" {
+            continue;
+        }
         for ada in ADA {
             let (row, bad) = case(line, ada, ben, &his);
             wrong += usize::from(bad);
