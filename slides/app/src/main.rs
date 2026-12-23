@@ -48,7 +48,7 @@ mod public_web;
 #[cfg(any(target_arch = "wasm32", test))]
 mod savequeue;
 // Card 458: which presentation is the file's (server.rs); tested natively.
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(any(target_arch = "wasm32", test))]
 mod once;
 #[cfg(any(target_arch = "wasm32", test))]
 mod own;
