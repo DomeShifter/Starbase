@@ -21,8 +21,12 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use crate::Shared;
 use crate::store::now;
 
+#[path = "live_points.rs"]
+mod points;
 #[path = "live_stop.rs"]
 pub mod stop;
+#[path = "live_taken.rs"]
+mod taken;
 
 /// Quiet time before saving, and the longest a change waits to be saved.
 const SAVE_IDLE: Duration = Duration::from_secs(2);
@@ -580,6 +584,8 @@ async fn connection(
 // ---------------------------------------------------------------- rooms
 
 const NO_ACCESS: &str = "You don't have access to this file.";
+/// A change number the server can't remember (`taken::can_keep`).
+const NO_NUMBER: &str = "This change has no number the server can keep. Please reload the page.";
 const DEVICE_REMOVED: &str = "This app was disconnected from your account. Connect it again to carry on.";
 
 struct Client {
@@ -590,6 +596,10 @@ struct Client {
     /// Whose undo history this tab uses: the username and the tab's own id, so the same tab
     /// can undo its earlier changes after reconnecting but nobody can undo as someone else.
     undo_as: String,
+    /// Its name in `Room::marks` (None: a tab that sent no id, which nothing can be kept for), and
+    /// the number of its last change answered here or before it joined.
+    mark: Option<String>,
+    answered: u64,
     /// When this tab was last sent the whole file on asking (Resync), and whether it asked again
     /// since (answered once RESYNC_GAP has passed).
     resync_at: Option<Instant>,
@@ -600,8 +610,6 @@ struct Client {
     /// Waiting for this change as its finished state (after NeedState); other changes from
     /// this tab are dropped until it comes, and the tab sends them again. With the command it was.
     blocked: Option<(u64, String)>,
-    /// Changes this tab undid, newest last.
-    redo: Vec<Step>,
 }
 
 #[derive(Clone)]
@@ -673,11 +681,15 @@ struct Room {
     seq: u64,
     clients: HashMap<String, Client>,
     history: VecDeque<Step>,
+    /// What was undone, for redo: until its tab changes something else, also after it reconnected.
+    undone: VecDeque<Step>,
     /// Who made each recent revision, to tell whether a tab's change was made on exactly what
     /// the server had (then its fingerprint must match, and whole sheets may go in).
     revisions: VecDeque<Revision>,
     /// Each tab's last refused change (by `tab_key`), kept while the room is open.
     refused: HashMap<String, Refused>,
+    /// Which changes of each tab were taken, as far as the open file knows.
+    marks: taken::Marks,
     /// When the file was last saved here (Unix seconds; before that, when it was opened).
     saved_at: i64,
     dirty_since: Option<Instant>,
@@ -706,6 +718,10 @@ struct Room {
     /// `seq` right after the file was read: while it's still that, the room's workbook is
     /// exactly what opening the file gives, so a tab that opened that version needn't get it.
     pristine_seq: Option<u64>,
+    /// The hash of the file as it was read, the revisions of earlier rooms that showed exactly
+    /// that, and the one it is here (`points::opened`).
+    read_sha: String,
+    same: (Vec<u64>, u64),
     /// The whole-file fingerprint and the `seq` it is for (worked out once per revision).
     hash: Option<(u64, String)>,
     /// A save running in the background: the `seq` it saves and where its result comes.
@@ -744,7 +760,36 @@ struct Saved {
 enum SaveError {
     /// The file changed on disk since we read it: never write over that.
     Outside,
-    Failed(String),
+    Failed(Why),
+}
+
+/// Why something could not be saved.
+struct Why {
+    /// What people read.
+    said: String,
+    /// What the log gets: the system's own words.
+    detail: String,
+}
+
+impl<T: Into<String>> From<T> for Why {
+    fn from(why: T) -> Why {
+        let said = why.into();
+        Why { detail: said.clone(), said }
+    }
+}
+
+const CANT_WRITE: &str = "the server couldn't write the file";
+
+/// The usual reasons in plain words.
+fn plain(e: &std::io::Error) -> Why {
+    use std::io::ErrorKind as Kind;
+    let said = match e.kind() {
+        Kind::StorageFull | Kind::QuotaExceeded => "there is no space left on the server",
+        Kind::NotFound | Kind::NotADirectory => "a folder it needs is gone on the server",
+        Kind::PermissionDenied | Kind::ReadOnlyFilesystem => "Starbase isn't allowed to write in its folder on the server",
+        _ => CANT_WRITE,
+    };
+    Why { said: said.into(), detail: e.to_string() }
 }
 
 impl Room {
@@ -756,8 +801,10 @@ impl Room {
             seq: first_revision(),
             clients: HashMap::new(),
             history: VecDeque::new(),
+            undone: VecDeque::new(),
             revisions: VecDeque::new(),
             refused: HashMap::new(),
+            marks: taken::Marks::of(None, None),
             saved_at: now() as i64,
             dirty_since: None,
             last_change: Instant::now(),
@@ -775,6 +822,8 @@ impl Room {
             copy_fails: 0,
             copy_failed_at: None,
             pristine_seq: None,
+            read_sha: String::new(),
+            same: (Vec::new(), 0),
             hash: None,
             saving: None,
             access_checked: Instant::now(),
@@ -787,6 +836,7 @@ impl Room {
         };
         let opened = room.open();
         if opened.is_ok() {
+            room.note_opened();
             room.refresh_imports(None);
         }
         loop {
@@ -848,7 +898,7 @@ impl Room {
     }
 
     fn open(&mut self) -> Result<(), String> {
-        let (name, bytes) = {
+        let (name, bytes, written) = {
             let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
             crate::listcache::changed();
             let path = self
@@ -862,13 +912,18 @@ impl Room {
             let bytes = std::fs::read(&full).map_err(|e| format!("Can't read the file: {e}"))?;
             self.disk = self.app.store.version_of(&full).ok();
             self.disk_checked = Instant::now();
-            (crate::store::base_of(&path), bytes)
+            // After the bytes: replaced in between, it is too new rather than too old.
+            let written = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
+            (crate::store::base_of(&path), bytes, written)
         };
+        self.read_sha = points::hash(&bytes);
         let mut s = Session::new();
         let b64 = gridcraft_engine::io::base64_encode(&bytes);
         s.execute("file.open", json!({ "name": name, "base64": b64 })).map_err(|e| format!("Can't open the file: {e}"))?;
         // StarSheets' section of the file: Google Sheets' Clip back onto the cells, and the
         // imports the file last showed (the room may have closed since; nothing is fetched).
+        let taken = s.active_mut().and_then(|d| sync::taken::take(Arc::make_mut(&mut d.wb)));
+        self.marks = taken::Marks::of(taken, written);
         sync::from_host_recalc(&mut s);
         self.session = s;
         self.pristine_seq = Some(self.seq);
@@ -929,19 +984,34 @@ impl Room {
 
     /// Welcome for a tab: without the workbook when the tab already opened exactly this version
     /// and nothing has changed here since (it checks the fingerprint, and asks again if it differs).
-    fn welcome(&mut self, have: Option<String>, can_edit: bool, you: &str) -> ToClient {
+    fn welcome(&mut self, have: Option<String>, can_edit: bool, you: &str, mark: Option<&str>, user: Option<&crate::auth::User>) -> ToClient {
         let you = you.to_string();
         let last_edit = self.last_edit_now();
+        let done = self.marks.done(mark.unwrap_or_default());
         let same = have.is_some() && have == self.disk && self.pristine_seq == Some(self.seq) && self.dirty_since.is_none();
         if same {
             crate::log::note(
                 &self.app.store,
                 &format!("{}: the tab already had this version (sent a check, not the file)", self.path.clone().unwrap_or_default()),
             );
-            return ToClient::Welcome { seq: self.seq, workbook: None, spills: Vec::new(), hash: Some(self.whole_hash()), can_edit, last_edit, you };
+            return ToClient::Welcome {
+                seq: self.seq,
+                workbook: None,
+                spills: Vec::new(),
+                hash: Some(self.whole_hash()),
+                can_edit,
+                last_edit,
+                you,
+                done,
+                dirty: false,
+                save_problem: None,
+            };
         }
         let (workbook, spills) = self.snapshot();
-        ToClient::Welcome { seq: self.seq, workbook: Some(workbook), spills, hash: None, can_edit, last_edit, you }
+        let dirty = self.dirty_since.is_some();
+        let problem = self.told.as_deref().or(self.copy_told.as_deref()).filter(|_| dirty);
+        let save_problem = problem.map(|why| self.not_saved_for(user, why));
+        ToClient::Welcome { seq: self.seq, workbook: Some(workbook), spills, hash: None, can_edit, last_edit, you, done, dirty, save_problem }
     }
 
     fn handle(&mut self, msg: RoomMsg) {
@@ -953,8 +1023,15 @@ impl Room {
                     let _ = out.send(text(&ToClient::Message { text: "This connection is already open.".into() }));
                     return;
                 }
-                let _ = out.send(text(&self.welcome(have, can_edit, &client)));
                 let undo_as = format!("{}/{tab}", user.as_ref().map_or("", |u| u.username.as_str()));
+                let mark = (!tab.is_empty()).then(|| taken::name(&undo_as));
+                // The tab has left its older connection. What that one still brings must not be
+                // taken after this Welcome said what was: the tab sends it again here.
+                if mark.is_some() {
+                    self.clients.retain(|_, c| c.mark != mark);
+                }
+                let _ = out.send(text(&self.welcome(have, can_edit, &client, mark.as_deref(), user.as_ref())));
+                let answered = mark.as_deref().map_or(0, |m| self.marks.last(m));
                 // Without sign-in (STARBASE_AUTH=off) people are guests, numbered as they come.
                 let person = match user.clone() {
                     Some(u) => sync::Person { client: client.clone(), username: u.username, name: u.name, colour: u.colour },
@@ -978,11 +1055,12 @@ impl Room {
                         can_edit,
                         user,
                         undo_as,
+                        mark,
+                        answered,
                         resync_at: None,
                         resync_wanted: false,
                         presence: None,
                         blocked: None,
-                        redo: Vec::new(),
                     },
                 );
                 self.empty_since = None;
@@ -1016,18 +1094,27 @@ impl Room {
             // From a connection that isn't (or is no longer) in the room: nothing it says counts.
             RoomMsg::From { client, .. } if !self.clients.contains_key(&client) => {}
             RoomMsg::From { client, msg }
-                if matches!(msg, ToServer::Change { .. } | ToServer::Undo(_) | ToServer::Redo(_))
+                if matches!(msg, ToServer::Change { .. } | ToServer::Undo { .. } | ToServer::Redo { .. })
                     && !self.clients.get(&client).is_some_and(|c| c.can_edit) =>
             {
-                if let ToServer::Change { cseq, .. } = msg {
-                    self.to(&client, &ToClient::Rejected { cseq, why: gridcraft_engine::VIEW_ONLY.into() });
+                let why = gridcraft_engine::VIEW_ONLY;
+                let (cseq, answer) = match msg {
+                    ToServer::Change { cseq, .. } => (cseq, ToClient::Rejected { cseq, why: why.into() }),
+                    ToServer::Undo { cseq, .. } | ToServer::Redo { cseq, .. } => (cseq, ToClient::Undone { cseq, why: Some(why.into()) }),
+                    _ => return,
+                };
+                // Remembered for someone who could edit until now: a later change that is
+                // taken would else count this one as taken too. Others leave no trace.
+                let c = self.clients.get(&client);
+                if c.is_some_and(|c| cseq > c.answered && c.mark.as_deref().is_some_and(|m| self.marks.last(m) > 0)) && taken::can_keep(cseq) {
+                    self.answered(&client, cseq, Some((why, self.seq + 1)));
                 }
+                self.to(&client, &answer);
             }
             RoomMsg::From { client, msg } => match msg {
                 ToServer::Change { cseq, base, change } => self.change(&client, cseq, base, change),
-                ToServer::Undo(heard) | ToServer::Redo(heard) if self.undo_unheard(&client, heard) => {}
-                ToServer::Undo(_) => self.undo(&client),
-                ToServer::Redo(_) => self.redo(&client),
+                ToServer::Undo { cseq, heard } => self.ask(&client, cseq, heard, false),
+                ToServer::Redo { cseq, heard } => self.ask(&client, cseq, heard, true),
                 ToServer::Resync => {
                     if let Some(c) = self.clients.get_mut(&client) {
                         c.resync_wanted = true;
@@ -1050,6 +1137,11 @@ impl Room {
                         }
                     }
                 }
+                ToServer::Dropped { cseq } => {
+                    if let Some(c) = self.clients.get_mut(&client) {
+                        c.blocked.take_if(|(waiting, _)| *waiting == cseq);
+                    }
+                }
                 ToServer::Hello { .. } => {}
             },
         }
@@ -1064,9 +1156,19 @@ impl Room {
         }
     }
 
+    /// The file was just read, as revision `seq`.
+    fn note_opened(&mut self) {
+        let look = self.wb().map(|wb| sync::look(&wb)).unwrap_or_default();
+        let shown = points::Shown { sha: self.read_sha.clone(), look };
+        self.same = (points::opened(&self.app.store, &self.file, &shown, self.seq), self.seq);
+    }
+
     /// Every revision after `base`, or None when that can't be told: `base` is above ours, from
-    /// another room, or so old that its revisions are forgotten.
+    /// another room that showed other contents than we opened, or so old that its revisions are
+    /// forgotten.
     fn since(&self, base: u64) -> Option<Vec<&Revision>> {
+        let (same, opened) = &self.same;
+        let base = if same.contains(&base) { *opened } else { base };
         let missed = self.seq.checked_sub(base)?;
         let since: Vec<&Revision> = self.revisions.iter().filter(|r| r.seq > base).collect();
         (since.len() as u64 == missed).then_some(since)
@@ -1090,10 +1192,8 @@ impl Room {
     /// Card 401: why a finished state (whole sheets, all styles and the sheet list: a paste) made
     /// on revision `base` may not go in: it would undo what others did since. With the connection
     /// that made the last such change. None: only this tab's own changes came since, or imports,
-    /// which the server puts back itself, or refusals (`unheard`).
-    ///
-    /// Limit until slice S2: a tab that was offline sends its waiting changes again with the
-    /// newest revision as `base`, so a paste made offline still passes here.
+    /// which the server puts back itself, or refusals (`unheard`). The tab always names the revision
+    /// it really made the change on, also when it sends it much later (`queue::Pending::base`).
     fn late(&self, client: &str, base: u64) -> Option<(&'static str, String)> {
         let me = self.tab_key(client);
         let Some(since) = self.since(base) else { return Some((sync::LATE, String::new())) };
@@ -1124,19 +1224,51 @@ impl Room {
     }
 
     /// The same for an undo or redo: it was meant for the refused change, so it must not reach the
-    /// step before. The tab's own box says so. A tab too old to say what it has `heard` is told,
-    /// once: its next undo counts, however little it has done since.
-    fn undo_unheard(&mut self, client: &str, heard: Option<u64>) -> bool {
+    /// step before. What to answer then: nothing to say, as the tab's own box says so. A tab too old
+    /// to say what it has `heard` is told, once: its next undo counts, however little it has done
+    /// since.
+    fn undo_unheard(&mut self, client: &str, heard: Option<u64>) -> Option<Result<(), &'static str>> {
         let tab = self.tab_key(client);
-        let Some(r) = self.refused.get_mut(&tab) else { return false };
+        let r = self.refused.get_mut(&tab)?;
         if let Some(heard) = heard {
-            return heard < r.first;
+            return (heard < r.first).then_some(Ok(()));
         }
         let told = std::mem::replace(&mut r.undo_told, true);
-        if !told {
-            self.to(client, &ToClient::Message { text: sync::UNDO_AFTER_REFUSED.into() });
+        (!told).then_some(Err(sync::UNDO_AFTER_REFUSED))
+    }
+
+    /// Undo or redo number `cseq`: done once, and always answered. Not while a change of this tab is
+    /// awaited as its finished state: it is meant for that one, and comes again after it.
+    fn ask(&mut self, client: &str, cseq: u64, heard: Option<u64>, redo: bool) {
+        let Some(c) = self.clients.get(client) else { return };
+        if self.had_already(client, cseq) || c.blocked.is_some() {
+            return;
         }
-        !told
+        if !taken::can_keep(cseq) {
+            self.to(client, &ToClient::Undone { cseq, why: Some(NO_NUMBER.into()) });
+            return;
+        }
+        if let (Some(mark), Some(heard)) = (&c.mark, heard.filter(|h| *h <= self.seq)) {
+            self.marks.heard(mark, heard);
+        }
+        let done = match self.undo_unheard(client, heard) {
+            Some(done) => done,
+            None if redo => self.redo(client),
+            None => self.undo(client),
+        };
+        let why = done.err();
+        // Nothing to undo is nothing the tab must hear of later.
+        let refused = why.filter(|w| ![sync::NOTHING_TO_UNDO, sync::NOTHING_TO_REDO].contains(w)).map(|w| (w, self.seq + 1));
+        self.answered(client, cseq, refused);
+        self.to(client, &ToClient::Undone { cseq, why: why.map(str::to_string) });
+    }
+
+    /// Sent again on a connection that already had it (a Welcome can come on an open one): its
+    /// answer is on the way.
+    fn had_already(&self, client: &str, cseq: u64) -> bool {
+        let Some(c) = self.clients.get(client).filter(|c| cseq <= c.answered) else { return false };
+        crate::log::note(&self.app.store, &format!("{}: a change sent twice was done once", who(&c.user)));
+        true
     }
 
     /// Refuses `change`. `why` is also what the tab is told about what it did after it, unless the
@@ -1150,6 +1282,7 @@ impl Room {
         let tab = self.tab_key(client);
         let behind = self.seq.checked_sub(base).map_or("unknown".to_string(), |n| n.to_string());
         self.revision(last.clone(), tab.clone(), Made::Refusal);
+        self.answered(client, cseq, Some((why, self.seq)));
         let before = self.refused.get(&tab);
         let first = before.map(|r| r.first).filter(|first| base < *first).unwrap_or(self.seq);
         let moved_at = if sync::could_move(change) { self.seq } else { before.map_or(0, |r| r.moved_at) };
@@ -1160,11 +1293,22 @@ impl Room {
         self.to(client, &ToClient::Applied { seq: self.seq, client: last, cseq: 0, change });
         // The tab now waits for a "saved": with nothing to save, none would come.
         if self.dirty_since.is_none() {
+            points::same_again(&self.app.store, &self.file, self.seq - 1, self.seq);
             self.to(client, &ToClient::Saved { at: self.saved_at });
         }
         let name = self.clients.get(client).map(|c| who(&c.user)).unwrap_or_default();
         let path = self.path.clone().unwrap_or_default();
         crate::log::note(&self.app.store, &format!("{name}: a change to {path} was refused (revisions behind: {behind}): {why}"));
+    }
+
+    /// Change `cseq` is answered now: done, or `refused` (why, and the first revision that shows the
+    /// tab heard). The only place that remembers it, before the answer goes out.
+    fn answered(&mut self, client: &str, cseq: u64, refused: Option<(&str, u64)>) {
+        let Some(c) = self.clients.get_mut(client) else { return };
+        c.answered = cseq;
+        let Some(mark) = c.mark.clone() else { return };
+        let clients = &self.clients;
+        self.marks.answered(&mark, cseq, refused, |m| clients.values().any(|c| c.mark.as_deref() == Some(m)));
     }
 
     /// The connection that made the last change ("": the server, or none yet).
@@ -1183,6 +1327,18 @@ impl Room {
 
     fn change(&mut self, client: &str, cseq: u64, base: u64, mut change: Change) {
         let Some(c) = self.clients.get(client) else { return };
+        if self.had_already(client, cseq) {
+            return;
+        }
+        if !taken::can_keep(cseq) {
+            self.to(client, &ToClient::Rejected { cseq, why: NO_NUMBER.into() });
+            return;
+        }
+        if let Some(mark) = &c.mark
+            && base <= self.seq
+        {
+            self.marks.heard(mark, base);
+        }
         if let Some((waiting, id)) = &c.blocked {
             match &mut change {
                 // The server knows which command this is the finished state of.
@@ -1215,6 +1371,7 @@ impl Room {
         if let Err(why) = sync::apply(&mut self.session, &change) {
             sync::restore_workbook(&mut self.session, &before);
             if sync::is_typing(&change) {
+                self.answered(client, cseq, Some((&why, self.seq + 1)));
                 self.to(client, &ToClient::Rejected { cseq, why });
             } else {
                 let last = self.last_conn();
@@ -1243,7 +1400,7 @@ impl Room {
             self.last_sheet = Some((client.to_string(), at));
         }
         if let Some(c) = self.clients.get_mut(client) {
-            c.redo.clear();
+            self.undone.retain(|s| s.by != c.undo_as);
             if !c.person.username.is_empty() {
                 self.last_editor = Some(c.person.username.clone());
                 self.last_edit = Some((c.person.username.clone(), crate::store::now() as i64));
@@ -1252,6 +1409,7 @@ impl Room {
             }
         }
         self.record(client, before.clone(), after.clone());
+        self.answered(client, cseq, None);
         self.all(&ToClient::Applied { seq: self.seq, client: client.to_string(), cseq, change });
         // Imports are the server's: a tab's finished state made before a snapshot arrived must
         // not take it away again.
@@ -1284,60 +1442,47 @@ impl Room {
 
     /// Undo of your own latest change. When it's also the file's latest change the whole file goes
     /// back; otherwise the cells it changed go back, as long as it changed only cells and nobody
-    /// has changed those cells since (`sync::undo_cells`).
-    fn undo(&mut self, client: &str) {
-        let Some(me) = self.clients.get(client).map(|c| c.undo_as.clone()) else { return };
-        let Some(k) = self.history.iter().rposition(|s| s.by == me) else {
-            self.to(client, &ToClient::Message { text: sync::NOTHING_TO_UNDO.into() });
-            return;
-        };
-        let Some(current) = self.wb() else { return };
+    /// has changed those cells since (`sync::undo_cells`). Why not, when it isn't done.
+    fn undo(&mut self, client: &str) -> Result<(), &'static str> {
+        let me = self.clients.get(client).map(|c| c.undo_as.clone());
+        let Some(k) = self.history.iter().rposition(|s| Some(&s.by) == me.as_ref()) else { return Err(sync::NOTHING_TO_UNDO) };
+        let current = self.wb().ok_or(sync::NOTHING_TO_UNDO)?;
         let step = self.history[k].clone();
         if k + 1 == self.history.len() && Arc::ptr_eq(&current, &step.after) {
             sync::restore_workbook(&mut self.session, &step.before);
         } else {
-            match sync::undo_cells(&step.before, &step.after, &current) {
-                Ok(wb) => sync::set_workbook_recalc(&mut self.session, wb),
-                Err(why) => {
-                    self.to(client, &ToClient::Message { text: why.into() });
-                    return;
-                }
-            }
+            sync::set_workbook_recalc(&mut self.session, sync::undo_cells(&step.before, &step.after, &current)?);
         }
         self.history.remove(k);
-        if let Some(c) = self.clients.get_mut(client) {
-            c.redo.push(step);
+        self.undone.push_back(step);
+        if self.undone.len() > HISTORY {
+            self.undone.pop_front();
         }
         sync::keep_imports(&mut self.session, &current);
         self.server_change(current.clone(), client, Made::Undo);
         self.look_for_imports(&current);
+        Ok(())
     }
 
     /// Redo of what you undid, the same way round.
-    fn redo(&mut self, client: &str) {
-        let Some(step) = self.clients.get(client).and_then(|c| c.redo.last()).cloned() else {
-            self.to(client, &ToClient::Message { text: sync::NOTHING_TO_REDO.into() });
-            return;
-        };
-        let Some(current) = self.wb() else { return };
+    fn redo(&mut self, client: &str) -> Result<(), &'static str> {
+        let me = self.clients.get(client).map(|c| c.undo_as.clone());
+        let Some(k) = self.undone.iter().rposition(|s| Some(&s.by) == me.as_ref()) else { return Err(sync::NOTHING_TO_REDO) };
+        let current = self.wb().ok_or(sync::NOTHING_TO_REDO)?;
+        let step = self.undone[k].clone();
         if Arc::ptr_eq(&current, &step.before) {
             sync::restore_workbook(&mut self.session, &step.after);
         } else {
-            match sync::undo_cells(&step.after, &step.before, &current) {
-                Ok(wb) => sync::set_workbook_recalc(&mut self.session, wb),
-                Err(why) => {
-                    self.to(client, &ToClient::Message { text: why.replace("undo", "redo") });
-                    return;
-                }
-            }
+            let again = sync::undo_cells(&step.after, &step.before, &current);
+            let again = again.map_err(|why| if why == sync::UNDO_CHANGED { sync::REDO_CHANGED } else { sync::REDO_LAYOUT })?;
+            sync::set_workbook_recalc(&mut self.session, again);
         }
-        if let Some(c) = self.clients.get_mut(client) {
-            c.redo.pop();
-        }
+        self.undone.remove(k);
         self.history.push_back(step);
         sync::keep_imports(&mut self.session, &current);
         self.server_change(current.clone(), client, Made::Undo);
         self.look_for_imports(&current);
+        Ok(())
     }
 
     /// A change the server made (undo, redo): everyone applies it, as the finished state of what
@@ -1526,11 +1671,16 @@ impl Room {
         }
         let (workbook, spills) = self.snapshot();
         let m = text(&ToClient::Reset { seq: self.seq, workbook, spills });
+        // A tab that got the whole file waits for a "saved" (with something unsaved it comes later).
+        let saved = self.dirty_since.is_none().then(|| text(&ToClient::Saved { at: self.saved_at }));
         for k in due {
             if let Some(c) = self.clients.get_mut(&k) {
                 c.resync_wanted = false;
                 c.resync_at = Some(Instant::now());
                 let _ = c.out.send(m.clone());
+                if let Some(saved) = &saved {
+                    let _ = c.out.send(saved.clone());
+                }
             }
         }
     }
@@ -1597,11 +1747,11 @@ impl Room {
             }
             let can_edit = role >= crate::sharing::Role::Edit;
             if self.clients.get(&k).is_some_and(|c| c.can_edit != can_edit) {
-                let welcome = self.welcome(None, can_edit, &k);
+                let (mark, user) = self.clients.get(&k).map(|c| (c.mark.clone(), c.user.clone())).unwrap_or_default();
+                let welcome = self.welcome(None, can_edit, &k, mark.as_deref(), user.as_ref());
                 if let Some(c) = self.clients.get_mut(&k) {
                     c.can_edit = can_edit;
                     c.blocked = None;
-                    c.redo.clear();
                     let _ = c.out.send(text(&welcome));
                 }
             }
@@ -1634,8 +1784,9 @@ impl Room {
         let (tx, rx) = std::sync::mpsc::channel();
         let (app, file, disk, editor) = (self.app.clone(), self.file.clone(), self.disk.clone(), self.last_editor.take());
         let sheet = self.last_sheet.as_ref().map(|(_, at)| *at);
+        let (taken, seq) = (self.marks.to_save(), self.seq); // of the same moment as `wb`
         std::thread::spawn(move || {
-            let result = save_file(&app, &file, &wb, sheet, disk.as_deref(), editor.as_deref());
+            let result = save_file(&app, &file, (&wb, seq), &taken, sheet, disk.as_deref(), editor.as_deref());
             if let Ok(Some(v)) = &result
                 && thumb
                 && !app.rooms.ending.begun() // drawn when Drive next asks for it instead
@@ -1666,9 +1817,13 @@ impl Room {
                     self.dirty_since = None;
                 }
                 self.save_failed_at = None;
-                self.told = None;
+                let failed_before = self.told.take().is_some();
                 self.saved_at = now() as i64;
-                self.all(&ToClient::Saved { at: self.saved_at });
+                if self.dirty_since.is_none() {
+                    self.all(&ToClient::Saved { at: self.saved_at });
+                } else if failed_before {
+                    self.all(&ToClient::SaveWorks);
+                }
             }
             Err(SaveError::Outside) => {
                 self.last_editor = self.last_editor.take().or(saved.editor);
@@ -1677,18 +1832,26 @@ impl Room {
             Err(SaveError::Failed(why)) => {
                 self.last_editor = self.last_editor.take().or(saved.editor);
                 self.save_failed_at = Some(Instant::now());
-                if self.told.as_deref() != Some(why.as_str()) {
-                    crate::log::note(&self.app.store, &format!("couldn't save {}: {why}", self.path.clone().unwrap_or_default()));
+                let Why { said, detail } = why;
+                if self.told.as_ref() != Some(&said) {
+                    crate::log::note(&self.app.store, &format!("couldn't save {}: {detail}", self.path.clone().unwrap_or_default()));
                 }
                 // Moved to the bin: check_disk says so once, in plain words; other failures are
                 // told once each, not every 10 s.
-                if self.disk_now().is_some() && self.told.as_deref() != Some(why.as_str()) {
-                    let text = format!("Couldn't save: {why}");
-                    self.all_each(|c| ToClient::Message { text: crate::hidepath::shown_text(&self.app.store, c.user.as_ref(), &text) });
-                    self.told = Some(why);
+                if self.disk_now().is_some() && self.told.as_ref() != Some(&said) {
+                    self.all_each(|c| ToClient::NotSaved { why: self.not_saved_for(c.user.as_ref(), &said) });
+                    self.told = Some(said);
                 }
             }
         }
+    }
+
+    /// Why the file couldn't be saved, as `user` may read it: a folder name is only found with
+    /// words before it.
+    fn not_saved_for(&self, user: Option<&crate::auth::User>, why: &str) -> String {
+        const BEFORE: &str = "Couldn't save: ";
+        let shown = crate::hidepath::shown_text(&self.app.store, user, &format!("{BEFORE}{why}"));
+        shown.strip_prefix(BEFORE).map_or(shown.clone(), str::to_string)
     }
 
     /// The file's version on disk now (None: gone, moved to the bin, or unreadable).
@@ -1722,20 +1885,22 @@ impl Room {
             self.save_failed_at = Some(Instant::now());
             self.copy_fails = self.copy_fails.saturating_add(1);
             self.copy_failed_at = Some(Instant::now());
-            if self.copy_told.as_deref() != Some(why.as_str()) {
+            let Why { said, detail } = why;
+            if self.copy_told.as_ref() != Some(said) {
                 crate::log::note(
                     &self.app.store,
                     &format!(
-                        "{} changed outside Starbase; unsaved changes could NOT be kept ({why}) and are still open",
+                        "{} changed outside Starbase; unsaved changes could NOT be kept ({detail}) and are still open",
                         self.path.clone().unwrap_or_default()
                     ),
                 );
-                self.all(&ToClient::Message {
+                self.all_each(|c| ToClient::Message {
                     text: format!(
-                        "This file was changed outside Starbase. Your changes couldn't be saved as a copy: {why}. They're still here; use File > Download to keep them."
+                        "This file was changed outside Starbase. Your changes couldn't be saved as a copy: {}. They're still here; use File > Download to keep them.",
+                        self.not_saved_for(c.user.as_ref(), said)
                     ),
                 });
-                self.copy_told = Some(why.clone());
+                self.copy_told = Some(said.clone());
             }
             return;
         }
@@ -1826,20 +1991,23 @@ impl Room {
     }
 
     /// Saves the room's workbook as a new file next to this one; returns its name.
-    fn keep_copy(&self, wb: &Workbook) -> Result<String, String> {
+    fn keep_copy(&self, wb: &Workbook) -> Result<String, Why> {
         // Card 277 L3: the reserved name's journal entry goes when this ends (write_file renames
         // the copy over it, a new inode), not at the next start.
         let _claims = crate::store::claims::Scope::enter();
         let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
         crate::listcache::changed();
         let store = &self.app.store;
-        let path = store.path_of(&self.file).map_err(|e| e.to_string())?.ok_or("the file is gone")?;
+        let path = store.path_of(&self.file).map_err(|e| plain(&e))?.ok_or("the file is gone")?;
         let folder = crate::store::parent_of(&path);
         let (stem, _) = crate::store::split_name(&crate::store::base_of(&path));
         // A long name is cut before the suffix, so the copy's name always fits on the disk.
         let suffix = format!(" (Starbase Sheets copy {})", crate::store::readable_stamp());
         let wanted = crate::store::name_with_suffix(&stem, &suffix, ".xlsx");
-        let name = store.reserve_name(&folder, &wanted, ".xlsx", None).map_err(|e| e.msg)?;
+        let name = store.reserve_name(&folder, &wanted, ".xlsx", None).map_err(|e| match e.code {
+            404 | 500 => Why { said: CANT_WRITE.into(), detail: e.msg },
+            _ => e.msg.into(),
+        })?;
         let target = store.full(&crate::store::join(&folder, &name));
         // The file we just created: only it, and only while still empty, may be removed again.
         let claimed_ino = {
@@ -1848,13 +2016,13 @@ impl Room {
         };
         // The name was claimed by creating an empty file: when the copy can't be written, that
         // empty file must not stay behind (it would look like a saved copy).
-        let written = (|| -> Result<(), String> {
+        let written = (|| -> Result<(), Why> {
             let bytes = gridcraft_engine::io::save_bytes(wb, &name).map_err(|e| e.to_string())?;
             #[cfg(test)]
             if COPY_FAILS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|d| target.starts_with(d)) {
-                return Err("the folder is read-only".into());
+                return Err(format!("{folder} is read-only").into());
             }
-            store.write_file(&target, &bytes).map_err(|e| e.to_string())
+            store.write_file(&target, &bytes).map_err(|e| plain(&e))
         })();
         if let Err(e) = written {
             remove_if_still_ours(&target, claimed_ino);
@@ -1867,11 +2035,16 @@ impl Room {
     fn reload(&mut self) {
         if self.open().is_ok() {
             self.history.clear();
+            self.undone.clear();
             self.dirty_since = None;
+            self.told = None;
             self.revision(String::new(), String::new(), Made::Server);
             self.pristine_seq = Some(self.seq);
+            self.note_opened();
             let (workbook, spills) = self.snapshot();
             self.all(&ToClient::Reset { seq: self.seq, workbook, spills });
+            // Nothing is unsaved now: neither "Saving" nor an earlier "Not saved" may stay.
+            self.all(&ToClient::Saved { at: self.saved_at });
         }
     }
 }
@@ -1918,36 +2091,44 @@ fn needs_reload(protocol: u32) -> bool {
     protocol != sync::PROTOCOL
 }
 
-/// Writes `wb` over file `id`, as long as the file on disk is still `expected` (never over a
+/// Writes `wb` (as it is at revision `seq`) over file `id`, as long as the file on disk is still `expected` (never over a
 /// change made outside StarSheets). The .xlsx is made before taking the server's file lock.
 /// Returns the file's new version. `sheet`: the sheet the file opens on (the last editor's).
 fn save_file(
     app: &Shared,
     id: &str,
-    wb: &Workbook,
+    (wb, seq): (&Workbook, u64),
+    taken: &sync::taken::Taken,
     sheet: Option<usize>,
     expected: Option<&str>,
     editor: Option<&str>,
 ) -> Result<Option<String>, SaveError> {
-    let failed = |e: String| SaveError::Failed(e);
+    let failed = |e: Why| SaveError::Failed(e);
+    let look = sync::look(wb);
     // Cells with Google Sheets' Clip are listed in StarSheets' section (Excel has no such setting).
     let mut wb = wb.clone();
     if let Some(at) = sheet.filter(|at| wb.sheet(*at).is_some_and(|sh| sh.visibility == gridcraft_engine::model::Visibility::Visible)) {
         wb.set_active_sheet(at);
     }
     sync::into_host(&mut wb);
+    sync::taken::put(&mut wb, taken);
     let name = app.store.path_of(id).ok().flatten().map(|p| crate::store::base_of(&p)).unwrap_or_else(|| "file.xlsx".into());
-    let bytes = gridcraft_engine::io::save_bytes(&wb, &name).map_err(|e| failed(e.to_string()))?;
+    let bytes = gridcraft_engine::io::save_bytes(&wb, &name).map_err(|e| failed(e.to_string().into()))?;
+    // The contents are hashed before the lock too: a big file takes a while.
+    let shown = points::Shown { sha: points::hash(&bytes), look };
+    #[cfg(test)]
+    tests::on_save(&app.store.root).map_err(|e| failed(e.into()))?;
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
     crate::listcache::changed();
-    let path = app.store.path_of(id).map_err(|e| failed(e.to_string()))?.ok_or_else(|| failed("the file was moved to the bin".into()))?;
+    let path = app.store.path_of(id).map_err(|e| failed(plain(&e)))?.ok_or_else(|| failed("the file was moved to the bin".into()))?;
     let full = app.store.full(&path);
     if app.store.version_of(&full).ok().as_deref() != expected {
         return Err(SaveError::Outside);
     }
-    app.store.keep_version(id, &full).map_err(|e| failed(e.to_string()))?;
-    app.store.write_file(&full, &bytes).map_err(|e| failed(e.to_string()))?;
+    app.store.keep_version(id, &full).map_err(|e| failed(plain(&e)))?;
+    app.store.write_file(&full, &bytes).map_err(|e| failed(plain(&e)))?;
     let version = app.store.version_of(&full).ok();
+    points::saved(&app.store, id, &shown, seq);
     if let Some(who) = editor {
         let _ = crate::spaces::note_changed(&app.store, id, who);
     }

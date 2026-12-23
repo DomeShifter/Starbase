@@ -1448,6 +1448,10 @@ impl Store {
     fn versions(&self) -> PathBuf {
         self.meta().join("versions")
     }
+    /// What a live room notes about a file (live_points.rs); goes with its versions.
+    pub(crate) fn live_points(&self, fid: &str) -> PathBuf {
+        self.versions().join(fid).join("live.json")
+    }
     fn folders_path(&self) -> PathBuf {
         self.meta().join("folders.json")
     }

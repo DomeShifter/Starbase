@@ -34,7 +34,15 @@ use serde_json::Value as Json;
 /// 10: IMPORTRANGE: the workbook's imports (what other files' ranges held when the server read
 /// them) are in the whole-file fingerprint and travel in the workbook's JSON; an older tab
 /// would neither show nor keep them.
-pub const PROTOCOL: u32 = 10;
+/// 11: a tab's change numbers go on from what the server knows, Welcome says which of them were
+/// taken (`done`) and whether the file is saved (`dirty`), undo and redo have a number too, and a
+/// tab can say it gave a change up (`Dropped`).
+pub const PROTOCOL: u32 = 11;
+
+/// The code the server closes a connection with after it sent every answer it had: a change of the
+/// tab that is still unanswered then was not taken (card 401). Only on a connection that had its
+/// Welcome: before that the server has not said what it took on an earlier one.
+pub const ALL_ANSWERED: u16 = 4001;
 
 pub const BUILD: &str = match option_env!("STARSHEETS_BUILD") {
     Some(b) => b,
@@ -67,16 +75,28 @@ pub enum ToServer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         page: Option<String>,
     },
-    /// A change made on top of the server's revision `base`.
+    /// A change made on top of the server's revision `base`. `cseq`: its number, above every one
+    /// the server knows of (`Done::upto`), and the same when it is sent again.
     Change {
         cseq: u64,
         base: u64,
         change: Change,
     },
-    /// Undo or redo this person's latest change here. The number: the newest revision the tab had
-    /// heard of when it was asked for (card 401); tabs from before that send none.
-    Undo(Option<u64>),
-    Redo(Option<u64>),
+    /// Undo or redo this person's latest change here. `cseq`: a number like a change's. `heard`:
+    /// the newest revision the tab had heard of when it was asked for (card 401).
+    Undo {
+        cseq: u64,
+        heard: Option<u64>,
+    },
+    Redo {
+        cseq: u64,
+        heard: Option<u64>,
+    },
+    /// The tab gave change `cseq` up (too big to send, or refused already): the server must not
+    /// wait for it as a finished state.
+    Dropped {
+        cseq: u64,
+    },
     /// The tab's copy doesn't match the server's: send the whole file again.
     Resync,
     /// Where this tab is (its sheet and selection), for other people's screens.
@@ -126,11 +146,23 @@ pub enum ToClient {
         /// you may do changes (your sharing was changed to view only, or back).
         #[serde(default)]
         you: String,
+        /// What became of the changes this tab sent (card 401).
+        #[serde(default)]
+        done: taken::Done,
+        /// Something in the file as sent here is not saved yet, and why the last save failed (None:
+        /// it didn't). A `Saved` follows once it is.
+        #[serde(default)]
+        dirty: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        save_problem: Option<String>,
     },
     /// A change everyone applies (also the sender's acknowledgement).
     Applied { seq: u64, client: String, cseq: u64, change: Change },
     /// The server couldn't apply this change; the tab drops it.
     Rejected { cseq: u64, why: String },
+    /// The answer to undo or redo `cseq`, after the change it made. `why`: it was not done, and the
+    /// tab doesn't know that yet.
+    Undone { cseq: u64, why: Option<String> },
     /// Replaying gave a different result: send this change as its finished state, then the
     /// changes after it again.
     NeedState { cseq: u64 },
@@ -145,6 +177,10 @@ pub enum ToClient {
     Check { seq: u64, hash: String },
     /// Saved to the server's folder (Unix seconds).
     Saved { at: i64 },
+    /// Saving failed, and why. It is tried again; a `Saved` follows once it worked.
+    NotSaved { why: String },
+    /// Saving works again; changes made meanwhile are still to be saved (a `Saved` follows).
+    SaveWorks,
     /// Something to tell the person ("Can't undo: …").
     Message { text: String },
     /// Instead of a Welcome: the page belongs to somebody else than the person signed in now (card 424).
@@ -407,6 +443,9 @@ pub fn restore_workbook(s: &mut Session, wb: &Arc<Workbook>) {
 pub const UNDO_CHANGED: &str = "Can't undo: someone has changed those cells since.";
 pub const UNDO_LAYOUT: &str =
     "Can't undo that change any more: it changed more than cells (rows, columns, sheets or rules) and someone has edited the file since.";
+pub const REDO_CHANGED: &str = "Can't redo: someone has changed those cells since.";
+pub const REDO_LAYOUT: &str =
+    "Can't redo that change any more: it changed more than cells (rows, columns, sheets or rules) and someone has edited the file since.";
 
 /// Two cells hold the same thing (a formula's result may differ: it follows other cells).
 fn same_cell(a: Option<&gridcraft_engine::model::Cell>, b: Option<&gridcraft_engine::model::Cell>) -> bool {
@@ -840,8 +879,26 @@ pub fn fingerprint(wb: &Workbook) -> String {
     format!("{:016x}", h.0)
 }
 
+/// The styles in the order of their numbers, without the link of a font to the theme's: a file made
+/// elsewhere can get it the first time it is saved here, and it looks the same.
+fn unlinked_styles(wb: &Workbook) -> Vec<gridcraft_engine::model::Style> {
+    let mut styles: Vec<_> = wb.styles.iter().map(|(_, s)| s.clone()).collect();
+    styles.iter_mut().for_each(|s| s.font.minor = false);
+    styles
+}
+
+/// Fingerprint of what whole sheets sent by a tab take for granted about the sheets it left alone:
+/// the sheet names in order, and every style by its number. Reading a saved file again can change
+/// the numbers (two styles the file can't tell apart become one).
+pub fn look(wb: &Workbook) -> String {
+    let mut h = Fnv::new();
+    h.json(&wb.sheets.iter().map(|sh| sh.name.as_str()).collect::<Vec<_>>());
+    h.json(&unlinked_styles(wb));
+    format!("{:016x}", h.0)
+}
+
 /// What the server answers an Undo / Redo that has nothing to act on. A tab shows nothing for
-/// these (as in Google Sheets); every other Message is shown.
+/// these (as in Google Sheets), unless the connection was lost meanwhile (`queue::Queue::undone`).
 pub const NOTHING_TO_UNDO: &str = "Nothing to undo.";
 pub const NOTHING_TO_REDO: &str = "Nothing to redo.";
 
@@ -1116,6 +1173,7 @@ mod tests;
 pub mod clash;
 pub mod queue;
 pub mod slowsheet;
+pub mod taken;
 pub mod textmerge;
 
 #[cfg(feature = "thumbs")]
@@ -1270,6 +1328,8 @@ pub fn into_host(wb: &mut Workbook) {
 /// [`from_host_recalc`]). Each import goes through the workbook's own checks (key, size, count),
 /// since a section from an edited copy may hold anything.
 pub fn from_host(wb: &mut Workbook) -> bool {
+    // The server's own (card 401), read by it before this: never shown, sent or saved by a tab.
+    let _ = taken::take(wb);
     clip_from_host(wb);
     let Some(mut host) = wb.host_data.as_deref().and_then(|t| serde_json::from_str::<serde_json::Map<String, Json>>(t).ok()) else { return false };
     let Some(list) = host.remove(IMPORTS_KEY) else { return false };

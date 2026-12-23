@@ -13,8 +13,8 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use axum::extract::ws::{Message, WebSocket};
-use starsheets_sync::ToClient;
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use starsheets_sync::{ALL_ANSWERED, ToClient};
 
 use super::{Room, RoomMsg, Rooms};
 use crate::Shared;
@@ -194,7 +194,7 @@ impl Room {
                 ),
             ),
             Err(why) => {
-                eprintln!("STOPPING: the last changes to spreadsheet {} could NOT be saved: {why}", self.file);
+                eprintln!("STOPPING: the last changes to spreadsheet {} could NOT be saved: {}", self.file, why.detail);
                 (End::Lost, "The server restarted and the last changes to this file couldn't be saved. Please check what you typed last.".to_string())
             }
         };
@@ -214,10 +214,12 @@ impl Room {
 
 /// Ends a live connection so that everything sent to the tab arrives: a Close frame, then what
 /// the tab still sends is read and dropped (closing with unread data would reset the connection,
-/// and the tab could miss the answers to its last changes).
+/// and the tab could miss the answers to its last changes). The code tells the tab that what is
+/// still unanswered was not taken: only after everything the room sent.
 pub async fn goodbye(socket: &mut WebSocket) {
     let _ = tokio::time::timeout(GOODBYE, async {
-        if socket.send(Message::Close(None)).await.is_ok() {
+        let all = CloseFrame { code: ALL_ANSWERED, reason: "".into() };
+        if socket.send(Message::Close(Some(all))).await.is_ok() {
             while let Some(Ok(_)) = socket.recv().await {}
         }
     })
