@@ -31,10 +31,10 @@ type Row<'a> = (&'a str, &'a [&'a str], &'a [&'a str]);
 
 #[test]
 fn comment_place_follows_its_text() {
-    let rows: [Row; 27] = [
+    let rows: [Row; 28] = [
         ("untouched", &["One", "Two [words] here"], &["One", "Two [words] here"]),
         ("a paragraph put in above", &["One", "Two [words] here"], &["Zero", "One", "Two [words] here"]),
-        ("moved", &["Two [words] here", "One", "Three"], &["One", "Three", "Two [words] here"]),
+        ("moved", &["Two [words] here, not a short one", "One", "Three"], &["One", "Three", "Two [words] here, not a short one"]),
         ("changed before it", &["One", "Two [words] here"], &["One", "Twenty [words] here"]),
         ("changed after it", &["One", "Two [words] here"], &["One", "Two [words] there"]),
         ("changed inside it", &["One", "Two [long words] here"], &["One", "Two [long green words] here"]),
@@ -47,7 +47,8 @@ fn comment_place_follows_its_text() {
         ("equal ones, told apart by their neighbours", &["Ann", "[Yes]", "Bob", "Cid", "Yes", "Dan"], &["Cid", "Yes", "Dan", "Ann", "[Yes]", "Bob"]),
         ("the other equal one deleted", &["Ann", "Yes", "Bob", "[Yes]", "End"], &["Ann", "Bob", "[Yes]", "End"]),
         ("equal ones, counted", &["Yes", "[Yes]", "Yes"], &["New", "Yes", "[Yes]", "Yes"]),
-        ("equal ones, both neighbours changed", &["Yes", "a", "[Yes]", "b"], &["Yes", "c", "[Yes]", "d"]),
+        ("equal ones, one neighbour changed", &["Yes", "a", "[Yes]", "b", "Yes"], &["Yes", "a", "[Yes]", "d", "Yes"]),
+        ("an empty cell among empty ones", &["Name", "", "[]", "", "Old"], &["Name", "", "[]", "", "New"]),
         ("an empty cell", &["Name", "", "Age", "[]"], &["Title", "Name", "", "Age", "[]"]),
         ("an empty cell that got text", &["Name", "[]", "Age"], &["Name", "[]Ann", "Age"]),
         ("emoji and accents before it", &["A", "\u{1F600}é [words]"], &["A", "\u{1F600}é\u{1F680} [words]"]),
@@ -85,7 +86,7 @@ fn comment_place_says_when_its_text_is_gone() {
 
 #[test]
 fn comment_place_never_guesses() {
-    let rows: [Row; 11] = [
+    let rows: [Row; 20] = [
         ("equal ones, one too many", &["Yes", "[Yes]", "Yes"], &["Yes", "Yes"]),
         ("equal ones, one more", &["[Yes]", "Yes"], &["Yes", "Yes", "Yes"]),
         ("which of two words went", &["A", "very [very] good"], &["A", "very good"]),
@@ -94,7 +95,24 @@ fn comment_place_never_guesses() {
         ("cut and put in another paragraph", &["A", "Two [words] here", "B", "C"], &["A", "Two here", "B", "C words"]),
         ("other text with the same first letter", &["A", "[Buy milk]", "B"], &["A", "Bring food", "B"]),
         ("its two paragraphs changed places", &["[A", "B]"], &["B", "A"]),
-        ("a stranger moved in between", &["C", "[A", "B]"], &["A", "C", "B"]),
+        (
+            "a stranger moved in between",
+            &["Cid has a long line too", "[Ann has a long line here", "Bob has a long line here]"],
+            &["Ann has a long line here", "Cid has a long line too", "Bob has a long line here"],
+        ),
+        ("one of its paragraphs moved", &["C", "[A", "B]"], &["A", "C", "B"]),
+        ("equal ones, both neighbours changed", &["Yes", "a", "[Yes]", "b"], &["Yes", "c", "Yes", "d"]),
+        ("a table: two answers changed", &["Ann", "[Yes]", "Bob", "Yes", "Cid", "No"], &["Ann", "No", "Bob", "Yes", "Cid", "Yes"]),
+        ("a table: two answers swapped", &["Ann", "[Yes]", "Bob", "No"], &["Ann", "No", "Bob", "Yes"]),
+        ("a table: the empty cell is another one", &["Ann", "[]", "Bob", "x"], &["Ann", "x", "Bob", ""]),
+        (
+            "another sentence that begins and ends the same",
+            &["A", "[The plan is bad and must be stopped.]", "B"],
+            &["A", "The cat sat on the mat.", "B"],
+        ),
+        ("another sentence that begins the same", &["A", "[We should not sell the house this year.]", "B"], &["A", "We had lunch", "B"]),
+        ("another short word", &["A", "[Yes]", "B"], &["A", "Yak", "B"]),
+        ("most of it deleted", &["A", "[Much longer than the other one", "End] here", "B"], &["A", "End here", "B"]),
         ("a paragraph's end inside one", &["A", "\u{2029}[words]"], &["A", "\u{2029}words"]),
         ("half of a joined emoji", &["A", "[\u{1F44D}\u{1F3FB}]", "B"], &["A", "\u{1F44D}\u{1F3FD}", "B"]),
     ];

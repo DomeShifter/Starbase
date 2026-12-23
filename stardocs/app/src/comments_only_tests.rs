@@ -84,7 +84,7 @@ fn word_file(body: &str) -> Vec<u8> {
             (&format!("{RELS}/styles"), "styles.xml"), (&format!("{RELS}/numbering"), "numbering.xml"), (&format!("{RELS}/settings"), "settings.xml"),
             (&format!("{RELS}/header"), "header1.xml"), (&format!("{RELS}/footnotes"), "footnotes.xml"), (&format!("{RELS}/image"), "media/image1.png"),
             ("http://example.com/relationships/thing", "thing.bin"),
-        ])),
+        ]).replace("</Relationships>", &format!(r#"<Relationship Id="link" Type="{RELS}/hyperlink" Target="http://example.com/a" TargetMode="External"/></Relationships>"#))),
         ("word/document.xml", format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {ns}><w:body>{body}{picture}<w:sectPr><w:headerReference w:type="default" r:id="rId4"/><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>"#)),
         ("word/header1.xml", format!("<w:hdr {ns}><w:p><w:r><w:t>On top</w:t></w:r></w:p></w:hdr>")),
         ("word/footnotes.xml", format!(r#"<w:footnotes {ns}><w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>Below</w:t></w:r></w:p></w:footnote></w:footnotes>"#)),
@@ -99,7 +99,7 @@ fn word_file(body: &str) -> Vec<u8> {
     zipped(&parts)
 }
 
-const BODY: &str = r#"<w:p w:rsidR="00AB12CD"><w:proofErr w:type="spellStart"/><w:r><w:t xml:space="preserve">Hello &amp; good </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>world</w:t></w:r><w:r><w:t xml:space="preserve"> of ours</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Second</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+const BODY: &str = r#"<w:p w:rsidR="00AB12CD"><w:proofErr w:type="spellStart"/><w:r><w:t xml:space="preserve">Hello &amp; good </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>world</w:t></w:r><w:r><w:t xml:space="preserve"> of ours</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Second</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:hyperlink r:id="link"><w:r><w:t>our site is there</w:t></w:r></w:hyperlink></w:p>"#;
 
 fn session(file: &[u8], who: &str) -> Session {
     let mut s = Session::new(open_bytes("t.docx", file).unwrap());
@@ -202,6 +202,7 @@ fn comments_only_sees_everything_else() {
         ("a part nobody knows", "word/thing.bin", "nobody", "somebody"),
         ("a content type", "[Content_Types].xml", "image/png", "image/gif"),
         ("a relationship", "word/_rels/document.xml.rels", "relationships/thing", "relationships/things"),
+        ("a link's address", "word/_rels/document.xml.rels", "example.com/a", "example.com/b"),
         ("where the document is", "_rels/.rels", "core-properties", "core-propertie"),
     ];
     for (file, start) in starts() {
@@ -316,6 +317,17 @@ fn comments_only_never_judges_what_it_cant_read() {
         zipped(&parts)
     };
     assert!(!only_comments_differ(&twice(&start), &twice(&newer)), "a name twice in both");
+    // The very same name twice: patched in afterwards, no program writes it.
+    let doubled = |f: &[u8]| {
+        let mut parts = unzipped(f);
+        parts.push(("word/thing.biX".into(), b"nobody knows".to_vec()));
+        let mut b = zipped(&parts);
+        while let Some(at) = b.windows(9).position(|w| w == b"thing.biX") {
+            b[at + 8] = b'n';
+        }
+        b
+    };
+    assert!(!only_comments_differ(&doubled(&start), &doubled(&newer)), "the same name twice in both");
     // Another part called a comment one, by its relationship only.
     let people = |f: &[u8]| changed(f, "word/_rels/document.xml.rels", "http://example.com/relationships/thing", super::COMMENT_PARTS[4].0);
     let other = changed(&people(&start), "word/thing.bin", "nobody", "somebody");
@@ -344,6 +356,7 @@ fn comments_only_joins_only_what_was_cut() {
     assert!(!only_comments_differ(&start, &cut(mark, &two.replace("<w:i/>", "<w:b/>"))), "other formatting");
     assert!(!only_comments_differ(&start, &cut(mark, &two.replace("rsidR=\"1\"", "rsidR=\"2\""))), "another run attribute");
     assert!(!only_comments_differ(&start, &cut(mark, &two.replace("two", "two "))), "a space");
+    assert!(!only_comments_differ(&p("<w:r><w:t>\u{A0}one</w:t></w:r>"), &p("<w:r><w:t>one</w:t></w:r>")), "a no-break space");
     // Further on the same letters may stand for something else.
     let renamed = |inner: &str| p(&format!("<w:r><w:t>one</w:t></w:r><x xmlns:w=\"urn:other\">{inner}</x>"));
     assert!(!only_comments_differ(&renamed(""), &renamed("<w:commentRangeStart w:id=\"1\"/>")), "not a mark");
@@ -363,8 +376,78 @@ fn comments_only_reads_every_field() {
         words: vec![words.into()],
         resolved,
         parent,
+        whole: 0,
     };
-    assert_eq!(comments_in(&saved(&mut s)).unwrap(), [one(id, "One\ttab", true, None), one(id + 1, "Yes & no", false, Some(id))]);
+    let found: Vec<Comment> = comments_in(&saved(&mut s)).unwrap().into_iter().map(|c| Comment { whole: 0, ..c }).collect();
+    assert_eq!(found, [one(id, "One\ttab", true, None), one(id + 1, "Yes & no", false, Some(id))]);
+}
+
+/// `words` says nothing of bold or a picture in a comment; `whole` does.
+#[test]
+fn comments_only_notices_formatting_inside_a_comment() {
+    let mut s = session(&word_file(BODY), "Bob");
+    comment_on(&mut s, "Cell", "Nice");
+    let one = saved(&mut s);
+    let c = "word/comments.xml";
+    let of = |f: &[u8]| comments_in(f).unwrap().into_iter().find(|c| c.words == ["Nice"]).unwrap();
+    let bold = of(&changed(&one, c, "<w:r>", "<w:r><w:rPr><w:b/></w:rPr>"));
+    assert_eq!((of(&one).words, of(&one).number), (bold.words.clone(), bold.number));
+    assert_ne!(of(&one).whole, bold.whole, "bold");
+    assert_ne!(of(&one).whole, of(&changed(&one, c, "</w:r>", "<w:sym w:char=\"F04A\"/></w:r>")).whole, "a symbol");
+    // Another comment before it moves the paragraph ids; that is no change.
+    let (id, mut first) = s.doc.comments.iter().next().map(|(i, c)| (*i, c.clone())).unwrap();
+    let mut later = s.doc.comments.clone();
+    later.insert(id + 1, first.clone());
+    first.date = "2026-01-01T00:00:00Z".into();
+    later.insert(id, first);
+    s.doc.comments = later;
+    let moved = comments_in(&saved(&mut s)).unwrap();
+    assert_eq!((moved.len(), moved[1].whole), (2, of(&one).whole), "only its paragraph id");
+    // A picture or link by its address, not by its number in this file.
+    let pointing = |id: &str, target: &str| {
+        let f = changed(&one, c, "<w:r>", &format!("<w:hyperlink r:id=\"{id}\"/><w:r>"));
+        let mut parts = unzipped(&f);
+        let rel = format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="{id}" Type="{RELS}/hyperlink" Target="{target}" TargetMode="External"/></Relationships>"#
+        );
+        parts.push(("word/_rels/comments.xml.rels".into(), rel.into_bytes()));
+        of(&zipped(&parts)).whole
+    };
+    assert_eq!(pointing("rId1", "http://a"), pointing("rId2", "http://a"), "another number");
+    assert_ne!(pointing("rId1", "http://a"), pointing("rId1", "http://b"), "another address");
+}
+
+/// A comment on a part of a link or of a suggested text: our program cuts these in two around it.
+#[test]
+fn comments_only_inside_links_and_suggestions() {
+    let link = word_file(BODY);
+    let mut s = session(&link, "Bob");
+    comment_on(&mut s, "site", "Which?");
+    assert!(only_comments_differ(&link, &saved(&mut s)), "part of a link");
+    let change = |id: u32, tag: &str, who: &str, inner: &str| {
+        format!(r#"<w:{tag} w:id="{id}" w:author="{who}" w:date="2026-11-25T10:00:00Z">{inner}</w:{tag}>"#)
+    };
+    let run = |t: &str| format!(r#"<w:r><w:t xml:space="preserve">{t}</w:t></w:r>"#);
+    let gone = r#"<w:r><w:delText xml:space="preserve">old words</w:delText></w:r>"#;
+    let bold = format!("<w:r><w:rPr><w:b/>{}</w:rPr><w:t>made bold later</w:t></w:r>", change(9, "rPrChange", "Ann", "<w:rPr/>"));
+    let file = |who: &str| {
+        word_file(&format!(
+            "{}<w:p>{}{}</w:p><w:p>{bold}</w:p>",
+            BODY,
+            change(3, "ins", who, &run("some new words here")),
+            change(4, "del", "Ann", gone)
+        ))
+    };
+    for start in [file("Ann"), saved(&mut session(&file("Ann"), "Ada"))] {
+        for part in ["new", "bold"] {
+            let mut s = session(&start, "Bob");
+            comment_on(&mut s, part, "Sure?");
+            let newer = saved(&mut s);
+            assert!(only_comments_differ(&start, &newer), "part of a suggestion: {part}");
+            assert!(!only_comments_differ(&file("Eve"), &newer), "somebody else's suggestion");
+            assert!(!only_comments_differ(&start, &changed(&newer, "word/document.xml", "old words", "old word")), "its text");
+        }
+    }
 }
 
 /// How long it takes: 100 pages, 40 pictures. Run by hand; the bar is judged in the browser.

@@ -45,6 +45,9 @@ pub struct Comment {
     pub resolved: bool,
     /// The number of the comment this one replies to.
     pub parent: Option<u32>,
+    /// Stands for all that is in the comment, formatting and pictures too: another number is
+    /// another content. Only for comparing within one run of the program.
+    pub whole: u64,
 }
 
 /// Whether `newer` is `start` with other comments and nothing else. `start` counts in two forms:
@@ -249,7 +252,7 @@ impl<'a> Package<'a> {
             let mut words = Vec::new();
             spoken(c, &w, &mut words);
             let text = |name: &str| c.attr(name).map(unescape).transpose().map(Option::unwrap_or_default);
-            let comment = Comment { number, date: text("date")?, author: text("author")?, words, resolved, parent: None };
+            let comment = Comment { number, date: text("date")?, author: text("author")?, words, resolved, parent: None, whole: 0 };
             if found.insert(number, (comment, parent)).is_some() {
                 return Err("two comments with one number".into());
             }
