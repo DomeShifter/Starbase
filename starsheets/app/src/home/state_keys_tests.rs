@@ -89,10 +89,10 @@ fn filled() -> Driver {
         h.storage = Some((1, 2, Some(3), Some(4)));
         h.finder.found.insert("b1".into(), "a snippet".into());
         h.details = Some((a.clone(), None));
-        h.confirm_public = Some(a.clone());
-        h.versions = Some(("b1".into(), starbase_design::ui::version_client::Client::default()));
+        h.panel.confirm_public = Some(a.clone());
+        h.panel.versions = Some(("b1".into(), starbase_design::ui::version_client::Client::default()));
         h.open_purge(None);
-        h.empty_kind = Some("folder");
+        h.purge.empty_kind = Some("folder");
         h.batch.job = Some(super::batch::Job::default());
         h.big.jobs = vec![super::bigmove::BigJob::default()];
         h.top_shown = Some(super::header::TopShown {
@@ -102,7 +102,7 @@ fn filled() -> Driver {
         });
         h.music = Some(super::musicbar::MusicBar::open(&ctx, "b1", "Mine.mp3", vec![]));
         h.file_preview = Some(super::filepreview::FilePreview::open(&ctx, &store, "b1", "Mine.txt", 4, 1796921719, "bob".into(), (0, 2)));
-        h.tile_rects.insert("b1".into(), egui::Rect::from_min_size(egui::pos2(1.0, 2.0), egui::vec2(3.0, 4.0)));
+        h.grid.tile_rects.insert("b1".into(), egui::Rect::from_min_size(egui::pos2(1.0, 2.0), egui::vec2(3.0, 4.0)));
         h.menu_rects = vec![("Rename".into(), egui::Rect::from_min_size(egui::pos2(1.0, 2.0), egui::vec2(3.0, 4.0)))];
         h.error = Some("a problem".into());
         h.photos.pics = vec![Pic { id: "p1".into(), name: "a.jpg".into(), state: "ready".into(), width: 3, height: 2, ..Default::default() }].into();

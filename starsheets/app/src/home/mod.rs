@@ -111,6 +111,10 @@ mod frame_for_test_tests;
 mod new_folder_tests;
 mod panel;
 #[cfg(test)]
+mod panel_question_tests;
+#[cfg(test)]
+mod panel_tests;
+#[cfg(test)]
 mod reconnect_tests;
 #[cfg(test)]
 mod refresh_coalesce_tests;
@@ -121,6 +125,8 @@ mod search;
 mod search_tests;
 mod sharing;
 mod sidebar;
+#[cfg(test)]
+mod sidebar_lazy_tests;
 #[cfg(test)]
 mod state_keys_tests;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -358,13 +364,8 @@ pub struct Home {
     my_files_library: Option<Option<String>>,
     /// The other folders picked for Photos (Settings > Folders), besides the main one.
     photo_extras: Vec<String>,
-    /// The extra folders granted to me (card 133): Drive lists them on the left. Their contents
-    /// come one folder at a time when opened (`api/files?folder=`), never with the whole list.
-    extra_folders: Vec<String>,
-    /// Extra-folder listings asked for ("folder\nsearch"), and whether the last one stopped early.
-    lazy_asked: HashSet<String>,
-    /// The searches whose answer was cut short (each answer says so, replies can arrive in any order).
-    lazy_capped: HashSet<String>,
+    /// The extra folders, read one at a time, and the subfolders switch (card 348 H4, sidebar.rs).
+    lazy: sidebar::LazyTree,
     admin: bool,
     accounts: bool,
     shared_folders: Vec<String>,
@@ -385,13 +386,6 @@ pub struct Home {
     folderwatch: folderwatch::FolderWatch,
     /// The left-bar folder tree (card tree, PR 2): expanded rows, "Find a folder", focus.
     ftree: crate::foldertree::Tree,
-    /// Drive's "how much to show" switch: true = Include subfolders (remembered, `tree_scope_drive`).
-    scope_all: bool,
-    /// Extra folders whose first listing came back, or failed (the tree's Loading / Failed rows).
-    lazy_done: HashSet<String>,
-    lazy_failed: HashSet<String>,
-    /// The narrow-window "Menu" drawer (folders; Drive's pages join it later) is open.
-    menu_open: bool,
     list: bool,
     /// List columns and grid cards (viewopts.rs).
     vo: viewopts::ViewOpts,
@@ -399,25 +393,12 @@ pub struct Home {
     sort: listing::Sort,
     /// Details: the item shown, and who has access to it (from the server) once known.
     details: Option<(Item, Option<Json>)>,
-    /// Details: 0 = Details, 1 = Activity; and the Activity list once it arrives (file id, list).
-    details_tab: usize,
-    /// The panel's "Turn off the public link?" question is open for this item (card 236).
-    confirm_public: Option<Item>,
-    activity: Option<(String, Json)>,
-    /// Details › Versions: the file's history (file id, the shared version client with the panel's state).
-    versions: Option<(String, starbase_design::ui::version_client::Client)>,
+    /// The panel's tab, its lists and its questions (card 348 H7, panel.rs).
+    panel: panel::DetailsPanel,
     /// The search box and the quick finder (card 348 H5, search.rs).
     finder: search::SearchState,
-    /// Whether grid cards carry a second line (date on, or an owner/snippet line somewhere): sets the card height.
-    card_sub: bool,
-    /// Card 231: the grid's card width, height and picture height as last laid out (the size's
-    /// range fitted to the width), so every card, the on-screen rows and the test hook agree.
-    grid_card: Option<(f32, f32, f32)>,
-    /// Card 234 test hook: every grid fit this frame, (width fitted, columns, card width).
-    #[cfg(test)]
-    fit_log: Vec<(f32, usize, f32)>,
-    /// Rows or tiles of the folder drawn in the last frame (card 191 test hook: only those on screen).
-    drive_rows_drawn: usize,
+    /// How the grid was last laid out and drawn (card 348 H6b, items.rs).
+    grid: items::GridLayout,
     /// The search last sent to the server for text matches.
     asked: String,
     /// The search typed, and when it last changed (ms): the server is asked once it has been
@@ -449,12 +430,8 @@ pub struct Home {
     /// The shared top bar as last drawn (card 200, test hook `home.top`).
     top_shown: Option<header::TopShown>,
     dragging: Option<Vec<Item>>,
-    /// The bin's "Delete forever?" dialog: what it asked about.
-    confirm_purge: Option<bin::PurgeAsk>,
-    /// Which empty page was drawn in the last frame ("folder", "recent", "starred", "search", "bin", ...), for the test hook.
-    empty_kind: Option<&'static str>,
-    /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
-    confirm_stop: Option<Item>,
+    /// The "Delete forever?" question and which empty page was drawn (card 348 H3c, bin.rs).
+    purge: bin::Purge,
     /// Moving files between drives and folders (card 348 H2, drive_move.rs).
     moves: drive_move::MoveState,
     /// The shared New popup (card 293), open from New, a home pill or `?new=`.
@@ -472,8 +449,6 @@ pub struct Home {
     file_preview: Option<filepreview::FilePreview>,
     /// The music bar at the bottom (musicbar.rs): there only once a sound file was opened.
     music: Option<musicbar::MusicBar>,
-    /// Where each file was last drawn (id → screen rect), for the test hook's real clicks.
-    tile_rects: HashMap<String, egui::Rect>,
     /// The rows of the last right-click menu drawn (label, screen rect), for the test hook's real clicks.
     menu_rects: Vec<(String, egui::Rect)>,
     /// What Ctrl+Z undoes, and the "Moved to … Undo" note (undo.rs).
@@ -1008,7 +983,7 @@ impl Home {
             self.photo_extras = extras;
             if first && !self.photo_extras.is_empty() && self.photo_nav.photos_folder.is_none() {
                 self.photos.shell.scope = photos::shell::Scope::All;
-                self.photos.sub = true;
+                self.photos.sub.0 = true;
                 self.photos.reset_folder();
             }
         }
@@ -1040,7 +1015,7 @@ impl Home {
     }
 
     fn ask_lazy(&mut self, ctx: &egui::Context, folder: &str, q: &str) {
-        if !self.lazy_asked.insert(format!("{folder}\n{q}")) {
+        if !self.lazy.asked.insert(format!("{folder}\n{q}")) {
             return;
         }
         let search = if q.is_empty() { String::new() } else { format!("&q={}", enc(q)) };
@@ -1069,7 +1044,7 @@ impl Home {
     fn take_lazy(&mut self, v: Json) {
         if let Some(f) = v["lazy_failed"].as_str() {
             self.take_moving(&v);
-            self.lazy_failed.insert(f.to_string());
+            self.lazy.failed.insert(f.to_string());
             return;
         }
         let Some(folder) = v["lazy"].as_str().map(str::to_string) else {
@@ -1082,17 +1057,17 @@ impl Home {
         let (files, folders) = match parse_rows(&v) {
             Ok(rows) => rows,
             Err(e) => {
-                self.lazy_failed.insert(folder);
+                self.lazy.failed.insert(folder);
                 self.error = Some(e);
                 return;
             }
         };
         self.take_moving(&v);
-        self.lazy_failed.remove(&folder);
-        self.lazy_done.insert(folder.clone());
+        self.lazy.failed.remove(&folder);
+        self.lazy.done.insert(folder.clone());
         let searched = !v["q"].as_str().unwrap_or("").is_empty();
         if v["capped"].as_bool().unwrap_or(false) {
-            self.lazy_capped.insert(v["q"].as_str().unwrap_or("").to_string());
+            self.lazy.capped.insert(v["q"].as_str().unwrap_or("").to_string());
         }
         self.listing_gen += 1;
         if !searched {
@@ -1224,8 +1199,8 @@ impl Home {
         self.listing_gen += 1;
         self.files = files.into_iter().filter(|f| !in_extra(&f.folder)).chain(kept_files).collect();
         self.folders = folders.into_iter().filter(|f| !in_extra(&f.path)).chain(kept_folders).collect();
-        self.extra_folders = v["extra_folders"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
-        self.lazy_asked.clear();
+        self.lazy.extra_folders = v["extra_folders"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+        self.lazy.asked.clear();
         let list = |k: &str| v["shared"][k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>();
         self.shared_folders = list("folders");
         self.shared_roles =
@@ -1565,7 +1540,7 @@ impl Home {
             self.back.push(old);
         }
         self.forward.clear();
-        self.confirm_purge = None;
+        self.purge.confirm = None;
         self.view = Some(v);
         self.selected.clear();
         self.finder.search.clear();
@@ -1599,7 +1574,7 @@ impl Home {
     }
 
     fn drive_path(&self, path: &str) -> bool {
-        if !self.accounts || space_of(path) != self.space || self.extra_folders.iter().any(|top| under(path, top)) {
+        if !self.accounts || space_of(path) != self.space || self.lazy.extra_folders.iter().any(|top| under(path, top)) {
             return true;
         }
         self.mine_root().is_some_and(|root| {
@@ -1610,7 +1585,9 @@ impl Home {
     /// The folder above this one, if there is one to go up to.
     fn up_view(&self) -> Option<View> {
         match self.view.clone()? {
-            View::Mine(p) if self.mine_root() != Some(p.as_str()) && !self.extra_folders.contains(&p) => Some(View::Mine(parent_of(&p).to_string())),
+            View::Mine(p) if self.mine_root() != Some(p.as_str()) && !self.lazy.extra_folders.contains(&p) => {
+                Some(View::Mine(parent_of(&p).to_string()))
+            }
             View::Shared(Some(p)) if self.shared_folders.contains(&p) => Some(View::Shared(None)),
             View::Shared(Some(p)) => Some(View::Shared(Some(parent_of(&p).to_string()))),
             View::Everyone(p) if !p.is_empty() => Some(View::Everyone(parent_of(&p).to_string())),
@@ -1779,7 +1756,7 @@ impl Home {
 
     /// The scope switch as the shared tree's word.
     pub(super) fn scope(&self) -> crate::foldertree::Scope {
-        if self.scope_all { crate::foldertree::Scope::WithSubfolders } else { crate::foldertree::Scope::ThisFolder }
+        if self.lazy.scope_all { crate::foldertree::Scope::WithSubfolders } else { crate::foldertree::Scope::ThisFolder }
     }
 
     /// Files in the shown folder, and in it with its subfolders (the count line).
@@ -1886,7 +1863,7 @@ impl Home {
                 filters: self.filters.clone(),
                 found_for: self.finder.found_for.clone(),
             },
-            self.scope_all,
+            self.lazy.scope_all,
             self.sort.mixed,
         );
         if let Some((k, rows)) = self.memo.borrow().shown.as_ref()
@@ -1947,7 +1924,7 @@ impl Home {
             return (folders, files);
         }
         let (folders, files): (Vec<FolderRow>, Vec<FileRow>) = match self.view.clone() {
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p)) if self.scope_all => {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p)) if self.lazy.scope_all => {
                 (Vec::new(), drive_files().filter(|f| in_scope(&f.folder, &p)).cloned().collect())
             }
             Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p)) => (
@@ -1994,7 +1971,7 @@ impl Home {
             generation: self.listing_gen,
             files: (self.files.len(), self.files.as_ptr() as usize),
             folders: (self.folders.len(), self.folders.as_ptr() as usize),
-            place: format!("{}|{}|{:?}|{:?}", self.accounts, self.space, self.my_files_library, self.extra_folders),
+            place: format!("{}|{}|{:?}|{:?}", self.accounts, self.space, self.my_files_library, self.lazy.extra_folders),
         }
     }
 
@@ -2162,7 +2139,7 @@ impl Home {
         }
         let extra = match &self.view {
             Some(View::Mine(p)) if self.mine_root().is_none_or(|root| !under(p, root) || !in_extra(root)) => {
-                self.extra_folders.iter().find(|top| under(p, top)).cloned()
+                self.lazy.extra_folders.iter().find(|top| under(p, top)).cloned()
             }
             _ => None,
         };
@@ -2218,7 +2195,7 @@ impl Home {
     /// whenever the account's change (signed in, another computer's choice, Reset; card 142 S5).
     fn load_view(&mut self) {
         self.list = self.store.setting("starsheets_home_list") == Some("1".into());
-        self.scope_all = self.store.setting("tree_scope_drive") == Some("all".into());
+        self.lazy.scope_all = self.store.setting("tree_scope_drive") == Some("all".into());
         self.vo = viewopts::ViewOpts::load(&self.store);
         let s = self.store.setting("starsheets_home_sort").filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()));
         let b = s.as_deref().unwrap_or("000").as_bytes();
@@ -2392,7 +2369,7 @@ impl Home {
                 }
                 Reply::Activity(id, v) => {
                     if matches!(&self.details, Some((Item::File(i), _)) if *i == id) {
-                        self.activity = Some((id, v));
+                        self.panel.activity = Some((id, v));
                     }
                 }
                 Reply::Versions(id, v) => {
@@ -2403,7 +2380,7 @@ impl Home {
                             None if v.get("error").is_some() => Err("history failed".to_string()),
                             None => Ok(starbase_design::ui::version_client::Listing::parse(&v)),
                         };
-                        let c = match &mut self.versions {
+                        let c = match &mut self.panel.versions {
                             Some((have, c)) if *have == id => c,
                             slot => &mut slot.insert((id, history::new_client())).1,
                         };
@@ -3428,7 +3405,7 @@ mod kanban_home_tests {
         h.step();
         h.step();
         assert!(!h.state().list, "cards, not the list view");
-        let rects = h.state().tile_rects.clone();
+        let rects = h.state().grid.tile_rects.clone();
         assert!(rects.contains_key("b1") && rects.contains_key("b2") && !rects.contains_key("s1"), "board cards drawn: {rects:?}");
         assert!(rects["b2"].top() <= rects["b1"].top() && rects["b2"].left() < rects["b1"].left(), "newest board first");
         let at = rects["b2"].center();

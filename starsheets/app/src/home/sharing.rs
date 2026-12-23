@@ -141,7 +141,7 @@ impl Home {
                 })
             })
             .collect();
-        serde_json::json!({ "rows": rows, "confirm_stop": self.confirm_stop.as_ref().map(key_of) })
+        serde_json::json!({ "rows": rows, "confirm_stop": self.panel.confirm_stop.as_ref().map(key_of) })
     }
 
     /// The Sharing page (card 236): Drive's own list with Name, Who has access, Location and Last
@@ -287,10 +287,11 @@ mod tests {
     fn answer(button: &str) -> Home {
         let share = MyShare { people: vec![("bob".into(), "edit".into())], link: "none".into(), public: false, ..Default::default() };
         let mut home = Home::default();
-        home.confirm_stop = Some(Item::File("f1".into()));
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(700.0, 500.0))
-            .build_ui_state(move |ui, home: &mut Home| home.stop_sharing_dialog(ui.ctx(), "plan.txt", &share), home);
+        home.files = vec![FileRow { id: "f1".into(), name: "plan.txt".into(), folder: "ada".into(), sharing: Some(share), ..Default::default() }];
+        home.details = Some((Item::File("f1".into()), None));
+        home.panel.confirm_stop = Some(Item::File("f1".into()));
+        let mut h =
+            Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_ui_state(|ui, home: &mut Home| home.stop_sharing_dialog(ui.ctx()), home);
         h.run();
         let _ = h.get_by_label("Stop sharing?");
         h.get_by_label(button).click();
@@ -301,8 +302,8 @@ mod tests {
 
     #[test]
     fn stop_sharing_asks_in_a_dialog_cancel_keeps_it_the_red_button_goes_ahead() {
-        assert!(answer("Cancel").confirm_stop.is_none(), "Cancel closes the dialog");
-        assert!(answer("Stop sharing").confirm_stop.is_none(), "the red button answers it");
+        assert!(answer("Cancel").panel.confirm_stop.is_none(), "Cancel closes the dialog");
+        assert!(answer("Stop sharing").panel.confirm_stop.is_none(), "the red button answers it");
     }
 
     /// The Sharing list (card 236): no buttons on any row, a click opens the panel on Sharing, and
@@ -322,7 +323,7 @@ mod tests {
         h.run();
         let home = h.state();
         assert_eq!(home.details.as_ref().map(|d| d.0.clone()), Some(Item::File("f1".into())), "the click opened the panel");
-        assert_eq!(home.details_tab, super::super::panel::TAB_SHARING);
+        assert_eq!(home.panel.tab, super::super::panel::TAB_SHARING);
         let heads = |open| sharing_columns(1000.0, open).into_iter().map(|c| c.0).collect::<Vec<_>>();
         assert_eq!(heads(false), ["Name", "Who has access", "Location", "Last modified"]);
         assert_eq!(heads(true), ["Name", "Who has access"], "the panel open: two columns");

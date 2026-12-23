@@ -160,3 +160,147 @@ async fn a_drive_nobody_is_left_in_can_be_restored_by_the_servers_owner() {
     assert!(w.named(&below(&w, restored(&r)).join("\n")).is_none());
     assert_eq!(r.json["drives_left_out"], json!(1), "{}", r.json);
 }
+
+/// `POST /api/backup` with this folder.
+async fn backup_to(w: &World, to: &std::path::Path) -> Got {
+    boss_posts(w, "/api/backup", json!({"to": to.to_str().unwrap(), "on": false, "hour": 3})).await
+}
+
+/// "Back up now", to its end: ok, and what it said.
+async fn backed_up_now(w: &World) -> (bool, String) {
+    let before = boss_gets(w, "/api/backup").await.json["last"]["when"].clone();
+    let r = boss_posts(w, "/api/backup/run", json!({})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let v = until(w, "/api/backup", |v| v["running"] == json!(false) && v["last"].is_object() && v["last"]["when"] != before).await;
+    (v["last"]["ok"] == json!(true), v["last"]["message"].as_str().unwrap().to_string())
+}
+
+/// The way round: backups in a folder the owner sees in the app, downloaded there and opened at home
+/// with the recovery key. A new backup folder must lie outside the files, however it is named.
+#[tokio::test]
+async fn a_new_backup_folder_can_not_lie_among_the_files() {
+    let w = world().await;
+    let root = w.app.store.root.clone();
+    let boss = root.join(&w.boss_is);
+    let away = crate::testapp::temp_folder("c407-away");
+    std::fs::create_dir_all(boss.join("Empty")).unwrap();
+    std::fs::create_dir_all(away.join("real")).unwrap();
+    std::os::unix::fs::symlink(&boss, away.join("link")).unwrap();
+    std::os::unix::fs::symlink(away.join("nowhere"), away.join("dangling")).unwrap();
+    // Out of the folder to the top of the disk, and down again.
+    let up = std::path::PathBuf::from(format!("{}/{}{}/Dots", away.join("real").display(), "../".repeat(40), root.display()));
+    for to in [boss.join("New"), boss.join("Empty"), root.join("Top"), away.join("link/New"), away.join("link"), up, away.join("dangling")] {
+        let r = backup_to(&w, &to).await;
+        assert_eq!(r.status, 400, "{}: {}", to.display(), r.json);
+        let said = r.json["error"].as_str().unwrap();
+        assert!(said.contains("inside the files Starbase shows") || said.contains("can't tell"), "{}: {said}", to.display());
+        assert_eq!(boss_gets(&w, "/api/backup").await.json["set_up"], json!(false), "{}: nothing is kept", to.display());
+    }
+    assert!(!boss.join("New").exists() && std::fs::read_dir(boss.join("Empty")).unwrap().next().is_none(), "nothing was made there");
+    for to in [away.join("real"), away.join("new")] {
+        let r = backup_to(&w, &to).await;
+        assert_eq!(r.status, 200, "control: outside: {}", r.json);
+    }
+    let v = boss_gets(&w, "/api/backup").await.json;
+    assert_eq!((&v["set_up"], &v["among_files"]), (&json!(true), &json!(null)), "{v}");
+}
+
+/// A slip in the path gets the answer it always had, not one about where the files are.
+#[tokio::test]
+async fn a_mistyped_backup_folder_is_told_what_is_wrong_with_it() {
+    let w = world().await;
+    let away = crate::testapp::temp_folder("c407-typed");
+    let none = away.join("none/New");
+    for (to, said) in [
+        ("backups", "Give the whole path of the folder, starting with /."),
+        (none.to_str().unwrap(), "That folder doesn't exist, and neither does the one it would go in."),
+    ] {
+        let r = backup_to(&w, std::path::Path::new(to)).await;
+        assert_eq!((r.status, &r.json["error"]), (400, &json!(said)), "{to}");
+    }
+}
+
+/// Files kept in a folder of the data folder, backups beside them: refused too, in words that fit.
+#[test]
+fn a_backup_folder_in_the_data_folder_beside_the_files_is_told_so() {
+    let base = crate::testapp::temp_folder("c407-beside");
+    let root = base.join("files");
+    std::fs::create_dir_all(root.join("ann")).unwrap();
+    let said = |to: &std::path::Path| crate::backup::refuse_among_the_files(to.to_str().unwrap(), &base, &root).unwrap_err();
+    assert!(said(&root.join("ann/B")).starts_with("That folder lies inside the files Starbase shows."), "{}", said(&root.join("ann/B")));
+    assert!(said(&base.join("B")).starts_with("That folder lies inside Starbase's data folder."), "{}", said(&base.join("B")));
+}
+
+/// The backup folder was outside when it was chosen; later a folder that holds it is linked in for
+/// someone. No backups at all would be worse: they go on, and Settings says it.
+#[tokio::test]
+async fn backups_go_on_when_a_folder_that_holds_them_is_linked_in_later() {
+    let w = world().await;
+    let away = std::fs::canonicalize(crate::testapp::temp_folder("c407-later")).unwrap();
+    assert_eq!(backup_to(&w, &away.join("B")).await.status, 200);
+    let (ok, said) = backed_up_now(&w).await;
+    assert!(ok, "control: {said}");
+    assert_eq!(boss_gets(&w, "/api/backup").await.json["among_files"], json!(null), "control: outside");
+    let link = std::fs::canonicalize(&w.app.store.root).unwrap().join(format!("{}/starbase-mounts/Nas", w.boss_is));
+    std::fs::create_dir_all(&link).unwrap();
+    crate::mounts::fake_mount_of(&away.join("B"), "8:77", "/vol/B", "ext4");
+    crate::mounts::fake_mount_of(&link, "8:77", "/vol", "ext4");
+    assert_eq!(boss_gets(&w, "/api/backup").await.json["among_files"], json!("files"), "said in Settings");
+    let (ok, said) = backed_up_now(&w).await;
+    assert!(ok, "{said}");
+}
+
+/// A link swapped in after the folder was chosen: the backup itself looks again.
+#[tokio::test]
+async fn a_backup_folder_swapped_for_one_among_the_files_gets_no_backup() {
+    let w = world().await;
+    let away = crate::testapp::temp_folder("c407-swap");
+    let inside = w.app.store.full(&format!("{}/Inside", w.boss_is));
+    std::fs::create_dir_all(away.join("real")).unwrap();
+    std::fs::create_dir_all(&inside).unwrap();
+    let link = away.join("link");
+    std::os::unix::fs::symlink(away.join("real"), &link).unwrap();
+    assert_eq!(backup_to(&w, &link).await.status, 200, "a link to a folder outside is fine");
+    let (ok, said) = backed_up_now(&w).await;
+    assert!(ok, "control: {said}");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&inside, &link).unwrap();
+    let (ok, said) = backed_up_now(&w).await;
+    assert!(!ok && said.contains("inside the files Starbase shows"), "{said}");
+    assert!(std::fs::read_dir(&inside).unwrap().next().is_none(), "nothing was written there");
+}
+
+/// A folder among the files that was chosen before this was refused: backups go on, and it is said.
+#[tokio::test]
+async fn an_older_backup_folder_among_the_files_keeps_working_and_is_named() {
+    let w = world().await;
+    let to = w.app.store.full(&format!("{}/Old backups", w.boss_is));
+    std::fs::create_dir_all(&to).unwrap();
+    let key = crate::backup::new_key();
+    crate::backup::prepare(to.to_str().unwrap(), &key).unwrap();
+    crate::backup::update(&w.app.base, |s| {
+        s.extend(json!({"to": to.to_str().unwrap(), "key": key, "on": false}).as_object().unwrap().clone());
+    })
+    .unwrap();
+    assert_eq!(boss_gets(&w, "/api/backup").await.json["among_files"], json!("files"));
+    let (ok, said) = backed_up_now(&w).await;
+    assert!(ok, "{said}");
+    assert_eq!(backup_to(&w, &to).await.status, 200, "saving the other choices still works");
+}
+
+/// The hidden settings folder of an old second copy (accounts, versions) stays in the backup.
+#[tokio::test]
+async fn a_restore_leaves_the_hidden_settings_of_a_second_copy() {
+    let w = world().await;
+    for dir in ["Elsewhere/.starsheets", "Elsewhere/ann/Box", "Elsewhere/Deep/.starsheets/people"] {
+        std::fs::create_dir_all(w.app.store.full(dir)).unwrap();
+        std::fs::write(w.app.store.full(dir).join("In.json"), b"{}").unwrap();
+    }
+    let id = backed_up(&w, vec![]).await;
+    for (whose, at) in [("", "Elsewhere/"), ("Elsewhere", "")] {
+        let r = restore(&w, &w.boss, json!({"id": id, "whose": whose})).await;
+        let has = |p: &str| w.app.store.full(&format!("{}/{at}{p}", restored(&r))).exists();
+        assert!(has("ann/Box/In.json") && has("Deep"), "control: the rest came back ({whose:?})");
+        assert!(!has(".starsheets") && !has("Deep/.starsheets"), "{whose:?}");
+    }
+}

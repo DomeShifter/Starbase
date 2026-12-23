@@ -2,12 +2,31 @@
 
 use super::*;
 
+/// Home's memory of the grid as last laid out and drawn (card 348 H6b).
+#[derive(Default)]
+pub(super) struct GridLayout {
+    /// Whether grid cards carry a second line (date on, or an owner/snippet line somewhere): sets the card height.
+    pub(super) card_sub: bool,
+    /// Card 231: the grid's card width, height and picture height as last laid out (the size's
+    /// range fitted to the width), so every card, the on-screen rows and the test hook agree.
+    pub(super) card: Option<(f32, f32, f32)>,
+    /// Card 234 test hook: every grid fit this frame, (width fitted, columns, card width).
+    #[cfg(test)]
+    pub(super) fit_log: Vec<(f32, usize, f32)>,
+    /// Rows or tiles of the folder drawn in the last frame (card 191 test hook: only those on screen).
+    pub(super) rows_drawn: usize,
+    /// Where each file was last drawn (id → screen rect), for the test hook's real clicks.
+    pub(super) tile_rects: HashMap<String, egui::Rect>,
+    /// The narrow-window "Menu" drawer (folders; Drive's pages join it later) is open.
+    pub(super) menu_open: bool,
+}
+
 impl Home {
     /// Drive's one empty page (folder, Recent, Starred, a search, Shared, a kind): the shared
     /// empty state, with Upload files and New folder where files can be added.
     pub(super) fn empty_page(&mut self, ui: &mut Ui, a_folder: bool) {
         if let Some(why) = self.load_failed.clone() {
-            self.empty_kind = Some("error");
+            self.purge.empty_kind = Some("error");
             let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
             let title = if self.view == Some(View::Shared(None)) {
                 "Couldn\u{2019}t load what\u{2019}s shared with you"
@@ -40,14 +59,14 @@ impl Home {
         };
         let reading = self.loading || self.list_flight.full;
         if reading && (!self.list_flight.known || not_listed) {
-            self.empty_kind = None;
+            self.purge.empty_kind = None;
             loading_page(ui, if self.view == Some(View::Shared(None)) { "what\u{2019}s shared with you" } else { "your files" });
             return;
         }
         // Card 170 frame 7: a server folder that doesn't answer (not a missing one) says so, with
         // Try again that reads it again. Targets: `drive:unreachable`, `drive:unreachable:retry`.
         if a_folder && let Some(p) = self.unreachable_shown() {
-            self.empty_kind = Some("unreachable");
+            self.purge.empty_kind = Some("unreachable");
             let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
             let page = starbase_design::ui::error_page(
                 ui,
@@ -76,7 +95,7 @@ impl Home {
                 // A server folder still being read (after Try again, or on first open) is not
                 // missing: it says Loading until the read answers (then the folder, or "Can't reach").
                 _ if a_folder && self.shown_state().1 == crate::foldertree::Load::Loading => {
-                    self.empty_kind = Some("loading");
+                    self.purge.empty_kind = Some("loading");
                     loading_page(ui, "your files");
                     return;
                 }
@@ -102,7 +121,7 @@ impl Home {
                 _ => ("other", "folder_open", "Nothing here yet", ""),
             }
         };
-        self.empty_kind = Some(kind);
+        self.purge.empty_kind = Some(kind);
         let can_add = kind == "folder" && here.is_some();
         match house::empty_page(ui, icon, title, hint, can_add, can_add) {
             Some(house::EmptyPick::Upload) => {
@@ -161,7 +180,7 @@ impl Home {
         let (folders, files) = self.contents();
         let ctx = ui.ctx().clone();
         let mut clicked_item = false;
-        self.card_sub = files.iter().any(|f| !self.card_sub_text(f).is_empty());
+        self.grid.card_sub = files.iter().any(|f| !self.card_sub_text(f).is_empty());
         // Card 234: the grid is fitted ONCE a frame, before the scroll area, to its width less the
         // scroll bar's, whether the bar shows or not. Fitted inside, the width changed with the bar;
         // wider cards are taller, which brought the bar back, so the cards jumped every frame.
@@ -171,7 +190,7 @@ impl Home {
             if (folders.is_empty() && files.is_empty()) || (a_folder && self.unreachable_shown().is_some()) {
                 self.empty_page(ui, a_folder);
             } else {
-                self.empty_kind = None;
+                self.purge.empty_kind = None;
             }
             let order = self.shown_order();
             // Shared with me (card 316): always FOLDERS then FILES, whatever the list/card choice.
@@ -326,7 +345,7 @@ impl Home {
             if self.view == Some(View::Kind("board")) {
                 house::target(ui.ctx(), &format!("kanban:open:{id}"), resp.rect);
             }
-            self.tile_rects.insert(id.clone(), resp.rect);
+            self.grid.tile_rects.insert(id.clone(), resp.rect);
         }
         // Only on a click: worked out for every item drawn, this was the whole listing's search
         // and sort once per item per frame (card 184).
@@ -704,9 +723,9 @@ impl Home {
             // Narrow window: the folders live in the "Menu" drawer (shared with Photos).
             if narrow {
                 let before = self.view.clone();
-                let mut open = self.menu_open;
+                let mut open = self.grid.menu_open;
                 crate::foldertree::drawer_ui(ui, "drive", &mut open, |ui, room| self.left_ui(ui, room));
-                self.menu_open = open && self.view == before;
+                self.grid.menu_open = open && self.view == before;
             }
         });
         let ctx = ui.ctx().clone();
@@ -784,8 +803,8 @@ impl Home {
             self.open_purge(None);
         }
         if out.switch {
-            self.scope_all = !self.scope_all;
-            self.store.set_setting("tree_scope_drive", if self.scope_all { "all" } else { "this" });
+            self.lazy.scope_all = !self.lazy.scope_all;
+            self.store.set_setting("tree_scope_drive", if self.lazy.scope_all { "all" } else { "this" });
         }
         if let Some(r) = out.sort.as_ref() {
             egui::Popup::menu(r).show(|ui| self.sort_menu_body(ui));
@@ -854,7 +873,7 @@ impl Home {
 
     /// With "Include subfolders" on, a file from a subfolder says where it is: "In Raw › 2024".
     pub(super) fn in_folder_line(&self, f: &FileRow) -> Option<String> {
-        if !self.scope_all || !self.finder.search.trim().is_empty() {
+        if !self.lazy.scope_all || !self.finder.search.trim().is_empty() {
             return None;
         }
         let top = match self.view.as_ref()? {
@@ -906,19 +925,19 @@ impl Home {
     /// it for the cards drawn next: (columns, card width, card height). Called once a frame, before
     /// the scroll area (card 234), so the folder chips and the files share one size.
     fn fit_grid(&mut self, avail: f32) -> (usize, f32, f32) {
-        let (per, w, h, pic) = self.vo.card_fit(self.vo.dates || self.card_sub, avail);
-        self.grid_card = Some((w, h, pic));
+        let (per, w, h, pic) = self.vo.card_fit(self.vo.dates || self.grid.card_sub, avail);
+        self.grid.card = Some((w, h, pic));
         #[cfg(test)]
-        self.fit_log.push((avail, per, w));
+        self.grid.fit_log.push((avail, per, w));
         (per, w, h)
     }
 
     /// The card width, height and picture height in use (as last fitted; the size's smallest
     /// before any grid is laid out).
     pub(super) fn card_dims(&self) -> (f32, f32, f32) {
-        let (w, _, pic) = self.grid_card.unwrap_or_else(|| self.vo.card_with(true));
+        let (w, _, pic) = self.grid.card.unwrap_or_else(|| self.vo.card_with(true));
         // The height follows whether cards carry a second line now.
-        let (_, h0, pic0) = self.vo.card_with(self.vo.dates || self.card_sub);
+        let (_, h0, pic0) = self.vo.card_with(self.vo.dates || self.grid.card_sub);
         (w, pic + h0 - pic0, pic)
     }
 
@@ -941,7 +960,7 @@ impl Home {
             ui.scroll_to_rect(Rect::from_min_size(egui::pos2(ui.cursor().left(), top + r as f32 * step), vec2(cw, ch)), None);
             seen = seen.start.min(r)..seen.end.max(r + 1);
         }
-        self.drive_rows_drawn = seen.len();
+        self.grid.rows_drawn = seen.len();
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = vec2(gap, gap);
             ui.add_space(seen.start as f32 * step);
@@ -1004,7 +1023,7 @@ impl Home {
             ui.scroll_to_rect(Rect::from_min_size(egui::pos2(ui.cursor().left(), top + i as f32 * step), vec2(w, ROW)), None);
             seen = seen.start.min(i)..seen.end.max(i + 1);
         }
-        self.drive_rows_drawn = seen.len();
+        self.grid.rows_drawn = seen.len();
         ui.add_space(seen.start as f32 * step);
         let rows: Vec<ListRow> = order[seen.clone()]
             .iter()
@@ -1707,9 +1726,9 @@ mod card234_steady_grid {
                     h.step();
                     let mut seen = Vec::new();
                     for _ in 0..3 {
-                        h.state_mut().fit_log.clear();
+                        h.state_mut().grid.fit_log.clear();
                         h.step();
-                        seen.push(h.state().fit_log.clone());
+                        seen.push(h.state().grid.fit_log.clone());
                     }
                     let first = seen[0].first().copied();
                     let steady = seen.iter().all(|f| f.len() == 1 && f.iter().all(|x| Some(*x) == first));

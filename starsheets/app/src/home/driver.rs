@@ -62,6 +62,11 @@ impl Req {
     }
 }
 
+/// Routes are matched without the query, so a `?` here would never match, silently.
+fn path_only(path: &str) {
+    assert!(!path.contains('?'), "FakeServer: {path:?} has a query, but paths are compared without it: name the path only and check Req::query()");
+}
+
 type Handler = Rc<dyn Fn(&Req) -> Reply>;
 
 struct Route {
@@ -112,6 +117,7 @@ impl FakeServer {
 
     /// `method path` answers whatever `f` says for each request (a stateful server).
     pub fn on_fn(&self, method: Method, path: &str, f: impl Fn(&Req) -> Reply + 'static) {
+        path_only(path);
         self.routes.borrow_mut().push(Route { method, path: path.into(), answer: Rc::new(f) });
     }
 
@@ -131,6 +137,7 @@ impl FakeServer {
 
     /// `path` (exact, or prefix with `*`) still answers while the server is down.
     pub fn up_while_down(&self, path: &str) {
+        path_only(path);
         self.up_while_down.borrow_mut().push(path.into());
     }
 
@@ -149,6 +156,7 @@ impl FakeServer {
 
     /// Requests matching `method` and `path` (exact, or prefix with `*`).
     pub fn sent(&self, method: Method, path: &str) -> Vec<Req> {
+        path_only(path);
         let probe = Route { method, path: path.into(), answer: Rc::new(|_| Reply::Hold) };
         self.log.borrow().iter().filter(|r| probe.matches(r)).cloned().collect()
     }
@@ -171,6 +179,7 @@ impl FakeServer {
 
     /// Answers every held request whose path starts with `prefix`; returns how many.
     pub fn answer_held(&self, prefix: &str, reply: impl Fn(&Req) -> Reply) -> usize {
+        path_only(prefix);
         let held: Vec<_> = std::mem::take(&mut *self.held.borrow_mut());
         let mut n = 0;
         for (req, done) in held {
@@ -429,6 +438,21 @@ mod tests {
             s.call(&ctx, Method::Get, url, None, Box::new(move |a| f.set(f.get() + usize::from(a.is_err()))));
         }
         assert_eq!((fails.get(), s.failed()), (1, 1), "down: api/files fails, build.json still answers");
+    }
+
+    /// Each would otherwise match nothing, and a "was not sent" check would pass for nothing.
+    #[test]
+    fn fake_server_refuses_a_path_with_a_query() {
+        let refused = |what: &str, f: &dyn Fn(&FakeServer)| {
+            let s = FakeServer::new();
+            let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&s))).expect_err(what);
+            let said = e.downcast_ref::<String>().cloned().unwrap_or_default();
+            assert!(said.contains("api/bin?drive=1") && said.contains("name the path only"), "{what}: {said}");
+        };
+        refused("on", &|s| s.on(Method::Get, "api/bin?drive=1", json!({})));
+        refused("sent", &|s| drop(s.sent(Method::Get, "api/bin?drive=1")));
+        refused("up_while_down", &|s| s.up_while_down("api/bin?drive=1"));
+        refused("answer_held", &|s| drop(s.answer_held("api/bin?drive=1", |_| Reply::Hold)));
     }
 
     #[test]

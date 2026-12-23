@@ -1,4 +1,4 @@
-//! What Settings > Backups says after a restore. Its own file, because account.rs is compiled for the
+//! What Settings > Backups says after a restore, and about its folder. Its own file, because account.rs is compiled for the
 //! browser only and a test in there never runs.
 
 use serde_json::Value as Json;
@@ -9,9 +9,9 @@ pub fn restored_words(v: &Json) -> String {
     // Card 407 (James, 22 Dec): how many, never which.
     match v["drives_left_out"].as_u64().unwrap_or(0) {
         0 => {}
-        1 => said.push_str(" 1 shared drive was left out: you are not in it, or it no longer exists. To get its files, ask one of its Managers to add you, then restore again."),
+        1 => said.push_str(" 1 shared drive was left out: you are not in it, or it no longer exists. To get its files, ask one of its Managers to add you, then restore again. A deleted drive can be put back by hand: see the install guide."),
         n => said.push_str(&format!(
-            " {n} shared drives were left out: you are not in them, or they no longer exist. To get their files, ask one of each drive's Managers to add you, then restore again."
+            " {n} shared drives were left out: you are not in them, or they no longer exist. To get their files, ask one of each drive's Managers to add you, then restore again. A deleted drive can be put back by hand: see the install guide."
         )),
     }
     // Card 212: files whose backup pieces were deleted outside Starbase are named.
@@ -26,6 +26,18 @@ pub fn restored_words(v: &Json) -> String {
         ));
     }
     said
+}
+
+/// Under the backup folder (card 407): one that lies among the files, chosen before that was refused
+/// or linked in there since.
+pub fn backups_among_files_line(v: &Json) -> Option<String> {
+    let place = match v["among_files"].as_str()? {
+        "files" => "the files Starbase shows",
+        _ => "Starbase's data folder",
+    };
+    Some(format!(
+        "This folder lies inside {place}. Backups still run, but someone who can open it there and has the recovery key can read everyone's files and every shared drive. Choose a folder somewhere else."
+    ))
 }
 
 #[cfg(test)]
