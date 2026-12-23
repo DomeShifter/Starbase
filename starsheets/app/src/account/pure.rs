@@ -43,7 +43,7 @@ pub(crate) fn list_key(kind: &str) -> &'static str {
 }
 
 /// A list entry's name: its label, else its last folder.
-pub(crate) fn entry_name(e: &Json) -> String {
+fn entry_name(e: &Json) -> String {
     match e["label"].as_str().filter(|l| !l.is_empty()) {
         Some(label) => label.to_string(),
         None => crate::folderpick::short_name(e["path"].as_str().unwrap_or_default()).to_string(),

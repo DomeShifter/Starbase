@@ -74,7 +74,17 @@ mod settings_tab_tests {
         d.tags.insert("describe".into(), json!(true));
         d.preview = Some(false);
         assert_eq!(d.waiting(), ["appearance", "faces", "tags-describe", "link-preview"]);
+        // The other three, each alone.
+        let mut d = super::super::SettingsDraft { signup: Some((true, "code".into())), ..Default::default() };
+        assert_eq!(d.waiting(), ["signup"]);
+        d.signup = None;
+        d.tags.insert("on".into(), json!(true));
+        assert_eq!(d.waiting(), ["tags"]);
+        d.tags.clear();
+        d.tags.insert("model".into(), json!("large"));
+        assert_eq!(d.waiting(), ["tags-model"]);
     }
+
     #[test]
     fn one_folders_tab_and_no_server_or_storage_tab() {
         assert_eq!(super::super::settings_labels(true), ["Appearance", "Photos", "Folders", "Backups"]);
@@ -122,6 +132,7 @@ mod folder_row_tests {
         assert!(r.detail.starts_with("Can't use this folder"));
         assert_eq!(stored_line("/srv/data", "ann"), "Stored on the server in data/ann");
         assert_eq!(stored_line("", "ann"), "Stored on the server in the data folder/ann");
+        assert_eq!(stored_line("/srv/data/", ""), "Stored on the server in data", "nobody's name yet: no slash at the end");
     }
 }
 
@@ -131,10 +142,13 @@ mod removed_word_tests {
     fn every_folder_list_says_removed() {
         let src = include_str!("mod.rs");
         assert!(!src.contains(concat!("taken off", " the list.")));
-        // The rows of Your folders and of Settings > Photos (one shared list since card 170), and Server folders.
-        // It was three: card 170 also made Undo of an added folder say "Change undone.", as every other Undo does.
-        assert_eq!(src.matches("\"Folder removed.\"").count(), 2);
-        assert_eq!(src.matches("\"Folder removed from everyone.\"").count(), 1);
+        // Reads the source text of the two functions that take a folder off a list: it does not press Remove.
+        // (Undo of an added folder was a third place until card 170; it says "Change undone." now.)
+        let body = |name: &str| src.split_once(name).and_then(|(_, rest)| rest.split_once("\n    }\n")).expect(name).0;
+        let (rows, server) = (body("fn path_list_ui("), body("fn server_folders_ui("));
+        assert!(rows.contains("Method::Delete") && rows.contains("\"Folder removed.\""), "Your folders and the Photos lists");
+        assert!(server.contains("\"Folder removed.\"") && server.contains("\"Folder removed from everyone.\""), "Server folders");
+        assert_eq!(src.matches("\"Folder removed.\"").count(), 2, "a new list: name its function above");
     }
 }
 
@@ -147,7 +161,11 @@ mod path_answer_tests {
         assert_eq!(PathAnswer::from_reply(200, &json!({"ok": true}), "a"), PathAnswer::Fine);
         assert_eq!(PathAnswer::from_reply(400, &json!({"error": "No."}), "a"), PathAnswer::Refused("No.".into()));
         let w = PathAnswer::from_reply(409, &json!({"would_remove": [{"path": "u/a/b"}, {"path": "u/a/c"}]}), "a");
-        assert!(matches!(w, PathAnswer::Warn(_, 2)), "{w:?}");
+        let text = "Saving will remove \u{201c}b\u{201d} and \u{201c}c\u{201d} from the list, because they're inside \u{201c}a\u{201d}. Their files stay where they are.";
+        assert_eq!(w, PathAnswer::Warn(text.into(), 2));
+        // A 409 that names no folders is a refusal, never a warning that Save could pass; no reason given: the plain sentence.
+        assert_eq!(PathAnswer::from_reply(409, &json!({"error": "Busy."}), "a"), PathAnswer::Refused("Busy.".into()));
+        assert_eq!(PathAnswer::from_reply(500, &json!({}), "a"), PathAnswer::Refused("This folder can't be added.".into()));
     }
 }
 
