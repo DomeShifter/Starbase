@@ -42,9 +42,13 @@ Why this design, and what was rejected: [decisions.md](decisions.md) (2026-11-22
   names the revision such a change was really made on, however late it is sent (`Pending::base`),
   and keeps it off the screen until the server took it when there is a newer copy by then. The
   box for a refused paste names the cells to paste in again. What was done before joining counts
-  as made on the file as opened, if the server still has that version (Hello `have`). Cost: once
-  the room was closed (10 s after the last tab left, or a restart), a paste made offline before
-  that is refused although nobody changed anything.
+  as made on the file as opened, if the server still has that version (Hello `have`).
+- **A new room knows the revisions that showed what it opened** (card 401, `live_points.rs`). On
+  every save and opening the server notes, beside the file's versions, the hash of the contents
+  and the revisions that showed exactly those. So a paste made offline still goes in after the room
+  closed (10 s after the last tab left) or the server restarted. With other contents (someone's
+  change, an edit in Excel, an earlier version put back, a server killed before it saved) the hash
+  or the revision doesn't fit, and it is refused.
 - **Undo and redo are numbered like a change** (card 401) and always answered (`Undone`). One whose
   answer was lost is asked for again, with what the tab had heard when it was pressed; when there is
   nothing left to undo then, the tab says so. While the server waits for a finished state it takes

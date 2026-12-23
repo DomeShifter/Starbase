@@ -21,6 +21,8 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use crate::Shared;
 use crate::store::now;
 
+#[path = "live_points.rs"]
+mod points;
 #[path = "live_stop.rs"]
 pub mod stop;
 #[path = "live_taken.rs"]
@@ -716,6 +718,10 @@ struct Room {
     /// `seq` right after the file was read: while it's still that, the room's workbook is
     /// exactly what opening the file gives, so a tab that opened that version needn't get it.
     pristine_seq: Option<u64>,
+    /// The hash of the file as it was read, the revisions of earlier rooms that showed exactly
+    /// that, and the one it is here (`points::opened`).
+    read_sha: String,
+    same: (Vec<u64>, u64),
     /// The whole-file fingerprint and the `seq` it is for (worked out once per revision).
     hash: Option<(u64, String)>,
     /// A save running in the background: the `seq` it saves and where its result comes.
@@ -816,6 +822,8 @@ impl Room {
             copy_fails: 0,
             copy_failed_at: None,
             pristine_seq: None,
+            read_sha: String::new(),
+            same: (Vec::new(), 0),
             hash: None,
             saving: None,
             access_checked: Instant::now(),
@@ -828,6 +836,7 @@ impl Room {
         };
         let opened = room.open();
         if opened.is_ok() {
+            room.note_opened();
             room.refresh_imports(None);
         }
         loop {
@@ -907,6 +916,7 @@ impl Room {
             let written = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
             (crate::store::base_of(&path), bytes, written)
         };
+        self.read_sha = points::hash(&bytes);
         let mut s = Session::new();
         let b64 = gridcraft_engine::io::base64_encode(&bytes);
         s.execute("file.open", json!({ "name": name, "base64": b64 })).map_err(|e| format!("Can't open the file: {e}"))?;
@@ -1146,9 +1156,17 @@ impl Room {
         }
     }
 
+    /// The file was just read, as revision `seq`.
+    fn note_opened(&mut self) {
+        self.same = (points::opened(&self.app.store, &self.file, &self.read_sha, self.seq), self.seq);
+    }
+
     /// Every revision after `base`, or None when that can't be told: `base` is above ours, from
-    /// another room, or so old that its revisions are forgotten.
+    /// another room that showed other contents than we opened, or so old that its revisions are
+    /// forgotten.
     fn since(&self, base: u64) -> Option<Vec<&Revision>> {
+        let (same, opened) = &self.same;
+        let base = if same.contains(&base) { *opened } else { base };
         let missed = self.seq.checked_sub(base)?;
         let since: Vec<&Revision> = self.revisions.iter().filter(|r| r.seq > base).collect();
         (since.len() as u64 == missed).then_some(since)
@@ -1273,6 +1291,7 @@ impl Room {
         self.to(client, &ToClient::Applied { seq: self.seq, client: last, cseq: 0, change });
         // The tab now waits for a "saved": with nothing to save, none would come.
         if self.dirty_since.is_none() {
+            points::same_again(&self.app.store, &self.file, self.seq - 1, self.seq);
             self.to(client, &ToClient::Saved { at: self.saved_at });
         }
         let name = self.clients.get(client).map(|c| who(&c.user)).unwrap_or_default();
@@ -1763,9 +1782,9 @@ impl Room {
         let (tx, rx) = std::sync::mpsc::channel();
         let (app, file, disk, editor) = (self.app.clone(), self.file.clone(), self.disk.clone(), self.last_editor.take());
         let sheet = self.last_sheet.as_ref().map(|(_, at)| *at);
-        let taken = self.marks.to_save(); // of the same moment as `wb`
+        let (taken, seq) = (self.marks.to_save(), self.seq); // of the same moment as `wb`
         std::thread::spawn(move || {
-            let result = save_file(&app, &file, &wb, &taken, sheet, disk.as_deref(), editor.as_deref());
+            let result = save_file(&app, &file, (&wb, seq), &taken, sheet, disk.as_deref(), editor.as_deref());
             if let Ok(Some(v)) = &result
                 && thumb
                 && !app.rooms.ending.begun() // drawn when Drive next asks for it instead
@@ -2019,6 +2038,7 @@ impl Room {
             self.told = None;
             self.revision(String::new(), String::new(), Made::Server);
             self.pristine_seq = Some(self.seq);
+            self.note_opened();
             let (workbook, spills) = self.snapshot();
             self.all(&ToClient::Reset { seq: self.seq, workbook, spills });
             // Nothing is unsaved now: neither "Saving" nor an earlier "Not saved" may stay.
@@ -2069,13 +2089,13 @@ fn needs_reload(protocol: u32) -> bool {
     protocol != sync::PROTOCOL
 }
 
-/// Writes `wb` over file `id`, as long as the file on disk is still `expected` (never over a
+/// Writes `wb` (as it is at revision `seq`) over file `id`, as long as the file on disk is still `expected` (never over a
 /// change made outside StarSheets). The .xlsx is made before taking the server's file lock.
 /// Returns the file's new version. `sheet`: the sheet the file opens on (the last editor's).
 fn save_file(
     app: &Shared,
     id: &str,
-    wb: &Workbook,
+    (wb, seq): (&Workbook, u64),
     taken: &sync::taken::Taken,
     sheet: Option<usize>,
     expected: Option<&str>,
@@ -2103,6 +2123,7 @@ fn save_file(
     app.store.keep_version(id, &full).map_err(|e| failed(plain(&e)))?;
     app.store.write_file(&full, &bytes).map_err(|e| failed(plain(&e)))?;
     let version = app.store.version_of(&full).ok();
+    points::saved(&app.store, id, &bytes, seq);
     if let Some(who) = editor {
         let _ = crate::spaces::note_changed(&app.store, id, who);
     }

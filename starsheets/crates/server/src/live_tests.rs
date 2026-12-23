@@ -1249,7 +1249,7 @@ fn a_partial_walk_in_a_recheck_is_unreadable_and_drops_no_id() {
 fn a_save_while_the_hand_moved_file_is_unreadable_lands_nowhere() {
     let (app, m, o, moved, dir) = hand_moved_with_a_partial_walk();
     let wb = Workbook::default();
-    let r = save_file(&app, &m, &wb, &Default::default(), None, None, None);
+    let r = save_file(&app, &m, (&wb, 0), &Default::default(), None, None, None);
     crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
     assert!(matches!(r, Err(SaveError::Failed(_))), "the save is refused, not written somewhere");
     assert!(!dir.join("Old/m.csv").exists(), "no second copy at the old path");
