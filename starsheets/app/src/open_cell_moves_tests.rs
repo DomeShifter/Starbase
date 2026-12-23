@@ -40,6 +40,8 @@ struct Room {
     ben: Tab,
     ada: Harness<'static, SheetApp>,
     q: Queue,
+    /// The boxes she got: Enter closes one.
+    said: Vec<String>,
 }
 
 fn session() -> Session {
@@ -115,7 +117,7 @@ impl Room {
         egui_extras::install_image_loaders(&ada.ctx);
         starbase_design::fonts::install_shared_faces(&ada.ctx);
         ada.run_steps(4);
-        Room { server, seq: 1, ben: Tab { s: ben, q: ben_q }, ada, q }
+        Room { server, seq: 1, ben: Tab { s: ben, q: ben_q }, ada, q, said: Vec::new() }
     }
 
     fn click(&mut self, at: CellRef) {
@@ -200,6 +202,7 @@ impl Room {
             e.sheet_order = gridcraft_ui_egui::editor::sheet_order(&d.wb);
         }
         app.after_engine();
+        self.said.extend(app.message.clone().map(|(_, m)| m));
         self.ada.run_steps(2);
     }
 
@@ -238,9 +241,10 @@ impl Room {
             .filter(|k| before.get(*k) != after.get(*k))
             .map(|k| format!("{}!{}: {:?} -> {:?}", k.0, k.1, before.get(k).map_or("", |v| v), after.get(k).map_or("", |v| v)))
             .collect();
-        let said = self.ada.state().message.clone().map(|(_, m)| m);
+        self.said.extend(self.ada.state().message.clone().map(|(_, m)| m));
+        let said = &self.said;
         let typed = if draft == Value { "hers" } else { "*2" };
-        let shown = said.as_ref().is_some_and(|m| m.contains(typed));
+        let shown = said.iter().any(|m| m.contains(typed));
         let mut want = before.clone();
         if let Some(hers) = &hers {
             want.insert(hers.clone(), text.clone());
@@ -279,7 +283,10 @@ cases! {
     control_ben_types_elsewhere, Value, [], [("cell.set", json!({"cell": "D8", "input": "ben"}))];
     control_ben_types_elsewhere_formula, Formula, [], [("cell.set", json!({"cell": "D8", "input": "ben"}))];
     control_row_inserted_below, Value, [], [("home.insertRows", json!({"rows": "8:8"}))];
-    control_ben_pastes_over_her_cell, Value, [], [("edit.copy", json!({"range": "D8"})), ("edit.paste", json!({"at": "B5"}))];
+
+    // A paste comes as a whole sheet: her place is still there.
+    ben_pastes_elsewhere, Value, [], [("edit.copy", json!({"range": "D8"})), ("edit.paste", json!({"at": "D15"}))];
+    ben_pastes_over_her_cell, Value, [], [("edit.copy", json!({"range": "D8"})), ("edit.paste", json!({"at": "B5"}))];
 
     row_inserted_above, Value, [], [("home.insertRows", json!({"rows": "2:2"}))];
     row_inserted_above_formula, Formula, [], [("home.insertRows", json!({"rows": "2:2"}))];
@@ -308,20 +315,29 @@ cases! {
     a_merge_above_moves_onto_her_address, Value, [("home.mergeCells", json!({"range": "B3:B4", "force": true}))], [("home.insertRows", json!({"rows": "2:2"}))];
 }
 
-/// Ben takes his inserted row back while she types: the server sends a finished state.
-#[test]
-fn ben_undoes_his_row() {
+/// Ben does `id` and takes it back while she types: the server sends a finished state.
+fn while_ben_undoes(what: &str, id: &str, p: Json) {
     let mut room = Room::new(&[]);
     let before = wb(&room.server);
-    for c in room.ben_does("home.insertRows", json!({"rows": "2:2"})) {
+    for c in room.ben_does(id, p) {
         room.hears(&c);
     }
     room.ada_types("r4", Value);
-    let change = sync::state_change("home.insertRows", &wb(&room.server), &before);
+    let change = Change::State { patch: sync::make_patch(&wb(&room.server), &before) };
     sync::apply(&mut room.server, &change).unwrap();
     room.seq += 1;
     room.hears(&change);
-    room.enter_and_check("ben_undoes_his_row", "r4", Value);
+    room.enter_and_check(what, "r4", Value);
+}
+
+#[test]
+fn ben_undoes_his_row() {
+    while_ben_undoes("ben_undoes_his_row", "home.insertRows", json!({"rows": "2:2"}));
+}
+
+#[test]
+fn ben_undoes_something_elsewhere() {
+    while_ben_undoes("ben_undoes_something_elsewhere", "cell.set", json!({"cell": "D15", "input": "ben"}));
 }
 
 /// Her tab gets the whole file again while she types (`Reset`), a row further down.
