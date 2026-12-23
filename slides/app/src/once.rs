@@ -38,7 +38,7 @@ fn answers(e: &Event, ask: Ask) -> bool {
 pub struct Own {
     /// The text copied last: Ctrl+Shift+V of it goes in without its look.
     text: Option<String>,
-    /// The copy never reached the computer's clipboard (plain http), which still holds something older.
+    /// The clipboard refused the copy (plain http), so it still holds something older.
     only_here: bool,
 }
 

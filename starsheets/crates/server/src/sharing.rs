@@ -553,7 +553,7 @@ impl Access {
         // Locked is open for a while in memory only (not a saved setting), so its state right
         // now is part of the key; the view is built with that same state, so a Locked closing
         // mid-build can only hide more, never show a closed Locked's pictures.
-        let open = with_locked && user.is_some_and(|u| crate::photos::locked::is_open(&u.username, true));
+        let open = with_locked && user.is_some_and(|u| crate::photolink::is_open(&u.username, true));
         let stamp = crate::mounts::table_stamp(store);
         // Tests: a view made with the hiding switched off is never given once it is on again.
         #[cfg(test)]
@@ -659,7 +659,7 @@ impl Access {
         let folder_ids: HashMap<String, String> =
             store.folder_index().iter().filter(|(_, p)| allowed(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
         let folders = folder_ids.iter().filter_map(|(p, id)| Some((p.clone(), by_id.get(id)?.clone()))).collect();
-        let mut hidden = crate::photos::locked::hidden_for(store, user.map(|u| u.username.as_str()), with_mine);
+        let mut hidden = crate::photolink::hidden_for(store, user.map(|u| u.username.as_str()), with_mine);
         let drives: HashMap<String, Role> = if auth && store.spaces { crate::drives::access_roles(store, me) } else { Default::default() };
         // Card 303, THE id rule (review 5): a file in a shared drive I'm not in is left out of this
         // view altogether, not hidden, so `file_role` and every path lookup through `file_paths`

@@ -117,7 +117,7 @@ fn shown(store: &Store, me: &str, access: &Access, n: &Value) -> Option<Value> {
         }
         // Card 355 S7: an album is the reader's through the member list only (the link setting
         // shows no notice); the owner's file can't be read = no notice.
-        "album" => crate::photos::shared_albums::member_view(store, me, key).map(|(name, role)| (name, role.name().into()))?,
+        "album" => crate::photolink::album_member_view(store, me, key).map(|(name, role)| (name, role.name().into()))?,
         _ => return None,
     };
     let by = n["by"].as_str().unwrap_or("");

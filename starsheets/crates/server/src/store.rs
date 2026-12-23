@@ -2837,7 +2837,7 @@ impl Store {
         index.values_mut().for_each(follow);
         self.save_index(index)?;
         transfer::crash_at(2)?;
-        crate::photos::folder_moved(self, old, new);
+        crate::photolink::folder_moved(self, old, new);
         let mut folders = self.load_folders();
         folders.values_mut().for_each(follow);
         self.save_folders(&folders)?;
@@ -4681,7 +4681,7 @@ impl Store {
             let back = back_with_sidecar(&to, &from, &sidecar_of(&from));
             return Err(self.take_back(before, index, e, back).into());
         }
-        crate::photos::file_moved(self, path, new);
+        crate::photolink::file_moved(self, path, new);
         Ok(())
     }
 
@@ -4695,7 +4695,7 @@ impl Store {
             let there = back.is_ok();
             let e = self.take_back(before, index, e, back);
             if there {
-                crate::photos::folder_moved(self, new, path);
+                crate::photolink::folder_moved(self, new, path);
             }
             return Err(e.into());
         }

@@ -891,3 +891,37 @@ fn people_signed_in_here_wraps_on_a_narrow_window_and_is_never_cut() {
     let r = h.get_by_label("People signed in here").rect();
     assert!(r.height() > crate::current::text::BODY * 1.6, "wrapped onto two lines, not cut: {r:?}");
 }
+
+/// Card 430: "Copied" only when the clipboard took it; the link to copy by hand when it did not.
+#[test]
+fn copy_link_says_copied_only_when_it_is() {
+    use crate::copy_out::answer;
+    let mut h = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
+    h.get_by_label("Copy link (needs sign-in)").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Copied").is_none(), "not before the clipboard answered");
+    answer(&h.ctx, "link", false);
+    h.run_steps(3);
+    assert!(h.query_by_label("Copied").is_none() && h.query_by_label_contains("Couldn't copy here").is_some());
+    answer(&h.ctx, "link", true);
+    h.run_steps(3);
+    assert!(h.query_by_label("Copied").is_some() && h.query_by_label_contains("Couldn't copy here").is_none());
+    h.run_steps(16);
+    assert!(h.query_by_label("Copied").is_none(), "gone after a few seconds");
+}
+
+#[test]
+fn copy_public_link_says_what_became_of_it() {
+    use crate::copy_out::answer;
+    let mut d = with_extras(Role::Owner, Kind::Slides, true);
+    d.public.as_mut().unwrap().now.on = true;
+    let mut h = harness(d, vec2(1280.0, 900.0), &Look::LIGHT);
+    answer(&h.ctx, "public link", false);
+    h.run_steps(3);
+    assert!(h.query_by_label("Copied").is_none() && h.query_by_label_contains("Couldn't copy here").is_some());
+    answer(&h.ctx, "public link", true);
+    h.run_steps(3);
+    assert!(h.query_by_label("Copied").is_some() && h.query_by_label_contains("Couldn't copy here").is_none());
+    h.run_steps(16);
+    assert!(h.query_by_label("Copied").is_none(), "gone after a few seconds");
+}

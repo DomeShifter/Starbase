@@ -130,7 +130,7 @@ impl Store {
                     index.insert(fid.clone(), to.clone());
                     results.insert(fid.clone(), result(&fid, &from, &to));
                     // Photos follows under the store lock, as a single Move (card 275).
-                    crate::photos::file_moved(self, &from, &to);
+                    crate::photolink::file_moved(self, &from, &to);
                     landed.push((from, to.clone()));
                     moved.push((fid, to));
                 }
