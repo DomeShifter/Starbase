@@ -193,6 +193,58 @@ async fn the_first_save_of_someone_it_is_shared_with_keeps_it_too() {
     assert_eq!(h.json["versions"][0]["author"], owner.as_str(), "who brought it, not who saved over it");
 }
 
+/// A `.docx` saying "Hello world", with a comment on it when `comment` says something.
+fn letter(comment: &str) -> Vec<u8> {
+    use std::io::Write;
+    const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let (start, end) = if comment.is_empty() {
+        ("", "")
+    } else {
+        (r#"<w:commentRangeStart w:id="0"/>"#, r#"<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>"#)
+    };
+    let body = format!("<w:document {NS}><w:body><w:p>{start}<w:r><w:t>Hello world</w:t></w:r>{end}</w:p></w:body></w:document>");
+    let mut parts = vec![
+        ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>"#.to_string()),
+        ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_string()),
+        ("word/document.xml", body),
+    ];
+    if !comment.is_empty() {
+        parts.push((
+            "word/comments.xml",
+            format!(r#"<w:comments {NS}><w:comment w:id="0" w:author="Me"><w:p><w:r><w:t>{comment}</w:t></w:r></w:p></w:comment></w:comments>"#),
+        ));
+    }
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, text) in parts {
+        z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(text.as_bytes()).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+/// A commenter's save may be the first one, and their role may not name versions. The server
+/// does: the file is kept by name all the same.
+#[tokio::test]
+async fn a_commenters_first_save_keeps_the_file_as_it_came() {
+    let d = Desk::new().await;
+    let cass = crate::tests::fresh_user("cass");
+    assert_eq!(post(&d.app, &d.ip, "/api/users", &d.boss, json!({"username": cass, "name": cass, "password": "casspassword"})).await.status, 200);
+    let who = cookie_of(&post(&d.app, &d.ip, "/api/login", "", json!({"username": cass, "password": "casspassword"})).await);
+    let id = d.upload("Letter.docx", &letter("")).await;
+    let g = post(&d.app, &d.ip, &format!("/api/files/{id}/sharing"), &d.boss, json!({"people": {cass.as_str(): "comment"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let h = send(&d.app, &d.ip, "GET", &format!("/api/files/{id}/history"), &d.boss, &[], vec![]).await;
+    let version = h.json["current"]["version"].as_str().unwrap().to_string();
+    let g = send(&d.app, &d.ip, "PUT", &format!("/api/files/{id}"), &who, &[("if-match", &version)], letter("Nice")).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_ne!(g.json["version"].as_str(), Some(version.as_str()), "the comment was saved");
+    assert_eq!(d.names(&id).await, [CAME]);
+    let v = d.post(&format!("/api/files/{id}/versions/current/name?name=x"), b"").await;
+    assert_eq!(v["ok"], true, "the owner may name one");
+    let v = send(&d.app, &d.ip, "POST", &format!("/api/files/{id}/versions/current/name?name=x"), &who, &[], vec![]).await;
+    assert_eq!(v.status, 403, "a commenter may not");
+}
+
 /// A crash half-way through keeping the file (its half copy is not a version) or a save that
 /// failed after it: the next save still has the file as it came, once.
 #[tokio::test]
