@@ -110,10 +110,12 @@ fn heard(t: &mut Tab) -> Option<ToClient> {
     let end = std::time::Instant::now() + Duration::from_secs(60);
     while std::time::Instant::now() < end {
         match t.rx.try_recv() {
-            Ok(m) => match serde_json::from_str(&m).unwrap() {
-                m @ (ToClient::Applied { .. } | ToClient::Rejected { .. } | ToClient::NoAccess { .. } | ToClient::Welcome { .. }) => return Some(m),
-                _ => {}
-            },
+            Ok(m) => {
+                let m: ToClient = serde_json::from_str(&m).unwrap();
+                if matches!(m, ToClient::Applied { .. } | ToClient::Rejected { .. } | ToClient::NoAccess { .. } | ToClient::Welcome { .. }) {
+                    return Some(m);
+                }
+            }
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return None,
             Err(tokio::sync::mpsc::error::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(2)),
         }
