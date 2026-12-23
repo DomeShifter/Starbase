@@ -212,9 +212,11 @@ fn words_of(paras: &[&str], span: Span) -> String {
 /// emoji, a flag.
 fn cuts_a_letter(text: &[char], at: usize) -> bool {
     let (Some(before), Some(after)) = (at.checked_sub(1).and_then(|i| text.get(i)), text.get(at)) else { return false };
-    let flag = |c: &char| matches!(*c, '\u{1F1E6}'..='\u{1F1FF}');
-    let joins = matches!(*after,
-        '\u{300}'..='\u{36F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{200D}'
-        | '\u{FE00}'..='\u{FE0F}' | '\u{FE20}'..='\u{FE2F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}');
-    joins || *before == '\u{200D}' || (flag(before) && flag(after))
+    // By number: they are looked for, never drawn.
+    let (before, after) = (u32::from(*before), u32::from(*after));
+    let flag = |c: u32| (0x1F1E6..=0x1F1FF).contains(&c);
+    let joins = matches!(after,
+        0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0x200D
+        | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F);
+    joins || before == 0x200D || (flag(before) && flag(after))
 }
