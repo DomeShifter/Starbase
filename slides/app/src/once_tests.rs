@@ -60,7 +60,7 @@ impl Deck {
         let mut d = Self { h, clipboard: "OLD".into(), http: false };
         let old = d.slides().len();
         for (i, name) in ["ONE", "TWO", "THREE"].iter().enumerate() {
-            d.run("slide.new", json!({ "at": old + i }));
+            d.run("slide.new", json!({"at": old + i, "layout": "blank"}));
             d.run("slide.go", json!({ "index": old + i }));
             d.run("insert.textBox", json!({"rect": [100, 300, 300, 40], "text": name}));
         }
@@ -328,7 +328,9 @@ fn kittest_card430_ctrl_shift_v_pastes_once_without_the_look() {
         d.run("text.selectAll", json!({}));
         d.paste(way, Modifiers::SHIFT);
         assert_eq!(d.run("text.get", json!({}))["text"], "own", "{way:?}");
-        assert_eq!(d.dump().matches("bold: Some(true)").count(), 1, "{way:?}: only the first box is bold: {}", d.dump());
+        let (dump, bold) = (d.dump(), "bold: Some(true)");
+        let (before, pasted) = dump.rsplit_once("TextBox").unwrap();
+        assert!(before.contains(bold) && !pasted.contains(bold), "{way:?}: only the first box is bold: {dump}");
     }
 }
 
