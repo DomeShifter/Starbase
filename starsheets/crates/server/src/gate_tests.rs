@@ -77,6 +77,16 @@ async fn the_gate_refuses_a_store_route_with_no_rule() {
     }
 }
 
+/// Asked straight at the gate: over HTTP the sign-in check before it answers first and hides this one.
+#[tokio::test]
+async fn the_gate_itself_refuses_nobody_signed_in() {
+    let (app, _, _) = owned().await;
+    for (m, p) in [("GET", &["files"][..]), ("POST", &["files"]), ("GET", &["bin"]), ("GET", &["usage"]), ("GET", &["transfers"])] {
+        assert_eq!(ask(&app, m, p, &[], None, Value::Null).await, Err((401, json!({"error": "please sign in"}))), "{m} {p:?}");
+        assert!(ask(&app, m, p, &[], Some("boss"), Value::Null).await.is_ok(), "positive control: {m} {p:?} signed in");
+    }
+}
+
 #[tokio::test]
 async fn a_viewer_cannot_send_can_restore() {
     let (app, ip, boss, vic, id) = shared_doc().await;

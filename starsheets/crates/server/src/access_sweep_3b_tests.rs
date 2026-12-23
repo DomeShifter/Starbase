@@ -6,7 +6,7 @@
 //!
 //! Findings (reported in the PR, pinned below so a fix has to change the test on purpose):
 //! - `upload_id_oracle`: a person with no Edit on an upload's folder gets 403 for a REAL upload id
-//!   and 404 for a made-up one (the folder gate in main.rs runs before the starter check in the
+//!   and 404 for a made-up one (the folder gate in gate.rs runs before the starter check in the
 //!   store). Upload ids are 128-bit random, so nothing can be guessed; the answer is not uniform.
 
 use std::time::Duration;

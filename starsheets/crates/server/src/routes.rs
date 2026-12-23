@@ -11,7 +11,7 @@
 //! family row it carves out of (`POST /api/avatar` before `/api/avatar/...`).
 //!
 //! A request with no row fails closed: it needs sign-in, gets the small body limit, any
-//! non-GET still resets the list cache, and `gate` (main.rs) refuses it (card 336 S5).
+//! non-GET still resets the list cache, and `gate` (gate.rs) refuses it (card 336 S5).
 
 /// One piece of a path pattern (the words after `/api/`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +112,7 @@ pub enum Lists {
     ReadsOnly(&'static str),
 }
 
-/// The access check `gate` (main.rs) runs before `Store::route`. Store routes only.
+/// The access check `gate` (gate.rs) runs before `Store::route`. Store routes only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gate {
     /// `files` and everything under one file (role on the file or the folder it goes in).
