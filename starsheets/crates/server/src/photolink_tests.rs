@@ -1,6 +1,6 @@
 //! Card 379 slice B2: the border around Photos, and the doors no other test noticed when their
-//! call was left out (an account's removal, the backup's index copy, a video's poster, the name
-//! of a kept link preview).
+//! call was left out (an account's removal, a video's poster, the name of a kept link preview; the
+//! backup's index copy is in `backup_tests.rs`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -160,34 +160,6 @@ async fn a_removed_account_leaves_every_album_and_takes_its_own_along() {
     assert_eq!(seen("bob"), None, "bob is still on the album's member list");
     assert!(photos::albums::load_for(&app, "bob").is_empty(), "a new bob would find the old one's albums");
     assert_eq!(photos::albums::load_for(&app, "ann").len(), 1, "ann keeps her album");
-}
-
-/// A backup holds a copy of the photo index: Photos makes it before the files are read.
-#[tokio::test]
-async fn a_backup_carries_a_fresh_copy_of_the_photo_index() {
-    let (app, _ip, _boss) = owned().await;
-    let _photos = photos::service(&app.store).expect("photos starts");
-    let copy = app.store.meta().join(photos::index_copy::META_COPY);
-    let inside = copy.strip_prefix(&app.store.root).unwrap().to_path_buf();
-    let base = crate::testapp::temp_folder("starbase-photolink-backup");
-    std::fs::create_dir_all(&base).unwrap();
-    let to = base.join("backups");
-    let key = crate::backup::new_key();
-    crate::backup::prepare(to.to_str().unwrap(), &key).unwrap();
-    crate::backup::update(&base, |s| {
-        s.insert("to".into(), json!(to.to_str().unwrap()));
-        s.insert("key".into(), json!(key));
-    })
-    .unwrap();
-    assert!(!copy.exists(), "control: no copy yet");
-    crate::backup::start(&base).unwrap().run(&base, &app.store.root, "test").unwrap();
-    let kept = crate::backup::list(&base).unwrap();
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    let back = base.join("restored");
-    crate::backup::restore_skipping(&base, kept[0]["id"].as_str().unwrap(), "", &back, &|_| None).unwrap();
-    assert!(back.join(".starsheets/users.json").is_file(), "control: the settings folder came back");
-    let bytes = std::fs::read(back.join(inside)).expect("the backup holds no copy of the photo index");
-    assert!(bytes.starts_with(b"SQLite format 3"), "a whole index file");
 }
 
 /// The boxes of an MP4 (or of one of its boxes): each kind with its whole bytes.
