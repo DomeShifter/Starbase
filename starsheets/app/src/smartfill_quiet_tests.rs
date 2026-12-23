@@ -348,10 +348,12 @@ fn the_key_shows_what_does_not_come_by_itself() {
     // A quiet column; a card that was asked for counts for nothing.
     let mut h = beside(&NAMES);
     typed(&mut h, "B", 1, &FIRST[..4]);
-    for at in ["B5", "B6", "B7"] {
-        assert!(quiet_on(&mut h, at));
+    for (row, name) in (5..8).zip(&FIRST[4..]) {
+        let at = format!("B{row}");
+        assert!(quiet_on(&mut h, &at));
         smart_fill_key(&mut h);
         assert!(card(&h), "asked for on {at}");
+        run(&mut h, "cell.set", json!({"cell": at, "input": name}));
     }
     let mut h = beside(&NAMES);
     typed(&mut h, "B", 1, &FIRST[..1]);
