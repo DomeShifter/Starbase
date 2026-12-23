@@ -38,8 +38,30 @@ Why this design, and what was rejected: [decisions.md](decisions.md) (2026-11-22
   that tab's own (also from before reconnecting) or an import refresh; anything it can't tell
   (a revision of another room, above its own, or forgotten) is refused. After a refusal the
   revision goes up for that tab alone, so a second paste made before it heard is refused too.
-  Revisions start at the clock when a room opens, so two rooms never share one. Limit: a tab
-  that was offline still sends its waiting paste as if made on the newest copy.
+  Revisions start at the clock when a room opens, so two rooms never share one. A tab always
+  names the revision such a change was really made on, however late it is sent (`Pending::base`),
+  and keeps it off the screen until the server took it when there is a newer copy by then. The
+  box for a refused paste names the cells to paste in again. Another paste made while one is off
+  the screen doesn't hold that one, so it names no revision (0) and is refused. What was done
+  before joining counts as made on the file as opened, if the server still has that version (Hello
+  `have`). If it sends its copy whole, someone may have changed what a paste would carry with it
+  (a comment, a chart), so the paste is refused.
+- **A new room knows the revisions that showed what it opened** (card 401, `live_points.rs`). On
+  every save and opening the server notes, beside the file's versions, the hash of the contents
+  and the revisions that showed exactly those. So a paste made offline still goes in after the room
+  closed (10 s after the last tab left) or the server restarted. With other contents (someone's
+  change, an edit in Excel, an earlier version put back, a server killed before it saved) the hash
+  or the revision doesn't fit, and it is refused. The note holds the look too (`sync::look`: sheet
+  names, and every style by its number): reading a file again can number its styles otherwise, and
+  her paste would then give the sheets beside it wrong formats. So it is also refused when Clip was
+  used and a new format made after it, or cells of a .csv were formatted, since the file was opened.
+- **Undo and redo are numbered like a change** (card 401) and always answered (`Undone`). One whose
+  answer was lost is asked for again, with what the tab had heard when it was pressed; when there is
+  nothing left to undo then, the tab says so. While the server waits for a finished state it takes
+  no undo: the tab sends it again after that. Offline, Ctrl+Z takes back only what never went out
+  (Ctrl+Y brings it back); anything else can't be undone then, which is said, also once an
+  undo has been waiting for its answer for 2 s (a slow line, or a dead one the browser hasn't noticed). Nothing is kept to be
+  undone later. What can be redone is kept per tab in the room, also over a reconnect.
 - **What was done after a refused change goes with it** (card 401). Until a tab hears that the
   server refused a change of its (typing into a cell apart), its screen shows something that
   never was in the file: rows "emptied" by a cut and paste still hold what was cut. So everything
@@ -50,6 +72,24 @@ Why this design, and what was rejected: [decisions.md](decisions.md) (2026-11-22
   tab gives the same changes up itself and shows one box. A tab from before this shows a box per
   refused change, and since its undo names no revision, its first undo after a refusal is answered
   with a message and the next one counts.
+- **A change is done once** (card 401, protocol 11). Each change of a tab has a number that stays
+  the same when it is sent again. The room keeps the last number it answered per tab, and Welcome
+  says what became of what the tab sent (`done`), so a change whose answer was lost with the
+  connection is not sent again, and a refusal nobody heard is still told. The numbers are saved
+  inside the .xlsx, in our section (`taken`: a short hash of user name and random tab id, and the
+  number; at most 200 tabs), so contents and numbers change in one write and fit after a crash, a
+  version put back or an edit in Excel. The server takes them out on opening; tabs never have them.
+  - **Can't tell:** a tab the file doesn't know is told so up to `forgot`. For a file without the
+    section (a .csv, any file not saved live yet) that is when it was last written, plus a minute
+    for the disk's clock. The tab's numbers go on from there, never from its own clock, and a
+    change that never went out gets a new one when it joins: so a change numbered later than the
+    file was written can't be in it and is simply sent. What can't be told is not sent again; the
+    box names the cells with what was typed. A number more than a day ahead is not believed.
+  - When a tab comes back, its older connection is let go first. A server that stops closes each
+    connection with code 4001 after its last answer: what waits then was not taken, if that
+    connection had its Welcome.
+- **Not saved is said** (protocol 11). `NotSaved` tells the open tabs why a save failed, Welcome
+  tells a tab that joins (`dirty`, `save_problem`), and the title row shows it until `Saved`.
 - **Who is who** (protocol 8): the server names each connection; a tab can't speak, edit or
   undo as another tab. Access is checked again every 30 s and at once after a sharing change:
   someone who lost access is disconnected, someone made a viewer (or an editor) gets the file
