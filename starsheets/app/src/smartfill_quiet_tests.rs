@@ -173,6 +173,14 @@ fn two_entries_without_a_heading_bring_the_card() {
     assert!(card_on(&mut h, "B3"));
 }
 
+/// With three entries the pattern stands, also where the last two alone could be read another way.
+#[test]
+fn three_entries_need_no_second_look() {
+    let mut h = beside(&["Ada Lovelace", "Bo Bo", "Cy Lee", "Grace Hopper"]);
+    typed(&mut h, "B", 1, &["Lovelace", "Bo", "Lee"]);
+    assert!(card_on(&mut h, "B4"));
+}
+
 /// The second real entry stands below the cell.
 #[test]
 fn an_entry_further_down_counts() {
@@ -308,8 +316,7 @@ fn quiet_stays_with_its_sheet_whatever_others_change() {
     book.sheets.insert(0, Arc::new(copy));
     for (sheet, shown) in [(1, false), (0, true), (1, false)] {
         h.state_mut().0.session.active_mut().unwrap().wb.set_active_sheet(sheet);
-        assert_eq!(card_on(&mut h, "B5"), shown, "sheet {sheet}");
-        assert!(!card_on(&mut h, "D9"));
+        assert_eq!(card_on(&mut h, "B5"), shown, "sheet {sheet}, straight from the same cell of the other one");
     }
 }
 

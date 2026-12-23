@@ -98,7 +98,7 @@ def main():
                 invalid(f"cannot select {at}")
             time.sleep(0.4)
 
-        def fill(p, col, values, pictures=(), start=1):
+        def fill(p, col, values, pictures=(), start=1, part="names"):
             """Types `values` down the column; the rows whose empty cell had the card before anything was typed there."""
             rows = []
             go(p, f"{col}{start}")
@@ -109,7 +109,7 @@ def main():
                 if card(p):
                     rows.append(i)
                 if i in pictures:
-                    s.shot(f"{browser}-c493-{col}{i}", page=p)
+                    s.shot(f"{browser}-c493-{part}-{col}{i}", page=p)
                 p.keyboard.type(v, delay=15)
                 p.keyboard.press("Enter")
             # The page has taken the last Enter: a selection set before that would move one down.
@@ -119,7 +119,7 @@ def main():
 
         p = fresh(GAMES)
         for col, values in TABLE.items():
-            rows = fill(p, col, values, (3, 6))
+            rows = fill(p, col, values, (3, 6), part="table")
             print(f"CARDS {browser} table {col}: {len(rows)} (rows {rows})", flush=True)
             if column(p, col) != values:
                 invalid(f"column {col} is not what was typed: {column(p, col)}")

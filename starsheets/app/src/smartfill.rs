@@ -210,7 +210,6 @@ impl SmartFill {
     /// Accepted: the column starts anew.
     fn accepted(&mut self, col: u32) {
         *self.column(col) = Offers::default();
-        self.staying = None;
     }
 
     /// Ctrl+Alt+Y was pressed: whether it fills now. It fills only what the card had on the screen
