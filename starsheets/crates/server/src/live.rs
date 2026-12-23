@@ -2111,6 +2111,8 @@ fn save_file(
     sync::taken::put(&mut wb, taken);
     let name = app.store.path_of(id).ok().flatten().map(|p| crate::store::base_of(&p)).unwrap_or_else(|| "file.xlsx".into());
     let bytes = gridcraft_engine::io::save_bytes(&wb, &name).map_err(|e| failed(e.to_string().into()))?;
+    // The contents are hashed before the lock too: a big file takes a while.
+    let sha = points::hash(&bytes);
     #[cfg(test)]
     tests::on_save(&app.store.root).map_err(|e| failed(e.into()))?;
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2123,7 +2125,7 @@ fn save_file(
     app.store.keep_version(id, &full).map_err(|e| failed(plain(&e)))?;
     app.store.write_file(&full, &bytes).map_err(|e| failed(plain(&e)))?;
     let version = app.store.version_of(&full).ok();
-    points::saved(&app.store, id, &bytes, seq);
+    points::saved(&app.store, id, &sha, seq);
     if let Some(who) = editor {
         let _ = crate::spaces::note_changed(&app.store, id, who);
     }

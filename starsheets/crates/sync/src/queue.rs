@@ -50,6 +50,8 @@ struct Asked {
     sent: bool,
     /// The connection was lost before its answer.
     again: bool,
+    /// When it was last asked (`Queue::now`).
+    at: f64,
 }
 
 impl Asked {
@@ -147,7 +149,13 @@ pub struct Queue {
     too_big_moved: bool,
     /// This connection had its Welcome.
     welcomed: bool,
+    /// Seconds, on any clock that only goes on (`clock`).
+    now: f64,
 }
+
+/// An undo without an answer for this many seconds: the connection is taken for dead, and no more
+/// are asked for.
+const NO_ANSWER: f64 = 2.0;
 
 impl Queue {
     /// Whether every change was confirmed (one still being dragged is not a change yet).
@@ -167,18 +175,29 @@ impl Queue {
         self.taken_back.clear();
     }
 
+    /// The time now, before the steps and messages of this moment.
+    pub fn clock(&mut self, now: f64) {
+        self.now = now;
+    }
+
     /// The server's copy at `seq` is the file as this tab opened it: what was done here before
-    /// joining was made on that revision.
+    /// joining was made on that revision. Later, revision 0 means what it says.
     pub fn opened_at(&mut self, seq: u64) {
+        if self.confirmed.is_some() {
+            return;
+        }
         let bases = self.pending.iter_mut().chain(&mut self.taken_back).map(|p| &mut p.base);
         bases.chain(self.held.iter_mut().map(|(_, base)| base)).filter(|base| **base == 0).for_each(|base| *base = seq);
     }
 
-    /// Not yet (tests first).
-    pub fn opened_like(&mut self, _seq: u64, _wb: &Workbook) {}
-
-    /// Not yet (tests first).
-    pub fn clock(&mut self, _now: f64) {}
+    /// The server sent its copy whole: the same as `opened_at` when it is what this tab opened,
+    /// its styles under the same numbers.
+    pub fn opened_like(&mut self, seq: u64, wb: &Workbook) {
+        let same = |b: Arc<Workbook>| b.styles.iter().eq(wb.styles.iter()) && crate::fingerprint(&b) == crate::fingerprint(wb);
+        if self.confirmed.is_none() && self.before_ours().is_some_and(same) {
+            self.opened_at(seq);
+        }
+    }
 
     /// The workbook as it was before what waits here. None: nothing does.
     pub fn before_ours(&self) -> Option<Arc<Workbook>> {
@@ -228,6 +247,9 @@ impl Queue {
         self.cseq += 1;
         self.taken_back.clear();
         let pasted = pasted_at(&st);
+        // Whole sheets made while others are off the screen don't hold those: made on no copy the
+        // server has, or they would take them away again.
+        let base = if matches!(change, Change::State { .. }) && self.pending.iter().any(|p| p.hidden) { 0 } else { base };
         let p = Pending { cseq: self.cseq, id: st.id, change, base, hidden: false, pasted, before: st.before, after: st.after, sent: online };
         let send = if online { vec![p.message()] } else { Vec::new() };
         self.pending.push_back(p);
@@ -244,7 +266,8 @@ impl Queue {
         // Not a change an earlier undo is still waiting for: that one would then reach the step before.
         let last_asked = self.asked.last().map_or(0, |a| a.cseq);
         let ours = if redo { !self.taken_back.is_empty() } else { self.pending.back().is_some_and(|p| !p.sent && p.cseq > last_asked) };
-        if !online && !ours {
+        let unanswered = self.asked.iter().any(|a| self.now - a.at > NO_ANSWER);
+        if (!online || unanswered) && !ours {
             if shown {
                 // The engine's own list goes back too, or later presses would find nothing there.
                 let log = s.sync_log.take();
@@ -283,7 +306,7 @@ impl Queue {
         }
         self.undo_after = self.cseq;
         self.cseq += 1;
-        let ask = Asked { cseq: self.cseq, redo, heard: self.seq, sent: true, again: false };
+        let ask = Asked { cseq: self.cseq, redo, heard: self.seq, sent: true, again: false, at: self.now };
         heard.send.push(ask.message());
         self.asked.push(ask);
         heard
@@ -424,6 +447,7 @@ impl Queue {
             }
             a.again = true;
             a.sent = true;
+            a.at = self.now;
             let meant = lost.iter().any(|(p, _): &(Pending, _)| p.cseq < a.cseq);
             fell |= meant;
             !meant

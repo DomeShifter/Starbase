@@ -35,9 +35,10 @@ pub(super) fn hash(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The file was saved with these `bytes`, as it is at revision `rev`.
-pub(super) fn saved(store: &Store, file: &str, bytes: &[u8], rev: u64) {
-    write(store, file, &hash(bytes), &[rev]);
+/// The file was saved with contents of this `sha`, as it is at revision `rev`. Under the same lock
+/// as the file itself.
+pub(super) fn saved(store: &Store, file: &str, sha: &str, rev: u64) {
+    write(store, file, sha, &[rev]);
 }
 
 /// The file was opened with contents of this `sha`, which is revision `rev` now. The earlier

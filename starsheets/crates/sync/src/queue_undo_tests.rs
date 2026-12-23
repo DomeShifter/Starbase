@@ -380,7 +380,7 @@ fn queue_undo_is_not_piled_up_on_a_dead_connection() {
         assert!(h.send.is_empty());
         assert_eq!(h.undo.as_deref(), Some(if id == "edit.undo" { NO_UNDO_NOW } else { NO_REDO_NOW }));
     }
-    assert_eq!(["B3", "B4", "B5"].map(|c| cell(&a.s, c)), ["typed", "", ""]);
+    assert_eq!(["B3", "B4", "B5"].map(|c| cell(&a.s, c)), ["typed"; 3], "only the answer changes the screen");
     // Back again: what was asked is asked again, and she can go on.
     a.q.closed(1006);
     assert_eq!(rejoin(&mut a, &server, &took(5)).send.len(), 2);
@@ -395,24 +395,30 @@ fn queue_undo_is_not_piled_up_on_a_dead_connection() {
 }
 
 /// The file was opened after someone's save, by a room that did not read it from the disk: the
-/// whole workbook comes, and it is what this tab had opened.
+/// whole workbook comes. Her paste fits it when it is what this tab had opened, formats included.
 #[test]
 fn queue_paste_before_joining_fits_the_same_file_sent_whole() {
-    for (seq, differs) in [(20, false), (20, true)] {
+    for (hers, theirs, base) in [("home.bold", "home.bold", 20), ("home.bold", "home.italic", 0), ("home.bold", "home.fillColor", 0)] {
+        let format = |id: &str| json!({"range": "A1", "color": (id == "home.fillColor").then_some("#FF0000")});
         let mut server = Server::new();
         let mut a = Ada { s: session(), q: Queue::default() };
-        crate::restore_workbook(&mut a.s, &server.copy());
+        quietly(&mut a.s, "cell.set", typed("A1", "x"));
+        quietly(&mut a.s, hers, format(hers));
         a.paste(false);
-        if differs {
-            server.ben("cell.set", typed("C1", "ben"));
-        }
-        server.seq = seq;
-        a.q.opened_like(server.seq, &server.copy());
+        server.ben(theirs, format(theirs));
+        server.seq = 20;
+        a.q.opened_like(20, &server.copy());
         let h = rejoin(&mut a, &server, &Done::default());
-        assert_eq!(sent(&h.send)[0].1, if differs { 0 } else { 20 });
+        assert_eq!(sent(&h.send)[0].1, base, "{hers} here, {theirs} there");
         // Only for what was done before this tab had joined.
         a.q.pending[0].base = 0;
-        a.q.opened_like(server.seq, &server.copy());
+        a.q.opened_like(20, &server.copy());
+        a.q.opened_at(20);
         assert_eq!(a.q.pending[0].base, 0);
     }
+    // Other contents.
+    let mut a = Ada { s: session(), q: Queue::default() };
+    a.paste(false);
+    a.q.opened_like(10, &Server::new().copy());
+    assert_eq!(a.q.pending[0].base, 0);
 }

@@ -106,6 +106,24 @@ fn undo_that_could_not_be_done_is_said_on_joining() {
     assert_eq!(again.done.refused, [(2, sync::UNDO_CHANGED.to_string())]);
 }
 
+/// Whoever undoes has heard everything up to the revision it names: an earlier refusal is not told
+/// again on joining.
+#[test]
+fn undo_says_what_its_tab_has_heard() {
+    let (app, file, _) = app();
+    let mut a = join_as(&app, &file, "c1", "tab", None, true);
+    let mut b = join(&app, &file, "b");
+    typed(&app, &file, &mut a, "C1", "one");
+    typed(&app, &file, &mut b, "C1", "ben");
+    press(&app, &file, &mut a, false);
+    assert_eq!(answer(&mut a).as_deref(), Some(sync::UNDO_CHANGED));
+    typed(&app, &file, &mut b, "C3", "ben");
+    take_applied(&mut a);
+    press(&app, &file, &mut a, false);
+    let again = join_as(&app, &file, "c2", "tab", None, true);
+    assert_eq!(again.done.refused, [(3, sync::UNDO_CHANGED.to_string())]);
+}
+
 /// Ctrl+Z on its way while the server waits for the finished state of the change before it: it is
 /// not done on the step before that. The tab sends both again.
 #[test]

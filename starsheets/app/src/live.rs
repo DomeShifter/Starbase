@@ -233,6 +233,7 @@ impl Live {
         let log = app.session.sync_log.get_or_insert_with(Vec::new);
         let steps = self.queue.merge_resizes(std::mem::take(log), doc, ctx.input(|i| i.pointer.primary_down()));
         let mut changed = false;
+        self.queue.clock(now_ms() / 1000.0);
         for st in steps.into_iter().filter(|(s, _)| s.doc == doc) {
             let heard = self.queue.step(&mut app.session, st, self.joined && self.open);
             changed |= self.act(app, None, &heard);
@@ -368,14 +369,19 @@ impl Live {
                 self.you = you;
                 let current = app.session.active().map(|d| d.wb.clone());
                 let wb = match workbook {
-                    Some(w) => sync::workbook_from_parts(&w, &spills, current.as_deref()).map(Arc::new),
+                    Some(w) => sync::workbook_from_parts(&w, &spills, current.as_deref()).map(|wb| {
+                        self.queue.opened_like(seq, &wb);
+                        Arc::new(wb)
+                    }),
                     // The server's copy is the version this tab opened: check, and use ours, as it
                     // was before anything was done here.
                     None => {
-                        self.queue.opened_at(seq);
                         let opened = self.queue.before_ours().or(current);
                         match opened.filter(|c| hash.as_deref() == Some(sync::fingerprint(c).as_str())) {
-                            Some(c) => Ok(c),
+                            Some(c) => {
+                                self.queue.opened_at(seq);
+                                Ok(c)
+                            }
                             None => {
                                 log::warn!("live editing: this tab's copy isn't the server's; getting it whole");
                                 self.disconnect();
