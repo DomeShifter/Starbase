@@ -230,6 +230,7 @@ fn link_url(id: &str) -> String {
 
 /// Copies `text`. Browsers offer the clipboard API only on https (or localhost), so on a plain
 /// http address this falls back to the old way: a hidden text box, selected, and "copy".
+/// It is newer than what was copied on a slide, so the next paste is this text (card 430).
 fn copy_text(text: &str) -> bool {
     use wasm_bindgen::JsCast as _;
     let Some(w) = web_sys::window() else { return false };
@@ -237,6 +238,7 @@ fn copy_text(text: &str) -> bool {
     let has_api = js_sys::Reflect::get(&nav, &"clipboard".into()).is_ok_and(|c| !c.is_undefined() && !c.is_null());
     if has_api {
         let _ = nav.clipboard().write_text(text);
+        starbase_clipboard::forget();
         return true;
     }
     let Some(doc) = w.document() else { return false };
@@ -251,5 +253,8 @@ fn copy_text(text: &str) -> bool {
     area.select();
     let done = doc.dyn_ref::<web_sys::HtmlDocument>().is_some_and(|d| d.exec_command("copy").unwrap_or(false));
     area.remove();
+    if done {
+        starbase_clipboard::forget();
+    }
     done
 }

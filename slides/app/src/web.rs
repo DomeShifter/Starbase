@@ -127,6 +127,7 @@ pub fn start() {
                         bridge: app_bridge,
                         link,
                         shell,
+                        once: crate::once::Once::default(),
                         hook,
                         dirty,
                         fonts,
@@ -180,6 +181,8 @@ struct WebShell {
     bridge: Option<crate::host::Bridge>,
     link: Option<Link>,
     shell: Shell,
+    /// Cut, copy and paste happen once (card 430).
+    once: crate::once::Once,
     hook: Option<crate::testhook::TestHook>,
     /// Unsaved changes, for the leave-page guard.
     dirty: Rc<Cell<bool>>,
@@ -244,6 +247,9 @@ impl eframe::App for WebShell {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::emacs_keys::strip(ctx, raw);
+        let only_here = web_sys::window().is_some_and(|w| !w.is_secure_context()) && starbase_clipboard::own_copy_current();
+        let own = crate::once::Own::of(ctx, &self.app, only_here);
+        self.once.frame(ctx, &mut raw.events, &own);
         // Card 417: on the way back from an older version the page is not the file yet: keys go
         // nowhere, and typing is answered with why.
         if let Some(link) = self.link.as_ref().filter(|l| l.holds_keys()) {
