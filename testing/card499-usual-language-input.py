@@ -13,6 +13,7 @@ Run: starbase-browser-kit run JOB testing/card499-usual-language-input.py [firef
 import io
 import os
 import re
+import secrets
 import sys
 import time
 import zipfile
@@ -91,7 +92,7 @@ def run(browser, base):
             return r.json()["versions"]
 
         def new_doc():
-            r = api.post(f"{s.base}/api/new?kind=doc&name={quote(s.unique('c499 new'))}&folder=&token={quote(s.unique('t')[-60:])}")
+            r = api.post(f"{s.base}/api/new?kind=doc&name={quote(s.unique('c499 new'))}&folder=&token={secrets.token_hex(12)}")
             s.need(r.status == 201, "a new document is made", r.text()[:200])
             return r.json()["id"]
 
@@ -138,7 +139,7 @@ def run(browser, base):
             styles = part(bytes_of(fid), "word/styles.xml")
             found = re.search(r'<w:lang w:val="([^"]+)"', styles)
             ok(f"{name}: the file says {lang}", bool(found) and found[1] == lang, found and found[1])
-            ok(f"{name}: the file says Roboto", 'w:ascii="Roboto"' in styles, styles[:200])
+            ok(f"{name}: the file says Roboto", 'w:ascii="Roboto"' in styles, styles[:80])
             show(fid)
             ok(f"{name}: the bar below says {bar}", s.wait_for(lambda: s.snapshot("shell.detailsBar.language") == lang, secs=10), s.snapshot("shell.detailsBar"))
             both_words(lang, name)
@@ -161,7 +162,7 @@ def run(browser, base):
 
         usual("en-US")
         try:
-            new_document("en-US", "English (US)", "American")
+            ok("American: another document", new_document("en-US", "English (US)", "American") != first, first)
             show(first)
             ok("the first document is still British", s.wait_for(lambda: s.snapshot("shell.detailsBar.language") == "en-GB", secs=10), s.snapshot("shell.detailsBar"))
         finally:
