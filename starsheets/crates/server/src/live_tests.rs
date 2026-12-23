@@ -30,7 +30,7 @@ pub(crate) struct Tab {
     name: String,
     pub(crate) rx: UnboundedReceiver<String>,
     pub(crate) session: Session,
-    seq: u64,
+    pub(crate) seq: u64,
     cseq: u64,
     /// What the Welcome said became of its changes.
     done: sync::taken::Done,

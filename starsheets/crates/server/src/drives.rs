@@ -64,7 +64,7 @@ fn retired_path(store: &Store) -> PathBuf {
 
 /// Removed account names → when (ms). `None` when the file is there but can't be read cleanly.
 pub(crate) fn retired(store: &Store) -> Option<HashMap<String, i64>> {
-    let bytes = match fs::read(retired_path(store)) {
+    let bytes = match crate::store::failed_reads::read(&retired_path(store)) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(HashMap::new()),
         Err(_) => return None,
@@ -176,7 +176,7 @@ fn load(store: &Store, id: &str) -> Option<Value> {
     if !fs::symlink_metadata(&path).ok()?.is_file() {
         return None;
     }
-    let rec: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+    let rec: Value = serde_json::from_slice(&crate::store::failed_reads::read(&path).ok()?).ok()?;
     (rec["format"] == 1 && rec["id"] == id && rec["name"].is_string() && rec["members"].is_array() && rec["version"].is_u64()).then_some(rec)
 }
 

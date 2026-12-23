@@ -1189,7 +1189,7 @@ pub(crate) fn end_fail_anywhere(path: &Path) -> bool {
     FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()).remove(path).is_none()
 }
 
-/// Tests (card 514): id maps no copy of is kept in memory, so every look reads the disk (as when the
+/// Tests (card 514): records files no copy of is kept in memory, so every look reads the disk (as when the
 /// share's stat fails too).
 #[cfg(test)]
 pub(crate) static UNKEPT: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
@@ -1743,6 +1743,8 @@ impl Store {
     /// sign-up change, by Starbase or by hand, is read on the very next call. A read that failed
     /// or was refused is never kept.
     pub(crate) fn load_json_kept(&self, path: &Path) -> std::sync::Arc<Map<String, Value>> {
+        #[cfg(test)]
+        drop_if_unkept(path);
         snap::DOCS.get_if(path, || {
             let loaded = self.load_full(path);
             let keep = !loaded.refused;

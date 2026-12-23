@@ -87,6 +87,12 @@ pub(crate) fn count() -> u64 {
     FAILED.load(Relaxed)
 }
 
+/// The bytes of a records file that is not read through [`super::Store::load_json`] (a shared
+/// drive's own record, card 518).
+pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
+    super::read_file(path)
+}
+
 /// A read of `path` failed and its reader was given an empty map.
 pub(super) fn note(path: &Path) {
     match crate::lockstat::current() {
