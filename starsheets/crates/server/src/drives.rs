@@ -169,11 +169,12 @@ pub(crate) fn name_of(store: &Store, id: &str) -> Option<String> {
 /// The drive's record when the drive is available: a plain folder (no link) holding a plain,
 /// well-formed `.drive.json` for this id.
 fn load(store: &Store, id: &str) -> Option<Value> {
-    if !id_ok(id) || !store.plain_space(&format!("+{id}")) {
+    if !id_ok(id) {
         return None;
     }
     let path = record_path(store, id);
-    if !fs::symlink_metadata(&path).ok()?.is_file() {
+    // Card 518: looked at first, so a share that is away is counted, not taken for "no drive".
+    if !crate::store::failed_reads::look(&path, |p| fs::symlink_metadata(p)).ok()?.is_file() || !store.plain_space(&format!("+{id}")) {
         return None;
     }
     let rec: Value = serde_json::from_slice(&crate::store::failed_reads::read(&path).ok()?).ok()?;
@@ -219,7 +220,7 @@ pub(crate) fn mine(store: &Store, me: &str) -> Vec<(String, Value, Role)> {
     if me.is_empty() {
         return Vec::new();
     }
-    let Ok(dir) = fs::read_dir(&store.root) else { return Vec::new() };
+    let Ok(dir) = crate::store::failed_reads::look(&store.root, |p| fs::read_dir(p)) else { return Vec::new() };
     let owner = crate::sharing::server_owner(store);
     dir.flatten()
         .filter_map(|e| {

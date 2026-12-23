@@ -65,6 +65,8 @@ impl World {
         let mut records: Vec<PathBuf> =
             ["users.json", "index.json", "sharing.json", "folders.json", "missing.json", "locked.json", "retired.json"].map(|f| meta.join(f)).into();
         records.push(app.store.full(&format!("+{drive}")).join(crate::drives::RECORD));
+        // Which drives there are.
+        records.push(app.store.root.clone());
         let w = World { mine: ids.remove(0), team: ids.remove(0), app, cookies, records };
         w.share(true);
         // There to be read: Starbase makes these only when they are needed.
@@ -97,6 +99,8 @@ impl World {
 
 /// The file has another time, as after a change by hand: views of who may see what are made again.
 fn touch(record: &Path) {
+    let shares = record.join(".starsheets/sharing.json");
+    let record = if record.is_dir() { &shares } else { record };
     let was = std::fs::metadata(record).unwrap().modified().unwrap();
     std::fs::File::options().append(true).open(record).unwrap().set_modified(was + Duration::from_secs(1)).unwrap();
 }

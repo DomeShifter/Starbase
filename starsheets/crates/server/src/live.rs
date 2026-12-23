@@ -273,13 +273,19 @@ impl Rooms {
 /// The file is judged where it is NOW, never at its stored index path: `path_of` first (it
 /// re-syncs the index when the stored path is gone), then the access view read after it. In a
 /// shared drive: exactly the member role there (a file moved in by hand takes the drive role).
-/// Fails closed: a place that can't be read, or a view that still disagrees with where the file
-/// is, gives no access rather than a role from the old place. Call under the store lock.
-pub(crate) fn live_role(app: &crate::App, user: Option<&crate::auth::User>, file: &str) -> crate::sharing::Role {
-    match app.store.path_of(file) {
-        Ok(now) => live_role_at(app, user, file, now),
-        Err(_) => crate::sharing::Role::None,
-    }
+/// Fails closed: a view that still disagrees with where the file is gives no access rather than a
+/// role from the old place. `None`: something could not be read, so nobody can tell (card 518);
+/// that is neither a role nor "no access". Call under the store lock.
+pub(crate) fn live_role(app: &crate::App, user: Option<&crate::auth::User>, file: &str) -> Option<crate::sharing::Role> {
+    all_read(|| Some(live_role_at(app, user, file, app.store.path_of(file).ok()?)))?
+}
+
+/// What `f` works out from the records, or `None` when a read of one failed meanwhile (card 518):
+/// a record that can't be read for a moment looks like "no such account" or "not shared".
+fn all_read<T>(f: impl FnOnce() -> T) -> Option<T> {
+    let failed = crate::store::failed_reads::count_here();
+    let out = f();
+    (failed == crate::store::failed_reads::count_here()).then_some(out)
 }
 
 /// [`live_role`] with the file's place already found (`now`, from `path_of` or [`recheck_place`]):
@@ -469,10 +475,13 @@ async fn connection(
         }
     };
     // Card 303: a drive file one is not in (the server owner too) joins as a made-up id would.
-    let file = {
+    // Card 518: when a record can't be read, here or for the role, the connection just ends. Never "no
+    // access": on that the tab throws away what it hasn't sent; now it keeps it and tries again.
+    let seen = {
         let (app, user, asked) = (app.clone(), user.clone(), file.clone());
-        crate::lockstat::spawn_blocking(move || crate::sharing::seen_id(&app.store, app.auth, user.as_ref(), &asked)).await.unwrap_or(file)
+        crate::lockstat::spawn_blocking(move || all_read(|| crate::sharing::seen_id(&app.store, app.auth, user.as_ref(), &asked))).await
     };
+    let Ok(Some(file)) = seen else { return };
     // Only people the file is shared with get in; viewers can't change it. The role is checked
     // before anything is noted, and the file id (the tab's text) is logged only quoted.
     let role = {
@@ -480,21 +489,21 @@ async fn connection(
         crate::lockstat::spawn_blocking(move || {
             let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
             crate::listcache::changed();
-            let role = live_role(&app, user.as_ref(), &file);
+            let role = live_role(&app, user.as_ref(), &file)?;
             if role == crate::sharing::Role::None {
                 crate::log::note(&app.store, &format!("{} was refused file {file:?} (no access)", who(&user)));
-                return role;
+                return Some(role);
             }
             if let Some(u) = &user {
                 let _ = crate::spaces::note_opened(&app.store, u, &file);
             }
             let name = app.store.path_of(&file).ok().flatten().unwrap_or_else(|| format!("{file:?}"));
             crate::log::note(&app.store, &format!("{} opened {name}", who(&user)));
-            role
+            Some(role)
         })
         .await
-        .unwrap_or_default()
     };
+    let Ok(Some(role)) = role else { return };
     if role == crate::sharing::Role::None {
         let _ = socket.send(Message::Text(text(&ToClient::NoAccess { text: NO_ACCESS.into() }).into())).await;
         return;
@@ -1688,6 +1697,8 @@ impl Room {
     /// Checks again what everyone here may do, the same way joining does (security review
     /// #10). Someone who may no longer open the file is told and disconnected; someone whose
     /// role changed between viewing and editing gets the file again with the new role.
+    /// Card 518: when a record could not be read meanwhile, nobody's role changes; the next check
+    /// looks again.
     fn recheck(&mut self) {
         self.access_checked = Instant::now();
         if self.clients.is_empty() {
@@ -1697,6 +1708,7 @@ impl Room {
         {
             PLACE_TEST.lock().unwrap_or_else(|e| e.into_inner()).entry(self.file.clone()).or_default().0 += 1;
         }
+        let failed = crate::store::failed_reads::count_here();
         // Found once for everyone here, before the lock (data review S1).
         let place = recheck_place(&self.app, &self.file);
         let roles: Vec<(String, crate::sharing::Role)> = {
@@ -1720,7 +1732,7 @@ impl Room {
                             // The place can't be read (data review S2): nobody gains anything, but
                             // removal always wins (review r2 M1): membership, shares and links are
                             // judged at the last indexed place (no NAS read), capped at what they
-                            // have now. Joining still refuses on an error.
+                            // have now. Joining gives nobody a role on an error.
                             Place::Unreadable(last) => {
                                 let have = if c.can_edit { crate::sharing::Role::Edit } else { crate::sharing::Role::View };
                                 have.min(live_role_at(&self.app, now, &self.file, last.clone()))
@@ -1731,6 +1743,10 @@ impl Room {
                 })
                 .collect()
         };
+        // Before anyone is told anything: a record that could not be read says nothing about them.
+        if failed != crate::store::failed_reads::count_here() {
+            return;
+        }
         let mut left = false;
         for (k, role) in roles {
             if role == crate::sharing::Role::None {

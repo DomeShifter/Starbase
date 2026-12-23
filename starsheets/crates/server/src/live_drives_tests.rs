@@ -38,7 +38,7 @@ fn join_role(app: &Shared, name: &str, file: &str) -> sharing::Role {
     let u = user(app, name);
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
     let seen = sharing::seen_id(&app.store, true, Some(&u), file);
-    live::live_role(app, Some(&u), &seen)
+    live::live_role(app, Some(&u), &seen).expect("everything can be read")
 }
 
 /// Joins as the live socket does: the role from `live_role`, can_edit from that.

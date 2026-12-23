@@ -1183,6 +1183,20 @@ pub(crate) fn fail_read_anywhere(path: &Path, ok: usize) {
     FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), ok);
 }
 
+/// Tests: whether this read of `path` is the one that fails ([`fail_read_anywhere`]).
+#[cfg(test)]
+fn fails_anywhere(path: &Path) -> bool {
+    let mut anywhere = FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner());
+    match anywhere.get_mut(path) {
+        Some(0) => anywhere.remove(path).is_some(),
+        Some(n) => {
+            *n -= 1;
+            false
+        }
+        None => false,
+    }
+}
+
 /// Tests: ends [`fail_read_anywhere`]; whether that read came and failed.
 #[cfg(test)]
 pub(crate) fn end_fail_anywhere(path: &Path) -> bool {
@@ -1253,17 +1267,7 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
             }
             true
         });
-        let mut anywhere = FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner());
-        let fail = fail
-            || match anywhere.get_mut(path) {
-                Some(0) => anywhere.remove(path).is_some(),
-                Some(n) => {
-                    *n -= 1;
-                    false
-                }
-                None => false,
-            };
-        if fail {
+        if fail || fails_anywhere(path) {
             return Err(io::Error::other("injected read failure"));
         }
     }
@@ -2499,6 +2503,7 @@ impl Store {
     /// without acting on the read. Never written; the caller may not write the record.
     fn missing_unreadable(&self, path: &Path, main: &Strict, copy: &Strict, e: &io::Error) -> Map<String, Value> {
         READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+        failed_reads::count_one();
         let mut keys = last_good_missing(path);
         let from = if keys.is_some() { "the last good record in memory" } else { "EVERY id (just started, no good record yet)" };
         let mut out = keys.take().unwrap_or_default();

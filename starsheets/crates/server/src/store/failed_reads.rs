@@ -71,6 +71,8 @@ thread_local! {
     static HERE: RefCell<BTreeMap<PathBuf, bool>> = const { RefCell::new(BTreeMap::new()) };
     /// Store locks this thread holds now.
     static HELD: Cell<u32> = const { Cell::new(0) };
+    /// Reads of records files that failed on this thread.
+    static FAILED_HERE: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Reads of records files that failed since the start.
@@ -79,6 +81,13 @@ static FAILED: AtomicU64 = AtomicU64::new(0);
 /// A read failed just now, whoever made it.
 pub(super) fn count_one() {
     FAILED.fetch_add(1, Relaxed);
+    FAILED_HERE.set(FAILED_HERE.get() + 1);
+}
+
+/// As [`count`], for the reads this thread made: whoever worked something out here can tell
+/// whether a read failed meanwhile, whatever goes wrong elsewhere (card 518).
+pub(crate) fn count_here() -> u64 {
+    FAILED_HERE.get()
 }
 
 /// Moves on with every failed read: what was worked out while it moved is used once, never kept
@@ -88,9 +97,24 @@ pub(crate) fn count() -> u64 {
 }
 
 /// The bytes of a records file that is not read through [`super::Store::load_json`] (a shared
-/// drive's own record, card 518).
+/// drive's own record, card 518). A failure is counted.
 pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
-    super::read_file(path)
+    counted(super::read_file(path))
+}
+
+/// `look` at the records file or folder `path` (is it there, what is in it). A failure is counted.
+pub(crate) fn look<T>(path: &Path, look: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    #[cfg(test)]
+    let look = |p: &Path| if super::fails_anywhere(p) { Err(io::Error::other("injected look failure")) } else { look(p) };
+    counted(look(path))
+}
+
+/// Any error but "not there" is a failed read.
+fn counted<T>(got: io::Result<T>) -> io::Result<T> {
+    if got.as_ref().is_err_and(|e| !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)) {
+        count_one();
+    }
+    got
 }
 
 /// A read of `path` failed and its reader was given an empty map.
