@@ -152,16 +152,18 @@ fn s510_a_damaged_folder_says_so_and_not_that_it_is_loading() {
     assert_eq!(h.query_all_by_label("Try again").count(), 0, "asking again can't bring deleted files back");
     let error = painted(&h).into_iter().find(|(w, ..)| w == DAMAGED).expect("the error is drawn");
     assert!(!error.1 && error.2, "the whole error is readable: {error:?}");
-    h.get_by_label("Start new backups here").scroll_to_me();
-    h.run_steps(10);
     // It empties the saved folder: not while another one is typed.
     h.state_mut().b.to = "/backups/two".into();
     h.run_steps(2);
+    h.get_by_label("Start new backups here").scroll_to_me();
+    h.run_steps(10);
     h.get_by_label("Start new backups here").click();
     h.run_steps(2);
     assert!(!h.state().b.fresh_ask, "a changed folder waits for Save");
     h.state_mut().b.to = "/backups/one".into();
     h.run_steps(2);
+    h.get_by_label("Start new backups here").scroll_to_me();
+    h.run_steps(10);
     h.get_by_label("Start new backups here").click();
     h.run_steps(2);
     assert!(h.state().b.fresh_ask, "positive control: it asks");
