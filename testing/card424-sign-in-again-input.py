@@ -28,8 +28,10 @@ from starbase_ui import Session, context_menu, dig
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 J = {"content-type": "application/json"}
-APPS = (sys.argv[1] if len(sys.argv) > 1 else "docs,slides,sheets,kanban,notes,drive").split(",")
-SCEN = (sys.argv[2] if len(sys.argv) > 2 else "other,view,none,box,idle,bin,close,undo,song").split(",")
+# The ship step adds "--browser chromium" (SBK_BROWSER says the same): options and their values are not apps.
+ARGS = [x for i, x in enumerate(sys.argv[1:], 1) if not x.startswith("--") and not (sys.argv[i - 1].startswith("--") and "=" not in sys.argv[i - 1])]
+APPS = (ARGS[0] if ARGS else "docs,slides,sheets,kanban,notes,drive").split(",")
+SCEN = (ARGS[1] if len(ARGS) > 1 else "other,view,none,box,idle,bin,close,undo,song").split(",")
 BOX = ("sheets", "kanban", "notes")
 res = []
 
