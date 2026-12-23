@@ -1,0 +1,83 @@
+//! Card 499: a document made here names the language of the person who made it: the account's
+//! `spell` setting, British English when none was chosen or it can't be read just now.
+
+use serde_json::json;
+
+use crate::tests::{cookie_of, owned, post, send};
+use crate::{Shared, auth};
+
+/// The proofing language and the body font a new document starts in, from inside the `.docx`.
+fn starts_in(docx: &[u8]) -> (Option<String>, Option<String>) {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap();
+    let mut s = String::new();
+    if let Ok(mut f) = z.by_name("word/styles.xml") {
+        f.read_to_string(&mut s).unwrap();
+    }
+    let defaults = s.split_once("<w:docDefaults>").and_then(|(_, r)| r.split_once("</w:docDefaults>")).map_or("", |d| d.0);
+    let after = |mark: &str| defaults.split_once(mark).and_then(|(_, r)| r.split_once('"')).map(|v| v.0.to_string());
+    (after("<w:lang w:val=\""), after("w:ascii=\""))
+}
+
+fn starts(lang: &str) -> (Option<String>, Option<String>) {
+    (Some(lang.into()), Some("Roboto".into()))
+}
+
+async fn made(app: &Shared, ip: &str, who: &str, uri: &str) -> Vec<u8> {
+    let g = send(app, ip, "POST", uri, who, &[], vec![]).await;
+    assert_eq!(g.status, 201, "{uri}: {}", g.json);
+    let got = send(app, ip, "GET", &format!("/api/files/{}", g.json["id"].as_str().unwrap()), who, &[], vec![]).await;
+    assert_eq!(got.status, 200, "{uri}");
+    got.bytes
+}
+
+/// Every way that makes a document here.
+const WAYS: [&str; 7] = [
+    "/api/new?kind=doc&name=Plan",
+    "/api/new?kind=doc&name=Plan&template=letter",
+    "/api/new?kind=doc&name=Plan&template=cv",
+    "/api/new?kind=doc&name=Plan&template=meeting-notes",
+    "/api/templates/letter?",
+    "/api/templates/cv?",
+    "/api/templates/meeting-notes?",
+];
+
+async fn all_start_in(app: &Shared, ip: &str, who: &str, lang: &str, when: &str) {
+    for (i, way) in WAYS.iter().enumerate() {
+        let token = format!("{}{i}", when.replace(' ', ""));
+        assert_eq!(starts_in(&made(app, ip, who, &format!("{way}&token={token}")).await), starts(lang), "{when}: {way}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_document_starts_in_the_usual_language_of_who_makes_it() {
+    let (app, ip, boss) = owned().await;
+    assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword"})).await.status, 200);
+    let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+    all_start_in(&app, &ip, &boss, "en-GB", "nothing chosen").await;
+    for (lang, when) in [("en-US", "American"), ("en-GB", "British")] {
+        let r = post(&app, &ip, "/api/me/settings", &boss, json!({"changes": {"spell": {"v": {"on": true, "lang": lang, "grammar": true}}}})).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        all_start_in(&app, &ip, &boss, lang, when).await;
+        all_start_in(&app, &ip, &ann, "en-GB", &format!("ann, boss {when}")).await;
+    }
+    // A choice that says nothing about the language is no language: British.
+    let r = post(&app, &ip, "/api/me/settings", &boss, json!({"changes": {"spell": {"v": {"on": false}}}})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    all_start_in(&app, &ip, &boss, "en-GB", "no language in it").await;
+}
+
+/// Settings that can't be read never stop a new document: it is British, as when none was chosen.
+#[tokio::test]
+async fn unreadable_settings_make_a_british_document() {
+    let (app, ip, boss) = owned().await;
+    let r = post(&app, &ip, "/api/me/settings", &boss, json!({"changes": {"spell": {"v": {"on": true, "lang": "en-US", "grammar": true}}}})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let name = auth::users(&app.store).into_iter().find(|u| u.owner).unwrap().username;
+    crate::spaces::update_prefs(&app.store, &name, |p| {
+        p.insert("settings".into(), json!("damaged"));
+    })
+    .unwrap();
+    assert_eq!(send(&app, &ip, "GET", "/api/me/settings", &boss, &[], vec![]).await.status / 100, 5, "the settings are really unreadable");
+    all_start_in(&app, &ip, &boss, "en-GB", "unreadable").await;
+}
