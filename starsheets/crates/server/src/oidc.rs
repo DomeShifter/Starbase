@@ -693,4 +693,4 @@ pub fn account(store: &Store, cfg: &Config, who: &Identity, link: Option<&str>) 
 
 #[cfg(test)]
 #[path = "oidc_tests.rs"]
-mod tests;
+pub(crate) mod tests;

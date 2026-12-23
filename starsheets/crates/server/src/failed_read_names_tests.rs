@@ -57,7 +57,7 @@ async fn making_an_account_never_touches_the_person_who_has_the_name() {
 async fn single_sign_on_never_touches_the_person_who_has_the_name() {
     let w = world().await;
     again(&w, "cat").await;
-    let mut cfg = crate::oidc_tests::config("https://id.example.com");
+    let mut cfg = oidc::tests::config("https://id.example.com");
     cfg.auto_create = Some(true);
     for n in 0.. {
         assert!(n < 60, "more than 60 reads");
