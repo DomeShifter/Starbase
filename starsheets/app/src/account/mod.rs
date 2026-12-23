@@ -13,8 +13,8 @@ use wasm_bindgen::JsCast;
 
 use crate::account_backups::{self as backups, Backups};
 use crate::account_pure::{
-    FolderRow, PathAnswer, SettingsDraft, ago, list_key, overlay_tags, settings_labels, storage_children, storage_folders, storage_has_files,
-    stored_line,
+    FolderRow, PathAnswer, SettingsDraft, ago, list_key, overlay_tags, settings_labels, settings_scroll, storage_children, storage_folders,
+    storage_has_files, stored_line,
 };
 use crate::files::{Method, fetch};
 use crate::house;
@@ -969,15 +969,6 @@ fn call_with(
     });
 }
 
-/// What Settings > Backups > Backups kept shows while backups are off and none can be listed.
-const BACKUPS_OFF: &str = "Backups are off.";
-/// Under the backups list (card 212).
-const BACKUP_DELETE_NOTE: &str =
-    "To remove a backup, use Delete here, not a file browser: backups share pieces, so deleting files by hand can damage other backups.";
-
-/// The line above the list while backups are off (restore keeps working).
-const BACKUPS_OFF_RESTORE: &str = "Existing backups can still be restored.";
-
 fn link_preview_reply(v: Json) -> Reply {
     Reply::LinkPreview(v["on"].as_bool().unwrap_or(false))
 }
@@ -1007,13 +998,6 @@ thread_local! {
 /// The room a Settings tab's scroll area has under the title and tabs.
 fn settings_room(ctx: &egui::Context) -> f32 {
     starbase_design::ui::settings_room(ctx.content_rect().height())
-}
-
-/// A Settings tab's one scroll area (card 205): the shared dialog scroll bar, its rect for the test hook.
-fn settings_scroll<R>(ui: &mut Ui, area: egui::ScrollArea, body: impl FnOnce(&mut Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
-    let out = starbase_design::ui::dialog_scroll(ui, area, body);
-    house::target(ui.ctx(), "settings:scroll", out.inner_rect);
-    out
 }
 
 fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&mut Ui) -> R) -> R {

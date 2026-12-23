@@ -4,6 +4,7 @@
 
 use serde_json::Value as Json;
 
+use crate::account_pure::backup_list_failed;
 use crate::busyrule::Answer as A;
 
 #[derive(Default)]
@@ -40,6 +41,59 @@ impl Backups {
         self.to = v["to"].as_str().filter(|t| !t.is_empty()).or(v["suggest"].as_str()).unwrap_or("").to_string();
         self.on = v["on"].as_bool().unwrap_or(true) || !v["set_up"].as_bool().unwrap_or(false);
         self.hour = v["hour"].as_u64().unwrap_or(3).min(23) as usize;
+    }
+}
+
+/// How the server's message for a backup folder whose opening files were deleted starts (card 212).
+const BACKUP_FOLDER_DAMAGED: &str = "The backup folder is damaged";
+
+/// What one answer of `GET api/backup` asks of the account part.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Took {
+    /// The settings were changed on another device: say so.
+    pub(crate) elsewhere: bool,
+    /// The backup that was running is done.
+    pub(crate) finished: bool,
+    /// Ask for the backups kept (again).
+    pub(crate) ask_list: bool,
+}
+
+impl Backups {
+    /// The settings as the server has them now.
+    pub(crate) fn take_settings(&mut self, v: Json) -> Took {
+        let was_running = self.settings.as_ref().is_some_and(|b| b["running"].as_bool().unwrap_or(false));
+        let first = self.settings.is_none();
+        let mine = std::mem::take(&mut self.mine);
+        let changed = !first && v["version"] != self.settings.as_ref().map_or(Json::Null, |b| b["version"].clone());
+        if first || changed {
+            self.fill_backup_form(&v);
+        }
+        let finished = was_running && !v["running"].as_bool().unwrap_or(false);
+        // Switched on or off: ask again (while off the list is asked quietly, card 211).
+        let enabled = v["enabled"].as_bool().unwrap_or(true);
+        let switched = !first && self.settings.as_ref().is_some_and(|b| b["enabled"].as_bool().unwrap_or(true) != enabled);
+        let set_up = v["set_up"].as_bool().unwrap_or(false);
+        self.settings = Some(v);
+        Took { elsewhere: changed && !mine, finished, ask_list: set_up && (first || finished || switched) }
+    }
+
+    /// The list of backups couldn't be read; the error to show, if any (none while backups are off, card 211).
+    pub(crate) fn list_failed(&mut self, e: String) -> Option<String> {
+        self.folder_damaged = e.starts_with(BACKUP_FOLDER_DAMAGED);
+        let enabled = self.settings.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true));
+        match backup_list_failed(enabled, e) {
+            Ok(none) => {
+                self.list = Some(none);
+                None
+            }
+            Err(e) => Some(e),
+        }
+    }
+
+    /// Today the window's Save sends nothing (replaced by the fix in the next commit).
+    #[cfg(test)]
+    pub(crate) fn window_save(&mut self, _on_tab: bool) -> Option<Json> {
+        None
     }
 }
 
@@ -80,6 +134,10 @@ impl Reply {
         }
     }
 }
+
+#[path = "backups_tab.rs"]
+mod tab;
+pub(crate) use tab::{Act, View};
 
 #[cfg(test)]
 #[path = "backups_tests.rs"]

@@ -1,0 +1,150 @@
+//! Card 510: Settings > Backups in the real Settings window, on the real server's answers (copied from a test
+//! server: `GET api/backup`, `GET api/backup/list`, the refusal of a damaged folder).
+
+use egui_kittest::{Harness, kittest::Queryable};
+use serde_json::{Value as Json, json};
+
+use super::super::Backups;
+use super::{Act, View};
+use crate::{house, theme};
+
+pub(super) const DAMAGED: &str =
+    "The backup folder is damaged: files Starbase needs to open it were deleted outside Starbase. These backups can't be opened any more.";
+
+pub(super) fn settings() -> Json {
+    json!({"among_files":null,"enabled":true,"folders":[],"hour":3,
+        "last":{"folders":[],"message":"Backed up 32 files (2 KB new)","ok":true,"when":"2026-12-23T10:53:12.797766802Z","why":"now"},
+        "last_ok":"2026-12-23T10:53:12.797766802Z","on":false,"running":false,"set_up":true,"suggest":"","timezone":"Etc/UTC",
+        "to":"/backups/one","version":"f5680dd079b7a45f"})
+}
+
+fn list() -> Vec<Json> {
+    vec![
+        json!({"damaged":null,"files":32,"id":"f90e8ce3","label":"2026-12-23 10.53","short":"f90e8ce3","size":"670 KB","time":"2026-12-23T10:53:12.734490675Z"}),
+        json!({"damaged":null,"files":32,"id":"8703fcef","label":"2026-12-23 10.53","short":"8703fcef","size":"670 KB","time":"2026-12-23T10:53:10.661767746Z"}),
+    ]
+}
+
+/// What the tests hold: the tab's own state, and what the clicks asked for.
+#[derive(Default)]
+pub(super) struct Tab {
+    pub(super) b: Backups,
+    pub(super) busy: bool,
+    pub(super) error: Option<String>,
+    pub(super) done: Option<String>,
+    pub(super) acts: Vec<Act>,
+    /// The bodies the window's Save sent.
+    pub(super) sent: Vec<Json>,
+    pub(super) dark: bool,
+}
+
+/// The tab in the shared Settings window, 1200 x 800, after these answers arrived in the real order.
+pub(super) fn tab(answer: Json, kept: Option<Vec<Json>>) -> Harness<'static, Tab> {
+    let mut t = Tab::default();
+    t.b.take_settings(answer);
+    t.b.list = kept;
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, t: &mut Tab| {
+            let ctx = ui.ctx().clone();
+            theme::sync_dark(&ctx, t.dark);
+            let out = starbase_design::ui::settings_window(&ctx, theme::look(), "starbase_settings", true, |ui| {
+                house::form_style(ui);
+                let view = View { busy: t.busy, auth: true, me: "ada", error: t.error.as_deref(), done: t.done.as_deref() };
+                let room = ui.available_height();
+                t.b.tab_ui(ui, room, &view)
+            });
+            t.acts.push(out.inner);
+            if out.act.save
+                && let Some(body) = t.b.window_save(true)
+            {
+                t.sent.push(body);
+            }
+        },
+        t,
+    );
+    h.run_steps(3);
+    h
+}
+
+/// The words really painted (a cut line paints its "…" instead of the rest), each with whether it was cut
+/// and whether all of it is inside what may be seen.
+fn painted(h: &Harness<'static, Tab>) -> Vec<(String, bool, bool)> {
+    fn walk(clip: egui::Rect, s: &egui::Shape, out: &mut Vec<(String, bool, bool)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(clip, s, out)),
+            egui::Shape::Text(t) => {
+                out.push((t.galley.job.text.clone(), t.galley.elided, clip.expand(1.0).contains_rect(t.galley.rect.translate(t.pos.to_vec2()))))
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|c| walk(c.clip_rect, &c.shape, &mut out));
+    out
+}
+
+/// Puts `text` in the folder box (the tab's only text box) in place of what is there.
+pub(super) fn type_folder(h: &mut Harness<'static, Tab>, text: &str) {
+    let role = egui::accesskit::Role::TextInput;
+    h.get_by_role(role).click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.get_by_role(role).type_text(text);
+    h.run_steps(2);
+}
+
+#[test]
+fn s510_the_tab_has_one_save_and_one_way_out() {
+    let mut h = tab(settings(), Some(list()));
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Save").count(), 1, "the window's Save only");
+    assert_eq!(h.query_all_by_label("Cancel").count(), 1, "the window's Cancel only");
+    assert_eq!(h.query_all_by_label("Close").count(), 0);
+    assert_eq!(h.query_all_by_label("Back up now").count(), 1);
+}
+
+#[test]
+fn s510_the_windows_save_sends_the_backup_settings() {
+    let mut h = tab(settings(), Some(list()));
+    type_folder(&mut h, "/backups/two");
+    assert_eq!(h.state().b.to, "/backups/two", "positive control: it was typed");
+    let save = h.get_all_by_label("Save").last().expect("the window's Save");
+    save.click();
+    h.run_steps(2);
+    assert_eq!(h.state().sent, [json!({ "to": "/backups/two", "on": false, "hour": 3 })]);
+}
+
+#[test]
+fn s510_the_whole_delete_question_is_drawn_light_and_dark() {
+    for dark in [false, true] {
+        for one in [false, true] {
+            let mut h = tab(settings(), Some(list()[..if one { 1 } else { 2 }].to_vec()));
+            h.state_mut().dark = dark;
+            h.state_mut().b.delete_ask = Some("f90e8ce3".into());
+            h.state_mut().b.frees = Some(("f90e8ce3".into(), "211 bytes".into()));
+            h.run_steps(2);
+            h.get_by_label_contains("Delete the backup from").scroll_to_me();
+            h.run_steps(10);
+            let seen = painted(&h);
+            let safe = seen.iter().find(|(w, ..)| w.contains("This can't be undone.")).expect("the question's second line");
+            assert!(!safe.1, "dark {dark}, only one {one}: the line is cut off");
+            assert!(safe.2, "dark {dark}, only one {one}: part of the line is outside the tab");
+            assert_eq!(safe.0.starts_with("This is your only backup."), one);
+            let question = seen.iter().find(|(w, ..)| w.starts_with("Delete the backup from")).expect("the question");
+            assert!(!question.1 && question.2, "dark {dark}: the question is cut off");
+        }
+    }
+}
+
+#[test]
+fn s510_a_damaged_folder_says_so_and_not_that_it_is_loading() {
+    let mut h = tab(settings(), None);
+    assert_eq!(h.query_all_by_label("Loading…").count(), 1, "positive control: loading until the answer");
+    let e = h.state_mut().b.list_failed(DAMAGED.into());
+    h.state_mut().error = e;
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Loading…").count(), 0, "the list was answered");
+    assert_eq!(h.query_all_by_label(DAMAGED).count(), 1);
+    assert_eq!(h.query_all_by_label("Start new backups here").count(), 1);
+}
