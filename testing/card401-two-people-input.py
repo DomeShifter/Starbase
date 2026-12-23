@@ -213,10 +213,6 @@ def main():
             w = heard(pa, "welcome"); pa.evaluate("window.__cut()")
             if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
 
-        def with_(d, gone=(), **new):
-            for c in gone: d.pop(c, None)
-            d.update(new); return d
-
         def openfile(kind):
             """A new file of this kind, shared with Ben, open in both tabs."""
             nonlocal fid, pa, pb
