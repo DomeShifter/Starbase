@@ -318,7 +318,7 @@ fn table(line: Line) {
             all.push(row);
         }
     }
-    assert_eq!(wrong, 0, "{wrong} of {} in a wrong place, unsaid:\n{}\n", all.len(), all.join("\n"));
+    assert_eq!(wrong, 0, "{wrong} of {} in a wrong place, unsaid: {}", all.len(), all.join(" ## "));
 }
 
 #[test]
