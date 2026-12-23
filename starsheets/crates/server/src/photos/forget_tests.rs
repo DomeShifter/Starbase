@@ -76,6 +76,15 @@ async fn delete_face_data_and_ai_tags_mine_and_everyone() {
     }
     assert_eq!((faces_of(&ta), faces_of(&tb), tags_of(&ta), tags_of(&tb)), (2, 2, 2, 2), "a refusal deletes nothing");
 
+    // Card 424: the button on Ada's page while Bob is signed in on that browser: his data stays.
+    for uri in ["/api/photos/faces/delete", "/api/photos/tags/delete"] {
+        let g =
+            send(&app, "POST", uri, Some("bob"), &[(axum::http::HeaderName::from_static(starbase_design::page_person::HEADER), "ada")], "{}").await;
+        assert_eq!((g.status, &g.json["other_person"]), (starbase_design::page_person::STATUS, &json!(true)), "{uri}: {}", g.json);
+    }
+    assert_eq!((faces_of(&ta), faces_of(&tb), tags_of(&ta), tags_of(&tb)), (2, 2, 2, 2), "refused on another person's page");
+    assert_eq!((names_of("ada"), names_of("bob")), (1, 1));
+
     // Ada, her own library: her faces, names and "not this person" go; Bob's stay.
     let r = post(&app, "/api/photos/faces/delete", Some("ada"), json!({})).await;
     assert_eq!((r.status, &r.json["deleted"]), (200, &json!(2)), "{}", r.json);

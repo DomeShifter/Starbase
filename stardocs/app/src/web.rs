@@ -36,6 +36,7 @@ pub fn start() {
             crate::public::start(canvas, token).await;
             return;
         }
+        starbase_design::page_person::install();
         // Host modes (`craft-web-host`): `?host=parent`, a same-origin page framing WordCraft, opens documents in
         // it and stores what it saves (`host`); unframed there is no parent, so that URL on its
         // own stays the normal app with downloads. `data-host="page"` on the canvas opts a page

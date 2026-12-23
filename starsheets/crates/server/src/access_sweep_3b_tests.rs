@@ -307,7 +307,7 @@ async fn access_sweep_public_tokens() {
 
 /// Opens a websocket to `path` on a real port: the handshake's first line and head, and the open
 /// stream (usable when the first line says 101).
-async fn socket(app: &Shared, path: &str, cookie: &str, extra: &str) -> (String, tokio::net::TcpStream) {
+pub(crate) async fn socket(app: &Shared, path: &str, cookie: &str, extra: &str) -> (String, tokio::net::TcpStream) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -328,7 +328,7 @@ async fn socket(app: &Shared, path: &str, cookie: &str, extra: &str) -> (String,
     (String::from_utf8_lossy(&head).to_string(), s)
 }
 
-async fn send_text(s: &mut tokio::net::TcpStream, body: &[u8]) {
+pub(crate) async fn send_text(s: &mut tokio::net::TcpStream, body: &[u8]) {
     use tokio::io::AsyncWriteExt;
     let mask = [1u8, 2, 3, 4];
     let mut frame = vec![0x81u8];
@@ -378,6 +378,7 @@ async fn access_sweep_websockets() {
             client: "t1".into(),
             protocol: starsheets_sync::PROTOCOL,
             have: None,
+            page: None,
         })
         .unwrap()
     };
