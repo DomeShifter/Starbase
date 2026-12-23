@@ -191,7 +191,7 @@ pub(crate) async fn put(
         let same_run = last["version"].as_str() == Some(now_version.as_str())
             && last["kept"].as_str() == Some(a.store.newest_kept(&file).as_str())
             && now().saturating_sub(last["at"].as_u64().unwrap_or(0)) < COALESCE_SECS;
-        if !same_run && a.store.keep_version_before(&file, &fpath, &merged.bytes).is_err() {
+        if !same_run && a.store.keep_version(&file, &fpath).is_err() {
             return error(500, "couldn't keep the earlier version");
         }
         if a.store.write_file(&fpath, &merged.bytes).is_err() {

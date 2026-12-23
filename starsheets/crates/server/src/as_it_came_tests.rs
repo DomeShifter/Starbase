@@ -203,8 +203,8 @@ async fn a_word_file_put_over_an_essay_with_a_history_is_kept_as_it_came() {
         assert_eq!(d.save(&d.boss, id, &docs(&format!("essay {i}"))).await, 200);
     }
     assert_eq!(d.names(id).await, ["", ""]);
-    // Uploaded twice (the first by mistake): nothing is lost to Word's own files.
-    for t in ["first", "second"] {
+    // Uploaded three times (the wrong one first, the right one twice): Docs has saved over none.
+    for t in ["first", "second", "second"] {
         assert_eq!(d.save(&d.boss, id, &word(t)).await, 200);
     }
     assert_eq!(d.named(id).await, Vec::<Vec<u8>>::new(), "Docs saved over none of them yet");
@@ -220,6 +220,18 @@ async fn a_word_file_put_over_an_essay_with_a_history_is_kept_as_it_came() {
         assert_eq!(d.save(&d.boss, id, &docs(t)).await, 200);
     }
     assert_eq!(d.named(id).await, [word("second"), word("synced")]);
+}
+
+/// Her own version put back over the tutor's file: Docs' writing takes its place, so it is kept too.
+#[tokio::test]
+async fn a_word_file_an_older_version_replaces_is_kept_as_it_came() {
+    let d = Desk::new().await;
+    let id = d.upload("Essay.docx", &docs("essay")).await;
+    assert_eq!(d.save(&d.boss, &id, &word("tutor")).await, 200);
+    let v = send(&d.app, &d.ip, "GET", &format!("/api/files/{id}/versions"), &d.boss, &[], vec![]).await.json[0]["v"].as_str().unwrap().to_string();
+    d.post(&format!("/api/files/{id}/versions/{v}/restore"), b"").await;
+    assert_eq!(d.names(&id).await, ["", CAME]);
+    assert_eq!(d.named(&id).await, [word("tutor")]);
 }
 
 /// Put back and typed in again: those bytes are kept by name already.
