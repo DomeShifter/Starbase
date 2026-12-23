@@ -146,13 +146,10 @@ pub(super) async fn backed_up(w: &World, lost: Vec<String>) -> String {
     let to = crate::testapp::temp_folder("owner-backup");
     let r = boss_posts(w, "/api/backup", json!({"to": to.to_str().unwrap(), "on": false, "hour": 3})).await;
     assert_eq!(r.status, 200, "{}", r.json);
-    // One backup at a time in the whole test process: wait for the slot.
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while boss_posts(w, "/api/backup/run", json!({})).await.status != 200 {
-        assert!(std::time::Instant::now() < end, "never got the backup slot");
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    let done = until(w, "/api/backup", |v| v["last"].is_object()).await;
+    let r = boss_posts(w, "/api/backup/run", json!({})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    // `running` goes last: from then on the next one, or a delete, is taken.
+    let done = until(w, "/api/backup", |v| v["last"].is_object() && v["running"] == json!(false)).await;
     assert_eq!(done["last"]["ok"], json!(true), "{done}");
     let list = boss_gets(w, "/api/backup/list").await.json;
     let (id, time) = (list[0]["id"].as_str().unwrap().to_string(), list[0]["time"].as_str().unwrap().to_string());

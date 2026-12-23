@@ -6,9 +6,6 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
-/// Only one backup runs at a time (RUNNING), and tests run side by side: take turns.
-static TURN: Mutex<()> = Mutex::new(());
-
 fn restore(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<u64, String> {
     restore_skipping(base, id, inside, dest, &|_| None).map(|r| r.0)
 }
@@ -18,20 +15,7 @@ fn run_one(base: &Path, root: &Path) -> Result<String, String> {
 }
 
 fn run_as(base: &Path, root: &Path, why: &str) -> Result<String, String> {
-    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    waiting(|| start(base))?.run(base, root, why)
-}
-
-/// The route tests in main.rs can't share TURN (they hold the slot across awaits): wait out
-/// a slot they hold for a moment instead of failing.
-fn waiting<T>(f: impl Fn() -> Result<T, String>) -> Result<T, String> {
-    for _ in 0..100 {
-        match f() {
-            Err(e) if e == BUSY || e == "A backup is running already." => std::thread::sleep(std::time::Duration::from_millis(50)),
-            r => return r,
-        }
-    }
-    f()
+    start(base)?.run(base, root, why)
 }
 
 #[test]
@@ -523,10 +507,7 @@ fn deleted_config_or_keys_say_damaged_and_start_again() {
         assert_eq!(run_one(&fx.base, &fx.root).unwrap_err(), DAMAGED);
         let key = load(&fx.base)["key"].as_str().unwrap().to_string();
         assert!(plain(&prepare(fx.to.to_str().unwrap(), &key).unwrap_err()).starts_with(DAMAGED));
-        {
-            let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
-            waiting(|| fresh(&fx.base)).unwrap();
-        }
+        fresh(&fx.base).unwrap();
         assert_eq!(list(&fx.base).unwrap().len(), 0);
         plain(&run_one(&fx.base, &fx.root).unwrap());
         assert_eq!(list(&fx.base).unwrap().len(), 1);
@@ -539,15 +520,13 @@ fn delete_frees_the_space_only_that_backup_held_at_once() {
     let l = ids(&fx);
     assert!(frees(&fx.base, &l[0]).unwrap() > 50_000, "the newest alone holds f2");
     assert!(frees(&fx.base, &l[2]).unwrap() < 10_000, "the oldest holds nothing of its own");
-    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
     {
-        let _busy = waiting(|| reserve(BUSY)).unwrap();
+        let _busy = reserve(&fx.base, BUSY).unwrap();
         assert_eq!(delete(&fx.base, &l[0]).unwrap_err(), BUSY);
     }
-    // TURN doesn't keep the route tests out: between these steps one of them may hold the slot.
-    assert!(waiting(|| delete(&fx.base, &l[0])).unwrap() > 50_000);
+    assert!(delete(&fx.base, &l[0]).unwrap() > 50_000);
     assert_eq!(ids(&fx), l[1..].to_vec());
-    assert_eq!(waiting(|| delete(&fx.base, &l[0])).unwrap_err(), "That backup isn't there any more.");
+    assert_eq!(delete(&fx.base, &l[0]).unwrap_err(), "That backup isn't there any more.");
 }
 
 #[test]
@@ -561,4 +540,49 @@ fn the_folder_note_is_written_kept_and_ignored() {
     std::fs::write(only.join(README), "x").unwrap();
     assert_eq!(found(&only), Found::Empty);
     assert_eq!(prepare(only.to_str().unwrap(), &new_key()).unwrap(), "made");
+}
+
+/// Card 407: the backup folder now leads somewhere else than when it was chosen. Only when that is
+/// known to be among the files is there no backup; what can't be told is logged and it goes on.
+#[test]
+fn a_backup_runs_when_nobody_can_tell_where_its_folder_leads() {
+    let (base, to) = (tmp("c407-tell"), tmp("c407-tell-to"));
+    let to = to.to_str().unwrap();
+    let was = json!({"to": to, "is": "/somewhere/else"});
+    // No files folder to compare with: it can't be told.
+    assert!(among_the_files(to, &base, &base.join("gone")).is_err(), "control: not known");
+    assert_eq!(still_outside(&base, to, Some(&was), &base.join("gone")), Ok(()));
+    let said = still_outside(&base, to, Some(&was), Path::new(to)).unwrap_err();
+    assert!(said.starts_with("That folder lies inside the files Starbase shows."), "control: known to be among them: {said}");
+}
+
+/// Where the folder leads is only remembered: a full data disk is no reason for no backup.
+#[test]
+fn a_backup_runs_when_its_settings_can_not_be_saved() {
+    let (base, to) = (tmp("c407-full"), tmp("c407-full-to"));
+    let to = to.to_str().unwrap();
+    // The settings are written beside themselves first: a folder in that place stops it.
+    let block = base.join(".starsheets-backup.json.tmp");
+    std::fs::create_dir(&block).unwrap();
+    assert!(update(&base, |_| {}).is_err(), "control: nothing can be saved");
+    assert_eq!(still_outside(&base, to, None, &base), Ok(()));
+    std::fs::remove_dir(&block).unwrap();
+    assert_eq!(still_outside(&base, to, None, &base), Ok(()));
+    assert_eq!(load(&base).get(OUTSIDE), Some(&outside_now(to)), "control: remembered when it can be");
+}
+
+/// "A backup is running" is said of this server's backups only. (The mark was one for the whole
+/// process: in the tests, many servers side by side, one's backup had another's delete refused.)
+#[test]
+fn a_backup_of_one_server_holds_up_no_other() {
+    let (here, there) = (tmp("c407-here"), tmp("c407-there"));
+    let run = start(&here).unwrap();
+    assert_eq!(delete(&here, "x").unwrap_err(), BUSY, "control: its own waits");
+    assert_eq!(start(&here).err().as_deref(), Some("A backup is running already."), "control");
+    assert_ne!(delete(&there, "x").unwrap_err(), BUSY);
+    let other = start(&there);
+    assert!(other.is_ok(), "{:?}", other.err());
+    drop(run);
+    assert_ne!(delete(&here, "x").unwrap_err(), BUSY, "control: free again");
+    assert_eq!(delete(&there, "x").unwrap_err(), BUSY, "the other's is still running");
 }

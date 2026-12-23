@@ -694,10 +694,7 @@ async fn only_the_owner_deletes_a_backup_in_plain_words() {
     assert_eq!(send(&app, &ip, "DELETE", &gone, &member, &[], vec![]).await.status, 403);
     assert_eq!(post(&app, &ip, "/api/backup/frees", &member, json!({ "id": "x" })).await.status, 403);
     let got = send(&app, &ip, "DELETE", &gone, &boss, &[], vec![]).await;
-    // 409: a backup in another test held the slot.
-    assert!(matches!(got.status, 400 | 409), "{}", got.status);
-    let said = got.json["error"].as_str().unwrap_or("").to_string();
-    assert!(said == "That backup isn't there any more." || said == backup::BUSY, "{said}");
+    assert_eq!((got.status, got.json["error"].as_str()), (400, Some("That backup isn't there any more.")));
     assert!(got.json["current"].is_null(), "busy is never read as changed on another device");
 }
 

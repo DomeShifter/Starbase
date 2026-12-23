@@ -873,14 +873,30 @@ impl Access {
         if self.spaces { unseen_drive(&self.drives, &self.homes, path) } else { None }
     }
 
-    /// Card 407: `from` lies outside every space and holds part of a drive I'm not in (a second copy
-    /// of the files). Taken into someone's space, the drive's part would become an ordinary folder.
-    pub fn takes_unseen_drive(&self, from: &str, to: &str) -> bool {
-        let home = |p: &str| self.homes.contains(crate::store::space_of(p));
-        !self.in_drive(from)
-            && !home(from)
-            && crate::store::space_of(from) != crate::store::space_of(to)
-            && self.folder_ids.keys().any(|p| crate::mounts::within(p, from) && self.unseen_drive(p).is_some())
+    /// Card 407: the folder `from` lies outside every space and is not in the list of folders exactly
+    /// so: what is in it is not known (put there a moment ago, or another spelling of a drive's part
+    /// on a disk that ignores case or has short names). `Some(why)` refuses. Only for folders: a file
+    /// is asked for by its id, and its path comes from the list itself.
+    pub fn not_listed(&self, from: &str) -> Option<&'static str> {
+        if !self.auth || !self.spaces || self.in_drive(from) || self.homes.contains(crate::store::space_of(from)) {
+            return None;
+        }
+        let listed = self.folder_ids.contains_key(from);
+        (!listed).then_some(NOT_LISTED)
+    }
+
+    /// Card 407: the folder `from` lies outside every space and holds part of a drive I'm not in (a
+    /// second copy of the files). Taken into someone's space, the drive's part would become an
+    /// ordinary folder. `Some(why)` refuses, also a `from` that is [`Self::not_listed`].
+    pub fn takes_unseen_drive(&self, from: &str, to: &str) -> Option<&'static str> {
+        if let Some(why) = self.not_listed(from) {
+            return Some(why);
+        }
+        let space = crate::store::space_of(from);
+        if !self.auth || !self.spaces || self.in_drive(from) || self.homes.contains(space) || space == crate::store::space_of(to) {
+            return None;
+        }
+        self.folder_ids.keys().any(|p| crate::mounts::within(p, from) && self.unseen_drive(p).is_some()).then_some(HOLDS_A_DRIVE)
     }
 
     /// Card 356 S1b: the ONE check for a folder named in a request, by path or by id. Someone
@@ -991,9 +1007,12 @@ impl Access {
     /// or another drive I manage), never someone else's, not even for the server owner. Out of a
     /// drive: only into my own files, a server folder given to me, or another drive.
     pub fn drive_move(&self, from: &str, to: &str) -> Option<&'static str> {
-        if self.takes_unseen_drive(from, to) {
-            return Some(HOLDS_A_DRIVE);
-        }
+        self.takes_unseen_drive(from, to).or_else(|| self.file_move(from, to))
+    }
+
+    /// [`Self::drive_move`] for a file, `from` being its path in the list: it holds no folder, and
+    /// "move many" asks this for each file, so nothing here goes through the whole list.
+    pub fn file_move(&self, from: &str, to: &str) -> Option<&'static str> {
         if !self.in_drive(from) && !self.in_drive(to) {
             return None;
         }
@@ -1320,7 +1339,9 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
         return Err(refuse(share_rule::NOT_YOURS));
     }
     // Card 303 1b (T5): a drive has named members only, no per-item shares and no links.
-    if in_a_drive(store, relpath) {
+    // Card 407: nor on a drive's part of a second copy, where a share would start to work without a
+    // word once the item is moved out. One from before can still be taken away there.
+    if in_a_drive(store, relpath) || (adds_a_share(body) && drive_only(store, relpath)) {
         return Err(refuse(DRIVE_NO_SHARES));
     }
     let mut share = get(store, item);
@@ -1379,6 +1400,14 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
     }
     set(store, item, &share).map_err(|e| (500, e.to_string()))?;
     Ok(skipped)
+}
+
+/// A sharing request that does more than take away.
+fn adds_a_share(body: &Value) -> bool {
+    let people = body.get("people").and_then(Value::as_object);
+    people.is_some_and(|p| p.values().any(|r| r != "remove"))
+        || body.get("link").is_some_and(|l| l != "none")
+        || body.get("public").is_some_and(|p| p["on"] != false)
 }
 
 /// The reply to a sharing save: the fresh settings ([`describe`]) plus `skipped`, the deleted
@@ -1503,6 +1532,7 @@ pub const DRIVE_FIXED: &str = "A shared drive's own folder and Bin can't be move
 pub const DRIVE_OUT_MANAGER: &str = "Only the drive's Managers can move things out of it.";
 pub const DRIVE_OUT_ONLY_MINE: &str = "Things from a shared drive can only move to your own files or another shared drive.";
 pub const HOLDS_A_DRIVE: &str = "Part of that folder belongs to a shared drive you are not in, so it can't be put there.";
+pub const NOT_LISTED: &str = "That folder isn't in the list of files yet. Reload the page and try again.";
 pub const DRIVE_IN_ONLY_OWNER: &str = "Only its owner can move it into a shared drive.";
 
 /// [`Access::unseen_drive`], on the drives and spaces themselves (for a view still being built).
@@ -1516,7 +1546,7 @@ fn unseen_drive<'p>(drives: &HashMap<String, Role>, homes: &std::collections::Ha
     if !path.contains("/+") || homes.contains(space) {
         return None;
     }
-    path.split('/').skip(1).find(|piece| piece.strip_prefix('+').is_some_and(crate::drives::id_ok) && not_in(piece))
+    path.split('/').skip(1).find(|piece| crate::drives::looks_like_a_drive(piece) && not_in(&piece.to_ascii_lowercase()))
 }
 
 /// `relpath` lies in a shared drive, or in what may be a second copy of one: only then is a view
