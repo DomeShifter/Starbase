@@ -138,6 +138,9 @@ pub struct Route {
     pub body: Body,
     pub lists: Lists,
     pub gate: Option<Gate>,
+    /// Card 424: why it is answered from a page loaded for somebody else (signing in and out). `None`,
+    /// what every constructor gives: such a page's write is refused (page_person.rs).
+    pub any_page: Option<&'static str>,
 }
 
 impl Route {
@@ -195,6 +198,11 @@ pub fn gate(method: &str, p: &[String]) -> Option<Gate> {
     lookup(method, p)?.gate
 }
 
+/// Card 424: whether a page loaded for somebody else may still send this. No row: no.
+pub fn any_page(method: &str, p: &[String]) -> bool {
+    lookup(method, p).is_some_and(|r| r.sign_in == SignIn::Open || r.any_page.is_some())
+}
+
 /// Whether the request can change what the Drive's file list shows (`listcache`). No row: any
 /// request but a GET can.
 pub fn changes_list(method: &str, p: &[String]) -> bool {
@@ -215,11 +223,11 @@ pub fn log_word(method: &str, p: &[String]) -> Option<&'static str> {
 use Seg::{Any, Lit, Rest};
 
 const fn row(methods: &'static [&'static str], path: &'static [Seg], owner: Owner, sign_in: SignIn, body: Body) -> Route {
-    Route { methods, path, owner, sign_in, body, lists: Lists::OnWrite, gate: None }
+    Route { methods, path, owner, sign_in, body, lists: Lists::OnWrite, gate: None, any_page: None }
 }
 
 const fn store(methods: &'static [&'static str], path: &'static [Seg], body: Body, gate: Gate) -> Route {
-    Route { methods, path, owner: Owner::Store, sign_in: SignIn::Needed, body, lists: Lists::OnWrite, gate: Some(gate) }
+    Route { methods, path, owner: Owner::Store, sign_in: SignIn::Needed, body, lists: Lists::OnWrite, gate: Some(gate), any_page: None }
 }
 
 const fn media(methods: &'static [&'static str], path: &'static [Seg]) -> Route {
@@ -234,6 +242,11 @@ const fn photos(path: &'static [Seg]) -> Route {
 /// `routes_readonly_tests::READS_ONLY` with the same reason).
 const fn photos_reads_only(path: &'static [Seg], why: &'static str) -> Route {
     Route { methods: POST, lists: Lists::ReadsOnly(why), ..photos(path) }
+}
+
+/// Card 424: a sign-in request, answered whoever's page it comes from.
+const fn sign_in_row(path: &'static [Seg]) -> Route {
+    Route { any_page: Some("signs a person in or out"), ..row(POST, path, Owner::Session, Before, Small) }
 }
 
 const GET: &[&str] = &["GET"];
@@ -258,10 +271,10 @@ pub static ROUTES: &[Route] = &[
     // Card 336 S4a: the session arms each have their own narrow row (accounts/session.rs); the
     // family rows after them keep answering every other method and longer path as before.
     row(GET, &[Lit("info")], Owner::Session, Before, Small),
-    row(POST, &[Lit("setup")], Owner::Session, Before, Small),
-    row(POST, &[Lit("signup")], Owner::Session, Before, Small),
-    row(POST, &[Lit("login")], Owner::Session, Before, Small),
-    row(POST, &[Lit("logout")], Owner::Session, Before, Small),
+    sign_in_row(&[Lit("setup")]),
+    sign_in_row(&[Lit("signup")]),
+    sign_in_row(&[Lit("login")]),
+    sign_in_row(&[Lit("logout")]),
     row(POST, &[Lit("me")], Owner::Session, Before, Small),
     // Card 336 S4b-2: the people arms (accounts/people.rs), each as wide as its old arm; the family
     // rows below keep answering every other method and longer path as before.
@@ -388,6 +401,7 @@ pub static ROUTES: &[Route] = &[
         body: Small,
         lists: Lists::OnWrite,
         gate: Some(Gate::Files),
+        any_page: None,
     },
     // The Drive's store, behind `gate`.
     store(POST, &[Lit("files")], File, Gate::Files),

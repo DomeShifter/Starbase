@@ -127,7 +127,7 @@
     <form id="ss_signin" method="post" action="api/login" autocomplete="on">
       <img class="ss_logo" src="stardrive.svg" alt="">
       <h1>Sign in</h1>
-      <p class="ss_lead">to continue to Starbase</p>
+      <p class="ss_lead" id="ss_signin_lead">to continue to Starbase</p>
       <button type="button" class="ss_sso" id="ss_sso" hidden>Sign in with SSO</button>
       <div class="ss_or" id="ss_or" hidden>or with a username and password</div>
       <button type="button" class="ss_link" id="ss_password_link" hidden>Run this server? Sign in with your password</button>
@@ -206,6 +206,8 @@
       }
       var showPasswords = function (on) { pwParts.forEach(function (el) { el.hidden = !on; }); form.username.required = form.password.required = on; };
       ssoBtn.addEventListener('click', function () {
+        // Text not saved yet stays on this page: sign in in another tab, the box then closes by itself.
+        if (keeps) { window.open('api/oidc/login?next=' + encodeURIComponent(location.pathname), '_blank'); return; }
         // Opened a link while signed out (?next=, checked by account.rs): come back there.
         location.href = 'api/oidc/login?next=' + encodeURIComponent(window.__ssNext || (location.pathname + location.search));
       });
@@ -226,6 +228,16 @@
           setTimeout(function () { (sso && sso.only ? ssoBtn : document.getElementById('ss_username')).focus(); }, 0);
         }
       };
+      // Card 424: `kept` is set while the box covers text that isn't saved yet: it says so, and signing in
+      // here leaves the page as it is (account.rs looks who it is). `why`: somebody else signed in, with
+      // the username that belongs to the page.
+      var keeps = '', lead = document.getElementById('ss_signin_lead');
+      window.__ssBack = false;
+      window.__ssSignInKeeps = function (kept, why, username) {
+        if (kept !== keeps) { keeps = kept; lead.textContent = kept || 'to continue to Starbase'; }
+        if (kept) link.style.display = 'none';
+        if (why && err.textContent !== why && !form.password.value) { err.textContent = why; form.username.value = username; form.password.value = ''; }
+      };
       link.addEventListener('click', function () { window.__ssWantSignUp = true; ssWake(); });
       form.addEventListener('submit', function (e) {
         e.preventDefault();
@@ -236,6 +248,7 @@
           .then(function (sv) {
             // Go on to the link that was opened while signed out (?next=, a path on this server
             // only: account.rs checks it), else start Drive again.
+            if (sv[0] < 400 && keeps) { go.disabled = false; form.password.value = form.code.value = ''; form.code.hidden = true; window.__ssBack = true; ssWake(); return; }
             if (sv[0] < 400) { if (window.__ssNext) location.replace(window.__ssNext); else location.reload(); return; }
             go.disabled = false;
             if (sv[1].two_step) { form.code.hidden = false; form.code.focus(); }

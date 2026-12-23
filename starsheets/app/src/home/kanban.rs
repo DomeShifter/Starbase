@@ -96,6 +96,8 @@ pub(super) struct Kanban {
     outstanding: u32,
     /// Why `error` is showing, so it can clear itself when the server is fine again.
     error_kind: Option<kanban_save::Failure>,
+    /// The sign-ins (`account::came_back`) already acted on.
+    came_back: u32,
     editor: Option<(usize, Option<usize>, usize, Card)>,
     /// The open card as it was when the panel opened (or last merged): the common base for a
     /// field-by-field merge when a newer board arrives (card 172). `None` for a new card.
@@ -537,6 +539,10 @@ impl Kanban {
                     if let Some(note) = self.bin_run.stop(super::kanban_bin::BinStop::Failed) {
                         self.bin_note = Some(note);
                     }
+                    if kind == kanban_save::Failure::SignedOut {
+                        // The shared box: it says what isn't saved is kept, and whose page this is.
+                        crate::account::ask_sign_in();
+                    }
                     self.error = Some(error);
                     self.error_kind = Some(kind);
                 }
@@ -712,7 +718,10 @@ impl Kanban {
         self.take_board(merged.board, version);
         self.base = Some(theirs);
         self.dirty = true;
-        self.error = None;
+        // Somebody else is signed in (card 424): only Retry sends it, not a newer board.
+        if self.error_kind != Some(kanban_save::Failure::OtherPerson) {
+            self.error = None;
+        }
     }
 
     /// Once every few seconds while the tab is showing: read the board and compare its version.
@@ -812,7 +821,7 @@ impl Kanban {
                 "new": index.is_none(), "title": c.title, "label": c.label, "due": c.due, "description": c.description,
                 "checklist": c.checklist.iter().map(|(done, text)| serde_json::json!({"done": done, "text": text})).collect::<Vec<_>>(),
             })),
-            "changedElsewhere": self.remote.is_some(), "merges": self.merges, "notice": self.notice, "polls": self.polls, "reloads": self.reloads,
+            "error": self.error, "changedElsewhere": self.remote.is_some(), "merges": self.merges, "notice": self.notice, "polls": self.polls, "reloads": self.reloads,
             "numbering": self.board.as_ref().map(|b| b.numbering), "columnEdit": self.column.is_some(), "archiveOpen": self.archive_open,
             "archived": self.board.as_ref().map(|b| b.archive.iter().map(|c| c.title.clone()).collect::<Vec<_>>()), "confirmDelete": self.forget_from_bin.is_some(), "confirmEmpty": self.empty_ask.is_some(), "emptyQueue": self.bin_run.queue.len(), "binOpen": self.bin_open, "binNote": self.bin_note,
             "bin": self.board.as_ref().map(|b| b.bin.iter().map(|c| serde_json::json!({"title": c.title, "uid": c.uid, "days": super::kanban_bin::bin_days_left(c, crate::datepicker::today_utc_serial()), "by": c.deleted_by})).collect::<Vec<_>>()), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
@@ -1804,6 +1813,15 @@ impl Kanban {
                 self.leave_after_save = None;
                 self.confirm_close = Some(destination);
             }
+        }
+        if self.error_kind.as_ref().is_some_and(kanban_save::Failure::waits_for_sign_in) {
+            crate::account::wait_for_sign_in();
+        }
+        let back = crate::account::came_back();
+        if std::mem::replace(&mut self.came_back, back) != back && self.error_kind.as_ref().is_some_and(kanban_save::Failure::waits_for_sign_in) {
+            self.error = None;
+            self.error_kind = None;
+            self.retry_at = 0.0;
         }
         if self.dirty && !self.pending && ((self.error.is_none() && ctx.input(|i| i.time) >= self.retry_at) || save) {
             self.save(&ctx);

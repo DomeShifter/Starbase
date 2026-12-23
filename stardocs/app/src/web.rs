@@ -36,6 +36,7 @@ pub fn start() {
             crate::public::start(canvas, token).await;
             return;
         }
+        starbase_design::page_person::install();
         // Host modes (`craft-web-host`): `?host=parent`, a same-origin page framing WordCraft, opens documents in
         // it and stores what it saves (`host`); unframed there is no parent, so that URL on its
         // own stays the normal app with downloads. `data-host="page"` on the canvas opts a page
@@ -450,7 +451,6 @@ impl eframe::App for WebShell {
     /// Forwards this frame's raw browser input to the app before widgets run.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::emacs_keys::strip(ctx, raw);
-        starbase_design::key_order::step(ctx, raw, starbase_design::key_order::box_or_page(ctx));
         self.app.raw_input_hook(ctx, raw);
     }
 

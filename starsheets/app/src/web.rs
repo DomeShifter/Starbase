@@ -19,6 +19,7 @@ pub fn start() {
         crate::public::start(token);
         return;
     }
+    starbase_design::page_person::install();
     crate::fonts::install();
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
     launch(Box::new(move |cc| {
@@ -294,6 +295,7 @@ impl eframe::App for WebShell {
         }
         // Files first: it takes Ctrl+O for its Open dialog before GridCraft's keymap sees it.
         starbase_design::scheme::observe(ctx.input(|i| i.raw.system_theme).map(|t| t == egui::Theme::Dark));
+        crate::account::set_holds_work(self.home.holds_work());
         self.account.logic(ctx);
         if self.home.active {
             // The home screen: no spreadsheet runs; dropped files are uploaded where you are.
@@ -384,7 +386,7 @@ impl eframe::App for WebShell {
         starbase_design::typing::install(ctx);
         crate::emacs_keys::strip(ctx, raw);
         drop_alt_text(raw);
-        starbase_design::key_order::step(ctx, raw, crate::input::keys_place(ctx, &self.app, self.home.active));
+        self.input.raw_input(raw);
         self.autolink.saw_input(raw);
         crate::textmenu::raw_input(raw);
         self.app.raw_input_hook(ctx, raw);

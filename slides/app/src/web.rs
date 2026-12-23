@@ -38,6 +38,7 @@ pub fn start() {
             crate::public_web::start(canvas, token).await;
             return;
         }
+        starbase_design::page_person::install();
         // Opened from the Starbase home screen (`?file=` / `?new=`): the server keeps the file
         // (server.rs). Otherwise a page framing the app (`?host=parent`, `data-host="page"`) may
         // keep it (host.rs); the presenter popup is neither.
@@ -243,7 +244,6 @@ impl eframe::App for WebShell {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::emacs_keys::strip(ctx, raw);
-        starbase_design::key_order::step(ctx, raw, starbase_design::key_order::box_or_page(ctx));
         // Card 417: on the way back from an older version the page is not the file yet: keys go
         // nowhere, and typing is answered with why.
         if let Some(link) = self.link.as_ref().filter(|l| l.holds_keys()) {
