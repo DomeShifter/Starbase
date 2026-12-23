@@ -381,3 +381,79 @@ fn points_a_paste_never_changes_the_formats_of_another_sheet() {
     ada.settles(&app, &file);
     assert_eq!(format(&app, &file), "yyyy-mm-dd");
 }
+
+/// Until its room closed.
+fn closes(app: &Shared) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while app.rooms.open_count() > 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(app.rooms.open_count(), 0, "the room closed");
+}
+
+/// The first save of a new spreadsheet, or of one from a template, links its font to the theme: it
+/// looks the same, so a paste made offline goes in.
+#[test]
+fn points_alone_and_offline_in_a_new_spreadsheet() {
+    use starbase_templates::{ALL, Kind, blank, bytes};
+    let mut files = vec![("new", blank(Kind::Spreadsheet))];
+    files.extend(ALL.iter().filter(|t| t.kind == Kind::Spreadsheet).map(|t| (t.key, bytes(t.key).unwrap())));
+    assert!(files.len() > 1, "the templates too");
+    let open: Vec<_> = files
+        .into_iter()
+        .map(|(what, contents)| {
+            let dir = folder();
+            std::fs::write(dir.join("t.xlsx"), contents).unwrap();
+            let (app, file) = serve(&dir);
+            let mut ada = Real::new();
+            ada.joins(&app, &file, "c1");
+            ada.does(&app, &file, "cell.set", json!({"cell": "A1", "input": "x"}));
+            ada.settles(&app, &file);
+            ada.cut(&app, &file);
+            ada.pastes(&app, &file, "Z50");
+            (what, app, file, ada)
+        })
+        .collect();
+    for (what, app, file, mut ada) in open {
+        closes(&app);
+        ada.joins(&app, &file, "c2");
+        ada.settles(&app, &file);
+        assert_eq!(ada.said, "", "{what}");
+        ada.nothing_vanished(&app, &file, ["Z50", "Z50"]);
+    }
+}
+
+/// Two styles that differ only in the font's link to the theme. The link is written only for the
+/// theme's own font: with any other font the two are one when the file is read again, and the
+/// styles after them get other numbers.
+#[test]
+fn points_two_styles_that_become_one_refuse() {
+    for (font, one) in [("Arial", true), ("Calibri", false)] {
+        let dir = folder();
+        let (app, file) = serve(&dir);
+        let mut ada = Real::new();
+        ada.joins(&app, &file, "c1");
+        ada.does(&app, &file, "home.insertSheet", json!({"name": "Two"}));
+        ada.does(&app, &file, "cell.set", json!({"cell": "B1", "input": "45000"}));
+        for (cell, minor) in [("A1", true), ("A2", false)] {
+            ada.does(&app, &file, "home.formatCells", json!({"range": cell, "style": {"font": {"name": font, "bold": true, "minor": minor}}}));
+        }
+        ada.does(&app, &file, "home.numberFormat", json!({"range": "B1", "code": "yyyy-mm-dd"}));
+        ada.does(&app, &file, "sheet.activate", json!({"sheet": "Sheet1"}));
+        ada.settles(&app, &file);
+        let look = |app: &Shared| {
+            let wb = app.rooms.live_workbook(&file).unwrap();
+            let b1 = wb.sheets[1].style_id(gridcraft_engine::core::CellRef::parse("B1").unwrap());
+            (wb.styles.len(), wb.styles.get(b1).num_fmt.as_str().to_string())
+        };
+        let before = look(&app);
+        ada.cut(&app, &file);
+        ada.pastes(&app, &file, "D4");
+        let (app, _) = restarted(&app, &dir);
+        ada.joins(&app, &file, "c2");
+        assert_eq!(look(&app).0, before.0 - usize::from(one), "{font}: styles after reading it again");
+        ada.settles(&app, &file);
+        assert_eq!(look(&app).1, "yyyy-mm-dd", "{font}");
+        assert_eq!(ada.said.contains("To paste again: D4"), one, "{font}: {}", ada.said);
+    }
+}
