@@ -32,6 +32,18 @@ pub fn say(ctx: &Context, taken: Taken) {
     crate::ui::message_bar::say(ctx, "clipboard", taken.refused(), None);
 }
 
+/// Said by a button that copies, when the clipboard did not take it.
+pub const AGAIN: &str = "Couldn't copy, try again";
+
+/// What became of [`button`]'s copy for `what`, once: whether the clipboard took it. A button says "Copied"
+/// only after this.
+pub fn answered(_ctx: &Context, _what: &'static str) -> Option<bool> {
+    None
+}
+
+#[cfg(test)]
+pub(crate) fn answer(_ctx: &Context, _what: &'static str, _ok: bool) {}
+
 /// What this frame says about copying: its own Ctrl+C and Ctrl+X, a cut an app did itself, and where the
 /// document's undo history stood at the end of the two frames before.
 #[derive(Clone, Copy, Default)]
@@ -50,15 +62,6 @@ pub fn begin(ctx: &Context, events: &[egui::Event]) {
     change(ctx, |f| {
         f.copy = events.iter().any(|e| matches!(e, egui::Event::Copy));
         f.cut = events.iter().any(|e| matches!(e, egui::Event::Cut));
-    });
-}
-
-/// Takes the key press of Ctrl+X out: a browser sends it and then the cut itself (as `Event::Cut`), a desktop
-/// program only gets the cut. An app that cuts on both takes the text out on the key and then has nothing left
-/// to put on the clipboard (Slides).
-pub fn cut_once(events: &mut Vec<egui::Event>) {
-    events.retain(|e| {
-        !matches!(e, egui::Event::Key { key: egui::Key::X, pressed: true, modifiers, .. } if modifiers.command && !modifiers.shift && !modifiers.alt)
     });
 }
 

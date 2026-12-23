@@ -83,6 +83,8 @@ mod serverfile;
 mod local_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod once_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pasteprompt_tests;
 #[cfg(test)]
 mod role_person_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -1,5 +1,5 @@
 //! Card 430: a copy reaches the clipboard, or the person is told.
-use crate::copy_out::{Taken, begin, cut_once, deliver, note_cut, taken};
+use crate::copy_out::{Taken, answer, answered, begin, deliver, note_cut, taken};
 use crate::ui::message_bar::current;
 use egui::{Context, Event, RawInput};
 use std::cell::RefCell;
@@ -131,12 +131,15 @@ fn a_cut_an_app_did_itself_counts_for_that_frame_only() {
 }
 
 #[test]
-fn ctrl_x_cuts_once_and_other_keys_stay() {
-    let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
-    let (ctrl, none) = (egui::Modifiers::COMMAND, egui::Modifiers::NONE);
-    let mut events =
-        vec![key(egui::Key::X, ctrl), Event::Cut, key(egui::Key::X, none), key(egui::Key::C, ctrl), key(egui::Key::X, ctrl | egui::Modifiers::SHIFT)];
-    let kept = events[1..].to_vec();
-    cut_once(&mut events);
-    assert_eq!(events, kept);
+fn a_button_hears_once_whether_the_clipboard_took_it() {
+    let ctx = Context::default();
+    assert_eq!(answered(&ctx, "link"), None);
+    starbase_clipboard::remember("older");
+    answer(&ctx, "link", false);
+    assert!(starbase_clipboard::own_copy_current(), "nothing newer was copied");
+    assert_eq!(answered(&ctx, "public link"), None);
+    assert_eq!((answered(&ctx, "link"), answered(&ctx, "link")), (Some(false), None));
+    answer(&ctx, "link", true);
+    assert!(!starbase_clipboard::own_copy_current(), "the link is newer: a menu's Paste must not bring the older copy");
+    assert_eq!(answered(&ctx, "link"), Some(true));
 }

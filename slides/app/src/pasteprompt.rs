@@ -17,6 +17,16 @@ fn push(inbox: &Inbox, text: String) {
     inbox.lock().unwrap_or_else(|e| e.into_inner()).push(InboxEvent::Paste(text));
 }
 
+/// The menu's Paste of what this page copied last.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn paste_own(_inbox: &Inbox, _text: String) -> bool {
+    false
+}
+
+/// Call at the end of every frame.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn note_copies(_ctx: &egui::Context) {}
+
 /// `Services::menu_paste`: `true` = handled here (a read is under way or the card shows),
 /// `false` = the engine pastes its own copy.
 #[cfg(not(target_arch = "wasm32"))]
