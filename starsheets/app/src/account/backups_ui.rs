@@ -5,7 +5,7 @@
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use super::{Account, CHANGED_ELSEWHERE, Dialog, call, call_with, settings_dialog};
+use super::{Account, CHANGED_ELSEWHERE, Dialog, call, call_with, me, settings_dialog, settings_room};
 use crate::account_backups::{self as backups, Reply};
 use crate::account_pure::backup_list_failed;
 use crate::files::Method;
