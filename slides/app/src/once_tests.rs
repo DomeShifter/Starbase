@@ -7,7 +7,7 @@ use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use serde_json::{Value, json};
 
-use crate::once::{Once, own_text};
+use crate::once::{Once, Own};
 use crate::shell::Shell;
 use crate::theme::Mode;
 
@@ -26,6 +26,8 @@ struct Deck {
     h: Harness<'static, State>,
     /// The computer's clipboard.
     clipboard: String,
+    /// Plain http: a copy does not reach the computer's clipboard.
+    http: bool,
 }
 
 /// How the key press and the browser's event arrive.
@@ -55,7 +57,7 @@ impl Deck {
         );
         egui_extras::install_image_loaders(&h.ctx);
         h.run_steps(4);
-        let mut d = Self { h, clipboard: "OLD".into() };
+        let mut d = Self { h, clipboard: "OLD".into(), http: false };
         let old = d.slides().len();
         for (i, name) in ["ONE", "TWO", "THREE"].iter().enumerate() {
             d.run("slide.new", json!({ "at": old + i }));
@@ -98,12 +100,14 @@ impl Deck {
 
     /// One frame of the page with these events, as `web.rs` hands them over.
     fn frame(&mut self, mut events: Vec<Event>) {
-        let own = own_text(&self.h.ctx, &self.h.state().app);
-        self.h.state_mut().once.frame(&mut events, own.as_deref());
+        let own = Own::of(&self.h.ctx, &self.h.state().app, self.http);
+        self.h.state_mut().once.frame(&mut events, &own);
         self.h.input_mut().events.extend(events);
         self.h.step();
         for c in &self.h.output().platform_output.commands {
-            if let egui::OutputCommand::CopyText(t) = c {
+            if let egui::OutputCommand::CopyText(t) = c
+                && !self.http
+            {
                 self.clipboard = t.clone();
             }
         }
@@ -272,6 +276,25 @@ fn kittest_card430_ctrl_v_with_an_empty_clipboard_still_pastes_once() {
     assert_eq!((d.slides().len(), d.things()), (3, 2));
 }
 
+/// On plain http the clipboard still holds older text: what Slides copied goes in, and only that.
+#[test]
+fn kittest_card430_on_plain_http_slides_own_copy_is_pasted_once() {
+    for way in WAYS {
+        let mut d = Deck::new();
+        d.http = true;
+        d.put(false);
+        d.copy(way);
+        d.paste(way, Modifiers::NONE);
+        assert_eq!((d.slides().len(), d.things(), d.clipboard.as_str()), (3, 3, "OLD"), "{way:?}: a shape");
+        assert!(!d.dump().contains("OLD"), "{way:?}: not the older text too");
+        d.choose(1);
+        d.cut(way, false);
+        d.choose(0);
+        d.paste(way, Modifiers::NONE);
+        assert_eq!(d.slides(), ["ONE", "TWO", "THREE"], "{way:?}: a slide");
+    }
+}
+
 /// Another program's text goes in once, and not Slides' own last copy with it.
 #[test]
 fn kittest_card430_text_from_elsewhere_is_pasted_alone() {
@@ -316,14 +339,14 @@ fn card430_a_waiting_key_keeps_its_place() {
     let (a, enter) = (Event::Text("a".into()), key(Key::Enter, Modifiers::NONE, true));
     let mut once = Once::default();
     let mut events = vec![a.clone(), v.clone(), enter.clone()];
-    assert!(once.frame(&mut events, None), "a frame must follow");
+    assert!(once.frame(&mut events, &Own::default()), "a frame must follow");
     assert_eq!(events, std::slice::from_ref(&a));
     events.clear();
-    assert!(!once.frame(&mut events, None));
+    assert!(!once.frame(&mut events, &Own::default()));
     assert_eq!(events, [v, enter]);
     for m in [Modifiers::NONE, Modifiers::ALT | Modifiers::COMMAND] {
         let mut events = vec![key(Key::V, m, true), key(Key::Delete, Modifiers::NONE, true), key(Key::Z, Modifiers::COMMAND, true)];
-        assert!(!once.frame(&mut events, None), "not a paste or a cut");
+        assert!(!once.frame(&mut events, &Own::default()), "not a paste or a cut");
         assert_eq!(events.len(), 3);
     }
 }

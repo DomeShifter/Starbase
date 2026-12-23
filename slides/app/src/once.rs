@@ -33,9 +33,29 @@ fn answers(e: &Event, ask: Ask) -> bool {
     }
 }
 
-/// The text Slides copied last, while the slide has the keyboard (not a box of a dialog).
-pub fn own_text(ctx: &egui::Context, app: &SlideApp) -> Option<String> {
-    ctx.memory(|m| m.focused().is_none()).then(|| app.session.clipboard.plain.clone()).filter(|t| !t.is_empty())
+/// When DeckCraft's own copy goes in, which only the key press brings, and not what the browser hands over.
+#[derive(Default)]
+pub struct Own {
+    /// The text copied last: Ctrl+Shift+V of it goes in without its look.
+    text: Option<String>,
+    /// The copy never reached the computer's clipboard (plain http), which still holds something older.
+    only_here: bool,
+}
+
+impl Own {
+    /// `only_here`: this page copied last, and could not put it on the computer's clipboard.
+    pub fn of(ctx: &egui::Context, app: &SlideApp, only_here: bool) -> Self {
+        // In a box of a dialog the browser's paste is the only one.
+        if ctx.memory(|m| m.focused().is_some()) {
+            return Self::default();
+        }
+        Self { text: Some(app.session.clipboard.plain.clone()).filter(|t| !t.is_empty()), only_here }
+    }
+
+    fn wins(&self, e: &Event) -> bool {
+        let Event::Key { modifiers, .. } = e else { return false };
+        asked(e) == Some(Ask::Paste) && (self.only_here || modifiers.shift)
+    }
 }
 
 /// A key press that waits for the browser's event, with everything that came after it.
@@ -45,15 +65,13 @@ pub struct Once {
 }
 
 impl Once {
-    /// Call with every frame's events, before anything else sees them. `own`: `own_text`. True while a key
-    /// press waits: the next frame must come soon.
-    pub fn frame(&mut self, events: &mut Vec<Event>, own: Option<&str>) -> bool {
+    /// Call with every frame's events, before anything else sees them. True while a key press waits: the next
+    /// frame must come soon.
+    pub fn frame(&mut self, events: &mut Vec<Event>, own: &Own) -> bool {
         let mut all: Vec<(bool, Event)> = self.held.drain(..).map(|e| (true, e)).collect();
         all.extend(events.drain(..).map(|e| (false, e)));
-        // Ctrl+Shift+V of our own text: only the key knows that it goes in without its look.
-        let without_look = all.iter().any(|(_, e)| matches!(e, Event::Key { key: Key::V, modifiers, .. } if modifiers.shift) && asked(e).is_some());
-        if without_look && let Some(own) = own {
-            all.retain(|(_, e)| !matches!(e, Event::Paste(t) if t == own));
+        if all.iter().any(|(_, e)| own.wins(e)) {
+            all.retain(|(_, e)| !matches!(e, Event::Paste(t) if own.only_here || own.text.as_ref() == Some(t)));
         }
         for ask in [Ask::Copy, Ask::Cut, Ask::Paste] {
             if all.iter().any(|(_, e)| answers(e, ask)) {

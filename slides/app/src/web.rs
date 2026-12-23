@@ -247,8 +247,9 @@ impl eframe::App for WebShell {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::emacs_keys::strip(ctx, raw);
-        let own = crate::once::own_text(ctx, &self.app);
-        if self.once.frame(&mut raw.events, own.as_deref()) {
+        let only_here = web_sys::window().is_some_and(|w| !w.is_secure_context()) && starbase_clipboard::own_copy_current();
+        let own = crate::once::Own::of(ctx, &self.app, only_here);
+        if self.once.frame(&mut raw.events, &own) {
             ctx.request_repaint();
         }
         // Card 417: on the way back from an older version the page is not the file yet: keys go
