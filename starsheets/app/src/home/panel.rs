@@ -40,6 +40,18 @@ pub(super) struct DetailsPanel {
     pub(super) versions: Option<(String, starbase_design::ui::version_client::Client)>,
 }
 
+impl DetailsPanel {
+    /// A question is only about the item it was asked for: any other is closed, so it can't come
+    /// back over the next file opened.
+    fn forget_questions_except(&mut self, shown: Option<&Item>) {
+        for q in [&mut self.confirm_public, &mut self.confirm_stop] {
+            if q.as_ref() != shown {
+                *q = None;
+            }
+        }
+    }
+}
+
 /// One thing asked for in the panel's Sharing tab.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ShareAct {
@@ -164,12 +176,11 @@ impl Home {
 
     /// The panel, beside the list in `area` (or a bottom sheet when `sheet`), and its questions.
     pub(super) fn panel_ui(&mut self, ctx: &egui::Context, area: Rect, sheet: bool) {
-        let Some((item, access)) = self.details.clone() else {
-            self.panel.confirm_public = None;
-            return;
-        };
+        self.panel.forget_questions_except(self.details.as_ref().map(|d| &d.0));
+        let Some((item, access)) = self.details.clone() else { return };
         let Some((title, rows, access_lines)) = self.detail_rows(&item, access.as_ref()) else {
             self.details = None;
+            self.panel.forget_questions_except(None);
             return;
         };
         let is_file = matches!(&item, Item::File(_));
@@ -272,8 +283,8 @@ impl Home {
         if let Some(a) = act {
             self.share_act(ctx, &item, &share, a);
         }
-        self.stop_sharing_dialog(ctx, &title, &share);
-        self.public_off_dialog(ctx, &title);
+        self.stop_sharing_dialog(ctx);
+        self.public_off_dialog(ctx);
         let asking = self.panel.confirm_stop.is_some() || self.panel.confirm_public.is_some();
         if !open || (!asking && starbase_design::typing::escape_pressed(ctx)) {
             self.details = None;
@@ -400,9 +411,21 @@ impl Home {
         );
     }
 
+    /// The name and share of the item a question was asked for: its words and what Yes sends both
+    /// come from here. `None` unless that item is the one in the panel, still in the list.
+    fn asked_about(&self, asked: &Item) -> Option<(String, MyShare)> {
+        let (item, access) = self.details.as_ref().filter(|d| d.0 == *asked)?;
+        let (title, ..) = self.detail_rows(item, access.as_ref())?;
+        Some((title, self.share_of(item, access.as_ref())))
+    }
+
     /// "Turn off the public link?": the address can't come back (a new link gets a new one).
-    fn public_off_dialog(&mut self, ctx: &egui::Context, name: &str) {
+    pub(super) fn public_off_dialog(&mut self, ctx: &egui::Context) {
         let Some(item) = self.panel.confirm_public.clone() else { return };
+        let Some((name, _)) = self.asked_about(&item) else {
+            self.panel.confirm_public = None;
+            return;
+        };
         let line = format!(
             "Anyone with the public address of \"{name}\" won't be able to open it any more. The people it's shared with keep their access. A new public link would get a new address."
         );
@@ -417,9 +440,13 @@ impl Home {
     }
 
     /// "Stop sharing?": names who loses access; Cancel keeps the share, the red button ends it.
-    pub(super) fn stop_sharing_dialog(&mut self, ctx: &egui::Context, name: &str, share: &MyShare) {
+    pub(super) fn stop_sharing_dialog(&mut self, ctx: &egui::Context) {
         let Some(item) = self.panel.confirm_stop.clone() else { return };
-        let line = format!("{} will lose access to \"{}\". You can share it again later.", self.sharing_names(share), name);
+        let Some((name, share)) = self.asked_about(&item) else {
+            self.panel.confirm_stop = None;
+            return;
+        };
+        let line = format!("{} will lose access to \"{}\". You can share it again later.", self.sharing_names(&share), name);
         match house::confirm(ctx, "sharing:confirm", "Stop sharing?", &line, "Stop sharing") {
             starbase_design::ui::Confirm::Open => {}
             starbase_design::ui::Confirm::Cancel => self.panel.confirm_stop = None,

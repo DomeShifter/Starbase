@@ -72,7 +72,7 @@ async fn backup_schedule(app: Shared) {
         tick.tick().await;
         let app2 = app.clone();
         let _ = crate::lockstat::spawn_blocking(move || {
-            if backup::running() || !backup::due(&backup::load(&app2.base), &jiff::Zoned::now()) {
+            if backup::running(&app2.base) || !backup::due(&backup::load(&app2.base), &jiff::Zoned::now()) {
                 return;
             }
             let Ok(run) = backup::start(&app2.base) else { return };
