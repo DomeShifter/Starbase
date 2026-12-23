@@ -87,6 +87,34 @@ async fn the_gate_itself_refuses_nobody_signed_in() {
     }
 }
 
+/// Taking a file or folder into another space, and whatever the check has no arm for, is the owner's.
+#[tokio::test]
+async fn an_editor_does_not_do_what_only_the_owner_may() {
+    let (app, ip, boss, _, id) = shared_doc().await;
+    assert_eq!(send(&app, &ip, "POST", "/api/folders?path=boss&name=Plans", &boss, &[], vec![]).await.status, 201);
+    for uri in [format!("/api/files/{id}/sharing"), "/api/folders/sharing?path=boss/Plans".to_string()] {
+        let g = post(&app, &ip, &uri, &boss, json!({"people": {VIC: "edit"}})).await;
+        assert_eq!(g.status, 200, "{uri}: {:?}", g.json);
+    }
+    let (file, act) = (["files", id.as_str(), "move"], ["files", id.as_str(), "no-such-act"]);
+    let folder = [("path", "boss/Plans"), ("to", VIC)];
+    let no = Err((403, json!({"error": "Only its owner can do that."})));
+    for (p, q) in [(&file[..], &[("folder", VIC)][..]), (&["folders", "move"], &folder), (&act, &[])] {
+        assert_eq!(ask(&app, "POST", p, q, Some(VIC), Value::Null).await, no, "{p:?}");
+    }
+    // Positive controls: what an editor may do goes on, and so does the owner.
+    assert!(ask(&app, "POST", &["files", &id, "rename"], &[], Some(VIC), Value::Null).await.is_ok(), "an editor renames");
+    for (p, q) in [(&file[..], &[("folder", "boss/Plans")][..]), (&act, &[])] {
+        assert!(ask(&app, "POST", p, q, Some("boss"), Value::Null).await.is_ok(), "the owner: {p:?}");
+    }
+    // Many at once: the file is refused with its reason, for the editor only.
+    let many = |to: &str| json!({"op": "move", "items": [{"id": id, "folder": to}]});
+    let (_, by) = ask(&app, "POST", &["files", "batch"], &[], Some(VIC), many(VIC)).await.unwrap();
+    assert_eq!(by.refused.map(Value::Object), Some(json!({(id.as_str()): "Only its owner can move it into someone else's folder."})));
+    let (_, by) = ask(&app, "POST", &["files", "batch"], &[], Some("boss"), many("boss/Plans")).await.unwrap();
+    assert_eq!(by.refused, Some(Default::default()));
+}
+
 #[tokio::test]
 async fn a_viewer_cannot_send_can_restore() {
     let (app, ip, boss, vic, id) = shared_doc().await;
