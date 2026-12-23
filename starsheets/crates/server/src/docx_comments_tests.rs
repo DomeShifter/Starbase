@@ -190,7 +190,7 @@ fn text_formatting_and_alternate_content_in_the_sent_body_are_ignored() {
     );
     let out = attack(&ac, &[]);
     nowhere(&out, "EVIL");
-    // Hidden, coloured and resized text; an altChunk. (A text change is refused: `changed_text_…`.)
+    // Hidden, coloured and resized text; an altChunk. (A text change: `changed_text_…`.)
     let fmt = MARKED.replace("<w:t>world</w:t>", "<w:rPr><w:vanish/><w:color w:val=\"FFFFFF\"/><w:sz w:val=\"2\"/></w:rPr><w:t>world</w:t>")
         + "<w:altChunk r:id=\"rId9\"/>";
     let out = attack(&fmt, &[("word/afchunk.html", "<p>EVILA</p>")]);
@@ -307,11 +307,15 @@ fn other_peoples_comments_stay_as_they_are() {
     assert!(!d.contains(r#"w:id="1""#) && d.contains(r#"w:id="0""#), "{d}");
 }
 
+/// Somebody in comment mode can't change text, so other text is the program's own rewriting: the
+/// comment is kept on its words, the server's text stays.
 #[test]
-fn a_changed_text_before_the_comment_is_refused() {
+fn another_text_before_the_comment_never_refuses_it() {
     let s = server(PLAIN, &[]);
     let u = sent(&MARKED.replace("Hello ", "Goodbye "), &comment(5, "Mal", "Nice", "10000001"), "", &[]);
-    assert!(merge(&s, &u, &me()).is_err());
+    let out = merged(&s, &u);
+    assert_eq!(marked(&out, 0).as_deref(), Some("world"));
+    nowhere(&out, "Goodbye");
 }
 
 #[test]
@@ -641,7 +645,8 @@ fn a_no_break_space_at_a_texts_end_stays() {
     let m = merge(&s, &u, &me()).unwrap().unwrap();
     let d = part(&m.bytes, "word/document.xml");
     assert_eq!(texts(&d), ["\u{a0}Hello world\u{a0}"], "{d}");
-    // As the program reads it (it keeps the outer space), so the place is not found again; without it, it is.
+    assert_eq!(marked(&m.bytes, 0).as_deref(), Some("world"), "the outer space the program keeps moves nothing");
+    // And without that space.
     let u = sent(
         "<w:p><w:r><w:t xml:space=\"preserve\">\u{a0}Hello </w:t></w:r><w:commentRangeStart w:id=\"1\"/><w:r><w:t>world</w:t></w:r><w:commentRangeEnd w:id=\"1\"/><w:r><w:t xml:space=\"preserve\">\u{a0}</w:t></w:r></w:p>",
         &comment(1, "Mal", "Hi", "10000001"),
@@ -658,33 +663,273 @@ fn a_no_break_space_at_a_texts_end_stays() {
     assert!(d.contains("<w:t xml:space=\"preserve\">\u{a0}</w:t>"), "{d}");
 }
 
-/// Card 482 and 495: text typed by somebody who may only comment now was dropped while the page
-/// read "Saved". Refused, wherever it is, also beside a new comment.
-#[test]
-fn changed_text_is_refused_not_dropped() {
-    let s = server(PLAIN, &[]);
-    let nice = comment(5, "Mal", "Nice", "10000001");
-    for (from, to) in [("Second", "Second, and more"), ("Second", ""), ("Second", "Second\u{a0}"), ("<w:t>Second</w:t>", "<w:t>Second</w:t><w:br/>")]
-    {
-        for (body, comments) in [(PLAIN, ""), (MARKED, nice.as_str())] {
-            assert!(body.contains(from));
-            let e = merge(&s, &sent(&body.replace(from, to), comments, "", &[]), &me()).unwrap_err();
-            assert!(e.contains("the text"), "{to}: {e}");
-        }
-    }
-    let more = format!("{MARKED}<w:p><w:r><w:t>Third</w:t></w:r></w:p>");
-    assert!(merge(&s, &sent(&more, &nice, "", &[]), &me()).is_err());
+/// The words between the marks of comment `id` ("¶" between paragraphs), `None` without both marks.
+fn marked(file: &[u8], id: u32) -> Option<String> {
+    let xml = part(file, "word/document.xml");
+    let d = parse(&xml).unwrap();
+    let (paras, marks) = walk(&d).unwrap();
+    let at = |start: bool| marks.iter().find(|m| m.id == id && m.start == start).and_then(|m| Some((m.para?, m.off)));
+    let (a, b) = (at(true)?, at(false)?);
+    let cut = |p: usize| {
+        let to = if p == b.0 { b.1 } else { usize::MAX };
+        paras[p].text.chars().take(to).skip(if p == a.0 { a.1 } else { 0 }).collect::<String>()
+    };
+    Some((a.0..=b.0).map(cut).collect::<Vec<_>>().join("¶"))
 }
 
-/// The program writes some things in another way than the file it opened. That is no change of the
-/// text: the comment is kept, without a place where the letters can't be counted alike.
+/// The server's `before` and what a reader sends (their comment 5 in it): the comment is kept, and is on `words`.
+fn lands(before: &str, sent_body: &str, words: Option<&str>) {
+    let s = server(before, &[]);
+    let out = merged(&s, &sent(sent_body, &comment(5, "Mal", "Nice", "10000001"), "", &[]));
+    assert!(part(&out, "word/comments.xml").contains(">Nice<"));
+    assert_eq!(marked(&out, 0).as_deref(), words, "{sent_body}");
+}
+
+/// `text` as a paragraph; "[" and "]" are the comment's marks.
+fn para(text: &str) -> String {
+    let run = |t: &str| if t.is_empty() { String::new() } else { format!(r#"<w:r><w:t xml:space="preserve">{t}</w:t></w:r>"#) };
+    let (mut out, mut rest) = ("<w:p>".to_string(), text);
+    while let Some(i) = rest.find(['[', ']']) {
+        let kind = if rest[i..].starts_with('[') { "Start" } else { "End" };
+        out += &format!("{}<w:commentRange{kind} w:id=\"5\"/>", run(&rest[..i]));
+        rest = &rest[i + 1..];
+    }
+    out + &run(rest) + "</w:p>"
+}
+
+/// Other text than the server's is never taken and never refuses a comment, wherever it is.
+#[test]
+fn changed_text_is_left_alone_and_the_comment_kept() {
+    let s = server(PLAIN, &[]);
+    let nice = comment(5, "Mal", "Nice", "10000001");
+    for to in ["Second, and more", "", "Second\u{a0}", "Second</w:t><w:br/><w:t>"] {
+        assert_eq!(merge(&s, &sent(&PLAIN.replace("Second", to), "", "", &[]), &me()).unwrap(), None, "{to}");
+        let out = merged(&s, &sent(&MARKED.replace("Second", to), &nice, "", &[]));
+        assert_eq!(marked(&out, 0).as_deref(), Some("world"), "{to}");
+    }
+    // A comment on words the server doesn't have: kept, without a place.
+    lands(PLAIN, &format!("{PLAIN}{}", para("[Third] line, which the server never had")), None);
+}
+
+/// The program writes some things in another way than the file it opened: the comment still finds its words.
 #[test]
 fn the_same_text_written_another_way_is_no_change() {
     let theirs = "<w:p><w:r><w:t> co\u{ad}op\u{2011}ted </w:t></w:r></w:p><w:p/><w:p><w:r><w:t>Next</w:t><w:drawing/></w:r></w:p>";
     let ours = r#"<w:p><w:r><w:t xml:space="preserve"> co</w:t><w:softHyphen/><w:t>op</w:t><w:noBreakHyphen/><w:t xml:space="preserve">ted </w:t></w:r></w:p><w:p><w:commentRangeStart w:id="5"/><w:r><w:t>Next</w:t></w:r><w:commentRangeEnd w:id="5"/></w:p>"#;
-    let s = server(theirs, &[]);
-    let out = merged(&s, &sent(ours, &comment(5, "Mal", "Nice", "10000001"), "", &[]));
-    assert!(part(&out, "word/comments.xml").contains(">Nice<"));
-    assert!(!part(&out, "word/document.xml").contains("comment"), "never on other text");
-    assert_eq!(merge(&s, &sent(&ours.replace("comment", "x"), "", "", &[]), &me()).unwrap(), None);
+    lands(theirs, ours, Some("Next"));
+    let inside = ours.replace(r#"<w:commentRangeStart w:id="5"/>"#, "").replace(r#"<w:commentRangeEnd w:id="5"/>"#, "");
+    let inside = inside
+        .replace("<w:t>op</w:t>", r#"<w:commentRangeStart w:id="5"/><w:t>op</w:t>"#)
+        .replace("<w:noBreakHyphen/>", r#"<w:noBreakHyphen/><w:commentRangeEnd w:id="5"/>"#);
+    lands(theirs, &inside, Some("op\u{2011}"));
+    // An empty paragraph more, lines ended in the file's own text, a drop cap cut one letter in.
+    lands(&para("One\nline"), &format!("<w:p/>{}", para("One [line]")), Some("line"));
+    lands(
+        &format!("{}{}", para("Th"), para("e quick brown fox jumps")),
+        &format!("{}{}", para("T"), para("he quick [brown] fox jumps")),
+        Some("brown"),
+    );
+}
+
+fn date_field(code: &str, attrs: &str, result: &str) -> String {
+    let char = |kind: &str, more: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"{more}/></w:r>"#);
+    format!(
+        "{}<w:r><w:instrText>{code}</w:instrText></w:r>{}<w:r><w:t>{result}</w:t></w:r>{}",
+        char("begin", attrs),
+        char("separate", ""),
+        char("end", "")
+    )
+}
+
+/// Card 495, review: Docs brings an unlocked date up to today on opening. Every comment on a letter was refused.
+#[test]
+fn a_date_the_program_brought_up_to_today_moves_no_comment() {
+    let letter = |date: &str, a: &str, b: &str| {
+        format!("<w:p><w:r><w:t xml:space=\"preserve\">Keele, </w:t></w:r>{date}</w:p>{}<w:p>{date}</w:p>{}", para(a), para(b))
+    };
+    let simple = |d: &str| format!(r#"<w:fldSimple w:instr=" time \@ &quot;H:mm&quot; "><w:r><w:t>{d}</w:t></w:r></w:fldSimple>"#);
+    let field = |d: &str| date_field(r#" DATE \@ "d MMMM yyyy" "#, "", d);
+    for (was, now) in [(field("1 May 2020"), field("23 December 2026")), (simple("9:01"), simple("16:45"))] {
+        let s = letter(&was, "Dear Ann", "Yes");
+        lands(&s, &letter(&now, "Dear [Ann]", "Yes"), Some("Ann"));
+        lands(&s, &letter(&now, "Dear Ann", "[Yes]"), Some("Yes"));
+        // On the date itself, and from the words before it: all of the date, as the server has it.
+        let start = r#"<w:commentRangeStart w:id="5"/>"#;
+        let end = r#"<w:commentRangeEnd w:id="5"/>"#;
+        let old = if was.contains("May") { "1 May 2020" } else { "9:01" };
+        lands(&s, &letter(&now, "Dear Ann", "Yes").replacen(&now, &format!("{start}{now}{end}"), 1), Some(old));
+        let from = letter(&now, "Dear Ann", "Yes").replacen("<w:p>", &format!("<w:p>{start}"), 1).replacen(&now, &format!("{now}{end}"), 1);
+        lands(&s, &from, Some(&format!("Keele, {old}")));
+    }
+}
+
+/// What a field's code shows inside itself (a mail merge's IF) isn't text, on either side.
+#[test]
+fn a_fields_code_is_no_text() {
+    let inner = date_field(" MERGEFIELD Name ", "", "Ann");
+    let whole = date_field(&format!(" IF </w:instrText></w:r>{inner}<w:r><w:instrText> = 1 "), "", "Dear Ann");
+    let flat = date_field(" IF Ann = 1 ", "", "Dear Ann");
+    let body = |f: &str, t: &str| format!("<w:p>{f}</w:p>{}{}", para("Yes"), para(t));
+    lands(&body(&whole, "Yes"), &body(&flat, "[Yes]"), Some("Yes"));
+}
+
+/// Card 495, review: the program writes the two hyphens as elements of their own, and "co‑opted"
+/// was stored as "coopted", answered "saved". The file is one our program wrote.
+#[test]
+fn both_hyphens_in_a_readers_own_comment_stay() {
+    let s: &[u8] = include_bytes!("testdata/wordcraft-s.docx");
+    let u: &[u8] = include_bytes!("testdata/wordcraft-hyphens.docx");
+    let sent = part(u, "word/comments.xml");
+    assert!(sent.contains("<w:noBreakHyphen/>") && sent.contains("<w:softHyphen/>"), "{sent}");
+    let m = merge(s, u, &me()).unwrap().unwrap();
+    let c = part(&m.bytes, "word/comments.xml");
+    assert!(c.contains(">co\u{2011}opted, hy\u{ad}phen<"), "{c}");
+    // Sent again: nothing changed.
+    assert_eq!(merge(&m.bytes, u, &Me { own: m.own, alias: m.ids, ..me() }).unwrap(), None);
+}
+
+/// Word writes an emoji with a copy for older programs, and ours leaves that out: nobody changed the comment.
+#[test]
+fn a_colleagues_emoji_is_not_changed_by_the_reader() {
+    let emoji = r#"<mc:AlternateContent><mc:Choice Requires="w16se"><w16se:symEx xmlns:w16se="http://schemas.microsoft.com/office/word/2015/wordml/symex" w16se:font="Segoe UI Emoji" w16se:char="1F60A"/></mc:Choice><mc:Fallback><w:t>😊</w:t></mc:Fallback></mc:AlternateContent>"#;
+    let ann = |text: &str| comment(0, "Ann", "Fine", "00000AAA").replace("</w:t>", &format!("</w:t>{text}"));
+    let s = server_with(PLAIN, &ann(emoji));
+    for kept in ["", "<w:t>😊</w:t>", emoji] {
+        assert_eq!(merge(&s, &sent(PLAIN, &ann(kept), "", &[]), &me()).unwrap(), None, "{kept}");
+    }
+    assert!(merge(&s, &sent(PLAIN, &ann("<w:t>, not</w:t>"), "", &[]), &me()).unwrap_err().contains("change"));
+}
+
+/// Comments on the server without a number of their own: the program gives them other numbers,
+/// and they came back as new ones under the reader's name.
+#[test]
+fn a_colleagues_comment_with_a_bad_number_never_becomes_the_readers() {
+    let by = |id: &str, who: &str, day: u8, text: &str| {
+        comment(77, who, text, &format!("000000A{day}")).replace("w:id=\"77\"", &format!("w:id=\"{id}\" w:date=\"2026-01-0{day}T09:00:00Z\""))
+    };
+    // As the program reads them: a number that is none gets a free one, which may be another comment's.
+    let s = server_with(
+        PLAIN,
+        &[by("-1", "Ann", 1, "First"), by("0", "Bob", 2, "Second"), by("4", "Cy", 3, "Third"), by("04", "Di", 4, "Fourth")].concat(),
+    );
+    let theirs = [by("0", "Ann", 1, "First"), by("1", "Bob", 2, "Second"), by("4", "Cy", 3, "Third"), by("2", "Di", 4, "Fourth")].concat();
+    assert_eq!(merge(&s, &sent(PLAIN, &theirs, "", &[]), &me()).unwrap(), None);
+    let mine = comment(5, "Mal", "Nice", "10000001");
+    let m = merge(&s, &sent(MARKED, &format!("{theirs}{mine}"), "", &[]), &me()).unwrap().unwrap();
+    let c = part(&m.bytes, "word/comments.xml");
+    assert_eq!((c.matches("<w:comment ").count(), c.matches(r#"w:author="Mal""#).count()), (5, 1), "{c}");
+    assert_eq!((m.own.len(), marked(&m.bytes, 5).as_deref()), (1, Some("world")));
+    // Changed by the reader: named as somebody else's, never taken.
+    let evil = theirs.replace("First", "EVIL").replace("Fourth", "EVIL");
+    assert!(merge(&s, &sent(PLAIN, &evil, "", &[]), &me()).unwrap_err().contains("change"));
+    // The reader's own comment has the number the program gave Ann's: hers is not written over it.
+    let own = Me { own: [(0, "2026-01-02T09:00:00Z".to_string())].into_iter().collect(), ..me() };
+    assert_eq!(merge(&s, &sent(PLAIN, &theirs, "", &[]), &own).unwrap(), None);
+}
+
+/// The trial of card 495, second half: `$COMMENT_TRIAL/out/<name>/` as the page's half wrote it
+/// (`the_trial_writes_its_files` in stardocs/app/src/comments_only_tests.rs). Counts what became of each
+/// reader's save. Public test documents only, never in this repository.
+#[test]
+#[ignore = "by hand: needs the folder the other half wrote"]
+fn the_trial() {
+    let out = std::path::PathBuf::from(std::env::var("COMMENT_TRIAL").unwrap()).join("out");
+    let mut dirs: Vec<_> = std::fs::read_dir(out).unwrap().map(|e| e.unwrap().path()).collect();
+    dirs.sort();
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    let mut say = |what: &str, file: &str, why: &str| {
+        *count.entry(what.to_string()).or_default() += 1;
+        if !why.is_empty() {
+            println!("{what}\t{file}\t{}", why.chars().take(300).collect::<String>().replace('\n', " "));
+        }
+    };
+    // Letters and digits only: what the marks are on, and what stands before and after it.
+    let around = |file: &[u8], id: u32| -> Option<[String; 3]> {
+        let words = marked(file, id)?;
+        let xml = part(file, "word/document.xml");
+        let d = parse(&xml).unwrap();
+        let (paras, marks) = walk(&d).unwrap();
+        let end = marks.iter().find(|m| m.id == id && !m.start)?;
+        let all = |ps: &[Para]| ps.iter().map(|p| format!("{}¶", p.text)).collect::<String>();
+        let p = end.para?;
+        let bare = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).collect::<Vec<_>>();
+        let head = bare(&(all(&paras[..p]) + &paras[p].text.chars().take(end.off).collect::<String>()));
+        let tail = bare(&(paras[p].text.chars().skip(end.off).collect::<String>() + &all(&paras[p + 1..])));
+        let own = bare(&words);
+        let before = &head[..head.len().saturating_sub(own.len())];
+        Some([own.iter().collect(), before[before.len().saturating_sub(25)..].iter().collect(), tail[..tail.len().min(25)].iter().collect()])
+    };
+    for dir in dirs {
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let s = std::fs::read(dir.join("server.docx")).unwrap();
+        for what in ["unchanged", "first", "middle", "last", "start"] {
+            let Ok(u) = std::fs::read(dir.join(format!("{what}.docx"))) else { continue };
+            let file = format!("{name}/{what}");
+            say(if what == "unchanged" { "1 saves unchanged" } else { "1 saves with a comment" }, &file, "");
+            let m = match merge(&s, &u, &me()) {
+                Err(e) => {
+                    say("2 REFUSED", &file, &e);
+                    continue;
+                }
+                Ok(None) if what == "unchanged" => continue,
+                Ok(None) => {
+                    say("3 COMMENT LOST", &file, "nothing to save");
+                    continue;
+                }
+                Ok(Some(_)) if what == "unchanged" => {
+                    say("4 UNCHANGED, YET SOMETHING SAVED", &file, "-");
+                    continue;
+                }
+                Ok(Some(m)) => m,
+            };
+            // The server's text and every other part, byte for byte; other people's comments and their marks.
+            let (before, after) = (parts(&s), parts(&m.bytes));
+            let main = |p: &BTreeMap<String, Vec<u8>>| {
+                p.iter()
+                    .find(|(n, _)| n.ends_with("document.xml") || n.ends_with("document2.xml"))
+                    .map(|(n, b)| (n.clone(), String::from_utf8_lossy(b).into_owned()))
+            };
+            let ((doc, a), (_, b)) = (main(&before).unwrap(), main(&after).unwrap());
+            if texts(&a) != texts(&b) {
+                say("5 SERVER TEXT CHANGED", &file, "text");
+            }
+            let may = |n: &str| n == doc || n.contains("comments") || n.ends_with(".rels") || n == "[Content_Types].xml";
+            if let Some((n, _)) = before.iter().find(|(n, b)| !may(n) && after.get(*n) != Some(b)) {
+                say("5 SERVER TEXT CHANGED", &file, n);
+            }
+            for (n, b) in before.iter().filter(|(n, _)| n.contains("comments") && !n.ends_with(".rels")) {
+                let (old, new) = (String::from_utf8_lossy(b), String::from_utf8_lossy(after.get(n).map_or(&[][..], |b| b)));
+                let (old_d, new) = (parse(&old).unwrap(), new);
+                if old_d.root_element().children().filter(Node::is_element).any(|c| !new.contains(&old[c.range()])) {
+                    say("6 OTHER COMMENTS CHANGED", &file, n);
+                }
+            }
+            let ids: Vec<u32> = m.own.keys().copied().collect();
+            assert_eq!(ids.len(), 1, "{file}: one comment sent, {ids:?} kept");
+            let marks = |t: &str| {
+                let d = parse(t).unwrap();
+                d.descendants()
+                    .filter(|n| n.tag_name().name().starts_with("commentR"))
+                    .filter_map(|n| attr_id(&n))
+                    .filter(|i| *i != ids[0])
+                    .collect::<Vec<_>>()
+            };
+            if marks(&a) != marks(&b) {
+                say("6 OTHER COMMENTS CHANGED", &file, "marks");
+            }
+            let sent_id = m.ids.iter().find(|(_, id)| **id == ids[0]).map_or(ids[0], |(sent, _)| *sent);
+            let xml = part(&u, "word/document.xml");
+            let wanted = around(&u, sent_id);
+            match (wanted, around(&m.bytes, ids[0])) {
+                (_, None) => say("7 without a place", &file, &format!("{} paragraphs sent, {} on the server", texts(&xml).len(), texts(&a).len())),
+                (None, Some(got)) => say("8 PLACE ON OTHER WORDS", &file, &format!("no place sent, got {got:?}")),
+                (Some(want), Some(got)) if want[0] != got[0] => say("8 PLACE ON OTHER WORDS", &file, &format!("{want:?} {got:?}")),
+                (Some(want), Some(got)) if want != got => say("9 right words, other text beside them", &file, &format!("{want:?} {got:?}")),
+                _ => say("7 on its words", &file, ""),
+            }
+        }
+    }
+    for (what, n) in &count {
+        println!("TRIAL {n:6} {what}");
+    }
 }

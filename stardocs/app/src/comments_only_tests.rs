@@ -505,3 +505,102 @@ fn comments_only_time_for_100_pages() {
     timed("a Starbase file", &ours, &commented(&ours));
     timed("a Word file a colleague saved", &word, &commented(&word));
 }
+
+/// The trial of card 495, first half: every .docx in `$COMMENT_TRIAL/docs` opened as the page opens it
+/// and saved again, unchanged and with one comment (on a word near the beginning, in the middle, at the
+/// end, and from a paragraph's very start), into `$COMMENT_TRIAL/out/<name>/`. The second half reads them
+/// (`the_trial` in the server's docx_comments_tests.rs). Public test documents only, never in this repository.
+#[test]
+#[ignore = "by hand: needs a folder of documents"]
+fn the_trial_writes_its_files() {
+    let root = std::path::PathBuf::from(std::env::var("COMMENT_TRIAL").unwrap());
+    let mut files: Vec<_> = std::fs::read_dir(root.join("docs")).unwrap().map(|e| e.unwrap().path()).collect();
+    files.sort();
+    let (mut written, mut unopened, mut crashed) = (0, 0, 0);
+    for file in files {
+        let name = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&file).unwrap();
+        match std::panic::catch_unwind(|| trial_files(&bytes)) {
+            Ok(Ok(list)) => {
+                let out = root.join("out").join(&name);
+                std::fs::create_dir_all(&out).unwrap();
+                std::fs::write(out.join("server.docx"), &bytes).unwrap();
+                for (what, sent) in list {
+                    std::fs::write(out.join(format!("{what}.docx")), sent).unwrap();
+                }
+                written += 1;
+            }
+            Ok(Err(e)) => {
+                unopened += 1;
+                println!("NOT OPENED {name}: {e}");
+            }
+            Err(_) => {
+                crashed += 1;
+                println!("CRASHED {name}");
+            }
+        }
+    }
+    println!("TRIAL written {written}, not opened {unopened}, crashed {crashed}");
+    assert!(written > 0);
+}
+
+fn trial_files(bytes: &[u8]) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    use wordcraft_engine::doc::{Pos, StoryRef};
+    let open = || -> Result<Session, String> {
+        let mut s = Session::new(Default::default());
+        s.author = "Reader".into();
+        let data = wordcraft_engine::cmd::insert::base64_encode(bytes);
+        s.run("file.open", &json!({ "path": "t.docx", "data": data })).map_err(|e| e.to_string())?;
+        Ok(s)
+    };
+    let save = |s: &mut Session| -> Result<Vec<u8>, String> {
+        s.stamp_save();
+        save_bytes("t.docx", &s.doc).map_err(|e| e.to_string())
+    };
+    let mut s = open()?;
+    // Every body paragraph with a word in it, and its words.
+    let mut paras = Vec::new();
+    for path in s.doc.para_paths(StoryRef::Body) {
+        let text = s.doc.para(StoryRef::Body, &path).unwrap().text.clone();
+        let mut words: Vec<(usize, usize)> = Vec::new();
+        for (i, c) in text.char_indices().filter(|(_, c)| c.is_alphanumeric()) {
+            match words.last_mut().filter(|w| w.1 == i) {
+                Some(w) => w.1 = i + c.len_utf8(),
+                None => words.push((i, i + c.len_utf8())),
+            }
+        }
+        if !words.is_empty() {
+            paras.push((path, words));
+        }
+    }
+    let mut out = vec![("unchanged", save(&mut s)?)];
+    if paras.is_empty() {
+        return Ok(out);
+    }
+    let last = paras.len() - 1;
+    for (what, para) in [("first", 0), ("middle", last / 2), ("last", last), ("start", last / 3)] {
+        let (path, words) = &paras[para];
+        let (a, b) = match what {
+            "first" => words[0],
+            "middle" => words[words.len() / 2],
+            "last" => words[words.len() - 1],
+            _ => (0, words[0].1),
+        };
+        let mut s = open()?;
+        s.sel.anchor = Pos::new(StoryRef::Body, path.clone(), a);
+        s.sel.focus = Pos::new(StoryRef::Body, path.clone(), b);
+        s.run("review.newComment", &json!({ "text": "Trial" })).map_err(|e| e.to_string())?;
+        out.push((what, save(&mut s)?));
+    }
+    Ok(out)
+}
+
+/// A reader's comment with a no-break and a soft hyphen, as our program writes it: made into the
+/// server's testdata/wordcraft-hyphens.docx (over its wordcraft-s.docx).
+#[test]
+#[ignore = "by hand: writes a file"]
+fn the_hyphens_file_for_the_server() {
+    let mut s = session(SERVER_START, "Reader");
+    comment_on(&mut s, "world", "co\u{2011}opted, hy\u{ad}phen");
+    std::fs::write(std::env::var("COMMENT_TRIAL").unwrap() + "/wordcraft-hyphens.docx", saved(&mut s)).unwrap();
+}
