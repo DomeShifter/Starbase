@@ -126,7 +126,7 @@ fn stale_whatever_someone_else_did_stays() {
             take_applied(&mut a);
             quietly(&mut a, "edit.copy", json!({"range": "A1"}));
             match *their {
-                "edit.undo" => app.rooms.send(&app, &file, RoomMsg::From { client: "b".into(), msg: ToServer::Undo(None) }),
+                "edit.undo" => app.rooms.send(&app, &file, RoomMsg::From { client: "b".into(), msg: ToServer::Undo { cseq: 0, heard: None } }),
                 "add sheets" => drop(app.rooms.add_sheets(&app, &file, "x.csv".into(), b"x\n".to_vec(), String::new()).unwrap()),
                 id => edit(&app, &file, &mut b, id, p.clone()),
             }
@@ -182,7 +182,7 @@ fn stale_the_box_says_someone_else_only_when_it_was() {
     // Her own undo, and then a paste on the copy from before it.
     let mut a = join_as(&app, &file, "c3", "tab-3", Some(boss.clone()), true);
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "A2", "input": "y"}));
-    app.rooms.send(&app, &file, RoomMsg::From { client: "c3".into(), msg: ToServer::Undo(None) });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "c3".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
     paste(&app, &file, &mut a);
     assert_eq!(answer_last(&mut a), Err(CHANGED.into()), "her own undo stays undone");
     // The same tab id under another account is another person.
@@ -552,7 +552,7 @@ fn messages(app: &Shared, file: &str, t: &mut Tab) -> Vec<String> {
 #[test]
 fn stale_an_undo_before_the_refusal_is_heard_undoes_nothing_else() {
     for redo in [false, true] {
-        let ask = |heard| if redo { ToServer::Redo(heard) } else { ToServer::Undo(heard) };
+        let ask = |heard| if redo { ToServer::Redo { cseq: 0, heard } } else { ToServer::Undo { cseq: 0, heard } };
         for old_tab in [false, true] {
             let (app, file, dir, mut a, mut b) = ada_and_ben();
             let press = |msg| app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg });
@@ -560,7 +560,7 @@ fn stale_an_undo_before_the_refusal_is_heard_undoes_nothing_else() {
             if redo {
                 does(&app, &file, &mut a, &[("cell.set", json!({"cell": "G1", "input": "undone"}))]);
                 assert_eq!(take_applied(&mut a).0, "a");
-                press(ToServer::Undo(Some(a.seq)));
+                press(ToServer::Undo { cseq: 0, heard: Some(a.seq) });
                 assert_eq!(take_applied(&mut a).0, "");
             }
             ben_types(&app, &file, &mut b);
@@ -616,7 +616,7 @@ fn stale_a_refused_undo_is_told_at_once_and_only_to_its_tab() {
             }
             let heard = if old_tab { None } else { Some(a.seq) };
             for press in 1..=3 {
-                let msg = if redo { ToServer::Redo(heard) } else { ToServer::Undo(heard) };
+                let msg = if redo { ToServer::Redo { cseq: 0, heard } } else { ToServer::Undo { cseq: 0, heard } };
                 app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg });
                 let want: &[&str] = match (old_tab, press) {
                     (true, 1) => &[sync::UNDO_AFTER_REFUSED],
@@ -648,7 +648,7 @@ fn stale_an_undo_after_the_first_of_two_refusals_counts() {
     assert!(answer(&mut a, 5).is_err());
     let ToClient::Applied { seq, .. } = next(&mut a) else { panic!("the first refusal's revision") };
     assert!(answer(&mut a, 6).is_err());
-    let press = |heard| app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(Some(heard)) });
+    let press = |heard| app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo { cseq: 0, heard: Some(heard) } });
     press(seq - 1);
     assert_eq!(cell(&live(&app, &file), "C8"), "below", "before the first was heard");
     press(seq);

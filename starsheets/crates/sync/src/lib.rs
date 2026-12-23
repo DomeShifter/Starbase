@@ -34,7 +34,13 @@ use serde_json::Value as Json;
 /// 10: IMPORTRANGE: the workbook's imports (what other files' ranges held when the server read
 /// them) are in the whole-file fingerprint and travel in the workbook's JSON; an older tab
 /// would neither show nor keep them.
-pub const PROTOCOL: u32 = 10;
+/// 11: a tab's change numbers never start again, Welcome says which of them were taken (`done`),
+/// undo and redo have a number too, and a tab can say it gave a change up (`Dropped`).
+pub const PROTOCOL: u32 = 11;
+
+/// The code the server closes a connection with after it sent every answer it had: a change of the
+/// tab that is still unanswered then was not taken (card 401).
+pub const ALL_ANSWERED: u16 = 4001;
 
 pub const BUILD: &str = match option_env!("STARSHEETS_BUILD") {
     Some(b) => b,
@@ -64,16 +70,28 @@ pub enum ToServer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         have: Option<String>,
     },
-    /// A change made on top of the server's revision `base`.
+    /// A change made on top of the server's revision `base`. `cseq`: its number, higher than any
+    /// this tab used before (in any file), and the same when it is sent again.
     Change {
         cseq: u64,
         base: u64,
         change: Change,
     },
-    /// Undo or redo this person's latest change here. The number: the newest revision the tab had
-    /// heard of when it was asked for (card 401); tabs from before that send none.
-    Undo(Option<u64>),
-    Redo(Option<u64>),
+    /// Undo or redo this person's latest change here. `cseq`: a number like a change's. `heard`:
+    /// the newest revision the tab had heard of when it was asked for (card 401).
+    Undo {
+        cseq: u64,
+        heard: Option<u64>,
+    },
+    Redo {
+        cseq: u64,
+        heard: Option<u64>,
+    },
+    /// The tab gave change `cseq` up (too big to send, or refused already): the server must not
+    /// wait for it as a finished state.
+    Dropped {
+        cseq: u64,
+    },
     /// The tab's copy doesn't match the server's: send the whole file again.
     Resync,
     /// Where this tab is (its sheet and selection), for other people's screens.
@@ -123,11 +141,17 @@ pub enum ToClient {
         /// you may do changes (your sharing was changed to view only, or back).
         #[serde(default)]
         you: String,
+        /// What became of the changes this tab sent (card 401).
+        #[serde(default)]
+        done: taken::Done,
     },
     /// A change everyone applies (also the sender's acknowledgement).
     Applied { seq: u64, client: String, cseq: u64, change: Change },
     /// The server couldn't apply this change; the tab drops it.
     Rejected { cseq: u64, why: String },
+    /// The answer to undo or redo `cseq`. `why`: it could not be done. (For the next step of card
+    /// 401; not sent yet.)
+    Undone { cseq: u64, why: Option<String> },
     /// Replaying gave a different result: send this change as its finished state, then the
     /// changes after it again.
     NeedState { cseq: u64 },
@@ -1110,6 +1134,7 @@ mod tests;
 pub mod clash;
 pub mod queue;
 pub mod slowsheet;
+pub mod taken;
 pub mod textmerge;
 
 #[cfg(feature = "thumbs")]

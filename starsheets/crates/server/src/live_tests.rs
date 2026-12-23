@@ -6,6 +6,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 #[path = "live_stale_tests.rs"]
 mod stale;
+#[path = "live_taken_tests.rs"]
+mod taken;
 
 pub(crate) struct Tab {
     name: String,
@@ -13,6 +15,8 @@ pub(crate) struct Tab {
     pub(crate) session: Session,
     seq: u64,
     cseq: u64,
+    /// What the Welcome said became of its changes.
+    done: sync::taken::Done,
     /// Who-is-here messages, kept aside.
     seen: Vec<ToClient>,
 }
@@ -70,9 +74,14 @@ fn join(app: &Shared, file: &str, name: &str) -> Tab {
 pub(crate) fn join_as(app: &Shared, file: &str, name: &str, tab: &str, user: Option<crate::auth::User>, can_edit: bool) -> Tab {
     let (out, rx) = unbounded_channel();
     app.rooms.send(app, file, RoomMsg::Join { client: name.into(), tab: tab.into(), user, can_edit, out, have: None });
-    let mut t = Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, seen: Vec::new() };
+    let mut t = Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), seen: Vec::new() };
     match next(&mut t) {
-        ToClient::Welcome { seq, workbook, .. } => {
+        ToClient::Welcome { seq, workbook, done, .. } => {
+            // Its numbers go on, as the web app's do.
+            if done.upto > done.unsure_to {
+                t.cseq = done.upto;
+            }
+            t.done = done;
             t.session.execute("file.new", json!({})).unwrap();
             sync::set_workbook(&mut t.session, sync::workbook_from_json(&workbook.expect("a test tab gets the workbook"), None).unwrap());
             t.seq = seq;
@@ -219,7 +228,7 @@ fn a_tab_with_the_same_version_is_not_sent_the_workbook_again() {
     let welcome = |have: Option<String>, name: &str| {
         let (out, rx) = unbounded_channel();
         app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have });
-        let mut t = Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, seen: Vec::new() };
+        let mut t = Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), seen: Vec::new() };
         next(&mut t)
     };
     let ToClient::Welcome { workbook: None, hash: Some(hash), .. } = welcome(Some(version.clone()), "same") else { panic!("expected no workbook") };
@@ -509,7 +518,7 @@ fn the_first_edit_of_a_new_file_can_be_undone() {
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "A5", "input": "=SUM(1,2)"}));
     take_applied(&mut a);
     assert_ne!(print(&a), start);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(None) });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
     assert_eq!(take_applied(&mut a).0, "", "the undo is done by the server, not answered with a message");
     assert_eq!(print(&a), start);
     let _ = std::fs::remove_dir_all(dir);
@@ -524,9 +533,9 @@ fn undo_only_your_own_latest_change() {
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "A5", "input": "a's"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "b".into(), msg: ToServer::Undo(None) });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "b".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
     assert!(matches!(next(&mut b), ToClient::Message { .. }));
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(None) });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
     for t in [&mut a, &mut b] {
         assert_eq!(take_applied(t).0, "", "undo comes from the server");
     }
@@ -539,7 +548,7 @@ fn undo_only_your_own_latest_change() {
     edit(&app, &file, &mut b, "cell.set", json!({"cell": "B7", "input": "b's"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(None) });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
     take_applied(&mut a);
     take_applied(&mut b);
     let csv = |t: &Tab| {
@@ -554,7 +563,7 @@ fn undo_only_your_own_latest_change() {
     edit(&app, &file, &mut b, "cell.set", json!({"cell": "C8", "input": "b over"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(None) });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
     assert!(matches!(next(&mut a), ToClient::Message { text } if text == sync::UNDO_CHANGED));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -582,7 +591,7 @@ fn a_tab_cannot_pass_itself_off_as_another() {
     // A second Join under a name already in the room is refused; the editor stays.
     let (out, rx) = unbounded_channel();
     app.rooms.send(&app, &file, RoomMsg::Join { client: "c1".into(), tab: "tab1".into(), user: person("vi"), can_edit: false, out, have: None });
-    let mut late = Tab { name: "late".into(), rx, session: Session::new(), seq: 0, cseq: 0, seen: Vec::new() };
+    let mut late = Tab { name: "late".into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), seen: Vec::new() };
     assert!(matches!(next(&mut late), ToClient::Message { text } if text.contains("already open")));
     // The viewer's change is refused, whatever tab id it gave.
     edit(&app, &file, &mut viewer, "cell.set", json!({"cell": "A9", "input": "viewer"}));
@@ -593,12 +602,12 @@ fn a_tab_cannot_pass_itself_off_as_another() {
     take_applied(&mut viewer);
     // Another editor with the same tab id can't undo the first editor's change.
     let mut mal = join_as(&app, &file, "c3", "tab1", person("mal"), true);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "c3".into(), msg: ToServer::Undo(None) });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "c3".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
     assert!(matches!(next(&mut mal), ToClient::Message { text } if text == "Nothing to undo."));
     // Nor can a connection that isn't in the room.
-    app.rooms.send(&app, &file, RoomMsg::From { client: "ghost".into(), msg: ToServer::Undo(None) });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "ghost".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
     // The editor's own undo works (the first thing after the refused ones).
-    app.rooms.send(&app, &file, RoomMsg::From { client: "c1".into(), msg: ToServer::Undo(None) });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "c1".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
     assert_eq!(take_applied(&mut ed).0, "", "undo comes from the server");
     let _ = std::fs::remove_dir_all(dir);
 }

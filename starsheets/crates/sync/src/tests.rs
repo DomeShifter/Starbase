@@ -260,6 +260,7 @@ fn whole_workbooks_and_patches_round_trip_as_raw_text() {
         can_edit: true,
         last_edit: None,
         you: "c1".into(),
+        done: Default::default(),
     };
     let t = serde_json::to_string(&m).unwrap();
     let ToClient::Welcome { workbook, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };
@@ -335,6 +336,7 @@ fn welcome_carries_the_last_edit_and_old_welcomes_still_read() {
         can_edit: true,
         last_edit: Some(edit.clone()),
         you: "c1".into(),
+        done: Default::default(),
     })
     .unwrap();
     let ToClient::Welcome { last_edit, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };
@@ -1251,18 +1253,6 @@ fn say_refusal_is_quiet_only_for_a_late_calculate_now() {
         assert!(say_refusal(id, "The disk is full."));
     }
     assert!(say_refusal("edit.paste", LATE) && say_refusal("edit.paste", LATE_OTHERS));
-}
-
-/// Card 401: a tab from before undo said what it had heard still undoes.
-#[test]
-fn undo_of_an_older_tab_is_read() {
-    for (t, heard) in [(r#"{"t":"undo"}"#, None), (r#"{"t":"undo","c":null}"#, None), (r#"{"t":"undo","c":7}"#, Some(7))] {
-        let m: ToServer = serde_json::from_str(t).unwrap();
-        assert!(matches!(m, ToServer::Undo(h) if h == heard), "{t}");
-    }
-    assert!(matches!(serde_json::from_str::<ToServer>(r#"{"t":"redo"}"#).unwrap(), ToServer::Redo(None)));
-    let t = serde_json::to_string(&ToServer::Redo(Some(7))).unwrap();
-    assert!(matches!(serde_json::from_str::<ToServer>(&t).unwrap(), ToServer::Redo(Some(7))));
 }
 
 /// Card 401: what still goes in after an earlier change of the same tab was refused.

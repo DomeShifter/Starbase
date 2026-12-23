@@ -89,7 +89,7 @@ struct Ada {
 impl Ada {
     fn join(server: &Server) -> Ada {
         let mut a = Ada { s: session(), q: Queue::default() };
-        assert!(a.q.welcome(&mut a.s, server.seq, server.copy()).send.is_empty());
+        assert!(a.q.welcome(&mut a.s, server.seq, server.copy(), &Done::default()).send.is_empty());
         a
     }
 
@@ -167,7 +167,7 @@ fn queue_sends_what_waited_again_after_a_reconnect() {
     assert!(a.run("edit.fillDown", json!({"range": "A1:A3"}), false).is_empty());
     server.ben("cell.set", typed("C1", "5"));
     server.ben("cell.set", typed("A1", "y"));
-    let h = a.q.welcome(&mut a.s, server.seq, server.copy());
+    let h = a.q.welcome(&mut a.s, server.seq, server.copy(), &Done::default());
     assert!(h.changed && h.rebuilt && h.problem.is_none());
     assert_eq!(["C1", "B1", "B2", "A3"].map(|c| cell(&a.s, c)), ["5", "10", "two", "y"], "the fill copies his value");
     // Sent once more, in order, on the server's revision; `take` checks each fingerprint.
@@ -280,7 +280,7 @@ fn queue_gives_up_what_was_done_on_top_of_a_refused_change() {
         assert!(a.q.rejected(&mut a.s, cseq).is_none());
     }
     // Given up is not sent again after a reconnect.
-    assert_eq!(sent(&a.q.welcome(&mut a.s, server.seq, server.copy()).send), [(3, 11, false)]);
+    assert_eq!(sent(&a.q.welcome(&mut a.s, server.seq, server.copy(), &Done::default()).send), [(3, 11, false)]);
 }
 
 #[test]
@@ -362,7 +362,7 @@ fn queue_says_that_an_undo_after_a_refused_change_was_not_done() {
     assert_eq!(a.refused(2, LATE_OTHERS).as_deref(), Some(LATE_OTHERS));
     // Asked for after it: the server refuses that undo, by the revision it names.
     a.paste(true);
-    assert!(matches!(a.run("edit.undo", json!({}), true)[..], [ToServer::Undo(Some(10))]));
+    assert!(matches!(a.run("edit.undo", json!({}), true)[..], [ToServer::Undo { heard: Some(10), .. }]));
     let text = a.refused(3, LATE_OTHERS).unwrap();
     assert!(text.ends_with(" What you did right after it was not done either."), "{text}");
     assert_eq!(a.waits(), [1]);
@@ -442,7 +442,7 @@ fn queue_leaves_undo_and_redo_to_the_server() {
     assert_eq!(cell(&a.s, "B2"), "", "her own undo ran");
     let h = a.q.step(&mut a.s, st, true);
     assert!(h.changed && !h.rebuilt);
-    assert!(matches!(h.send[..], [ToServer::Undo(Some(10))]));
+    assert!(matches!(h.send[..], [ToServer::Undo { heard: Some(10), .. }]));
     assert_eq!(cell(&a.s, "B2"), "two", "back until the server answers");
     // Redo before anything came back: the screen already shows what redo gives, so the engine logs
     // no step and the server is not asked; nor for an undo of that redo (as in live.rs; whether to
@@ -456,7 +456,7 @@ fn queue_leaves_undo_and_redo_to_the_server() {
     a.hears(11, &ben);
     let st = step(&mut a.s, "edit.redo", json!({}));
     let h = a.q.step(&mut a.s, st, true);
-    assert!(h.changed && matches!(h.send[..], [ToServer::Redo(Some(11))]));
+    assert!(h.changed && matches!(h.send[..], [ToServer::Redo { heard: Some(11), .. }]));
     assert_eq!(["B2", "C1"].map(|c| cell(&a.s, c)), ["two", "ben"]);
     assert_eq!(a.q.pending.len(), 2, "neither is a waiting change");
     // In a document that is not on screen, only the asking.
@@ -465,7 +465,7 @@ fn queue_leaves_undo_and_redo_to_the_server() {
     let mut st = step(&mut a.s, "edit.undo", json!({}));
     st.doc += 1;
     let h = a.q.step(&mut a.s, st, true);
-    assert!(!h.changed && matches!(h.send[..], [ToServer::Undo(Some(11))]));
+    assert!(!h.changed && matches!(h.send[..], [ToServer::Undo { heard: Some(11), .. }]));
 }
 
 #[test]
@@ -511,7 +511,7 @@ fn queue_keeps_a_change_whose_sheet_went_for_the_server_to_refuse() {
     let mut a = Ada::join(&server);
     a.paste(false);
     a.run("cell.set", typed("B1", "after"), false);
-    let h = a.q.welcome(&mut a.s, 12, one_sheet);
+    let h = a.q.welcome(&mut a.s, 12, one_sheet, &Done::default());
     assert_eq!(sent(&h.send), [(1, 12, true), (2, 12, false)]);
     assert_eq!(["D4", "B1"].map(|c| cell(&a.s, c)), ["", "after"], "the paste no longer fits, the typing does");
 }
@@ -586,8 +586,145 @@ fn queue_s2b_an_old_paste_is_not_put_over_a_newer_copy() {
     a.paste(false);
     a.run("cell.set", typed("B1", "typed"), false);
     server.ben("cell.set", typed("C1", "ben"));
-    let h = a.q.welcome(&mut a.s, server.seq, server.copy());
+    let h = a.q.welcome(&mut a.s, server.seq, server.copy(), &Done::default());
     assert_eq!(cell(&a.s, "B1"), "typed", "typing still goes on top");
     assert_eq!(cell(&a.s, "C1"), "ben", "his work stays on her screen");
     assert!(sent(&h.send).iter().all(|(_, base, whole)| !whole || *base == 10), "sent, if at all, with the revision it was made on");
+}
+
+// ---------------------------------------------------------------- card 401 S2b: once only
+
+/// The server took everything up to this number.
+fn took(upto: u64) -> Done {
+    Done { upto, ..Done::default() }
+}
+
+fn rejoin(a: &mut Ada, server: &Server, done: &Done) -> Heard {
+    a.q.welcome(&mut a.s, server.seq, server.copy(), done)
+}
+
+#[test]
+fn queue_once_a_change_whose_answer_was_lost_is_not_sent_again() {
+    let mut server = Server::new();
+    let mut a = Ada::join(&server);
+    let row = a.run("home.insertRows", json!({"rows": "1:1"}), true);
+    server.take(&row[0]);
+    // Offline: a second one, never sent.
+    assert!(a.run("cell.set", typed("B1", "later"), false).is_empty());
+    let h = rejoin(&mut a, &server, &took(1));
+    assert_eq!(sent(&h.send), [(2, 11, false)], "only what the server never got");
+    assert!(!h.unsure && h.refused.is_none());
+    assert_eq!(["A1", "A2", "A3", "B1"].map(|c| cell(&a.s, c)), ["", "x", "", "later"], "one row put in");
+    let answer = server.take(&h.send[0]);
+    a.confirmed(12, answer);
+    assert!(a.q.is_empty() && !a.q.differs(&a.s, 12, &fingerprint(&wb(&server.s))));
+}
+
+#[test]
+fn queue_once_a_refusal_that_was_lost_is_said_on_joining() {
+    let mut server = Server::new();
+    let mut a = Ada::join(&server);
+    a.paste(true);
+    a.run("cell.set", typed("A1", "over x"), true);
+    a.run("cell.set", typed("B1", "adds"), false);
+    a.run("cell.set", typed("B2", "hers"), false);
+    // Empty when she typed; Ben's by now. Judged on the copy that is there now.
+    server.ben("cell.set", typed("B2", "ben's"));
+    let done = Done { upto: 2, unsure_to: 0, refused: vec![(1, LATE.into()), (2, LATE.into())] };
+    let h = rejoin(&mut a, &server, &done);
+    let (undone, why) = h.refused.expect("said");
+    assert_eq!(undone.text(&why, false).unwrap(), format!("{LATE} Some of what you did right after it was not done either."));
+    assert_eq!(sent(&h.send), [(3, 11, false)]);
+    assert_eq!(["A1", "B1", "B2", "D4"].map(|c| cell(&a.s, c)), ["x", "adds", "ben's", ""]);
+}
+
+#[test]
+fn queue_once_a_refused_typed_value_that_was_lost_gives_up_nothing_else() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    a.run("cell.set", typed("B1", "no"), true);
+    a.run("cell.set", typed("A1", "over x"), false);
+    let h = rejoin(&mut a, &server, &Done { upto: 1, unsure_to: 0, refused: vec![(1, "why".into())] });
+    let (undone, why) = h.refused.expect("said");
+    assert_eq!((undone.text(&why, false).as_deref(), undone.draft), (Some("why"), None));
+    assert_eq!(sent(&h.send), [(2, 10, false)]);
+    assert_eq!(["A1", "B1"].map(|c| cell(&a.s, c)), ["over x", ""]);
+}
+
+/// The server forgot this tab: what went out may be in the file, so it is not sent again and that
+/// is said. What was typed offline never left: it always goes, whatever its number.
+#[test]
+fn queue_once_only_what_was_sent_can_be_unsure() {
+    let forgot = Done { upto: 1000, unsure_to: 1000, refused: Vec::new() };
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    a.run("cell.set", typed("B1", "offline"), false);
+    let h = rejoin(&mut a, &server, &forgot);
+    assert!(!h.unsure);
+    assert_eq!(sent(&h.send), [(1, 10, false)]);
+    // Now it has gone out, and the connection ends before the answer.
+    a.run("cell.set", typed("B2", "offline too"), false);
+    let h = rejoin(&mut a, &server, &forgot);
+    assert!(h.unsure && h.refused.is_none());
+    let next =
+        h.send.iter().map(|m| matches!(m, ToServer::Change { change: Change::Cmd { params, .. }, .. } if params["cell"] == "B2")).collect::<Vec<_>>();
+    assert_eq!(next, [true]);
+    assert_eq!(["B1", "B2"].map(|c| cell(&a.s, c)), ["", "offline too"]);
+}
+
+/// Whether a row was put in isn't known: what was typed after it may mean another row.
+#[test]
+fn queue_once_typing_after_an_unsure_move_is_given_up() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    a.run("home.insertRows", json!({"rows": "1:1"}), true);
+    a.run("cell.set", typed("B5", "where"), false);
+    let h = rejoin(&mut a, &server, &Done { upto: 1, unsure_to: 1, refused: Vec::new() });
+    assert!(h.unsure && h.send.is_empty() && a.q.is_empty());
+    assert_eq!(cell(&a.s, "B5"), "");
+}
+
+/// The server stopped in good order: every answer was sent, so what waits was not taken, even if
+/// the server then can't tell.
+#[test]
+fn queue_once_after_a_goodbye_what_waits_goes_again() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    a.run("cell.set", typed("B1", "typed at the stop"), true);
+    a.q.none_taken();
+    let h = rejoin(&mut a, &server, &Done { upto: 1000, unsure_to: 1000, refused: Vec::new() });
+    assert!(!h.unsure);
+    assert_eq!(sent(&h.send), [(1, 10, false)]);
+}
+
+#[test]
+fn queue_once_numbers_never_start_again() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    a.run("cell.set", typed("B1", "1"), true);
+    a.run("cell.set", typed("B1", "2"), true);
+    let number = |q: Queue| {
+        let mut a = Ada { s: session(), q };
+        a.q.welcome(&mut a.s, server.seq, server.copy(), &Done::default());
+        sent(&a.run("cell.set", typed("B1", "3"), true))[0].0
+    };
+    assert_eq!(number(a.q.next_file(0)), 3, "a clock put back");
+    assert_eq!(number(a.q.next_file(5000)), 5001);
+    // Above what the server knows of this tab.
+    let mut b = Ada::join(&server);
+    rejoin(&mut b, &server, &took(50));
+    assert_eq!(sent(&b.run("cell.set", typed("B1", "4"), true))[0].0, 51);
+}
+
+/// The server waits for a change as a finished state; the tab must say when none will come.
+#[test]
+fn queue_once_a_change_given_up_is_said_to_the_server() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    a.run("cell.set", typed("B1", "big"), true);
+    let h = a.q.need_state(1);
+    assert!(matches!(a.q.too_big(&h.send[0]), Some(ToServer::Dropped { cseq: 1 })), "too big as whole sheets");
+    a.q.drop_too_big(&mut a.s).unwrap();
+    assert!(matches!(a.q.need_state(1).send[..], [ToServer::Dropped { cseq: 1 }]), "not here any more");
+    assert!(a.q.too_big(&ToServer::Resync).is_none());
 }

@@ -924,16 +924,26 @@ impl Room {
     fn welcome(&mut self, have: Option<String>, can_edit: bool, you: &str) -> ToClient {
         let you = you.to_string();
         let last_edit = self.last_edit_now();
+        let done = sync::taken::Done::default();
         let same = have.is_some() && have == self.disk && self.pristine_seq == Some(self.seq) && self.dirty_since.is_none();
         if same {
             crate::log::note(
                 &self.app.store,
                 &format!("{}: the tab already had this version (sent a check, not the file)", self.path.clone().unwrap_or_default()),
             );
-            return ToClient::Welcome { seq: self.seq, workbook: None, spills: Vec::new(), hash: Some(self.whole_hash()), can_edit, last_edit, you };
+            return ToClient::Welcome {
+                seq: self.seq,
+                workbook: None,
+                spills: Vec::new(),
+                hash: Some(self.whole_hash()),
+                can_edit,
+                last_edit,
+                you,
+                done,
+            };
         }
         let (workbook, spills) = self.snapshot();
-        ToClient::Welcome { seq: self.seq, workbook: Some(workbook), spills, hash: None, can_edit, last_edit, you }
+        ToClient::Welcome { seq: self.seq, workbook: Some(workbook), spills, hash: None, can_edit, last_edit, you, done }
     }
 
     fn handle(&mut self, msg: RoomMsg) {
@@ -1008,7 +1018,7 @@ impl Room {
             // From a connection that isn't (or is no longer) in the room: nothing it says counts.
             RoomMsg::From { client, .. } if !self.clients.contains_key(&client) => {}
             RoomMsg::From { client, msg }
-                if matches!(msg, ToServer::Change { .. } | ToServer::Undo(_) | ToServer::Redo(_))
+                if matches!(msg, ToServer::Change { .. } | ToServer::Undo { .. } | ToServer::Redo { .. })
                     && !self.clients.get(&client).is_some_and(|c| c.can_edit) =>
             {
                 if let ToServer::Change { cseq, .. } = msg {
@@ -1017,9 +1027,9 @@ impl Room {
             }
             RoomMsg::From { client, msg } => match msg {
                 ToServer::Change { cseq, base, change } => self.change(&client, cseq, base, change),
-                ToServer::Undo(heard) | ToServer::Redo(heard) if self.undo_unheard(&client, heard) => {}
-                ToServer::Undo(_) => self.undo(&client),
-                ToServer::Redo(_) => self.redo(&client),
+                ToServer::Undo { heard, .. } | ToServer::Redo { heard, .. } if self.undo_unheard(&client, heard) => {}
+                ToServer::Undo { .. } => self.undo(&client),
+                ToServer::Redo { .. } => self.redo(&client),
                 ToServer::Resync => {
                     if let Some(c) = self.clients.get_mut(&client) {
                         c.resync_wanted = true;
@@ -1042,7 +1052,7 @@ impl Room {
                         }
                     }
                 }
-                ToServer::Hello { .. } => {}
+                ToServer::Hello { .. } | ToServer::Dropped { .. } => {}
             },
         }
     }

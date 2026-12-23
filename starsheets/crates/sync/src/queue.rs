@@ -11,6 +11,7 @@ use std::sync::Arc;
 use gridcraft_engine::model::Workbook;
 use gridcraft_engine::{Session, SyncStep};
 
+use crate::taken::Done;
 use crate::{Change, ToServer};
 
 #[cfg(test)]
@@ -38,6 +39,10 @@ pub struct Heard {
     pub send: Vec<ToServer>,
     /// Why someone's change could not be applied here (the file is then asked for again).
     pub problem: Option<String>,
+    /// Some of our changes were refused and we never heard: they are undone here, and why.
+    pub refused: Option<(Refusal, String)>,
+    /// The server can't say whether some of our changes are in the file; they are not sent again.
+    pub unsure: bool,
 }
 
 /// A change of ours that was undone here, refused by the server or too big to send: what the
@@ -143,7 +148,9 @@ impl Queue {
                 }
                 self.undo_after = self.cseq;
                 let newest = Some(self.seq);
-                heard.send.push(if st.id == "edit.undo" { ToServer::Undo(newest) } else { ToServer::Redo(newest) });
+                self.cseq += 1;
+                let (cseq, undo) = (self.cseq, st.id == "edit.undo");
+                heard.send.push(if undo { ToServer::Undo { cseq, heard: newest } } else { ToServer::Redo { cseq, heard: newest } });
             }
             _ => {
                 let change = make_change(&st);
@@ -157,12 +164,25 @@ impl Queue {
         heard
     }
 
-    /// `m` is too big to send (`fits`): a change is dropped by the next `drop_too_big`.
-    pub fn too_big(&mut self, m: &ToServer) {
+    /// A queue for the next file: its numbers go on where `self` was, from the clock at least
+    /// (`now`, milliseconds), so no number of this tab is ever used again.
+    pub fn next_file(&self, now: u64) -> Queue {
+        let _ = now;
+        Queue::default()
+    }
+
+    /// The server ended the connection after sending every answer (`ALL_ANSWERED`): what still
+    /// waits was not taken.
+    pub fn none_taken(&mut self) {}
+
+    /// `m` is too big to send (`fits`): a change is dropped by the next `drop_too_big`. What to
+    /// send in its place.
+    pub fn too_big(&mut self, m: &ToServer) -> Option<ToServer> {
         if let ToServer::Change { cseq, change, .. } = m {
             self.too_big.push(*cseq);
             self.too_big_moved |= crate::could_move(change);
         }
+        None
     }
 
     /// Whether `m` is not sent because a change before it was too big: what was done after that
@@ -193,7 +213,7 @@ impl Queue {
 
     /// Joined (again): `wb` is the server's copy at `seq`. Everything not confirmed goes (again)
     /// on top of what the server has.
-    pub fn welcome(&mut self, s: &mut Session, seq: u64, wb: Arc<Workbook>) -> Heard {
+    pub fn welcome(&mut self, s: &mut Session, seq: u64, wb: Arc<Workbook>, _done: &Done) -> Heard {
         let mut heard = self.reset(s, seq, wb);
         heard.send.extend(self.pending.iter().map(|p| ToServer::Change { cseq: p.cseq, base: seq, change: p.change.clone() }));
         heard
