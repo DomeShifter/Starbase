@@ -3270,6 +3270,10 @@ impl Account {
                 ui.add_space(house::S);
                 Self::field(ui, &mut self.backup_to, "/backups", false);
                 ui.add_space(house::S);
+                if let Some(line) = crate::restore_words::backups_among_files_line(&v) {
+                    ui.label(RichText::new(line).size(house::BODY).color(house::ERROR));
+                    ui.add_space(house::S);
+                }
                 house::gap(ui);
                 house::switch_row(ui, "settings:backup-daily", "Back up every day", "Runs once a day at the time below.", &mut self.backup_on, true);
                 house::gap(ui);

@@ -44,6 +44,12 @@ pub(crate) fn id_ok(id: &str) -> bool {
     (6..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// `piece` of a path reads like a drive's folder, `+<id>`, its id in any case: on a disk that ignores
+/// upper and lower case both spellings are the one folder.
+pub(crate) fn looks_like_a_drive(piece: &str) -> bool {
+    piece.strip_prefix('+').is_some_and(|id| id_ok(&id.to_ascii_lowercase()))
+}
+
 pub(crate) fn now_ms() -> i64 {
     (crate::store::now() * 1000.0) as i64
 }
