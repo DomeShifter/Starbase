@@ -93,7 +93,7 @@ fn a_move_during_the_walk_is_not_undone_by_the_stale_walk() {
         let _g = lock.lock().unwrap();
         let q: HashMap<String, String> = [("folder".to_string(), "Dest".to_string())].into();
         let p = ["files".to_string(), id.clone(), "move".to_string()];
-        assert!(store.route("POST", &p, &q, None, b"").is_ok(), "the move works");
+        assert!(store.route_said("POST", &p, &q, None, b"").is_ok(), "the move works");
     }
     let rows = list.join().unwrap().unwrap();
     let rows = rows["files"].as_array().unwrap();

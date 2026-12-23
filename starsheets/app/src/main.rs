@@ -10,6 +10,11 @@
 
 #[cfg(target_arch = "wasm32")]
 mod account;
+// Declared here, not in account/mod.rs: that file is built for the browser only, so its tests would never run.
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[path = "account/pure.rs"]
+mod account_pure;
 #[cfg(any(target_arch = "wasm32", test))]
 mod aitags;
 mod appearance;
@@ -67,6 +72,8 @@ mod unload_guard;
 // The web app's "continue to" after sign-in; its check is also tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
 mod continueto;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod copy_name_tests;
 #[cfg(target_arch = "wasm32")]
 mod copyto;
 mod currency;

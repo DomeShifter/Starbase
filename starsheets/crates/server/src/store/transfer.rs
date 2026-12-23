@@ -943,9 +943,9 @@ impl Store {
     }
 
     /// GET transfers (the caller's jobs), GET transfers/<id>, POST transfers/<id>/cancel.
-    /// `who` is set by main.rs from the sign-in (never the caller's own query).
-    pub(crate) fn route_transfers(&self, method: &str, p: &[String], q: &HashMap<String, String>) -> R<Reply> {
-        let who = qs(q, "who").unwrap_or("");
+    /// `by.who` comes from the sign-in ([`Caller`]).
+    pub(crate) fn route_transfers(&self, method: &str, p: &[String], by: &Caller) -> R<Reply> {
+        let who = by.who.as_str();
         let all = self.load_transfers();
         let mine = |r: &Value| s(r, "who") == who;
         let view = crate::driveview::DriveView::of(self, who);

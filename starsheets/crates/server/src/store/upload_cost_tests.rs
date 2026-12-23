@@ -18,7 +18,7 @@ fn big(n: usize) -> (PathBuf, Store) {
 
 fn upload(store: &Store, name: &str) -> String {
     let q: HashMap<String, String> = [("folder", "ann/Up"), ("name", name), ("as_is", "1")].map(|(k, v)| (k.to_string(), v.to_string())).into();
-    match store.route("POST", &["files".into()], &q, None, name.as_bytes()) {
+    match store.route_said("POST", &["files".into()], &q, None, name.as_bytes()) {
         Ok(Reply::Json(v, 201)) => v["id"].as_str().unwrap().to_string(),
         other => panic!("upload {name}: {:?}", other.map(|_| ())),
     }
@@ -562,12 +562,12 @@ fn a_failed_read_of_the_id_list_never_replaces_it_with_an_empty_one() {
     // A rename right after a failed read: refused or done, never losing ids.
     FAIL_READ.with(|f| *f.borrow_mut() = Some((path.clone(), 0, false)));
     let q: HashMap<String, String> = [("name".to_string(), "renamed.txt".to_string())].into();
-    let _ = store.route("POST", &["files".into(), ids[0].clone(), "rename".into()], &q, None, b"");
+    let _ = store.route_said("POST", &["files".into(), ids[0].clone(), "rename".into()], &q, None, b"");
     snap::forget(&path);
     let all = store.index();
     assert!(all.len() >= 1_020 && ids.iter().all(|id| all.contains_key(id)), "ids lost: {}", all.len());
     // Once the list reads again, a rename works.
-    let r = store.route("POST", &["files".into(), ids[1].clone(), "rename".into()], &q, None, b"");
+    let r = store.route_said("POST", &["files".into(), ids[1].clone(), "rename".into()], &q, None, b"");
     assert!(r.is_ok(), "rename after the blip: {:?}", r.map(|_| ()));
     snap::forget(&path);
     assert!(store.index().len() >= 1_020);

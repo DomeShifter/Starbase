@@ -258,7 +258,7 @@ fn open_tabs_hear_about_moves_and_get_copied_sheets() {
         let _g = app.lock.lock().unwrap();
         crate::listcache::changed();
         let q: HashMap<String, String> = [("folder".to_string(), "Work".to_string())].into();
-        app.store.route("POST", &["files".into(), file.clone(), "move".into()], &q, None, b"").unwrap();
+        app.store.route_said("POST", &["files".into(), file.clone(), "move".into()], &q, None, b"").unwrap();
     }
     let mut moved = None;
     for _ in 0..20 {

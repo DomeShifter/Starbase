@@ -86,7 +86,7 @@ fn five_thousand_of_fifty_thousand_go_in_25_chunks_of_three_saves() {
     let (fid, bin) = (first["id"].as_str().unwrap(), first["bin"].as_str().unwrap());
     let q: HashMap<String, String> = [("space".to_string(), "ann".to_string()), ("name".to_string(), bin.to_string())].into();
     let mut index = store.load_index();
-    let r = store.route_bin("POST", &["bin".into(), "restore".into()], &q, &mut index, None);
+    let r = store.route_bin_said("POST", &["bin".into(), "restore".into()], &q, &mut index, None);
     assert!(r.is_ok(), "restore one: {:?}", r.err().map(|b| b.msg));
     assert_eq!(store.load_index().get(fid).map(String::as_str), Some(first["original"].as_str().unwrap()));
     let _ = fs::remove_dir_all(dir);
@@ -118,17 +118,17 @@ fn cancel_half_way_keeps_what_is_done_in_the_bin() {
     let q: HashMap<String, String> = [("who".to_string(), "ann".to_string())].into();
     let path = |rest: &[&str]| -> Vec<String> { ["files", "batch"].iter().chain(rest).map(|s| s.to_string()).collect() };
     assert_eq!(
-        store.route_batch("POST", &path(&[&id, "cancel"]), &[("who".to_string(), "bob".to_string())].into(), b"").err().map(|b| b.code),
+        store.route_batch("POST", &path(&[&id, "cancel"]), &Caller { who: "bob".into(), ..Default::default() }, b"").err().map(|b| b.code),
         Some(404),
         "only ann's"
     );
-    assert!(store.route_batch("POST", &path(&[&id, "cancel"]), &q, b"").is_ok());
+    assert!(store.route_batch("POST", &path(&[&id, "cancel"]), &Caller::said(&q), b"").is_ok());
     assert!(!store.batch_step(&id).unwrap());
     let rec = job(&store, &id);
     assert_eq!(s(&rec, "state"), "cancelled");
     assert_eq!(store.batch_status(&id, &rec)["results"].as_array().unwrap().len(), BIN_CHUNK);
     assert_eq!(one_place_each(&store, &ids), (BIN_CHUNK, 600 - BIN_CHUNK));
-    assert_eq!(store.route_batch("POST", &path(&[&id, "cancel"]), &q, b"").err().map(|b| b.code), Some(409));
+    assert_eq!(store.route_batch("POST", &path(&[&id, "cancel"]), &Caller::said(&q), b"").err().map(|b| b.code), Some(409));
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -297,7 +297,7 @@ fn a_taken_name_gets_the_numbered_name_and_refusals_fail_alone() {
     // The refused ones are still in the Bin, each still restorable on its own.
     let q: HashMap<String, String> = [("space".to_string(), "ann".to_string()), ("name".to_string(), items[2].0.clone())].into();
     let mut index = store.load_index();
-    let r = store.route_bin("POST", &["bin".into(), "restore".into()], &q, &mut index, None);
+    let r = store.route_bin_said("POST", &["bin".into(), "restore".into()], &q, &mut index, None);
     assert!(r.is_ok(), "restore one alone: {:?}", r.err().map(|b| b.msg));
     assert_eq!(store.load_index().get(&ids[2]).map(String::as_str), Some("ann/Pics/000/p2.jpg"));
     let _ = fs::remove_dir_all(dir);
@@ -312,7 +312,7 @@ fn restore_many_cancel_and_restarts_leave_each_item_in_one_place() {
     assert!(store.batch_step(&id).unwrap());
     let q: HashMap<String, String> = [("who".to_string(), "ann".to_string())].into();
     let path: Vec<String> = ["files", "batch", &id, "cancel"].iter().map(|s| s.to_string()).collect();
-    assert!(store.route_batch("POST", &path, &q, b"").is_ok());
+    assert!(store.route_batch("POST", &path, &Caller::said(&q), b"").is_ok());
     assert!(!store.batch_step(&id).unwrap());
     assert_eq!(s(&job(&store, &id), "state"), "cancelled");
     assert_eq!(one_place_each(&store, &ids), (600 - BIN_CHUNK, BIN_CHUNK));
@@ -373,7 +373,7 @@ fn move_job(store: &Store, ids: &[String], folder: &str) -> String {
 fn move_one(store: &Store, fid: &str, folder: &str) -> u16 {
     let p: Vec<String> = ["files", fid, "move"].iter().map(|s| s.to_string()).collect();
     let q: HashMap<String, String> = [("folder".to_string(), folder.to_string())].into();
-    match store.route("POST", &p, &q, None, b"") {
+    match store.route_said("POST", &p, &q, None, b"") {
         Ok(_) => 200,
         Err(b) => b.code,
     }
@@ -566,7 +566,7 @@ fn a_big_job_reads_its_job_file_once_not_per_chunk_or_poll() {
     let mut steps = 0;
     loop {
         // A status poll between chunks, as the app's job bar makes.
-        assert!(store.route_batch("GET", &path, &q, b"").is_ok());
+        assert!(store.route_batch("GET", &path, &Caller::said(&q), b"").is_ok());
         if !store.batch_step(&id).unwrap() {
             break;
         }

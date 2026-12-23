@@ -407,7 +407,7 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, bo
         }
         let q: HashMap<String, String> =
             [("folder", folder.as_str()), ("name", name.as_str()), ("as_is", "1")].into_iter().map(|(k, v)| (k.into(), v.into())).collect();
-        match a.store.route("POST", &["files".to_string()], &q, None, &bytes) {
+        match a.store.route("POST", &["files".to_string()], &q, &store::Caller::default(), None, &bytes) {
             Ok(store::Reply::Json(v, _)) => Ok(v),
             Ok(_) => Err(error(500, "server error")),
             Err(b) => Err(error(b.code, &b.msg)),
