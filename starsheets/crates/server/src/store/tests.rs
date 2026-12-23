@@ -1703,7 +1703,9 @@ fn a_rename_onto_a_held_path_drops_the_held_id() {
     assert!(code < 300, "{v}");
     let x = v["id"].as_str().unwrap().to_string();
     let q: HashMap<String, String> = [("name", "a.txt")].map(|(k, v)| (k.to_string(), v.to_string())).into();
-    let Ok(Reply::Json(r, 200)) = store.route_said("POST", &["files".into(), x.clone(), "rename".into()], &q, None, b"") else { panic!("rename refused") };
+    let Ok(Reply::Json(r, 200)) = store.route_said("POST", &["files".into(), x.clone(), "rename".into()], &q, None, b"") else {
+        panic!("rename refused")
+    };
     assert_eq!(r["name"], "a.txt", "{r}");
     let saved = store.load_index();
     assert_eq!(saved.get(&x).map(String::as_str), Some("Solo/a.txt"), "the renamed file keeps its own id");

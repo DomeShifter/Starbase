@@ -3893,8 +3893,11 @@ impl Store {
         if (method == "POST" && p.len() == 1 && p[0] == "files") || pieces {
             let path = self.index_path();
             let mut index = snap::take(&path, || self.read_ids(&path));
-            let r =
-                if pieces { self.route_uploads(method, p, q, by, body, &mut index) } else { self.route_files(method, p, q, by, if_match, body, &mut index) };
+            let r = if pieces {
+                self.route_uploads(method, p, q, by, body, &mut index)
+            } else {
+                self.route_files(method, p, q, by, if_match, body, &mut index)
+            };
             // A failed upload may have added an id it never saved: the next read loads the file.
             if r.is_ok() {
                 snap::put(&path, index);
@@ -4784,7 +4787,15 @@ impl Store {
         self.route_bin("GET", &["bin".to_string()], q, by, &mut self.load_index(), Some(listing))
     }
 
-    fn route_bin(&self, method: &str, p: &[String], q: &HashMap<String, String>, by: &Caller, index: &mut Index, listed: Option<BinListing>) -> R<Reply> {
+    fn route_bin(
+        &self,
+        method: &str,
+        p: &[String],
+        q: &HashMap<String, String>,
+        by: &Caller,
+        index: &mut Index,
+        listed: Option<BinListing>,
+    ) -> R<Reply> {
         self.route_bin_with(method, p, q, by, index, listed, &[])
     }
 

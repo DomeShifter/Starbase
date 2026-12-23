@@ -796,10 +796,8 @@ fn unbin_one(a: &App, acc: &sharing::Access, protect: &super::dups_keep::Protect
         return Err("Its folder isn't there any more.".into());
     }
     let exact = if exact { "1" } else { "0" };
-    let q: HashMap<String, String> = [("name", name.to_string()), ("expect", original.clone()), ("exact", exact.into())]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
+    let q: HashMap<String, String> =
+        [("name", name.to_string()), ("expect", original.clone()), ("exact", exact.into())].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
     let by = store::Caller { space, ..Default::default() };
     match a.store.route("POST", &["bin".to_string(), "restore".to_string()], &q, &by, None, &[]) {
         Ok(store::Reply::Json(v, 200)) => Ok(json!({"bin": name, "original": original, "path": v["path"]})),

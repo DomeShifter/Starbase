@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use crate::tests::{app, cookie_of, owned, post, send};
 use crate::store::Caller;
+use crate::tests::{app, cookie_of, owned, post, send};
 use crate::{Shared, auth, gate, store};
 
 const VIC: &str = "s336jvic";
@@ -16,7 +16,14 @@ fn words(p: &[&str]) -> Vec<String> {
 }
 
 /// What the gate says: the query and the caller it hands on, or the status and body it refuses with.
-async fn ask(app: &Shared, m: &str, p: &[&str], q: &[(&str, &str)], me: Option<&str>, body: Value) -> Result<(HashMap<String, String>, Caller), (u16, Value)> {
+async fn ask(
+    app: &Shared,
+    m: &str,
+    p: &[&str],
+    q: &[(&str, &str)],
+    me: Option<&str>,
+    body: Value,
+) -> Result<(HashMap<String, String>, Caller), (u16, Value)> {
     let q = q.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let me = me.map(|n| auth::users(&app.store).into_iter().find(|u| u.username == n).unwrap());
     match gate(app, m, &words(p), q, me, &serde_json::to_vec(&body).unwrap()).await {

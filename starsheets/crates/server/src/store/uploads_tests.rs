@@ -228,7 +228,13 @@ fn too_big_is_refused_before_anything_is_written() {
     );
     assert_eq!(code(&r), 413);
     assert_eq!(hidden(&store).len(), 1, "only the empty file's part: {:?}", hidden(&store));
-    let r = store.route_said("POST", &path(&["files", "uploads"]), &q(&[("folder", "ann/Nope"), ("name", "a"), ("size", "5"), ("who", "ann")]), None, b"");
+    let r = store.route_said(
+        "POST",
+        &path(&["files", "uploads"]),
+        &q(&[("folder", "ann/Nope"), ("name", "a"), ("size", "5"), ("who", "ann")]),
+        None,
+        b"",
+    );
     assert_eq!(code(&r), 404, "no such folder");
     let _ = fs::remove_dir_all(dir);
 }
@@ -899,7 +905,8 @@ fn the_waiting_list_leaves_out_a_part_another_tab_is_sending() {
     let bytes = data(3_000);
     let id = json(start_tab(&store, "t1", 3_000))["upload"].as_str().unwrap().to_string();
     assert_eq!(code(&put_tab(&store, "t1", &id, 0, &bytes[..1_000], false)), 200);
-    let list = |tab: &str| json(store.route_said("GET", &path(&["files", "uploads"]), &tab_q(tab, &[]), None, b""))["uploads"].as_array().unwrap().len();
+    let list =
+        |tab: &str| json(store.route_said("GET", &path(&["files", "uploads"]), &tab_q(tab, &[]), None, b""))["uploads"].as_array().unwrap().len();
     // Tab B: not shown, and Cancel is refused (the part stays).
     assert_eq!(list("t2"), 0);
     assert_eq!(code(&store.route_said("DELETE", &path(&["files", "uploads", &id]), &tab_q("t2", &[]), None, b"")), 423);
