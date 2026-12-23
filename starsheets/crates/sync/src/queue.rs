@@ -264,7 +264,10 @@ impl Queue {
             heard.send.extend(self.pending.back().filter(|_| online).map(Pending::message));
             return heard;
         }
-        if !redo && ours && let Some(p) = self.pending.pop_back() {
+        if !redo
+            && ours
+            && let Some(p) = self.pending.pop_back()
+        {
             self.put_back(s, &p.before);
             self.taken_back.push(p);
             return heard;
