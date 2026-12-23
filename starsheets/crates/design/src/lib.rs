@@ -697,6 +697,10 @@ pub mod comment_rule;
 #[cfg(test)]
 mod comment_rule_tests;
 #[cfg(feature = "egui")]
+pub mod copy_out;
+#[cfg(all(test, feature = "egui"))]
+mod copy_out_tests;
+#[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
 /// Card 319 v3 S5b: what arrives on each kept copy (rule 8 target order), pure.
