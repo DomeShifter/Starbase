@@ -112,6 +112,9 @@ def main():
                     s.shot(f"{browser}-c493-{col}{i}", page=p)
                 p.keyboard.type(v, delay=15)
                 p.keyboard.press("Enter")
+            # The page has taken the last Enter: a selection set before that would move one down.
+            if not wait(lambda: state(p).get("active") == f"{col}{start + len(values)}", 5):
+                invalid(f"the last Enter in column {col}: {state(p).get('active')}")
             return rows
 
         p = fresh(GAMES)
