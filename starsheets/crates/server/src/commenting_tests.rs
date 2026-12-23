@@ -560,6 +560,8 @@ async fn a_page_from_before_the_header_never_loses_what_was_typed() {
         ("a picture put in", format!("{world}{pic}{pic}{PLAIN}")),
         ("a picture beside the words", format!("{}{pic}{PLAIN}", world.replace("</w:p>", "<w:r><w:drawing/></w:r></w:p>"))),
         ("a picture taken out", format!("{world}{PLAIN}")),
+        ("a symbol put in", format!(r#"{world}<w:p><w:r><w:sym w:font="Wingdings" w:char="F04A"/></w:r></w:p>{pic}{PLAIN}"#)),
+        ("a date put in", format!(r#"{world}<w:p><w:fldSimple w:instr=" DATE "><w:r><w:t>1 May 2020</w:t></w:r></w:fldSimple></w:p>{pic}{PLAIN}"#)),
         ("a picture moved", format!("{pic}{world}{PLAIN}")),
     ];
     for (what, body) in &bodies {

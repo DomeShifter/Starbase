@@ -817,7 +817,7 @@ fn a_fields_code_is_no_text() {
     let flat = date_field(" IF Ann = 1 ", "", "Dear Ann");
     let body = |f: &str, t: &str| format!("<w:p>{f}</w:p>{}{}", para("Yes"), para(t));
     lands(&body(&whole, "Yes"), &body(&flat, "[Yes]"), Some("Yes"));
-    let said = |shown: &str| other_text(&server(&body(&whole, "Yes"), &[]), &sent(&body(&flat, shown), "", "", &[]));
+    let said = |shown: &str| other_text(&server(&body(&whole, "Yes"), &[]), &sent(&body(&flat, shown), "", "", &[])).0;
     assert!(!said("Yes") && said("No"), "and the answer speaks of other text only when there is some");
 }
 
@@ -925,6 +925,7 @@ fn a_comment_on_no_letters_never_goes_to_another_one() {
         assert_eq!(went(&ends(&[a, b]), &ends(&[a, &on_b])), Some((2, shown(b))));
         assert_eq!(went(&ends(&[a, b]), &ends(&[&on_b])), None, "{b} without {a}, at the end");
         assert_eq!(went(&ends(&[a]), &ends(&[&on_a, b])), None, "{b} below {a}, at the end");
+        assert_eq!(went(&ends(&[a, b]), &ends(&[&on_a])), None, "{a} without {b}, at the end");
     }
     // The other way round: no more of them, in another order.
     assert_eq!(went(&all(&[PIC, none]), &all(&[none, &on(PIC)])), None);
@@ -938,6 +939,33 @@ fn a_comment_on_no_letters_never_goes_to_another_one() {
     assert_eq!(went(&line(pic), &line(&format!("{start}{pic}{end}"))), Some((0, shown(PIC))));
     assert_eq!(went(&line(pic), &line(&format!("{start}{pic}{end}{pic}"))), None);
     assert_eq!(went(&line(pic), &line(&format!("{pic}{start}{pic}{end}"))), None);
+}
+
+/// From one paragraph into another: on no letters when none stand between, whatever the two themselves have.
+#[test]
+fn a_comment_from_one_blank_to_the_next() {
+    let (start, end) = (r#"<w:commentRangeStart w:id="5"/>"#, r#"<w:commentRangeEnd w:id="5"/>"#);
+    let opens = |p: &str| p.replacen("<w:p>", &format!("<w:p>{start}"), 1);
+    let ends = |p: &str| p.replacen("</w:p>", &format!("{end}</w:p>"), 1);
+    let (intro, last) = (para("Intro"), para("End"));
+    let s = format!("{intro}{PIC}{PIC}{last}");
+    assert_eq!(went(&s, &format!("{intro}{}{}{last}", opens(PIC), ends(PIC))), Some((1, "\u{fffc}¶\u{fffc}".to_string())));
+    assert_eq!(went(&s, &format!("{intro}{PIC}{}{}{last}", opens(PIC), ends(PIC))), None, "one more above");
+    // With letters in it, it goes by them: what is put in or taken out below or above them moves nothing.
+    let at_start = |p: &str| p.replacen("<w:p>", &format!("<w:p>{end}"), 1);
+    assert_eq!(went(&s, &format!("{}{}{last}", para("In[tro"), at_start(PIC))), Some((0, "tro¶".to_string())));
+    assert_eq!(went(&s, &format!("{}{PIC}{}", para("Intro["), para("E]nd"))), Some((0, "¶\u{fffc}¶\u{fffc}¶E".to_string())));
+    let s = format!("{intro}{PIC}{}{last}", para("Middle"));
+    assert_eq!(went(&s, &format!("{}{}{}", para("Intro["), para("Middle"), at_start(&last))), Some((0, "¶\u{fffc}¶Middle¶".to_string())));
+}
+
+/// What can't be read can't be called the same.
+#[test]
+fn an_unreadable_file_counts_as_other_text() {
+    let s = server(PLAIN, &[]);
+    assert_eq!(other_text(&s, &sent(MARKED, "", "", &[])), (false, false));
+    assert_eq!(other_text(&s, b"no document"), (true, true));
+    assert_eq!(other_text(&s, &sent(PLAIN, "", "", &[("word/document.xml", "<w:document")])), (true, true));
 }
 
 /// By hand: how long one save with 300 new comments takes.
@@ -998,8 +1026,12 @@ fn the_trial() {
                     continue;
                 }
                 Ok(None) if what == "unchanged" => {
-                    if other_text(&s, &u) {
+                    let (text, any) = other_text(&s, &u);
+                    if text {
                         say("A unchanged, yet the answer says other text", &file, "-");
+                    }
+                    if any {
+                        say("B unchanged, yet refused without X-Docs-Mode", &file, "-");
                     }
                     continue;
                 }

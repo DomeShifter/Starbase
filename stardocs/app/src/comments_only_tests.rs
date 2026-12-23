@@ -643,8 +643,30 @@ fn trial_files(bytes: &[u8]) -> Result<Vec<(&'static str, Vec<u8>, Option<On>)>,
     Ok(out)
 }
 
+/// The body of `file` as Docs reads it, and what the comment by `who` is on there.
+fn read_back(file: &std::path::Path, who: &str) -> Option<(String, Option<On>)> {
+    let s = opened(&std::fs::read(file).ok()?).unwrap();
+    let id = s.doc.comments.iter().find(|(_, c)| c.author.starts_with(who)).map(|(id, _)| *id);
+    let mut ends = [None, None];
+    let paths = s.doc.para_paths(StoryRef::Body);
+    for path in &paths {
+        let para = s.doc.para(StoryRef::Body, path).unwrap();
+        for (i, _) in para.text.char_indices().filter(|(_, c)| *c == OBJ) {
+            let end = match para.object_at(i) {
+                Some(InlineObject::CommentStart { id: of }) if Some(*of) == id => 0,
+                Some(InlineObject::CommentEnd { id: of }) if Some(*of) == id => 1,
+                _ => continue,
+            };
+            ends[end] = Some(Pos::new(StoryRef::Body, path.clone(), i));
+        }
+    }
+    let [a, b] = ends;
+    let place = a.zip(b).map(|(a, b)| on(&s.doc, &a, &b));
+    Some((upto(&s.doc, paths.last()?, usize::MAX), place))
+}
+
 /// The trial, third part: every `<what>.merged.docx` the server made is opened again as the page opens it, and
-/// what the comment is on there is compared with what was selected in the server's own file.
+/// what the comment is on there is compared with what was selected in the server's own file; the text too.
 #[test]
 #[ignore = "by hand: needs the folder the other two wrote"]
 fn the_trial_reads_the_results() {
@@ -652,38 +674,36 @@ fn the_trial_reads_the_results() {
     dirs.sort();
     let mut count: std::collections::BTreeMap<String, usize> = Default::default();
     for dir in dirs {
+        let server = read_back(&dir.join("server.docx"), "\0").map_or(String::new(), |(text, _)| text);
         for line in std::fs::read_to_string(dir.join("places.txt")).unwrap().lines() {
             let (what, place) = line.split_once('\t').unwrap();
             let want: On = serde_json::from_str(place).unwrap();
             let kind = if matches!(what, "picture" | "empty") { what } else { "word" };
-            let got = std::fs::read(dir.join(format!("{what}.merged.docx"))).ok().map(|bytes| {
-                let s = opened(&bytes).unwrap();
-                let id = *s.doc.comments.iter().find(|(_, c)| c.author.starts_with("Mal")).expect("the comment").0;
-                let mut ends = [None, None];
-                for path in s.doc.para_paths(StoryRef::Body) {
-                    let para = s.doc.para(StoryRef::Body, &path).unwrap();
-                    for (i, _) in para.text.char_indices().filter(|(_, c)| *c == OBJ) {
-                        match para.object_at(i) {
-                            Some(InlineObject::CommentStart { id: of }) if *of == id => ends[0] = Some(Pos::new(StoryRef::Body, path.clone(), i)),
-                            Some(InlineObject::CommentEnd { id: of }) if *of == id => ends[1] = Some(Pos::new(StoryRef::Body, path.clone(), i)),
-                            _ => {}
-                        }
-                    }
-                }
-                let [a, b] = ends;
-                Some(on(&s.doc, &a?, &b?))
-            });
-            let end = |on: &On| on.2 + on.0.chars().count();
+            let got = read_back(&dir.join(format!("{what}.merged.docx")), "Mal");
+            let words = |on: &On| on.0.replace(OBJ, "");
+            let near = |got: &On| got.2.abs_diff(want.2) <= got.0.chars().count().abs_diff(want.0.chars().count());
             let said = match &got {
                 None => "no result (refused)",
-                Some(None) => "without a place",
-                Some(Some(got)) if *got == want => "on what was selected",
-                Some(Some(got)) if !want.0.is_empty() && got.2 <= want.2 && end(got) >= end(&want) => "on it and more beside it",
+                Some((_, None)) => "without a place",
+                Some((_, Some(got))) if *got == want => "on what was selected",
+                Some((_, Some(got))) if kind == "word" && words(got) == words(&want) && near(got) => {
+                    "on its words, a field or note mark beside them more or fewer"
+                }
+                Some((_, got)) if read_back(&dir.join(format!("{what}.docx")), "Reader").is_some_and(|(_, sent)| sent == *got) => {
+                    "not on it, but where Docs itself reads it in the file it sent"
+                }
                 _ => "ON SOMETHING ELSE",
             };
             *count.entry(format!("{kind}: {said}")).or_default() += 1;
-            if !matches!(got, Some(Some(ref got)) if *got == want) {
-                println!("{kind}: {said}\t{}/{what}\t{want:?} {:?}", dir.file_name().unwrap().to_string_lossy(), got.flatten());
+            let name = format!("{}/{what}", dir.file_name().unwrap().to_string_lossy());
+            if let Some((text, _)) = got.as_ref().filter(|(text, _)| *text != server) {
+                *count.entry("the text reads otherwise in Docs".to_string()).or_default() += 1;
+                let at = text.chars().zip(server.chars()).take_while(|(a, b)| a == b).count();
+                let part = |t: &str| t.chars().skip(at.saturating_sub(8)).take(20).collect::<String>();
+                println!("TEXT\t{name}\t{:?} {:?}", part(&server), part(text));
+            }
+            if !matches!(&got, Some((_, Some(got))) if *got == want) {
+                println!("{kind}: {said}\t{name}\t{want:?} {:?}", got.and_then(|(_, on)| on));
             }
         }
     }

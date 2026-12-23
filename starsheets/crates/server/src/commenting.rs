@@ -18,9 +18,11 @@
 //!   ids sent) whose deletion, change or resolving was not taken. `"no_place"`: the new comments (by the
 //!   ids sent) that were kept but whose place in the text could not be told.
 //! - `X-Docs-Mode` says how the page was open: `edit` (it may hold text or formatting its person
-//!   typed as an editor) is refused before anything is read. Pages from before the header don't send
-//!   it: a text change is then named in the answer, but one of formatting, a note, a header or a text
-//!   box can't be told.
+//!   typed as an editor) is refused before anything is read. A page from before the header doesn't send
+//!   it, and doesn't read `"left_out"`: when its text or objects differ from the server's, 403 (a date
+//!   Docs brought up to today doesn't count). What can't be told there, and is lost unsaid: blank paragraphs,
+//!   spaces, formatting, one picture or symbol put in another's stead, notes, headers and text boxes. In
+//!   `comment` mode only other text is named, so pictures, blank paragraphs and spaces are not either.
 //! - What is sent may be at most 4 times the server's file plus 1 MB.
 //! - The file is read and rebuilt outside the server's store lock (a big document doesn't hold
 //!   up everyone else's files); the version is checked again under the lock before writing.
@@ -60,6 +62,9 @@ const COALESCE_SECS: u64 = 600;
 
 /// Commenter saves rebuilt at the same time, at most.
 const AT_ONCE: usize = 2;
+
+/// The answer to a page that doesn't say how it was open and sent more than comments.
+const OLD_PAGE: &str = "This page is from before an update, or you can only comment now. Copy what you typed, then load the page again.";
 
 /// One rebuild under way (see [`AT_ONCE`]); done when dropped.
 struct Turn<'a>(&'a AtomicUsize);
@@ -127,6 +132,7 @@ pub(crate) async fn put(
     }
     let me = me?;
     let (me2, file2) = (me.clone(), file.clone());
+    let old_page = mode.is_none();
     let first = crate::blocking(app, move |a| {
         let role = sharing::file_role(&a.store, a.auth, Some(&me2), &file2);
         if role != Role::Comment {
@@ -178,14 +184,18 @@ pub(crate) async fn put(
     let who =
         crate::docx_comments::Me { initials: initials(&name), name, date: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(), own, alias };
     let merged = crate::lockstat::spawn_blocking(move || {
-        let merged = crate::docx_comments::merge(&old, &body, &who)?;
-        Ok::<_, String>((merged, crate::docx_comments::other_text(&old, &body)))
+        let (text, any) = crate::docx_comments::other_text(&old, &body);
+        if old_page && any {
+            return Err(OLD_PAGE.to_string());
+        }
+        let merged = crate::docx_comments::merge(&old, &body, &who).map_err(|why| format!("Only your comments can be saved ({why})."))?;
+        Ok((merged, text))
     })
     .await;
     drop(turn);
     let (merged, text) = match merged {
         Ok(Ok(m)) => m,
-        Ok(Err(why)) => return Some(error(403, &format!("Only your comments can be saved ({why})."))),
+        Ok(Err(why)) => return Some(error(403, &why)),
         Err(_) => return Some(error(500, "server error")),
     };
     let r = crate::blocking(app, move |a| {
