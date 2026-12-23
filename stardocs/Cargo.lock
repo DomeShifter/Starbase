@@ -4897,6 +4897,7 @@ dependencies = [
  "kurbo 0.13.1",
  "log",
  "pollster 1.0.1",
+ "quick-xml 0.41.0",
  "rfd",
  "serde_json",
  "starbase-clipboard",

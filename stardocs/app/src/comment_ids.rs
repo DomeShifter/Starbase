@@ -7,6 +7,12 @@
 
 use std::collections::BTreeMap;
 
+// Card 495. Declared here and not in main.rs only while card 349's open branches change main.rs;
+// the line moves there with slice 1a3.
+#[path = "comments_only.rs"]
+#[allow(dead_code, reason = "card 495 slice 1b2 uses it")]
+mod comments_only;
+
 /// The most pairs kept: past this the document is opened again (its ids are then the server's).
 pub const MAX: usize = 300;
 
