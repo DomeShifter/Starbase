@@ -164,9 +164,14 @@ def main():
             print("SBK result FAIL", FAILS, flush=True); sys.exit(1)
         ids = picker(p)["ids"]; last = len(ids) - 1
         check(12 < len(every()) < 80, "only a windowful of pictures is drawn", len(every()))
-        click(p, f"picker:tile:{ids.index(first)}")
-        check(picker(p).get("chosen") == [], "a picture in the album can't be chosen")
         t0 = first_at; over = (t0[0] + 160, t0[1] + 160)
+        # Other pictures of the account (the shared base may hold some) can push ours below the first windowful.
+        for _ in range(12):
+            if ids.index(first) in tiles(): break
+            wheel(p, over, 100, 1)
+        # Only a picture that was really clicked says that it can't be chosen.
+        check(click(p, f"picker:tile:{ids.index(first)}") and picker(p).get("chosen") == [], "a picture in the album can't be chosen")
+        wheel(p, over, -4000, 2)
         wheel(p, over, 300, 4)
         check(0 not in tiles(), "the wheel scrolls the pictures", sorted(tiles())[:3])
         wheel(p, over, -4000, 5)
