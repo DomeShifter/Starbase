@@ -17,8 +17,7 @@
 //! Every house dialog marks itself with [`note_modal`] (house::dialog does it), so a new dialog
 //! is covered without being listed anywhere.
 
-use egui::{Context, Event, Id};
-use starbase_design::key_order::{Place, box_or_page, put_back};
+use egui::{Context, Event, Id, RawInput};
 
 const MODAL_FRAME: &str = "starsheets_input_modal_frame";
 
@@ -43,36 +42,24 @@ fn is_key(e: &Event) -> bool {
     matches!(e, Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut | Event::Ime(_))
 }
 
-/// Who has the keys as the frame begins, for `starbase_design::key_order` (card 430).
-pub fn keys_place(ctx: &Context, app: &gridcraft_ui_egui::SheetApp, home: bool) -> Place {
-    if home || app.dialog.is_some() || app.message.is_some() {
-        return box_or_page(ctx);
-    }
-    match &app.editor {
-        // Python code takes its keys in order itself.
-        Some(ed) if ed.python => Place::Page,
-        Some(ed) => Place::Cell {
-            arrows: (ed.enter_mode && !ed.from_formula_bar) || !ed.autocomplete.is_empty(),
-            settle: ed.is_formula() || ed.text.is_empty() || !ed.autocomplete.is_empty(),
-        },
-        // The frame after a cell closed, its box still has the keyboard: the grid takes it back.
-        None if ctx.text_edit_focused() && !on_closed_cell(ctx) => Place::Box,
-        None => Place::Grid,
-    }
-}
-
-/// Whether the keyboard is still with the box of a cell (or the formula bar) no longer typed in.
-fn on_closed_cell(ctx: &Context) -> bool {
-    ctx.memory(|m| m.focused()).is_some_and(|f| [Id::unique("gridcraft.cell_editor"), Id::unique("gridcraft.formula_bar")].contains(&f))
-}
-
 #[derive(Default)]
 pub struct Router {
     /// Keys kept from the grid this frame (rule 2).
     held: Vec<Event>,
+    /// Keys to give the grid next frame: held for a dialog that turned out to be closed.
+    replay: Vec<Event>,
 }
 
 impl Router {
+    /// Puts last frame's unused held keys back at the front of this frame's input.
+    pub fn raw_input(&mut self, raw: &mut RawInput) {
+        if !self.replay.is_empty() {
+            let mut events = std::mem::take(&mut self.replay);
+            events.append(&mut raw.events);
+            raw.events = events;
+        }
+    }
+
     /// Just before the grid draws: rules 1 and 2. `focus_at_start` is which widget had the
     /// keyboard as the frame began.
     pub fn before_grid(&mut self, ctx: &Context, focus_at_start: Option<Id>) {
@@ -108,8 +95,8 @@ impl Router {
         let shown_now = modal_frame(ctx) == Some(ctx.cumulative_frame_nr());
         let held = std::mem::take(&mut self.held);
         if !shown_now {
-            // Ahead of the keys that wait for the next frame (they were pressed later).
-            put_back(ctx, held);
+            self.replay = held;
+            ctx.request_repaint();
         }
     }
 }
@@ -117,7 +104,6 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::RawInput;
 
     fn typed(text: &str) -> RawInput {
         RawInput { events: vec![Event::Text(text.into())], ..Default::default() }
@@ -125,7 +111,7 @@ mod tests {
 
     /// One frame: the "grid" collects the text it sees, then a dialog (when `dialog`) draws.
     fn frame(ctx: &Context, router: &mut Router, mut raw: RawInput, dialog: bool) -> (String, String) {
-        starbase_design::key_order::step(ctx, &mut raw, Place::Grid);
+        router.raw_input(&mut raw);
         let (mut grid, mut after) = (String::new(), String::new());
         let mut out = ctx.run_ui(raw, |ui| {
             let ctx = ui.ctx().clone();
