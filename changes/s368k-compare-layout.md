@@ -1,2 +1,0 @@
-### Fixed
-- Photos > Look-alikes > Compare details: a copy's heading no longer overlaps. "lost at check N" has its own line and the heading grows to fit, a stack's picture stays clear of the words, a version band that continues is one short line ("Version 1 (continued)"), and on a narrow window fewer copies show side by side and the rest scroll instead of being squeezed. The Keep and Bin boxes are the same height. "under 2%: does not count" now shows only when the server treated the two file sizes as equal (card 368).

@@ -13,6 +13,99 @@ number goes up for new features and the last one for fixes.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
+Starbase 0.5.0 is mostly about keeping your work safe when things go wrong: a dropped connection,
+two people in one file, a restart, a sign-in that ran out. What you will notice first:
+
+- **Shared spreadsheets are safer.** A dropped connection no longer puts a row in twice, a paste
+  or an undo no longer goes over what somebody else just did, and Sheets says so when a change was not saved.
+- **A restart doesn't cost you typing in Sheets.** When the server stops for an update it first saves every open spreadsheet.
+- **Late saves can't undo newer work.** A save in Docs or Slides that failed and is tried again never
+  replaces a newer or restored version: it becomes a separate "(conflicted copy)".
+- **Signing in again keeps what you typed.** When your sign-in ends, your text stays on the page until you are back, and it is
+  not saved under the name of somebody else who signs in on that browser.
+- **Docs: suggestions you can work through.** Click one to accept or reject it, see them all in the Comments
+  panel, or take them all at once.
+- **Docs opens old Word (.doc) and Rich Text (.rtf) files**, saves them as a .docx beside the original, and
+  keeps tables, lists and formatting when you paste from Word, Excel or a web page.
+- **Sheets explains itself.** Rest the pointer on almost any menu row to read what it does, or search the menus by what you want to do.
+  Settings is one searchable window, and Smart Fill speaks up only when there is a real pattern.
+- **The Bin deletes only what you saw.** Deleting for good is refused when the Bin has changed since the page was read.
+- **Photos is lighter on big libraries**, Look-alikes opens faster, and the names you gave people come back
+  if the photo index is ever lost.
+- **Copying says when it didn't work**, instead of pasting something older later, and copying from Slides works on a plain http address too.
+- **Backups are easier to set**, with one Save button, and restoring everyone's files leaves out shared drives you are not in.
+
+Updating from 0.4.0 needs no changes to your settings or folders: pull the new image and start it with the same command.
+
+### Added
+- Docs: `.doc` (Word 97-2003) and `.rtf` files open from Drive. They are never written over: the first Save makes a `.docx` beside the original (or in your own files when you can't add to that folder), and you can rename it or pick its folder first.
+- Docs: click a suggestion's removed or added text and a card opens beside the page with who, when and what changed, a tick to accept and a cross to reject. The Comments panel lists suggestions too, with Accept all and Reject all, each one Undo step. People who can only view or comment see them without the buttons.
+- Drive: Word files with macros (`.docm`) and Word templates (`.dotx`, `.dotm`) open in Docs, and PowerPoint templates (`.potx`) and shows (`.ppsx`) open in Slides, instead of being offered as downloads.
+- Sheets: rest the pointer on almost any menu row and a short plain sentence says what it does. Search the menus (Alt+/) searches those sentences too, so "totals" finds SUM and Pivot table.
+- Sheets: File > Settings is a new window with a list of sections, a search box, a short explanation for each setting and a count of changes waiting for Save. A choice you haven't saved is kept while you look at another section.
+- Sheets: switches in File > Settings > Suggestions turn off Smart Fill, completing what you type from the column, and the function list in formulas. They follow your account.
+- Sheets: comments and replies show when they were written, and keep that date in the `.xlsx` as Excel's own.
+- Photos: when someone adds you to an album you get the "shared with you" notice, and Open takes you to that album.
+- Every app: if Starbase crashes in the browser, the page says so and offers a Reload button. Before, it just stopped.
+
+### Changed
+- Sheets: the comment card names the cell it belongs to, has a round tick to resolve, and folds a resolved thread to one line with Re-open. Typing "@" lists the people the file is shared with, each with icon and username.
+- Sheets: Smart Fill offers itself only when two entries fit a pattern, and stays quiet in a column where you passed it by. Ctrl+Alt+Y still calls it.
+- Docs: Tools > Accept / Reject suggestion takes a whole suggestion (the removed and the added text together) in one step, with one Undo.
+- Docs and Slides: a "(conflicted copy)" goes to the folder the file is in now, also when the file was moved while you had it open.
+- Photos: a picture shared with you on its own now shows only in Shared with me, no longer also in your All photos, Moments, Places, People or Duplicates. Shared folders already worked this way.
+- Photos: the names and choices you make in People are also kept in a safe file with Starbase's settings, and come back by themselves when the photo index is lost or put back from an older copy. A line says "Putting back your People choices…" while that happens.
+- Photos > Look-alikes: file size now counts before people tags, place, title and folder when the best copy is chosen, and the last check is the earliest date taken instead of the newest file. Some groups pick another best copy, and a few reviewed groups may show once more.
+- Photos > Look-alikes > Compare details is easier to read: numbered checks, one block per version, "wins" only where copies really differ, and "stays" or "to the Bin" on every file. When nothing tells the copies apart it says "No difference between these copies".
+- Photos > Look-alikes: a copy that holds a date, place or camera which can't be passed on, because the copy you keep is in a read-only folder, is now set to Keep.
+- Photos: Look-alikes remembers what it read from each picture, so it opens faster the second time and after a restart.
+- Photos on big libraries: All photos, Albums, Places, Moments and Locked no longer work through the whole library on every visit, and the server uses less memory for them. In our test with 100,000 pictures the server needed 742 MB instead of 1.34 GB; the container now sets `MALLOC_ARENA_MAX=2` for this, and a value you set yourself still wins.
+- Drive: the file list, the Bin's hourly clean-up and Photos hold up other people's requests less on big libraries and slow network storage.
+- Drive: the Bin and an album's "Add photos" window scroll smoothly with thousands of entries, and "Add photos" shows previews for every picture, not only the first 120.
+- Every app: a new file's name can be at most 200 characters. Files with longer names keep working.
+- Backups: restoring everyone's files leaves out the shared drives you are not in, also for the server's owner, and says how many were left out. The owner can restore a drive they manage into a new folder inside it.
+- Backups: a new backup folder has to lie outside the files Starbase shows. One chosen before keeps working, and Settings > Backups says so.
+
+### Fixed
+- Sheets, with several people in one file: a paste, auto-fit, format painter, picture or macro made just before someone else's change reached you no longer takes their change away. It is refused with "Change not saved", so you can do it again.
+- Sheets, with several people in one file: when the connection drops just as you change something, the change is made once, not twice. Ctrl+Z and Ctrl+Y work while offline for what you did since, and a paste made offline no longer goes over newer work. If Starbase can't tell whether something you typed arrived, it lists the cells.
+- Sheets: "Not saved" stays in the title row with the reason until saving works again, also after you reload the file.
+- Sheets: typing done in the last seconds before the server restarts is saved.
+- Sheets: Smart Fill, the pivot table editor and fonts follow other people's changes and your own undo at once.
+- Sheets: writing or deleting a note, pasting, or moving cells can no longer wipe out a comment thread on that cell. A resolved comment can be deleted without re-opening it.
+- Sheets: merging cells asks before anything is lost, whichever way you start it. Split text to columns leaves formulas alone and asks before it replaces cells to the right.
+- Sheets: File > Download > Web page and Comma-separated values work again. The web page leaves out hidden rows and columns, a CSV opens in Excel with accented letters right, a dot in a spreadsheet's name is kept, and each row says whether it holds this sheet or all sheets.
+- Docs and Slides: a save that failed is tried again only over the version it was typed on. If the file changed meanwhile your text becomes a conflicted copy, with a message. Typing done while a folder is being moved is saved after the move.
+- Docs and Slides: pressing Ctrl+O or dropping a file on an open document no longer puts that file into the one that is open.
+- Docs: a damaged or locked file shows why it can't be opened and is never written over.
+- Docs: deleting the text a comment is on deletes the comment with it, and Undo brings both back. The comment no longer jumps to the text before it.
+- Docs: a table pasted from Excel, Google Sheets, Word, LibreOffice or a web page keeps its column widths, lists pasted from Word are real lists, and Paste from the menu keeps formatting like Ctrl+V. Ctrl+Shift+V pastes plain text.
+- Docs: a new document starts with British spelling unless you chose American in Settings, and in Roboto 11. Documents you already have don't change.
+- Docs: before Docs first saves over a Word file that came from outside, the file is kept in Version history as "As it came", and that version is never cleared away.
+- Slides: Ctrl+X takes only the chosen slide, shape or text, and Ctrl+V pastes it once. Copying works on a plain http address, for other programs too.
+- Every app: when the browser refuses a copy or cut, a message says so. Copy link says "Copied" only when the link is on the clipboard, and otherwise shows it to copy by hand.
+- Every app: when your sign-in ends while you type, your text stays on the page and is saved once you sign in again. The sign-in box waits for a pause in your typing.
+- Notes: closing the tab with something not saved yet asks first.
+- Kanban: a due date typed without a year means the nearest one to today, so "5 Jan" typed in December is next January.
+- Drive: the Bin page never shows, restores or deletes another Bin's files when you go between your own Bin and a shared drive's. A slow Bin says so with Try again instead of loading for ever.
+- Drive: a "Stop sharing?" or "Turn off the public link?" question closes when you open another file's details, so it can't be answered for the wrong one.
+- Drive: an empty page no longer flashes to "Loading" each time the list is read again.
+- Photos: when the server can't read its picture index it says "try again shortly" instead of showing an empty library.
+- Photos > Look-alikes: a group you marked as reviewed stays hidden when its best copy changes. "Keep all" is refused with "This group changed" when the group is no longer what the page showed.
+- Settings > Backups: one Cancel and one Save for the folder, the daily switch and the time. The question before a backup is deleted can be read whole.
+- Symbols such as the close cross, ticks and "more" dots no longer show as empty boxes on computers without a symbol font, and Docs' emoji picker offers only emoji it can draw.
+- Docker Compose guide: it now makes the `photos-cache` folder too, so Photos starts. If Photos can't write there, the owner is told why.
+- Privacy page: it now lists the model downloads, map tiles and grammar service the server can use.
+
+### Security
+- When somebody else signs in on the same browser, a page you left open no longer saves or deletes under their name.
+- Drive's Bin: the server deletes something for good only when it is what the page showed.
+- Shared drives: several lists, jobs, messages and downloads could show folder names or files of a drive you are not in, to the server's owner too. They no longer do.
+- Photos: descriptive search only answers about pictures you can see in your own All photos.
+- Every request the server answers now needs a rule that says who may make it; one without a rule is refused.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added

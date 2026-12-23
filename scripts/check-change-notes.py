@@ -1,34 +1,41 @@
 #!/usr/bin/env python3
-"""Fails when a changes/*.md file does not start with a '### Added|Changed|Deprecated|Removed|Fixed|Security'
-heading (changes/assemble.py refuses such a file at release time). README.md is skipped.
-Run: python3 scripts/check-change-notes.py [--self-test]"""
-import pathlib, re, sys
+"""Fails when changes/assemble.py would refuse a changes/*.md file at release time: no known '### Added|Changed|
+Deprecated|Removed|Fixed|Security' heading first, text under a heading that isn't a '- ' entry, or no entries. It calls
+assemble.py's own read_note on the files assemble.py reads. Run: python3 scripts/check-change-notes.py [--self-test]"""
+import pathlib, sys
 
-HEAD = re.compile(r"^###\s+(Added|Changed|Deprecated|Removed|Fixed|Security)\s*$")
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "changes"))
+import assemble  # noqa: E402
 
 
-def problem(text):
-    """None when the note starts with a known heading (first non-empty line); else why not."""
-    for line in text.splitlines():
-        if line.strip():
-            return None if HEAD.match(line) else "first line is not a '### Added|Changed|Fixed|Removed|Security' heading"
-    return "empty file"
+def problem(text, name="note.md"):
+    """None when assemble.py takes the note; else what it says."""
+    try:
+        assemble.read_note(text, name)
+    except SystemExit as e:
+        return str(e.code)
+    return None
 
 
 def main():
     if "--self-test" in sys.argv:
         assert problem("### Fixed\n- x") is None
-        assert problem("\n### Added\n- x") is None
+        assert problem("\n### Added\n- x\n  more\n\n### Fixed\n- y") is None
+        assert problem("### Changed\n- x\n\nCan now: y\nArea: docs") is None
         assert problem("- x\n### Fixed\n- y")
         assert problem("Sheets now share.")
         assert problem("### Tests\n- x")
+        assert problem("### Fixed\n- x\n### Tests\n- y")
+        assert problem("### Changed\n\nDocs: a sentence without a dash.")
+        assert problem("### Fixed\n")
         assert problem("")
         print("self-test ok")
         return 0
-    root = pathlib.Path(__file__).resolve().parent.parent / "changes"
-    bad = [f"changes/{p.name}: {w}" for p in sorted(root.glob("*.md")) if p.name != "README.md" and (w := problem(p.read_text()))]
+    bad = [f"changes/{w}" for p in assemble.fragments() if (w := problem(p.read_text(), p.name))]
     print("\n".join(bad) or "change notes ok")
     return 1 if bad else 0
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())
