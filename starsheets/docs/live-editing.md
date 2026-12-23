@@ -50,17 +50,24 @@ Why this design, and what was rejected: [decisions.md](decisions.md) (2026-11-22
   tab gives the same changes up itself and shows one box. A tab from before this shows a box per
   refused change, and since its undo names no revision, its first undo after a refusal is answered
   with a message and the next one counts.
-- **A change is done once** (card 401, protocol 11). Each change of a tab has a number that never
-  starts again while the page is open and stays the same when it is sent again. The room keeps the
-  last number it answered per tab, and Welcome says what became of what the tab sent (`done`), so
-  a change whose answer was lost with the connection is not sent again, and a refusal nobody heard
-  is still told. The numbers are saved inside the .xlsx, in our section (`taken`: a short hash of
-  user name and random tab id, and the number; at most 200 tabs), so contents and numbers change
-  in one write and fit after a crash, a version put back or an edit in Excel. The server takes them
-  out on opening; tabs never have them. Where that can't be known (a .csv, a tab long forgotten)
-  the tab does not send what had gone out again and asks the person to check; what never went out
-  is always sent. When a tab comes back, its older connection is let go first. A server that stops
-  closes each connection with code 4001 after its last answer: what waits then was not taken.
+- **A change is done once** (card 401, protocol 11). Each change of a tab has a number that stays
+  the same when it is sent again. The room keeps the last number it answered per tab, and Welcome
+  says what became of what the tab sent (`done`), so a change whose answer was lost with the
+  connection is not sent again, and a refusal nobody heard is still told. The numbers are saved
+  inside the .xlsx, in our section (`taken`: a short hash of user name and random tab id, and the
+  number; at most 200 tabs), so contents and numbers change in one write and fit after a crash, a
+  version put back or an edit in Excel. The server takes them out on opening; tabs never have them.
+  - **Can't tell:** a tab the file doesn't know is told so up to `forgot`. For a file without the
+    section (a .csv, any file not saved live yet) that is when it was last written, plus a minute
+    for the disk's clock. The tab's numbers go on from there, never from its own clock, and a
+    change that never went out gets a new one when it joins: so a change numbered later than the
+    file was written can't be in it and is simply sent. What can't be told is not sent again; the
+    box names the cells with what was typed. A number more than a day ahead is not believed.
+  - When a tab comes back, its older connection is let go first. A server that stops closes each
+    connection with code 4001 after its last answer: what waits then was not taken, if that
+    connection had its Welcome.
+- **Not saved is said** (protocol 11). `NotSaved` tells the open tabs why a save failed, Welcome
+  tells a tab that joins (`dirty`, `save_problem`), and the title row shows it until `Saved`.
 - **Who is who** (protocol 8): the server names each connection; a tab can't speak, edit or
   undo as another tab. Access is checked again every 30 s and at once after a sharing change:
   someone who lost access is disconnected, someone made a viewer (or an editor) gets the file

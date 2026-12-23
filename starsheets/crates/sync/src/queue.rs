@@ -56,7 +56,6 @@ impl Heard {
     /// typed in that was closed as well, and what was typed: that is always said.
     pub fn says(&self, closed: Option<(&str, &str)>) -> Option<(&'static str, String)> {
         let refused = self.refused.as_ref().and_then(|(undone, why)| undone.text(why, closed.is_some()));
-        let closed = closed.filter(|(cell, _)| cell.is_empty());
         let title = if refused.is_some() { "Change not saved" } else { "Please check your last changes" };
         let mut said: Vec<String> = refused.into_iter().chain(self.unsure.clone()).collect();
         if let Some((cell, text)) = closed {
@@ -191,8 +190,7 @@ impl Queue {
     /// if this connection had its Welcome; without one the server may end it the same way, and
     /// what went out on an earlier connection may be in the file.
     pub fn closed(&mut self, code: u16) {
-        let _ = std::mem::take(&mut self.welcomed);
-        if code == crate::ALL_ANSWERED {
+        if std::mem::take(&mut self.welcomed) && code == crate::ALL_ANSWERED {
             self.pending.iter_mut().for_each(|p| p.sent = false);
         }
     }
@@ -247,7 +245,11 @@ impl Queue {
         let (mut lost, mut waits) = (Vec::new(), VecDeque::new());
         for mut p in self.pending.drain(..) {
             if !p.sent {
-                p.cseq = p.cseq.min(undo_after.max(p.cseq));
+                self.cseq += 1;
+                if p.cseq <= undo_after {
+                    self.undo_after = self.cseq;
+                }
+                p.cseq = self.cseq;
                 waits.push_back(p);
             } else if p.cseq > done.upto {
                 waits.push_back(p);
@@ -465,7 +467,7 @@ fn typed_in(changes: &[&Pending]) -> (Option<String>, usize) {
 /// twice), so the person has to look.
 fn unsure_text(unsure: &[&Pending]) -> String {
     let lost = "The connection was lost, and we can't tell whether";
-    match typed_in(&unsure[..0]) {
+    match typed_in(unsure) {
         (Some(cells), others) => {
             let more = match others {
                 0 => String::new(),

@@ -26,7 +26,7 @@ pub const MAX_NUMBER: u64 = 1 << 53;
 /// The highest number believed at `now` (milliseconds). Numbers go on from the time a file was
 /// written, so one more than a day ahead was made up, and would leave no room for real ones.
 pub fn limit(now: u64) -> u64 {
-    (now + MAX_NUMBER).min(MAX_NUMBER)
+    (now + 24 * 60 * 60 * 1000).min(MAX_NUMBER)
 }
 
 /// Welcome tells a tab what became of its changes.
@@ -91,7 +91,7 @@ fn read(v: &Json) -> Option<Taken> {
     }
     let list = v.get("tabs")?.as_array().filter(|l| l.len() <= MAX_TABS)?;
     let tab = |t: &Json| match t.as_array()?.as_slice() {
-        [name, n] => Some((name.as_str().filter(|s| s.len() <= MAX_NAME * 1000)?.to_string(), number(n)?)),
+        [name, n] => Some((name.as_str().filter(|s| s.len() <= MAX_NAME)?.to_string(), number(n)?)),
         _ => None,
     };
     Some(Taken { forgot: number(v.get("forgot")?)?, tabs: list.iter().map(tab).collect::<Option<_>>()? })

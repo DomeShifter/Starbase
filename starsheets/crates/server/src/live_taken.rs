@@ -63,7 +63,7 @@ impl Marks {
                 let mark = |(tab, last)| Mark { tab, last, unsure_to: 0, refused: Vec::new() };
                 Marks { forgot: t.forgot, tabs: t.tabs.into_iter().map(mark).collect() }
             }
-            None => Marks { forgot: millis(written.map_or(now, |_| now)) + CLOCKS_DIFFER, tabs: Vec::new() },
+            None => Marks { forgot: millis(written.unwrap_or(now).min(now)) + CLOCKS_DIFFER, tabs: Vec::new() },
         }
     }
 

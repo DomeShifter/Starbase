@@ -20,7 +20,7 @@ pub(crate) fn save_line(
 ) -> (SaveState, String) {
     if joined && !can_edit {
         (SaveState::ViewOnly, reason.unwrap_or_else(|| "View only".to_string()))
-    } else if let Some(why) = problem.filter(|why| why.is_empty() && joined && dirty && (open || !unsaved)) {
+    } else if let Some(why) = problem.filter(|_| joined && dirty && (open || !unsaved)) {
         (SaveState::Problem, format!("Not saved: {why}"))
     } else if !open || !joined {
         if !unsaved { (SaveState::Connecting, "Connecting…".into()) } else { (SaveState::Offline, "Offline: changes will sync".into()) }

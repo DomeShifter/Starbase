@@ -265,6 +265,7 @@ fn taken_is_kept_per_person_and_tab() {
 fn taken_a_change_refused_as_view_only_is_not_counted_as_taken() {
     use crate::sharing::{Item, Role, Share};
     let (app, file, _dir) = app_with(true);
+    crate::auth::add(&app.store, "boss", "Boss", "a long password").unwrap();
     let bob = crate::auth::add(&app.store, "bob", "Bob", "a long password").unwrap();
     let share = |role: Role| {
         let share = Share { people: vec![("bob".to_string(), role)], link: Role::None, ..Default::default() };
@@ -274,11 +275,14 @@ fn taken_a_change_refused_as_view_only_is_not_counted_as_taken() {
     share(Role::Edit);
     let mut b = join_as(&app, &file, "c1", "tab", Some(bob.clone()), true);
     let welcome = |b: &mut Tab| while !matches!(next(b), ToClient::Welcome { .. }) {};
-    for (cell, role) in [("A1", Role::View), ("A2", Role::Edit)] {
-        edit(&app, &file, &mut b, "cell.set", json!({"cell": cell, "input": "b"}));
-        share(role);
-        welcome(&mut b);
-    }
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A1", "input": "b"}));
+    take_applied(&mut b);
+    share(Role::View);
+    welcome(&mut b);
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A2", "input": "b"}));
+    while !matches!(next(&mut b), ToClient::Rejected { cseq: 2, .. }) {}
+    share(Role::Edit);
+    welcome(&mut b);
     edit(&app, &file, &mut b, "cell.set", json!({"cell": "A3", "input": "b"}));
     leave(&app, &file, "c1");
     let done = join_as(&app, &file, "c2", "tab", Some(bob), true).done;

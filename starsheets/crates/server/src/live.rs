@@ -966,7 +966,7 @@ impl Room {
             };
         }
         let (workbook, spills) = self.snapshot();
-        let dirty = self.dirty_since.is_some() && self.seq == 0;
+        let dirty = self.dirty_since.is_some();
         let problem = self.told.as_deref().or(self.copy_told.as_deref()).filter(|_| dirty);
         let save_problem = problem.map(|why| self.not_saved_for(user, why));
         ToClient::Welcome { seq: self.seq, workbook: Some(workbook), spills, hash: None, can_edit, last_edit, you, done, dirty, save_problem }
@@ -1060,9 +1060,7 @@ impl Room {
                     // Remembered for someone who could edit until now: a later change that is
                     // taken would else count this one as taken too. Others leave no trace.
                     let c = self.clients.get(&client);
-                    if c.is_some_and(|c| cseq > c.answered && c.mark.as_deref().is_some_and(|m| self.marks.last(m) > sync::taken::MAX_NUMBER))
-                        && taken::can_keep(cseq)
-                    {
+                    if c.is_some_and(|c| cseq > c.answered && c.mark.as_deref().is_some_and(|m| self.marks.last(m) > 0)) && taken::can_keep(cseq) {
                         self.answered(&client, cseq, Some((gridcraft_engine::VIEW_ONLY, self.seq + 1)));
                     }
                     self.to(&client, &ToClient::Rejected { cseq, why: gridcraft_engine::VIEW_ONLY.into() });
