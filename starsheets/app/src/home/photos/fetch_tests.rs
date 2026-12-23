@@ -453,3 +453,149 @@ fn kittest_picker_retry_backs_off_while_the_server_is_down() {
     }
     assert!(r.lib.months_asked(from).len() >= 2, "the failed month was asked again within about 3 s: {:?}", r.lib.months_asked(from));
 }
+
+/// Card 350: the picker of a library of `n` pictures, all in one month and all here.
+fn long_picker(n: u32) -> Rig {
+    let mut r = Rig::new(Lib::new(1, n));
+    r.open_picker();
+    r.frames(12);
+    assert_eq!(r.picker_ids().len(), n as usize, "positive control: every picture is in");
+    r
+}
+
+impl Rig {
+    /// The middles of the picker's tiles drawn, by number.
+    fn tiles(&self) -> std::collections::BTreeMap<usize, egui::Pos2> {
+        let t = crate::house::targets(&self.ctx);
+        let of = |v: &serde_json::Value| egui::pos2(v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32);
+        t.as_object().unwrap().iter().filter_map(|(k, v)| Some((k.strip_prefix("picker:tile:")?.parse().ok()?, of(v)))).collect()
+    }
+    /// Turns the wheel over the picker by `y` in all and lets it come to rest.
+    fn scroll(&mut self, y: f32) {
+        self.events.push(egui::Event::PointerMoved(egui::pos2(640.0, 450.0)));
+        self.frame();
+        self.wheel(y);
+        self.frames(40);
+    }
+    fn wheel(&mut self, y: f32) {
+        self.events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, y),
+            modifiers: Default::default(),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+    }
+    fn press(&mut self, pos: egui::Pos2, pressed: bool) {
+        self.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        self.frame();
+    }
+    fn click(&mut self, pos: egui::Pos2) {
+        self.events.push(egui::Event::PointerMoved(pos));
+        self.frame();
+        self.press(pos, true);
+        self.press(pos, false);
+        self.frames(2);
+    }
+    fn chosen(&self) -> Vec<String> {
+        self.pm.pick.picker.as_ref().unwrap().chosen.clone()
+    }
+}
+
+/// Only the tiles on screen are drawn, and the last of 5,000 can be reached, chosen and taken off
+/// again. One that is in the album already can't be chosen, there too.
+#[test]
+fn add_photos_draws_only_visible_tiles() {
+    let mut r = long_picker(5000);
+    let ids = r.picker_ids();
+    let n = r.tiles().len();
+    assert!(n >= 16, "{n} tiles drawn");
+    assert!(n < 100, "{n} tiles drawn");
+    r.scroll(-1e6);
+    let t = r.tiles();
+    assert!(t.len() >= 16 && t.len() < 100, "{} tiles drawn at the end", t.len());
+    assert!(r.pm.last_wanted.contains_key(&(ids[4999].clone(), SMALL)), "the last one's picture is asked for");
+    r.click(t[&4999]);
+    assert_eq!(r.chosen(), [ids[4999].clone()]);
+    assert!(r.text.contains("1 picture chosen"));
+    r.click(t[&4998]);
+    assert_eq!(r.chosen(), [ids[4999].clone(), ids[4998].clone()]);
+    r.click(t[&4999]);
+    assert_eq!(r.chosen(), [ids[4998].clone()]);
+    let row = Lib::row(r.lib.sorted().last().unwrap());
+    r.pm.pics = PhotoMode::parse_pics(&serde_json::json!({"photos": [row]})).into();
+    r.click(t[&4999]);
+    assert_eq!(r.chosen(), [ids[4998].clone()], "already in the album");
+}
+
+/// The grid is as tall as before and every tile is where it was: four in a row, 108 points apart.
+#[test]
+fn card350_the_pickers_tiles_are_where_they_were() {
+    let mut first = None;
+    for n in [1, 4, 5, 14, 400, 5000] {
+        let mut r = long_picker(n);
+        let grid = |t: &std::collections::BTreeMap<usize, egui::Pos2>, zero: egui::Pos2| {
+            for (i, p) in t {
+                let want = zero + egui::vec2((i % 4) as f32 * 108.0, (i / 4) as f32 * 108.0);
+                assert!((*p - want).length() < 0.1, "tile {i} of {n} is at {p:?} and not {want:?}");
+            }
+        };
+        let t = r.tiles();
+        grid(&t, t[&0]);
+        if n < 14 {
+            continue; // The dialog is lower: all of it fits.
+        }
+        let top = *first.get_or_insert(t[&0]);
+        assert_eq!(t[&0], top, "{n}");
+        if n > 400 {
+            r.scroll(-50.0 * 108.0);
+            grid(&r.tiles(), top - egui::vec2(0.0, 50.0 * 108.0));
+        }
+        r.scroll(-1e6);
+        // The view is 420 high: the last row ends at its foot.
+        let rows = n.div_ceil(4) as f32;
+        grid(&r.tiles(), top - egui::vec2(0.0, (rows * 108.0 - 4.0 - 420.0).max(0.0)));
+        assert!(r.tiles().contains_key(&(n as usize - 1)));
+        r.scroll(1e6);
+        assert_eq!(r.tiles()[&0], top);
+    }
+}
+
+/// The button is pressed on one tile and the grid moves before it is let go: the tile that was
+/// pressed is chosen, never the one that is under the pointer now.
+#[test]
+fn card350_a_press_counts_for_the_tile_that_was_pressed() {
+    for moved in [false, true] {
+        let mut r = long_picker(400);
+        r.scroll(-20.0 * 108.0);
+        let p = r.tiles()[&85];
+        r.events.push(egui::Event::PointerMoved(p));
+        r.frames(2);
+        r.press(p, true);
+        if moved {
+            r.wheel(-2.0 * 108.0);
+        }
+        r.frames(30);
+        let under = if moved { 93 } else { 85 };
+        assert!((r.tiles()[&under] - p).length() < 0.1, "tile {under} is under the pointer");
+        r.press(p, false);
+        r.frames(2);
+        assert_eq!(r.chosen(), [r.picker_ids()[85].clone()], "moved: {moved}");
+    }
+}
+
+/// Not a check: time per frame of the picker with 5,000 pictures (run by hand, before and after).
+#[test]
+#[ignore = "a measurement"]
+fn card350_measure_the_picker() {
+    let mut r = long_picker(5000);
+    let mut ms: Vec<f64> = (0..60)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            r.frame();
+            t.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    ms.sort_by(f64::total_cmp);
+    println!("MEASURE picker tiles={} median={:.3} q1={:.3} q3={:.3} ms", r.tiles().len(), ms[30], ms[15], ms[45]);
+}

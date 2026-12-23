@@ -15,6 +15,11 @@ use crate::store::Method;
 
 const EMPTY: &str = "The bin is empty";
 
+/// Card 350: from one Bin row to the next, and where the last row's buttons are with the list at
+/// its end (as they were when every row was drawn).
+const STEP: f32 = 44.0;
+const LAST: f32 = 770.0;
+
 /// How the server answers a Bin read now.
 #[derive(Clone, Copy, PartialEq)]
 enum Now {
@@ -619,4 +624,177 @@ fn card348_the_delete_question_closes_at_once_when_the_page_or_the_bin_changes()
     d.home_mut().view = Some(drive_bin());
     d.home_mut().load_bin(&ctx);
     assert!(d.home().purge.confirm.is_none(), "another Bin");
+}
+
+/// Card 350: `n` rows as the server lists them, newest first: "f0000.txt" is the top one.
+fn many(n: usize) -> Vec<Value> {
+    (0..n).map(|i| row("ada", &format!("f{i:04}.txt"), "ada", 1796921719 - i as i64)).collect()
+}
+
+/// My Bin open with `n` rows.
+fn long_bin(n: usize) -> (Rc<FakeServer>, Driver) {
+    let (s, _, mut d) = world();
+    s.on(Method::Get, "api/bin", json!(many(n)));
+    s.on(Method::Post, "api/bin/restore", json!({}));
+    s.on(Method::Delete, "api/bin", json!({}));
+    open(&mut d, View::Bin);
+    (s, d)
+}
+
+/// Where a named button is (its middle).
+fn at(d: &Driver, name: &str) -> egui::Pos2 {
+    let t = house::targets(&d.h.ctx);
+    let c = t.get(name).unwrap_or_else(|| panic!("{name} is not drawn"));
+    egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32)
+}
+
+fn wheel(d: &mut Driver, y: f32) {
+    d.h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, y),
+        modifiers: Default::default(),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+}
+
+/// Turns the wheel over the list by `y` in all and lets it come to rest.
+fn scroll(d: &mut Driver, y: f32) {
+    d.h.event(egui::Event::PointerMoved(egui::pos2(700.0, 500.0)));
+    d.frames(1);
+    wheel(d, y);
+    d.frames(40);
+}
+
+/// The distance between two rows: every row drawn sits a whole number of them from every other.
+fn step_of(d: &Driver) -> f32 {
+    let drawn = rows(d);
+    let t = house::targets(&d.h.ctx);
+    let nr = |n: &str| n[1..5].parse::<usize>().unwrap() as f32;
+    let y = |n: &str| t[&format!("bin:restore:{n}")][1].as_f64().unwrap() as f32;
+    let step = y(&drawn[1]) - y(&drawn[0]);
+    for n in &drawn {
+        let want = y(&drawn[0]) + (nr(n) - nr(&drawn[0])) * step;
+        assert!((y(n) - want).abs() < 0.1, "{n} is at {} and not {want}", y(n));
+    }
+    step
+}
+
+/// Only the rows on screen are drawn, and the last of 5,000 can be reached, restored and deleted.
+/// Empty bin still speaks for the whole list, not for the rows drawn.
+#[test]
+fn the_bin_draws_only_visible_rows() {
+    let (s, mut d) = long_bin(5000);
+    let drawn = rows(&d);
+    assert_eq!(drawn[0], "f0000.txt");
+    assert!(drawn.len() < 100, "{} rows drawn", drawn.len());
+    scroll(&mut d, -1e6);
+    let drawn = rows(&d);
+    assert!(drawn.len() > 10 && drawn.len() < 100, "{} rows drawn at the end", drawn.len());
+    assert_eq!(drawn.last().unwrap(), "f4999.txt");
+    assert!(click_target(&mut d, "bin:purge:f4999.txt"));
+    d.expect_text("\u{201c}f4999.txt\u{201d} will be gone from your bin. This can't be undone.");
+    assert!(click_target(&mut d, "bin_purge:ok"));
+    let sent = s.sent(Method::Delete, "api/bin");
+    assert_eq!((sent.len(), sent[0].query("name").as_deref()), (1, Some("f4999.txt")));
+    assert!(click_target(&mut d, "bin:restore:f4999.txt"));
+    let sent = s.sent(Method::Post, "api/bin/restore");
+    assert_eq!((sent.len(), sent[0].query("name").as_deref()), (1, Some("f4999.txt")));
+    d.click("Empty bin");
+    d.frames(3);
+    d.expect_text("5000 items will be gone.");
+    assert!(click_target(&mut d, "bin_purge:ok"));
+    let sent = s.sent(Method::Delete, "api/bin");
+    let all: Vec<_> = (0..5000).map(|i| (format!("f{i:04}.txt"), format!("ada/f{i:04}.txt"), 1796921719 - i)).collect();
+    let mark = starbase_api::bin_mark(all.iter().map(|(n, o, t)| (n.as_str(), o.as_str(), *t)));
+    assert_eq!((sent.len(), sent[1].query("shown")), (2, Some(mark.to_string())), "the mark of all 5,000 rows");
+}
+
+/// The page is as tall as before and every row is where it was: top, middle, end, short lists.
+#[test]
+fn card350_the_bins_rows_are_where_they_were() {
+    let (_, d) = long_bin(2);
+    let top = at(&d, "bin:restore:f0000.txt").y;
+    let step = step_of(&d);
+    assert_eq!(step, STEP);
+    for n in [200, 5000] {
+        let (_, mut d) = long_bin(n);
+        assert_eq!(at(&d, "bin:restore:f0000.txt").y, top);
+        assert_eq!(step_of(&d), step);
+        scroll(&mut d, -(100.0 * step));
+        assert!((at(&d, "bin:restore:f0100.txt").y - top).abs() < 0.1, "100 rows down");
+        assert_eq!(step_of(&d), step);
+        scroll(&mut d, -1e6);
+        let last = at(&d, &format!("bin:restore:f{:04}.txt", n - 1)).y;
+        assert!((last - LAST).abs() < 0.1, "the last of {n} is at {last}");
+        assert_eq!(step_of(&d), step);
+        scroll(&mut d, 1e6);
+        assert_eq!(at(&d, "bin:restore:f0000.txt").y, top);
+    }
+}
+
+/// A row restored in the middle: the next one takes its place, the page doesn't jump. Restored at
+/// the end: the list ends one row earlier.
+#[test]
+fn card350_the_bin_stays_where_it_is_after_a_restore() {
+    let (s, mut d) = long_bin(300);
+    scroll(&mut d, -(100.0 * STEP));
+    let mut left = many(300);
+    for (gone, next) in [(105, "f0106.txt"), (298, "f0298.txt")] {
+        if gone == 298 {
+            scroll(&mut d, -1e6);
+        }
+        let name = left[gone]["name"].as_str().unwrap().to_string();
+        let y = at(&d, &format!("bin:restore:{name}")).y;
+        left.remove(gone);
+        s.on(Method::Get, "api/bin", json!(left));
+        assert!(click_target(&mut d, &format!("bin:restore:{name}")));
+        d.frames(6);
+        assert!(!rows(&d).contains(&name), "{name} is gone");
+        assert!((at(&d, &format!("bin:restore:{next}")).y - y).abs() < 0.1, "{next} is where {name} was");
+    }
+}
+
+/// The button is pressed on one row and the list moves before it is let go: the question is about
+/// the row that was pressed, never the one that is under the pointer now.
+#[test]
+fn card350_a_press_counts_for_the_row_that_was_pressed() {
+    for moved in [false, true] {
+        let (_, mut d) = long_bin(300);
+        scroll(&mut d, -(100.0 * STEP));
+        d.h.ctx.options_mut(|o| o.input_options.max_click_duration = 60.0);
+        let p = at(&d, "bin:purge:f0105.txt");
+        d.h.event(egui::Event::PointerMoved(p));
+        d.frames(2);
+        let mut button = |d: &mut Driver, pressed| {
+            d.h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            d.frames(1);
+        };
+        button(&mut d, true);
+        if moved {
+            wheel(&mut d, -5.0 * STEP);
+        }
+        d.frames(30);
+        let under = if moved { "bin:purge:f0110.txt" } else { "bin:purge:f0105.txt" };
+        assert!((at(&d, under).y - p.y).abs() < 0.1, "{under} is under the pointer");
+        button(&mut d, false);
+        d.frames(2);
+        assert_eq!(d.home().purge_state(), Some("f0105.txt"), "moved: {moved}");
+    }
+}
+
+/// Not a check: time per frame of a Bin with 5,000 rows (run by hand, before and after a change).
+#[test]
+#[ignore = "a measurement"]
+fn card350_measure_the_bin() {
+    let (_, mut d) = long_bin(5000);
+    let mut ms: Vec<f64> = (0..60)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            d.frames(1);
+            t.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    ms.sort_by(f64::total_cmp);
+    println!("MEASURE bin rows={} median={:.3} q1={:.3} q3={:.3} ms", rows(&d).len(), ms[30], ms[15], ms[45]);
 }
