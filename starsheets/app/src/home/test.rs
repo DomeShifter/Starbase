@@ -40,9 +40,9 @@ impl Home {
         #[cfg(not(target_arch = "wasm32"))]
         let notes: Option<Json> = None;
         let mut tree = self.ftree.snapshot();
-        tree["scope"] = json!(if self.scope_all { "all" } else { "this" });
+        tree["scope"] = json!(if self.lazy.scope_all { "all" } else { "this" });
         tree["view_only"] = json!(self.view_only());
-        tree["menu_open"] = json!(self.menu_open);
+        tree["menu_open"] = json!(self.grid.menu_open);
         let (access, load) = self.shown_state();
         tree["share_blocked"] = json!(crate::foldertree::share_blocked(access, load));
         // The folder title block (card 170): chip, count line, reason under Share, note.
@@ -87,12 +87,12 @@ impl Home {
             "crumbs": self.title().into_iter().map(|(l, _)| l).collect::<Vec<_>>(),
             // Card 133: the extra folders on the left, how many folder reads were asked, and
             // whether the last one stopped early (a capped search).
-            "extra_folders": self.extra_folders,
+            "extra_folders": self.lazy.extra_folders,
             // Card 184: ("search_stats": "search" is the typed text) how many folders/files the search matched before only the first SEARCH_SHOWN
             // of each were shown, and the search last sent to the server for text matches.
-            "drive_rows_drawn": self.drive_rows_drawn,
+            "drive_rows_drawn": self.grid.rows_drawn,
             "search_stats": json!({ "matches": [self.finder.search_matches.get().0, self.finder.search_matches.get().1], "shown_cap": super::SEARCH_SHOWN, "asked": self.asked, "runs": self.memo.borrow().search_runs }),
-            "lazy": json!({ "asked": self.lazy_asked.len(), "capped": self.lazy_capped.contains(self.finder.search.trim()) }),
+            "lazy": json!({ "asked": self.lazy.asked.len(), "capped": self.lazy.capped.contains(self.finder.search.trim()) }),
             // Which empty page was drawn ("folder", "recent", "starred", "search", "shared", "kind", "bin",
             // "missing", "loading", "unreachable") or null;
             // buttons are targets "empty:Upload files" / "empty:New folder". The bin's "Delete forever?" dialog:
@@ -155,7 +155,7 @@ impl Home {
                         super::Thumb::Loading => "loading",
                         super::Thumb::None => "none",
                     });
-                    json!({ "id": f.id, "name": f.name, "folder": f.folder, "starred": f.starred, "line": self.drive_row_line(f), "mentioned_by": f.mentioned_by, "kind": super::items::file_kind(&f.name), "thumb": thumb, "rect": self.tile_rects.get(&f.id).map(|r| [r.min.x, r.min.y, r.max.x, r.max.y]) })
+                    json!({ "id": f.id, "name": f.name, "folder": f.folder, "starred": f.starred, "line": self.drive_row_line(f), "mentioned_by": f.mentioned_by, "kind": super::items::file_kind(&f.name), "thumb": thumb, "rect": self.grid.tile_rects.get(&f.id).map(|r| [r.min.x, r.min.y, r.max.x, r.max.y]) })
                 })
                 .collect::<Vec<_>>(),
         })

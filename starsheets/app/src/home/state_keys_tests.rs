@@ -102,7 +102,7 @@ fn filled() -> Driver {
         });
         h.music = Some(super::musicbar::MusicBar::open(&ctx, "b1", "Mine.mp3", vec![]));
         h.file_preview = Some(super::filepreview::FilePreview::open(&ctx, &store, "b1", "Mine.txt", 4, 1796921719, "bob".into(), (0, 2)));
-        h.tile_rects.insert("b1".into(), egui::Rect::from_min_size(egui::pos2(1.0, 2.0), egui::vec2(3.0, 4.0)));
+        h.grid.tile_rects.insert("b1".into(), egui::Rect::from_min_size(egui::pos2(1.0, 2.0), egui::vec2(3.0, 4.0)));
         h.menu_rects = vec![("Rename".into(), egui::Rect::from_min_size(egui::pos2(1.0, 2.0), egui::vec2(3.0, 4.0)))];
         h.error = Some("a problem".into());
         h.photos.pics = vec![Pic { id: "p1".into(), name: "a.jpg".into(), state: "ready".into(), width: 3, height: 2, ..Default::default() }].into();
