@@ -12,8 +12,8 @@ use serde_json::{Value as Json, json};
 use wasm_bindgen::JsCast;
 
 use crate::account_pure::{
-    FolderRow, PathAnswer, SettingsDraft, ago, backup_list_failed, backup_list_shown, backups_damaged_line, list_key, overlay_tags,
-    settings_labels, storage_children, storage_folders, storage_has_files, stored_line,
+    FolderRow, PathAnswer, SettingsDraft, ago, backup_list_failed, backup_list_shown, backups_damaged_line, list_key, overlay_tags, settings_labels,
+    storage_children, storage_folders, storage_has_files, stored_line,
 };
 use crate::files::{Method, fetch};
 use crate::house;
