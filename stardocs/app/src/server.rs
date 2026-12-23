@@ -1629,7 +1629,7 @@ impl Link {
             }
             None => self.create(&folder, &name, bytes).await,
         };
-        use crate::save_answer::{Next, next, renamed_meanwhile, who};
+        use crate::save_answer::{Next, Who, next, renamed_meanwhile, restoring};
         let (answer, body) = match r {
             Ok((code, _, body)) => (Ok(code), body),
             Err(e) => (Err(e), Vec::new()),
@@ -1637,7 +1637,8 @@ impl Link {
         let said = reason(answer.as_ref().copied().unwrap_or(0), &body);
         let step = {
             let mut s = self.state.borrow_mut();
-            let step = next(answer, &said, who(importing.is_some(), s.comment_only, s.restoring, s.restored));
+            let who = Who { first_save: importing.is_some(), commenter: s.comment_only, restoring: restoring(s.restoring, s.restored) };
+            let step = next(answer, &said, who);
             if step.says_place() {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 let State { id, folder, .. } = &mut *s;

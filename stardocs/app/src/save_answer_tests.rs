@@ -1,4 +1,4 @@
-use super::{Next, copy_in_own_files, first_save_path, renamed_meanwhile, who};
+use super::{Next, Who, copy_in_own_files, first_save_path, renamed_meanwhile, restoring};
 use starbase_design::save_rules::CHANGED;
 
 const MOVING: &str = "\u{201c}Work\u{201d} is being moved. Try again when it has finished.";
@@ -88,8 +88,8 @@ fn another_persons_sign_in_keeps_the_text_and_tries_again() {
 }
 
 /// What Docs does with an answer to a save by `who`: (a first save, a commenter, a Restore on its way).
-fn does(answer: Result<u16, String>, why: &str, (first, commenter, restoring): (bool, bool, bool)) -> Next {
-    super::next(answer, why, who(first, commenter, restoring, false))
+fn does(answer: Result<u16, String>, why: &str, (first_save, commenter, restoring): (bool, bool, bool)) -> Next {
+    super::next(answer, why, Who { first_save, commenter, restoring })
 }
 
 fn next(answer: Result<u16, String>, why: &str, first: bool, commenter: bool) -> Next {
@@ -120,6 +120,10 @@ fn next_step_after_every_answer_for_everyone_who_saves() {
             (Ok(404), "not found", if first { pick("not found") } else { again("Not saved (not found)") }),
             (Ok(409), CHANGED, changed),
             (Ok(409), MOVING, again("Not saved: \u{201c}Work\u{201d} is being moved. Try again when it has finished")),
+            // Without the server's own words nobody can tell a conflict: tried again, never a copy.
+            (Ok(409), "error 409", again("Not saved: error 409")),
+            (Ok(428), "If-Match required", again("Not saved (If-Match required)")),
+            (Ok(0), "error 0", Next::Offline("error 0".into())),
             (Ok(413), "too big", again("Not saved (too big)")),
             // Card 424: decided by the status alone, before anything is read as a conflict.
             (Ok(422), person, again(&format!("Not saved ({person})"))),
@@ -136,14 +140,14 @@ fn next_step_after_every_answer_for_everyone_who_saves() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 17 * 8);
+    assert_eq!(seen, 20 * 8);
 }
 
 /// A Restore counts from the click until the page is on its way back to the file.
 #[test]
 fn a_restore_is_waited_for_until_the_page_goes_back() {
-    for (restoring, restored) in [(false, false), (true, false), (false, true), (true, true)] {
-        assert_eq!(who(false, false, restoring, restored).restoring, restoring || restored, "asked {restoring}, done {restored}");
+    for (asked, done, want) in [(false, false, false), (true, false, true), (false, true, true), (true, true, true)] {
+        assert_eq!(restoring(asked, done), want, "asked {asked}, done {done}");
     }
 }
 

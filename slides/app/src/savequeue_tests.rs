@@ -319,6 +319,10 @@ fn s349e_next_step_after_every_answer() {
             (Ok(404), "not found", again("Not saved (not found)")),
             (Ok(409), "changed elsewhere", if restoring { Next::AwaitRestore } else { Next::KeepCopy }),
             (Ok(409), moving, again("Not saved: \u{201c}Team\u{201d} is being moved. Try again when it has finished")),
+            // Without the server's own words nobody can tell a conflict: tried again, never a copy.
+            (Ok(409), "error 409", again("Not saved: error 409")),
+            (Ok(428), "If-Match required", again("Not saved (If-Match required)")),
+            (Ok(0), "error 0", again("Not saved (error 0)")),
             (Ok(413), "too big", again("Not saved (too big)")),
             // Card 424: decided by the status alone, before anything is read as a conflict.
             (Ok(422), person, again(&format!("Not saved ({person})"))),
@@ -335,5 +339,5 @@ fn s349e_next_step_after_every_answer() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 17 * 2);
+    assert_eq!(seen, 20 * 2);
 }

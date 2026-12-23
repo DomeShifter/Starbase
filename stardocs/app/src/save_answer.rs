@@ -3,10 +3,10 @@
 
 pub use starbase_design::save_rules::{Next, Who, copy_in_own_files, next};
 
-/// Who is saving, at the time of the answer. `restoring`: a Restore was asked for; `restored`: it was
-/// done, and the page has not started on its way back to the file.
-pub fn who(first_save: bool, commenter: bool, restoring: bool, restored: bool) -> Who {
-    Who { first_save, commenter, restoring: restoring || restored }
+/// [`Who::restoring`]. `asked`: a Restore has no answer yet; `done`: it was done, and the page has not
+/// started on its way back to the file.
+pub fn restoring(asked: bool, done: bool) -> bool {
+    asked || done
 }
 
 /// The request that makes a `.doc`/`.rtf`'s first save: `folder` is the one picked with the folder
