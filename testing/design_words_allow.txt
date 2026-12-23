@@ -1,3 +1,4 @@
 # Allowed exceptions to testing/design_words.py. One per line: path | word | reason (reason required).
 starsheets/app/src/home/activity.rs | Trash | "trashed" is the server's activity event name matched in code; the shown text is "moved it to the bin"
 starsheets/app/src/home/bin.rs | Purge | "bin:purge:{}" is an internal widget id, never shown
+stardocs/app/src/comments_only.rs | Revisions | "revision" is the name of the save count inside a .docx, never shown
