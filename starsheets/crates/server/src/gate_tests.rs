@@ -77,6 +77,116 @@ async fn the_gate_refuses_a_store_route_with_no_rule() {
     }
 }
 
+/// Asked straight at the gate: over HTTP the sign-in check before it answers first and hides this one.
+#[tokio::test]
+async fn the_gate_itself_refuses_nobody_signed_in() {
+    let (app, _, _) = owned().await;
+    for (m, p) in [("GET", &["files"][..]), ("POST", &["files"]), ("GET", &["bin"]), ("GET", &["usage"]), ("GET", &["transfers"])] {
+        assert_eq!(ask(&app, m, p, &[], None, Value::Null).await, Err((401, json!({"error": "please sign in"}))), "{m} {p:?}");
+        assert!(ask(&app, m, p, &[], Some("boss"), Value::Null).await.is_ok(), "positive control: {m} {p:?} signed in");
+    }
+}
+
+/// Taking a file or folder into another space, and whatever the check has no arm for, is the owner's.
+#[tokio::test]
+async fn an_editor_does_not_do_what_only_the_owner_may() {
+    let (app, ip, boss, _, id) = shared_doc().await;
+    assert_eq!(send(&app, &ip, "POST", "/api/folders?path=boss&name=Plans", &boss, &[], vec![]).await.status, 201);
+    for uri in [format!("/api/files/{id}/sharing"), "/api/folders/sharing?path=boss/Plans".to_string()] {
+        let g = post(&app, &ip, &uri, &boss, json!({"people": {VIC: "edit"}})).await;
+        assert_eq!(g.status, 200, "{uri}: {:?}", g.json);
+    }
+    let (file, act) = (["files", id.as_str(), "move"], ["files", id.as_str(), "no-such-act"]);
+    let folder = [("path", "boss/Plans"), ("to", VIC)];
+    let no = Err((403, json!({"error": "Only its owner can do that."})));
+    for (p, q) in [(&file[..], &[("folder", VIC)][..]), (&["folders", "move"], &folder), (&act, &[])] {
+        assert_eq!(ask(&app, "POST", p, q, Some(VIC), Value::Null).await, no, "{p:?}");
+    }
+    // Positive controls: what an editor may do goes on, and so does the owner.
+    assert!(ask(&app, "POST", &["files", &id, "rename"], &[], Some(VIC), Value::Null).await.is_ok(), "an editor renames");
+    for (p, q) in [(&file[..], &[("folder", "boss/Plans")][..]), (&act, &[])] {
+        assert!(ask(&app, "POST", p, q, Some("boss"), Value::Null).await.is_ok(), "the owner: {p:?}");
+    }
+    // Many at once: the file is refused with its reason, for the editor only.
+    let many = |to: &str| json!({"op": "move", "items": [{"id": id, "folder": to}]});
+    let (_, by) = ask(&app, "POST", &["files", "batch"], &[], Some(VIC), many(VIC)).await.unwrap();
+    assert_eq!(by.refused.map(Value::Object), Some(json!({(id.as_str()): "Only its owner can move it into someone else's folder."})));
+    let (_, by) = ask(&app, "POST", &["files", "batch"], &[], Some("boss"), many("boss/Plans")).await.unwrap();
+    assert_eq!(by.refused, Some(Default::default()));
+}
+
+/// Asked straight at the gate: over HTTP the store or an earlier step refuses these too and hides it.
+#[tokio::test]
+async fn the_gate_itself_guards_bins_drive_tops_and_unlisted_ids() {
+    let (app, ip, _, vic, id) = shared_doc().await;
+    // Only the owner of a space deletes in its Bin for good.
+    let no = Err((403, json!({"error": "Only its owner can delete things there for good."})));
+    assert_eq!(ask(&app, "DELETE", &["bin"], &[("space", "boss")], Some(VIC), Value::Null).await, no);
+    assert!(ask(&app, "DELETE", &["bin"], &[("space", "boss")], Some("boss"), Value::Null).await.is_ok(), "control: one's own Bin");
+    // A drive's own folder keeps its name, for its Manager too.
+    let made = post(&app, &ip, "/api/drives", &vic, json!({"name": "Vics"})).await;
+    let top = format!("+{}", made.json["id"].as_str().unwrap_or_else(|| panic!("no drive: {} {}", made.status, made.json)));
+    let g = send(&app, &ip, "POST", &format!("/api/folders?path=%2B{}&name=Plans", &top[1..]), &vic, &[], vec![]).await;
+    assert_eq!(g.status, 201, "{}", g.json);
+    let fixed = Err((403, json!({"error": crate::sharing::DRIVE_FIXED})));
+    for (m, p) in [("POST", &["folders", "rename"][..]), ("DELETE", &["folders"])] {
+        assert_eq!(ask(&app, m, p, &[("path", &top)], Some(VIC), Value::Null).await, fixed, "{m} {p:?}");
+        let inside = format!("{top}/Plans");
+        assert!(ask(&app, m, p, &[("path", &inside)], Some(VIC), Value::Null).await.is_ok(), "control: a folder in it, {m} {p:?}");
+    }
+    // The server owner holds every id, so one the list does not have is refused here.
+    let none = Err((404, json!({"error": "no such file"})));
+    assert_eq!(ask(&app, "GET", &["files", "0000aaaa"], &[], Some("boss"), Value::Null).await, none);
+    assert!(ask(&app, "GET", &["files", &id], &[], Some("boss"), Value::Null).await.is_ok(), "control: a file there is");
+    // So is one that was moved by hand into a drive he is not in, while the list still has the old place.
+    std::fs::rename(app.store.full("boss/Letter.docx"), app.store.full(&format!("{top}/Letter.docx"))).unwrap();
+    assert_eq!(app.store.index().get(&id).map(String::as_str), Some("boss/Letter.docx"), "the list lags");
+    assert_eq!(ask(&app, "GET", &["files", &id], &[], Some("boss"), Value::Null).await, none);
+}
+
+/// A viewer allows no import into the file; an editor may, from a sheet of their own.
+#[tokio::test]
+async fn a_viewer_allows_no_import_into_the_file() {
+    let (app, ip, boss, vic, id) = shared_doc().await;
+    let up = send(&app, &ip, "POST", "/api/files?name=Mine.csv&as_is=1", &vic, &[], b"1\n".to_vec()).await;
+    let mine = up.json["id"].as_str().unwrap_or_else(|| panic!("no upload: {} {}", up.status, up.json)).to_string();
+    let p = ["files", id.as_str(), "imports"];
+    let body = json!({"source": mine});
+    let no = Err((403, json!({"error": "You can only view that."})));
+    assert_eq!(ask(&app, "POST", &p, &[], Some(VIC), body.clone()).await, no);
+    let g = post(&app, &ip, &format!("/api/files/{id}/sharing"), &boss, json!({"people": {VIC: "edit"}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let yes = Err((200, json!({"allowed": true, "source": mine})));
+    assert_eq!(ask(&app, "POST", &p, &[], Some(VIC), body).await, yes, "control: an editor may");
+}
+
+/// Pictures from the web stay blocked in someone else's file until the person allows them.
+#[tokio::test]
+async fn web_pictures_are_blocked_in_someone_elses_file() {
+    let (app, _, _, _, id) = shared_doc().await;
+    for (who, allowed) in [(VIC, false), ("boss", true)] {
+        let got = ask(&app, "GET", &["files", &id, "external"], &[], Some(who), Value::Null).await;
+        assert_eq!(got, Err((200, json!({"allowed": allowed}))), "{who}");
+    }
+}
+
+/// A folder one may only view takes in no folder, moved or copied, not even one's own.
+#[tokio::test]
+async fn a_view_only_folder_takes_no_folder_in() {
+    let (app, ip, boss, vic, _) = shared_doc().await;
+    assert_eq!(send(&app, &ip, "POST", "/api/folders?path=boss&name=Plans", &boss, &[], vec![]).await.status, 201);
+    let g = post(&app, &ip, "/api/folders/sharing?path=boss/Plans", &boss, json!({"people": {VIC: "view"}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    assert_eq!(send(&app, &ip, "POST", &format!("/api/folders?path={VIC}&name=Stuff"), &vic, &[], vec![]).await.status, 201);
+    let stuff = format!("{VIC}/Stuff");
+    let no = Err((403, json!({"error": "You can only view that."})));
+    for act in ["move", "copy"] {
+        let into = |to| [("path", stuff.as_str()), ("to", to)];
+        assert_eq!(ask(&app, "POST", &["folders", act], &into("boss/Plans"), Some(VIC), Value::Null).await, no, "{act}");
+        assert!(ask(&app, "POST", &["folders", act], &into(VIC), Some(VIC), Value::Null).await.is_ok(), "control: {act} in one's own space");
+    }
+}
+
 #[tokio::test]
 async fn a_viewer_cannot_send_can_restore() {
     let (app, ip, boss, vic, id) = shared_doc().await;

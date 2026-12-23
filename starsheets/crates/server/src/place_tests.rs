@@ -422,7 +422,7 @@ fn card318_every_busy_refusal_goes_through_place() {
         ("store/batch.rs", 1, &["batch bin"]),
         ("store/batch_move.rs", 2, &["batch move"]),
         ("store/transfer.rs", 2, &["move file out"]),
-        ("main.rs", 2, &["file sharing", "folder sharing"]),
+        ("gate.rs", 2, &["file sharing", "folder sharing"]),
         ("place.rs", 0, &[]),
     ];
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

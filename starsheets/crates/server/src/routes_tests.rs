@@ -189,7 +189,7 @@ fn the_stages_keep_no_hand_lists() {
         assert!(!part(src, start, end).contains(hand_list), "{start} still decides from its own list ({hand_list})");
     }
     // Positive control: the same reader finds a hand list that is still there (the gate's arms).
-    assert!(part(main, "async fn gate(", "\n}\n").contains("([\"bin\", ..], _)"), "the reader is blind");
+    assert!(part(include_str!("gate.rs"), "async fn gate(", "\n}\n").contains("([\"bin\", ..], _)"), "the reader is blind");
 }
 
 /// Sample paths for a row: each word as written, an id for `Any`, nothing and one word for `Rest`.

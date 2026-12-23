@@ -1,6 +1,6 @@
 //! Who asks, and what the gate found out about them (card 336 S6).
 //!
-//! `gate` (main.rs) fills this in from the sign-in and its own checks, and [`Store::route`] reads
+//! `gate` (gate.rs) fills this in from the sign-in and its own checks, and [`Store::route`] reads
 //! it from here only. The request's address settings (`q`) hold what the person sent, so a
 //! `?who=` or `?refused=` in the address is just a setting nobody reads.
 use std::collections::HashMap;
