@@ -403,13 +403,7 @@ def main():
             same("10 the old release")
             # Ada has a cell open; Ben goes on typing values.
             at(pa, "D1"); pa.bring_to_front(); pa.keyboard.type("half typed"); drawn(pa); done = outside("new")
-            # His old tab may put its box up between two keys: what he types then goes to the box, and Enter closes it unread
-            # (the release before this one does that; said, and typed again as a person would).
-            clear, boxed = corner(pb), False
-            for i in range(4, 16):
-                if corner(pb) != clear: boxed = True; shot(pb, "10-ben-box-early"); pb.keyboard.press("Escape"); time.sleep(0.8)
-                type_in(pb, f"B{i}", f"ben{i}"); want[f"B{i}"] = f"ben{i}"
-                if cells(pb).get(f"B{i}") != f"ben{i}": boxed = True; print(f"KNOWN (old release) {b} 10: the box took what Ben typed into B{i}", flush=True); type_in(pb, f"B{i}", f"ben{i}")
+            for i in range(4, 16): type_in(pb, f"B{i}", f"ben{i}"); want[f"B{i}"] = f"ben{i}"
             done(); shot(pa, "10-ada-1"); shot(pb, "10-ben-1")
             fresh = lambda p: p.evaluate("window.__old !== true") and heard(p, "welcome") > 0 and state(p).get("fileId") == fid
             check(wait(lambda: fresh(pa), 90), f"{b} 10: Ada's old tab, with nothing waiting, loads the new release by itself"); time.sleep(2); shot(pa, "10-ada-2")
@@ -417,6 +411,10 @@ def main():
             check(mine.get("D1") == "half typed", f"{b} 10: the cell Ada had open is still there with her text", mine.get("D1")); want["D1"] = "half typed"
             by_itself = wait(lambda: fresh(pb), 20); time.sleep(2); shot(pb, "10-ben-2")
             print(f"NOTE {b} 10: Ben's tab, typed in all the time: {'loaded the new release by itself' if by_itself else 'stays on the old one'}, its line says {line(pb)!r}", flush=True)
+            # His old tab may put its box up between two keys: that one value then goes to the box, and Enter closes it unread (the
+            # release before this one does that). Said, and typed again as a person would; a second one gone is a FAIL.
+            theirs = cells(pb); eaten = [i for i in range(4, 16) if f"B{i}" not in theirs]; boxed = len(eaten) == 1 and not by_itself
+            if boxed: print(f"KNOWN (old release) {b} 10: B{eaten[0]} is not on Ben's screen: his old tab's box came up just then and took it", flush=True); type_in(pb, f"B{eaten[0]}", f"ben{eaten[0]}"); time.sleep(8)
             theirs, file = cells(pb), in_file(own, s.base, fid); missing = sorted(set(want) - set(file))
             check(all(theirs.get(f"B{i}") == f"ben{i}" for i in range(1, 16)), f"{b} 10: nothing Ben typed is gone from his screen", theirs)
             if missing:  # a tab that can't join any more and was typed in: its state goes into a copy, and a box says so
@@ -424,7 +422,7 @@ def main():
                 kept = in_file(own, s.base, near[0]["id"]) if len(near) == 1 else {}
                 print(f"NOTE {b} 10: not in the file {missing}; copies next to it: {[f['name'] for f in near]}", flush=True)
                 check(all(kept.get(c) == want[c] for c in missing), f"{b} 10: what Ben typed that is not in the file is in one copy next to it", kept)
-                check(boxed or a_box(pb, "10-ben-box"), f"{b} 10: and a box says so", "while he typed" if boxed else "")
+                check(boxed or a_box(pb, "10-ben-box"), f"{b} 10: and a box says so", "it came while he typed" if boxed else "")
                 for c in missing: want.pop(c)
             if not by_itself:
                 s.goto(f"/?file={fid}&test", page=pb)
