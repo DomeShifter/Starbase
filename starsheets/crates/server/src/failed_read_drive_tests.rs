@@ -8,10 +8,10 @@ use crate::failed_read_moves_tests::{W, enc, ok, world};
 use crate::tests::{cookie_of, post, send};
 
 /// Every look at this server's ids reads the disk until this goes.
-struct Unkept([PathBuf; 2]);
+pub(crate) struct Unkept([PathBuf; 2]);
 
 impl Unkept {
-    fn new(w: &W) -> Self {
+    pub(crate) fn new(w: &W) -> Self {
         let paths = ["index.json", "folders.json"].map(|n| w.app.store.meta().join(n));
         crate::store::UNKEPT.lock().unwrap().extend(paths.clone());
         Self(paths)

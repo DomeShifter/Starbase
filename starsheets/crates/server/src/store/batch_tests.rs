@@ -424,6 +424,13 @@ fn a_failed_look_after_planning_moves_nothing() {
 
     let id = move_job(&store, &ids, "ann/Box");
     let before = seen();
+    {
+        // The list of jobs can't be read: an error, never "no such job", which ends it unsaid.
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::store::forget_kept(&store.batches_path());
+        crate::store::fail_next_read(&store.batches_path());
+        store.batch_step(&id).unwrap_err();
+    }
     failing_step(&id);
     assert!(seen() == before, "the move: {:?}", seen().1);
     assert!(store.batch_step(&id).unwrap());
