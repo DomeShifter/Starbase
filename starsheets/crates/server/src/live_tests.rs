@@ -4,6 +4,8 @@ use crate::store::Store;
 use std::collections::HashMap;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+#[path = "live_late_value_tests.rs"]
+mod late_value;
 #[path = "live_stale_tests.rs"]
 mod stale;
 #[path = "live_taken_tests.rs"]
