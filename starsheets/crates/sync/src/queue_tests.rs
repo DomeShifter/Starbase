@@ -98,7 +98,8 @@ impl Ada {
 
     fn run(&mut self, id: &str, p: Json, online: bool) -> Vec<ToServer> {
         let st = step(&mut self.s, id, p);
-        self.q.step(&mut self.s, st, online).send
+        let base = self.q.seq;
+        self.q.step(&mut self.s, (st, base), online).send
     }
 
     /// Copies A1 and pastes it on D4: whole sheets.
@@ -430,12 +431,6 @@ fn queue_keeps_her_typing_over_an_arriving_change() {
     assert_eq!(["B1", "B2"].map(|c| cell(&a.s, c)), ["ben", "ada 2"]);
 }
 
-/// Runs a command that changes nothing here, so nothing is logged or sent.
-fn no_step(s: &mut Session, id: &str) {
-    s.execute(id, json!({})).unwrap();
-    assert!(s.sync_log.as_ref().unwrap().is_empty(), "{id}: no step");
-}
-
 #[test]
 fn queue_leaves_undo_and_redo_to_the_server() {
     let mut server = Server::new();
@@ -444,22 +439,15 @@ fn queue_leaves_undo_and_redo_to_the_server() {
     a.run("cell.set", typed("B2", "two"), true);
     let st = step(&mut a.s, "edit.undo", json!({}));
     assert_eq!(cell(&a.s, "B2"), "", "her own undo ran");
-    let h = a.q.step(&mut a.s, st, true);
+    let h = a.q.step(&mut a.s, (st, 10), true);
     assert!(h.changed && !h.rebuilt);
     assert!(matches!(h.send[..], [ToServer::Undo { heard: Some(10), .. }]));
     assert_eq!(cell(&a.s, "B2"), "two", "back until the server answers");
-    // Redo before anything came back: the screen already shows what redo gives, so the engine logs
-    // no step and the server is not asked; nor for an undo of that redo (as in live.rs; whether to
-    // change it is S2b's).
-    no_step(&mut a.s, "edit.redo");
-    no_step(&mut a.s, "edit.undo");
-    assert_eq!(cell(&a.s, "B2"), "two");
-    // Once something arrived, redo is asked for, and what arrived stays on screen.
-    a.run("edit.undo", json!({}), true);
+    // Redo is asked for too, and what arrived meanwhile stays on screen.
     let ben = server.ben("cell.set", typed("C1", "ben"));
     a.hears(11, &ben);
     let st = step(&mut a.s, "edit.redo", json!({}));
-    let h = a.q.step(&mut a.s, st, true);
+    let h = a.q.step(&mut a.s, (st, 11), true);
     assert!(h.changed && matches!(h.send[..], [ToServer::Redo { heard: Some(11), .. }]));
     assert_eq!(["B2", "C1"].map(|c| cell(&a.s, c)), ["two", "ben"]);
     assert_eq!(a.q.pending.len(), 2, "neither is a waiting change");
@@ -468,7 +456,7 @@ fn queue_leaves_undo_and_redo_to_the_server() {
     a.run("cell.set", typed("B1", "one"), true);
     let mut st = step(&mut a.s, "edit.undo", json!({}));
     st.doc += 1;
-    let h = a.q.step(&mut a.s, st, true);
+    let h = a.q.step(&mut a.s, (st, 11), true);
     assert!(!h.changed && matches!(h.send[..], [ToServer::Undo { heard: Some(11), .. }]));
 }
 
@@ -516,7 +504,7 @@ fn queue_keeps_a_change_whose_sheet_went_for_the_server_to_refuse() {
     a.paste(false);
     a.run("cell.set", typed("B1", "after"), false);
     let h = a.q.welcome(&mut a.s, 12, one_sheet, &Done::default());
-    assert_eq!(sent(&h.send), [(3, 12, true), (4, 12, false)]);
+    assert_eq!(sent(&h.send), [(3, 11, true), (4, 11, false)]);
     assert_eq!(["D4", "B1"].map(|c| cell(&a.s, c)), ["", "after"], "the paste no longer fits, the typing does");
 }
 
@@ -563,8 +551,9 @@ fn queue_sends_a_drag_as_one_change_when_the_button_is_up() {
     assert!(q.is_empty() && q.unsaved());
     let out = q.merge_resizes(Vec::new(), doc, false);
     assert_eq!(out.len(), 1);
-    assert!(Arc::ptr_eq(&out[0].before, &start) && Arc::ptr_eq(&out[0].after, &wb(&s)));
-    assert_eq!(out[0].params["width"], 21);
+    let (st, base) = &out[0];
+    assert!(Arc::ptr_eq(&st.before, &start) && Arc::ptr_eq(&st.after, &wb(&s)));
+    assert_eq!((st.params["width"].as_u64(), *base), (Some(21), 0));
     assert!(!q.unsaved());
     // Another column, a row, or anything else done ends the one before it, in order.
     let steps = vec![
@@ -575,7 +564,7 @@ fn queue_sends_a_drag_as_one_change_when_the_button_is_up() {
         drag(&mut s, "home.columnWidth", "B", 33),
     ];
     let out = q.merge_resizes(steps, doc, true);
-    let ids: Vec<_> = out.iter().map(|st| (st.id.as_str(), st.params["width"].as_u64())).collect();
+    let ids: Vec<_> = out.iter().map(|(st, _)| (st.id.as_str(), st.params["width"].as_u64())).collect();
     assert_eq!(ids, [("home.columnWidth", Some(30)), ("home.columnWidth", Some(31)), ("home.rowHeight", Some(32)), ("cell.set", None)]);
     assert!(q.unsaved(), "the last drag still goes");
 }
@@ -786,20 +775,20 @@ fn queue_once_numbers_go_on_from_the_servers() {
     assert_eq!(sent(&rejoin(&mut a, &server, &took(5001)).send), [(5002, 10, false), (5004, 10, false)]);
 }
 
-/// An undo asked for offline, between two pastes: which of them it came after is still known when
+/// An undo between two pastes, none of them taken before the server stopped: which of them it came after is still known when
 /// they have new numbers.
 #[test]
 fn queue_once_new_numbers_keep_the_place_of_an_undo() {
     let server = Server::new();
     let mut a = Ada::join(&server);
-    a.paste(false);
-    a.run("edit.undo", json!({}), false);
+    a.paste(true);
+    a.run("edit.undo", json!({}), true);
     quietly(&mut a.s, "edit.copy", json!({"range": "A1"}));
-    a.run("edit.paste", json!({"at": "D6"}), false);
+    a.run("edit.paste", json!({"at": "D6"}), true);
+    a.q.closed(crate::ALL_ANSWERED);
     let h = rejoin(&mut a, &server, &took(50));
-    let numbers: Vec<u64> = sent(&h.send).iter().map(|m| m.0).collect();
-    assert_eq!(numbers, [51, 52]);
-    assert_eq!(a.refused(52, LATE).as_deref(), Some(LATE), "made after the undo");
+    assert!(matches!(h.send[..], [ToServer::Change { cseq: 51, .. }, ToServer::Undo { cseq: 52, .. }, ToServer::Change { cseq: 53, .. }]));
+    assert_eq!(a.refused(53, LATE).as_deref(), Some(LATE), "made after the undo");
     assert!(a.refused(51, LATE).unwrap().ends_with(" What you did right after it was not done either."));
 }
 

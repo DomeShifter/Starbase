@@ -160,8 +160,8 @@ pub enum ToClient {
     Applied { seq: u64, client: String, cseq: u64, change: Change },
     /// The server couldn't apply this change; the tab drops it.
     Rejected { cseq: u64, why: String },
-    /// The answer to undo or redo `cseq`. `why`: it could not be done. (For the next step of card
-    /// 401; not sent yet.)
+    /// The answer to undo or redo `cseq`, after the change it made. `why`: it was not done, and the
+    /// tab doesn't know that yet.
     Undone { cseq: u64, why: Option<String> },
     /// Replaying gave a different result: send this change as its finished state, then the
     /// changes after it again.
@@ -179,6 +179,8 @@ pub enum ToClient {
     Saved { at: i64 },
     /// Saving failed, and why. It is tried again; a `Saved` follows once it worked.
     NotSaved { why: String },
+    /// Saving works again; changes made meanwhile are still to be saved (a `Saved` follows).
+    SaveWorks,
     /// Something to tell the person ("Can't undo: …").
     Message { text: String },
     /// Instead of a Welcome: the page belongs to somebody else than the person signed in now (card 424).
@@ -441,6 +443,9 @@ pub fn restore_workbook(s: &mut Session, wb: &Arc<Workbook>) {
 pub const UNDO_CHANGED: &str = "Can't undo: someone has changed those cells since.";
 pub const UNDO_LAYOUT: &str =
     "Can't undo that change any more: it changed more than cells (rows, columns, sheets or rules) and someone has edited the file since.";
+pub const REDO_CHANGED: &str = "Can't redo: someone has changed those cells since.";
+pub const REDO_LAYOUT: &str =
+    "Can't redo that change any more: it changed more than cells (rows, columns, sheets or rules) and someone has edited the file since.";
 
 /// Two cells hold the same thing (a formula's result may differ: it follows other cells).
 fn same_cell(a: Option<&gridcraft_engine::model::Cell>, b: Option<&gridcraft_engine::model::Cell>) -> bool {
@@ -875,7 +880,7 @@ pub fn fingerprint(wb: &Workbook) -> String {
 }
 
 /// What the server answers an Undo / Redo that has nothing to act on. A tab shows nothing for
-/// these (as in Google Sheets); every other Message is shown.
+/// these (as in Google Sheets), unless the connection was lost meanwhile (`queue::Queue::undone`).
 pub const NOTHING_TO_UNDO: &str = "Nothing to undo.";
 pub const NOTHING_TO_REDO: &str = "Nothing to redo.";
 

@@ -93,7 +93,8 @@ pub struct Live {
     /// The open file: (document uid, file id on the server).
     file: Option<(u64, String)>,
     /// The version of the file this tab opened, offered in the first Hello so the server needn't
-    /// send the workbook again; dropped after the first Welcome (a reconnect gets it whole).
+    /// send the workbook again and says whether what was done here meanwhile was made on the file as
+    /// it is; dropped after the first Welcome (a reconnect gets it whole).
     have: Option<String>,
     ws: Option<web_sys::WebSocket>,
     inbox: Rc<RefCell<Vec<Event>>>,
@@ -232,9 +233,12 @@ impl Live {
         let log = app.session.sync_log.get_or_insert_with(Vec::new);
         let steps = self.queue.merge_resizes(std::mem::take(log), doc, ctx.input(|i| i.pointer.primary_down()));
         let mut changed = false;
-        for st in steps.into_iter().filter(|s| s.doc == doc) {
+        for st in steps.into_iter().filter(|(s, _)| s.doc == doc) {
             let heard = self.queue.step(&mut app.session, st, self.joined && self.open);
             changed |= self.act(app, None, &heard);
+            if let Some((title, text)) = heard.says(None) {
+                app.message = Some((title.into(), text));
+            }
         }
         let events: Vec<Event> = std::mem::take(&mut *self.inbox.borrow_mut());
         for ev in events {
@@ -310,16 +314,13 @@ impl Live {
         match ev {
             Event::Open => {
                 self.open = true;
-                if let Some((doc, id)) = &self.file {
-                    // Only while the tab's copy is still the file as opened.
-                    let untouched = self.queue.is_empty() && app.session.active().is_some_and(|d| d.uid == *doc && Arc::ptr_eq(&d.wb, &d.saved));
-                    let have = self.have.clone().filter(|_| untouched);
+                if let Some((_, id)) = &self.file {
                     self.send(&ToServer::Hello {
                         file: id.clone(),
                         build: sync::BUILD.to_string(),
                         client: self.client.clone(),
                         protocol: sync::PROTOCOL,
-                        have,
+                        have: self.have.clone(),
                         page: starbase_design::page_person::current(),
                     });
                 }
@@ -368,16 +369,21 @@ impl Live {
                 let current = app.session.active().map(|d| d.wb.clone());
                 let wb = match workbook {
                     Some(w) => sync::workbook_from_parts(&w, &spills, current.as_deref()).map(Arc::new),
-                    // The server's copy is the version this tab opened: check, and use ours.
-                    None => match current.filter(|c| hash.as_deref() == Some(sync::fingerprint(c).as_str())) {
-                        Some(c) => Ok(c),
-                        None => {
-                            log::warn!("live editing: this tab's copy isn't the server's; getting it whole");
-                            self.disconnect();
-                            self.retry_at = 0.0;
-                            return false;
+                    // The server's copy is the version this tab opened: check, and use ours, as it
+                    // was before anything was done here.
+                    None => {
+                        self.queue.opened_at(seq);
+                        let opened = self.queue.before_ours().or(current);
+                        match opened.filter(|c| hash.as_deref() == Some(sync::fingerprint(c).as_str())) {
+                            Some(c) => Ok(c),
+                            None => {
+                                log::warn!("live editing: this tab's copy isn't the server's; getting it whole");
+                                self.disconnect();
+                                self.retry_at = 0.0;
+                                return false;
+                            }
                         }
-                    },
+                    }
                 };
                 self.last_edit = last_edit;
                 // A viewer's tab can't change the file (GridCraft refuses edits, patch 0042).
@@ -426,8 +432,12 @@ impl Live {
                 say_undone(app, shown, &undone, &why);
                 changed
             }
-            // The next step of card 401: nothing waits for it yet.
-            ToClient::Undone { .. } => false,
+            ToClient::Undone { cseq, why } => {
+                if let Some(text) = self.queue.undone(cseq, why) {
+                    app.message = Some(("Starbase Sheets".into(), text));
+                }
+                false
+            }
             ToClient::NeedState { cseq } => {
                 let heard = self.queue.need_state(cseq);
                 self.act(app, None, &heard)
@@ -461,9 +471,10 @@ impl Live {
                 self.save_problem = Some(why);
                 false
             }
-            // Nothing to undo or redo: nothing happens, as in Google Sheets (it was a dialog
-            // that had to be closed before the keyboard worked again).
-            ToClient::Message { text } if text == sync::NOTHING_TO_UNDO || text == sync::NOTHING_TO_REDO => false,
+            ToClient::SaveWorks => {
+                self.save_problem = None;
+                false
+            }
             // Answered instead of a Welcome (somebody else is signed in now): what is typed stays, and
             // the reconnects that go on asking don't open the same window again.
             ToClient::OtherPerson { text } if self.said_other.as_ref() == Some(&text) => false,

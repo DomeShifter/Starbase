@@ -133,12 +133,18 @@ pub(crate) fn edit(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_jso
     }
 }
 
+/// Asks for an undo, without saying what the tab has heard.
+fn ask_undo(app: &Shared, file: &str, t: &mut Tab) {
+    t.cseq += 1;
+    app.rooms.send(app, file, RoomMsg::From { client: t.name.clone(), msg: ToServer::Undo { cseq: t.cseq, heard: None } });
+}
+
 /// Takes one Applied: the sender just notes the revision, others apply the change. A "saved"
 /// notice on the way is skipped: the room saves on its own clock (SAVE_IDLE), so a test that
-/// waits a few seconds gets one in between (card #73).
+/// waits a few seconds gets one in between (card #73). So is the word that an undo was done.
 pub(crate) fn take_applied(t: &mut Tab) -> (String, u64) {
     let mut m = next(t);
-    while matches!(m, ToClient::Saved { .. }) {
+    while matches!(m, ToClient::Saved { .. } | ToClient::Undone { why: None, .. }) {
         m = next(t);
     }
     match m {
@@ -540,7 +546,7 @@ fn the_first_edit_of_a_new_file_can_be_undone() {
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "A5", "input": "=SUM(1,2)"}));
     take_applied(&mut a);
     assert_ne!(print(&a), start);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
+    ask_undo(&app, &file, &mut a);
     assert_eq!(take_applied(&mut a).0, "", "the undo is done by the server, not answered with a message");
     assert_eq!(print(&a), start);
     let _ = std::fs::remove_dir_all(dir);
@@ -555,9 +561,9 @@ fn undo_only_your_own_latest_change() {
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "A5", "input": "a's"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "b".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
-    assert!(matches!(next(&mut b), ToClient::Message { .. }));
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
+    ask_undo(&app, &file, &mut b);
+    assert!(matches!(next(&mut b), ToClient::Undone { why: Some(_), .. }));
+    ask_undo(&app, &file, &mut a);
     for t in [&mut a, &mut b] {
         assert_eq!(take_applied(t).0, "", "undo comes from the server");
     }
@@ -570,7 +576,7 @@ fn undo_only_your_own_latest_change() {
     edit(&app, &file, &mut b, "cell.set", json!({"cell": "B7", "input": "b's"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
+    ask_undo(&app, &file, &mut a);
     take_applied(&mut a);
     take_applied(&mut b);
     let csv = |t: &Tab| {
@@ -585,8 +591,8 @@ fn undo_only_your_own_latest_change() {
     edit(&app, &file, &mut b, "cell.set", json!({"cell": "C8", "input": "b over"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
-    assert!(matches!(next(&mut a), ToClient::Message { text } if text == sync::UNDO_CHANGED));
+    ask_undo(&app, &file, &mut a);
+    assert!(matches!(next(&mut a), ToClient::Undone { why: Some(why), .. } if why == sync::UNDO_CHANGED));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -625,12 +631,12 @@ fn a_tab_cannot_pass_itself_off_as_another() {
     take_applied(&mut viewer);
     // Another editor with the same tab id can't undo the first editor's change.
     let mut mal = join_as(&app, &file, "c3", "tab1", person("mal"), true);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "c3".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
-    assert!(matches!(next(&mut mal), ToClient::Message { text } if text == "Nothing to undo."));
+    ask_undo(&app, &file, &mut mal);
+    assert!(matches!(next(&mut mal), ToClient::Undone { why: Some(why), .. } if why == "Nothing to undo."));
     // Nor can a connection that isn't in the room.
-    app.rooms.send(&app, &file, RoomMsg::From { client: "ghost".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "ghost".into(), msg: ToServer::Undo { cseq: 9, heard: None } });
     // The editor's own undo works (the first thing after the refused ones).
-    app.rooms.send(&app, &file, RoomMsg::From { client: "c1".into(), msg: ToServer::Undo { cseq: 0, heard: None } });
+    ask_undo(&app, &file, &mut ed);
     assert_eq!(take_applied(&mut ed).0, "", "undo comes from the server");
     let _ = std::fs::remove_dir_all(dir);
 }

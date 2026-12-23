@@ -25,10 +25,38 @@ struct Pending {
     /// The command it was, whatever it travels as.
     id: String,
     change: Change,
+    /// The server's revision it was really made on (0: before this tab had joined), never a newer
+    /// one: from this the server alone judges whether whole sheets may still go in. A command is
+    /// run again on every newer copy, so its revision goes up with that.
+    base: u64,
+    /// Whole sheets made on an older copy are not on screen until the server took them: they would
+    /// cover what others did since.
+    hidden: bool,
+    /// Where a paste went, to name it: "D4 on Sheet2".
+    pasted: Option<String>,
     before: Arc<Workbook>,
     after: Arc<Workbook>,
     /// It went out on a connection: the server may have it. One that never did is always sent.
     sent: bool,
+}
+
+/// An undo or redo the server has not answered. One is only made while connected.
+struct Asked {
+    cseq: u64,
+    redo: bool,
+    /// The newest revision heard of when it was asked for, also when it is sent again.
+    heard: u64,
+    /// As `Pending::sent`.
+    sent: bool,
+    /// The connection was lost before its answer.
+    again: bool,
+}
+
+impl Asked {
+    fn message(&self) -> ToServer {
+        let (cseq, heard) = (self.cseq, Some(self.heard));
+        if self.redo { ToServer::Redo { cseq, heard } } else { ToServer::Undo { cseq, heard } }
+    }
 }
 
 /// What the tab does after the queue took a step or a message.
@@ -47,7 +75,9 @@ pub struct Heard {
     /// The server can't say whether some of our changes are in the file; they are not sent again.
     /// What the person is told, with what was given up because of it.
     pub unsure: Option<String>,
-    /// For the cell being typed in, as `Refusal::draft`, after either of these.
+    /// Why an undo or redo was not done, or that it can't be told.
+    pub undo: Option<String>,
+    /// For the cell being typed in, as `Refusal::draft`, after either of the first two.
     pub draft: Option<bool>,
 }
 
@@ -56,8 +86,12 @@ impl Heard {
     /// typed in that was closed as well, and what was typed: that is always said.
     pub fn says(&self, closed: Option<(&str, &str)>) -> Option<(&'static str, String)> {
         let refused = self.refused.as_ref().and_then(|(undone, why)| undone.text(why, closed.is_some()));
-        let title = if refused.is_some() { "Change not saved" } else { "Please check your last changes" };
-        let mut said: Vec<String> = refused.into_iter().chain(self.unsure.clone()).collect();
+        let title = match (&refused, &self.unsure, closed, &self.undo) {
+            (Some(_), ..) => "Change not saved",
+            (None, None, None, Some(_)) => "Starbase Sheets",
+            _ => "Please check your last changes",
+        };
+        let mut said: Vec<String> = refused.into_iter().chain(self.unsure.clone()).chain(self.undo.clone()).collect();
         if let Some((cell, text)) = closed {
             said.push(format!("The cell you were typing in was closed, and this was not put in: {}. Please type it again.", typed_text(cell, text)));
         }
@@ -74,6 +108,8 @@ pub struct Refusal {
     followed: bool,
     /// Something done after it was not.
     kept: bool,
+    /// What to do again, by name, when it was taken off the screen before it was refused.
+    again: String,
     /// Whether cells may have moved, for the cell being typed in (`draft_stays`). None: that cell
     /// stays open whatever is there now.
     pub draft: Option<bool>,
@@ -82,7 +118,7 @@ pub struct Refusal {
 impl Refusal {
     /// The box, None when nothing is said. `closed`: the cell being typed in was closed as well.
     pub fn text(&self, why: &str, closed: bool) -> Option<String> {
-        crate::refusal_box(Some(&self.id), why, self.followed || closed, self.kept)
+        crate::refusal_box(Some(&self.id), why, self.followed || closed, self.kept).map(|text| text + &self.again)
     }
 }
 
@@ -96,9 +132,13 @@ pub struct Queue {
     /// Our changes the server confirmed since `confirmed` was last brought up to date.
     acked: Vec<Change>,
     pending: VecDeque<Pending>,
+    asked: Vec<Asked>,
+    /// What an undo took back here because it had never gone out, newest last, for redo.
+    taken_back: Vec<Pending>,
     /// A column or row resize still being dragged: its steps are merged into one change, sent when
-    /// the mouse is released, so one drag is one undo step on the server (to-do 2 row 13).
-    held: Option<SyncStep>,
+    /// the mouse is released, so one drag is one undo step on the server (to-do 2 row 13). With the
+    /// revision its first step was made on.
+    held: Option<(SyncStep, u64)>,
     /// Our last change when an undo or redo was last asked for.
     undo_after: u64,
     /// Changes that can't be sent (`fits`), until `drop_too_big`.
@@ -117,17 +157,32 @@ impl Queue {
 
     /// Whether something done here is not with the server, a drag still going included.
     pub fn unsaved(&self) -> bool {
-        !self.pending.is_empty() || self.held.is_some()
+        !self.pending.is_empty() || !self.asked.is_empty() || self.held.is_some()
     }
 
     /// Drops the waiting changes (the file is not this person's to change any more).
     pub fn clear(&mut self) {
         self.pending.clear();
+        self.asked.clear();
+        self.taken_back.clear();
+    }
+
+    /// The server's copy at `seq` is the file as this tab opened it: what was done here before
+    /// joining was made on that revision.
+    pub fn opened_at(&mut self, seq: u64) {
+        let bases = self.pending.iter_mut().chain(&mut self.taken_back).map(|p| &mut p.base);
+        bases.chain(self.held.iter_mut().map(|(_, base)| base)).filter(|base| **base == 0).for_each(|base| *base = seq);
+    }
+
+    /// The workbook as it was before what waits here. None: nothing does.
+    pub fn before_ours(&self) -> Option<Arc<Workbook>> {
+        self.pending.front().map(|p| &p.before).or(self.held.as_ref().map(|(st, _)| &st.before)).cloned()
     }
 
     /// Drag-resizing a column or row runs the width command every frame. Those steps are held and
     /// merged (first `before`, latest width and `after`) while the button is down, then go as one.
-    pub fn merge_resizes(&mut self, steps: Vec<SyncStep>, doc: u64, dragging: bool) -> Vec<SyncStep> {
+    /// Each step comes back with the revision it was made on, for `step`.
+    pub fn merge_resizes(&mut self, steps: Vec<SyncStep>, doc: u64, dragging: bool) -> Vec<(SyncStep, u64)> {
         let resize = |id: &str| matches!(id, "home.columnWidth" | "home.rowHeight");
         let same_lines = |a: &SyncStep, b: &SyncStep| {
             a.id == b.id && a.sheet == b.sheet && a.params.get("cols") == b.params.get("cols") && a.params.get("rows") == b.params.get("rows")
@@ -136,19 +191,19 @@ impl Queue {
         for st in steps {
             if st.doc == doc && resize(&st.id) {
                 match self.held.take() {
-                    Some(mut h) if same_lines(&h, &st) => {
+                    Some((mut h, base)) if same_lines(&h, &st) => {
                         h.params = st.params;
                         h.after = st.after;
-                        self.held = Some(h);
+                        self.held = Some((h, base));
                     }
                     other => {
                         out.extend(other);
-                        self.held = Some(st);
+                        self.held = Some((st, self.seq));
                     }
                 }
             } else {
                 out.extend(self.held.take());
-                out.push(st);
+                out.push((st, self.seq));
             }
         }
         if !dragging {
@@ -157,33 +212,93 @@ impl Queue {
         out
     }
 
-    /// Something done here. `online`: the server knows this tab, so it goes out at once; otherwise
-    /// it waits for `welcome`.
-    pub fn step(&mut self, s: &mut Session, st: SyncStep, online: bool) -> Heard {
-        let mut heard = Heard::default();
-        match st.id.as_str() {
-            // Undo and redo are the server's: put this tab's own undo back and ask.
-            "edit.undo" | "edit.redo" => {
-                if s.active().is_some_and(|d| d.uid == st.doc) {
-                    crate::restore_workbook(s, &st.before);
-                    heard.changed = true;
-                }
-                self.undo_after = self.cseq;
-                let newest = Some(self.seq);
-                self.cseq += 1;
-                let (cseq, undo) = (self.cseq, st.id == "edit.undo");
-                heard.send.push(if undo { ToServer::Undo { cseq, heard: newest } } else { ToServer::Redo { cseq, heard: newest } });
-            }
-            _ => {
-                let change = make_change(&st);
-                self.cseq += 1;
-                if online {
-                    heard.send.push(ToServer::Change { cseq: self.cseq, base: self.seq, change: change.clone() });
-                }
-                self.pending.push_back(Pending { cseq: self.cseq, id: st.id, change, before: st.before, after: st.after, sent: online });
-            }
+    /// Something done here on revision `base` (`merge_resizes`). `online`: the server knows this
+    /// tab, so it goes out at once; otherwise it waits for `welcome`.
+    pub fn step(&mut self, s: &mut Session, (st, base): (SyncStep, u64), online: bool) -> Heard {
+        if matches!(st.id.as_str(), "edit.undo" | "edit.redo") {
+            return self.undo_or_redo(s, st, online);
         }
+        let change = make_change(&st);
+        self.cseq += 1;
+        self.taken_back.clear();
+        let pasted = pasted_at(&st);
+        let p = Pending { cseq: self.cseq, id: st.id, change, base, hidden: false, pasted, before: st.before, after: st.after, sent: online };
+        let send = if online { vec![p.message()] } else { Vec::new() };
+        self.pending.push_back(p);
+        Heard { send, ..Heard::default() }
+    }
+
+    /// Undo and redo are the server's: this tab's own is put back, and the server asked. Only what
+    /// it never got is taken back here. While not connected nothing more can be done, and nothing is
+    /// kept for later: nobody sees it wait, so it gets pressed again, and later all of them would be
+    /// done.
+    fn undo_or_redo(&mut self, s: &mut Session, st: SyncStep, online: bool) -> Heard {
+        let redo = st.id == "edit.redo";
+        let shown = s.active().is_some_and(|d| d.uid == st.doc);
+        let ours = if redo { !self.taken_back.is_empty() } else { self.pending.back().is_some_and(|p| !p.sent) };
+        if !online && !ours {
+            if shown {
+                // The engine's own list goes back too, or later presses would find nothing there.
+                let log = s.sync_log.take();
+                let _ = s.execute(if redo { "edit.undo" } else { "edit.redo" }, Json::Object(serde_json::Map::new()));
+                s.sync_log = log;
+                crate::restore_workbook(s, &st.before);
+            }
+            return Heard { changed: shown, undo: Some(if redo { NO_REDO_NOW } else { NO_UNDO_NOW }.into()), ..Heard::default() };
+        }
+        if shown {
+            // A copy of its own: a redo pressed before the answer comes back to `before` itself,
+            // which the engine would not count as a step.
+            crate::restore_workbook(s, &Arc::new((*st.before).clone()));
+        }
+        let mut heard = Heard { changed: shown, ..Heard::default() };
+        if redo && let Some(mut p) = self.taken_back.pop() {
+            self.cseq += 1;
+            (p.cseq, p.sent) = (self.cseq, online);
+            let after = p.after.clone();
+            self.pending.push_back(p);
+            self.put_back(s, &after);
+            // As it is now: put on the server's copy again.
+            heard.send.extend(self.pending.back().filter(|_| online).map(Pending::message));
+            return heard;
+        }
+        if !redo && let Some(p) = self.pending.pop_back_if(|p| !p.sent) {
+            self.put_back(s, &p.before);
+            self.taken_back.push(p);
+            return heard;
+        }
+        if !redo {
+            self.taken_back.clear();
+        }
+        self.undo_after = self.cseq;
+        self.cseq += 1;
+        let ask = Asked { cseq: self.cseq, redo, heard: self.seq, sent: true, again: false };
+        heard.send.push(ask.message());
+        self.asked.push(ask);
         heard
+    }
+
+    /// The screen after the last waiting change was taken away or put back: the server's copy with
+    /// what waits, or `wb` before there is one.
+    fn put_back(&mut self, s: &mut Session, wb: &Arc<Workbook>) {
+        if self.confirmed.is_some() {
+            self.rebuild(s, None);
+        } else {
+            crate::restore_workbook(s, wb);
+        }
+    }
+
+    /// The server answered undo or redo `cseq`; `why` it was not done. What the person is told.
+    pub fn undone(&mut self, cseq: u64, why: Option<String>) -> Option<String> {
+        let at = self.asked.iter().position(|a| a.cseq == cseq)?;
+        let ask = self.asked.remove(at);
+        let nothing = [crate::NOTHING_TO_UNDO, crate::NOTHING_TO_REDO].contains(&why.as_deref()?);
+        match (nothing, ask.again) {
+            // As in Google Sheets.
+            (true, false) => None,
+            (true, true) => Some(if ask.redo { REDO_LOST } else { UNDO_LOST }.into()),
+            (false, _) => why,
+        }
     }
 
     /// The connection ended, with this code. After `ALL_ANSWERED` what still waits was not taken,
@@ -192,12 +307,17 @@ impl Queue {
     pub fn closed(&mut self, code: u16) {
         if std::mem::take(&mut self.welcomed) && code == crate::ALL_ANSWERED {
             self.pending.iter_mut().for_each(|p| p.sent = false);
+            self.asked.iter_mut().for_each(|a| a.sent = false);
         }
     }
 
     /// `m` is too big to send (`fits`): a change is dropped by the next `drop_too_big`. What to
     /// send in its place.
     pub fn too_big(&mut self, m: &ToServer) -> Option<ToServer> {
+        if let ToServer::Undo { cseq, .. } | ToServer::Redo { cseq, .. } = m {
+            self.too_big.push(*cseq);
+            self.asked.retain(|a| a.cseq != *cseq);
+        }
         let ToServer::Change { cseq, change, .. } = m else { return None };
         self.too_big.push(*cseq);
         self.too_big_moved |= crate::could_move(change);
@@ -206,10 +326,14 @@ impl Queue {
     }
 
     /// Whether `m` is not sent because a change before it was too big: what was done after that
-    /// goes with it, as after a refusal, unless it only adds (`only_adds`).
+    /// goes with it, as after a refusal, unless it only adds (`only_adds`). An undo was meant for it.
     pub fn goes_with_too_big(&mut self, m: &ToServer) -> bool {
-        let ToServer::Change { change, .. } = m else { return false };
-        if self.too_big.is_empty() || self.confirmed.as_ref().is_some_and(|wb| crate::only_adds(wb, change, self.too_big_moved)) {
+        let adds = match m {
+            ToServer::Change { change, .. } => self.confirmed.as_ref().is_some_and(|wb| crate::only_adds(wb, change, self.too_big_moved)),
+            ToServer::Undo { .. } | ToServer::Redo { .. } => false,
+            _ => return false,
+        };
+        if self.too_big.is_empty() || adds {
             return false;
         }
         self.too_big(m);
@@ -228,7 +352,15 @@ impl Queue {
         self.pending.retain(|p| !dropped.contains(&p.cseq));
         let heard = self.rebuild(s, None);
         let kept = self.pending.iter().any(|p| p.cseq > first);
-        Some((heard, Refusal { id: String::new(), followed: dropped.len() > 1, kept, draft: Some(moved) }))
+        Some((heard, Refusal { id: String::new(), followed: dropped.len() > 1, kept, again: String::new(), draft: Some(moved) }))
+    }
+
+    /// What waits from number `from` on, in order, to send (again).
+    fn waiting(&self, from: u64) -> Vec<ToServer> {
+        let changes = self.pending.iter().map(|p| (p.cseq, p.message()));
+        let mut all: Vec<(u64, ToServer)> = changes.chain(self.asked.iter().map(|a| (a.cseq, a.message()))).filter(|(n, _)| *n >= from).collect();
+        all.sort_by_key(|(n, _)| *n);
+        all.into_iter().map(|(_, m)| m).collect()
     }
 
     /// Joined (again): `wb` is the server's copy at `seq`, `done` what became of what was sent.
@@ -237,19 +369,25 @@ impl Queue {
     /// goes with it unless it only adds.
     /// What never went out gets a number above all the server knows: with an older one, a server
     /// that forgot this tab could not tell about it either, once it is sent.
+    /// An undo that was not done is asked for again, unless a change before it is lost: it was
+    /// meant for that one, and would reach the step before.
     pub fn welcome(&mut self, s: &mut Session, seq: u64, wb: Arc<Workbook>, done: &Done) -> Heard {
         self.welcomed = true;
-        self.cseq = self.cseq.max(done.upto);
-        let undo_after = self.undo_after;
+        let mut unsent: Vec<u64> = self.pending.iter().filter(|p| !p.sent).map(|p| p.cseq).collect();
+        unsent.extend(self.asked.iter().filter(|a| !a.sent).map(|a| a.cseq));
+        unsent.sort_unstable();
+        let top = self.cseq.max(done.upto);
+        self.cseq = top + unsent.len() as u64;
+        // The new number of the last one that never went out, up to `n`.
+        let renumbered = |n: u64| top + unsent.partition_point(|u| *u <= n) as u64;
+        if unsent.first().is_some_and(|u| *u <= self.undo_after) {
+            self.undo_after = renumbered(self.undo_after);
+        }
         // The lost ones: why refused, None when the server can't tell.
         let (mut lost, mut waits) = (Vec::new(), VecDeque::new());
         for mut p in self.pending.drain(..) {
             if !p.sent {
-                self.cseq += 1;
-                if p.cseq <= undo_after {
-                    self.undo_after = self.cseq;
-                }
-                p.cseq = self.cseq;
+                p.cseq = renumbered(p.cseq);
                 waits.push_back(p);
             } else if p.cseq > done.upto {
                 waits.push_back(p);
@@ -260,6 +398,25 @@ impl Queue {
             }
         }
         self.pending = waits;
+        // The same for undo and redo: `undo` is what is said of the last one that wasn't done.
+        let (mut undo, mut unsure_undo, mut fell) = (None, false, false);
+        self.asked.retain_mut(|a| {
+            if a.sent && a.cseq <= done.upto {
+                if let Some((_, why)) = done.refused.iter().find(|(n, _)| *n == a.cseq) {
+                    undo = Some(why.clone());
+                }
+                unsure_undo |= a.cseq <= done.unsure_to;
+                return false;
+            }
+            if !a.sent {
+                a.cseq = renumbered(a.cseq);
+            }
+            a.again = true;
+            a.sent = true;
+            let meant = lost.iter().any(|(p, _): &(Pending, _)| p.cseq < a.cseq);
+            fell |= meant;
+            !meant
+        });
         self.confirmed = Some(wb);
         self.acked.clear();
         self.seq = seq;
@@ -269,8 +426,11 @@ impl Queue {
         let (mut heard, given_up, moved) = self.rebuild_without(s, None, from.map(|n| (n, moved)));
         let unsure: Vec<&Pending> = lost.iter().filter(|(p, why)| why.is_none() && !crate::is_recalculation(&p.id)).map(|(p, _)| p).collect();
         if !unsure.is_empty() {
-            heard.unsure = Some(format!("{}{}", unsure_text(&unsure), given_up_text(&given_up)));
+            heard.unsure = Some(format!("{}{}", unsure_text(&unsure), given_up_text(&given_up.iter().collect::<Vec<_>>())));
+        } else if unsure_undo && undo.is_none() {
+            undo = Some(UNDO_UNSURE.into());
         }
+        heard.undo = undo;
         heard.draft = from.map(|_| moved);
         let refused = || lost.iter().filter_map(|(p, why)| Some((p, (*why)?)));
         // One box, for the first that is more than a typed value.
@@ -278,10 +438,11 @@ impl Queue {
             let others = refused().any(|(o, _)| o.cseq != p.cseq && !crate::is_recalculation(&o.id));
             let followed = others || !given_up.is_empty() || (!typing(p) && self.undo_after >= p.cseq);
             let kept = self.pending.iter().any(|w| w.cseq > p.cseq);
-            heard.refused = Some((Refusal { id: p.id.clone(), followed, kept, draft: heard.draft }, why.clone()));
+            heard.refused =
+                Some((Refusal { id: p.id.clone(), followed: followed || fell, kept, again: String::new(), draft: heard.draft }, why.clone()));
         }
         self.pending.iter_mut().for_each(|p| p.sent = true);
-        heard.send.extend(self.pending.iter().map(|p| ToServer::Change { cseq: p.cseq, base: seq, change: p.change.clone() }));
+        heard.send.extend(self.waiting(0));
         heard
     }
 
@@ -300,6 +461,9 @@ impl Queue {
         // then it comes as news, like someone else's.
         if mine && self.pending.front().is_some_and(|p| p.cseq == cseq) {
             let p = self.pending.pop_front();
+            if p.as_ref().is_some_and(|p| p.hidden) {
+                return self.rebuild(s, Some(change));
+            }
             if self.pending.is_empty() {
                 self.confirmed = s.active().map(|d| d.wb.clone());
                 self.acked.clear();
@@ -327,34 +491,28 @@ impl Queue {
         let p = self.pending.remove(at)?;
         // What was done on top of it goes too, by the server's own rule (`Room::unheard`): now, so
         // that it is never sent again after a reconnect.
-        let (heard, followed, draft) = if crate::is_typing(&p.change) {
-            (self.rebuild(s, None), false, None)
+        let (heard, given_up, draft) = if crate::is_typing(&p.change) {
+            (self.rebuild(s, None), Vec::new(), None)
         } else {
             let (heard, given_up, moved) = self.rebuild_without(s, None, Some((cseq, crate::could_move(&p.change))));
-            (heard, !given_up.is_empty() || self.undo_after >= cseq, Some(moved))
+            (heard, given_up, Some(moved))
         };
+        let followed = !given_up.is_empty() || (draft.is_some() && self.undo_after >= cseq);
         let kept = self.pending.iter().any(|p| p.cseq > cseq);
-        Some((heard, Refusal { id: p.id, followed, kept, draft }))
+        let again = if p.hidden { again_text(&p, &given_up) } else { String::new() };
+        Some((heard, Refusal { id: p.id, followed, kept, again, draft }))
     }
 
     /// The server's replay of `cseq` came out differently: that change goes as its finished state,
     /// then the changes after it again.
     pub fn need_state(&mut self, cseq: u64) -> Heard {
         let mut heard = Heard::default();
-        let mut from = false;
-        for p in self.pending.iter_mut() {
-            if p.cseq == cseq {
-                p.change = crate::state_change(&p.id, &p.before, &p.after);
-                from = true;
-            }
-            if from {
-                heard.send.push(ToServer::Change { cseq: p.cseq, base: self.seq, change: p.change.clone() });
-            }
+        match self.pending.iter_mut().find(|p| p.cseq == cseq) {
+            Some(p) => p.change = crate::state_change(&p.id, &p.before, &p.after),
+            // Given up here since: the server must not wait for it, or it takes nothing more.
+            None => heard.send.push(ToServer::Dropped { cseq }),
         }
-        // Given up here since: the server must not wait for it, or it takes nothing more.
-        if !from {
-            heard.send.push(ToServer::Dropped { cseq });
-        }
+        heard.send.extend(self.waiting(cseq));
         heard
     }
 
@@ -391,6 +549,8 @@ impl Queue {
         }
         self.confirmed = s.active().map(|d| d.wb.clone());
         let mut kept = VecDeque::new();
+        // What is done on top of whole sheets counts as made when they were.
+        let mut base = self.seq;
         for mut p in self.pending.drain(..) {
             let Some(before) = s.active().map(|d| d.wb.clone()) else { break };
             if refused.is_some_and(|(n, _)| p.cseq > n) && !crate::only_adds(&before, &p.change, moved) {
@@ -400,6 +560,15 @@ impl Queue {
                 }
                 continue;
             }
+            if matches!(p.change, Change::State { .. }) {
+                base = base.min(p.base);
+                p.hidden = p.base != self.seq;
+                if p.hidden {
+                    kept.push_back(p);
+                    continue;
+                }
+            }
+            p.base = base;
             if crate::apply(s, &p.change).is_err() {
                 // It no longer applies (its sheet went): the server will reject it too.
                 kept.push_back(p);
@@ -416,6 +585,45 @@ impl Queue {
         self.pending = kept;
         (heard, given_up, moved)
     }
+}
+
+impl Pending {
+    fn message(&self) -> ToServer {
+        ToServer::Change { cseq: self.cseq, base: self.base, change: self.change.clone() }
+    }
+}
+
+const NO_UNDO_NOW: &str = "You're not connected right now, so this can't be undone. Please try again when you're connected.";
+const NO_REDO_NOW: &str = "You're not connected right now, so this can't be redone. Please try again when you're connected.";
+const UNDO_LOST: &str = "The connection was lost just as you undid something, and it can't be undone any more. This is the file as it is now.";
+const REDO_LOST: &str = "The connection was lost just as you redid something, and it can't be redone any more. This is the file as it is now.";
+const UNDO_UNSURE: &str =
+    "The connection was lost, and we can't tell whether your last undo or redo was done. This is the file as it is now: please look at it.";
+
+/// Where a paste goes, for the person to read; None for any other command.
+fn pasted_at(st: &SyncStep) -> Option<String> {
+    if !matches!(st.id.as_str(), "edit.paste" | "edit.pasteSpecial") {
+        return None;
+    }
+    let at = st.params.get("at").and_then(Json::as_str).map_or_else(|| st.selection.active.to_string(), str::to_string);
+    Some(on_sheet(at, &st.before, st.sheet))
+}
+
+/// `cell`, with its sheet when there are more.
+fn on_sheet(cell: String, wb: &Workbook, sheet: usize) -> String {
+    match wb.sheet(sheet).filter(|_| wb.sheets.len() > 1) {
+        Some(sh) => format!("{cell} on {}", sh.name),
+        None => cell,
+    }
+}
+
+/// Names what went with `refused` (itself included) and is to be done again: where was pasted,
+/// what was typed, and how many other changes.
+fn again_text(refused: &Pending, given_up: &[Pending]) -> String {
+    let pastes: Vec<&str> = std::iter::once(refused).chain(given_up).filter_map(|p| p.pasted.as_deref()).collect();
+    let others: Vec<&Pending> = given_up.iter().filter(|p| p.pasted.is_none()).collect();
+    let pasted = if pastes.is_empty() { String::new() } else { format!(" To paste again: {}.", pastes.join(", ")) };
+    pasted + &given_up_text(&others)
 }
 
 /// What was typed into `cell`, for the person to read: `B5 (\u{201c}120\u{201d})`.
@@ -446,8 +654,7 @@ fn typed_in(changes: &[&Pending]) -> (Option<String>, usize) {
             others += 1;
             continue;
         };
-        let on = p.before.sheet(sheet).filter(|_| p.before.sheets.len() > 1).map(|sh| format!(" on {}", sh.name));
-        let cell = format!("{cell}{}", on.unwrap_or_default());
+        let cell = on_sheet(cell.to_string(), &p.before, sheet);
         let text = params.get("input").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).unwrap_or_default();
         match cells.iter_mut().find(|(c, _)| *c == cell) {
             Some(known) => known.1 = text,
@@ -483,8 +690,8 @@ fn unsure_text(unsure: &[&Pending]) -> String {
 
 /// Says what was given up because a change before it could have moved the cells: which cells the
 /// person typed in (so it can be typed again), and how many other changes.
-fn given_up_text(given_up: &[Pending]) -> String {
-    let (cells, others) = typed_in(&given_up.iter().collect::<Vec<_>>());
+fn given_up_text(given_up: &[&Pending]) -> String {
+    let (cells, others) = typed_in(given_up);
     let mut text = String::new();
     if let Some(cells) = cells {
         text += &format!(" What you typed after that was not put in, because it could have landed in the wrong cell. Please type it again: {cells}.");

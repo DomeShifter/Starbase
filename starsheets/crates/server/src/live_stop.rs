@@ -194,7 +194,7 @@ impl Room {
                 ),
             ),
             Err(why) => {
-                eprintln!("STOPPING: the last changes to spreadsheet {} could NOT be saved: {why}", self.file);
+                eprintln!("STOPPING: the last changes to spreadsheet {} could NOT be saved: {}", self.file, why.detail);
                 (End::Lost, "The server restarted and the last changes to this file couldn't be saved. Please check what you typed last.".to_string())
             }
         };
