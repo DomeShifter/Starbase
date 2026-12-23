@@ -64,19 +64,10 @@ async fn every_photos_route_tells_the_owner_and_only_the_owner() {
     for (u, n) in [("boss", "Boss"), ("ann", "Ann")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();
     }
-    // Photos can't make its cache folder (a plain file stands in the way), so it doesn't start.
-    std::fs::create_dir_all(&s.root).unwrap();
-    let file = s.root.join("in-the-way");
-    std::fs::write(&file, b"x").unwrap();
-    let cfg = Config {
-        workers: 1,
-        child_memory: crate::photos::decode::CHILD_MEMORY,
-        rescan: None,
-        cache: Some(file.join("sub")),
-        cache_cap: 1 << 30,
-        watch: false,
-    };
-    assert!(Photos::start(&s, cfg).is_err());
+    // The default cache folder of this store can't be made: a plain file stands where it goes. The
+    // first Photos route starts Photos (`service`), which fails and records why.
+    std::fs::create_dir_all(s.meta()).unwrap();
+    std::fs::write(s.meta().join("photos-cache"), b"x").unwrap();
     let app: Shared = Arc::new(crate::App::for_test(s).build());
     let mut seen = 0;
     let mut answers = Vec::new();
