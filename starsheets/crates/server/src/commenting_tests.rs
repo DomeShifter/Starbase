@@ -262,7 +262,7 @@ async fn a_new_ann_cant_change_the_old_anns_comment_and_the_record_goes_with_the
     assert_eq!(g.status, 200, "{:?}", g.json);
     let v = send(&app, "GET", &format!("/api/files/{id}"), &ann2, None, vec![]).await.etag;
     let g = send(&app, "PUT", &format!("/api/files/{id}"), &ann2, Some(&v), commented(0, "New Ann")).await;
-    assert_eq!(g.status, 200, "{:?}", g.json);
+    assert_eq!(g.status, 403, "not hers, so refused and never answered \"saved\": {:?}", g.json);
     let c = part(&send(&app, "GET", &format!("/api/files/{id}"), &boss, None, vec![]).await.bytes, "word/comments.xml");
     assert!(c.contains(">Old Ann<") && !c.contains("New Ann"), "{c}");
     // A new comment of hers is recorded; the file deleted for good, the record goes.

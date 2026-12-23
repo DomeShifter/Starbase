@@ -222,15 +222,16 @@ pub(crate) async fn put(
         all.insert("owned".into(), Value::Object(owned));
         let _ = a.store.save_json(&log, &Value::Object(all));
         let _ = spaces::note_changed(&a.store, &file, &me.username);
-        let mut answer = json!({"version": version, "name": name, "folder": folder});
+        let mut answer: serde_json::Map<String, Value> =
+            [("version", json!(version)), ("name", json!(name)), ("folder", json!(folder))].map(|(k, v)| (k.to_string(), v)).into_iter().collect();
         if !merged.ids.is_empty() {
-            answer["ids"] = merged.ids.iter().map(|(sent, id)| (sent.to_string(), json!(id))).collect::<serde_json::Map<String, Value>>().into();
+            answer.insert("ids".into(), merged.ids.iter().map(|(sent, id)| (sent.to_string(), json!(id))).collect());
         }
         let left = merged.left_out;
         if left != crate::docx_comments::LeftOut::default() {
-            answer["left_out"] = json!({"deleted": left.deleted, "changed": left.changed, "resolved": left.resolved});
+            answer.insert("left_out".into(), json!({"deleted": left.deleted, "changed": left.changed, "resolved": left.resolved}));
         }
-        send_json(&answer, 200)
+        send_json(&Value::Object(answer), 200)
     })
     .await;
     Some(r.unwrap_or_else(|| error(500, "server error")))
