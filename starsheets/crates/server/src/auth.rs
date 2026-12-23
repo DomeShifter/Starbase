@@ -299,6 +299,7 @@ pub fn add_hashed(store: &Store, username: &str, name: &str, hash: String) -> Re
         return Err("That username is taken.".into());
     }
     let owner = users.is_empty();
+    crate::spaces::free_old_name(store, &username)?;
     let colour = starbase_design::people::css(starbase_design::people::person_colour(&username));
     let mut u = Map::new();
     u.insert("username".into(), json!(username));
@@ -534,6 +535,7 @@ pub fn add_linked(store: &Store, wanted: &str, name: &str, iss: &str, sub: &str,
         return Err("That sign-in is already linked to another account.".into());
     }
     let username = clean_username(&username)?;
+    crate::spaces::free_old_name(store, &username)?;
     let colour = starbase_design::people::css(starbase_design::people::person_colour(&username));
     let mut u = Map::new();
     u.insert("username".into(), json!(username));
@@ -651,18 +653,26 @@ pub fn session_id_token(store: &Store, token: &str) -> Option<String> {
     look_sessions(store).get(&token_hash(token))?.get("id_token")?.as_str().map(str::to_string)
 }
 
+/// Ends one sign-in. The browser forgets its cookie whatever happens here, so a sign-in that
+/// stays in the list is tried once more and then logged (card 514).
 pub fn end_session(store: &Store, token: &str) {
-    let mut sessions = store.load_json(&sessions_path(store));
-    if sessions.remove(&token_hash(token)).is_some() {
-        let _ = store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions));
+    let end = || {
+        let mut sessions = store.try_load_json(&sessions_path(store))?;
+        if sessions.remove(&token_hash(token)).is_some() {
+            store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
+        }
+        Ok::<(), std::io::Error>(())
+    };
+    if let Err(e) = end().or_else(|_| end()) {
+        eprintln!("a sign-in could not be ended: {e}");
     }
 }
 
-/// Signs `username` out everywhere, desktop apps included. An error = the browser sign-ins are
+/// Signs `username` out everywhere, desktop apps included. An error = some sign-ins are
 /// still there (card 514): the caller says so.
 pub fn end_all_sessions(store: &Store, username: &str) -> std::io::Result<()> {
     // Desktop apps connected to the account too (devices.rs).
-    crate::devices::remove_all(store, username);
+    crate::devices::remove_all(store, username)?;
     let mut sessions = store.try_load_json(&sessions_path(store))?;
     sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username));
     store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))
@@ -671,7 +681,7 @@ pub fn end_all_sessions(store: &Store, username: &str) -> std::io::Result<()> {
 /// Ends `username`'s sessions made through single sign-on (password ones stay).
 pub fn end_sso_sessions(store: &Store, username: &str) -> std::io::Result<()> {
     // Desktop apps allowed from such a session go with them (devices.rs).
-    crate::devices::remove_sso(store, username);
+    crate::devices::remove_sso(store, username)?;
     let mut sessions = store.try_load_json(&sessions_path(store))?;
     sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username) || v.get("sso").and_then(Value::as_bool) != Some(true));
     store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))

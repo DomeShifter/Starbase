@@ -371,8 +371,8 @@ fn every_move_path_calls_after_move_landed() {
         ("store/transfer.rs", include_str!("store/transfer.rs")),
     ];
     let landed = sources.iter().map(|(_, s)| s.matches("sharing::after_move_landed(").count()).sum::<usize>();
-    // store.rs file move + folder move, batch_move.rs, transfer.rs.
-    assert_eq!(landed, 4, "a move path was added or lost its after-landing step");
+    // store.rs file move + folder move, batch_move.rs (a chunk, and one cut off), transfer.rs.
+    assert_eq!(landed, 5, "a move path was added or lost its after-landing step");
     let main = include_str!("main.rs");
     assert!(!main.contains("forget_within(") && !main.contains("after_move_landed("), "the gate ends sharing again");
 }

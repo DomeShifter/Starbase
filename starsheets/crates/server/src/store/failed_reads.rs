@@ -15,23 +15,31 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// What the person is told.
 pub(crate) const NOT_SAVED: &str = "Starbase couldn't read its records a moment ago, so this wasn't saved. Try again.";
 
+/// What the person is told when a move could be neither saved nor taken back.
+const HALF_DONE: &str = "This was moved, but Starbase couldn't save where it is now. Check who it is shared with.";
+
 #[derive(Debug)]
-struct NotSaved;
+struct NotSaved(&'static str);
 
 impl std::fmt::Display for NotSaved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(NOT_SAVED)
+        f.write_str(self.0)
     }
 }
 
 impl std::error::Error for NotSaved {}
 
 pub(crate) fn not_saved() -> io::Error {
-    io::Error::other(NotSaved)
+    io::Error::other(NotSaved(NOT_SAVED))
+}
+
+pub(super) fn half_done() -> io::Error {
+    io::Error::other(NotSaved(HALF_DONE))
 }
 
 pub(crate) fn is_not_saved(e: &io::Error) -> bool {
@@ -45,6 +53,20 @@ thread_local! {
     static HELD: Cell<u32> = const { Cell::new(0) };
 }
 
+/// Reads of records files that failed since the start.
+static FAILED: AtomicU64 = AtomicU64::new(0);
+
+/// A read failed just now, whoever made it.
+pub(super) fn count_one() {
+    FAILED.fetch_add(1, Relaxed);
+}
+
+/// Moves on with every failed read: what was worked out while it moved is used once, never kept
+/// (a view of who may see what would leave people out for two minutes, or let them in).
+pub(crate) fn count() -> u64 {
+    FAILED.load(Relaxed)
+}
+
 /// A read of `path` failed and its reader was given an empty map.
 pub(super) fn note(path: &Path) {
     match crate::lockstat::current() {
@@ -55,7 +77,7 @@ pub(super) fn note(path: &Path) {
     }
 }
 
-/// Whether a write of `path` must be refused now.
+/// Whether a write of `path`, or a change built from it, must be refused now.
 pub(super) fn refuses(path: &Path) -> bool {
     if let Some(request) = crate::lockstat::current() {
         return request.had_failed_read(path);

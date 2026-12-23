@@ -45,6 +45,7 @@ impl Store {
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
         let mut index = self.load_index();
+        self.records_read()?;
         let mut running = self.job_open_transfers(&results);
         let mut across: HashMap<(PathBuf, String), bool> = HashMap::new();
         let mut planned: Vec<(String, String, String)> = Vec::new();
@@ -166,12 +167,13 @@ impl Store {
         Ok(Some(stop.unwrap_or(next + ids.len())))
     }
 
-    /// At start: a move chunk cut off by a restart. Moved before the stop: its id follows it now.
+    /// A move chunk cut off by a restart or an error. Moved before the stop: its id follows it now.
     /// Not moved: the claimed name is freed and the next step tries it again.
     pub(super) fn recover_move_chunk(&self, rec: &mut Value) -> io::Result<()> {
         let mut index = self.load_index();
+        self.records_read()?;
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
-        let mut changed = false;
+        let mut landed = Vec::new();
         for (fid, p) in rec["pending"].as_object().cloned().unwrap_or_default() {
             let (Some(from), Some(to)) = (p[0].as_str(), p[1].as_str()) else { continue };
             if self.full(from).symlink_metadata().is_ok() {
@@ -179,11 +181,15 @@ impl Store {
             } else if self.full(to).symlink_metadata().is_ok() {
                 index.insert(fid.clone(), to.to_string());
                 results.insert(fid.clone(), result(&fid, from, to));
-                changed = true;
+                landed.push((from.to_string(), to.to_string()));
             }
         }
-        if changed {
+        if !landed.is_empty() {
             self.save_index(&index)?;
+        }
+        // Card 514: the stop may have come before the shares ended (idempotent).
+        for (from, to) in &landed {
+            crate::sharing::after_move_landed(self, from, to)?;
         }
         rec["results"] = Value::Object(results);
         rec.as_object_mut().map(|o| o.remove("pending"));

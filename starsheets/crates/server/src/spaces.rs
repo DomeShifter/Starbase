@@ -112,6 +112,57 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
     Ok(moved)
 }
 
+/// Removes `username`'s account and puts away what they had ([`retire`]). Card 514: every record it
+/// writes is read first, so an unreadable one refuses with nothing changed; a removal that did
+/// stop after the account went is finished by the next try, and before the name is used again
+/// ([`free_old_name`]).
+pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, String> {
+    const RECORDS: [&str; 8] =
+        ["users.json", "sharing.json", "index.json", "folders.json", "bin.json", "publiclinks.json", "sessions.json", "devices.json"];
+    store.all_read(&RECORDS).map_err(|e| e.to_string())?;
+    match crate::auth::users(store).iter().find(|u| u.username == username) {
+        Some(u) if !u.owner => {
+            // Shared drives first (card 303 D13): the name is retired before anything else, so a
+            // retired.json that can't be written stops the removal with the account still there.
+            crate::drives::retire_name(store, username).map_err(|e| e.to_string())?;
+            // Their notebooks come to the server owner first; if that can't finish, the account stays.
+            // Card 303 1b: a later step that fails says the drive memberships are already gone.
+            let after = |e: String| format!("{e} Their shared drive memberships were already removed.");
+            notes_to_owner(store, username).map_err(|e| after(e.to_string()))?;
+            crate::auth::remove(store, username).map_err(after)?;
+        }
+        None if was_removed(store, username)? => {}
+        _ => return Err("That person can't be removed.".into()),
+    }
+    put_away(store, username)
+        .map_err(|e| format!("The account is removed, but their files and shares aren't put away yet ({e}) Remove them once more to finish."))
+}
+
+/// An account called `username` was removed (only [`remove_account`] retires a name, and only of
+/// an account that was there). Unreadable = an error.
+fn was_removed(store: &Store, username: &str) -> Result<bool, String> {
+    if !crate::auth::clean_username(username).is_ok_and(|name| name == username) {
+        return Ok(false);
+    }
+    let retired = crate::drives::retired(store).ok_or(crate::store::failed_reads::NOT_SAVED)?;
+    Ok(retired.contains_key(username))
+}
+
+/// What the removed account left behind: sign-ins, shares, folder. Safe to do again.
+fn put_away(store: &Store, username: &str) -> io::Result<Option<String>> {
+    crate::auth::end_all_sessions(store, username)?;
+    retire(store, username)
+}
+
+/// Before an account called `username` is made: a removal of the account that had the name before
+/// is finished, so the new one gets none of its files, shares or sign-ins (card 514).
+pub fn free_old_name(store: &Store, username: &str) -> Result<(), String> {
+    if was_removed(store, username)? {
+        put_away(store, username).map_err(|e| format!("The account that had this name before isn't put away yet. {e}"))?;
+    }
+    Ok(())
+}
+
 /// After `username`'s account is removed: their folder goes into the server owner's folder as
 /// "Removed – <username>" (nothing is lost, and the owner decides what to keep), they are taken
 /// off every share, and their stars and recent list go. A new account with the same name then
@@ -141,19 +192,24 @@ pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
         return Ok(None);
     }
     // Ids first, so the files and folders keep theirs (versions, and shares they gave, stay).
-    store.synced_index()?;
+    let mut index = store.synced_index()?;
     store.synced_folders()?;
     let name = free_name(store, &owner, &format!("Removed – {username}"), true)?;
     let to = join(&owner, &name);
+    // Card 514: the folder and its records together, or neither.
+    let before = store.before(&index, &["bin.json"])?;
     fs::rename(store.full(username), store.full(&to))?;
-    rewrite_paths(store, &[(username.to_string(), to.clone())])?;
-    // Their bin went along inside the folder; the bin list forgets it.
-    let bin_index = store.meta().join("bin.json");
-    let mut bins = store.load_json(&bin_index);
-    let before = bins.len();
-    bins.retain(|k, _| !k.starts_with(&format!("{username}/")));
-    if bins.len() != before {
-        store.save_json(&bin_index, &Value::Object(bins))?;
+    let saved = rewrite_paths(store, &[(username.to_string(), to.clone())]).and_then(|()| {
+        // Their bin went along inside the folder; the bin list forgets it.
+        let bin_index = store.meta().join("bin.json");
+        let mut bins = store.try_load_json(&bin_index)?;
+        let n = bins.len();
+        bins.retain(|k, _| !k.starts_with(&format!("{username}/")));
+        if bins.len() == n { Ok(()) } else { store.save_json(&bin_index, &Value::Object(bins)) }
+    });
+    if let Err(e) = saved {
+        let back = crate::store::back_to(&store.full(&to), &store.full(username));
+        return Err(store.take_back(before, &mut index, e, back));
     }
     Ok(Some(to))
 }
@@ -186,7 +242,7 @@ fn split_ext(name: &str) -> (String, String) {
 fn rewrite_paths(store: &Store, moves: &[(String, String)]) -> io::Result<()> {
     for file in ["index.json", "folders.json"] {
         let path = store.meta().join(file);
-        let mut ids = store.load_json(&path);
+        let mut ids = store.try_load_json(&path)?;
         for v in ids.values_mut() {
             let Some(p) = v.as_str() else { continue };
             let (top, tail) = p.split_once('/').map_or((p, None), |(t, r)| (t, Some(r)));

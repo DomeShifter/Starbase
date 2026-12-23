@@ -70,7 +70,7 @@ impl From<io::Error> for Bad {
         if e.kind() == io::ErrorKind::NotFound {
             Bad::new(404, "not found")
         } else if failed_reads::is_not_saved(&e) {
-            Bad::new(503, failed_reads::NOT_SAVED)
+            Bad::new(503, e.to_string())
         } else {
             Bad::new(500, format!("storage error: {e}"))
         }
@@ -661,6 +661,23 @@ fn with_sidecar(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<()> {
     Ok(())
 }
 
+/// Renames `from` back to `to`, where it was a moment ago; never over something there now.
+pub(crate) fn back_to(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+    }
+}
+
+/// [`back_to`] for a file [`with_sidecar`] moved to `from`: its edits, which went along, go back
+/// to `side`. They were a plain file of its own there, so what lies beside `from` is theirs.
+fn back_with_sidecar(from: &Path, to: &Path, side: &Path) -> io::Result<()> {
+    back_to(from, to)?;
+    let carried = sidecar_of(from);
+    if fs::symlink_metadata(&carried).is_ok_and(|m| m.is_file()) { move_new(&carried, side) } else { Ok(()) }
+}
+
 fn cpath(p: &Path) -> io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;
     std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
@@ -767,6 +784,7 @@ mod upload_cost_tests;
 mod uploads;
 #[cfg(test)]
 mod uploads_tests;
+mod whole_change;
 pub(crate) use batch::moves::move_items as batch_move_items;
 #[cfg(test)]
 pub(crate) use batch::{job_is_parked, pause_jobs_after_chunk, release_jobs};
@@ -1169,6 +1187,15 @@ pub(crate) fn fail_read_anywhere(path: &Path, ok: usize) {
 #[cfg(test)]
 pub(crate) fn end_fail_anywhere(path: &Path) -> bool {
     FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()).remove(path).is_none()
+}
+
+/// Why a file whose read was refused is not written over: it could not be read just now, or it is
+/// damaged.
+fn refused_write(path: &Path) -> io::Error {
+    if read_failed(path) {
+        return failed_reads::not_saved();
+    }
+    io::Error::other(format!("{} is damaged with journal lines beside it; refusing to overwrite it", path.display()))
 }
 
 /// Tests: the copy of `path` kept in memory goes, so the next reader reads the disk.
@@ -1748,6 +1775,7 @@ impl Store {
         let failed = |why: &io::Error| {
             eprintln!("Could not read {} ({why}): treated as unreadable, not as empty.", path.display());
             READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+            failed_reads::count_one();
             // A copy stamped before this read no longer matches: the empty map is never kept.
             snap::changed(path);
             Loaded { map: Map::new(), bytes: Vec::new(), trusted: false, upper: 0, refused: true }
@@ -1978,7 +2006,7 @@ impl Store {
         // is dropped, so the caller's next try starts from the file.
         if REFUSED.lock().unwrap_or_else(|e| e.into_inner()).contains(path) && self.load_full(path).refused {
             snap::forget(path);
-            return Err(io::Error::other(format!("{} is damaged with journal lines beside it; refusing to overwrite it", path.display())));
+            return Err(refused_write(path));
         }
         // A read of it failed since the last whole write: `data` may have been built from the
         // empty map that read gave. The file must read now, and a map may not shrink below half.
@@ -2002,7 +2030,7 @@ impl Store {
         let journaled = journal_gen(path, data);
         let old = journaled.map(|_| self.load_full(path));
         if old.as_ref().is_some_and(|o| o.refused) {
-            return Err(io::Error::other(format!("{} is damaged with journal lines beside it; refusing to overwrite it", path.display())));
+            return Err(refused_write(path));
         }
         let bytes = map_bytes(journaled, data);
         let tmp = match pre {
@@ -3749,6 +3777,13 @@ impl Store {
             }
         };
         let mut folders = self.load_folders();
+        // Card 514: without the ids the Bin's record would not hold them, and a put-back lose them.
+        if let Err(e) = self.records_read() {
+            for &i in chunk {
+                out[i] = Err(io::Error::new(e.kind(), e.to_string()));
+            }
+            return;
+        }
         // Path -> id once per chunk: a file finds its id without a scan of the whole library.
         let file_of: HashMap<&str, &str> = index.iter().map(|(id, p)| (p.as_str(), id.as_str())).collect();
         let mut items = Vec::new();
@@ -3990,6 +4025,12 @@ impl Store {
         // Card 277: the name placeholders this request makes are filled (or handed to a job) by
         // the time it ends; their journal entries go then.
         let _claims = claims::Scope::enter();
+        // Card 514: refused before anything changes when this request (the look at who asks, the
+        // names hidden from them) already failed to read the records it would write.
+        let changes = method != "GET";
+        if changes {
+            self.records_read()?;
+        }
         fs::create_dir_all(self.meta())?;
         // The ids from memory (card 187): the whole-tree list below walks and brings them in line;
         // nothing else needs a walk per request.
@@ -4012,6 +4053,9 @@ impl Store {
             return r;
         }
         let mut index = self.load_index();
+        if changes {
+            self.records_read()?;
+        }
         let head = p.first().map(String::as_str);
         match head {
             Some("files") => self.route_files(Asked { method, p, q, by, body }, if_match, &mut index),
@@ -4363,6 +4407,7 @@ impl Store {
                 still_at(&path, q)?;
                 let folder = parent_of(&path);
                 let (stem, ext) = renamed(&base_of(&path), &clean_name(qs(q, "name")));
+                let before = self.before(index, &[])?;
                 let name = if qs(q, "exact") == Some("1") {
                     self.reserve_exact(&folder, &stem, &ext, Some(&path))?
                 } else {
@@ -4370,10 +4415,7 @@ impl Store {
                 };
                 let new = join(&folder, &name);
                 if new != path {
-                    with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&new), false)?;
-                    crate::photos::file_moved(self, &path, &new);
-                    index.insert(fid.to_string(), new.clone());
-                    self.save_index(index)?;
+                    self.move_file(index, before, fid, &path, &new)?;
                     crate::drive_activity::note_rename(self, by.who.as_str(), &path, &new);
                 }
                 ok(json!({"name": name, "id": fid}))
@@ -4387,6 +4429,7 @@ impl Store {
                     return ok(json!({"name": base_of(&path), "id": fid}));
                 }
                 self.not_busy_into(&folder)?;
+                let before = self.before_move(index, &path, &folder)?;
                 let name = match qs(q, "as") {
                     // Named as a rename would be: the file keeps its own extension, so a move
                     // can't turn report.xlsx into report.html.
@@ -4403,13 +4446,8 @@ impl Store {
                     // Across disks: a transfer job (card 179), the id follows when it lands.
                     return self.job_on_claim(false, &path, &join(&folder, &name), by.who.as_str());
                 }
-                with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&folder).join(&name), false)?;
                 let new = join(&folder, &name);
-                index.insert(fid.to_string(), new.clone());
-                self.save_index(index)?;
-                crate::photos::file_moved(self, &path, &new);
-                // Card 303 S2 (I2): landed, so sharing ends now if it crossed into or out of a drive.
-                crate::sharing::after_move_landed(self, &path, &new)?;
+                self.move_file(index, before, fid, &path, &new)?;
                 crate::drive_activity::note_moves(self, by.who.as_str(), &[(path.clone(), new)]);
                 ok(json!({"name": name, "id": fid}))
             }
@@ -4593,8 +4631,7 @@ impl Store {
                 let parent = parent_of(&path);
                 let free = if qs(q, "exact") == Some("1") { self.exact_folder_name(&parent, &want)? } else { self.free_folder_name(&parent, &want)? };
                 let new = join(&parent, &free);
-                fs::rename(self.full(&path), self.full(&new))?;
-                self.moved_prefix(index, &path, &new)?;
+                self.move_folder(index, &path, &new)?;
                 crate::drive_activity::note_rename(self, by.who.as_str(), &path, &new);
                 ok(json!({"path": new, "id": fid}))
             }
@@ -4625,14 +4662,44 @@ impl Store {
                 if action == "copy" || cross {
                     return self.begin_transfer(action == "copy", &path, &new, None, by.who.as_str());
                 }
-                fs::rename(self.full(&path), self.full(&new))?;
-                self.moved_prefix(index, &path, &new)?;
-                crate::sharing::after_move_landed(self, &path, &new)?;
+                self.move_folder(index, &path, &new)?;
                 crate::drive_activity::note_moves(self, by.who.as_str(), &[(path.clone(), new.clone())]);
                 ok(json!({"path": new, "id": fid}))
             }
             _ => Err(Bad::new(404, "not found")),
         }
+    }
+
+    /// File `fid` goes from `path` to `new` (a name just claimed) on the same disk with its id,
+    /// its edits and its Photos row; into or out of a shared drive its sharing ends (card 303 S2).
+    /// Whole or not at all (card 514): `before` was made before the name was claimed.
+    fn move_file(&self, index: &mut Index, before: whole_change::Before, fid: &str, path: &str, new: &str) -> R<()> {
+        let (from, to) = (self.full(path), self.full(new));
+        with_sidecar(&from, &sidecar_of(&from), &to, false)?;
+        index.insert(fid.to_string(), new.to_string());
+        if let Err(e) = self.save_index(index).and_then(|()| crate::sharing::after_move_landed(self, path, new)) {
+            let back = back_with_sidecar(&to, &from, &sidecar_of(&from));
+            return Err(self.take_back(before, index, e, back).into());
+        }
+        crate::photos::file_moved(self, path, new);
+        Ok(())
+    }
+
+    /// Folder `path` becomes `new` (a free name) on the same disk, with the ids of everything in
+    /// it; into or out of a shared drive its sharing ends. Whole or not at all (card 514).
+    fn move_folder(&self, index: &mut Index, path: &str, new: &str) -> R<()> {
+        let before = self.before_move(index, path, new)?;
+        fs::rename(self.full(path), self.full(new))?;
+        if let Err(e) = self.moved_prefix(index, path, new).and_then(|()| crate::sharing::after_move_landed(self, path, new)) {
+            let back = back_to(&self.full(new), &self.full(path));
+            let there = back.is_ok();
+            let e = self.take_back(before, index, e, back);
+            if there {
+                crate::photos::folder_moved(self, new, path);
+            }
+            return Err(e.into());
+        }
+        Ok(())
     }
 
     /// The bin of `space` (the caller's; "" without spaces). Old things are cleared out first.
@@ -5069,6 +5136,7 @@ impl Store {
         // Card 381 B: a leftover "forgetting" mark goes (saved) before anything moves.
         self.unmark_put_back(std::slice::from_ref(&key), bins)?;
         let info = bins.get(&key).cloned().unwrap_or(json!({}));
+        let before = self.before(index, &[])?;
         let exact = qs(q, "exact") == Some("1");
         // A person who isn't the owner was told the place from the shared folder's name on.
         let original = info.get("original").and_then(Value::as_str).unwrap_or(name);
@@ -5088,9 +5156,19 @@ impl Store {
         self.move_back(bin, name, &target)?;
         #[cfg(test)]
         crash_point();
-        self.put_ids_back(&info, &target, index)?;
-        bins.remove(&key);
-        self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
+        let record = bins.clone();
+        let saved = self.put_ids_back(&info, &target, index).and_then(|()| {
+            bins.remove(&key);
+            self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))
+        });
+        if let Err(e) = saved {
+            // Card 514: back into the Bin as it was, so the next try finds it there. Its record
+            // was the last to be saved, so it is still there.
+            let (at, src) = (self.full(&target), bin.join(name));
+            let back = if at.is_dir() { back_to(&at, &src) } else { back_with_sidecar(&at, &src, &binned_sidecar(bin, name)) };
+            *bins = record;
+            return Err(self.take_back(before, index, e, back).into());
+        }
         let shown = match (foreign, access) {
             (true, Some(a)) => crate::hidepath::shown_for_bin(self, a.me(), &target),
             _ => target,
@@ -5282,6 +5360,12 @@ impl Store {
     /// deleted after the lock is let go. Returns that aside path.
     fn finish_restore_copy(&self, job: &RestoreCopy) -> io::Result<PathBuf> {
         use std::os::unix::fs::MetadataExt;
+        // Card 514: everything is read before the copy takes its place.
+        let mut index = self.load_index();
+        self.load_folders();
+        self.records_read()?;
+        // Card 381 B: unreadable = an error, never every other record written over.
+        let mut bins = self.try_load_json(&self.bin_index_path())?;
         let dst = self.full(&job.target);
         let ours = if job.is_dir {
             fs::symlink_metadata(&dst).is_err()
@@ -5307,14 +5391,10 @@ impl Store {
             let to = sidecar_of(&dst);
             if fs::symlink_metadata(&to).is_err() { fs::rename(&staged_side, &to)? } else { fs::remove_file(&staged_side)? }
         }
-        let mut index = self.load_index();
         self.put_ids_back(&job.info, &target, &mut index)?;
         let aside = job.src.with_file_name(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6)));
         fs::rename(&job.src, &aside)?;
         let _ = fs::remove_file(&job.side);
-        // Card 381 B: unreadable = the record stays (its tidy finds the item gone), never every
-        // other record written over.
-        let mut bins = self.try_load_json(&self.bin_index_path())?;
         bins.remove(&job.key);
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
         Ok(aside)
