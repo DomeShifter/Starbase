@@ -73,6 +73,8 @@ mod drives_sweep_tests;
 mod drives_tests;
 mod driveview;
 #[cfg(test)]
+mod failed_read_drive_tests;
+#[cfg(test)]
 mod failed_read_moves_tests;
 #[cfg(test)]
 mod failed_read_names_tests;

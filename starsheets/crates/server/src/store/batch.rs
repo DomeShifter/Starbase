@@ -109,6 +109,19 @@ thread_local! {
     pub(crate) static STOP_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
+/// Tests (card 514): run by a chunk of this thread once its moves are planned, before the first.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_PLANNING: std::cell::Cell<Option<fn(&Store)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn after_planning(store: &Store) {
+    if let Some(run) = AFTER_PLANNING.take() {
+        run(store);
+    }
+}
+
 /// Test only: stores (by root) whose job parks after each chunk, lock let go, until released.
 #[cfg(test)]
 static PAUSE_AFTER_CHUNK: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
@@ -386,6 +399,8 @@ impl Store {
                 return Err(e);
             }
         }
+        #[cfg(test)]
+        after_planning(self);
         rec["pending"] = Value::Object(planned.iter().map(|(n, _, t)| (n.clone(), json!(t))).collect());
         rec["failed"] = Value::Object(failed.clone());
         rec["chunk"] = json!(true);

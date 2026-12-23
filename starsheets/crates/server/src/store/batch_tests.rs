@@ -398,6 +398,48 @@ fn a_put_back_cut_off_waits_for_its_bin() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// Card 514: a look at the ids fails after the plan was made and before the first move: nothing
+/// moves, no reserved name stays, and the next step does it all.
+#[test]
+fn a_failed_look_after_planning_moves_nothing() {
+    let (dir, store, ids) = library(3);
+    fs::create_dir_all(store.full("ann/Box")).unwrap();
+    let names = |folder: &str| {
+        let mut all: Vec<_> = fs::read_dir(store.full(folder)).unwrap().map(|e| e.unwrap().file_name()).collect();
+        all.sort();
+        all
+    };
+    let failing_step = |id: &str| {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        AFTER_PLANNING.set(Some(|store| {
+            crate::store::fail_next_read(&store.index_path());
+            store.load_json(&store.index_path());
+        }));
+        store.batch_step(id).unwrap_err()
+    };
+    let start = store.load_index();
+    let homes: Vec<String> = ids.iter().map(|id| start[id].rsplit_once('/').unwrap().0.to_string()).collect();
+    let seen =
+        || (homes.iter().map(|f| names(f)).collect::<Vec<_>>(), names("ann/Box"), store.load_index(), store.load_json(&store.bin_index_path()));
+
+    let id = move_job(&store, &ids, "ann/Box");
+    let before = seen();
+    failing_step(&id);
+    assert!(seen() == before, "the move: {:?}", seen().1);
+    assert!(store.batch_step(&id).unwrap());
+    assert!(ids.iter().all(|f| store.load_index()[f].starts_with("ann/Box/")));
+
+    let items = bin_by_batch(&store, &ids);
+    let id = restore_job(&store, &items);
+    let before = (seen(), names("ann/.bin"));
+    failing_step(&id);
+    assert!((seen(), names("ann/.bin")) == before, "the put-back: {:?}", seen().1);
+    assert!(store.batch_step(&id).unwrap());
+    let index = store.load_index();
+    assert!(ids.iter().all(|f| store.full(&index[f]).is_file() && index[f].starts_with("ann/Box/")));
+    let _ = fs::remove_dir_all(dir);
+}
+
 // ---------------------------------------------------------------- slice 4: move many
 
 fn move_job(store: &Store, ids: &[String], folder: &str) -> String {

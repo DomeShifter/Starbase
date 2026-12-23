@@ -116,6 +116,8 @@ impl Store {
                 }
             }
         }
+        #[cfg(test)]
+        super::after_planning(self);
         rec["pending"] = Value::Object(planned.iter().map(|(f, from, to)| (f.clone(), json!([from, to]))).collect());
         rec["failed"] = Value::Object(failed.clone());
         rec["results"] = Value::Object(results.clone());

@@ -1189,6 +1189,18 @@ pub(crate) fn end_fail_anywhere(path: &Path) -> bool {
     FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()).remove(path).is_none()
 }
 
+/// Tests (card 514): id maps no copy of is kept in memory, so every look reads the disk (as when the
+/// share's stat fails too).
+#[cfg(test)]
+pub(crate) static UNKEPT: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+#[cfg(test)]
+fn drop_if_unkept(path: &Path) {
+    if UNKEPT.lock().unwrap_or_else(|e| e.into_inner()).contains(path) {
+        snap::forget(path);
+    }
+}
+
 /// Why a file whose read was refused is not written over: it could not be read just now, or it is
 /// damaged.
 fn refused_write(path: &Path) -> io::Error {
@@ -2587,11 +2599,15 @@ impl Store {
     /// Every saved file id, held ones too: only for the walk and writes of the map.
     fn raw_index(&self) -> std::sync::Arc<Index> {
         let path = self.index_path();
+        #[cfg(test)]
+        drop_if_unkept(&path);
         snap::get(&path, || self.read_ids(&path))
     }
 
     fn raw_folders(&self) -> std::sync::Arc<Index> {
         let path = self.folders_path();
+        #[cfg(test)]
+        drop_if_unkept(&path);
         snap::get(&path, || self.read_ids(&path))
     }
 

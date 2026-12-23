@@ -21,11 +21,11 @@ pub(crate) struct W {
     ann: String,
     /// ann/Trip and ann/Trip/a.csv, both shared with bea.
     folder: String,
-    file: String,
+    pub(crate) file: String,
 }
 
 impl W {
-    fn record(&self, name: &str) -> Map<String, Value> {
+    pub(crate) fn record(&self, name: &str) -> Map<String, Value> {
         crate::lockstat::as_request(|| self.app.store.load_json(&self.app.store.meta().join(name)))
     }
     /// The next reads come from the disk, not from the copy kept in memory.
@@ -38,10 +38,10 @@ impl W {
         crate::store::end_fail_anywhere(&self.app.store.meta().join(name))
     }
     /// No write of this records file works until [`Self::unblock`].
-    fn block(&self, name: &str) {
+    pub(crate) fn block(&self, name: &str) {
         std::fs::create_dir_all(self.app.store.meta().join(format!("{name}.tmp/x"))).unwrap();
     }
-    fn unblock(&self, name: &str) {
+    pub(crate) fn unblock(&self, name: &str) {
         let _ = std::fs::remove_dir_all(self.app.store.meta().join(format!("{name}.tmp")));
     }
     /// Everything people have on the disk, and every record of it.
@@ -84,7 +84,7 @@ impl W {
     }
 }
 
-fn enc(path: &str) -> String {
+pub(crate) fn enc(path: &str) -> String {
     path.replace('/', "%2F").replace('+', "%2B").replace(' ', "%20")
 }
 
@@ -242,10 +242,9 @@ async fn putting_back_from_the_bin_is_whole_or_refused() {
     assert_eq!(std::fs::read(full("ann/Trip/a.csv.xmp")).unwrap(), b"edits");
 }
 
-/// A move of many files runs as a job after the answer: it ends, and every file is there. When the
-/// save after its moves fails, the id stays at the old place, as before card 514.
+/// A move of many files runs as a job after the answer: it ends, and no file loses its id.
 #[tokio::test]
-async fn a_batch_move_always_ends_with_every_file_there() {
+async fn a_batch_move_never_stays_running_or_loses_ids() {
     let w = world().await;
     let mut round = 0;
     for name in ["index.json", "batches.json"] {
@@ -269,11 +268,7 @@ async fn a_batch_move_always_ends_with_every_file_there() {
             }
             let fired = w.fired(name);
             let at = w.at().1;
-            if !w.app.store.full(&at).is_file() {
-                let (landed, was) = (w.app.store.full(&format!("{to}/a.csv")), w.app.store.full(&at));
-                assert!(fired && std::fs::read(&landed).unwrap() == b"a\n", "read {n} of {name}: no file at {at}");
-                std::fs::rename(landed, was).unwrap();
-            }
+            assert!(w.app.store.full(&at).is_file(), "read {n} of {name} failed: the id points at {at}, where no file is");
             if !fired {
                 assert_eq!(at, format!("{to}/a.csv"));
                 break;
