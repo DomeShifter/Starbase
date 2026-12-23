@@ -1146,6 +1146,24 @@ pub(crate) fn short_reads(path: &Path, n: usize, keep: usize) {
     SHORT_READ.with(|f| *f.borrow_mut() = Some((path.to_path_buf(), n, keep)));
 }
 
+/// Tests (card 514): files one read of which fails, on whatever thread it is made: how many reads
+/// work first.
+#[cfg(test)]
+static FAIL_ANYWHERE: std::sync::Mutex<BTreeMap<PathBuf, usize>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Tests: the read of `path` after the next `ok` ones fails once, whichever thread makes it (a
+/// route reads on blocking threads).
+#[cfg(test)]
+pub(crate) fn fail_read_anywhere(path: &Path, ok: usize) {
+    FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), ok);
+}
+
+/// Tests: ends [`fail_read_anywhere`]; whether that read came and failed.
+#[cfg(test)]
+pub(crate) fn end_fail_anywhere(path: &Path) -> bool {
+    FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()).remove(path).is_none()
+}
+
 /// `fs::read`, with the test hooks above.
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     #[cfg(test)]
@@ -1183,6 +1201,16 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
             }
             true
         });
+        let mut anywhere = FAIL_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner());
+        let fail = fail
+            || match anywhere.get_mut(path) {
+                Some(0) => anywhere.remove(path).is_some(),
+                Some(n) => {
+                    *n -= 1;
+                    false
+                }
+                None => false,
+            };
         if fail {
             return Err(io::Error::other("injected read failure"));
         }

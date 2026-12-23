@@ -96,6 +96,15 @@ pub fn spawn_blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static)
     })
 }
 
+/// Tests: runs `f` as one request of its own, on this thread.
+#[cfg(test)]
+pub fn as_request<T>(f: impl FnOnce() -> T) -> T {
+    let prev = CUR.with(|c| c.replace(Some(Arc::default())));
+    let out = f();
+    CUR.with(|c| *c.borrow_mut() = prev);
+    out
+}
+
 /// The store lock: a plain mutex that measures its callers.
 pub struct TimedMutex(Mutex<()>);
 

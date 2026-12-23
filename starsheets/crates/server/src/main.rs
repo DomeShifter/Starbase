@@ -72,6 +72,8 @@ mod drives_sweep_tests;
 #[cfg(test)]
 mod drives_tests;
 mod driveview;
+#[cfg(test)]
+mod failed_read_tests;
 mod findpath;
 #[cfg(test)]
 mod folder_leak_tests;
