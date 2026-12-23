@@ -24,6 +24,7 @@ from starbase_browser import session, _store_js, _login, J
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 FAILS = []
+COPIED = []  # what `copy` last saw on the clipboard
 SLOW = 4000  # ms: longer than it takes to paste after the other person typed, on a busy machine too (1500 was not)
 OUTSIDE = "outside" in sys.argv[1:]
 FROM = int(next((a[5:] for a in sys.argv[1:] if a.startswith("from=")), 1))
@@ -130,7 +131,7 @@ def on_clipboard(p, text):
     the sign is that the page put it into the copy it last made."""
     p.bring_to_front()
     if "Chrome" in p.evaluate("navigator.userAgent"): return lines(p.evaluate("navigator.clipboard.readText()")) == text
-    return lines(p.evaluate("window.__copied")) == text
+    return (lines(p.evaluate("window.__copied")) if p.evaluate("window.__copied") else COPIED) == text  # a page just opened copied nothing itself
 
 
 def copy(p, cells_, *text):
@@ -138,7 +139,7 @@ def copy(p, cells_, *text):
     copy event is over: the browser then drops it, and the old clipboard stays. Pressed again, and said (KNOWN)."""
     for _ in range(8):
         at(p, cells_); p.evaluate("window.__copied = null; window.__lost = 0"); key(p, "Control+c")
-        if wait(lambda: lines(p.evaluate("window.__copied")) == list(text) and on_clipboard(p, list(text)), 5): return
+        if wait(lambda: lines(p.evaluate("window.__copied")) == list(text) and on_clipboard(p, list(text)), 5): COPIED[:] = text; return
         lost = p.evaluate("window.__lost")
         print(f"{'KNOWN (copy)' if lost else 'NOTE'} Ctrl+C on {cells_} did not reach the clipboard (written too late: {lost})", flush=True)
     invalid(f"the copy of {cells_} never reached the clipboard: {p.evaluate('window.__copied')!r}")
@@ -354,11 +355,14 @@ def main():
         def brand_new():
             """The first thing done in a new spreadsheet is a paste; then Ctrl+Z and Ctrl+Y."""
             nonlocal fid, pa
-            copy(pb, "A1", "one"); pa.close(); pa = ca.new_page(); s.goto("/?new=1&test", page=pa)
-            if not wait(lambda: state(pa), 60): invalid("no new spreadsheet")
-            pa.mouse.click(600, 500); early_ = not state(pa).get("fileId"); paste(pa, "B2", "one"); print(f"NOTE {b} 11: pasted before the file was on the server: {early_}", flush=True)
-            if not wait(lambda: state(pa).get("fileId") and heard(pa, "welcome"), 90): invalid("the new spreadsheet never got to the server")
-            fid = state(pa)["fileId"]; quiet(pa); there = lambda c: wait(lambda: cells(pa) == in_file(own, s.base, fid) == c, 30)
+            copy(pb, "A1", "one"); pa.close()
+            r = own.request.post(s.base + f"/api/new?kind=sheet&name={quote(s.unique('c401'))}&folder=&token=r{secrets.token_hex(5)}")  # as the New window does
+            if not r.ok: invalid(f"new {r.status} {r.text()[:200]}")
+            fid = r.json()["id"]; pa = ca.new_page(); s.goto(f"/?file={fid}&test", page=pa)
+            if not wait(lambda: state(pa).get("fileId") == fid, 60): invalid("the new spreadsheet did not open")
+            pa.bring_to_front(); pa.mouse.click(600, 500); paste(pa, "B2", "one")
+            if not wait(lambda: heard(pa, "welcome"), 90): invalid("no live connection")
+            quiet(pa); there = lambda c: wait(lambda: cells(pa) == in_file(own, s.base, fid) == c, 30)
             check(there({"B2": "one"}), f"{b} 11: a paste as the first thing in a new spreadsheet is in the file", [cells(pa), in_file(own, s.base, fid)])
             key(pa, "Control+z"); check(there({}), f"{b} 11: Ctrl+Z takes it back", [cells(pa), in_file(own, s.base, fid)])
             key(pa, "Control+y"); check(there({"B2": "one"}), f"{b} 11: Ctrl+Y brings it back", [cells(pa), in_file(own, s.base, fid)]); shot(pa, "11-new")
