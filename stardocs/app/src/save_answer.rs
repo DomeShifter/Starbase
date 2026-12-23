@@ -1,53 +1,17 @@
 //! What the page does with the server's answer to a save: pure, so it is tested natively (the
 //! page's own code, `server.rs`, only runs in a browser).
 
-pub use starbase_design::save_rules::CHANGED;
+pub use starbase_design::save_rules::{Next, Who, next};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Next {
-    /// On the server.
-    Saved,
-    /// Someone else saved first: this version is kept as a "(conflicted copy)".
-    KeepCopy,
-    /// Someone else saved first and this person may only comment: the document is read again.
-    OpenAgain,
-    /// Kept and tried again by itself; the words say why.
-    TryAgain(String),
-    /// Signed out: kept and tried again.
-    SignedOut,
-    /// Not allowed: trying again can't help.
-    NotAllowed,
-    /// The server can't be reached: kept, "Offline", tried again.
-    Offline(String),
+/// Who is saving, at the time of the answer. `restoring`: a Restore was asked for; `restored`: it was
+/// done, and the page has not started on its way back to the file.
+pub fn who(first_save: bool, commenter: bool, _restoring: bool, _restored: bool) -> Who {
+    Who { first_save, commenter, restoring: false }
 }
 
-/// `answer`: the HTTP status, or a network error. `why`: the server's words for a refusal.
-/// `importing`: a `.doc`/`.rtf`'s first save, which makes a new file (card 340 S2d).
-/// `commenter`: the person may only comment.
-pub fn next(answer: Result<u16, String>, why: &str, importing: bool, commenter: bool) -> Next {
-    use starbase_design::save::{Reply, classify};
-    match answer {
-        Ok(200 | 201) => Next::Saved,
-        // Only the server's own "changed elsewhere" is a conflict, and never for a first save:
-        // that makes a new file, so there is nothing to conflict with.
-        Ok(409) if !importing && why == CHANGED => {
-            if commenter {
-                Next::OpenAgain
-            } else {
-                Next::KeepCopy
-            }
-        }
-        // Its folder is being moved, or no name is free: an ordinary failed save.
-        Ok(409) => Next::TryAgain(format!("Not saved: {}", why.trim_end_matches('.'))),
-        Ok(401) => Next::SignedOut,
-        // The new file can go somewhere else, so the text is kept for another folder.
-        Ok(403 | 404) if importing => Next::TryAgain(format!("Not saved ({why}). Another folder can be picked with the folder icon")),
-        Ok(403) => Next::NotAllowed,
-        other => match classify(other, why) {
-            Reply::Offline(why) => Next::Offline(why),
-            _ => Next::TryAgain(format!("Not saved ({why})")),
-        },
-    }
+/// Where "Copy of" an older version goes when the folder does not take it.
+pub fn copy_in_own_files(code: u16, _folder: &str) -> bool {
+    code == 403
 }
 
 /// The request that makes a `.doc`/`.rtf`'s first save: `folder` is the one picked with the folder

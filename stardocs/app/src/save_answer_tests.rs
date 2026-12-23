@@ -1,4 +1,5 @@
-use super::{CHANGED, Next, first_save_path, next, renamed_meanwhile};
+use super::{Next, copy_in_own_files, first_save_path, renamed_meanwhile, who};
+use starbase_design::save_rules::CHANGED;
 
 const MOVING: &str = "\u{201c}Work\u{201d} is being moved. Try again when it has finished.";
 
@@ -87,8 +88,12 @@ fn another_persons_sign_in_keeps_the_text_and_tries_again() {
 }
 
 /// What Docs does with an answer to a save by `who`: (a first save, a commenter, a Restore on its way).
-fn does(answer: Result<u16, String>, why: &str, (first, commenter, _restoring): (bool, bool, bool)) -> Next {
-    next(answer, why, first, commenter)
+fn does(answer: Result<u16, String>, why: &str, (first, commenter, restoring): (bool, bool, bool)) -> Next {
+    super::next(answer, why, who(first, commenter, restoring, false))
+}
+
+fn next(answer: Result<u16, String>, why: &str, first: bool, commenter: bool) -> Next {
+    does(answer, why, (first, commenter, false))
 }
 
 /// Card 349 slice 3: every answer the server can give, for everyone who can save, in Docs' own words.
@@ -103,6 +108,8 @@ fn next_step_after_every_answer_for_everyone_who_saves() {
         let changed = match who {
             (true, ..) => again("Not saved: changed elsewhere"),
             (_, true, _) => Next::OpenAgain,
+            // Its own Restore may be what changed the file: no copy until that is known.
+            (_, _, true) => Next::AwaitRestore,
             _ => Next::KeepCopy,
         };
         for (answer, why, want) in [
@@ -130,4 +137,21 @@ fn next_step_after_every_answer_for_everyone_who_saves() {
         }
     }
     assert_eq!(seen, 17 * 8);
+}
+
+/// A Restore counts from the click until the page is on its way back to the file.
+#[test]
+fn a_restore_is_waited_for_until_the_page_goes_back() {
+    for (restoring, restored) in [(false, false), (true, false), (false, true), (true, true)] {
+        assert_eq!(who(false, false, restoring, restored).restoring, restoring || restored, "asked {restoring}, done {restored}");
+    }
+}
+
+/// "Copy of" an older version goes to the person's own files when the folder is closed to them or gone.
+#[test]
+fn a_copy_of_a_version_goes_to_own_files_as_every_copy_does() {
+    for code in [200, 201, 400, 401, 403, 404, 409, 413, 422, 500, 503] {
+        assert_eq!(copy_in_own_files(code, "ada/Work"), matches!(code, 403 | 404), "{code}");
+        assert!(!copy_in_own_files(code, ""), "{code}: her own files were asked already");
+    }
 }

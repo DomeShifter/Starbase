@@ -53,7 +53,7 @@ use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, ne
 use crate::versions::Req;
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
-use starbase_design::save_rules::{conflicted_copy, copy_in_own_files, copy_words, split_or, take_place};
+use starbase_design::save_rules::{conflicted_copy, copy_in_own_files, copy_words, restored_place, split_or, take_place};
 use starbase_design::ui::version_client as vc;
 
 /// How long after a failed read of the file it is read again (milliseconds).
@@ -1405,10 +1405,14 @@ impl Link {
             let answer = fetch("POST", &api(&url), None, None).await;
             link.state.borrow_mut().restoring = false;
             match answer {
-                Ok((200, ..)) => {
-                    // Unless the page has moved on to a copy, which this did not change.
-                    if link.id().as_ref() == Some(&id) {
-                        link.state.borrow_mut().restored = true;
+                Ok((200, _, body)) => {
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    {
+                        let State { id: now, folder, restored, .. } = &mut *link.state.borrow_mut();
+                        // Unless the page has moved on to a copy, which this did not change.
+                        if restored_place(&id, v["folder"].as_str(), now.as_deref(), folder) {
+                            *restored = true;
+                        }
                     }
                     link.load_history(None);
                 }
@@ -1442,7 +1446,7 @@ impl Link {
             let (name, folder) = (link.name(), link.state.borrow().folder.clone());
             let copy = format!("Copy of {name}");
             let mut r = link.create(&folder, &copy, &bytes).await;
-            if matches!(r, Ok((403, ..))) {
+            if matches!(&r, Ok((code, ..)) if crate::save_answer::copy_in_own_files(*code, &folder)) {
                 r = link.create("", &copy, &bytes).await;
             }
             match r {
@@ -1557,16 +1561,6 @@ impl Link {
         });
     }
 
-    /// [`Link::keep_copy`] where the file is now: `refused`, the server's answer to the save, says so.
-    async fn keep_copy_beside(&self, refused: &[u8], name: &str, bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
-        let v: serde_json::Value = serde_json::from_slice(refused).unwrap_or_default();
-        {
-            let State { id, folder, .. } = &mut *self.state.borrow_mut();
-            take_place(None, v["folder"].as_str(), id, folder);
-        }
-        self.keep_copy(name, bytes).await
-    }
-
     /// Makes "<name> (conflicted copy)" beside the file, or in the person's own files when they
     /// can't add any there: the server's answer, and what to call the copy.
     async fn keep_copy(&self, name: &str, bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
@@ -1634,13 +1628,23 @@ impl Link {
             }
             None => self.create(&folder, &name, bytes).await,
         };
-        use crate::save_answer::{Next, next, renamed_meanwhile};
+        use crate::save_answer::{Next, next, renamed_meanwhile, who};
         let (answer, body) = match r {
             Ok((code, _, body)) => (Ok(code), body),
             Err(e) => (Err(e), Vec::new()),
         };
         let said = reason(answer.as_ref().copied().unwrap_or(0), &body);
-        let why = match next(answer, &said, importing.is_some(), self.comment_only()) {
+        let step = {
+            let mut s = self.state.borrow_mut();
+            let step = next(answer, &said, who(importing.is_some(), s.comment_only, s.restoring, s.restored));
+            if step.says_place() {
+                let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let State { id, folder, .. } = &mut *s;
+                take_place(None, v["folder"].as_str(), id, folder);
+            }
+            step
+        };
+        let why = match step {
             Next::Saved => {
                 let typed = importing.as_ref().and_then(|_| renamed_meanwhile(&name, &self.name()));
                 let stored = self.took(&body);
@@ -1689,7 +1693,10 @@ impl Link {
                 self.reopen();
                 return Answer::Copied;
             }
-            Next::KeepCopy => match self.keep_copy_beside(&body, &name, bytes).await {
+            // Kept until the Restore has its answer ([`Self::come_back`]): then it becomes a copy, or
+            // is sent again.
+            Next::AwaitRestore => return Answer::TryAgain(Reply::Changed),
+            Next::KeepCopy => match self.keep_copy(&name, bytes).await {
                 Ok((body, copy)) => {
                     let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
                     let how = {

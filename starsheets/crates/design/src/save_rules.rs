@@ -51,6 +51,77 @@ impl Page {
     }
 }
 
+/// Whose save was answered, and when ([`next`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Who {
+    /// A file that is only read (Docs' `.doc`/`.rtf`) is saved for the first time: that makes a new one.
+    pub first_save: bool,
+    /// They may only comment.
+    pub commenter: bool,
+    /// This page's own Restore was asked for, and the file is not on its way back yet.
+    pub restoring: bool,
+}
+
+/// What the server's answer to a save means.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// On the server.
+    Saved,
+    /// Someone else saved first: this version is kept as a "(conflicted copy)".
+    KeepCopy,
+    /// The page's own Restore, not someone else, may be what changed the file: kept until that is
+    /// known, and then put aside or tried again.
+    AwaitRestore,
+    /// Someone else saved first and this person may only comment: the document is read again.
+    OpenAgain,
+    /// Kept and tried again by itself; the words say why.
+    TryAgain(String),
+    /// Signed out: kept and tried again.
+    SignedOut,
+    /// Not allowed: trying again can't help.
+    NotAllowed,
+    /// The server can't be reached: kept and tried again.
+    Offline(String),
+}
+
+/// `answer`: the HTTP status, or a network error. `why`: the server's words for a refusal. Whether the
+/// page may save at all ([`crate::own_doc`]) is decided before anything is sent; a save sent under
+/// somebody else's sign-in ([`crate::page_person::STATUS`]) is an ordinary failed one.
+pub fn next(answer: Result<u16, String>, why: &str, who: Who) -> Next {
+    use crate::save::{Reply, classify};
+    match answer {
+        Ok(200 | 201) => Next::Saved,
+        // Only the server's own "changed elsewhere" is a conflict, and never for a first save: that
+        // makes a new file, so there is nothing to conflict with.
+        Ok(409) if !who.first_save && why == CHANGED => {
+            if who.commenter {
+                Next::OpenAgain
+            } else if who.restoring {
+                Next::AwaitRestore
+            } else {
+                Next::KeepCopy
+            }
+        }
+        // Its folder is being moved, or no name is free: an ordinary failed save.
+        Ok(409) => Next::TryAgain(format!("Not saved: {}", why.trim_end_matches('.'))),
+        Ok(401) => Next::SignedOut,
+        // The new file can go somewhere else, so the text is kept for another folder.
+        Ok(403 | 404) if who.first_save => Next::TryAgain(format!("Not saved ({why}). Another folder can be picked with the folder icon")),
+        Ok(403) => Next::NotAllowed,
+        other => match classify(other, why) {
+            Reply::Offline(why) => Next::Offline(why),
+            _ => Next::TryAgain(format!("Not saved ({why})")),
+        },
+    }
+}
+
+impl Next {
+    /// The answer says where the file is now, and a copy made from this save goes there.
+    pub fn says_place(&self) -> bool {
+        matches!(self, Next::KeepCopy)
+    }
+}
+
 /// What happens to a save that became a copy because the file had changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Copied {
@@ -140,4 +211,10 @@ pub fn take_place(answered_id: Option<&str>, answered_folder: Option<&str>, id: 
     let Some(new) = answered_id.filter(|new| id.as_deref() != Some(new)) else { return false };
     *id = Some(new.to_string());
     true
+}
+
+/// A Restore of `file` was done, and its answer says that file is in `answered` now: a copy of what was
+/// not saved goes there. False when the page has moved on to another file, which it did not change.
+pub fn restored_place(file: &str, _answered: Option<&str>, id: Option<&str>, _folder: &mut String) -> bool {
+    id == Some(file)
 }

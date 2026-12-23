@@ -28,7 +28,7 @@ use crate::savequeue::{
     Answer, Copied, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copied, copy_in_own_files, may_save, may_show, next, next_step,
     typed_too_early,
 };
-use starbase_design::save_rules::{conflicted_copy, copy_words, split_or, take_place};
+use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -580,13 +580,13 @@ impl Link {
                     self.set_page(older);
                 }
             }
-            Show::Restored(file) if self.id().as_ref() == Some(&file) => {
+            Show::Restored(file, folder) if self.restored(&file, folder.as_deref()) => {
                 if self.save_typing(app) {
                     self.set_page(Page::Returning { restored: true });
                 }
             }
             // Or the page has moved on to a copy, which that Restore did not change.
-            Show::Current | Show::Restored(_) => {
+            Show::Current | Show::Restored(..) => {
                 let go = {
                     let s = self.state.borrow();
                     back_to_file(s.page, s.dirty || s.saves.unsaved())
@@ -912,16 +912,6 @@ impl Link {
         });
     }
 
-    /// [`Link::keep_copy`] where the file is now: `refused`, the server's answer to the save, says so.
-    async fn keep_copy_beside(&self, refused: &[u8], bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
-        let v: serde_json::Value = serde_json::from_slice(refused).unwrap_or_default();
-        {
-            let State { id, folder, .. } = &mut *self.state.borrow_mut();
-            take_place(None, v["folder"].as_str(), id, folder);
-        }
-        self.keep_copy(bytes).await
-    }
-
     /// Makes "<name> (conflicted copy)" beside the file, or in the person's own files when they
     /// can't add any there: the server's answer, and what to call the copy.
     async fn keep_copy(&self, bytes: &[u8]) -> Result<(Vec<u8>, String), String> {
@@ -981,10 +971,16 @@ impl Link {
             // Perhaps a folder move: asked at once, so the page says so.
             self.state.borrow_mut().watch.now();
         }
-        let why = match next(answer, &said, self.restoring()) {
+        let step = next(answer, &said, self.restoring());
+        if step.says_place() {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let State { id, folder, .. } = &mut *self.state.borrow_mut();
+            take_place(None, v["folder"].as_str(), id, folder);
+        }
+        let why = match step {
             Next::Saved => return Answer::Stored(self.took(&body)),
             Next::AwaitRestore => return Answer::TryAgain,
-            Next::KeepCopy => match self.keep_copy_beside(&body, bytes).await {
+            Next::KeepCopy => match self.keep_copy(bytes).await {
                 Ok((body, copy)) => {
                     let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
                     let how = copied(self.state.borrow().page, self.restoring());
@@ -1009,10 +1005,18 @@ impl Link {
                 self.ctx.request_repaint();
                 return Answer::Refused;
             }
-            Next::TryAgain(why) => why,
+            // `savequeue::next` says it is offline in the words of a failed save, and nobody only comments.
+            Next::TryAgain(why) | Next::Offline(why) => why,
+            Next::OpenAgain => said,
         };
         self.fail(&format!("{why}. {TRYING}"));
         Answer::TryAgain
+    }
+
+    /// `file` was restored, and is in `folder` now. False: the page has moved on to another file.
+    fn restored(&self, file: &str, folder: Option<&str>) -> bool {
+        let State { id, folder: ours, .. } = &mut *self.state.borrow_mut();
+        restored_place(file, folder, id.as_deref(), ours)
     }
 
     /// A Restore was asked for, and the file is not on its way back yet.
