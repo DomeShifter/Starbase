@@ -738,12 +738,7 @@ impl PhotoMode {
         let mut close = false;
         let mut add = false;
         let title = format!("Add photos to {}", p.album.name);
-        // Thumbnails are asked for before the dialog borrows the picker.
-        for x in p.pics.iter().take(120) {
-            self.want_id(ctx, store, &x.id, x.v.as_deref(), SMALL);
-        }
         let frame = self.frame;
-        let tex: Vec<Option<egui::TextureHandle>> = p.pics.iter().map(|x| self.tex.get(&(x.id.clone(), SMALL), frame)).collect();
         let mut cancel = false;
         let mut near_end = false;
         house::dialog(ctx, "photos_add_photos", 4.0 * (PICK_TILE + 4.0) + 24.0, &title, Some(&mut close), |ui| {
@@ -754,11 +749,29 @@ impl PhotoMode {
             }
             let scrolled = egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    for (i, (x, t)) in p.pics.iter().zip(&tex).enumerate() {
+                    let n = p.pics.len();
+                    if n == 0 {
+                        return;
+                    }
+                    // Card 350: only the tiles on screen (and a row or two either side) are drawn,
+                    // in a grid as tall as with all of them.
+                    let (gap, step) = (4.0, PICK_TILE + 4.0);
+                    let per = starbase_design::virt::per_row(ui.available_width(), PICK_TILE, gap);
+                    let rows = n.div_ceil(per);
+                    let size = vec2(n.min(per) as f32 * step - gap, rows as f32 * step - gap);
+                    let (grid, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let clip = ui.clip_rect();
+                    let seen = starbase_design::virt::rows_in(clip.top() - grid.top(), clip.bottom() - grid.top(), step, rows, 2);
+                    for i in seen.start * per..(seen.end * per).min(n) {
+                        let x = &p.pics[i];
+                        // Asked for while on show: a picture let go while it was off screen comes back.
+                        self.want_id(ctx, store, &x.id, x.v.as_deref(), SMALL);
+                        let t = self.tex.get(&(x.id.clone(), SMALL), frame);
                         // Already in the album: ticked, and can't be taken off here.
                         let locked = have.contains(&x.id);
-                        let (rect, resp) = ui.allocate_exact_size(vec2(PICK_TILE, PICK_TILE), Sense::click());
+                        let at = grid.min + vec2((i % per) as f32 * step, (i / per) as f32 * step);
+                        let rect = Rect::from_min_size(at, vec2(PICK_TILE, PICK_TILE));
+                        let resp = ui.interact(rect, ui.scope_id().with(("picker_tile", i)), Sense::click());
                         house::target(ctx, &format!("picker:tile:{i}"), rect);
                         let painter = ui.painter_at(rect);
                         painter.rect_filled(rect, 0, Color32::from_rgb(0xE8, 0xEA, 0xED));
@@ -794,6 +807,11 @@ impl PhotoMode {
                 None => {}
             }
         });
+        // The first ones are asked for, and kept, wherever the grid is.
+        for x in p.pics.iter().take(120) {
+            self.want_id(ctx, store, &x.id, x.v.as_deref(), SMALL);
+            self.tex.get(&(x.id.clone(), SMALL), frame);
+        }
         if starbase_design::typing::escape_pressed(ctx) {
             close = true;
         }

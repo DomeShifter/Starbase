@@ -44,7 +44,7 @@ fn q(name: Option<&str>) -> HashMap<String, String> {
 }
 
 fn delete_forever(store: &Store, name: &str) -> R<Reply> {
-    store.route_bin("DELETE", &["bin".into()], &q(Some(name)), &mut store.load_index(), None)
+    store.route_bin_said("DELETE", &["bin".into()], &q(Some(name)), &mut store.load_index(), None)
 }
 
 /// Runs `f` with a crash injected at step `k`; true if it crashed.
@@ -207,7 +207,7 @@ fn an_unreadable_bin_json_is_refused_never_read_as_empty() {
     let saved = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
     fs::create_dir_all(&path).unwrap();
-    assert!(l.store.route_bin("GET", &["bin".into()], &q(None), &mut l.store.load_index(), None).is_err(), "Bin page from an empty map");
+    assert!(l.store.route_bin_said("GET", &["bin".into()], &q(None), &mut l.store.load_index(), None).is_err(), "Bin page from an empty map");
     assert!(delete_forever(&l.store, "Proj").is_err(), "Delete forever from an empty map");
     assert!(l.dir.join("ann/.bin/Proj").exists(), "item deleted on an unreadable bin.json");
     let mut index = l.store.load_index();
@@ -240,7 +240,7 @@ fn a_put_back_after_a_crash_at_step_1_keeps_the_history() {
             CRASH_AFTER_RECORD.with(|c| c.set(false));
         } else {
             assert!(crashed_at(1, || {
-                let _ = l.store.route_bin("POST", &["bin".into(), "restore".into()], &q(Some("Proj")), &mut l.store.load_index(), None);
+                let _ = l.store.route_bin_said("POST", &["bin".into(), "restore".into()], &q(Some("Proj")), &mut l.store.load_index(), None);
             }));
         }
         assert!(l.dir.join("ann/Proj/a.txt").is_file() && !l.dir.join("ann/.bin/Proj").exists(), "many={many}: not moved back");
@@ -302,7 +302,7 @@ fn card446_a_failed_delete_forever_is_an_error() {
         // The item goes from the disk right after the Bin was listed: the rename then fails.
         let listing = l.store.list_space_bins("ann");
         fs::rename(l.dir.join("ann/.bin/Proj"), l.dir.join("elsewhere")).unwrap();
-        let r = l.store.route_bin("DELETE", &["bin".into()], &q(name), &mut l.store.load_index(), Some(listing));
+        let r = l.store.route_bin_said("DELETE", &["bin".into()], &q(name), &mut l.store.load_index(), Some(listing));
         assert_eq!(r.err().map(|b| b.code), Some(500), "{name:?}");
         assert!(l.dir.join("elsewhere/a.txt").is_file());
         assert_eq!(version_dirs(&l), vec![true, true], "{name:?}: nothing of it was deleted");

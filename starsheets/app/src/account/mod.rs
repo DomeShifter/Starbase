@@ -11,6 +11,10 @@ use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 use wasm_bindgen::JsCast;
 
+use crate::account_pure::{
+    FolderRow, PathAnswer, SettingsDraft, ago, backup_list_failed, backup_list_shown, backups_damaged_line, list_key, overlay_tags, settings_labels,
+    storage_children, storage_folders, storage_has_files, stored_line,
+};
 use crate::files::{Method, fetch};
 use crate::house;
 use crate::theme;
@@ -310,12 +314,6 @@ thread_local! {
 /// The test hook's copy of the Storage tab's "Stored on the server in …" line.
 pub(crate) fn storage_stored() -> String {
     STORAGE_STORED.with(|s| s.borrow().clone())
-}
-
-/// "Stored on the server in <data folder name>/<user>": only the last part of the data folder.
-fn stored_line(location: &str, username: &str) -> String {
-    let folder = location.trim_end_matches('/').rsplit('/').next().filter(|f| !f.is_empty()).unwrap_or("the data folder");
-    if username.is_empty() { format!("Stored on the server in {folder}") } else { format!("Stored on the server in {folder}/{username}") }
 }
 
 const PHOTOS_AVAILABLE: &str = "starbase_photos_available";
@@ -747,29 +745,6 @@ struct PendingAdd {
     answer: Option<PathAnswer>,
 }
 
-/// The server's dry-run answer for a pending folder.
-#[derive(Clone, Debug, PartialEq)]
-enum PathAnswer {
-    Fine,
-    Refused(String),
-    /// The warning text and how many folders come off.
-    Warn(String, usize),
-}
-
-impl PathAnswer {
-    /// Reads a dry-run reply: 2xx fine, 409 `would_remove` a warning, anything else refused.
-    fn from_reply(status: u16, v: &Json, into: &str) -> PathAnswer {
-        match v["would_remove"].as_array() {
-            Some(list) if status == 409 => {
-                let names: Vec<String> = list.iter().map(entry_name).collect();
-                PathAnswer::Warn(removal_warning(&names, into), names.len())
-            }
-            _ if (200..300).contains(&status) => PathAnswer::Fine,
-            _ => PathAnswer::Refused(v["error"].as_str().unwrap_or("This folder can't be added.").to_string()),
-        }
-    }
-}
-
 struct PathEditor {
     kind: &'static str,
     id: Option<String>,
@@ -789,37 +764,6 @@ struct PathUndo {
 
 /// Shown in Settings > Folders and > Photos until the lists arrive.
 const LOADING_FOLDERS: &str = "Loading folders…";
-
-/// The list's key in `GET api/library-paths` for a list name in the URL ("photos-only" → "photos_only").
-fn list_key(kind: &str) -> &'static str {
-    match kind {
-        "photos" => "photos",
-        "photos-only" => "photos_only",
-        _ => "drive",
-    }
-}
-
-/// A list entry's name: its label, else its last folder.
-fn entry_name(e: &Json) -> String {
-    match e["label"].as_str().filter(|l| !l.is_empty()) {
-        Some(label) => label.to_string(),
-        None => crate::folderpick::short_name(e["path"].as_str().unwrap_or_default()).to_string(),
-    }
-}
-
-/// Card 170 warning before Save: "Saving will remove “Music” from the list, because it's inside “media”."
-/// Names up to 3 folders, then "and N more".
-fn removal_warning(names: &[String], into: &str) -> String {
-    let q = |n: &String| format!("\u{201c}{n}\u{201d}");
-    let shown: Vec<String> = names.iter().take(3).map(q).collect();
-    let list = match (shown.len(), names.len().saturating_sub(3)) {
-        (_, more) if more > 0 => format!("{} and {more} more", shown.join(", ")),
-        (1, _) => shown[0].clone(),
-        _ => format!("{} and {}", shown[..shown.len() - 1].join(", "), shown[shown.len() - 1]),
-    };
-    let (verb, it) = if names.len() == 1 { ("it's", "Its") } else { ("they're", "Their") };
-    format!("Saving will remove {list} from the list, because {verb} inside \u{201c}{into}\u{201d}. {it} files stay where they are.")
-}
 
 thread_local! {
     /// What the Folders tab shows, for the test hook.
@@ -1073,50 +1017,8 @@ const BACKUP_FOLDER_DAMAGED: &str = "The backup folder is damaged";
 const BACKUP_DELETE_NOTE: &str =
     "To remove a backup, use Delete here, not a file browser: backups share pieces, so deleting files by hand can damage other backups.";
 
-/// The line over the list when backups lost pieces to files deleted outside Starbase.
-fn backups_damaged_line(n: usize) -> Option<String> {
-    let what = match n {
-        0 => return None,
-        1 => "1 backup can't".to_string(),
-        n => format!("{n} backups can't"),
-    };
-    Some(format!("Some backup files were deleted outside Starbase. {what} be fully restored (marked below). The next backup puts back what it can."))
-}
 /// The line above the list while backups are off (restore keeps working).
 const BACKUPS_OFF_RESTORE: &str = "Existing backups can still be restored.";
-
-/// What the backups list shows (card 211): `off` (backups off and none to list, or still asking),
-/// `off-list` (off, but backups are there to restore), `loading`, `none` or `list`.
-fn backup_list_shown(enabled: bool, list: Option<&[Json]>) -> &'static str {
-    match (enabled, list) {
-        (false, Some([_, ..])) => "off-list",
-        (false, _) => "off",
-        (true, None) => "loading",
-        (true, Some([])) => "none",
-        (true, Some(_)) => "list",
-    }
-}
-
-/// A list that couldn't be read: the server's (plain) message while backups are on; while they
-/// are off, no backups and no error at all (card 211).
-fn backup_list_failed(enabled: bool, e: String) -> Result<Vec<Json>, String> {
-    if enabled { Err(e) } else { Ok(Vec::new()) }
-}
-
-/// How long ago, in words ("just now", "5 minutes ago", "3 days ago").
-fn ago(secs: f64) -> String {
-    let s = secs.max(0.0);
-    let (n, unit) = if s < 120.0 {
-        return "just now".into();
-    } else if s < 7200.0 {
-        ((s / 60.0) as u64, "minute")
-    } else if s < 172_800.0 {
-        ((s / 3600.0) as u64, "hour")
-    } else {
-        ((s / 86_400.0) as u64, "day")
-    };
-    format!("{n} {unit}s ago")
-}
 
 fn link_preview_reply(v: Json) -> Reply {
     Reply::LinkPreview(v["on"].as_bool().unwrap_or(false))
@@ -1144,70 +1046,6 @@ thread_local! {
     static SETTINGS_WAITING: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Choices made in the Settings window that wait for its Save (card 130). Each keeps what to put back on Cancel.
-#[derive(Default)]
-struct SettingsDraft {
-    /// The colour scheme before the first pick (the pick shows at once as a preview).
-    scheme: Option<starbase_design::scheme::Scheme>,
-    /// "Only on this computer" before the first change (card 142 slice 3b).
-    only_here: Option<bool>,
-    /// What Save sends to the account: only a scheme picked while the switch is off (review r1 S2).
-    scheme_send: starbase_design::scheme::SchemeDraft,
-    /// Sign-up switch and code before the first change.
-    signup: Option<(bool, String)>,
-    /// Link previews switch before the first change.
-    preview: Option<bool>,
-    /// Face recognition as picked (only while it differs from the server).
-    faces: Option<bool>,
-    /// AI tags fields picked: "on", "model", "describe".
-    tags: serde_json::Map<String, Json>,
-}
-
-impl SettingsDraft {
-    /// Names of what waits for Save, in tab order (test hook).
-    fn waiting(&self) -> Vec<&'static str> {
-        let mut w = Vec::new();
-        if self.scheme.is_some() {
-            w.push("appearance");
-        }
-        if self.faces.is_some() {
-            w.push("faces");
-        }
-        for k in ["on", "model", "describe"] {
-            if self.tags.contains_key(k) {
-                w.push(match k {
-                    "on" => "tags",
-                    "model" => "tags-model",
-                    _ => "tags-describe",
-                });
-            }
-        }
-        if self.signup.is_some() {
-            w.push("signup");
-        }
-        if self.preview.is_some() {
-            w.push("link-preview");
-        }
-        w
-    }
-}
-
-/// The AI tags state as shown: the server's, with the choices waiting for Save laid over it.
-fn overlay_tags(state: &Json, draft: &serde_json::Map<String, Json>) -> Json {
-    let mut v = state.clone();
-    if let Some(on) = draft.get("on") {
-        v["on"] = on.clone();
-    }
-    if let Some(m) = draft.get("model") {
-        v["model"] = m.clone();
-        v["model_chosen"] = json!(true);
-    }
-    if let Some(d) = draft.get("describe") {
-        v["describe"]["on"] = d.clone();
-    }
-    v
-}
-
 /// The room a Settings tab's scroll area has under the title and tabs.
 fn settings_room(ctx: &egui::Context) -> f32 {
     starbase_design::ui::settings_room(ctx.content_rect().height())
@@ -1218,10 +1056,6 @@ fn settings_scroll<R>(ui: &mut Ui, area: egui::ScrollArea, body: impl FnOnce(&mu
     let out = starbase_design::ui::dialog_scroll(ui, area, body);
     house::target(ui.ctx(), "settings:scroll", out.inner_rect);
     out
-}
-
-fn settings_labels(owner: bool) -> &'static [&'static str] {
-    if owner { &["Appearance", "Photos", "Folders", "Backups"] } else { &["Appearance", "Photos", "Folders"] }
 }
 
 fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&mut Ui) -> R) -> R {
@@ -4405,206 +4239,6 @@ impl Account {
     }
 }
 
-/// A list of folder paths from the server's api/storage reply (`key`: "folders" or "has_files").
-/// What a Settings > Folders row shows (card 139): the name (its label, else the folder's own
-/// name) and the grey second line (where it is, or why it can't be reached).
-#[derive(Debug, PartialEq)]
-struct FolderRow {
-    name: String,
-    detail: String,
-}
-
-impl FolderRow {
-    fn new(username: &str, path: &str, label: &str, available: bool) -> Self {
-        let place = crate::folderlist::show_path(username, path);
-        let name = if !label.is_empty() { label.to_string() } else { place.rsplit(" \u{203a} ").next().unwrap_or(&place).to_string() };
-        let detail = if !available {
-            "Can't use this folder: it was moved, its drive is not connected, or it is not one of your folders".to_string()
-        } else if place == name {
-            String::new()
-        } else {
-            place
-        };
-        FolderRow { name, detail }
-    }
-}
-
-fn storage_folders(v: &Json, key: &str) -> Vec<String> {
-    v[key].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect()
-}
-
-/// Whether folder `f` ("" = the top) already holds Starbase files.
-fn storage_has_files(v: &Json, f: &str) -> bool {
-    if f.is_empty() { v["top_has_files"].as_bool().unwrap_or(false) } else { storage_folders(v, "has_files").iter().any(|h| h == f) }
-}
-
-/// The folders inside `at` for the storage picker, with "in use" / "has Starbase files" as dim
-/// notes. The server's list is flat (every folder it can reach), so it is answered here.
-fn storage_children(v: &Json, at: &str) -> (Vec<crate::folderpick::Folder>, Option<String>) {
-    let all = storage_folders(v, "folders");
-    let current = v["current"].as_str().unwrap_or("");
-    let parent = |f: &str| f.rsplit_once('/').map_or("", |(p, _)| p).to_string();
-    let note = |f: &str| {
-        if f == current {
-            "in use".to_string()
-        } else if storage_has_files(v, f) {
-            "has Starbase files".to_string()
-        } else {
-            String::new()
-        }
-    };
-    let mut kids: Vec<crate::folderpick::Folder> = all
-        .iter()
-        .filter(|f| parent(f) == at)
-        .map(|f| crate::folderpick::Folder {
-            name: f.rsplit('/').next().unwrap_or(f).to_string(),
-            note: note(f),
-            inside: all.iter().any(|g| parent(g) == *f),
-            blocked: None,
-        })
-        .collect();
-    kids.sort_by_key(|f| f.name.to_lowercase());
-    (kids, None)
-}
-
-#[cfg(test)]
-mod storage_picker_tests {
-    use super::{storage_children, storage_has_files};
-    use serde_json::json;
-
-    #[test]
-    fn children_carry_the_dim_notes() {
-        let v = json!({ "current": "data", "folders": ["data", "old", "old/x", "b"], "has_files": ["old"], "top_has_files": true });
-        let (kids, here) = storage_children(&v, "");
-        let rows: Vec<(&str, &str, bool)> = kids.iter().map(|f| (f.name.as_str(), f.note.as_str(), f.inside)).collect();
-        assert_eq!(rows, [("b", "", false), ("data", "in use", false), ("old", "has Starbase files", true)]);
-        assert_eq!(here, None);
-        assert_eq!(storage_children(&v, "old").0.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["x"]);
-        assert!(storage_has_files(&v, "") && storage_has_files(&v, "old") && !storage_has_files(&v, "b"));
-    }
-}
-
-#[cfg(test)]
-mod backup_list_tests {
-    use super::{backup_list_failed, backup_list_shown};
-    use serde_json::json;
-
-    #[test]
-    fn backups_off_with_backups_there_still_lists_them() {
-        let one = [json!({ "id": "abc" })];
-        assert_eq!(backup_list_shown(false, Some(&one)), "off-list");
-        assert_eq!(backup_list_shown(true, Some(&one)), "list");
-    }
-
-    #[test]
-    fn backups_off_with_a_missing_or_broken_store_just_says_off() {
-        // Missing store: the server lists none; broken: the list fails. Either way no error while off.
-        assert_eq!(backup_list_shown(false, Some(&[])), "off");
-        assert_eq!(backup_list_shown(false, None), "off");
-        let got = backup_list_failed(false, "That backup couldn't be read.".into()).unwrap();
-        assert!(got.is_empty());
-        assert_eq!(backup_list_shown(false, Some(&got)), "off");
-        // On: the plain error is shown, and an empty folder is "none".
-        assert_eq!(backup_list_failed(true, "x".into()), Err("x".to_string()));
-        assert_eq!(backup_list_shown(true, Some(&[])), "none");
-        assert_eq!(backup_list_shown(true, None), "loading");
-        assert_eq!(super::backups_damaged_line(0), None);
-        assert!(super::backups_damaged_line(1).unwrap().contains(" 1 backup can't be fully restored"));
-        assert!(super::backups_damaged_line(2).unwrap().contains(" 2 backups can't be fully restored"));
-    }
-}
-
-#[cfg(test)]
-mod settings_tab_tests {
-    use serde_json::json;
-
-    #[test]
-    fn waiting_choices_show_over_the_server_state() {
-        let mut draft = serde_json::Map::new();
-        let server = json!({"on": false, "model": "standard", "model_chosen": false, "describe": {"on": false, "have": true}});
-        assert_eq!(super::overlay_tags(&server, &draft), server, "nothing waiting: the server's state");
-        draft.insert("on".into(), json!(true));
-        draft.insert("model".into(), json!("large"));
-        draft.insert("describe".into(), json!(true));
-        let shown = super::overlay_tags(&server, &draft);
-        assert_eq!(shown["on"], json!(true));
-        assert_eq!(shown["model"], json!("large"));
-        assert_eq!(shown["model_chosen"], json!(true));
-        assert_eq!(shown["describe"], json!({"on": true, "have": true}));
-        assert_eq!(server["on"], json!(false), "the server's copy is unchanged");
-    }
-
-    #[test]
-    fn the_test_hook_names_what_waits_for_save() {
-        let mut d = super::SettingsDraft::default();
-        assert!(d.waiting().is_empty());
-        d.scheme = Some(starbase_design::scheme::Scheme::Dark);
-        d.faces = Some(true);
-        d.tags.insert("describe".into(), json!(true));
-        d.preview = Some(false);
-        assert_eq!(d.waiting(), ["appearance", "faces", "tags-describe", "link-preview"]);
-    }
-    #[test]
-    fn one_folders_tab_and_no_server_or_storage_tab() {
-        assert_eq!(super::settings_labels(true), ["Appearance", "Photos", "Folders", "Backups"]);
-        assert_eq!(super::settings_labels(false), ["Appearance", "Photos", "Folders"]);
-    }
-}
-
-#[cfg(test)]
-mod folder_row_tests {
-    use super::FolderRow;
-
-    #[test]
-    fn removal_warning_names_up_to_three_then_counts() {
-        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            removal_warning(&n(&["Music"]), "media"),
-            "Saving will remove \u{201c}Music\u{201d} from the list, because it's inside \u{201c}media\u{201d}. Its files stay where they are."
-        );
-        assert!(
-            removal_warning(&n(&["A", "B"]), "x")
-                .starts_with("Saving will remove \u{201c}A\u{201d} and \u{201c}B\u{201d} from the list, because they're")
-        );
-        assert!(removal_warning(&n(&["A", "B", "C", "D", "E"]), "x").contains("\u{201c}C\u{201d} and 2 more"));
-        assert_eq!((list_key("photos-only"), list_key("photos"), list_key("drive")), ("photos_only", "photos", "drive"));
-        assert_eq!(entry_name(&json!({"path": "srv/media/Music", "label": ""})), "Music");
-        assert_eq!(entry_name(&json!({"path": "x", "label": "Tax 2026"})), "Tax 2026");
-    }
-
-    #[test]
-    fn name_is_the_label_or_the_last_folder() {
-        let r = FolderRow::new("ann", "ann/Documents", "", true);
-        assert_eq!(r, FolderRow { name: "Documents".into(), detail: "My files \u{203a} Documents".into() });
-        let top = FolderRow::new("ann", "ann", "", true);
-        assert_ne!(top.name, top.detail, "a root must not show its name twice");
-        let r = FolderRow::new("ann", "shared/Family/Photos", "Family photos", true);
-        assert_eq!(r.name, "Family photos");
-        assert_eq!(r.detail, "shared \u{203a} Family \u{203a} Photos");
-        assert_eq!(FolderRow::new("ann", "ann", "", true).name, "My files");
-    }
-
-    #[test]
-    fn a_missing_folder_says_why() {
-        let r = FolderRow::new("ann", "ann/Old phone", "", false);
-        assert_eq!(r.name, "Old phone");
-        assert!(r.detail.starts_with("Can't use this folder"));
-        assert_eq!(stored_line("/srv/data", "ann"), "Stored on the server in data/ann");
-        assert_eq!(stored_line("", "ann"), "Stored on the server in the data folder/ann");
-    }
-}
-
-#[cfg(test)]
-mod removed_word_tests {
-    /// Card 116 (James): one word for taking a folder off a list, "Removed", in every list.
-    #[test]
-    fn every_folder_list_says_removed() {
-        let src = include_str!("account.rs");
-        assert!(!src.contains(concat!("taken off", " the list.")));
-        assert!(src.matches("\"Folder removed.\"").count() >= 3);
-    }
-}
-
 #[cfg(test)]
 mod folders_strip_tests {
     use super::*;
@@ -4657,6 +4291,7 @@ mod folders_strip_tests {
 #[cfg(test)]
 mod card170_settings_tests {
     use super::*;
+    use crate::account_pure::removal_warning;
     use egui_kittest::{Harness, kittest::Queryable};
 
     /// The Folders tab with the inline "Add folder" card for `shown`, after the server's dry run
@@ -4703,14 +4338,6 @@ mod card170_settings_tests {
         assert_eq!(state["card"]["text"], removal_warning(&["Music".to_string()], "2019").as_str());
         assert!(words.contains(&"Save and remove 1".to_string()), "{words:?}");
         assert!(!words.iter().any(|w| w.starts_with("Other refusals")), "the tip is for refusals only");
-    }
-
-    #[test]
-    fn dry_run_answers_read_as_fine_refused_or_warning() {
-        assert_eq!(PathAnswer::from_reply(200, &json!({"ok": true}), "a"), PathAnswer::Fine);
-        assert_eq!(PathAnswer::from_reply(400, &json!({"error": "No."}), "a"), PathAnswer::Refused("No.".into()));
-        let w = PathAnswer::from_reply(409, &json!({"would_remove": [{"path": "u/a/b"}, {"path": "u/a/c"}]}), "a");
-        assert!(matches!(w, PathAnswer::Warn(_, 2)), "{w:?}");
     }
 
     #[test]

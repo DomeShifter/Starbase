@@ -21,6 +21,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
+use caller::Asked;
+pub use caller::Caller;
+
 /// Days something stays in the bin before it's deleted for good.
 pub const BIN_DAYS: i64 = 30;
 
@@ -703,6 +706,7 @@ mod batch;
 #[cfg(test)]
 mod bin_crash_tests;
 mod binroles;
+mod caller;
 pub(crate) mod claims;
 #[cfg(test)]
 mod claims_tests;
@@ -3874,8 +3878,9 @@ impl Store {
 
     // ------------------------------------------------------------ the API
 
-    /// Answers one /api/ request (after the login check). `p` = path parts after "api".
-    pub fn route(&self, method: &str, p: &[String], q: &HashMap<String, String>, if_match: Option<&str>, body: &[u8]) -> R<Reply> {
+    /// Answers one /api/ request (after the login check). `p` = path parts after "api"; `q` = what
+    /// the person sent in the address; `by` = who asks, from the gate ([`Caller`]), never from `q`.
+    pub fn route(&self, method: &str, p: &[String], q: &HashMap<String, String>, by: &Caller, if_match: Option<&str>, body: &[u8]) -> R<Reply> {
         // Card 277: the name placeholders this request makes are filled (or handed to a job) by
         // the time it ends; their journal entries go then.
         let _claims = claims::Scope::enter();
@@ -3889,8 +3894,11 @@ impl Store {
         if (method == "POST" && p.len() == 1 && p[0] == "files") || pieces {
             let path = self.index_path();
             let mut index = snap::take(&path, || self.read_ids(&path));
-            let r =
-                if pieces { self.route_uploads(method, p, q, body, &mut index) } else { self.route_files(method, p, q, if_match, body, &mut index) };
+            let r = if pieces {
+                self.route_uploads(method, p, q, by, body, &mut index)
+            } else {
+                self.route_files(Asked { method, p, q, by, body }, if_match, &mut index)
+            };
             // A failed upload may have added an id it never saved: the next read loads the file.
             if r.is_ok() {
                 snap::put(&path, index);
@@ -3900,19 +3908,19 @@ impl Store {
         let mut index = self.load_index();
         let head = p.first().map(String::as_str);
         match head {
-            Some("files") => self.route_files(method, p, q, if_match, body, &mut index),
-            Some("folders") => self.route_folders(method, p, q, &mut index),
-            Some("bin") => self.route_bin_with(method, p, q, &mut index, None, body),
-            Some("transfers") => self.route_transfers(method, p, q),
-            Some("usage") if p.len() == 1 && method == "GET" => self.storage(q),
+            Some("files") => self.route_files(Asked { method, p, q, by, body }, if_match, &mut index),
+            Some("folders") => self.route_folders(method, p, q, by, &mut index),
+            Some("bin") => self.route_bin_with(Asked { method, p, q, by, body }, &mut index, None),
+            Some("transfers") => self.route_transfers(method, p, by),
+            Some("usage") if p.len() == 1 && method == "GET" => self.storage(by),
             _ => Err(Bad::new(404, "not found")),
         }
     }
 
     /// GET /api/usage: bytes used by the person's own files (their space, hidden folders and the
     /// bin left out), what their bin holds, and the free space of the disk. There is no quota.
-    fn storage(&self, q: &HashMap<String, String>) -> R<Reply> {
-        let space = if self.spaces { rel(qs(q, "space"))? } else { String::new() };
+    fn storage(&self, by: &Caller) -> R<Reply> {
+        let space = if self.spaces { rel(Some(&by.space))? } else { String::new() };
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return Err(Bad::new(400, "whose storage?"));
         }
@@ -4080,18 +4088,11 @@ impl Store {
         FileList { files: out, rest }
     }
 
-    fn route_files(
-        &self,
-        method: &str,
-        p: &[String],
-        q: &HashMap<String, String>,
-        if_match: Option<&str>,
-        body: &[u8],
-        index: &mut Index,
-    ) -> R<Reply> {
+    fn route_files(&self, asked: Asked, if_match: Option<&str>, index: &mut Index) -> R<Reply> {
+        let Asked { method, p, q, by, body } = asked;
         // Many files as one job (card 189): store/batch.rs.
         if p.get(1).map(String::as_str) == Some("batch") {
-            return self.route_batch(method, p, q, body);
+            return self.route_batch(method, p, by, body);
         }
         if p.len() == 1
             && method == "GET"
@@ -4177,7 +4178,8 @@ impl Store {
                     }
                     Some("*") => {}
                     Some(want) if want != self.version_of(&fpath)? => {
-                        return Ok(Reply::Json(json!({"error": "changed elsewhere", "name": base_of(&path)}), 409));
+                        // Where the file is now, too: the page's copy goes beside it.
+                        return Ok(Reply::Json(json!({"error": "changed elsewhere", "name": base_of(&path), "folder": parent_of(&path)}), 409));
                     }
                     Some(_) => {}
                 }
@@ -4186,13 +4188,13 @@ impl Store {
                     if is_editable(&path) || fs::metadata(&fpath).map_or(0, |m| m.len()) <= MAX_VERSIONED_OTHER {
                         self.keep_version(fid, &fpath)?;
                     } else {
-                        self.copy_to_bin(&path, qs(q, "who").unwrap_or(""))?;
+                        self.copy_to_bin(&path, by.who.as_str())?;
                     }
                 }
                 // Card 148 step 2e: a board's Bin list survives every save (a tab from before the Bin
                 // drops it) and the server stamps newly binned cards itself.
                 let kept = if is_board(&path) {
-                    let who = qs(q, "who").unwrap_or("");
+                    let who = by.who.as_str();
                     let now = format!("{}Z", crate::clock::iso(now() as i64));
                     // Review M2: an unreadable board fails the save (never "no Bin"); M1/M3/M5: refused
                     // saves write nothing.
@@ -4221,7 +4223,7 @@ impl Store {
             // Server time and caller; one write. Delete forever: only the board's owner (13g: the
             // account whose space holds it; a co-editor, or a server folder, is refused).
             (["kanban", card, what @ ("bin" | "restore" | "forget")], "POST") if is_board(&path) => {
-                let who = qs(q, "who").unwrap_or("");
+                let who = by.who.as_str();
                 let refused = |(code, msg): crate::kanbanbin::Refused| Ok(Reply::Json(json!({"error": msg}), code));
                 if *what == "forget" && self.spaces && space_of(&path) != who {
                     return refused((403, "Only the owner of this board can delete a card forever."));
@@ -4243,7 +4245,7 @@ impl Store {
                 }
             }
             ([], "DELETE") => {
-                let who = qs(q, "who").unwrap_or("");
+                let who = by.who.as_str();
                 let name = self.to_bin_by(&path, index, who)?;
                 ok(self.binned_for(&path, name, who, &Default::default()))
             }
@@ -4266,7 +4268,7 @@ impl Store {
                     crate::photos::file_moved(self, &path, &new);
                     index.insert(fid.to_string(), new.clone());
                     self.save_index(index)?;
-                    crate::drive_activity::note_rename(self, qs(q, "who").unwrap_or(""), &path, &new);
+                    crate::drive_activity::note_rename(self, by.who.as_str(), &path, &new);
                 }
                 ok(json!({"name": name, "id": fid}))
             }
@@ -4293,7 +4295,7 @@ impl Store {
                 };
                 if crosses(&fpath, &self.full(&folder)) {
                     // Across disks: a transfer job (card 179), the id follows when it lands.
-                    return self.job_on_claim(false, &path, &join(&folder, &name), q);
+                    return self.job_on_claim(false, &path, &join(&folder, &name), by.who.as_str());
                 }
                 with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&folder).join(&name), false)?;
                 let new = join(&folder, &name);
@@ -4302,7 +4304,7 @@ impl Store {
                 crate::photos::file_moved(self, &path, &new);
                 // Card 303 S2 (I2): landed, so sharing ends now if it crossed into or out of a drive.
                 crate::sharing::after_move_landed(self, &path, &new)?;
-                crate::drive_activity::note_moves(self, qs(q, "who").unwrap_or(""), &[(path.clone(), new)]);
+                crate::drive_activity::note_moves(self, by.who.as_str(), &[(path.clone(), new)]);
                 ok(json!({"name": name, "id": fid}))
             }
             // Card 340 S2d: the first Save of a `.doc`/`.rtf` opened in Docs: the body (a .docx) is
@@ -4343,7 +4345,7 @@ impl Store {
                 // job (below) hands it to its own record.
                 let name = self.claim_name(&folder, &stem, &ext, None)?;
                 if crosses(&fpath, &self.full(&folder)) || fs::metadata(&fpath)?.len() > BIG_FILE {
-                    return self.job_on_claim(true, &path, &join(&folder, &name), q);
+                    return self.job_on_claim(true, &path, &join(&folder, &name), by.who.as_str());
                 }
                 with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&folder).join(&name), true)?;
                 let new_id = random_hex(8);
@@ -4363,7 +4365,7 @@ impl Store {
             // Version history in one reply: the file as it is now, and its earlier versions.
             // Paged with `before=<v>` (versions older than v) and `limit` (default 100, at most
             // 500); `more` says whether older ones are left. `can_restore` comes from the caller's
-            // role (main.rs sets it), so the app never guesses; nobody saying it is a no (card 336 S5).
+            // role (the gate sets it), so the app never guesses; nobody saying it is a no (card 336 S5).
             (["history"], "GET") => {
                 let limit = qs(q, "limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(HISTORY_PAGE).clamp(1, 500);
                 let mut all = self.version_list(fid)?;
@@ -4386,7 +4388,7 @@ impl Store {
                     },
                     "versions": all,
                     "more": more,
-                    "can_restore": qs(q, "can_restore") == Some("1"),
+                    "can_restore": by.can_restore,
                 }))
             }
             (["versions", v, "name"], "POST") => {
@@ -4421,7 +4423,7 @@ impl Store {
         }
     }
 
-    fn route_folders(&self, method: &str, p: &[String], q: &HashMap<String, String>, index: &mut Index) -> R<Reply> {
+    fn route_folders(&self, method: &str, p: &[String], q: &HashMap<String, String>, by: &Caller, index: &mut Index) -> R<Reply> {
         let action = p.get(1).map(String::as_str).unwrap_or("");
         if action.is_empty() && method == "POST" {
             let parent = rel(qs(q, "path"))?;
@@ -4472,7 +4474,7 @@ impl Store {
                 {
                     return Err(Bad::new(409, format!("\u{201c}{}\u{201d} has things in it now, so it was left as it is.", base_of(&path))));
                 }
-                let who = qs(q, "who").unwrap_or("");
+                let who = by.who.as_str();
                 let name = self.to_bin_by(&path, index, who)?;
                 ok(self.binned_for(&path, name, who, &Default::default()))
             }
@@ -4487,7 +4489,7 @@ impl Store {
                 let new = join(&parent, &free);
                 fs::rename(self.full(&path), self.full(&new))?;
                 self.moved_prefix(index, &path, &new)?;
-                crate::drive_activity::note_rename(self, qs(q, "who").unwrap_or(""), &path, &new);
+                crate::drive_activity::note_rename(self, by.who.as_str(), &path, &new);
                 ok(json!({"path": new, "id": fid}))
             }
             ("move" | "copy", "POST") => {
@@ -4515,19 +4517,19 @@ impl Store {
                     return ok(json!({"path": new}));
                 }
                 if action == "copy" || cross {
-                    return self.begin_transfer(action == "copy", &path, &new, None, qs(q, "who").unwrap_or(""));
+                    return self.begin_transfer(action == "copy", &path, &new, None, by.who.as_str());
                 }
                 fs::rename(self.full(&path), self.full(&new))?;
                 self.moved_prefix(index, &path, &new)?;
                 crate::sharing::after_move_landed(self, &path, &new)?;
-                crate::drive_activity::note_moves(self, qs(q, "who").unwrap_or(""), &[(path.clone(), new.clone())]);
+                crate::drive_activity::note_moves(self, by.who.as_str(), &[(path.clone(), new.clone())]);
                 ok(json!({"path": new, "id": fid}))
             }
             _ => Err(Bad::new(404, "not found")),
         }
     }
 
-    /// The bin of `space` (q "space"; "" without spaces). Old things are cleared out first.
+    /// The bin of `space` (the caller's; "" without spaces). Old things are cleared out first.
     /// Brings `space`'s Bin records in line with its bin folders (the listing and the hourly job
     /// both start here): an interrupted put-back is undone, an item with no record is dated from
     /// now ("first seen", never its modified time), a record whose item never arrived goes after a
@@ -4764,8 +4766,8 @@ impl Store {
 
     /// The Bin page's listing (GET /api/bin), made by the caller WITHOUT the store lock (bins on
     /// server folders may be slow shares); None for a request that isn't a valid Bin page.
-    pub(crate) fn bin_page_listing(&self, q: &HashMap<String, String>) -> Option<BinListing> {
-        let space = if self.spaces { rel(qs(q, "space")).ok()? } else { String::new() };
+    pub(crate) fn bin_page_listing(&self, by: &Caller) -> Option<BinListing> {
+        let space = if self.spaces { rel(Some(&by.space)).ok()? } else { String::new() };
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return None;
         }
@@ -4774,33 +4776,34 @@ impl Store {
 
     /// GET /api/bin with a listing made before the store lock ([`Self::bin_page_listing`]); the
     /// caller holds the lock now.
-    pub(crate) fn bin_page(&self, q: &HashMap<String, String>, listing: BinListing) -> R<Reply> {
+    pub(crate) fn bin_page(&self, q: &HashMap<String, String>, by: &Caller, listing: BinListing) -> R<Reply> {
         fs::create_dir_all(self.meta())?;
-        self.route_bin("GET", &["bin".to_string()], q, &mut self.load_index(), Some(listing))
+        self.route_bin("GET", &["bin".to_string()], q, by, &mut self.load_index(), Some(listing))
     }
 
-    fn route_bin(&self, method: &str, p: &[String], q: &HashMap<String, String>, index: &mut Index, listed: Option<BinListing>) -> R<Reply> {
-        self.route_bin_with(method, p, q, index, listed, &[])
-    }
-
-    /// [`Self::route_bin`] with the request body (the batch call's names).
-    fn route_bin_with(
+    fn route_bin(
         &self,
         method: &str,
         p: &[String],
         q: &HashMap<String, String>,
+        by: &Caller,
         index: &mut Index,
         listed: Option<BinListing>,
-        body: &[u8],
     ) -> R<Reply> {
-        let space = if self.spaces { rel(qs(q, "space"))? } else { String::new() };
+        self.route_bin_with(Asked { method, p, q, by, body: &[] }, index, listed)
+    }
+
+    /// [`Self::route_bin`] with the request body (the batch call's names).
+    fn route_bin_with(&self, asked: Asked, index: &mut Index, listed: Option<BinListing>) -> R<Reply> {
+        let Asked { method, p, q, by, body } = asked;
+        let space = if self.spaces { rel(Some(&by.space))? } else { String::new() };
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return Err(Bad::new(400, "which bin?"));
         }
         // Whose Bin this is, and who is asking (from the session, set by the gate): the owner of
         // the space does anything; someone else (a co-editor who deleted there) only sees and
         // puts back their own deletes, while they still have Edit (store/binroles.rs).
-        let who = qs(q, "who").unwrap_or("");
+        let who = by.who.as_str();
         let binroles::BinWho { foreign, access, may_forget, drive } = self.bin_who(&space, who)?;
         // Card 381 B: an unreadable bin.json is an error, never an empty map (the tidy below would
         // re-date every item and save over every record).
@@ -4864,9 +4867,9 @@ impl Store {
                     return Err(Bad::new(404, "That isn't in the Bin any more."));
                 }
                 allowed(&bins, name)?;
-                let r = self.restore_one(&space, name, &bin_of(name), &mut bins, index, q, foreign, access.as_ref())?;
+                let r = self.restore_one(&space, name, &bin_of(name), &mut bins, index, q, by, foreign, access.as_ref())?;
                 if matches!(r, Reply::Json(_, 200)) {
-                    crate::drive_activity::note_items(self, qs(q, "who").unwrap_or(""), "restored", &[format!("{space}/{name}")]);
+                    crate::drive_activity::note_items(self, by.who.as_str(), "restored", &[format!("{space}/{name}")]);
                 }
                 Ok(r)
             }
@@ -4894,7 +4897,7 @@ impl Store {
                             return Err(Bad::new(404, "That isn't in the Bin any more."));
                         }
                         allowed(&bins, &name)?;
-                        match self.restore_one(&space, &name, &bin_of(&name), &mut bins, index, q, foreign, access.as_ref())? {
+                        match self.restore_one(&space, &name, &bin_of(&name), &mut bins, index, q, by, foreign, access.as_ref())? {
                             Reply::Json(v, 200) => Ok(v),
                             Reply::Json(v, code) => Err(Bad::new(code, v["error"].as_str().unwrap_or("not done"))),
                             _ => Err(Bad::new(500, "not done")),
@@ -4910,7 +4913,7 @@ impl Store {
                         Err(b) => json!({"name": name, "ok": false, "code": b.code, "error": b.msg}),
                     });
                 }
-                crate::drive_activity::note_items(self, qs(q, "who").unwrap_or(""), "restored", &restored);
+                crate::drive_activity::note_items(self, by.who.as_str(), "restored", &restored);
                 ok(json!({ "results": results }))
             }
             ([], "DELETE") => {
@@ -4952,6 +4955,7 @@ impl Store {
         bins: &mut Map<String, Value>,
         index: &mut Index,
         q: &HashMap<String, String>,
+        by: &Caller,
         foreign: bool,
         access: Option<&crate::sharing::Access>,
     ) -> R<Reply> {
@@ -4971,7 +4975,7 @@ impl Store {
             // full paths in the reply and the transfer record, so never from someone else.
             Back::Copy(..) if foreign => return Err(Bad::new(409, "That can't be put back from here.")),
             Back::Copy(folder, original) => {
-                return self.restore_by_copy(bins, &key, &info, bin, name, &folder, &original, exact, qs(q, "who").unwrap_or(""));
+                return self.restore_by_copy(bins, &key, &info, bin, name, &folder, &original, exact, by.who.as_str());
             }
             Back::To(target) => target,
         };
@@ -5152,10 +5156,10 @@ impl Store {
     }
 
     /// A file Move/Copy as a transfer job: `target` was just claimed (an empty file).
-    fn job_on_claim(&self, copy: bool, path: &str, target: &str, q: &HashMap<String, String>) -> R<Reply> {
+    fn job_on_claim(&self, copy: bool, path: &str, target: &str, who: &str) -> R<Reply> {
         use std::os::unix::fs::MetadataExt;
         let ino = fs::symlink_metadata(self.full(target))?.ino();
-        let r = self.begin_transfer(copy, path, target, Some(ino), qs(q, "who").unwrap_or(""));
+        let r = self.begin_transfer(copy, path, target, Some(ino), who);
         if r.is_err() {
             let _ = fs::remove_file(self.full(target));
         } else {
