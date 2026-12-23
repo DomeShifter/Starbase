@@ -428,11 +428,14 @@ fn points_alone_and_offline_in_a_new_spreadsheet() {
 /// styles after them get other numbers.
 #[test]
 fn points_two_styles_that_become_one_refuse() {
-    for (font, one) in [("Arial", true), ("Calibri", false)] {
+    for one in [true, false] {
         let dir = folder();
         let (app, file) = serve(&dir);
         let mut ada = Real::new();
         ada.joins(&app, &file, "c1");
+        let themes = ada.session.active().unwrap().wb.theme.minor_font.clone();
+        assert_ne!(themes, "Arial");
+        let font = if one { "Arial".to_string() } else { themes };
         ada.does(&app, &file, "home.insertSheet", json!({"name": "Two"}));
         ada.does(&app, &file, "cell.set", json!({"cell": "B1", "input": "45000"}));
         for (cell, minor) in [("A1", true), ("A2", false)] {
