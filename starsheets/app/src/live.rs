@@ -344,7 +344,7 @@ impl Live {
 
     fn message(&mut self, app: &mut SheetApp, m: ToClient) -> bool {
         match m {
-            ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you } => {
+            ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you, done } => {
                 self.have = None;
                 // The server's name for this connection: Applied with it is our own change.
                 self.you = you;
@@ -375,7 +375,7 @@ impl Live {
                         self.sent_place = None;
                         let typing_on = typing_sheet(app);
                         // Everything not confirmed goes (again) on top of what the server has.
-                        let heard = self.queue.welcome(&mut app.session, seq, wb);
+                        let heard = self.queue.welcome(&mut app.session, seq, wb, &done);
                         self.act(app, typing_on, heard);
                         restore_draft(app, self.file.as_ref().map(|(_, id)| id.as_str()).unwrap_or(""));
                     }
@@ -403,6 +403,8 @@ impl Live {
                 say_undone(app, shown, &undone, &why);
                 changed
             }
+            // The next step of card 401: nothing waits for it yet.
+            ToClient::Undone { .. } => false,
             ToClient::NeedState { cseq } => {
                 let heard = self.queue.need_state(cseq);
                 self.act(app, None, heard)
