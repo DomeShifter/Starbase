@@ -193,7 +193,7 @@ impl Queue {
     /// The server sent its copy whole: the same as `opened_at` when it is what this tab opened,
     /// its styles under the same numbers.
     pub fn opened_like(&mut self, seq: u64, wb: &Workbook) {
-        let same = |b: Arc<Workbook>| b.styles.iter().eq(wb.styles.iter()) && crate::fingerprint(&b) == crate::fingerprint(wb);
+        let same = |b: Arc<Workbook>| crate::same_styles(&b, wb) && crate::fingerprint(&b) == crate::fingerprint(wb);
         if self.confirmed.is_none() && self.before_ours().is_some_and(same) {
             self.opened_at(seq);
         }

@@ -13,7 +13,9 @@ when the file outside-<n> is there in the folder it runs in:
   old        the server and the web app of the release before this one (their connection speaks another protocol); `new`: ours
 Part 9, for an .xlsx and for a .csv (which can't hold what the server remembers): an answer lost and a restart before the tab
 is back; a restart while both type; a save that fails, seen again after loading the page again. Part 10: a release while old tabs are open.
-Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card401-two-people-input.py [outside] [from=9|from=10]
+Part 11: pastes made where no other tab helps: offline until the file was closed on the server; a second one before the
+first was answered; right after opening, alone and with Ben there; as the first thing in a new spreadsheet.
+Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card401-two-people-input.py [outside] [from=9|from=10|from=11]
 Exit 1 on any FAIL, 3 when the test itself is broken (no live connection, nothing copied, no refusal provoked)."""
 import csv, io, json, os, re, secrets, sys, time, zipfile
 import xml.etree.ElementTree as ET
@@ -33,7 +35,7 @@ SHIM = r"""(() => { const W = window.WebSocket, P = W.prototype, send = P.send, 
  window.addEventListener('paste', e => { window.__pasted = e.clipboardData.getData('text/plain'); }, true); let outAt = 0, inAt = 0;
  window.__cut = () => { const l = window.__live; l.__gone = true; window.__lagOut = window.__lagIn = outAt = inAt = 0; l.close(); };
  window.WebSocket = new Proxy(W, { construct(t, a) { return window.__down ? new t('ws://127.0.0.1:9/') : new t(...a); } });
- const note = (way, d) => { let o = {way, n: performance.now()}; try { const j = JSON.parse(d), c = j.c || {}; o.t = j.t; o.cseq = c.cseq; o.why = c.why; } catch (e) { o.t = 'packed'; }
+ const note = (way, d) => { let o = {way, n: performance.now()}; try { const j = JSON.parse(d), c = j.c || {}; o.t = j.t; o.cseq = c.cseq; o.why = c.why; o.seq = c.seq; } catch (e) { o.t = 'packed'; }
    if (!['presence', 'people', 'check', 'saved'].includes(o.t)) window.__log.push(o); };
  P.send = function (d) { if (typeof d === 'string' && d.includes('"hello"')) window.__live = this; note('sent', d);
    const at = Math.max(outAt, performance.now() + window.__lagOut), w = at - performance.now(); outAt = at;
@@ -286,9 +288,80 @@ def main():
             time.sleep(1); shot(pa, f"9-{kind}-notsaved-again")
             check(line(pa) == why, f"{b} 9 {kind}: after loading the page again it still says so", line(pa))
             check(in_file(own, s.base, fid).get("Z5") is None, f"{b} 9 {kind}: control: it is not in the file yet")
-            outside("writable")()
+            outside("writable")(); typing = 0
+            while typing < 60 and line(pa).startswith("Not saved"): typing += 1; type_in(pb, "Z6", f"on {typing}"); want["Z6"] = f"on {typing}"
+            check(0 < typing < 60 and not line(pa).startswith("Not saved"), f"{b} 9 {kind}: 'Not saved' goes while Ben still types", [typing, line(pa)]); shot(pa, f"9-{kind}-works-again")
             check(wait(lambda: line(pa) == line(pb) == "Saved", 40), f"{b} 9 {kind}: once it could be saved, both say Saved", [line(pa), line(pb)])
             same(f"9 {kind}, saved after all")
+
+        def seq(p, t): return p.evaluate(f"Math.max(0, ...window.__log.filter(m => m.way == 'got' && m.t == {json.dumps(t)}).map(m => m.seq || 0))")
+
+        def date_kept():
+            """Whether B1 of the second sheet has its date format in the file."""
+            r = own.request.get(s.base + f"/api/files/{fid}")
+            if not r.ok: invalid(f"download {r.status}")
+            z = zipfile.ZipFile(io.BytesIO(r.body())); ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+            sheets = sorted(n for n in z.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n)); st = ET.fromstring(z.read("xl/styles.xml"))
+            if len(sheets) != 2: invalid(f"not two sheets {sheets}")
+            c = next((c for c in ET.fromstring(z.read(sheets[1])).iter(ns + "c") if c.get("r") == "B1"), None)
+            if c is None: invalid("B1 of the second sheet is gone")
+            n = st.find(ns + "cellXfs")[int(c.get("s", 0))].get("numFmtId"); codes = {f.get("numFmtId"): f.get("formatCode") for f in st.iter(ns + "numFmt")}
+            return codes.get(n) == "yyyy-mm-dd"
+
+        def alone(formats):
+            """Ada, alone in the file, is offline until it was closed on the server, and pastes meanwhile. Back again she
+            pastes something else before she hears about the first one."""
+            nonlocal pb
+            name = "with formats" if formats else "plain"; openfile("xlsx"); type_in(pa, "A1", "one"); want["A1"] = "one"
+            if formats:
+                run(pa, "home.insertSheet", name="Two"); run(pa, "cell.set", cell="B1", input="45000"); run(pa, "sheet.activate", sheet=0)
+                run(pa, "home.wrapText", range="A1", on=False, clip=True); run(pa, "sheet.activate", sheet="Two")
+                run(pa, "home.numberFormat", range="B1", code="yyyy-mm-dd"); run(pa, "sheet.activate", sheet=0); quiet(pa)
+                if not wait(date_kept, 40): invalid("the date format never got into the file")
+            else: same(f"11 {name}, before")
+            pb.close(); copy(pa, "A1", "one"); quiet(pa); before = max(seq(pa, "applied"), seq(pa, "welcome")); w, n = heard(pa, "welcome"), heard(pa, "rejected")
+            pa.evaluate("window.__down = true; window.__live.close()"); time.sleep(1); paste(pa, "D4", "one"); shot(pa, f"11-{name.split()[-1]}-offline"); time.sleep(25)
+            if heard(pa, "welcome") > w: invalid("Ada was not offline")
+            pa.evaluate(f"window.__lagIn = {SLOW}; window.__down = false")
+            if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
+            if seq(pa, "welcome") < before + 5_000_000: invalid(f"the file was not closed meanwhile {before} {seq(pa, 'welcome')}")
+            answers = lambda: heard(pa, "applied") + heard(pa, "rejected")
+            a = answers(); paste(pa, "F4", "one")
+            if answers() > a: invalid("the first paste was answered before the second was made")
+            told = wait(lambda: heard(pa, "rejected") > n, 20)
+            if told: box(pa, n)
+            pa.evaluate("window.__lagIn = 0"); quiet(pa); pb = openp(cb); file = in_file(own, s.base, fid); shot(pa, f"11-{name.split()[-1]}-back")
+            check(told, f"{b} 11 {name}: a box says that the second paste, made before the first was answered, did not go in")
+            check("F4" not in file, f"{b} 11 {name}: and it is not in the file", file)
+            check(wait(lambda: in_file(own, s.base, fid).get("D4") == "one", 20), f"{b} 11 {name}: the paste made offline is in the file", in_file(own, s.base, fid))
+            if formats: check(date_kept(), f"{b} 11 {name}: the date on the other sheet is still a date"); return
+            paste(pa, "F4", "one"); want.update(D4="one", F4="one"); same(f"11 {name}, pasted again")
+
+        def early(who):
+            """Ada pastes right after opening the file, before the server's first word reaches her."""
+            nonlocal pa, pb
+            openfile("xlsx"); type_in(pb, "A1", "one"); want["A1"] = "one"; same(f"11 {who}, before"); copy(pa, "A1", "one"); pa.close()
+            if who == "alone": pb.close(); time.sleep(25)
+            pa = ca.new_page(); pa.add_init_script(f"window.__lagIn = {2 * SLOW};"); s.goto(f"/?file={fid}&test", page=pa)
+            if not wait(lambda: state(pa).get("fileId") == fid and cells(pa).get("A1") == "one", 60): invalid("the file did not open")
+            pa.bring_to_front(); pa.mouse.click(600, 500); paste(pa, "D4", "one")
+            if heard(pa, "welcome"): invalid("she had joined before the paste")
+            if not wait(lambda: heard(pa, "welcome"), 60): invalid("no live connection")
+            pa.evaluate("window.__lagIn = 0"); time.sleep(2 * SLOW / 1000); quiet(pa)
+            if who == "alone": pb = openp(cb)
+            check(heard(pa, "rejected") == 0, f"{b} 11 {who}: a paste right after opening is not refused"); want["D4"] = "one"; same(f"11 {who}, a paste right after opening")
+
+        def brand_new():
+            """The first thing done in a new spreadsheet is a paste; then Ctrl+Z and Ctrl+Y."""
+            nonlocal fid, pa
+            copy(pb, "A1", "one"); pa.close(); pa = ca.new_page(); s.goto("/?new=1&test", page=pa)
+            if not wait(lambda: state(pa), 60): invalid("no new spreadsheet")
+            pa.mouse.click(600, 500); early_ = not state(pa).get("fileId"); paste(pa, "B2", "one"); print(f"NOTE {b} 11: pasted before the file was on the server: {early_}", flush=True)
+            if not wait(lambda: state(pa).get("fileId") and heard(pa, "welcome"), 90): invalid("the new spreadsheet never got to the server")
+            fid = state(pa)["fileId"]; quiet(pa); there = lambda c: wait(lambda: cells(pa) == in_file(own, s.base, fid) == c, 30)
+            check(there({"B2": "one"}), f"{b} 11: a paste as the first thing in a new spreadsheet is in the file", [cells(pa), in_file(own, s.base, fid)])
+            key(pa, "Control+z"); check(there({}), f"{b} 11: Ctrl+Z takes it back", [cells(pa), in_file(own, s.base, fid)])
+            key(pa, "Control+y"); check(there({"B2": "one"}), f"{b} 11: Ctrl+Y brings it back", [cells(pa), in_file(own, s.base, fid)]); shot(pa, "11-new")
 
         def release():
             """Tabs of the release before this one are open and being typed in while ours starts."""
@@ -436,6 +509,8 @@ def main():
             type_in(pa, "Z2", "ada last"); type_in(pb, "Z3", "ben last"); want.update(Z2="ada last", Z3="ben last"); same("8 after it all")
             ok = wait(lambda: state(pa).get("saveStatus", "").startswith("Saved") and state(pb).get("saveStatus", "").startswith("Saved"), 20)
             check(ok, f"{b}: the title row says Saved on both screens", [state(p).get("saveStatus") for p in (pa, pb)])
+        if not OUTSIDE:
+            alone(False); alone(True); early("alone"); early("with Ben"); brand_new()
         for kind in ("xlsx", "csv") if OUTSIDE and FROM <= 9 else ():
             openfile(kind); cut_restart_back(kind); restart_while_typing(kind); save_fails(kind)
         if OUTSIDE: release()

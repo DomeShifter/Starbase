@@ -41,8 +41,10 @@ Why this design, and what was rejected: [decisions.md](decisions.md) (2026-11-22
   Revisions start at the clock when a room opens, so two rooms never share one. A tab always
   names the revision such a change was really made on, however late it is sent (`Pending::base`),
   and keeps it off the screen until the server took it when there is a newer copy by then. The
-  box for a refused paste names the cells to paste in again. What was done before joining counts
-  as made on the file as opened, if the server still has that version (Hello `have`).
+  box for a refused paste names the cells to paste in again. Another paste made while one is off
+  the screen doesn't hold that one, so it names no revision (0) and is refused. What was done
+  before joining counts as made on the file as opened, if the server still has that version (Hello
+  `have`), or sends one that is the same (`Queue::opened_like`).
 - **A new room knows the revisions that showed what it opened** (card 401, `live_points.rs`). On
   every save and opening the server notes, beside the file's versions, the hash of the contents
   and the revisions that showed exactly those. So a paste made offline still goes in after the room
@@ -53,7 +55,8 @@ Why this design, and what was rejected: [decisions.md](decisions.md) (2026-11-22
   answer was lost is asked for again, with what the tab had heard when it was pressed; when there is
   nothing left to undo then, the tab says so. While the server waits for a finished state it takes
   no undo: the tab sends it again after that. Offline, Ctrl+Z takes back only what never went out
-  (Ctrl+Y brings it back); anything else can't be undone then, which is said. Nothing is kept to be
+  (Ctrl+Y brings it back); anything else can't be undone then, which is said, also once an
+  undo has been waiting for its answer for 2 s (a dead line the browser hasn't noticed). Nothing is kept to be
   undone later. What can be redone is kept per tab in the room, also over a reconnect.
 - **What was done after a refused change goes with it** (card 401). Until a tab hears that the
   server refused a change of its (typing into a cell apart), its screen shows something that

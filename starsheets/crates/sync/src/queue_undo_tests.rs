@@ -394,6 +394,25 @@ fn queue_undo_is_not_piled_up_on_a_dead_connection() {
     assert_eq!(undo(&mut a, true).len(), 1);
 }
 
+/// A new spreadsheet as the server makes it.
+fn starbase_blank() -> Arc<Workbook> {
+    opened(include_bytes!("../../templates/files/blank-spreadsheet.xlsx"))
+}
+
+fn opened(bytes: &[u8]) -> Arc<Workbook> {
+    let mut s = session();
+    quietly(&mut s, "file.open", json!({"name": "t.xlsx", "base64": gridcraft_engine::io::base64_encode(bytes)}));
+    wb(&s)
+}
+
+fn reopened(wb: &Workbook) -> Arc<Workbook> {
+    opened(&gridcraft_engine::io::save_bytes(wb, "t.xlsx").unwrap())
+}
+
+fn styles(wb: &Workbook) -> Json {
+    serde_json::to_value(wb.styles.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>()).unwrap()
+}
+
 /// The file was opened after someone's save, by a room that did not read it from the disk: the
 /// whole workbook comes. Her paste fits it when it is what this tab had opened, formats included.
 #[test]
@@ -416,6 +435,15 @@ fn queue_paste_before_joining_fits_the_same_file_sent_whole() {
         a.q.opened_at(20);
         assert_eq!(a.q.pending[0].base, 0);
     }
+    // A new spreadsheet as the server makes it: its first save links the font to the theme, so the
+    // tab that opens it then has other styles than the room, that look the same.
+    let blank = starbase_blank();
+    let mut a = Ada { s: session(), q: Queue::default() };
+    crate::restore_workbook(&mut a.s, &reopened(&blank));
+    assert_ne!(styles(&blank), styles(&wb(&a.s)), "else this shows nothing");
+    a.paste(false);
+    a.q.opened_like(10, &blank);
+    assert_eq!(a.q.pending[0].base, 10);
     // Other contents.
     let mut a = Ada { s: session(), q: Queue::default() };
     a.paste(false);

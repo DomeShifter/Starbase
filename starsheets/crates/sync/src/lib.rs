@@ -879,6 +879,18 @@ pub fn fingerprint(wb: &Workbook) -> String {
     format!("{:016x}", h.0)
 }
 
+/// Whether both have the same styles under the same numbers. The link of a font to the theme's
+/// doesn't count: a file made elsewhere can get it the first time it is saved here, and it looks
+/// the same.
+pub fn same_styles(a: &Workbook, b: &Workbook) -> bool {
+    let unlinked = |wb: &Workbook| -> Vec<gridcraft_engine::model::Style> {
+        let mut styles: Vec<_> = wb.styles.iter().map(|(_, s)| s.clone()).collect();
+        styles.iter_mut().for_each(|s| s.font.minor = false);
+        styles
+    };
+    unlinked(a) == unlinked(b)
+}
+
 /// What the server answers an Undo / Redo that has nothing to act on. A tab shows nothing for
 /// these (as in Google Sheets), unless the connection was lost meanwhile (`queue::Queue::undone`).
 pub const NOTHING_TO_UNDO: &str = "Nothing to undo.";
