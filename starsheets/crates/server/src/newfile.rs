@@ -15,6 +15,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, Response, StatusCode, header};
 use serde_json::{Value, json};
+use starbase_templates::English;
 
 use crate::{Shared, error, me_of, please_sign_in};
 
@@ -39,8 +40,19 @@ struct Seen {
 
 static TOKENS: LazyLock<Mutex<HashMap<String, VecDeque<Seen>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// The usual language of `who`, for a document made for them (card 499): the account's `spell`
+/// setting. British when none was chosen or it can't be read just now, never a refusal.
+pub(crate) async fn usual_english(app: &Shared, who: Option<crate::auth::User>) -> English {
+    let Some(who) = who else { return English::default() };
+    let lang = crate::blocking(app, move |a| {
+        let all = crate::spaces::settings(&a.store, &who).ok()?;
+        all.get("spell")?["v"]["lang"].as_str().map(English::of)
+    });
+    lang.await.flatten().unwrap_or_default()
+}
+
 /// The file's first bytes: the template's copy, or the kind's blank.
-fn bytes_for(kind: &str, template: Option<&str>) -> Result<&'static [u8], Response<Body>> {
+fn bytes_for(kind: &str, template: Option<&str>, english: English) -> Result<&'static [u8], Response<Body>> {
     use starbase_templates::Kind;
     let want = match kind {
         "doc" => Some(Kind::Document),
@@ -51,12 +63,12 @@ fn bytes_for(kind: &str, template: Option<&str>) -> Result<&'static [u8], Respon
     match template.filter(|t| !t.is_empty() && *t != "blank") {
         Some(key) => {
             let t = starbase_templates::find(key).filter(|t| Some(t.kind) == want).ok_or_else(|| error(404, "no such template"))?;
-            starbase_templates::bytes(t.key).ok_or_else(|| error(404, "no such template"))
+            starbase_templates::bytes_in(t.key, english).ok_or_else(|| error(404, "no such template"))
         }
         None => Ok(match kind {
             "board" => starbase_templates::BLANK_BOARD.as_bytes(),
             "notes" => starbase_templates::BLANK_NOTEBOOK.as_bytes(),
-            _ => starbase_templates::blank(want.ok_or_else(|| error(400, "Choose what to make"))?),
+            _ => starbase_templates::blank_in(want.ok_or_else(|| error(400, "Choose what to make"))?, english),
         }),
     }
 }
@@ -120,7 +132,7 @@ pub(crate) async fn handle(app: Shared, req: Request) -> Response<Body> {
     if app.auth && me.is_none() {
         return please_sign_in(&app, req.headers());
     }
-    let who = me.map(|u| u.username).unwrap_or_default();
+    let who = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
     let kind = get("kind");
     let Some(ext) = starbase_templates::names::ending(kind) else { return error(400, "Choose what to make") };
@@ -143,7 +155,8 @@ pub(crate) async fn handle(app: Shared, req: Request) -> Response<Body> {
         let body = if ok { a.json.to_string() } else { json!({ "error": a.json["error"] }).to_string() };
         return reply_of(if ok { 201 } else { a.code }, Bytes::from(body));
     }
-    let body = match bytes_for(kind, q.get("template").map(String::as_str)) {
+    let english = if kind == "doc" { usual_english(&app, me).await } else { English::default() };
+    let body = match bytes_for(kind, q.get("template").map(String::as_str), english) {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -201,3 +214,7 @@ mod tests;
 #[cfg(test)]
 #[path = "newfile_drive_tests.rs"]
 mod drive_tests;
+
+#[cfg(test)]
+#[path = "usual_language_tests.rs"]
+mod usual_language_tests;
