@@ -45,13 +45,43 @@ pub struct Taken {
     pub tabs: Vec<(String, u64)>,
 }
 
-/// Puts `taken` in the section of a workbook about to be saved.
-pub fn put(_wb: &mut Workbook, _taken: &Taken) {
-    let _ = (KEY, FORMAT);
+/// What a tab says when the server can't tell what became of its last changes.
+pub const UNSURE: &str = "The connection was lost just as you changed this, and Starbase can't tell whether your last change is in the file. This is the file as it is now: please check it.";
+
+type Section = serde_json::Map<String, Json>;
+
+/// Puts `taken` in the section of a workbook about to be saved. A section that can't be read is
+/// left as it is: the file then can't tell (`take` gives None).
+pub fn put(wb: &mut Workbook, taken: &Taken) {
+    let mut host = match wb.host_data.as_deref().map(serde_json::from_str::<Section>) {
+        None => Section::new(),
+        Some(Ok(host)) => host,
+        Some(Err(_)) => return,
+    };
+    host.insert(KEY.into(), serde_json::json!({ "v": FORMAT, "forgot": taken.forgot, "tabs": taken.tabs }));
+    host.entry("v").or_insert(Json::from(1));
+    wb.host_data = serde_json::to_string(&host).ok();
 }
 
-/// Takes it out again after opening.
+/// Takes it out again after opening. None: the file has none, or one not understood as a whole
+/// (another format, edited): nothing is known then, never "nothing was taken".
 pub fn take(wb: &mut Workbook) -> Option<Taken> {
-    let _: Option<Json> = serde_json::from_str(wb.host_data.as_deref()?).ok()?;
-    None
+    let mut host = serde_json::from_str::<Section>(wb.host_data.as_deref()?).ok()?;
+    let found = host.remove(KEY)?;
+    let only_version = host.keys().all(|k| k == "v");
+    wb.host_data = if only_version { None } else { serde_json::to_string(&host).ok() };
+    read(&found)
+}
+
+fn read(v: &Json) -> Option<Taken> {
+    let number = |v: &Json| v.as_u64().filter(|n| *n <= MAX_NUMBER);
+    if v.get("v").and_then(Json::as_u64) != Some(FORMAT) {
+        return None;
+    }
+    let list = v.get("tabs")?.as_array().filter(|l| l.len() <= MAX_TABS)?;
+    let tab = |t: &Json| match t.as_array()?.as_slice() {
+        [name, n] => Some((name.as_str()?.to_string(), number(n)?)),
+        _ => None,
+    };
+    Some(Taken { forgot: number(v.get("forgot")?)?, tabs: list.iter().map(tab).collect::<Option<_>>()? })
 }

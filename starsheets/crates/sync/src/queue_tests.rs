@@ -359,11 +359,11 @@ fn queue_says_that_an_undo_after_a_refused_change_was_not_done() {
     // Asked for before the paste: it has nothing to do with it.
     a.run("edit.undo", json!({}), true);
     a.paste(true);
-    assert_eq!(a.refused(2, LATE_OTHERS).as_deref(), Some(LATE_OTHERS));
+    assert_eq!(a.refused(3, LATE_OTHERS).as_deref(), Some(LATE_OTHERS), "the undo is number 2");
     // Asked for after it: the server refuses that undo, by the revision it names.
     a.paste(true);
     assert!(matches!(a.run("edit.undo", json!({}), true)[..], [ToServer::Undo { heard: Some(10), .. }]));
-    let text = a.refused(3, LATE_OTHERS).unwrap();
+    let text = a.refused(4, LATE_OTHERS).unwrap();
     assert!(text.ends_with(" What you did right after it was not done either."), "{text}");
     assert_eq!(a.waits(), [1]);
 }
@@ -613,7 +613,7 @@ fn queue_once_a_change_whose_answer_was_lost_is_not_sent_again() {
     assert!(a.run("cell.set", typed("B1", "later"), false).is_empty());
     let h = rejoin(&mut a, &server, &took(1));
     assert_eq!(sent(&h.send), [(2, 11, false)], "only what the server never got");
-    assert!(!h.unsure && h.refused.is_none());
+    assert!(h.unsure.is_none() && h.refused.is_none());
     assert_eq!(["A1", "A2", "A3", "B1"].map(|c| cell(&a.s, c)), ["", "x", "", "later"], "one row put in");
     let answer = server.take(&h.send[0]);
     a.confirmed(12, answer);
@@ -660,12 +660,13 @@ fn queue_once_only_what_was_sent_can_be_unsure() {
     let mut a = Ada::join(&server);
     a.run("cell.set", typed("B1", "offline"), false);
     let h = rejoin(&mut a, &server, &forgot);
-    assert!(!h.unsure);
+    assert!(h.unsure.is_none());
     assert_eq!(sent(&h.send), [(1, 10, false)]);
     // Now it has gone out, and the connection ends before the answer.
     a.run("cell.set", typed("B2", "offline too"), false);
     let h = rejoin(&mut a, &server, &forgot);
-    assert!(h.unsure && h.refused.is_none());
+    assert_eq!(h.unsure.as_deref(), Some(crate::taken::UNSURE));
+    assert!(h.refused.is_none());
     let next =
         h.send.iter().map(|m| matches!(m, ToServer::Change { change: Change::Cmd { params, .. }, .. } if params["cell"] == "B2")).collect::<Vec<_>>();
     assert_eq!(next, [true]);
@@ -679,8 +680,15 @@ fn queue_once_typing_after_an_unsure_move_is_given_up() {
     let mut a = Ada::join(&server);
     a.run("home.insertRows", json!({"rows": "1:1"}), true);
     a.run("cell.set", typed("B5", "where"), false);
+    a.run("cell.set", typed("B5", "where now"), false);
+    a.run("cell.set", typed("C6", "and here"), false);
+    a.run("home.deleteRows", json!({"rows": "9:9"}), false);
     let h = rejoin(&mut a, &server, &Done { upto: 1, unsure_to: 1, refused: Vec::new() });
-    assert!(h.unsure && h.send.is_empty() && a.q.is_empty());
+    assert!(h.send.is_empty() && a.q.is_empty());
+    assert_eq!(h.draft, Some(true), "the cell being typed in may be another one too");
+    let text = h.unsure.unwrap();
+    let after = " What you typed after that was not put in, because it could have landed in the wrong cell. Please type it again: B5, C6. One other change you made after that was not done either.";
+    assert_eq!(text, format!("{}{after}", crate::taken::UNSURE));
     assert_eq!(cell(&a.s, "B5"), "");
 }
 
@@ -693,7 +701,7 @@ fn queue_once_after_a_goodbye_what_waits_goes_again() {
     a.run("cell.set", typed("B1", "typed at the stop"), true);
     a.q.none_taken();
     let h = rejoin(&mut a, &server, &Done { upto: 1000, unsure_to: 1000, refused: Vec::new() });
-    assert!(!h.unsure);
+    assert!(h.unsure.is_none());
     assert_eq!(sent(&h.send), [(1, 10, false)]);
 }
 

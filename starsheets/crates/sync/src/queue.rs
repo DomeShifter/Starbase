@@ -26,6 +26,8 @@ struct Pending {
     change: Change,
     before: Arc<Workbook>,
     after: Arc<Workbook>,
+    /// It went out on a connection: the server may have it. One that never did is always sent.
+    sent: bool,
 }
 
 /// What the tab does after the queue took a step or a message.
@@ -42,7 +44,10 @@ pub struct Heard {
     /// Some of our changes were refused and we never heard: they are undone here, and why.
     pub refused: Option<(Refusal, String)>,
     /// The server can't say whether some of our changes are in the file; they are not sent again.
-    pub unsure: bool,
+    /// What the person is told, with what was given up because of it.
+    pub unsure: Option<String>,
+    /// For the cell being typed in, as `Refusal::draft`, after either of these.
+    pub draft: Option<bool>,
 }
 
 /// A change of ours that was undone here, refused by the server or too big to send: what the
@@ -158,7 +163,7 @@ impl Queue {
                 if online {
                     heard.send.push(ToServer::Change { cseq: self.cseq, base: self.seq, change: change.clone() });
                 }
-                self.pending.push_back(Pending { cseq: self.cseq, id: st.id, change, before: st.before, after: st.after });
+                self.pending.push_back(Pending { cseq: self.cseq, id: st.id, change, before: st.before, after: st.after, sent: online });
             }
         }
         heard
@@ -167,22 +172,23 @@ impl Queue {
     /// A queue for the next file: its numbers go on where `self` was, from the clock at least
     /// (`now`, milliseconds), so no number of this tab is ever used again.
     pub fn next_file(&self, now: u64) -> Queue {
-        let _ = now;
-        Queue::default()
+        Queue { cseq: self.cseq.max(now), ..Queue::default() }
     }
 
     /// The server ended the connection after sending every answer (`ALL_ANSWERED`): what still
     /// waits was not taken.
-    pub fn none_taken(&mut self) {}
+    pub fn none_taken(&mut self) {
+        self.pending.iter_mut().for_each(|p| p.sent = false);
+    }
 
     /// `m` is too big to send (`fits`): a change is dropped by the next `drop_too_big`. What to
     /// send in its place.
     pub fn too_big(&mut self, m: &ToServer) -> Option<ToServer> {
-        if let ToServer::Change { cseq, change, .. } = m {
-            self.too_big.push(*cseq);
-            self.too_big_moved |= crate::could_move(change);
-        }
-        None
+        let ToServer::Change { cseq, change, .. } = m else { return None };
+        self.too_big.push(*cseq);
+        self.too_big_moved |= crate::could_move(change);
+        // The server may be waiting for it as a finished state (`need_state`).
+        Some(ToServer::Dropped { cseq: *cseq })
     }
 
     /// Whether `m` is not sent because a change before it was too big: what was done after that
@@ -211,10 +217,44 @@ impl Queue {
         Some((heard, Refusal { id: String::new(), followed: dropped.len() > 1, kept, draft: Some(moved) }))
     }
 
-    /// Joined (again): `wb` is the server's copy at `seq`. Everything not confirmed goes (again)
-    /// on top of what the server has.
-    pub fn welcome(&mut self, s: &mut Session, seq: u64, wb: Arc<Workbook>, _done: &Done) -> Heard {
-        let mut heard = self.reset(s, seq, wb);
+    /// Joined (again): `wb` is the server's copy at `seq`, `done` what became of what was sent.
+    /// Everything the server did not get goes (again) on top of what it has. A change it can't
+    /// tell about is not sent again, and like after a refusal, what was done on top of a lost one
+    /// goes with it unless it only adds.
+    pub fn welcome(&mut self, s: &mut Session, seq: u64, wb: Arc<Workbook>, done: &Done) -> Heard {
+        self.cseq = self.cseq.max(done.upto);
+        // The lost ones: why refused, None when the server can't tell.
+        let (mut lost, mut waits) = (Vec::new(), VecDeque::new());
+        for p in self.pending.drain(..) {
+            if !p.sent || p.cseq > done.upto {
+                waits.push_back(p);
+            } else if let Some((_, why)) = done.refused.iter().find(|(n, _)| *n == p.cseq) {
+                lost.push((p, Some(why)));
+            } else if p.cseq <= done.unsure_to {
+                lost.push((p, None));
+            }
+        }
+        self.pending = waits;
+        self.confirmed = Some(wb);
+        self.acked.clear();
+        self.seq = seq;
+        let typing = |p: &Pending| crate::is_typing(&p.change);
+        let from = lost.iter().find(|(p, _)| !typing(p)).map(|(p, _)| p.cseq);
+        let moved = lost.iter().any(|(p, _)| crate::could_move(&p.change));
+        let (mut heard, given_up, moved) = self.rebuild_without(s, None, from.map(|n| (n, moved)));
+        if lost.iter().any(|(p, why)| why.is_none() && !crate::is_recalculation(&p.id)) {
+            heard.unsure = Some(format!("{}{}", crate::taken::UNSURE, given_up_text(&given_up)));
+        }
+        heard.draft = from.map(|_| moved);
+        let refused = || lost.iter().filter_map(|(p, why)| Some((p, (*why)?)));
+        // One box, for the first that is more than a typed value.
+        if let Some((p, why)) = refused().find(|(p, _)| !typing(p)).or_else(|| refused().next()) {
+            let others = refused().any(|(o, _)| o.cseq != p.cseq && !crate::is_recalculation(&o.id));
+            let followed = others || !given_up.is_empty() || (!typing(p) && self.undo_after >= p.cseq);
+            let kept = self.pending.iter().any(|w| w.cseq > p.cseq);
+            heard.refused = Some((Refusal { id: p.id.clone(), followed, kept, draft: heard.draft }, why.clone()));
+        }
+        self.pending.iter_mut().for_each(|p| p.sent = true);
         heard.send.extend(self.pending.iter().map(|p| ToServer::Change { cseq: p.cseq, base: seq, change: p.change.clone() }));
         heard
     }
@@ -264,8 +304,8 @@ impl Queue {
         let (heard, followed, draft) = if crate::is_typing(&p.change) {
             (self.rebuild(s, None), false, None)
         } else {
-            let (heard, gave_up, moved) = self.rebuild_without(s, None, Some(&p));
-            (heard, gave_up || self.undo_after >= cseq, Some(moved))
+            let (heard, given_up, moved) = self.rebuild_without(s, None, Some((cseq, crate::could_move(&p.change))));
+            (heard, !given_up.is_empty() || self.undo_after >= cseq, Some(moved))
         };
         let kept = self.pending.iter().any(|p| p.cseq > cseq);
         Some((heard, Refusal { id: p.id, followed, kept, draft }))
@@ -285,6 +325,10 @@ impl Queue {
                 heard.send.push(ToServer::Change { cseq: p.cseq, base: self.seq, change: p.change.clone() });
             }
         }
+        // Given up here since: the server must not wait for it, or it takes nothing more.
+        if !from {
+            heard.send.push(ToServer::Dropped { cseq });
+        }
         heard
     }
 
@@ -300,14 +344,14 @@ impl Queue {
         self.rebuild_without(s, remote, None).0
     }
 
-    /// The same, giving up what was done after our `refused` change unless it only adds
-    /// (`only_adds`). Also whether anything the person did was given up, and whether it or the
+    /// The same, giving up what was done after our `refused` change (its number, and whether it
+    /// `could_move` cells) unless it only adds (`only_adds`). Also what the person did that was given up, and whether it or the
     /// refused change could move cells.
-    fn rebuild_without(&mut self, s: &mut Session, remote: Option<&Change>, refused: Option<&Pending>) -> (Heard, bool, bool) {
+    fn rebuild_without(&mut self, s: &mut Session, remote: Option<&Change>, refused: Option<(u64, bool)>) -> (Heard, Vec<Pending>, bool) {
         let mut heard = Heard { changed: true, ..Heard::default() };
-        let mut moved = refused.is_some_and(|r| crate::could_move(&r.change));
-        let Some(confirmed) = self.confirmed.clone() else { return (heard, false, moved) };
-        let mut gave_up = false;
+        let mut moved = refused.is_some_and(|(_, moved)| moved);
+        let Some(confirmed) = self.confirmed.clone() else { return (heard, Vec::new(), moved) };
+        let mut given_up = Vec::new();
         heard.rebuilt = true;
         crate::restore_workbook(s, &confirmed);
         for c in std::mem::take(&mut self.acked) {
@@ -323,9 +367,11 @@ impl Queue {
         let mut kept = VecDeque::new();
         for mut p in self.pending.drain(..) {
             let Some(before) = s.active().map(|d| d.wb.clone()) else { break };
-            if refused.is_some_and(|r| p.cseq > r.cseq) && !crate::only_adds(&before, &p.change, moved) {
-                gave_up |= !crate::is_recalculation(&p.id);
+            if refused.is_some_and(|(n, _)| p.cseq > n) && !crate::only_adds(&before, &p.change, moved) {
                 moved |= crate::could_move(&p.change);
+                if !crate::is_recalculation(&p.id) {
+                    given_up.push(p);
+                }
                 continue;
             }
             if crate::apply(s, &p.change).is_err() {
@@ -342,8 +388,48 @@ impl Queue {
             kept.push_back(p);
         }
         self.pending = kept;
-        (heard, gave_up, moved)
+        (heard, given_up, moved)
     }
+}
+
+/// Says what was given up because a change before it could have moved the cells: which cells the
+/// person typed in (so it can be typed again), and how many other changes.
+fn given_up_text(given_up: &[Pending]) -> String {
+    const NAMED: usize = 8;
+    let mut cells: Vec<String> = Vec::new();
+    let mut others = 0;
+    for p in given_up {
+        let Change::Cmd { sheet, params, .. } = &p.change else {
+            others += 1;
+            continue;
+        };
+        match params.get("cell").and_then(serde_json::Value::as_str).filter(|_| crate::is_typing(&p.change)) {
+            Some(cell) => {
+                let on = p.before.sheet(*sheet).filter(|_| p.before.sheets.len() > 1).map(|sh| format!(" on {}", sh.name));
+                let cell = format!("{cell}{}", on.unwrap_or_default());
+                if !cells.contains(&cell) {
+                    cells.push(cell);
+                }
+            }
+            None => others += 1,
+        }
+    }
+    let mut text = String::new();
+    if !cells.is_empty() {
+        let more = cells.len().saturating_sub(NAMED);
+        cells.truncate(NAMED);
+        let more = if more > 0 { format!(" and {more} more cells") } else { String::new() };
+        text += &format!(
+            " What you typed after that was not put in, because it could have landed in the wrong cell. Please type it again: {}{more}.",
+            cells.join(", ")
+        );
+    }
+    match others {
+        0 => {}
+        1 => text += " One other change you made after that was not done either.",
+        n => text += &format!(" {n} other changes you made after that were not done either."),
+    }
+    text
 }
 
 /// What a step becomes on the wire: the command itself when it replays exactly, else the

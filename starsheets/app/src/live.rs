@@ -78,7 +78,8 @@ pub fn handles(doc: u64) -> bool {
 enum Event {
     Open,
     Msg(ToClient),
-    Closed,
+    /// With the code the connection was closed with.
+    Closed(u16),
 }
 
 pub struct Live {
@@ -171,7 +172,8 @@ impl Live {
         if target != self.file {
             self.disconnect();
             app.session.read_only = false;
-            *self = Live { client: self.client.clone(), unsupported: self.unsupported, ..Live::default() };
+            let queue = self.queue.next_file(js_sys::Date::now() as u64);
+            *self = Live { client: self.client.clone(), unsupported: self.unsupported, queue, ..Live::default() };
             self.file = target.clone();
             self.have = files.linked_version();
             // Steps from before the file was on the server: an undo among them (pressed while
@@ -315,7 +317,10 @@ impl Live {
                 self.open = false;
                 false
             }
-            Event::Closed => {
+            Event::Closed(code) => {
+                if code == sync::ALL_ANSWERED {
+                    self.queue.none_taken();
+                }
                 self.ws = None;
                 self.open = false;
                 self.failures += 1;
@@ -373,10 +378,17 @@ impl Live {
                         self.open = true;
                         self.failures = 0;
                         self.sent_place = None;
-                        let typing_on = typing_sheet(app);
-                        // Everything not confirmed goes (again) on top of what the server has.
-                        let heard = self.queue.welcome(&mut app.session, seq, wb, &done);
+                        let (typing_on, shown) = (typing_sheet(app), on_screen(app));
+                        // Everything the server did not get goes (again) on top of what it has.
+                        let mut heard = self.queue.welcome(&mut app.session, seq, wb, &done);
+                        let (refused, unsure, draft) = (heard.refused.take(), heard.unsure.take(), heard.draft);
                         self.act(app, typing_on, heard);
+                        let closed = draft.is_some_and(|moved| close_draft(app, shown, moved));
+                        let refused = refused.and_then(|(undone, why)| undone.text(&why, closed));
+                        let said: Vec<String> = refused.into_iter().chain(unsure).collect();
+                        if !said.is_empty() {
+                            app.message = Some(("Change not saved".into(), said.join("\n\n")));
+                        }
                         restore_draft(app, self.file.as_ref().map(|(_, id)| id.as_str()).unwrap_or(""));
                     }
                     Err(e) => log::error!("live editing: {e}"),
@@ -509,8 +521,11 @@ impl Live {
             log::warn!("live editing: couldn't apply a change ({e}); asking for the file again");
         }
         for m in &heard.send {
-            if !self.queue.goes_with_too_big(m) && !self.send(m) {
-                self.queue.too_big(m);
+            if !self.queue.goes_with_too_big(m)
+                && !self.send(m)
+                && let Some(instead) = self.queue.too_big(m)
+            {
+                self.send(&instead);
             }
         }
         if heard.rebuilt
@@ -621,7 +636,8 @@ impl Live {
             })
         };
         let open = on(self.inbox.clone(), ctx.clone(), |_| Some(Event::Open));
-        let close = on(self.inbox.clone(), ctx.clone(), |_| Some(Event::Closed));
+        let close =
+            on(self.inbox.clone(), ctx.clone(), |e| Some(Event::Closed(e.dyn_ref::<web_sys::CloseEvent>().map_or(0, web_sys::CloseEvent::code))));
         let message = on(self.inbox.clone(), ctx.clone(), |e| {
             let data = e.dyn_into::<web_sys::MessageEvent>().ok()?.data();
             // Big messages come compressed, as binary frames (sync::pack).

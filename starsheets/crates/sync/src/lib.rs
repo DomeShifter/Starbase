@@ -1289,6 +1289,8 @@ pub fn into_host(wb: &mut Workbook) {
 /// [`from_host_recalc`]). Each import goes through the workbook's own checks (key, size, count),
 /// since a section from an edited copy may hold anything.
 pub fn from_host(wb: &mut Workbook) -> bool {
+    // The server's own (card 401), read by it before this: never shown, sent or saved by a tab.
+    let _ = taken::take(wb);
     clip_from_host(wb);
     let Some(mut host) = wb.host_data.as_deref().and_then(|t| serde_json::from_str::<serde_json::Map<String, Json>>(t).ok()) else { return false };
     let Some(list) = host.remove(IMPORTS_KEY) else { return false };
