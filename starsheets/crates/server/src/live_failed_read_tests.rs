@@ -201,6 +201,75 @@ async fn access_taken_away_during_a_failed_read_ends_at_the_next_look() {
     }
 }
 
+/// One failed look at the drive, and its record as it is now says "not in it": that is no guess.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_taken_out_is_told_although_a_look_at_the_drive_failed() {
+    let w = World::new().await;
+    let mut bob = join_as(&w.app, &w.team, "bob", "bob", Some(w.user(1)), true);
+    let drive = w.record(crate::drives::RECORD);
+    let mut rec: Value = serde_json::from_slice(&std::fs::read(drive).unwrap()).unwrap();
+    rec["members"].as_array_mut().unwrap().retain(|m| m["u"] != "bob");
+    fail_read_anywhere(drive, 0);
+    std::fs::write(drive, serde_json::to_vec(&rec).unwrap()).unwrap();
+    w.app.rooms.recheck_access();
+    let got = heard(&mut bob);
+    assert!(matches!(got, Some(ToClient::NoAccess { .. })), "{got:?}");
+    assert!(end_fail_anywhere(drive), "a look at the drive failed first");
+}
+
+/// Card 518 review: a drive whose record stays unreadable concerns only the files in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_drive_that_stays_unreadable_holds_nobody_up() {
+    let w = World::new().await;
+    // A link to itself: every look in it is an error, never "not there".
+    let other = w.app.store.full("+0123456789abcdef");
+    std::os::unix::fs::symlink(&other, &other).unwrap();
+    assert!(crate::store::failed_reads::look(&other.join(crate::drives::RECORD), |p| std::fs::symlink_metadata(p)).is_err(), "set-up");
+    let mut tabs: Vec<Tab> = (0..PEOPLE.len()).map(|who| join_as(&w.app, w.file(who), PEOPLE[who], PEOPLE[who], Some(w.user(who)), true)).collect();
+    // The view is kept (other tests' failed reads may stop one from being kept, not every one).
+    let boss = w.user(0);
+    let kept = (0..50).any(|_| {
+        let _ = crate::sharing::Access::cached(&w.app.store, true, Some(&boss), false);
+        let before = crate::sharing::builds_at(&w.app.store.root);
+        let _ = crate::sharing::Access::cached(&w.app.store, true, Some(&boss), false);
+        before == crate::sharing::builds_at(&w.app.store.root)
+    });
+    assert!(kept, "the view is kept");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let served = router(w.app.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, served).await });
+    for (who, cookie) in w.cookies.iter().enumerate() {
+        assert_eq!(Page::new().join(at, cookie, w.file(who)).await, Tried::Joined, "{} joins", PEOPLE[who]);
+    }
+    let drive = w.record(crate::drives::RECORD);
+    let mut rec: Value = serde_json::from_slice(&std::fs::read(drive).unwrap()).unwrap();
+    rec["members"].as_array_mut().unwrap().retain(|m| m["u"] != "bob");
+    std::fs::write(drive, serde_json::to_vec(&rec).unwrap()).unwrap();
+    w.share(false);
+    w.app.rooms.recheck_access();
+    for who in 1..PEOPLE.len() {
+        let got = typed(&w, who, &mut tabs[who], "too late").unwrap_err();
+        assert!(got.contains("NoAccess"), "cut off at once: {got}");
+    }
+    typed(&w, 0, &mut tabs[0], "still here").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_to_view_only_during_a_failed_read_comes_at_the_next_look() {
+    let w = World::new().await;
+    let mut cy = join_as(&w.app, &w.mine, "cy", "cy", Some(w.user(2)), true);
+    let share = Share { people: vec![("cy".into(), Role::View)], ..Default::default() };
+    crate::sharing::set(&w.app.store, Item::File(&w.mine), &share).unwrap();
+    fail_read_anywhere(w.record("sharing.json"), 0);
+    touch(w.record("sharing.json"));
+    w.app.rooms.recheck_access();
+    let got = heard(&mut cy);
+    assert!(matches!(got, Some(ToClient::Welcome { can_edit: false, .. })), "view-only, not thrown out: {got:?}");
+    let got = typed(&w, 2, &mut cy, "x").unwrap_err();
+    assert!(got.contains("Rejected"), "{got}");
+}
+
 /// A tab as the web app is one: its changes wait in the app's own queue until the server has them.
 struct Page {
     s: Session,

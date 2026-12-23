@@ -12,9 +12,10 @@
 //! until the store lock it holds is released, or once when it holds none.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// What the person is told.
@@ -79,9 +80,9 @@ thread_local! {
 static FAILED: AtomicU64 = AtomicU64::new(0);
 
 /// A read failed just now, whoever made it.
-pub(super) fn count_one() {
+pub(crate) fn count_one() {
     FAILED.fetch_add(1, Relaxed);
-    FAILED_HERE.set(FAILED_HERE.get() + 1);
+    unsure_here();
 }
 
 /// As [`count`], for the reads this thread made: whoever worked something out here can tell
@@ -96,25 +97,41 @@ pub(crate) fn count() -> u64 {
     FAILED.load(Relaxed)
 }
 
-/// The bytes of a records file that is not read through [`super::Store::load_json`] (a shared
-/// drive's own record, card 518). A failure is counted.
-pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
-    counted(super::read_file(path))
+/// What this thread works out now can't be told: a record it needs could not be read earlier.
+pub(crate) fn unsure_here() {
+    FAILED_HERE.set(FAILED_HERE.get() + 1);
 }
 
-/// `look` at the records file or folder `path` (is it there, what is in it). A failure is counted.
-pub(crate) fn look<T>(path: &Path, look: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+/// The bytes of a records file that is not read through [`super::Store::load_json`] (a shared
+/// drive's own record, card 518); `None`: not there. The caller says whom an error concerns.
+pub(crate) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    told_once(path, super::read_file(path))
+}
+
+/// [`read`] for a `look` at the records file or folder `path` (is it there, what is in it).
+pub(crate) fn look<T>(path: &Path, look: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<Option<T>> {
     #[cfg(test)]
     let look = |p: &Path| if super::fails_anywhere(p) { Err(io::Error::other("injected look failure")) } else { look(p) };
-    counted(look(path))
+    told_once(path, look(path))
 }
 
-/// Any error but "not there" is a failed read.
-fn counted<T>(got: io::Result<T>) -> io::Result<T> {
-    if got.as_ref().is_err_and(|e| !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)) {
-        count_one();
+/// Files the log says can't be read, until one of these reads of them works again.
+static TOLD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn told_once<T>(path: &Path, got: io::Result<T>) -> io::Result<Option<T>> {
+    let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    match got {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            if told.insert(path.to_path_buf()) {
+                eprintln!("Could not read {} ({e}): who may open what it is about can't be told until it can.", path.display());
+            }
+            Err(e)
+        }
+        got => {
+            told.remove(path);
+            Ok(got.ok())
+        }
     }
-    got
 }
 
 /// A read of `path` failed and its reader was given an empty map.

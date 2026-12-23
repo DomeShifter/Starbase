@@ -26,7 +26,7 @@ use axum::response::Response;
 use serde_json::{Map, Value, json};
 
 pub use crate::members::Role;
-use crate::store::Store;
+use crate::store::{Store, failed_reads};
 use crate::{auth, error, send_json};
 
 pub(crate) const NOT_AVAILABLE: &str = "That shared drive isn't available to you";
@@ -64,11 +64,8 @@ fn retired_path(store: &Store) -> PathBuf {
 
 /// Removed account names → when (ms). `None` when the file is there but can't be read cleanly.
 pub(crate) fn retired(store: &Store) -> Option<HashMap<String, i64>> {
-    let bytes = match crate::store::failed_reads::read(&retired_path(store)) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(HashMap::new()),
-        Err(_) => return None,
-    };
+    let got = failed_reads::read(&retired_path(store)).inspect_err(|_| failed_reads::count_one());
+    let Some(bytes) = got.ok()? else { return Some(HashMap::new()) };
     let map: Map<String, Value> = serde_json::from_slice(&bytes).ok()?;
     map.into_iter().map(|(k, v)| Some((k, v.as_i64()?))).collect()
 }
@@ -169,16 +166,30 @@ pub(crate) fn name_of(store: &Store, id: &str) -> Option<String> {
 /// The drive's record when the drive is available: a plain folder (no link) holding a plain,
 /// well-formed `.drive.json` for this id.
 fn load(store: &Store, id: &str) -> Option<Value> {
+    try_load(store, id).ok().flatten()
+}
+
+/// [`load`], or the error when the record could not be read (card 518).
+fn try_load(store: &Store, id: &str) -> io::Result<Option<Value>> {
     if !id_ok(id) {
-        return None;
+        return Ok(None);
     }
     let path = record_path(store, id);
-    // Card 518: looked at first, so a share that is away is counted, not taken for "no drive".
-    if !crate::store::failed_reads::look(&path, |p| fs::symlink_metadata(p)).ok()?.is_file() || !store.plain_space(&format!("+{id}")) {
-        return None;
+    // Looked at first, so a share that is away is an error, not "no drive".
+    let there = failed_reads::look(&path, |p| fs::symlink_metadata(p))?;
+    if !there.is_some_and(|m| m.is_file()) || !store.plain_space(&format!("+{id}")) {
+        return Ok(None);
     }
-    let rec: Value = serde_json::from_slice(&crate::store::failed_reads::read(&path).ok()?).ok()?;
-    (rec["format"] == 1 && rec["id"] == id && rec["name"].is_string() && rec["members"].is_array() && rec["version"].is_u64()).then_some(rec)
+    let rec = failed_reads::read(&path)?.and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    Ok(rec.filter(|rec| rec["format"] == 1 && rec["id"] == id && rec["name"].is_string() && rec["members"].is_array() && rec["version"].is_u64()))
+}
+
+/// Whether `me` is in the drive `space` (`+<id>`, in any case) by its record as it is now; an error
+/// when that can't be told (card 518).
+pub(crate) fn has_member(store: &Store, space: &str, me: &str) -> io::Result<bool> {
+    let rec = try_load(store, &space.trim_start_matches('+').to_ascii_lowercase())?;
+    let retired = retired(store).ok_or_else(|| io::Error::other("retired.json can't be read"))?;
+    Ok(rec.is_some_and(|rec| role_in(&rec, &retired, &crate::sharing::server_owner(store), me).is_some()))
 }
 
 /// The members that count: a known role, and added after any retirement of their name.
@@ -220,7 +231,8 @@ pub(crate) fn mine(store: &Store, me: &str) -> Vec<(String, Value, Role)> {
     if me.is_empty() {
         return Vec::new();
     }
-    let Ok(dir) = crate::store::failed_reads::look(&store.root, |p| fs::read_dir(p)) else { return Vec::new() };
+    let list = failed_reads::look(&store.root, |p| fs::read_dir(p)).inspect_err(|_| failed_reads::count_one());
+    let Ok(Some(dir)) = list else { return Vec::new() };
     let owner = crate::sharing::server_owner(store);
     dir.flatten()
         .filter_map(|e| {
