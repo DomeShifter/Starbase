@@ -7,6 +7,7 @@
 //! named in [`same`].
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Cursor, Read};
 
 use quick_xml::XmlVersion;
@@ -157,9 +158,8 @@ impl<'a> Package<'a> {
     fn find_roles(&mut self) -> Result<(), String> {
         let root = relationships(&self.read(ROOT_RELS)?)?;
         let main = one_target(&root, &format!("{REL}officeDocument"), "")?.ok_or("no main document")?;
-        let (dir, file) = main.rsplit_once('/').unwrap_or(("", &main));
-        let dir = if dir.is_empty() { String::new() } else { format!("{dir}/") };
-        let rels_name = format!("{dir}_rels/{file}.rels");
+        let dir = main.rfind('/').map_or("", |i| &main[..=i]).to_string();
+        let rels_name = rels_of(&main);
         let rels = if self.names.contains(&rels_name) { relationships(&self.read(&rels_name)?)? } else { Vec::new() };
         let mut texts = BTreeSet::from([main.clone()]);
         for kind in ["header", "footer", "footnotes", "endnotes"] {
@@ -175,8 +175,7 @@ impl<'a> Package<'a> {
                 return Err("a comment part of another kind".into());
             }
             self.read(&name)?;
-            let (d, f) = name.rsplit_once('/').map_or((String::new(), name.as_str()), |(d, f)| (format!("{d}/"), f));
-            let own_rels = format!("{d}_rels/{f}.rels");
+            let own_rels = rels_of(&name);
             if self.names.contains(&own_rels) {
                 self.read(&own_rels)?;
                 self.left_out.insert(own_rels);
@@ -221,6 +220,12 @@ impl<'a> Package<'a> {
         let Some(name) = self.comments.clone() else { return Ok(Vec::new()) };
         let root = parse(&self.read(&name)?)?;
         let w = w_prefix(&root)?;
+        let own_rels = rels_of(&name);
+        let targets: BTreeMap<String, String> = if self.names.contains(&own_rels) {
+            relationships(&self.read(&own_rels)?)?.into_iter().map(|r| (r.id, format!("{} {}", r.kind, r.target))).collect()
+        } else {
+            BTreeMap::new()
+        };
         // By the id of the comment's last paragraph: resolved, the paragraph it replies to.
         let mut extra: BTreeMap<String, (bool, Option<String>)> = BTreeMap::new();
         if let Some(name) = self.extended.clone() {
@@ -251,8 +256,15 @@ impl<'a> Package<'a> {
             let (resolved, parent) = para.and_then(|p| extra.get(&p).cloned()).unwrap_or_default();
             let mut words = Vec::new();
             spoken(c, &w, &mut words);
+            // As in the text, by what it says: paragraph ids and relationship ids are given anew by
+            // each save.
+            let mut whole = c.clone();
+            clean(&mut whole, &w)?;
+            whole.name_targets(&targets);
+            let mut hash = DefaultHasher::new();
+            whole.kids.hash(&mut hash);
             let text = |name: &str| c.attr(name).map(unescape).transpose().map(Option::unwrap_or_default);
-            let comment = Comment { number, date: text("date")?, author: text("author")?, words, resolved, parent: None, whole: 0 };
+            let comment = Comment { number, date: text("date")?, author: text("author")?, words, resolved, parent: None, whole: hash.finish() };
             if found.insert(number, (comment, parent)).is_some() {
                 return Err("two comments with one number".into());
             }
@@ -265,6 +277,12 @@ impl<'a> Package<'a> {
             })
             .collect()
     }
+}
+
+/// The part that holds part `name`'s own relationships.
+fn rels_of(name: &str) -> String {
+    let (dir, file) = name.rfind('/').map_or(("", name), |i| name.split_at(i + 1));
+    format!("{dir}_rels/{file}.rels")
 }
 
 /// How many entries the package's end record lists; `None` when it can't be read (or is zip64,
@@ -383,7 +401,12 @@ fn without(xml: &[u8], names: &[&str]) -> Result<El, String> {
 
 // ---------------------------------------------------------------- text
 
-/// A text part without its comment marks, neighbouring runs with the same formatting joined.
+/// What a comment mark cuts in two around it; only neighbours equal in all else are joined again.
+const CUT: [&str; 6] = ["r", "hyperlink", "ins", "del", "moveFrom", "moveTo"];
+/// Suggested changes: counted through anew in each save, and nothing refers to the number.
+const COUNTED: [&str; 7] = ["ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange", "sectPrChange"];
+
+/// A text part without its comment marks, neighbours cut in two around one joined.
 fn text_of(xml: &[u8]) -> Result<El, String> {
     let mut root = parse(xml)?;
     let w = w_prefix(&root)?;
@@ -414,19 +437,12 @@ fn clean(el: &mut El, w: &str) -> Result<(), String> {
                 continue;
             }
         }
+        if COUNTED.iter().any(|n| is(&e, w, n)) {
+            e.attrs.retain(|(k, _)| k.strip_prefix(w) != Some(":id"));
+        }
         clean(&mut e, w)?;
         if is(&e, w, "t") || is(&e, w, "delText") {
             e.show_text();
-        }
-        if is(&e, w, "r")
-            && let Some(Node::El(before)) = kids.last_mut()
-            && is(before, w, "r")
-            && before.attrs == e.attrs
-            && before.elements().find(|c| is(c, w, "rPr")) == e.elements().find(|c| is(c, w, "rPr"))
-        {
-            e.kids.retain(|k| !matches!(k, Node::El(c) if is(c, w, "rPr")));
-            e.kids.into_iter().for_each(|k| add(&mut before.kids, k, w));
-            continue;
         }
         add(&mut kids, Node::El(e), w);
     }
@@ -434,18 +450,24 @@ fn clean(el: &mut El, w: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Puts `kid` after `kids`; two neighbouring texts are one text.
+/// Puts `kid` after `kids`; two neighbouring texts are one text, two halves of one thing one.
 fn add(kids: &mut Vec<Node>, kid: Node, w: &str) {
-    if let (Some(Node::El(before)), Node::El(e)) = (kids.last_mut(), &kid)
-        && (is(e, w, "t") || is(e, w, "delText"))
-        && before.name == e.name
-        && before.attrs == e.attrs
-    {
-        before.kids.extend(e.kids.iter().cloned());
-        before.join_text();
-    } else {
-        kids.push(kid);
+    let Node::El(mut e) = kid else { return kids.push(kid) };
+    let format = |e: &El| e.elements().find(|c| is(c, w, "rPr")).cloned();
+    match kids.last_mut() {
+        Some(Node::El(before)) if before.name == e.name && before.attrs == e.attrs => {
+            if is(&e, w, "t") || is(&e, w, "delText") {
+                before.kids.append(&mut e.kids);
+                return before.join_text();
+            }
+            if CUT.iter().any(|n| is(&e, w, n)) && format(before) == format(&e) {
+                e.kids.retain(|k| !matches!(k, Node::El(c) if is(c, w, "rPr")));
+                return e.kids.into_iter().for_each(|k| add(&mut before.kids, k, w));
+            }
+        }
+        _ => {}
     }
+    kids.push(Node::El(e));
 }
 
 fn is(e: &El, w: &str, name: &str) -> bool {
@@ -479,7 +501,7 @@ fn spoken(el: &El, w: &str, out: &mut Vec<String>) {
 
 // ---------------------------------------------------------------- XML, names and values as written
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct El {
     name: String,
     /// Names and values as they stand in the file.
@@ -487,13 +509,28 @@ struct El {
     kids: Vec<Node>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Node {
     El(El),
     Text(String),
 }
 
 impl El {
+    /// Relationship ids become what they stand for, and paragraph ids go.
+    fn name_targets(&mut self, targets: &BTreeMap<String, String>) {
+        self.attrs.retain(|(k, _)| !matches!(local(k), "paraId" | "textId"));
+        for (_, v) in &mut self.attrs {
+            if let Some(t) = targets.get(v) {
+                v.clone_from(t);
+            }
+        }
+        for k in &mut self.kids {
+            if let Node::El(e) = k {
+                e.name_targets(targets);
+            }
+        }
+    }
+
     fn elements(&self) -> impl Iterator<Item = &El> {
         self.kids.iter().filter_map(|k| if let Node::El(e) = k { Some(e) } else { None })
     }
