@@ -166,7 +166,7 @@ Until then, if you change one, change all and name them in your pull request.
 | Who may do what (roles) | `sharing.rs` re-derives it in several functions; the app and `design` keep their own role words (`starsheets/app/src/home/drives.rs`, `starsheets/crates/design/src/role.rs`) |
 | File kinds and new-file naming | `store.rs` (`is_doc`), `newfile.rs` (server); `starsheets/app/src/store.rs` (`is_doc`, `program_for`), `home/items.rs`, `localstore.rs` (app); `starsheets/crates/design/src/ui/new_dialog.rs`. |
 | Conflicted-copy (409) naming | `slides/app/src/server.rs`, `slides/app/src/localfile.rs`, `stardocs/app/src/server.rs`, `stardocs/app/src/localfile.rs`, `starsheets/app/src/files.rs`, `localstore.rs`, `remote.rs` |
-| The save loop | Docs uses `starsheets/crates/design/src/save.rs` (`SaveLoop`); Slides has its own |
+| The save loop | In the browser Docs and Slides share `starsheets/crates/design/src/save_queue.rs` (over `SaveLoop` in `save.rs`). Their desktop programs each have their own: `stardocs/app/src/localfile.rs`, `slides/app/src/localfile.rs` |
 | Keep (look-alikes) | version 1 and version 3 both live: `photos/keep_merge.rs`, `photos/best_copy.rs`, `photos/lookalike_keep.rs`; the rule in `starsheets/crates/design/src/lookalike_rule.rs` has versions too |
 
 ## 7. Tests: where they live

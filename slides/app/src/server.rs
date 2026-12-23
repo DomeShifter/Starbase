@@ -21,13 +21,14 @@
 //! - Exports (PDF, pictures, outlines) still download in the browser.
 //!
 //! The page saves by itself ([`Link::tick`]) a couple of seconds after the last change, and the
-//! title row shows "Saving…" / "Saved to Starbase". A failed save is tried again every
-//! [`RETRY_MS`]; leaving the page asks first while anything is not yet on the server.
+//! title row shows "Saving…" / "Saved to Starbase". A failed save is tried again by itself
+//! ([`saves`]); leaving the page asks first while anything is not yet on the server.
 
 use crate::savequeue::{
-    Answer, Copied, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copied, copy_in_own_files, may_save, may_show, next, next_step,
+    Answer, Copied, Go, Next, Page, Save, Saves, Step, back_to_file, copied, copy_in_own_files, may_save, may_show, next, next_step, saves,
     typed_too_early,
 };
+use starbase_design::save::Reply;
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -44,8 +45,6 @@ use crate::shell::{Drive as _, Saved};
 const NOTICE_MS: f64 = 20_000.0;
 /// How long the presentation must sit unchanged before it saves by itself (milliseconds).
 const QUIET_MS: f64 = 2000.0;
-/// How long after a failed save it is tried again (milliseconds).
-const RETRY_MS: f64 = 15_000.0;
 /// How long after a failed read of the current file (back from an older version) it is read again.
 const REREAD_MS: f64 = 5_000.0;
 /// How long the way back may take before the person is told.
@@ -159,8 +158,8 @@ struct State {
     version: String,
     /// The file's name on the server.
     name: String,
-    /// The saves: on its way, the newest waiting, one failed (card 329: [`SaveQueue`]).
-    saves: SaveQueue,
+    /// The saves: on its way, the newest waiting, one failed (card 329: [`Saves`]).
+    saves: Saves,
     saved: Saved,
     /// Messages for the status line, and the newest one for the title row.
     news: Vec<String>,
@@ -250,7 +249,7 @@ impl Link {
             return None;
         }
         let folder = query_param("folder").unwrap_or_default();
-        let state = Rc::new(RefCell::new(State { id, folder, ..Default::default() }));
+        let state = Rc::new(RefCell::new(State { id, folder, saves: saves(), ..Default::default() }));
         CURRENT.with(|c| *c.borrow_mut() = Some(state.clone()));
         let link = Self { state, ctx, dialogs: Rc::default() };
         link.ask_who();
@@ -786,12 +785,13 @@ impl Link {
             let mut s = self.state.borrow_mut();
             // A kept save waits for the end of a folder move, and for the way back to the file.
             let blocked = s.view_only || s.moving || matches!(s.page, Page::Returning { .. });
-            let due = s.saves.take_due_unless(t, RETRY_MS, blocked);
-            let aside = s.saves.take_aside(t, RETRY_MS);
+            let due = s.saves.due(t / 1000.0, blocked);
+            let aside = s.saves.take_aside(t / 1000.0);
             if due.is_some() {
                 s.saved = Saved::Saving;
             }
-            if s.saves.retrying() {
+            // Also with a refused save: the messages about it leave the title row in time.
+            if s.saves.retrying() || s.saves.refused() {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
             }
             (due, aside)
@@ -875,7 +875,7 @@ impl Link {
             let mut next = Some(save);
             while let Some(save) = next.take() {
                 let answer = link.send(&save).await;
-                next = link.state.borrow_mut().saves.answered(save, answer, now());
+                next = link.state.borrow_mut().saves.answered(save, answer, now() / 1000.0);
             }
             link.settle();
         });
@@ -907,7 +907,7 @@ impl Link {
                     false
                 }
             };
-            link.state.borrow_mut().saves.aside_done(made, now());
+            link.state.borrow_mut().saves.aside_done(made, now() / 1000.0);
             link.settle();
         });
     }
@@ -953,8 +953,9 @@ impl Link {
             (s.id.clone(), s.name.clone())
         };
         let Some(id) = id else {
-            self.fail("Not saved: the presentation isn't on the server yet");
-            return Answer::TryAgain;
+            let why = "Not saved: the presentation isn't on the server yet";
+            self.fail(why);
+            return Answer::TryAgain(Reply::Failed(why.to_string()));
         };
         // Saving over a server file must name the version it was opened at (the server refuses
         // otherwise, and a retry cannot help): say so instead of sending it without.
@@ -979,7 +980,7 @@ impl Link {
         }
         let why = match step {
             Next::Saved => return Answer::Stored(self.took(&body)),
-            Next::AwaitRestore => return Answer::TryAgain,
+            Next::AwaitRestore => return Answer::TryAgain(Reply::Changed),
             Next::KeepCopy => match self.keep_copy(bytes).await {
                 Ok((body, copy)) => {
                     let kept = format!("Someone else changed \"{name}\" while you were editing. Their version is untouched; yours is kept as {copy}");
@@ -1010,7 +1011,7 @@ impl Link {
             Next::OpenAgain => said,
         };
         self.fail(&format!("{why}. {TRYING}"));
-        Answer::TryAgain
+        Answer::TryAgain(Reply::Failed(why))
     }
 
     /// `file` was restored, and is in `folder` now. False: the page has moved on to another file.
