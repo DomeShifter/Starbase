@@ -101,13 +101,13 @@ def main(origin, app):
                 click(700, 560); js(f"run('selection.set',{json.dumps({'range': 'A1'})})"); time.sleep(0.4)
             elif app == "docs": p.mouse.click(640, 400); time.sleep(0.4); keys("ctrl+a", "BackSpace"); keys(*text); keys("ctrl+a")
             elif app == "slides":
-                if not fill.open:  # a new presentation's slide is empty: a text box, opened with a double click
-                    r = js("run('insert.textBox',{\"rect\":[100,60,500,60]})")
-                    if "err" in r: raise Invalid(f"text box: {r}")
-                    time.sleep(0.5); xdo("mousemove", *screen(631, 280), "click", "--repeat", 2, "--delay", 120, 1); time.sleep(0.8); fill.open = True
-                keys("ctrl+a"); keys(*text); keys("ctrl+a")
+                # A text box of its own each time, opened with a double click; the one before goes.
+                keys("Escape", "Escape"); keys("ctrl+a"); keys("Delete")
+                r = js("run('insert.textBox',{\"rect\":[100,60,500,60]})")
+                if "err" in r: raise Invalid(f"text box: {r}")
+                time.sleep(0.5); xdo("mousemove", *screen(631, 280), "click", "--repeat", 2, "--delay", 120, 1); time.sleep(0.8)
+                keys(*text); keys("ctrl+a")
                 if text not in str(state().get("shapeDump")): p.screenshot(path=os.path.join(s.shots, f"{b}-{origin}-slides-typed.png")); raise Invalid("what was typed is not on the slide")
-        fill.open = False
 
         def drive():
             if state().get("screen") != "home": raise Invalid("not in Drive")

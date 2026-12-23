@@ -53,6 +53,15 @@ pub fn begin(ctx: &Context, events: &[egui::Event]) {
     });
 }
 
+/// Takes the key press of Ctrl+X out: a browser sends it and then the cut itself (as `Event::Cut`), a desktop
+/// program only gets the cut. An app that cuts on both takes the text out on the key and then has nothing left
+/// to put on the clipboard (Slides).
+pub fn cut_once(events: &mut Vec<egui::Event>) {
+    events.retain(|e| {
+        !matches!(e, egui::Event::Key { key: egui::Key::X, pressed: true, modifiers, .. } if modifiers.command && !modifiers.shift && !modifiers.alt)
+    });
+}
+
 /// The app cut text in this frame by itself (a menu's Cut).
 pub fn note_cut(ctx: &Context) {
     change(ctx, |f| f.cut = true);

@@ -259,6 +259,7 @@ impl eframe::App for WebShell {
                 )
             });
         }
+        starbase_design::copy_out::cut_once(&mut raw.events);
         starbase_design::copy_out::begin(ctx, &raw.events);
         if crate::shell::take_alt_slash(&mut raw.events) {
             self.shell.search_key = true;

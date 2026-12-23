@@ -1,5 +1,5 @@
 //! Card 430: a copy reaches the clipboard, or the person is told.
-use crate::copy_out::{Taken, begin, deliver, note_cut, taken};
+use crate::copy_out::{Taken, begin, cut_once, deliver, note_cut, taken};
 use crate::ui::message_bar::current;
 use egui::{Context, Event, RawInput};
 use std::cell::RefCell;
@@ -128,4 +128,15 @@ fn a_cut_an_app_did_itself_counts_for_that_frame_only() {
     });
     assert_eq!(got, Some(Taken::CutText));
     assert_eq!(told(&ctx, vec![], 1), Taken::Copy);
+}
+
+#[test]
+fn ctrl_x_cuts_once_and_other_keys_stay() {
+    let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    let (ctrl, none) = (egui::Modifiers::COMMAND, egui::Modifiers::NONE);
+    let mut events =
+        vec![key(egui::Key::X, ctrl), Event::Cut, key(egui::Key::X, none), key(egui::Key::C, ctrl), key(egui::Key::X, ctrl | egui::Modifiers::SHIFT)];
+    let kept = events[1..].to_vec();
+    cut_once(&mut events);
+    assert_eq!(events, kept);
 }
