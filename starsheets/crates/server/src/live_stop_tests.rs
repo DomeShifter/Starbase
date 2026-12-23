@@ -87,7 +87,10 @@ fn stop_saves_every_open_file_with_changes_and_only_those() {
         assert!(read(&dir, name).contains(&format!("typed{i}")), "{name}");
     }
     assert_eq!(std::fs::metadata(dir.join("quiet.csv")).unwrap().modified().unwrap(), before, "not written");
-    assert!(!dir.join(".starsheets/versions").join(ids.last().unwrap()).exists(), "no new version");
+    let kept: Vec<String> = std::fs::read_dir(dir.join(".starsheets/versions").join(ids.last().unwrap()))
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+        .unwrap_or_default();
+    assert_eq!(kept, ["live.json"], "no new version, only the note of the revision it was opened at");
     for t in &mut tabs {
         rest(t);
     }
@@ -122,7 +125,7 @@ fn a_save_that_failed_a_moment_ago_is_tried_again_at_the_stop() {
     break_saving(&dir);
     typed(&app, &ids[0], &mut a, "C1", "kept");
     // Saved after the quiet time, which fails and is said.
-    while !matches!(super::super::tests::next(&mut a), ToClient::Message { text } if text.contains("Couldn't save")) {}
+    while !matches!(super::super::tests::next(&mut a), ToClient::NotSaved { .. }) {}
     std::fs::remove_file(dir.join(".starsheets/versions")).unwrap();
     assert_eq!(app.rooms.stop(&app, LONG), Stopped { saved: 1, ..Stopped::default() });
     assert!(read(&dir, "t.csv").contains("kept"));

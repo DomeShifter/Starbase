@@ -78,7 +78,8 @@ pub fn handles(doc: u64) -> bool {
 enum Event {
     Open,
     Msg(ToClient),
-    Closed,
+    /// With the code the connection was closed with.
+    Closed(u16),
 }
 
 pub struct Live {
@@ -92,7 +93,8 @@ pub struct Live {
     /// The open file: (document uid, file id on the server).
     file: Option<(u64, String)>,
     /// The version of the file this tab opened, offered in the first Hello so the server needn't
-    /// send the workbook again; dropped after the first Welcome (a reconnect gets it whole).
+    /// send the workbook again and says whether what was done here meanwhile was made on the file as
+    /// it is; dropped after the first Welcome (a reconnect gets it whole).
     have: Option<String>,
     ws: Option<web_sys::WebSocket>,
     inbox: Rc<RefCell<Vec<Event>>>,
@@ -109,6 +111,8 @@ pub struct Live {
     /// This server has no live editing (or runs another build): the tab saves as before.
     unsupported: bool,
     server_dirty: bool,
+    /// Why the server couldn't save the file, until it could.
+    save_problem: Option<String>,
     saved_at: Option<i64>,
     /// Everyone in the file, which entry is this tab, and where the others are (sheet,
     /// selection, when it last moved).
@@ -149,6 +153,7 @@ impl Default for Live {
             failures: 0,
             unsupported: false,
             server_dirty: false,
+            save_problem: None,
             saved_at: None,
             people: Vec::new(),
             you: String::new(),
@@ -228,9 +233,13 @@ impl Live {
         let log = app.session.sync_log.get_or_insert_with(Vec::new);
         let steps = self.queue.merge_resizes(std::mem::take(log), doc, ctx.input(|i| i.pointer.primary_down()));
         let mut changed = false;
-        for st in steps.into_iter().filter(|s| s.doc == doc) {
+        self.queue.clock(now_ms() / 1000.0);
+        for st in steps.into_iter().filter(|(s, _)| s.doc == doc) {
             let heard = self.queue.step(&mut app.session, st, self.joined && self.open);
-            changed |= self.act(app, None, heard);
+            changed |= self.act(app, None, &heard);
+            if let Some((title, text)) = heard.says(None) {
+                app.message = Some((title.into(), text));
+            }
         }
         let events: Vec<Event> = std::mem::take(&mut *self.inbox.borrow_mut());
         for ev in events {
@@ -240,7 +249,7 @@ impl Live {
             && let (typing_on, shown) = (typing_sheet(app), on_screen(app))
             && let Some((heard, undone)) = self.queue.drop_too_big(&mut app.session)
         {
-            self.act(app, typing_on, heard);
+            self.act(app, typing_on, &heard);
             let why = "That change is too big to send to the server in one go, so it was undone here. Try it in smaller parts.";
             say_undone(app, shown, &undone, why);
             changed = true;
@@ -283,8 +292,15 @@ impl Live {
             .collect();
         OTHERS.with(|o| *o.borrow_mut() = others);
         let unsaved = self.queue.unsaved();
-        let (state, text) =
-            crate::liveline::save_line(self.joined, self.can_edit, self.open, unsaved || self.server_dirty, unsaved, self.moving.reason());
+        let (state, text) = crate::liveline::save_line(
+            self.joined,
+            self.can_edit,
+            self.open,
+            unsaved || self.server_dirty,
+            unsaved,
+            self.moving.reason(),
+            self.save_problem.as_deref(),
+        );
         let status = LiveStatus { doc, status: SaveStatus::new(state, text), unsaved, saved_at: self.saved_at, last_edit: self.last_edit.clone() };
         STATUS.with(|s| *s.borrow_mut() = Some(status));
         // Once connected the edits have been sent (Welcome sends everything pending).
@@ -299,16 +315,13 @@ impl Live {
         match ev {
             Event::Open => {
                 self.open = true;
-                if let Some((doc, id)) = &self.file {
-                    // Only while the tab's copy is still the file as opened.
-                    let untouched = self.queue.is_empty() && app.session.active().is_some_and(|d| d.uid == *doc && Arc::ptr_eq(&d.wb, &d.saved));
-                    let have = self.have.clone().filter(|_| untouched);
+                if let Some((_, id)) = &self.file {
                     self.send(&ToServer::Hello {
                         file: id.clone(),
                         build: sync::BUILD.to_string(),
                         client: self.client.clone(),
                         protocol: sync::PROTOCOL,
-                        have,
+                        have: self.have.clone(),
                         page: starbase_design::page_person::current(),
                     });
                 }
@@ -319,7 +332,8 @@ impl Live {
                 self.open = false;
                 false
             }
-            Event::Closed => {
+            Event::Closed(code) => {
+                self.queue.closed(code);
                 self.ws = None;
                 self.open = false;
                 self.failures += 1;
@@ -348,7 +362,7 @@ impl Live {
 
     fn message(&mut self, app: &mut SheetApp, m: ToClient) -> bool {
         match m {
-            ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you } => {
+            ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you, done, dirty, save_problem } => {
                 self.have = None;
                 self.said_other = None;
                 // The server's name for this connection: Applied with it is our own change.
@@ -356,16 +370,23 @@ impl Live {
                 let current = app.session.active().map(|d| d.wb.clone());
                 let wb = match workbook {
                     Some(w) => sync::workbook_from_parts(&w, &spills, current.as_deref()).map(Arc::new),
-                    // The server's copy is the version this tab opened: check, and use ours.
-                    None => match current.filter(|c| hash.as_deref() == Some(sync::fingerprint(c).as_str())) {
-                        Some(c) => Ok(c),
-                        None => {
-                            log::warn!("live editing: this tab's copy isn't the server's; getting it whole");
-                            self.disconnect();
-                            self.retry_at = 0.0;
-                            return false;
+                    // The server's copy is the version this tab opened: check, and use ours, as it
+                    // was before anything was done here.
+                    None => {
+                        let opened = self.queue.before_ours().or(current);
+                        match opened.filter(|c| hash.as_deref() == Some(sync::fingerprint(c).as_str())) {
+                            Some(c) => {
+                                self.queue.opened_at(seq);
+                                Ok(c)
+                            }
+                            None => {
+                                log::warn!("live editing: this tab's copy isn't the server's; getting it whole");
+                                self.disconnect();
+                                self.retry_at = 0.0;
+                                return false;
+                            }
                         }
-                    },
+                    }
                 };
                 self.last_edit = last_edit;
                 // A viewer's tab can't change the file (GridCraft refuses edits, patch 0042).
@@ -378,10 +399,16 @@ impl Live {
                         self.open = true;
                         self.failures = 0;
                         self.sent_place = None;
-                        let typing_on = typing_sheet(app);
-                        // Everything not confirmed goes (again) on top of what the server has.
-                        let heard = self.queue.welcome(&mut app.session, seq, wb);
-                        self.act(app, typing_on, heard);
+                        self.server_dirty = dirty;
+                        self.save_problem = save_problem;
+                        let (typing_on, shown) = (typing_sheet(app), on_screen(app));
+                        // Everything the server did not get goes (again) on top of what it has.
+                        let heard = self.queue.welcome(&mut app.session, seq, wb, &done);
+                        self.act(app, typing_on, &heard);
+                        let closed = heard.draft.and_then(|moved| close_draft(app, shown, moved));
+                        if let Some((title, text)) = heard.says(closed.as_ref().map(|(cell, text)| (cell.as_str(), text.as_str()))) {
+                            app.message = Some((title.into(), text));
+                        }
                         restore_draft(app, self.file.as_ref().map(|(_, id)| id.as_str()).unwrap_or(""));
                     }
                     Err(e) => log::error!("live editing: {e}"),
@@ -399,18 +426,24 @@ impl Live {
                 self.last_edit = Some(sync::LastEdit { by, at: (js_sys::Date::now() / 1000.0) as i64 });
                 let typing_on = typing_sheet(app);
                 let heard = self.queue.applied(&mut app.session, seq, client == self.you, cseq, &change);
-                self.act(app, typing_on, heard)
+                self.act(app, typing_on, &heard)
             }
             ToClient::Rejected { cseq, why } => {
                 let (typing_on, shown) = (typing_sheet(app), on_screen(app));
                 let Some((heard, undone)) = self.queue.rejected(&mut app.session, cseq) else { return false };
-                let changed = self.act(app, typing_on, heard);
+                let changed = self.act(app, typing_on, &heard);
                 say_undone(app, shown, &undone, &why);
                 changed
             }
+            ToClient::Undone { cseq, why } => {
+                if let Some(text) = self.queue.undone(cseq, why) {
+                    app.message = Some(("Starbase Sheets".into(), text));
+                }
+                false
+            }
             ToClient::NeedState { cseq } => {
                 let heard = self.queue.need_state(cseq);
-                self.act(app, None, heard)
+                self.act(app, None, &heard)
             }
             ToClient::Reset { seq, workbook, spills } => {
                 let current = app.session.active().map(|d| d.wb.clone());
@@ -418,7 +451,7 @@ impl Live {
                     self.server_dirty = true;
                     let typing_on = typing_sheet(app);
                     let heard = self.queue.reset(&mut app.session, seq, Arc::new(wb));
-                    self.act(app, typing_on, heard);
+                    self.act(app, typing_on, &heard);
                 }
                 true
             }
@@ -431,12 +464,20 @@ impl Live {
             }
             ToClient::Saved { at } => {
                 self.server_dirty = false;
+                self.save_problem = None;
                 self.saved_at = Some(at);
                 false
             }
-            // Nothing to undo or redo: nothing happens, as in Google Sheets (it was a dialog
-            // that had to be closed before the keyboard worked again).
-            ToClient::Message { text } if text == sync::NOTHING_TO_UNDO || text == sync::NOTHING_TO_REDO => false,
+            ToClient::NotSaved { why } => {
+                self.server_dirty = true;
+                app.message = Some(("Starbase Sheets".into(), format!("Couldn't save: {why}")));
+                self.save_problem = Some(why);
+                false
+            }
+            ToClient::SaveWorks => {
+                self.save_problem = None;
+                false
+            }
             // Answered instead of a Welcome (somebody else is signed in now): what is typed stays, and
             // the reconnects that go on asking don't open the same window again.
             ToClient::OtherPerson { text } if self.said_other.as_ref() == Some(&text) => false,
@@ -517,13 +558,16 @@ impl Live {
 
     /// Does what the queue asks for after a step or a message; whether the workbook changed.
     /// `typing_on`: the sheet being typed on before it (`typing_sheet`).
-    fn act(&mut self, app: &mut SheetApp, typing_on: Option<String>, heard: Heard) -> bool {
+    fn act(&mut self, app: &mut SheetApp, typing_on: Option<String>, heard: &Heard) -> bool {
         if let Some(e) = &heard.problem {
             log::warn!("live editing: couldn't apply a change ({e}); asking for the file again");
         }
         for m in &heard.send {
-            if !self.queue.goes_with_too_big(m) && !self.send(m) {
-                self.queue.too_big(m);
+            if !self.queue.goes_with_too_big(m)
+                && !self.send(m)
+                && let Some(instead) = self.queue.too_big(m)
+            {
+                self.send(&instead);
             }
         }
         if heard.rebuilt
@@ -613,6 +657,7 @@ impl Live {
         }
         self._handlers.clear();
         self.open = false;
+        self.queue.closed(0);
     }
 
     fn connect(&mut self, ctx: &egui::Context) {
@@ -634,7 +679,8 @@ impl Live {
             })
         };
         let open = on(self.inbox.clone(), ctx.clone(), |_| Some(Event::Open));
-        let close = on(self.inbox.clone(), ctx.clone(), |_| Some(Event::Closed));
+        let close =
+            on(self.inbox.clone(), ctx.clone(), |e| Some(Event::Closed(e.dyn_ref::<web_sys::CloseEvent>().map_or(0, web_sys::CloseEvent::code))));
         let message = on(self.inbox.clone(), ctx.clone(), |e| {
             let data = e.dyn_into::<web_sys::MessageEvent>().ok()?.data();
             // Big messages come compressed, as binary frames (sync::pack).
@@ -673,7 +719,7 @@ fn on_screen(app: &SheetApp) -> Option<Arc<Workbook>> {
 /// The box for changes undone here (`why`), after closing the cell being typed in if it can't
 /// stay open. `shown`: the workbook on screen before.
 fn say_undone(app: &mut SheetApp, shown: Option<Arc<Workbook>>, undone: &Refusal, why: &str) {
-    let closed = undone.draft.is_some_and(|moved| close_draft(app, shown, moved));
+    let closed = undone.draft.and_then(|moved| close_draft(app, shown, moved)).is_some();
     if let Some(text) = undone.text(why, closed) {
         app.message = Some(("Change not saved".into(), text));
     }
@@ -689,19 +735,20 @@ fn typing_sheet(app: &SheetApp) -> Option<String> {
 
 /// After a refusal: closes the cell being typed in when Enter would now type over something the
 /// person never saw, or in another place (`sync::draft_stays`). `shown`: the workbook on screen
-/// before. Whether it was closed.
-fn close_draft(app: &mut SheetApp, shown: Option<Arc<Workbook>>, moved: bool) -> bool {
-    let (Some(e), Some(d), Some(shown)) = (app.editor.as_ref(), app.session.active(), shown) else { return false };
+/// before. The cell and what was typed in it, if it was closed.
+fn close_draft(app: &mut SheetApp, shown: Option<Arc<Workbook>>, moved: bool) -> Option<(String, String)> {
+    let (Some(e), Some(d), Some(shown)) = (app.editor.as_ref(), app.session.active(), shown) else { return None };
     if e.doc != d.uid {
-        return false;
+        return None;
     }
     let sheet = e.sheet_in(&d.wb).and_then(|i| d.wb.sheet(i));
     let was = sheet.and_then(|sh| shown.sheets.iter().find(|s| s.name == sh.name));
     if sync::draft_stays(was.and_then(|s| s.cell(e.cell)), sheet.and_then(|s| s.cell(e.cell)), moved) {
-        return false;
+        return None;
     }
+    let closed = (e.cell.to_string(), e.text.clone());
     app.cancel_edit();
-    true
+    Some(closed)
 }
 
 /// ws(s)://<this site>/api/live, next to the page (the app may live in a sub-folder).

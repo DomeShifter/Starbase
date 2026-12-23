@@ -6,6 +6,25 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 #[path = "live_stale_tests.rs"]
 mod stale;
+#[path = "live_taken_tests.rs"]
+mod taken;
+#[path = "live_undo_tests.rs"]
+mod undo;
+
+type SaveHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// Test hook, by storage folder: runs before a spreadsheet is written, and may wait or say why
+/// it can't be (the tests run as root, so a read-only folder would not stop them).
+static ON_SAVE: Mutex<Vec<(std::path::PathBuf, SaveHook)>> = Mutex::new(Vec::new());
+
+pub(crate) fn on_save(root: &std::path::Path) -> Result<(), String> {
+    let hook = ON_SAVE.lock().unwrap().iter().rev().find(|(dir, _)| dir == root).map(|(_, hook)| hook.clone());
+    hook.map_or(Ok(()), |hook| hook())
+}
+
+fn set_on_save(root: &std::path::Path, hook: impl Fn() -> Result<(), String> + Send + Sync + 'static) {
+    ON_SAVE.lock().unwrap().push((root.to_path_buf(), Arc::new(hook)));
+}
 
 pub(crate) struct Tab {
     name: String,
@@ -13,6 +32,10 @@ pub(crate) struct Tab {
     pub(crate) session: Session,
     seq: u64,
     cseq: u64,
+    /// What the Welcome said became of its changes.
+    done: sync::taken::Done,
+    /// Whether it said the file is not saved yet, and why saving failed.
+    dirty: (bool, Option<String>),
     /// Who-is-here messages, kept aside.
     seen: Vec<ToClient>,
 }
@@ -70,9 +93,16 @@ fn join(app: &Shared, file: &str, name: &str) -> Tab {
 pub(crate) fn join_as(app: &Shared, file: &str, name: &str, tab: &str, user: Option<crate::auth::User>, can_edit: bool) -> Tab {
     let (out, rx) = unbounded_channel();
     app.rooms.send(app, file, RoomMsg::Join { client: name.into(), tab: tab.into(), user, can_edit, out, have: None });
-    let mut t = Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, seen: Vec::new() };
+    let mut t =
+        Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: Vec::new() };
     match next(&mut t) {
-        ToClient::Welcome { seq, workbook, .. } => {
+        ToClient::Welcome { seq, workbook, done, dirty, save_problem, .. } => {
+            t.dirty = (dirty, save_problem);
+            // Its numbers go on, as the web app's do.
+            if done.upto > done.unsure_to {
+                t.cseq = done.upto;
+            }
+            t.done = done;
             t.session.execute("file.new", json!({})).unwrap();
             sync::set_workbook(&mut t.session, sync::workbook_from_json(&workbook.expect("a test tab gets the workbook"), None).unwrap());
             t.seq = seq;
@@ -103,12 +133,18 @@ pub(crate) fn edit(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_jso
     }
 }
 
+/// Asks for an undo, without saying what the tab has heard.
+fn ask_undo(app: &Shared, file: &str, t: &mut Tab) {
+    t.cseq += 1;
+    app.rooms.send(app, file, RoomMsg::From { client: t.name.clone(), msg: ToServer::Undo { cseq: t.cseq, heard: None } });
+}
+
 /// Takes one Applied: the sender just notes the revision, others apply the change. A "saved"
 /// notice on the way is skipped: the room saves on its own clock (SAVE_IDLE), so a test that
-/// waits a few seconds gets one in between (card #73).
+/// waits a few seconds gets one in between (card #73). So is the word that an undo was done.
 pub(crate) fn take_applied(t: &mut Tab) -> (String, u64) {
     let mut m = next(t);
-    while matches!(m, ToClient::Saved { .. }) {
+    while matches!(m, ToClient::Saved { .. } | ToClient::Undone { why: None, .. }) {
         m = next(t);
     }
     match m {
@@ -178,7 +214,28 @@ fn shrinking_while_someone_types_below_keeps_the_typing() {
 
 #[test]
 fn two_tabs_stay_identical_and_the_file_is_saved() {
+    two_tabs_and_a_save(false);
+}
+
+/// The same with a pause before the paste, in which the room saves by itself: two saves, so two
+/// earlier versions.
+#[test]
+fn two_tabs_stay_identical_and_a_pause_saves_in_between() {
+    two_tabs_and_a_save(true);
+}
+
+/// How often the room saves by itself on the way depends on the machine (SAVE_IDLE), so the
+/// earlier versions are held against the saves there were, not against a fixed number.
+fn two_tabs_and_a_save(pause: bool) {
     let (app, file, dir) = app();
+    let original = std::fs::read(dir.join("t.csv")).unwrap();
+    let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = saves.clone();
+    set_on_save(&dir, move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    });
+    let on_disk = || std::fs::read_to_string(dir.join("t.csv")).unwrap();
     let mut a = join(&app, &file, "a");
     let mut b = join(&app, &file, "b");
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "C1", "input": "from a"}));
@@ -188,6 +245,10 @@ fn two_tabs_stay_identical_and_the_file_is_saved() {
         take_applied(&mut b);
     }
     assert_eq!(print(&a), print(&b));
+    if pause {
+        wait_until(|| on_disk().contains("from a") && on_disk().contains("from b"));
+        assert!(saves.load(std::sync::atomic::Ordering::SeqCst) > 0, "it saved by itself: {}", on_disk());
+    }
     // A paste travels as finished state.
     a.session.sync_log = None;
     a.session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
@@ -201,11 +262,24 @@ fn two_tabs_stay_identical_and_the_file_is_saved() {
     // Leaving saves at once.
     app.rooms.send(&app, &file, RoomMsg::Leave { client: "a".into() });
     app.rooms.send(&app, &file, RoomMsg::Leave { client: "b".into() });
-    wait_until(|| std::fs::read_to_string(dir.join("t.csv")).is_ok_and(|s| s.contains("from a") && s.contains("from b")));
-    let saved = std::fs::read_to_string(dir.join("t.csv")).unwrap();
-    assert!(saved.contains("from a") && saved.contains("from b"), "{saved}");
+    let all_in = |s: &str| s.contains("from a") && s.contains("from b") && s.contains(",,,,a,b");
+    wait_until(|| all_in(&on_disk()));
+    let saved = on_disk();
+    assert!(all_in(&saved), "{saved}");
+    // The room may still be writing its notes beside the versions: ended, it has finished all of it.
+    let end = app.rooms.stop(&app, Duration::from_secs(60));
+    assert_eq!((end.copied, end.lost, end.late), (0, 0, 0), "{end:?}");
+    assert_eq!(on_disk(), saved, "nothing was left to save");
+    // Every save kept what it replaced: the original first, and never the same contents twice.
     let copies = std::fs::read_dir(dir.join(".starsheets/versions").join(&file)).unwrap().flatten();
-    assert_eq!(copies.filter(|e| !e.file_name().to_string_lossy().ends_with(".json")).count(), 1, "the old copy is kept");
+    let mut copies: Vec<_> = copies.map(|e| e.path()).filter(|p| p.extension().is_none_or(|e| e != "json")).collect();
+    copies.sort();
+    let mut kept: Vec<_> = copies.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    assert_eq!(kept.len(), saves.load(std::sync::atomic::Ordering::SeqCst), "one earlier version for each save: {copies:?}");
+    assert!(kept.len() > usize::from(pause), "{copies:?}");
+    assert_eq!(kept[0], original, "the old copy is kept");
+    kept.push(saved.into_bytes());
+    assert!(kept.windows(2).all(|w| w[0] != w[1]), "a copy for nothing: {copies:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -219,7 +293,8 @@ fn a_tab_with_the_same_version_is_not_sent_the_workbook_again() {
     let welcome = |have: Option<String>, name: &str| {
         let (out, rx) = unbounded_channel();
         app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have });
-        let mut t = Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, seen: Vec::new() };
+        let mut t =
+            Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: Vec::new() };
         next(&mut t)
     };
     let ToClient::Welcome { workbook: None, hash: Some(hash), .. } = welcome(Some(version.clone()), "same") else { panic!("expected no workbook") };
@@ -509,7 +584,7 @@ fn the_first_edit_of_a_new_file_can_be_undone() {
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "A5", "input": "=SUM(1,2)"}));
     take_applied(&mut a);
     assert_ne!(print(&a), start);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(None) });
+    ask_undo(&app, &file, &mut a);
     assert_eq!(take_applied(&mut a).0, "", "the undo is done by the server, not answered with a message");
     assert_eq!(print(&a), start);
     let _ = std::fs::remove_dir_all(dir);
@@ -524,9 +599,9 @@ fn undo_only_your_own_latest_change() {
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "A5", "input": "a's"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "b".into(), msg: ToServer::Undo(None) });
-    assert!(matches!(next(&mut b), ToClient::Message { .. }));
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(None) });
+    ask_undo(&app, &file, &mut b);
+    assert!(matches!(next(&mut b), ToClient::Undone { why: Some(_), .. }));
+    ask_undo(&app, &file, &mut a);
     for t in [&mut a, &mut b] {
         assert_eq!(take_applied(t).0, "", "undo comes from the server");
     }
@@ -539,7 +614,7 @@ fn undo_only_your_own_latest_change() {
     edit(&app, &file, &mut b, "cell.set", json!({"cell": "B7", "input": "b's"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(None) });
+    ask_undo(&app, &file, &mut a);
     take_applied(&mut a);
     take_applied(&mut b);
     let csv = |t: &Tab| {
@@ -554,8 +629,8 @@ fn undo_only_your_own_latest_change() {
     edit(&app, &file, &mut b, "cell.set", json!({"cell": "C8", "input": "b over"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo(None) });
-    assert!(matches!(next(&mut a), ToClient::Message { text } if text == sync::UNDO_CHANGED));
+    ask_undo(&app, &file, &mut a);
+    assert!(matches!(next(&mut a), ToClient::Undone { why: Some(why), .. } if why == sync::UNDO_CHANGED));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -582,7 +657,8 @@ fn a_tab_cannot_pass_itself_off_as_another() {
     // A second Join under a name already in the room is refused; the editor stays.
     let (out, rx) = unbounded_channel();
     app.rooms.send(&app, &file, RoomMsg::Join { client: "c1".into(), tab: "tab1".into(), user: person("vi"), can_edit: false, out, have: None });
-    let mut late = Tab { name: "late".into(), rx, session: Session::new(), seq: 0, cseq: 0, seen: Vec::new() };
+    let mut late =
+        Tab { name: "late".into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: Vec::new() };
     assert!(matches!(next(&mut late), ToClient::Message { text } if text.contains("already open")));
     // The viewer's change is refused, whatever tab id it gave.
     edit(&app, &file, &mut viewer, "cell.set", json!({"cell": "A9", "input": "viewer"}));
@@ -593,12 +669,12 @@ fn a_tab_cannot_pass_itself_off_as_another() {
     take_applied(&mut viewer);
     // Another editor with the same tab id can't undo the first editor's change.
     let mut mal = join_as(&app, &file, "c3", "tab1", person("mal"), true);
-    app.rooms.send(&app, &file, RoomMsg::From { client: "c3".into(), msg: ToServer::Undo(None) });
-    assert!(matches!(next(&mut mal), ToClient::Message { text } if text == "Nothing to undo."));
+    ask_undo(&app, &file, &mut mal);
+    assert!(matches!(next(&mut mal), ToClient::Undone { why: Some(why), .. } if why == "Nothing to undo."));
     // Nor can a connection that isn't in the room.
-    app.rooms.send(&app, &file, RoomMsg::From { client: "ghost".into(), msg: ToServer::Undo(None) });
+    app.rooms.send(&app, &file, RoomMsg::From { client: "ghost".into(), msg: ToServer::Undo { cseq: 9, heard: None } });
     // The editor's own undo works (the first thing after the refused ones).
-    app.rooms.send(&app, &file, RoomMsg::From { client: "c1".into(), msg: ToServer::Undo(None) });
+    ask_undo(&app, &file, &mut ed);
     assert_eq!(take_applied(&mut ed).0, "", "undo comes from the server");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -654,8 +730,15 @@ fn resync_is_rate_limited() {
     for _ in 0..5 {
         app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Resync });
     }
-    assert!(matches!(next(&mut a), ToClient::Reset { .. }));
-    assert!(matches!(next(&mut a), ToClient::Reset { .. }), "the asks in between are answered");
+    let reset = |t: &mut Tab| {
+        let mut m = next(t);
+        while matches!(m, ToClient::Saved { .. }) {
+            m = next(t);
+        }
+        matches!(m, ToClient::Reset { .. })
+    };
+    assert!(reset(&mut a));
+    assert!(reset(&mut a), "the asks in between are answered");
     assert!(asked.elapsed() >= RESYNC_GAP, "not again straight away: {:?}", asked.elapsed());
     std::thread::sleep(RESYNC_GAP * 2);
     let mut resets = 0;
@@ -1204,7 +1287,7 @@ fn a_partial_walk_in_a_recheck_is_unreadable_and_drops_no_id() {
 fn a_save_while_the_hand_moved_file_is_unreadable_lands_nowhere() {
     let (app, m, o, moved, dir) = hand_moved_with_a_partial_walk();
     let wb = Workbook::default();
-    let r = save_file(&app, &m, &wb, None, None, None);
+    let r = save_file(&app, &m, (&wb, 0), &Default::default(), None, None, None);
     crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
     assert!(matches!(r, Err(SaveError::Failed(_))), "the save is refused, not written somewhere");
     assert!(!dir.join("Old/m.csv").exists(), "no second copy at the old path");
