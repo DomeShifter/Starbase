@@ -38,8 +38,19 @@ Why this design, and what was rejected: [decisions.md](decisions.md) (2026-11-22
   that tab's own (also from before reconnecting) or an import refresh; anything it can't tell
   (a revision of another room, above its own, or forgotten) is refused. After a refusal the
   revision goes up for that tab alone, so a second paste made before it heard is refused too.
-  Revisions start at the clock when a room opens, so two rooms never share one. Limit: a tab
-  that was offline still sends its waiting paste as if made on the newest copy.
+  Revisions start at the clock when a room opens, so two rooms never share one. A tab always
+  names the revision such a change was really made on, however late it is sent (`Pending::base`),
+  and keeps it off the screen until the server took it when there is a newer copy by then. The
+  box for a refused paste names the cells to paste in again. What was done before joining counts
+  as made on the file as opened, if the server still has that version (Hello `have`). Cost: once
+  the room was closed (10 s after the last tab left, or a restart), a paste made offline before
+  that is refused although nobody changed anything.
+- **Undo and redo are numbered like a change** (card 401) and always answered (`Undone`). One whose
+  answer was lost is asked for again, with what the tab had heard when it was pressed; when there is
+  nothing left to undo then, the tab says so. While the server waits for a finished state it takes
+  no undo: the tab sends it again after that. Offline, Ctrl+Z takes back only what never went out
+  (Ctrl+Y brings it back); anything else can't be undone then, which is said. Nothing is kept to be
+  undone later. What can be redone is kept per tab in the room, also over a reconnect.
 - **What was done after a refused change goes with it** (card 401). Until a tab hears that the
   server refused a change of its (typing into a cell apart), its screen shows something that
   never was in the file: rows "emptied" by a cut and paste still hold what was cut. So everything

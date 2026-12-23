@@ -471,8 +471,9 @@ fn queue_sends_the_finished_state_when_asked_then_the_rest_again() {
     a.confirmed(11, answer);
     let h = a.q.need_state(2);
     assert!(!h.changed && !h.rebuilt);
-    assert_eq!(sent(&h.send), [(2, 11, true), (3, 11, false)]);
-    let (_, state) = server.take(&h.send[0]);
+    assert_eq!(sent(&h.send), [(2, 10, true), (3, 10, false)], "made before her first was confirmed, which only she changed");
+    let ToServer::Change { cseq, change, .. } = h.send[0].clone() else { unreachable!() };
+    let (_, state) = server.take(&ToServer::Change { cseq, base: 11, change });
     assert!(matches!(state, Change::State { patch } if patch.by == "cell.set"), "it names its command");
     assert_eq!(["B1", "B2", "B3"].map(|c| cell(&server.s, c)), ["one", "two", ""], "its own finished state, no later one's");
     assert!(matches!(a.q.need_state(9).send[..], [ToServer::Dropped { cseq: 9 }]), "not waiting here: nothing");

@@ -2,9 +2,10 @@
 """Card 401 S2a: two people in one spreadsheet type, paste and undo with the real keyboard, and one of them loses the
 connection for a while. After each part both screens and the file hold the same cells: everything both did, except what
 was undone or refused (and said so). Real network and clipboard; one side's connection can be made slow on purpose.
-Known until slice S2b, so not done here: a paste made WHILE offline goes over what others did meanwhile.
+Part 6 also pastes WHILE offline over what the other one typed meanwhile: that is refused and said; an undo pressed offline
+takes back only what never went out.
 Part 7 cuts the connection when everything is answered; part 8 cuts it while a change is on its way, before and after the
-server got it. KNOWN line (slice S2b-2 mends it, it doesn't fail the run): a Ctrl+Z that never arrived is not asked for again.
+server got it, a Ctrl+Z included.
 Parts 9 and 10 (argument `outside`) need someone beside the test server: the check prints "OUTSIDE <n> <what>", and goes on
 when the file outside-<n> is there in the folder it runs in:
   restart    the test server is restarted as a release does it (docker restart -t 10)
@@ -381,6 +382,25 @@ def main():
             quiet(pa); key(pa, "Control+z"); del want["L5"]
             same("6 undo after coming back takes her last value only")
 
+            # 6b. Offline Ada pastes where Ben types a newer value; then she types two values and undoes the second with
+            # Ctrl+Z, and once more, which is too much: said, and nothing else goes. Back again: the paste is refused, in a box.
+            copy(pa, "L1", "off1"); quiet(pa); w, n, u = heard(pa, "welcome"), heard(pa, "rejected"), sent(pa, "undo")
+            pa.evaluate("window.__down = true; window.__live.close()"); time.sleep(1)
+            type_in(pb, "R4", "ben newer"); paste(pa, "R4", "off1"); type_in(pa, "R9", "stays"); type_in(pa, "R10", "taken back")
+            key(pa, "Control+z"); time.sleep(0.5); mine = cells(pa)
+            if heard(pa, "welcome") > w: invalid("Ada was not offline")
+            check(mine.get("R4") == "off1" and mine.get("R9") == "stays" and "R10" not in mine, f"{b} 6b: offline, Ctrl+Z took her last value back", mine)
+            check(cells(pb).get("R4") == "ben newer", f"{b} 6b: Ben's value is in", cells(pb))
+            pa.evaluate("window.__down = false")
+            if not wait(lambda: heard(pa, "welcome") > w, 90): invalid("Ada did not come back")
+            box(pa, n); want.update(R4="ben newer", R9="stays"); same("6b a paste made offline does not go over his newer value")
+            check(sent(pa, "undo") == u, f"{b} 6b: no undo was kept for later")
+            n = sent(pa, "undo"); quiet(pa); pa.evaluate("window.__down = true; window.__live.close()"); time.sleep(1); key(pa, "Control+z")
+            check(a_box(pa, "undo-offline"), f"{b} 6b: an undo that can't be done offline is said")
+            pa.evaluate("window.__down = false")
+            if not wait(lambda: heard(pa, "welcome") > w + 1, 90): invalid("Ada did not come back")
+            same("6b nothing was undone"); check(sent(pa, "undo") == n, f"{b} 6b: and none is asked for later")
+
             # 7. The connection is cut in the middle of quick typing on both sides, three times.
             for k in range(3):
                 w = heard(pa, "welcome")
@@ -416,9 +436,7 @@ def main():
                 undone = f"Y{row}"
                 if when == "after" and not wait(lambda: undone not in cells(pb), 20): invalid("the server did not get the undo")
                 if when == "before" and undone not in cells(pb): invalid("the server got the undo")
-                text = want.pop(undone)
-                known = {} if when == "after" else {"the undo was not done, without a word": lambda d: with_(d, **{undone: text})}
-                cut_and_back(); settles(f"8 undo, cut {when} the server got it", dict(want), known)
+                want.pop(undone); cut_and_back(); settles(f"8 undo, cut {when} the server got it", dict(want), {})
             type_in(pa, "Z2", "ada last"); type_in(pb, "Z3", "ben last"); want.update(Z2="ada last", Z3="ben last"); same("8 after it all")
             ok = wait(lambda: state(pa).get("saveStatus", "").startswith("Saved") and state(pb).get("saveStatus", "").startswith("Saved"), 20)
             check(ok, f"{b}: the title row says Saved on both screens", [state(p).get("saveStatus") for p in (pa, pb)])
