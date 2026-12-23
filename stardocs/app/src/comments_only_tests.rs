@@ -394,15 +394,16 @@ fn comments_only_notices_formatting_inside_a_comment() {
     assert_eq!((of(&one).words, of(&one).number), (bold.words.clone(), bold.number));
     assert_ne!(of(&one).whole, bold.whole, "bold");
     assert_ne!(of(&one).whole, of(&changed(&one, c, "</w:r>", "<w:sym w:char=\"F04A\"/></w:r>")).whole, "a symbol");
-    // Another comment before it moves the paragraph ids; that is no change.
-    let (id, mut first) = s.doc.comments.iter().next().map(|(i, c)| (*i, c.clone())).unwrap();
-    let mut later = s.doc.comments.clone();
-    later.insert(id + 1, first.clone());
-    first.date = "2026-01-01T00:00:00Z".into();
-    later.insert(id, first);
-    s.doc.comments = later;
-    let moved = comments_in(&saved(&mut s)).unwrap();
-    assert_eq!((moved.len(), moved[1].whole), (2, of(&one).whole), "only its paragraph id");
+    // A comment before it that goes moves the paragraph ids; that is no change.
+    let mut s = session(&word_file(BODY), "Bob");
+    let first = comment_on(&mut s, "wor", "Before it");
+    comment_on(&mut s, "Cell", "Nice");
+    let with = saved(&mut s);
+    s.run("review.deleteComment", &json!({ "id": first })).unwrap();
+    let without = saved(&mut s);
+    let ids = |f: &[u8]| String::from_utf8(unzipped(f).into_iter().find(|(n, _)| n == c).unwrap().1).unwrap().matches("10000002").count();
+    assert_eq!((ids(&with), ids(&without)), (1, 0), "the id did move");
+    assert_eq!(of(&with).whole, of(&without).whole, "only its paragraph id");
     // A picture or link by its address, not by its number in this file.
     let pointing = |id: &str, target: &str| {
         let f = changed(&one, c, "<w:r>", &format!("<w:hyperlink r:id=\"{id}\"/><w:r>"));
