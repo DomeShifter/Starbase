@@ -35,8 +35,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use wasm_bindgen::JsCast as _;
-use wasm_bindgen_futures::JsFuture;
 use wordcraft_ui_egui::{Services, WordApp};
 
 /// The browser download WordCraft was given (`Services::download`).
@@ -52,6 +50,10 @@ use crate::opening::{self, Got};
 use crate::save_answer::copy_in_own_files;
 use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
+pub(crate) use starbase_design::browser_file::{api, fetch, fetch_with, sign_out};
+use starbase_design::browser_file::{
+    enc, go_home, header, home_address, now, put_kept, query_param, reason, restored_words, set_title, sign_in_and_return,
+};
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
 use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
@@ -240,24 +242,6 @@ struct State {
 pub struct Link {
     state: Rc<RefCell<State>>,
     ctx: egui::Context,
-}
-
-fn query_param(key: &str) -> Option<String> {
-    let search = web_sys::window()?.location().search().ok()?;
-    web_sys::UrlSearchParams::new_with_str(&search).ok()?.get(key)
-}
-
-/// The server's address for `path` (`api/…`): StarDocs sits in `docs/` beside the home page.
-pub(crate) fn api(path: &str) -> String {
-    format!("../{path}")
-}
-
-fn enc(s: &str) -> String {
-    js_sys::encode_uri_component(s).as_string().unwrap_or_default()
-}
-
-fn now() -> f64 {
-    js_sys::Date::now()
 }
 
 impl Link {
@@ -696,7 +680,7 @@ impl Link {
                         s.saved = Saved::Nothing;
                     }
                 }
-                set_title(&self.name());
+                set_title(&self.name(), "Docs");
                 match failed {
                     None => self.set_page(Page::Live),
                     Some(why) => {
@@ -1279,7 +1263,7 @@ impl Link {
             })
         };
         if let Some(name) = first {
-            set_title(&name);
+            set_title(&name, "Docs");
             self.news(format!("Its first save will be called \u{201c}{name}\u{201d}; the original keeps its name"));
             self.ctx.request_repaint();
             return;
@@ -1293,7 +1277,7 @@ impl Link {
                     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                     if let Some(name) = v.get("name").and_then(|n| n.as_str()) {
                         link.state.borrow_mut().name = name.to_string();
-                        set_title(name);
+                        set_title(name, "Docs");
                     }
                 }
                 Ok((code, _, body)) => link.news(format!("Couldn't rename: {}", reason(code, &body))),
@@ -1317,7 +1301,7 @@ impl Link {
             return;
         }
         let folder = self.state.borrow().folder.clone();
-        let home = if folder.is_empty() { "../".to_string() } else { format!("../?dir={}", enc(&folder)) };
+        let home = home_address(&folder);
         let link = self.clone();
         starbase_design::drive::move_to_bin_then_go(&api(&format!("api/files/{id}")), &home, move |r| {
             if let Err(e) = r {
@@ -1839,7 +1823,7 @@ impl Link {
         s.thumb.after_save(now());
         let (name, version) = (s.name.clone(), s.version.clone());
         drop(s);
-        set_title(&name);
+        set_title(&name, "Docs");
         version
     }
 }
@@ -1872,9 +1856,9 @@ fn send_held_state(state: &Rc<RefCell<State>>, id: &str) {
             }
             // 409: a newer save got there first; its own pictures follow.
             match put_kept(&url, &png).await {
-                Ok((200, ..)) => {}
-                Ok((409, ..)) => return,
-                Ok((code, _, body)) => log::warn!("preview picture not kept: {}", reason(code, &body)),
+                Ok(200) => {}
+                Ok(409) => return,
+                Ok(code) => log::warn!("preview picture not kept: {}", reason(code, &[])),
                 Err(e) => log::warn!("preview picture not sent: {e}"),
             }
         }
@@ -1886,115 +1870,4 @@ fn send_held_state(state: &Rc<RefCell<State>>, id: &str) {
 fn is_document(name: &str) -> bool {
     let lower = name.to_lowercase();
     [".docx", ".docm", ".dotx", ".dotm", ".odt"].iter().any(|e| lower.ends_with(e))
-}
-
-/// `copy`: what to call the copy ([`Link::keep_copy`]).
-fn restored_words(name: &str, copy: &str) -> String {
-    format!("\"{name}\" was restored. Your changes from before that are kept as {copy}.")
-}
-
-fn set_title(name: &str) {
-    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-        let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
-        doc.set_title(&format!("{stem} - Starbase Docs"));
-    }
-}
-
-/// Signing in on the home screen's sign-in page (one folder up), then back to this document:
-/// `../?next=<this page's path and query>`.
-fn sign_in_and_return() {
-    if let Some(w) = web_sys::window() {
-        let loc = w.location();
-        let here = format!("{}{}", loc.pathname().unwrap_or_default(), loc.search().unwrap_or_default());
-        let _ = loc.replace(&format!("../?next={}", enc(&here)));
-    }
-}
-
-/// The home screen (one folder up), at `folder` when given.
-fn go_home(folder: &str) {
-    if let Some(w) = web_sys::window() {
-        let url = if folder.is_empty() { "../".to_string() } else { format!("../?dir={}", enc(folder)) };
-        let _ = w.location().set_href(&url);
-    }
-}
-
-fn reason(code: u16, body: &[u8]) -> String {
-    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
-    v.get("error").and_then(|e| e.as_str()).map_or_else(|| format!("error {code}"), str::to_string)
-}
-
-fn header(h: &web_sys::Headers, name: &str) -> Option<String> {
-    h.get(name).ok().flatten().filter(|s| !s.is_empty())
-}
-
-/// One request to the server, with the page's sign-in cookie: (status, headers, body).
-pub(crate) async fn fetch(method: &str, url: &str, if_match: Option<&str>, body: Option<&[u8]>) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
-    fetch_with(method, url, if_match, None, body).await
-}
-
-/// [`fetch`] with one more header (`extra`: name, value).
-/// A preview picture's PUT; `keepalive` lets the browser finish it while the page is being left.
-async fn put_kept(url: &str, png: &[u8]) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
-    let init = web_sys::RequestInit::new();
-    init.set_method("PUT");
-    init.set_credentials(web_sys::RequestCredentials::SameOrigin);
-    let _ = js_sys::Reflect::set(&init, &"keepalive".into(), &true.into());
-    init.set_body(&js_sys::Uint8Array::from(png).into());
-    let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(|e| format!("{e:?}"))?;
-    let window = web_sys::window().ok_or("no window")?;
-    let resp: web_sys::Response = JsFuture::from(window.fetch_with_request(&req))
-        .await
-        .map_err(|_| "the network request failed".to_string())?
-        .dyn_into()
-        .map_err(|_| "bad reply")?;
-    Ok((resp.status(), resp.headers(), Vec::new()))
-}
-
-pub(crate) async fn fetch_with(
-    method: &str,
-    url: &str,
-    if_match: Option<&str>,
-    extra: Option<(&str, &str)>,
-    body: Option<&[u8]>,
-) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
-    let init = web_sys::RequestInit::new();
-    init.set_method(method);
-    init.set_credentials(web_sys::RequestCredentials::SameOrigin);
-    let headers = web_sys::Headers::new().map_err(|e| format!("{e:?}"))?;
-    if let Some(v) = if_match.filter(|v| !v.is_empty()) {
-        headers.set("If-Match", v).map_err(|e| format!("{e:?}"))?;
-    }
-    if let Some((name, value)) = extra {
-        headers.set(name, value).map_err(|e| format!("{e:?}"))?;
-    }
-    init.set_headers(&headers);
-    if let Some(b) = body {
-        let array = js_sys::Uint8Array::from(b);
-        init.set_body(&array.into());
-    }
-    let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(|e| format!("{e:?}"))?;
-    let window = web_sys::window().ok_or("no window")?;
-    let resp: web_sys::Response = JsFuture::from(window.fetch_with_request(&req))
-        .await
-        .map_err(|_| "the network request failed".to_string())?
-        .dyn_into()
-        .map_err(|_| "bad reply")?;
-    let buf = JsFuture::from(resp.array_buffer().map_err(|e| format!("{e:?}"))?).await.map_err(|e| format!("{e:?}"))?;
-    Ok((resp.status(), resp.headers(), js_sys::Uint8Array::new(&buf).to_vec()))
-}
-
-/// Account menu › Sign out, in place: the same server call as Drive (`POST api/logout`), then the
-/// provider's sign-out page or the sign-in form (card 155).
-pub(crate) fn sign_out() {
-    // This browser's copy of the account's settings goes first (card 142): a shared computer.
-    starbase_design::settings_sync::forget();
-    wasm_bindgen_futures::spawn_local(async {
-        let url = match fetch("POST", &api("api/logout"), None, None).await {
-            Ok((_, _, body)) => serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["logout_url"].as_str().map(str::to_string)),
-            Err(_) => None,
-        };
-        if let Some(w) = web_sys::window() {
-            let _ = w.location().set_href(&starbase_design::account::signed_out_address(url.as_deref()));
-        }
-    });
 }
