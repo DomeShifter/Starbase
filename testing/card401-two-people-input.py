@@ -8,7 +8,7 @@ server got it. KNOWN line (slice S2b-2 mends it, it doesn't fail the run): a Ctr
 Parts 9 and 10 (argument `outside`) need someone beside the test server: the check prints "OUTSIDE <n> <what>", and goes on
 when the file outside-<n> is there in the folder it runs in:
   restart    the test server is restarted as a release does it (docker restart -t 10)
-  readonly   nothing can be written in its storage folder any more; `writable`: it can again
+  readonly   no spreadsheet can be saved any more (its folder for earlier versions can't be written in); `writable`: it can again
   old        the server and the web app of the release before this one (their connection speaks another protocol); `new`: ours
 Part 9, for an .xlsx and for a .csv (which can't hold what the server remembers): an answer lost and a restart before the tab
 is back; a restart while both type; a save that fails, seen again after loading the page again. Part 10: a release while old tabs are open.
@@ -172,7 +172,7 @@ def main():
             if not wait(lambda: state(p).get("fileId") == fid and heard(p, "welcome") > 0, 90): invalid("no live connection")
             p.mouse.click(600, 500); time.sleep(0.5); return p
         pa, pb = openp(ca), openp(cb)
-        want = {}
+        want, name_of = {}, []
 
         def same(what):
             got = {}
@@ -223,7 +223,7 @@ def main():
             if kind == "csv": r = own.request.post(s.base + f"/api/files?name={quote(name)}.csv&as_is=1&folder=", headers={"Content-Type": "application/octet-stream"}, data=b"")
             else: r = own.request.post(s.base + f"/api/new?kind=sheet&name={quote(name)}&folder=&token=r{secrets.token_hex(5)}")
             if not r.ok: invalid(f"new {kind} {r.status} {r.text()[:200]}")
-            fid = r.json()["id"]
+            fid = r.json()["id"]; name_of[:] = [name]
             r = own.request.post(s.base + f"/api/files/{fid}/sharing", headers=J, data=json.dumps({"people": {"bob": "edit"}}))
             if not r.ok: invalid(f"share {r.status}")
             pa, pb = openp(ca), openp(cb); want.clear()
@@ -258,10 +258,12 @@ def main():
         def can_copy(kind):
             """Whether the words in the box can be selected with the mouse and copied (said, not judged)."""
             if kind != "csv": return
-            pa.evaluate("window.__copied = null; window.__lost = 0")
+            pa.evaluate("""window.__copied = window.__wrote = null; if (!navigator.clipboard.__was) { const c = navigator.clipboard, w = c.writeText.bind(c); c.__was = w;
+                c.writeText = t => { window.__wrote = t; return w(t); }; }""")
             pa.mouse.move(420, 385); pa.mouse.down(); pa.mouse.move(600, 400, steps=5); pa.mouse.move(780, 440, steps=5); pa.mouse.up(); drawn(pa); shot(pa, "9-csv-selected")
             key(pa, "Control+c"); time.sleep(0.5)
-            print(f"NOTE {b} copied from the box: {pa.evaluate('window.__copied')!r} (written too late: {pa.evaluate('window.__lost')})", flush=True)
+            print(f"NOTE {b} copied from the box: {pa.evaluate('window.__wrote || window.__copied')!r}", flush=True)
+            if b == "chromium": print(f"NOTE {b} on the clipboard then: {pa.evaluate('navigator.clipboard.readText()')!r}", flush=True)
 
         def restart_while_typing(kind):
             seen = [heard(p, "welcome") for p in (pa, pb)]; done = None
@@ -307,9 +309,15 @@ def main():
             check(mine.get("D1") == "half typed", f"{b} 10: the cell Ada had open is still there with her text", mine.get("D1")); want["D1"] = "half typed"
             by_itself = wait(lambda: fresh(pb), 20); time.sleep(2); shot(pb, "10-ben-2")
             print(f"NOTE {b} 10: Ben's tab, typed in all the time: {'loaded the new release by itself' if by_itself else 'stays on the old one'}, its line says {line(pb)!r}", flush=True)
-            theirs, file = cells(pb), in_file(own, s.base, fid)
-            print(f"NOTE {b} 10: missing on Ben's screen {sorted(set(want) - set(theirs))}, in the file {sorted(set(want) - set(file))}", flush=True)
+            theirs, file = cells(pb), in_file(own, s.base, fid); missing = sorted(set(want) - set(file))
             check(all(theirs.get(f"B{i}") == f"ben{i}" for i in range(1, 16)), f"{b} 10: nothing Ben typed is gone from his screen", theirs)
+            if missing:  # a tab that can't join any more and was typed in: its state goes into a copy, and a box says so
+                near = [f for f in own.request.get(s.base + "/api/files").json()["files"] if f["name"].startswith(name_of[0]) and "conflicted copy" in f["name"]]
+                kept = in_file(own, s.base, near[0]["id"]) if len(near) == 1 else {}
+                print(f"NOTE {b} 10: not in the file {missing}; copies next to it: {[f['name'] for f in near]}", flush=True)
+                check(all(kept.get(c) == want[c] for c in missing), f"{b} 10: what Ben typed that is not in the file is in one copy next to it", kept)
+                check(a_box(pb, "10-ben-box"), f"{b} 10: and a box says so")
+                for c in missing: want.pop(c)
             if not by_itself:
                 s.goto(f"/?file={fid}&test", page=pb)
                 if not wait(lambda: fresh(pb), 90): invalid("Ben's tab does not load again")
