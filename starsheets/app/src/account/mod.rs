@@ -13,8 +13,8 @@ use wasm_bindgen::JsCast;
 
 use crate::account_backups::{self as backups, Backups};
 use crate::account_pure::{
-    FolderRow, PathAnswer, SettingsDraft, ago, backup_list_shown, backups_damaged_line, list_key, overlay_tags, settings_labels,
-    storage_children, storage_folders, storage_has_files, stored_line,
+    FolderRow, PathAnswer, SettingsDraft, ago, backup_list_shown, backups_damaged_line, list_key, overlay_tags, settings_labels, storage_children,
+    storage_folders, storage_has_files, stored_line,
 };
 use crate::files::{Method, fetch};
 use crate::house;
@@ -3367,7 +3367,9 @@ impl Account {
             if let Some((_, Some(w))) = whose.get(self.backups.whose) {
                 body["whose"] = json!(w);
             }
-            call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| backups::Reply::Done(crate::restore_words::restored_words(&v)).into());
+            call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| {
+                backups::Reply::Done(crate::restore_words::restored_words(&v)).into()
+            });
         } else if let Some(id) = ask_delete {
             self.backups.delete_ask = Some(id.clone());
             self.backups.frees = None;
