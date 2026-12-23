@@ -415,7 +415,7 @@ pub fn cache_dir() -> PathBuf {
 }
 
 fn entry(url: &str) -> PathBuf {
-    cache_dir().join(format!("{:016x}", crate::photos::tiles::hash(url.trim())))
+    cache_dir().join(format!("{:016x}", crate::photolink::address_hash(url.trim())))
 }
 
 fn age(p: &Path) -> Option<Duration> {
