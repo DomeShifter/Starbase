@@ -791,11 +791,12 @@ fn a_date_the_program_brought_up_to_today_moves_no_comment() {
         let s = letter(&was, "Dear Ann", "Yes");
         lands(&s, &letter(&now, "Dear [Ann]", "Yes"), Some("Ann"));
         lands(&s, &letter(&now, "Dear Ann", "[Yes]"), Some("Yes"));
-        // On the date itself, and from the words before it: all of the date, as the server has it.
+        // On the date itself, which now reads otherwise: no place. From the words before it: all of the date, as the server has it.
         let start = r#"<w:commentRangeStart w:id="5"/>"#;
         let end = r#"<w:commentRangeEnd w:id="5"/>"#;
         let old = if was.contains("May") { "1 May 2020" } else { "9:01" };
-        lands(&s, &letter(&now, "Dear Ann", "Yes").replacen(&now, &format!("{start}{now}{end}"), 1), Some(old));
+        lands(&s, &letter(&now, "Dear Ann", "Yes").replacen(&now, &format!("{start}{now}{end}"), 1), None);
+        lands(&s, &letter(&was, "Dear Ann", "Yes").replacen(&was, &format!("{start}{was}{end}"), 1), Some(old));
         let from = letter(&now, "Dear Ann", "Yes").replacen("<w:p>", &format!("<w:p>{start}"), 1).replacen(&now, &format!("{now}{end}"), 1);
         lands(&s, &from, Some(&format!("Keele, {old}")));
         // Ending or beginning inside the date, where the two read otherwise: still all of it (and the space before it).
@@ -847,38 +848,125 @@ fn a_colleagues_emoji_is_not_changed_by_the_reader() {
     assert!(merge(&s, &sent(PLAIN, &ann("<w:t>, not</w:t>"), "", &[]), &me()).unwrap_err().contains("change"));
 }
 
-/// Comments on the server without a number of their own: the program gives them other numbers,
-/// and they came back as new ones under the reader's name.
+/// A comment on the server without a number of its own (or with another's): the program gives it another
+/// one, and it came back under the reader's name. Such a file takes no comments, and says why.
 #[test]
-fn a_colleagues_comment_with_a_bad_number_never_becomes_the_readers() {
-    let by = |id: &str, who: &str, day: u8, text: &str| {
-        comment(77, who, text, &format!("000000A{day}")).replace("w:id=\"77\"", &format!("w:id=\"{id}\" w:date=\"2026-01-0{day}T09:00:00Z\""))
-    };
-    // As the program reads them: a number that is none gets a free one, which may be another comment's.
-    let s = server_with(
-        PLAIN,
-        &[by("-1", "Ann", 1, "First"), by("0", "Bob", 2, "Second"), by("4", "Cy", 3, "Third"), by("04", "Di", 4, "Fourth")].concat(),
-    );
-    let theirs = [by("0", "Ann", 1, "First"), by("1", "Bob", 2, "Second"), by("4", "Cy", 3, "Third"), by("2", "Di", 4, "Fourth")].concat();
-    assert_eq!(merge(&s, &sent(PLAIN, &theirs, "", &[]), &me()).unwrap(), None);
+fn a_file_with_a_doubled_or_unreadable_comment_number_is_refused() {
+    let ann = comment(4, "Ann", "First", "000000A1");
+    let bob = comment(77, "Bob", "Second", "000000B1");
     let mine = comment(5, "Mal", "Nice", "10000001");
-    let m = merge(&s, &sent(MARKED, &format!("{theirs}{mine}"), "", &[]), &me()).unwrap().unwrap();
-    let c = part(&m.bytes, "word/comments.xml");
-    assert_eq!((c.matches("<w:comment ").count(), c.matches(r#"w:author="Mal""#).count()), (5, 1), "{c}");
-    assert_eq!((m.own.len(), marked(&m.bytes, 5).as_deref()), (1, Some("world")));
-    // Changed by the reader: named as somebody else's, never taken.
-    for one in ["First", "Second", "Third", "Fourth"] {
-        let evil = theirs.replace(one, "EVIL");
-        assert!(merge(&s, &sent(PLAIN, &evil, "", &[]), &me()).unwrap_err().contains("change"), "{one}");
+    for bad in ["w:id=\"-1\"", "w:id=\"x\"", "w:id=\"4\"", "w:id=\"04\"", ""] {
+        let s = server_with(PLAIN, &format!("{ann}{}", bob.replace("w:id=\"77\"", bad)));
+        for said in ["", &mine] {
+            // The reader owns 4, the number two of them have: neither is changed or deleted.
+            let why = merge(&s, &sent(MARKED, &format!("{ann}{said}"), "", &[]), &me_owning(&[4])).unwrap_err();
+            assert!(why.contains("number"), "{bad}: {why}");
+        }
     }
-    // The reader's own comment has the number the program gave Ann's: hers is not written over it.
-    let own = Me { own: [(0, "2026-01-02T09:00:00Z".to_string())].into_iter().collect(), ..me() };
-    assert_eq!(merge(&s, &sent(PLAIN, &theirs, "", &[]), &own).unwrap(), None);
+    let fine = server_with(PLAIN, &format!("{ann}{bob}"));
+    assert!(merge(&fine, &sent(MARKED, &format!("{ann}{bob}{mine}"), "", &[]), &me()).unwrap().is_some());
 }
 
-/// The trial of card 495, second half: `$COMMENT_TRIAL/out/<name>/` as the page's half wrote it
-/// (`the_trial_writes_its_files` in stardocs/app/src/comments_only_tests.rs). Counts what became of each
-/// reader's save. Public test documents only, never in this repository.
+const PIC: &str = "<w:p><w:r><w:drawing/></w:r></w:p>";
+
+/// Paragraph `p` with the marks of comment 5 around all that is in it.
+fn on(p: &str) -> String {
+    let inside = p.strip_prefix("<w:p>").and_then(|t| t.strip_suffix("</w:p>")).unwrap_or("");
+    format!(r#"<w:p><w:commentRangeStart w:id="5"/>{inside}<w:commentRangeEnd w:id="5"/></w:p>"#)
+}
+
+/// Where a reader's comment 5 went: its paragraph and what it is on. Without a place it must be named.
+fn went(before: &str, sent_body: &str) -> Option<(usize, String)> {
+    let (s, u) = (server(before, &[]), sent(sent_body, &comment(5, "Mal", "Nice", "10000001"), "", &[]));
+    let out = merged(&s, &u);
+    let xml = main_xml(&out);
+    let d = parse(&xml).unwrap();
+    let at = walk(&d).unwrap().1.iter().find(|m| m.id == 0).and_then(|m| m.para);
+    assert_eq!(merge(&s, &u, &me()).unwrap().unwrap().no_place, if at.is_none() { vec![5] } else { vec![] }, "{sent_body}");
+    Some((at?, marked(&out, 0)?))
+}
+
+/// Card 495, second review: a picture, a date alone, an empty paragraph and a symbol have no letters, so
+/// nothing told one from the next, and a comment went to another one unsaid.
+#[test]
+fn a_comment_on_no_letters_never_goes_to_another_one() {
+    let dated = |d: &str| format!("<w:p>{}</w:p>", date_field(" DATE ", "", d));
+    let (date, today) = (dated("1 May 2020"), dated("23 December 2026"));
+    let sym = r#"<w:p><w:r><w:sym w:font="Wingdings" w:char="F04A"/></w:r></w:p>"#;
+    let shown = |p: &str| {
+        if p == PIC {
+            "\u{fffc}"
+        } else if p == sym {
+            "\u{fffd}"
+        } else if p == date {
+            "1 May 2020"
+        } else {
+            ""
+        }
+        .to_string()
+    };
+    let all = |between: &[&str]| format!("{}{}{}", para("Intro"), between.concat(), para("End"));
+    let none = "<w:p/>";
+    let two = [[PIC, PIC], [PIC, none], [none, PIC], [&date, none], [none, &date], [&date, PIC], [sym, none], [none, sym], [none, none]];
+    for [a, b] in two {
+        let (s, on_a, on_b) = (all(&[a, b]), on(a), on(b));
+        assert_eq!(went(&s, &all(&[&on_a, b])), Some((1, shown(a))), "{a} {b}");
+        assert_eq!(went(&s, &all(&[a, &on_b])), Some((2, shown(b))), "{a} {b}");
+        // One without letters more above it, or one fewer.
+        for more in [PIC, none, &date, sym] {
+            assert_eq!(went(&s, &all(&[more, &on_a, b])), None, "{more} above {a}, then {b}");
+            assert_eq!(went(&s, &all(&[more, a, &on_b])), None, "{more} and {a} above {b}");
+            assert_eq!(went(&s, &all(&[a, more, &on_b])), None, "{a} and {more} above {b}");
+        }
+        assert_eq!(went(&s, &all(&[&on_b])), None, "{b} without {a}");
+        // Other text above; the same at the document's end.
+        assert_eq!(went(&s, &format!("{}{}", para("New"), all(&[a, &on_b]))), None);
+        let ends = |list: &[&str]| format!("{}{}", para("Intro"), list.concat());
+        assert_eq!(went(&ends(&[a, b]), &ends(&[a, &on_b])), Some((2, shown(b))));
+        assert_eq!(went(&ends(&[a, b]), &ends(&[&on_b])), None, "{b} without {a}, at the end");
+        assert_eq!(went(&ends(&[a]), &ends(&[&on_a, b])), None, "{b} below {a}, at the end");
+    }
+    // The other way round: no more of them, in another order.
+    assert_eq!(went(&all(&[PIC, none]), &all(&[none, &on(PIC)])), None);
+    assert_eq!(went(&all(&[&date, none]), &all(&[none, &on(&date)])), None);
+    // A date above it that was brought up to today changes nothing; on the date itself it does.
+    assert_eq!(went(&all(&[&date, PIC]), &all(&[&today, &on(PIC)])), Some((2, shown(PIC))));
+    assert_eq!(went(&all(&[&date, PIC]), &all(&[&on(&today), PIC])), None);
+    // Beside a picture that wasn't there, in one paragraph.
+    let (start, end, pic) = (r#"<w:commentRangeStart w:id="5"/>"#, r#"<w:commentRangeEnd w:id="5"/>"#, "<w:r><w:drawing/></w:r>");
+    let line = |t: &str| para("Hello world").replace("</w:p>", &format!("{t}</w:p>"));
+    assert_eq!(went(&line(pic), &line(&format!("{start}{pic}{end}"))), Some((0, shown(PIC))));
+    assert_eq!(went(&line(pic), &line(&format!("{start}{pic}{end}{pic}"))), None);
+    assert_eq!(went(&line(pic), &line(&format!("{pic}{start}{pic}{end}"))), None);
+}
+
+/// By hand: how long one save with 300 new comments takes.
+#[test]
+#[ignore = "by hand: prints times"]
+fn the_time_for_300_comments() {
+    let line = |i: usize| format!("Paragraph {i} of a long document, with some words in it");
+    let long = |first: &str, on_each: bool| {
+        let paras = (0..5000).map(|i| match (on_each && i % 16 == 8 && i / 16 < 300, i % 16 == 9) {
+            (true, _) => para(&format!("[{}]", line(i))).replace("w:id=\"5\"", &format!("w:id=\"{}\"", i / 16)),
+            (_, true) => "<w:p/>".to_string(),
+            _ => para(&line(i)),
+        });
+        format!("{}{}", para(first), paras.collect::<String>())
+    };
+    let s = server(&long("First", false), &[]);
+    let comments: String = (0..300).map(|i| comment(i, "Mal", "Nice", &format!("{:08X}", 0x1000_0000 + i))).collect();
+    for (what, first) in [("the same text", "First"), ("other text above them all", "Changed")] {
+        let u = sent(&long(first, true), &comments, "", &[]);
+        let start = std::time::Instant::now();
+        let m = merge(&s, &u, &me()).unwrap().unwrap();
+        println!("TIME {what}: {} ms, {} comments, {} without a place", start.elapsed().as_millis(), m.own.len(), m.no_place.len());
+    }
+}
+
+/// The trial of card 495, second part: `$COMMENT_TRIAL/out/<name>/` as the page's half wrote it
+/// (`the_trial_writes_its_files` in stardocs/app/src/comments_only_tests.rs). Merges each reader's save into
+/// `<what>.merged.docx` and counts what became of the document; where the comments are is read by the page's
+/// half again (`the_trial_reads_the_results`). Public test documents only, never in this repository.
 #[test]
 #[ignore = "by hand: needs the folder the other half wrote"]
 fn the_trial() {
@@ -892,22 +980,6 @@ fn the_trial() {
             println!("{what}\t{file}\t{}", why.chars().take(300).collect::<String>().replace('\n', " "));
         }
     };
-    // Letters and digits only: what the marks are on, and what stands before and after it.
-    let around = |file: &[u8], id: u32| -> Option<[String; 3]> {
-        let words = marked(file, id)?;
-        let xml = main_xml(file);
-        let d = parse(&xml).unwrap();
-        let (paras, marks) = walk(&d).unwrap();
-        let end = marks.iter().find(|m| m.id == id && !m.start)?;
-        let all = |ps: &[Para]| ps.iter().map(|p| format!("{}¶", p.text)).collect::<String>();
-        let p = end.para?;
-        let bare = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).collect::<Vec<_>>();
-        let head = bare(&(all(&paras[..p]) + &paras[p].text.chars().take(end.off).collect::<String>()));
-        let tail = bare(&(paras[p].text.chars().skip(end.off).collect::<String>() + &all(&paras[p + 1..])));
-        let own = bare(&words);
-        let before = &head[..head.len().saturating_sub(own.len())];
-        Some([own.iter().collect(), before[before.len().saturating_sub(25)..].iter().collect(), tail[..tail.len().min(25)].iter().collect()])
-    };
     // Files damaged on purpose (a wrong checksum) can't be compared part by part: counted apart.
     let whole = |file: &[u8]| {
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(file)).unwrap();
@@ -916,7 +988,7 @@ fn the_trial() {
     for dir in dirs {
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
         let s = std::fs::read(dir.join("server.docx")).unwrap();
-        for what in ["unchanged", "first", "middle", "last", "start"] {
+        for what in ["unchanged", "first", "middle", "last", "start", "picture", "empty"] {
             let Ok(u) = std::fs::read(dir.join(format!("{what}.docx"))) else { continue };
             let file = format!("{name}/{what}");
             say(if what == "unchanged" { "1 saves unchanged" } else { "1 saves with a comment" }, &file, "");
@@ -941,6 +1013,7 @@ fn the_trial() {
                 }
                 Ok(Some(m)) => m,
             };
+            std::fs::write(dir.join(format!("{what}.merged.docx")), &m.bytes).unwrap();
             // The server's text and every other part, byte for byte; other people's comments and their marks.
             if !whole(&s) {
                 say("0 a damaged part: not compared", &file, "-");
@@ -975,16 +1048,6 @@ fn the_trial() {
             };
             if marks(&a) != marks(&b) {
                 say("6 OTHER COMMENTS CHANGED", &file, "marks");
-            }
-            let sent_id = m.ids.iter().find(|(_, id)| **id == ids[0]).map_or(ids[0], |(sent, _)| *sent);
-            let xml = part(&u, "word/document.xml");
-            let wanted = around(&u, sent_id);
-            match (wanted, around(&m.bytes, ids[0])) {
-                (_, None) => say("7 without a place", &file, &format!("{} paragraphs sent, {} on the server", texts(&xml).len(), texts(&a).len())),
-                (None, Some(got)) => say("8 PLACE ON OTHER WORDS", &file, &format!("no place sent, got {got:?}")),
-                (Some(want), Some(got)) if want[0] != got[0] => say("8 PLACE ON OTHER WORDS", &file, &format!("{want:?} {got:?}")),
-                (Some(want), Some(got)) if want != got => say("9 right words, other text beside them", &file, &format!("{want:?} {got:?}")),
-                _ => say("7 on its words", &file, ""),
             }
         }
     }

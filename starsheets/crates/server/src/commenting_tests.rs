@@ -40,6 +40,9 @@ fn part(bytes: &[u8], name: &str) -> String {
     s
 }
 
+/// What a page that was opened for commenting says.
+const COMMENTING: [(&str, &str); 1] = [("X-Docs-Mode", "comment")];
+
 const PLAIN: &str = "<w:p><w:r><w:t>Hello world</w:t></w:r></w:p>";
 
 /// "world" commented, comment `id` saying `text`.
@@ -149,7 +152,7 @@ async fn a_commenters_save_keeps_only_their_comment_and_no_route_changes_the_tex
     assert!(part(&now, "word/document.xml").contains("commentRangeStart"));
     // Text added after the comment, and no comment changes: nothing written, and the answer says the text isn't in.
     let sent = commented_and(0, "Nice", "<w:p><w:r><w:t>EVIL</w:t></w:r></w:p>");
-    let g = send(&app, "PUT", &format!("/api/files/{id}"), &ann, Some(&v2), sent).await;
+    let g = send_headers(&app, "PUT", &format!("/api/files/{id}"), &ann, Some(&v2), &COMMENTING, sent).await;
     assert_eq!((g.status, g.json["version"].as_str()), (200, Some(v2.as_str())), "{:?}", g.json);
     assert_eq!(g.json["left_out"], json!({"text": true, "deleted": [], "changed": [], "resolved": []}));
     // The same comment again: nothing to write.
@@ -509,9 +512,9 @@ async fn text_from_somebody_who_may_only_comment_now_is_never_answered_saved() {
     role("comment").await;
     let before = send(&app, "GET", &url, &boss, None, vec![]).await;
     assert_eq!(before.bytes, typed());
-    // A page of today, with the text alone: nothing is written, and the answer says so.
+    // A page open for commenting, with the text alone: nothing is written, and the answer says so.
     let only_text = json!({"text": true, "deleted": [], "changed": [], "resolved": []});
-    let g = send(&app, "PUT", &url, &ann, Some(&before.etag), docx(PLAIN, "")).await;
+    let g = send_headers(&app, "PUT", &url, &ann, Some(&before.etag), &COMMENTING, docx(PLAIN, "")).await;
     assert_eq!((g.status, &g.json["version"], &g.json["left_out"]), (200, &json!(before.etag), &only_text), "{:?}", g.json);
     // A page that says it was open for changing: refused whatever is in it (formatting can't be
     // compared), also on an older version, and so is a word nobody knows.
@@ -524,7 +527,7 @@ async fn text_from_somebody_who_may_only_comment_now_is_never_answered_saved() {
     assert_eq!((&now.bytes, &now.etag), (&before.bytes, &before.etag), "nothing written");
     // With a comment: that is kept, on its words, and the answer says the text isn't in.
     let more = docx(&format!("{PLAIN}<w:p><w:r><w:t>Typed more</w:t></w:r></w:p>"), &said(5, "Nice", "10000001"));
-    let g = send(&app, "PUT", &url, &ann, Some(&before.etag), more).await;
+    let g = send_headers(&app, "PUT", &url, &ann, Some(&before.etag), &COMMENTING, more).await;
     assert_eq!((g.status, &g.json["left_out"]), (200, &only_text), "{:?}", g.json);
     let now = send(&app, "GET", &url, &boss, None, vec![]).await;
     assert_eq!(part(&now.bytes, "word/document.xml"), part(&before.bytes, "word/document.xml"), "the server's text, byte for byte");
@@ -534,6 +537,48 @@ async fn text_from_somebody_who_may_only_comment_now_is_never_answered_saved() {
     let mode = [("X-Docs-Mode", "comment"), ("X-Comment-Ids", "5=0")];
     let g = send_headers(&app, "PUT", &url, &ann, Some(&now.etag), &mode, two).await;
     assert_eq!((g.status, g.json.get("left_out")), (200, None), "{:?}", g.json);
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
+/// Card 495, second review: a page from before the header, open since its person was a writer, sends what
+/// they typed beside a comment and doesn't read `left_out`. It is refused, so that it says "Not saved".
+#[tokio::test]
+async fn a_page_from_before_the_header_never_loses_what_was_typed() {
+    let (app, boss, ann, _vic, id, _sheet) = setup().await;
+    let url = format!("/api/files/{id}");
+    let (pic, other) = ("<w:p><w:r><w:drawing/></w:r></w:p>", "<w:p><w:r><w:t>Typed</w:t></w:r></w:p>");
+    let server = format!("{PLAIN}{pic}{PLAIN}");
+    let v = send(&app, "GET", &url, &boss, None, vec![]).await.etag;
+    assert_eq!(send(&app, "PUT", &url, &boss, Some(&v), docx(&server, "")).await.status, 200);
+    let before = send(&app, "GET", &url, &boss, None, vec![]).await;
+    let world = r#"<w:p><w:r><w:t xml:space="preserve">Hello </w:t></w:r><w:commentRangeStart w:id="5"/><w:r><w:t>world</w:t></w:r><w:commentRangeEnd w:id="5"/></w:p>"#;
+    let nice = said(5, "Nice", "10000001");
+    let bodies = [
+        ("typed at the comment", format!("{}{pic}{PLAIN}", world.replace("Hello ", "Hello big "))),
+        ("typed above it", format!("{other}{world}{pic}{PLAIN}")),
+        ("typed below it", format!("{world}{pic}{PLAIN}{other}")),
+        ("a picture put in", format!("{world}{pic}{pic}{PLAIN}")),
+        ("a picture beside the words", format!("{}{pic}{PLAIN}", world.replace("</w:p>", "<w:r><w:drawing/></w:r></w:p>"))),
+        ("a picture taken out", format!("{world}{PLAIN}")),
+        ("a picture moved", format!("{pic}{world}{PLAIN}")),
+    ];
+    for (what, body) in &bodies {
+        for comments in [nice.as_str(), ""] {
+            let g = send(&app, "PUT", &url, &ann, Some(&before.etag), docx(body, comments)).await;
+            assert_eq!(g.status, 403, "{what}: {:?}", g.json);
+            let words = "This page is from before an update, or you can only comment now. Copy what you typed, then load the page again.";
+            assert_eq!(g.json["error"], words, "{what}");
+        }
+    }
+    let now = send(&app, "GET", &url, &boss, None, vec![]).await;
+    assert_eq!((&now.bytes, &now.etag), (&before.bytes, &before.etag), "nothing written");
+    // A page open for commenting: its comment is kept. And one from before the header with nothing but a comment.
+    let g = send_headers(&app, "PUT", &url, &ann, Some(&before.etag), &COMMENTING, docx(&bodies[3].1, &nice)).await;
+    assert_eq!((g.status, g.json.get("left_out")), (200, None), "{:?}", g.json);
+    let v = g.json["version"].as_str().unwrap();
+    let g = send_ids(&app, "PUT", &url, &ann, Some(v), "5=0", docx(&format!("{world}{pic}{PLAIN}"), &said(5, "Nicer", "10000001"))).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    assert!(part(&send(&app, "GET", &url, &boss, None, vec![]).await.bytes, "word/comments.xml").contains(">Nicer<"));
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
@@ -645,12 +690,14 @@ async fn a_letter_with_a_date_takes_a_comment_and_says_nothing_of_text() {
     };
     let name = r#"<w:commentRangeStart w:id="5"/><w:r><w:t>Ann</w:t></w:r><w:commentRangeEnd w:id="5"/>"#;
     let plain = "<w:r><w:t>Ann</w:t></w:r>";
-    for lock in ["", r#" w:fldLock="1""#] {
+    // Unlocked, also from a page that doesn't say how it was open.
+    for (lock, mode) in [("", &[][..]), (r#" w:fldLock="1""#, &COMMENTING[..])] {
         let v = send(&app, "GET", &url, &boss, None, vec![]).await.etag;
         let g = send(&app, "PUT", &url, &boss, Some(&v), docx(&letter("1 May 2020", lock, plain), "")).await;
         assert_eq!(g.status, 200, "{:?}", g.json);
         let v = send(&app, "GET", &url, &ann, None, vec![]).await.etag;
-        let g = send(&app, "PUT", &url, &ann, Some(&v), docx(&letter("23 December 2026", lock, name), &said(5, "Nice", "10000001"))).await;
+        let sent = docx(&letter("23 December 2026", lock, name), &said(5, "Nice", "10000001"));
+        let g = send_headers(&app, "PUT", &url, &ann, Some(&v), mode, sent).await;
         assert_eq!((g.status, g.json.get("no_place")), (200, None), "{:?}", g.json);
         assert_eq!(g.json["left_out"]["text"], if lock.is_empty() { Value::Null } else { json!(true) }, "{:?}", g.json);
         let d = part(&send(&app, "GET", &url, &boss, None, vec![]).await.bytes, "word/document.xml");
