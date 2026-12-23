@@ -24,6 +24,7 @@ from starbase_browser import session, _store_js, _login, J
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
 FAILS = []
+BY_WORKS = []  # part 9, per file: how often the server said that saving works while there was more to save
 COPIED = []  # what `copy` last saw on the clipboard
 SLOW = 4000  # ms: longer than it takes to paste after the other person typed, on a busy machine too (1500 was not)
 OUTSIDE = "outside" in sys.argv[1:]
@@ -289,13 +290,17 @@ def main():
             time.sleep(1); shot(pa, f"9-{kind}-notsaved-again")
             check(line(pa) == why, f"{b} 9 {kind}: after loading the page again it still says so", line(pa))
             check(in_file(own, s.base, fid).get("Z5") is None, f"{b} 9 {kind}: control: it is not in the file yet")
-            # Ben types before saving works again and goes on, never 2 s without a key: the server then saves 30 s after the first
-            # unsaved change, but at least 10 s after the last failed try.
+            # Ben types before saving works again and goes on. His page also puts in a value every few ms, so that something is mostly
+            # still to be saved when a save is done: then `save_works` takes the words away. A small file can be saved between two
+            # values: then `saved` does. Which one it was is said; over the files of a run `save_works` must have come at least once.
+            # The server saves 30 s after the first unsaved change then, but at least 10 s after the last failed try.
+            pb.evaluate("() => { let n = 0; window.__busy = setInterval(() => starsheets.run('cell.set', {cell: 'Z7', input: `busy ${++n}`}), 15); }")
             works = heard(pa, "save_works"); done = outside("writable"); typing, start, last, gap = 0, time.time(), time.time(), 0
             while time.time() - start < 75 and line(pa).startswith("Not saved"):
                 typing += 1; type_in(pb, "Z6", f"on {typing}"); want["Z6"] = f"on {typing}"; gap, last = max(gap, time.time() - last), time.time()
-            done(); print(f"NOTE {b} {kind}: typed {typing} values in {time.time() - start:.0f} s, longest gap {gap:.1f} s; the server said that saving works while there was more to save: {heard(pa, 'save_works') - works}", flush=True)
-            check(typing > 0 and not line(pa).startswith("Not saved"), f"{b} 9 {kind}: 'Not saved' goes while Ben still types", [typing, line(pa)]); shot(pa, f"9-{kind}-works-again")
+            seen, now = heard(pa, "save_works") - works, line(pa); pb.evaluate("clearInterval(window.__busy)"); type_in(pb, "Z7", "calm"); want["Z7"] = "calm"
+            done(); print(f"NOTE {b} {kind}: typed {typing} values in {time.time() - start:.0f} s, longest gap {gap:.1f} s; `save_works` came {seen} times; it then said {now!r}", flush=True)
+            BY_WORKS.append(seen); check(typing > 0 and not now.startswith("Not saved"), f"{b} 9 {kind}: 'Not saved' goes while Ben still types", [typing, seen, now]); shot(pa, f"9-{kind}-works-again")
             check(wait(lambda: line(pa) == line(pb) == "Saved", 40), f"{b} 9 {kind}: once it could be saved, both say Saved", [line(pa), line(pb)])
             same(f"9 {kind}, saved after all")
 
@@ -542,6 +547,7 @@ def main():
             early("with Ben"); brand_new()
         for kind in ("xlsx", "csv") if OUTSIDE and FROM <= 9 else ():
             openfile(kind); cut_restart_back(kind); restart_while_typing(kind); save_fails(kind)
+        if BY_WORKS and not sum(BY_WORKS): print("INVALID: `save_works` never came: run part 9 again", flush=True); FAILS.append("save_works never came")
         if OUTSIDE: release()
         else: print("SKIPPED parts 9 and 10 (argument `outside`)", flush=True)
         shot(pa, "end")
