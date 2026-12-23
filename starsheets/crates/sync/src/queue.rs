@@ -190,15 +190,6 @@ impl Queue {
         bases.chain(self.held.iter_mut().map(|(_, base)| base)).for_each(|base| *base = seq);
     }
 
-    /// The server sent its copy whole: the same as `opened_at` when it is what this tab opened,
-    /// its styles under the same numbers.
-    pub fn opened_like(&mut self, seq: u64, wb: &Workbook) {
-        let same = |b: Arc<Workbook>| crate::same_styles(&b, wb) && crate::fingerprint(&b) == crate::fingerprint(wb);
-        if self.confirmed.is_none() && self.before_ours().is_some_and(same) {
-            self.opened_at(seq);
-        }
-    }
-
     /// The workbook as it was before what waits here. None: nothing does.
     pub fn before_ours(&self) -> Option<Arc<Workbook>> {
         self.pending.front().map(|p| &p.before).or(self.held.as_ref().map(|(st, _)| &st.before)).cloned()
@@ -266,8 +257,8 @@ impl Queue {
         // Not a change an earlier undo is still waiting for: that one would then reach the step before.
         let last_asked = self.asked.last().map_or(0, |a| a.cseq);
         let ours = if redo { !self.taken_back.is_empty() } else { self.pending.back().is_some_and(|p| !p.sent && p.cseq > last_asked) };
-        let unanswered = self.asked.iter().any(|a| self.now - a.at > NO_ANSWER);
-        if (!online || unanswered) && !ours {
+        let unanswered = self.asked.iter().find(|a| self.now - a.at > NO_ANSWER).map(|a| a.redo);
+        if (!online || unanswered.is_some()) && !ours {
             if shown {
                 // The engine's own list goes back too, or later presses would find nothing there.
                 let log = s.sync_log.take();
@@ -275,7 +266,13 @@ impl Queue {
                 s.sync_log = log;
                 crate::restore_workbook(s, &st.before);
             }
-            return Heard { changed: shown, undo: Some(if redo { NO_REDO_NOW } else { NO_UNDO_NOW }.into()), ..Heard::default() };
+            let why = match unanswered.filter(|_| online) {
+                Some(true) => REDO_UNANSWERED,
+                Some(false) => UNDO_UNANSWERED,
+                None if redo => NO_REDO_NOW,
+                None => NO_UNDO_NOW,
+            };
+            return Heard { changed: shown, undo: Some(why.into()), ..Heard::default() };
         }
         if shown {
             // A copy of its own: a redo pressed before the answer comes back to `before` itself,
@@ -630,6 +627,8 @@ impl Pending {
 
 const NO_UNDO_NOW: &str = "You're not connected right now, so this can't be undone. Please try again when you're connected.";
 const NO_REDO_NOW: &str = "You're not connected right now, so this can't be redone. Please try again when you're connected.";
+const UNDO_UNANSWERED: &str = "The server hasn't answered your last undo yet. Please wait a moment.";
+const REDO_UNANSWERED: &str = "The server hasn't answered your last redo yet. Please wait a moment.";
 const UNDO_LOST: &str = "The connection was lost just as you undid something, and it can't be undone any more. This is the file as it is now.";
 const REDO_LOST: &str = "The connection was lost just as you redid something, and it can't be redone any more. This is the file as it is now.";
 const UNDO_UNSURE: &str =

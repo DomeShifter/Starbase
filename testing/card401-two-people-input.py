@@ -14,8 +14,8 @@ when the file outside-<n> is there in the folder it runs in:
 Part 9, for an .xlsx and for a .csv (which can't hold what the server remembers): an answer lost and a restart before the tab
 is back; a restart while both type; a save that fails, seen again after loading the page again. Part 10: a release while old tabs are open.
 Part 11: pastes made where no other tab helps: offline until the file was closed on the server; a second one before the
-first was answered; right after opening, alone and with Ben there; as the first thing in a new spreadsheet.
-Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card401-two-people-input.py [outside] [from=9|from=10|from=11]
+first was answered; right after opening, alone and with Ben there, who adds a comment; as the first thing in a new spreadsheet.
+Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card401-two-people-input.py [outside] [from=9|from=10|from=11|from=12]  (12: part 11 from Ben's comment on)
 Exit 1 on any FAIL, 3 when the test itself is broken (no live connection, nothing copied, no refusal provoked)."""
 import csv, io, json, os, re, secrets, sys, time, zipfile
 import xml.etree.ElementTree as ET
@@ -340,19 +340,35 @@ def main():
             if formats: check(date_kept(), f"{b} 11 {name}: the date on the other sheet is still a date"); return
             paste(pa, "F4", "one"); want.update(D4="one", F4="one"); same(f"11 {name}, pasted again")
 
+        def comments():
+            """How many comments of Ben's the file holds."""
+            r = own.request.get(s.base + f"/api/files/{fid}")
+            if not r.ok: invalid(f"download {r.status}")
+            z = zipfile.ZipFile(io.BytesIO(r.body())); return sum(z.read(n).count(b"Ben was here") > 0 for n in z.namelist() if "threadedComment" in n)
+
         def early(who):
-            """Ada pastes right after opening the file, before the server's first word reaches her."""
-            nonlocal pa, pb
+            """Ada pastes right after opening the file, before the server hears of her (alone: before its first word reaches her).
+            With Ben there he adds a comment in that gap: her paste would carry the sheet without it, so it is refused."""
+            nonlocal pa, pb; ben = who != "alone"
             openfile("xlsx"); type_in(pb, "A1", "one"); want["A1"] = "one"; same(f"11 {who}, before"); copy(pa, "A1", "one"); pa.close()
             if who == "alone": pb.close(); time.sleep(25)
-            pa = ca.new_page(); pa.add_init_script(f"window.__lagIn = {2 * SLOW};"); s.goto(f"/?file={fid}&test", page=pa)
+            pa = ca.new_page(); pa.add_init_script(f"window.__lagOut = {8 * SLOW}; {{ const t = setInterval(() => {{ if (window.__live) {{ window.__lagOut = 0; clearInterval(t); }} }}, 50); }}" if ben else f"window.__lagIn = {2 * SLOW};"); s.goto(f"/?file={fid}&test", page=pa)
             if not wait(lambda: state(pa).get("fileId") == fid and cells(pa).get("A1") == "one", 60): invalid("the file did not open")
             pa.bring_to_front(); pa.mouse.click(600, 500); paste(pa, "D4", "one")
             if heard(pa, "welcome"): invalid("she had joined before the paste")
+            if ben:
+                run(pb, "review.newComment", cell="C2", text="Ben was here", author="Ben (bob)")
+                if not wait(lambda: comments() == 1, 40): invalid("control: Ben's comment never got into the file")
+                if pa.evaluate(f"performance.now() - Math.min(...window.__log.filter(m => m.way == 'sent' && m.t == 'hello').map(m => m.n)) > {8 * SLOW - 500}"): invalid("the server heard of Ada before the comment was in")
             if not wait(lambda: heard(pa, "welcome"), 60): invalid("no live connection")
-            pa.evaluate("window.__lagIn = 0"); time.sleep(2 * SLOW / 1000); quiet(pa)
-            if who == "alone": pb = openp(cb)
-            check(heard(pa, "rejected") == 0, f"{b} 11 {who}: a paste right after opening is not refused"); want["D4"] = "one"; same(f"11 {who}, a paste right after opening")
+            pa.evaluate("window.__lagIn = 0"); time.sleep(2 * SLOW / 1000)
+            if ben:
+                if check(wait(lambda: heard(pa, "rejected") > 0, 20), f"{b} 11 {who}: a paste made before she had joined is refused"): box(pa, 0)
+                quiet(pa); same(f"11 {who}, the early paste is nowhere"); paste(pa, "D4", "one")
+            quiet(pa)
+            if not ben: pb = openp(cb); check(heard(pa, "rejected") == 0, f"{b} 11 {who}: a paste right after opening is not refused")
+            want["D4"] = "one"; same(f"11 {who}, " + ("pasted again" if ben else "a paste right after opening"))
+            if ben: at(pa, "C2"); at(pb, "C2"); check(comments() == 1 and all("Ben was here" in json.dumps(state(p)) for p in (pa, pb)), f"{b} 11 {who}: Ben's comment is still there, in the file and on both screens", comments())
 
         def brand_new():
             """The first thing done in a new spreadsheet is a paste; then Ctrl+Z and Ctrl+Y."""
@@ -518,7 +534,8 @@ def main():
             ok = wait(lambda: state(pa).get("saveStatus", "").startswith("Saved") and state(pb).get("saveStatus", "").startswith("Saved"), 20)
             check(ok, f"{b}: the title row says Saved on both screens", [state(p).get("saveStatus") for p in (pa, pb)])
         if not OUTSIDE:
-            alone(False); alone(True); early("alone"); early("with Ben"); brand_new()
+            if FROM <= 11: alone(False); alone(True); early("alone")
+            early("with Ben"); brand_new()
         for kind in ("xlsx", "csv") if OUTSIDE and FROM <= 9 else ():
             openfile(kind); cut_restart_back(kind); restart_while_typing(kind); save_fails(kind)
         if OUTSIDE: release()

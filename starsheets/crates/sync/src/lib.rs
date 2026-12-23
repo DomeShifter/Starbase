@@ -887,11 +887,6 @@ fn unlinked_styles(wb: &Workbook) -> Vec<gridcraft_engine::model::Style> {
     styles
 }
 
-/// Whether both have the same styles under the same numbers.
-pub fn same_styles(a: &Workbook, b: &Workbook) -> bool {
-    unlinked_styles(a) == unlinked_styles(b)
-}
-
 /// Fingerprint of what whole sheets sent by a tab take for granted about the sheets it left alone:
 /// the sheet names in order, and every style by its number. Reading a saved file again can change
 /// the numbers (two styles the file can't tell apart become one).

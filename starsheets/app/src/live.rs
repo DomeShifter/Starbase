@@ -369,10 +369,7 @@ impl Live {
                 self.you = you;
                 let current = app.session.active().map(|d| d.wb.clone());
                 let wb = match workbook {
-                    Some(w) => sync::workbook_from_parts(&w, &spills, current.as_deref()).map(|wb| {
-                        self.queue.opened_like(seq, &wb);
-                        Arc::new(wb)
-                    }),
+                    Some(w) => sync::workbook_from_parts(&w, &spills, current.as_deref()).map(Arc::new),
                     // The server's copy is the version this tab opened: check, and use ours, as it
                     // was before anything was done here.
                     None => {

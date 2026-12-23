@@ -291,6 +291,10 @@ fn queue_paste_before_joining_was_made_on_the_file_as_opened() {
         let base = if same { 10 } else { 0 };
         assert_eq!(sent(&h.send), [(3, 10, false), (4, base, true)]);
         assert_eq!(cell(&a.s, "D4"), if same { "x" } else { "" });
+        // Only for what was done before this tab had joined.
+        a.q.pending[1].base = 0;
+        a.q.opened_at(20);
+        assert_eq!(a.q.pending[1].base, 0);
     }
 }
 
@@ -378,13 +382,20 @@ fn queue_undo_is_not_piled_up_on_a_dead_connection() {
         let st = step(&mut a.s, id, json!({}));
         let h = a.q.step(&mut a.s, (st, 10), true);
         assert!(h.send.is_empty());
-        assert_eq!(h.undo.as_deref(), Some(if id == "edit.undo" { NO_UNDO_NOW } else { NO_REDO_NOW }));
+        assert_eq!(h.undo.as_deref(), Some(UNDO_UNANSWERED), "the line may only be slow");
     }
     assert_eq!(["B3", "B4", "B5"].map(|c| cell(&a.s, c)), ["typed"; 3], "only the answer changes the screen");
     // Back again: what was asked is asked again, and she can go on.
     a.q.closed(1006);
     assert_eq!(rejoin(&mut a, &server, &took(5)).send.len(), 2);
     assert_eq!(undo(&mut a, true).len(), 1);
+    // It is a redo that waits; and once the line is really down, that is said.
+    a.q.asked.iter_mut().for_each(|x| x.redo = true);
+    a.q.clock(150.0);
+    for (online, says) in [(true, REDO_UNANSWERED), (false, NO_UNDO_NOW)] {
+        let st = step(&mut a.s, "edit.undo", json!({}));
+        assert_eq!(a.q.step(&mut a.s, (st, 10), online).undo.as_deref(), Some(says));
+    }
     // Answered: it doesn't matter how long ago.
     let asked: Vec<u64> = a.q.asked.iter().map(|x| x.cseq).collect();
     for n in asked {
@@ -392,61 +403,4 @@ fn queue_undo_is_not_piled_up_on_a_dead_connection() {
     }
     a.q.clock(200.0);
     assert_eq!(undo(&mut a, true).len(), 1);
-}
-
-/// A new spreadsheet as the server makes it.
-fn starbase_blank() -> Arc<Workbook> {
-    opened(include_bytes!("../../templates/files/blank-spreadsheet.xlsx"))
-}
-
-fn opened(bytes: &[u8]) -> Arc<Workbook> {
-    let mut s = session();
-    quietly(&mut s, "file.open", json!({"name": "t.xlsx", "base64": gridcraft_engine::io::base64_encode(bytes)}));
-    wb(&s)
-}
-
-fn reopened(wb: &Workbook) -> Arc<Workbook> {
-    opened(&gridcraft_engine::io::save_bytes(wb, "t.xlsx").unwrap())
-}
-
-fn styles(wb: &Workbook) -> Json {
-    serde_json::to_value(wb.styles.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>()).unwrap()
-}
-
-/// The file was opened after someone's save, by a room that did not read it from the disk: the
-/// whole workbook comes. Her paste fits it when it is what this tab had opened, formats included.
-#[test]
-fn queue_paste_before_joining_fits_the_same_file_sent_whole() {
-    for (hers, theirs, base) in [("home.bold", "home.bold", 20), ("home.bold", "home.italic", 0), ("home.bold", "home.fillColor", 0)] {
-        let format = |id: &str| json!({"range": "A1", "color": (id == "home.fillColor").then_some("#FF0000")});
-        let mut server = Server::new();
-        let mut a = Ada { s: session(), q: Queue::default() };
-        quietly(&mut a.s, "cell.set", typed("A1", "x"));
-        quietly(&mut a.s, hers, format(hers));
-        a.paste(false);
-        server.ben(theirs, format(theirs));
-        server.seq = 20;
-        a.q.opened_like(20, &server.copy());
-        let h = rejoin(&mut a, &server, &Done::default());
-        assert_eq!(sent(&h.send)[0].1, base, "{hers} here, {theirs} there");
-        // Only for what was done before this tab had joined.
-        a.q.pending[0].base = 0;
-        a.q.opened_like(20, &server.copy());
-        a.q.opened_at(20);
-        assert_eq!(a.q.pending[0].base, 0);
-    }
-    // A new spreadsheet as the server makes it: its first save links the font to the theme, so the
-    // tab that opens it then has other styles than the room, that look the same.
-    let blank = starbase_blank();
-    let mut a = Ada { s: session(), q: Queue::default() };
-    crate::restore_workbook(&mut a.s, &reopened(&blank));
-    assert_ne!(styles(&blank), styles(&wb(&a.s)), "else this shows nothing");
-    a.paste(false);
-    a.q.opened_like(10, &blank);
-    assert_eq!(a.q.pending[0].base, 10);
-    // Other contents.
-    let mut a = Ada { s: session(), q: Queue::default() };
-    a.paste(false);
-    a.q.opened_like(10, &Server::new().copy());
-    assert_eq!(a.q.pending[0].base, 0);
 }
