@@ -193,7 +193,7 @@ Files that most pull requests touch (counted from the last 30 days of history) a
 | `starsheets/crates/server/src/photos/mod.rs` | module list, service, threads | New Photos feature = new file in `photos/` with its own `_tests.rs`; add the `mod` line only |
 | `starsheets/app/src/home/mod.rs` | the Drive state object | Keep a new feature's state in its own struct in its own file and add one field |
 | `starsheets/app/src/home/photos.rs`, `home/photos/shell.rs`, `home/items.rs`, `home/sidebar.rs`, `home/actions.rs` | Photos and Drive screens | New screen or panel = new file under `home/photos/` or `home/` |
-| `starsheets/app/src/account.rs` | Settings and accounts | New setting in a new module |
+| `starsheets/app/src/account/mod.rs` | Settings and accounts | New setting in a new module; words and choices that need no browser go in `account/pure.rs`, where their tests run |
 | `starsheets/crates/design/src/ui.rs` | the list of shared pieces | A new piece goes in `ui/<name>.rs`; add the `mod` line |
 | `stardocs/app/src/shell.rs` | Docs menus | same: a new menu action in its own module |
 | `CHANGELOG.md` | every release note | **Never edit it.** Add `changes/<branch>.md` (`CONTRIBUTING.md`, "Changelog") |
