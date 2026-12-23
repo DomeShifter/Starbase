@@ -11,6 +11,9 @@ use crate::tests::{Got, cookie_of, owned, post, send};
 
 const RECORDS: [&str; 7] = ["index.json", "folders.json", "bin.json", "sharing.json", "publiclinks.json", "users.json", "devices.json"];
 
+/// Each file and folder with its bytes, and each records file.
+type Picture = (BTreeMap<String, Vec<u8>>, Vec<Map<String, Value>>);
+
 struct W {
     app: Shared,
     ip: String,
@@ -42,7 +45,7 @@ impl W {
         let _ = std::fs::remove_dir_all(self.app.store.meta().join(format!("{name}.tmp")));
     }
     /// Everything people have on the disk, and every record of it.
-    fn picture(&self) -> (BTreeMap<String, Vec<u8>>, Vec<Map<String, Value>>) {
+    fn picture(&self) -> Picture {
         fn walk(root: &Path, dir: &Path, meta: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 let p = e.path();
