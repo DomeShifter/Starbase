@@ -1602,11 +1602,16 @@ impl Room {
         }
         let (workbook, spills) = self.snapshot();
         let m = text(&ToClient::Reset { seq: self.seq, workbook, spills });
+        // A tab that got the whole file waits for a "saved" (with something unsaved it comes later).
+        let saved = self.dirty_since.is_none().then(|| text(&ToClient::Saved { at: self.saved_at }));
         for k in due {
             if let Some(c) = self.clients.get_mut(&k) {
                 c.resync_wanted = false;
                 c.resync_at = Some(Instant::now());
                 let _ = c.out.send(m.clone());
+                if let Some(saved) = &saved {
+                    let _ = c.out.send(saved.clone());
+                }
             }
         }
     }
@@ -1746,7 +1751,9 @@ impl Room {
                 self.save_failed_at = None;
                 self.told = None;
                 self.saved_at = now() as i64;
-                self.all(&ToClient::Saved { at: self.saved_at });
+                if self.dirty_since.is_none() {
+                    self.all(&ToClient::Saved { at: self.saved_at });
+                }
             }
             Err(SaveError::Outside) => {
                 self.last_editor = self.last_editor.take().or(saved.editor);
@@ -1958,6 +1965,8 @@ impl Room {
             self.pristine_seq = Some(self.seq);
             let (workbook, spills) = self.snapshot();
             self.all(&ToClient::Reset { seq: self.seq, workbook, spills });
+            // Nothing is unsaved now: neither "Saving" nor an earlier "Not saved" may stay.
+            self.all(&ToClient::Saved { at: self.saved_at });
         }
     }
 }
