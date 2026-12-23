@@ -67,7 +67,13 @@ impl Bad {
 
 impl From<io::Error> for Bad {
     fn from(e: io::Error) -> Self {
-        if e.kind() == io::ErrorKind::NotFound { Bad::new(404, "not found") } else { Bad::new(500, format!("storage error: {e}")) }
+        if e.kind() == io::ErrorKind::NotFound {
+            Bad::new(404, "not found")
+        } else if failed_reads::is_not_saved(&e) {
+            Bad::new(503, failed_reads::NOT_SAVED)
+        } else {
+            Bad::new(500, format!("storage error: {e}"))
+        }
     }
 }
 
@@ -729,6 +735,7 @@ pub(crate) mod claims;
 mod claims_tests;
 #[cfg(test)]
 mod error_words_tests;
+pub(crate) mod failed_reads;
 mod file_list;
 #[cfg(test)]
 mod file_list_tests;
@@ -1670,8 +1677,14 @@ impl Store {
         p
     }
 
+    /// A read that fails gives an empty map, and is remembered: this request (or background
+    /// thread) then writes nothing over the file ([`failed_reads`], card 514).
     pub fn load_json(&self, path: &Path) -> Map<String, Value> {
-        self.load_full(path).map
+        let loaded = self.load_full(path);
+        if loaded.refused {
+            failed_reads::note(path);
+        }
+        loaded.map
     }
 
     /// [`Self::load_json`] from memory while the file is unchanged (card 334: the account list
@@ -1684,13 +1697,17 @@ impl Store {
         snap::DOCS.get_if(path, || {
             let loaded = self.load_full(path);
             let keep = !loaded.refused;
+            if !keep {
+                failed_reads::note(path);
+            }
             (loaded.map, keep)
         })
     }
 
     /// [`Self::load_json`] for a read-change-write: a read that fails (anything but "missing") or a
     /// file refused as damaged with journals beside it is an error, never an empty map, so the
-    /// caller writes nothing over it (card 142 slice 0 review).
+    /// caller writes nothing over it (card 142 slice 0 review). The caller is told, so nothing is
+    /// remembered: a reader that only looks uses this too ([`failed_reads`]).
     pub(crate) fn try_load_json(&self, path: &Path) -> io::Result<Map<String, Value>> {
         self.try_load_json_with_bytes(path).map(|(map, _)| map)
     }
@@ -1701,7 +1718,7 @@ impl Store {
     pub(crate) fn try_load_json_with_bytes(&self, path: &Path) -> io::Result<(Map<String, Value>, Vec<u8>)> {
         let loaded = self.load_full(path);
         if loaded.refused {
-            return Err(io::Error::other(format!("{} could not be read; not writing over it", path.display())));
+            return Err(failed_reads::not_saved());
         }
         Ok((loaded.map, loaded.bytes))
     }
@@ -1944,6 +1961,15 @@ impl Store {
     /// otherwise it is thrown away and the file is written here as always. Every other step (the
     /// refusals, `.gen`, the rename, the journals) is the same either way.
     fn write_json_with(&self, path: &Path, data: &Value, pre: Option<Prepared>) -> io::Result<()> {
+        // Card 514: `data` may be built from the empty map a failed read gave this request.
+        if failed_reads::refuses(path) {
+            eprintln!("Not writing {}: a read of it failed just before, in the same request.", path.display());
+            if let Some(p) = pre {
+                remove_any(&p.tmp);
+            }
+            snap::forget(path);
+            return Err(failed_reads::not_saved());
+        }
         self.id_map_write(path);
         fs::create_dir_all(self.meta())?;
         // Refused earlier: only once it reads cleanly again (mended by hand). The copy in memory
@@ -1958,7 +1984,7 @@ impl Store {
             snap::forget(path);
             let now = self.load_full(path);
             if now.refused {
-                return Err(io::Error::other(format!("{} could not be read; not writing over it", path.display())));
+                return Err(failed_reads::not_saved());
             }
             if let Value::Object(m) = data
                 && m.len() < now.map.len() / 2

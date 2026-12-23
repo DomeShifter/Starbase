@@ -314,6 +314,11 @@ pub fn add_hashed(store: &Store, username: &str, name: &str, hash: String) -> Re
     Ok(user)
 }
 
+/// Card 514: a change was saved, but the sign-ins it should end could not be read or saved.
+fn still_signed_in(done: &str) -> String {
+    format!("{done}, but the other devices couldn't be signed out just now. Do it once more to sign them out.")
+}
+
 /// Changes someone's name, colour or password (`None` leaves it).
 #[cfg(test)]
 pub fn update(store: &Store, username: &str, name: Option<&str>, colour: Option<&str>, password: Option<&str>) -> Result<User, String> {
@@ -338,7 +343,7 @@ pub fn update_hashed(store: &Store, username: &str, name: Option<&str>, colour: 
     let user = to_user(u);
     save(store, &users).map_err(|e| e.to_string())?;
     if new_password {
-        end_all_sessions(store, username);
+        end_all_sessions(store, username).map_err(|_| still_signed_in("The new password is saved"))?;
     }
     Ok(user)
 }
@@ -351,7 +356,10 @@ pub fn remove(store: &Store, username: &str) -> Result<(), String> {
         return Err("That person can't be removed.".into());
     }
     save(store, &users).map_err(|e| e.to_string())?;
-    end_all_sessions(store, username);
+    // A sign-in left behind opens nothing: its account is gone (session_user).
+    if let Err(e) = end_all_sessions(store, username) {
+        eprintln!("account {username:?} removed; its sign-ins could not be cleared: {e}");
+    }
     crate::avatar::remove(store, username);
     Ok(())
 }
@@ -464,7 +472,7 @@ pub fn unlink(store: &Store, username: &str) -> Result<(), String> {
     u.remove("oidc");
     save(store, &users).map_err(|e| e.to_string())?;
     // Sessions made through that sign-in end now, not when they run out.
-    end_sso_sessions(store, username);
+    end_sso_sessions(store, username).map_err(|_| still_signed_in("The link is removed"))?;
     Ok(())
 }
 
@@ -595,9 +603,15 @@ pub fn new_session_with(store: &Store, username: &str, sso: Option<SsoSession>) 
     Ok(token)
 }
 
+/// The sign-ins, for a check that only looks: a read that fails counts as "not signed in" and
+/// does not stop this request from saving a sign-in later (card 514).
+fn look_sessions(store: &Store) -> Map<String, Value> {
+    store.try_load_json(&sessions_path(store)).unwrap_or_default()
+}
+
 /// A session made through single sign-on, still valid: when it was made.
 pub fn sso_session_made(store: &Store, token: &str) -> Option<f64> {
-    let sessions = store.load_json(&sessions_path(store));
+    let sessions = look_sessions(store);
     let s = sessions.get(&token_hash(token))?;
     let valid = s.get("expires").and_then(Value::as_f64).unwrap_or(0.0) > now();
     (valid && s.get("sso").and_then(Value::as_bool) == Some(true)).then(|| s.get("made").and_then(Value::as_f64).unwrap_or(0.0))
@@ -606,7 +620,7 @@ pub fn sso_session_made(store: &Store, token: &str) -> Option<f64> {
 /// A session made through single sign-on, still valid: when it ends (the app renews it at the
 /// provider shortly before).
 pub fn sso_session_expires(store: &Store, token: &str) -> Option<f64> {
-    let sessions = store.load_json(&sessions_path(store));
+    let sessions = look_sessions(store);
     let s = sessions.get(&token_hash(token))?;
     let expires = s.get("expires").and_then(Value::as_f64).unwrap_or(0.0);
     (expires > now() && s.get("sso").and_then(Value::as_bool) == Some(true)).then_some(expires)
@@ -615,7 +629,7 @@ pub fn sso_session_expires(store: &Store, token: &str) -> Option<f64> {
 /// A session made through a fresh single sign-on (the provider asked who it was again), still
 /// valid: when it was made.
 pub fn fresh_sso_session_made(store: &Store, token: &str) -> Option<f64> {
-    let sessions = store.load_json(&sessions_path(store));
+    let sessions = look_sessions(store);
     let fresh = sessions.get(&token_hash(token))?.get("fresh").and_then(Value::as_bool) == Some(true);
     if fresh { sso_session_made(store, token) } else { None }
 }
@@ -623,7 +637,7 @@ pub fn fresh_sso_session_made(store: &Store, token: &str) -> Option<f64> {
 /// Whether a session made through single sign-on has ended (STARBASE_OIDC_SESSION_HOURS) but
 /// may be renewed at the provider: the app then goes there without asking.
 pub fn session_renewable(store: &Store, token: &str) -> bool {
-    let sessions = store.load_json(&sessions_path(store));
+    let sessions = look_sessions(store);
     let Some(s) = sessions.get(&token_hash(token)) else { return false };
     let t = now();
     s.get("sso").and_then(Value::as_bool) == Some(true)
@@ -634,7 +648,7 @@ pub fn session_renewable(store: &Store, token: &str) -> bool {
 
 /// The provider's ID token of a session that came through single sign-on.
 pub fn session_id_token(store: &Store, token: &str) -> Option<String> {
-    store.load_json(&sessions_path(store)).get(&token_hash(token))?.get("id_token")?.as_str().map(str::to_string)
+    look_sessions(store).get(&token_hash(token))?.get("id_token")?.as_str().map(str::to_string)
 }
 
 pub fn end_session(store: &Store, token: &str) {
@@ -644,27 +658,28 @@ pub fn end_session(store: &Store, token: &str) {
     }
 }
 
-/// Signs `username` out everywhere, desktop apps included.
-pub fn end_all_sessions(store: &Store, username: &str) {
-    let mut sessions = store.load_json(&sessions_path(store));
-    sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username));
-    let _ = store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions));
+/// Signs `username` out everywhere, desktop apps included. An error = the browser sign-ins are
+/// still there (card 514): the caller says so.
+pub fn end_all_sessions(store: &Store, username: &str) -> std::io::Result<()> {
     // Desktop apps connected to the account too (devices.rs).
     crate::devices::remove_all(store, username);
+    let mut sessions = store.try_load_json(&sessions_path(store))?;
+    sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username));
+    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))
 }
 
 /// Ends `username`'s sessions made through single sign-on (password ones stay).
-pub fn end_sso_sessions(store: &Store, username: &str) {
-    let mut sessions = store.load_json(&sessions_path(store));
-    sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username) || v.get("sso").and_then(Value::as_bool) != Some(true));
-    let _ = store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions));
+pub fn end_sso_sessions(store: &Store, username: &str) -> std::io::Result<()> {
     // Desktop apps allowed from such a session go with them (devices.rs).
     crate::devices::remove_sso(store, username);
+    let mut sessions = store.try_load_json(&sessions_path(store))?;
+    sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username) || v.get("sso").and_then(Value::as_bool) != Some(true));
+    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))
 }
 
 /// Who a session cookie belongs to.
 pub fn session_user(store: &Store, token: &str) -> Option<User> {
-    let sessions = store.load_json(&sessions_path(store));
+    let sessions = look_sessions(store);
     let s = sessions.get(&token_hash(token))?;
     if s.get("expires").and_then(Value::as_f64).unwrap_or(0.0) <= now() {
         return None;
@@ -773,7 +788,7 @@ mod tests {
         // left the allowed group); the others stay.
         let (sso, plain) =
             (crate::devices::new_token(&s, "second", "A", true).unwrap(), crate::devices::new_token(&s, "second", "B", false).unwrap());
-        end_sso_sessions(&s, "second");
+        end_sso_sessions(&s, "second").unwrap();
         assert!(crate::devices::user_of(&s, &sso).is_none() && crate::devices::user_of(&s, &plain).is_some());
         // Passwords: at most MAX_PASSWORD bytes; an unknown username is simply wrong.
         let long = "x".repeat(MAX_PASSWORD + 1);

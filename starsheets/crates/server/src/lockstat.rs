@@ -10,7 +10,9 @@
 //! when it was held longer than [`BG_HOLD_MS`].
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::panic::Location;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LockResult, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -27,9 +29,17 @@ pub struct Acc {
     logged: std::sync::atomic::AtomicBool,
     /// Card 312 S2b: the longest single hold and the code that took it (file:line).
     longest: Mutex<(u64, Option<&'static Location<'static>>)>,
+    /// Card 514: records files this request could not read (store/failed_reads.rs).
+    failed_reads: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl Acc {
+    pub fn note_failed_read(&self, path: &Path) {
+        self.failed_reads.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+    }
+    pub fn had_failed_read(&self, path: &Path) -> bool {
+        self.failed_reads.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
+    }
     pub fn wait_ms(&self) -> u64 {
         self.wait_us.load(Relaxed) / 1000
     }
@@ -128,6 +138,7 @@ impl TimedMutex {
             Err(e) => (e.into_inner(), true),
         };
         let got = Instant::now();
+        crate::store::failed_reads::lock_taken();
         let guard = TimedGuard { _g: inner, got, wait_us: (got - t0).as_micros() as u64, acc: current(), at };
         if poisoned { Err(PoisonError::new(guard)) } else { Ok(guard) }
     }
@@ -158,6 +169,7 @@ impl Drop for TimedGuard<'_> {
     fn drop(&mut self) {
         // Runs before the inner guard is released (fields drop after this), so the hold covers
         // the whole time others were kept out.
+        crate::store::failed_reads::lock_released();
         let hold_us = self.got.elapsed().as_micros() as u64;
         match &self.acc {
             Some(a) => {
