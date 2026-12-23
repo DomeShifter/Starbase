@@ -198,13 +198,15 @@ async fn a_move_into_a_shared_drive_is_whole_or_refused() {
     let folder = format!("/api/folders/move?path=ann%2FTrip&to={}", enc(&drive));
     let file = format!("/api/files/{}/move?folder={}", w.file, enc(&drive));
     for call in [&file, &folder] {
+        // The list gives the new drive's own folder its id (any walk does).
+        ok(&w.call("GET", "/api/files", &w.ann).await, "list");
         let before = w.picture();
         for name in ["index.json", "sharing.json", "publiclinks.json"] {
             w.block(name);
             let got = w.call("POST", call, &w.ann).await;
             w.unblock(name);
             assert!(got.status >= 300, "{name} can't be written: {}", got.json);
-            assert!(w.picture() == before, "{call}: {name} not written, refused ({}), but something changed", got.json);
+            assert!(w.picture() == before, "{call}: {name} not written, refused ({}): {:?} -> {:?}", got.json, before.1, w.picture().1);
         }
     }
     ok(&w.call("POST", &folder, &w.ann).await, "the next try");
