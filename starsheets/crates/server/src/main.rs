@@ -75,6 +75,8 @@ mod driveview;
 #[cfg(test)]
 mod failed_read_moves_tests;
 #[cfg(test)]
+mod failed_read_names_tests;
+#[cfg(test)]
 mod failed_read_tests;
 mod findpath;
 #[cfg(test)]

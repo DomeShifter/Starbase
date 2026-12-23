@@ -12,12 +12,12 @@ use crate::tests::{Got, cookie_of, owned, post, send};
 const RECORDS: [&str; 7] = ["index.json", "folders.json", "bin.json", "sharing.json", "publiclinks.json", "users.json", "devices.json"];
 
 /// Each file and folder with its bytes, and each records file.
-type Picture = (BTreeMap<String, Vec<u8>>, Vec<Map<String, Value>>);
+pub(crate) type Picture = (BTreeMap<String, Vec<u8>>, Vec<Map<String, Value>>);
 
-struct W {
-    app: Shared,
-    ip: String,
-    boss: String,
+pub(crate) struct W {
+    pub(crate) app: Shared,
+    pub(crate) ip: String,
+    pub(crate) boss: String,
     ann: String,
     /// ann/Trip and ann/Trip/a.csv, both shared with bea.
     folder: String,
@@ -29,12 +29,12 @@ impl W {
         crate::lockstat::as_request(|| self.app.store.load_json(&self.app.store.meta().join(name)))
     }
     /// The next reads come from the disk, not from the copy kept in memory.
-    fn arm(&self, name: &str, n: usize) {
+    pub(crate) fn arm(&self, name: &str, n: usize) {
         let path = self.app.store.meta().join(name);
         crate::store::forget_kept(&path);
         crate::store::fail_read_anywhere(&path, n);
     }
-    fn fired(&self, name: &str) -> bool {
+    pub(crate) fn fired(&self, name: &str) -> bool {
         crate::store::end_fail_anywhere(&self.app.store.meta().join(name))
     }
     /// No write of this records file works until [`Self::unblock`].
@@ -45,7 +45,7 @@ impl W {
         let _ = std::fs::remove_dir_all(self.app.store.meta().join(format!("{name}.tmp")));
     }
     /// Everything people have on the disk, and every record of it.
-    fn picture(&self) -> Picture {
+    pub(crate) fn picture(&self) -> Picture {
         fn walk(root: &Path, dir: &Path, meta: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 let p = e.path();
@@ -65,7 +65,7 @@ impl W {
         walk(&s.root, &s.root, &s.meta(), &mut disk);
         (disk, RECORDS.iter().map(|r| self.record(r)).collect())
     }
-    async fn call(&self, method: &str, path: &str, who: &str) -> Got {
+    pub(crate) async fn call(&self, method: &str, path: &str, who: &str) -> Got {
         send(&self.app, &self.ip, method, path, who, &[], vec![]).await
     }
     fn at(&self) -> (String, String) {
@@ -88,11 +88,11 @@ fn enc(path: &str) -> String {
     path.replace('/', "%2F").replace('+', "%2B").replace(' ', "%20")
 }
 
-fn ok(g: &Got, what: &str) {
+pub(crate) fn ok(g: &Got, what: &str) {
     assert!(g.status < 300, "{what}: {} {}", g.status, g.json);
 }
 
-async fn world() -> W {
+pub(crate) async fn world() -> W {
     let (app, ip, boss) = owned().await;
     for who in ["ann", "bea"] {
         ok(&post(&app, &ip, "/api/users", &boss, json!({"username": who, "name": who, "password": "longpassword"})).await, "account");
@@ -276,7 +276,7 @@ async fn a_batch_move_never_stays_running_or_loses_ids() {
 }
 
 /// An account with a file, a share given and one got, and something in the Bin.
-async fn person(w: &W, name: &str) -> String {
+pub(crate) async fn person(w: &W, name: &str) -> String {
     ok(&post(&w.app, &w.ip, "/api/users", &w.boss, json!({"username": name, "name": name, "password": "longpassword"})).await, "account");
     let me = format!("starsheets_session={}", auth::new_session(&w.app.store, name).unwrap());
     let mut ids = Vec::new();
@@ -291,12 +291,12 @@ async fn person(w: &W, name: &str) -> String {
     ids.remove(0)
 }
 
-fn has_account(w: &W, name: &str) -> bool {
+pub(crate) fn has_account(w: &W, name: &str) -> bool {
     w.record("users.json")["users"].as_array().unwrap().iter().any(|u| u["username"] == name)
 }
 
 /// The removal is finished: their file went to the owner with its id, and no share names them.
-fn removed(w: &W, name: &str, file: &str) {
+pub(crate) fn removed(w: &W, name: &str, file: &str) {
     assert!(!has_account(w, name));
     assert!(!w.app.store.full(name).join("keep.csv").exists(), "{name}'s folder went");
     let index = w.record("index.json");
