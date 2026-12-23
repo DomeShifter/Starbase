@@ -10,9 +10,13 @@ below happens only when you (or whoever runs your Starbase server) set it up or 
 |---|---|---|---|---|
 | Connect to a server | Desktop: Docs, Sheets, Drive | Only after you choose **Connect to a server…** and type an address | The Starbase server you typed in | Your device sign-in token and the files you open or save there |
 | Signing in with your own login service (OIDC) | Server | Only when its operator sets `STARBASE_OIDC_*` (see the [Docker guide](install/docker.md)) | The login service the operator named | The standard sign-in requests: discovery, token exchange, key fetch |
-| Update check | Desktop: Docs, Sheets, Drive | Only when you turn it on (Docs: **Help › Check for updates**; Sheets and Drive: **File › Settings › Check for updates when Starbase starts**), or each time you click **Check for updates now** | GitHub's API: `api.github.com/repos/DomeShifter/Starbase/releases` (Starbase's own releases, never WordCraft's or GridCraft's) | An ordinary web request: no files and no personal data, only what any web request carries, such as your IP address. [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement) |
+| Update check | Desktop: Docs, Sheets, Drive | Only when you turn it on (Docs: **Help › Check for updates**; Sheets and Drive: **File › Settings › Check for updates when Starbase starts**), or each time you click **Check for updates now** | GitHub's API: `api.github.com/repos/DomeShifter/Starbase/releases`, from the desktop programs only: the server and the web apps never contact it (Starbase's own releases, never WordCraft's or GridCraft's) | An ordinary web request: no files and no personal data, only what any web request carries, such as your IP address. [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement) |
 | Pictures from web addresses (`=IMAGE("https://…")`) | Web: Sheets | When a spreadsheet with an IMAGE formula is open: at once in your own spreadsheets; in any other spreadsheet only after you press **Allow** (see [External content](#external-content-in-spreadsheets)) | The address in the formula | A normal browser request for that address, including anything the formula put in it |
 | Link page preview | Server (web: Sheets) | Only if the owner turned on **People › Link previews** (off by default), and only when someone rests the pointer on a web link in a sheet | That one web page (and its small picture). Addresses on your own network are never fetched; 5 seconds, 256 KB of page, at most 3 redirects | A plain request from the server, never from the browser: no files and no personal data |
+| Face models | Server (Photos) | Only when the owner presses **Download face models** in Photos › People (face grouping is off by default). HTTPS only | `github.com` and its download hosts (`media.githubusercontent.com`) for the face finder, and `huggingface.co` for the face recogniser | An ordinary download request, one per model file. No pictures, names or faces are sent |
+| AI tag models and word list | Server (Photos) | Only when the owner presses the download for AI tags (Photos settings), and, once tags are on, to fetch the tag word list if it isn't on the server yet. HTTPS only | `github.com` and its download hosts: this project's own release (`DomeShifter/Starbase`, the `models-…` files) | An ordinary download request. No pictures or tags are sent. The operator can instead point `STARBASE_TAGS_WORDS` at a file or an `https://` address of their own |
+| Map tiles (Photos › Places) | Server (Photos) | Only when whoever runs the server sets `STARBASE_MAP_TILES`; the built-in map is offline and never connects. Fetched by the server, never by your browser | The tile host the operator named | The tile numbers (which part of the world is on screen) and the server's address. No picture, place name or file |
+| Grammar and spelling check (LanguageTool) | Server (web: Docs) | Only when whoever runs the server sets `STARBASE_LANGUAGETOOL_URL` (the Docker guide's optional `languagetool` service) | The grammar service the operator named. In the supplied compose file it is a container on a private network with no way out to the internet | **The text of the document being checked**, paragraph by paragraph. Nothing is stored by the supplied service. If you point it at someone else's LanguageTool, they receive your text |
 
 The update check is **off** on a new install. Turning it on in one Starbase desktop program
 turns it on for all of them on that computer (the setting is kept in `updates.json` in
@@ -26,8 +30,9 @@ say-so.
   served them, apart from IMAGE pictures (above). They never check for updates: the server, and its Docker image, are updated by
   the person who runs it.
 - **The server** stores your files on the machine it runs on. It contacts other systems only
-  when its operator sets that up (a login service, as above; backups go to a folder the
-  operator chooses).
+  when its operator sets that up or the owner asks for it: a login service, link previews,
+  model downloads, map tiles and the grammar service, all in the table above (backups go to a
+  folder the operator chooses).
 - **Spelling and language data:** the English spelling dictionaries (British and American) are
   downloaded from the Starbase server you are using, on first use, and kept by your browser; they
   never come from another site. The other language data is built into the programs. (The
@@ -48,8 +53,10 @@ spreadsheet that isn't yours until you agree:
 - **Allow** loads the pictures and is remembered for you and that file on the server (in your
   personal settings, next to your starred files). A file not yet saved to the server is allowed
   for that tab only; the choice moves with it when it is saved.
-- Only IMAGE reaches the web today. IMPORTDATA, IMPORTHTML, IMPORTXML, IMPORTFEED, IMPORTRANGE
-  and WEBSERVICE aren't built yet; when they are, they go through the same guard.
+- Only IMAGE reaches the web today. IMPORTRANGE works, but only between files on the same
+  Starbase server (it reads the other file with the rights of the person it runs for, and never
+  touches the web). IMPORTDATA, IMPORTHTML, IMPORTXML, IMPORTFEED and WEBSERVICE aren't built
+  yet; when they are, they go through the same guard.
 - The desktop app doesn't load web pictures at all yet.
 
 ## Connections that stay on your own computer
