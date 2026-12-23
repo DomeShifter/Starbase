@@ -126,7 +126,7 @@ pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
     notes_to_owner(store, username)?;
     sharing::forget_person(store, username)?;
     crate::commenting::forget_person(store, username);
-    crate::photos::shared_albums::forget_person(store, username);
+    crate::photolink::forget_person(store, username);
     {
         // Under the person's lock, so a save already under way can't bring the file back.
         let path = prefs_path(store, username);

@@ -1600,6 +1600,20 @@ mod tests {
         h.run();
         assert_eq!(hit.get(), Some(0));
     }
+
+    #[test]
+    fn card484_a_message_shown_by_one_test_is_not_seen_by_another() {
+        let shown = std::thread::spawn(|| {
+            let mut h = egui_kittest::Harness::new_ui(|ui| {
+                super::toast(ui.ctx(), "Copied");
+                super::show_message(ui.ctx());
+            });
+            h.step();
+            super::toast_text()
+        });
+        assert_eq!(shown.join().unwrap().as_deref(), Some("Copied"));
+        assert_eq!(super::toast_text(), None);
+    }
 }
 
 /// A short confirmation on the shared message bar ("Sharing saved"; `ui::message_bar`).
@@ -1626,10 +1640,13 @@ pub fn toast_second(ctx: &egui::Context, owner: &str) -> bool {
 /// The app-wide message showing now, if any (for the test hook).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn toast_text() -> Option<String> {
-    TOAST_SEEN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    TOAST_SEEN.with_borrow(Clone::clone)
 }
 
-static TOAST_SEEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+thread_local! {
+    /// One per thread: tests run side by side, and one test's message showed up in another's page state (card 484).
+    static TOAST_SEEN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
 
 /// Draws the shared message bar (once a frame, however many screens call it) and names its
 /// targets: `message-bar`, `message-bar:action`, `message-bar:close`.
@@ -1640,7 +1657,7 @@ pub fn show_message(ctx: &egui::Context) -> starbase_design::ui::MessageBarOut {
 /// Like [`show_message`], on the bottom-left edge of `inside` (a dialog) when given.
 pub fn show_message_in(ctx: &egui::Context, inside: Option<egui::Rect>) -> starbase_design::ui::MessageBarOut {
     let out = starbase_design::ui::message_bar::show_editor_in(ctx, inside);
-    *TOAST_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = starbase_design::ui::message_bar::current(ctx).map(|m| m.text);
+    TOAST_SEEN.set(starbase_design::ui::message_bar::current(ctx).map(|m| m.text));
     name_message_targets(ctx, &out);
     out
 }

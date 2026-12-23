@@ -116,8 +116,9 @@ pub(crate) trait Store {
     fn paste_pictures(&self, _from_key: bool, got: Box<dyn FnOnce(Pasted)>) {
         got(Pasted { status: "none".into(), files: Vec::new() });
     }
-    /// Starbase's own Copy happened: put `text` on the computer's clipboard to stand for it.
-    fn clip_mark(&self, _text: &str) {}
+    /// Starbase's own Copy or Cut happened: put `text` on the computer's clipboard to stand for it. `refused`:
+    /// what the message bar says when the clipboard does not take it, if anything.
+    fn clip_mark(&self, _ctx: &egui::Context, _text: &str, _refused: Option<starbase_design::copy_out::Taken>) {}
     /// While on, Ctrl+V on the app's canvas briefly moves the page focus to a hidden editable box,
     /// so the browser fires its paste event (with the pictures) in Firefox too.
     fn paste_catch(&self, _on: bool) {}
@@ -403,8 +404,8 @@ impl Store for ServerStore {
         crate::web::paste_pictures(from_key, got);
     }
 
-    fn clip_mark(&self, text: &str) {
-        crate::web::clip_mark(text);
+    fn clip_mark(&self, ctx: &egui::Context, text: &str, refused: Option<starbase_design::copy_out::Taken>) {
+        crate::web::clip_mark(ctx, text, refused);
     }
 
     fn paste_catch(&self, on: bool) {

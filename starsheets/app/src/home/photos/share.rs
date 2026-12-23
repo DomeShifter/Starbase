@@ -173,6 +173,9 @@ impl AlbumShare {
         if let Some(r) = self.out.dialog {
             house::target(ctx, "albumshare:dialog", r);
         }
+        if let Some((words, r)) = self.out.copy_says {
+            house::target(ctx, words, r);
+        }
         for (u, tick, menu) in &self.out.rows {
             house::target(ctx, &format!("albumshare:person:{u}"), tick.union(*menu));
         }
@@ -193,11 +196,8 @@ impl AlbumShare {
             }
             Some(ShareEvent::CopyLink) => {
                 // The album's address (as before): Photos opens it by OWNER/ID.
-                #[cfg(target_arch = "wasm32")]
-                if let Some(w) = web_sys::window() {
-                    let _ = w.navigator().clipboard().write_text(&album_link(&self.key));
-                }
-                house::toast(ctx, "Link copied");
+                d.link_url = album_link(&self.key);
+                starbase_design::copy_out::button(ctx, "link", &d.link_url);
             }
             None => {}
         }
