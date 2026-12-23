@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use gridcraft_engine::model::Workbook;
 use gridcraft_engine::{Session, SyncStep};
+use serde_json::Value as Json;
 
 use crate::taken::Done;
 use crate::{Change, ToServer};
@@ -48,6 +49,21 @@ pub struct Heard {
     pub unsure: Option<String>,
     /// For the cell being typed in, as `Refusal::draft`, after either of these.
     pub draft: Option<bool>,
+}
+
+impl Heard {
+    /// The box after `welcome` (title, text), None when nothing is said. `closed`: the cell being
+    /// typed in that was closed as well, and what was typed: that is always said.
+    pub fn says(&self, closed: Option<(&str, &str)>) -> Option<(&'static str, String)> {
+        let refused = self.refused.as_ref().and_then(|(undone, why)| undone.text(why, closed.is_some()));
+        let closed = closed.filter(|(cell, _)| cell.is_empty());
+        let title = if refused.is_some() { "Change not saved" } else { "Please check your last changes" };
+        let mut said: Vec<String> = refused.into_iter().chain(self.unsure.clone()).collect();
+        if let Some((cell, text)) = closed {
+            said.push(format!("The cell you were typing in was closed, and this was not put in: {}. Please type it again.", typed_text(cell, text)));
+        }
+        (!said.is_empty()).then(|| (title, said.join("\n\n")))
+    }
 }
 
 /// A change of ours that was undone here, refused by the server or too big to send: what the
@@ -90,6 +106,8 @@ pub struct Queue {
     too_big: Vec<u64>,
     /// One of them could move cells (`could_move`).
     too_big_moved: bool,
+    /// This connection had its Welcome.
+    welcomed: bool,
 }
 
 impl Queue {
@@ -169,16 +187,14 @@ impl Queue {
         heard
     }
 
-    /// A queue for the next file: its numbers go on where `self` was, from the clock at least
-    /// (`now`, milliseconds), so no number of this tab is ever used again.
-    pub fn next_file(&self, now: u64) -> Queue {
-        Queue { cseq: self.cseq.max(now), ..Queue::default() }
-    }
-
-    /// The server ended the connection after sending every answer (`ALL_ANSWERED`): what still
-    /// waits was not taken.
-    pub fn none_taken(&mut self) {
-        self.pending.iter_mut().for_each(|p| p.sent = false);
+    /// The connection ended, with this code. After `ALL_ANSWERED` what still waits was not taken,
+    /// if this connection had its Welcome; without one the server may end it the same way, and
+    /// what went out on an earlier connection may be in the file.
+    pub fn closed(&mut self, code: u16) {
+        let _ = std::mem::take(&mut self.welcomed);
+        if code == crate::ALL_ANSWERED {
+            self.pending.iter_mut().for_each(|p| p.sent = false);
+        }
     }
 
     /// `m` is too big to send (`fits`): a change is dropped by the next `drop_too_big`. What to
@@ -221,12 +237,19 @@ impl Queue {
     /// Everything the server did not get goes (again) on top of what it has. A change it can't
     /// tell about is not sent again, and like after a refusal, what was done on top of a lost one
     /// goes with it unless it only adds.
+    /// What never went out gets a number above all the server knows: with an older one, a server
+    /// that forgot this tab could not tell about it either, once it is sent.
     pub fn welcome(&mut self, s: &mut Session, seq: u64, wb: Arc<Workbook>, done: &Done) -> Heard {
+        self.welcomed = true;
         self.cseq = self.cseq.max(done.upto);
+        let undo_after = self.undo_after;
         // The lost ones: why refused, None when the server can't tell.
         let (mut lost, mut waits) = (Vec::new(), VecDeque::new());
-        for p in self.pending.drain(..) {
-            if !p.sent || p.cseq > done.upto {
+        for mut p in self.pending.drain(..) {
+            if !p.sent {
+                p.cseq = p.cseq.min(undo_after.max(p.cseq));
+                waits.push_back(p);
+            } else if p.cseq > done.upto {
                 waits.push_back(p);
             } else if let Some((_, why)) = done.refused.iter().find(|(n, _)| *n == p.cseq) {
                 lost.push((p, Some(why)));
@@ -242,8 +265,9 @@ impl Queue {
         let from = lost.iter().find(|(p, _)| !typing(p)).map(|(p, _)| p.cseq);
         let moved = lost.iter().any(|(p, _)| crate::could_move(&p.change));
         let (mut heard, given_up, moved) = self.rebuild_without(s, None, from.map(|n| (n, moved)));
-        if lost.iter().any(|(p, why)| why.is_none() && !crate::is_recalculation(&p.id)) {
-            heard.unsure = Some(format!("{}{}", crate::taken::UNSURE, given_up_text(&given_up)));
+        let unsure: Vec<&Pending> = lost.iter().filter(|(p, why)| why.is_none() && !crate::is_recalculation(&p.id)).map(|(p, _)| p).collect();
+        if !unsure.is_empty() {
+            heard.unsure = Some(format!("{}{}", unsure_text(&unsure), given_up_text(&given_up)));
         }
         heard.draft = from.map(|_| moved);
         let refused = || lost.iter().filter_map(|(p, why)| Some((p, (*why)?)));
@@ -392,37 +416,76 @@ impl Queue {
     }
 }
 
-/// Says what was given up because a change before it could have moved the cells: which cells the
-/// person typed in (so it can be typed again), and how many other changes.
-fn given_up_text(given_up: &[Pending]) -> String {
-    const NAMED: usize = 8;
-    let mut cells: Vec<String> = Vec::new();
+/// What was typed into `cell`, for the person to read: `B5 (\u{201c}120\u{201d})`.
+fn typed_text(cell: &str, text: &str) -> String {
+    const LONGEST: usize = 60;
+    let cut: String = text.chars().take(LONGEST).collect();
+    match text.chars().count() {
+        0 => format!("{cell} (emptied)"),
+        n if n > LONGEST => format!("{cell} (\u{201c}{cut}\u{2026}\u{201d})"),
+        _ => format!("{cell} (\u{201c}{cut}\u{201d})"),
+    }
+}
+
+/// The cells typed in, each once with what was typed last (the first ones by name, the rest
+/// counted), None if there are none; and how many other changes there are.
+fn typed_in(changes: &[&Pending]) -> (Option<String>, usize) {
+    const NAMED: usize = 20;
+    let mut cells: Vec<(String, String)> = Vec::new();
     let mut others = 0;
-    for p in given_up {
-        let Change::Cmd { sheet, params, .. } = &p.change else {
+    for p in changes {
+        let typed = match &p.change {
+            Change::Cmd { sheet, params, .. } if crate::is_typing(&p.change) => {
+                params.get("cell").and_then(Json::as_str).map(|cell| (*sheet, cell, params))
+            }
+            _ => None,
+        };
+        let Some((sheet, cell, params)) = typed else {
             others += 1;
             continue;
         };
-        match params.get("cell").and_then(serde_json::Value::as_str).filter(|_| crate::is_typing(&p.change)) {
-            Some(cell) => {
-                let on = p.before.sheet(*sheet).filter(|_| p.before.sheets.len() > 1).map(|sh| format!(" on {}", sh.name));
-                let cell = format!("{cell}{}", on.unwrap_or_default());
-                if !cells.contains(&cell) {
-                    cells.push(cell);
-                }
-            }
-            None => others += 1,
+        let on = p.before.sheet(sheet).filter(|_| p.before.sheets.len() > 1).map(|sh| format!(" on {}", sh.name));
+        let cell = format!("{cell}{}", on.unwrap_or_default());
+        let text = params.get("input").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).unwrap_or_default();
+        match cells.iter_mut().find(|(c, _)| *c == cell) {
+            Some(known) => known.1 = text,
+            None => cells.push((cell, text)),
         }
     }
+    let mut named: Vec<String> = cells.iter().take(NAMED).map(|(c, t)| typed_text(c, t)).collect();
+    match cells.len().saturating_sub(NAMED) {
+        0 => {}
+        1 => named.push("and 1 more cell".into()),
+        n => named.push(format!("and {n} more cells")),
+    }
+    ((!named.is_empty()).then(|| named.join(", ")), others)
+}
+
+/// Says which changes the server can't tell about. They are not sent again (that could do them
+/// twice), so the person has to look.
+fn unsure_text(unsure: &[&Pending]) -> String {
+    let lost = "The connection was lost, and we can't tell whether";
+    match typed_in(&unsure[..0]) {
+        (Some(cells), others) => {
+            let more = match others {
+                0 => String::new(),
+                1 => " We can't tell about one other change you made then either.".into(),
+                n => format!(" We can't tell about {n} other changes you made then either."),
+            };
+            format!("{lost} these arrived. Look at them and type again what is missing: {cells}.{more}")
+        }
+        (None, 1) => format!("{lost} your last change arrived. This is the file as it is now: look at it and do the change again if it is missing."),
+        (None, n) => format!("{lost} your last {n} changes arrived. This is the file as it is now: look at it and do again what is missing."),
+    }
+}
+
+/// Says what was given up because a change before it could have moved the cells: which cells the
+/// person typed in (so it can be typed again), and how many other changes.
+fn given_up_text(given_up: &[Pending]) -> String {
+    let (cells, others) = typed_in(&given_up.iter().collect::<Vec<_>>());
     let mut text = String::new();
-    if !cells.is_empty() {
-        let more = cells.len().saturating_sub(NAMED);
-        cells.truncate(NAMED);
-        let more = if more > 0 { format!(" and {more} more cells") } else { String::new() };
-        text += &format!(
-            " What you typed after that was not put in, because it could have landed in the wrong cell. Please type it again: {}{more}.",
-            cells.join(", ")
-        );
+    if let Some(cells) = cells {
+        text += &format!(" What you typed after that was not put in, because it could have landed in the wrong cell. Please type it again: {cells}.");
     }
     match others {
         0 => {}

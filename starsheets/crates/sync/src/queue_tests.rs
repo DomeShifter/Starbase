@@ -170,8 +170,9 @@ fn queue_sends_what_waited_again_after_a_reconnect() {
     let h = a.q.welcome(&mut a.s, server.seq, server.copy(), &Done::default());
     assert!(h.changed && h.rebuilt && h.problem.is_none());
     assert_eq!(["C1", "B1", "B2", "A3"].map(|c| cell(&a.s, c)), ["5", "10", "two", "y"], "the fill copies his value");
-    // Sent once more, in order, on the server's revision; `take` checks each fingerprint.
-    assert_eq!(sent(&h.send), [(1, 12, false), (2, 12, false), (3, 12, false)]);
+    // Sent once more, in order, on the server's revision; `take` checks each fingerprint. What
+    // never went out has a new number.
+    assert_eq!(sent(&h.send), [(1, 12, false), (4, 12, false), (5, 12, false)]);
     assert!(!a.q.is_empty(), "sent is not confirmed");
     for (m, base) in h.send.iter().zip(12..) {
         let ToServer::Change { cseq, change, .. } = m.clone() else { unreachable!() };
@@ -512,7 +513,7 @@ fn queue_keeps_a_change_whose_sheet_went_for_the_server_to_refuse() {
     a.paste(false);
     a.run("cell.set", typed("B1", "after"), false);
     let h = a.q.welcome(&mut a.s, 12, one_sheet, &Done::default());
-    assert_eq!(sent(&h.send), [(1, 12, true), (2, 12, false)]);
+    assert_eq!(sent(&h.send), [(3, 12, true), (4, 12, false)]);
     assert_eq!(["D4", "B1"].map(|c| cell(&a.s, c)), ["", "after"], "the paste no longer fits, the typing does");
 }
 
@@ -612,7 +613,7 @@ fn queue_once_a_change_whose_answer_was_lost_is_not_sent_again() {
     // Offline: a second one, never sent.
     assert!(a.run("cell.set", typed("B1", "later"), false).is_empty());
     let h = rejoin(&mut a, &server, &took(1));
-    assert_eq!(sent(&h.send), [(2, 11, false)], "only what the server never got");
+    assert_eq!(sent(&h.send), [(3, 11, false)], "only what the server never got");
     assert!(h.unsure.is_none() && h.refused.is_none());
     assert_eq!(["A1", "A2", "A3", "B1"].map(|c| cell(&a.s, c)), ["", "x", "", "later"], "one row put in");
     let answer = server.take(&h.send[0]);
@@ -634,7 +635,7 @@ fn queue_once_a_refusal_that_was_lost_is_said_on_joining() {
     let h = rejoin(&mut a, &server, &done);
     let (undone, why) = h.refused.expect("said");
     assert_eq!(undone.text(&why, false).unwrap(), format!("{LATE} Some of what you did right after it was not done either."));
-    assert_eq!(sent(&h.send), [(3, 11, false)]);
+    assert_eq!(sent(&h.send), [(5, 11, false)]);
     assert_eq!(["A1", "B1", "B2", "D4"].map(|c| cell(&a.s, c)), ["x", "adds", "ben's", ""]);
 }
 
@@ -647,30 +648,46 @@ fn queue_once_a_refused_typed_value_that_was_lost_gives_up_nothing_else() {
     let h = rejoin(&mut a, &server, &Done { upto: 1, unsure_to: 0, refused: vec![(1, "why".into())] });
     let (undone, why) = h.refused.expect("said");
     assert_eq!((undone.text(&why, false).as_deref(), undone.draft), (Some("why"), None));
-    assert_eq!(sent(&h.send), [(2, 10, false)]);
+    assert_eq!(sent(&h.send), [(3, 10, false)]);
     assert_eq!(["A1", "B1"].map(|c| cell(&a.s, c)), ["over x", ""]);
 }
 
+/// The server can't tell about this tab up to this number.
+fn forgot(upto: u64) -> Done {
+    Done { upto, unsure_to: upto, refused: Vec::new() }
+}
+
 /// The server forgot this tab: what went out may be in the file, so it is not sent again and that
-/// is said. What was typed offline never left: it always goes, whatever its number.
+/// is said. What was typed offline never left: it always goes, with a number above what the server
+/// can't tell about, so that a second lost connection does not make it unsure either.
 #[test]
 fn queue_once_only_what_was_sent_can_be_unsure() {
-    let forgot = Done { upto: 1000, unsure_to: 1000, refused: Vec::new() };
     let server = Server::new();
     let mut a = Ada::join(&server);
     a.run("cell.set", typed("B1", "offline"), false);
-    let h = rejoin(&mut a, &server, &forgot);
+    let h = rejoin(&mut a, &server, &forgot(1000));
     assert!(h.unsure.is_none());
-    assert_eq!(sent(&h.send), [(1, 10, false)]);
-    // Now it has gone out, and the connection ends before the answer.
+    assert_eq!(sent(&h.send), [(1001, 10, false)]);
+    // Now it has gone out, and the connection ends before the answer. The file is as it was.
+    a.q.closed(1006);
     a.run("cell.set", typed("B2", "offline too"), false);
-    let h = rejoin(&mut a, &server, &forgot);
-    assert_eq!(h.unsure.as_deref(), Some(crate::taken::UNSURE));
-    assert!(h.refused.is_none());
-    let next =
-        h.send.iter().map(|m| matches!(m, ToServer::Change { change: Change::Cmd { params, .. }, .. } if params["cell"] == "B2")).collect::<Vec<_>>();
-    assert_eq!(next, [true]);
-    assert_eq!(["B1", "B2"].map(|c| cell(&a.s, c)), ["", "offline too"]);
+    let h = rejoin(&mut a, &server, &forgot(1000));
+    assert!(h.unsure.is_none(), "{:?}", h.unsure);
+    assert_eq!(sent(&h.send), [(1001, 10, false), (1003, 10, false)]);
+    // The file was written since, and can't tell: both went out.
+    a.q.closed(1006);
+    a.run("cell.set", typed("B3", "offline still"), false);
+    let h = rejoin(&mut a, &server, &forgot(5000));
+    assert_eq!(
+        h.says(None),
+        Some((
+            "Please check your last changes",
+            "The connection was lost, and we can't tell whether these arrived. Look at them and type again what is missing: B1 (\u{201c}offline\u{201d}), B2 (\u{201c}offline too\u{201d}).".to_string()
+        ))
+    );
+    assert!(h.refused.is_none() && h.draft.is_none());
+    assert_eq!(sent(&h.send), [(5001, 10, false)]);
+    assert_eq!(["B1", "B2", "B3"].map(|c| cell(&a.s, c)), ["", "", "offline still"]);
 }
 
 /// Whether a row was put in isn't known: what was typed after it may mean another row.
@@ -683,13 +700,48 @@ fn queue_once_typing_after_an_unsure_move_is_given_up() {
     a.run("cell.set", typed("B5", "where now"), false);
     a.run("cell.set", typed("C6", "and here"), false);
     a.run("home.deleteRows", json!({"rows": "9:9"}), false);
-    let h = rejoin(&mut a, &server, &Done { upto: 1, unsure_to: 1, refused: Vec::new() });
+    let h = rejoin(&mut a, &server, &forgot(1));
     assert!(h.send.is_empty() && a.q.is_empty());
     assert_eq!(h.draft, Some(true), "the cell being typed in may be another one too");
-    let text = h.unsure.unwrap();
-    let after = " What you typed after that was not put in, because it could have landed in the wrong cell. Please type it again: B5, C6. One other change you made after that was not done either.";
-    assert_eq!(text, format!("{}{after}", crate::taken::UNSURE));
+    let first = "The connection was lost, and we can't tell whether your last change arrived. This is the file as it is now: look at it and do the change again if it is missing.";
+    let after = " What you typed after that was not put in, because it could have landed in the wrong cell. Please type it again: B5 (\u{201c}where now\u{201d}), C6 (\u{201c}and here\u{201d}). One other change you made after that was not done either.";
+    assert_eq!(h.unsure.as_deref(), Some(format!("{first}{after}").as_str()));
+    // The cell she was typing in had to be closed: never without a word.
+    let (_, text) = h.says(Some(("D7", "half"))).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "{first}{after}\n\nThe cell you were typing in was closed, and this was not put in: D7 (\u{201c}half\u{201d}). Please type it again."
+        )
+    );
     assert_eq!(cell(&a.s, "B5"), "");
+}
+
+#[test]
+fn queue_once_every_unsure_cell_is_named_or_counted() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    let long = "0123456789".repeat(7);
+    a.run("cell.set", typed("A1", ""), true);
+    a.run("cell.set", typed("B1", &long), true);
+    a.paste(true);
+    for row in 2..=20 {
+        a.run("cell.set", typed(&format!("C{row}"), &row.to_string()), true);
+    }
+    let text = |a: &mut Ada, upto| rejoin(a, &server, &forgot(upto)).says(None).unwrap().1;
+    let said = text(&mut a, 22);
+    assert!(said.contains(&format!("missing: A1 (emptied), B1 (\u{201c}{}\u{2026}\u{201d}), C2 (\u{201c}2\u{201d}), ", &long[..60])), "{said}");
+    assert!(said.contains(" C19 (\u{201c}19\u{201d}), and 1 more cell. We can't tell about one other change you made then either."), "{said}");
+    assert!(!said.contains("C20"), "{said}");
+    // Only changes that can't be named.
+    a.paste(true);
+    a.run("home.insertRows", json!({"rows": "1:1"}), true);
+    assert!(text(&mut a, 100).contains("whether your last 2 changes arrived."));
+    // A late Calculate now is nobody's loss.
+    a.run("formulas.calculateNow", json!({}), true);
+    let h = rejoin(&mut a, &server, &forgot(200));
+    assert!(h.says(None).is_none() && a.q.is_empty());
+    assert!(h.says(Some(("B2", "x"))).unwrap().1.starts_with("The cell you were typing in was closed"));
 }
 
 /// The server stopped in good order: every answer was sent, so what waits was not taken, even if
@@ -699,29 +751,56 @@ fn queue_once_after_a_goodbye_what_waits_goes_again() {
     let server = Server::new();
     let mut a = Ada::join(&server);
     a.run("cell.set", typed("B1", "typed at the stop"), true);
-    a.q.none_taken();
-    let h = rejoin(&mut a, &server, &Done { upto: 1000, unsure_to: 1000, refused: Vec::new() });
+    a.q.closed(crate::ALL_ANSWERED);
+    let h = rejoin(&mut a, &server, &forgot(1000));
     assert!(h.unsure.is_none());
-    assert_eq!(sent(&h.send), [(1, 10, false)]);
+    assert_eq!(sent(&h.send), [(1001, 10, false)]);
 }
 
+/// The server ends a connection the same way before its Welcome (it is stopping, or can't read the
+/// file). That says nothing about what went out on the connection before.
 #[test]
-fn queue_once_numbers_never_start_again() {
+fn queue_once_a_goodbye_without_a_welcome_says_nothing() {
     let server = Server::new();
     let mut a = Ada::join(&server);
-    a.run("cell.set", typed("B1", "1"), true);
-    a.run("cell.set", typed("B1", "2"), true);
-    let number = |q: Queue| {
-        let mut a = Ada { s: session(), q };
-        a.q.welcome(&mut a.s, server.seq, server.copy(), &Done::default());
-        sent(&a.run("cell.set", typed("B1", "3"), true))[0].0
-    };
-    assert_eq!(number(a.q.next_file(0)), 3, "a clock put back");
-    assert_eq!(number(a.q.next_file(5000)), 5001);
-    // Above what the server knows of this tab.
-    let mut b = Ada::join(&server);
-    rejoin(&mut b, &server, &took(50));
-    assert_eq!(sent(&b.run("cell.set", typed("B1", "4"), true))[0].0, 51);
+    a.run("home.insertRows", json!({"rows": "1:1"}), true);
+    a.q.closed(1006);
+    a.q.closed(crate::ALL_ANSWERED);
+    let h = rejoin(&mut a, &server, &forgot(1000));
+    assert!(h.send.is_empty(), "it may be in the file: {:?}", h.send);
+    assert!(h.unsure.is_some());
+}
+
+/// The numbers go on from what the server knows, never from this tab's clock: also those of a
+/// fresh queue (the next file, or this one opened again).
+#[test]
+fn queue_once_numbers_go_on_from_the_servers() {
+    let server = Server::new();
+    let mut a = Ada { s: session(), q: Queue::default() };
+    a.run("cell.set", typed("B1", "1"), false);
+    assert_eq!(sent(&rejoin(&mut a, &server, &forgot(5000)).send), [(5001, 10, false)]);
+    assert_eq!(sent(&a.run("cell.set", typed("B1", "2"), true))[0].0, 5002);
+    // Never one that was used, whatever the server knows.
+    a.q.closed(1006);
+    a.run("cell.set", typed("B1", "3"), false);
+    assert_eq!(sent(&rejoin(&mut a, &server, &took(5001)).send), [(5002, 10, false), (5004, 10, false)]);
+}
+
+/// An undo asked for offline, between two pastes: which of them it came after is still known when
+/// they have new numbers.
+#[test]
+fn queue_once_new_numbers_keep_the_place_of_an_undo() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    a.paste(false);
+    a.run("edit.undo", json!({}), false);
+    quietly(&mut a.s, "edit.copy", json!({"range": "A1"}));
+    a.run("edit.paste", json!({"at": "D6"}), false);
+    let h = rejoin(&mut a, &server, &took(50));
+    let numbers: Vec<u64> = sent(&h.send).iter().map(|m| m.0).collect();
+    assert_eq!(numbers, [51, 52]);
+    assert_eq!(a.refused(52, LATE).as_deref(), Some(LATE), "made after the undo");
+    assert!(a.refused(51, LATE).unwrap().ends_with(" What you did right after it was not done either."));
 }
 
 /// The server waits for a change as a finished state; the tab must say when none will come.

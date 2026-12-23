@@ -261,6 +261,8 @@ fn whole_workbooks_and_patches_round_trip_as_raw_text() {
         last_edit: None,
         you: "c1".into(),
         done: Default::default(),
+        dirty: false,
+        save_problem: None,
     };
     let t = serde_json::to_string(&m).unwrap();
     let ToClient::Welcome { workbook, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };
@@ -337,10 +339,13 @@ fn welcome_carries_the_last_edit_and_old_welcomes_still_read() {
         last_edit: Some(edit.clone()),
         you: "c1".into(),
         done: Default::default(),
+        dirty: true,
+        save_problem: Some("disk full".into()),
     })
     .unwrap();
-    let ToClient::Welcome { last_edit, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };
+    let ToClient::Welcome { last_edit, dirty, save_problem, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };
     assert_eq!(last_edit, Some(edit));
+    assert_eq!((dirty, save_problem.as_deref()), (true, Some("disk full")));
 }
 
 #[test]

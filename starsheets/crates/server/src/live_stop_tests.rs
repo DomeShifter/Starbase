@@ -122,7 +122,7 @@ fn a_save_that_failed_a_moment_ago_is_tried_again_at_the_stop() {
     break_saving(&dir);
     typed(&app, &ids[0], &mut a, "C1", "kept");
     // Saved after the quiet time, which fails and is said.
-    while !matches!(super::super::tests::next(&mut a), ToClient::Message { text } if text.contains("Couldn't save")) {}
+    while !matches!(super::super::tests::next(&mut a), ToClient::NotSaved { .. }) {}
     std::fs::remove_file(dir.join(".starsheets/versions")).unwrap();
     assert_eq!(app.rooms.stop(&app, LONG), Stopped { saved: 1, ..Stopped::default() });
     assert!(read(&dir, "t.csv").contains("kept"));

@@ -49,6 +49,7 @@ fn taken_that_is_not_understood_is_unknown_as_a_whole() {
         json!({"v": 1, "forgot": 1, "tabs": [["00aa", 1], ["00bb"]]}),
         json!({"v": 1, "forgot": 1, "tabs": [["00aa", MAX_NUMBER + 1]]}),
         json!({"v": 1, "forgot": 1, "tabs": many}),
+        json!({"v": 1, "forgot": 1, "tabs": [["0123456789abcdef0", 1]]}),
     ] {
         let mut wb = book(Some(&json!({"v": 1, "taken": bad}).to_string()));
         assert_eq!(take(&mut wb), None, "{bad}");
@@ -64,4 +65,13 @@ fn taken_never_replaces_a_section_that_can_not_be_read() {
     put(&mut wb, &some());
     assert_eq!(wb.host_data.as_deref(), Some("not json"));
     assert_eq!(take(&mut wb), None);
+}
+
+#[test]
+fn taken_a_number_more_than_a_day_ahead_is_not_believed() {
+    let (now, day) = (1_800_000_000_000, 86_400_000);
+    assert_eq!(limit(now), now + day);
+    assert_eq!(limit(MAX_NUMBER), MAX_NUMBER);
+    assert_eq!(some().highest(), 12);
+    assert_eq!(Taken { forgot: 20, ..some() }.highest(), 20);
 }

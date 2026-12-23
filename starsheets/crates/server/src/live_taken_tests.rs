@@ -1,6 +1,7 @@
 //! Card 401 S2b: a change sent again because its answer was lost is never done twice, also when the
 //! server restarted in between, and a tab is told what became of what it sent.
 use std::path::Path;
+use std::time::SystemTime;
 
 use super::*;
 
@@ -170,16 +171,144 @@ fn taken_fits_the_file_after_a_crash() {
     assert_eq!(x_at(&app, &file), 3);
 }
 
+/// When the file on the disk was last written.
+fn written(path: &Path, at: SystemTime) {
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+}
+
+/// A .csv holds no numbers: whatever may be in it, by when it was written, it can't tell about.
 #[test]
 fn taken_a_file_that_can_not_hold_it_says_it_can_not_tell() {
     let (app, file, dir) = app();
+    written(&dir.join("t.csv"), SystemTime::now() - Duration::from_secs(3600));
     let mut a = join(&app, &file, "a");
+    a.cseq = a.done.upto;
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "C1", "input": "1"}));
     take_applied(&mut a);
     app.rooms.stop(&app, Duration::from_secs(60));
     let (app, file) = serve(&dir);
-    let a = join(&app, &file, "a");
-    assert!(unsure(&a.done, 1), "{:?}", a.done);
+    let again = join(&app, &file, "a");
+    assert!(unsure(&again.done, a.cseq), "{:?} {}", again.done, a.cseq);
+}
+
+/// A file without the numbers (from before this, or uploaded): what was numbered after it was
+/// written is not in it, however often it is opened, so nothing typed into a dead line is lost.
+#[test]
+fn taken_a_file_not_written_since_does_not_have_the_change() {
+    let hour = Duration::from_secs(3600);
+    for at in [SystemTime::now() - hour, SystemTime::now(), SystemTime::now() + hour * 100] {
+        let dir = folder();
+        written(&dir.join("t.xlsx"), at);
+        let (app, file) = serve(&dir);
+        let mut a = join(&app, &file, "a");
+        a.cseq = a.done.upto;
+        let never_got_there = row(&mut a);
+        let (app, file) = serve(&dir);
+        let mut again = join(&app, &file, "a");
+        if at <= SystemTime::now() {
+            assert!(!unsure(&again.done, a.cseq), "{:?} {}", again.done, a.cseq);
+        }
+        // A time to come is not believed: numbers stay ones the server can keep.
+        says(&app, &file, "a", &never_got_there);
+        until(&mut again, a.cseq);
+        assert_eq!(x_at(&app, &file), 2);
+    }
+}
+
+/// A made-up number in the file: not understood, and the file can still be edited.
+#[test]
+fn taken_a_number_far_ahead_in_the_file_shuts_nobody_out() {
+    let ahead = sync::taken::MAX_NUMBER;
+    for made_up in [sync::taken::Taken { forgot: ahead, tabs: Vec::new() }, sync::taken::Taken { forgot: 1, tabs: vec![("00aa".into(), ahead)] }] {
+        let dir = folder();
+        let (mut wb, _) = gridcraft_engine::io::open_bytes("t.xlsx", &std::fs::read(dir.join("t.xlsx")).unwrap()).unwrap();
+        sync::taken::put(&mut wb, &made_up);
+        std::fs::write(dir.join("t.xlsx"), gridcraft_engine::io::save_bytes(&wb, "t.xlsx").unwrap()).unwrap();
+        let (app, file) = serve(&dir);
+        let mut a = join(&app, &file, "a");
+        assert!(a.done.upto > 1 && a.done.upto < ahead, "{:?}", a.done);
+        a.cseq = a.done.upto;
+        let m = row(&mut a);
+        says(&app, &file, "a", &m);
+        until(&mut a, m_number(&m));
+        assert_eq!(x_at(&app, &file), 2);
+    }
+}
+
+fn m_number(m: &ToServer) -> u64 {
+    let ToServer::Change { cseq, .. } = m else { panic!("a change") };
+    *cseq
+}
+
+/// Two people whose tabs have the same id (a made-up one): each has their own numbers.
+#[test]
+fn taken_is_kept_per_person_and_tab() {
+    let (app, file, _dir) = app_with(true);
+    let person = |name: &str| crate::auth::add(&app.store, name, name, "a long password").unwrap();
+    let (ada, ben) = (person("ada"), person("ben"));
+    let people = vec![("ada".to_string(), crate::sharing::Role::Edit), ("ben".to_string(), crate::sharing::Role::Edit)];
+    let share = crate::sharing::Share { people, link: crate::sharing::Role::None, ..Default::default() };
+    crate::sharing::set(&app.store, crate::sharing::Item::File(&file), &share).unwrap();
+    let mut a = join_as(&app, &file, "c1", "tab", Some(ada.clone()), true);
+    a.cseq = a.done.upto;
+    edit(&app, &file, &mut a, "cell.set", json!({"cell": "B1", "input": "ada"}));
+    take_applied(&mut a);
+    let b = join_as(&app, &file, "c2", "tab", Some(ben), true);
+    assert_eq!(b.done.upto, a.done.upto, "nothing of ben's was taken");
+    assert!(!a.rx.is_closed(), "and ada's connection stays");
+    assert_eq!(join_as(&app, &file, "c3", "tab", Some(ada), true).done, sync::taken::Done { upto: a.cseq, ..Default::default() });
+}
+
+/// Someone who could edit until now: a change refused for that is told again like any other, or
+/// the next one taken would count it as taken too.
+#[test]
+fn taken_a_change_refused_as_view_only_is_not_counted_as_taken() {
+    use crate::sharing::{Item, Role, Share};
+    let (app, file, _dir) = app_with(true);
+    let bob = crate::auth::add(&app.store, "bob", "Bob", "a long password").unwrap();
+    let share = |role: Role| {
+        let share = Share { people: vec![("bob".to_string(), role)], link: Role::None, ..Default::default() };
+        crate::sharing::set(&app.store, Item::File(&file), &share).unwrap();
+        app.rooms.recheck_access();
+    };
+    share(Role::Edit);
+    let mut b = join_as(&app, &file, "c1", "tab", Some(bob.clone()), true);
+    let welcome = |b: &mut Tab| while !matches!(next(b), ToClient::Welcome { .. }) {};
+    for (cell, role) in [("A1", Role::View), ("A2", Role::Edit)] {
+        edit(&app, &file, &mut b, "cell.set", json!({"cell": cell, "input": "b"}));
+        share(role);
+        welcome(&mut b);
+    }
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A3", "input": "b"}));
+    leave(&app, &file, "c1");
+    let done = join_as(&app, &file, "c2", "tab", Some(bob), true).done;
+    assert_eq!((done.upto, done.refused), (3, vec![(2, gridcraft_engine::VIEW_ONLY.to_string())]));
+}
+
+/// Board card: after "Couldn't save", opening or reloading the sheet said "Saved".
+#[test]
+fn taken_a_tab_that_joins_hears_that_the_file_is_not_saved_and_why() {
+    let (app, file, dir) = app();
+    let mut a = join(&app, &file, "a");
+    assert_eq!(a.dirty, (false, None));
+    let versions = dir.join(".starsheets/versions");
+    let _ = std::fs::remove_dir_all(&versions);
+    std::fs::create_dir_all(dir.join(".starsheets")).unwrap();
+    std::fs::write(&versions, "in the way").unwrap();
+    edit(&app, &file, &mut a, "cell.set", json!({"cell": "C1", "input": "1"}));
+    take_applied(&mut a);
+    assert_eq!(join(&app, &file, "b").dirty, (true, None), "not saved yet, nothing went wrong");
+    let why = loop {
+        if let ToClient::NotSaved { why } = next(&mut a) {
+            break why;
+        }
+    };
+    assert!(!why.is_empty() && !why.starts_with("Couldn't save"), "{why}");
+    let mut c = join(&app, &file, "c");
+    assert_eq!(c.dirty, (true, Some(why)));
+    std::fs::remove_file(&versions).unwrap();
+    saved(&mut c);
+    assert_eq!(join(&app, &file, "d").dirty, (false, None));
 }
 
 /// Saved in Excel (which keeps the section) while a change is only in the room: that one is not
@@ -297,9 +426,12 @@ fn taken_a_change_the_tab_gave_up_does_not_shut_it_out() {
 fn taken_a_number_no_tab_can_have_is_refused() {
     let (app, file) = serve(&folder());
     let mut a = join(&app, &file, "a");
-    a.cseq = sync::taken::MAX_NUMBER;
-    let m = row(&mut a);
-    says(&app, &file, "a", &m);
-    while !matches!(next(&mut a), ToClient::Rejected { .. }) {}
+    let two_days = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis() as u64 + 2 * 86_400_000;
+    for last in [two_days, sync::taken::MAX_NUMBER] {
+        a.cseq = last;
+        let m = row(&mut a);
+        says(&app, &file, "a", &m);
+        while !matches!(next(&mut a), ToClient::Rejected { .. }) {}
+    }
     assert_eq!(x_at(&app, &file), 1);
 }

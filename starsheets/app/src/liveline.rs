@@ -7,10 +7,21 @@ use crate::shell::SaveState;
 
 /// A viewer's tab says "View only" (inside a shared drive, with why); only a tab that has joined
 /// AND may edit says "Saving…" or "Saved". `dirty`: something is not on the server yet;
-/// `unsaved`: this tab holds changes the server has not confirmed.
-pub(crate) fn save_line(joined: bool, can_edit: bool, open: bool, dirty: bool, unsaved: bool, reason: Option<String>) -> (SaveState, String) {
+/// `unsaved`: this tab holds changes the server has not confirmed. `problem`: why the server
+/// couldn't save the file (until it could): said also while the connection is gone.
+pub(crate) fn save_line(
+    joined: bool,
+    can_edit: bool,
+    open: bool,
+    dirty: bool,
+    unsaved: bool,
+    reason: Option<String>,
+    problem: Option<&str>,
+) -> (SaveState, String) {
     if joined && !can_edit {
         (SaveState::ViewOnly, reason.unwrap_or_else(|| "View only".to_string()))
+    } else if let Some(why) = problem.filter(|why| why.is_empty() && joined && dirty && (open || !unsaved)) {
+        (SaveState::Problem, format!("Not saved: {why}"))
     } else if !open || !joined {
         if !unsaved { (SaveState::Connecting, "Connecting…".into()) } else { (SaveState::Offline, "Offline: changes will sync".into()) }
     } else if dirty {
@@ -43,7 +54,7 @@ mod tests {
     fn line(sharing: &str, can_edit: bool) -> (SaveState, String) {
         let mut w = Watch::default();
         w.learn(&j(sharing), Some(&j(DRIVES)));
-        save_line(true, can_edit, true, false, false, w.reason())
+        save_line(true, can_edit, true, false, false, w.reason(), None)
     }
 
     #[test]
@@ -58,11 +69,11 @@ mod tests {
         let mut w = Watch::default();
         w.learn(&j(EDITOR), Some(&j(DRIVES)));
         assert!(!w.access(true), "an Editor needs no re-read");
-        assert_eq!(save_line(true, true, true, false, false, w.reason()).0, SaveState::Saved);
+        assert_eq!(save_line(true, true, true, false, false, w.reason(), None).0, SaveState::Saved);
         assert!(w.access(false), "a demotion asks for a fresh read");
         w.learn(&j(VIEWER), Some(&j(DRIVES)));
         assert_eq!(
-            save_line(true, false, true, false, false, w.reason()),
+            save_line(true, false, true, false, false, w.reason(), None),
             (SaveState::ViewOnly, "View only: you are a Viewer in Team b303s8c".to_string())
         );
         assert!(!w.access(true), "a promotion needs no re-read");
@@ -79,14 +90,14 @@ mod tests {
     fn demoted_mid_session_goes_view_only_and_unsent_edits_say_so() {
         // Editor joined, then a Welcome with can_edit=false (the manager made them a Viewer): the
         // title bar switches, and changes still waiting are not shown as "Saving…".
-        assert_eq!(save_line(true, true, true, true, true, None), (SaveState::Saving, "Saving…".to_string()));
-        assert_eq!(save_line(true, false, true, true, true, None), (SaveState::ViewOnly, "View only".to_string()));
+        assert_eq!(save_line(true, true, true, true, true, None, None), (SaveState::Saving, "Saving…".to_string()));
+        assert_eq!(save_line(true, false, true, true, true, None, None), (SaveState::ViewOnly, "View only".to_string()));
     }
 
     #[test]
     fn not_yet_joined_never_claims_edit_or_saved() {
-        assert_eq!(save_line(false, false, true, false, false, None).0, SaveState::Connecting);
-        assert_eq!(save_line(false, true, false, false, true, None).0, SaveState::Offline);
+        assert_eq!(save_line(false, false, true, false, false, None, None).0, SaveState::Connecting);
+        assert_eq!(save_line(false, true, false, false, true, None, None).0, SaveState::Offline);
     }
 
     #[test]
@@ -96,5 +107,18 @@ mod tests {
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::shell::SAVE_STATUS), crate::shell::SaveStatus::new(state, text)));
         let info = crate::shell::save_info(&ctx, false);
         assert_eq!((info.kind, info.detail.as_str()), (starbase_savestate::SaveKind::ViewOnly, "You are a Viewer in Team b303s8c"));
+    }
+
+    /// Board card: after "Couldn't save", opening or reloading the sheet said "Saved".
+    #[test]
+    fn a_file_the_server_could_not_save_says_so_until_it_is_saved() {
+        let not = (SaveState::Problem, "Not saved: disk full".to_string());
+        let line = |open, dirty, unsaved| save_line(true, true, open, dirty, unsaved, None, Some("disk full"));
+        assert_eq!(line(true, true, false), not);
+        assert_eq!(line(true, true, true), not, "typing on changes nothing about it");
+        assert_eq!(line(false, true, false), not, "reconnecting: not shown as Saved");
+        assert_eq!(line(false, true, true).0, SaveState::Offline);
+        assert_eq!(line(true, false, false).0, SaveState::Saved);
+        assert_eq!(save_line(true, false, true, true, false, None, Some("disk full")).0, SaveState::ViewOnly);
     }
 }

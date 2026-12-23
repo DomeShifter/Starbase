@@ -16,11 +16,18 @@ mod tests;
 const KEY: &str = "taken";
 const FORMAT: u64 = 1;
 
-/// The most tabs remembered in a file.
+/// The most tabs remembered in a file, and the length of a tab's name there.
 pub const MAX_TABS: usize = 200;
+const MAX_NAME: usize = 16;
 
 /// The highest change number there can be (a JSON number is exact up to here).
 pub const MAX_NUMBER: u64 = 1 << 53;
+
+/// The highest number believed at `now` (milliseconds). Numbers go on from the time a file was
+/// written, so one more than a day ahead was made up, and would leave no room for real ones.
+pub fn limit(now: u64) -> u64 {
+    (now + MAX_NUMBER).min(MAX_NUMBER)
+}
 
 /// Welcome tells a tab what became of its changes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -45,8 +52,12 @@ pub struct Taken {
     pub tabs: Vec<(String, u64)>,
 }
 
-/// What a tab says when the server can't tell what became of its last changes.
-pub const UNSURE: &str = "The connection was lost just as you changed this, and Starbase can't tell whether your last change is in the file. This is the file as it is now: please check it.";
+impl Taken {
+    /// The highest number in it.
+    pub fn highest(&self) -> u64 {
+        self.tabs.iter().map(|(_, n)| *n).fold(self.forgot, u64::max)
+    }
+}
 
 type Section = serde_json::Map<String, Json>;
 
@@ -80,7 +91,7 @@ fn read(v: &Json) -> Option<Taken> {
     }
     let list = v.get("tabs")?.as_array().filter(|l| l.len() <= MAX_TABS)?;
     let tab = |t: &Json| match t.as_array()?.as_slice() {
-        [name, n] => Some((name.as_str()?.to_string(), number(n)?)),
+        [name, n] => Some((name.as_str().filter(|s| s.len() <= MAX_NAME * 1000)?.to_string(), number(n)?)),
         _ => None,
     };
     Some(Taken { forgot: number(v.get("forgot")?)?, tabs: list.iter().map(tab).collect::<Option<_>>()? })

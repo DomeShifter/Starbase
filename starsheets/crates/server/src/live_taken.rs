@@ -1,11 +1,25 @@
 //! Card 401: what a room remembers of each tab's changes (`sync::taken`), so that one sent again
 //! after a lost answer is not done twice.
 
-use starsheets_sync::taken::{Done, MAX_NUMBER, MAX_TABS, Taken};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use starsheets_sync::taken::{Done, MAX_TABS, Taken, limit};
 
 /// Refusals kept for a tab that may not have heard of them; of older ones it is told that the
 /// server can't tell.
 const MAX_REFUSED: usize = 20;
+
+/// How far the clock of the disk (a NAS) may be behind ours, in milliseconds.
+const CLOCKS_DIFFER: u64 = 60_000;
+
+fn millis(t: SystemTime) -> u64 {
+    u64::try_from(t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Whether the server can keep this change number.
+pub(super) fn can_keep(cseq: u64) -> bool {
+    cseq <= limit(millis(SystemTime::now()))
+}
 
 struct Mark {
     tab: String,
@@ -38,18 +52,18 @@ pub(super) fn name(tab: &str) -> String {
 }
 
 impl Marks {
-    /// As the opened file has it. None: it can't tell, so neither can the room, for every change
-    /// made up to now (tabs number from the clock).
-    pub(super) fn of(taken: Option<Taken>) -> Marks {
-        match taken {
+    /// As the opened file has it. None, or a number nobody can have: it can't tell, so neither can
+    /// the room, for every change numbered up to when the file was `written` (None: not known, so
+    /// now). Later ones can't be in it: a tab's numbers go on from what its Welcome said, which
+    /// was this for the file as it was before.
+    pub(super) fn of(taken: Option<Taken>, written: Option<SystemTime>) -> Marks {
+        let now = SystemTime::now();
+        match taken.filter(|t| can_keep(t.highest())) {
             Some(t) => {
                 let mark = |(tab, last)| Mark { tab, last, unsure_to: 0, refused: Vec::new() };
                 Marks { forgot: t.forgot, tabs: t.tabs.into_iter().map(mark).collect() }
             }
-            None => {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
-                Marks { forgot: u64::try_from(now).unwrap_or(MAX_NUMBER).min(MAX_NUMBER), tabs: Vec::new() }
-            }
+            None => Marks { forgot: millis(written.map_or(now, |_| now)) + CLOCKS_DIFFER, tabs: Vec::new() },
         }
     }
 

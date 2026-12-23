@@ -34,12 +34,14 @@ use serde_json::Value as Json;
 /// 10: IMPORTRANGE: the workbook's imports (what other files' ranges held when the server read
 /// them) are in the whole-file fingerprint and travel in the workbook's JSON; an older tab
 /// would neither show nor keep them.
-/// 11: a tab's change numbers never start again, Welcome says which of them were taken (`done`),
-/// undo and redo have a number too, and a tab can say it gave a change up (`Dropped`).
+/// 11: a tab's change numbers go on from what the server knows, Welcome says which of them were
+/// taken (`done`) and whether the file is saved (`dirty`), undo and redo have a number too, and a
+/// tab can say it gave a change up (`Dropped`).
 pub const PROTOCOL: u32 = 11;
 
 /// The code the server closes a connection with after it sent every answer it had: a change of the
-/// tab that is still unanswered then was not taken (card 401).
+/// tab that is still unanswered then was not taken (card 401). Only on a connection that had its
+/// Welcome: before that the server has not said what it took on an earlier one.
 pub const ALL_ANSWERED: u16 = 4001;
 
 pub const BUILD: &str = match option_env!("STARSHEETS_BUILD") {
@@ -73,8 +75,8 @@ pub enum ToServer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         page: Option<String>,
     },
-    /// A change made on top of the server's revision `base`. `cseq`: its number, higher than any
-    /// this tab used before (in any file), and the same when it is sent again.
+    /// A change made on top of the server's revision `base`. `cseq`: its number, above every one
+    /// the server knows of (`Done::upto`), and the same when it is sent again.
     Change {
         cseq: u64,
         base: u64,
@@ -147,6 +149,12 @@ pub enum ToClient {
         /// What became of the changes this tab sent (card 401).
         #[serde(default)]
         done: taken::Done,
+        /// Something in the file as sent here is not saved yet, and why the last save failed (None:
+        /// it didn't). A `Saved` follows once it is.
+        #[serde(default)]
+        dirty: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        save_problem: Option<String>,
     },
     /// A change everyone applies (also the sender's acknowledgement).
     Applied { seq: u64, client: String, cseq: u64, change: Change },
@@ -169,6 +177,8 @@ pub enum ToClient {
     Check { seq: u64, hash: String },
     /// Saved to the server's folder (Unix seconds).
     Saved { at: i64 },
+    /// Saving failed, and why. It is tried again; a `Saved` follows once it worked.
+    NotSaved { why: String },
     /// Something to tell the person ("Can't undo: …").
     Message { text: String },
     /// Instead of a Welcome: the page belongs to somebody else than the person signed in now (card 424).

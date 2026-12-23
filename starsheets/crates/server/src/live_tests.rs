@@ -17,6 +17,8 @@ pub(crate) struct Tab {
     cseq: u64,
     /// What the Welcome said became of its changes.
     done: sync::taken::Done,
+    /// Whether it said the file is not saved yet, and why saving failed.
+    dirty: (bool, Option<String>),
     /// Who-is-here messages, kept aside.
     seen: Vec<ToClient>,
 }
@@ -74,9 +76,11 @@ fn join(app: &Shared, file: &str, name: &str) -> Tab {
 pub(crate) fn join_as(app: &Shared, file: &str, name: &str, tab: &str, user: Option<crate::auth::User>, can_edit: bool) -> Tab {
     let (out, rx) = unbounded_channel();
     app.rooms.send(app, file, RoomMsg::Join { client: name.into(), tab: tab.into(), user, can_edit, out, have: None });
-    let mut t = Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), seen: Vec::new() };
+    let mut t =
+        Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: Vec::new() };
     match next(&mut t) {
-        ToClient::Welcome { seq, workbook, done, .. } => {
+        ToClient::Welcome { seq, workbook, done, dirty, save_problem, .. } => {
+            t.dirty = (dirty, save_problem);
             // Its numbers go on, as the web app's do.
             if done.upto > done.unsure_to {
                 t.cseq = done.upto;
@@ -228,7 +232,8 @@ fn a_tab_with_the_same_version_is_not_sent_the_workbook_again() {
     let welcome = |have: Option<String>, name: &str| {
         let (out, rx) = unbounded_channel();
         app.rooms.send(&app, &file, RoomMsg::Join { client: name.into(), tab: name.into(), user: None, can_edit: true, out, have });
-        let mut t = Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), seen: Vec::new() };
+        let mut t =
+            Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: Vec::new() };
         next(&mut t)
     };
     let ToClient::Welcome { workbook: None, hash: Some(hash), .. } = welcome(Some(version.clone()), "same") else { panic!("expected no workbook") };
@@ -591,7 +596,8 @@ fn a_tab_cannot_pass_itself_off_as_another() {
     // A second Join under a name already in the room is refused; the editor stays.
     let (out, rx) = unbounded_channel();
     app.rooms.send(&app, &file, RoomMsg::Join { client: "c1".into(), tab: "tab1".into(), user: person("vi"), can_edit: false, out, have: None });
-    let mut late = Tab { name: "late".into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), seen: Vec::new() };
+    let mut late =
+        Tab { name: "late".into(), rx, session: Session::new(), seq: 0, cseq: 0, done: Default::default(), dirty: (false, None), seen: Vec::new() };
     assert!(matches!(next(&mut late), ToClient::Message { text } if text.contains("already open")));
     // The viewer's change is refused, whatever tab id it gave.
     edit(&app, &file, &mut viewer, "cell.set", json!({"cell": "A9", "input": "viewer"}));

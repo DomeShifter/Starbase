@@ -766,7 +766,7 @@ impl Room {
             history: VecDeque::new(),
             revisions: VecDeque::new(),
             refused: HashMap::new(),
-            marks: taken::Marks::of(None),
+            marks: taken::Marks::of(None, None),
             saved_at: now() as i64,
             dirty_since: None,
             last_change: Instant::now(),
@@ -857,7 +857,7 @@ impl Room {
     }
 
     fn open(&mut self) -> Result<(), String> {
-        let (name, bytes) = {
+        let (name, bytes, written) = {
             let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
             crate::listcache::changed();
             let path = self
@@ -871,7 +871,9 @@ impl Room {
             let bytes = std::fs::read(&full).map_err(|e| format!("Can't read the file: {e}"))?;
             self.disk = self.app.store.version_of(&full).ok();
             self.disk_checked = Instant::now();
-            (crate::store::base_of(&path), bytes)
+            // After the bytes: replaced in between, it is too new rather than too old.
+            let written = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
+            (crate::store::base_of(&path), bytes, written)
         };
         let mut s = Session::new();
         let b64 = gridcraft_engine::io::base64_encode(&bytes);
@@ -879,7 +881,7 @@ impl Room {
         // StarSheets' section of the file: Google Sheets' Clip back onto the cells, and the
         // imports the file last showed (the room may have closed since; nothing is fetched).
         let taken = s.active_mut().and_then(|d| sync::taken::take(Arc::make_mut(&mut d.wb)));
-        self.marks = taken::Marks::of(taken);
+        self.marks = taken::Marks::of(taken, written);
         sync::from_host_recalc(&mut s);
         self.session = s;
         self.pristine_seq = Some(self.seq);
@@ -940,7 +942,7 @@ impl Room {
 
     /// Welcome for a tab: without the workbook when the tab already opened exactly this version
     /// and nothing has changed here since (it checks the fingerprint, and asks again if it differs).
-    fn welcome(&mut self, have: Option<String>, can_edit: bool, you: &str, mark: Option<&str>) -> ToClient {
+    fn welcome(&mut self, have: Option<String>, can_edit: bool, you: &str, mark: Option<&str>, user: Option<&crate::auth::User>) -> ToClient {
         let you = you.to_string();
         let last_edit = self.last_edit_now();
         let done = self.marks.done(mark.unwrap_or_default());
@@ -959,10 +961,15 @@ impl Room {
                 last_edit,
                 you,
                 done,
+                dirty: false,
+                save_problem: None,
             };
         }
         let (workbook, spills) = self.snapshot();
-        ToClient::Welcome { seq: self.seq, workbook: Some(workbook), spills, hash: None, can_edit, last_edit, you, done }
+        let dirty = self.dirty_since.is_some() && self.seq == 0;
+        let problem = self.told.as_deref().or(self.copy_told.as_deref()).filter(|_| dirty);
+        let save_problem = problem.map(|why| self.not_saved_for(user, why));
+        ToClient::Welcome { seq: self.seq, workbook: Some(workbook), spills, hash: None, can_edit, last_edit, you, done, dirty, save_problem }
     }
 
     fn handle(&mut self, msg: RoomMsg) {
@@ -981,7 +988,7 @@ impl Room {
                 if mark.is_some() {
                     self.clients.retain(|_, c| c.mark != mark);
                 }
-                let _ = out.send(text(&self.welcome(have, can_edit, &client, mark.as_deref())));
+                let _ = out.send(text(&self.welcome(have, can_edit, &client, mark.as_deref(), user.as_ref())));
                 let answered = mark.as_deref().map_or(0, |m| self.marks.last(m));
                 // Without sign-in (STARBASE_AUTH=off) people are guests, numbered as they come.
                 let person = match user.clone() {
@@ -1050,6 +1057,14 @@ impl Room {
                     && !self.clients.get(&client).is_some_and(|c| c.can_edit) =>
             {
                 if let ToServer::Change { cseq, .. } = msg {
+                    // Remembered for someone who could edit until now: a later change that is
+                    // taken would else count this one as taken too. Others leave no trace.
+                    let c = self.clients.get(&client);
+                    if c.is_some_and(|c| cseq > c.answered && c.mark.as_deref().is_some_and(|m| self.marks.last(m) > sync::taken::MAX_NUMBER))
+                        && taken::can_keep(cseq)
+                    {
+                        self.answered(&client, cseq, Some((gridcraft_engine::VIEW_ONLY, self.seq + 1)));
+                    }
                     self.to(&client, &ToClient::Rejected { cseq, why: gridcraft_engine::VIEW_ONLY.into() });
                 }
             }
@@ -1235,7 +1250,7 @@ impl Room {
             crate::log::note(&self.app.store, &format!("{}: a change sent twice was done once", who(&c.user)));
             return;
         }
-        if cseq > sync::taken::MAX_NUMBER {
+        if !taken::can_keep(cseq) {
             self.to(client, &ToClient::Rejected { cseq, why: "This change has no number the server can keep. Please reload the page.".into() });
             return;
         }
@@ -1660,8 +1675,8 @@ impl Room {
             }
             let can_edit = role >= crate::sharing::Role::Edit;
             if self.clients.get(&k).is_some_and(|c| c.can_edit != can_edit) {
-                let mark = self.clients.get(&k).and_then(|c| c.mark.clone());
-                let welcome = self.welcome(None, can_edit, &k, mark.as_deref());
+                let (mark, user) = self.clients.get(&k).map(|c| (c.mark.clone(), c.user.clone())).unwrap_or_default();
+                let welcome = self.welcome(None, can_edit, &k, mark.as_deref(), user.as_ref());
                 if let Some(c) = self.clients.get_mut(&k) {
                     c.can_edit = can_edit;
                     c.blocked = None;
@@ -1748,12 +1763,19 @@ impl Room {
                 // Moved to the bin: check_disk says so once, in plain words; other failures are
                 // told once each, not every 10 s.
                 if self.disk_now().is_some() && self.told.as_deref() != Some(why.as_str()) {
-                    let text = format!("Couldn't save: {why}");
-                    self.all_each(|c| ToClient::Message { text: crate::hidepath::shown_text(&self.app.store, c.user.as_ref(), &text) });
+                    self.all_each(|c| ToClient::NotSaved { why: self.not_saved_for(c.user.as_ref(), &why) });
                     self.told = Some(why);
                 }
             }
         }
+    }
+
+    /// Why the file couldn't be saved, as `user` may read it: a folder name is only found with
+    /// words before it.
+    fn not_saved_for(&self, user: Option<&crate::auth::User>, why: &str) -> String {
+        const BEFORE: &str = "Couldn't save: ";
+        let shown = crate::hidepath::shown_text(&self.app.store, user, &format!("{BEFORE}{why}"));
+        shown.strip_prefix(BEFORE).map_or(shown.clone(), str::to_string)
     }
 
     /// The file's version on disk now (None: gone, moved to the bin, or unreadable).
@@ -1933,6 +1955,7 @@ impl Room {
         if self.open().is_ok() {
             self.history.clear();
             self.dirty_since = None;
+            self.told = None;
             self.revision(String::new(), String::new(), Made::Server);
             self.pristine_seq = Some(self.seq);
             let (workbook, spills) = self.snapshot();
