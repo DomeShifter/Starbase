@@ -314,7 +314,7 @@ async fn a_drives_manager_is_not_told_where_the_backups_are() {
     })
     .unwrap();
     let body = json!({"id": "x", "whose": format!("+{}", w.drive)});
-    let r = boss_gets(&w, "/api/backup/list").await;
+    let r = w.ask("GET", "/api/backup/list", &w.boss, vec![]).await;
     assert!(r.status == 400 && r.json["error"].as_str().unwrap().contains("/not-there"), "control: the owner is told: {}", r.json);
     for r in [w.ask("GET", "/api/backup/list", &w.ann, vec![]).await, restore(&w, &w.ann, body).await] {
         let said = "The backups can't be read right now. The server's owner can see why.";
