@@ -2,7 +2,7 @@
 //! slice A2b: a pure move out of `account/mod.rs`). These stay methods on `Account`: they also set its
 //! done and error lines. Browser only, like `account/mod.rs`; what needs no browser is in `backups.rs`.
 
-use egui::{Color32, RichText, Sense, Ui, vec2};
+use egui::{Color32, RichText, Sense, vec2};
 use serde_json::{Value as Json, json};
 
 use super::{
