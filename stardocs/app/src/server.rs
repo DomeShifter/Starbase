@@ -49,11 +49,12 @@ const NOTICE_MS: f64 = 20_000.0;
 const QUIET_MS: f64 = 2000.0;
 
 use crate::opening::{self, Got};
+use crate::save_answer::copy_in_own_files;
 use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
 use starbase_design::save::{Reply, Unsent};
-use starbase_design::save_rules::{conflicted_copy, copy_in_own_files, copy_words, restored_place, split_or, take_place};
+use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
 use starbase_design::ui::version_client as vc;
 
 /// How long after a failed read of the file it is read again (milliseconds).
