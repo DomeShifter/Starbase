@@ -296,3 +296,44 @@ fn s417b_copy_takes_the_page_only_when_its_content_is_on_it() {
         assert_eq!(copied(page, true), Copied::Beside { restored: true }, "{page:?}, a Restore is on its way");
     }
 }
+
+/// What Slides does with an answer to a save; `restoring`: a Restore is on its way.
+fn does(answer: Result<u16, String>, why: &str, restoring: bool) -> Next {
+    next(answer, why, restoring)
+}
+
+/// Card 349 slice 3: every answer the server can give, in Slides' own words. (Slides has no first save
+/// of another kind of file, and nobody who may only comment.)
+#[test]
+fn s349e_next_step_after_every_answer() {
+    let again = |t: &str| Next::TryAgain(t.to_string());
+    let moving = "\u{201c}Team\u{201d} is being moved. Try again when it has finished.";
+    let person = "You're signed in as Ben now. This page belongs to Ann: sign in as Ann to save it.";
+    let mut seen = 0;
+    for restoring in [false, true] {
+        for (answer, why, want) in [
+            (Ok(200), "", Next::Saved),
+            (Ok(201), "", Next::Saved),
+            (Ok(401), "sign in", Next::SignedOut),
+            (Ok(403), "view only", Next::NotAllowed),
+            (Ok(404), "not found", again("Not saved (not found)")),
+            (Ok(409), "changed elsewhere", if restoring { Next::AwaitRestore } else { Next::KeepCopy }),
+            (Ok(409), moving, again("Not saved: \u{201c}Team\u{201d} is being moved. Try again when it has finished")),
+            (Ok(413), "too big", again("Not saved (too big)")),
+            // Card 424: decided by the status alone, before anything is read as a conflict.
+            (Ok(422), person, again(&format!("Not saved ({person})"))),
+            (Ok(422), "changed elsewhere", again("Not saved (changed elsewhere)")),
+            (Ok(422), "not a presentation", again("Not saved (not a presentation)")),
+            (Ok(429), "too many requests", again("Not saved (too many requests)")),
+            (Ok(500), "disk full", again("Not saved (disk full)")),
+            (Ok(502), "bad gateway", again("Not saved (bad gateway)")),
+            (Ok(503), "unavailable", again("Not saved (unavailable)")),
+            (Ok(504), "timed out", again("Not saved (timed out)")),
+            (Err("cut".to_string()), "", again("Not saved: couldn't reach the server (cut)")),
+        ] {
+            assert_eq!(does(answer.clone(), why, restoring), want, "{answer:?} {why:?}, restoring {restoring}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 17 * 2);
+}

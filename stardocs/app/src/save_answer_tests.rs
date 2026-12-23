@@ -85,3 +85,49 @@ fn another_persons_sign_in_keeps_the_text_and_tries_again() {
         }
     }
 }
+
+/// What Docs does with an answer to a save by `who`: (a first save, a commenter, a Restore on its way).
+fn does(answer: Result<u16, String>, why: &str, (first, commenter, _restoring): (bool, bool, bool)) -> Next {
+    next(answer, why, first, commenter)
+}
+
+/// Card 349 slice 3: every answer the server can give, for everyone who can save, in Docs' own words.
+#[test]
+fn next_step_after_every_answer_for_everyone_who_saves() {
+    let again = |t: &str| Next::TryAgain(t.to_string());
+    let pick = |t: &str| again(&format!("Not saved ({t}). Another folder can be picked with the folder icon"));
+    let person = "You're signed in as Ben now. This page belongs to Ann: sign in as Ann to save it.";
+    let mut seen = 0;
+    for who in [false, true].into_iter().flat_map(|f| [false, true].into_iter().flat_map(move |c| [false, true].map(|r| (f, c, r)))) {
+        let (first, commenter, _) = who;
+        let changed = match who {
+            (true, ..) => again("Not saved: changed elsewhere"),
+            (_, true, _) => Next::OpenAgain,
+            _ => Next::KeepCopy,
+        };
+        for (answer, why, want) in [
+            (Ok(200), "", Next::Saved),
+            (Ok(201), "", Next::Saved),
+            (Ok(401), "sign in", Next::SignedOut),
+            (Ok(403), "view only", if first { pick("view only") } else { Next::NotAllowed }),
+            (Ok(404), "not found", if first { pick("not found") } else { again("Not saved (not found)") }),
+            (Ok(409), CHANGED, changed),
+            (Ok(409), MOVING, again("Not saved: \u{201c}Work\u{201d} is being moved. Try again when it has finished")),
+            (Ok(413), "too big", again("Not saved (too big)")),
+            // Card 424: decided by the status alone, before anything is read as a conflict.
+            (Ok(422), person, again(&format!("Not saved ({person})"))),
+            (Ok(422), CHANGED, again("Not saved (changed elsewhere)")),
+            (Ok(422), "not a document", again("Not saved (not a document)")),
+            (Ok(429), "too many requests", again("Not saved (too many requests)")),
+            (Ok(500), "disk full", again("Not saved (disk full)")),
+            (Ok(502), "bad gateway", Next::Offline("bad gateway".into())),
+            (Ok(503), "unavailable", Next::Offline("unavailable".into())),
+            (Ok(504), "timed out", Next::Offline("timed out".into())),
+            (Err("cut".to_string()), "", Next::Offline("cut".into())),
+        ] {
+            assert_eq!(does(answer.clone(), why, who), want, "{answer:?} {why:?}, first {first}, commenter {commenter}: {who:?}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 17 * 8);
+}
