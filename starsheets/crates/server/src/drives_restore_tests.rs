@@ -304,3 +304,20 @@ async fn a_restore_leaves_the_hidden_settings_of_a_second_copy() {
         assert!(!has(".starsheets") && !has("Deep/.starsheets"), "{whose:?}");
     }
 }
+
+/// Card 379 B4: backups that can't be read say where they are kept to the server's owner only.
+#[tokio::test]
+async fn a_drives_manager_is_not_told_where_the_backups_are() {
+    let w = world().await;
+    crate::backup::update(&w.app.base, |s| {
+        s.extend(json!({"to": "/not-there/of-the-server", "key": "fixture"}).as_object().unwrap().clone());
+    })
+    .unwrap();
+    let body = json!({"id": "x", "whose": format!("+{}", w.drive)});
+    let r = w.ask("GET", "/api/backup/list", &w.boss, vec![]).await;
+    assert!(r.status == 400 && r.json["error"].as_str().unwrap().contains("/not-there"), "control: the owner is told: {}", r.json);
+    for r in [w.ask("GET", "/api/backup/list", &w.ann, vec![]).await, restore(&w, &w.ann, body).await] {
+        let said = "The backups can't be read right now. The server's owner can see why.";
+        assert_eq!((r.status, r.json["error"].as_str()), (400, Some(said)), "{}", r.json);
+    }
+}
