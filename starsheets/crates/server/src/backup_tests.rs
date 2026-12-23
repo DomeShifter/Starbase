@@ -586,3 +586,30 @@ fn a_backup_of_one_server_holds_up_no_other() {
     assert_ne!(delete(&here, "x").unwrap_err(), BUSY, "control: free again");
     assert_eq!(delete(&there, "x").unwrap_err(), BUSY, "the other's is still running");
 }
+
+/// Card 379: a backup holds a copy of the photo index: Photos makes it before the files are read.
+/// Read from the backup itself, as a restore never gives the settings folder back.
+#[tokio::test]
+async fn a_backup_carries_a_fresh_copy_of_the_photo_index() {
+    let (app, _ip, _boss) = crate::tests::owned().await;
+    let _photos = crate::photos::service(&app.store).expect("photos starts");
+    let base = tmp("photo-index");
+    let to = base.join("backups");
+    let key = new_key();
+    prepare(to.to_str().unwrap(), &key).unwrap();
+    update(&base, |s| {
+        s.insert("to".into(), json!(to.to_str().unwrap()));
+        s.insert("key".into(), json!(key));
+    })
+    .unwrap();
+    let name = crate::photos::index_copy::META_COPY;
+    assert!(!app.store.meta().join(name).exists(), "control: no copy yet");
+    run_one(&base, &app.store.root).unwrap();
+    let kept = list(&base).unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let repo = open(to.to_str().unwrap(), &key).unwrap().to_indexed().unwrap();
+    let (node, _) = top(&repo, kept[0]["id"].as_str().unwrap()).unwrap();
+    let held: Vec<(PathBuf, u64)> = repo.ls(&node, &LsOptions::default()).unwrap().map(|r| r.map(|(p, n)| (p, n.meta.size)).unwrap()).collect();
+    assert!(held.iter().any(|(p, _)| p.ends_with(".starsheets/users.json")), "control: the settings folder is in it: {held:?}");
+    assert!(held.iter().any(|(p, size)| p.ends_with(name) && *size > 0), "the backup holds no copy of the photo index: {held:?}");
+}

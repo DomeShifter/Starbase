@@ -195,7 +195,7 @@ pub fn video_poster(store: &Store, id: &str, path: &str, version: &str) -> Resul
     if file.metadata().ok().is_none_or(|m| Store::file_version(&m) != version) {
         return Err("video changed".into());
     }
-    let png = crate::photos::video::extract_poster(file)?;
+    let png = crate::photolink::extract_poster(file)?;
     if store.safe_file(path).and_then(|p| store.version_of(&p).ok()).as_deref() != Some(version) {
         return Err("video changed".into());
     }
