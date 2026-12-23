@@ -790,7 +790,7 @@ impl Link {
             if due.is_some() {
                 s.saved = Saved::Saving;
             }
-            // Also with a refused save: the messages about it leave the title row in time.
+            // Also with a refused save: a message in the title row still goes in time.
             if s.saves.retrying() || s.saves.refused() {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
             }
