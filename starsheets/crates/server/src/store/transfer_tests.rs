@@ -86,7 +86,7 @@ fn call_if(store: &Store, method: &str, url: &str, body: &[u8], if_match: Option
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     let p: Vec<String> = path.split('/').map(str::to_string).collect();
     let q: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    match store.route(method, &p, &q, if_match, body) {
+    match store.route_said(method, &p, &q, if_match, body) {
         Ok(Reply::Json(v, code)) => (code, v),
         Ok(Reply::List(list, code)) => (code, list.to_value()),
         Ok(Reply::File { .. }) => (200, Value::Null),

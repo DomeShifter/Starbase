@@ -127,17 +127,6 @@ pub enum Gate {
     WhoOnly,
 }
 
-impl Gate {
-    /// Whether the caller may name a space (`?space=`): only where the rule itself reads and checks
-    /// it. Everywhere else `gate` takes it out. No wildcard: a new rule says which it is.
-    pub fn takes_space(self) -> bool {
-        match self {
-            Gate::Bin => true,
-            Gate::Files | Gate::Folders | Gate::Usage | Gate::WhoOnly => false,
-        }
-    }
-}
-
 /// One route family.
 #[derive(Clone, Copy, Debug)]
 pub struct Route {
