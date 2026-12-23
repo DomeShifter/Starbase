@@ -101,7 +101,13 @@ impl Notes {
                     Err("A newer version of this notebook was saved elsewhere. Your notes are still here. Reload the page to see the newer version."
                         .into())
                 }
-                Ok((status, _, bytes)) => Err(crate::home::said(&serde_json::from_slice(&bytes).unwrap_or_default(), status)),
+                Ok((status, _, bytes)) => {
+                    let words = crate::home::said(&serde_json::from_slice(&bytes).unwrap_or_default(), status);
+                    if status == 401 {
+                        crate::account::ask_sign_in();
+                    }
+                    if needs_sign_in(status) { Ok(Response::SignIn(words)) } else { Err(words) }
+                }
                 Err(error) => Err(error),
             };
             inbox.borrow_mut().push_back((from, response.unwrap_or_else(Response::Failed)));
@@ -200,6 +206,10 @@ impl Notes {
             let id = self.id.clone();
             self.moving.tick(&ctx, &id);
         }
+        if self.waits_for_sign_in {
+            crate::account::wait_for_sign_in();
+        }
+        self.signed_in(crate::account::came_back());
         let mut exit = self.leave.take();
         let save = std::mem::take(&mut self.retry);
         let w = ctx.content_rect().width();
@@ -317,7 +327,7 @@ impl Notes {
         });
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding,
-            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error, "typed_lost": self.typed_lost,
+            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error, "waitsForSignIn": self.waits_for_sign_in, "typed_lost": self.typed_lost,
             "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.new_book.is_some(),
             "draftOpen": self.draft_open, "draftList": self.draft_list,

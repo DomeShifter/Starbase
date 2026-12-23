@@ -432,11 +432,19 @@ async fn connection(
     let (file, tab, have) = loop {
         match socket.recv().await {
             Some(Ok(Message::Text(t))) => match serde_json::from_str::<ToServer>(&t) {
-                Ok(ToServer::Hello { file, build, client, protocol, have }) => {
+                Ok(ToServer::Hello { file, build, client, protocol, have, page }) => {
                     // Only a different protocol needs the tab to reload (not every new build).
                     if needs_reload(protocol) {
                         crate::log::note(&app.store, &format!("tab of {} on an older Starbase (build {build:?}) asked to reload", who(&user)));
                         let _ = socket.send(Message::Text(text(&ToClient::Reload).into())).await;
+                        return;
+                    }
+                    // Card 424: a tab loaded for somebody else does not join as the person signed in now.
+                    // A message, never "no access": the tab keeps its unsent changes and tries again.
+                    if let (Some(page), Some(me)) = (&page, &user)
+                        && let Some(why) = crate::page_person::why_not(&app, page.as_bytes(), me, true)
+                    {
+                        let _ = socket.send(Message::Text(text(&ToClient::OtherPerson { text: why }).into())).await;
                         return;
                     }
                     // Only for undo after reconnecting (with the username); kept short.

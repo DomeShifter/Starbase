@@ -28,6 +28,9 @@ pub struct Me {
     pub version: String,
 }
 
+/// Who is signed in now (nobody: `None`), and the seconds their single sign-on session has left.
+type Whoever = Option<(Me, Option<f64>)>;
+
 thread_local! {
     static ME: RefCell<Option<Me>> = const { RefCell::new(None) };
     /// Set when a request came back "please sign in".
@@ -39,6 +42,14 @@ thread_local! {
     static RENEW: RefCell<bool> = const { RefCell::new(false) };
     /// Set when the live connection keeps failing to reconnect: look whether the sign-in ended.
     static CHECK: RefCell<bool> = const { RefCell::new(false) };
+    /// Card 424: a save waits for the page's person to sign in again (said each frame it does).
+    static WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A write was refused: somebody else is signed in now (files.rs `fetch`, live.rs).
+    static OTHER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Drive or Photos holds picture edits or files a page start would lose (web.rs, each frame).
+    static HOLDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How often the page's person came back without the page starting again.
+    static CAME_BACK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// A cell is being typed in (web.rs): not a moment to leave the page.
     static TYPING: RefCell<bool> = const { RefCell::new(false) };
     /// The signed-in account has a password (accounts made through single sign-on have none).
@@ -66,6 +77,33 @@ pub fn me() -> Option<Me> {
 /// A request needed sign-in: show the sign-in box.
 pub fn ask_sign_in() {
     SIGN_IN.with(|s| *s.borrow_mut() = true);
+}
+
+/// Card 424: a save here waits for a sign-in (call it each frame it does): the account looks whether
+/// the page's person is signed in again, in this tab or another, and counts it in [`came_back`].
+pub fn wait_for_sign_in() {
+    WAITS.with(|w| w.set(true));
+}
+
+/// A write was refused because the page is somebody else's: with nothing unsaved it is started again,
+/// as the person who is signed in now.
+pub fn somebody_else() {
+    OTHER.with(|o| o.set(true));
+}
+
+/// See `Home::holds_work`.
+pub fn set_holds_work(on: bool) {
+    HOLDS.with(|h| h.set(on));
+}
+
+/// Whether starting the page again would lose something.
+fn holds_unsaved() -> bool {
+    crate::unload_guard::on() || HOLDS.with(std::cell::Cell::get)
+}
+
+/// Goes up each time the page's own person is signed in again: whatever waited sends itself once.
+pub fn came_back() -> u32 {
+    CAME_BACK.with(std::cell::Cell::get)
 }
 
 /// Opens one of the avatar menu's dialogs, as the menu does (the test hook: `account:profile`,
@@ -841,7 +879,16 @@ pub struct Account {
     renew_at: Option<f64>,
     renew_waiting: Option<f64>,
     last_input: f64,
+    /// When the page last got a key or text (ms): the sign-in box waits for a pause (card 424).
+    last_key: f64,
+    /// The sign-in box now open has said that what is on the page is kept.
+    box_kept: bool,
     last_check: f64,
+    /// Card 424: when it was last asked who is signed in now, and the answer (username, name).
+    last_who: f64,
+    /// A refused write asked for that look, and it is not answered yet.
+    other: bool,
+    who_now: Rc<RefCell<Option<Whoever>>>,
     /// A renewal before the session ended didn't work (the provider wanted to ask something):
     /// no new try before it ends.
     renew_held: bool,
@@ -1678,10 +1725,90 @@ impl Account {
                 _ => {}
             }
         }
+        self.signed_in_again(ctx);
         self.renew_in_background(ctx);
         let leaving = LEAVING.with(|l| l.get());
-        if SIGN_IN.with(|s| std::mem::take(&mut *s.borrow_mut())) && !leaving && !matches!(self.dialog, Dialog::Setup | Dialog::SignUp) {
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Key { .. } | egui::Event::Ime(_)))) {
+            self.last_key = now_ms();
+        }
+        if SIGN_IN.with(|s| *s.borrow()) && !crate::signin_again::box_may_open(now_ms(), self.last_key) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        } else if SIGN_IN.with(|s| std::mem::take(&mut *s.borrow_mut())) && !leaving && !matches!(self.dialog, Dialog::Setup | Dialog::SignUp) {
             self.open(Dialog::SignIn);
+        }
+    }
+
+    /// Card 424: while the sign-in box covers the page, or a save waits for a sign-in, looks every few
+    /// seconds (and at once after the box's own form) who is signed in now, and does what
+    /// `signin_again` says. A failed or missing answer changes nothing: it is asked again.
+    fn signed_in_again(&mut self, ctx: &egui::Context) {
+        const EVERY_MS: f64 = 5000.0;
+        let waits = WAITS.with(|w| w.replace(false));
+        let refused = OTHER.with(|o| o.replace(false));
+        self.other |= refused;
+        let Some(w) = web_sys::window() else { return };
+        let Some(page) = starbase_design::page_person::current().filter(|_| waits || self.other || self.dom_sign_in) else {
+            // An answer nobody waits for any more is not kept for the next question.
+            *self.who_now.borrow_mut() = None;
+            return;
+        };
+        let form = js_sys::Reflect::get(&w, &"__ssBack".into()).is_ok_and(|v| v.is_truthy());
+        let _ = js_sys::Reflect::set(&w, &"__ssBack".into(), &false.into());
+        if form || refused || now_ms() - self.last_who > EVERY_MS {
+            self.last_who = now_ms();
+            let (out, ctx) = (self.who_now.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok((200, _, bytes)) = fetch(Method::Get, "api/info", None, None).await {
+                    let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
+                    let left = sso_from(&v["sso"]).and_then(|s| s.expires_in);
+                    *out.borrow_mut() = Some(me_from(&v["user"]).filter(|_| v["signed_in"] == true).map(|m| (m, left)));
+                    ctx.request_repaint();
+                }
+            });
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+        let Some(now) = self.who_now.borrow_mut().take() else { return };
+        self.other = false;
+        use crate::signin_again::{Asked, Next, next};
+        let asked = match (self.dom_sign_in, waits) {
+            (true, _) => Asked::Box { kept: self.box_kept },
+            (false, true) => Asked::Save,
+            (false, false) => Asked::Refusal,
+        };
+        let page_name = me().filter(|m| m.username == page).map_or_else(|| page.clone(), |m| m.name);
+        let who = now.as_ref().map(|(m, _)| (m.username.as_str(), m.name.as_str()));
+        match next(Some((&page, &page_name)), who, waits || holds_unsaved(), asked) {
+            Next::GoOn => {
+                if let Some((me, left)) = now {
+                    ME.with(|m| *m.borrow_mut() = Some(me));
+                    if let Some(s) = &mut self.sso {
+                        s.expires_in = left;
+                    }
+                }
+                if self.dialog == Dialog::SignIn {
+                    self.dialog = Dialog::None;
+                }
+                SIGN_IN.with(|s| *s.borrow_mut() = false);
+                RENEW.with(|r| *r.borrow_mut() = false);
+                self.plan_renewal(true);
+                CAME_BACK.with(|c| c.set(c.get().wrapping_add(1)));
+                ctx.request_repaint();
+            }
+            // Without the box, the app that waits says it itself.
+            Next::Say(words) if self.dom_sign_in => self.box_keeps(true, Some((&words, &page))),
+            Next::Reload => reload(),
+            Next::Say(_) | Next::Wait => {}
+        }
+    }
+
+    /// Tells the sign-in box (index.html) whether it covers unsaved text (it then says the text is
+    /// kept, and signing in there does not start the page again), and why it stays: the words, and
+    /// the username to sign in as.
+    fn box_keeps(&self, on: bool, say: Option<(&str, &str)>) {
+        let Some(w) = web_sys::window() else { return };
+        if let Some(f) = js_sys::Reflect::get(&w, &"__ssSignInKeeps".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
+            let kept = if on { crate::signin_again::KEPT } else { "" };
+            let _ = f.call3(&w, &kept.into(), &say.map_or("", |s| s.0).into(), &say.map_or("", |s| s.1).into());
         }
     }
 
@@ -1729,7 +1856,8 @@ impl Account {
             SIGN_IN.with(|s| *s.borrow_mut() = false);
         }
         let since = *self.renew_waiting.get_or_insert(now);
-        let unsaved = web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"__ssUnsaved".into()).ok()).is_some_and(|v| v.is_truthy());
+        let unsaved =
+            web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"__ssUnsaved".into()).ok()).is_some_and(|v| v.is_truthy()) || holds_unsaved();
         let typing = TYPING.with(|t| *t.borrow());
         // Any text field with focus (share, rename, new folder ...) or any dialog open: the
         // renewal leaves the page, so what was typed there would be lost.
@@ -3608,10 +3736,16 @@ impl Account {
         let Some(w) = web_sys::window() else { return };
         if want != self.dom_sign_in {
             self.dom_sign_in = want;
+            self.box_kept = false;
             if let Some(f) = js_sys::Reflect::get(&w, &"__ssSignIn".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
                 let sso = self.sso.as_ref().map_or(wasm_bindgen::JsValue::NULL, |s| json!({ "label": s.label, "only": s.only }).to_string().into());
                 let _ = f.call3(&w, &want.into(), &self.signup.into(), &sso);
             }
+        }
+        if want {
+            let keeps = starbase_design::page_person::current().is_some() && holds_unsaved();
+            self.box_kept |= keeps;
+            self.box_keeps(keeps, None);
         }
         if want && js_sys::Reflect::get(&w, &"__ssWantSignUp".into()).is_ok_and(|v| v.is_truthy()) {
             let _ = js_sys::Reflect::set(&w, &"__ssWantSignUp".into(), &false.into());

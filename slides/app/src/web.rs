@@ -38,6 +38,7 @@ pub fn start() {
             crate::public_web::start(canvas, token).await;
             return;
         }
+        starbase_design::page_person::install();
         // Opened from the Starbase home screen (`?file=` / `?new=`): the server keeps the file
         // (server.rs). Otherwise a page framing the app (`?host=parent`, `data-host="page"`) may
         // keep it (host.rs); the presenter popup is neither.
