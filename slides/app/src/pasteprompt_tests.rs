@@ -1,4 +1,5 @@
 //! Card 430: the menu's Paste brings what was copied last, on a slide or in a text box.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 use crate::pasteprompt::{copied_hook, note_copies, paste_own};
 use deckcraft_ui_egui::{Inbox, InboxEvent};
 use egui::{Context, OutputCommand, RawInput};

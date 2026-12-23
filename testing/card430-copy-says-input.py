@@ -119,8 +119,8 @@ def main(origin, app, link=False):
             click(*target("Share", "bar:share")); time.sleep(1.5); button(["share: copy link"], fid, "Copy link"); button(["Copy public link"], public, "Copy public link")
             return
         if app == "album":
-            click(*target("pill-Share")); time.sleep(1.5); button(["albumshare:copy link"], "album", "Copy link")
-            click(*target("albumshare:copy link")); check(bool(state().get("targets")), f"{tag}: the page still answers after Copy link"); return
+            click(*target("pill-Share")); time.sleep(1.5); button(["Copy link (needs sign-in)", "Copied"], "album=", "Copy link")
+            time.sleep(2); click(*target("Copy link (needs sign-in)")); check(bool(state().get("targets")), f"{tag}: the page still answers after Copy link"); return
         if app == "box":
             run = lambda cmd, **a: js(f"run({json.dumps(cmd)},{json.dumps(a)})")
             run("shape.insert", preset="star5", rect=[300, 60, 100, 60]); time.sleep(0.6); n = state()["shapeDump"].count('"star5"')
