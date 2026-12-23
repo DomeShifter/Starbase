@@ -280,7 +280,7 @@ fn while_typing(what: &str, setup: &[(&str, Json)], draft: Draft, ops: &[(&str, 
 
 /// One test per thing Ben does.
 macro_rules! cases {
-    ($($name:ident, $draft:expr, $setup:expr, $ops:expr, $end:expr;)*) => {$(
+    ($(fn $name:ident, $draft:expr, $setup:expr, $ops:expr, $end:expr;)*) => {$(
         #[test]
         fn $name() {
             while_typing(stringify!($name), &$setup, $draft, &$ops, $end);
@@ -311,54 +311,54 @@ fn merged(range: &str) -> (&'static str, Json) {
 
 cases! {
     // Her place stays where it is.
-    ben_types_elsewhere, Value, [], [("cell.set", json!({"cell": "D8", "input": "ben"}))], Enters;
-    ben_types_elsewhere_formula, Formula, [], [("cell.set", json!({"cell": "D8", "input": "ben"}))], Enters;
-    ben_types_in_her_row_and_column, Value, [], [("cell.set", json!({"cell": "D5", "input": "ben"})), ("cell.set", json!({"cell": "B9", "input": "ben"}))], Enters;
-    row_inserted_below, Value, [], [("home.insertRows", rows("8:8"))], Enters;
-    column_inserted_right, Value, [], [("home.insertColumns", cols("D:D"))], Enters;
-    row_inserted_on_another_sheet, Value, two(), [("sheet.activate", json!({"sheet": 1})), ("home.insertRows", rows("2:2"))], Enters;
-    ben_pastes_elsewhere, Value, [], [("edit.copy", json!({"range": "D8"})), ("edit.paste", json!({"at": "D15"}))], Enters;
-    ben_pastes_elsewhere_formula, Formula, [], [("edit.copy", json!({"range": "D8"})), ("edit.paste", json!({"at": "D15"}))], Enters;
-    ben_pastes_in_her_column, Value, [], [("edit.copy", json!({"range": "D8"})), ("edit.paste", json!({"at": "B8"}))], Enters;
-    ben_pastes_over_her_cell, Value, [], [("edit.copy", json!({"range": "D8"})), ("edit.paste", json!({"at": "B5"}))], Enters;
-    cells_cut_and_pasted_over_hers, Value, [], [("edit.cut", json!({"range": "D8"})), ("edit.paste", json!({"at": "B5"}))], Enters;
-    ben_aligns_her_row, Value, [], [("home.alignCenter", json!({"range": "A5:E5"}))], Enters;
-    ben_filters, Value, [], [("data.filter", json!({"range": "A1:E10"}))], Enters;
-    sheet_moved, Value, two(), [("sheet.move", json!({"sheet": 0, "to": 1}))], Enters;
-    sheet_renamed, Value, [], [("sheet.rename", json!({"sheet": 0, "name": "Prices"}))], Enters;
-    sheet_added_before, Value, [], [("home.insertSheet", json!({"name": "Two"})), ("sheet.move", json!({"sheet": 1, "to": 0}))], Enters;
+    fn ben_types_elsewhere, Value, [], [("cell.set", json!({"cell": "D8", "input": "ben"}))], Enters;
+    fn ben_types_elsewhere_formula, Formula, [], [("cell.set", json!({"cell": "D8", "input": "ben"}))], Enters;
+    fn ben_types_in_her_row_and_column, Value, [], [("cell.set", json!({"cell": "D5", "input": "ben"})), ("cell.set", json!({"cell": "B9", "input": "ben"}))], Enters;
+    fn row_inserted_below, Value, [], [("home.insertRows", rows("8:8"))], Enters;
+    fn column_inserted_right, Value, [], [("home.insertColumns", cols("D:D"))], Enters;
+    fn row_inserted_on_another_sheet, Value, two(), [("sheet.activate", json!({"sheet": 1})), ("home.insertRows", rows("2:2"))], Enters;
+    fn ben_pastes_elsewhere, Value, [], [("edit.copy", json!({"range": "D8"})), ("edit.paste", json!({"at": "D15"}))], Enters;
+    fn ben_pastes_elsewhere_formula, Formula, [], [("edit.copy", json!({"range": "D8"})), ("edit.paste", json!({"at": "D15"}))], Enters;
+    fn ben_pastes_in_her_column, Value, [], [("edit.copy", json!({"range": "D8"})), ("edit.paste", json!({"at": "B8"}))], Enters;
+    fn ben_pastes_over_her_cell, Value, [], [("edit.copy", json!({"range": "D8"})), ("edit.paste", json!({"at": "B5"}))], Enters;
+    fn cells_cut_and_pasted_over_hers, Value, [], [("edit.cut", json!({"range": "D8"})), ("edit.paste", json!({"at": "B5"}))], Enters;
+    fn ben_aligns_her_row, Value, [], [("home.alignCenter", json!({"range": "A5:E5"}))], Enters;
+    fn ben_filters, Value, [], [("data.filter", json!({"range": "A1:E10"}))], Enters;
+    fn sheet_moved, Value, two(), [("sheet.move", json!({"sheet": 0, "to": 1}))], Enters;
+    fn sheet_renamed, Value, [], [("sheet.rename", json!({"sheet": 0, "name": "Prices"}))], Enters;
+    fn sheet_added_before, Value, [], [("home.insertSheet", json!({"name": "Two"})), ("sheet.move", json!({"sheet": 1, "to": 0}))], Enters;
 
-    row_inserted_above, Value, [], [("home.insertRows", rows("2:2"))], Parks;
-    row_inserted_above_formula, Formula, [], [("home.insertRows", rows("2:2"))], Parks;
-    row_inserted_between_formula, Formula, [], [("home.insertRows", rows("4:4"))], Parks;
-    row_inserted_above_with_a_thread_in_the_file, Value, [("review.newComment", json!({"cell": "D9", "text": "hello", "author": "Ed"}))], [("home.insertRows", rows("2:2"))], Parks;
-    row_deleted_above, Value, [], [("home.deleteRows", rows("2:2"))], Parks;
-    row_deleted_above_formula, Formula, [], [("home.deleteRows", rows("2:2"))], Parks;
-    row_of_the_reference_deleted, Formula, [], [("home.deleteRows", rows("3:3"))], Parks;
-    her_row_deleted, Value, [], [("home.deleteRows", rows("5:5"))], Parks;
-    column_inserted_left, Value, [], [("home.insertColumns", cols("A:A"))], Parks;
-    column_inserted_left_formula, Formula, [], [("home.insertColumns", cols("A:A"))], Parks;
-    column_deleted_left, Value, [("home.insertColumns", cols("A:A"))], [("home.deleteColumns", cols("A:A"))], Parks;
-    her_column_deleted, Value, [], [("home.deleteColumns", cols("B:B"))], Parks;
-    cells_inserted_above, Value, [], [("home.insertCells", json!({"range": "A2:E2", "shift": "down"}))], Parks;
-    range_sorted, Value, [], [("data.sort", sorted())], Parks;
-    range_sorted_her_column_empty, Value, [("edit.clearContents", json!({"range": "B2:B10"}))], [("data.sort", sorted())], Parks;
-    range_sorted_formula, Formula, [], [("data.sort", sorted())], Parks;
-    her_row_cut_and_pasted_away, Value, [], [("edit.cut", json!({"range": "A5:E5"})), ("edit.paste", json!({"at": "A15"}))], Parks;
-    inserted_and_deleted_again, Value, [], [("home.insertRows", rows("2:2")), ("home.deleteRows", rows("2:2"))], Parks;
-    merged_and_row_inserted_above, Value, [merged("B5:B6")], [("home.insertRows", rows("2:2"))], Parks;
-    merged_and_row_deleted_above, Value, [merged("B5:B6")], [("home.deleteRows", rows("2:2"))], Parks;
-    a_merge_above_moves_onto_her_address, Value, [merged("B3:B4")], [("home.insertRows", rows("2:2"))], Parks;
-    a_merge_laid_over_her_cell, Value, [("edit.clearContents", json!({"range": "B4:B5"}))], [merged("B4:B5")], Parks;
+    fn row_inserted_above, Value, [], [("home.insertRows", rows("2:2"))], Parks;
+    fn row_inserted_above_formula, Formula, [], [("home.insertRows", rows("2:2"))], Parks;
+    fn row_inserted_between_formula, Formula, [], [("home.insertRows", rows("4:4"))], Parks;
+    fn row_inserted_above_with_a_thread_in_the_file, Value, [("review.newComment", json!({"cell": "D9", "text": "hello", "author": "Ed"}))], [("home.insertRows", rows("2:2"))], Parks;
+    fn row_deleted_above, Value, [], [("home.deleteRows", rows("2:2"))], Parks;
+    fn row_deleted_above_formula, Formula, [], [("home.deleteRows", rows("2:2"))], Parks;
+    fn row_of_the_reference_deleted, Formula, [], [("home.deleteRows", rows("3:3"))], Parks;
+    fn her_row_deleted, Value, [], [("home.deleteRows", rows("5:5"))], Parks;
+    fn column_inserted_left, Value, [], [("home.insertColumns", cols("A:A"))], Parks;
+    fn column_inserted_left_formula, Formula, [], [("home.insertColumns", cols("A:A"))], Parks;
+    fn column_deleted_left, Value, [("home.insertColumns", cols("A:A"))], [("home.deleteColumns", cols("A:A"))], Parks;
+    fn her_column_deleted, Value, [], [("home.deleteColumns", cols("B:B"))], Parks;
+    fn cells_inserted_above, Value, [], [("home.insertCells", json!({"range": "A2:E2", "shift": "down"}))], Parks;
+    fn range_sorted, Value, [], [("data.sort", sorted())], Parks;
+    fn range_sorted_her_column_empty, Value, [("edit.clearContents", json!({"range": "B2:B10"}))], [("data.sort", sorted())], Parks;
+    fn range_sorted_formula, Formula, [], [("data.sort", sorted())], Parks;
+    fn her_row_cut_and_pasted_away, Value, [], [("edit.cut", json!({"range": "A5:E5"})), ("edit.paste", json!({"at": "A15"}))], Parks;
+    fn inserted_and_deleted_again, Value, [], [("home.insertRows", rows("2:2")), ("home.deleteRows", rows("2:2"))], Parks;
+    fn merged_and_row_inserted_above, Value, [merged("B5:B6")], [("home.insertRows", rows("2:2"))], Parks;
+    fn merged_and_row_deleted_above, Value, [merged("B5:B6")], [("home.deleteRows", rows("2:2"))], Parks;
+    fn a_merge_above_moves_onto_her_address, Value, [merged("B3:B4")], [("home.insertRows", rows("2:2"))], Parks;
+    fn a_merge_laid_over_her_cell, Value, [("edit.clearContents", json!({"range": "B4:B5"}))], [merged("B4:B5")], Parks;
 
-    her_sheet_deleted, Value, two(), [("home.deleteSheet", json!({"sheet": 0}))], Deleted;
-    her_last_sheet_deleted, Value, [("home.insertSheet", json!({"name": "Two"})), ("sheet.move", json!({"sheet": 0, "to": 1})), ("sheet.activate", json!({"sheet": 1}))], [("home.deleteSheet", json!({"sheet": 1}))], Deleted;
+    fn her_sheet_deleted, Value, two(), [("home.deleteSheet", json!({"sheet": 0}))], Deleted;
+    fn her_last_sheet_deleted, Value, [("home.insertSheet", json!({"name": "Two"})), ("sheet.move", json!({"sheet": 0, "to": 1})), ("sheet.activate", json!({"sheet": 1}))], [("home.deleteSheet", json!({"sheet": 1}))], Deleted;
 }
 
 /// Only the log of the insert tells it: nothing else in her row or column.
 #[test]
 fn a_row_above_an_empty_place() {
-    let mut room = Room::new(&[("edit.clearContents", json!({"range": "B1:B10"})), ("edit.clearContents", json!({"range": "A5:E6"}))]);
+    let mut room = Room::new(&[("edit.clearContents", json!({"range": "B1:B10"})), ("edit.clearContents", json!({"range": "A4:E5"}))]);
     room.click(CellRef { row: 4, col: 1 });
     room.keys("hers");
     let ben = room.ben_does("home.insertRows", rows("2:2"));
