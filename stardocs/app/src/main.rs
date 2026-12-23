@@ -110,6 +110,9 @@ mod menu_paste_tests;
 mod new_file_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod paste_html_tests;
+// Card 484: a copy that works takes the message of the refused one away.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod copy_says_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod paste_limits_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

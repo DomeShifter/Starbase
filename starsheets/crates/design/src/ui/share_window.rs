@@ -92,7 +92,8 @@ impl ShareDialog {
                 ui.add_space(space::S);
                 let mut url = self.link_url.clone();
                 ui.add(egui::TextEdit::singleline(&mut url).desired_width(f32::INFINITY));
-                ui.label(RichText::new("Couldn't copy here: select the link above and press Ctrl+C.").size(text::NOTE).color(look.dim));
+                let words = "Couldn't copy here: select the link above and press Ctrl+C.";
+                out.copy_says = Some((words, ui.label(RichText::new(words).size(text::NOTE).color(look.dim)).rect));
             }
             if let Some(e) = &self.error {
                 ui.label(RichText::new(e).size(text::NOTE).color(look.danger));
@@ -492,6 +493,9 @@ impl ShareDialog {
     /// (the count shortens first; Copy link moves above when the window is too narrow for all three).
     fn draw_bottom(&mut self, ui: &mut Ui, look: &Look, width: f32, out: &mut ShareOut, close: &mut bool) {
         let now = ui.input(|i| i.time);
+        if let Some(ok) = crate::copy_out::answered(ui.ctx(), "link") {
+            self.copied(ok, now);
+        }
         let copied = self.copied_at.is_some_and(|t| now - t < 2.0);
         if self.copied_at.is_some() && !copied {
             self.copied_at = None;
@@ -528,6 +532,7 @@ impl ShareDialog {
             })
             .inner;
         out.copy = copy.as_ref().map(|c| c.rect);
+        out.copy_says = out.copy_says.or(out.copy.filter(|_| copied).map(|r| ("Copied", r)));
         out.buttons = std::iter::once(cancel.rect).chain(save.as_ref().map(|s| s.rect)).collect();
         if copy.is_some_and(|c| c.clicked()) {
             out.event = Some(ShareEvent::CopyLink);

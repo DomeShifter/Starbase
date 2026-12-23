@@ -1,5 +1,6 @@
 # Every app asks starbase_design::Role what someone may do; fails on a new hand-rolled role-word
 # comparison ("viewer"/"editor"/"owner"…) in app code (card "Shared: viewer/editor/owner rules").
+# Docs and Slides share their save code: fails on a second copy of a helper in either app (card 349).
 name: Role rules
 on:
   pull_request:
@@ -17,3 +18,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: scripts/check-role-strings.sh
+      - run: scripts/check-save-sharing.sh --self-test
+      - run: scripts/check-save-sharing.sh

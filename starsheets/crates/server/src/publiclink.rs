@@ -414,7 +414,7 @@ fn live_path(store: &Store, entry: &Value) -> Option<String> {
     let id = entry["file"].as_str().unwrap_or_default();
     store.path_of(id).ok().flatten().filter(|rel| {
         (!crate::mounts::private_path(rel) || (store.spaces && crate::mounts::live_for_owner(store, rel)))
-            && !crate::photos::locked::is_locked(store, id)
+            && !crate::photolink::is_locked(store, id)
             // Card 303 1b: no link opens anything inside a shared drive (an old one included).
             && !crate::sharing::drive_only(store, rel)
     })

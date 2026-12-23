@@ -568,7 +568,7 @@ fn run_reserved(base: &Path, root: &Path, why: &str) -> Result<String, String> {
     let folders = crate::mounts::extra_folders(&store);
     // A fresh checked copy of the photo index in the settings folder, for this backup to carry
     // (the live index is left out: a file copy of a live database may not open; card 196).
-    crate::photos::copy_index_of(&store);
+    crate::photolink::copy_index_of(&store);
     let r = run_inner(base, root, why, &crate::mounts::backup_excludes(&folders));
     let finished = jiff::Timestamp::now();
     update(base, |s| {

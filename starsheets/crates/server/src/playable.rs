@@ -411,7 +411,7 @@ fn jobs() -> std::sync::MutexGuard<'static, Jobs> {
 fn dir(store: &Store) -> PathBuf {
     static DIRS: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Default::default);
     let mut all = DIRS.lock().unwrap_or_else(|e| e.into_inner());
-    all.entry(store.root.clone()).or_insert_with(|| crate::photos::cache_root(store).join("playable")).clone()
+    all.entry(store.root.clone()).or_insert_with(|| crate::photolink::cache_root(store).join("playable")).clone()
 }
 
 /// Where copies were kept before they moved to the cache disk (inside the storage folder).

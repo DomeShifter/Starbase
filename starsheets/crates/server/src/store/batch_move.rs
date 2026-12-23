@@ -129,7 +129,7 @@ impl Store {
                     index.insert(fid.clone(), to.clone());
                     results.insert(fid.clone(), result(&fid, &from, &to));
                     // Photos follows under the store lock, as a single Move (card 275).
-                    crate::photos::file_moved(self, &from, &to);
+                    crate::photolink::file_moved(self, &from, &to);
                     landed.push((from, to.clone()));
                     moved.push((fid, to));
                 }
@@ -192,7 +192,7 @@ impl Store {
     }
 
     /// POST files/batch with `{"op": "move", "folder": f, "ids": […]}` and/or
-    /// `"items": [{"id", "folder"?, "from"?, "as"?}, …]`. `refused` comes from main.rs.
+    /// `"items": [{"id", "folder"?, "from"?, "as"?}, …]`. `refused` comes from gate.rs.
     pub(super) fn start_move(&self, by: &Caller, v: &Value) -> R<Reply> {
         let (ids, moves) = move_items(v);
         if ids.is_empty() {
@@ -211,7 +211,7 @@ impl Store {
 }
 
 /// A move batch's items: ids in order, and id -> {"folder", "from"?, "as"?} (an item's own
-/// folder, else the request's). Used by main.rs's permission check too.
+/// folder, else the request's). Used by gate.rs's permission check too.
 pub(crate) fn move_items(v: &Value) -> (Vec<String>, Map<String, Value>) {
     let top = v["folder"].as_str().unwrap_or("");
     let (mut ids, mut moves) = (Vec::new(), Map::new());

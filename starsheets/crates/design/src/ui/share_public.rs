@@ -40,6 +40,8 @@ pub struct PublicDraft {
     /// The password box: empty keeps the old password.
     pub password: String,
     pub remove_password: bool,
+    /// What became of the last Copy public link, and when.
+    pub copied: Option<(bool, f64)>,
 }
 
 /// Where the extras were drawn, for test hooks.
@@ -51,6 +53,8 @@ pub struct ExtrasOut {
     pub remove_password: Option<Rect>,
     pub view_only: Option<Rect>,
     pub copy_public: Option<Rect>,
+    /// What the window says about that copy.
+    pub copy_says: Option<(&'static str, Rect)>,
     /// The public address box.
     pub address: Option<Rect>,
     pub expires_label: Option<Rect>,
@@ -189,13 +193,21 @@ impl ShareDialog {
                 let c = ui.add(secondary_button(look, "Copy public link").painted_icon(super::link_icon));
                 out.copy_public = Some(c.rect);
                 if c.clicked() {
-                    ui.ctx().copy_text(p.now.url.clone());
+                    p.copied = None;
+                    crate::copy_out::button(ui.ctx(), "public link", &p.now.url);
                 }
             };
             if wrap {
                 ui.vertical(row);
             } else {
                 ui.horizontal(row);
+            }
+            let now = ui.input(|i| i.time);
+            p.copied = crate::copy_out::answered(ui.ctx(), "public link").map(|ok| (ok, now)).or(p.copied).filter(|(ok, at)| !ok || now - at < 2.0);
+            if let Some((ok, _)) = p.copied {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                let words = if ok { "Copied" } else { "Couldn't copy here: select the address above and press Ctrl+C." };
+                out.copy_says = Some((words, ui.label(RichText::new(words).size(text::NOTE).color(look.dim)).rect));
             }
         }
         // Each label sits on its own line above its box, left-aligned with it; the two groups wrap as wholes.

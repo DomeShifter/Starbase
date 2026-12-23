@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use deckcraft_engine::Session;
 use deckcraft_ui_egui::{Inbox, InboxEvent, InboxFile, Services, SlideApp};
+use starbase_design::browser_file::query_param;
 use wasm_bindgen::JsCast as _;
 
 use crate::server::Link;
@@ -77,6 +78,8 @@ pub fn start() {
                         return Ok(Box::new(presenter) as Box<dyn eframe::App>);
                     }
                     starbase_clipboard::watch_focus();
+                    // Copying to other programs works on plain http too (card 430).
+                    starbase_clipboard::install_copy_bridge();
                     let inbox: Inbox = Inbox::default();
                     let appearance = watch_appearance(&cc.egui_ctx);
                     let mode = if appearance.get() { crate::theme::Mode::Dark } else { crate::theme::Mode::Light };
@@ -166,10 +169,6 @@ fn query() -> String {
     web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()
 }
 
-fn query_param(key: &str) -> Option<String> {
-    web_sys::UrlSearchParams::new_with_str(&query()).ok()?.get(key)
-}
-
 /// Whether the URL has the flag `key` (a whole parameter, never a substring).
 fn query_has(key: &str) -> bool {
     web_sys::UrlSearchParams::new_with_str(&query()).is_ok_and(|q| q.has(key))
@@ -247,7 +246,8 @@ impl eframe::App for WebShell {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::emacs_keys::strip(ctx, raw);
-        let only_here = web_sys::window().is_some_and(|w| !w.is_secure_context()) && starbase_clipboard::own_copy_current();
+        let refused = starbase_clipboard::last_copy().is_some_and(|(ok, _)| !ok);
+        let only_here = web_sys::window().is_some_and(|w| !w.is_secure_context()) && refused && starbase_clipboard::own_copy_current();
         let own = crate::once::Own::of(ctx, &self.app, only_here);
         self.once.frame(ctx, &mut raw.events, &own);
         // Card 417: on the way back from an older version the page is not the file yet: keys go
@@ -263,6 +263,7 @@ impl eframe::App for WebShell {
                 )
             });
         }
+        starbase_design::copy_out::begin(ctx, &raw.events);
         if crate::shell::take_alt_slash(&mut raw.events) {
             self.shell.search_key = true;
             ctx.request_repaint();
@@ -305,6 +306,10 @@ impl eframe::App for WebShell {
             link.keep_own(&mut self.app);
         }
         crate::pasteprompt::ui(ui.ctx());
+        crate::pasteprompt::note_copies(ui.ctx());
+        let mark = self.app.session.active().map_or(0, |d| d.revision);
+        let taken = starbase_design::copy_out::taken(ui.ctx(), mark);
+        starbase_design::copy_out::end_frame(ui.ctx(), None, taken);
     }
 }
 

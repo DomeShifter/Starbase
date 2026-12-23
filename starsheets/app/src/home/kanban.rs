@@ -403,7 +403,7 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
         house::text_box(ui, "kanban:card-label", &mut f.card.label, "");
         ui.add_space(house::S);
         ui.label("Due date");
-        house::text_box(ui, "kanban:card-due", &mut f.card.due, "YYYY-MM-DD");
+        house::text_box(ui, "kanban:card-due", &mut f.card.due, "YYYY-MM-DD or 5 Jan");
         if f.board.columns.len() > 1 {
             ui.add_space(house::S);
             ui.label("Column");
