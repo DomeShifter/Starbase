@@ -31,7 +31,7 @@ type Row<'a> = (&'a str, &'a [&'a str], &'a [&'a str]);
 
 #[test]
 fn comment_place_follows_its_text() {
-    let rows: [Row; 29] = [
+    let rows: [Row; 30] = [
         ("untouched", &["One", "Two [words] here"], &["One", "Two [words] here"]),
         ("a paragraph put in above", &["One", "Two [words] here"], &["Zero", "One", "Two [words] here"]),
         ("moved", &["Two [words] here, not a short one", "One", "Three"], &["One", "Three", "Two [words] here, not a short one"]),
@@ -42,11 +42,10 @@ fn comment_place_follows_its_text() {
         ("its end deleted", &["One", "Two [long words] here"], &["One", "Two [long] here"]),
         ("a letter added to its word", &["One", "Two [word] here"], &["One", "Two [word]s here"]),
         ("split before it", &["A", "Two of [these words] here", "B"], &["A", "Two of", " [these words] here", "B"]),
-        ("split inside it", &["A", "Two [long words] here", "B"], &["A", "Two [long", " words] here", "B"]),
-        ("joined to the next", &["A", "Two [words]", "Three", "B"], &["A", "Two [words]Three", "B"]),
+        ("split inside it", &["A", "Two [long words] are here now", "B"], &["A", "Two [long", " words] are here now", "B"]),
+        ("joined to the next", &["A", "Here are the first two [words]", "Three", "B"], &["A", "Here are the first two [words]Three", "B"]),
         ("equal ones, told apart by their neighbours", &["Ann", "[Yes]", "Bob", "Cid", "Yes", "Dan"], &["Cid", "Yes", "Dan", "Ann", "[Yes]", "Bob"]),
         ("the other equal one deleted", &["Ann", "Yes", "Bob", "[Yes]", "End"], &["Ann", "Bob", "[Yes]", "End"]),
-        ("equal ones, counted", &["Yes", "[Yes]", "Yes"], &["New", "Yes", "[Yes]", "Yes"]),
         ("equal ones, one neighbour changed", &["Yes", "a", "[Yes]", "b", "Yes"], &["Yes", "a", "[Yes]", "d", "Yes"]),
         ("an empty cell among empty ones", &["Name", "", "[]", "", "Old"], &["Name", "", "[]", "", "New"]),
         ("an empty cell", &["Name", "", "Age", "[]"], &["Title", "Name", "", "Age", "[]"]),
@@ -54,17 +53,27 @@ fn comment_place_follows_its_text() {
         ("emoji and accents before it", &["A", "\u{1F600}é [words]"], &["A", "\u{1F600}é\u{1F680} [words]"]),
         ("emoji in it", &["A", "Two [\u{1F600} words] here"], &["A", "Two [\u{1F600} words] there"]),
         ("over two paragraphs", &["A", "Two [long", "words] here", "B"], &["New", "A", "Two [long", "words] here", "B"]),
-        ("over two paragraphs, one put between", &["A", "Two [long", "words] here"], &["A", "Two [long", "new", "words] here"]),
-        ("over two paragraphs, the first deleted", &["A", "Two [long", "words] here", "B"], &["A", "[words] here", "B"]),
-        ("over two paragraphs, the last changed", &["A", "Two [long", "words] here", "B"], &["A", "Two [long", "words] there", "B"]),
-        ("over two paragraphs, joined", &["A", "Zwölf [long", "words] here", "B"], &["A", "Zwölf [longwords] here", "B"]),
-        ("a line break before it", &["A", "Two\n[words] here"], &["A", "Two\n[words] there"]),
-        ("the last paragraph", &["A", "[Two]"], &["A", "[Two]", "B"]),
         (
-            "a table with an owner in every row: the empty cell got text, another one lost it",
-            &["Roof", "[]", "James", "Door", "x", "James"],
-            &["Roof", "[]x", "James", "Door", "", "James"],
+            "over two paragraphs, one put between",
+            &["A", "Two of the very [long", "words] that are standing here"],
+            &["A", "Two of the very [long", "new", "words] that are standing here"],
         ),
+        (
+            "over two paragraphs, the first deleted",
+            &["A", "Two [long", "words] that are standing here", "B"],
+            &["A", "[words] that are standing here", "B"],
+        ),
+        ("over two paragraphs, the last changed", &["A", "Two [long", "words] here", "B"], &["A", "Two [long", "words] there", "B"]),
+        (
+            "over two paragraphs, joined",
+            &["A", "Zwölf of the very [long", "words] that are standing here", "B"],
+            &["A", "Zwölf of the very [longwords] that are standing here", "B"],
+        ),
+        ("the last paragraph", &["A", "[Two]"], &["New", "A", "[Two]"]),
+        ("one other paragraph changed, all equal", &["Yes", "[Yes]", "Yes"], &["No", "[Yes]", "Yes"]),
+        ("a table: its answer and one below changed", &["Ann", "[]", "Bob", "x"], &["Ann", "[]x", "Bob", ""]),
+        ("a table: the title above it changed", &["Ann", "[Yes]", "Bob", "Yes"], &["Anna", "[Yes]", "Bob", "Yes"]),
+        ("a line break before it", &["A", "Two\n[words] here"], &["A", "Two\n[words] there"]),
     ];
     for (what, old, new) in rows {
         let (got, want) = go(old, new);
@@ -91,7 +100,7 @@ fn comment_place_says_when_its_text_is_gone() {
 
 #[test]
 fn comment_place_never_guesses() {
-    let rows: [Row; 21] = [
+    let rows: [Row; 26] = [
         ("equal ones, one too many", &["Yes", "[Yes]", "Yes"], &["Yes", "Yes"]),
         ("equal ones, one more", &["[Yes]", "Yes"], &["Yes", "Yes", "Yes"]),
         ("which of two words went", &["A", "very [very] good"], &["A", "very good"]),
@@ -109,7 +118,16 @@ fn comment_place_never_guesses() {
         ("equal ones, both neighbours changed", &["Yes", "a", "[Yes]", "b"], &["Yes", "c", "Yes", "d"]),
         ("a table: two answers changed", &["Ann", "[Yes]", "Bob", "Yes", "Cid", "No"], &["Ann", "No", "Bob", "Yes", "Cid", "Yes"]),
         ("a table: two answers swapped", &["Ann", "[Yes]", "Bob", "No"], &["Ann", "No", "Bob", "Yes"]),
-        ("a table: the empty cell is another one", &["Ann", "[]", "Bob", "x"], &["Ann", "x", "Bob", ""]),
+        ("equal ones, counted", &["Yes", "[Yes]", "Yes"], &["New", "Yes", "Yes", "Yes"]),
+        ("a short last one, one put after it", &["A", "[Two]"], &["A", "Two", "B"]),
+        ("a short one split", &["A", "Two [long words] here", "B"], &["A", "Two long", " words here", "B"]),
+        ("a table: its row deleted, an equal answer in another", &["Ann", "", "Bob", "[Yes]"], &["Ann", "Yes"]),
+        ("a table: a row put in between", &["Ann", "[No]", "Bob", ""], &["Ann", "Yes", "Cid", "No", "Bob", ""]),
+        (
+            "a table with an owner in every row: two cells changed",
+            &["Roof", "[]", "James", "Door", "x", "James"],
+            &["Roof", "x", "James", "Door", "", "James"],
+        ),
         (
             "a table with an owner in every row: two answers swapped",
             &["Roof", "[Yes]", "James", "Door", "No", "James"],
@@ -136,11 +154,40 @@ fn comment_place_never_guesses() {
     assert!(matches!(find(&["One"], &["One"], Span { end: Spot { para: 0, at: 3 }, ..bad }), Found::At(_)));
 }
 
-/// One row of a made-up table: its number (in its first cell) and its other cells.
-type Line = (usize, Vec<&'static str>);
+/// One row of a made-up table: its number, and its cells (a title first).
+type Line = (usize, Vec<String>);
+
+/// How many equal paragraphs, in the same order, the first `i` of `a` and the first `j` of `b` have.
+fn equal_ones(a: &[&str], b: &[&str]) -> Vec<Vec<usize>> {
+    let mut most = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for (i, x) in a.iter().enumerate() {
+        for (j, y) in b.iter().enumerate() {
+            most[i + 1][j + 1] = if x == y { most[i][j] + 1 } else { most[i][j + 1].max(most[i + 1][j]) };
+        }
+    }
+    most
+}
+
+/// Whether a smallest change from `a` to `b` leaves `a[i]` at `b[j]`, unchanged or edited. Such an
+/// answer is fair even if the table was changed in another way: the texts can't tell.
+fn smallest_change(a: &[&str], b: &[&str], i: usize, j: usize) -> bool {
+    let back = |t: &[&str]| t.iter().rev().map(ToString::to_string).collect::<Vec<_>>();
+    let (ra, rb) = (back(a), back(b));
+    let (ra, rb): (Vec<&str>, Vec<&str>) = (ra.iter().map(String::as_str).collect(), rb.iter().map(String::as_str).collect());
+    let (front, end) = (equal_ones(a, b), equal_ones(&ra, &rb));
+    front[i][j] + end[a.len() - 1 - i][b.len() - 1 - j] + usize::from(a[i] == b[j]) == front[a.len()][b.len()]
+}
+
+#[test]
+fn comment_place_small_tables_know_a_fair_answer() {
+    let (a, b) = (["T0", "", "Mia", "T1", "No", "Mia"], ["T0", "No", "Mia"]);
+    assert!(smallest_change(&a, &b, 5, 2), "the row's beginning may have been deleted");
+    assert!(!smallest_change(&["T0", "No", "T1", ""], &["T0", "Yes", "T2", "No", "T1", ""], 3, 1), "another row's cell");
+}
 
 /// Thousands of small tables, always the same ones, with one or two changes. A comment on a cell
-/// may get lost, but never lands on a cell of another row or column.
+/// never lands on a cell of another row or column (unless the texts can't tell), and is never
+/// called gone while its cell is there.
 fn small_tables(changes: &[&str]) {
     let mut seed = 495_u64;
     let mut dice = |sides: usize| {
@@ -149,23 +196,31 @@ fn small_tables(changes: &[&str]) {
         seed ^= seed << 17;
         usize::try_from(seed % sides as u64).unwrap_or(0)
     };
-    let (mut right, mut wrong) = (0, Vec::new());
+    let one_other = changes == ["other"];
+    let (mut right, mut wrong, mut lost) = (0, Vec::new(), Vec::new());
     for _ in 0..5000 {
         let columns = 2 + dice(2);
         let owners = [["James", "James"], ["James", "Mia"], ["James", ""]][dice(3)];
         let line = |number: usize, dice: &mut dyn FnMut(usize) -> usize| -> Line {
-            let mut cells = vec![["Yes", "No", ""][dice(3)]];
+            let mut cells = vec![format!("T{number}"), ["Yes", "No", ""][dice(3)].to_string()];
             if columns == 3 {
-                cells.push(owners[dice(2)]);
+                cells.push(owners[dice(2)].to_string());
             }
             (number, cells)
         };
         let old: Vec<Line> = (0..2 + dice(4)).map(|i| line(i, &mut dice)).collect();
+        let (row, column) = (dice(old.len()), 1 + dice(columns - 1));
         let mut new = old.clone();
-        for change in 0..=dice(2) {
+        for change in 0..=(if one_other { 0 } else { dice(2) }) {
             let at = dice(new.len());
             match changes[dice(changes.len())] {
-                "answer" => new[at].1[0] = ["Yes", "No", ""][dice(3)],
+                "answer" => new[at].1[1] = ["Yes", "No", ""][dice(3)].to_string(),
+                // Any cell but the comment's own, titles too.
+                "other" => {
+                    let cell = dice(columns);
+                    let cell = if at == row && cell == column { 0 } else { cell };
+                    new[at].1[cell] = ["Yes", "No", "", "James", "New"][dice(5)].to_string();
+                }
                 "add" => new.insert(at + dice(2), line(100 + change, &mut dice)),
                 "remove" if new.len() > 1 => drop(new.remove(at)),
                 "remove" => {}
@@ -175,26 +230,24 @@ fn small_tables(changes: &[&str]) {
                 }
             }
         }
-        let cells = |t: &[Line]| -> Vec<String> {
-            t.iter().flat_map(|(n, c)| std::iter::once(format!("T{n}")).chain(c.iter().map(ToString::to_string))).collect()
-        };
-        let (row, column) = (dice(old.len()), 1 + dice(columns - 1));
+        let cells = |t: &[Line]| -> Vec<String> { t.iter().flat_map(|(_, c)| c.clone()).collect() };
         let (a, b) = (cells(&old), cells(&new));
-        let para = row * columns + column;
-        let span = Span { start: Spot { para, at: 0 }, end: Spot { para, at: a[para].chars().count() } };
         let (a, b): (Vec<&str>, Vec<&str>) = (a.iter().map(String::as_str).collect(), b.iter().map(String::as_str).collect());
-        if let Found::At(now) = find(&a, &b, span) {
-            let own = |s: Spot| new[s.para / columns].0 == old[row].0 && s.para % columns == column;
-            if own(now.start) && own(now.end) {
-                right += 1;
-            } else {
-                wrong.push(format!("cell {para} of {a:?} -> cell {} of {b:?}", now.start.para));
-            }
+        let para = row * columns + column;
+        let own = new.iter().position(|(n, _)| *n == old[row].0).map(|r| r * columns + column);
+        let span = Span { start: Spot { para, at: 0 }, end: Spot { para, at: a[para].chars().count() } };
+        match find(&a, &b, span) {
+            Found::At(now) if own == Some(now.start.para) && now.end.para == now.start.para => right += 1,
+            Found::At(now) if now.end.para == now.start.para && smallest_change(&a, &b, para, now.start.para) => {}
+            Found::Gone if own.is_none_or(|own| b[own] != a[para]) => {}
+            Found::Unsure => lost.push(format!("cell {para} of {a:?} -> {b:?}")),
+            found => wrong.push(format!("cell {para} of {a:?} -> {found:?} of {b:?}")),
         }
     }
-    let shortest = wrong.iter().min_by_key(|w| w.len());
-    assert!(wrong.is_empty(), "{} on another cell, {right} right, for example {shortest:?}", wrong.len());
-    assert!(right > 2500, "most are found: {right}");
+    let shortest = |of: &[String]| of.iter().min_by_key(|w| w.len()).cloned();
+    assert!(wrong.is_empty(), "{} wrong, {right} right, for example {:?}", wrong.len(), shortest(&wrong));
+    assert!(right > 2500, "more than half are found: {right}");
+    assert!(!one_other || right == 5000, "one other cell changed: {right} of 5000, for example {:?}", shortest(&lost));
 }
 
 #[test]
@@ -205,4 +258,10 @@ fn comment_place_small_tables_answers_changed() {
 #[test]
 fn comment_place_small_tables_rows_changed() {
     small_tables(&["answer", "add", "remove", "move"]);
+}
+
+/// What happens most: the writer changes one cell somewhere else. Every comment is followed.
+#[test]
+fn comment_place_small_tables_one_other_cell_changed() {
+    small_tables(&["other"]);
 }
