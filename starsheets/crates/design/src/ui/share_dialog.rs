@@ -299,6 +299,8 @@ pub struct ShareOut {
     pub extras: super::share_public::ExtrasOut,
     /// Copy link (needs sign-in), in the bottom bar.
     pub copy: Option<Rect>,
+    /// What the window says about that copy.
+    pub copy_says: Option<(&'static str, Rect)>,
     /// The "They'll see it under Shared with me" line (while someone is being added).
     pub note: Option<Rect>,
     /// Cancel, Save (or Try again / Close while loading).

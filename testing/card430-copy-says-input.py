@@ -3,7 +3,9 @@
 on a secure page and on a plain http one; and when the clipboard refuses, a message says so and Undo brings cut text back.
 Real keyboard and mouse (xdotool). The clipboard is read by pasting into a page that is not Starbase's; another text was
 put there first, so a copy that did nothing shows as OLD.
-Args: secure, http (both)   sheets, docs, slides, notes, drive, links, album, box (all)   works, refused (both)
+Args: secure, http (both)   sheets, docs, slides, notes, drive, photos, links, album, box (all)   works, refused, again (all)
+again = the clipboard refuses once and takes the next copy: the message goes. drive says nothing when the clipboard refuses, as
+Ctrl+V in Drive works all the same; photos (a picture in a Photos folder) does say so.
 links = Share's Copy link and Copy public link in Sheets, Docs and Slides. album = Copy link of a Photos album, and the page
 still answers. box = in Slides, a shape copied and then text in a text box: the menu's Paste brings the text.
 What Slides cuts and pastes is in card430-slides-once-input.py.
@@ -11,16 +13,18 @@ Secure = http://localhost, which browsers treat like https. http = this machine'
 page no clipboard of its own (checked).
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card430-copy-says-input.py [args]
 Exit 1 on a FAIL, 3 when a case itself was broken."""
-import json, os, secrets, socket, subprocess, sys, time
+import base64, json, os, secrets, socket, subprocess, sys, time
 from urllib.parse import quote
 from starbase_browser import session
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 A = sys.argv[1:]
 pick = lambda *all_: [a for a in all_ if a in A] or list(all_)
-ORIGINS, APPS, HOW = pick("secure", "http"), pick("sheets", "docs", "slides", "notes", "drive", "links", "album", "box"), pick("works", "refused")
-HOOK = {"sheets": "starsheets", "docs": "stardocs", "slides": "starslides", "box": "starslides", "notes": "starsheets", "drive": "starsheets", "album": "starsheets"}
+ORIGINS, APPS, HOW = pick("secure", "http"), pick("sheets", "docs", "slides", "notes", "drive", "photos", "links", "album", "box"), pick("works", "refused", "again")
+HOOK = {"sheets": "starsheets", "docs": "stardocs", "slides": "starslides", "box": "starslides", "notes": "starsheets", "drive": "starsheets", "photos": "starsheets", "album": "starsheets"}
 COPY, CUT, CUT_TEXT = "Couldn't copy, press Ctrl+C again", "Couldn't cut, press Ctrl+X again", "Couldn't cut. Undo brings it back"
+LINK_NO, PUBLIC_NO = "Couldn't copy here: select the link above and press Ctrl+C.", "Couldn't copy here: select the address above and press Ctrl+C."
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAEBgIApD5fRAAAAABJRU5ErkJggg=="
 FAILS, INVALIDS, N = [], [], 0
 # A clipboard that refuses, while window.__refuse is on: the browser's own way, and what a page puts in a copy event.
 PAGE = r"""(() => { window.__refuse = false; window.__refused = 0; const no = () => { window.__refused++; };
@@ -98,7 +102,10 @@ def main(origin, app, link=False):
             q = c.request.post(base + "/api/photos/albums", data={"name": name, "files": []})
             if not q.ok: raise Invalid(f"new album: {q.status} {q.text()[:200]}")
             me = next(x["username"] for x in c.request.get(base + f"/api/files/{fid}/sharing").json()["people"] if x["role"] == "owner"); album = f"/?app=photos&album={quote(me + '/' + str(q.json()['id']), safe='')}&test"
-        s.goto(album if app == "album" else "/?test" if app in ("drive", "notes", "album") else f"{path}?file={fid}&test", page=p); time.sleep(5)
+        if app == "photos":
+            q = c.request.post(base + f"/api/files?name={quote(name)}.png&folder=", data=base64.b64decode(PNG), headers={"Content-Type": "application/octet-stream"})
+            if not q.ok: raise Invalid(f"no picture: {q.status} {q.text()[:200]}")
+        s.goto("/?app=photos&test" if app == "photos" else album if app == "album" else "/?test" if app in ("drive", "notes", "album") else f"{path}?file={fid}&test", page=p); time.sleep(5)
         secure = p.evaluate("[isSecureContext, !!navigator.clipboard]")
         if secure != [origin == "secure"] * 2: raise Invalid(f"secure page and clipboard: {secure} on {origin}")
         put_old()
@@ -106,22 +113,23 @@ def main(origin, app, link=False):
 
         shot = lambda n: p.screenshot(path=os.path.join(s.shots, f"{tag}-{n}.png".replace(" ", "-")))
 
-        def button(names, want, what):
+        def button(names, want, what, no):
             """Presses a copy button; `want` is part of what must be on the clipboard."""
-            for how in HOW:
+            for how in [h for h in HOW if h != "again"]:
                 put_old(); at, was = target(*names), None
                 while at != was: time.sleep(0.7); at, was = target(*names), at  # the window grows once the public link is there
-                p.evaluate(f"window.__refuse = {json.dumps(how == 'refused')}; window.__refused = 0"); click(*at); time.sleep(0.8)
+                p.evaluate(f"window.__refuse = {json.dumps(how == 'refused')}; window.__refused = 0"); click(*at); time.sleep(0.2); says = [w for w in ("Copied", LINK_NO, PUBLIC_NO) if w in (state().get("targets") or {})]
                 refused = p.evaluate("window.__refused"); p.evaluate("window.__refuse = false"); shot(f"{what}-{how}"); got = clipboard()
                 if how == "works": check(want in got, f"{tag}: {what} reaches the clipboard", f"wanted {want!r}, got {got!r}")
                 elif got != "OLD" or not refused: raise Invalid(f"{what}: the clipboard was to refuse: asked {refused} times, holds {got!r}")
-                else: print(f"LOOK {tag}: {what} refused: the picture must not say Copied", flush=True)
+                want_says = "Copied" if how == "works" else no
+                check(want_says in says and (how == "works" or "Copied" not in says), f"{tag}: {what} {how}: the window says {want_says!r}", says); time.sleep(2)
 
         if link:
-            click(*target("Share", "bar:share")); time.sleep(1.5); button(["share: copy link"], fid, "Copy link"); button(["Copy public link"], public, "Copy public link")
+            click(*target("Share", "bar:share")); time.sleep(1.5); button(["share: copy link"], fid, "Copy link", LINK_NO); button(["Copy public link"], public, "Copy public link", PUBLIC_NO)
             return
         if app == "album":
-            click(*target("pill-Share")); time.sleep(1.5); button(["Copy link (needs sign-in)", "Copied"], "album=", "Copy link")
+            click(*target("pill-Share")); time.sleep(1.5); button(["Copy link (needs sign-in)", "Copied"], "album=", "Copy link", LINK_NO)
             time.sleep(2)
             try: click(*target("Copy link (needs sign-in)")); alive = bool(state().get("targets"))
             except Invalid: alive = False
@@ -158,20 +166,30 @@ def main(origin, app, link=False):
             t = state().get("targets") or {}; at = next((k for k in t if name in k), None)
             if not at: raise Invalid(f"the file has no target: {sorted(t)[:60]}")
             click(*target(at))
-        ways = [(way, what) for what in ("copy", "cut") for way in (("key",) if app in ("drive", "notes") else ("key", "menu"))]
+        def picture():
+            """A picture chosen with Ctrl and a click."""
+            x, y = target("photos:tile:0"); keys("Escape"); xdo("keydown", "ctrl"); click(x, y); xdo("keyup", "ctrl"); time.sleep(0.4)
+        ways = [(way, what) for what in (("copy",) if app == "photos" else ("copy", "cut")) for way in (("key",) if app in ("drive", "notes", "photos") else ("key", "menu"))]
         letters = lambda: "q" + "".join(secrets.choice("bcdfghkmnpqrstvwz") for _ in range(7))
         go = lambda way, what: keys("ctrl+c" if what == "copy" else "ctrl+x") if way == "key" else menu(what.capitalize())
         for how in HOW:
             for way, what in ways:
+                if how == "again" and (what == "cut" or app == "drive"): continue
                 text = letters(); case = f"{tag}: {what} by {way}"
                 try:
                     put_old()
                     if app == "drive": drive(); text = "Starbase: 1 item " + ("copied" if what == "copy" else "cut")
+                    elif app == "photos": picture(); text = "Starbase: 1 item copied"
                     else: fill(text)
                     if how == "works":
                         go(way, what); time.sleep(0.5); m = said(); got = clipboard()
                         check(got == text, f"{case} reaches the clipboard", f"wanted {text!r}, got {got!r}")
                         check(m not in (COPY, CUT, CUT_TEXT), f"{case} says no failure", m)
+                    elif how == "again":
+                        p.evaluate("window.__refuse = true"); go(way, what); time.sleep(0.6); before = said(); p.evaluate("window.__refuse = false")
+                        if before != COPY: raise Invalid(f"the refused copy said {before!r}")
+                        go(way, what); time.sleep(0.6); m = said(); got = clipboard()
+                        check(m != COPY and got == text, f"{case}: refused once, then copied: the message is gone", f"{m!r}, clipboard {got!r}")
                     else:
                         p.evaluate("window.__refuse = true; window.__refused = 0"); go(way, what); time.sleep(0.8); m = said(); refused = p.evaluate("window.__refused"); p.evaluate("window.__refuse = false")
                         p.screenshot(path=os.path.join(s.shots, f"{b}-{origin}-{app}-{what}-{way}.png"))

@@ -195,6 +195,9 @@ impl Share {
             crate::shell::target(ctx, &format!("share: add {u}"), *tick);
             crate::shell::target(ctx, &format!("share: role {u}"), *menu);
         }
+        for (words, r) in o.copy_says.iter().chain(&o.extras.copy_says) {
+            crate::shell::target(ctx, words, *r);
+        }
         let mut retry = false;
         match o.event.clone() {
             Some(ShareEvent::Close) => self.dialog = None,

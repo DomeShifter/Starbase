@@ -743,6 +743,7 @@ fn copy_html(ctx: &egui::Context, html: &str, text: &str) -> Result<(), String> 
     // copy event, which keeps the HTML as written. The async clipboard API cleans HTML up on
     // write, which may drop the data another Starbase Sheets tab pastes the cells from.
     if page_copy(text, Some(html)) {
+        starbase_design::copy_out::took(ctx);
         return Ok(());
     }
     // Plain http: no clipboard API either.
@@ -774,8 +775,10 @@ fn copy_html(ctx: &egui::Context, html: &str, text: &str) -> Result<(), String> 
                 log::error!("Plain-text clipboard fallback also failed: {e:?}");
                 CELLS_REFUSED.set(true);
                 ctx.request_repaint();
+                return;
             }
         }
+        starbase_design::copy_out::took(&ctx);
     });
     Ok(())
 }
@@ -934,26 +937,21 @@ pub(crate) fn paste_catch(on: bool) {
 /// `__sbClipMark`), and says `refused` when the clipboard does not take it.
 pub(crate) fn clip_mark(ctx: &egui::Context, text: &str, refused: Option<starbase_design::copy_out::Taken>) {
     let Some(w) = web_sys::window() else { return };
-    let say = move |ctx: &egui::Context| {
-        if let Some(refused) = refused {
-            starbase_design::copy_out::say(ctx, refused);
-        }
+    let done = move |ctx: &egui::Context, ok: bool| match refused {
+        _ if ok => starbase_design::copy_out::took(ctx),
+        Some(refused) => starbase_design::copy_out::say(ctx, refused),
+        None => {}
     };
     let mark = js_sys::Reflect::get(&w, &"__sbClipMark".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok());
     let written = mark.and_then(|f| f.call1(&JsValue::NULL, &text.into()).ok()).and_then(|p| p.dyn_into::<js_sys::Promise>().ok());
     let Some(written) = written else {
         // Plain http: the page's copy bridge.
-        if !page_copy(text, None) {
-            say(ctx);
-        }
+        done(ctx, page_copy(text, None));
         return;
     };
     let ctx = ctx.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        if let Err(e) = wasm_bindgen_futures::JsFuture::from(written).await {
-            log::warn!("copying files: {e:?}");
-            say(&ctx);
-        }
+        done(&ctx, wasm_bindgen_futures::JsFuture::from(written).await.is_ok());
     });
 }
 

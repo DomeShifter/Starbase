@@ -32,13 +32,20 @@ pub fn say(ctx: &Context, taken: Taken) {
     crate::ui::message_bar::say(ctx, "clipboard", taken.refused(), None);
 }
 
+/// The clipboard took a copy: the message about one it refused goes.
+pub fn took(ctx: &Context) {
+    crate::ui::message_bar::clear(ctx, "clipboard");
+    ctx.request_repaint();
+}
+
 /// Said by a button that copies, when the clipboard did not take it.
 pub const AGAIN: &str = "Couldn't copy, try again";
 
 /// What became of [`button`]'s copy for `what`, once: whether the clipboard took it. A button says "Copied"
-/// only after this.
+/// only after this. An answer that came while the button was not there is dropped.
 pub fn answered(ctx: &Context, what: &'static str) -> Option<bool> {
-    ctx.data_mut(|d| d.remove_temp(egui::Id::unique(("starbase_copy_button", what))))
+    let (ok, came): (bool, u64) = ctx.data_mut(|d| d.remove_temp(egui::Id::unique(("starbase_copy_button", what))))?;
+    (ctx.cumulative_pass_nr() <= came + 1).then_some(ok)
 }
 
 /// The clipboard's answer to [`button`]. What it took is newer than what the app copied before, so a menu's
@@ -46,8 +53,10 @@ pub fn answered(ctx: &Context, what: &'static str) -> Option<bool> {
 pub(crate) fn answer(ctx: &Context, what: &'static str, ok: bool) {
     if ok {
         starbase_clipboard::forget();
+        took(ctx);
     }
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("starbase_copy_button", what)), ok));
+    let now = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("starbase_copy_button", what)), (ok, now)));
     ctx.request_repaint();
 }
 
@@ -68,10 +77,10 @@ pub fn button(ctx: &Context, what: &'static str, text: &str) {
     }
 }
 
-/// The browser's own clipboard, which only an https page has.
+/// The browser's own clipboard, which only an https page has, and not in every browser.
 #[cfg(target_arch = "wasm32")]
 fn clipboard() -> Option<web_sys::Clipboard> {
-    web_sys::window().filter(|w| w.is_secure_context()).map(|w| w.navigator().clipboard())
+    web_sys::window().filter(|w| w.is_secure_context()).map(|w| w.navigator().clipboard()).filter(|c| !c.is_undefined() && !c.is_null())
 }
 
 /// Writes `text` there and tells `done` whether it was taken.
@@ -155,6 +164,7 @@ pub(crate) fn deliver(
         (None, None) => return,
     };
     if (html.is_some() || write.is_none()) && bridge(&text, html.as_deref()) {
+        took(ctx);
         return;
     }
     match write {
@@ -169,11 +179,7 @@ pub fn end_frame(ctx: &Context, rich: Option<(String, String)>, taken: Taken) {
     let write = clipboard().map(|c| {
         let ctx = ctx.clone();
         move |text: String| {
-            write(&c, &text, move |ok| {
-                if !ok {
-                    say(&ctx, taken);
-                }
-            });
+            write(&c, &text, move |ok| if ok { took(&ctx) } else { say(&ctx, taken) });
         }
     });
     deliver(ctx, rich, taken, starbase_clipboard::copy, write);
