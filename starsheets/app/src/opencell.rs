@@ -4,18 +4,18 @@
 //!
 //! Parked is `sheet_uid` 0, which GridCraft never enters anywhere (`dropped_draft` hands it back).
 //! A cell whose sheet is gone keeps its sheet's number, so the box can say which it was.
-use gridcraft_engine::formula::adjust::Edit;
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::editor::{EditState, sheet_order};
+use starsheets_sync::queue::Heard;
 use starsheets_sync::{self as sync, Change};
 
 pub const NOT_ENTERED: &str = "Not entered";
 
 /// Something arrived from the server and is on screen. `shown`: the workbook before it; `change`
-/// and `edits`: what it was, None and empty for the whole file again. Before `after_engine`, which
+/// what it was, None for the whole file again; `heard`: what the queue made of it. Before `after_engine`, which
 /// would throw the typing away when its sheet came as a new one.
-pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Change>, edits: &[(String, Edit)]) {
+pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Change>, heard: &Heard) {
     let (Some(e), Some(d), Some(shown)) = (app.editor.as_mut(), app.session.active(), shown) else { return };
     if e.doc != d.uid {
         return;
@@ -31,7 +31,7 @@ pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Cha
         return;
     };
     let Some(sheet) = d.wb.sheet(i) else { return };
-    if sync::cell_still_there(was, sheet, e.cell, change, edits) {
+    if sync::cell_still_there(was, sheet, e.cell, change, &heard.edits) {
         if e.sheet_uid != sheet.uid.get() {
             (e.sheet, e.sheet_uid, e.sheet_order) = (i, sheet.uid.get(), sheet_order(&d.wb));
         }

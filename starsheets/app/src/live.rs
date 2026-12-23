@@ -405,7 +405,7 @@ impl Live {
                         // Everything the server did not get goes (again) on top of what it has.
                         let heard = self.queue.welcome(&mut app.session, seq, wb, &done);
                         self.act(app, typing_on, &heard);
-                        crate::opencell::arrived(app, shown.as_deref(), None, &[]);
+                        crate::opencell::arrived(app, shown.as_deref(), None, &heard);
                         let closed = heard.draft.and_then(|moved| close_draft(app, shown, moved));
                         if let Some((title, text)) = heard.says(closed.as_ref().map(|(cell, text)| (cell.as_str(), text.as_str()))) {
                             app.message = Some((title.into(), text));
@@ -428,7 +428,7 @@ impl Live {
                 let (typing_on, shown) = (typing_sheet(app), on_screen(app));
                 let heard = self.queue.applied(&mut app.session, seq, client == self.you, cseq, &change);
                 let changed = self.act(app, typing_on, &heard);
-                crate::opencell::arrived(app, shown.as_deref(), Some(&change), &heard.edits);
+                crate::opencell::arrived(app, shown.as_deref(), Some(&change), &heard);
                 changed
             }
             ToClient::Rejected { cseq, why } => {
@@ -455,7 +455,7 @@ impl Live {
                     let typing_on = typing_sheet(app);
                     let heard = self.queue.reset(&mut app.session, seq, Arc::new(wb));
                     self.act(app, typing_on, &heard);
-                    crate::opencell::arrived(app, current.as_deref(), None, &[]);
+                    crate::opencell::arrived(app, current.as_deref(), None, &heard);
                 }
                 true
             }

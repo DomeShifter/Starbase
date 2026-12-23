@@ -158,6 +158,27 @@ impl Room {
         assert_eq!((e.cell, e.text.as_str()), (at, if draft == Value { "hers" } else { "=C3*2" }), "control");
     }
 
+    /// Ada does something; the server has not got it yet.
+    fn ada_does(&mut self, ops: &[(&str, Json)]) -> ToServer {
+        let app = self.ada.state_mut();
+        for (id, p) in ops {
+            app.session.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id}: {e}"));
+        }
+        let mut steps = app.session.sync_log.replace(Vec::new()).unwrap();
+        assert_eq!(steps.len(), 1, "control: one change");
+        let mut sent = self.q.step(&mut app.session, (steps.remove(0), self.seq), true).send;
+        self.ada.run_steps(2);
+        sent.remove(0)
+    }
+
+    /// The server takes what `ada_does` sent, and answers.
+    fn ada_is_answered(&mut self, sent: &ToServer) {
+        let ToServer::Change { cseq, .. } = sent else { panic!("{sent:?}") };
+        let mine = self.takes(sent);
+        self.gets(Some(&mine), |q, s, seq| q.applied(s, seq, true, *cseq, &mine));
+        self.frame();
+    }
+
     /// Ben does something; the server has it, and Ada's tab has not heard of it yet.
     fn ben_does(&mut self, id: &str, p: Json) -> Vec<Change> {
         self.ben.s.execute(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -195,8 +216,8 @@ impl Room {
         let app = self.ada.state_mut();
         let shown = wb(&app.session);
         let typing_on = app.editor.as_ref().and_then(|e| shown.sheet(e.sheet_in(&shown)?).map(|sh| sh.name.clone()));
-        let Heard { rebuilt, edits, .. } = message(&mut self.q, &mut app.session, self.seq);
-        if rebuilt
+        let heard = message(&mut self.q, &mut app.session, self.seq);
+        if heard.rebuilt
             && let (Some(name), Some(d)) = (typing_on, app.session.active())
             && let Some(e) = app.editor.as_mut()
             && e.sheet_in(&d.wb).is_none()
@@ -206,7 +227,7 @@ impl Room {
             e.sheet_uid = d.wb.sheets[i].uid.get();
             e.sheet_order = gridcraft_ui_egui::editor::sheet_order(&d.wb);
         }
-        crate::opencell::arrived(app, Some(&shown), change, &edits);
+        crate::opencell::arrived(app, Some(&shown), change, &heard);
     }
 
     fn frame(&mut self) {
@@ -450,19 +471,75 @@ fn while_her_last_change_is_on_its_way() {
     let below = ("home.insertRows", rows("8:8"), Enters);
     for (id, p, end) in [("home.insertRows", rows("2:2"), Parks), below, ("cell.set", json!({"cell": "D15", "input": "ben"}), Enters)] {
         let mut room = Room::new(&[]);
-        let app = room.ada.state_mut();
-        app.session.execute("cell.set", json!({"cell": "E9", "input": "first"})).unwrap();
-        let st = app.session.sync_log.replace(Vec::new()).unwrap().remove(0);
-        let first = room.q.step(&mut app.session, (st, room.seq), true).send.remove(0);
+        let first = room.ada_does(&[("cell.set", json!({"cell": "E9", "input": "first"}))]);
         room.ada_types("r4", Value);
         let ben = room.ben_does(id, p);
-        let ToServer::Change { cseq, .. } = &first else { panic!("{first:?}") };
-        let cseq = *cseq;
         room.hears(&ben[0]);
-        let mine = room.takes(&first);
-        room.gets(Some(&mine), |q, s, seq| q.applied(s, seq, true, cseq, &mine));
-        room.frame();
+        room.ada_is_answered(&first);
         room.enter_and_check("while_her_last_change_is_on_its_way", "r4", Value, end);
+    }
+}
+
+/// Her own row change is still on its way, and Ben inserts a row right at hers: the server's
+/// rows are not the ones she counts in.
+fn while_her_row_is_on_its_way(what: &str, id: &str, p: Json) {
+    let mut room = Room::new(&[]);
+    let first = room.ada_does(&[(id, p)]);
+    room.ada_types("r4", Value);
+    let at = place(&wb(&room.server), "r4", "Price").unwrap().1.row + 1;
+    let ben = room.ben_does("home.insertRows", rows(&format!("{at}:{at}")));
+    room.hears(&ben[0]);
+    room.ada_is_answered(&first);
+    room.enter_and_check(what, "r4", Value, Parks);
+}
+
+#[test]
+fn her_own_deleted_row_is_on_its_way() {
+    while_her_row_is_on_its_way("her_own_deleted_row_is_on_its_way", "home.deleteRows", rows("3:3"));
+}
+
+#[test]
+fn her_own_inserted_row_is_on_its_way() {
+    while_her_row_is_on_its_way("her_own_inserted_row_is_on_its_way", "home.insertRows", rows("3:3"));
+}
+
+/// Her copied row, inserted above, goes as whole sheets: it is off her screen as soon as Ben types,
+/// until the server answers.
+#[test]
+fn her_own_inserted_copy_is_off_the_screen() {
+    let mut room = Room::new(&[]);
+    let sent =
+        room.ada_does(&[("edit.copy", json!({"range": "3:3"})), ("selection.set", json!({"range": "2:2"})), ("home.insertCopiedCells", json!({}))]);
+    assert!(matches!(&sent, ToServer::Change { change: Change::State { .. }, .. }), "control: whole sheets");
+    room.ada_types("r4", Value);
+    let was = room.ada.state().editor.as_ref().unwrap().cell;
+    assert_ne!(Some(was), place(&wb(&room.server), "r4", "Price").map(|(_, at)| at), "control: it moved r4 on her screen");
+    let ben = room.ben_does("cell.set", json!({"cell": "D15", "input": "ben"}));
+    room.hears(&ben[0]);
+    room.enter_and_check("her_own_inserted_copy_is_off_the_screen", "r4", Value, Parks);
+}
+
+/// The box shows what was typed as it was typed, also when it reads like one of GridCraft's messages.
+#[test]
+fn the_box_keeps_her_words() {
+    use egui_kittest::kittest::Queryable;
+    for typed in ["the protected sheet", "this does not parse"] {
+        let mut room = Room::new(&[]);
+        room.click(CellRef { row: 4, col: 1 });
+        room.keys(typed);
+        let ben = room.ben_does("home.insertRows", rows("2:2"));
+        room.hears(&ben[0]);
+        room.ada.key_press(egui::Key::Enter);
+        room.ada.run_steps(3);
+        let said = room.ada.state_mut().message.take().expect("control: a box");
+        let mut app = SheetApp::new(session(), Services::default());
+        app.message = Some(said);
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 600.0)).allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+            |ui, (app, boxes): &mut (SheetApp, crate::messages::Messages)| boxes.ui(app, ui.ctx()),
+            (app, crate::messages::Messages::default()),
+        );
+        h.run_steps(4);
+        assert!(h.query_by_label_contains(typed).is_some(), "{typed}: the box shows it");
     }
 }
 
