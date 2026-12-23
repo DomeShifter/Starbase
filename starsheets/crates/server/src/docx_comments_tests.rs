@@ -798,13 +798,13 @@ fn a_date_the_program_brought_up_to_today_moves_no_comment() {
         lands(&s, &letter(&now, "Dear Ann", "Yes").replacen(&now, &format!("{start}{now}{end}"), 1), Some(old));
         let from = letter(&now, "Dear Ann", "Yes").replacen("<w:p>", &format!("<w:p>{start}"), 1).replacen(&now, &format!("{now}{end}"), 1);
         lands(&s, &from, Some(&format!("Keele, {old}")));
-        // Ending or beginning inside the date, where the two read otherwise: still all of it.
+        // Ending or beginning inside the date, where the two read otherwise: still all of it (and the space before it).
         let (shown, cut) = if old.contains("May") { ("23 December 2026", "23 Dec") } else { ("16:45", "16:") };
         let halves = |mark: &str| now.replace(shown, &format!("{cut}</w:t></w:r>{mark}<w:r><w:t>{}", &shown[cut.len()..]));
         let upto = letter(&now, "Dear Ann", "Yes").replacen("<w:p>", &format!("<w:p>{start}"), 1).replacen(&now, &halves(end), 1);
         lands(&s, &upto, Some(&format!("Keele, {old}")));
         let onward = letter(&now, "Dear]", "Yes").replacen(&now, &halves(start), 1);
-        lands(&letter(&was, "Dear", "Yes"), &onward, Some(&format!("{old}¶Dear")));
+        lands(&letter(&was, "Dear", "Yes"), &onward, Some(&format!(" {old}¶Dear")));
     }
 }
 
