@@ -144,6 +144,49 @@ async fn the_gate_itself_guards_bins_drive_tops_and_unlisted_ids() {
     assert_eq!(ask(&app, "GET", &["files", &id], &[], Some("boss"), Value::Null).await, none);
 }
 
+/// A viewer allows no import into the file; an editor may, from a sheet of their own.
+#[tokio::test]
+async fn a_viewer_allows_no_import_into_the_file() {
+    let (app, ip, boss, vic, id) = shared_doc().await;
+    let up = send(&app, &ip, "POST", "/api/files?name=Mine.csv&as_is=1", &vic, &[], b"1\n".to_vec()).await;
+    let mine = up.json["id"].as_str().unwrap_or_else(|| panic!("no upload: {} {}", up.status, up.json)).to_string();
+    let p = ["files", id.as_str(), "imports"];
+    let body = json!({"source": mine});
+    let no = Err((403, json!({"error": "You can only view that."})));
+    assert_eq!(ask(&app, "POST", &p, &[], Some(VIC), body.clone()).await, no);
+    let g = post(&app, &ip, &format!("/api/files/{id}/sharing"), &boss, json!({"people": {VIC: "edit"}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let yes = Err((200, json!({"allowed": true, "source": mine})));
+    assert_eq!(ask(&app, "POST", &p, &[], Some(VIC), body).await, yes, "control: an editor may");
+}
+
+/// Pictures from the web stay blocked in someone else's file until the person allows them.
+#[tokio::test]
+async fn web_pictures_are_blocked_in_someone_elses_file() {
+    let (app, _, _, _, id) = shared_doc().await;
+    for (who, allowed) in [(VIC, false), ("boss", true)] {
+        let got = ask(&app, "GET", &["files", &id, "external"], &[], Some(who), Value::Null).await;
+        assert_eq!(got, Err((200, json!({"allowed": allowed}))), "{who}");
+    }
+}
+
+/// A folder one may only view takes in no folder, moved or copied, not even one's own.
+#[tokio::test]
+async fn a_view_only_folder_takes_no_folder_in() {
+    let (app, ip, boss, vic, _) = shared_doc().await;
+    assert_eq!(send(&app, &ip, "POST", "/api/folders?path=boss&name=Plans", &boss, &[], vec![]).await.status, 201);
+    let g = post(&app, &ip, "/api/folders/sharing?path=boss/Plans", &boss, json!({"people": {VIC: "view"}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    assert_eq!(send(&app, &ip, "POST", &format!("/api/folders?path={VIC}&name=Stuff"), &vic, &[], vec![]).await.status, 201);
+    let stuff = format!("{VIC}/Stuff");
+    let no = Err((403, json!({"error": "You can only view that."})));
+    for act in ["move", "copy"] {
+        let into = |to| [("path", stuff.as_str()), ("to", to)];
+        assert_eq!(ask(&app, "POST", &["folders", act], &into("boss/Plans"), Some(VIC), Value::Null).await, no, "{act}");
+        assert!(ask(&app, "POST", &["folders", act], &into(VIC), Some(VIC), Value::Null).await.is_ok(), "control: {act} in one's own space");
+    }
+}
+
 #[tokio::test]
 async fn a_viewer_cannot_send_can_restore() {
     let (app, ip, boss, vic, id) = shared_doc().await;
