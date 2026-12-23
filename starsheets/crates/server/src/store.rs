@@ -1964,10 +1964,6 @@ impl Store {
         // Card 514: `data` may be built from the empty map a failed read gave this request.
         if failed_reads::refuses(path) {
             eprintln!("Not writing {}: a read of it failed just before, in the same request.", path.display());
-            if let Some(p) = pre {
-                remove_any(&p.tmp);
-            }
-            snap::forget(path);
             return Err(failed_reads::not_saved());
         }
         self.id_map_write(path);

@@ -648,10 +648,10 @@ pub fn account(store: &Store, cfg: &Config, who: &Identity, link: Option<&str>) 
         && !in_group(&who.groups, g)
     {
         // Taken out of the allowed group: their sessions made through single sign-on end now.
-        if let Some(u) = auth::linked(store, &who.issuer, &who.subject) {
-            if let Err(e) = auth::end_sso_sessions(store, &u.username) {
-                eprintln!("{:?} left the allowed group; their sign-ins could not be ended: {e}", u.username);
-            }
+        if let Some(u) = auth::linked(store, &who.issuer, &who.subject)
+            && let Err(e) = auth::end_sso_sessions(store, &u.username)
+        {
+            eprintln!("{:?} left the allowed group; their sign-ins could not be ended: {e}", u.username);
         }
         return Err("not-allowed");
     }

@@ -141,13 +141,19 @@ async fn a_failed_read_while_signing_in_keeps_every_other_sign_in() {
     let count = |all: &Value| all.as_object().unwrap().len();
     let start = count(&on_disk(&path));
     // Each try adds one sign-in, so the n-th is there once there are n more.
-    each_read_fails_once(
+    let said = each_read_fails_once(
         path.clone(),
         async |_| post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "longpassword"})).await,
         |n, all| count(all) > start + n,
     )
     .await;
+    assert!(said > 0, "the person is told it wasn't saved");
     assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200, "the owner is still signed in");
+    // The first read only looks who is asking: that it fails does not stop the new sign-in.
+    crate::store::fail_read_anywhere(&path, 0);
+    let got = post(&app, &ip, "/api/login", &boss, json!({"username": "ann", "password": "longpassword"})).await;
+    assert!(crate::store::end_fail_anywhere(&path), "set-up: that read came");
+    assert_eq!(got.status, 200, "{}", got.json);
 }
 
 #[tokio::test]
@@ -260,6 +266,13 @@ fn after_a_failed_read_that_request_writes_nothing_over_the_file() {
     assert!(add(&s, &path, "e").is_err());
     add(&s, &path, "e").unwrap();
     assert_eq!(s.load_json(&path).keys().collect::<Vec<_>>(), ["a", "b", "c", "d", "e"]);
+}
+
+/// A route that hands the store's error on answers "try again" (503), without file names.
+#[test]
+fn the_answer_is_the_plain_sentence() {
+    let bad: crate::store::Bad = crate::store::failed_reads::not_saved().into();
+    assert_eq!((bad.code, bad.msg.as_str()), (503, SAID));
 }
 
 /// Files with a journal beside them: a line is still added, and a file refused as damaged stays
