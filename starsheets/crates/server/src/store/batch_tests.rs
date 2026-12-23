@@ -362,6 +362,42 @@ fn restore_many_cancel_and_restarts_leave_each_item_in_one_place() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// Card 514: at a start the Bin can't be listed, or isn't there (its share away): which items are
+/// back is not known, so the job stays as it is, and the next start finishes it.
+#[test]
+fn a_put_back_cut_off_waits_for_its_bin() {
+    let (dir, store, ids) = library(3);
+    let items = bin_by_batch(&store, &ids);
+    let id = restore_job(&store, &items);
+    CRASH_AFTER_RECORD.with(|c| c.set(true));
+    assert!(!store.batch_step(&id).unwrap());
+    CRASH_AFTER_RECORD.with(|c| c.set(false));
+    // One of the moves never happened: its item is in the Bin, its empty name stays.
+    let (name, original) = items[1].clone();
+    let bin = store.bin("ann");
+    fs::rename(store.full(&original), bin.join(&name)).unwrap();
+    fs::write(store.full(&original), b"").unwrap();
+    let start = || {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.recover_batches();
+    };
+    let records = || (job(&store, &id), store.load_index(), store.load_json(&store.bin_index_path()));
+    let before = records();
+    crate::store::UNLISTABLE.lock().unwrap().insert(bin.clone());
+    start();
+    crate::store::UNLISTABLE.lock().unwrap().remove(&bin);
+    assert!(records() == before, "the Bin couldn't be listed");
+    let away = store.full("ann/.away");
+    fs::rename(&bin, &away).unwrap();
+    start();
+    assert!(records() == before, "the Bin wasn't there");
+    fs::rename(&away, &bin).unwrap();
+    start();
+    assert_eq!(s(&wait_closed(&store, &id), "state"), "done");
+    assert_eq!(one_place_each(&store, &ids), (0, 3));
+    let _ = fs::remove_dir_all(dir);
+}
+
 // ---------------------------------------------------------------- slice 4: move many
 
 fn move_job(store: &Store, ids: &[String], folder: &str) -> String {
