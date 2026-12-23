@@ -10,7 +10,7 @@ use super::{
     Dialog, call, call_with, me, settings_dialog, settings_room, settings_scroll,
 };
 use crate::account_backups::{self as backups, Reply};
-use crate::account_pure::backup_list_failed;
+use crate::account_pure::{backup_list_failed, backup_list_shown, backups_damaged_line};
 use crate::files::Method;
 use crate::house;
 use crate::theme;
