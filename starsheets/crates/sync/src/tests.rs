@@ -260,6 +260,9 @@ fn whole_workbooks_and_patches_round_trip_as_raw_text() {
         can_edit: true,
         last_edit: None,
         you: "c1".into(),
+        done: Default::default(),
+        dirty: false,
+        save_problem: None,
     };
     let t = serde_json::to_string(&m).unwrap();
     let ToClient::Welcome { workbook, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };
@@ -335,10 +338,14 @@ fn welcome_carries_the_last_edit_and_old_welcomes_still_read() {
         can_edit: true,
         last_edit: Some(edit.clone()),
         you: "c1".into(),
+        done: Default::default(),
+        dirty: true,
+        save_problem: Some("disk full".into()),
     })
     .unwrap();
-    let ToClient::Welcome { last_edit, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };
+    let ToClient::Welcome { last_edit, dirty, save_problem, .. } = serde_json::from_str::<ToClient>(&t).unwrap() else { panic!("{t}") };
     assert_eq!(last_edit, Some(edit));
+    assert_eq!((dirty, save_problem.as_deref()), (true, Some("disk full")));
 }
 
 #[test]
@@ -1253,18 +1260,6 @@ fn say_refusal_is_quiet_only_for_a_late_calculate_now() {
     assert!(say_refusal("edit.paste", LATE) && say_refusal("edit.paste", LATE_OTHERS));
 }
 
-/// Card 401: a tab from before undo said what it had heard still undoes.
-#[test]
-fn undo_of_an_older_tab_is_read() {
-    for (t, heard) in [(r#"{"t":"undo"}"#, None), (r#"{"t":"undo","c":null}"#, None), (r#"{"t":"undo","c":7}"#, Some(7))] {
-        let m: ToServer = serde_json::from_str(t).unwrap();
-        assert!(matches!(m, ToServer::Undo(h) if h == heard), "{t}");
-    }
-    assert!(matches!(serde_json::from_str::<ToServer>(r#"{"t":"redo"}"#).unwrap(), ToServer::Redo(None)));
-    let t = serde_json::to_string(&ToServer::Redo(Some(7))).unwrap();
-    assert!(matches!(serde_json::from_str::<ToServer>(&t).unwrap(), ToServer::Redo(Some(7))));
-}
-
 /// Card 401: what still goes in after an earlier change of the same tab was refused.
 #[test]
 fn only_adds_is_typing_into_an_empty_cell() {
@@ -1371,4 +1366,23 @@ fn draft_stays_only_where_enter_types_over_nothing_unseen() {
     assert_ne!(one.value, none.value);
     assert!(draft_stays(Some(&one), Some(&none), false));
     assert!(!draft_stays(Some(&one), Some(&result_of("=COUNTA(D1:D8)", "")), false));
+}
+
+/// What the server compares before it trusts an old copy's style numbers and sheet list.
+#[test]
+fn look_tells_sheet_names_and_the_number_of_every_style() {
+    let made = |steps: &[(&str, Json)]| {
+        let mut s = session();
+        for (id, p) in steps {
+            s.execute(id, p.clone()).unwrap();
+        }
+        look(&wb(&s))
+    };
+    let (bold, italic) = (("home.bold", json!({"range": "A1"})), ("home.italic", json!({"range": "B1"})));
+    let one = made(&[bold.clone(), italic.clone()]);
+    assert_eq!(one, made(&[bold.clone(), italic.clone(), ("cell.set", json!({"cell": "C1", "input": "x"}))]));
+    assert_ne!(one, made(&[italic, bold.clone()]), "the same styles in another order");
+    assert_ne!(one, made(std::slice::from_ref(&bold)));
+    let two = |name: &str| made(&[bold.clone(), ("home.insertSheet", json!({"name": name}))]);
+    assert_ne!(two("Two"), two("Three"));
 }

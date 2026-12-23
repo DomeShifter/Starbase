@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::{Backups, Reply};
+use super::{Backups, Reply, Took, run_unanswered, saved_words};
 use crate::busyrule::Answer;
 
 #[test]
@@ -22,7 +22,7 @@ fn a_new_backups_state_starts_empty_off_and_unasked() {
 fn each_backups_answer_keeps_its_own_busy_class() {
     let s = String::new;
     let got: Vec<Answer> = [
-        Reply::Settings(json!({})),
+        Reply::Settings(0, json!({})),
         Reply::Enabled(true),
         Reply::List(Vec::new()),
         Reply::ListFailed(s()),
@@ -31,6 +31,9 @@ fn each_backups_answer_keeps_its_own_busy_class() {
         Reply::Key(s()),
         Reply::Frees(s(), s()),
         Reply::Done(s()),
+        Reply::SettingsFailed(s()),
+        Reply::Saved(None),
+        Reply::SaveFailed(s()),
     ]
     .iter()
     .map(Reply::answer)
@@ -47,6 +50,9 @@ fn each_backups_answer_keeps_its_own_busy_class() {
             Answer::BackupKey,
             Answer::BackupFrees,
             Answer::BackupDone,
+            Answer::Backup,
+            Answer::BackupDone,
+            Answer::Error,
         ]
     );
 }
@@ -62,4 +68,208 @@ fn the_form_is_filled_from_the_servers_answer() {
     assert_eq!((b.to.as_str(), b.on, b.hour), ("/disk", false, 5));
     b.fill_backup_form(&json!({ "to": "/disk", "on": true, "set_up": true, "hour": 40 }));
     assert_eq!((b.on, b.hour), (true, 23));
+}
+
+/// Card 510: the tab as it is after the server's settings arrived.
+fn read(to: &str, on: bool, version: &str) -> serde_json::Value {
+    json!({ "to": to, "suggest": "", "on": on, "enabled": true, "set_up": !to.is_empty(), "hour": 3, "version": version, "running": false })
+}
+
+fn opened() -> Backups {
+    let mut b = Backups::default();
+    assert_eq!(b.take_settings(read("/one", true, "v1")), Took { ask_list: true, ..Took::default() });
+    b
+}
+
+/// Save sends a changed choice from any tab, and nothing when nothing was changed.
+#[test]
+fn s510_save_sends_only_what_was_changed() {
+    let mut b = opened();
+    assert!(!b.waiting() && b.window_save().is_none());
+    b.to = " /one/ ".into();
+    assert!(!b.waiting(), "the same folder, written otherwise");
+    b.hour = 5;
+    assert!(b.waiting());
+    assert_eq!(b.window_save(), Some(json!({ "to": "/one", "on": true, "hour": 5 })));
+    let mut b = opened();
+    b.on = false;
+    assert_eq!(b.window_save(), Some(json!({ "to": "/one", "on": false, "hour": 3 })));
+    // The recovery key of a folder used before: only with its switch on, and it alone is a change too.
+    let mut b = opened();
+    b.old_key = " abcd-ef ".into();
+    assert!(!b.waiting());
+    b.has_old = true;
+    assert_eq!(b.window_save(), Some(json!({ "to": "/one", "on": true, "hour": 3, "key": "abcd-ef" })));
+}
+
+/// The tab of backups that were never set up, as the server suggests it.
+fn never_set_up(enabled: bool) -> Backups {
+    let mut b = Backups::default();
+    b.take_settings(json!({ "to": "", "suggest": "/backups", "on": false, "enabled": enabled, "set_up": false, "hour": 3, "version": "v0" }));
+    b
+}
+
+/// Save never sets backups up, whatever was typed: only their own button does.
+#[test]
+fn s510_save_never_sets_backups_up() {
+    let mut b = never_set_up(true);
+    assert_eq!(b.window_save(), None, "a colour was changed, Save pressed while looking at Backups");
+    assert!(!b.not_kept(), "nothing was chosen: nothing to say");
+    let mut b = never_set_up(false);
+    b.hour = 5;
+    assert_eq!(b.window_save(), None, "switched off, never set up, another hour");
+    let mut b = never_set_up(true);
+    b.to = "/two".into();
+    assert_eq!(b.window_save(), None, "a typed folder");
+    assert!(b.not_kept() && b.can_save(), "the window closes with a word about it");
+    assert_eq!(b.first_set_up(), Some(json!({ "to": "/two", "on": true, "hour": 3 })), "positive control: the button does");
+    assert_eq!(b.first_set_up(), None, "once");
+    assert!(!b.can_save());
+    // Set up already: the button's request never goes, and Save has nothing to excuse.
+    let mut b = opened();
+    b.hour = 5;
+    assert!(b.first_set_up().is_none() && !b.not_kept());
+    // Not read yet: neither goes.
+    b.settings = None;
+    assert!(b.first_set_up().is_none() && b.window_save().is_none() && !b.not_kept());
+}
+
+/// After a save the window closes only when nothing else in it waits: Sheets' own choices neither.
+#[test]
+fn s510_a_choice_in_sheets_survives_a_save_on_backups() {
+    let mut b = opened();
+    b.hour = 5;
+    assert!(b.window_save().is_some());
+    b.saved();
+    assert!(b.closes(false, 0), "positive control: nothing waits");
+    assert!(!b.closes(false, 1), "one choice waits in Sheets");
+    assert!(!b.closes(true, 0), "there is something to look at");
+    b.hour = 6;
+    assert!(!b.closes(false, 0), "typed since");
+}
+
+/// An answer to a question asked before the save says nothing: not "Changed on another device", and
+/// what was typed since stays.
+#[test]
+fn s510_an_answer_older_than_the_save_is_not_looked_at() {
+    let mut b = opened();
+    let before = b.changes;
+    b.to = "/two".into();
+    assert!(b.window_save().is_some());
+    b.saved();
+    let after = b.changes;
+    b.hour = 7;
+    assert_eq!(b.take_answer(before, read("/one", true, "v1")), None, "asked before the save");
+    assert_eq!((b.to.as_str(), b.hour), ("/two", 7));
+    assert_eq!(b.take_answer(after, read("/two", true, "v2")), Some(Took::default()), "ours, not another device's");
+    assert_eq!((b.to.as_str(), b.hour, b.waiting()), ("/two", 7, true));
+    assert!(b.take_answer(after, read("/three", true, "v3")).expect("not old").elsewhere, "positive control: another device's is said");
+}
+
+/// No answer to "Back up now" is not a failure: the server may be at it. A refusal is one.
+#[test]
+fn s510_a_backup_without_an_answer_may_still_be_running() {
+    let (words, wrong) = run_unanswered(true, "the file server did not answer in time".into());
+    assert!(!wrong && words.contains("may still be running"), "{words}");
+    assert_eq!(run_unanswered(false, "no room".into()), ("no room".to_string(), true));
+}
+
+/// One save at a time; a save that failed leaves the choice waiting, and the
+/// next Save sends it again.
+#[test]
+fn s510_a_save_that_failed_can_be_sent_again() {
+    let mut b = opened();
+    b.to = "/two".into();
+    let sent = b.window_save();
+    assert!(sent.is_some() && !b.can_save() && b.window_save().is_none(), "one at a time");
+    b.hour = 9;
+    assert!(b.window_save().is_none(), "also when something was changed since");
+    b.hour = 3;
+    b.sent = None; // what Reply::SaveFailed does
+    b.take_settings(read("/one", true, "v1"));
+    assert_eq!(b.to, "/two", "still what was typed");
+    assert!(b.can_save());
+    assert_eq!(b.window_save(), sent);
+    // It was kept after all (only the answer got lost): nothing waits, and nobody else is blamed.
+    b.sent = None;
+    assert_eq!(b.take_settings(read("/two", true, "v2")), Took::default());
+    assert!(!b.waiting());
+}
+
+/// Saved: the form is what the server holds; what was typed after Save was pressed still waits.
+#[test]
+fn s510_saved_choices_no_longer_wait() {
+    let mut b = opened();
+    (b.to, b.has_old, b.old_key) = ("/two".into(), true, "abcd".into());
+    b.window_save();
+    b.saved();
+    assert!(!b.waiting() && b.can_save() && b.old_key.is_empty() && !b.has_old);
+    assert_eq!(b.take_settings(read("/two", true, "v2")), Took::default(), "our own save is not another device's");
+    let mut b = opened();
+    b.to = "/two".into();
+    b.window_save();
+    b.hour = 7;
+    b.saved();
+    assert!(b.waiting());
+    b.take_settings(read("/two", true, "v2"));
+    assert_eq!((b.to.as_str(), b.hour, b.waiting()), ("/two", 7, true));
+    // Cancel pressed while the save was on its way: the form shows what was saved.
+    let mut b = opened();
+    b.to = "/two".into();
+    b.window_save();
+    b.put_away();
+    b.saved();
+    assert_eq!((b.to.as_str(), b.waiting()), ("/two", false));
+}
+
+/// Typed and not saved: kept while the tab is read again, replaced (with a word) only when another
+/// device changed the same settings.
+#[test]
+fn s510_what_was_typed_stays_until_save_or_cancel() {
+    let mut b = opened();
+    b.to = "/two".into();
+    b.take_settings(read("/one", true, "v1"));
+    assert_eq!(b.to, "/two", "read again");
+    // Back from Sheets' own tab: everything is asked for again.
+    b.settings = None;
+    assert!(!b.can_save(), "not before the settings are read again");
+    assert!(!b.take_settings(read("/one", true, "v1")).elsewhere);
+    assert_eq!((b.to.as_str(), b.can_save()), ("/two", true));
+    // Our own switch at the top is another version, not another device.
+    b.mine = true;
+    assert!(!b.take_settings(read("/one", true, "v2")).elsewhere);
+    assert_eq!(b.to, "/two");
+    // Another device chose another folder.
+    assert!(b.take_settings(read("/three", true, "v3")).elsewhere);
+    assert_eq!((b.to.as_str(), b.waiting()), ("/three", false));
+    // Nothing typed: another device's change shows, with a word.
+    assert!(b.take_settings(read("/four", true, "v4")).elsewhere);
+    assert_eq!(b.to, "/four");
+    // Cancel.
+    (b.to, b.on, b.hour, b.has_old, b.old_key) = ("/five".into(), false, 9, true, "abcd".into());
+    (b.delete_ask, b.fresh_ask) = (Some("x".into()), true);
+    b.put_away();
+    assert_eq!((b.to.as_str(), b.on, b.hour, b.waiting()), ("/four", true, 3, false));
+    assert!(b.old_key.is_empty() && b.delete_ask.is_none() && !b.fresh_ask);
+}
+
+/// The window stays open after a save only when there is something to look at.
+#[test]
+fn s510_the_words_after_a_save() {
+    assert!(saved_words(Some("made")).1 && saved_words(Some("found")).1);
+    assert!(!saved_words(Some("made")).0.contains("below"), "said in a message too, where nothing is below");
+    assert_eq!(saved_words(Some("saved")), ("Saved.", false));
+    assert_eq!(saved_words(None), ("Saved.", false));
+}
+
+/// While backups are off a list or people that can't be read are no error at all (card 211).
+#[test]
+fn s510_nothing_failed_while_backups_are_off() {
+    let mut b = Backups::default();
+    let mut v = read("/one", true, "v1");
+    v["enabled"] = json!(false);
+    b.take_settings(v);
+    b.list_failed("no".into());
+    b.people_failed("no".into());
+    assert_eq!((b.list_error.clone(), b.list_shown(false)), (None, "off"));
 }
