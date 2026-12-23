@@ -85,6 +85,9 @@ pub struct Heard {
     /// The rows, columns and cells someone else's change put in, took out or moved: the sheet's
     /// name and the edit. Empty doesn't mean that nothing moved: a sort, for one, isn't listed.
     pub edits: Vec<(String, Edit)>,
+    /// The server's change came in while one of this tab's own that `could_move` cells still waits:
+    /// `edits` count the server's rows, not the ones on screen.
+    pub own_waits: bool,
 }
 
 impl Heard {
@@ -628,6 +631,7 @@ impl Queue {
             kept.push_back(p);
         }
         self.pending = kept;
+        heard.own_waits = remote.is_some() && self.pending.iter().any(|p| crate::could_move(&p.change));
         (heard, given_up, moved)
     }
 }

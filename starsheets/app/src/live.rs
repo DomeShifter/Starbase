@@ -794,7 +794,7 @@ fn restore_draft(app: &mut SheetApp, file: &str) {
     let Some(v) = s.get_item(&key).ok().flatten().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return };
     let _ = s.remove_item(&key);
     if let Some(text) = v["lost"].as_str() {
-        app.message = Some((crate::opencell::NOT_ENTERED.into(), text.into()));
+        app.message = Some((crate::messages::NOT_ENTERED.into(), text.into()));
         return;
     }
     let (sheet, row, col) = (v["sheet"].as_u64().unwrap_or(0), v["row"].as_u64().unwrap_or(0), v["col"].as_u64().unwrap_or(0));

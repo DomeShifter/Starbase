@@ -503,6 +503,19 @@ fn her_own_inserted_row_is_on_its_way() {
     while_her_row_is_on_its_way("her_own_inserted_row_is_on_its_way", "home.insertRows", rows("3:3"));
 }
 
+/// The whole file comes again meanwhile: her row is put back on it, so her place is the same.
+#[test]
+fn the_whole_file_while_her_own_row_is_on_its_way() {
+    let mut room = Room::new(&[]);
+    let first = room.ada_does(&[("home.insertRows", rows("3:3"))]);
+    room.ada_types("r4", Value);
+    let whole = copy(&room.server);
+    room.gets(None, |q, s, seq| q.reset(s, seq, whole));
+    room.frame();
+    room.ada_is_answered(&first);
+    room.enter_and_check("the_whole_file_while_her_own_row_is_on_its_way", "r4", Value, Enters);
+}
+
 /// Her copied row, inserted above, goes as whole sheets: it is off her screen as soon as Ben types,
 /// until the server answers.
 #[test]

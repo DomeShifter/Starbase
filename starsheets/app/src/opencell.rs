@@ -4,13 +4,12 @@
 //!
 //! Parked is `sheet_uid` 0, which GridCraft never enters anywhere (`dropped_draft` hands it back).
 //! A cell whose sheet is gone keeps its sheet's number, so the box can say which it was.
+use crate::messages::NOT_ENTERED;
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::editor::{EditState, sheet_order};
 use starsheets_sync::queue::Heard;
 use starsheets_sync::{self as sync, Change};
-
-pub const NOT_ENTERED: &str = "Not entered";
 
 /// Something arrived from the server and is on screen. `shown`: the workbook before it; `change`
 /// what it was, None for the whole file again; `heard`: what the queue made of it. Before `after_engine`, which
@@ -31,7 +30,7 @@ pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Cha
         return;
     };
     let Some(sheet) = d.wb.sheet(i) else { return };
-    if sync::cell_still_there(was, sheet, e.cell, change, &heard.edits) {
+    if !heard.own_waits && sync::cell_still_there(was, sheet, e.cell, change, &heard.edits) {
         if e.sheet_uid != sheet.uid.get() {
             (e.sheet, e.sheet_uid, e.sheet_order) = (i, sheet.uid.get(), sheet_order(&d.wb));
         }
