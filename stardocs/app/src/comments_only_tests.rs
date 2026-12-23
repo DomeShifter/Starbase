@@ -1,0 +1,421 @@
+//! Card 495: "only the comments differ", on files our own program and the server really write.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
+
+use std::io::{Read, Write};
+
+use serde_json::json;
+use wordcraft_engine::Session;
+use wordcraft_engine::io::{open_bytes, save_bytes};
+
+use super::{Comment, comments_in, only_comments_differ};
+
+const RELS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+const PNG: &[u8] = include_bytes!("../apple-touch-icon.png");
+
+/// The two files the server's own test merges, and what its merge gives: made by calling
+/// `merge(wordcraft-s.docx, wordcraft-u.docx)` in starsheets/crates/server/src/docx_comments_tests.rs
+/// (`a_comment_and_reply_as_starbase_docs_writes_them`) and writing the bytes to
+/// testdata/server-merged.docx.
+const SERVER_START: &[u8] = include_bytes!("../../../starsheets/crates/server/src/testdata/wordcraft-s.docx");
+const SERVER_SENT: &[u8] = include_bytes!("../../../starsheets/crates/server/src/testdata/wordcraft-u.docx");
+const SERVER_MERGED: &[u8] = include_bytes!("testdata/server-merged.docx");
+
+type Parts = Vec<(String, Vec<u8>)>;
+
+fn zipped(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in parts {
+        z.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(bytes).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+fn unzipped(bytes: &[u8]) -> Parts {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    (0..z.len())
+        .map(|i| {
+            let mut f = z.by_index(i).unwrap();
+            let mut b = Vec::new();
+            f.read_to_end(&mut b).unwrap();
+            (f.name().to_string(), b)
+        })
+        .collect()
+}
+
+/// `file` with the first `from` in `part` made `to`; the test is blind if it isn't there.
+fn changed(file: &[u8], part: &str, from: &str, to: &str) -> Vec<u8> {
+    let mut parts = unzipped(file);
+    let p = parts.iter_mut().find(|(n, _)| n == part).unwrap_or_else(|| panic!("no {part}"));
+    let text = String::from_utf8(p.1.clone()).unwrap();
+    assert!(text.contains(from), "{from} is not in {part}: {text}");
+    p.1 = text.replacen(from, to, 1).into_bytes();
+    zipped(&parts)
+}
+
+fn relationships(list: &[(&str, &str)]) -> String {
+    let all: String = list.iter().enumerate().map(|(i, (k, t))| format!(r#"<Relationship Id="rId{}" Type="{k}" Target="{t}"/>"#, i + 1)).collect();
+    format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{all}</Relationships>"#)
+}
+
+/// A document as Word writes one: names our reader doesn't know, one of every kind of part.
+fn word_file(body: &str) -> Vec<u8> {
+    let ns = format!(
+        r#"xmlns:w="{}" xmlns:r="{RELS}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#,
+        super::W
+    );
+    let over = |part: &str, kind: &str| format!(r#"<Override PartName="/{part}" ContentType="{kind}"/>"#);
+    let types = [
+        over("word/document.xml", &format!("{CT}.document.main+xml")),
+        over("word/header1.xml", &format!("{CT}.header+xml")),
+        over("word/footnotes.xml", &format!("{CT}.footnotes+xml")),
+        over("word/styles.xml", &format!("{CT}.styles+xml")),
+        over("word/numbering.xml", &format!("{CT}.numbering+xml")),
+        over("word/settings.xml", &format!("{CT}.settings+xml")),
+        over("docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml"),
+    ]
+    .concat();
+    let picture = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="900000" cy="900000"/><wp:docPr id="1" name="Logo"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="1" name="Logo"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId6"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="900000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let parts = [
+        ("[Content_Types].xml", format!(r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="bin" ContentType="application/octet-stream"/>{types}</Types>"#)),
+        ("_rels/.rels", relationships(&[(&format!("{RELS}/officeDocument"), "word/document.xml"), (super::REL_CORE, "docProps/core.xml")])),
+        ("word/_rels/document.xml.rels", relationships(&[
+            (&format!("{RELS}/styles"), "styles.xml"), (&format!("{RELS}/numbering"), "numbering.xml"), (&format!("{RELS}/settings"), "settings.xml"),
+            (&format!("{RELS}/header"), "header1.xml"), (&format!("{RELS}/footnotes"), "footnotes.xml"), (&format!("{RELS}/image"), "media/image1.png"),
+            ("http://example.com/relationships/thing", "thing.bin"),
+        ])),
+        ("word/document.xml", format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {ns}><w:body>{body}{picture}<w:sectPr><w:headerReference w:type="default" r:id="rId4"/><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>"#)),
+        ("word/header1.xml", format!("<w:hdr {ns}><w:p><w:r><w:t>On top</w:t></w:r></w:p></w:hdr>")),
+        ("word/footnotes.xml", format!(r#"<w:footnotes {ns}><w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>Below</w:t></w:r></w:p></w:footnote></w:footnotes>"#)),
+        ("word/styles.xml", format!(r#"<w:styles {ns}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#)),
+        ("word/numbering.xml", format!(r#"<w:numbering {ns}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#)),
+        ("word/settings.xml", format!(r#"<w:settings {ns}><w:zoom w:percent="90"/><w:defaultTabStop w:val="720"/></w:settings>"#)),
+        ("docProps/core.xml", r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Plan</dc:title><cp:revision>4</cp:revision></cp:coreProperties>"#.to_string()),
+    ];
+    let mut parts: Parts = parts.into_iter().map(|(n, t)| (n.to_string(), t.into_bytes())).collect();
+    parts.push(("word/media/image1.png".into(), PNG.to_vec()));
+    parts.push(("word/thing.bin".into(), b"nobody knows".to_vec()));
+    zipped(&parts)
+}
+
+const BODY: &str = r#"<w:p w:rsidR="00AB12CD"><w:proofErr w:type="spellStart"/><w:r><w:t xml:space="preserve">Hello &amp; good </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>world</w:t></w:r><w:r><w:t xml:space="preserve"> of ours</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Second</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+
+fn session(file: &[u8], who: &str) -> Session {
+    let mut s = Session::new(open_bytes("t.docx", file).unwrap());
+    s.author = who.into();
+    s
+}
+
+/// What the page's File > Save writes (commands.rs: `stamp_save`, then the bytes).
+fn saved(s: &mut Session) -> Vec<u8> {
+    s.stamp_save();
+    save_bytes("t.docx", &s.doc).unwrap()
+}
+
+fn comment_on(s: &mut Session, text: &str, words: &str) -> u64 {
+    s.run("select.text", &json!({ "text": text })).unwrap();
+    s.run("review.newComment", &json!({ "text": words })).unwrap()["id"].as_u64().unwrap()
+}
+
+/// A colleague opens `file`, comments, replies and resolves, and saves.
+fn commented(file: &[u8]) -> Vec<u8> {
+    let mut s = session(file, "Bob");
+    let id = comment_on(&mut s, "wor", "Nice");
+    s.run("review.reply", &json!({ "id": id, "text": "Yes" })).unwrap();
+    comment_on(&mut s, "Cell", "");
+    saved(&mut s)
+}
+
+/// The Word file, and the same as Starbase wrote it.
+fn starts() -> [(&'static str, Vec<u8>); 2] {
+    let word = word_file(BODY);
+    let ours = saved(&mut session(&word, "Ada"));
+    [("a Word file", word), ("a Starbase file", ours)]
+}
+
+#[test]
+fn comments_only_the_servers_own_merge() {
+    assert!(only_comments_differ(SERVER_START, SERVER_MERGED));
+    assert!(only_comments_differ(SERVER_MERGED, SERVER_START), "all comments deleted again");
+    let found = comments_in(SERVER_MERGED).unwrap();
+    let said: Vec<_> = found.iter().map(|c| (c.number, c.author.as_str(), c.words.concat(), c.parent)).collect();
+    assert_eq!(said, [(0, "Mal", "Nice".to_string(), None), (1, "Mal", "Agreed".to_string(), Some(0))]);
+    assert!(comments_in(SERVER_START).unwrap().is_empty());
+    // The same document opened, commented on and saved by our program.
+    assert!(only_comments_differ(SERVER_START, SERVER_SENT));
+}
+
+#[test]
+fn comments_only_our_own_saves() {
+    for (what, start) in starts() {
+        let first = commented(&start);
+        assert!(only_comments_differ(&start, &first), "{what}: comments added");
+        assert!(only_comments_differ(&start, &start), "{what}: nothing changed");
+        // On from there: another reply, one resolved, one deleted, one changed.
+        let mut s = session(&first, "Ada");
+        let ids: Vec<u32> = s.doc.comments.keys().copied().collect();
+        s.run("review.reply", &json!({ "id": ids[0], "text": "Again" })).unwrap();
+        s.run("review.editComment", &json!({ "id": ids[0], "text": "Nicer" })).unwrap();
+        s.run("review.deleteComment", &json!({ "id": ids[2] })).unwrap();
+        let second = saved(&mut s);
+        assert!(only_comments_differ(&first, &second), "{what}: comments changed");
+        // The same, and one letter typed.
+        s.run("select.text", &json!({ "text": "Second" })).unwrap();
+        s.run("text.insert", &json!({ "text": "Third" })).unwrap();
+        assert!(!only_comments_differ(&first, &saved(&mut s)), "{what}: a word typed");
+    }
+}
+
+/// Section 8 of the plan: our program writes a file it wrote the same way again.
+#[test]
+fn comments_only_writing_twice_gives_the_same() {
+    for (what, start) in starts() {
+        let once = save_bytes("t.docx", &open_bytes("t.docx", &start).unwrap()).unwrap();
+        let twice = save_bytes("t.docx", &open_bytes("t.docx", &once).unwrap()).unwrap();
+        for ((name, a), (other, b)) in unzipped(&once).iter().zip(&unzipped(&twice)) {
+            assert_eq!(name, other, "{what}");
+            assert!(a == b, "{what}, {name}:\n{}\n{}", String::from_utf8_lossy(a), String::from_utf8_lossy(b));
+        }
+        assert_eq!(unzipped(&once).len(), unzipped(&twice).len(), "{what}");
+    }
+}
+
+/// One thing changed beside the comments, in every kind of part.
+#[test]
+fn comments_only_sees_everything_else() {
+    const DOC: &str = "word/document.xml";
+    let rows = [
+        ("a letter", DOC, "Second", "Secons"),
+        ("a space", DOC, ">Second<", " xml:space=\"preserve\">Second <"),
+        ("bold gone", DOC, "<w:b/>", ""),
+        ("an attribute nobody knows", DOC, "<w:body>", "<w:body w:new=\"1\">"),
+        ("an element nobody knows", DOC, "</w:body>", "<w:new/></w:body>"),
+        ("a list left", DOC, "<w:ilvl w:val=\"0\"/>", ""),
+        ("the picture's size", DOC, "<wp:extent cx=\"900000\"", "<wp:extent cx=\"800000\""),
+        ("the header", "word/header1.xml", "On top", "On to"),
+        ("a footnote", "word/footnotes.xml", "Below", "Belo"),
+        ("a style", "word/styles.xml", "<w:style ", "<w:style w:custom=\"1\" "),
+        ("the numbering", "word/numbering.xml", "%1.", "%1)"),
+        ("a setting", "word/settings.xml", "720", "710"),
+        ("the title", "docProps/core.xml", "Plan", "Plans"),
+        ("a part nobody knows", "word/thing.bin", "nobody", "somebody"),
+        ("a content type", "[Content_Types].xml", "image/png", "image/gif"),
+        ("a relationship", "word/_rels/document.xml.rels", "relationships/thing", "relationships/things"),
+        ("where the document is", "_rels/.rels", "core-properties", "core-propertie"),
+    ];
+    for (file, start) in starts() {
+        // Both as our program rewrites it and as the server keeps it (every other part as it was).
+        let rewritten = commented(&start);
+        assert!(only_comments_differ(&start, &rewritten), "{file}: the unchanged file is only comments");
+        for (what, part, from, to) in rows {
+            assert!(!only_comments_differ(&start, &changed(&rewritten, part, from, to)), "{file}, rewritten: {what}");
+            assert!(!only_comments_differ(&start, &changed(&start, part, from, to)), "{file}, as it was: {what}");
+        }
+        let with = |f: &dyn Fn(&mut Parts)| {
+            let mut parts = unzipped(&rewritten);
+            f(&mut parts);
+            only_comments_differ(&start, &zipped(&parts))
+        };
+        assert!(with(&|_| ()), "{file}: zipped again");
+        assert!(with(&|p| p.reverse()), "{file}: the parts in another order");
+        assert!(!with(&|p| p.push(("word/new.xml".into(), b"<x/>".to_vec()))), "{file}: a part more");
+        assert!(!with(&|p| p.retain(|(n, _)| n != "word/thing.bin")), "{file}: a part less");
+        assert!(!with(&|p| p.push(("word/Thing.bin".into(), b"x".to_vec()))), "{file}: a name twice");
+        let picture = |p: &mut Parts| p.iter_mut().filter(|(n, _)| n.ends_with(".png")).for_each(|(_, b)| b.push(0));
+        assert!(!with(&picture), "{file}: the picture");
+    }
+}
+
+/// Two pictures change places in the relationships: the list is the same, the document isn't.
+#[test]
+fn comments_only_sees_ids_that_mean_something_else() {
+    let start = saved(&mut session(&word_file(BODY), "Ada"));
+    let newer = commented(&start);
+    let rels = "word/_rels/document.xml.rels";
+    let swapped = |file: &[u8]| {
+        let text = unzipped(file).into_iter().find(|(n, _)| n == rels).map(|(_, b)| String::from_utf8(b).unwrap()).unwrap();
+        let id = |kind: &str| {
+            let one = text.split("<Relationship ").find(|r| r.contains(&format!("/{kind}\""))).unwrap();
+            one.split("Id=\"").nth(1).unwrap().split('"').next().unwrap().to_string()
+        };
+        let (a, b) = (format!("\"{}\"", id("image")), format!("\"{}\"", id("styles")));
+        let new = text.replace(&a, "\"?\"").replace(&b, &a).replace("\"?\"", &b);
+        changed(file, rels, &text, &new)
+    };
+    assert!(only_comments_differ(&start, &newer));
+    assert!(!only_comments_differ(&start, &swapped(&newer)));
+}
+
+/// Our save fills in a missing creation date; one that was there must stay.
+#[test]
+fn comments_only_and_the_creation_date() {
+    let core = "docProps/core.xml";
+    let dated = |f: &[u8], date: &str| {
+        changed(
+            f,
+            core,
+            "</cp:coreProperties>",
+            &format!(
+                "<dcterms:created xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"dcterms:W3CDTF\">{date}</dcterms:created></cp:coreProperties>"
+            ),
+        )
+    };
+    let bare = word_file(BODY);
+    assert!(only_comments_differ(&bare, &commented(&bare)), "filled in by the save");
+    let start = dated(&bare, "2026-01-02T03:04:05Z");
+    let newer = commented(&start);
+    assert!(only_comments_differ(&start, &newer), "kept by the save");
+    assert!(!only_comments_differ(&start, &changed(&newer, core, "2026-01-02", "2026-01-03")), "another date");
+    assert!(!only_comments_differ(&start, &dated(&bare, "2026-01-03T03:04:05Z")), "another date, nothing else");
+}
+
+#[test]
+fn comments_only_never_judges_what_it_cant_read() {
+    let start = saved(&mut session(&word_file(BODY), "Ada"));
+    let newer = commented(&start);
+    assert!(only_comments_differ(&start, &newer));
+    // A damaged entry, in either file, also one that is left out of the comparison.
+    for name in ["word/styles.xml", "word/comments.xml", "word/commentsIds.xml", "word/thing.bin"] {
+        let mut parts = unzipped(&newer);
+        let at = parts.iter().position(|(n, _)| n == name).unwrap();
+        parts[at].1 = b"a part stored as it is, so one byte can be changed".to_vec();
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (n, b) in &parts {
+            z.start_file(n.as_str(), zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+            z.write_all(b).unwrap();
+        }
+        let mut broken = z.finish().unwrap().into_inner();
+        let hit = broken.windows(6).position(|w| w == b"stored").unwrap();
+        broken[hit] = b'S';
+        assert!(!only_comments_differ(&start, &broken), "{name} damaged in the newer file");
+        assert!(!only_comments_differ(&broken, &newer), "{name} damaged in the start file");
+        assert!(!only_comments_differ(&broken, &broken), "{name} damaged in both");
+    }
+    for bad in [&b""[..], b"PK", b"not a file", &newer[..newer.len() / 2], b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"] {
+        assert!(!only_comments_differ(bad, bad) && comments_in(bad).is_err());
+    }
+    let locked =
+        wordcraft_engine::io::save_bytes_with("t.docx", &open_bytes("t.docx", &start).unwrap(), Some("secret"), &Default::default()).unwrap();
+    assert!(!only_comments_differ(&locked, &locked), "a password");
+    // Names or dates hidden, and a comment that has none.
+    for hides in ["removePersonalInformation", "removeDateAndTime"] {
+        let hide = |f: &[u8]| changed(f, "word/settings.xml", "</w:settings>", &format!("<w:{hides}/></w:settings>"));
+        assert!(!only_comments_differ(&hide(&start), &hide(&newer)), "{hides}");
+    }
+    let c = "word/comments.xml";
+    assert!(!only_comments_differ(&start, &changed(&newer, c, "w:author=\"Bob\"", "w:author=\"\"")), "no name");
+    assert!(!only_comments_differ(&start, &changed(&newer, c, "w:date=\"", "w:day=\"")), "no date");
+    assert!(comments_in(&changed(&newer, c, "w:id=\"1\"", "w:id=\"0\"")).is_err(), "two with one number");
+    let extended = "word/commentsExtended.xml";
+    assert!(comments_in(&changed(&newer, extended, "paraIdParent=\"1", "paraIdParent=\"2")).is_err(), "a reply to nothing");
+    // One name written in two ways: programs may each read another one.
+    let twice = |f: &[u8]| {
+        let mut parts = unzipped(f);
+        parts.push(("word/Thing.bin".into(), b"x".to_vec()));
+        zipped(&parts)
+    };
+    assert!(!only_comments_differ(&twice(&start), &twice(&newer)), "a name twice in both");
+    // Another part called a comment one, by its relationship only.
+    let people = |f: &[u8]| changed(f, "word/_rels/document.xml.rels", "http://example.com/relationships/thing", super::COMMENT_PARTS[4].0);
+    let other = changed(&people(&start), "word/thing.bin", "nobody", "somebody");
+    assert!(!only_comments_differ(&people(&start), &other), "an unknown part called people");
+    let rels = "word/_rels/document.xml.rels";
+    let styles = changed(&changed(&start, rels, &format!("{RELS}/styles"), &format!("{RELS}/comments")), "word/styles.xml", "Normal", "Other");
+    assert!(!only_comments_differ(&start, &styles), "the styles called comments");
+}
+
+/// The server cuts a run in two around its marks, and writes a text's characters its own way.
+#[test]
+fn comments_only_joins_only_what_was_cut() {
+    let p = |runs: &str| word_file(&format!("<w:p>{runs}</w:p>"));
+    let start = p(r#"<w:r w:rsidR="1"><w:rPr><w:i/></w:rPr><w:t> one &#8220;two&quot; three </w:t><w:tab/></w:r>"#);
+    let cut = |mark: &str, second: &str| {
+        p(&format!(
+            r#"<w:r w:rsidR="1"><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">one </w:t></w:r><w:commentRangeStart w:id="7"/>{second}<w:commentRangeEnd w:id="7"/>{mark}<w:r w:rsidR="1"><w:rPr><w:i/></w:rPr><w:t xml:space="preserve"> three</w:t><w:tab/></w:r>"#
+        ))
+    };
+    let two = "<w:r w:rsidR=\"1\"><w:rPr><w:i/></w:rPr><w:t xml:space=\"preserve\">\u{201C}two\"</w:t></w:r>";
+    let mark = r#"<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="7"/></w:r>"#;
+    assert!(only_comments_differ(&start, &cut(mark, two)));
+    // A run with a mark AND a letter keeps the letter.
+    assert!(!only_comments_differ(&start, &cut(&mark.replace("</w:r>", "<w:t>x</w:t></w:r>"), two)), "a letter beside the mark");
+    assert!(!only_comments_differ(&start, &cut("<w:r><w:br/></w:r>", two)), "a line break, no mark");
+    assert!(!only_comments_differ(&start, &cut(mark, &two.replace("<w:i/>", "<w:b/>"))), "other formatting");
+    assert!(!only_comments_differ(&start, &cut(mark, &two.replace("rsidR=\"1\"", "rsidR=\"2\""))), "another run attribute");
+    assert!(!only_comments_differ(&start, &cut(mark, &two.replace("two", "two "))), "a space");
+    // Further on the same letters may stand for something else.
+    let renamed = |inner: &str| p(&format!("<w:r><w:t>one</w:t></w:r><x xmlns:w=\"urn:other\">{inner}</x>"));
+    assert!(!only_comments_differ(&renamed(""), &renamed("<w:commentRangeStart w:id=\"1\"/>")), "not a mark");
+}
+
+#[test]
+fn comments_only_reads_every_field() {
+    let mut s = session(&word_file(BODY), "Bob \u{201C}B\u{201D} & Co");
+    let id = u32::try_from(comment_on(&mut s, "wor", "One\ttab")).unwrap();
+    s.run("review.reply", &json!({ "id": id, "text": "Yes & no" })).unwrap();
+    s.doc.comments.get_mut(&id).unwrap().resolved = true;
+    let dates: Vec<String> = s.doc.comments.values().map(|c| c.date.clone()).collect();
+    let one = |number: u32, words: &str, resolved, parent| Comment {
+        number,
+        date: dates[usize::from(parent != None)].clone(),
+        author: "Bob \u{201C}B\u{201D} & Co".into(),
+        words: vec![words.into()],
+        resolved,
+        parent,
+    };
+    assert_eq!(comments_in(&saved(&mut s)).unwrap(), [one(id, "One\ttab", true, None), one(id + 1, "Yes & no", false, Some(id))]);
+}
+
+/// How long it takes: 100 pages, 40 pictures. Run by hand; the bar is judged in the browser.
+#[test]
+#[ignore = "a measurement"]
+fn comments_only_time_for_100_pages() {
+    let para = |i: usize| {
+        format!(
+            "<w:p><w:r><w:t xml:space=\"preserve\">Paragraph {i} says </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>something</w:t></w:r><w:r><w:t xml:space=\"preserve\"> about the plan for next year, in a line or two of text that fills the page.</w:t></w:r></w:p>"
+        )
+    };
+    let body = BODY.to_string() + &(0..2_500).map(para).collect::<String>();
+    let mut parts = unzipped(&word_file(&body));
+    let mut x = 1_u32;
+    let noise: Vec<u8> = std::iter::repeat_with(|| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x.to_le_bytes()[0]
+    })
+    .take(200_000)
+    .collect();
+    for i in 0..40_u8 {
+        let mut b = noise.clone();
+        b[0] = i;
+        parts.push((format!("word/media/photo{i}.png"), b));
+        let (n, k) = (format!("photo{i}"), format!("{RELS}/image"));
+        let rels = parts.iter_mut().find(|(n, _)| n == "word/_rels/document.xml.rels").unwrap();
+        rels.1 = String::from_utf8(rels.1.clone())
+            .unwrap()
+            .replace("</Relationships>", &format!("<Relationship Id=\"{n}\" Type=\"{k}\" Target=\"media/{n}.png\"/></Relationships>"))
+            .into_bytes();
+        let doc = parts.iter_mut().find(|(n, _)| n == "word/document.xml").unwrap();
+        let text = String::from_utf8(doc.1.clone()).unwrap();
+        let from = text.find("<w:p><w:r><w:drawing>").unwrap();
+        let end = from + text[from..].find("</w:p>").unwrap() + 6;
+        doc.1 = format!("{}{}{}", &text[..end], text[from..end].replace("rId6", &n), &text[end..]).into_bytes();
+    }
+    let word = zipped(&parts);
+    let ours = saved(&mut session(&word, "Ada"));
+    let timed = |what: &str, start: &[u8], newer: &[u8]| {
+        let mut ms: Vec<u128> = (0..9)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                assert!(only_comments_differ(start, newer));
+                t.elapsed().as_millis()
+            })
+            .collect();
+        ms.sort_unstable();
+        println!("TIME {what}: median {} ms, {} to {} ms, {} KB", ms[4], ms[0], ms[8], newer.len() / 1024);
+    };
+    timed("a Starbase file", &ours, &commented(&ours));
+    timed("a Word file a colleague saved", &word, &commented(&word));
+}
