@@ -42,7 +42,19 @@ fn within_a_minute(mut ok: impl FnMut() -> bool) -> bool {
 fn healthcheck_and_the_bin_clean_up_start_with_the_server() {
     let root = tempfile::tempdir().unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let healthcheck = || program(root.path(), port).arg("healthcheck").status().unwrap().code();
+    // A `healthcheck` that never ends fails the test (and is stopped) instead of hanging it.
+    let healthcheck = || {
+        let mut asked = Server(program(root.path(), port).arg("healthcheck").spawn().unwrap());
+        let mut ended = None;
+        assert!(
+            within_a_minute(|| {
+                ended = asked.0.try_wait().unwrap();
+                ended.is_some()
+            }),
+            "healthcheck gave no answer in a minute"
+        );
+        ended.unwrap().code()
+    };
     assert_eq!(healthcheck(), Some(1), "no server is running");
 
     let _server = Server(program(root.path(), port).spawn().unwrap());
