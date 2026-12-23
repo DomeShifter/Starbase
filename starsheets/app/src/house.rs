@@ -1604,11 +1604,11 @@ mod tests {
     #[test]
     fn card484_a_message_shown_by_one_test_is_not_seen_by_another() {
         let shown = std::thread::spawn(|| {
-            let ctx = egui::Context::default();
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut h = egui_kittest::Harness::new_ui(|ui| {
                 super::toast(ui.ctx(), "Copied");
                 super::show_message(ui.ctx());
             });
+            h.step();
             super::toast_text()
         });
         assert_eq!(shown.join().unwrap().as_deref(), Some("Copied"));
