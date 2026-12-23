@@ -45,7 +45,7 @@ def check(ok, what, d=""):
     if not ok: FAILS.append(what)
 
 
-def cases(s, p, state, run, click, menu, clipboard, put_old, tag, secure):
+def cases(s, p, state, run, click, menu, clipboard, put_old, tag):
     """A new deck of three slides each time; the slide is clicked in the list with the mouse."""
     def slides():
         """The titles in the deck, in order."""
@@ -285,7 +285,7 @@ def main(origin):
         if secure != [origin == "secure"] * 2: raise Invalid(f"secure page and clipboard: {secure} on {origin}")
         put_old()
         if clipboard() != "OLD": raise Invalid("the reading page does not read the clipboard")
-        cases(s, p, state, run, click, menu, clipboard, put_old, f"{b} {origin}", origin == "secure")
+        cases(s, p, state, run, click, menu, clipboard, put_old, f"{b} {origin}")
 
 
 SECURE = os.environ.get("SBK_BASE", "http://localhost:3099")
