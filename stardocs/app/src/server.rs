@@ -1748,7 +1748,7 @@ impl Link {
         let mut s = self.state.borrow_mut();
         s.saved = Saved::Offline;
         if let (Some(id), Some((_, user, _))) = (s.id.clone(), s.me.clone()) {
-            let u = Unsent { at: now() / 1000.0, version: save.base.clone(), name: s.name.clone(), bytes: save.bytes.clone() };
+            let u = Unsent { at: now() / 1000.0, version: save.base.clone(), name: s.name.clone(), bytes: save.bytes.clone(), comments_only: false };
             starbase_design::browser::keep_unsent(&starbase_design::save::unsent_key("docs", &user, &id), &u.to_text());
         }
     }

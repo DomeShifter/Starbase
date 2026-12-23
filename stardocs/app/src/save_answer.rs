@@ -22,6 +22,44 @@ pub fn renamed_meanwhile(sent: &str, now: &str) -> Option<String> {
     (now != sent).then(|| now.rsplit_once('.').map_or(now, |(stem, _)| stem).to_string())
 }
 
+/// Today's behaviour, until the fix.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Unknown,
+    Comment,
+    Edit,
+}
+
+#[cfg(test)]
+impl Mode {
+    pub fn seen(self, commenter: bool, _edited: bool) -> Mode {
+        if commenter { Mode::Comment } else { Mode::Edit }
+    }
+
+    pub fn word(self) -> &'static str {
+        if self == Mode::Comment { "comment" } else { "edit" }
+    }
+}
+
+#[cfg(test)]
+pub fn refused(said: &str) -> String {
+    format!("Not saved ({said}).")
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Told {
+    pub not_saved: Option<String>,
+    pub note: Option<String>,
+}
+
+#[cfg(test)]
+pub fn told(_answer: &serde_json::Value) -> Told {
+    Told::default()
+}
+
 #[cfg(test)]
 #[path = "save_answer_tests.rs"]
 mod tests;

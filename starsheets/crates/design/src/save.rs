@@ -237,6 +237,8 @@ pub struct Unsent {
     /// The file's name then.
     pub name: String,
     pub bytes: Vec<u8>,
+    /// Their person could only comment on the file (Docs, card 495).
+    pub comments_only: bool,
 }
 
 /// The browser key for one app's unsent changes of `file` by signed-in person `user`: another
@@ -261,7 +263,7 @@ impl Unsent {
         let version = it.next()?.to_string();
         let name = it.next()?.to_string();
         let bytes = base64_decode(it.next()?)?;
-        (now - at <= UNSENT_KEEP_DAYS * 86_400.0 && at <= now + 86_400.0).then_some(Unsent { at, version, name, bytes })
+        (now - at <= UNSENT_KEEP_DAYS * 86_400.0 && at <= now + 86_400.0).then_some(Unsent { at, version, name, bytes, comments_only: false })
     }
 }
 
