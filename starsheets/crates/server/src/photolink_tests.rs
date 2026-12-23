@@ -54,17 +54,29 @@ fn has_word(text: &str, after: &str) -> bool {
     })
 }
 
-/// Whether product code names the Photos module: a `photos::` path, or `photos` in a `use`.
-fn names_photos(text: &str) -> bool {
-    let code = product(text);
-    let used = code.split(';').any(|s| {
+/// The `use` statements of product code that name the Photos module, each from its `use` line on.
+fn uses_of_photos(code: &str) -> Vec<String> {
+    let of = |s: &str| {
         let at = s.lines().position(|l| {
             let l = l.trim_start();
             l.starts_with("use ") || l.starts_with("pub") && l.contains(" use ")
-        });
-        at.is_some_and(|n| has_word(&s.lines().skip(n).collect::<Vec<_>>().join("\n"), ""))
-    });
-    has_word(&code, "::") || used
+        })?;
+        let used = s.lines().skip(at).collect::<Vec<_>>().join("\n").trim().to_string();
+        has_word(&used, "").then_some(used)
+    };
+    code.split(';').filter_map(of).collect()
+}
+
+/// Whether product code names the Photos module: a `photos::` path, or `photos` in a `use`.
+fn names_photos(text: &str) -> bool {
+    let code = product(text);
+    has_word(&code, "::") || !uses_of_photos(&code).is_empty()
+}
+
+/// Whether the file `name` hands Photos on to others: a `pub use` of it, or any `use` of it in
+/// main.rs (the crate's top, where a plain `use` can be seen from every file).
+fn hands_photos_on(name: &str, text: &str) -> bool {
+    uses_of_photos(&product(text)).iter().any(|u| u.starts_with("pub") || name == "main.rs")
 }
 
 #[test]
@@ -83,6 +95,24 @@ fn only_the_door_and_the_files_above_photos_name_photos() {
     }
     found.sort();
     assert_eq!(found, ABOVE, "call Photos through crate::photolink (left: files that name photos)");
+    let open: Vec<&str> = ABOVE.iter().copied().filter(|f| hands_photos_on(f, &std::fs::read_to_string(src.join(f)).unwrap())).collect();
+    assert!(open.is_empty(), "these files make Photos reachable past the door: {open:?}");
+}
+
+#[test]
+fn the_scan_sees_photos_handed_on() {
+    for bad in [
+        "pub use crate::photos::file_moved;",
+        "pub(crate) use photos::locked;",
+        "pub(super) use crate::{\n    auth,\n    photos,\n};",
+        "fn a() {}\npub use crate::photos as pictures;",
+    ] {
+        assert!(hands_photos_on("start.rs", bad), "{bad}");
+    }
+    assert!(hands_photos_on("main.rs", "use photos::service;"), "every file sees a use at the crate's top");
+    for fine in ["use crate::photos;", "pub use crate::auth;\nuse crate::photos::service;", "pub fn a() { photos::service(s); }"] {
+        assert!(!hands_photos_on("start.rs", fine), "{fine}");
+    }
 }
 
 #[test]
@@ -132,12 +162,13 @@ async fn a_removed_account_leaves_every_album_and_takes_its_own_along() {
     assert_eq!(photos::albums::load_for(&app, "ann").len(), 1, "ann keeps her album");
 }
 
-/// A backup first has Photos put a fresh copy of its index in the settings folder.
+/// A backup holds a copy of the photo index: Photos makes it before the files are read.
 #[tokio::test]
 async fn a_backup_carries_a_fresh_copy_of_the_photo_index() {
     let (app, _ip, _boss) = owned().await;
     let _photos = photos::service(&app.store).expect("photos starts");
     let copy = app.store.meta().join(photos::index_copy::META_COPY);
+    let inside = copy.strip_prefix(&app.store.root).unwrap().to_path_buf();
     let base = crate::testapp::temp_folder("starbase-photolink-backup");
     std::fs::create_dir_all(&base).unwrap();
     let to = base.join("backups");
@@ -150,10 +181,49 @@ async fn a_backup_carries_a_fresh_copy_of_the_photo_index() {
     .unwrap();
     assert!(!copy.exists(), "control: no copy yet");
     crate::backup::start(&base).unwrap().run(&base, &app.store.root, "test").unwrap();
-    assert!(copy.is_file(), "the backup asked Photos for no copy of its index");
+    let kept = crate::backup::list(&base).unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let back = base.join("restored");
+    crate::backup::restore_skipping(&base, kept[0]["id"].as_str().unwrap(), "", &back, &|_| None).unwrap();
+    assert!(back.join(".starsheets/users.json").is_file(), "control: the settings folder came back");
+    let bytes = std::fs::read(back.join(inside)).expect("the backup holds no copy of the photo index");
+    assert!(bytes.starts_with(b"SQLite format 3"), "a whole index file");
 }
 
-/// The poster of a video in Drive is a picture of that video.
+/// The boxes of an MP4 (or of one of its boxes): each kind with its whole bytes.
+fn boxes(mut rest: &[u8]) -> Vec<(&[u8], &[u8])> {
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let size = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+        assert!((8..=rest.len()).contains(&size), "a plain box: {size} of {}", rest.len());
+        let (one, more) = rest.split_at(size);
+        out.push((&one[4..8], one));
+        rest = more;
+    }
+    out
+}
+
+/// `mp4` with its cover picture listed before its film, as some programs write it. (ffmpeg puts
+/// the tags, `udta`, last in `moov`; `moov` is at the end of the file, so no other place moves.)
+fn cover_first(mp4: &[u8]) -> Vec<u8> {
+    let all = boxes(mp4);
+    let (last, front) = all.split_last().unwrap();
+    assert_eq!(last.0, b"moov", "moov is at the end");
+    let mut inner = boxes(&last.1[8..]);
+    assert!(inner.iter().any(|b| b.0 == b"udta"), "the clip has a cover");
+    inner.sort_by_key(|b| match b.0 {
+        b"mvhd" => 0,
+        b"udta" => 1,
+        _ => 2,
+    });
+    let mut out: Vec<u8> = front.iter().flat_map(|b| b.1).copied().collect();
+    out.extend(&last.1[..8]);
+    out.extend(inner.iter().flat_map(|b| b.1));
+    assert_eq!(out.len(), mp4.len());
+    out
+}
+
+/// The poster of a video in Drive is a picture of the film, not the cover stored in the file.
 #[test]
 fn a_videos_poster_is_a_picture_of_it() {
     let root = crate::testapp::temp_folder("starbase-photolink-poster");
@@ -161,17 +231,23 @@ fn a_videos_poster_is_a_picture_of_it() {
     std::fs::create_dir_all(store.meta()).unwrap();
     let clip = store.full("clip.mp4");
     let o = Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=320x180:d=1", "-c:v", "mpeg4"])
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=320x180:d=1", "-f", "lavfi", "-i", "color=c=blue:s=200x200:d=1"])
+        .args(["-map", "0:v", "-map", "1:v", "-c:v:0", "mpeg4", "-c:v:1", "png", "-frames:v:1", "1", "-disposition:v:1", "attached_pic"])
         .arg(&clip)
         .output()
         .unwrap();
     assert!(o.status.success(), "ffmpeg makes the clip: {}", String::from_utf8_lossy(&o.stderr));
+    std::fs::write(&clip, cover_first(&std::fs::read(&clip).unwrap())).unwrap();
+    let middle = |png: &[u8]| {
+        let img = image::load_from_memory(png).unwrap().to_rgb8();
+        img.get_pixel(img.width() / 2, img.height() / 2).0
+    };
+    let c = middle(&crate::photolink::extract_cover(std::fs::File::open(&clip).unwrap()).unwrap());
+    assert!(c[2] > 180 && c[0] < 80, "control: the stored cover is blue: {c:?}");
+
     let version = Store::file_version(&std::fs::metadata(&clip).unwrap());
-    let png = crate::thumbs::video_poster(&store, "clip1", "clip.mp4", &version).unwrap();
-    let img = image::load_from_memory(&png).unwrap().to_rgb8();
-    assert!(img.width() > img.height(), "the clip's shape: {}x{}", img.width(), img.height());
-    let p = img.get_pixel(img.width() / 2, img.height() / 2).0;
-    assert!(p[0] > 180 && p[1] < 80 && p[2] < 80, "red like the clip: {p:?}");
+    let p = middle(&crate::thumbs::video_poster(&store, "clip1", "clip.mp4", &version).unwrap());
+    assert!(p[0] > 180 && p[1] < 80 && p[2] < 80, "red like the film: {p:?}");
 }
 
 /// Kept link previews are found again after an update: an address has the same number for good

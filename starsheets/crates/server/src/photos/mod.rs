@@ -550,7 +550,6 @@ fn sidecar_edits_at(store: &Store, path: &str, geo: impl FnOnce() -> Option<side
     )
 }
 
-/// The photo service of `store`, started on first use.
 /// Copies the index of `store`'s Photos, if it runs (Starbase's backup calls this first, so the
 /// backup carries a fresh copy in the settings folder).
 pub fn copy_index_of(store: &Store) {
@@ -673,6 +672,7 @@ pub(crate) fn watcher_for(root: &Path) {
     WITH_WATCHER.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
 }
 
+/// The photo service of `store`, started on first use.
 pub fn service(store: &Store) -> Option<Arc<Photos>> {
     let mut all = SERVICES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = all.get(&store.root) {
