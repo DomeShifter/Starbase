@@ -59,10 +59,14 @@ async fn the_store_reads_the_caller_never_the_address() {
     let sent: HashMap<String, String> = ASKED.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let up = post(&app, &ip, "/api/files/uploads?name=Mine.bin&size=5&as_is=1", &boss, json!(null)).await;
     assert!(up.status < 300, "{:?}", up.json);
-    let ask = |m: &str, p: &[&str], by: &Caller, body: &[u8]| match app.store.route(m, &words(p), &sent, by, None, body) {
-        Ok(Reply::Json(v, code)) => (code, v),
-        Ok(_) => panic!("not an answer in words"),
-        Err(b) => (b.code, json!(b.msg)),
+    // Under the store lock, as main.rs asks: a job started here writes its record on its own thread.
+    let ask = |m: &str, p: &[&str], by: &Caller, body: &[u8]| {
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        match app.store.route(m, &words(p), &sent, by, None, body) {
+            Ok(Reply::Json(v, code)) => (code, v),
+            Ok(_) => panic!("not an answer in words"),
+            Err(b) => (b.code, json!(b.msg)),
+        }
     };
     let nobody = Caller::default();
     let me = Caller { who: "boss".into(), space: "boss".into(), ..Default::default() };
