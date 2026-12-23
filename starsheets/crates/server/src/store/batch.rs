@@ -109,7 +109,7 @@ thread_local! {
     pub(crate) static STOP_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
-/// Tests (card 514): run by a chunk of this thread once its moves are planned, before the first.
+// Tests (card 514): run by a chunk of this thread once its moves are planned, before the first.
 #[cfg(test)]
 thread_local! {
     pub(crate) static AFTER_PLANNING: std::cell::Cell<Option<fn(&Store)>> = const { std::cell::Cell::new(None) };

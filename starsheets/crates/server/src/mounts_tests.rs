@@ -973,6 +973,16 @@ fn linked_folder_items_can_be_shared_and_nothing_beside_them_shows() {
     let bob = Access::new(&f.store, true, Some(&f.bob));
     assert!(bob.my_file_share(&board, crate::publiclink::live_files(&f.store).contains(&board)).is_none(), "bob's Sharing list is empty");
     let _ = root_id;
+
+    // Card 514: the shares can't be ended just now: the link ends all the same, and it is said.
+    sharing::update(&f.store, Item::File(&board), &board_path, &json!({"people": {"carl": "edit"}}), Role::Owner).unwrap();
+    crate::publiclink::update(&f.store, &board, &json!({"public": {"on": true}})).unwrap();
+    let block = f.store.meta().join("sharing.json.tmp/x");
+    fs::create_dir_all(&block).unwrap();
+    let said = take_folder(&f.store, root, Some("bob")).unwrap_err().to_string();
+    fs::remove_dir_all(block.parent().unwrap()).unwrap();
+    assert!(said.contains("The folder is taken back, but"), "{said}");
+    assert_eq!(crate::publiclink::describe(&f.store, &board)["on"], false);
 }
 
 #[test]

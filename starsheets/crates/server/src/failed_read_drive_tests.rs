@@ -4,9 +4,8 @@
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-use super::*;
 use crate::failed_read_moves_tests::{W, enc, ok, world};
-use crate::tests::{post, send};
+use crate::tests::{cookie_of, post, send};
 
 /// Every look at this server's ids reads the disk until this goes.
 struct Unkept([PathBuf; 2]);
@@ -21,7 +20,8 @@ impl Unkept {
 
 impl Drop for Unkept {
     fn drop(&mut self) {
-        self.0.iter().for_each(|p| drop(crate::store::UNKEPT.lock().unwrap_or_else(|e| e.into_inner()).remove(p)));
+        let mut unkept = crate::store::UNKEPT.lock().unwrap_or_else(|e| e.into_inner());
+        unkept.retain(|p| !self.0.contains(p));
     }
 }
 
@@ -145,5 +145,39 @@ async fn a_batch_that_cannot_end_the_shares_does_the_rest_and_says_so() {
             assert_eq!((by_name, link), (*name == "sharing.json", *name == "publiclinks.json"), "{name}");
             assert!(*name == "index.json" || place(&w, id).starts_with(&to));
         }
+    }
+}
+
+/// Somebody's shares can't be taken off once their account is gone: their folder still goes to the
+/// owner, so a new account with that name finds nothing of theirs there.
+#[tokio::test]
+async fn a_removed_accounts_folder_never_waits_for_the_next_one() {
+    let w = world().await;
+    let file = crate::failed_read_moves_tests::person(&w, "pat").await;
+    w.block("sharing.json");
+    let got = w.call("DELETE", "/api/users?username=pat", &w.boss).await;
+    w.unblock("sharing.json");
+    assert!(got.status >= 300 && got.json.to_string().contains("The account is removed, but"), "{}", got.json);
+    assert!(place(&w, &file).starts_with("boss/Removed"));
+    assert!(!w.app.store.full("pat").exists());
+}
+
+/// The desktop apps can't be signed out after a new password: the rest is, and this tab stays in.
+#[tokio::test]
+async fn a_new_password_keeps_this_tab_signed_in_whatever_fails() {
+    let w = world().await;
+    let login = json!({"username": "bea", "password": "longpassword"});
+    let bea = cookie_of(&post(&w.app, &w.ip, "/api/login", "", login.clone()).await);
+    let other = cookie_of(&post(&w.app, &w.ip, "/api/login", "", login).await);
+    crate::devices::new_token(&w.app.store, "bea", "Laptop", false).unwrap();
+    w.block("devices.json");
+    let new = json!({"password": "anotherpassword", "current_password": "longpassword"});
+    let got = post(&w.app, &w.ip, "/api/me", &bea, new).await;
+    w.unblock("devices.json");
+    assert!(got.status >= 300 && got.json.to_string().contains("signed out"), "{}", got.json);
+    let now = cookie_of(&got);
+    assert_eq!(w.call("GET", "/api/files", &now).await.status, 200, "this tab");
+    for old in [&bea, &other] {
+        assert_eq!(w.call("GET", "/api/files", old).await.status, 401, "the others");
     }
 }
