@@ -36,6 +36,8 @@ pub mod best_copy;
 mod best_copy_taken_tests;
 #[cfg(test)]
 mod best_copy_tests;
+#[cfg(test)]
+mod cache_fault_tests;
 pub mod copy_marks;
 #[cfg(test)]
 mod copy_marks_tests;
@@ -76,8 +78,6 @@ pub mod keep_merge;
 pub mod library;
 #[cfg(test)]
 mod lock_guard_tests;
-#[cfg(test)]
-mod cache_fault_tests;
 pub mod locked;
 pub mod lookalike;
 pub mod lookalike_ai;

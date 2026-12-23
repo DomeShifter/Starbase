@@ -16,7 +16,14 @@ fn an_unwritable_cache_folder_is_told_to_the_owner_only() {
     // A cache "folder" below a plain file can never be made (not-a-directory), root or not.
     let file = s.root.join("in-the-way");
     std::fs::write(&file, b"x").unwrap();
-    let cfg = Config { workers: 1, child_memory: super::decode::CHILD_MEMORY, rescan: None, cache: Some(file.join("sub")), cache_cap: 1 << 30, watch: false };
+    let cfg = Config {
+        workers: 1,
+        child_memory: super::decode::CHILD_MEMORY,
+        rescan: None,
+        cache: Some(file.join("sub")),
+        cache_cap: 1 << 30,
+        watch: false,
+    };
     let short = super::not_set_up().to_string();
     let (ada, bob) = (user("ada", true), user("bob", false));
     // before anything failed: everybody gets the short sentence (a positive control)
@@ -33,7 +40,14 @@ fn an_unwritable_cache_folder_is_told_to_the_owner_only() {
     let other = Store { root: tmp("cache-fault-other"), keep: 3, spaces: true };
     assert_eq!(not_set_up_for(&other, true, Some(&ada)), short);
     // fixed: the next start clears it
-    let ok = Config { workers: 1, child_memory: super::decode::CHILD_MEMORY, rescan: None, cache: Some(s.root.join("cache-ok")), cache_cap: 1 << 30, watch: false };
+    let ok = Config {
+        workers: 1,
+        child_memory: super::decode::CHILD_MEMORY,
+        rescan: None,
+        cache: Some(s.root.join("cache-ok")),
+        cache_cap: 1 << 30,
+        watch: false,
+    };
     Photos::start(&s, ok).unwrap();
     assert_eq!(not_set_up_for(&s, true, Some(&ada)), short);
 }

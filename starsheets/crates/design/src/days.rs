@@ -110,9 +110,7 @@ pub fn parse(text: &str, today: i64) -> Option<i64> {
 /// either way so a 29 Feb always finds a leap year.
 fn nearest_year(m: i64, d: i64, today: i64) -> Option<i64> {
     let this = ymd(today).0;
-    (this - 4..=this + 4)
-        .filter_map(|y| valid(y, m, d))
-        .min_by_key(|n| ((n - today).abs(), -n))
+    (this - 4..=this + 4).filter_map(|y| valid(y, m, d)).min_by_key(|n| ((n - today).abs(), -n))
 }
 
 /// How a due date reads on a chip.
