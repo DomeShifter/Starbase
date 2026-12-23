@@ -309,31 +309,6 @@ const VERSIONS_META: &str = "versions.json";
 /// of Word's tracked changes when it saves (rows, cells, styles), so what they were stays findable:
 /// a named version is never thinned out ([`thin`]).
 const AS_IT_CAME: &str = "As it came";
-/// On `current` in a file's [`VERSIONS_META`]: the version of the file ([`Store::version_of`]) that
-/// Docs itself wrote. Anything else in it since came from outside.
-const MADE_HERE: &str = "made_here";
-/// The blank document and the letter, CV and meeting-notes templates handed out until card 499
-/// (SHA-256): documents made from them and not saved since are ours too.
-const EARLIER_OWN: [&str; 4] = [
-    "e6dc445260734acee939648f52410e45e233c5038fdc31f8199229f0984dea49",
-    "b904dfba18b0105754d3cfe9bfa5a8ff0649e3d7fee923f6c0e6a6a54fa3fa01",
-    "ab6bb28e24503624375ddc3398bb6625a7990696005f3ed24ae5d4c371e3f39c",
-    "5a70a9c9ac235d0dd4570548a2404e1fe28948f32549db372bf0ae24520dccd8",
-];
-/// No blank document or template of ours is bigger than this: a bigger file is not read for it.
-const OWN_AT_MOST: u64 = 64 * 1024;
-
-/// Whether the file holds a blank document or template of ours, untouched. One that can't be read is
-/// not known to be ours.
-fn is_own_document(path: &Path) -> bool {
-    use sha2::{Digest, Sha256};
-    if !fs::metadata(path).is_ok_and(|m| m.len() <= OWN_AT_MOST) {
-        return false;
-    }
-    let Ok(file) = fs::read(path) else { return false };
-    starbase_templates::is_own_document(&file) || EARLIER_OWN.contains(&hex::encode(Sha256::digest(&file)).as_str())
-}
-
 /// The longest version name.
 const MAX_VERSION_NAME: usize = 100;
 /// Biggest file (bytes) whose versions get a change summary.
@@ -363,6 +338,19 @@ fn version_stem(name: &str) -> &str {
 /// A version file's lower-case extension with its dot ("" if none).
 fn version_ext(p: &Path) -> String {
     p.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default()
+}
+
+/// Whether a version that has a name holds exactly what the file does. One that can't be read
+/// doesn't count.
+fn named_already(folder: &Path, meta: &Map<String, Value>, path: &Path) -> bool {
+    let named = |n: &&String| meta.get(*n).is_some_and(|e| e["name"].as_str().is_some_and(|s| !s.is_empty()));
+    let len = |p: &Path| fs::metadata(p).ok().map(|m| m.len());
+    let size = len(path);
+    version_names(folder)
+        .iter()
+        .filter(named)
+        .map(|n| folder.join(n))
+        .any(|v| size.is_some() && len(&v) == size && matches!((fs::read(&v), fs::read(path)), (Ok(a), Ok(b)) if a == b))
 }
 
 /// Thins a file's versions the way Google Docs does: every version from the last day, the newest
@@ -755,6 +743,7 @@ mod kinds_tests;
 mod list_apply_tests;
 #[cfg(test)]
 mod list_unlocked_tests;
+mod origin;
 pub(crate) mod purge;
 #[cfg(test)]
 pub(crate) mod purge_lock_tests;
@@ -3498,9 +3487,18 @@ impl Store {
     /// copy remembers when that content was saved, who saved it (`spaces::last_change`, noted
     /// after every save) and the name it was given while it was the current version.
     pub fn keep_version(&self, fid: &str, path: &Path) -> io::Result<()> {
+        self.keep_version_before(fid, path, &[])
+    }
+
+    /// [`Self::keep_version`] when `incoming` is about to replace the file: a Word file from outside
+    /// that Docs saves over is kept as [`AS_IT_CAME`] (origin.rs says who wrote a file).
+    pub fn keep_version_before(&self, fid: &str, path: &Path, incoming: &[u8]) -> io::Result<()> {
         let saved = match fs::metadata(path) {
             Ok(m) if m.len() > 0 => mtime(&m).0,
-            _ => return Ok(()),
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            // Not looked at is not "nothing to keep": the save is refused.
+            Err(e) => return Err(e),
         };
         let folder = self.versions().join(fid);
         fs::create_dir_all(&folder)?;
@@ -3546,12 +3544,13 @@ impl Store {
                 entry.insert(key.into(), v.clone());
             }
         }
-        // The first save over a Word file: it is kept by name, whoever saves and whatever they may
-        // do, unless Docs made it. Not known to be ours = from outside.
-        let came = existing.is_empty()
-            && [".docx", ".docm"].contains(&ext.as_str())
-            && current.get(MADE_HERE) != Some(&json!(self.version_of(path)?))
-            && !is_own_document(path);
+        // A Word file from outside is kept by name before Docs first saves over it (or anyone, when
+        // nothing is kept yet), whoever saves and whatever they may do. Put back and saved over
+        // again it has its name already.
+        let came = [".docx", ".docm", ".dotx", ".dotm"].contains(&ext.as_str())
+            && (existing.is_empty() || origin::docs_wrote(io::Cursor::new(incoming)))
+            && origin::from_outside(path)
+            && !named_already(&folder, &meta, path);
         if came {
             // A name the person gave it stays: it keeps the version just as well.
             entry.entry("name").or_insert_with(|| json!(AS_IT_CAME));
@@ -3561,9 +3560,11 @@ impl Store {
             self.save_json(&folder.join(VERSIONS_META), &Value::Object(meta.clone()))?;
             let half = folder.join(".as-it-came.tmp");
             let _ = fs::remove_file(&half);
-            fs::copy(path, &half)?;
-            fs::File::open(&half)?.sync_all()?;
-            fs::rename(&half, folder.join(&file))?;
+            let kept = fs::copy(path, &half).and_then(|_| fs::File::open(&half)?.sync_all()).and_then(|()| fs::rename(&half, folder.join(&file)));
+            if kept.is_err() {
+                let _ = fs::remove_file(&half);
+            }
+            kept?;
         } else {
             fs::copy(path, folder.join(&file))?;
             meta.insert(file, Value::Object(entry));
@@ -4234,7 +4235,7 @@ impl Store {
                 // Kanban and Notes autosaves retain the current file. Other writes keep their existing history policy.
                 if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban") || ext.eq_ignore_ascii_case("notes")) {
                     if is_editable(&path) || fs::metadata(&fpath).map_or(0, |m| m.len()) <= MAX_VERSIONED_OTHER {
-                        self.keep_version(fid, &fpath)?;
+                        self.keep_version_before(fid, &fpath, body)?;
                     } else {
                         self.copy_to_bin(&path, by.who.as_str())?;
                     }
@@ -4376,10 +4377,6 @@ impl Store {
                 index.insert(new_id.clone(), new_path.clone());
                 self.add_index_entry(index, &new_id, &new_path)?;
                 let version = self.version_of(&self.full(&new_path))?;
-                // Docs wrote this one, and what came from outside stays beside it. Not noted (a
-                // full disk) = its first save keeps one named version too many.
-                let vdir = self.versions().join(&new_id);
-                let _ = fs::create_dir_all(&vdir).and_then(|()| self.save_json(&vdir.join(VERSIONS_META), &json!({"current": {MADE_HERE: version}})));
                 let beside = folder == parent;
                 Ok(Reply::Json(json!({"id": new_id, "name": name, "folder": folder, "version": version, "beside": beside}), 201))
             }
@@ -4464,7 +4461,7 @@ impl Store {
                 }
                 fs::create_dir_all(&vdir)?;
                 self.save_json(&vdir.join(VERSIONS_META), &Value::Object(meta))?;
-                self.keep_version(fid, &fpath)?;
+                self.keep_version_before(fid, &fpath, &data)?;
                 self.write_file(&fpath, &data)?;
                 let mut meta = self.load_json(&vdir.join(VERSIONS_META));
                 meta.insert("current".into(), json!({"restored_from": from}));

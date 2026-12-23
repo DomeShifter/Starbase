@@ -9,6 +9,11 @@ Real input, plain http, Chromium and Firefox (one per run):
 3 a Word file with a tracked row and a tracked cell is uploaded and typed in once: Version history shows "As it came";
   that version, downloaded, is byte for byte the upload (row mark and cell mark inside); clicking it opens it. Typed in
   again: still one "As it came". Control: a new document typed in has an earlier version without that name.
+4 an essay made in Docs and saved twice; the tutor's file over it through Drive > Version history > Upload new version;
+  typed in: that file is the one named "As it came", byte for byte, marks inside.
+5 the same essay open in Docs while its file is replaced on the server's disk (a synced folder): typing makes a
+  conflicted copy; typed in, the copy has no such version. The essay opened again and typed in: the second file is
+  named too.
 Run: starbase-browser-kit run JOB testing/card499-usual-language-input.py [firefox]"""
 import io
 import os
@@ -21,7 +26,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
-from starbase_ui import Session  # noqa: E402
+from starbase_ui import Session, context_menu, drive_search  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 CAME = "As it came"
@@ -29,11 +34,17 @@ W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 MARK = 'w:author="Tutor" w:date="2026-12-01T10:00:00Z"'
 
 
-def word_file():
-    """A Word file with an added row and an added cell, both tracked."""
+def disk(base, path):
+    """Where a file of this test server is on the build box, which the kit runs this on."""
+    testn = int(base.rstrip("/").rsplit(":", 1)[1]) - 3100
+    return Path(f"/srv/build/testdata/sstest{testn}/data") / path
+
+
+def word_file(first="Essay from the tutor."):
+    """A file as Word saves it, with an added row and an added cell, both tracked."""
     cell = lambda t, mark="": f"<w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/>{mark}</w:tcPr><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>"  # noqa: E731
     body = (
-        "<w:p><w:r><w:t>Essay from the tutor.</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>"
+        f"<w:p><w:r><w:t>{first}</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>"
         f"<w:tr>{cell('one')}{cell('two', f'<w:cellIns w:id=\"11\" {MARK}/>')}</w:tr>"
         f"<w:tr><w:trPr><w:ins w:id=\"12\" {MARK}/></w:trPr>{cell('added row')}{cell('four')}</w:tr></w:tbl><w:p/>"
     )
@@ -41,6 +52,7 @@ def word_file():
     parts = {
         "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
         "_rels/.rels": f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}" Target="word/document.xml"/></Relationships>',
+        "docProps/app.xml": '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Microsoft Office Word</Application></Properties>',
         "word/document.xml": f"<w:document {W}><w:body>{body}</w:body></w:document>",
     }
     out = io.BytesIO()
@@ -205,6 +217,70 @@ def run(browser, base):
         ok("a later save keeps a version too", saved(before + 1, fid), versions(fid))
         names = [v["name"] for v in versions(fid)]
         ok("still one of that name", names.count(CAME) == 1 and names[-1] == CAME, names)
+
+        # The tutor's file over an essay that has a history: Drive's "Upload new version".
+        def add(words):
+            """Types at the end of the open document."""
+            s.click_xy(640, 420)
+            s.key("ctrl+End")
+            s.pg.keyboard.type(words, delay=50)
+
+        def came_of(fid):
+            """What the versions named "As it came" hold, oldest first."""
+            return [api.get(f"{s.base}/api/files/{fid}/versions/{v['v']}").body() for v in reversed(versions(fid)) if v["name"] == CAME]
+
+        essay = new_doc()
+        row = lambda fid: next(f for f in api.get(s.base + "/api/files").json()["files"] if f["id"] == fid)  # noqa: E731
+        name, folder = row(essay)["name"], row(essay)["folder"]
+        show(essay)
+        for i, words in enumerate(["My own essay.", " More of it."]):
+            add(words)
+            s.need(saved(i + 1, essay), f"save {i + 1} of the essay", versions(essay))
+            time.sleep(3)
+        ok("essay: no such version yet", came_of(essay) == [], versions(essay))
+        first_file, second_file = word_file("First file of the tutor."), word_file("Second file of the tutor.")
+        picked = Path(f"/tmp/c499-{browser}-{secrets.token_hex(4)}.docx")
+        picked.write_bytes(first_file)
+        s.open("drive")
+        time.sleep(2)
+        drive_search(s, name[:-5])
+        context_menu(s.pg, name, "Version history")
+        s.need(s.wait_for(lambda: "history:upload" in (s.snapshot("targets") or {}), secs=20), "Version history is open in Drive", s.snapshot("targets"))
+        s.upload(str(picked), target="history:upload", expect_request=f"api/files/{essay}")
+        picked.unlink()
+        ok("upload new version: the essay is the tutor's file now", s.wait_for(lambda: bytes_of(essay) == first_file, secs=20), len(bytes_of(essay)))
+        ok("upload new version: still no such version", came_of(essay) == [], versions(essay))
+        n = len(versions(essay))
+        show(essay)
+        s.need(s.wait_for(lambda: "First file" in text(), secs=30), "the tutor's file shows", text()[:80])
+        add("My answer.")
+        ok("upload new version: Docs saves over it", saved(n + 1, essay), versions(essay))
+        got = came_of(essay)
+        ok("upload new version: the tutor's file is kept as it came, byte for byte", got == [first_file], [len(g) for g in got])
+        ok("upload new version: its row mark and cell mark are in it", bool(got) and marks(got[0]) == (1, 1), got and marks(got[0]))
+        s.shot(f"{browser}-c499-tutor")
+
+        # The same file replaced on the disk while it is open here.
+        time.sleep(3)
+        at = disk(s.base, f"{folder}/{name}")
+        s.need(at.is_file(), "the essay is on this box's disk", at)
+        at.write_bytes(second_file)
+        s.pg.keyboard.type(" And another thing.", delay=50)
+        copies = lambda: [f for f in api.get(s.base + "/api/files").json()["files"] if name[:-5] in f["name"] and "conflicted copy" in f["name"]]  # noqa: E731
+        ok("replaced while open: a conflicted copy is made", s.wait_for(lambda: len(copies()) == 1, secs=60), copies())
+        ok("replaced while open: the essay is still the tutor's second file", bytes_of(essay) == second_file, len(bytes_of(essay)))
+        if copies():
+            copy = copies()[0]["id"]
+            show(copy)
+            add("In the copy.")
+            ok("conflicted copy: a save keeps a version", saved(1, copy), versions(copy))
+            ok("conflicted copy: no such version", came_of(copy) == [], versions(copy))
+        n = len(versions(essay))
+        show(essay)
+        s.need(s.wait_for(lambda: "Second file" in text(), secs=30), "the second file shows", text()[:80])
+        add("My answer to that.")
+        ok("replaced while open: Docs saves over it", saved(n + 1, essay), versions(essay))
+        ok("replaced while open: both files are kept as they came", came_of(essay) == [first_file, second_file], [v["name"] for v in versions(essay)])
         print(f"SBK browser: {browser}", flush=True)
     return wrong
 
