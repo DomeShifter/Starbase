@@ -265,37 +265,6 @@ impl Drop for LocaleTurn {
     }
 }
 
-/// The owner's Backups window ended on its own Save or Close. That is not this window's Save or
-/// Cancel, so Sheets' waiting choices stay: the Sheets part is handed its window back.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub fn backups_closed(ctx: &egui::Context) {
-    match after_backups(with_state(ctx, |s| s.pending_ids())) {
-        AfterBackups::HandBack => starbase_design::ui::request_settings_tab(ctx, APP_TAB),
-        // Nothing of Sheets waits: the draft parked behind Backups is dropped, so a later hand-back
-        // never reuses its old base (card 397 slice 1b review, carried to 1c).
-        AfterBackups::DropDraft => ctx.data_mut(|m| {
-            m.insert_temp(egui::Id::unique(DROP_PARKED), true);
-        }),
-    }
-}
-
-/// What Sheets' part does when the owner's Backups window ends.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum AfterBackups {
-    /// A Sheets choice waits for Save: Sheets gets its window back, the choices kept.
-    HandBack,
-    /// None waits: the parked draft is dropped.
-    DropDraft,
-}
-
-/// The one rule for [`backups_closed`], from the ids of the choices waiting for Save.
-pub(crate) fn after_backups(waiting: Vec<&'static str>) -> AfterBackups {
-    if waiting.iter().any(|id| id.starts_with("sheets.")) { AfterBackups::HandBack } else { AfterBackups::DropDraft }
-}
-
-/// Set when Backups closed with nothing of Sheets waiting: the parked draft goes.
-pub(crate) const DROP_PARKED: &str = "sheets-drop-parked-draft";
-
 #[derive(Default)]
 pub struct SettingsWindow {
     draft: Option<Prefs>,
@@ -326,12 +295,6 @@ impl SettingsWindow {
         let handed = starbase_design::ui::take_settings_request(ctx, &[APP_TAB]).is_some();
         let asked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(REQUEST))).is_some();
         let (owner, on) = (is_owner(), program());
-        let drop_parked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(DROP_PARKED))).is_some();
-        if drop_parked && !asked && self.away {
-            self.draft = None;
-            self.away = false;
-            Prefs::load().apply_style();
-        }
         if asked || (handed && self.draft.is_none()) {
             // A fresh window. (Handed back from another section with choices waiting: they stay.)
             let base = Prefs::load();

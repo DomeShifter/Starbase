@@ -2,10 +2,19 @@
 //! the 17 `backup_*` slots out of `Account`, nothing else changed). Declared from main.rs
 //! (`account_backups`), like `account/pure.rs`, so its tests run on the build box too.
 
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
-use crate::account_pure::backup_list_failed;
+use crate::account_pure::{backup_list_failed, backup_list_shown};
 use crate::busyrule::Answer as A;
+
+/// The choices on the tab that wait for the window's Save (card 510).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Form {
+    /// The folder, as the server keeps it: no spaces around it, no / at the end.
+    to: String,
+    on: bool,
+    hour: usize,
+}
 
 #[derive(Default)]
 pub(crate) struct Backups {
@@ -33,6 +42,15 @@ pub(crate) struct Backups {
     /// ({name, account}), and the choice (0 = your own, then each other person, then everyone).
     pub(crate) people: Vec<Json>,
     pub(crate) whose: usize,
+    /// What the form was filled with: it waits for Save while it differs (card 510).
+    pub(crate) base: Option<Form>,
+    /// A save on its way: what it sent.
+    pub(crate) sent: Option<Form>,
+    /// The settings / the backups kept couldn't be read; gone when they are asked for again.
+    pub(crate) settings_error: Option<String>,
+    pub(crate) list_error: Option<String>,
+    /// How tall the Delete question was last drawn: it scrolls into view when it opens or grows.
+    pub(crate) ask_height: f32,
 }
 
 impl Backups {
@@ -41,6 +59,76 @@ impl Backups {
         self.to = v["to"].as_str().filter(|t| !t.is_empty()).or(v["suggest"].as_str()).unwrap_or("").to_string();
         self.on = v["on"].as_bool().unwrap_or(true) || !v["set_up"].as_bool().unwrap_or(false);
         self.hour = v["hour"].as_u64().unwrap_or(3).min(23) as usize;
+        self.base = Some(self.form());
+    }
+
+    fn form(&self) -> Form {
+        Form { to: self.to.trim().trim_end_matches('/').to_string(), on: self.on, hour: self.hour }
+    }
+
+    /// The recovery key typed for a folder with backups from before.
+    fn typed_key(&self) -> Option<&str> {
+        Some(self.old_key.trim()).filter(|k| self.has_old && !k.is_empty())
+    }
+
+    /// Something on the tab was changed and not saved yet.
+    pub(crate) fn waiting(&self) -> bool {
+        self.base.as_ref().is_some_and(|b| *b != self.form()) || self.typed_key().is_some()
+    }
+
+    /// The window's Save can be pressed: not while a save is on its way, nor before the settings
+    /// it would change have been read (again).
+    pub(crate) fn can_save(&self) -> bool {
+        self.sent.is_none() && !(self.waiting() && self.settings.is_none())
+    }
+
+    /// The window's Save (card 510): what to send for this tab, if anything. Changed choices go from
+    /// whichever tab is open; the first set-up, with nothing changed in the form the server
+    /// suggested, only from this tab (`on_tab`), where the person sees it.
+    pub(crate) fn window_save(&mut self, on_tab: bool) -> Option<Json> {
+        let v = self.settings.as_ref()?;
+        let form = self.form();
+        let set_up = v["set_up"].as_bool().unwrap_or(false);
+        let first = on_tab && !set_up && v["enabled"].as_bool().unwrap_or(true) && !form.to.is_empty();
+        if self.sent.is_some() || !(self.waiting() || first) {
+            return None;
+        }
+        let mut body = json!({ "to": form.to, "on": form.on, "hour": form.hour });
+        if let Some(k) = self.typed_key() {
+            body["key"] = json!(k);
+        }
+        self.sent = Some(form);
+        Some(body)
+    }
+
+    /// The save on its way was kept. What was typed since still waits.
+    pub(crate) fn saved(&mut self) {
+        let Some(sent) = self.sent.take() else { return };
+        // Closed meanwhile (the form was put back): it shows what was saved.
+        if self.base.as_ref() == Some(&self.form()) {
+            self.to = sent.to.clone();
+            self.on = sent.on;
+            self.hour = sent.hour;
+        }
+        self.base = Some(sent);
+        self.mine = true;
+        self.old_key.clear();
+        self.has_old = false;
+    }
+
+    /// The window closed: what was typed and not saved is put back, open questions are gone.
+    pub(crate) fn put_away(&mut self) {
+        if let Some(b) = self.base.clone() {
+            self.to = b.to;
+            self.on = b.on;
+            self.hour = b.hour;
+        }
+        self.old_key.clear();
+        self.has_old = false;
+        self.key = None;
+        self.armed = None;
+        self.delete_ask = None;
+        self.fresh_ask = false;
     }
 }
 
@@ -65,35 +153,77 @@ impl Backups {
         let first = self.settings.is_none();
         let mine = std::mem::take(&mut self.mine);
         let changed = !first && v["version"] != self.settings.as_ref().map_or(Json::Null, |b| b["version"].clone());
-        if first || changed {
-            self.fill_backup_form(&v);
-        }
+        self.settings_error = None;
+        // Typed and not saved: it stays, unless another device changed the same settings meanwhile.
+        let elsewhere = if self.base.is_some() && self.waiting() {
+            let mut now = Backups::default();
+            now.fill_backup_form(&v);
+            let other = !mine && now.base != self.base && now.base.as_ref() != Some(&self.form());
+            if other {
+                self.fill_backup_form(&v);
+            } else {
+                self.base = now.base;
+            }
+            other
+        } else {
+            if first || changed {
+                self.fill_backup_form(&v);
+            }
+            changed && !mine
+        };
         let finished = was_running && !v["running"].as_bool().unwrap_or(false);
         // Switched on or off: ask again (while off the list is asked quietly, card 211).
         let enabled = v["enabled"].as_bool().unwrap_or(true);
         let switched = !first && self.settings.as_ref().is_some_and(|b| b["enabled"].as_bool().unwrap_or(true) != enabled);
         let set_up = v["set_up"].as_bool().unwrap_or(false);
         self.settings = Some(v);
-        Took { elsewhere: changed && !mine, finished, ask_list: set_up && (first || finished || switched) }
+        Took { elsewhere, finished, ask_list: set_up && (first || finished || switched) }
     }
 
-    /// The list of backups couldn't be read; the error to show, if any (none while backups are off, card 211).
-    pub(crate) fn list_failed(&mut self, e: String) -> Option<String> {
+    /// The backups kept are asked for (again): what the last answer said is over.
+    pub(crate) fn list_asked(&mut self) {
+        self.list_error = None;
+        self.folder_damaged = false;
+    }
+
+    /// The list of backups couldn't be read: the error stands alone, no list and no "Loading" with
+    /// it (nothing at all while backups are off, card 211).
+    pub(crate) fn list_failed(&mut self, e: String) {
         self.folder_damaged = e.starts_with(BACKUP_FOLDER_DAMAGED);
         let enabled = self.settings.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true));
         match backup_list_failed(enabled, e) {
-            Ok(none) => {
-                self.list = Some(none);
-                None
+            Ok(none) => self.list = Some(none),
+            Err(e) => {
+                self.list = None;
+                self.list_error = Some(e);
             }
-            Err(e) => Some(e),
         }
     }
 
-    /// Today the window's Save sends nothing (replaced by the fix in the next commit).
-    #[cfg(test)]
-    pub(crate) fn window_save(&mut self, _on_tab: bool) -> Option<Json> {
-        None
+    /// Whose files the backups hold couldn't be read: said like a list that couldn't be.
+    pub(crate) fn people_failed(&mut self, e: String) {
+        let enabled = self.settings.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true));
+        if let Err(e) = backup_list_failed(enabled, e) {
+            self.list_error.get_or_insert(e);
+        }
+    }
+
+    /// What "Backups kept" shows: see [`backup_list_shown`], and `failed` when it couldn't be read.
+    pub(crate) fn list_shown(&self, enabled: bool) -> &'static str {
+        match backup_list_shown(enabled, self.list.as_deref()) {
+            "loading" if self.list_error.is_some() => "failed",
+            shown => shown,
+        }
+    }
+}
+
+/// The words after a save, from the server's `result`, and whether the window stays open to show
+/// them (a folder was set up or found: there is a key to keep, or a list to look at).
+pub(crate) fn saved_words(result: Option<&str>) -> (&'static str, bool) {
+    match result {
+        Some("made") => ("Backups are set up. Now keep a copy of the recovery key (below) somewhere else.", true),
+        Some("found") => ("Found the backups in that folder; they'll carry on there.", true),
+        _ => ("Saved.", false),
     }
 }
 
@@ -102,6 +232,11 @@ impl Backups {
 pub(crate) enum Reply {
     /// Backup settings and how the last one went (GET /api/backup).
     Settings(Json),
+    /// They couldn't be read (or no answer came in time).
+    SettingsFailed(String),
+    /// The window's Save was kept (the server's `result`), or not.
+    Saved(Option<String>),
+    SaveFailed(String),
     Enabled(bool),
     /// The backups kept (GET /api/backup/list).
     List(Vec<Json>),
@@ -114,7 +249,7 @@ pub(crate) enum Reply {
     Key(String),
     /// What deleting a backup frees: its id and the size in words (card 212).
     Frees(String, String),
-    /// Settings saved, a backup started or a restore done: say so and look again.
+    /// A backup started, deleted or a restore done: say so and look again.
     Done(String),
 }
 
@@ -122,7 +257,9 @@ impl Reply {
     /// Which answer this is, for the busy rule (`busyrule`): a match with no `_`, so a new Reply must be classified.
     pub(crate) fn answer(&self) -> A {
         match self {
-            Reply::Settings(..) => A::Backup,
+            Reply::Settings(..) | Reply::SettingsFailed(..) => A::Backup,
+            Reply::Saved(..) => A::BackupDone,
+            Reply::SaveFailed(..) => A::Error,
             Reply::Enabled(..) => A::BackupEnabled,
             Reply::List(..) => A::BackupList,
             Reply::ListFailed(..) => A::BackupListFailed,

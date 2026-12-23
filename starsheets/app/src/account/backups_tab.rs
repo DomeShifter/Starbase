@@ -5,7 +5,7 @@ use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 
 use super::Backups;
-use crate::account_pure::{backup_list_shown, backups_damaged_line, settings_scroll};
+use crate::account_pure::{backups_damaged_line, settings_scroll};
 use crate::{house, theme};
 
 /// What Settings > Backups > Backups kept shows while backups are off and none can be listed.
@@ -16,6 +16,11 @@ const BACKUP_DELETE_NOTE: &str =
 
 /// The line above the list while backups are off (restore keeps working).
 const BACKUPS_OFF_RESTORE: &str = "Existing backups can still be restored.";
+
+/// Beside "Back up now" while a change on the tab isn't saved yet.
+const SAVE_FIRST: &str = "You changed something here. Press Save first, then back up.";
+/// Above the folder, before the first set-up.
+const NOT_SET_UP: &str = "Backups are not set up yet. Save sets them up in the folder below.";
 
 /// What the tab needs to know from the account part.
 pub(crate) struct View<'a> {
@@ -31,9 +36,10 @@ pub(crate) struct View<'a> {
 /// What the person clicked on the tab this frame.
 #[derive(Debug, Default)]
 pub(crate) struct Act {
-    pub(crate) close: bool,
-    pub(crate) save: bool,
     pub(crate) now: bool,
+    /// Ask again for the settings / the backups kept, after they couldn't be read.
+    pub(crate) again: bool,
+    pub(crate) list_again: bool,
     /// The backup to restore, and whose files (None: your own, "": everyone's).
     pub(crate) restore: Option<(String, Option<String>)>,
     pub(crate) ask_delete: Option<String>,
@@ -51,13 +57,20 @@ pub(crate) struct Act {
 }
 
 impl Backups {
-    /// The tab under the tab row, `room` px tall.
+    /// The tab under the tab row, `room` px tall. It has no Save of its own: that is the window's (card 510).
     pub(crate) fn tab_ui(&mut self, ui: &mut Ui, room: f32, view: &View) -> Act {
         let ctx = &ui.ctx().clone();
         let mut act = Act::default();
         let Some(v) = self.settings.clone() else {
-            ui.label(RichText::new("Loading…").color(theme::text_dim()));
-            messages(ui, view);
+            match self.settings_error.as_deref() {
+                Some(e) => {
+                    ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+                    act.again = try_again(ui);
+                }
+                None => {
+                    ui.label(RichText::new("Loading…").color(theme::text_dim()));
+                }
+            }
             return act;
         };
         let set_up = v["set_up"].as_bool().unwrap_or(false);
@@ -87,8 +100,12 @@ impl Backups {
         }
         let when = |iso: &str| format!("{} UTC", iso.replace('T', " ").chars().take(16).collect::<String>());
         let enabled = v["enabled"].as_bool().unwrap_or(true);
-        // One scroll area for the whole tab (card 205); the buttons stay below it.
-        let area = egui::ScrollArea::vertical().id_salt("settings-backups").max_height(room - 56.0).auto_shrink([false, true]);
+        let waiting = self.waiting();
+        let error = view.error.or(self.settings_error.as_deref()).or(self.list_error.as_deref()).map(str::to_string);
+        // One scroll area for the whole tab (card 205); the error or done line stays below it.
+        let said = [(error.as_deref(), house::ERROR), (view.done, house::GREEN)];
+        let room = room - said_height(ui, &said);
+        let area = egui::ScrollArea::vertical().id_salt("settings-backups").max_height(room).auto_shrink([false, true]);
         settings_scroll(ui, area, |ui| {
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!view.busy, |ui| {
@@ -117,17 +134,43 @@ impl Backups {
             );
             house::gap(ui);
             if set_up {
+                let button = house::secondary("Back up now");
+                let width = ui.available_width() - if enabled { button.width(ui) + house::L } else { 0.0 };
                 let last = &v["last"];
-                if running {
-                    house::text(ui, "Backing up now…");
-                } else if let Some(w) = last["when"].as_str() {
-                    let ok = last["ok"].as_bool().unwrap_or(false);
-                    let msg = last["message"].as_str().unwrap_or("");
-                    let line = if ok { format!("Last backup: {} · {msg}", when(w)) } else { format!("The last backup failed ({}): {msg}", when(w)) };
-                    ui.label(RichText::new(line).size(house::BODY).color(if ok { house::GREEN } else { house::ERROR }));
-                } else {
-                    house::text(ui, "No backup made yet.");
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        if running {
+                            house::text(ui, "Backing up now…");
+                        } else if let Some(w) = last["when"].as_str() {
+                            let ok = last["ok"].as_bool().unwrap_or(false);
+                            let msg = last["message"].as_str().unwrap_or("");
+                            let line = if ok {
+                                format!("Last backup: {} · {msg}", when(w))
+                            } else {
+                                format!("The last backup failed ({}): {msg}", when(w))
+                            };
+                            ui.label(RichText::new(line).size(house::BODY).color(if ok { house::GREEN } else { house::ERROR }));
+                        } else {
+                            house::text(ui, "No backup made yet.");
+                        }
+                    });
+                    if enabled {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            // Never to the old folder without a word: changes are saved first.
+                            let r = ui.add_enabled(!view.busy && !running && !waiting, button);
+                            house::target(ctx, "Back up now", r.rect);
+                            act.now = r.clicked();
+                        });
+                    }
+                });
+                if enabled && waiting {
+                    let r = ui.scope(|ui| house::note(ui, SAVE_FIRST)).response.rect;
+                    house::target(ctx, "settings:backups:save-first", r);
                 }
+                house::gap(ui);
+            } else if enabled {
+                house::text(ui, NOT_SET_UP);
                 house::gap(ui);
             }
             house::section(ui, "Backup folder");
@@ -209,7 +252,7 @@ impl Backups {
                             if ui.add(house::link("Download")).clicked() {
                                 let text = format!(
                                     "Starbase backup recovery key\n\n{k}\n\nBackup folder: {}\nThe backups are a restic repository: restic or rustic can open them with this key as the password.\n",
-                                    self.to
+                                    v["to"].as_str().unwrap_or("")
                                 );
                                 act.download = Some(text);
                             }
@@ -233,13 +276,15 @@ impl Backups {
                     });
                     house::note(ui, "Someone else's come back beside their own folder; if they have no account here, into yours, named after them.");
                 }
-                let shown = backup_list_shown(enabled, list.as_deref());
+                let shown = self.list_shown(enabled);
                 let hurt = list.as_ref().map_or(0, |l| l.iter().filter(|b| b["damaged"].is_object()).count());
                 if shown == "off-list" {
                     house::note(ui, BACKUPS_OFF_RESTORE);
                 }
                 match &list {
                     _ if shown == "off" => house::note(ui, BACKUPS_OFF),
+                    // The error is said below; a damaged folder has its own way out under it.
+                    None if shown == "failed" => act.list_again = !self.folder_damaged && try_again(ui),
                     None => house::note(ui, "Loading…"),
                     Some(l) if l.is_empty() => {
                         house::note(ui, &format!("There are no backups in {} yet.", v["to"].as_str().unwrap_or("that folder")))
@@ -299,6 +344,12 @@ impl Backups {
                                     Some(false) => act.cancel_delete = true,
                                     None => {}
                                 }
+                                if let Some(r) = house::target_rect(ctx, &t)
+                                    && (r.height() - self.ask_height).abs() > 0.5
+                                {
+                                    self.ask_height = r.height();
+                                    ui.scroll_to_rect(r, None);
+                                }
                             }
                         }
                         let r = ui.scope(|ui| house::note(ui, BACKUP_DELETE_NOTE)).response.rect;
@@ -308,7 +359,7 @@ impl Backups {
                 if self.folder_damaged {
                     if self.fresh_ask {
                         let answer = ui
-                            .add_enabled_ui(!view.busy, |ui| {
+                            .add_enabled_ui(!view.busy && !waiting, |ui| {
                                 house::confirm_inline(
                                     ui,
                                     "settings:backups:fresh-ask",
@@ -324,7 +375,8 @@ impl Backups {
                             None => {}
                         }
                     } else {
-                        let r = ui.add_enabled(!view.busy, house::link("Start new backups here"));
+                        // It empties the saved folder, which is not the one shown while a change waits.
+                        let r = ui.add_enabled(!view.busy && !waiting, house::link("Start new backups here"));
                         house::target(ctx, "settings:backups:fresh", r.rect);
                         if r.clicked() {
                             self.fresh_ask = true;
@@ -333,20 +385,10 @@ impl Backups {
                 }
             }
         });
-        messages(ui, view);
-        let can_run = set_up && enabled;
-        let labels: &[&str] = if can_run {
-            &["Close", "Back up now", "Save"]
-        } else if set_up {
-            &["Close", "Save"]
-        } else {
-            &["Cancel", "Set up backups"]
-        };
-        match house::actions(ui, labels) {
-            Some(0) => act.close = true,
-            Some(1) if can_run => act.now = true,
-            Some(_) => act.save = true,
-            None => {}
+        for (line, colour) in said {
+            if let Some(line) = line {
+                ui.label(RichText::new(line).size(house::NOTE).color(colour));
+            }
         }
         act
     }
@@ -355,7 +397,7 @@ impl Backups {
     pub(crate) fn hook_state(&self) -> Json {
         let enabled = self.settings.as_ref().is_none_or(|v| v["enabled"].as_bool().unwrap_or(true));
         json!({
-            "shown": backup_list_shown(enabled, self.list.as_deref()), "count": self.list.as_ref().map_or(0, Vec::len),
+            "shown": self.list_shown(enabled), "waiting": self.waiting(), "count": self.list.as_ref().map_or(0, Vec::len),
             "damaged": self.list.as_ref().map_or(0, |l| l.iter().filter(|b| b["damaged"].is_object()).count()),
             "deleteAsk": self.delete_ask.as_deref().map(|i| i.chars().take(8).collect::<String>()),
             "frees": self.frees.as_ref().map(|f| f.1.clone()), "folderDamaged": self.folder_damaged, "freshAsk": self.fresh_ask,
@@ -363,14 +405,18 @@ impl Backups {
     }
 }
 
-/// The error and the done line, at the bottom of the tab.
-fn messages(ui: &mut Ui, view: &View) {
-    if let Some(e) = view.error {
-        ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
-    }
-    if let Some(d) = view.done {
-        ui.label(RichText::new(d).size(house::NOTE).color(house::GREEN));
-    }
+/// The room the lines under the scroll area take, so a long error is never cut off.
+fn said_height(ui: &Ui, said: &[(Option<&str>, Color32)]) -> f32 {
+    let font = egui::FontId::proportional(house::NOTE);
+    let tall = |l: &str| ui.painter().layout(l.to_string(), font.clone(), Color32::WHITE, ui.available_width()).size().y;
+    said.iter().filter_map(|(l, _)| *l).map(|l| tall(l) + ui.spacing().item_spacing.y).sum()
+}
+
+/// "Try again", where something couldn't be read.
+fn try_again(ui: &mut Ui) -> bool {
+    let r = ui.add(house::link("Try again"));
+    house::target(ui.ctx(), "settings:backups:again", r.rect);
+    r.clicked()
 }
 
 #[cfg(test)]

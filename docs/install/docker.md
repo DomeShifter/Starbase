@@ -154,7 +154,7 @@ last 7 days, 4 weeks and 12 months.
    With Compose: remove the `#` in front of the `/backups` line in `compose.yml`, then
    `docker compose up -d`.
 2. **As the owner:** avatar › Backups…, check the folder (`/backups` is filled in), pick the hour
-   and press **Set up backups**. The first backup starts straight away (within a minute); after
+   and press **Save**. The first backup starts straight away (within a minute); after
    that it runs daily at the hour you chose.
 3. **Keep the recovery key** (Show recovery key › Copy or Download) somewhere other than this
    server. Backups can't be opened without it.
@@ -249,7 +249,7 @@ accounts, passwords and files come back.
    log says `Sign-in is on (N accounts)`; sign in with your old username and password.
 4. The backup settings and recovery key are not part of the backup, so set backups up again:
    avatar › Backups…, same folder, tick **That folder has backups from before: use my recovery
-   key**, type the key, **Set up backups**. New backups join the old ones.
+   key**, type the key, **Save**. New backups join the old ones.
 
 (Don't set up a fresh owner on an empty server and use Restore in the app for this: accounts and
 shared drives don't come back that way.)

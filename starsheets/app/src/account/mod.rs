@@ -838,6 +838,8 @@ pub struct Account {
     settings_tab: usize,
     /// Choices made in the Settings window that wait for its Save (card 130): Cancel puts them back.
     draft: SettingsDraft,
+    /// Sheets' part of the window: the Save and Cancel counts last heard (see `app_part_ended`).
+    app_part: (u64, u64),
     face_settings: Option<Json>,
     /// "Scan for new photos now" (card 127): runs here, so it works without Photos open.
     photos_scan: crate::home::PhotosScan,
@@ -948,10 +950,26 @@ fn call_with(
     then: impl FnOnce(Json) -> Reply + 'static,
     failed: impl FnOnce(String) -> Reply + 'static,
 ) {
+    call_timed(inbox, ctx, method, url, body, if_match, None, then, failed);
+}
+
+/// `call_with` that gives up after `timeout_ms`: a server that never answers is a failure too.
+#[allow(clippy::too_many_arguments)]
+fn call_timed(
+    inbox: &Rc<RefCell<Vec<Reply>>>,
+    ctx: &egui::Context,
+    method: Method,
+    url: &str,
+    body: Option<Json>,
+    if_match: Option<String>,
+    timeout_ms: Option<i32>,
+    then: impl FnOnce(Json) -> Reply + 'static,
+    failed: impl FnOnce(String) -> Reply + 'static,
+) {
     let (inbox, ctx, url) = (inbox.clone(), ctx.clone(), url.to_string());
     wasm_bindgen_futures::spawn_local(async move {
         let body = body.map(|b| serde_json::to_vec(&b).unwrap_or_default());
-        let reply = match fetch(method, &url, body, if_match).await {
+        let reply = match crate::files::fetch_with_timeout(method, &url, body, if_match, timeout_ms).await {
             Ok((s, _, bytes)) => {
                 let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
                 if s == 409 && (v["current"].is_object() || v["user"].is_object()) {
@@ -1000,13 +1018,13 @@ fn settings_room(ctx: &egui::Context) -> f32 {
     starbase_design::ui::settings_room(ctx.content_rect().height())
 }
 
-fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&mut Ui) -> R) -> R {
+fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, can_save: bool, body: impl FnOnce(&mut Ui) -> R) -> R {
     let screen = ctx.content_rect();
     // While it shows, keys are the dialog's, not the grid's (input.rs).
     crate::input::note_modal(ctx);
     // The ONE Settings window every app shares (card 130): same size and place, Cancel / Save at the bottom.
     // The title and tabs stay put; each tab scrolls its own content in ONE scroll area (`settings_scroll`).
-    let out = starbase_design::ui::settings_window(ctx, theme::look(), "starbase_settings", true, |ui| {
+    let out = starbase_design::ui::settings_window(ctx, theme::look(), "starbase_settings", can_save, |ui| {
         house::form_style(ui);
         body(ui)
     });
@@ -1084,6 +1102,7 @@ impl Account {
                     SYNC_STATE.with(|s| s.borrow_mut().conflicts += 1);
                     if v["current"].is_object() {
                         self.backups.mine = false;
+                        self.backups.sent = None;
                         self.backups.fill_backup_form(&v["current"]);
                         self.backups.settings = Some(v["current"].clone());
                     } else if let Some(me) = me_from(&v["user"]) {
@@ -1341,7 +1360,7 @@ impl Account {
                     self.server_queue.clear();
                     // A failed save must not leave a switch (Backups > Extra folders) in the new position.
                     if self.backups.settings.is_some() {
-                        call(&self.inbox, ctx, Method::Get, "api/backup", None, |v| backups::Reply::Settings(v).into());
+                        self.ask_backup_settings(ctx);
                     }
                 }
                 Reply::Done(msg) => {
@@ -1402,14 +1421,20 @@ impl Account {
                     if self.settings_tab == 2 {
                         self.load_paths(ctx);
                     }
+                    // Back from Sheets' own tab: what was typed on Backups still waits for Save.
+                    if !self.backups.waiting() {
+                        self.backups.put_away();
+                    }
                     self.backups.settings = None;
+                    self.backups.settings_error = None;
                     self.backups.list = None;
+                    self.backups.list_asked();
                     self.backups.key = None;
                     self.backups.armed = None;
                     self.backups.people.clear();
                     self.backups.whose = 0;
                     if owner {
-                        call(&self.inbox, ctx, Method::Get, "api/backup", None, |v| backups::Reply::Settings(v).into());
+                        self.ask_backup_settings(ctx);
                         self.load_owner_tab(ctx);
                     }
                 }
@@ -1607,9 +1632,7 @@ impl Account {
     fn refocus(&mut self, ctx: &egui::Context) {
         SYNC_STATE.with(|s| s.borrow_mut().refreshes += 1);
         match self.dialog {
-            Dialog::Settings if self.settings_tab == 3 && self.backups.settings.is_some() => {
-                call(&self.inbox, ctx, Method::Get, "api/backup", None, |v| backups::Reply::Settings(v).into());
-            }
+            Dialog::Settings if self.settings_tab == 3 && self.backups.settings.is_some() => self.ask_backup_settings(ctx),
             Dialog::Profile => call(&self.inbox, ctx, Method::Get, "api/info", None, |v| Reply::MeFresh(me_from(&v["user"]))),
             _ => {}
         }
@@ -1675,6 +1698,7 @@ impl Account {
             let req = ["settings", "photos-settings", "folders", "backups"][tab].to_string();
             ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), req));
         }
+        self.app_part_ended(ctx);
         self.sign_in_dom(ctx);
         OPEN_DIALOG.with(|d| d.set(dialog_name(&self.dialog)));
         match self.dialog {
@@ -2031,18 +2055,12 @@ impl Account {
     fn settings_ui(&mut self, ctx: &egui::Context) {
         if me().is_some_and(|m| m.owner) && self.settings_tab == 3 {
             self.backups_ui(ctx);
-            // Backups has its own Close / Save; choices from the other tabs still waiting are put back when it closes.
-            if !matches!(self.dialog, Dialog::Settings) {
-                // Backups' own Save / Close is not the window's Save or Cancel: Sheets' waiting choices stay.
-                self.end_own_draft(ctx, false);
-                crate::settings::backups_closed(ctx);
-            }
             return;
         }
         let mut close = false;
         self.tick_reset(ctx);
-        SETTINGS_WAITING.with(|w| *w.borrow_mut() = self.draft.waiting());
-        settings_dialog(ctx, &mut close, |ui| {
+        self.note_waiting();
+        settings_dialog(ctx, &mut close, self.can_save(), |ui| {
             if self.settings_tabs(ui) {
                 if self.settings_tab == 1 {
                     call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
@@ -2085,15 +2103,67 @@ impl Account {
             }
             self.messages(ui);
         });
+        let save = SETTINGS_SAVE.with(|c| c.replace(false));
         // Escape first closes an open storage choice on the Folders tab, then the dialog.
         let pending = self.settings_tab == 2 && self.storage_pending();
         if starbase_design::typing::escape_pressed(ctx) && pending && self.storage_picker.is_none() {
             self.storage_pick = None;
         } else if self.storage_picker.is_none() && (close || starbase_design::typing::escape_pressed(ctx)) {
-            self.dialog = Dialog::None;
-            self.end_draft(ctx, SETTINGS_SAVE.with(|c| c.replace(false)));
-            // Photos People reads the face state again when Settings closes (card 182 PR 6).
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FACES_SETTINGS_CHANGED), true));
+            self.settings_ended(ctx, save);
+        }
+    }
+
+    /// What waits for Save, for the test hook.
+    fn note_waiting(&self) {
+        let mut w = self.draft.waiting();
+        if self.backups.waiting() {
+            w.push("backups");
+        }
+        SETTINGS_WAITING.with(|s| *s.borrow_mut() = w);
+    }
+
+    /// Save is grey only while the backup settings can't be sent (one save at a time).
+    fn can_save(&self) -> bool {
+        let backups = self.settings_tab == 3 || self.backups.waiting();
+        !backups || (self.backups.can_save() && !self.busy)
+    }
+
+    /// The window's Save, or its Cancel (X, Escape), whichever tab is open: Save sends every waiting
+    /// choice, Cancel puts them back. With backup settings to save the window stays, on Backups, for
+    /// the server's answer: only it knows whether the folder can be used (card 510).
+    fn settings_ended(&mut self, ctx: &egui::Context, save: bool) {
+        // Photos People reads the face state again when Settings closes (card 182 PR 6).
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FACES_SETTINGS_CHANGED), true));
+        let on_tab = self.settings_tab == 3 && me().is_some_and(|m| m.owner);
+        if save && let Some(body) = self.backups.window_save(on_tab) {
+            self.settings_tab = 3;
+            self.error = None;
+            self.done = None;
+            self.end_draft(ctx, true);
+            self.send_backup_settings(ctx, body);
+            return;
+        }
+        self.dialog = Dialog::None;
+        self.backups.put_away();
+        self.end_draft(ctx, save);
+    }
+
+    /// Sheets' own part of the Settings window ended while backup settings waited behind it: its Save
+    /// sends them too (the window comes back on Backups for the answer), its Cancel puts them back.
+    fn app_part_ended(&mut self, ctx: &egui::Context) {
+        let now = starbase_design::settings_catalogue::with_state(ctx, |s| (s.save_count(), s.cancel_count()));
+        let was = std::mem::replace(&mut self.app_part, now);
+        if self.dialog == Dialog::Settings || now == was || !self.backups.waiting() {
+            return;
+        }
+        if now.0 == was.0 {
+            self.backups.put_away();
+        } else {
+            self.open(Dialog::Settings);
+            self.settings_tab = 3;
+            if let Some(body) = self.backups.window_save(true) {
+                self.send_backup_settings(ctx, body);
+            }
         }
     }
 

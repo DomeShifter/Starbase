@@ -143,10 +143,120 @@ fn s510_the_whole_delete_question_is_drawn_light_and_dark() {
 fn s510_a_damaged_folder_says_so_and_not_that_it_is_loading() {
     let mut h = tab(settings(), None);
     assert_eq!(h.query_all_by_label("Loading…").count(), 1, "positive control: loading until the answer");
-    let e = h.state_mut().b.list_failed(DAMAGED.into());
-    h.state_mut().error = e;
+    h.state_mut().b.list_failed(DAMAGED.into());
+    h.state_mut().b.people_failed(DAMAGED.into());
     h.run_steps(3);
     assert_eq!(h.query_all_by_label("Loading…").count(), 0, "the list was answered");
     assert_eq!(h.query_all_by_label(DAMAGED).count(), 1);
     assert_eq!(h.query_all_by_label("Start new backups here").count(), 1);
+    assert_eq!(h.query_all_by_label("Try again").count(), 0, "asking again can't bring deleted files back");
+    let error = painted(&h).into_iter().find(|(w, ..)| w == DAMAGED).expect("the error is drawn");
+    assert!(!error.1 && error.2, "the whole error is readable: {error:?}");
+    // It empties the saved folder: not while another one is typed.
+    h.state_mut().b.to = "/backups/two".into();
+    h.run_steps(2);
+    h.get_by_label("Start new backups here").click();
+    h.run_steps(2);
+    assert!(!h.state().b.fresh_ask, "a changed folder waits for Save");
+    h.state_mut().b.to = "/backups/one".into();
+    h.run_steps(2);
+    h.get_by_label("Start new backups here").click();
+    h.run_steps(2);
+    assert!(h.state().b.fresh_ask, "positive control: it asks");
+}
+
+/// A list that couldn't be read for another reason (no answer in time): the error, and a way to ask again.
+#[test]
+fn s510_a_list_that_failed_can_be_asked_for_again() {
+    let mut h = tab(settings(), None);
+    h.state_mut().b.list_failed("the file server did not answer in time".into());
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Loading…").count(), 0);
+    assert_eq!(h.query_all_by_label("the file server did not answer in time").count(), 1);
+    assert_eq!(h.state().b.hook_state()["shown"], "failed");
+    h.get_by_label("Try again").scroll_to_me();
+    h.run_steps(10);
+    h.state_mut().acts.clear();
+    h.get_by_label("Try again").click();
+    h.run_steps(2);
+    assert!(h.state().acts.iter().any(|a| a.list_again));
+    h.state_mut().b.list_asked();
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Loading…").count(), 1, "asked again: loading");
+    h.state_mut().b.list = Some(list());
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Restore").count(), 2, "and the list is there");
+    assert_eq!(h.query_all_by_label("the file server did not answer in time").count(), 0);
+}
+
+/// The settings themselves couldn't be read: the error instead of "Loading", and a way to ask again.
+#[test]
+fn s510_settings_that_failed_can_be_asked_for_again() {
+    let mut h = tab(settings(), None);
+    h.state_mut().b.settings = None;
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Loading…").count(), 1, "positive control");
+    h.state_mut().b.settings_error = Some("the file server did not answer in time".into());
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Loading…").count(), 0);
+    assert_eq!(h.query_all_by_label("the file server did not answer in time").count(), 1);
+    h.state_mut().acts.clear();
+    h.get_by_label("Try again").click();
+    h.run_steps(2);
+    assert!(h.state().acts.iter().any(|a| a.again));
+    h.state_mut().b.take_settings(settings());
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Backup folder").count(), 1);
+    assert_eq!(h.query_all_by_label("the file server did not answer in time").count(), 0);
+}
+
+/// "Back up now" never goes to the old folder without a word: with a change not saved yet it is grey
+/// and says why.
+#[test]
+fn s510_back_up_now_waits_for_a_changed_setting_to_be_saved() {
+    let mut h = tab(settings(), Some(list()));
+    h.get_by_label("Back up now").click();
+    h.run_steps(2);
+    assert!(h.state().acts.iter().any(|a| a.now), "positive control: nothing changed, it backs up");
+    assert_eq!(h.query_all_by_label(super::SAVE_FIRST).count(), 0);
+    type_folder(&mut h, "/backups/two");
+    h.state_mut().acts.clear();
+    h.get_by_label("Back up now").click();
+    h.run_steps(2);
+    assert!(h.state().acts.iter().all(|a| !a.now));
+    assert_eq!(h.query_all_by_label(super::SAVE_FIRST).count(), 1);
+    // Put back by hand: nothing waits any more.
+    type_folder(&mut h, "/backups/one/");
+    assert_eq!(h.query_all_by_label(super::SAVE_FIRST).count(), 0);
+    // One at a time: grey while a backup runs.
+    let mut runs = settings();
+    runs["running"] = json!(true);
+    h.state_mut().b.take_settings(runs);
+    h.run_steps(2);
+    h.state_mut().acts.clear();
+    h.get_by_label("Back up now").click();
+    h.run_steps(2);
+    assert!(h.state().acts.iter().all(|a| !a.now));
+}
+
+/// Before the first set-up there is nothing to back up to: no "Back up now", and the tab says what Save does.
+#[test]
+fn s510_the_first_set_up_is_the_windows_save() {
+    let mut v = settings();
+    (v["set_up"], v["to"], v["suggest"], v["last"]) = (json!(false), json!(""), json!("/backups"), Json::Null);
+    let mut h = tab(v, None);
+    assert_eq!(h.query_all_by_label("Back up now").count(), 0);
+    assert_eq!(h.query_all_by_label(super::NOT_SET_UP).count(), 1);
+    h.get_by_label("Save").click();
+    h.run_steps(2);
+    assert_eq!(h.state().sent, [json!({ "to": "/backups", "on": true, "hour": 3 })]);
+}
+
+/// Backups switched off: no "Back up now".
+#[test]
+fn s510_no_back_up_now_while_backups_are_off() {
+    let mut v = settings();
+    v["enabled"] = json!(false);
+    let h = tab(v, Some(list()));
+    assert_eq!(h.query_all_by_label("Back up now").count(), 0);
 }
