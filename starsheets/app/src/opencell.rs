@@ -11,9 +11,9 @@ use gridcraft_ui_egui::editor::{EditState, sheet_order};
 use starsheets_sync::queue::Heard;
 use starsheets_sync::{self as sync, Change};
 
-/// Something arrived from the server and is on screen. `shown`: the workbook before it; `change`
-/// what it was, None for the whole file again; `heard`: what the queue made of it. Before `after_engine`, which
-/// would throw the typing away when its sheet came as a new one.
+/// Something arrived from the server and is on screen. `shown`: the workbook before it; `change`:
+/// what it was, None for the whole file again; `heard`: what the queue made of it. Before
+/// `after_engine`, which would throw the typing away when its sheet came as a new one.
 pub fn arrived(app: &mut SheetApp, shown: Option<&Workbook>, change: Option<&Change>, heard: &Heard) {
     let (Some(e), Some(d), Some(shown)) = (app.editor.as_mut(), app.session.active(), shown) else { return };
     if e.doc != d.uid {
