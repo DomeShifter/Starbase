@@ -250,20 +250,23 @@ pub fn unsent_key(app: &str, user: &str, file: &str) -> String {
 impl Unsent {
     /// As text for the browser's store.
     pub fn to_text(&self) -> String {
-        format!("v1\n{}\n{}\n{}\n{}", self.at, self.version.replace('\n', " "), self.name.replace('\n', " "), base64_encode(&self.bytes))
+        let v = if self.comments_only { "v1 comments" } else { "v1" };
+        format!("{v}\n{}\n{}\n{}\n{}", self.at, self.version.replace('\n', " "), self.name.replace('\n', " "), base64_encode(&self.bytes))
     }
 
     /// Read back; `None` for anything unreadable or older than [`UNSENT_KEEP_DAYS`] at `now`.
     pub fn from_text(text: &str, now: f64) -> Option<Unsent> {
         let mut it = text.splitn(5, '\n');
-        if it.next()? != "v1" {
-            return None;
-        }
+        let comments_only = match it.next()? {
+            "v1" => false,
+            "v1 comments" => true,
+            _ => return None,
+        };
         let at: f64 = it.next()?.parse().ok()?;
         let version = it.next()?.to_string();
         let name = it.next()?.to_string();
         let bytes = base64_decode(it.next()?)?;
-        (now - at <= UNSENT_KEEP_DAYS * 86_400.0 && at <= now + 86_400.0).then_some(Unsent { at, version, name, bytes, comments_only: false })
+        (now - at <= UNSENT_KEEP_DAYS * 86_400.0 && at <= now + 86_400.0).then_some(Unsent { at, version, name, bytes, comments_only })
     }
 }
 

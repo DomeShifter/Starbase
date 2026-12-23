@@ -18,6 +18,9 @@
 //! - A save goes over the version its content was made on, whatever was read since, and only the file
 //!   itself is ever saved, never an older version or the blank page of a file that did not open
 //!   (card 418: the rules are in `saves.rs`).
+//! - Every save says how the page was opened (`X-Docs-Mode`: `save_answer::Mode`, card 495). A writer made
+//!   commenter keeps what they typed on the screen, unsaved, and is told; what the server left out of a
+//!   commenter's save is told too, never "Saved".
 //! - Not signed in (401): the page goes to the sign-in page (the home screen's), which comes back
 //!   to this document afterwards (`?next=`, a path on this server only).
 //! - Exports (PDF, pictures, other formats) still download in the browser.
@@ -49,7 +52,7 @@ const NOTICE_MS: f64 = 20_000.0;
 const QUIET_MS: f64 = 2000.0;
 
 use crate::opening::{self, Got};
-use crate::save_answer::copy_in_own_files;
+use crate::save_answer::{Mode, Told, copy_in_own_files, refused, told};
 use crate::saves::{Answer, Copied, Page, Save, Saves, SendStep, Step, copied, next_step, no_download, send_step, typed_too_early};
 use crate::versions::Req;
 use starbase_design::own_doc::{NO_MERGE, NOT_THIS_FILE, Own, READ_AGAIN, Turn};
@@ -60,6 +63,8 @@ use starbase_design::ui::version_client as vc;
 /// How long after a failed read of the file it is read again (milliseconds).
 const REREAD_MS: f64 = 5_000.0;
 const TRYING: &str = "Trying again by itself; keep this tab open.";
+/// Who says on the message bar that something is not saved (card 495).
+const SAVE_BAR: &str = "docs-save";
 
 /// The server's files API, under which a document's history and versions live.
 const API: &str = "api/files";
@@ -201,6 +206,8 @@ struct State {
     /// editor is kept in WordCraft's Commenting state (`view.commenting`, fork change StarDocs
     /// 0010), and the server keeps a save only if its text is unchanged.
     comment_only: bool,
+    /// How the page was opened: every save says it (card 495). It does not follow `comment_only`.
+    mode: Mode,
     /// A commenter's comment ids the server gave other ids (ours → the server's, comment_ids.rs),
     /// sent with every save; emptied when the document is read again.
     alias: std::collections::BTreeMap<u32, u32>,
@@ -363,7 +370,10 @@ impl Link {
                         }
                     }
                     starbase_design::Role::Commenter => link.state.borrow_mut().comment_only = true,
-                    _ => {}
+                    _ => {
+                        let mut s = link.state.borrow_mut();
+                        s.mode = s.mode.seen(false, true);
+                    }
                 }
                 if !role.can_edit() || !first {
                     link.ctx.request_repaint();
@@ -691,9 +701,11 @@ impl Link {
                     s.name = copy.unwrap_or(a.name);
                     // The document as the server has it: its ids are the server's.
                     s.alias.clear();
+                    s.mode = Mode::Unknown;
                     s.generation += 1;
                     if matches!(s.saved, Saved::Failed(_)) && !s.saves.unsaved() {
                         s.saved = Saved::Nothing;
+                        starbase_design::ui::message_bar::clear(&self.ctx, SAVE_BAR);
                     }
                 }
                 set_title(&self.name());
@@ -718,7 +730,13 @@ impl Link {
             // Not on the page, so it can't be edited on: it becomes a copy.
             (What::Kept(_), Some(_)) => self.state.borrow_mut().saves.put_aside(false),
             (What::Unsent(u), None) => {
-                self.state.borrow_mut().version = u.version;
+                {
+                    let mut s = self.state.borrow_mut();
+                    s.version = u.version;
+                    if !u.comments_only {
+                        s.mode = Mode::Edit;
+                    }
+                }
                 self.save(&u.name, u.bytes);
             }
             (What::Unsent(u), Some(why)) => {
@@ -1080,6 +1098,11 @@ impl Link {
         self.send_when_free(app);
         self.copy_when_saved(app);
         self.rename_import(app);
+        {
+            let mut s = self.state.borrow_mut();
+            let edited = app.session.dirty || s.saves.unsaved();
+            s.mode = s.mode.seen(s.comment_only, edited);
+        }
         // A commenter: only comments can change (WordCraft refuses the rest), every frame in case
         // the document was opened again (opening ends it).
         if self.comment_only() && !app.session.view.commenting {
@@ -1493,6 +1516,12 @@ impl Link {
         s.news.push(msg.to_string());
     }
 
+    /// Not saved, and trying again can't help: also said on the message bar, until its × or a save that works.
+    fn say_not_saved(&self, msg: &str) {
+        self.fail(msg);
+        starbase_design::ui::message_bar::say_until_closed(&self.ctx, SAVE_BAR, msg);
+    }
+
     fn save(&self, name: &str, bytes: Vec<u8>) {
         if self.view_only() {
             self.news("You can view this document but not change it, so nothing is saved.".to_string());
@@ -1504,6 +1533,7 @@ impl Link {
                 return;
             }
             s.saved = Saved::Saving;
+            s.mode = s.mode.seen(s.comment_only, true);
             if s.name.is_empty() {
                 s.name = name.to_string();
             }
@@ -1601,12 +1631,12 @@ impl Link {
     /// elsewhere) a kept copy.
     async fn send(&self, save: &Save) -> Answer {
         let (bytes, version) = (&save.bytes, &save.base);
-        let (id, name, folder, generation, ids, importing, first_folder) = {
+        let (id, name, folder, generation, ids, importing, first_folder, mode) = {
             let s = self.state.borrow();
             // The comment ids the server gave ours, as they are now (a save that waited for the
             // last reply is sent with that reply's ids).
             let ids = if s.comment_only { crate::comment_ids::header(&s.alias) } else { String::new() };
-            (s.id.clone(), s.name.clone(), s.folder.clone(), s.generation, ids, s.import_from.clone(), s.first_folder.clone())
+            (s.id.clone(), s.name.clone(), s.folder.clone(), s.generation, ids, s.import_from.clone(), s.first_folder.clone(), s.mode)
         };
         let r = match &id {
             // A `.doc`/`.rtf` is never written over: the first save asks the server for a new
@@ -1624,7 +1654,8 @@ impl Link {
                 return Answer::Refused;
             }
             Some(id) => {
-                let extra = (!ids.is_empty()).then_some(("X-Comment-Ids", ids.as_str()));
+                let ids = (!ids.is_empty()).then_some(("X-Comment-Ids", ids.as_str()));
+                let extra = ids.into_iter().chain([("X-Docs-Mode", mode.word())]);
                 fetch_with("PUT", &api(&format!("api/files/{id}")), Some(version), extra, Some(bytes)).await
             }
             None => self.create(&folder, &name, bytes).await,
@@ -1637,7 +1668,7 @@ impl Link {
         let said = reason(answer.as_ref().copied().unwrap_or(0), &body);
         let step = {
             let mut s = self.state.borrow_mut();
-            let who = Who { first_save: importing.is_some(), commenter: s.comment_only, restoring: restoring(s.restoring, s.restored) };
+            let who = Who { first_save: importing.is_some(), commenter: mode == Mode::Comment, restoring: restoring(s.restoring, s.restored) };
             let step = next(answer, &said, who);
             if step.says_place() {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -1679,6 +1710,16 @@ impl Link {
                         let mut s = self.state.borrow_mut();
                         s.generation != generation || (crate::comment_ids::apply(&mut s.alias, &v["ids"]) && v["reopen"] != true)
                     };
+                    if mode == Mode::Comment {
+                        let Told { not_saved, note } = told(&v);
+                        if let Some(why) = &not_saved {
+                            self.fail(why);
+                        }
+                        let lines: Vec<String> = not_saved.into_iter().chain(note).collect();
+                        if !lines.is_empty() {
+                            starbase_design::ui::message_bar::say_until_closed(&self.ctx, SAVE_BAR, &lines.join("\n"));
+                        }
+                    }
                     if !kept {
                         self.reopen();
                     }
@@ -1727,7 +1768,7 @@ impl Link {
             // Card 303: the role may have changed: it is asked at once, and a demotion or removal
             // turns the document read-only.
             Next::NotAllowed => {
-                self.fail(&format!("Not saved ({said})."));
+                self.say_not_saved(&refused(&said));
                 self.state.borrow_mut().watch.now();
                 self.ctx.request_repaint();
                 return Answer::Refused;
@@ -1748,7 +1789,13 @@ impl Link {
         let mut s = self.state.borrow_mut();
         s.saved = Saved::Offline;
         if let (Some(id), Some((_, user, _))) = (s.id.clone(), s.me.clone()) {
-            let u = Unsent { at: now() / 1000.0, version: save.base.clone(), name: s.name.clone(), bytes: save.bytes.clone(), comments_only: false };
+            let u = Unsent {
+                at: now() / 1000.0,
+                version: save.base.clone(),
+                name: s.name.clone(),
+                bytes: save.bytes.clone(),
+                comments_only: s.mode == Mode::Comment,
+            };
             starbase_design::browser::keep_unsent(&starbase_design::save::unsent_key("docs", &user, &id), &u.to_text());
         }
     }
@@ -1835,6 +1882,7 @@ impl Link {
         }
         if matches!(s.saved, Saved::Failed(_) | Saved::Offline) {
             s.saved = Saved::Saving;
+            starbase_design::ui::message_bar::clear(&self.ctx, SAVE_BAR);
         }
         s.thumb.after_save(now());
         let (name, version) = (s.name.clone(), s.version.clone());
@@ -1932,7 +1980,7 @@ pub(crate) async fn fetch(method: &str, url: &str, if_match: Option<&str>, body:
     fetch_with(method, url, if_match, None, body).await
 }
 
-/// [`fetch`] with one more header (`extra`: name, value).
+/// [`fetch`] with more headers (`extra`: name, value).
 /// A preview picture's PUT; `keepalive` lets the browser finish it while the page is being left.
 async fn put_kept(url: &str, png: &[u8]) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
     let init = web_sys::RequestInit::new();
@@ -1954,7 +2002,7 @@ pub(crate) async fn fetch_with(
     method: &str,
     url: &str,
     if_match: Option<&str>,
-    extra: Option<(&str, &str)>,
+    extra: impl IntoIterator<Item = (&str, &str)>,
     body: Option<&[u8]>,
 ) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
     let init = web_sys::RequestInit::new();
@@ -1964,7 +2012,7 @@ pub(crate) async fn fetch_with(
     if let Some(v) = if_match.filter(|v| !v.is_empty()) {
         headers.set("If-Match", v).map_err(|e| format!("{e:?}"))?;
     }
-    if let Some((name, value)) = extra {
+    for (name, value) in extra {
         headers.set(name, value).map_err(|e| format!("{e:?}"))?;
     }
     init.set_headers(&headers);
