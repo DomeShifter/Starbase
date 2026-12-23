@@ -174,6 +174,12 @@ impl Queue {
         bases.chain(self.held.iter_mut().map(|(_, base)| base)).filter(|base| **base == 0).for_each(|base| *base = seq);
     }
 
+    /// Not yet (tests first).
+    pub fn opened_like(&mut self, _seq: u64, _wb: &Workbook) {}
+
+    /// Not yet (tests first).
+    pub fn clock(&mut self, _now: f64) {}
+
     /// The workbook as it was before what waits here. None: nothing does.
     pub fn before_ours(&self) -> Option<Arc<Workbook>> {
         self.pending.front().map(|p| &p.before).or(self.held.as_ref().map(|(st, _)| &st.before)).cloned()

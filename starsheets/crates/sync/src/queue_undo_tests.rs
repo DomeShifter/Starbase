@@ -308,3 +308,111 @@ fn queue_a_drag_was_made_on_the_copy_it_began_on() {
     assert!(a.q.merge_resizes(vec![st], doc, true).is_empty());
     assert_eq!(a.q.merge_resizes(Vec::new(), doc, false)[0].1, 10);
 }
+
+/// Copies A1 and pastes it on F1.
+fn paste_f1(a: &mut Ada, online: bool) -> Vec<ToServer> {
+    quietly(&mut a.s, "edit.copy", json!({"range": "A1"}));
+    a.run("edit.paste", json!({"at": "F1"}), online)
+}
+
+/// She is back in a new room of the same file, her paste is off the screen, and she pastes again
+/// before the answer: that copy hasn't got the first one, so the server may never take it.
+#[test]
+fn queue_paste_while_another_is_off_the_screen_was_made_on_nothing_the_server_has() {
+    for (cut, taken) in [(false, true), (true, true), (false, false)] {
+        let mut server = Server::new();
+        let mut a = Ada::join(&server);
+        a.paste(false);
+        server.seq = 20;
+        let first = rejoin(&mut a, &server, &Done::default()).send;
+        assert_eq!((sent(&first)[0].1, cell(&a.s, "D4")), (10, String::new()));
+        let second = if cut {
+            a.q.closed(1006);
+            assert!(paste_f1(&mut a, false).is_empty());
+            rejoin(&mut a, &server, &Done::default()).send.split_off(1)
+        } else {
+            paste_f1(&mut a, true)
+        };
+        assert_eq!(sent(&second)[0].1, 0, "cut again: {cut}");
+        // Typing is done again on whatever the server has: it goes as always.
+        assert_eq!(sent(&a.run("cell.set", typed("B1", "typed"), true))[0].1, 20);
+        let ToServer::Change { cseq, change, .. } = first[0].clone() else { panic!() };
+        let says = if taken {
+            a.confirmed(21, (cseq, change));
+            assert_eq!(["D4", "F1"].map(|c| cell(&a.s, c)), ["x", ""]);
+            a.refused(sent(&second)[0].0, LATE).unwrap()
+        } else {
+            a.refused(cseq, LATE).unwrap()
+        };
+        assert!(says.contains(if taken { "To paste again: F1." } else { "To paste again: D4, F1." }), "{says}");
+        // Nothing waits off the screen any more: the next one is like any other.
+        assert_eq!(sent(&paste_f1(&mut a, true))[0].1, if taken { 21 } else { 20 });
+    }
+}
+
+/// The same without a cut: values from another file arrive while a paste waits.
+#[test]
+fn queue_paste_after_an_import_took_another_off_the_screen() {
+    let mut server = Server::new();
+    let mut a = Ada::join(&server);
+    let first = a.paste(true);
+    let import = server.ben("cell.set", typed("C1", "import"));
+    a.hears(11, &import);
+    let second = paste_f1(&mut a, true);
+    assert_eq!([&first, &second].map(|m| sent(m)[0].1), [10, 0]);
+}
+
+/// The connection is dead but the browser hasn't noticed: pressed again and again, all of them
+/// would be done later.
+#[test]
+fn queue_undo_is_not_piled_up_on_a_dead_connection() {
+    let server = Server::new();
+    let mut a = Ada::join(&server);
+    for n in 1..=5 {
+        a.run("cell.set", typed(&format!("B{n}"), "typed"), true);
+    }
+    a.q.clock(100.0);
+    assert_eq!([undo(&mut a, true).len(), undo(&mut a, true).len()], [1, 1], "quick presses all go");
+    a.q.clock(103.0);
+    for id in ["edit.undo", "edit.redo"] {
+        let st = step(&mut a.s, id, json!({}));
+        let h = a.q.step(&mut a.s, (st, 10), true);
+        assert!(h.send.is_empty());
+        assert_eq!(h.undo.as_deref(), Some(if id == "edit.undo" { NO_UNDO_NOW } else { NO_REDO_NOW }));
+    }
+    assert_eq!(["B3", "B4", "B5"].map(|c| cell(&a.s, c)), ["typed", "", ""]);
+    // Back again: what was asked is asked again, and she can go on.
+    a.q.closed(1006);
+    assert_eq!(rejoin(&mut a, &server, &took(5)).send.len(), 2);
+    assert_eq!(undo(&mut a, true).len(), 1);
+    // Answered: it doesn't matter how long ago.
+    let asked: Vec<u64> = a.q.asked.iter().map(|x| x.cseq).collect();
+    for n in asked {
+        a.q.undone(n, None);
+    }
+    a.q.clock(200.0);
+    assert_eq!(undo(&mut a, true).len(), 1);
+}
+
+/// The file was opened after someone's save, by a room that did not read it from the disk: the
+/// whole workbook comes, and it is what this tab had opened.
+#[test]
+fn queue_paste_before_joining_fits_the_same_file_sent_whole() {
+    for (seq, differs) in [(20, false), (20, true)] {
+        let mut server = Server::new();
+        let mut a = Ada { s: session(), q: Queue::default() };
+        crate::restore_workbook(&mut a.s, &server.copy());
+        a.paste(false);
+        if differs {
+            server.ben("cell.set", typed("C1", "ben"));
+        }
+        server.seq = seq;
+        a.q.opened_like(server.seq, &server.copy());
+        let h = rejoin(&mut a, &server, &Done::default());
+        assert_eq!(sent(&h.send)[0].1, if differs { 0 } else { 20 });
+        // Only for what was done before this tab had joined.
+        a.q.pending[0].base = 0;
+        a.q.opened_like(server.seq, &server.copy());
+        assert_eq!(a.q.pending[0].base, 0);
+    }
+}

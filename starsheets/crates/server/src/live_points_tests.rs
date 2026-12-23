@@ -205,3 +205,179 @@ fn points_unreadable_notes_refuse() {
         assert!(!back(&app, &file, "c2", base), "{bad}");
     }
 }
+
+/// A tab with the web app's own queue of waiting changes.
+struct Real {
+    rx: UnboundedReceiver<String>,
+    conn: String,
+    session: Session,
+    queue: sync::queue::Queue,
+    online: bool,
+    said: String,
+}
+
+impl Real {
+    fn new() -> Real {
+        let mut session = Session::new();
+        session.execute("file.new", json!({})).unwrap();
+        session.sync_log = Some(Vec::new());
+        Real { rx: unbounded_channel().1, conn: String::new(), session, queue: Default::default(), online: false, said: String::new() }
+    }
+
+    /// Joins as this connection and hears its Welcome.
+    fn joins(&mut self, app: &Shared, file: &str, conn: &str) {
+        let (out, rx) = unbounded_channel();
+        (self.rx, self.conn) = (rx, conn.into());
+        app.rooms.send(app, file, RoomMsg::Join { client: conn.into(), tab: "tab".into(), user: None, can_edit: true, out, have: None });
+        self.hears(app, file, |m| matches!(m, ToClient::Welcome { .. }));
+    }
+
+    fn cut(&mut self, app: &Shared, file: &str) {
+        leave(app, file, &self.conn);
+        self.online = false;
+        self.queue.closed(1006);
+    }
+
+    /// Runs a command and sends what it is, as the web app does.
+    fn does(&mut self, app: &Shared, file: &str, id: &str, p: serde_json::Value) {
+        self.session.execute(id, p).unwrap();
+        let steps = self.session.sync_log.replace(Vec::new()).unwrap();
+        let doc = self.session.active().unwrap().uid;
+        for st in self.queue.merge_resizes(steps, doc, false) {
+            let heard = self.queue.step(&mut self.session, st, self.online);
+            self.sends(app, file, heard.send);
+        }
+    }
+
+    fn pastes(&mut self, app: &Shared, file: &str, at: &str) {
+        self.session.sync_log = None;
+        self.session.execute("edit.copy", json!({"range": "A1"})).unwrap();
+        self.session.sync_log = Some(Vec::new());
+        self.does(app, file, "edit.paste", json!({"at": at}));
+    }
+
+    fn sends(&self, app: &Shared, file: &str, send: Vec<ToServer>) {
+        for msg in send {
+            app.rooms.send(app, file, RoomMsg::From { client: self.conn.clone(), msg });
+        }
+    }
+
+    /// Takes messages up to one that `is` it, and does with each what the web app does.
+    fn hears(&mut self, app: &Shared, file: &str, is: impl Fn(&ToClient) -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let Ok(m) = self.rx.try_recv() else {
+                assert!(Instant::now() < end, "nothing from the server");
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let m: ToClient = serde_json::from_str(&m).unwrap();
+            let last = is(&m);
+            let s = &mut self.session;
+            let send = match m {
+                ToClient::Welcome { seq, workbook, done, .. } => {
+                    self.online = true;
+                    let wb = sync::workbook_from_json(&workbook.expect("whole"), None).unwrap();
+                    self.queue.welcome(s, seq, Arc::new(wb), &done).send
+                }
+                ToClient::Applied { seq, client, cseq, change } => self.queue.applied(s, seq, client == self.conn, cseq, &change).send,
+                ToClient::Rejected { cseq, why } => {
+                    if let Some((_, undone)) = self.queue.rejected(s, cseq) {
+                        self.said += &undone.text(&why, false).unwrap_or_default();
+                    }
+                    Vec::new()
+                }
+                ToClient::NeedState { cseq } => self.queue.need_state(cseq).send,
+                _ => Vec::new(),
+            };
+            self.sends(app, file, send);
+            if last {
+                return;
+            }
+        }
+    }
+
+    /// Until nothing waits.
+    fn settles(&mut self, app: &Shared, file: &str) {
+        while !self.queue.is_empty() {
+            self.hears(app, file, |m| matches!(m, ToClient::Applied { .. } | ToClient::Rejected { .. }));
+        }
+    }
+
+    /// Whether each of her pastes is in the file, or named in a box.
+    fn nothing_vanished(&self, app: &Shared, file: &str, pastes: [&str; 2]) {
+        let wb = app.rooms.live_workbook(file).unwrap();
+        for at in pastes {
+            let there = !matches!(wb.sheets[0].value(gridcraft_engine::core::CellRef::parse(at).unwrap()), gridcraft_engine::core::Value::Empty);
+            assert_ne!(there, self.said.contains(at), "{at}, said: {:?}", self.said);
+        }
+        assert_eq!(sync::fingerprint(&self.session.active().unwrap().wb), sync::fingerprint(&wb), "her screen is the file");
+    }
+}
+
+/// Back after a restart, she pastes something else before the server has said that the first one,
+/// made offline, went in.
+#[test]
+fn points_a_second_paste_before_the_answer_never_wipes_the_first() {
+    let dir = folder();
+    let (app, file) = serve(&dir);
+    let mut ada = Real::new();
+    ada.joins(&app, &file, "c1");
+    ada.cut(&app, &file);
+    ada.pastes(&app, &file, "D4");
+    let (app, file) = restarted(&app, &dir);
+    ada.joins(&app, &file, "c2");
+    ada.pastes(&app, &file, "F1");
+    ada.settles(&app, &file);
+    ada.nothing_vanished(&app, &file, ["D4", "F1"]);
+    assert!(!ada.said.contains("D4"), "the first went in: {}", ada.said);
+}
+
+/// The same without a cut: values from another file arrive while a paste is on its way.
+#[test]
+fn points_a_second_paste_after_an_import_never_wipes_the_first() {
+    let dir = folder();
+    let (app, file) = serve(&dir);
+    let mut ada = Real::new();
+    ada.joins(&app, &file, "c1");
+    ada.does(&app, &file, "cell.set", json!({"cell": "H1", "input": "=IMPORTRANGE(\"nosuchfile\",\"A1:A1\")"}));
+    ada.hears(&app, &file, |m| matches!(m, ToClient::Applied { client, .. } if client.is_empty()));
+    let results = vec![("nosuchfile".to_string(), "A1:A1".to_string(), Ok(json!([["new"]])))];
+    app.rooms.send(&app, &file, RoomMsg::Imports { results, asked: u64::MAX, chain: Vec::new() });
+    ada.pastes(&app, &file, "D4");
+    ada.hears(&app, &file, |m| matches!(m, ToClient::Applied { client, .. } if client.is_empty()));
+    ada.pastes(&app, &file, "F1");
+    ada.settles(&app, &file);
+    ada.nothing_vanished(&app, &file, ["D4", "F1"]);
+}
+
+/// Clip has no place in an .xlsx, so the styles after it get other numbers when the file is opened
+/// again. The sheets she did not touch keep their formats when her paste, made on the old numbers,
+/// arrives.
+#[test]
+fn points_a_paste_never_changes_the_formats_of_another_sheet() {
+    let dir = folder();
+    let (app, file) = serve(&dir);
+    let mut ada = Real::new();
+    ada.joins(&app, &file, "c1");
+    ada.does(&app, &file, "home.insertSheet", json!({"name": "Two"}));
+    ada.does(&app, &file, "cell.set", json!({"cell": "B1", "input": "45000"}));
+    ada.does(&app, &file, "sheet.activate", json!({"sheet": "Sheet1"}));
+    ada.does(&app, &file, "home.wrapText", json!({"range": "A1", "on": false, "clip": true}));
+    ada.does(&app, &file, "sheet.activate", json!({"sheet": "Two"}));
+    ada.does(&app, &file, "home.numberFormat", json!({"range": "B1", "code": "yyyy-mm-dd"}));
+    ada.does(&app, &file, "home.bold", json!({"range": "B2"}));
+    ada.does(&app, &file, "sheet.activate", json!({"sheet": "Sheet1"}));
+    ada.settles(&app, &file);
+    let format = |app: &Shared, file: &str| {
+        let wb = app.rooms.live_workbook(file).unwrap();
+        wb.styles.get(wb.sheets[1].style_id(gridcraft_engine::core::CellRef::parse("B1").unwrap())).num_fmt.as_str().to_string()
+    };
+    assert_eq!(format(&app, &file), "yyyy-mm-dd");
+    ada.cut(&app, &file);
+    ada.pastes(&app, &file, "D4");
+    let (app, file) = restarted(&app, &dir);
+    ada.joins(&app, &file, "c2");
+    ada.settles(&app, &file);
+    assert_eq!(format(&app, &file), "yyyy-mm-dd");
+}
