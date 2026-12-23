@@ -663,9 +663,14 @@ fn a_no_break_space_at_a_texts_end_stays() {
     assert!(d.contains("<w:t xml:space=\"preserve\">\u{a0}</w:t>"), "{d}");
 }
 
+/// The package's text part.
+fn main_xml(file: &[u8]) -> String {
+    part(file, &main_part(&mut open(file).unwrap()).unwrap())
+}
+
 /// The words between the marks of comment `id` ("¶" between paragraphs), `None` without both marks.
 fn marked(file: &[u8], id: u32) -> Option<String> {
-    let xml = part(file, "word/document.xml");
+    let xml = main_xml(file);
     let d = parse(&xml).unwrap();
     let (paras, marks) = walk(&d).unwrap();
     let at = |start: bool| marks.iter().find(|m| m.id == id && m.start == start).and_then(|m| Some((m.para?, m.off)));
@@ -846,7 +851,7 @@ fn the_trial() {
     // Letters and digits only: what the marks are on, and what stands before and after it.
     let around = |file: &[u8], id: u32| -> Option<[String; 3]> {
         let words = marked(file, id)?;
-        let xml = part(file, "word/document.xml");
+        let xml = main_xml(file);
         let d = parse(&xml).unwrap();
         let (paras, marks) = walk(&d).unwrap();
         let end = marks.iter().find(|m| m.id == id && !m.start)?;
@@ -884,16 +889,12 @@ fn the_trial() {
             };
             // The server's text and every other part, byte for byte; other people's comments and their marks.
             let (before, after) = (parts(&s), parts(&m.bytes));
-            let main = |p: &BTreeMap<String, Vec<u8>>| {
-                p.iter()
-                    .find(|(n, _)| n.ends_with("document.xml") || n.ends_with("document2.xml"))
-                    .map(|(n, b)| (n.clone(), String::from_utf8_lossy(b).into_owned()))
-            };
-            let ((doc, a), (_, b)) = (main(&before).unwrap(), main(&after).unwrap());
+            let doc = main_part(&mut open(&s).unwrap()).unwrap();
+            let (a, b) = (main_xml(&s), main_xml(&m.bytes));
             if texts(&a) != texts(&b) {
                 say("5 SERVER TEXT CHANGED", &file, "text");
             }
-            let may = |n: &str| n == doc || n.contains("comments") || n.ends_with(".rels") || n == "[Content_Types].xml";
+            let may = |n: &str| *n == doc || n.contains("comments") || n.ends_with(".rels") || n == "[Content_Types].xml";
             if let Some((n, _)) = before.iter().find(|(n, b)| !may(n) && after.get(*n) != Some(b)) {
                 say("5 SERVER TEXT CHANGED", &file, n);
             }
