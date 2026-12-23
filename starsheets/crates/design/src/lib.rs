@@ -771,6 +771,10 @@ pub mod reconnect;
 /// Card 303: when an open Docs or Slides file asks for its role again; no egui.
 pub mod role_watch;
 pub mod save;
+/// Card 349: one open file's saves in the browser, for Docs and Slides; no egui.
+pub mod save_queue;
+#[cfg(test)]
+mod save_queue_tests;
 /// Card 349: what Docs and Slides decide around a save, written once; no egui.
 pub mod save_rules;
 #[cfg(test)]

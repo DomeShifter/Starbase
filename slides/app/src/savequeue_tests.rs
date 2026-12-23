@@ -2,11 +2,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
 use crate::savequeue::{
-    Answer, Copied, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copied, copy_in_own_files, may_save, may_show, next, next_step,
+    Answer, Copied, Go, Next, Page, Save, Saves, Step, back_to_file, copied, copy_in_own_files, may_save, may_show, next, next_step, saves,
     typed_too_early,
 };
+use starbase_design::save::Reply;
 
-const WAIT: f64 = 15_000.0;
+/// Seconds, as every time here (card 349: the queue is the one Docs uses, which counts in seconds).
+const WAIT: f64 = 15.0;
 const BACK: Page = Page::Returning { restored: false };
 const RESTORED: Page = Page::Returning { restored: true };
 
@@ -18,11 +20,15 @@ fn stored(version: &str) -> Answer {
     Answer::Stored(version.to_string())
 }
 
+fn not_saved() -> Answer {
+    Answer::TryAgain(Reply::Failed("disk full".to_string()))
+}
+
 /// A queue whose save `bytes`, made on `base`, failed at 1 s.
-fn failed(bytes: &str, base: &str) -> SaveQueue {
-    let mut q = SaveQueue::default();
+fn failed(bytes: &str, base: &str) -> Saves {
+    let mut q = saves();
     let sent = q.queue(save(bytes, base)).unwrap();
-    assert_eq!(q.answered(sent, Answer::TryAgain, 1_000.0), None);
+    assert_eq!(q.answered(sent, not_saved(), 1.0), None);
     q
 }
 
@@ -64,7 +70,7 @@ fn s417_read_file_goes_on_the_page_only_when_nothing_is_lost() {
 fn s417_failed_save_keeps_its_own_version() {
     let mut q = failed("ADATWO", "v1");
     assert_eq!(q.kept(), Some(&save("ADATWO", "v1")));
-    assert_eq!(q.take_due_unless(1_000.0 + WAIT, WAIT, false), Some(save("ADATWO", "v1")));
+    assert_eq!(q.due(1.0 + WAIT, false), Some(save("ADATWO", "v1")));
 }
 
 /// After a Restore the failed save is never sent as a save: only as a copy, and it counts as
@@ -73,15 +79,15 @@ fn s417_failed_save_keeps_its_own_version() {
 fn s417_restore_turns_the_kept_save_into_a_copy() {
     let mut q = failed("ADATWO", "v1");
     q.put_aside(true);
-    assert_eq!(q.take_due_unless(1_000.0 + 9.0 * WAIT, WAIT, false), None, "never sent over the restored file");
+    assert_eq!(q.due(1.0 + 9.0 * WAIT, false), None, "never sent over the restored file");
     assert!(q.unsaved() && q.retrying(), "still to be kept");
-    assert_eq!(q.take_aside(2_000.0, WAIT), Some((b"ADATWO".to_vec(), true)), "copied at once");
-    assert_eq!(q.take_aside(2_000.0 + 2.0 * WAIT, WAIT), None, "one try at a time");
-    q.aside_done(false, 3_000.0);
+    assert_eq!(q.take_aside(2.0), Some((b"ADATWO".to_vec(), true)), "copied at once");
+    assert_eq!(q.take_aside(2.0 + 2.0 * WAIT), None, "one try at a time");
+    q.aside_done(false, 3.0);
     assert!(q.unsaved(), "the copy failed: still unsaved");
-    assert_eq!(q.take_aside(3_000.0 + WAIT - 1.0, WAIT), None, "not yet");
-    assert!(q.take_aside(3_000.0 + WAIT, WAIT).is_some(), "tried again");
-    q.aside_done(true, 4_000.0 + WAIT);
+    assert_eq!(q.take_aside(3.0 + WAIT - 0.001), None, "not yet");
+    assert!(q.take_aside(3.0 + WAIT).is_some(), "tried again");
+    q.aside_done(true, 4.0 + WAIT);
     assert!(!q.unsaved(), "kept as a copy");
 }
 
@@ -89,17 +95,17 @@ fn s417_restore_turns_the_kept_save_into_a_copy() {
 /// then does the queue say which way it goes.
 #[test]
 fn s417_way_back_waits_for_the_save_on_its_way() {
-    let step = |q: &SaveQueue, page| next_step(page, q.busy(), q.kept().is_some());
+    let step = |q: &Saves, page| next_step(page, q.busy(), q.kept().is_some());
     for (answer, back, restored) in [
         (stored("v2"), Step::Read, Step::Read),
         (Answer::Copied, Step::Read, Step::Read),
-        (Answer::TryAgain, Step::ShowKept, Step::PutAside),
+        (not_saved(), Step::ShowKept, Step::PutAside),
         (Answer::Refused, Step::ShowKept, Step::PutAside),
     ] {
-        let mut q = SaveQueue::default();
+        let mut q = saves();
         let sent = q.queue(save("A", "v1")).unwrap();
         assert_eq!((step(&q, BACK), step(&q, RESTORED)), (Step::Wait, Step::Wait));
-        q.answered(sent, answer.clone(), 1_000.0);
+        q.answered(sent, answer.clone(), 1.0);
         assert_eq!((step(&q, BACK), step(&q, RESTORED)), (back, restored), "{answer:?}");
     }
 }
@@ -110,7 +116,7 @@ fn s417b_copy_knows_whether_a_restore_made_it() {
     for restored in [false, true] {
         let mut q = failed("ADATWO", "v1");
         q.put_aside(restored);
-        assert_eq!(q.take_aside(2_000.0, WAIT), Some((b"ADATWO".to_vec(), restored)));
+        assert_eq!(q.take_aside(2.0), Some((b"ADATWO".to_vec(), restored)));
     }
 }
 
@@ -120,53 +126,53 @@ fn s417_new_save_does_not_drop_what_was_put_aside() {
     let mut q = failed("ADATWO", "v1");
     q.put_aside(true);
     let sent = q.queue(save("MORE", "v2")).unwrap();
-    assert_eq!(q.answered(sent, stored("v3"), 2_000.0), None);
+    assert_eq!(q.answered(sent, stored("v3"), 2.0), None);
     assert!(q.unsaved());
-    assert_eq!(q.take_aside(2_000.0, WAIT), Some((b"ADATWO".to_vec(), true)));
+    assert_eq!(q.take_aside(2.0), Some((b"ADATWO".to_vec(), true)));
 }
 
 /// Fast typing: B is typed while A is on its way, and goes over the version A made. With A's old
 /// version it would be refused and leave a needless conflicted copy.
 #[test]
 fn s417_waiting_save_follows_our_own_save() {
-    let mut q = SaveQueue::default();
+    let mut q = saves();
     let a = q.queue(save("A", "v1")).unwrap();
     assert_eq!(q.queue(save("AB", "v1")), None);
-    assert_eq!(q.answered(a, stored("v2"), 1_000.0), Some(save("AB", "v2")));
+    assert_eq!(q.answered(a, stored("v2"), 1.0), Some(save("AB", "v2")));
 }
 
 /// A was not stored (or is a copy the page did not move to): B keeps the version both were made on.
 #[test]
 fn s417_waiting_save_keeps_its_version_when_ours_was_not_stored() {
-    for answer in [Answer::TryAgain, Answer::Refused, Answer::Copied] {
-        let mut q = SaveQueue::default();
+    for answer in [not_saved(), Answer::Refused, Answer::Copied] {
+        let mut q = saves();
         let a = q.queue(save("A", "v1")).unwrap();
         q.queue(save("AB", "v1"));
-        assert_eq!(q.answered(a, answer.clone(), 1_000.0), Some(save("AB", "v1")), "{answer:?}");
+        assert_eq!(q.answered(a, answer.clone(), 1.0), Some(save("AB", "v1")), "{answer:?}");
     }
 }
 
 /// A refused save (403) is not sent again by itself, but its content is kept and still unsaved.
 #[test]
 fn s417_refused_save_is_kept_and_unsaved() {
-    let mut q = SaveQueue::default();
+    let mut q = saves();
     let sent = q.queue(save("A", "v1")).unwrap();
-    q.answered(sent, Answer::Refused, 1_000.0);
+    q.answered(sent, Answer::Refused, 1.0);
     assert!(q.unsaved(), "closing the tab still asks");
     assert_eq!(q.kept(), Some(&save("A", "v1")));
-    assert_eq!(q.take_due_unless(1e12, WAIT, false), None, "not tried again by itself");
+    assert_eq!(q.due(1e12, false), None, "not tried again by itself");
 }
 
 /// Card 329: A is on its way, B waits, A fails, B is saved. Nothing may be sent again after that.
 #[test]
 fn failed_older_save_is_never_resent_after_a_newer_one_saved() {
-    let mut q = SaveQueue::default();
+    let mut q = saves();
     let a = q.queue(save("A", "v1")).unwrap();
     assert_eq!(q.queue(save("B", "v1")), None, "B waits for A");
-    let b = q.answered(a, Answer::TryAgain, 1_000.0).unwrap();
+    let b = q.answered(a, not_saved(), 1.0).unwrap();
     assert_eq!(b.bytes, b"B", "B goes next");
-    assert_eq!(q.answered(b, stored("v2"), 2_000.0), None, "B saved");
-    assert_eq!(q.take_due_unless(2_000.0 + 2.0 * WAIT, WAIT, false), None, "A is never sent again");
+    assert_eq!(q.answered(b, stored("v2"), 2.0), None, "B saved");
+    assert_eq!(q.due(2.0 + 2.0 * WAIT, false), None, "A is never sent again");
     assert!(!q.unsaved(), "everything is on the server");
 }
 
@@ -175,20 +181,20 @@ fn failed_older_save_is_never_resent_after_a_newer_one_saved() {
 fn newest_failed_save_is_retried_once() {
     let mut q = failed("A", "v1");
     assert!(q.unsaved() && q.retrying());
-    assert_eq!(q.take_due_unless(1_000.0 + WAIT - 1.0, WAIT, false), None, "not yet");
-    assert!(q.take_due_unless(1_000.0 + WAIT, WAIT, false).is_some());
-    assert_eq!(q.take_due_unless(1_000.0 + 2.0 * WAIT, WAIT, false), None, "taken once");
+    assert_eq!(q.due(1.0 + WAIT - 0.001, false), None, "not yet");
+    assert!(q.due(1.0 + WAIT, false).is_some());
+    assert_eq!(q.due(1.0 + 2.0 * WAIT, false), None, "taken once");
 }
 
 /// Card 329: B fails too after A failed: only B (the newest) is kept to try again.
 #[test]
 fn only_the_newest_failed_save_is_kept() {
-    let mut q = SaveQueue::default();
+    let mut q = saves();
     let a = q.queue(save("A", "v1")).unwrap();
     q.queue(save("B", "v1"));
-    let b = q.answered(a, Answer::TryAgain, 1_000.0).unwrap();
-    assert_eq!(q.answered(b, Answer::TryAgain, 2_000.0), None);
-    assert_eq!(q.take_due_unless(2_000.0 + WAIT, WAIT, false).unwrap().bytes, b"B");
+    let b = q.answered(a, not_saved(), 1.0).unwrap();
+    assert_eq!(q.answered(b, not_saved(), 2.0), None);
+    assert_eq!(q.due(2.0 + WAIT, false).unwrap().bytes, b"B");
 }
 
 /// A new edit replaces the failed save it was typed on top of.
@@ -197,8 +203,8 @@ fn new_save_replaces_the_kept_one() {
     let mut q = failed("A", "v1");
     let sent = q.queue(save("AB", "v1")).unwrap();
     assert_eq!(q.kept(), None);
-    assert_eq!(q.answered(sent, stored("v2"), 2_000.0), None);
-    assert_eq!(q.take_due_unless(1e9, WAIT, false), None);
+    assert_eq!(q.answered(sent, stored("v2"), 2.0), None);
+    assert_eq!(q.due(1e9, false), None);
 }
 
 /// Typing during a folder move is not taken (so it is never called saved) and goes after it.
