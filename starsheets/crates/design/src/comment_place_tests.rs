@@ -31,7 +31,7 @@ type Row<'a> = (&'a str, &'a [&'a str], &'a [&'a str]);
 
 #[test]
 fn comment_place_follows_its_text() {
-    let rows: [Row; 28] = [
+    let rows: [Row; 29] = [
         ("untouched", &["One", "Two [words] here"], &["One", "Two [words] here"]),
         ("a paragraph put in above", &["One", "Two [words] here"], &["Zero", "One", "Two [words] here"]),
         ("moved", &["Two [words] here, not a short one", "One", "Three"], &["One", "Three", "Two [words] here, not a short one"]),
@@ -60,6 +60,11 @@ fn comment_place_follows_its_text() {
         ("over two paragraphs, joined", &["A", "Zwölf [long", "words] here", "B"], &["A", "Zwölf [longwords] here", "B"]),
         ("a line break before it", &["A", "Two\n[words] here"], &["A", "Two\n[words] there"]),
         ("the last paragraph", &["A", "[Two]"], &["A", "[Two]", "B"]),
+        (
+            "a table with an owner in every row: the empty cell got text, another one lost it",
+            &["Roof", "[]", "James", "Door", "x", "James"],
+            &["Roof", "[]x", "James", "Door", "", "James"],
+        ),
     ];
     for (what, old, new) in rows {
         let (got, want) = go(old, new);
@@ -86,7 +91,7 @@ fn comment_place_says_when_its_text_is_gone() {
 
 #[test]
 fn comment_place_never_guesses() {
-    let rows: [Row; 20] = [
+    let rows: [Row; 21] = [
         ("equal ones, one too many", &["Yes", "[Yes]", "Yes"], &["Yes", "Yes"]),
         ("equal ones, one more", &["[Yes]", "Yes"], &["Yes", "Yes", "Yes"]),
         ("which of two words went", &["A", "very [very] good"], &["A", "very good"]),
@@ -106,6 +111,11 @@ fn comment_place_never_guesses() {
         ("a table: two answers swapped", &["Ann", "[Yes]", "Bob", "No"], &["Ann", "No", "Bob", "Yes"]),
         ("a table: the empty cell is another one", &["Ann", "[]", "Bob", "x"], &["Ann", "x", "Bob", ""]),
         (
+            "a table with an owner in every row: two answers swapped",
+            &["Roof", "[Yes]", "James", "Door", "No", "James"],
+            &["Roof", "No", "James", "Door", "Yes", "James"],
+        ),
+        (
             "another sentence that begins and ends the same",
             &["A", "[The plan is bad and must be stopped.]", "B"],
             &["A", "The cat sat on the mat.", "B"],
@@ -124,4 +134,75 @@ fn comment_place_never_guesses() {
     assert_eq!(find(&["One"], &["One"], bad), Found::Unsure);
     assert_eq!(find(&["One"], &["One"], Span { end: Spot { para: 4, at: 0 }, ..bad }), Found::Unsure);
     assert!(matches!(find(&["One"], &["One"], Span { end: Spot { para: 0, at: 3 }, ..bad }), Found::At(_)));
+}
+
+/// One row of a made-up table: its number (in its first cell) and its other cells.
+type Line = (usize, Vec<&'static str>);
+
+/// Thousands of small tables, always the same ones, with one or two changes. A comment on a cell
+/// may get lost, but never lands on a cell of another row or column.
+fn small_tables(changes: &[&str]) {
+    let mut seed = 495_u64;
+    let mut dice = |sides: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % sides as u64).unwrap_or(0)
+    };
+    let (mut right, mut wrong) = (0, Vec::new());
+    for _ in 0..5000 {
+        let columns = 2 + dice(2);
+        let owners = [["James", "James"], ["James", "Mia"], ["James", ""]][dice(3)];
+        let line = |number: usize, dice: &mut dyn FnMut(usize) -> usize| -> Line {
+            let mut cells = vec![["Yes", "No", ""][dice(3)]];
+            if columns == 3 {
+                cells.push(owners[dice(2)]);
+            }
+            (number, cells)
+        };
+        let old: Vec<Line> = (0..2 + dice(4)).map(|i| line(i, &mut dice)).collect();
+        let mut new = old.clone();
+        for change in 0..=dice(2) {
+            let at = dice(new.len());
+            match changes[dice(changes.len())] {
+                "answer" => new[at].1[0] = ["Yes", "No", ""][dice(3)],
+                "add" => new.insert(at + dice(2), line(100 + change, &mut dice)),
+                "remove" if new.len() > 1 => drop(new.remove(at)),
+                "remove" => {}
+                _ => {
+                    let moved = new.remove(at);
+                    new.insert(dice(new.len() + 1), moved);
+                }
+            }
+        }
+        let cells = |t: &[Line]| -> Vec<String> {
+            t.iter().flat_map(|(n, c)| std::iter::once(format!("T{n}")).chain(c.iter().map(ToString::to_string))).collect()
+        };
+        let (row, column) = (dice(old.len()), 1 + dice(columns - 1));
+        let (a, b) = (cells(&old), cells(&new));
+        let para = row * columns + column;
+        let span = Span { start: Spot { para, at: 0 }, end: Spot { para, at: a[para].chars().count() } };
+        let (a, b): (Vec<&str>, Vec<&str>) = (a.iter().map(String::as_str).collect(), b.iter().map(String::as_str).collect());
+        if let Found::At(now) = find(&a, &b, span) {
+            let own = |s: Spot| new[s.para / columns].0 == old[row].0 && s.para % columns == column;
+            if own(now.start) && own(now.end) {
+                right += 1;
+            } else {
+                wrong.push(format!("cell {para} of {a:?} -> cell {} of {b:?}", now.start.para));
+            }
+        }
+    }
+    let shortest = wrong.iter().min_by_key(|w| w.len());
+    assert!(wrong.is_empty(), "{} on another cell, {right} right, for example {shortest:?}", wrong.len());
+    assert!(right > 2500, "most are found: {right}");
+}
+
+#[test]
+fn comment_place_small_tables_answers_changed() {
+    small_tables(&["answer"]);
+}
+
+#[test]
+fn comment_place_small_tables_rows_changed() {
+    small_tables(&["answer", "add", "remove", "move"]);
 }

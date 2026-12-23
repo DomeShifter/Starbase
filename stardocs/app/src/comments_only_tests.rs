@@ -446,6 +446,8 @@ fn comments_only_inside_links_and_suggestions() {
             let newer = saved(&mut s);
             assert!(only_comments_differ(&start, &newer), "part of a suggestion: {part}");
             assert!(!only_comments_differ(&file("Eve"), &newer), "somebody else's suggestion");
+            let day = changed(&start, "word/document.xml", "2026-11-25T10:00:00Z", "2026-11-26T10:00:00Z");
+            assert!(!only_comments_differ(&day, &newer), "a suggestion of another day");
             assert!(!only_comments_differ(&start, &changed(&newer, "word/document.xml", "old words", "old word")), "its text");
         }
     }
