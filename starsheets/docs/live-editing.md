@@ -50,7 +50,10 @@ Why this design, and what was rejected: [decisions.md](decisions.md) (2026-11-22
   and the revisions that showed exactly those. So a paste made offline still goes in after the room
   closed (10 s after the last tab left) or the server restarted. With other contents (someone's
   change, an edit in Excel, an earlier version put back, a server killed before it saved) the hash
-  or the revision doesn't fit, and it is refused.
+  or the revision doesn't fit, and it is refused. The note holds the look too (`sync::look`: sheet
+  names, and every style by its number): reading a file again can number its styles otherwise, and
+  her paste would then give the sheets beside it wrong formats. So it is also refused when Clip was
+  used and a new format made after it, or cells of a .csv were formatted, since the file was opened.
 - **Undo and redo are numbered like a change** (card 401) and always answered (`Undone`). One whose
   answer was lost is asked for again, with what the tab had heard when it was pressed; when there is
   nothing left to undo then, the tab says so. While the server waits for a finished state it takes

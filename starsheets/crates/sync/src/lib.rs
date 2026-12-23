@@ -879,16 +879,27 @@ pub fn fingerprint(wb: &Workbook) -> String {
     format!("{:016x}", h.0)
 }
 
-/// Whether both have the same styles under the same numbers. The link of a font to the theme's
-/// doesn't count: a file made elsewhere can get it the first time it is saved here, and it looks
-/// the same.
+/// The styles in the order of their numbers, without the link of a font to the theme's: a file made
+/// elsewhere can get it the first time it is saved here, and it looks the same.
+fn unlinked_styles(wb: &Workbook) -> Vec<gridcraft_engine::model::Style> {
+    let mut styles: Vec<_> = wb.styles.iter().map(|(_, s)| s.clone()).collect();
+    styles.iter_mut().for_each(|s| s.font.minor = false);
+    styles
+}
+
+/// Whether both have the same styles under the same numbers.
 pub fn same_styles(a: &Workbook, b: &Workbook) -> bool {
-    let unlinked = |wb: &Workbook| -> Vec<gridcraft_engine::model::Style> {
-        let mut styles: Vec<_> = wb.styles.iter().map(|(_, s)| s.clone()).collect();
-        styles.iter_mut().for_each(|s| s.font.minor = false);
-        styles
-    };
-    unlinked(a) == unlinked(b)
+    unlinked_styles(a) == unlinked_styles(b)
+}
+
+/// Fingerprint of what whole sheets sent by a tab take for granted about the sheets it left alone:
+/// the sheet names in order, and every style by its number. Reading a saved file again can change
+/// the numbers (two styles the file can't tell apart become one).
+pub fn look(wb: &Workbook) -> String {
+    let mut h = Fnv::new();
+    h.json(&wb.sheets.iter().map(|sh| sh.name.as_str()).collect::<Vec<_>>());
+    h.json(&unlinked_styles(wb));
+    format!("{:016x}", h.0)
 }
 
 /// What the server answers an Undo / Redo that has nothing to act on. A tab shows nothing for

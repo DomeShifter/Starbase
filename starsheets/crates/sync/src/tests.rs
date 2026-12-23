@@ -1367,3 +1367,22 @@ fn draft_stays_only_where_enter_types_over_nothing_unseen() {
     assert!(draft_stays(Some(&one), Some(&none), false));
     assert!(!draft_stays(Some(&one), Some(&result_of("=COUNTA(D1:D8)", "")), false));
 }
+
+/// What the server compares before it trusts an old copy's style numbers and sheet list.
+#[test]
+fn look_tells_sheet_names_and_the_number_of_every_style() {
+    let made = |steps: &[(&str, Json)]| {
+        let mut s = session();
+        for (id, p) in steps {
+            s.execute(id, p.clone()).unwrap();
+        }
+        look(&wb(&s))
+    };
+    let (bold, italic) = (("home.bold", json!({"range": "A1"})), ("home.italic", json!({"range": "B1"})));
+    let one = made(&[bold.clone(), italic.clone()]);
+    assert_eq!(one, made(&[bold.clone(), italic.clone(), ("cell.set", json!({"cell": "C1", "input": "x"}))]));
+    assert_ne!(one, made(&[italic, bold.clone()]), "the same styles in another order");
+    assert_ne!(one, made(&[bold.clone()]));
+    let two = |name: &str| made(&[bold.clone(), ("home.insertSheet", json!({"name": name}))]);
+    assert_ne!(two("Two"), two("Three"));
+}

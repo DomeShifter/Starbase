@@ -1158,7 +1158,9 @@ impl Room {
 
     /// The file was just read, as revision `seq`.
     fn note_opened(&mut self) {
-        self.same = (points::opened(&self.app.store, &self.file, &self.read_sha, self.seq), self.seq);
+        let look = self.wb().map(|wb| sync::look(&wb)).unwrap_or_default();
+        let shown = points::Shown { sha: self.read_sha.clone(), look };
+        self.same = (points::opened(&self.app.store, &self.file, &shown, self.seq), self.seq);
     }
 
     /// Every revision after `base`, or None when that can't be told: `base` is above ours, from
@@ -2102,6 +2104,7 @@ fn save_file(
     editor: Option<&str>,
 ) -> Result<Option<String>, SaveError> {
     let failed = |e: Why| SaveError::Failed(e);
+    let look = sync::look(wb);
     // Cells with Google Sheets' Clip are listed in StarSheets' section (Excel has no such setting).
     let mut wb = wb.clone();
     if let Some(at) = sheet.filter(|at| wb.sheet(*at).is_some_and(|sh| sh.visibility == gridcraft_engine::model::Visibility::Visible)) {
@@ -2112,7 +2115,7 @@ fn save_file(
     let name = app.store.path_of(id).ok().flatten().map(|p| crate::store::base_of(&p)).unwrap_or_else(|| "file.xlsx".into());
     let bytes = gridcraft_engine::io::save_bytes(&wb, &name).map_err(|e| failed(e.to_string().into()))?;
     // The contents are hashed before the lock too: a big file takes a while.
-    let sha = points::hash(&bytes);
+    let shown = points::Shown { sha: points::hash(&bytes), look };
     #[cfg(test)]
     tests::on_save(&app.store.root).map_err(|e| failed(e.into()))?;
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2125,7 +2128,7 @@ fn save_file(
     app.store.keep_version(id, &full).map_err(|e| failed(plain(&e)))?;
     app.store.write_file(&full, &bytes).map_err(|e| failed(plain(&e)))?;
     let version = app.store.version_of(&full).ok();
-    points::saved(&app.store, id, &sha, seq);
+    points::saved(&app.store, id, &shown, seq);
     if let Some(who) = editor {
         let _ = crate::spaces::note_changed(&app.store, id, who);
     }

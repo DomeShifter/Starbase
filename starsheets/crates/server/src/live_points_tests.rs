@@ -450,8 +450,9 @@ fn points_two_styles_that_become_one_refuse() {
         ada.cut(&app, &file);
         ada.pastes(&app, &file, "D4");
         let (app, _) = restarted(&app, &dir);
-        ada.joins(&app, &file, "c2");
+        join(&app, &file, "ben");
         assert_eq!(look(&app).0, before.0 - usize::from(one), "{font}: styles after reading it again");
+        ada.joins(&app, &file, "c2");
         ada.settles(&app, &file);
         assert_eq!(look(&app).1, "yyyy-mm-dd", "{font}");
         assert_eq!(ada.said.contains("To paste again: D4"), one, "{font}: {}", ada.said);
