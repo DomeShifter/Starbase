@@ -2026,6 +2026,8 @@ fn save_file(
     sync::taken::put(&mut wb, taken);
     let name = app.store.path_of(id).ok().flatten().map(|p| crate::store::base_of(&p)).unwrap_or_else(|| "file.xlsx".into());
     let bytes = gridcraft_engine::io::save_bytes(&wb, &name).map_err(|e| failed(e.to_string()))?;
+    #[cfg(test)]
+    tests::on_save(&app.store.root).map_err(failed)?;
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
     crate::listcache::changed();
     let path = app.store.path_of(id).map_err(|e| failed(e.to_string()))?.ok_or_else(|| failed("the file was moved to the bin".into()))?;

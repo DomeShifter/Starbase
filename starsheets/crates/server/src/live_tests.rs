@@ -9,6 +9,21 @@ mod stale;
 #[path = "live_taken_tests.rs"]
 mod taken;
 
+type SaveHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// Test hook, by storage folder: runs before a spreadsheet is written, and may wait or say why
+/// it can't be (the tests run as root, so a read-only folder would not stop them).
+static ON_SAVE: Mutex<Vec<(std::path::PathBuf, SaveHook)>> = Mutex::new(Vec::new());
+
+pub(crate) fn on_save(root: &std::path::Path) -> Result<(), String> {
+    let hook = ON_SAVE.lock().unwrap().iter().rev().find(|(dir, _)| dir == root).map(|(_, hook)| hook.clone());
+    hook.map_or(Ok(()), |hook| hook())
+}
+
+fn set_on_save(root: &std::path::Path, hook: impl Fn() -> Result<(), String> + Send + Sync + 'static) {
+    ON_SAVE.lock().unwrap().push((root.to_path_buf(), Arc::new(hook)));
+}
+
 pub(crate) struct Tab {
     name: String,
     pub(crate) rx: UnboundedReceiver<String>,
@@ -669,8 +684,15 @@ fn resync_is_rate_limited() {
     for _ in 0..5 {
         app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Resync });
     }
-    assert!(matches!(next(&mut a), ToClient::Reset { .. }));
-    assert!(matches!(next(&mut a), ToClient::Reset { .. }), "the asks in between are answered");
+    let reset = |t: &mut Tab| {
+        let mut m = next(t);
+        while matches!(m, ToClient::Saved { .. }) {
+            m = next(t);
+        }
+        matches!(m, ToClient::Reset { .. })
+    };
+    assert!(reset(&mut a));
+    assert!(reset(&mut a), "the asks in between are answered");
     assert!(asked.elapsed() >= RESYNC_GAP, "not again straight away: {:?}", asked.elapsed());
     std::thread::sleep(RESYNC_GAP * 2);
     let mut resets = 0;

@@ -439,3 +439,134 @@ fn taken_a_number_no_tab_can_have_is_refused() {
     }
     assert_eq!(x_at(&app, &file), 1);
 }
+
+/// The marks of a file written `ago`, and what a change numbered now is for a tab they don't know.
+#[test]
+fn taken_the_clock_of_the_disk_may_be_behind_ours() {
+    let now = SystemTime::now();
+    let marks = super::super::taken::Marks::of(None, Some(now - Duration::from_secs(30)));
+    let numbered_now = now.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis() as u64;
+    assert!(unsure(&marks.done("tab"), numbered_now), "it may be in the file");
+}
+
+/// Refusals are kept for a while only: of the older ones the tab hears that it can't be told.
+#[test]
+fn taken_of_many_refusals_the_oldest_can_not_be_told_about() {
+    let mut marks = super::super::taken::Marks::of(Some(Default::default()), None);
+    for n in 1..=20 {
+        marks.answered("tab", n, Some(("no", n)), |_| true);
+    }
+    let done = marks.done("tab");
+    assert_eq!((done.upto, done.unsure_to, done.refused.len()), (20, 0, 20));
+    for n in 21..=22 {
+        marks.answered("tab", n, Some(("no", n)), |_| true);
+    }
+    let done = marks.done("tab");
+    assert_eq!((done.upto, done.unsure_to), (22, 2));
+    assert_eq!(done.refused.iter().map(|(n, _)| *n).collect::<Vec<_>>(), (3..=22).collect::<Vec<_>>());
+}
+
+/// Someone who has only this file shared with them reads why it isn't saved without the folders
+/// it is in, when it happens and on opening it; whose file it is reads it whole.
+#[test]
+fn taken_why_it_is_not_saved_names_no_folder_of_someone_else() {
+    use crate::sharing::{Item, Role, Share, set};
+    let dir = crate::testapp::temp_folder("starsheets-reason");
+    std::fs::create_dir_all(dir.join("ada/Private")).unwrap();
+    std::fs::write(dir.join("ada/Private/t.csv"), "a,b\n").unwrap();
+    let store = Store { root: dir.clone(), keep: 3, spaces: false };
+    let file = store.synced_index().unwrap().keys().next().unwrap().clone();
+    let app = Arc::new(App::for_test(store).base(dir.clone()).location(String::new()).auth(true).build());
+    let person = |name: &str| crate::auth::add(&app.store, name, name, "a long password").unwrap();
+    // The first account owns the server and may read everything.
+    let (_, ada, bob) = (person("boss"), person("ada"), person("bob"));
+    let people = vec![("ada".to_string(), Role::Edit), ("bob".to_string(), Role::Edit)];
+    set(&app.store, Item::File(&file), &Share { people, link: Role::None, ..Default::default() }).unwrap();
+    const WHY: &str = "ada/Private/t.csv is locked";
+    set_on_save(&dir, || Err(WHY.into()));
+    let mut a = join_as(&app, &file, "c1", "a", Some(ada.clone()), true);
+    let mut b = join_as(&app, &file, "c2", "b", Some(bob.clone()), true);
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "C1", "input": "1"}));
+    let told = |t: &mut Tab| loop {
+        if let ToClient::NotSaved { why } = next(t) {
+            break why;
+        }
+    };
+    assert_eq!(told(&mut a), WHY);
+    let bobs = told(&mut b);
+    assert!(!bobs.contains("Private") && bobs.ends_with("t.csv is locked"), "{bobs}");
+    assert_eq!(join_as(&app, &file, "c3", "a2", Some(ada), true).dirty, (true, Some(WHY.into())));
+    assert_eq!(join_as(&app, &file, "c4", "b2", Some(bob), true).dirty, (true, Some(bobs)));
+}
+
+/// It couldn't be saved, then it was changed outside: the changes made here are in a copy and
+/// the file is opened again. Nothing is unsaved then, and the line must say so.
+#[test]
+fn taken_after_a_change_outside_the_line_says_saved_again() {
+    let dir = folder();
+    let (app, file) = serve(&dir);
+    let theirs = std::fs::read(dir.join("t.xlsx")).unwrap();
+    set_on_save(&dir, || Err("disk full".into()));
+    let mut a = join(&app, &file, "a");
+    let m = row(&mut a);
+    says(&app, &file, "a", &m);
+    while !matches!(next(&mut a), ToClient::NotSaved { .. }) {}
+    std::fs::write(dir.join("t.xlsx"), &theirs).unwrap();
+    while !matches!(next(&mut a), ToClient::Reset { .. }) {}
+    let after = next(&mut a);
+    assert!(matches!(after, ToClient::Saved { .. }), "{after:?}");
+    assert_eq!(join(&app, &file, "b").dirty, (false, None));
+}
+
+/// Getting the whole file sets the line to "Saving": with nothing to save the tab hears so, with
+/// something it does not.
+#[test]
+fn taken_after_getting_the_whole_file_the_line_is_right() {
+    let dir = folder();
+    let (app, file) = serve(&dir);
+    let mut a = join(&app, &file, "a");
+    says(&app, &file, "a", &ToServer::Resync);
+    assert!(matches!(next(&mut a), ToClient::Reset { .. }));
+    let after = next(&mut a);
+    assert!(matches!(after, ToClient::Saved { .. }), "{after:?}");
+    set_on_save(&dir, || Err("disk full".into()));
+    let m = row(&mut a);
+    says(&app, &file, "a", &m);
+    while !matches!(next(&mut a), ToClient::NotSaved { .. }) {}
+    says(&app, &file, "a", &ToServer::Resync);
+    assert!(matches!(next(&mut a), ToClient::Reset { .. }));
+    let end = made(&mut a, "cell.set", json!({"cell": "C1", "input": "end"}));
+    says(&app, &file, "a", &end);
+    let all = until(&mut a, 2);
+    assert!(!all.iter().any(|m| matches!(m, ToClient::Saved { .. })), "{all:?}");
+}
+
+/// A change made while the file is being written is not in it: "Saved" waits for the next save.
+#[test]
+fn taken_saved_is_said_only_when_nothing_is_unsaved() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = folder();
+    let (app, file) = serve(&dir);
+    let (begun, may_end) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (b, m) = (begun.clone(), may_end.clone());
+    set_on_save(&dir, move || {
+        let mine = b.fetch_add(1, Ordering::SeqCst) + 1;
+        wait_until(|| m.load(Ordering::SeqCst) >= mine);
+        Ok(())
+    });
+    let mut a = join(&app, &file, "a");
+    let first = row(&mut a);
+    says(&app, &file, "a", &first);
+    wait_until(|| begun.load(Ordering::SeqCst) == 1);
+    let second = row(&mut a);
+    says(&app, &file, "a", &second);
+    until(&mut a, 2);
+    may_end.store(1, Ordering::SeqCst);
+    wait_until(|| begun.load(Ordering::SeqCst) == 2);
+    assert_eq!(begun.load(Ordering::SeqCst), 2, "it is saved again");
+    let early: Vec<String> = std::iter::from_fn(|| a.rx.try_recv().ok()).filter(|m| m.contains("\"saved\"")).collect();
+    assert!(early.is_empty(), "{early:?}");
+    may_end.store(2, Ordering::SeqCst);
+    saved(&mut a);
+    assert_eq!(join(&app, &file, "b").dirty, (false, None));
+}
