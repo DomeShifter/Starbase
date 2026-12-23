@@ -38,6 +38,9 @@ pub(crate) struct Backups {
     pub(crate) polled: f64,
     /// The next Reply::Settings is the answer to our own save: no "Changed on another device".
     pub(crate) mine: bool,
+    /// How often this page changed the settings (or was handed newer ones): an answer to a question
+    /// asked before the last time is old and not looked at.
+    pub(crate) changes: u64,
     /// Whose files a restore brings back (owner, sign-in on): the people the backups hold
     /// ({name, account}), and the choice (0 = your own, then each other person, then everyone).
     pub(crate) people: Vec<Json>,
@@ -71,6 +74,11 @@ impl Backups {
         Some(self.old_key.trim()).filter(|k| self.has_old && !k.is_empty())
     }
 
+    /// Whether backups are set up; None while the settings aren't read.
+    fn set_up(&self) -> Option<bool> {
+        self.settings.as_ref().map(|v| v["set_up"].as_bool().unwrap_or(false))
+    }
+
     /// Something on the tab was changed and not saved yet.
     pub(crate) fn waiting(&self) -> bool {
         self.base.as_ref().is_some_and(|b| *b != self.form()) || self.typed_key().is_some()
@@ -82,17 +90,28 @@ impl Backups {
         self.sent.is_none() && !(self.waiting() && self.settings.is_none())
     }
 
-    /// The window's Save (card 510): what to send for this tab, if anything. Changed choices go from
-    /// whichever tab is open; the first set-up, with nothing changed in the form the server
-    /// suggested, only from this tab (`on_tab`), where the person sees it.
-    pub(crate) fn window_save(&mut self, on_tab: bool) -> Option<Json> {
-        let v = self.settings.as_ref()?;
-        let form = self.form();
-        let set_up = v["set_up"].as_bool().unwrap_or(false);
-        let first = on_tab && !set_up && v["enabled"].as_bool().unwrap_or(true) && !form.to.is_empty();
-        if self.sent.is_some() || !(self.waiting() || first) {
+    /// The window's Save (card 510), whichever tab is open: the changed choices of backups that are
+    /// set up. It never sets them up: that has its own button.
+    pub(crate) fn window_save(&mut self) -> Option<Json> {
+        if self.waiting() || self.set_up() == Some(false) { self.send() } else { None }
+    }
+
+    /// "Set up backups" on the tab: the folder shown, for the first time.
+    pub(crate) fn first_set_up(&mut self) -> Option<Json> {
+        if self.set_up() == Some(false) { self.send() } else { None }
+    }
+
+    /// Something was chosen for backups that were never set up: Save doesn't keep that.
+    pub(crate) fn not_kept(&self) -> bool {
+        self.set_up().is_none() && self.settings.is_some()
+    }
+
+    /// What to send, one at a time: nothing while the server hasn't answered the last one.
+    fn send(&mut self) -> Option<Json> {
+        if self.sent.is_some() {
             return None;
         }
+        let form = self.form();
         let mut body = json!({ "to": form.to, "on": form.on, "hour": form.hour });
         if let Some(k) = self.typed_key() {
             body["key"] = json!(k);
@@ -111,9 +130,22 @@ impl Backups {
             self.hour = sent.hour;
         }
         self.base = Some(sent);
-        self.mine = true;
+        self.changed_here();
         self.old_key.clear();
         self.has_old = false;
+    }
+
+    /// This page changed the settings: the next answer isn't another device's, and one to a question
+    /// asked before now is old.
+    pub(crate) fn changed_here(&mut self) {
+        self.mine = true;
+        self.changes += 1;
+    }
+
+    /// Whether the window closes after a save: nothing to look at (`stays`), nothing typed since, and
+    /// nothing else in the window that waits for Save (`others`, Sheets' own choices too).
+    pub(crate) fn closes(&self, stays: bool, others: usize) -> bool {
+        !stays && !self.waiting() && others < usize::MAX
     }
 
     /// The window closed: what was typed and not saved is put back, open questions are gone.
@@ -147,6 +179,11 @@ pub(crate) struct Took {
 }
 
 impl Backups {
+    /// An answer about the settings, asked when `changes` stood at `asked`: None when it is too old.
+    pub(crate) fn take_answer(&mut self, asked: u64, v: Json) -> Option<Took> {
+        (asked <= self.changes).then(|| self.take_settings(v))
+    }
+
     /// The settings as the server has them now.
     pub(crate) fn take_settings(&mut self, v: Json) -> Took {
         let was_running = self.settings.as_ref().is_some_and(|b| b["running"].as_bool().unwrap_or(false));
@@ -221,20 +258,30 @@ impl Backups {
 /// them (a folder was set up or found: there is a key to keep, or a list to look at).
 pub(crate) fn saved_words(result: Option<&str>) -> (&'static str, bool) {
     match result {
-        Some("made") => ("Backups are set up. Now keep a copy of the recovery key (below) somewhere else.", true),
+        Some("made") => ("Backups are set up. Now keep a copy of the recovery key somewhere else.", true),
         Some("found") => ("Found the backups in that folder; they'll carry on there.", true),
         _ => ("Saved.", false),
     }
 }
 
+/// Said when Save closes the window with choices for backups that were never set up.
+pub(crate) const NOT_KEPT: &str =
+    "Backups are not set up, so what you chose there was not kept. To set them up: Settings > Backups > Set up backups.";
+
+/// "Back up now" had no answer: (words, it's an error). Out of time is no failure: the server may well
+/// be backing up, and refuses a second one meanwhile.
+pub(crate) fn run_unanswered(out_of_time: bool, e: String) -> (String, bool) {
+    if out_of_time && e.is_empty() { ("The server hasn't answered yet. The backup may still be running.".into(), false) } else { (e, true) }
+}
+
 /// The answers the Backups tab waits for (card 348 A2b; were nine loose `Account` reply kinds). Inside this
 /// file and `backups_ui.rs` `Reply` is this enum; Account's own is `account::Reply`.
 pub(crate) enum Reply {
-    /// Backup settings and how the last one went (GET /api/backup).
-    Settings(Json),
+    /// Backup settings and how the last one went (GET /api/backup), and `changes` when they were asked for.
+    Settings(u64, Json),
     /// They couldn't be read (or no answer came in time).
     SettingsFailed(String),
-    /// The window's Save was kept (the server's `result`), or not.
+    /// The window's Save (or "Set up backups") was kept (the server's `result`), or not.
     Saved(Option<String>),
     SaveFailed(String),
     Enabled(bool),

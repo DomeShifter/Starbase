@@ -55,12 +55,13 @@ pub(super) fn tab(answer: Json, kept: Option<Vec<Json>>) -> Harness<'static, Tab
                 let room = ui.available_height();
                 t.b.tab_ui(ui, room, &view)
             });
-            t.acts.push(out.inner);
-            if out.act.save
-                && let Some(body) = t.b.window_save(true)
-            {
-                t.sent.push(body);
+            if out.act.save {
+                t.sent.extend(t.b.window_save());
             }
+            if out.inner.set_up {
+                t.sent.extend(t.b.first_set_up());
+            }
+            t.acts.push(out.inner);
         },
         t,
     );
@@ -246,17 +247,59 @@ fn s510_back_up_now_waits_for_a_changed_setting_to_be_saved() {
     assert!(h.state().acts.iter().all(|a| !a.now));
 }
 
-/// Before the first set-up there is nothing to back up to: no "Back up now", and the tab says what Save does.
+/// Before the first set-up: no "Back up now"; the window's Save sends nothing, the tab's own button does, once.
+/// Also while backups are switched off, as before.
 #[test]
-fn s510_the_first_set_up_is_the_windows_save() {
-    let mut v = settings();
-    (v["set_up"], v["to"], v["suggest"], v["last"]) = (json!(false), json!(""), json!("/backups"), Json::Null);
-    let mut h = tab(v, None);
-    assert_eq!(h.query_all_by_label("Back up now").count(), 0);
-    assert_eq!(h.query_all_by_label(super::NOT_SET_UP).count(), 1);
-    h.get_by_label("Save").click();
+fn s510_the_first_set_up_has_its_own_button() {
+    for enabled in [true, false] {
+        let mut v = settings();
+        (v["set_up"], v["to"], v["suggest"], v["last"], v["enabled"]) = (json!(false), json!(""), json!("/backups"), Json::Null, json!(enabled));
+        let mut h = tab(v, None);
+        assert_eq!(h.query_all_by_label("Back up now").count(), 0);
+        assert_eq!(h.query_all_by_label("Set up backups").count(), 1);
+        assert_eq!(h.query_all_by_label(super::NOT_SET_UP).count(), 1);
+        type_folder(&mut h, "/backups/two");
+        h.get_by_label("Save").click();
+        h.run_steps(2);
+        assert_eq!(h.state().sent, Vec::<Json>::new(), "Save sets nothing up");
+        for _ in 0..2 {
+            h.get_by_label("Set up backups").scroll_to_me();
+            h.run_steps(10);
+            h.get_by_label("Set up backups").click();
+            h.run_steps(2);
+        }
+        assert_eq!(h.state().sent, [json!({ "to": "/backups/two", "on": true, "hour": 3 })]);
+        h.state_mut().busy = true;
+        h.state_mut().b.sent = None;
+        h.run_steps(2);
+        h.get_by_label("Set up backups").click();
+        h.run_steps(2);
+        assert_eq!(h.state().sent.len(), 1, "one request at a time");
+    }
+}
+
+/// While the server hasn't answered, the tab says so and a second Save sends nothing.
+#[test]
+fn s510_a_second_save_waits_for_the_first_ones_answer() {
+    let mut h = tab(settings(), Some(list()));
+    type_folder(&mut h, "/backups/two");
+    assert_eq!(h.query_all_by_label(super::SAVING).count(), 0);
+    for _ in 0..2 {
+        h.get_all_by_label("Save").last().expect("the window's Save").click();
+        h.run_steps(2);
+        assert_eq!(h.state().sent.len(), 1);
+        assert_eq!(h.query_all_by_label(super::SAVING).count(), 1);
+    }
+    h.state_mut().b.saved();
     h.run_steps(2);
-    assert_eq!(h.state().sent, [json!({ "to": "/backups", "on": true, "hour": 3 })]);
+    assert_eq!(h.query_all_by_label(super::SAVING).count(), 0);
+}
+
+/// Set up already: no set-up button.
+#[test]
+fn s510_no_set_up_button_once_backups_are_set_up() {
+    let h = tab(settings(), Some(list()));
+    assert_eq!(h.query_all_by_label("Set up backups").count(), 0);
 }
 
 /// Backups switched off: no "Back up now".

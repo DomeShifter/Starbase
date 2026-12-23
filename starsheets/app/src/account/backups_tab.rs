@@ -20,7 +20,9 @@ const BACKUPS_OFF_RESTORE: &str = "Existing backups can still be restored.";
 /// Beside "Back up now" while a change on the tab isn't saved yet.
 const SAVE_FIRST: &str = "You changed something here. Press Save first, then back up.";
 /// Above the folder, before the first set-up.
-const NOT_SET_UP: &str = "Backups are not set up yet. Save sets them up in the folder below.";
+const NOT_SET_UP: &str = "Backups are not set up yet. Check the folder below, then press Set up backups.";
+/// While the server hasn't answered a save.
+const SAVING: &str = "Saving\u{2026}";
 
 /// What the tab needs to know from the account part.
 pub(crate) struct View<'a> {
@@ -36,6 +38,7 @@ pub(crate) struct View<'a> {
 /// What the person clicked on the tab this frame.
 #[derive(Debug, Default)]
 pub(crate) struct Act {
+    pub(crate) set_up: bool,
     pub(crate) now: bool,
     /// Ask again for the settings / the backups kept, after they couldn't be read.
     pub(crate) again: bool,
@@ -57,7 +60,8 @@ pub(crate) struct Act {
 }
 
 impl Backups {
-    /// The tab under the tab row, `room` px tall. It has no Save of its own: that is the window's (card 510).
+    /// The tab under the tab row, `room` px tall. It has no Save of its own: that is the window's (card 510);
+    /// only the first set-up has its button here.
     pub(crate) fn tab_ui(&mut self, ui: &mut Ui, room: f32, view: &View) -> Act {
         let ctx = &ui.ctx().clone();
         let mut act = Act::default();
@@ -103,7 +107,7 @@ impl Backups {
         let waiting = self.waiting();
         let error = view.error.or(self.settings_error.as_deref()).or(self.list_error.as_deref()).map(str::to_string);
         // One scroll area for the whole tab (card 205); the error or done line stays below it.
-        let said = [(error.as_deref(), house::ERROR), (view.done, house::GREEN)];
+        let said = [(error.as_deref(), house::ERROR), (if self.sent.is_some() { Some(SAVING) } else { view.done }, house::GREEN)];
         let room = room - said_height(ui, &said);
         let area = egui::ScrollArea::vertical().id_salt("settings-backups").max_height(room).auto_shrink([false, true]);
         settings_scroll(ui, area, |ui| {
@@ -169,7 +173,7 @@ impl Backups {
                     house::target(ctx, "settings:backups:save-first", r);
                 }
                 house::gap(ui);
-            } else if enabled {
+            } else {
                 house::text(ui, NOT_SET_UP);
                 house::gap(ui);
             }
@@ -207,6 +211,12 @@ impl Backups {
                     ui.add_space(house::S);
                     house::text_box(ui, "Recovery key (xxxx-xxxx-…)", &mut self.old_key, "Recovery key (xxxx-xxxx-…)");
                 }
+            }
+            if !set_up && v["enabled"].is_null() {
+                house::gap(ui);
+                let r = ui.add_enabled(!view.busy, house::secondary("Set up backups"));
+                house::target(ctx, "Set up backups", r.rect);
+                act.set_up = r.clicked();
             }
             if let Some(folders) = v["folders"].as_array().filter(|f| !f.is_empty()) {
                 house::gap(ui);

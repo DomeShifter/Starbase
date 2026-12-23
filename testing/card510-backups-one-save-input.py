@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Card 510: Settings > Backups has one Save (the window's), readable questions and honest errors.
 Real input, plain http, Chromium and Firefox (one per run). Only throwaway folders in this test server's own cache.
-1 before the first set-up: one Save, no Close, no "Back up now"; Cancel puts a typed folder back; Save sets up the folder.
+1 before the first set-up: one Save, no Close, no "Back up now"; Cancel puts a typed folder back, Save closes with a word
+  and sets nothing up; only "Set up backups" does.
 2 "Back up now" makes a backup. Smoke: click into the folder box, type, wheel-scroll.
 3 a changed folder waits on the other tabs too and "Back up now" sends nothing meanwhile; Cancel puts it back.
 4 "Back up every day" switched, Save pressed on the Photos tab: kept, and the window closes.
 5 the same from Sheets' own tab: the window comes back on Backups for the answer.
-6 a save that fails, and one that never gets an answer, say so, keep what was typed, and the next Save is kept.
+6 a save that fails says so and keeps what was typed. One the server did and answers late: "Saving", a second Save sends
+  nothing, a choice made in Sheets meanwhile keeps the window open. "Back up now" without an answer "may still be running".
 7 settings that never arrive: the error instead of "Loading", Try again brings them.
 8 the delete question (pictures light and dark), Cancel, then delete one; restore into a new folder.
 9 the backup folder damaged on the disk: the error without "Loading"; put right, the list is back.
@@ -51,6 +53,7 @@ def run(browser, base):
         note = lambda: account().get("backupNote") or {}  # noqa: E731
         waiting = lambda: (account().get("settingsDialog") or {}).get("waiting") or []  # noqa: E731
         window = lambda: "settings:save" in targets()  # noqa: E731
+        toast = lambda: (account().get("settingsSync") or {}).get("toast") or ""  # noqa: E731
         saves = lambda: [json.loads(b) for m, p, b in sent if m == "POST" and p == "/api/backup"]  # noqa: E731
         runs = lambda: sum(1 for m, p, _ in sent if p == "/api/backup/run")  # noqa: E731
 
@@ -105,7 +108,7 @@ def run(browser, base):
         # 1
         reopen()
         t = targets()
-        ok("1 no buttons of the tab's own", "Close" not in t and "Set up backups" not in t and "Save" not in (s.snapshot().get("label_clashes") or {}), list(t))
+        ok("1 no buttons of the tab's own", "Close" not in t and "Set up backups" in t and "Save" not in (s.snapshot().get("label_clashes") or {}), list(t))
         ok("1 nothing to back up to yet", "Back up now" not in t)
         shot("1-not-set-up")
         type_folder(one)
@@ -114,8 +117,15 @@ def run(browser, base):
         ok("1 Cancel sent nothing and put it back", saves() == [] and "backups" not in waiting(), (saves(), waiting()))
         type_folder(one)
         s.click_text("settings:save")
-        ok("1 Save sets it up", s.wait_for(lambda: (note().get("done") or "").startswith("Backups are set up"), secs=60), note())
-        ok("1 Save sent the folder", len(saves()) == 1 and saves()[0]["to"] == one, saves())
+        ok("1 Save closes with a word about it", s.wait_for(lambda: not window() and "not set up" in toast(), secs=10), toast())
+        shot("1-save-not-kept")
+        time.sleep(2)
+        ok("1 and sets nothing up", saves() == [] and not server()["set_up"], (saves(), server()))
+        reopen()
+        type_folder(one)
+        click("Set up backups")
+        ok("1 the button sets it up", s.wait_for(lambda: (note().get("done") or "").startswith("Backups are set up"), secs=60), note())
+        ok("1 it sent the folder", len(saves()) == 1 and saves()[0]["to"] == one, saves())
         ok("1 the window stays, to show the recovery key", window())
         shot("1-set-up")
 
@@ -180,19 +190,66 @@ def run(browser, base):
         ok("6 and keeps what was typed", "backups" in waiting() and server()["to"] == one, (waiting(), server()["to"]))
         shot("6-failed")
         s.ctx.unroute("**/api/backup")
-        held = []
-        s.ctx.route("**/api/backup", lambda q: held.append(q) if q.request.method == "POST" else q.continue_())
+        # The server does it at once; its answer comes when `late` is let go.
+        late = []
+        s.ctx.route("**/api/backup", lambda q: late.append((q, q.fetch())) if q.request.method == "POST" else q.continue_())
+        n = len(saves())
         s.click_text("settings:save")
-        s.need(s.wait_for(lambda: held, secs=10), "the save is held")
-        ok("6 a save that gets no answer says so", s.wait_for(lambda: "did not answer in time" in (note().get("error") or ""), secs=150, every=2), note())
-        s.ctx.unroute("**/api/backup")
+        s.need(s.wait_for(lambda: late and server()["to"] == two, secs=60), "the server has the new folder, its answer is held", server())
+        ok("6 the window waits", window() and "backups" in waiting(), waiting())
+        shot("6-saving")
         s.click_text("settings:save")
-        ok("6 the next Save is kept", s.wait_for(lambda: server()["to"] == two, secs=30), (server()["to"], note()))
+        time.sleep(2)
+        ok("6 a second Save sends nothing", len(saves()) == n + 1 and len(late) == 1, saves())
+        late[0][0].fulfill(response=late[0][1])
+        ok("6 the late answer is taken", s.wait_for(lambda: (note().get("done") or "").startswith("Backups are set up"), secs=20), note())
         ok("6 nothing waits any more", s.wait_for(lambda: waiting() == [], secs=10), waiting())
+        ok("6 and nobody else is blamed", "another device" not in toast(), toast())
+        s.ctx.unroute("**/api/backup")
         type_folder(one)
         s.click_text("settings:save")
         ok("6 back to the first folder: its backups are found", s.wait_for(lambda: (note().get("done") or "").startswith("Found the backups"), secs=60), note())
         ok("6 and listed", idle(1), kept())
+        held = []
+        s.ctx.route("**/api/backup/run", lambda q: held.append(q))
+        click("Back up now")
+        ok("6 Back up now without an answer may still be running", s.wait_for(lambda: "may still be running" in (note().get("done") or ""), secs=60, every=2), note())
+        ok("6 and is no error", not note().get("error"), note())
+        shot("6-no-answer")
+        s.ctx.unroute("**/api/backup/run")
+
+        # 6, in Sheets: its own choice outlives the save
+        def locale():
+            v = ((api.get(s.base + "/api/me/settings").json().get("settings") or {}).get("sheets.formats") or {}).get("v")
+            return (json.loads(v) if isinstance(v, str) else (v or {})).get("locale")
+
+        s.need(locale() != 1, "Sheets doesn't show the US format yet", locale())
+        s.open("sheets")
+        reopen()
+        late.clear()
+        was = server()["on"]
+        s.ctx.route("**/api/backup", lambda q: late.append((q, q.fetch())) if q.request.method == "POST" else q.continue_())
+        click("settings:backup-daily")
+        s.need(s.wait_for(lambda: "backups" in waiting(), secs=5), "the switch waits for Save (late)", waiting())
+        s.click_text("settings:save")
+        s.need(s.wait_for(lambda: late and server()["on"] != was, secs=30), "the server has it, its answer is held", server())
+        s.click_text("settings:tab:This spreadsheet")
+        s.need(s.wait_for(lambda: "select:set_locale" in targets(), secs=20), "Sheets' own tab is open")
+        s.click_text("select:set_locale")
+        s.click_text("select:set_locale:English (United States)")
+        s.click_text("settings:tab:Appearance")
+        s.need(s.wait_for(lambda: "settings:tab:Appearance" in targets() and "select:set_locale" not in targets(), secs=10), "Appearance is open")
+        late[0][0].fulfill(response=late[0][1])
+        time.sleep(4)
+        ok("6 the window stays: a choice in Sheets waits", window(), toast())
+        s.ctx.unroute("**/api/backup")
+        s.click_text("settings:tab:This spreadsheet")
+        time.sleep(1)
+        shot("6-sheets-choice-waits")
+        s.click_text("settings:save")
+        ok("6 and can still be saved", s.wait_for(lambda: locale() == 1, secs=20), locale())
+        s.open("drive")
+        reopen()
 
         # 7
         s.click_text("settings:cancel")

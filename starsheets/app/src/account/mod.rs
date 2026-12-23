@@ -1101,6 +1101,7 @@ impl Account {
                 Reply::Conflict(v) => {
                     SYNC_STATE.with(|s| s.borrow_mut().conflicts += 1);
                     if v["current"].is_object() {
+                        self.backups.changed_here();
                         self.backups.mine = false;
                         self.backups.sent = None;
                         self.backups.fill_backup_form(&v["current"]);
@@ -2134,14 +2135,16 @@ impl Account {
     fn settings_ended(&mut self, ctx: &egui::Context, save: bool) {
         // Photos People reads the face state again when Settings closes (card 182 PR 6).
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FACES_SETTINGS_CHANGED), true));
-        let on_tab = self.settings_tab == 3 && me().is_some_and(|m| m.owner);
-        if save && let Some(body) = self.backups.window_save(on_tab) {
+        if save && let Some(body) = self.backups.window_save() {
             self.settings_tab = 3;
             self.error = None;
             self.done = None;
             self.end_draft(ctx, true);
             self.send_backup_settings(ctx, body);
             return;
+        }
+        if save && self.backups.not_kept() {
+            house::toast(ctx, backups::NOT_KEPT);
         }
         self.dialog = Dialog::None;
         self.backups.put_away();
@@ -2156,12 +2159,16 @@ impl Account {
         if self.dialog == Dialog::Settings || now == was || !self.backups.waiting() {
             return;
         }
-        if now.0 == was.0 {
+        let saved = now.0 != was.0;
+        if saved && self.backups.not_kept() {
+            house::toast(ctx, backups::NOT_KEPT);
+        }
+        if !saved || self.backups.not_kept() {
             self.backups.put_away();
         } else {
             self.open(Dialog::Settings);
             self.settings_tab = 3;
-            if let Some(body) = self.backups.window_save(true) {
+            if let Some(body) = self.backups.window_save() {
                 self.send_backup_settings(ctx, body);
             }
         }

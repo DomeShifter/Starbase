@@ -5,17 +5,18 @@
 use serde_json::{Value as Json, json};
 
 use super::{
-    Account, BACKUP_FOLDERS_STATE, BACKUP_LIST_STATE, BACKUP_NOTE_STATE, CHANGED_ELSEWHERE, Dialog, SETTINGS_SAVE, call, call_if, call_timed, me,
-    settings_dialog,
+    Account, BACKUP_FOLDERS_STATE, BACKUP_LIST_STATE, BACKUP_NOTE_STATE, CHANGED_ELSEWHERE, Dialog, SETTINGS_SAVE, call, call_if, call_timed,
+    call_with, me, settings_dialog,
 };
-use crate::account_backups::{self as backups, Act, Reply, View, saved_words};
+use crate::account_backups::{self as backups, Act, Reply, View, run_unanswered, saved_words};
 use crate::files::Method;
 use crate::house;
 
-/// How long an answer may take: a question about the settings, and anything that opens the backup
-/// folder (on a NAS that sleeps or is slow, that takes a while).
+/// How long an answer may take: a question about the settings, and one that opens the backup folder
+/// (on a NAS that sleeps, that takes a while). A save has no limit: the server may still be at it, so
+/// a second one must not go out.
 const READ_MS: i32 = 30_000;
-const SAVE_MS: i32 = 120_000;
+const LIST_MS: i32 = 120_000;
 
 impl From<Reply> for super::Reply {
     fn from(r: Reply) -> Self {
@@ -27,8 +28,8 @@ impl Account {
     /// One answer for the Backups tab arrived (each arm is what `logic` did before the move).
     pub(super) fn take_backups_reply(&mut self, ctx: &egui::Context, r: Reply) {
         match r {
-            Reply::Settings(v) => {
-                let took = self.backups.take_settings(v);
+            Reply::Settings(asked, v) => {
+                let Some(took) = self.backups.take_answer(asked, v) else { return };
                 if took.elsewhere {
                     house::toast(ctx, CHANGED_ELSEWHERE);
                 }
@@ -44,7 +45,7 @@ impl Account {
                 if let Some(v) = &mut self.backups.settings {
                     v["enabled"] = json!(enabled);
                 }
-                self.backups.mine = true;
+                self.backups.changed_here();
                 self.ask_backup_settings(ctx);
                 self.done = Some(if enabled { "Backups enabled." } else { "Backups turned off." }.into());
             }
@@ -55,8 +56,8 @@ impl Account {
                 self.backups.saved();
                 let (words, stays) = saved_words(result.as_deref());
                 self.error = None;
-                // Nothing to look at and nothing typed since: the window closes, as after any Save.
-                if self.dialog == Dialog::Settings && !stays && !self.backups.waiting() && self.draft.waiting().is_empty() {
+                let others = self.draft.waiting().len() + starbase_design::settings_catalogue::with_state(ctx, |s| s.unsaved());
+                if self.dialog == Dialog::Settings && self.backups.closes(stays, others) {
                     self.settings_ended(ctx, false);
                 }
                 if self.dialog == Dialog::Settings {
@@ -82,7 +83,7 @@ impl Account {
             Reply::People(p) => self.backups.people = p,
             Reply::Key(k) => self.backups.key = Some(k),
             Reply::Done(msg) => {
-                self.backups.mine = true;
+                self.backups.changed_here();
                 self.done = Some(msg);
                 self.error = None;
                 self.ask_backup_settings(ctx);
@@ -102,7 +103,7 @@ impl Account {
             "api/backup/list",
             None,
             None,
-            Some(SAVE_MS),
+            Some(LIST_MS),
             |v| Reply::List(v.as_array().cloned().unwrap_or_default()).into(),
             |e| Reply::ListFailed(e).into(),
         );
@@ -114,7 +115,7 @@ impl Account {
                 "api/backup/people",
                 None,
                 None,
-                Some(SAVE_MS),
+                Some(LIST_MS),
                 |v| Reply::People(v.as_array().cloned().unwrap_or_default()).into(),
                 |e| Reply::PeopleFailed(e).into(),
             );
@@ -123,16 +124,17 @@ impl Account {
 
     /// Asks for the backup settings and how the last backup went.
     pub(super) fn ask_backup_settings(&self, ctx: &egui::Context) {
-        let (then, failed) = (|v| Reply::Settings(v).into(), |e| Reply::SettingsFailed(e).into());
+        let asked = self.backups.changes;
+        let (then, failed) = (move |v| Reply::Settings(asked, v).into(), |e| Reply::SettingsFailed(e).into());
         call_timed(&self.inbox, ctx, Method::Get, "api/backup", None, None, Some(READ_MS), then, failed);
     }
 
-    /// Sends what the window's Save has for this tab (`Backups::window_save`).
+    /// Sends what the window's Save or "Set up backups" has (`Backups::window_save`, `first_set_up`).
     pub(super) fn send_backup_settings(&mut self, ctx: &egui::Context, body: Json) {
         self.busy = true;
         let version = self.backups.settings.as_ref().and_then(|b| b["version"].as_str()).map(str::to_string);
         let (then, failed) = (|v: Json| Reply::Saved(v["result"].as_str().map(str::to_string)).into(), |e| Reply::SaveFailed(e).into());
-        call_timed(&self.inbox, ctx, Method::Post, "api/backup", Some(body), version, Some(SAVE_MS), then, failed);
+        call_with(&self.inbox, ctx, Method::Post, "api/backup", Some(body), version, then, failed);
     }
 
     pub(super) fn backups_ui(&mut self, ctx: &egui::Context) {
@@ -191,11 +193,21 @@ impl Account {
             call_if(&self.inbox, ctx, Method::Post, "api/backup", Some(json!({"enabled": enabled})), version, |v| {
                 backups::Reply::Enabled(v["enabled"].as_bool() == Some(true)).into()
             });
+        } else if act.set_up {
+            if let Some(body) = self.backups.first_set_up() {
+                self.error = None;
+                self.done = None;
+                self.send_backup_settings(ctx, body);
+            }
         } else if act.now {
             self.busy = true;
             self.error = None;
             self.backups.polled = 0.0;
-            let (then, failed) = (|_| Reply::Done("Backup started.".into()).into(), super::Reply::Error);
+            let then = |_| Reply::Done("Backup started.".into()).into();
+            let failed = |e: String| match run_unanswered(e == crate::files::TIMED_OUT, e) {
+                (words, false) => Reply::Done(words).into(),
+                (e, true) => super::Reply::Error(e),
+            };
             call_timed(&self.inbox, ctx, Method::Post, "api/backup/run", None, None, Some(READ_MS), then, failed);
         } else if let Some((id, whose)) = act.restore {
             self.busy = true;

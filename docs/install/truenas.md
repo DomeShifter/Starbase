@@ -51,8 +51,8 @@ with it, then add other people from your avatar › People. Starbase Docs is at 
   earlier copies of every file.
 - **Starbase's own backups**: edit the app (**Apps › starbase › Edit**), remove the `#` in front
   of the backups line (pointing at the `starbase-backups` dataset) and save; TrueNAS recreates the
-  container and your files stay in the dataset. Then in the app: avatar › Backups… ›
-  **Save**. The first one runs straight away, then daily at the hour you pick (in the `TZ` time
+  container and your files stay in the dataset. Then in the app: avatar › Backups… › **Set up
+  backups**. The first one runs straight away, then daily at the hour you pick (in the `TZ` time
   zone). They are encrypted; keep the recovery key somewhere off the NAS.
 - Restoring, and rebuilding on a new server from a backup: [Docker guide, Backups](docker.md#backups).
   Run `restic` from the TrueNAS shell or another machine that can reach the backups dataset; the

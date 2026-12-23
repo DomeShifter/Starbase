@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::{Backups, Reply, Took, saved_words};
+use super::{Backups, Reply, Took, run_unanswered, saved_words};
 use crate::busyrule::Answer;
 
 #[test]
@@ -22,7 +22,7 @@ fn a_new_backups_state_starts_empty_off_and_unasked() {
 fn each_backups_answer_keeps_its_own_busy_class() {
     let s = String::new;
     let got: Vec<Answer> = [
-        Reply::Settings(json!({})),
+        Reply::Settings(0, json!({})),
         Reply::Enabled(true),
         Reply::List(Vec::new()),
         Reply::ListFailed(s()),
@@ -85,50 +85,111 @@ fn opened() -> Backups {
 #[test]
 fn s510_save_sends_only_what_was_changed() {
     let mut b = opened();
-    assert!(!b.waiting() && b.window_save(true).is_none() && b.window_save(false).is_none());
+    assert!(!b.waiting() && b.window_save().is_none());
     b.to = " /one/ ".into();
     assert!(!b.waiting(), "the same folder, written otherwise");
     b.hour = 5;
     assert!(b.waiting());
-    assert_eq!(b.window_save(false), Some(json!({ "to": "/one", "on": true, "hour": 5 })));
+    assert_eq!(b.window_save(), Some(json!({ "to": "/one", "on": true, "hour": 5 })));
     let mut b = opened();
     b.on = false;
-    assert_eq!(b.window_save(false), Some(json!({ "to": "/one", "on": false, "hour": 3 })));
+    assert_eq!(b.window_save(), Some(json!({ "to": "/one", "on": false, "hour": 3 })));
     // The recovery key of a folder used before: only with its switch on, and it alone is a change too.
     let mut b = opened();
     b.old_key = " abcd-ef ".into();
     assert!(!b.waiting());
     b.has_old = true;
-    assert_eq!(b.window_save(false), Some(json!({ "to": "/one", "on": true, "hour": 3, "key": "abcd-ef" })));
+    assert_eq!(b.window_save(), Some(json!({ "to": "/one", "on": true, "hour": 3, "key": "abcd-ef" })));
 }
 
-/// Looking at another tab and pressing Save never sets backups up by itself.
+/// The tab of backups that were never set up, as the server suggests it.
+fn never_set_up(enabled: bool) -> Backups {
+    let mut b = Backups::default();
+    b.take_settings(json!({ "to": "", "suggest": "/backups", "on": false, "enabled": enabled, "set_up": false, "hour": 3, "version": "v0" }));
+    b
+}
+
+/// Save never sets backups up, whatever was typed: only their own button does.
 #[test]
-fn s510_the_first_set_up_goes_only_from_its_own_tab() {
-    let first = |suggest: &str, enabled: bool| {
-        let mut b = Backups::default();
-        b.take_settings(json!({ "to": "", "suggest": suggest, "on": false, "enabled": enabled, "set_up": false, "hour": 3, "version": "v0" }));
-        b
-    };
-    assert_eq!(first("/backups", true).window_save(true), Some(json!({ "to": "/backups", "on": true, "hour": 3 })));
-    assert_eq!(first("/backups", true).window_save(false), None);
-    assert_eq!(first("/backups", false).window_save(true), None, "backups are switched off");
-    assert_eq!(first("", true).window_save(true), None, "no folder: nothing to save, the window closes");
+fn s510_save_never_sets_backups_up() {
+    let mut b = never_set_up(true);
+    assert_eq!(b.window_save(), None, "a colour was changed, Save pressed while looking at Backups");
+    assert!(!b.not_kept(), "nothing was chosen: nothing to say");
+    let mut b = never_set_up(false);
+    b.hour = 5;
+    assert_eq!(b.window_save(), None, "switched off, never set up, another hour");
+    let mut b = never_set_up(true);
+    b.to = "/two".into();
+    assert_eq!(b.window_save(), None, "a typed folder");
+    assert!(b.not_kept() && b.can_save(), "the window closes with a word about it");
+    assert_eq!(b.first_set_up(), Some(json!({ "to": "/two", "on": true, "hour": 3 })), "positive control: the button does");
+    assert_eq!(b.first_set_up(), None, "once");
+    assert!(!b.can_save());
+    // Set up already: the button's request never goes, and Save has nothing to excuse.
+    let mut b = opened();
+    b.hour = 5;
+    assert!(b.first_set_up().is_none() && !b.not_kept());
+    // Not read yet: neither goes.
+    b.settings = None;
+    assert!(b.first_set_up().is_none() && b.window_save().is_none() && !b.not_kept());
 }
 
-/// One save at a time; a save that failed (or never got an answer) leaves the choice waiting, and the
+/// After a save the window closes only when nothing else in it waits: Sheets' own choices neither.
+#[test]
+fn s510_a_choice_in_sheets_survives_a_save_on_backups() {
+    let mut b = opened();
+    b.hour = 5;
+    assert!(b.window_save().is_some());
+    b.saved();
+    assert!(b.closes(false, 0), "positive control: nothing waits");
+    assert!(!b.closes(false, 1), "one choice waits in Sheets");
+    assert!(!b.closes(true, 0), "there is something to look at");
+    b.hour = 6;
+    assert!(!b.closes(false, 0), "typed since");
+}
+
+/// An answer to a question asked before the save says nothing: not "Changed on another device", and
+/// what was typed since stays.
+#[test]
+fn s510_an_answer_older_than_the_save_is_not_looked_at() {
+    let mut b = opened();
+    let before = b.changes;
+    b.to = "/two".into();
+    assert!(b.window_save().is_some());
+    b.saved();
+    let after = b.changes;
+    b.hour = 7;
+    assert_eq!(b.take_answer(before, read("/one", true, "v1")), None, "asked before the save");
+    assert_eq!((b.to.as_str(), b.hour), ("/two", 7));
+    assert_eq!(b.take_answer(after, read("/two", true, "v2")), Some(Took::default()), "ours, not another device's");
+    assert_eq!((b.to.as_str(), b.hour, b.waiting()), ("/two", 7, true));
+    assert!(b.take_answer(after, read("/three", true, "v3")).expect("not old").elsewhere, "positive control: another device's is said");
+}
+
+/// No answer to "Back up now" is not a failure: the server may be at it. A refusal is one.
+#[test]
+fn s510_a_backup_without_an_answer_may_still_be_running() {
+    let (words, wrong) = run_unanswered(true, "the file server did not answer in time".into());
+    assert!(!wrong && words.contains("may still be running"), "{words}");
+    assert_eq!(run_unanswered(false, "no room".into()), ("no room".to_string(), true));
+}
+
+/// One save at a time; a save that failed leaves the choice waiting, and the
 /// next Save sends it again.
 #[test]
 fn s510_a_save_that_failed_can_be_sent_again() {
     let mut b = opened();
     b.to = "/two".into();
-    let sent = b.window_save(true);
-    assert!(sent.is_some() && !b.can_save() && b.window_save(true).is_none(), "one at a time");
+    let sent = b.window_save();
+    assert!(sent.is_some() && !b.can_save() && b.window_save().is_none(), "one at a time");
+    b.hour = 9;
+    assert!(b.window_save().is_none(), "also when something was changed since");
+    b.hour = 3;
     b.sent = None; // what Reply::SaveFailed does
     b.take_settings(read("/one", true, "v1"));
     assert_eq!(b.to, "/two", "still what was typed");
     assert!(b.can_save());
-    assert_eq!(b.window_save(true), sent);
+    assert_eq!(b.window_save(), sent);
     // It was kept after all (only the answer got lost): nothing waits, and nobody else is blamed.
     b.sent = None;
     assert_eq!(b.take_settings(read("/two", true, "v2")), Took::default());
@@ -140,13 +201,13 @@ fn s510_a_save_that_failed_can_be_sent_again() {
 fn s510_saved_choices_no_longer_wait() {
     let mut b = opened();
     (b.to, b.has_old, b.old_key) = ("/two".into(), true, "abcd".into());
-    b.window_save(true);
+    b.window_save();
     b.saved();
     assert!(!b.waiting() && b.can_save() && b.old_key.is_empty() && !b.has_old);
     assert_eq!(b.take_settings(read("/two", true, "v2")), Took::default(), "our own save is not another device's");
     let mut b = opened();
     b.to = "/two".into();
-    b.window_save(true);
+    b.window_save();
     b.hour = 7;
     b.saved();
     assert!(b.waiting());
@@ -155,7 +216,7 @@ fn s510_saved_choices_no_longer_wait() {
     // Cancel pressed while the save was on its way: the form shows what was saved.
     let mut b = opened();
     b.to = "/two".into();
-    b.window_save(true);
+    b.window_save();
     b.put_away();
     b.saved();
     assert_eq!((b.to.as_str(), b.waiting()), ("/two", false));
@@ -196,6 +257,7 @@ fn s510_what_was_typed_stays_until_save_or_cancel() {
 #[test]
 fn s510_the_words_after_a_save() {
     assert!(saved_words(Some("made")).1 && saved_words(Some("found")).1);
+    assert!(!saved_words(Some("made")).0.contains("below"), "said in a message too, where nothing is below");
     assert_eq!(saved_words(Some("saved")), ("Saved.", false));
     assert_eq!(saved_words(None), ("Saved.", false));
 }
