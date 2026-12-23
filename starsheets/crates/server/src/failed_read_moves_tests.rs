@@ -146,6 +146,8 @@ async fn all_or_nothing(w: &W, reads: &[&str], writes: &[&str], plan: impl Async
         let got = w.call("POST", &call, &w.ann).await;
         w.unblock(name);
         assert!(got.status >= 300, "{call}: {name} couldn't be written, yet {}", got.json);
+        // The way back writes the ids again: that failed too, and the person is told.
+        assert!(*name == "bin.json" || got.json.to_string().contains("Check who it is shared with"), "{name}: {}", got.json);
         assert!(w.picture() == before, "{call}: {name} not written, refused, but something changed: {:?}", w.at());
         ok(&w.call("POST", &call, &w.ann).await, "the next try");
         w.landed(&to);

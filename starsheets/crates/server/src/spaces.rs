@@ -139,12 +139,6 @@ pub fn remove_account(store: &Store, username: &str) -> Result<Option<String>, S
     })
 }
 
-/// [`retire_to`] the server owner there is now.
-#[cfg(test)]
-pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
-    retire_to(store, username, &sharing::server_owner(store))
-}
-
 /// After `username`'s account is removed: their folder goes into the server owner's folder as
 /// "Removed – <username>" (nothing is lost, and the owner decides what to keep), they are taken
 /// off every share, and their stars and recent list go. A new account with the same name then
@@ -422,6 +416,12 @@ fn only_view_keys_changed(a: &Map<String, Value>, b: &Map<String, Value>) -> boo
 }
 
 /// Tests: puts a whole map in place, through [`update_prefs`].
+/// [`retire_to`] the server owner there is now.
+#[cfg(test)]
+pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
+    retire_to(store, username, &sharing::server_owner(store))
+}
+
 #[cfg(test)]
 pub(crate) fn replace_prefs(store: &Store, username: &str, p: &Map<String, Value>) -> io::Result<()> {
     update_prefs(store, username, |now| *now = p.clone())
