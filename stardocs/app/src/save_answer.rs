@@ -93,7 +93,8 @@ pub fn told(answer: &serde_json::Value) -> Told {
     if !may.is_empty() {
         lines.push(format!("Not saved: a change to a comment. You can only {}.", may.join(", and ")));
     }
-    if lines.is_empty() && (!answer.is_object() || some(left)) {
+    let read = left.is_null() || (left["text"].is_boolean() && ["deleted", "changed", "resolved"].iter().all(|what| left[*what].is_array()));
+    if lines.is_empty() && !(answer.is_object() && read) {
         lines.push(format!("Not saved: perhaps not all of it, the server's answer can't be read. {COPY_THEM}"));
     }
     let note = match answer["no_place"].as_array().map_or(usize::from(some(&answer["no_place"])), Vec::len) {

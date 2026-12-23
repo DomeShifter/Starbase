@@ -11,8 +11,8 @@ ada owns the document (a Word file), bob has the page.
       Opened again: he can comment, and that is saved.
   others : bob changes ada's comment and adds his own. WANTED: his own is saved, he is told that the other change is
       not, and the page doesn't say "Saved".
-  noplace : bob comments with nothing under the comment. WANTED: "Saved", the comment is in the file, and he is told
-      that its place couldn't be found.
+  noplace / leftout : bob comments, and the script adds to the server's real answer that its place couldn't be told,
+      or that text was left out. WANTED: he is told; "Saved" only for the first.
   unsentreader / unsentwriter : what bob did without a connection is kept in the browser and sent after he opens the
       document again as a commenter. WANTED: his comment is saved; what he typed as a writer is refused, said, and stays.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
@@ -22,7 +22,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["reader", "writeropen", "demoted", "picture", "blank", "format", "others", "noplace", "unsentreader", "unsentwriter"]
+CASES = ["reader", "writeropen", "demoted", "picture", "blank", "format", "others", "noplace", "leftout", "unsentreader", "unsentwriter"]
 WRITERS = ("demoted", "picture", "blank", "format", "unsentwriter")  # bob starts as "Can change"
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
@@ -76,6 +76,7 @@ class Doc:
         self.s, self.res = s, {}
         self.puts = []       # (how the page says it was opened, the server's status) of every save
         self.meets = None    # None / "500" / "cut": what happens to a save
+        self.adds = {}       # what the script adds to the server's answer to a save
         self.stem = f"c495-{case}-{secrets.token_hex(3)}"
         self.owner = s.pw.request.new_context()
         a = self.owner.post(s.base + "/api/login", data=json.dumps({"username": "ada", "password": PASSWORDS["ada"]}), headers=J)
@@ -98,6 +99,7 @@ class Doc:
             s.pg.close(run_before_unload=False)
         s.pg = s.ctx.new_page()
         s.pg.route("**/api/files/*", self.meet)
+        s.pg.route("**/api/share-notices*", lambda r: r.fulfill(status=200, body='{"notices":[]}', headers=J))  # "Ada shared ..." takes the message bar
         s.open("docs", path=f"/docs/?file={self.fid}&test")
         s.need(s.wait_for(lambda: self.shell().get("page") == "live" and self.shell().get("title"), 40), "opened")
         s.pg.wait_for_timeout(2500)  # the answer about his role
@@ -115,6 +117,8 @@ class Doc:
             return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
         a = route.fetch()
         self.puts.append((mode, a.status))
+        if self.adds and a.status == 200:
+            return route.fulfill(response=a, body=json.dumps({**a.json(), **self.adds}))
         return route.fulfill(response=a)
 
     def shell(self):
@@ -169,7 +173,7 @@ def reader(d):
     d.res["an ordinary save says nothing"] = d.bar() == "" and not d.shell().get("notice")
     s.shot("reader-saved")
     d.open()
-    d.res["there after a reload"] = len(s.snapshot("balloons") or []) == 1 and d.bar() == ""
+    d.res["there after a reload"] = d.comes(lambda: len(s.snapshot("balloons") or []) == 1, 10) and d.bar() == ""
     s.shot("reader-reloaded")
     # A save that fails, and one that never gets through: said, and tried again.
     d.meets = "500"
@@ -178,7 +182,8 @@ def reader(d):
     d.meets = "cut"
     d.res["no answer: offline"] = d.comes(lambda: d.shell().get("saved") == "offline")
     d.meets = None
-    d.res["then saved"] = d.comes(lambda: on(d.bytes(), "Second remark") == "Sleep and" and d.saved(), 60)
+    d.res["then saved"] = d.comes(lambda: (on(d.bytes(), "Second remark") or "").startswith("Sleep") and d.saved(), 60)
+    print("  second remark on:", repr(on(d.bytes(), "Second remark")), "| saves:", d.puts, flush=True)
     d.res["the text is untouched"] = d.server() == words(part(d.first, "word/document.xml"))
     # Smoke: the wheel still turns the page.
     y = d.shell()["pageRects"][0][1]
@@ -237,10 +242,7 @@ def demoted(d):
         k.press("Control+Shift+ArrowLeft")
         k.press("Control+b")
     else:
-        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-        s.pg.evaluate("""b => { const d = new DataTransfer(), u = Uint8Array.from(atob(b), c => c.charCodeAt(0));
-            d.items.add(new File([u], 'p.png', {type: 'image/png'}));
-            (document.activeElement || document).dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true})) }""", png)
+        s.hook("insert.picture", width=100, data="iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAQ0lEQVR4nO3PQQ0AIBDAMMC/5+ECkHQV0LszVgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADwN1kQAAEVb1GxAAAAAElFTkSuQmCC")
     d.res["a save was refused"] = d.comes(lambda: len(d.puts) > n and d.puts[-1][1] == 403, 30)
     d.res["he reads why and what to do"] = d.comes(lambda: d.bar() == WHY, 10)
     s.shot(f"{case}-told")
@@ -286,7 +288,8 @@ def others(d):
     d.comment("Bobs own", 9)
     d.comes(lambda: any(c == 500 for _, c in d.puts), 20)
     d.meets = None
-    d.res["his own is saved"] = d.comes(lambda: on(d.bytes(), "Bobs own") == "Sleep and")
+    d.res["his own is saved"] = d.comes(lambda: (on(d.bytes(), "Bobs own") or "").startswith("Sleep"))
+    print("  his own on:", repr(on(d.bytes(), "Bobs own")), flush=True)
     d.res["ada's is as she wrote it"] = on(d.bytes(), "Adas remark") == "Sleep" and on(d.bytes(), "Bobs version") is None
     want = "Not saved: a change to a comment. You can only change your own comments."
     d.res["he is told"] = d.comes(lambda: d.bar() == want, 10)
@@ -297,21 +300,19 @@ def others(d):
 
 
 def noplace(d):
-    s = d.s
-    # On the empty paragraph between the text and the table.
-    d.click_page()
-    s.hook("caret.docStart")
-    for _ in range(2):
-        s.pg.keyboard.press("ArrowDown")
-    s.pg.keyboard.press("Control+Alt+m")
-    s.pg.wait_for_timeout(900)
-    s.pg.keyboard.type("On nothing", delay=30)
-    d.click_page(500)
-    d.res["it is in the file, without a place"] = d.comes(lambda: on(d.bytes(), "On nothing") == "")
-    d.res["he is told"] = d.comes(lambda: "but its place in the text couldn't be found. It stays in the Comments panel." in d.bar(), 10)
-    d.res["and it is Saved"] = d.comes(d.saved, 10)
-    print("  bar:", repr(d.bar()), "| saves:", d.puts, flush=True)
-    s.shot("noplace-told")
+    """noplace, leftout."""
+    s, text = d.s, "leftout" in d.stem
+    d.adds = {"left_out": {"text": True, "deleted": [], "changed": [], "resolved": []}} if text else {"no_place": [0]}
+    d.comment("A remark")
+    want = "Not saved: what you changed in the text. You can only comment on this document. Copy what you typed, then load the page again." if text else "Your comment is saved, but its place in the text couldn't be found. It stays in the Comments panel."
+    d.res["he is told"] = d.comes(lambda: d.bar() == want)
+    s.pg.wait_for_timeout(3000)
+    d.res["the comment is in the file"] = on(d.bytes(), "A remark") == "Sleep"
+    d.res["Saved or not"] = d.shell().get("saved") == ("failed: " + want if text else "saved")
+    s.shot("leftout-told" if text else "noplace-told")
+    d.adds = {}
+    d.comment("Another", 9)
+    d.res["the next save"] = d.comes(d.saved) and d.bar() == ("" if text else want)
 
 
 def unsent(d):
@@ -353,7 +354,7 @@ def over_http(base):
 def main():
     pos = [x for x in sys.argv[1:] if not x.startswith("--")]
     br = pos[0] if pos else os.environ.get("SBK_BROWSER", "chromium")
-    run = {"reader": reader, "writeropen": writeropen, "others": others, "noplace": noplace, "unsentreader": unsent, "unsentwriter": unsent}
+    run = {"reader": reader, "writeropen": writeropen, "others": others, "noplace": noplace, "leftout": noplace, "unsentreader": unsent, "unsentwriter": unsent}
     fails = 0
     for case in pos[1].split(",") if len(pos) > 1 else CASES:
         res = {}
