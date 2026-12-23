@@ -111,6 +111,8 @@ mod paste_html_tests;
 mod paste_limits_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod paste_table_tests;
+#[cfg(test)]
+mod role_person_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod shell_tests;
 // Card 458: only the file's own document is saved.

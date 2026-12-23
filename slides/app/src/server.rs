@@ -279,6 +279,10 @@ impl Link {
         link.state.borrow_mut().watch.begin();
         wasm_bindgen_futures::spawn_local(async move {
             let got = fetch("GET", &url, None, None).await;
+            // Card 424: somebody else is signed in on this browser now. What they may do with the
+            // presentation is not this page's: a failed ask, asked again.
+            let got =
+                got.and_then(|r| if starbase_design::page_person::answered_other(&r.1) { Err("answered to somebody else".into()) } else { Ok(r) });
             let ok = matches!(got, Ok((200 | 403 | 404, ..)));
             link.state.borrow_mut().watch.answered(now(), ok);
             // Card 303: taken away from this presentation while it is open: read-only, and said so.
@@ -442,6 +446,13 @@ impl Link {
                 self.state.borrow_mut().opened.push(Opened { name, folder, version, bytes, cycle, base });
             }
             Ok((401, ..)) => self.signed_out(cycle),
+            // Card 424: not this page's person was refused, but somebody else signed in meanwhile.
+            Ok((403 | 404, headers, _)) if !base.is_empty() && starbase_design::page_person::answered_other(&headers) => {
+                self.not_read(
+                    cycle,
+                    "Somebody else is signed in on this browser now: sign in as yourself again, or reload the page to go on as them",
+                );
+            }
             Ok((code, _, body)) => {
                 let why = format!("Couldn't open the presentation ({})", reason(code, &body));
                 // Nothing opened yet, or it was taken away: read-only. Else (a server error) the

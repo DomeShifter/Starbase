@@ -45,6 +45,11 @@ mod restore_words;
 mod rowwrapfit_tests;
 #[cfg(test)]
 mod settings_frame_tests;
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod signin_again;
+#[cfg(test)]
+mod signin_again_tests;
 #[cfg(test)]
 mod slowsheet_parse_profile_tests;
 #[cfg(test)]

@@ -81,6 +81,8 @@ mod serverfile;
 mod copy_name_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod local_tests;
+#[cfg(test)]
+mod role_person_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod savequeue_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
