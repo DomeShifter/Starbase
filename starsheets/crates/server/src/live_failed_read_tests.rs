@@ -140,8 +140,7 @@ fn typed(w: &World, who: usize, t: &mut Tab, text: &str) -> Result<(), String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_read_while_rights_are_checked_again_takes_nobodys_access() {
     let w = World::new().await;
-    let mut tabs: Vec<Tab> =
-        (0..PEOPLE.len()).map(|who| join_as(&w.app, w.file(who), PEOPLE[who], PEOPLE[who], Some(w.user(who)), true)).collect();
+    let mut tabs: Vec<Tab> = (0..PEOPLE.len()).map(|who| join_as(&w.app, w.file(who), PEOPLE[who], PEOPLE[who], Some(w.user(who)), true)).collect();
     let mut wrong = Vec::new();
     for record in &w.records {
         let name = record.file_name().unwrap().to_string_lossy();
@@ -260,7 +259,8 @@ impl Page {
             return Tried::Shut;
         }
         self.sock = Some(sock);
-        let hello = ToServer::Hello { file: file.into(), build: String::new(), client: "tab".into(), protocol: sync::PROTOCOL, have: None, page: None };
+        let hello =
+            ToServer::Hello { file: file.into(), build: String::new(), client: "tab".into(), protocol: sync::PROTOCOL, have: None, page: None };
         self.say(&hello).await;
         loop {
             match self.hear().await {
