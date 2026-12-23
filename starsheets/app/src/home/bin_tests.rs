@@ -248,11 +248,11 @@ fn card446_a_question_opened_in_one_bin_is_gone_in_the_other() {
     // Empty bin asked in mine, the drive's list there at once: the question doesn't move with it.
     d.click("Empty bin");
     d.frames(3);
-    assert!(d.home().confirm_purge.is_some());
+    assert!(d.home().purge.confirm.is_some());
     d.home_mut().go_back();
     d.frames(4);
     assert_eq!(rows(&d), TEAM);
-    assert!(d.home().confirm_purge.is_none(), "it asked about my Bin");
+    assert!(d.home().purge.confirm.is_none(), "it asked about my Bin");
     assert!(s.sent(Method::Delete, "api/bin").is_empty());
 }
 
@@ -478,7 +478,7 @@ fn card446_a_row_of_another_bin_is_never_sent() {
         d.home_mut().open_purge(Some(row.clone()));
         d.frames(3);
         d.expect_no_text("Delete forever?");
-        assert!(d.home().confirm_purge.is_none());
+        assert!(d.home().purge.confirm.is_none());
     }
     assert!(s.sent(Method::Post, "api/bin/restore").is_empty(), "the drive's own Budget is another file");
     // Control: the drive's own row is sent.
@@ -600,4 +600,23 @@ fn card446_a_bin_page_says_once_how_long_things_stay() {
         assert_eq!(d.h.query_all_by_label_contains("30 days").count(), 1, "{v:?}");
     }
     d.expect_text("Managers and Editors can restore");
+}
+
+/// Card 348 H3c: the question goes at the moment the page or the Bin changes, before any frame.
+#[test]
+fn card348_the_delete_question_closes_at_once_when_the_page_or_the_bin_changes() {
+    let (_, _, mut d) = world();
+    open(&mut d, View::Bin);
+    d.home_mut().open_purge(None);
+    assert!(d.home().purge.confirm.is_some());
+    d.home_mut().navigate(View::Recent);
+    assert!(d.home().purge.confirm.is_none(), "another page");
+    open(&mut d, View::Bin);
+    d.home_mut().open_purge(None);
+    let ctx = d.h.ctx.clone();
+    d.home_mut().load_bin(&ctx);
+    assert!(d.home().purge.confirm.is_some(), "the same Bin read again leaves it open");
+    d.home_mut().view = Some(drive_bin());
+    d.home_mut().load_bin(&ctx);
+    assert!(d.home().purge.confirm.is_none(), "another Bin");
 }
