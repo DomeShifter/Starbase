@@ -1,0 +1,83 @@
+//! The one door from the rest of the server into Photos (card 379 slice B2).
+//!
+//! The file store, sharing, accounts' clean-up, public links, backup and the preview makers call
+//! Photos only through these functions; `photolink_tests.rs` fails when such a file names the
+//! Photos module itself. Each door is one plain call: it takes no lock of its own and runs where
+//! the old call ran, so a caller that holds the store lock holds it here too. No function is
+//! registered at start-up: a door that is missing does not compile.
+//!
+//! The request path (main.rs), the access check (gate.rs), start-up (start.rs), Drive's pictures (media.rs) and the accounts
+//! pages are above Photos and may name it.
+
+use std::collections::HashSet;
+use std::fs::File;
+use std::path::PathBuf;
+
+use crate::members::Role;
+use crate::photos;
+use crate::store::Store;
+
+/// A file moved or got another name: its row in the photo index follows. Called under the store lock.
+pub(crate) fn file_moved(store: &Store, from: &str, to: &str) {
+    photos::file_moved(store, from, to);
+}
+
+/// A folder moved or got another name: the rows inside it, and everyone's Photos folders in it,
+/// follow. Called under the store lock.
+pub(crate) fn folder_moved(store: &Store, from: &str, to: &str) {
+    photos::folder_moved(store, from, to);
+}
+
+/// Whether `user` has Locked open right now; `touch` restarts the idle time.
+pub(crate) fn is_open(user: &str, touch: bool) -> bool {
+    photos::locked::is_open(user, touch)
+}
+
+/// The locked ids that stay out of `user`'s view.
+pub(crate) fn hidden_for(store: &Store, user: Option<&str>, with_mine: bool) -> HashSet<String> {
+    photos::locked::hidden_for(store, user, with_mine)
+}
+
+/// Whether the file `id` is in anyone's Locked.
+pub(crate) fn is_locked(store: &Store, id: &str) -> bool {
+    photos::locked::is_locked(store, id)
+}
+
+/// After `username`'s account is removed: off every album's member list, and their own albums go.
+pub(crate) fn forget_person(store: &Store, username: &str) {
+    photos::shared_albums::forget_person(store, username);
+}
+
+/// The name of album `key` ("owner/id") and `me`'s role in it, through the member list only.
+pub(crate) fn album_member_view(store: &Store, me: &str, key: &str) -> Option<(String, Role)> {
+    photos::shared_albums::member_view(store, me, key)
+}
+
+/// A fresh copy of the photo index in the settings folder, if Photos runs (for the backup).
+pub(crate) fn copy_index_of(store: &Store) {
+    photos::copy_index_of(store);
+}
+
+/// A PNG of a picture from an open video file.
+pub(crate) fn extract_poster(file: File) -> Result<Vec<u8>, String> {
+    photos::video::extract_poster(file)
+}
+
+/// The picture stored inside an open sound file.
+pub(crate) fn extract_cover(file: File) -> Result<Vec<u8>, String> {
+    photos::video::extract_cover(file)
+}
+
+/// The folder Photos keeps its index and thumbnails in (a local disk).
+pub(crate) fn cache_root(store: &Store) -> PathBuf {
+    photos::cache_root(store)
+}
+
+/// A short name for an address, the same in every run and build (names files in a cache folder).
+pub(crate) fn address_hash(s: &str) -> u64 {
+    photos::tiles::hash(s)
+}
+
+#[cfg(test)]
+#[path = "photolink_tests.rs"]
+mod tests;

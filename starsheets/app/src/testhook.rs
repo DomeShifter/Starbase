@@ -453,6 +453,8 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         // Card 85 PR 2: named ranges (the ones the panel lists) and sheets, to check Done / Remove in those panels.
         "namedRanges": wb.names.iter().filter(|n| !n.hidden && !n.name.starts_with("_sc_") && !n.name.starts_with("_gc_")).map(|n| n.name.as_str()).collect::<Vec<_>>(),
         "targets": crate::house::targets(ctx), "label_clashes": crate::label_targets::clashes(ctx),
+        // The message bar (card 430: a copy that failed).
+        "message_bar": starbase_design::ui::message_bar::current(ctx).map(|m| m.text),
         // Card 309: the Add rows line's look and painted colours (gridcraft add_rows_probe).
         "addRowsProbe": ctx.data(|m| m.get_temp::<String>(egui::Id::unique("gridcraft.add_rows_probe"))),
         "typing": starbase_design::typing::is_typing(ctx),

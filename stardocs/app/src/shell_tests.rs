@@ -85,7 +85,7 @@ fn click_containing(h: &mut Harness<'static, Win>, part: &str) {
     steps(h, 3);
 }
 
-fn keys(h: &mut Harness<'static, Win>, modifiers: Modifiers, key: Key) {
+pub(crate) fn keys(h: &mut Harness<'static, Win>, modifiers: Modifiers, key: Key) {
     h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
     steps(h, 1);
     h.input_mut().events.push(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });

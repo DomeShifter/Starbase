@@ -680,6 +680,8 @@ pub mod history {
 }
 
 pub mod days;
+#[cfg(test)]
+mod days_year_tests;
 pub mod people;
 pub mod photo_search;
 
@@ -696,6 +698,10 @@ pub use fonts::DEFAULT_FONT;
 pub mod comment_rule;
 #[cfg(test)]
 mod comment_rule_tests;
+#[cfg(feature = "egui")]
+pub mod copy_out;
+#[cfg(all(test, feature = "egui"))]
+mod copy_out_tests;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;

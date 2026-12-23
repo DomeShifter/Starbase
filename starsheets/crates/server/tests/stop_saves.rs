@@ -113,7 +113,10 @@ impl Tab {
             match h[0] & 0x0f {
                 1 => return Some(serde_json::from_slice(&body).unwrap()),
                 2 => return Some(serde_json::from_str(&sync::unpack(&body).unwrap()).unwrap()),
-                8 => return None,
+                8 => {
+                    assert_eq!(body, sync::ALL_ANSWERED.to_be_bytes(), "it says that every answer was sent");
+                    return None;
+                }
                 _ => {}
             }
         }

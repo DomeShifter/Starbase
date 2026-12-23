@@ -104,7 +104,7 @@ fn load(store: &Store, id: &str, path: &str, version: &str) -> Result<Value, Str
         Ok::<File, String>(file)
     };
     let mut tags = parse_tags(&crate::playable::ffprobe_json(open()?)?);
-    let cover = crate::photos::video::extract_cover(open()?).ok();
+    let cover = crate::photolink::extract_cover(open()?).ok();
     tags["has_cover"] = json!(cover.is_some());
     if store.safe_file(path).and_then(|p| store.version_of(&p).ok()).as_deref() != Some(version) {
         return Err("file changed".into());
