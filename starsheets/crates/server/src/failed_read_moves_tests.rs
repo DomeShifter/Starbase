@@ -250,10 +250,11 @@ async fn a_batch_move_never_stays_running_or_loses_ids() {
 /// An account with a file, a share given and one got, and something in the Bin.
 async fn person(w: &W, name: &str) -> String {
     ok(&post(&w.app, &w.ip, "/api/users", &w.boss, json!({"username": name, "name": name, "password": "longpassword"})).await, "account");
-    let me = cookie_of(&post(&w.app, &w.ip, "/api/login", "", json!({"username": name, "password": "longpassword"})).await);
+    let me = format!("starsheets_session={}", auth::new_session(&w.app.store, name).unwrap());
     let mut ids = Vec::new();
     for f in ["keep.csv", "gone.csv"] {
         let r = send(&w.app, &w.ip, "POST", &format!("/api/files?name={f}&as_is=1&folder={name}"), &me, &[], b"p\n".to_vec()).await;
+        ok(&r, &format!("{name} uploads"));
         ids.push(r.json["id"].as_str().unwrap().to_string());
     }
     ok(&w.call("DELETE", &format!("/api/files/{}", ids[1]), &me).await, "to the Bin");
