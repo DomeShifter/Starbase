@@ -62,6 +62,8 @@ mod slowsheet_profile_tests;
 #[cfg(test)]
 mod smartfill_account_tests;
 #[cfg(test)]
+mod smartfill_quiet_tests;
+#[cfg(test)]
 mod smartfill_setting_tests;
 #[cfg(test)]
 mod stale_change_tests;
@@ -72,6 +74,8 @@ mod unload_guard;
 // The web app's "continue to" after sign-in; its check is also tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
 mod continueto;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod copy_name_tests;
 #[cfg(target_arch = "wasm32")]
 mod copyto;
 mod currency;
