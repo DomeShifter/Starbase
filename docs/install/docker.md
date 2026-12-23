@@ -2,7 +2,7 @@
 
 Starbase is one container, `ghcr.io/domeshifter/starbase`. It holds Starbase Sheets
 (spreadsheets) with Starbase Drive (the home screen with your files) at `/`, Starbase Docs
-(documents) at `/docs/`, and the small server that keeps your files. It runs on any 64-bit Linux
+(documents) at `/docs/`, Starbase Slides (presentations) at `/slides/`, and the small server that keeps your files. It runs on any 64-bit Linux
 machine with Docker, Intel/AMD or ARM (a Raspberry Pi 4 or 5 works). Other guides:
 [Proxmox](proxmox.md), [TrueNAS SCALE](truenas.md), [Unraid](unraid.md).
 
@@ -264,7 +264,7 @@ docker rm -f starbase   # your files stay in the data folder
 
 With Compose: `docker compose pull && docker compose up -d`.
 
-To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.2.0` instead of `latest`.
+To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.5.0` instead of `latest`.
 
 ## From outside your home
 

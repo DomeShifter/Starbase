@@ -44,7 +44,7 @@ control. It has its own look and its own way of working, designed to be easy to 
 |---|---|
 | **Your files stay yours** | Every spreadsheet is a real `.xlsx`, every document a real `.docx` and every presentation a real `.pptx`, in a normal folder. Open them in Excel, Word, PowerPoint or LibreOffice any time. No database to export from, no lock-in. |
 | **Any disk, any server** | One Docker image runs the whole suite on a home server, a NAS (TrueNAS, Unraid), a Proxmox box or a small cloud machine. |
-| **Work together** | Several accounts on one server, sharing with Editor, Commenter and Viewer roles, and live co-editing in Starbase Sheets. |
+| **Work together** | Several accounts on one server, sharing with Editor and Viewer roles (Commenter too in Docs and Slides), and live co-editing in Starbase Sheets. |
 | **Photos that stay private** | Face grouping and object recognition run on your own server, off until you turn them on. |
 | **Version history** | Go back to any earlier version, name the important ones, restore without losing anything. |
 | **Backups built in** | Scheduled, encrypted backups (restic format) with restore from the app. |
@@ -66,26 +66,44 @@ you seven apps that share one sign-in, one set of files and one app switcher.
 | <img src="starsheets/app/starkanban.svg" alt="" width="24" height="24"> **Kanban** | Boards with columns, cards and checklists |
 | <img src="starsheets/app/starnotes.svg" alt="" width="24" height="24"> **Notes** | Quick notes and checklists, with labels, colours and pins |
 
-### New in 0.4.0
+### New in 0.5.0
 
-- **Big jobs run on the server:** moving a big folder between server folders, or many files to the
-  Bin, shows a progress card with Cancel and then Undo, and comes back after a page reload.
-- **Uploads that resume:** a large upload carries on after a dropped connection or a page reload,
-  and pictures you already have are found before anything is sent, so you can skip them.
-- **One New window** in every app (name, where to save, a starting template) and **one Share
-  window** for Drive, Sheets, Docs, Slides and Photos albums.
-- **Shared with me** pages in Drive and Photos, and a notice when someone shares something with you.
-- **Public links open read-only** in Sheets, Docs and Slides, with a View only badge or a Download button.
-- **Settings follow your account:** view choices, compact mode, spelling and number formats are
-  the same on every computer you sign in on.
-- **Docs:** word count and spelling language in a bar at the bottom, synonyms on double-click, and
-  Word's and Google Docs' common font names.
-- **Kanban:** a home page with a small picture of each board, formatted card notes, cards that save
-  themselves and a Bin for deleted cards. Notes gets a Bin too.
-- **Photos:** a Colour mix and tone curve in the editor, Duplicates across the whole library with
-  plainer Keep and Bin choices, and animated GIFs that play.
+This release is mostly about keeping your work safe when a connection drops, two people work in one
+file, or the server restarts.
 
-The full list is in the [0.4.0 release notes](https://github.com/DomeShifter/Starbase/releases/tag/v0.4.0).
+- **Safer shared spreadsheets:** a dropped connection no longer puts a row in twice, a paste or undo no
+  longer goes over what somebody else just did, and Sheets says so when a change was not saved.
+- **Restarts and late saves:** Sheets saves every open spreadsheet before the server stops, and a save in Docs or
+  Slides that is tried again never replaces a newer version.
+- **Signing in again keeps what you typed**, and a message says when a copy didn't reach the clipboard.
+- **Docs:** click a suggestion to accept or reject it, open old `.doc` and `.rtf` files, and paste
+  tables and lists from Word, Excel or a web page with their layout.
+- **Sheets:** a short explanation on almost every menu row, a searchable Settings window, and Smart Fill
+  that only speaks up when there is a pattern.
+- **Drive:** deleting for good is refused when the Bin has changed since you opened it.
+- **Photos:** less memory on big libraries, faster Look-alikes, and People names that come back if the
+  photo index is lost.
+- **Backups:** one Save button, and a restore of everyone's files leaves out shared drives you are not in.
+
+The full list is in the [0.5.0 release notes](https://github.com/DomeShifter/Starbase/releases/tag/v0.5.0).
+Coming from 0.4.0? Pull the new image and start it with the same command: no settings to change
+([Updating](docs/install/docker.md#updating)).
+
+### Known limits
+
+- **Sheets, several people in one file:** when somebody else inserts, deletes or sorts rows or columns while you
+  are typing in a cell or are offline, your entry can land in the wrong row or column. A paste, cut or undo by
+  somebody else on the same sheet can close the cell you are typing in and drop its text. Agree on who changes
+  the layout, and check afterwards.
+- **Docs, suggestions:** a PDF or print treats open suggestions as accepted. Accept or reject them before you hand
+  something in. New table rows and columns, pictures and footnotes are not marked as suggestions yet.
+- **Docs, Word's own reference tool:** a bibliography or index made by Word becomes plain text when Docs saves the
+  file, so Word can't update it afterwards. Tables of contents and Zotero's references are kept.
+- **Kanban boards and Notes have no version history.** An earlier state comes back only from a backup.
+- **Docs and Slides have no live co-editing yet.** When two people change the same file, the second save becomes a
+  "(conflicted copy)" beside it.
+- **Security:** Starbase has had no outside security review. Keep it on a private network or behind a reverse
+  proxy with HTTPS that you trust.
 
 ### Standout features
 
@@ -93,19 +111,19 @@ The full list is in the [0.4.0 release notes](https://github.com/DomeShifter/Sta
 
 - **Several people, one server:** each person has their own account and files; the owner adds
   people and can reset passwords. Sign in with Starbase's own accounts or single sign-on (OIDC).
-- **Sharing:** Editor, Commenter and Viewer roles, for people or for anyone with
+- **Sharing:** Editor and Viewer roles, and Commenter in Docs and Slides, for people or for anyone with
   the link, in one Share window. A Sharing view lists everything you share right now, and a
   Shared with me page lists what others share with you.
 - **New from a template:** the same New window everywhere, with picture cards for templates such
   as a CV, a letter, meeting notes, a budget or a slide deck.
 - **Your own folders:** each person can add extra Drive and Photos folders in Settings.
-- **Version history** for every file, with named versions and restore.
+- **Version history** for spreadsheets, documents, presentations and other files, with named versions and restore (not for Kanban boards and notebooks).
 - **Backups built in:** scheduled, encrypted backups (restic format), restored from the app.
 - **Optional two-step sign-in** (authenticator app and backup codes) and one account menu in every app.
-- **One look everywhere:** the same top bar, side menu, app switcher and Settings window in every app, and a choice of Match system, Light or Dark.
+- **One look everywhere:** the same top bar, side menu and app switcher in every app, and a choice of Match system, Light or Dark.
+  Settings holds your account, appearance, folders and backups; Sheets already has the new, searchable version.
   Your settings follow your account to every computer you sign in on.
-- **Search every command** with Alt+/, a picture of your own as your avatar, and a dark
-  appearance for Drive.
+- **Search every command** with Alt+/, and a picture of your own as your avatar.
 - **Self-hosted:** one Docker image, no outside service needed. Optional extras (such as a
   LanguageTool grammar server) are yours to turn on.
 
@@ -158,7 +176,7 @@ The full list is in the [0.4.0 release notes](https://github.com/DomeShifter/Sta
   `REGEXMATCH` and `SPARKLINE`.
 - Conditional formatting, data validation with drop-downs (multiple selections and chips),
   filters and filter views, charts and comments.
-- Spell check while you type, and a read-only page for public links.
+- Spell check while you type, menu rows that explain themselves, and a read-only page for public links.
 
 <p align="center">
   <img src="docs/images/sheets.png" alt="Starbase Sheets: a homelab server list with power costs worked out by formulas, disk health in colour and a chart" width="800">
@@ -172,6 +190,8 @@ The full list is in the [0.4.0 release notes](https://github.com/DomeShifter/Sta
   LanguageTool server for a second grammar opinion.
 - Paragraph styles and your own default styles, lists and checklists, tables, pictures with
   crop and text wrapping, drawings, charts and emoji.
+- Opens `.docx`, and older `.doc` and `.rtf` files, which it saves as a new `.docx` beside the original.
+- Suggestions you can accept or reject one by one or all at once.
 - Comments with a Comments panel, pages side by side, version history, and download as Word,
   OpenDocument, Rich Text, PDF or plain text.
 - A word count and the document's spelling language in a bar at the bottom, synonyms on
@@ -238,6 +258,10 @@ docker logs starbase   # shows the setup code for the first (owner's) account
 
 Then open `http://<your server>:8080` and create the owner's account with that code.
 
+Plain `http` is fine on a home network. Some browser features, such as Paste from a menu, need `https`
+(Ctrl+V works on both). To reach Starbase from outside, put it behind a reverse proxy with
+HTTPS: [From outside your home](docs/install/docker.md#from-outside-your-home).
+
 Step-by-step guides: [Docker and Compose](docs/install/docker.md) ·
 [Proxmox](docs/install/proxmox.md) · [TrueNAS SCALE](docs/install/truenas.md) ·
 [Unraid](docs/install/unraid.md). Backups, restoring, time zones and rebuilding a lost server are
@@ -298,7 +322,7 @@ Bug reports, ideas and pull requests are all welcome. Please read
 [CONTRIBUTING.md](starsheets/CONTRIBUTING.md) and the
 [code of conduct](starsheets/CODE_OF_CONDUCT.md) first.
 
-Every push builds both apps on GitHub Actions (workflows `StarSheets` and `StarDocs`); a version
+Pull requests and `main` are built and tested on GitHub Actions (workflows `StarSheets`, `StarDocs` and `Starbase Slides`); a version
 tag (`vX.Y.Z`) runs `Release`, which builds the Docker image and drafts the release notes from the
 [changelog](CHANGELOG.md). To build Starbase Docs yourself:
 
@@ -312,8 +336,8 @@ cd app && trunk build --release    # site in stardocs/dist (needs about 9 GB of 
 
 - Found a security problem? Please report it privately, as described in
   [SECURITY.md](starsheets/SECURITY.md), rather than in a public issue.
-- Privacy: by default Starbase makes no outbound connections at all. Everything it can connect
-  to, and when: [docs/privacy.md](docs/privacy.md).
+- Privacy: Starbase sends no usage data and contacts nobody unless you set something up or ask for
+  it (a web picture in a spreadsheet, for example). Everything it can connect to, and when: [docs/privacy.md](docs/privacy.md).
 - How release downloads are signed: [docs/code-signing-policy.md](docs/code-signing-policy.md).
 
 ## Licence
