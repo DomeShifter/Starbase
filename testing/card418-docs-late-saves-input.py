@@ -431,7 +431,8 @@ def firstsave(d):
         s.need("OLDLETTER" in d.text(), "the letter is open")
         d.typed("ADAONE")
         s.need(s.wait_for(lambda: d.puts, 20, 0.2), "its first save was refused")
-    d.res["she is told what to do"] = d.notice_has("Another folder can be picked with the folder icon", secs=15) or "Another folder can be picked" in json.dumps(d.shell())
+    # The save's own words say it (not the title row's message); they give way to "Saving" during each try.
+    d.res["she is told what to do"] = bool(s.wait_for(lambda: "Another folder can be picked with the folder icon" in (d.shell().get("saved") or ""), 15, 0.2))
     print("  told:", d.shell().get("notice"), "/", d.shell().get("saved"), flush=True)
     s.shot("firstsave-told")
     s.pg.wait_for_timeout(3000)
@@ -446,7 +447,11 @@ def firstsave(d):
     assert s.wait_for(lambda: row in (s.snapshot("targets") or {}), 15, 0.2), "the folder is not in the list"
     s.pg.wait_for_timeout(800)
     s.click_text(row)
-    s.pg.wait_for_timeout(1500)
+    # Move is off while a try is on its way, and one that starts while this script clicks gets no answer
+    # until the click is over. So click just after a try was refused: the next is 4 seconds away or more.
+    tries = len(d.puts)
+    assert s.wait_for(lambda: len(d.puts) > tries, 40, 0.1), "the save was not tried again"
+    s.pg.wait_for_timeout(500)
     s.click_text("docs:move:main")
     d.res["the pick is taken"] = bool(s.wait_for(lambda: place().get("picked") and place().get("folder") == f"ada/{to}", 10, 0.2))
     rows = s.wait_for(made, 60) or []
