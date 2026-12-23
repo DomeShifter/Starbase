@@ -85,7 +85,7 @@ impl W {
 }
 
 fn enc(path: &str) -> String {
-    path.replace('/', "%2F").replace(' ', "%20")
+    path.replace('/', "%2F").replace('+', "%2B").replace(' ', "%20")
 }
 
 fn ok(g: &Got, what: &str) {
@@ -184,6 +184,32 @@ async fn a_file_rename_or_move_is_whole_or_refused() {
         (format!("/api/files/{}/move?folder={}", w.file, enc(to)), format!("{to}/{}", was.rsplit_once('/').unwrap().1))
     })
     .await;
+}
+
+/// Into a shared drive the shares and links end: all of that, or none of it.
+#[tokio::test]
+async fn a_move_into_a_shared_drive_is_whole_or_refused() {
+    let w = world().await;
+    let made = post(&w.app, &w.ip, "/api/drives", &w.ann, json!({"name": "Team"})).await;
+    ok(&made, "drive");
+    let drive = format!("+{}", made.json["id"].as_str().unwrap());
+    let link = json!({"public": {"on": true}});
+    ok(&post(&w.app, &w.ip, &format!("/api/files/{}/sharing", w.file), &w.ann, link).await, "public link");
+    let folder = format!("/api/folders/move?path=ann%2FTrip&to={}", enc(&drive));
+    let file = format!("/api/files/{}/move?folder={}", w.file, enc(&drive));
+    for call in [&file, &folder] {
+        let before = w.picture();
+        for name in ["index.json", "sharing.json", "publiclinks.json"] {
+            w.block(name);
+            let got = w.call("POST", call, &w.ann).await;
+            w.unblock(name);
+            assert!(got.status >= 300, "{name} can't be written: {}", got.json);
+            assert!(w.picture() == before, "{call}: {name} not written, refused ({}), but something changed", got.json);
+        }
+    }
+    ok(&w.call("POST", &folder, &w.ann).await, "the next try");
+    assert_eq!(w.at().1, format!("{drive}/Trip/a.csv"));
+    assert!(w.record("sharing.json")["files"].get(&w.file).is_none() && w.record("publiclinks.json").is_empty(), "the shares ended");
 }
 
 /// The one name in ann's Bin.
