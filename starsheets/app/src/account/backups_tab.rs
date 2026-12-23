@@ -139,7 +139,7 @@ impl Backups {
             house::gap(ui);
             // How the last backup went, and beside it what can be done now.
             let name = if set_up { "Back up now" } else { "Set up backups" };
-            let button = Some(house::secondary(name)).filter(|_| enabled || !set_up);
+            let button = (enabled || !set_up).then(|| house::secondary(name));
             let width = ui.available_width() - button.as_ref().map_or(0.0, |b| b.width(ui) + house::L);
             let last = &v["last"];
             ui.horizontal(|ui| {
