@@ -1407,3 +1407,48 @@ async fn copy_place_of_a_refused_save_is_where_the_file_is_now() {
     no_leak(&gone, "a copy into a folder that is gone");
     assert_eq!(copy_into("").await.json["folder"], json!("bob"));
 }
+
+/// Card 349 slice 3: Docs and Slides put the copy of unsaved work where a Restore says the file is, also
+/// when it was moved since the page last heard; no folder of the owner's is named.
+#[tokio::test]
+async fn copy_place_after_a_restore_is_where_the_file_is_now() {
+    let (app, ip, boss) = owned().await;
+    for u in ["ada", "bob"] {
+        let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+    }
+    let login = |u: &'static str| {
+        let (app, ip) = (app.clone(), ip.clone());
+        async move { cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": u, "password": format!("{u}password1")})).await) }
+    };
+    let (ada, bob) = (login("ada").await, login("bob").await);
+    let call = async |who: &str, method: &str, uri: String, body: &[u8]| send(&app, &ip, method, &uri, who, &[], body.to_vec()).await;
+    for (at, name) in [("ada", "Private"), ("ada/Private", "Team"), ("ada/Private/Team", "Old"), ("ada/Private/Team", "New")] {
+        let r = call(&ada, "POST", format!("/api/folders?path={}&name={}", enc(at), enc(name)), b"").await;
+        assert!(r.status < 300, "folder {name}: {}", r.json);
+    }
+    let r = call(&ada, "POST", format!("/api/files?name=Plan.csv&as_is=1&folder={}", enc("ada/Private/Team/Old")), b"first\n").await;
+    let id = r.json["id"].as_str().unwrap().to_string();
+    let g = post(&app, &ip, "/api/folders/sharing?path=ada%2FPrivate%2FTeam", &ada, json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+
+    let seen = call(&bob, "GET", format!("/api/files/{id}"), b"").await;
+    let old: String = serde_json::from_str(seen.headers["x-folder"].to_str().unwrap()).unwrap();
+    assert!(old.starts_with('~') && old.ends_with("/Team/Old"), "{old}");
+    let opened = seen.headers["etag"].to_str().unwrap().to_string();
+    let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &bob, &[("if-match", opened.as_str())], b"second, longer\n".to_vec()).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let r = call(&ada, "POST", format!("/api/files/{id}/move?folder={}", enc("ada/Private/Team/New")), b"").await;
+    assert!(r.status < 300, "{}", r.json);
+
+    let list = call(&bob, "GET", format!("/api/files/{id}/versions"), b"").await;
+    let first = list.json["versions"][0]["v"].as_str().unwrap_or_else(|| panic!("no version: {}", list.json)).to_string();
+    let r = call(&bob, "POST", format!("/api/files/{id}/versions/{first}/restore"), b"").await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    no_leak(&r, "a Restore's answer");
+    assert_eq!(call(&ada, "GET", format!("/api/files/{id}"), b"").await.bytes, b"first\n", "it was restored");
+    let now = r.json["folder"].as_str().unwrap_or_else(|| panic!("no folder: {}", r.json));
+    assert_eq!(now, old.replace("/Old", "/New"), "where the file is now");
+    let copy = call(&bob, "POST", format!("/api/files?name={}&as_is=1&folder={}", enc("Plan (conflicted copy).csv"), enc(now)), b"bob\n").await;
+    assert_eq!((copy.status, &copy.json["folder"]), (201, &r.json["folder"]), "{}", copy.json);
+}
