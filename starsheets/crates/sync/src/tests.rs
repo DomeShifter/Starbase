@@ -1382,7 +1382,7 @@ fn look_tells_sheet_names_and_the_number_of_every_style() {
     let one = made(&[bold.clone(), italic.clone()]);
     assert_eq!(one, made(&[bold.clone(), italic.clone(), ("cell.set", json!({"cell": "C1", "input": "x"}))]));
     assert_ne!(one, made(&[italic, bold.clone()]), "the same styles in another order");
-    assert_ne!(one, made(&[bold.clone()]));
+    assert_ne!(one, made(std::slice::from_ref(&bold)));
     let two = |name: &str| made(&[bold.clone(), ("home.insertSheet", json!({"name": name}))]);
     assert_ne!(two("Two"), two("Three"));
 }
