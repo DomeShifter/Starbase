@@ -67,7 +67,8 @@ impl Tab {
         }
         assert!(head.starts_with(b"HTTP/1.1 101"), "{}", String::from_utf8_lossy(&head));
         let mut t = Tab { sock, session: Session::new(), seq: 0, cseq: 0 };
-        t.send(&ToServer::Hello { file: file.into(), build: String::new(), client: "tab".into(), protocol: sync::PROTOCOL, have: None }).unwrap();
+        t.send(&ToServer::Hello { file: file.into(), build: String::new(), client: "tab".into(), protocol: sync::PROTOCOL, have: None, page: None })
+            .unwrap();
         loop {
             if let ToClient::Welcome { seq, workbook, .. } = t.next().expect("a welcome") {
                 t.session.execute("file.new", json!({})).unwrap();

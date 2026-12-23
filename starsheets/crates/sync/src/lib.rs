@@ -69,6 +69,9 @@ pub enum ToServer {
         /// server's copy is that version, Welcome doesn't send the workbook again.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         have: Option<String>,
+        /// Card 424: the username this page was loaded for, once it knows (older tabs send none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<String>,
     },
     /// A change made on top of the server's revision `base`. `cseq`: its number, higher than any
     /// this tab used before (in any file), and the same when it is sent again.
@@ -168,6 +171,9 @@ pub enum ToClient {
     Saved { at: i64 },
     /// Something to tell the person ("Can't undo: …").
     Message { text: String },
+    /// Instead of a Welcome: the page belongs to somebody else than the person signed in now (card 424).
+    /// The tab keeps what it has, says `text` and tries again.
+    OtherPerson { text: String },
     /// The file was renamed or moved (by anyone, here or elsewhere): its name and folder now.
     /// `binned`: it went to the bin (changes aren't saved until it's restored).
     Moved { name: String, folder: String, binned: bool },

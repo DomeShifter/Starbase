@@ -50,6 +50,8 @@ mod folderwatch;
 mod header;
 mod history;
 #[cfg(test)]
+mod holds_work_tests;
+#[cfg(test)]
 mod hookgate_tests;
 mod input;
 mod items;
@@ -57,6 +59,8 @@ mod items;
 mod kanban;
 mod kanban_bin;
 mod kanban_model;
+#[cfg(test)]
+mod kanban_other_person_tests;
 mod kanban_save;
 mod kanban_spell;
 #[cfg(test)]
@@ -1630,11 +1634,17 @@ impl Home {
         self.kanban.is_some()
     }
 
-    /// Something typed on the home screen is not saved yet (an open Kanban card or board, card 94):
+    /// Card 424: starting the page again would lose picture edits not saved, or files not sent yet.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn holds_work(&self) -> bool {
+        self.photos.editor.as_ref().is_some_and(photo_edit::Editor::dirty) || self.photos.up.batch.holds_files() || self.uploads.holds_files()
+    }
+
+    /// Something typed on the home screen is not saved yet (an open Kanban card or board, card 94; a note, card 424):
     /// the browser then asks "Leave page?" before the tab closes.
     #[cfg(target_arch = "wasm32")]
     pub fn unsaved_work(&self) -> bool {
-        self.kanban.as_ref().is_some_and(kanban::Kanban::unsaved_work)
+        self.kanban.as_ref().is_some_and(kanban::Kanban::unsaved_work) || self.notes.as_ref().is_some_and(notes::Notes::unsaved_work)
     }
 
     /// Starbase Notes is showing (the browser tab then shows the Starbase Notes logo).
