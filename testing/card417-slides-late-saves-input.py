@@ -379,6 +379,9 @@ def waits(d):
         d.save_error = True
         d.type("ADATWO")
         s.need(s.wait_for(lambda: d.times["save"], 20, 0.1), "a save failed")
+        # Leaving the text box can count as one more edit, saved on its own: counted from the last of those.
+        s.pg.wait_for_timeout(6000)
+        d.times["save"][:] = d.times["save"][-1:]
     s.wait_for(lambda: len(d.times["save"]) >= 4, 60, 0.1)
     d.res["a failed save is tried again every 15 s"] = right(gaps(d.times["save"]))
     print("  between saves:", gaps(d.times["save"]), flush=True)
@@ -411,7 +414,10 @@ def leaving(d):
         for _ in range(20):
             if len(asked) > n or s.pg.is_closed():
                 break
-            s.pg.wait_for_timeout(200)
+            try:
+                s.pg.wait_for_timeout(200)
+            except Exception:  # it closed while we waited
+                assert s.pg.is_closed()
         return asked[n:] == ["beforeunload"]
 
     with s.setup():
