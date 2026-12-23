@@ -483,7 +483,7 @@ fn queue_sends_the_finished_state_when_asked_then_the_rest_again() {
     let (_, state) = server.take(&h.send[0]);
     assert!(matches!(state, Change::State { patch } if patch.by == "cell.set"), "it names its command");
     assert_eq!(["B1", "B2", "B3"].map(|c| cell(&server.s, c)), ["one", "two", ""], "its own finished state, no later one's");
-    assert!(a.q.need_state(9).send.is_empty(), "not waiting here: nothing");
+    assert!(matches!(a.q.need_state(9).send[..], [ToServer::Dropped { cseq: 9 }]), "not waiting here: nothing");
 }
 
 #[test]
