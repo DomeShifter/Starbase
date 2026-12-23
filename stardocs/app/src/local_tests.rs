@@ -516,6 +516,10 @@ fn a_file_on_this_computer_says_this_computer_documents() {
 #[path = "own_window_tests.rs"]
 mod own_window;
 
+// ---- card 457: every type the Open window offers
+#[path = "types_window_tests.rs"]
+mod types_window;
+
 // ---- a file that does not open, and new names (cards 418 and 349)
 
 /// The window as the program starts it on `file`, whether or not that opens.
