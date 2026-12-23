@@ -41,8 +41,8 @@ stardocs/app/src/wordcount.rs raw-colour 1
 stardocs/app/src/wordcount.rs raw-radius 1
 stardocs/app/src/wordcount.rs raw-shadow 1
 stardocs/app/src/wordcount.rs text-size 1
-starsheets/app/src/account.rs raw-loading 7
-starsheets/app/src/account.rs text-size 1
+starsheets/app/src/account/mod.rs raw-loading 7
+starsheets/app/src/account/mod.rs text-size 1
 starsheets/app/src/aitags.rs raw-loading 1
 starsheets/app/src/altcolours.rs raw-colour 1
 starsheets/app/src/altcolours.rs text-size 1

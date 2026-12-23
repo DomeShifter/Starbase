@@ -667,7 +667,7 @@ impl Store {
 
     /// POST files/batch with `{"op": "restore", "items": [{"bin": name, "original": path} or name, …]}`:
     /// names in the caller's own Bin (`space`, set by main.rs from the sign-in).
-    fn start_restore(&self, who: &str, q: &HashMap<String, String>, v: &Value) -> R<Reply> {
+    fn start_restore(&self, by: &Caller, v: &Value) -> R<Reply> {
         let items: Vec<(String, String)> = v["items"]
             .as_array()
             .into_iter()
@@ -683,11 +683,11 @@ impl Store {
         if items.len() > BATCH_MAX {
             return Err(Bad::new(413, format!("at most {BATCH_MAX} at once")));
         }
-        let space = if self.spaces { qs(q, "space").unwrap_or("") } else { "" };
+        let space = if self.spaces { by.space.as_str() } else { "" };
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return Err(Bad::new(400, "which bin?"));
         }
-        let id = self.create_restore(who, space, &items)?;
+        let id = self.create_restore(&by.who, space, &items)?;
         self.spawn_batch(&id);
         Ok(Reply::Json(json!({"job": id, "total": items.len()}), 202))
     }
@@ -695,17 +695,17 @@ impl Store {
     /// POST files/batch (start), GET files/batch (the caller's jobs), GET files/batch/<id>,
     /// POST files/batch/<id>/cancel. `who` and `refused` are set by main.rs from the sign-in and
     /// its one permission check (never from the caller's own query).
-    pub(crate) fn route_batch(&self, method: &str, p: &[String], q: &HashMap<String, String>, body: &[u8]) -> R<Reply> {
-        let who = qs(q, "who").unwrap_or("");
+    pub(crate) fn route_batch(&self, method: &str, p: &[String], by: &Caller, body: &[u8]) -> R<Reply> {
+        let who = by.who.as_str();
         let view = crate::driveview::DriveView::of(self, who);
         match (&p[2..], method) {
             ([], "POST") => {
                 let v: Value = serde_json::from_slice(body).map_err(|_| Bad::new(400, "send {\"op\": \"bin\", \"ids\": [...]}"))?;
                 if s(&v, "op") == "restore" {
-                    return self.start_restore(who, q, &v);
+                    return self.start_restore(by, &v);
                 }
                 if s(&v, "op") == "move" {
-                    return self.start_move(who, q, &v);
+                    return self.start_move(by, &v);
                 }
                 if s(&v, "op") != "bin" {
                     return Err(Bad::new(400, "\"op\" is \"bin\", \"move\" or \"restore\""));
@@ -717,8 +717,7 @@ impl Store {
                 if ids.len() > BATCH_MAX {
                     return Err(Bad::new(413, format!("at most {BATCH_MAX} at once")));
                 }
-                let refused: Map<String, Value> = qs(q, "refused").and_then(|r| serde_json::from_str(r).ok()).unwrap_or_default();
-                let id = self.create_batch(who, &ids, &refused)?;
+                let id = self.create_batch(who, &ids, by.checked()?)?;
                 self.spawn_batch(&id);
                 Ok(Reply::Json(json!({"job": id, "total": ids.len()}), 202))
             }

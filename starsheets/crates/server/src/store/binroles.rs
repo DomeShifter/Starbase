@@ -283,12 +283,12 @@ impl Store {
     /// Phase one of `GET/POST /api/bin/summary` (under the store lock, no sizes): which items the
     /// person's confirm is about: the names in the body `{"names": [...]}`, else every row (after
     /// `search`). Only rows this person may see count.
-    pub(crate) fn bin_summary_pick(&self, q: &HashMap<String, String>, body: &[u8], listing: BinListing) -> R<Pick> {
-        let space = if self.spaces { rel(qs(q, "space"))? } else { String::new() };
+    pub(crate) fn bin_summary_pick(&self, q: &HashMap<String, String>, by: &Caller, body: &[u8], listing: BinListing) -> R<Pick> {
+        let space = if self.spaces { rel(Some(&by.space))? } else { String::new() };
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return Err(Bad::new(400, "which bin?"));
         }
-        let who = qs(q, "who").unwrap_or("");
+        let who = by.who.as_str();
         let access = self.bin_who(&space, who)?.access;
         let mut bins = self.try_load_json(&self.bin_index_path())?;
         let (where_, _) = self.bin_tidy(&space, &mut bins, now() as i64, &listing);

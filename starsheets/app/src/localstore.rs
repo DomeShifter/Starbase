@@ -309,7 +309,7 @@ impl OnDisk {
             let dir = self.path.parent().unwrap_or(Path::new(".")).to_path_buf();
             let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let (stem, ext) = split_name(&name);
-            let copy = claim_file(&dir, &format!("{stem} (conflicted copy)"), if ext.is_empty() { ".xlsx" } else { &ext }, None)?;
+            let copy = claim_file(&dir, &starbase_design::save_rules::conflicted_copy(&stem, ""), if ext.is_empty() { ".xlsx" } else { &ext }, None)?;
             // The copy only becomes this file's place once it is written: if it can't be (a
             // read-only folder, a full disk) the claimed empty file is removed again and the
             // edits stay open, to be saved again.

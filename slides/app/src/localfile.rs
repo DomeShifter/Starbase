@@ -242,10 +242,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn split(name: &str) -> (String, String) {
-    match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
-        _ => (name.to_string(), ".pptx".to_string()),
-    }
+    starbase_design::save_rules::split_or(name, ".pptx")
 }
 
 /// Whether a saved file is the presentation itself (a PowerPoint package) rather than an export.
@@ -572,7 +569,7 @@ impl Link {
             Err(WriteError::ChangedElsewhere) => {
                 let old = self.name();
                 let (stem, ext) = split(&old);
-                let copy = format!("{stem} (conflicted copy){ext}");
+                let copy = starbase_design::save_rules::conflicted_copy(&stem, &ext);
                 let kept = self.state.borrow_mut().store.keep_copy(&copy, &bytes);
                 match kept {
                     Ok(()) => {

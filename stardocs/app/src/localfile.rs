@@ -276,10 +276,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn split(name: &str) -> (String, String) {
-    match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
-        _ => (name.to_string(), ".docx".to_string()),
-    }
+    starbase_design::save_rules::split_or(name, ".docx")
 }
 
 /// Whether a saved file is the document itself (a Word or OpenDocument package) rather than an
@@ -835,8 +832,8 @@ impl Link {
             Err(WriteError::ChangedElsewhere) => {
                 let old = self.name();
                 let (stem, ext) = split(&old);
-                // The same name Starbase Sheets uses; keep_copy makes it free.
-                let copy = format!("{stem} (conflicted copy){ext}");
+                // keep_copy makes the name free.
+                let copy = starbase_design::save_rules::conflicted_copy(&stem, &ext);
                 let kept = self.state.borrow_mut().store.keep_copy(&copy, &bytes);
                 match kept {
                     Ok(()) => {

@@ -28,6 +28,7 @@ use crate::savequeue::{
     Answer, Copied, Go, Next, Page, Save, SaveQueue, Step, back_to_file, copied, copy_in_own_files, may_save, may_show, next, next_step,
     typed_too_early,
 };
+use starbase_design::save_rules::{conflicted_copy, copy_words, restored_place, split_or, take_place};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -579,13 +580,13 @@ impl Link {
                     self.set_page(older);
                 }
             }
-            Show::Restored(file) if self.id().as_ref() == Some(&file) => {
+            Show::Restored(file, folder) if self.restored(&file, folder.as_deref()) => {
                 if self.save_typing(app) {
                     self.set_page(Page::Returning { restored: true });
                 }
             }
             // Or the page has moved on to a copy, which that Restore did not change.
-            Show::Current | Show::Restored(_) => {
+            Show::Current | Show::Restored(..) => {
                 let go = {
                     let s = self.state.borrow();
                     back_to_file(s.page, s.dirty || s.saves.unsaved())
@@ -918,8 +919,8 @@ impl Link {
             let s = self.state.borrow();
             (s.name.clone(), s.folder.clone())
         };
-        let (stem, ext) = split(&name);
-        let copy = format!("{stem} (conflicted copy){ext}");
+        let (stem, ext) = split_or(&name, ".pptx");
+        let copy = conflicted_copy(&stem, &ext);
         let mut made = self.create(&folder, &copy, bytes).await?;
         let refused = copy_in_own_files(made.0, &folder);
         if refused {
@@ -929,9 +930,7 @@ impl Link {
             (200 | 201, _, body) => {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 let copy = v["name"].as_str().unwrap_or(&copy);
-                // A file shared on its own has no folder to name: the server took their own files.
-                let own = refused || (folder.is_empty() && v["folder"].as_str().is_some_and(|f| !f.is_empty()));
-                let words = format!("\"{copy}\"{}", if own { " in your own files" } else { "" });
+                let words = copy_words(copy, refused, &folder, v["folder"].as_str());
                 Ok((body, words))
             }
             (code, _, body) => Err(reason(code, &body)),
@@ -972,7 +971,13 @@ impl Link {
             // Perhaps a folder move: asked at once, so the page says so.
             self.state.borrow_mut().watch.now();
         }
-        let why = match next(answer, &said, self.restoring()) {
+        let step = next(answer, &said, self.restoring());
+        if step.says_place() {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let State { id, folder, .. } = &mut *self.state.borrow_mut();
+            take_place(None, v["folder"].as_str(), id, folder);
+        }
+        let why = match step {
             Next::Saved => return Answer::Stored(self.took(&body)),
             Next::AwaitRestore => return Answer::TryAgain,
             Next::KeepCopy => match self.keep_copy(bytes).await {
@@ -1000,10 +1005,18 @@ impl Link {
                 self.ctx.request_repaint();
                 return Answer::Refused;
             }
-            Next::TryAgain(why) => why,
+            // `savequeue::next` says it is offline in the words of a failed save, and nobody only comments.
+            Next::TryAgain(why) | Next::Offline(why) => why,
+            Next::OpenAgain => said,
         };
         self.fail(&format!("{why}. {TRYING}"));
         Answer::TryAgain
+    }
+
+    /// `file` was restored, and is in `folder` now. False: the page has moved on to another file.
+    fn restored(&self, file: &str, folder: Option<&str>) -> bool {
+        let State { id, folder: ours, .. } = &mut *self.state.borrow_mut();
+        restored_place(file, folder, id.as_deref(), ours)
     }
 
     /// A Restore was asked for, and the file is not on its way back yet.
@@ -1025,16 +1038,13 @@ impl Link {
         if let Some(name) = v.get("name").and_then(|x| x.as_str()) {
             s.name = name.to_string();
         }
-        if let Some(id) = v.get("id").and_then(|x| x.as_str())
-            && s.id.as_deref() != Some(id)
+        // Where the file is now: the folder icon and a later copy follow.
+        let State { id, folder, .. } = &mut *s;
+        if take_place(v["id"].as_str(), v["folder"].as_str(), id, folder)
+            && let Some(id) = &s.id
+            && let Some(h) = web_sys::window().and_then(|w| w.history().ok())
         {
-            s.id = Some(id.to_string());
-            if let Some(folder) = v["folder"].as_str() {
-                s.folder = folder.to_string();
-            }
-            if let Some(h) = web_sys::window().and_then(|w| w.history().ok()) {
-                let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
-            }
+            let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
         }
         s.thumb.after_save(now());
         if let Saved::Failed(_) = s.saved {
@@ -1264,13 +1274,6 @@ impl crate::shell::Drive for Link {
 /// `copy`: what to call the copy ([`Link::keep_copy`]).
 fn restored_words(name: &str, copy: &str) -> String {
     format!("\"{name}\" was restored. Your changes from before that are kept as {copy}.")
-}
-
-fn split(name: &str) -> (String, String) {
-    match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
-        _ => (name.to_string(), ".pptx".to_string()),
-    }
 }
 
 fn set_title(name: &str) {

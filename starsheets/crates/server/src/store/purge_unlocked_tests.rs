@@ -84,7 +84,7 @@ fn purge_temp(store: &Store) -> PathBuf {
 /// The names ann's Bin page offers (each one can be put back).
 fn bin_page(store: &Store) -> Vec<String> {
     let q: HashMap<String, String> = [("space".to_string(), "ann".to_string()), ("who".to_string(), "ann".to_string())].into();
-    match store.route("GET", &["bin".to_string()], &q, None, b"") {
+    match store.route_said("GET", &["bin".to_string()], &q, None, b"") {
         Ok(Reply::Json(Value::Array(rows), 200)) => rows.iter().filter_map(|r| r["name"].as_str().map(str::to_string)).collect(),
         other => panic!("the Bin page answered {:?}", other.map(|r| matches!(r, Reply::Json(..)))),
     }
@@ -94,7 +94,7 @@ fn bin_page(store: &Store) -> Vec<String> {
 fn put_back(store: &Store, lock: &TimedMutex, name: &str) {
     let _g = lock.lock().unwrap();
     let q: HashMap<String, String> = [("space", "ann"), ("name", name), ("who", "ann")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    assert!(store.route("POST", &["bin".to_string(), "restore".to_string()], &q, None, b"").is_ok(), "{name} put back");
+    assert!(store.route_said("POST", &["bin".to_string(), "restore".to_string()], &q, None, b"").is_ok(), "{name} put back");
 }
 
 /// ann bins `name` from her folder, as her request does (under the store lock).
