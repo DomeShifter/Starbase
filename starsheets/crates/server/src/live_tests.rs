@@ -214,7 +214,28 @@ fn shrinking_while_someone_types_below_keeps_the_typing() {
 
 #[test]
 fn two_tabs_stay_identical_and_the_file_is_saved() {
+    two_tabs_and_a_save(false);
+}
+
+/// The same with a pause before the paste, in which the room saves by itself: two saves, so two
+/// earlier versions.
+#[test]
+fn two_tabs_stay_identical_and_a_pause_saves_in_between() {
+    two_tabs_and_a_save(true);
+}
+
+/// How often the room saves by itself on the way depends on the machine (SAVE_IDLE), so the
+/// earlier versions are held against the saves there were, not against a fixed number.
+fn two_tabs_and_a_save(pause: bool) {
     let (app, file, dir) = app();
+    let original = std::fs::read(dir.join("t.csv")).unwrap();
+    let saves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = saves.clone();
+    set_on_save(&dir, move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    });
+    let on_disk = || std::fs::read_to_string(dir.join("t.csv")).unwrap();
     let mut a = join(&app, &file, "a");
     let mut b = join(&app, &file, "b");
     edit(&app, &file, &mut a, "cell.set", json!({"cell": "C1", "input": "from a"}));
@@ -224,6 +245,10 @@ fn two_tabs_stay_identical_and_the_file_is_saved() {
         take_applied(&mut b);
     }
     assert_eq!(print(&a), print(&b));
+    if pause {
+        wait_until(|| on_disk().contains("from a") && on_disk().contains("from b"));
+        assert!(saves.load(std::sync::atomic::Ordering::SeqCst) > 0, "it saved by itself: {}", on_disk());
+    }
     // A paste travels as finished state.
     a.session.sync_log = None;
     a.session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
@@ -237,11 +262,20 @@ fn two_tabs_stay_identical_and_the_file_is_saved() {
     // Leaving saves at once.
     app.rooms.send(&app, &file, RoomMsg::Leave { client: "a".into() });
     app.rooms.send(&app, &file, RoomMsg::Leave { client: "b".into() });
-    wait_until(|| std::fs::read_to_string(dir.join("t.csv")).is_ok_and(|s| s.contains("from a") && s.contains("from b")));
-    let saved = std::fs::read_to_string(dir.join("t.csv")).unwrap();
-    assert!(saved.contains("from a") && saved.contains("from b"), "{saved}");
+    let all_in = |s: &str| s.contains("from a") && s.contains("from b") && s.contains(",,,,a,b");
+    wait_until(|| all_in(&on_disk()));
+    let saved = on_disk();
+    assert!(all_in(&saved), "{saved}");
+    // Every save kept what it replaced: the original first, and never the same contents twice.
     let copies = std::fs::read_dir(dir.join(".starsheets/versions").join(&file)).unwrap().flatten();
-    assert_eq!(copies.filter(|e| !e.file_name().to_string_lossy().ends_with(".json")).count(), 1, "the old copy is kept");
+    let mut copies: Vec<_> = copies.map(|e| e.path()).filter(|p| p.extension().is_none_or(|e| e != "json")).collect();
+    copies.sort();
+    let mut kept: Vec<_> = copies.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    assert_eq!(kept.len(), saves.load(std::sync::atomic::Ordering::SeqCst), "one earlier version for each save: {copies:?}");
+    assert!(kept.len() > usize::from(pause), "{copies:?}");
+    assert_eq!(kept[0], original, "the old copy is kept");
+    kept.push(saved.into_bytes());
+    assert!(kept.windows(2).all(|w| w[0] != w[1]), "a copy for nothing: {copies:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
