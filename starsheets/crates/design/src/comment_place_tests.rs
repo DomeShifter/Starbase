@@ -56,7 +56,7 @@ fn comment_place_follows_its_text() {
         ("over two paragraphs, one put between", &["A", "Two [long", "words] here"], &["A", "Two [long", "new", "words] here"]),
         ("over two paragraphs, the first deleted", &["A", "Two [long", "words] here", "B"], &["A", "[words] here", "B"]),
         ("over two paragraphs, the last changed", &["A", "Two [long", "words] here", "B"], &["A", "Two [long", "words] there", "B"]),
-        ("over two paragraphs, joined", &["A", "Two [long", "words] here", "B"], &["A", "Two [longwords] here", "B"]),
+        ("over two paragraphs, joined", &["A", "Zwölf [long", "words] here", "B"], &["A", "Zwölf [longwords] here", "B"]),
         ("a line break before it", &["A", "Two\n[words] here"], &["A", "Two\n[words] there"]),
         ("the last paragraph", &["A", "[Two]"], &["A", "[Two]", "B"]),
     ];
