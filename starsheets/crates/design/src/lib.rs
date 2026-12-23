@@ -680,6 +680,8 @@ pub mod history {
 }
 
 pub mod days;
+#[cfg(test)]
+mod days_year_tests;
 pub mod people;
 pub mod photo_search;
 
