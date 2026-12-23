@@ -35,6 +35,21 @@ ada types in a real browser; bob saves through the API; failed and held requests
   beside : (card 349) the same in ada's own folder. WANTED: the copy is beside the file, and nothing about own files.
   moved : (card 349) as beside, and the file was moved to another folder just before the other one saved. WANTED: the
       copy is in the NEW folder.
+  restoremoved : (card 349) as restore, and the file was moved to another folder while the save kept failing. WANTED:
+      the copy is in the NEW folder.
+  inflight : (card 349) her save is answered "changed elsewhere" while her own Restore has no answer yet. WANTED: no
+      copy and no word of someone else until the Restore is known; then one copy, from before the Restore.
+  undone : (card 349) the same, but bob changed the file and the Restore fails. WANTED: never "was restored"; bob's
+      words stay the file, hers are one copy, which is open.
+  lostanswer : (card 349) as inflight, but the Restore is done on the server and its answer is cut off. WANTED: one
+      copy with her words, the restored file stays, nothing is lost.
+  undotyped / undofails : (card 349) Undo of a Restore while she types on, its answer held back; then done, or refused.
+      WANTED: no copy before it is known. Done: the file is as before the Restore and her words are one copy.
+      Refused: her words are saved in the file, no copy.
+  firstsave : (card 349) the first save of an old .rtf (as a .doc) is refused with 403. WANTED: she is told another
+      folder can be picked, and the folder she picks gets the .docx with her words; the .rtf is untouched.
+  copyof : (card 349) "Make a copy" of an older version after the document was moved and its old folder deleted.
+      WANTED: the copy is made, in her own files, and she is told its name.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, zipfile
@@ -43,7 +58,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title", "alone", "beside", "moved"]
+CASES = ["back", "restore", "guest", "send", "cut", "text", "locked", "fast", "password", "held", "signedout", "guestback", "refused", "folder", "commenter", "older", "marks", "early", "earlycommenter", "title", "alone", "beside", "moved", "restoremoved", "inflight", "undone", "lostanswer", "undotyped", "undofails", "firstsave", "copyof"]
 COMMENTERS = ("commenter", "earlycommenter")
 GUESTS = ("guest", "guestback", "alone", *COMMENTERS)  # bob has the page, on ada's file
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
@@ -102,18 +117,24 @@ class Doc:
         self.refuse = self.out = False      # 403 to saves / 401 to reading the file and to making a copy
         self.save_delay = 0                 # seconds before a save goes on
         self.hold, self.held, self.puts = False, [], []
+        self.restore, self.restores = None, []  # "done" / "fails" / "cut": a Restore's answer waits in `restores`
+        self.codes = []                     # what the server really answered to saves
         self.slow_read, self.reads = False, []  # the reading of the file waits in `reads`
         self.stem = f"c418-{case}-{secrets.token_hex(3)}"
         guest = case in GUESTS
         self.owner = api(s, "ada")
         self.other = self.owner if guest else api(s, "bob")
         folder = ""
-        if case in ("folder", "alone", "beside", "moved"):
+        if case in ("folder", "alone", "beside", "moved", "restoremoved", "copyof", "firstsave"):
             for f in ("from", "to"):
                 r = self.owner.post(s.base + f"/api/folders?name={self.stem}-{f}&path=ada")
                 s.need(r.status in (200, 201), f"folder {f}", (r.status, r.text()[:200]))
             folder = f"ada/{self.stem}-from"
-        r = self.owner.post(s.base + f"/api/new?kind=doc&name={self.stem}&folder={folder}&token={self.stem}")
+        if case == "firstsave":
+            self.seed = rb"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}\f0\fs24 \pard OLDLETTER\par}"
+            r = self.owner.post(s.base + f"/api/files?folder={folder}&name={self.stem}.rtf&as_is=1", data=self.seed)
+        else:
+            r = self.owner.post(s.base + f"/api/new?kind=doc&name={self.stem}&folder={folder}&token={self.stem}")
         s.need(r.status < 300, "document made", (r.status, r.text()[:200]))
         self.fid = r.json()["id"]
         if case in COMMENTERS:
@@ -138,6 +159,7 @@ class Doc:
         s.pg.add_init_script("Object.defineProperty(window, 'showSaveFilePicker', {value: undefined})")
         self.downloads = []
         s.pg.on("download", lambda d: self.downloads.append(d))
+        s.pg.on("response", lambda r: self.codes.append(r.status) if r.request.method == "PUT" and re.search(r"/api/files/[0-9a-f]+$", r.url) else None)
         s.pg.route("**/api/**", self.meet)
         s.open("docs", path=f"/docs/?file={fid}&test")
         s.pg.wait_for_timeout(1500)
@@ -162,9 +184,16 @@ class Doc:
                 return None
             if self.save_delay:
                 self.s.pg.wait_for_timeout(self.save_delay * 1000)
+        if self.case == "firstsave" and r.method == "POST" and r.url.split("?")[0].endswith("/docx") and "folder=" not in r.url:
+            self.puts.append((True, ""))
+            return route.fulfill(status=403, body='{"error":"not allowed there"}', headers=J)
+        if self.restore and r.method == "POST" and r.url.split("?")[0].endswith("/restore"):
+            self.restores.append((route, None if self.restore == "fails" else route.fetch()))
+            return None
         if self.refuse and saves:
             return route.fulfill(status=403, body='{"error":"not allowed just now"}', headers=J)
-        if self.save_error and (saves or copies):
+        # restoremoved: the copy gets through at once, before the page reads the file (and its folder) again.
+        if self.save_error and (saves or (copies and self.case != "restoremoved")):
             return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
         return route.continue_()
 
@@ -231,6 +260,26 @@ class Doc:
         self.reads = []
         assert self.s.wait_for(lambda: self.page() == "live" and text in self.text(), 30, 0.1), "the file never arrived"
 
+    def pick_oldest(self, gone):
+        s = self.s
+        s.click_text("save-icon")
+        rows = lambda: sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and t not in ("history:row-0", "history:row-current"))  # noqa: E731
+        assert s.wait_for(rows, 20, 0.2), "no older version in the panel"
+        kept = self.get(f"/api/files/{self.fid}/versions").json()
+        kept = kept["versions"] if isinstance(kept, dict) else kept
+        oldest = f"history:row-{kept[-1]['v']}"
+        s.click_text(oldest if oldest in rows() else rows()[-1])
+        assert s.wait_for(lambda: self.page() == "older" and gone not in self.text(), 20, 0.2), "the older version never showed"
+
+    def move_file(self):
+        """To the other folder, by the owner, without the page."""
+        s, at = self.s, f"ada/{self.stem}-to"
+        r = self.owner.post(f"{s.base}/api/files/{self.fid}/move?folder={at}")
+        s.need(r.status < 300, "file moved", (r.status, r.text()[:200]))
+        place = self.get(f"/api/files/{self.fid}").headers.get("x-folder", "").strip('"')
+        s.need(place == at, "it is in the new folder", place)
+        return at
+
     def comments(self):
         z = zipfile.ZipFile(io.BytesIO(self.bytes()))
         return b"".join(z.read(n) for n in z.namelist() if "comments" in n)
@@ -240,7 +289,7 @@ class Doc:
 
 
 def failed_save(d):
-    """back, restore, held, signedout, guest, guestback."""
+    """back, restore, held, signedout, guest, guestback, restoremoved."""
     s, how = d.s, "back" if d.case in ("back", "guestback") else "restore"
     with s.setup():
         d.typed_and_saved("ADAONE")
@@ -254,14 +303,10 @@ def failed_save(d):
             s.need(s.wait_for(lambda: any(bad for bad, _ in d.puts), 30, 0.2), "a save failed")
             d.put_as_bob("ADAONE", "BOBNEW")
             s.need("BOBNEW" in d.server(), "bob's words are the file")
-    s.click_text("save-icon")
-    rows = lambda: sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and t not in ("history:row-0", "history:row-current"))  # noqa: E731
-    assert s.wait_for(rows, 20, 0.2), "no older version in the panel"
-    kept = d.get(f"/api/files/{d.fid}/versions").json()
-    kept = kept["versions"] if isinstance(kept, dict) else kept
-    oldest = f"history:row-{kept[-1]['v']}"
-    s.click_text(oldest if oldest in rows() else rows()[-1])
-    assert s.wait_for(lambda: d.page() == "older" and "ADATWO" not in d.text(), 20, 0.2), "the older version never showed"
+            if d.case == "restoremoved":
+                at = d.move_file()
+                s.need(d.copies() == [], "no copy yet")
+    d.pick_oldest("ADATWO")
     d.out = d.case == "signedout"
     s.click_text("history:close" if how == "back" else "history:restore")
     s.pg.wait_for_timeout(2000)
@@ -270,13 +315,17 @@ def failed_save(d):
         s.shot("signedout-said")
         d.res["the page stayed"] = "/docs/" in s.pg.url and d.page() == "returning"
         d.out = False
-    d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
+    if d.case != "restoremoved":  # there the copy is made already
+        d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
     d.save_error = False
     if d.held:
         d.held[0].continue_()
     d.res["she is told"] = d.notice_has(f'{d.stem}.docx" was restored' if how == "restore" else "Someone else changed", "(conflicted copy)", *(["in your own files"] if d.case in GUESTS else []), secs=60)
     s.shot(f"{d.case}-told")
     d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 20)) and "ADATWO" in d.server(d.copies()[0])
+    if d.case == "restoremoved":
+        d.res["the copy is in the new folder"] = [(f["name"], f["folder"]) for f in d.copy_rows()] == [(f"{d.stem} (conflicted copy).docx", at)]
+        print("  copies:", [(f["name"], f["folder"]) for f in d.copy_rows()], flush=True)
     d.res["then saved"] = bool(s.wait_for(d.saved, 20))
     s.pg.wait_for_timeout(5000)
     t = d.server()
@@ -287,6 +336,149 @@ def failed_save(d):
     where = d.fid if how == "restore" else d.copies()[0]
     d.res["next edit saved"] = bool(s.wait_for(lambda: "AFTER" in d.server(where), 40)) and len(d.copies()) == 1
     print(f"  file={t!r} puts={d.puts}", flush=True)
+
+
+def during_restore(d):
+    """inflight, undone, lostanswer: a save is answered 409 while the Restore's own answer is held back."""
+    s, done, bobs = d.s, d.case == "inflight", d.case == "undone"
+    told = []
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.hold = True
+        d.typed("ADATWO")
+        s.need(s.wait_for(lambda: d.held, 20, 0.2), "a save is on its way")
+        if bobs:
+            d.put_as_bob("ADAONE", "BOBNEW")
+        d.pick_oldest("ADATWO")
+        d.restore, d.codes = {"inflight": "done", "undone": "fails", "lostanswer": "cut"}[d.case], []
+        s.click_text("history:restore")
+        s.need(s.wait_for(lambda: d.restores, 20, 0.2), "the Restore was asked for, its answer waits")
+        t = d.server()
+        s.need("ADAONE" not in t and ("BOBNEW" in t) == bobs, "the file on the server is as wanted", t)
+        d.held[0].continue_()
+        s.need(s.wait_for(lambda: 409 in d.codes, 20, 0.2), "the save was answered: changed elsewhere", d.codes)
+    for _ in range(15):
+        told.append(d.shell().get("notice") or "")
+        s.pg.wait_for_timeout(200)
+    d.res["no copy and nobody blamed while the Restore is on its way"] = d.copies() == [] and not any("Someone else" in t or "was restored" in t for t in told)
+    d.res["still unsaved"] = d.shell().get("saved") != "saved"
+    (route, answer), d.restore = d.restores[0], None
+    if done:
+        route.fulfill(response=answer)
+    elif not bobs:
+        route.abort()
+        d.res["the lost answer is said"] = d.notice_has("Couldn't reach the server", secs=10)
+    else:
+        route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
+        d.res["the failed Restore is said"] = d.notice_has("Couldn't restore that version (disk full)", secs=10)
+    d.res["she is told"] = d.notice_has(f'{d.stem}.docx" was restored' if done else "Someone else changed", "(conflicted copy)", secs=60)
+    told.append(d.shell().get("notice") or "")
+    print("  told:", told[-1], flush=True)
+    s.shot(f"{d.case}-told")
+    d.res["said as it was"] = any("was restored" in t for t in told) == done and any("Someone else" in t for t in told) != done
+    d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 20)) and "ADATWO" in d.server(d.copies()[0])
+    s.pg.wait_for_timeout(5000)
+    d.res["the file is the right one"] = "ADATWO" not in d.server() and "ADAONE" not in d.server() and ("BOBNEW" in d.server()) == bobs
+    d.res["page shows the right one"] = d.page() == "live" and ("ADATWO" in d.text()) != done and d.saved()
+    d.type(" AFTER")
+    where = d.fid if done else d.copies()[0]
+    d.res["next edit saved"] = bool(s.wait_for(lambda: "AFTER" in d.server(where), 40)) and len(d.copies()) == 1
+    print(f"  puts={d.puts} answers={d.codes}", flush=True)
+
+
+def undo(d):
+    """undotyped, undofails."""
+    s, done = d.s, d.case == "undotyped"
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.typed_and_saved("ADATWO")
+        d.pick_oldest("ADATWO")
+        s.click_text("history:restore")
+        s.need(s.wait_for(lambda: d.page() == "live" and "ADATWO" not in d.text() and "ADATWO" not in d.server(), 30, 0.2), "restored")
+        s.need(s.wait_for(lambda: "history:undo" in (s.snapshot("targets") or {}), 10, 0.2), "Undo is offered")
+        d.restore, d.codes = "done" if done else "fails", []
+        s.click_text("history:undo")
+        s.need(s.wait_for(lambda: d.restores, 20, 0.2), "the Undo was asked for, its answer waits")
+        s.need(("ADATWO" in d.server()) == done, "undone on the server" if done else "not undone on the server")
+        d.typed("LATER")
+        s.need(s.wait_for(lambda: (409 if done else 200) in d.codes, 20, 0.2), "the save was answered", d.codes)
+        s.pg.wait_for_timeout(2000)
+    d.res["no copy while the Undo is on its way"] = d.copies() == [] and "Someone else" not in (d.shell().get("notice") or "")
+    d.res["unsaved as long as it is not"] = (d.shell().get("saved") != "saved") == done
+    (route, answer), d.restore = d.restores[0], None
+    if done:
+        route.fulfill(response=answer)
+        d.res["she is told"] = d.notice_has(f'{d.stem}.docx" was restored', "(conflicted copy)", secs=60)
+        d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 20)) and "LATER" in d.server(d.copies()[0])
+    else:
+        route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
+        d.res["she is told"] = d.notice_has("Couldn't restore that version (disk full)", secs=10)
+    print("  told:", d.shell().get("notice"), flush=True)
+    s.shot(f"{d.case}-told")
+    s.pg.wait_for_timeout(5000)
+    t = d.server()
+    d.res["the file is the right one"] = ("ADATWO" in t) == done and ("LATER" in t) != done
+    d.res["page shows it, saved"] = d.page() == "live" and ("ADATWO" in d.text()) == done and ("LATER" in d.text()) != done and d.saved()
+    d.res["no needless copy"] = len(d.copies()) == (1 if done else 0)
+    d.typed_and_saved("AFTER")
+    print(f"  file={t!r} puts={d.puts} answers={d.codes}", flush=True)
+
+
+def firstsave(d):
+    s, to = d.s, f"{d.stem}-to"
+    made = lambda: [f for f in d.get("/api/files").json()["files"] if f["name"] == f"{d.stem}.docx"]  # noqa: E731
+    with s.setup():
+        s.need("OLDLETTER" in d.text(), "the letter is open")
+        d.typed("ADAONE")
+        s.need(s.wait_for(lambda: d.puts, 20, 0.2), "its first save was refused")
+    d.res["she is told what to do"] = d.notice_has("Another folder can be picked with the folder icon", secs=15) or "Another folder can be picked" in json.dumps(d.shell())
+    print("  told:", d.shell().get("notice"), "/", d.shell().get("saved"), flush=True)
+    s.shot("firstsave-told")
+    s.pg.wait_for_timeout(3000)
+    d.res["still unsaved, nothing made"] = d.shell().get("saved") != "saved" and "ADAONE" in d.text() and made() == []
+    s.click_text("bar:place")
+    place = lambda: s.snapshot("place") or {}  # noqa: E731
+    assert s.wait_for(lambda: "docs:move:search" in (s.snapshot("targets") or {}), 15, 0.2), "the Move window never opened"
+    # By its name: the list grows with every case, and a row outside the window can't be clicked.
+    s.click_text("docs:move:search")
+    s.pg.keyboard.type(to, delay=20)
+    row = f"docs:move:row:{to}"
+    assert s.wait_for(lambda: row in (s.snapshot("targets") or {}), 15, 0.2), "the folder is not in the list"
+    s.pg.wait_for_timeout(800)
+    s.click_text(row)
+    s.pg.wait_for_timeout(1500)
+    s.click_text("docs:move:main")
+    d.res["the pick is taken"] = bool(s.wait_for(lambda: place().get("picked") and place().get("folder") == f"ada/{to}", 10, 0.2))
+    rows = s.wait_for(made, 60) or []
+    print("  made:", [(f["name"], f["folder"]) for f in rows], flush=True)
+    d.res["saved in the folder she picked"] = [f["folder"] for f in rows] == [f"ada/{to}"] and "ADAONE" in d.server(rows[0]["id"])
+    d.res["then saved"] = bool(s.wait_for(d.saved, 20))
+    d.res["the old file is untouched, no other copy"] = d.bytes() == d.seed and d.copies() == []
+
+
+def copyof(d):
+    s = d.s
+    name = f"Copy of {d.stem}.docx"
+    made = lambda: [f for f in d.get("/api/files").json()["files"] if f["name"] == name]  # noqa: E731
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        s.need(made() == [], "no such copy yet")
+        d.move_file()
+        gone = f"ada/{d.stem}-from"
+        r = d.owner.delete(f"{s.base}/api/folders?path={gone}")
+        s.need(r.status < 300, "the old folder is deleted", (r.status, r.text()[:200]))
+        r = d.owner.post(f"{s.base}/api/files?folder={gone}&name={d.stem}-probe.docx", data=d.bytes())
+        s.need(r.status == 404, "nothing can be put there", (r.status, r.text()[:200]))
+        d.pick_oldest("ADAONE")
+    s.click_text("history:copy")
+    d.res["she is told its name"] = d.notice_has(f'Made "{name}"', secs=15)
+    print("  told:", d.shell().get("notice"), flush=True)
+    s.shot("copyof-told")
+    rows = s.wait_for(made, 10) or []
+    print("  made:", [(f["name"], f["folder"]) for f in rows], flush=True)
+    d.res["one copy, in her own files"] = [f["folder"] for f in rows] == ["ada"]
+    d.res["it is the older version"] = len(rows) == 1 and "ADAONE" not in d.server(rows[0]["id"])
+    d.res["the document is untouched"] = "ADAONE" in d.server()
 
 
 def send(d):
@@ -630,7 +822,7 @@ def main():
                     s.sign_in(*(("bob", PASSWORDS["bob"]) if case in GUESTS else ("ada",)))
                     d = Doc(s, case)
                 res = d.res
-                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title, "alone": first_come, "beside": first_come, "moved": first_come}.get(case, failed_save)(d)
+                {"send": send, "cut": unreadable, "text": unreadable, "locked": unreadable, "password": unreadable, "fast": fast, "refused": refused, "folder": folder, "commenter": commenter, "older": older, "marks": marks, "early": early, "earlycommenter": early, "title": title, "alone": first_come, "beside": first_come, "moved": first_come, "inflight": during_restore, "undone": during_restore, "lostanswer": during_restore, "undotyped": undo, "undofails": undo, "firstsave": firstsave, "copyof": copyof}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False

@@ -17,6 +17,15 @@ ada types in a real browser; bob saves through the API; failed, slow and cut req
   moved : (card 349) ada moves the open file to another folder in Drive, in a second tab; bob saves, then she types.
       WANTED: her copy is in the NEW folder, beside the file, under the usual name; nothing is left in the old one.
   movedsaved : as moved, with a save of hers between the move and bob's.
+  restoremoved : (card 349) as restore, and the file was moved to another folder while the save kept failing. WANTED:
+      the copy is in the NEW folder.
+  undone : (card 349) as inflight, but bob changed the file and the Restore fails. WANTED: no copy before that is
+      known, never "was restored"; bob's words stay the file, hers are one copy.
+  lostanswer : (card 349) as inflight, but the Restore is done on the server and its answer is cut off. WANTED: one
+      copy with her words, the restored file stays.
+  undotyped / undofails : (card 349) Undo of a Restore while she types on, its answer held back; then done, or refused.
+      WANTED: no copy before it is known. Done: the file is as before the Restore and her words are one copy.
+      Refused: her words are saved in the file, no copy.
   fast : typing on while each save takes 3 s: everything is saved and there is no conflicted copy.
 Run through the browser kit (SBK_BASE / SBK_BROWSER, one browser per run); args: [browser] [case,case]."""
 import html, io, json, os, re, secrets, subprocess, sys, time, traceback, urllib.parse, zipfile
@@ -25,7 +34,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 from starbase_ui import Session  # noqa: E402
 
 NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada", "bob"]}
-CASES = ["open", "back", "restore", "own", "signout", "refused", "inflight", "viewer", "missing", "cut", "slow", "moving", "moved", "movedsaved", "fast"]
+CASES = ["open", "back", "restore", "own", "signout", "refused", "inflight", "viewer", "missing", "cut", "slow", "moving", "moved", "movedsaved", "restoremoved", "undone", "lostanswer", "undotyped", "undofails", "fast"]
 PASSWORDS = {"ada": "adapassword", "bob": "bobspassword"}
 J = {"content-type": "application/json"}
 MOVING = "\u201cTeam\u201d is being moved. Try again when it has finished."  # the server's words (place.rs, moving_text)
@@ -77,6 +86,8 @@ class Deck:
         self.save_delay = 0          # seconds before a save goes on
         self.reads = None            # what the next read of the file meets: "cut" / "slow"
         self.refuse = False          # the server answers 403 to saves
+        self.holds_saves = True      # `hold` keeps saves too, not only the Restore's answer
+        self.codes = []              # what the server really answered to saves
         self.hold = None             # [] : saves and the Restore's answer are kept here until let go
         self.held, self.moving, self.refused, self.puts, self.gets = [], False, 0, [], 0
         self.stem = f"c417-{case}-{secrets.token_hex(3)}"
@@ -93,12 +104,13 @@ class Deck:
         if case == "own":
             folder = f"ada/{self.stem}-team"
             ask("folder made", "POST", f"/api/folders?path=ada&name={self.stem}-team")
-        if case in ("moved", "movedsaved"):
+        if case in ("moved", "movedsaved", "restoremoved"):
             folder = f"ada/{self.stem}-old"
             for f in ("old", "new"):
                 ask(f"{f} folder made", "POST", f"/api/folders?path=ada&name={self.stem}-{f}")
         self.fid = ask("presentation made", "POST", f"/api/files?folder={q(folder)}&name={self.stem}.pptx", data=data).json()["id"]
         ask("shared with bob", "POST", f"/api/files/{self.fid}/sharing", data=json.dumps({"people": {"bob": "view" if case == "viewer" else "edit"}}), headers=J)
+        s.pg.on("response", lambda r: self.codes.append(r.status) if r.request.method == "PUT" and re.search(r"/api/files/[0-9a-f]+$", r.url) else None)
         s.pg.route("**/api/files**", self.meet)
         s.open("slides", path=f"/slides/?file={self.fid}&test")
         s.need(s.wait_for(lambda: self.shell().get("serverName") and self.dump(), 40), "opened")
@@ -114,7 +126,7 @@ class Deck:
                 return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
             if self.refuse:
                 return route.fulfill(status=403, body='{"error":"You can only view that."}', headers=J)
-            if self.hold is not None:
+            if self.hold is not None and self.holds_saves:
                 self.hold.append(("save", route, None))
                 return None
             if self.moving:
@@ -122,10 +134,10 @@ class Deck:
                 return route.fulfill(status=409, body=json.dumps({"error": MOVING}), headers=J)
             if self.save_delay:
                 self.s.pg.wait_for_timeout(self.save_delay * 1000)
-        elif r.method == "POST" and "/api/files?" in r.url and self.save_error:
+        elif r.method == "POST" and "/api/files?" in r.url and self.save_error and self.case != "restoremoved":  # there the copy goes before the file is read again
             return route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
         elif r.method == "POST" and r.url.split("?")[0].endswith("/restore") and self.hold is not None:
-            self.hold.append(("restore", route, route.fetch()))
+            self.hold.append(("restore", route, None if self.case in ("undone", "undofails") else route.fetch()))
             return None
         elif r.method == "GET" and mine and self.reads:
             how, self.reads = self.reads, None
@@ -219,9 +231,9 @@ class Deck:
 
 
 def failed_save(d):
-    """open, back, restore, own, signout."""
+    """open, back, restore, own, signout, restoremoved."""
     s, how = d.s, d.case
-    restored = how in ("restore", "own", "signout")
+    restored = how in ("restore", "own", "signout", "restoremoved")
     with s.setup():
         d.typed_and_saved("ADAONE")
         d.save_error = True
@@ -229,6 +241,12 @@ def failed_save(d):
         s.need(s.wait_for(lambda: any(bad for bad, _ in d.puts), 30, 0.2), "a save failed")
         d.put_by_other("ADAONE", "BOBNEW")
         s.need("BOBNEW" in d.server(), "the other's words are the file")
+        if how == "restoremoved":
+            new = f"ada/{d.stem}-new"
+            r = s.ctx.request.post(f"{s.base}/api/files/{d.fid}/move?folder={q(new)}")
+            s.need(r.status < 300, "file moved", (r.status, r.text()[:200]))
+            at = d.get(f"/api/files/{d.fid}").headers.get("x-folder", "").strip('"')
+            s.need(at == new and d.copies() == [], "it is in the new folder, and there is no copy yet", at)
     s.click_text("save-icon")
     if how != "open":
         d.pick_oldest("ADATWO")
@@ -239,13 +257,17 @@ def failed_save(d):
         d.res["signed out is said"] = d.notice_has("you're signed out", secs=15)
         d.res["and the file is read again"] = bool(s.wait_for(lambda: d.page() == "live", 15, 0.2))
     s.pg.wait_for_timeout(2000)
-    d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
+    if how != "restoremoved":  # there the copy is made already
+        d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
     d.save_error = False
     kept = f'{d.stem}.pptx" was restored' if restored else "Someone else changed"
     d.res["she is told"] = d.notice_has(kept, "(conflicted copy)", *(["in your own files"] if how == "own" else []))
     print("  told:", d.said(), flush=True)
     s.shot(f"{how}-told")
     d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 20)) and "ADATWO" in d.server(d.copies()[0])
+    if how == "restoremoved":
+        d.res["the copy is in the new folder"] = [(f["name"], f["folder"]) for f in d.copy_rows()] == [(f"{d.stem} (conflicted copy).pptx", new)]
+        print("  copies:", [(f["name"], f["folder"]) for f in d.copy_rows()], flush=True)
     if how == "own":
         d.res["in his own files"] = [f["folder"] for f in d.copy_rows()] == ["bob"]
     d.res["then saved"] = bool(s.wait_for(d.saved, 20))
@@ -339,6 +361,79 @@ def inflight(d):
     s.pg.wait_for_timeout(17000)
     d.res["one copy, with her words"] = len(d.copies()) == 1 and "ADATWO" in d.server(d.copies()[0])
     d.res["the restored file stays"] = "ADATWO" not in d.server() and "ADATWO" not in d.dump() and d.saved()
+
+
+def undone(d):
+    """undone, lostanswer."""
+    s, bobs = d.s, d.case == "undone"
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.hold = []
+        d.type("ADATWO")
+        s.need(s.wait_for(lambda: [h[0] for h in d.hold] == ["save"], 20, 0.2), "a save is on its way")
+        if bobs:
+            d.put_by_other("ADAONE", "BOBNEW")
+        s.click_text("save-icon")
+        d.pick_oldest("ADATWO")
+        s.click_text("history:restore")
+        s.need(s.wait_for(lambda: [h[0] for h in d.hold] == ["save", "restore"], 20, 0.2), "the Restore was asked for, its answer waits")
+        s.need("ADAONE" not in d.server() and ("BOBNEW" in d.server()) == bobs, "the file on the server is as wanted", d.server())
+    (_, save, _), (_, restore, _) = d.hold
+    d.hold = None
+    save.continue_()  # the server: changed elsewhere
+    s.pg.wait_for_timeout(3000)
+    s.need(409 in d.codes, "the save was answered: changed elsewhere", d.codes)
+    d.res["nobody is blamed, no copy yet"] = "Someone else" not in d.said() and "was restored" not in d.said() and d.copies() == []
+    d.res["still unsaved"] = d.shell().get("saved") != "saved"
+    if bobs:
+        restore.fulfill(status=500, body='{"error":"disk full"}', headers=J)
+    else:
+        restore.abort()
+    d.res["she is told"] = d.notice_has("Someone else changed", "(conflicted copy)", secs=60)
+    print("  told:", d.said(), flush=True)
+    s.shot(f"{d.case}-told")
+    d.res["never called restored"] = "was restored" not in d.said()
+    s.pg.wait_for_timeout(17000)
+    d.res["one copy, with her words"] = len(d.copies()) == 1 and "ADATWO" in d.server(d.copies()[0])
+    d.res["the file is the right one"] = ("BOBNEW" in d.server()) == bobs and "ADAONE" not in d.server() and "ADATWO" not in d.server()
+    d.res["nothing left unsaved"] = bool(s.wait_for(d.saved, 20))
+
+
+def undo(d):
+    """undotyped, undofails."""
+    s, done = d.s, d.case == "undotyped"
+    with s.setup():
+        d.typed_and_saved("ADAONE")
+        d.typed_and_saved("ADATWO")
+        s.click_text("save-icon")
+        d.pick_oldest("ADATWO")
+        s.click_text("history:restore")
+        s.need(s.wait_for(lambda: d.page() == "live" and "ADATWO" not in d.dump() and "ADATWO" not in d.server(), 30, 0.2), "restored")
+        s.need(s.wait_for(lambda: "history:undo" in (s.snapshot("targets") or {}), 10, 0.2), "Undo is offered")
+        d.hold, d.holds_saves, d.codes = [], False, []
+        s.click_text("history:undo")
+        s.need(s.wait_for(lambda: d.hold, 20, 0.2), "the Undo was asked for, its answer waits")
+        s.need(("ADATWO" in d.server()) == done, "undone on the server" if done else "not undone on the server")
+        d.type("LATER")
+        s.need(s.wait_for(lambda: (409 if done else 200) in d.codes, 20, 0.2), "the save was answered", d.codes)
+        s.pg.wait_for_timeout(2000)
+    d.res["no copy while the Undo is on its way"] = d.copies() == [] and "Someone else" not in d.said()
+    d.res["unsaved as long as it is not"] = (d.shell().get("saved") != "saved") == done
+    (_, route, answer), d.hold = d.hold[0], None
+    if done:
+        route.fulfill(response=answer)
+        d.res["she is told"] = d.notice_has(f'{d.stem}.pptx" was restored', "(conflicted copy)", secs=60)
+        d.res["one copy, with her words"] = bool(s.wait_for(lambda: len(d.copies()) == 1, 20)) and "LATER" in d.server(d.copies()[0])
+    else:
+        route.fulfill(status=500, body='{"error":"disk full"}', headers=J)
+    print("  told:", d.said(), "/", (d.shell().get("history") or {}).get("note"), flush=True)
+    s.shot(f"{d.case}-told")
+    s.pg.wait_for_timeout(17000)
+    t = d.server()
+    d.res["the file is the right one"] = ("ADATWO" in t) == done and ("LATER" in t) != done
+    d.res["page shows it, saved"] = d.page() == "live" and ("ADATWO" in d.dump()) == done and ("LATER" in d.dump()) != done and d.saved()
+    d.res["no needless copy"] = len(d.copies()) == (1 if done else 0)
+    print(f"  file={t!r} answers={d.codes}", flush=True)
 
 
 def viewer(d):
@@ -478,7 +573,7 @@ def main():
                     s.sign_in("bob", PASSWORDS["bob"]) if case in ("own", "viewer") else s.sign_in("ada")
                     d = Deck(s, case)
                 res = d.res
-                {"cut": slow_way_back, "slow": slow_way_back, "refused": refused, "inflight": inflight, "viewer": viewer, "missing": missing, "moving": moving, "moved": moved, "movedsaved": moved, "fast": fast}.get(case, failed_save)(d)
+                {"cut": slow_way_back, "slow": slow_way_back, "refused": refused, "inflight": inflight, "undone": undone, "lostanswer": undone, "undotyped": undo, "undofails": undo, "viewer": viewer, "missing": missing, "moving": moving, "moved": moved, "movedsaved": moved, "fast": fast}.get(case, failed_save)(d)
         except Exception as e:
             traceback.print_exc()
             res["error"] = False

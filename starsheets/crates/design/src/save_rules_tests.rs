@@ -2,7 +2,8 @@
 //! cards 417 and 418 in one).
 
 use crate::save_rules::{
-    Copied, Page, Step, conflicted_copy, copied, copy_in_own_files, copy_words, next_step, split_or, take_place, typed_too_early,
+    CHANGED, Copied, Next, Page, Step, Who, conflicted_copy, copied, copy_in_own_files, copy_words, next, next_step, restored_place, split_or,
+    take_place, typed_too_early,
 };
 
 const OLDER: Page = Page::Older { restored: false };
@@ -145,4 +146,73 @@ fn save_rules_place_of_the_file_is_what_the_last_save_said() {
     let (mut id, mut folder) = (None, "ada".to_string());
     assert!(take_place(Some("a1"), Some("ada/Work"), &mut id, &mut folder), "a new file's first save");
     assert_eq!((id.as_deref(), folder.as_str()), (Some("a1"), "ada/Work"));
+}
+
+/// Every status for everyone who saves: only "changed elsewhere" depends on who it is, and only a first
+/// save may be tried in another folder. (The words, whole, are in the two apps' own tables.)
+#[test]
+fn save_rules_next_for_every_status_and_everyone() {
+    let mut seen = 0;
+    for n in 0..8 {
+        let who = Who { first_save: n & 1 != 0, commenter: n & 2 != 0, restoring: n & 4 != 0 };
+        for why in [CHANGED, "being moved."] {
+            for code in [200, 201, 400, 401, 403, 404, 409, 413, 422, 428, 429, 500, 502, 503, 504] {
+                let got = next(Ok(code), why, who);
+                let right = match code {
+                    200 | 201 => got == Next::Saved,
+                    401 => got == Next::SignedOut,
+                    403 if !who.first_save => got == Next::NotAllowed,
+                    409 if why == CHANGED && !who.first_save => {
+                        got == if who.commenter {
+                            Next::OpenAgain
+                        } else if who.restoring {
+                            Next::AwaitRestore
+                        } else {
+                            Next::KeepCopy
+                        }
+                    }
+                    502..=504 => got == Next::Offline(why.into()),
+                    _ => matches!(got, Next::TryAgain(_)),
+                };
+                assert!(right, "{code} {why:?} {who:?}: {got:?}");
+                seen += 1;
+            }
+            assert_eq!(next(Err("cut".into()), why, who), Next::Offline("cut".into()), "{who:?}");
+        }
+    }
+    assert_eq!(seen, 8 * 2 * 15);
+}
+
+/// The answers that name the folder a copy of this save goes to, now or once the Restore is known.
+#[test]
+fn save_rules_place_is_taken_from_every_conflict_that_can_become_a_copy() {
+    for (step, want) in [
+        (Next::KeepCopy, true),
+        (Next::AwaitRestore, true),
+        // `took` reads a stored save's place, with its id; the others name none.
+        (Next::Saved, false),
+        (Next::OpenAgain, false),
+        (Next::SignedOut, false),
+        (Next::NotAllowed, false),
+        (Next::TryAgain("x".into()), false),
+        (Next::Offline("x".into()), false),
+    ] {
+        assert_eq!(step.says_place(), want, "{step:?}");
+    }
+}
+
+/// A save fails, the file is moved, and an older version restored: the copy goes where the file is now.
+#[test]
+fn save_rules_place_after_a_restore_is_where_the_file_is_now() {
+    for (now, answered, want_folder, ours, why) in [
+        (Some("a1"), Some("ada/Later"), "ada/Later", true, "moved meanwhile"),
+        (Some("a1"), Some(""), "", true, "its folder is hidden from her now: a copy goes to her own files"),
+        (Some("a1"), None, "ada/Work", true, "an answer that names no folder changes nothing"),
+        (Some("b2"), Some("ada/Later"), "ada/Work", false, "the page is on a copy, which is somewhere else"),
+        (None, Some("ada/Later"), "ada/Work", false, "the page has no file"),
+    ] {
+        let mut folder = "ada/Work".to_string();
+        assert_eq!(restored_place("a1", answered, now, &mut folder), ours, "{why}");
+        assert_eq!(folder, want_folder, "{why}");
+    }
 }
