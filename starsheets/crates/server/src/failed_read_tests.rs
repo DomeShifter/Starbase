@@ -268,6 +268,26 @@ fn after_a_failed_read_that_request_writes_nothing_over_the_file() {
     assert_eq!(s.load_json(&path).keys().collect::<Vec<_>>(), ["a", "b", "c", "d", "e"]);
 }
 
+/// The accounts are read from a kept copy first and from the file again by the save: when only the
+/// first of the two fails, the save has an empty list in hand and a good file in front of it.
+#[test]
+fn a_failed_read_of_the_kept_accounts_is_never_saved_back() {
+    use crate::lockstat::as_request;
+    let s = store();
+    let ann = json!({"username": "ann", "owner": true}).as_object().cloned().unwrap();
+    as_request(|| auth::save(&s, std::slice::from_ref(&ann))).unwrap();
+    let add_bea = || {
+        let mut all = auth::load(&s);
+        all.push(json!({"username": "bea"}).as_object().cloned().unwrap());
+        auth::save(&s, &all)
+    };
+    crate::store::fail_next_read(&s.meta().join("users.json"));
+    assert_eq!(as_request(add_bea).unwrap_err().to_string(), SAID);
+    assert_eq!(auth::load(&s), [ann], "ann is still there");
+    as_request(add_bea).unwrap();
+    assert_eq!(auth::load(&s).len(), 2);
+}
+
 /// A route that hands the store's error on answers "try again" (503), without file names.
 #[test]
 fn the_answer_is_the_plain_sentence() {
