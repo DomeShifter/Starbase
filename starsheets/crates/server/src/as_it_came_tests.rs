@@ -104,6 +104,13 @@ async fn a_document_made_here_gets_no_such_version() {
         assert_eq!(d.save(&d.boss, id, b"typed").await, 200);
         assert_eq!(d.names(id).await, [""], "kept as before, without the name");
     }
+    // One replaced in its folder before its first save (a synced folder): from outside after all.
+    let g = d.post(&format!("/api/files/{old}/docx?name=Swapped"), WORD).await;
+    let at = d.app.store.root.join(g["folder"].as_str().unwrap()).join("Swapped.docx");
+    std::fs::write(&at, [WORD, b", and more"].concat()).unwrap();
+    let id = g["id"].as_str().unwrap();
+    assert_eq!(d.save(&d.boss, id, b"typed").await, 200);
+    assert_eq!(d.names(id).await, [CAME]);
     // Control: the same body, uploaded.
     let id = d.upload("Plan.docx", WORD).await;
     assert_eq!(d.save(&d.boss, &id, b"typed").await, 200);

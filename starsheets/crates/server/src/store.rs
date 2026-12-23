@@ -309,7 +309,8 @@ const VERSIONS_META: &str = "versions.json";
 /// of Word's tracked changes when it saves (rows, cells, styles), so what they were stays findable:
 /// a named version is never thinned out ([`thin`]).
 const AS_IT_CAME: &str = "As it came";
-/// On `current` in a file's [`VERSIONS_META`]: Docs itself wrote what the file holds now.
+/// On `current` in a file's [`VERSIONS_META`]: the version of the file ([`Store::version_of`]) that
+/// Docs itself wrote. Anything else in it since came from outside.
 const MADE_HERE: &str = "made_here";
 /// The blank document and the letter, CV and meeting-notes templates handed out until card 499
 /// (SHA-256): documents made from them and not saved since are ours too.
@@ -3549,7 +3550,7 @@ impl Store {
         // do, unless Docs made it. Not known to be ours = from outside.
         let came = existing.is_empty()
             && [".docx", ".docm"].contains(&ext.as_str())
-            && current.get(MADE_HERE) != Some(&json!(true))
+            && current.get(MADE_HERE) != Some(&json!(self.version_of(path)?))
             && !is_own_document(path);
         if came {
             // A name the person gave it stays: it keeps the version just as well.
@@ -4378,7 +4379,7 @@ impl Store {
                 // Docs wrote this one, and what came from outside stays beside it. Not noted (a
                 // full disk) = its first save keeps one named version too many.
                 let vdir = self.versions().join(&new_id);
-                let _ = fs::create_dir_all(&vdir).and_then(|()| self.save_json(&vdir.join(VERSIONS_META), &json!({"current": {MADE_HERE: true}})));
+                let _ = fs::create_dir_all(&vdir).and_then(|()| self.save_json(&vdir.join(VERSIONS_META), &json!({"current": {MADE_HERE: version}})));
                 let beside = folder == parent;
                 Ok(Reply::Json(json!({"id": new_id, "name": name, "folder": folder, "version": version, "beside": beside}), 201))
             }
