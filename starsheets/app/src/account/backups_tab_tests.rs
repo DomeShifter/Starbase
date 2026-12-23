@@ -46,6 +46,8 @@ pub(super) fn tab(answer: Json, kept: Option<Vec<Json>>) -> Harness<'static, Tab
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
         |ui, t: &mut Tab| {
             let ctx = ui.ctx().clone();
+            // The "▾" of a drop-down is in the app's own fonts only.
+            ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
             theme::sync_dark(&ctx, t.dark);
             let out = starbase_design::ui::settings_window(&ctx, theme::look(), "starbase_settings", true, |ui| {
                 house::form_style(ui);
