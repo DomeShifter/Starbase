@@ -221,9 +221,10 @@ def between(origin):
                 if where == "the address bar": keys("ctrl+l"); keys("ctrl+a", "ctrl+c"); return "file=" + fid
                 if where == "Share, Copy link": target("Share"); time.sleep(1.5); target("share: copy link"); keys("Escape"); return "file=" + fid
                 if where == "nothing": return None
-                o = s.browser.browser_type.launch(headless=False); q = o.new_page(); q.set_content("<title>other-window</title><textarea id=t>wintext</textarea>"); time.sleep(1.5)
-                out("windowfocus", out("search", "--onlyvisible", "--name", "other-window").split()[-1]); time.sleep(0.6); q.click("#t"); keys("ctrl+a", "ctrl+c"); o.close(); time.sleep(0.5); front(); return "wintext"
+                o = s.browser.browser_type.launch(headless=False); others.append(o); q = o.new_page(); q.set_content("<title>other-window</title><textarea id=t>wintext</textarea>"); time.sleep(1.5)
+                out("windowfocus", out("search", "--onlyvisible", "--name", "other-window").split()[-1]); time.sleep(0.6); q.click("#t"); keys("ctrl+a", "ctrl+c"); front(); return "wintext"  # stays open: on Linux the clipboard goes with its program
 
+            others = []
             for job in jobs:
                 try:
                     front(); run("edit.selectAll"); run("edit.delete"); click(*THUMB1); run("shape.insert", preset="star5", rect=[300, 60, 100, 60]); time.sleep(0.5); keys("ctrl+c"); w.js("window.__blur = 0")
@@ -233,6 +234,8 @@ def between(origin):
                     good = (now["slides"], now["shapeCount"]) == (n["slides"], n["shapeCount"] + 1) and (stars, texts) == ((was, 1) if want else (was + 1, 0))
                     check(good, f"{tag}: Ctrl+C on a shape, then a copy in {job}, then Ctrl+V: the newest goes in, once and alone", f"things {n['shapeCount']} -> {now['shapeCount']}, shapes {was} -> {stars}, the newer text {texts} times")
                 except Invalid as e: INVALIDS.append(f"{tag} between {job}"); print(f"INVALID: {tag} between {job}: {e}", flush=True)
+                finally:
+                    while others: others.pop().close()
         finally: w.end()
 
 
