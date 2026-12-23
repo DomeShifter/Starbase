@@ -15,7 +15,10 @@ const MOST: usize = 50;
 
 fn write(store: &Store, file: &str, sha: &str, revs: &[u64]) {
     let revs = &revs[revs.len().saturating_sub(MOST)..];
-    if let Err(e) = store.save_json_unrelated(&store.live_points(file), &json!({ "sha": sha, "revs": revs })) {
+    let path = store.live_points(file);
+    // A file never saved here has no folder for its versions yet.
+    let folder = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+    if let Err(e) = folder.and_then(|()| store.save_json_unrelated(&path, &json!({ "sha": sha, "revs": revs }))) {
         // The old note may stay: it names other contents or older revisions, never these.
         crate::log::note(store, &format!("couldn't note the revision of {file}: {e}"));
     }

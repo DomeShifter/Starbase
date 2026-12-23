@@ -159,8 +159,10 @@ fn points_an_edit_outside_an_open_room_refuses() {
     assert!(!back(&app, &file, "c2", base));
     let now = join(&app, &file, "ada").seq;
     let (app, file) = restarted(&app, &dir);
-    assert!(!back(&app, &file, "c3", base));
-    assert!(back(&app, &file, "c4", now), "what was made on their version fits it");
+    let same = killed(&dir);
+    assert!(back(&app, &file, "c3", now), "what was made on their version fits it");
+    let (app, file) = serve(&same);
+    assert!(!back(&app, &file, "c4", base));
 }
 
 #[test]
