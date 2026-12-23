@@ -200,16 +200,19 @@ pub(crate) async fn put(
         if now_version != version {
             return send_json(&json!({"error": "changed elsewhere", "name": name}), 409);
         }
-        let answer = |version: String, left: LeftOut| {
+        let answer = |version: String, left: LeftOut, more: [(&str, Value); 2]| {
             let mut answer = json!({"version": version, "name": name, "folder": folder});
             if text || left != LeftOut::default() {
                 answer["left_out"] = json!({"text": text, "deleted": left.deleted, "changed": left.changed, "resolved": left.resolved});
             }
-            answer
+            for (what, list) in more.into_iter().filter(|(_, list)| *list != json!({}) && *list != json!([])) {
+                answer[what] = list;
+            }
+            send_json(&answer, 200)
         };
         let Some(merged) = merged else {
             // No comment changes: nothing written.
-            return send_json(&answer(now_version, LeftOut::default()), 200);
+            return answer(now_version, LeftOut::default(), [("ids", json!({})), ("no_place", json!([]))]);
         };
         let log = log_path(a);
         let mut all = a.store.load_json(&log);
@@ -237,14 +240,7 @@ pub(crate) async fn put(
         all.insert("owned".into(), Value::Object(owned));
         let _ = a.store.save_json(&log, &Value::Object(all));
         let _ = spaces::note_changed(&a.store, &file, &me.username);
-        let mut answer = answer(version, merged.left_out);
-        if !merged.ids.is_empty() {
-            answer["ids"] = merged.ids.iter().map(|(sent, id)| (sent.to_string(), json!(id))).collect();
-        }
-        if !merged.no_place.is_empty() {
-            answer["no_place"] = json!(merged.no_place);
-        }
-        send_json(&answer, 200)
+        answer(version, merged.left_out, [("ids", json!(merged.ids)), ("no_place", json!(merged.no_place))])
     })
     .await;
     Some(r.unwrap_or_else(|| error(500, "server error")))

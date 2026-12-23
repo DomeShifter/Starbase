@@ -46,6 +46,10 @@ use roxmltree::{Document, Node, ParsingOptions};
 use starbase_design::comment_rule::comment_place::{self, Found, Span, Spot};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+/// The same in a "Strict Open XML" file: another name for each of these two, the elements are the same.
+const W_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+const REL_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
 const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -313,6 +317,7 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
     // ---- document.xml: take out the deleted comments' marks, then put in the new ones.
     let s_parsed = parse(&s_doc)?;
     let w = prefix_of(&s_parsed, W).ok_or("this document's layout isn't supported for comments")?;
+    let strict = s_parsed.root_element().tag_name().namespace() == Some(W_STRICT);
     let (s_paras, _) = walk(&s_parsed)?;
     let s_texts: Vec<String> = s_paras.iter().map(|p| p.text.clone()).collect();
     let mut edits = Vec::new();
@@ -520,8 +525,9 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
                 String::new()
             } else {
                 new_comments_part = true;
+                let ns = if strict { W_STRICT } else { W };
                 let mut s =
-                    format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:comments xmlns:w=\"{W}\" xmlns:w14=\"{W14}\">");
+                    format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:comments xmlns:w=\"{ns}\" xmlns:w14=\"{W14}\">");
                 for id in keep {
                     s.push_str(&new_comment("w", "w14", sid(*id), &u_comments[id].paras, pid_of.get(id).map_or("", String::as_str), &me.date));
                 }
@@ -647,6 +653,7 @@ pub fn merge(server: &[u8], sent: &[u8], me: &Me) -> Result<Option<Merged>, Stri
         let mut next = 1;
         let mut rel_text = String::new();
         for (ty, target) in &rel_adds {
+            let ty = if strict { ty.replace(REL, REL_STRICT) } else { (*ty).to_string() };
             while ids.contains(format!("rId{next}").as_str()) {
                 next += 1;
             }
@@ -840,9 +847,12 @@ fn parse(t: &str) -> Result<Document<'_>, String> {
 fn target_of(rels: &[u8], dir: &str, ty: &str) -> Option<String> {
     let t = std::str::from_utf8(rels).ok()?;
     let d = parse(t).ok()?;
-    let r = d
-        .descendants()
-        .find(|n| n.tag_name().name() == "Relationship" && n.attribute("Type") == Some(ty) && n.attribute("TargetMode") != Some("External"))?;
+    let strict = ty.replace(REL, REL_STRICT);
+    let r = d.descendants().find(|n| {
+        n.tag_name().name() == "Relationship"
+            && n.attribute("Type").is_some_and(|t| t == ty || t == strict)
+            && n.attribute("TargetMode") != Some("External")
+    })?;
     let target = r.attribute("Target")?;
     let path = match target.strip_prefix('/') {
         Some(abs) => abs.to_string(),
@@ -855,16 +865,26 @@ fn target_of(rels: &[u8], dir: &str, ty: &str) -> Option<String> {
 // ---------------------------------------------------------------- XML helpers
 
 fn is(n: &Node, ns: &str, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(ns)
+    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace().is_some_and(|of| is_ns(of, ns))
+}
+
+/// Whether namespace `of` is `ns`, or its name in a strict file.
+fn is_ns(of: &str, ns: &str) -> bool {
+    of == ns || (ns == W && of == W_STRICT)
+}
+
+/// The `w:` attribute `name`.
+fn w_attr<'a>(n: &Node<'a, '_>, name: &str) -> Option<&'a str> {
+    n.attribute((W, name)).or_else(|| n.attribute((W_STRICT, name)))
 }
 
 fn attr_id(n: &Node) -> Option<u32> {
-    n.attribute((W, "id"))?.trim().parse().ok()
+    w_attr(n, "id")?.trim().parse().ok()
 }
 
 /// The prefix the root element binds to `ns` (never the default namespace).
 fn prefix_of(d: &Document, ns: &str) -> Option<String> {
-    d.root_element().namespaces().find(|n| n.uri() == ns).and_then(|n| n.name()).map(str::to_string)
+    d.root_element().namespaces().find(|n| is_ns(n.uri(), ns)).and_then(|n| n.name()).map(str::to_string)
 }
 
 fn esc(s: &str) -> String {
@@ -875,7 +895,9 @@ fn esc(s: &str) -> String {
             '<' => o.push_str("&lt;"),
             '>' => o.push_str("&gt;"),
             '"' => o.push_str("&quot;"),
-            c if (c as u32) < 0x20 && c != '\t' => {}
+            // A line end of the text itself: kept, or the text would read otherwise.
+            '\r' => o.push_str("&#13;"),
+            c if (c as u32) < 0x20 && !matches!(c, '\t' | '\n') => {}
             c => o.push(c),
         }
     }
@@ -1103,8 +1125,8 @@ fn comments(d: &Document) -> (BTreeMap<u32, Comment>, Vec<Comment>) {
         }
         let para_id = paras.last().and_then(|p| p.attribute((W14, "paraId"))).map(str::to_uppercase);
         let said = Comment {
-            author: c.attribute((W, "author")).unwrap_or("").to_string(),
-            date: c.attribute((W, "date")).unwrap_or("").to_string(),
+            author: w_attr(&c, "author").unwrap_or("").to_string(),
+            date: w_attr(&c, "date").unwrap_or("").to_string(),
             paras: texts,
             bare,
             para_id,
@@ -1232,18 +1254,23 @@ impl<'p, 'a, 'i> Text<'p, 'a, 'i> {
         } else {
             return None;
         };
-        // Back among the characters: what stands between two letters may differ (a space, an object, a date).
+        // Back among the characters: what stands between two letters may differ (a space, an object, a
+        // date). A place at the same distance from one of the two is kept, else all of it is taken in.
         let back = |s: Spot, into: usize, was: &[char], start: bool| {
             let (from, is) = new.between(new_at[s.para], s.at);
-            let into = match into {
-                into if is == was => into,
-                0 => 0,
-                into if into == was.len() || !start => is.len(),
-                _ => 0,
+            let before = into <= was.iter().zip(&is).take_while(|(x, y)| x == y).count();
+            let after = was.len() - into;
+            let after = (after <= was.iter().rev().zip(is.iter().rev()).take_while(|(x, y)| x == y).count()).then(|| is.len() - after);
+            let into = match after {
+                Some(at) if start || !before => at,
+                _ if before => into,
+                _ if start => 0,
+                _ => is.len(),
             };
             (new_at[s.para], from + into)
         };
-        Some((back(span.start, into_a, &gap_a, true), back(span.end, into_b, &gap_b, false)))
+        let (start, end) = (back(span.start, into_a, &gap_a, true), back(span.end, into_b, &gap_b, false));
+        Some((start.min(end), end))
     }
 }
 
@@ -1268,7 +1295,7 @@ fn visit<'a, 'i>(n: Node<'a, 'i>, depth: usize, cur: Option<usize>, paras: &mut 
     }
     let ns = n.tag_name().namespace();
     let name = n.tag_name().name();
-    let w = ns == Some(W);
+    let w = ns.is_some_and(|of| is_ns(of, W));
     // Text boxes, pictures and the copies kept for older programs: one object in a paragraph,
     // never paragraphs of the body.
     let object = (w && matches!(name, "drawing" | "pict" | "object" | "txbxContent")) || (ns == Some(MC) && name == "AlternateContent");
@@ -1312,13 +1339,13 @@ fn visit<'a, 'i>(n: Node<'a, 'i>, depth: usize, cur: Option<usize>, paras: &mut 
         return Ok(());
     }
     if w {
-        let locked = || matches!(n.attribute((W, "fldLock")), Some("1" | "true" | "on"));
+        let locked = || matches!(w_attr(&n, "fldLock"), Some("1" | "true" | "on"));
         // A locked field's result is kept as it is, whatever its code.
         let code = |of: &str| if locked() { "locked".to_string() } else { of.to_string() };
         match name {
             "fldChar" => {
                 let fields = &mut paras[p].fields;
-                match n.attribute((W, "fldCharType")) {
+                match w_attr(&n, "fldCharType") {
                     Some("begin") => fields.push((code(""), false)),
                     Some("separate") => fields.last_mut().into_iter().for_each(|f| f.1 = true),
                     Some("end") => drop(fields.pop()),
@@ -1333,7 +1360,7 @@ fn visit<'a, 'i>(n: Node<'a, 'i>, depth: usize, cur: Option<usize>, paras: &mut 
                 return Ok(());
             }
             "fldSimple" => {
-                paras[p].fields.push((code(n.attribute((W, "instr")).unwrap_or("")), true));
+                paras[p].fields.push((code(w_attr(&n, "instr").unwrap_or("")), true));
                 for c in n.children().filter(Node::is_element) {
                     visit(c, depth + 1, cur, paras, marks)?;
                 }

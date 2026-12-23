@@ -736,6 +736,39 @@ fn the_same_text_written_another_way_is_no_change() {
     );
 }
 
+/// A line end inside the text itself (other programs write one) was lost when a run was split, so every
+/// comment on such a file was refused.
+#[test]
+fn a_line_end_in_the_text_itself_stays() {
+    lands(&para("One line\nand &#13;more"), &para("One [line] and more"), Some("line"));
+}
+
+/// A "Strict Open XML" file has other names for the same things: a comment there was refused.
+#[test]
+fn a_strict_file_takes_a_comment() {
+    let strict = |t: &str| t.replace(W, W_STRICT).replace(REL, REL_STRICT);
+    let ann = format!("<w:comments {NS}>{}</w:comments>", comment(0, "Ann", "Ann says", "00000AAA"));
+    let with = part(&server_with(PLAIN, ""), "word/_rels/document.xml.rels");
+    for (comments, rels, id) in [("", DOC_RELS, 0), (ann.as_str(), with.as_str(), 1)] {
+        let doc = String::from_utf8(document(PLAIN)).unwrap();
+        let mut own = vec![("_rels/.rels", strict(ROOT_RELS)), ("word/document.xml", strict(&doc)), ("word/_rels/document.xml.rels", strict(rels))];
+        if !comments.is_empty() {
+            own.push(("word/comments.xml", strict(comments)));
+        }
+        let own: Vec<(&str, &str)> = own.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        let s = server(PLAIN, &own);
+        let hers = if id == 1 { comment(0, "Ann", "Ann says", "00000AAA") } else { String::new() };
+        let u = sent(MARKED, &format!("{hers}{}", comment(5, "Mal", "Nice", "10000001")), "", &[]);
+        let m = merge(&s, &u, &me()).unwrap().unwrap();
+        assert_eq!(marked(&m.bytes, id).as_deref(), Some("world"));
+        let (c, r) = (part(&m.bytes, "word/comments.xml"), part(&m.bytes, "word/_rels/document.xml.rels"));
+        assert!(c.contains(W_STRICT) && !c.contains(W) && c.contains(">Nice<") && c.matches("Ann says").count() == id as usize, "{c}");
+        assert!(r.contains(&format!("{REL_STRICT}comments")) && !r.contains(REL_COMMENTS), "{r}");
+        // Read again: the reader's own comment, nothing new.
+        assert_eq!(merge(&m.bytes, &u, &Me { own: m.own, alias: m.ids, ..me() }).unwrap(), None);
+    }
+}
+
 fn date_field(code: &str, attrs: &str, result: &str) -> String {
     let char = |kind: &str, more: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"{more}/></w:r>"#);
     format!(
@@ -864,6 +897,11 @@ fn the_trial() {
         let before = &head[..head.len().saturating_sub(own.len())];
         Some([own.iter().collect(), before[before.len().saturating_sub(25)..].iter().collect(), tail[..tail.len().min(25)].iter().collect()])
     };
+    // Files damaged on purpose (a wrong checksum) can't be compared part by part: counted apart.
+    let whole = |file: &[u8]| {
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(file)).unwrap();
+        (0..z.len()).all(|i| z.by_index(i).is_ok_and(|mut f| f.read_to_end(&mut Vec::new()).is_ok()))
+    };
     for dir in dirs {
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
         let s = std::fs::read(dir.join("server.docx")).unwrap();
@@ -876,7 +914,12 @@ fn the_trial() {
                     say("2 REFUSED", &file, &e);
                     continue;
                 }
-                Ok(None) if what == "unchanged" => continue,
+                Ok(None) if what == "unchanged" => {
+                    if other_text(&s, &u) {
+                        say("A unchanged, yet the answer says other text", &file, "-");
+                    }
+                    continue;
+                }
                 Ok(None) => {
                     say("3 COMMENT LOST", &file, "nothing to save");
                     continue;
@@ -888,6 +931,10 @@ fn the_trial() {
                 Ok(Some(m)) => m,
             };
             // The server's text and every other part, byte for byte; other people's comments and their marks.
+            if !whole(&s) {
+                say("0 a damaged part: not compared", &file, "-");
+                continue;
+            }
             let (before, after) = (parts(&s), parts(&m.bytes));
             let doc = main_part(&mut open(&s).unwrap()).unwrap();
             let (a, b) = (main_xml(&s), main_xml(&m.bytes));
