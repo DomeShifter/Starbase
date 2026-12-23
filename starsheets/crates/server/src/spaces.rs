@@ -216,7 +216,11 @@ fn rewritten(store: &Store, moves: &[(String, String)]) -> io::Result<Vec<(std::
 
 fn save_rewritten(store: &Store, lists: Vec<(std::path::PathBuf, Value)>) -> io::Result<()> {
     // Each is tried whatever becomes of the other; the first error is returned.
-    lists.into_iter().map(|(path, ids)| store.save_json(&path, &ids)).fold(Ok(()), |first, now| first.and(now))
+    let mut first = Ok(());
+    for (path, ids) in lists {
+        first = first.and(store.save_json(&path, &ids));
+    }
+    first
 }
 
 // ---------------------------------------------------------------- who changed what last
