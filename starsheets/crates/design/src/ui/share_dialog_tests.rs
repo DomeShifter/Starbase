@@ -906,6 +906,8 @@ fn copy_link_says_copied_only_when_it_is() {
     answer(&h.ctx, "link", true);
     h.run_steps(3);
     assert!(h.query_by_label("Copied").is_some() && h.query_by_label_contains("Couldn't copy here").is_none());
+    h.run_steps(16);
+    assert!(h.query_by_label("Copied").is_none(), "gone after a few seconds");
 }
 
 #[test]
@@ -920,4 +922,6 @@ fn copy_public_link_says_what_became_of_it() {
     answer(&h.ctx, "public link", true);
     h.run_steps(3);
     assert!(h.query_by_label("Copied").is_some() && h.query_by_label_contains("Couldn't copy here").is_none());
+    h.run_steps(16);
+    assert!(h.query_by_label("Copied").is_none(), "gone after a few seconds");
 }

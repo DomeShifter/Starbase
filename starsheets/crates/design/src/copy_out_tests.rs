@@ -143,3 +143,33 @@ fn a_button_hears_once_whether_the_clipboard_took_it() {
     assert!(!starbase_clipboard::own_copy_current(), "the link is newer: a menu's Paste must not bring the older copy");
     assert_eq!(answered(&ctx, "link"), Some(true));
 }
+
+#[test]
+fn a_copy_that_works_takes_the_message_of_the_refused_one_away() {
+    let ctx = Context::default();
+    let refuse = |ctx: &Context| {
+        frame(ctx, vec![], &["one"], |ctx| deliver(ctx, None, Taken::Copy, |_, _| false, None::<Write>));
+        assert_eq!(said(ctx).as_deref(), Some(Taken::Copy.refused()));
+    };
+    refuse(&ctx);
+    frame(&ctx, vec![], &["two"], |ctx| deliver(ctx, None, Taken::Copy, |_, _| true, None::<Write>));
+    assert_eq!(said(&ctx), None);
+    refuse(&ctx);
+    answer(&ctx, "link", true);
+    assert_eq!(said(&ctx), None, "a link button's copy too");
+    crate::ui::message_bar::say(&ctx, "other", "Moved to the Bin", Some("Undo"));
+    answer(&ctx, "link", true);
+    assert_eq!(said(&ctx).as_deref(), Some("Moved to the Bin"), "another message stays");
+}
+
+#[test]
+fn an_answer_nobody_was_there_for_is_dropped() {
+    let ctx = Context::default();
+    answer(&ctx, "link", true);
+    frame(&ctx, vec![], &[], |ctx| assert_eq!(answered(ctx, "link"), Some(true)));
+    answer(&ctx, "link", true);
+    for _ in 0..3 {
+        frame(&ctx, vec![], &[], |_| {});
+    }
+    assert_eq!(answered(&ctx, "link"), None, "Share was closed; opened again it must not say Copied");
+}
