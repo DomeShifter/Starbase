@@ -1,7 +1,7 @@
 //! Card 529: a value (formula, format, fill, row) entered while the server hasn't confirmed it, and
 //! somebody else moves the cells meanwhile. It must land where it was meant, or not go in and be said.
 //! Both people are the real queue (sync/src/queue.rs) and session, on a real room. The measure: the file
-//! is as if Ada's change had come first; anything else, unless she was told, is a wrong place.
+//! holds Ada's change in the row it was made for; anything else, unless she was told, is a wrong place.
 use std::collections::BTreeMap;
 
 use super::*;
@@ -182,33 +182,76 @@ fn differ(want: &BTreeMap<String, String>, got: &BTreeMap<String, String>) -> Ve
     at.into_iter().filter(|k| want.get(*k) != got.get(*k)).map(|k| format!("{k} {}->{}", show(want, k), show(got, k))).collect()
 }
 
-/// What Ada does to the row of r3, which is row `r` for her.
-fn ada_does(r: usize) -> Vec<(&'static str, Steps)> {
-    let one = |id: &'static str, p: serde_json::Value| vec![(id, p)];
-    let b = format!("B{r}");
-    vec![
-        ("value", one("cell.set", json!({ "cell": b, "input": "777" }))),
-        ("value in an empty cell", one("cell.set", json!({ "cell": format!("E{r}"), "input": "777" }))),
-        ("formula", one("cell.set", json!({ "cell": format!("E{r}"), "input": format!("=B{r}*100") }))),
-        ("bold", one("home.bold", json!({ "range": b, "on": true }))),
-        ("cleared", one("edit.clearContents", json!({ "range": b }))),
-        ("fill down 2", one("edit.fillDown", json!({ "range": format!("B{r}:B{}", r + 1) }))),
-        ("own row in", one("home.insertRows", json!({ "rows": format!("{r}:{r}") }))),
-        (
-            "own row in + value",
-            vec![("home.insertRows", json!({ "rows": format!("{r}:{r}") })), ("cell.set", json!({ "cell": format!("A{r}"), "input": "ada" }))],
-        ),
-        ("own row out", one("home.deleteRows", json!({ "rows": format!("{r}:{r}") }))),
-        ("paste", vec![("edit.copy", json!({ "range": format!("A{r}") })), ("edit.paste", json!({ "at": format!("G{r}") }))]),
-        (
-            "paste, then value",
-            vec![
-                ("edit.copy", json!({ "range": format!("A{r}") })),
-                ("edit.paste", json!({ "at": format!("G{r}") })),
-                ("cell.set", json!({ "cell": format!("E{r}"), "input": "777" })),
-            ],
-        ),
-    ]
+/// Where r3's row is: its row, its cell in the number column, the first column, the row below it
+/// (None: not below any more).
+#[derive(Clone, Copy)]
+struct Place {
+    row: usize,
+    number: usize,
+    left: u8,
+    below: Option<usize>,
+    sheet: usize,
+}
+
+impl Place {
+    fn row(row: usize) -> Place {
+        Place { row, number: row, left: b'A', below: Some(row + 1), sheet: 0 }
+    }
+}
+
+/// What Ada does to the row of r3 when it is at `p`. None: it can't be said any more.
+fn ada_does(ada: &str, p: Place) -> Option<Steps> {
+    let r = p.row;
+    let col = |n: u8| char::from(p.left + n);
+    let b = format!("{}{}", col(1), p.number);
+    let rows = json!({ "rows": format!("{r}:{r}") });
+    let e = |input: String| ("cell.set", json!({ "cell": format!("{}{r}", col(4)), "input": input }));
+    let copy = ("edit.copy", json!({ "range": format!("{}{r}", col(0)) }));
+    let paste = ("edit.paste", json!({ "at": format!("{}{r}", col(6)) }));
+    Some(match ada {
+        "value" => vec![("cell.set", json!({ "cell": b, "input": "777" }))],
+        "value in an empty cell" => vec![e("777".into())],
+        "formula" => vec![e(format!("={b}*100"))],
+        "bold" => vec![("home.bold", json!({ "range": b, "on": true }))],
+        "cleared" => vec![("edit.clearContents", json!({ "range": b }))],
+        "fill down 2" => vec![("edit.fillDown", json!({ "range": format!("{b}:{}{}", col(1), p.below? + p.number - r) }))],
+        "own row in" => vec![("home.insertRows", rows)],
+        "own row in + value" => vec![("home.insertRows", rows), ("cell.set", json!({ "cell": format!("{}{r}", col(0)), "input": "ada" }))],
+        "own row out" => vec![("home.deleteRows", rows)],
+        "paste" => vec![copy, paste],
+        "paste, then value" => vec![copy, paste, e("777".into())],
+        _ => panic!("{ada}"),
+    })
+}
+
+const ADA: &[&str] = &[
+    "value",
+    "value in an empty cell",
+    "formula",
+    "bold",
+    "cleared",
+    "fill down 2",
+    "own row in",
+    "own row in + value",
+    "own row out",
+    "paste",
+    "paste, then value",
+];
+
+/// Where r3's row is after what Ben did (her row 3, or 4 when he undoes a row). None: gone.
+fn moved(ben: &str) -> Option<Place> {
+    let at = Place::row(3);
+    Some(match ben {
+        "types elsewhere" | "pastes" | "undoes a row in" => at,
+        "row in above" => Place::row(4),
+        "row out above" => Place::row(2),
+        "column in left" => Place { left: b'B', ..at },
+        "sorts" => Place { below: None, ..Place::row(4) },
+        "shifts cells" => Place { number: 4, ..at },
+        "sheet order" => Place { sheet: 1, ..at },
+        "her row out" | "her sheet out" => return None,
+        _ => panic!("{ben}"),
+    })
 }
 
 /// What Ben does, and the same done by anyone (his undo is somebody's delete).
@@ -240,9 +283,10 @@ enum Line {
 }
 
 /// One case: None when it is right, or not in and said; otherwise what went wrong.
-fn case(line: Line, ada: &str, does: &Steps, ben: &str, his: &Steps) -> (String, bool) {
+fn case(line: Line, ada: &str, ben: &str, his: &Steps) -> (String, bool) {
     let mut plain = start();
     let undo = ben == "undoes a row in";
+    let does = &ada_does(ada, Place::row(if undo { 4 } else { 3 })).unwrap();
     let (app, file) = serve(&plain);
     let mut b = Person::new(&app, &file, "ben");
     if undo {
@@ -274,35 +318,60 @@ fn case(line: Line, ada: &str, does: &Steps, ben: &str, his: &Steps) -> (String,
     b.settle(&app, &file);
     a.settle(&app, &file);
 
-    // As if hers had come first, and as if there were only his.
+    // His, then hers where the row of r3 is now; or hers first, when the server had it first.
     let run = |s: &mut Session, steps: &Steps| {
         for (id, p) in steps {
             s.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         }
     };
+    let seen = |s: &Session| shows(&s.active().unwrap().wb);
     let his = if undo { vec![("home.deleteRows", json!({ "rows": "2:2" }))] } else { his.clone() };
     let mut only_his = start();
     if undo {
-        only_his.execute("home.insertRows", json!({ "rows": "2:2" })).unwrap();
+        run(&mut only_his, &vec![("home.insertRows", json!({ "rows": "2:2" }))]);
     }
-    run(&mut plain, does);
-    run(&mut plain, &his);
-    run(&mut only_his, &his);
-    let (want, without) = (shows(&plain.active().unwrap().wb), shows(&only_his.active().unwrap().wb));
+    let mut want = Vec::new();
+    if line == Line::AnswerLost {
+        run(&mut plain, does);
+        run(&mut plain, &his);
+        want.push(seen(&plain));
+        run(&mut only_his, &his);
+    } else {
+        run(&mut only_his, &his);
+        let place = moved(ben);
+        let hers = |ada: &str| {
+            let place = place?;
+            let mut both = start();
+            if undo {
+                run(&mut both, &vec![("home.insertRows", json!({ "rows": "2:2" }))]);
+            }
+            run(&mut both, &his);
+            run(&mut both, &vec![("sheet.activate", json!({ "sheet": place.sheet }))]);
+            run(&mut both, &ada_does(ada, place)?);
+            Some(seen(&both))
+        };
+        want.extend(hers(ada));
+        // The paste refused, what was typed after it in its place.
+        if ada == "paste, then value" && !a.said.is_empty() {
+            want.extend(hers("value in an empty cell"));
+        }
+    }
+    let without = seen(&only_his);
+    // She took out the row he took out too: nothing more to do, nothing to say.
+    if ada == "own row out" && ben.starts_with("her ") {
+        want.push(without.clone());
+    }
     let got = shows(&app.rooms.live_workbook(&file).unwrap());
     let mut wrong = false;
-    let verdict = if got == want {
+    let verdict = if want.contains(&got) {
         "right".to_string()
     } else if got == without && !a.said.is_empty() {
         "not in, said".to_string()
     } else {
         wrong = true;
         let kind = if got == without { "NOT IN, NOT SAID" } else { "WRONG" };
-        format!(
-            "{kind}{}: {}",
-            if a.said.is_empty() { "" } else { " (something said)" },
-            differ(&want, &got).into_iter().take(5).collect::<Vec<_>>().join("; ")
-        )
+        let told = if a.said.is_empty() { "" } else { " (something said)" };
+        format!("{kind}{told}: {}", differ(want.last().unwrap_or(&without), &got).into_iter().take(5).collect::<Vec<_>>().join("; "))
     };
     let screens = [&a, &b].iter().all(|p| shows(&p.s.active().unwrap().wb) == got);
     let screens = if screens { "" } else { " | SCREENS DIFFER" };
@@ -312,8 +381,8 @@ fn case(line: Line, ada: &str, does: &Steps, ben: &str, his: &Steps) -> (String,
 fn table(line: Line) {
     let (mut all, mut wrong) = (Vec::new(), 0);
     for (ben, his) in ben_does() {
-        for (ada, does) in ada_does(if ben == "undoes a row in" { 4 } else { 3 }) {
-            let (row, bad) = case(line, ada, &does, ben, &his);
+        for ada in ADA {
+            let (row, bad) = case(line, ada, ben, &his);
             wrong += usize::from(bad);
             all.push(row);
         }
