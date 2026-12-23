@@ -261,6 +261,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         return super::library::counts(app, me).await;
     }
     let stars = stars_of(app, me.as_ref()).await;
+    let owner = super::is_owner(app.auth, me.as_ref());
     let q2 = q.clone();
     // Who may see the folder, and the store's ids of the files in it (under the store lock).
     let checked = blocking(app, move |a| -> Result<Checked, Response<Body>> {
@@ -322,7 +323,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     })
     .await
     .flatten();
-    let Some((enabled, rows, waiting)) = got else { return error(503, &super::not_set_up_for(&app.store, app.auth, me.as_ref())) };
+    let Some((enabled, rows, waiting)) = got else { return error(503, &super::not_set_up_told(&app.store, owner)) };
     // Where pictures were taken: for people who may edit, through their account (not a link).
     let places = role >= sharing::Role::Edit && named;
     let mut items: Vec<(String, Value)> = rows

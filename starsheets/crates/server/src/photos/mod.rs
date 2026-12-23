@@ -308,7 +308,14 @@ fn cache_fault_words(cache: &Path, e: &std::io::Error) -> String {
 /// What `person` is told when Photos isn't running: the owner (everyone, when accounts are off)
 /// hears a cache folder that can't be written and who must own it; everyone else the short sentence.
 pub(crate) fn not_set_up_for(store: &Store, accounts_on: bool, me: Option<&crate::auth::User>) -> String {
-    let owner = !accounts_on || me.is_some_and(|u| u.owner);
+    not_set_up_told(store, is_owner(accounts_on, me))
+}
+/// Whether the person is the owner: with accounts off, the one person is.
+pub(crate) fn is_owner(accounts_on: bool, me: Option<&crate::auth::User>) -> bool {
+    !accounts_on || me.is_some_and(|u| u.owner)
+}
+/// [`not_set_up_for`] for a caller that worked out `owner` earlier (before its sign-in moved away).
+pub(crate) fn not_set_up_told(store: &Store, owner: bool) -> String {
     let fault = owner.then(|| CACHE_FAULT.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root).cloned()).flatten();
     fault.unwrap_or_else(|| not_set_up().to_string())
 }
