@@ -2,12 +2,15 @@
 """Card 430: in Slides each of Ctrl+X, Ctrl+C, Ctrl+V, Shift+Delete and the menu's Cut and Copy happens once: on a slide in
 the list, a shape, a picture, table cells and text. Exactly that goes; it is on the clipboard; Ctrl+V brings back one; one
 Undo is enough. Real keyboard and mouse (xdotool): the browser sends the key press and its own cut, copy or paste.
-Args: secure, http (both)   only=<part of a case's name>
+Then: what a person copies between Ctrl+C on a slide and Ctrl+V (another tab, another window, the address bar, Share > Copy
+link) is what goes in, once and alone. Playwright tells its pages that they always have the focus, so for these cases that is
+switched off in Chromium, and the machine's own Firefox is used, driven by Marionette (its test mode for the focus off too).
+Args: secure, http (both)   only=<part of a case's name>; the last cases are called "between ..."
 Secure = http://localhost, which browsers treat like https. http = this machine's own address, where the page has no
 clipboard of its own (checked): Slides' copy stays in Slides there, so what is on the clipboard is not looked at.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card430-slides-once-input.py [args]
 Exit 1 on a FAIL, 3 when a case itself was broken."""
-import json, os, secrets, socket, subprocess, sys, time
+import base64, json, os, secrets, socket, subprocess, sys, tempfile, time
 from urllib.parse import quote
 from starbase_browser import session
 
@@ -123,19 +126,114 @@ def cases(s, p, state, run, click, menu, clipboard, put_old, tag, secure):
         deck(); add("shape"); n = has()[1]; keys("ctrl+c"); menu("Paste"); time.sleep(0.8); now = has()
         check(now == (3, n + 1), f"{tag}: Ctrl+C, menu Paste of a shape gives one more", f"{n} -> {now[1]}")
 
-    def elsewhere():
-        """Text copied in another page goes in once, without Slides' own last copy."""
-        deck(); add("shape"); keys("ctrl+c"); put_old(); click(*THUMB1); n = has(); keys("ctrl+v"); time.sleep(0.8); now = has(); times = state()["shapeDump"].count('"OLD"')
-        check(now == (n[0], n[1] + 1) and times == 1, f"{tag}: text from another page is pasted once and alone", f"{n} -> {now}, OLD {times} times")
-
     jobs = [(f"slide {w}", lambda w=w: slide(w)) for w in press] + [(f"{k} {w}", lambda k=k, w=w: thing(k, w)) for k in ("shape", "picture") for w in press]
     jobs += [(f"{k} {w}", lambda f=f, w=w: f(w)) for k, f in (("cells", cells), ("text", text)) for w in press]
     jobs += [(f"twice {k}", lambda k=k: twice(k)) for k in ("slide", "shape", "picture")] + [(f"menu copy {k}", lambda k=k: copy_menu(k)) for k in ("shape", "picture")]
-    jobs += [("menu paste", paste_menu), ("elsewhere", elsewhere)]
+    jobs += [("menu paste", paste_menu)]
     for name, job in jobs:
         if ONLY not in name: continue
         try: job()
         except Invalid as e: INVALIDS.append(f"{tag} {name}"); shot(f"invalid-{name}"); print(f"INVALID: {tag} {name}: {e}", flush=True)
+
+
+class Chrome:
+    """Playwright's Chromium that tells its page the truth about the focus."""
+    def __init__(self, s, url):
+        self.p = s.page; self.p.goto(url)
+        s.ctx.new_cdp_session(self.p).send("Emulation.setFocusEmulationEnabled", {"enabled": False})
+
+    def js(self, body): return self.p.evaluate(f"async () => {{ {body} }}")
+    def shot(self, path): self.p.screenshot(path=path)
+    def end(self): pass
+
+
+class Firefox:
+    """The machine's own Firefox, over Marionette (length:json on a socket)."""
+    PREFS = {"marionette.port": 2899, "remote.prefs.recommended": False, "focusmanager.testmode": False, "browser.shell.checkDefaultBrowser": False, "browser.aboutwelcome.enabled": False,
+             "datareporting.policy.dataSubmissionEnabled": False, "browser.startup.homepage_override.mstone": "ignore", "webgl.force-enabled": True, "dom.security.https_first": False}
+
+    def __init__(self, s, url):
+        s.page.close(); home = tempfile.mkdtemp(); self.n = 0
+        with open(home + "/user.js", "w") as f: f.writelines(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in self.PREFS.items())
+        self.proc = subprocess.Popen(["firefox", "--marionette", "--remote-allow-system-access", "--no-remote", "--profile", home, "--width", "1300", "--height", "1000"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(80):
+            try: self.c = socket.create_connection(("127.0.0.1", 2899), 90); break
+            except OSError: time.sleep(0.5)
+        else: raise Invalid("Firefox does not answer")
+        self.read(); self.cmd("WebDriver:NewSession", {"capabilities": {"alwaysMatch": {}}}); self.cmd("WebDriver:SetTimeouts", {"script": 60000, "pageLoad": 60000})
+        self.cmd("WebDriver:Navigate", {"url": url.split("/slides/")[0] + "/"})
+        got = self.js("return (await fetch('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({username: 'ada', password: 'adapassword'})})).status")
+        if got != 200: raise Invalid(f"signing in: {got}")
+        self.cmd("WebDriver:Navigate", {"url": url})
+
+    def read(self):
+        n, d = b"", b""
+        while not n.endswith(b":"): n += self.c.recv(1)
+        while len(d) < int(n[:-1]): d += self.c.recv(int(n[:-1]) - len(d))
+        return json.loads(d)
+
+    def cmd(self, name, a):
+        self.n += 1; m = json.dumps([0, self.n, name, a]); self.c.sendall(f"{len(m.encode())}:{m}".encode()); r = self.read()
+        if r[2]: raise Invalid(f"{name}: {str(r[2])[:300]}")
+        return r[3]
+
+    def js(self, body):
+        return self.cmd("WebDriver:ExecuteAsyncScript", {"script": f"const done = arguments[0]; (async () => {{ {body} }})().then((v) => done(v === undefined ? null : v), (e) => done('ERR ' + e));", "args": [], "sandbox": None})["value"]
+
+    def shot(self, path):
+        with open(path, "wb") as f: f.write(base64.b64decode(self.cmd("WebDriver:TakeScreenshot", {"full": False})["value"]))
+
+    def end(self): self.proc.terminate(); self.proc.wait(20)
+
+
+def between(origin):
+    """Ctrl+C on a shape, then a newer copy made the way a person does it, then Ctrl+V on the slide."""
+    jobs = ["nothing", "another tab", "another window", "the address bar", "Share, Copy link"]; jobs = [j for j in jobs if ONLY in f"between {j}"]
+    if not jobs: return
+    b = os.environ.get("SBK_BROWSER") or "chromium"; tag = f"{b} {origin}"; out = lambda *a: subprocess.run(["xdotool", *map(str, a)], capture_output=True, text=True).stdout.strip()
+    base = os.environ["SBK_BASE"] = SECURE if origin == "secure" else SECURE.replace("localhost", own_address())
+    with session(browser=b, verify_theme=False) as s:
+        r = s.ctx.request.post(base + f"/api/new?kind=slides&name={quote(s.unique('c430b'))}&folder=&token=r{secrets.token_hex(5)}")
+        if not r.ok: raise Invalid(f"new file: {r.status} {r.text()[:200]}")
+        fid = r.json()["id"]; w = (Firefox if b == "firefox" else Chrome)(s, f"{base}/slides/?file={fid}&test")
+        try:
+            for _ in range(60):
+                time.sleep(1)
+                if w.js("return !!window.starslides"): break
+            time.sleep(4); w.js("window.__blur = 0; addEventListener('blur', (e) => { if (e.target === window) window.__blur++; }, true)")
+            if w.js("return isSecureContext") != (origin == "secure"): raise Invalid("secure page or not")
+            js = lambda e: json.loads(w.js(f"return await starslides.wait(starslides.{e})")); state = lambda: js("state()")["ok"]
+            run = lambda cmd, **a: js(f"run({json.dumps(cmd)},{json.dumps(a)})"); me = out("search", "--onlyvisible", "--name", "Starbase Slides").split()[-1]
+
+            def front(): out("windowraise", me, "windowfocus", me); time.sleep(0.6)
+
+            def click(x, y):
+                at = w.js(f"return window.mozInnerScreenX !== undefined ? [Math.round(mozInnerScreenX + {x}), Math.round(mozInnerScreenY + {y})] : [Math.round(screenX + (outerWidth - innerWidth) / 2 + {x}), Math.round(screenY + outerHeight - innerHeight + {y})]")
+                xdo("mousemove", *at, "click", 1); time.sleep(0.8)
+
+            def target(name):
+                t = state()["targets"].get(name)
+                if not t: raise Invalid(f"no {name}: {sorted(state()['targets'])[:60]}")
+                click(t[0] + t[2] / 2, t[1] + t[3] / 2) if len(t) == 4 else click(*t)
+
+            def copy(where):
+                if where == "another tab": keys("ctrl+t"); time.sleep(0.6); keys(*"tabtext"); keys("ctrl+a", "ctrl+c"); keys("ctrl+w"); time.sleep(0.6); return "tabtext"
+                if where == "the address bar": keys("ctrl+l"); keys("ctrl+a", "ctrl+c"); return "file=" + fid
+                if where == "Share, Copy link": target("Share"); time.sleep(1.5); target("share: copy link"); keys("Escape"); return "file=" + fid
+                if where == "nothing": return None
+                o = s.browser.browser_type.launch(headless=False); q = o.new_page(); q.set_content("<title>other-window</title><textarea id=t>wintext</textarea>"); time.sleep(1.5)
+                out("windowfocus", out("search", "--onlyvisible", "--name", "other-window").split()[-1]); time.sleep(0.6); q.click("#t"); keys("ctrl+a", "ctrl+c"); o.close(); time.sleep(0.5); front(); return "wintext"
+
+            for job in jobs:
+                try:
+                    front(); run("edit.selectAll"); run("edit.delete"); click(*THUMB1); run("shape.insert", preset="star5", rect=[300, 60, 100, 60]); time.sleep(0.5); keys("ctrl+c"); w.js("window.__blur = 0")
+                    want = copy(job); blur = w.js("return window.__blur"); click(*THUMB1); n = state(); keys("ctrl+v"); time.sleep(1); now = state(); w.shot(os.path.join(s.shots, f"{tag}-between-{job}.png".replace(" ", "-").replace(",", "")))
+                    if job in ("another tab", "another window", "the address bar") and not blur: raise Invalid("the page never lost the focus: this is not what a person does")
+                    stars, was = now["shapeDump"].count('"star5"'), n["shapeDump"].count('"star5"'); texts = now["shapeDump"].count(want) if want else 0
+                    good = (now["slides"], now["shapeCount"]) == (n["slides"], n["shapeCount"] + 1) and (stars, texts) == ((was, 1) if want else (was + 1, 0))
+                    check(good, f"{tag}: Ctrl+C on a shape, then a copy in {job}, then Ctrl+V: the newest goes in, once and alone", f"things {n['shapeCount']} -> {now['shapeCount']}, shapes {was} -> {stars}, the newer text {texts} times")
+                except Invalid as e: INVALIDS.append(f"{tag} between {job}"); print(f"INVALID: {tag} between {job}: {e}", flush=True)
+        finally: w.end()
 
 
 def main(origin):
@@ -185,7 +283,8 @@ def main(origin):
 
 SECURE = os.environ.get("SBK_BASE", "http://localhost:3099")
 for origin in ORIGINS:
-    try: main(origin)
-    except Exception as e: INVALIDS.append(origin); print(f"INVALID: {origin}: {type(e).__name__} {str(e)[:600]}", flush=True)
+    for part in (main, between):
+        try: part(origin)
+        except Exception as e: INVALIDS.append(f"{origin} {part.__name__}"); print(f"INVALID: {origin} {part.__name__}: {type(e).__name__} {str(e)[:600]}", flush=True)
 print(f"DONE checks {N} fails: {FAILS} invalid: {INVALIDS}", flush=True)
 sys.exit(1 if FAILS else 3 if INVALIDS or not N else 0)
