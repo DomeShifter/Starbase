@@ -79,15 +79,17 @@ async fn every_photos_route_tells_the_owner_and_only_the_owner() {
     assert!(Photos::start(&s, cfg).is_err());
     let app: Shared = Arc::new(crate::App::for_test(s).build());
     let mut seen = 0;
-    for uri in ["/api/photos?folder=boss", "/api/photos/scan-now", "/api/photos/status", "/api/photos/duplicates?folder=boss"] {
+    let mut answers = Vec::new();
+    for uri in ["/api/photos", "/api/photos/scan", "/api/photos/status", "/api/photos/duplicates"] {
         let (b, a) = (get(&app, uri, Some("boss"), &[]).await, get(&app, uri, Some("ann"), &[]).await);
         let (b, a) = (b.json["error"].as_str().unwrap_or("").to_string(), a.json["error"].as_str().unwrap_or("").to_string());
+        answers.push(format!("{uri}: owner {b:?} / ann {a:?}"));
         if !b.contains("can't write its cache folder") {
             continue; // this route did not reach Photos here (its own error): not judged
         }
         seen += 1;
         assert!(!a.contains("cache folder"), "{uri}: not for ann: {a}");
     }
-    assert!(seen >= 2, "at least two routes reached Photos and told the owner ({seen})");
+    assert!(seen >= 2, "at least two routes reached Photos and told the owner ({seen}): {answers:?}");
     let _ = std::fs::remove_dir_all(root);
 }
