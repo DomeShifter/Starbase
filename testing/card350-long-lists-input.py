@@ -109,10 +109,11 @@ def main():
         def shot(n):
             f = os.path.join(s.shots, f"c350-{b}-{n}.png"); p.screenshot(path=f); print("shot", f, flush=True)
 
-        rows = lambda: drawn(p, "bin:restore:")
+        # On show = inside the list's part of the page: a version that draws every row names those below it too.
+        rows = lambda: {k: v for k, v in drawn(p, "bin:restore:").items() if 180 < v[1] < 895}
         click(p, "drive:bin")
         check(wait(p, lambda: names[0] in rows()), "the Bin opens on its first row", list(rows())[:3])
-        check(5 < len(rows()) < 60, "only a screenful of rows is drawn", len(rows()))
+        check(5 < len(rows()) and len(drawn(p, "bin:restore:")) < 60, "only a screenful of rows is drawn", len(drawn(p, "bin:restore:")))
         check(len((home(p).get("bin") or {}).get("names") or []) == N, "the page still holds the whole list")
         wheel(p, (700, 600), 400, 3)
         mid = rows()
@@ -120,7 +121,7 @@ def main():
         wheel(p, (700, 600), -4000, 6)
         check(names[0] in rows(), "and back to the top")
         x = drawn(p, "bin:purge:")[names[0]][0]; y0 = rows()[names[0]][1] - 23
-        check(drag_bar(p, [x + d for d in (84, 80, 87, 76)], y0, 790, lambda: names[-1] in rows()), "the scroll bar reaches the last row", list(rows())[-3:])
+        check(drag_bar(p, [x + d for d in (98, 95, 101)], y0, 790, lambda: names[-1] in rows()), "the scroll bar reaches the last row", list(rows())[-3:])
         shot("bin-end")
         click(p, f"bin:purge:{names[-1]}")
         q = (home(p).get("bin") or {}).get("question") or ["", ""]
@@ -140,24 +141,31 @@ def main():
         click(p, "bin_purge:ok")
         check(wait(p, lambda: left() == []), "and empties it (the server accepts what was shown)", len(left()))
 
-        p.evaluate("async () => await starsheets.wait(starsheets.run('home:photos', {on: true}))"); p.wait_for_timeout(2000)
+        s.goto("/?test", page=p); wait(p, lambda: "drive:bin" in targets(p))
+        got = p.evaluate("async () => await starsheets.wait(starsheets.run('home:photos', {on: true}))"); p.wait_for_timeout(2000)
+        check(wait(p, lambda: "Albums" in targets(p) or "tab-Albums" in targets(p)), "Photos opens", got)
         click(p, "Albums" if "Albums" in targets(p) else "tab-Albums")
         card = wait(p, lambda: next((t for t in targets(p) if t.startswith("album-card:")), None))
         click(p, card or "album-card:")
         click(p, "pill-Add photos")
-        tiles = lambda: {int(k): v for k, v in drawn(p, "picker:tile:").items()}
+        every = lambda: {int(k): v for k, v in drawn(p, "picker:tile:").items()}
+        first_at = wait(p, lambda: every().get(0)) or [0, 0]
+        tiles = lambda: {k: v for k, v in every().items() if first_at[1] - 52 < v[1] < first_at[1] + 368}
         check(wait(p, lambda: 0 in tiles() and len(picker(p).get("ids") or []) >= N), "Add photos lists the pictures", len(picker(p).get("ids") or []))
+        shot("add-photos")
+        if not first_at[0]:
+            print("SBK result FAIL", FAILS, flush=True); sys.exit(1)
         ids = picker(p)["ids"]; last = len(ids) - 1
-        check(12 < len(tiles()) < 80, "only a windowful of pictures is drawn", len(tiles()))
+        check(12 < len(every()) < 80, "only a windowful of pictures is drawn", len(every()))
         click(p, f"picker:tile:{ids.index(first)}")
         check(picker(p).get("chosen") == [], "a picture in the album can't be chosen")
-        t0 = tiles()[0]; over = (t0[0] + 160, t0[1] + 160)
+        t0 = first_at; over = (t0[0] + 160, t0[1] + 160)
         wheel(p, over, 300, 4)
         check(0 not in tiles(), "the wheel scrolls the pictures", sorted(tiles())[:3])
         wheel(p, over, -4000, 5)
         check(0 in tiles(), "and back to the top")
         check(ids[last] not in thumbs, "control: the last preview has not been asked for yet")
-        check(drag_bar(p, [t0[0] + 376 + d for d in (6, 10, 2, 14, 18)], t0[1] - 52, t0[1] + 368, lambda: last in tiles()), "the scroll bar reaches the last picture", sorted(tiles())[-3:])
+        check(drag_bar(p, [t0[0] + 376 + d for d in (8, 12, 16, 20, 4)], t0[1] - 52, t0[1] + 368, lambda: last in tiles()), "the scroll bar reaches the last picture", sorted(tiles())[-3:])
         check(wait(p, lambda: ids[last] in thumbs), "the last picture's preview comes")
         p.wait_for_timeout(1500); shot("add-photos-end")
         click(p, f"picker:tile:{last}")
