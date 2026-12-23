@@ -126,8 +126,8 @@ fn s510_the_whole_delete_question_is_drawn_light_and_dark() {
             h.state_mut().b.delete_ask = Some("f90e8ce3".into());
             h.state_mut().b.frees = Some(("f90e8ce3".into(), "211 bytes".into()));
             h.run_steps(2);
-            h.get_by_label_contains("Delete the backup from").scroll_to_me();
-            h.run_steps(10);
+            // It scrolls into view by itself.
+            h.run_steps(20);
             let seen = painted(&h);
             let safe = seen.iter().find(|(w, ..)| w.contains("This can't be undone.")).expect("the question's second line");
             assert!(!safe.1, "dark {dark}, only one {one}: the line is cut off");
@@ -167,6 +167,9 @@ fn s510_a_damaged_folder_says_so_and_not_that_it_is_loading() {
     h.get_by_label("Start new backups here").click();
     h.run_steps(2);
     assert!(h.state().b.fresh_ask, "positive control: it asks");
+    h.run_steps(20);
+    let words = painted(&h).into_iter().find(|(w, ..)| w.starts_with("The unreadable backup files there are removed.")).expect("the question");
+    assert!(!words.1 && words.2, "the whole question is in view without scrolling: {words:?}");
 }
 
 /// A list that couldn't be read for another reason (no answer in time): the error, and a way to ask again.

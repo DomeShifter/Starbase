@@ -49,7 +49,7 @@ pub(crate) struct Backups {
     /// The settings / the backups kept couldn't be read; gone when they are asked for again.
     pub(crate) settings_error: Option<String>,
     pub(crate) list_error: Option<String>,
-    /// How tall the Delete question was last drawn: it scrolls into view when it opens or grows.
+    /// How tall the open question was last drawn: it scrolls into view when it opens or grows.
     pub(crate) ask_height: f32,
 }
 

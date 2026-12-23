@@ -344,12 +344,7 @@ impl Backups {
                                     Some(false) => act.cancel_delete = true,
                                     None => {}
                                 }
-                                if let Some(r) = house::target_rect(ctx, &t)
-                                    && (r.height() - self.ask_height).abs() > 0.5
-                                {
-                                    self.ask_height = r.height();
-                                    ui.scroll_to_rect(r, None);
-                                }
+                                self.show_whole(ui, &t);
                             }
                         }
                         let r = ui.scope(|ui| house::note(ui, BACKUP_DELETE_NOTE)).response.rect;
@@ -369,6 +364,7 @@ impl Backups {
                                 )
                             })
                             .inner;
+                        self.show_whole(ui, "settings:backups:fresh-ask");
                         match answer {
                             Some(true) => act.fresh_now = true,
                             Some(false) => self.fresh_ask = false,
@@ -380,6 +376,7 @@ impl Backups {
                         house::target(ctx, "settings:backups:fresh", r.rect);
                         if r.clicked() {
                             self.fresh_ask = true;
+                            self.ask_height = 0.0;
                         }
                     }
                 }
@@ -391,6 +388,16 @@ impl Backups {
             }
         }
         act
+    }
+
+    /// Scrolls the question just drawn as `target` into view when it opens, or grows with its words.
+    fn show_whole(&mut self, ui: &Ui, target: &str) {
+        if let Some(r) = house::target_rect(ui.ctx(), target)
+            && (r.height() - self.ask_height).abs() > 0.5
+        {
+            self.ask_height = r.height();
+            ui.scroll_to_rect(r, None);
+        }
     }
 
     /// What "Backups kept" shows, for the test hook (`account.backupList`).
