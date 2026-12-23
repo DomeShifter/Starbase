@@ -257,7 +257,8 @@ def failed_save(d):
         d.res["signed out is said"] = d.notice_has("you're signed out", secs=15)
         d.res["and the file is read again"] = bool(s.wait_for(lambda: d.page() == "live", 15, 0.2))
     s.pg.wait_for_timeout(2000)
-    d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
+    if how != "restoremoved":  # there the copy is made already
+        d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
     d.save_error = False
     kept = f'{d.stem}.pptx" was restored' if restored else "Someone else changed"
     d.res["she is told"] = d.notice_has(kept, "(conflicted copy)", *(["in your own files"] if how == "own" else []))

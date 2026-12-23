@@ -315,7 +315,8 @@ def failed_save(d):
         s.shot("signedout-said")
         d.res["the page stayed"] = "/docs/" in s.pg.url and d.page() == "returning"
         d.out = False
-    d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
+    if d.case != "restoremoved":  # there the copy is made already
+        d.res["waiting work still counts as unsaved"] = d.shell().get("saved") != "saved"
     d.save_error = False
     if d.held:
         d.held[0].continue_()
@@ -436,10 +437,18 @@ def firstsave(d):
     s.pg.wait_for_timeout(3000)
     d.res["still unsaved, nothing made"] = d.shell().get("saved") != "saved" and "ADAONE" in d.text() and made() == []
     s.click_text("bar:place")
+    place = lambda: s.snapshot("place") or {}  # noqa: E731
+    assert s.wait_for(lambda: "docs:move:search" in (s.snapshot("targets") or {}), 15, 0.2), "the Move window never opened"
+    # By its name: the list grows with every case, and a row outside the window can't be clicked.
+    s.click_text("docs:move:search")
+    s.pg.keyboard.type(to, delay=20)
     row = f"docs:move:row:{to}"
     assert s.wait_for(lambda: row in (s.snapshot("targets") or {}), 15, 0.2), "the folder is not in the list"
+    s.pg.wait_for_timeout(800)
     s.click_text(row)
+    s.pg.wait_for_timeout(1500)
     s.click_text("docs:move:main")
+    d.res["the pick is taken"] = bool(s.wait_for(lambda: place().get("picked") and place().get("folder") == f"ada/{to}", 10, 0.2))
     rows = s.wait_for(made, 60) or []
     print("  made:", [(f["name"], f["folder"]) for f in rows], flush=True)
     d.res["saved in the folder she picked"] = [f["folder"] for f in rows] == [f"ada/{to}"] and "ADAONE" in d.server(rows[0]["id"])
