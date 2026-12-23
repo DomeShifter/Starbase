@@ -290,15 +290,15 @@ async fn a_non_drive_file_in_odd_states_is_left_as_before() {
 
 /// Review 4: the routes that take a file id, found MECHANICALLY in the router's source, so a new
 /// one fails this test until it is listed below (and so checked). Path ids: the gate arms of
-/// `/api/files/<id>/..` (main.rs) and every photos route that hands `p[2]` on (photos/routes.rs).
-/// Body ids: every `json["ids"]` read in main.rs (the batch job; a move's `items` go the same way).
+/// `/api/files/<id>/..` (gate.rs) and every photos route that hands `p[2]` on (photos/routes.rs).
+/// Body ids: every `json["ids"]` read in gate.rs (the batch job; a move's `items` go the same way) or main.rs.
 fn enumerated() -> (usize, usize, usize) {
-    let main = include_str!("main.rs");
-    let start = main.find("([\"files\", id, sub @ ..], _) => {").expect("files gate");
-    let end = start + main[start..].find("([\"folders\", sub @ ..], _) => {").expect("folders gate");
-    let files = main[start..end].lines().skip(1).filter(|l| l.trim_start().starts_with("([") && l.contains("=>")).count();
+    let (gate, main) = (include_str!("gate.rs"), include_str!("main.rs"));
+    let start = gate.find("([\"files\", id, sub @ ..], _) => {").expect("files gate");
+    let end = start + gate[start..].find("([\"folders\", sub @ ..], _) => {").expect("folders gate");
+    let files = gate[start..end].lines().skip(1).filter(|l| l.trim_start().starts_with("([") && l.contains("=>")).count();
     let photos = include_str!("photos/routes.rs").matches("p[2].clone()").count();
-    let body = main.matches("json[\"ids\"]").count();
+    let body = gate.matches("json[\"ids\"]").count() + main.matches("json[\"ids\"]").count();
     (files, photos, body)
 }
 
@@ -361,11 +361,14 @@ fn every_body_id_read_is_counted() {
         ("backup_api.rs", 2),
         ("devices.rs", 1),
         ("drives.rs", 2),
+        // 3: card 379 B7 moved `gate` out of main.rs unchanged (main.rs 8 -> 5). One is the batch job's
+        // `ids`, each judged there by sharing::Access; two are the route pattern `["files"]`, no body read.
+        ("gate.rs", 3),
         // 10: card 336 S2 deleted takes_a_file, whose path pattern `("POST", ["files"])` was counted
         // as a `["files"]` read; it was a route pattern, never a body read.
         // (S4b-1: 9, the library-paths arm's `["id"]` read is now in accounts/library.rs.)
-        // (Card 407 part 3b: 10; card 379 B4: 8, the two reads of a backup's id are in backup_api.rs.)
-        ("main.rs", 8),
+        // (Card 407 part 3b: 10; card 379 B4: 8, the two reads of a backup's id are in backup_api.rs; B7: 5, see gate.rs.)
+        ("main.rs", 5),
         // 7: card 355 S2 shared_notebook_name reads `["id"]` of the rows shared_rows built for the
         // caller from sharing::notebooks_for (only notebooks shared with them by name), never a body.
         ("notes.rs", 7),

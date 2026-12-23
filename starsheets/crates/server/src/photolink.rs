@@ -6,7 +6,7 @@
 //! the old call ran, so a caller that holds the store lock holds it here too. No function is
 //! registered at start-up: a door that is missing does not compile.
 //!
-//! The request path (main.rs), start-up (start.rs), Drive's pictures (media.rs) and the accounts
+//! The request path (main.rs), the access check (gate.rs), start-up (start.rs), Drive's pictures (media.rs) and the accounts
 //! pages are above Photos and may name it.
 
 use std::collections::HashSet;

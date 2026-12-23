@@ -13,7 +13,7 @@ use crate::tests::owned;
 
 /// Files above Photos: they answer its requests, start it or show its pictures. (`photolink.rs`
 /// is the door itself.) Everything else goes through the door.
-const ABOVE: &[&str] = &["accounts/library.rs", "main.rs", "media.rs", "photolink.rs", "start.rs"];
+const ABOVE: &[&str] = &["accounts/library.rs", "gate.rs", "main.rs", "media.rs", "photolink.rs", "start.rs"];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {

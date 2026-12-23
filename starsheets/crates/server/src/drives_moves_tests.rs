@@ -376,6 +376,9 @@ fn every_move_path_calls_after_move_landed() {
         .sum::<usize>();
     // store.rs file move + folder move, batch_move.rs, transfer.rs.
     assert_eq!(landed, 4, "a move path was added or lost its after-landing step");
-    let main = include_str!("main.rs");
-    assert!(!main.contains("forget_within(") && !main.contains("after_move_landed("), "the gate ends sharing again");
+    let (gate, main) = (include_str!("gate.rs"), include_str!("main.rs"));
+    assert!(gate.contains("a.file_move(") && gate.contains("a.drive_move("), "the reader does not see the gate");
+    for src in [gate, main] {
+        assert!(!src.contains("forget_within(") && !src.contains("after_move_landed("), "the gate ends sharing again");
+    }
 }

@@ -752,7 +752,7 @@ impl Store {
     }
 
     /// POST files/batch (start), GET files/batch (the caller's jobs), GET files/batch/<id>,
-    /// POST files/batch/<id>/cancel. `who` and `refused` are set by main.rs from the sign-in and
+    /// POST files/batch/<id>/cancel. `who` and `refused` are set by gate.rs from the sign-in and
     /// its one permission check (never from the caller's own query).
     pub(crate) fn route_batch(&self, method: &str, p: &[String], by: &Caller, body: &[u8]) -> R<Reply> {
         let who = by.who.as_str();

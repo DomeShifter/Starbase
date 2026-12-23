@@ -46,7 +46,8 @@ apps that talk to the same server.
 
 ## 2. The server's request path
 
-Everything is under `starsheets/crates/server/src/main.rs` (axum). In order:
+It starts in `starsheets/crates/server/src/main.rs` (axum); the access check for files, folders and the
+Bin, run just before the store (step 5), is `gate` in `gate.rs`. In order:
 
 1. **`router`**: two WebSocket routes (`/api/live` to `live.rs`, `/api/folders/live` to
    `folderlive.rs`) and a single fallback, `handle`, for everything else. Layers:
@@ -188,7 +189,7 @@ Files that most pull requests touch (counted from the last 30 days of history) a
 
 | File | Why it is hot | What to do instead |
 |---|---|---|
-| `starsheets/crates/server/src/main.rs` | the gate and all route ordering | Put the new route in its own module with a `route(...)` function returning `Option<Response>`, like `findpath.rs` or `contentsearch.rs`, and add **one** line in `handle_inner`. Keep the logic in your module |
+| `starsheets/crates/server/src/main.rs` | all route ordering (the access check itself is in `gate.rs`) | Put the new route in its own module with a `route(...)` function returning `Option<Response>`, like `findpath.rs` or `contentsearch.rs`, and add **one** line in `handle_inner`. Keep the logic in your module |
 | `starsheets/crates/server/src/store.rs` | everything Drive | New behaviour goes in a new file under `store/` (as `batch.rs`, `purge.rs` did) |
 | `starsheets/crates/server/src/photos/mod.rs` | module list, service, threads | New Photos feature = new file in `photos/` with its own `_tests.rs`; add the `mod` line only |
 | `starsheets/app/src/home/mod.rs` | the Drive state object | Keep a new feature's state in its own struct in its own file and add one field |
