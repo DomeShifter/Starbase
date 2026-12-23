@@ -49,8 +49,8 @@ pub(crate) struct Act {
     /// The switch at the top: backups on or off.
     pub(crate) master: Option<bool>,
     pub(crate) show_key: bool,
-    /// The recovery key was copied / the text to download.
-    pub(crate) copied: bool,
+    /// The browser's answer to copying the recovery key / the text to download.
+    pub(crate) copied: Option<bool>,
     pub(crate) download: Option<String>,
     /// An extra folder's switch: its path, and whether it is in the backups now.
     pub(crate) folder_switch: Option<(String, bool)>,
@@ -246,9 +246,9 @@ impl Backups {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(k).monospace().size(house::BODY).color(theme::text()));
                             if ui.add(house::link("Copy")).clicked() {
-                                ui.ctx().copy_text(k.clone());
-                                act.copied = true;
+                                starbase_design::copy_out::button(ui.ctx(), "recovery key", k);
                             }
+                            act.copied = starbase_design::copy_out::answered(ui.ctx(), "recovery key");
                             if ui.add(house::link("Download")).clicked() {
                                 let text = format!(
                                     "Starbase backup recovery key\n\n{k}\n\nBackup folder: {}\nThe backups are a restic repository: restic or rustic can open them with this key as the password.\n",

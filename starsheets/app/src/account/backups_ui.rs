@@ -164,8 +164,8 @@ impl Account {
                 BACKUP_LIST_STATE.with(|s| *s.borrow_mut() = self.backups.hook_state());
             }
         }
-        if act.copied {
-            self.done = Some("Recovery key copied.".into());
+        if let Some(ok) = act.copied {
+            self.done = Some(if ok { "Recovery key copied." } else { starbase_design::copy_out::AGAIN }.into());
         }
         if let Some(text) = &act.download
             && let Err(e) = crate::web::download_file("Starbase backup recovery key.txt", text.as_bytes())

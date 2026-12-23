@@ -383,7 +383,8 @@ pub fn copy(text: &str, html: Option<&str>) -> bool {
         e.prevent_default();
         ok
     };
-    if let Some(e) = COPY_EVENT.with(|c| c.borrow().clone()) {
+    // Once the event is over (its phase is NONE) the browser drops what is put in it and says nothing.
+    if let Some(e) = COPY_EVENT.with(|c| c.borrow().clone()).filter(|e| e.event_phase() != web_sys::Event::NONE) {
         let ok = fill(&e);
         return note_copy(ok, text);
     }

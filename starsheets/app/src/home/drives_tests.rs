@@ -492,7 +492,7 @@ fn kittest_card303_paste_into_a_drive_folder_asks_the_drive_question() {
     let mut home = with_drives();
     home.files.push(FileRow { id: "m1".into(), name: "mine.txt".into(), folder: "me".into(), owner: "me".into(), ..Default::default() });
     let ctx = egui::Context::default();
-    home.set_clipboard(vec![Item::File("m1".into())], true);
+    home.set_clipboard(&ctx, vec![Item::File("m1".into())], true);
     home.paste_into(&ctx, "+tp01/Budgets".into());
     assert!(home.moves.pending_move.is_none(), "the personal owner question is not asked for a drive");
     assert!(home.moves.drive_move.is_some(), "the drive move waits for the server's answers");

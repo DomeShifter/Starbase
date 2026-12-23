@@ -171,6 +171,7 @@ impl EditMenu {
             0 | 3 => {
                 if k == 0 {
                     ctx.copy_text(chosen);
+                    starbase_design::copy_out::note_cut(ctx);
                 }
                 e.text = rest;
                 e.caret = a;

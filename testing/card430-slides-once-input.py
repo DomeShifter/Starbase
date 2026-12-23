@@ -7,7 +7,7 @@ link) is what goes in, once and alone. Playwright tells its pages that they alwa
 switched off in Chromium, and the machine's own Firefox is used, driven by Marionette (its test mode for the focus off too).
 Args: secure, http (both)   only=<part of a case's name>; the last cases are called "between ..."
 Secure = http://localhost, which browsers treat like https. http = this machine's own address, where the page has no
-clipboard of its own (checked): Slides' copy stays in Slides there, so what is on the clipboard is not looked at.
+clipboard of its own (checked).
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card430-slides-once-input.py [args]
 Exit 1 on a FAIL, 3 when a case itself was broken."""
 import base64, json, os, secrets, socket, subprocess, sys, tempfile, time
@@ -45,7 +45,7 @@ def check(ok, what, d=""):
     if not ok: FAILS.append(what)
 
 
-def cases(s, p, state, run, click, menu, clipboard, put_old, tag, secure):
+def cases(s, p, state, run, click, menu, clipboard, put_old, tag):
     """A new deck of three slides each time; the slide is clicked in the list with the mouse."""
     def slides():
         """The titles in the deck, in order."""
@@ -69,7 +69,7 @@ def cases(s, p, state, run, click, menu, clipboard, put_old, tag, secure):
     def has(): t = state(); return (t["slides"], t["shapeCount"])
 
     def on_clipboard(what, want):
-        if secure: got = clipboard(); check(got in want, f"{tag}: {what}: on the clipboard", repr(got))
+        got = clipboard(); check(got in want, f"{tag}: {what}: on the clipboard", repr(got))
 
     shot = lambda n: p.screenshot(path=os.path.join(s.shots, f"{tag}-{n}.png".replace(" ", "-").replace(":", "")))
     press = {"Ctrl+X": lambda: keys("ctrl+x"), "Shift+Delete": lambda: keys("shift+Delete"), "menu Cut": lambda: menu("Cut")}
@@ -216,10 +216,18 @@ def between(origin):
                 if not t: raise Invalid(f"no {name}: {sorted(state()['targets'])[:60]}")
                 click(t[0] + t[2] / 2, t[1] + t[3] / 2) if len(t) == 4 else click(*t)
 
+            def link():
+                """Share's Copy link, pressed once the window has its size (it grows when the server answered)."""
+                at, was = state()["targets"].get("share: copy link"), None
+                while at != was or not at: time.sleep(0.7); at, was = state()["targets"].get("share: copy link"), at
+                target("share: copy link"); says = "Copied" in state()["targets"]; w.shot(os.path.join(s.shots, f"{tag}-link.png".replace(" ", "-")))
+                if not says: raise Invalid("the Share window does not say Copied")
+                keys("Escape")
+
             def copy(where):
                 if where == "another tab": keys("ctrl+t"); time.sleep(0.6); keys(*"tabtext"); keys("ctrl+a", "ctrl+c"); keys("ctrl+w"); time.sleep(0.6); return "tabtext"
                 if where == "the address bar": keys("ctrl+l"); keys("ctrl+a", "ctrl+c"); return "file=" + fid
-                if where == "Share, Copy link": target("Share"); time.sleep(1.5); target("share: copy link"); keys("Escape"); return "file=" + fid
+                if where == "Share, Copy link": target("Share"); time.sleep(1.5); link(); return "file=" + fid
                 if where == "nothing": return None
                 o = s.browser.browser_type.launch(headless=False); others.append(o); q = o.new_page(); q.set_content("<title>other-window</title><textarea id=t>wintext</textarea>"); time.sleep(1.5)
                 out("windowfocus", out("search", "--onlyvisible", "--name", "other-window").split()[-1]); time.sleep(0.6); q.click("#t"); keys("ctrl+a", "ctrl+c"); front(); return "wintext"  # stays open: on Linux the clipboard goes with its program
@@ -227,8 +235,12 @@ def between(origin):
             others = []
             for job in jobs:
                 try:
-                    front(); run("edit.selectAll"); run("edit.delete"); click(*THUMB1); run("shape.insert", preset="star5", rect=[300, 60, 100, 60]); time.sleep(0.5); keys("ctrl+c"); w.js("window.__blur = 0")
-                    want = copy(job); blur = w.js("return window.__blur"); click(*THUMB1); n = state(); keys("ctrl+v"); time.sleep(1); now = state(); w.shot(os.path.join(s.shots, f"{tag}-between-{job}.png".replace(" ", "-").replace(",", "")))
+                    front(); run("edit.selectAll"); run("edit.delete"); click(*THUMB1); run("shape.insert", preset="star5", rect=[300, 60, 100, 60]); time.sleep(0.5)
+                    if state()["shapeDump"].count('"star5"') != 1: raise Invalid("the shape is not on the slide")
+                    keys("ctrl+c"); w.js("window.__blur = 0")
+                    want = copy(job); blur = w.js("return window.__blur"); click(*THUMB1); n = state()
+                    if n["shapeDump"].count('"star5"') != 1: raise Invalid("the shape is gone before Ctrl+V")
+                    keys("ctrl+v"); time.sleep(1); now = state(); w.shot(os.path.join(s.shots, f"{tag}-between-{job}.png".replace(" ", "-").replace(",", "")))
                     if job in ("another tab", "another window", "the address bar") and not blur: raise Invalid("the page never lost the focus: this is not what a person does")
                     stars, was = now["shapeDump"].count('"star5"'), n["shapeDump"].count('"star5"'); texts = now["shapeDump"].count(want) if want else 0
                     good = (now["slides"], now["shapeCount"]) == (n["slides"], n["shapeCount"] + 1) and (stars, texts) == ((was, 1) if want else (was + 1, 0))
@@ -281,7 +293,7 @@ def main(origin):
         if secure != [origin == "secure"] * 2: raise Invalid(f"secure page and clipboard: {secure} on {origin}")
         put_old()
         if clipboard() != "OLD": raise Invalid("the reading page does not read the clipboard")
-        cases(s, p, state, run, click, menu, clipboard, put_old, f"{b} {origin}", origin == "secure")
+        cases(s, p, state, run, click, menu, clipboard, put_old, f"{b} {origin}")
 
 
 SECURE = os.environ.get("SBK_BASE", "http://localhost:3099")
