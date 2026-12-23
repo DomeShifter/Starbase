@@ -23,7 +23,7 @@ fn path(parts: &[&str]) -> Vec<String> {
 
 fn start(store: &Store, who: &str, name: &str, size: usize, key: &str) -> R<Reply> {
     let size = size.to_string();
-    store.route(
+    store.route_said(
         "POST",
         &path(&["files", "uploads"]),
         &q(&[("folder", "ann/Up"), ("name", name), ("size", &size), ("key", key), ("as_is", "1"), ("who", who)]),
@@ -41,7 +41,7 @@ fn started(store: &Store, who: &str, name: &str, size: usize, key: &str) -> (Str
 
 fn put(store: &Store, who: &str, id: &str, offset: usize, bytes: &[u8]) -> R<Reply> {
     let off = offset.to_string();
-    store.route("PUT", &path(&["files", "uploads", id]), &q(&[("offset", &off), ("who", who)]), None, bytes)
+    store.route_said("PUT", &path(&["files", "uploads", id]), &q(&[("offset", &off), ("who", who)]), None, bytes)
 }
 
 /// A resume: start again, then send the ranges the server asks for (every resume with bytes
@@ -54,7 +54,7 @@ fn resumed(store: &Store, who: &str, name: &str, bytes: &[u8], key: &str) -> (St
         let (at, len) = (r[0].as_u64().unwrap() as usize, r[1].as_u64().unwrap() as usize);
         let off = at.to_string();
         let q = q(&[("offset", &off), ("check", "1"), ("who", who)]);
-        let r = json(store.route("PUT", &path(&["files", "uploads", &id]), &q, None, &bytes[at..at + len]));
+        let r = json(store.route_said("PUT", &path(&["files", "uploads", &id]), &q, None, &bytes[at..at + len]));
         c = r["check"].as_array().cloned().unwrap_or_default();
     }
     (id, v["offset"].as_u64().unwrap())
@@ -200,7 +200,7 @@ fn another_person_cannot_touch_the_upload() {
     let (id, _) = started(&store, "ann", "mine.bin", bytes.len(), "shared-key");
     put(&store, "ann", &id, 0, &bytes[..10_000]).unwrap();
     for (m, body) in [("PUT", &bytes[10_000..]), ("GET", &b""[..]), ("DELETE", &b""[..])] {
-        let r = store.route(m, &path(&["files", "uploads", &id]), &q(&[("offset", "10000"), ("who", "bob")]), None, body);
+        let r = store.route_said(m, &path(&["files", "uploads", &id]), &q(&[("offset", "10000"), ("who", "bob")]), None, body);
         assert_eq!(code(&r), 404, "{m} by bob");
     }
     // The same key from bob is his own, new upload.
@@ -219,7 +219,7 @@ fn too_big_is_refused_before_anything_is_written() {
     let r = start(&store, "ann", "huge.bin", 0, "k");
     assert_eq!(code(&r), 200, "an empty file is fine");
     let size = (MAX_UPLOAD_BYTES + 1).to_string();
-    let r = store.route(
+    let r = store.route_said(
         "POST",
         &path(&["files", "uploads"]),
         &q(&[("folder", "ann/Up"), ("name", "huge.bin"), ("size", &size), ("who", "ann")]),
@@ -228,7 +228,7 @@ fn too_big_is_refused_before_anything_is_written() {
     );
     assert_eq!(code(&r), 413);
     assert_eq!(hidden(&store).len(), 1, "only the empty file's part: {:?}", hidden(&store));
-    let r = store.route("POST", &path(&["files", "uploads"]), &q(&[("folder", "ann/Nope"), ("name", "a"), ("size", "5"), ("who", "ann")]), None, b"");
+    let r = store.route_said("POST", &path(&["files", "uploads"]), &q(&[("folder", "ann/Nope"), ("name", "a"), ("size", "5"), ("who", "ann")]), None, b"");
     assert_eq!(code(&r), 404, "no such folder");
     let _ = fs::remove_dir_all(dir);
 }
@@ -329,7 +329,7 @@ fn the_sweep_removes_only_day_old_uploads() {
     assert_eq!(fs::read(store.full("ann/Up/real.txt")).unwrap(), b"real");
     assert!(store.full("ann/Up/.someone.part.tmp").exists(), "a name it didn't make stays");
     // Unfinished bytes are not in Storage used (card 193 Q6 undecided: as today).
-    let used = json(store.route("GET", &path(&["usage"]), &q(&[("space", "ann")]), None, b""))["used"].as_u64().unwrap();
+    let used = json(store.route_said("GET", &path(&["usage"]), &q(&[("space", "ann")]), None, b""))["used"].as_u64().unwrap();
     assert_eq!(used, 4, "only real.txt");
     let _ = fs::remove_dir_all(dir);
 }
@@ -338,7 +338,7 @@ fn the_sweep_removes_only_day_old_uploads() {
 #[test]
 fn the_old_single_upload_is_unchanged() {
     let (dir, store) = store();
-    let r = store.route("POST", &path(&["files"]), &q(&[("folder", "ann/Up"), ("name", "one.txt"), ("as_is", "1")]), None, b"hello");
+    let r = store.route_said("POST", &path(&["files"]), &q(&[("folder", "ann/Up"), ("name", "one.txt"), ("as_is", "1")]), None, b"hello");
     assert_eq!(code(&r), 201);
     let v = json(r);
     assert_eq!(v["name"], "one.txt");
@@ -437,7 +437,7 @@ fn the_rename_way_never_overwrites_a_file_or_carries_on_from_nothing() {
     let (id, _) = started(&store, "ann", "m.bin", bytes.len(), "k");
     put(&store, "ann", &id, 0, &bytes[..2_000]).unwrap();
     fs::remove_file(store.full("ann/Up").join(format!(".{id}.part.tmp"))).unwrap();
-    let get = store.route("GET", &path(&["files", "uploads", &id]), &q(&[("who", "ann")]), None, b"");
+    let get = store.route_said("GET", &path(&["files", "uploads", &id]), &q(&[("who", "ann")]), None, b"");
     assert_eq!(code(&get), 410);
     assert_eq!(code(&put(&store, "ann", &id, 2_000, &bytes[2_000..])), 410);
     assert!(hidden(&store).is_empty(), "no empty part made again: {:?}", hidden(&store));
@@ -476,7 +476,7 @@ fn the_sweep_removes_a_part_left_in_a_moved_folder() {
     let (dir, store) = store();
     fs::create_dir_all(store.full("ann/Up/Sub")).unwrap();
     let start_in = |name: &str, key: &str| {
-        let r = store.route(
+        let r = store.route_said(
             "POST",
             &path(&["files", "uploads"]),
             &q(&[("folder", "ann/Up/Sub"), ("name", name), ("size", "100"), ("key", key), ("who", "ann")]),
@@ -518,7 +518,7 @@ fn parts_are_hidden_from_listing_search_and_backup() {
     // The ids every listing and search reads from (a walk of the folders).
     let ids = store.synced_index().unwrap();
     assert!(ids.values().all(|p| !p.contains(".part")), "{ids:?}");
-    let all = json(store.route("GET", &path(&["files"]), &q(&[]), None, b""));
+    let all = json(store.route_said("GET", &path(&["files"]), &q(&[]), None, b""));
     assert!(!names(&all).contains(&id), "{all}");
     let part = format!(".{id}.part.tmp");
     assert_eq!(hidden(&store), vec![part.clone()]);
@@ -664,7 +664,7 @@ fn the_list_shows_only_my_unfinished_uploads() {
     started(&store, "bob", "b.bin", 10, "kb");
     let (done, _) = started(&store, "ann", "c.bin", 4, "kd");
     assert_eq!(code(&put(&store, "ann", &done, 0, b"abcd")), 201);
-    let list = |who: &str| json(store.route("GET", &path(&["files", "uploads"]), &q(&[("who", who)]), None, b""));
+    let list = |who: &str| json(store.route_said("GET", &path(&["files", "uploads"]), &q(&[("who", who)]), None, b""));
     let v = list("ann");
     let ups = v["uploads"].as_array().unwrap();
     assert_eq!(ups.len(), 1, "{v}");
@@ -686,7 +686,7 @@ fn tab_q<'a>(tab: &'a str, more: &[(&'a str, &'a str)]) -> HashMap<String, Strin
 fn start_tab(store: &Store, tab: &str, size: usize) -> R<Reply> {
     let size = size.to_string();
     let q = tab_q(tab, &[("folder", "ann/Up"), ("name", "DSC00001.ARW"), ("size", &size), ("key", "ann/Up/DSC00001.ARW:x"), ("as_is", "1")]);
-    store.route("POST", &path(&["files", "uploads"]), &q, None, b"")
+    store.route_said("POST", &path(&["files", "uploads"]), &q, None, b"")
 }
 
 fn put_tab(store: &Store, tab: &str, id: &str, offset: u64, bytes: &[u8], check: bool) -> R<Reply> {
@@ -695,7 +695,7 @@ fn put_tab(store: &Store, tab: &str, id: &str, offset: u64, bytes: &[u8], check:
     if check {
         more.push(("check", "1"));
     }
-    store.route("PUT", &path(&["files", "uploads", id]), &tab_q(tab, &more), None, bytes)
+    store.route_said("PUT", &path(&["files", "uploads", id]), &tab_q(tab, &more), None, bytes)
 }
 
 /// The ranges the server asks a new sender to send again.
@@ -778,7 +778,7 @@ fn a_second_tab_waits_while_the_first_is_sending() {
     assert_eq!(code(&put_tab(&store, "t1", &id, 0, &bytes[..1_000], false)), 200);
     assert_eq!(code(&start_tab(&store, "t2", 3_000)), 423);
     assert_eq!(code(&put_tab(&store, "t2", &id, 1_000, &bytes[1_000..], false)), 423);
-    assert_eq!(code(&store.route("DELETE", &path(&["files", "uploads", &id]), &tab_q("t2", &[]), None, b"")), 423);
+    assert_eq!(code(&store.route_said("DELETE", &path(&["files", "uploads", &id]), &tab_q("t2", &[]), None, b"")), 423);
     // The first tab carries on undisturbed.
     assert_eq!(code(&put_tab(&store, "t1", &id, 1_000, &bytes[1_000..2_000], false)), 200);
     // Quiet for the lease: the second tab may take it over (after proving the bytes); the first
@@ -899,10 +899,10 @@ fn the_waiting_list_leaves_out_a_part_another_tab_is_sending() {
     let bytes = data(3_000);
     let id = json(start_tab(&store, "t1", 3_000))["upload"].as_str().unwrap().to_string();
     assert_eq!(code(&put_tab(&store, "t1", &id, 0, &bytes[..1_000], false)), 200);
-    let list = |tab: &str| json(store.route("GET", &path(&["files", "uploads"]), &tab_q(tab, &[]), None, b""))["uploads"].as_array().unwrap().len();
+    let list = |tab: &str| json(store.route_said("GET", &path(&["files", "uploads"]), &tab_q(tab, &[]), None, b""))["uploads"].as_array().unwrap().len();
     // Tab B: not shown, and Cancel is refused (the part stays).
     assert_eq!(list("t2"), 0);
-    assert_eq!(code(&store.route("DELETE", &path(&["files", "uploads", &id]), &tab_q("t2", &[]), None, b"")), 423);
+    assert_eq!(code(&store.route_said("DELETE", &path(&["files", "uploads", &id]), &tab_q("t2", &[]), None, b"")), 423);
     assert!(store.upload_record(&id).is_some());
     // Tab A itself still sees its own.
     assert_eq!(list("t1"), 1);

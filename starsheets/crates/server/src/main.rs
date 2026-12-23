@@ -376,11 +376,12 @@ const CONNECT_PAGE: &str = include_str!("connect.html");
 
 /// Checks a files/folders/bin request against what the person may do, fills in where things go
 /// by default (their own folder), and answers sharing and star requests itself. Returns the
-/// query to use, or the answer to send.
+/// query to use and who asks ([`store::Caller`], the store's only word on it), or the answer to send.
 ///
 /// Card 336 S5: it refuses what it does not know. A request whose route-table row names no rule, or
-/// that no arm below judges, stops here; what only the server may say (`refused`, `can_restore`)
-/// is taken out of what the caller sent before any rule runs, and `space` too unless the rule reads it.
+/// that no arm below judges, stops here; what only the server may say (`who`, `refused`,
+/// `can_restore`) and `space` are taken out of what the caller sent before any rule runs; only the Bin's
+/// rule then looks at the `space` they asked for.
 async fn gate(
     app: &Shared,
     m: &str,
@@ -388,13 +389,14 @@ async fn gate(
     mut q: HashMap<String, String>,
     me: Option<auth::User>,
     body: &[u8],
-) -> Result<HashMap<String, String>, Response<Body>> {
+) -> Result<(HashMap<String, String>, store::Caller), Response<Body>> {
     let Some(rule) = routes::gate(m, p) else { return Err(error(404, "not found")) };
-    q.remove("refused");
-    q.remove("can_restore");
-    if !rule.takes_space() {
-        q.remove("space");
+    // Read by the Bin's arm alone, which checks it; no other arm looks at it.
+    let asked_space = q.remove("space");
+    for k in ["who", "refused", "can_restore"] {
+        q.remove(k);
     }
+    let mut by = store::Caller::default();
     if !app.auth {
         // Card 310: with sign-in off the place route still answers (one space, "My files").
         if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "place" {
@@ -409,14 +411,15 @@ async fn gate(
             .await;
             return Err(r.unwrap_or_else(|| error(503, "busy")));
         }
-        // One person, and everything is theirs: they may restore (the store takes silence as no).
-        q.insert("can_restore".into(), "1".into());
-        return Ok(q);
+        // One person with no name, and everything is theirs: nothing refused, and they may restore.
+        by.refused = Some(Default::default());
+        by.can_restore = true;
+        return Ok((q, by));
     }
     let Some(me) = me else { return Err(error(401, "please sign in")) };
     let (p, m) = (p.to_vec(), m.to_string());
     let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    let r = blocking(app, move |app| -> Result<HashMap<String, String>, Response<Body>> {
+    let r = blocking(app, move |app| -> Result<(HashMap<String, String>, store::Caller), Response<Body>> {
         use sharing::{Item, Role};
         let store = &app.store;
         let _ = spaces::ensure_space(store, &me.username);
@@ -439,7 +442,7 @@ async fn gate(
         };
         let home = me.username.clone();
         // Who started a transfer job (Move/Copy across disks): only they see and cancel it.
-        q.insert("who".into(), home.clone());
+        by.who = home.clone();
         let rest: Vec<&str> = p.iter().map(String::as_str).collect();
         let path_q = |q: &HashMap<String, String>, k: &str| store::rel(q.get(k).map(String::as_str)).map_err(|b| error(b.code, &b.msg));
         match (rest.as_slice(), m.as_str()) {
@@ -466,7 +469,7 @@ async fn gate(
             }
             // Many files as one job (card 189): every id checked here with this one Access. One the
             // person may not change, or one that is gone, fails alone with its reason (the job
-            // reports it); the rest go on. `refused` is always set here, never from the request.
+            // reports it); the rest go on. `refused` is set only here.
             (["files", "batch"], "POST") => {
                 let mut refused = serde_json::Map::new();
                 // A move (slice 4): every item's folder too, as one Move checks it.
@@ -514,10 +517,10 @@ async fn gate(
                         refused.insert(id.to_string(), gone());
                     }
                 }
-                q.insert("refused".into(), Value::Object(refused).to_string());
+                by.refused = Some(refused);
                 // Restore-many (card 189 slice 3): names in the person's own Bin, as `bin/restore`.
                 if json["op"] == "restore" {
-                    q.insert("space".into(), home.clone());
+                    by.space = home.clone();
                 }
             }
             // Status and cancel: only the person who started the job (`who`, set above).
@@ -562,7 +565,7 @@ async fn gate(
                     // only editors name or restore. `can_restore` is set here, never from the request.
                     (["versions", ..] | ["history"], "GET") => {
                         need(role, Role::View)?;
-                        q.insert("can_restore".into(), if role >= Role::Edit { "1" } else { "0" }.into());
+                        by.can_restore = role >= Role::Edit;
                     }
                     (["versions", _, "name" | "restore"], "POST") => need(role, Role::Edit)?,
                     ([], "PUT") | (["rename"], "POST") | ([], "DELETE") => need(role, Role::Edit)?,
@@ -813,7 +816,7 @@ async fn gate(
                 // Card 303 S3: `drive=<id>` names a shared drive's Bin (the same as `space=+<id>`);
                 // the drive role is checked in the store (Store::bin_who), under the lock.
                 let drive = q.get("drive").filter(|d| !d.is_empty()).map(|d| format!("+{d}"));
-                let space = match q.get("space").map(String::as_str) {
+                let space = match asked_space.as_deref() {
                     _ if drive.is_some() => {
                         let s = drive.clone().unwrap_or_default();
                         if s.contains('/') {
@@ -822,7 +825,7 @@ async fn gate(
                         s
                     }
                     Some(s) if !s.is_empty() => {
-                        let s = path_q(&q, "space")?;
+                        let s = store::rel(Some(s)).map_err(|b| error(b.code, &b.msg))?;
                         if s.is_empty() || s.contains('/') {
                             return Err(error(400, "which bin?"));
                         }
@@ -833,17 +836,17 @@ async fn gate(
                 if space != home && m == "DELETE" && !drives::is_drive_space(&space) {
                     return Err(error(403, "Only its owner can delete things there for good."));
                 }
-                q.insert("space".into(), space);
+                by.space = space;
             }
             (["usage", ..], _) => {
-                q.insert("space".into(), home.clone());
+                by.space = home.clone();
             }
             // Transfers: `who` (set above) is the whole check.
             _ if rule == routes::Gate::WhoOnly => {}
             // Nothing above judged it: the store's own answer for what it does not know.
             _ => return Err(error(404, "not found")),
         }
-        Ok(q)
+        Ok((q, by))
     })
     .await;
     r.unwrap_or_else(|| Err(error(500, "server error")))
@@ -2033,8 +2036,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         })
         .await;
     }
-    let q = match gate(&app, &m, &p, q, me.clone(), &body).await {
-        Ok(q) => q,
+    let (q, by) = match gate(&app, &m, &p, q, me.clone(), &body).await {
+        Ok(passed) => passed,
         Err(resp) => {
             // Sharing is answered inside the gate: open live rooms check access straight away.
             if m == "POST" && p.last().is_some_and(|l| l == "sharing") && resp.status().is_success() {
@@ -2107,23 +2110,23 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         if m == "GET"
             && p.len() == 1
             && p[0] == "bin"
-            && let Some(listing) = app2.store.bin_page_listing(&q)
+            && let Some(listing) = app2.store.bin_page_listing(&by)
         {
             let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
-            return app2.store.bin_page(&q, listing);
+            return app2.store.bin_page(&q, &by, listing);
         }
         // The Delete forever / Empty Bin confirm's count and size (card 148 step 1): picked under
         // the store lock, measured after it.
         if p.len() == 2 && p[0] == "bin" && p[1] == "summary" && (m == "GET" || m == "POST") {
-            let listing = app2.store.bin_page_listing(&q).ok_or_else(|| store::Bad::new(400, "which bin?"))?;
+            let listing = app2.store.bin_page_listing(&by).ok_or_else(|| store::Bad::new(400, "which bin?"))?;
             let pick = {
                 let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
-                app2.store.bin_summary_pick(&q, &body, listing)?
+                app2.store.bin_summary_pick(&q, &by, &body, listing)?
             };
             return Ok(Reply::Json(app2.store.bin_summary_size(pick), 200));
         }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let r = app2.store.route(&m, &p, &q, if_match.as_deref(), &body);
+        let r = app2.store.route(&m, &p, &q, &by, if_match.as_deref(), &body);
         drop(_g);
         // Card 318: a "being moved" refusal names what moves only to someone who may see it.
         r.map_err(|b| place::worded_for_user(&app2.store, app2.auth, me2.as_ref(), b))

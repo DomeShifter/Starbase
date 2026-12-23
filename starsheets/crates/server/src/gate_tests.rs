@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use crate::tests::{app, cookie_of, owned, post, send};
+use crate::store::Caller;
 use crate::{Shared, auth, gate, store};
 
 const VIC: &str = "s336jvic";
@@ -14,12 +15,12 @@ fn words(p: &[&str]) -> Vec<String> {
     p.iter().map(|s| s.to_string()).collect()
 }
 
-/// What the gate says: the query it hands on, or the status and body it refuses with.
-async fn ask(app: &Shared, m: &str, p: &[&str], q: &[(&str, &str)], me: Option<&str>, body: Value) -> Result<HashMap<String, String>, (u16, Value)> {
+/// What the gate says: the query and the caller it hands on, or the status and body it refuses with.
+async fn ask(app: &Shared, m: &str, p: &[&str], q: &[(&str, &str)], me: Option<&str>, body: Value) -> Result<(HashMap<String, String>, Caller), (u16, Value)> {
     let q = q.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let me = me.map(|n| auth::users(&app.store).into_iter().find(|u| u.username == n).unwrap());
     match gate(app, m, &words(p), q, me, &serde_json::to_vec(&body).unwrap()).await {
-        Ok(q) => Ok(q),
+        Ok(passed) => Ok(passed),
         Err(r) => {
             let code = r.status().as_u16();
             let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
@@ -75,12 +76,12 @@ async fn a_viewer_cannot_send_can_restore() {
     let h = send(&app, &ip, "GET", &format!("/api/files/{id}/history?can_restore=1"), &vic, &[], vec![]).await;
     assert_eq!((h.status, &h.json["can_restore"]), (200, &json!(false)), "{:?}", h.json);
     for tail in ["history", "versions"] {
-        let q = ask(&app, "GET", &["files", &id, tail], &[("can_restore", "1")], Some(VIC), Value::Null).await.unwrap();
-        assert_eq!(q.get("can_restore").map(String::as_str), Some("0"), "{tail}");
+        let (_, by) = ask(&app, "GET", &["files", &id, tail], &[("can_restore", "1")], Some(VIC), Value::Null).await.unwrap();
+        assert!(!by.can_restore, "{tail}");
     }
     // A row that does not say it itself never passes the caller's on.
-    let q = ask(&app, "GET", &["files", &id], &[("can_restore", "1"), ("keep", "me")], Some(VIC), Value::Null).await.unwrap();
-    assert_eq!((q.get("can_restore"), q.get("keep").map(String::as_str)), (None, Some("me")), "{q:?}");
+    let (q, by) = ask(&app, "GET", &["files", &id], &[("can_restore", "1"), ("keep", "me")], Some(VIC), Value::Null).await.unwrap();
+    assert_eq!((by.can_restore, q.get("can_restore"), q.get("keep").map(String::as_str)), (false, None, Some("me")), "{q:?}");
     let v = send(&app, &ip, "GET", &format!("/api/files/{id}/history"), &boss, &[], vec![]).await.json;
     assert_eq!(v["can_restore"], true, "positive control: the owner may: {v}");
     let v = v["versions"][0]["v"].as_str().unwrap();
@@ -92,12 +93,14 @@ async fn a_viewer_cannot_send_can_restore() {
 #[tokio::test]
 async fn the_store_reads_a_missing_can_restore_as_no() {
     let (app, _, _, _, id) = shared_doc().await;
-    for (sent, want) in [(None, false), (Some("0"), false), (Some("yes"), false), (Some("1"), true)] {
+    // In the address it is a setting nobody reads; only the gate's word counts.
+    for (sent, said, want) in [(None, false, false), (Some("1"), false, false), (Some("0"), true, true), (None, true, true)] {
         let q: HashMap<String, String> = sent.map(|v| ("can_restore".to_string(), v.to_string())).into_iter().collect();
-        let Ok(store::Reply::Json(v, 200)) = app.store.route("GET", &words(&["files", &id, "history"]), &q, None, b"") else {
+        let by = Caller { can_restore: said, ..Default::default() };
+        let Ok(store::Reply::Json(v, 200)) = app.store.route("GET", &words(&["files", &id, "history"]), &q, &by, None, b"") else {
             panic!("no history for {sent:?}")
         };
-        assert_eq!(v["can_restore"], want, "{sent:?}");
+        assert_eq!(v["can_restore"], want, "{sent:?} {said}");
     }
 }
 
@@ -106,12 +109,12 @@ async fn a_caller_cannot_send_refused() {
     let (owner, _, _, _, id) = shared_doc().await;
     // Rows that never set it: gone, not handed on.
     for (m, p) in [("GET", vec!["files"]), ("GET", vec!["files", id.as_str()]), ("GET", vec!["files", "batch"]), ("GET", vec!["transfers"])] {
-        let q = ask(&owner, m, &p, &[("refused", "{}"), ("keep", "me")], Some("boss"), Value::Null).await.unwrap();
-        assert_eq!((q.get("refused"), q.get("keep").map(String::as_str)), (None, Some("me")), "{m} {p:?}");
+        let (q, by) = ask(&owner, m, &p, &[("refused", "{}"), ("keep", "me")], Some("boss"), Value::Null).await.unwrap();
+        assert_eq!((by.refused, q.get("refused"), q.get("keep").map(String::as_str)), (None, None, Some("me")), "{m} {p:?}");
     }
     // The one that does: the gate's own answer, not the caller's.
     let q = ask(&owner, "POST", &["files", "batch"], &[("refused", "{\"x\":\"no\"}")], Some("boss"), json!({"op": "bin", "ids": [id]})).await;
-    assert_eq!(q.unwrap().get("refused").map(String::as_str), Some("{}"));
+    assert_eq!(q.unwrap().1.refused, Some(Default::default()));
 
     // Sign-in off, over HTTP: a refusal the caller made up used to be believed.
     let app = app(false);
@@ -151,13 +154,13 @@ async fn space_is_taken_only_by_the_bin() {
     let (app, _, _, _, id) = shared_doc().await;
     let sent = [("space", "boss")];
     for p in [&["files"][..], &["files", &id], &["transfers"]] {
-        let q = ask(&app, "GET", p, &sent, Some(VIC), Value::Null).await.unwrap();
-        assert_eq!(q.get("space"), None, "{p:?}");
+        let (q, by) = ask(&app, "GET", p, &sent, Some(VIC), Value::Null).await.unwrap();
+        assert_eq!((by.space.as_str(), q.get("space")), ("", None), "{p:?}");
     }
-    let q = ask(&app, "GET", &["usage"], &sent, Some(VIC), Value::Null).await.unwrap();
-    assert_eq!(q.get("space").map(String::as_str), Some(VIC), "always one's own storage");
-    let q = ask(&app, "GET", &["bin"], &sent, Some(VIC), Value::Null).await.unwrap();
-    assert_eq!(q.get("space").map(String::as_str), Some("boss"), "positive control: the store then shows only what Vic may see there");
+    let (_, by) = ask(&app, "GET", &["usage"], &sent, Some(VIC), Value::Null).await.unwrap();
+    assert_eq!(by.space, VIC, "always one's own storage");
+    let (_, by) = ask(&app, "GET", &["bin"], &sent, Some(VIC), Value::Null).await.unwrap();
+    assert_eq!(by.space, "boss", "positive control: the store then shows only what Vic may see there");
 }
 
 /// A new file from a template is an upload into `?folder=`: a viewer of that folder is refused.

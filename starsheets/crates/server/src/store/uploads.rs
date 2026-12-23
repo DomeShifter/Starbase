@@ -357,10 +357,10 @@ impl Store {
             .sum()
     }
 
-    /// `api/files/uploads[/ID]` (see the module notes). `who` is set by the sign-in check, never
-    /// taken from the request.
-    pub(super) fn route_uploads(&self, method: &str, p: &[String], q: &HashMap<String, String>, body: &[u8], index: &mut Index) -> R<Reply> {
-        let who = qs(q, "who").unwrap_or("");
+    /// `api/files/uploads[/ID]` (see the module notes). `by.who` comes from the sign-in
+    /// ([`Caller`]), never from the request.
+    pub(super) fn route_uploads(&self, method: &str, p: &[String], q: &HashMap<String, String>, by: &Caller, body: &[u8], index: &mut Index) -> R<Reply> {
+        let who = by.who.as_str();
         let tab = qs(q, "tab").unwrap_or("");
         match (p.len(), method) {
             (2, "POST") => self.start_upload(who, tab, q),
