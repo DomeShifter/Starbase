@@ -541,6 +541,8 @@ fn one_message_at_a_time_and_the_newest_one_shows() {
     says(&d, "Undone: Favourite");
     d.expect_no_text("Took Ann out of 1 picture.");
     assert_eq!(*w.starred.borrow(), stars, "the second Favourite is undone");
+    // The mouse still rests on the bar, which keeps a message up: it goes once the mouse has left.
+    d.h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
     d.frames(30);
     d.expect_no_text("Undone: Favourite");
     assert!(d.h.query_by_label_contains("Took Ann out of 1 picture.").is_some(), "second: {}", d.home().photos.alb.ppl.test_state()["fix"]);
