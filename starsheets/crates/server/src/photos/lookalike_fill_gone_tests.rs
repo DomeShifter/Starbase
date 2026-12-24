@@ -45,8 +45,10 @@ async fn p5_a_column_still_being_read_gives_nothing() {
 enum Gone {
     Deleted,
     Moved,
-    /// Ben shares his folder with ada by name: it leaves her library (card 345 S4, James 19 Dec).
+    /// Ben's server folder is taken back from ada: it leaves her library.
     TakenBack,
+    /// She keeps it, but may only view it from now on.
+    ViewOnly,
     BenBins,
 }
 
@@ -82,7 +84,7 @@ async fn giver_gone(what: &str, how: Gone) {
                 }
             }
             // Ben's copy gives its date to ada's kept copy.
-            Gone::TakenBack | Gone::BenBins => {
+            Gone::TakenBack | Gone::ViewOnly | Gone::BenBins => {
                 let (app, ben) = with_ben(&name, "ben/starbase-mounts/T").await;
                 give(&app, &ben, OLD);
                 let ben_id = ids_of(&app)[&ben].clone();
@@ -91,6 +93,7 @@ async fn giver_gone(what: &str, how: Gone) {
                 if broken {
                     match how {
                         Gone::TakenBack => take(&app, "ben/starbase-mounts/T", "ada").await,
+                        Gone::ViewOnly => super::given_folder::give(&app, "ben/starbase-mounts/T", "ada", "view").await,
                         _ => {
                             let del = send(&app, "DELETE", &format!("/api/files/{ben_id}"), Some("ben"), &[], "").await;
                             assert_eq!(del.status, 200, "setup: Ben bins his copy: {}", del.json);
@@ -102,9 +105,14 @@ async fn giver_gone(what: &str, how: Gone) {
                 if broken {
                     refused_whole(&app, &r, &[MINE], &[MINE, LESSER], &format!("{how:?}"));
                     // Refused for Ben's copy by name.
-                    if matches!(how, Gone::TakenBack) {
+                    let said = match how {
+                        Gone::TakenBack => Some("can't be read"),
+                        Gone::ViewOnly => Some("who may change"),
+                        _ => None,
+                    };
+                    if let Some(said) = said {
                         let why = r.json["changed"].as_str().unwrap_or("");
-                        assert!(why.contains(&ben_id) && why.contains("can't be read"), "refused for Ben's copy: {}", r.json);
+                        assert!(why.contains(&ben_id) && why.contains(said), "refused for Ben's copy: {}", r.json);
                     }
                 } else {
                     assert_eq!(r.status, 200, "control: {}", r.json);
@@ -123,6 +131,11 @@ async fn s2_giver_deleted_refuses() {
 #[tokio::test]
 async fn s2_giver_moved_refuses() {
     giver_gone("lk-gone-moved", Gone::Moved).await;
+}
+
+#[tokio::test]
+async fn s2_bens_folder_turned_to_view_only_refuses() {
+    giver_gone("lk-gone-view", Gone::ViewOnly).await;
 }
 
 #[tokio::test]

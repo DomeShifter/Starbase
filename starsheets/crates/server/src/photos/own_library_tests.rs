@@ -3,6 +3,7 @@
 //! files, in the shared folder, in the drive. Through the routes, in the world of the one-rule
 //! test (ada owns the server, bob and cara are members; cara's `Pics` is shared with nobody).
 
+use super::super::given_folder::{copies_in, give, take};
 use super::*;
 use crate::mounts;
 
@@ -49,6 +50,108 @@ async fn others_pictures_still_open_where_they_live() {
     let strange = get(&w.app, "/api/photos?folder=cara/Pics", Some("bob"), &[]).await;
     assert!(strange.status == 403 || strange.status == 404, "bob has no share there: {} {}", strange.status, strange.json);
     let _ = std::fs::remove_dir_all(&w.root);
+}
+
+/// Card 548, access: a server folder taken back is gone from every Photos view of that account on the
+/// very next request, though each view was asked just before (so every remembered answer held it):
+/// the list and its changes, search, months, ids, numbers, Moments, Places, People, Duplicates,
+/// Look-alikes, an album it was put in, and the picture itself. For the server's owner and for a
+/// member, the folder lying in somebody else's space, "Can change" and "Can view".
+#[tokio::test]
+async fn a_server_folder_taken_back_leaves_every_view_at_once() {
+    for (who, home, access) in [("ada", "bob", "change"), ("bob", "ada", "view")] {
+        let w = world(&format!("own-548-back-{who}")).await;
+        let own: BTreeSet<String> = five(&format!("{who}/Pics")).into_iter().collect();
+        let before = ok(&w.app, "/api/photos?counts=1", who).await;
+        // cara's pictures (their faces are known), copied into the server folder.
+        let dir = format!("{home}/starbase-mounts/Disk548");
+        let from = five("cara/Pics");
+        let new = copies_in(&w.app, &dir, &from.iter().map(String::as_str).collect::<Vec<_>>()).await;
+        let given: BTreeSet<String> = new.keys().cloned().collect();
+        let mut ids = w.ids.clone();
+        ids.extend(new.clone());
+        let w = World { ids, ..w };
+        give(&w.app, &dir, who, access).await;
+
+        // Control: every screen holds the given pictures.
+        let both: BTreeSet<String> = own.union(&given).cloned().collect();
+        assert_eq!(w.library(who), both, "{who}: the rule");
+        let s = screens(&w, who).await;
+        agree(who, &both, &s);
+        assert_eq!((s.duplicates, s.lookalikes), (pairs(&both), contents(&both).len() as u64), "{who}: Duplicates and Look-alikes");
+        let one = new[&format!("{dir}/u1.jpg")].clone();
+        let album = send(&w.app, "POST", "/api/photos/albums", Some(who), &[], &json!({"name": "Trip"}).to_string()).await.json["id"].clone();
+        let album = format!("/api/photos/albums/{}", album.as_str().expect("an album"));
+        let mine = &w.ids[&format!("{who}/Pics/u1.jpg")];
+        let put = send(&w.app, "POST", &format!("{album}/add"), Some(who), &[], &json!({"files": [one, mine]}).to_string()).await;
+        assert_eq!(put.json["added"], json!(2), "{}", put.json);
+
+        let since = ok(&w.app, "/api/photos?all=1", who).await["gen"].as_str().expect("a stamp").to_string();
+        let moments: Vec<String> = ok(&w.app, "/api/photos/events", who).await["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| format!("/api/photos/events?event={}", e["id"].as_str().unwrap().replace(' ', "%20")))
+            .collect();
+        let mut views: Vec<String> = [
+            "/api/photos?all=1",
+            "/api/photos?all=1&sort=taken&desc=1&q=u1",
+            "/api/photos?all=1&ids=1&tz=0",
+            "/api/photos?all=1&month=2024-07&tz=0&sort=taken&desc=1",
+            "/api/photos/places?all=1",
+            "/api/photos/people",
+            "/api/photos/duplicates",
+            album.as_str(),
+        ]
+        .map(str::to_string)
+        .to_vec();
+        views.extend(moments);
+        // Asked twice each: the second answer is the remembered one, and it holds the pictures.
+        for _ in 0..2 {
+            for url in &views {
+                assert!(!w.paths_in(&ok(&w.app, url, who).await).is_disjoint(&given), "control, {who}: {url} holds them");
+            }
+        }
+        let months = ok(&w.app, "/api/photos?all=1&months=1&tz=0", who).await;
+        let counts = ok(&w.app, "/api/photos?counts=1", who).await;
+        assert_eq!((&months["total"], &counts["total"]), (&json!(10), &json!(10)), "control, {who}: {months} {counts}");
+        let picture = [format!("/api/photos/thumb/{one}/256"), format!("/api/photos/info/{one}"), format!("/api/photos/faces/{one}")];
+        for url in &picture {
+            assert_eq!(get(&w.app, url, Some(who), &[]).await.status, 200, "control, {who}: {url}");
+        }
+
+        take(&w.app, &dir, who).await;
+        // Whole answers are looked through: no id, no path and no folder name of it anywhere.
+        let gone = |url: &str, v: &Value| {
+            let left: Vec<String> = w.paths_in(v).intersection(&given).cloned().collect();
+            assert!(left.is_empty() && !v.to_string().contains("Disk548"), "{who}: {url} after the folder was taken back: {left:?} {v}");
+        };
+        let news = ok(&w.app, &format!("/api/photos?all=1&since={since}"), who).await;
+        assert_eq!(news["full"], json!(false), "{who}: only what changed: {news}");
+        assert_eq!(w.paths_in(&news["removed"]), given, "{who}: the open list is told to drop them");
+        gone("the changes", &news["changed"]);
+        for url in views.iter().map(String::as_str).chain(["/api/photos/lookalikes", "/api/photos/albums", "/api/photos/shared"]) {
+            // A moment that had only their pictures too may be gone itself.
+            let g = get(&w.app, url, Some(who), &[]).await;
+            assert!(g.status == 200 || url.contains("event="), "{who}: {url}: {} {}", g.status, g.json);
+            gone(url, &g.json);
+        }
+        let months = ok(&w.app, "/api/photos?all=1&months=1&tz=0", who).await;
+        let counts = ok(&w.app, "/api/photos?counts=1", who).await;
+        assert_eq!((&months["total"], &counts["total"]), (&json!(5), &json!(5)), "{who}: {months} {counts}");
+        assert_eq!(counts["folders"], before["folders"], "{who}: the side menu's numbers");
+        for url in &picture {
+            assert_ne!(get(&w.app, url, Some(who), &[]).await.status, 200, "{who}: {url}");
+        }
+        assert_ne!(get(&w.app, &format!("/api/photos?folder={dir}"), Some(who), &[]).await.status, 200, "{who}: the folder itself");
+        // And every screen is what it was before the folder was given.
+        let s = screens(&w, who).await;
+        agree(who, &own, &s);
+        assert_eq!((s.duplicates, s.lookalikes), (pairs(&own), contents(&own).len() as u64), "{who}: Duplicates and Look-alikes");
+        // The account it lies in keeps it.
+        assert!(w.library(home).is_superset(&given), "{home} still has them");
+        let _ = std::fs::remove_dir_all(&w.root);
+    }
 }
 
 /// A store with three accounts and one picture at each of `paths`; ada owns the server.

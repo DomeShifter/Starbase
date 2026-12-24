@@ -56,6 +56,7 @@ async fn page_requests_of_two_people_build_each_allowed_set_once() {
     assert_eq!(names(&page(&app, "ben", 0).await, false), ["a.jpg", "b.jpg"], "ben's own pair is a stack");
     // Card 548 (James, 24 Dec: "Just show my photos."): the server's owner has her own only.
     assert!(bens(&page(&app, "ada", 0).await).is_empty(), "ben's pictures are not in the owner's library");
+    assert_eq!(allowed_now(&app, user(&app, "ada")).await.len(), 1, "her set holds her own z.jpg");
     let pushed = || super::vis_cache::PUSHED_OUT.load(std::sync::atomic::Ordering::SeqCst);
     // Everything the kept set is checked against (`AllowedKept::fresh`) that can move on its own
     // while the round runs: the visibility count, the listing count, the shared cache being

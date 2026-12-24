@@ -58,7 +58,13 @@ pub(super) async fn copies_in(app: &Shared, dir: &str, from: &[&str]) -> HashMap
         }
     }
     hand_out(app, None, &paths).await;
-    paths.into_iter().map(|p| (p.clone(), app.store.give_id(&p))).collect()
+    // The id `hand_out` gave each of them. (`give_id` would write a SECOND id for the same path; which
+    // of the two a view uses then differs from one read to the next.)
+    let index = app.store.index();
+    let ids: HashMap<String, String> = index.iter().filter(|(_, p)| paths.contains(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
+    assert_eq!(index.values().filter(|p| paths.contains(p)).count(), paths.len(), "one id for each copy");
+    assert_eq!(ids.len(), paths.len(), "every copy has an id");
+    ids
 }
 
 /// The server's owner gives `dir` to `to` ("view" or "change"), who adds it to their Photos.

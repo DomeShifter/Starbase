@@ -1234,7 +1234,10 @@ async fn s11_compare_cells_follow_photos_access_per_role_and_locked() {
         assert_eq!(c.status, 200, "{}", c.json);
         let ct = c.json.to_string();
         assert!(
-            !ct.contains("Grandma") && !ct.contains("ben/starbase-mounts/T") && !ct.contains(&th["ben/starbase-mounts/T/a.jpg"]),
+            !ct.contains("Grandma")
+                && !ct.contains("ben/T")
+                && !ct.contains("ben/starbase-mounts/T")
+                && !ct.contains(&th["ben/starbase-mounts/T/a.jpg"]),
             "cy {read}: {ct}"
         );
     }
@@ -1243,7 +1246,11 @@ async fn s11_compare_cells_follow_photos_access_per_role_and_locked() {
     assert_eq!(d.status, 200, "{}", d.json);
     let dt = d.json.to_string();
     assert!(
-        !dt.contains("Grandma") && !dt.contains("a.jpg") && !dt.contains("ben/starbase-mounts/T") && !dt.contains(&th["ben/starbase-mounts/T/a.jpg"]),
+        !dt.contains("Grandma")
+            && !dt.contains("a.jpg")
+            && !dt.contains("ben/T")
+            && !dt.contains("ben/starbase-mounts/T")
+            && !dt.contains(&th["ben/starbase-mounts/T/a.jpg"]),
         "dan: {dt}"
     );
     // LOCKED: Ada moves c.jpg to Locked; it leaves her group, its cells and its files.
@@ -1467,7 +1474,7 @@ async fn r1031_details_date_ignores_an_edit_shared_copys_date() {
 #[tokio::test]
 async fn r1031_ben_keep_names_never_reach_a_stranger_with_an_identical_copy() {
     use super::lookalike_keep_moves_tests::{KEEP, binned, body, ids_of, side_of};
-    use super::lookalike_v3_tests::{app_with, group, only_pairs, tag_people};
+    use super::lookalike_v3_tests::{app_with, group, only_pairs, pairs, tag_people};
     let f = [("ben/T/a.jpg", (80, 60)), ("ben/T/b.jpg", (72, 54)), ("dan/D/a.jpg", (80, 60)), ("dan/D/c.jpg", (64, 48)), ("ada/M/c.jpg", (64, 48))];
     let (app, th) = app_with("r1031-leak", &["ada", "ben", "dan"], &f).await;
     assert_eq!(th["ben/T/a.jpg"], th["dan/D/a.jpg"], "setup: identical pictures share a thumbnail key");
@@ -1500,7 +1507,9 @@ async fn r1031_ben_keep_names_never_reach_a_stranger_with_an_identical_copy() {
     let _ = copies_in(&app, dir, &["ben/T/a.jpg"]).await;
     give(&app, dir, "ada", "view").await;
     super::lookalike_cache_tests::worker_done(&app).await;
-    only_pairs(&app, &th, &[("dan/D/a.jpg", "dan/D/c.jpg", "colours")]).await;
+    // `pairs`, not `only_pairs`: that one waits for as many sketches as pictures, and the sketch of
+    // Ben's b.jpg, in the Bin now, stays.
+    pairs(&app, &th, &[("dan/D/a.jpg", "dan/D/c.jpg", "colours")]);
     // Roles: ada has the server folder too (view), so its names show in her Look-alikes
     // (James 14 Dec; positive control of the same read).
     let t = std::time::Instant::now();
