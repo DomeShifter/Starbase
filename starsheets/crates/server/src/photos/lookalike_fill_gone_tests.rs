@@ -47,8 +47,6 @@ enum Gone {
     Moved,
     /// Ben's server folder is taken back from ada: it leaves her library.
     TakenBack,
-    /// She keeps it, but may only view it from now on.
-    ViewOnly,
     BenBins,
 }
 
@@ -84,7 +82,7 @@ async fn giver_gone(what: &str, how: Gone) {
                 }
             }
             // Ben's copy gives its date to ada's kept copy.
-            Gone::TakenBack | Gone::ViewOnly | Gone::BenBins => {
+            Gone::TakenBack | Gone::BenBins => {
                 let (app, ben) = with_ben(&name, "ben/starbase-mounts/T").await;
                 give(&app, &ben, OLD);
                 let ben_id = ids_of(&app)[&ben].clone();
@@ -93,7 +91,6 @@ async fn giver_gone(what: &str, how: Gone) {
                 if broken {
                     match how {
                         Gone::TakenBack => take(&app, "ben/starbase-mounts/T", "ada").await,
-                        Gone::ViewOnly => super::given_folder::give(&app, "ben/starbase-mounts/T", "ada", "view").await,
                         _ => {
                             let del = send(&app, "DELETE", &format!("/api/files/{ben_id}"), Some("ben"), &[], "").await;
                             assert_eq!(del.status, 200, "setup: Ben bins his copy: {}", del.json);
@@ -105,14 +102,9 @@ async fn giver_gone(what: &str, how: Gone) {
                 if broken {
                     refused_whole(&app, &r, &[MINE], &[MINE, LESSER], &format!("{how:?}"));
                     // Refused for Ben's copy by name.
-                    let said = match how {
-                        Gone::TakenBack => Some("can't be read"),
-                        Gone::ViewOnly => Some("who may change"),
-                        _ => None,
-                    };
-                    if let Some(said) = said {
+                    if matches!(how, Gone::TakenBack) {
                         let why = r.json["changed"].as_str().unwrap_or("");
-                        assert!(why.contains(&ben_id) && why.contains(said), "refused for Ben's copy: {}", r.json);
+                        assert!(why.contains(&ben_id) && why.contains("can't be read"), "refused for Ben's copy: {}", r.json);
                     }
                 } else {
                     assert_eq!(r.status, 200, "control: {}", r.json);
@@ -131,11 +123,6 @@ async fn s2_giver_deleted_refuses() {
 #[tokio::test]
 async fn s2_giver_moved_refuses() {
     giver_gone("lk-gone-moved", Gone::Moved).await;
-}
-
-#[tokio::test]
-async fn s2_bens_folder_turned_to_view_only_refuses() {
-    giver_gone("lk-gone-view", Gone::ViewOnly).await;
 }
 
 #[tokio::test]
@@ -176,6 +163,40 @@ async fn s2_a_giver_taken_back_from_the_caller_after_the_page_refuses() {
             assert_eq!(date_of(&app, a).as_deref(), Some(OLD), "control: ada's date is written");
         }
         assert_eq!((std::fs::read(app.store.full(adas)).unwrap(), side_of(&app, adas)), before, "ada's files are byte-identical");
+    }
+}
+
+/// The giver stays readable, but the page's "may change it" is no longer so: Ben, a member, had ada's
+/// server folder as "Can change" and has it as "Can view" when he presses Keep: refused whole, for
+/// that copy by name. Control: the same scene, not turned, writes ada's date.
+#[tokio::test]
+async fn s2_a_giver_turned_to_view_only_after_the_page_refuses() {
+    let (a, e, dir) = ("ben/T/a.jpg", "ben/T/e.jpg", "ada/starbase-mounts/V");
+    let adas = format!("{dir}/b.jpg");
+    for broken in [false, true] {
+        let name = if broken { "lk-gone-view-turned" } else { "lk-gone-view-there" };
+        let f = [("zoe/Z/z.jpg", (40, 30)), (a, (80, 60)), (e, (72, 54)), (adas.as_str(), (64, 48))];
+        // zoe owns the server: its owner may change every file, whatever a folder's setting says.
+        let (app, th) = app_with(name, &["zoe", "ben", "ada"], &f).await;
+        super::given_folder::give(&app, dir, "ben", "change").await;
+        super::hold_index_lag(&app.store.root);
+        pairs(&app, &th, &[(a, e, "saved"), (a, &adas, "saved"), (e, &adas, "saved")]);
+        give(&app, &adas, OLD);
+        let adas_id = ids_of(&app)[&adas].clone();
+        let (g, p) = fresh(&app, "ben", "a.jpg").await;
+        assert_eq!(v3(&p, "a.jpg", "plan")["added"], json!([date_from(&p, "b.jpg", OLD, None)]), "setup: {g}");
+        if broken {
+            super::given_folder::give(&app, dir, "ben", "view").await;
+        }
+        let r = keep_fill(&app, "ben", &g, &[&id(&p, "e.jpg")]).await;
+        if broken {
+            refused_whole(&app, &r, &[a], &[a, e], "ada's folder is Can view now");
+            let why = r.json["changed"].as_str().unwrap_or("");
+            assert!(why.contains(&adas_id) && why.contains("who may change"), "refused for ada's copy: {}", r.json);
+        } else {
+            assert_eq!((r.status, binned(&r.json)), (200, vec![id(&p, "e.jpg")]), "control: {}", r.json);
+            assert_eq!(date_of(&app, a).as_deref(), Some(OLD), "control: ada's date is written");
+        }
     }
 }
 

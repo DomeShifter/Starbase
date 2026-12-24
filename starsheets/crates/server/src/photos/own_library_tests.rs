@@ -62,6 +62,12 @@ async fn a_server_folder_taken_back_leaves_every_view_at_once() {
     for (who, home, access) in [("ada", "bob", "change"), ("bob", "ada", "view")] {
         let w = world(&format!("own-548-back-{who}")).await;
         let own: BTreeSet<String> = five(&format!("{who}/Pics")).into_iter().collect();
+        // Only their own Pics, said in Settings: adding a folder to an account that never chose saves
+        // "all of My files", which would switch Photos on for the rest of it as well.
+        for (setting, body) in [("mode", json!({"mode": "only"})), ("only", json!({"path": format!("{who}/Pics")}))] {
+            let r = send(&w.app, "POST", &format!("/api/library-paths/photos-{setting}"), Some(who), &[], &body.to_string()).await;
+            assert_eq!(r.status, 200, "{who}: {setting}: {}", r.json);
+        }
         let before = ok(&w.app, "/api/photos?counts=1", who).await;
         // cara's pictures (their faces are known), copied into the server folder.
         let dir = format!("{home}/starbase-mounts/Disk548");
