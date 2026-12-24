@@ -41,7 +41,7 @@ fn the_card_shows_when_each_entry_was_written() {
         .with_size(vec2(1280.0, 800.0))
         .allow_missing_glyphs()
         .with_accessibility_check(false)
-        .build_ui(|ui| comments.ui(&mut a, ui));
+        .build_ui(|ui| comments.ui(&mut a, ui, false));
     h.run_steps(4);
     // Both times are drawn on the card (found by their words), next to the words they belong to.
     h.get_by_label(&t[0]);
