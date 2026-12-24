@@ -172,7 +172,7 @@ def people(s, two):
         if any(map(fits, got)): break
         m.move(650, 450); m.wheel(0, 500); p.zz(.8)
     want("Settings > People: the name to sign in with is really copied", any(map(fits, got)), got)
-    want("Settings > People: a person's name is really copied", any(SAMENAME in g for g in got) or any(" " in g or g.istitle() for g in got), got); c.close()
+    want("Settings > People: a person's name is really copied", any(SAMENAME in g for g in got), got); c.close()
 
 
 def share_window(p):
