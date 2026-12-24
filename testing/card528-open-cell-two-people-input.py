@@ -4,11 +4,14 @@ the sheet. Enter then enters her text in her own cell or, when that cell's place
 her whole text, which can be copied. One line per case; both screens hold the same at the end.
 `reconnect` cuts Ada's connection while Ben works; `whole file again` keeps his change from her and then asks the server for
 the file, as the app does when its copy differs.
+Card 533: the same for a formula whose cells moved while her own cell did not, and for a day picked in a cell's calendar
+(`CAL`: the day is clicked where it stood, so a calendar that closed leaves nothing to write).
 When her whole sheet is deleted the page itself looks different: that case takes the corner anew (`GONE`). A box that came too
 early would be closed by her own Enter and then miss, so it still fails.
 Run: TESTN=<n> SBK_SKIP_UP=1 SBK_BROWSER=chromium|firefox starbase-browser-kit run JOB testing/card528-open-cell-two-people-input.py
 Exit 1 on any FAIL, 3 when the test itself is broken (a control that fails, no live connection)."""
 import json, os, re, secrets, sys, time
+from datetime import date
 from urllib.parse import quote
 from starbase_browser import session, _store_js, _login, J
 
@@ -50,11 +53,16 @@ SORT = {"range": "A1:D10", "header": True, "keys": [{"column": "A", "order": "de
 GONE = None
 KEYS_PASTE = [("KEYS", ["D8", "Control+c", "D15", "Control+v"])]
 TWO = [("home.insertSheet", {"name": "Two"}), ("sheet.activate", {"sheet": 0})]
+DATES = [("data.validation", {"range": "B5", "type": "date", "operator": "between", "formula1": "1", "formula2": "2958465"})]
 CASES = [
     ("control: Ben types elsewhere", [], "hers", [("cell.set", {"cell": "D8", "input": "ben"})], "bob", True),
     ("row inserted above", [], "hers", [("home.insertRows", {"rows": "2:2"})], "bob", False),
     ("row inserted above, by herself in a second tab", [], "hers", [("home.insertRows", {"rows": "2:2"})], "ada", False),
     ("row inserted above, formula", [], "=", [("home.insertRows", {"rows": "2:2"})], "bob", False),
+    ("formula, row inserted between her cell and what it points to", [], "=C9", [("home.insertRows", {"rows": "7:7"})], "bob", False),
+    ("formula, row inserted below all", [], "=C9", [("home.insertRows", {"rows": "12:12"})], "bob", True),
+    ("calendar, row inserted above", DATES, "CAL", [("home.insertRows", {"rows": "2:2"})], "bob", False),
+    ("calendar, row inserted below", DATES, "CAL", [("home.insertRows", {"rows": "8:8"})], "bob", True),
     ("row inserted below", [], "hers", [("home.insertRows", {"rows": "8:8"})], "bob", True),
     ("row deleted above", [], "hers", [("home.deleteRows", {"rows": "2:2"})], "bob", False),
     ("her row deleted", [], "hers", [("home.deleteRows", {"rows": "5:5"})], "bob", False),
@@ -109,7 +117,9 @@ def main():
             q.bring_to_front(); q.click("#t"); q.keyboard.press("Control+a"); q.keyboard.press("Control+v"); time.sleep(0.4)
             got = q.input_value("#t"); q.close(); p.bring_to_front(); time.sleep(0.3); return got
 
+        only = [a[5:] for a in sys.argv[1:] if a.startswith("only=")]
         for n, (name, setup, typed, ops, who, enters) in enumerate(CASES):
+            if only and not any(name.startswith(o) for o in only): continue
             r = ca.request.post(s.base + f"/api/new?kind=sheet&name={quote(s.unique('c528'))}&folder=&token=r{secrets.token_hex(5)}")
             if not r.ok: invalid(f"new {r.status}")
             fid = r.json()["id"]
@@ -130,6 +140,10 @@ def main():
             pa.bring_to_front(); clear = corner(pa)
             if typed == "=":
                 pa.keyboard.type("="); time.sleep(0.5); pa.mouse.click(*c3); time.sleep(0.5); pa.keyboard.type("*2"); whole = "=C3*2"
+            elif typed == "CAL":
+                pa.keyboard.press("F2"); whole = ""
+                day = wait(lambda: state(pa).get("datePicker") and (state(pa).get("targets") or {}).get("date-picker:today"), 10)
+                if not day: invalid(f"{name}: no calendar")
             elif typed == "BAR":
                 pa.mouse.click(600, 128); time.sleep(0.5); pa.keyboard.press("Control+a"); pa.keyboard.type("he"); whole = "he"
             else: pa.keyboard.type(typed); whole = typed
@@ -158,6 +172,18 @@ def main():
             pa.bring_to_front(); time.sleep(0.6); clear = corner(pa) if enters is GONE else clear
             early = corner(pa) != clear
             pa.screenshot(path=os.path.join(s.shots, shot + "-0heard.png"))
+            if typed == "CAL":
+                still = bool(state(pa).get("datePicker")); pa.mouse.click(*day); time.sleep(2); pa.keyboard.press("Escape"); time.sleep(0.8)
+                pa.screenshot(path=os.path.join(s.shots, shot + "-1day-clicked.png")); after = cells(pb)
+                same = wait(lambda: cells(pa) == cells(pb), 15)
+                moved = {k: (before.get(k), after.get(k)) for k in sorted({*before, *after}) if before.get(k) != after.get(k)}
+                today = (date.today() - date(1899, 12, 30)).days  # the state holds a date as its number; midnight may pass
+                ok = same and still == enters and (list(moved) == [hers] and moved[hers][1] in (str(today), str(today - 1)) if enters else not moved)
+                if not ok: FAILS.append(name)
+                if any(k != hers or not enters for k in moved): WRONG.append(name)
+                print(f"{'PASS' if ok else 'FAIL'} {B} | {name} | the day changed {moved} | calendar still open before the click {still} | same screens {bool(same)}", flush=True)
+                for p in (pa, pb): p.close()
+                continue
             pa.keyboard.type("12"); time.sleep(0.5)
             whole += "12"
             pa.screenshot(path=os.path.join(s.shots, shot + "-1typing-on.png"))
