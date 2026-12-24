@@ -1154,6 +1154,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             p[1].clone(),
             headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string),
             headers.get("x-comment-ids").and_then(|v| v.to_str().ok()).map(str::to_string),
+            headers.get("x-docs-mode").map(|v| v.to_str().unwrap_or("?").to_string()),
             body.clone(),
         )
         .await
