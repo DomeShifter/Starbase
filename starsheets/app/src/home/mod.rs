@@ -78,9 +78,9 @@ mod notes;
 mod photo_edit;
 #[cfg(test)]
 mod photo_tree_tests;
+mod photos;
 #[cfg(test)]
 mod photos_drive_tests;
-mod photos;
 #[cfg(test)]
 mod photos_first_tests;
 mod share_notices;
