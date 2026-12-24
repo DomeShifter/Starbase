@@ -263,3 +263,34 @@ async fn a_folder_has_no_public_link() {
     let r = c.post(&c.bob, &c.folder_sharing(), json!({"public": {"on": true}})).await;
     assert_eq!(r.status, 403, "{}", r.json);
 }
+
+/// Card 471: "everyone" means whoever is on the list when the request arrives, also somebody the
+/// page didn't know of; other people's shares and the folder's own list stay as they are.
+#[tokio::test]
+async fn stop_sharing_with_everyone_means_everyone_on_the_list_now() {
+    let c = cast().await;
+    // The page knew Bob, Cat and Dan; Eve was added since.
+    assert_eq!(c.post(&c.bob, &c.file_sharing(), json!({"people": {"eve": "view"}})).await.status, 200);
+    let body = json!({"people": {"bob": "remove", "cat": "remove", "dan": "remove"}, "everyone": "remove", "link": "none", "public": {"on": false}});
+    let r = c.post(&c.ann, &c.file_sharing(), body).await;
+    assert_eq!((r.status, usernames(&r.json)), (200, vec!["ann".to_string()]), "{}", r.json);
+    assert!(matches!(c.get(&c.eve, &c.file_sharing()).await.status, 403 | 404), "eve");
+    // The folder has its own list: Bob still has it through there, and nobody was dropped from it.
+    assert_eq!(usernames(&c.get(&c.ann, &c.folder_sharing()).await.json), ["ann", "bob", "cat", "dan"]);
+    // A folder the same way, by somebody who may share it but doesn't own it.
+    let r = c.post(&c.bob, &c.folder_sharing(), json!({"everyone": "remove", "link": "none"})).await;
+    assert_eq!((r.status, usernames(&r.json)), (200, vec!["ann".to_string()]), "{}", r.json);
+}
+
+/// Card 471: any other word for everyone is refused and changes nothing.
+#[tokio::test]
+async fn everyone_can_only_be_removed() {
+    let c = cast().await;
+    for bad in [json!("edit"), json!(true), json!({"role": "remove"})] {
+        let r = c.post(&c.ann, &c.file_sharing(), json!({"people": {"bob": "remove"}, "everyone": bad})).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.json);
+    }
+    let r = c.post(&c.dan, &c.file_sharing(), json!({"everyone": "remove"})).await;
+    assert_eq!(r.status, 403, "Can view may not: {}", r.json);
+    assert_eq!(usernames(&c.get(&c.ann, &c.file_sharing()).await.json), ["ann", "bob", "cat", "dan"]);
+}

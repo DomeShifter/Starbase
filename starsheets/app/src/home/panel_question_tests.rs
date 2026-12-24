@@ -232,3 +232,45 @@ fn panel_question_for_another_item_than_the_one_shown_is_dropped_by_the_dialog_i
     d.frames(2);
     assert!(d.home().panel.confirm_stop.is_some() && d.home().panel.confirm_public.is_some());
 }
+
+/// `GET api/files/a1/sharing` with these people on it.
+fn access(with: &[&str]) -> Value {
+    let mut people = vec![json!({"username": "ada", "role": "owner"})];
+    people.extend(with.iter().map(|w| json!({"username": w, "role": "edit"})));
+    json!({"people": people, "link": "none", "you": "owner", "folder": false, "public": {"on": false}})
+}
+
+/// Card 471: the question reads the list again and names who is on it now; Yes means everyone,
+/// whether that answer came, came late or never came.
+#[test]
+fn panel_question_stop_sharing_names_and_means_everyone_on_the_list_now() {
+    for answered in [true, false] {
+        let (s, mut d) = world();
+        open(&mut d, a());
+        assert_eq!(s.answer_held("api/files/a1/sharing", |_| Reply::Json(200, access(&["bob"]))), 1, "the panel's own read");
+        d.frames(4);
+        press(&mut d, "sharing:stop:a1");
+        d.expect_text("Bob (can change)");
+        if answered {
+            assert_eq!(s.answer_held("api/files/a1/sharing", |_| Reply::Json(200, access(&["bob", "cleo"]))), 1, "read again for the question");
+            d.frames(4);
+            d.expect_text("Bob (can change), Cleo (can change)");
+        }
+        press(&mut d, STOP);
+        let all = sent(&s);
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!((all[0].0.as_str(), &all[0].1["everyone"], &all[0].1["people"]["bob"]), ("api/files/a1/sharing", &json!("remove"), &json!("remove")));
+    }
+}
+
+/// Card 471: the others were taken off meanwhile: the question says so, never " will lose access".
+#[test]
+fn panel_question_stop_sharing_with_nobody_left_says_so() {
+    let (s, mut d) = world();
+    open(&mut d, a());
+    press(&mut d, "sharing:stop:a1");
+    s.answer_held("api/files/a1/sharing", |_| Reply::Json(200, access(&[])));
+    d.frames(4);
+    d.expect_text("Nobody else has access");
+    d.expect_no_text("will lose access");
+}

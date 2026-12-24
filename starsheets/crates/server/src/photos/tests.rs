@@ -837,6 +837,8 @@ mod scan_now_tests;
 mod search_months_tests;
 #[path = "settle_scan_tests.rs"]
 mod settle_scan_tests;
+#[path = "shared_albums_kept_tests.rs"]
+mod shared_albums_kept_tests;
 #[path = "shared_albums_tests.rs"]
 mod shared_albums_tests;
 #[path = "shared_page_paging_tests.rs"]

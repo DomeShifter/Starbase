@@ -209,6 +209,10 @@ fn d_name(d: &Option<ShareDialog>) -> String {
 }
 
 #[cfg(test)]
+#[path = "share_tests.rs"]
+mod share_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
