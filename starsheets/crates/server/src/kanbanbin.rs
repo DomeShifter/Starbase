@@ -77,13 +77,16 @@ pub(crate) fn number(card: &Value) -> Option<u64> {
     card.get("number").and_then(Value::as_u64)
 }
 
+/// Cards that look alike: all that is on each, and its place.
+type Places = Vec<(Value, String)>;
+
 /// Cards found by the shared same-card rule (review L5: `starsheets_sync::clash::same_card`, the
 /// rule the app's merge uses): ids decide when both cards have one, otherwise number + content.
 #[derive(Default)]
 struct Cards {
-    by_uid: HashMap<u64, Vec<(Value, String)>>,
-    by_nc: HashMap<(Option<u64>, String), Vec<(Value, String)>>,
-    zero: HashMap<(Option<u64>, String), Vec<(Value, String)>>,
+    by_uid: HashMap<u64, Places>,
+    by_nc: HashMap<(Option<u64>, String), Places>,
+    zero: HashMap<(Option<u64>, String), Places>,
 }
 
 impl Cards {
@@ -109,8 +112,8 @@ impl Cards {
     fn find<'a>(&'a self, card: &Value, exact: bool) -> Option<&'a String> {
         let (n, c) = (number(card), content(card));
         let all = if exact { whole(card) } else { Value::Null };
-        let pick = |v: &'_ Vec<(Value, String)>| v.iter().position(|(other, _)| !exact || *other == all);
-        let of = |v: Option<&'a Vec<(Value, String)>>| v.and_then(|v| pick(v).map(|i| &v[i].1));
+        let pick = |v: &Places| v.iter().position(|(other, _)| !exact || *other == all);
+        let of = |v: Option<&'a Places>| v.and_then(|v| pick(v).map(|i| &v[i].1));
         match uid(card) {
             0 => of(self.by_nc.get(&(n, c))),
             u => of(self.by_uid.get(&u)).or_else(|| of(self.zero.get(&(n, c)))),
