@@ -299,8 +299,13 @@ mod tests {
         h.run();
         let (plain, menu) = (h.state()[0], h.state()[1]);
         assert!((menu.width() - plain.width() - GAP - ARROW_W).abs() < 0.5, "room for the arrow: {plain:?} {menu:?}");
-        let arrows: Vec<egui::Rect> =
-            h.output().shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.closed && p.points.len() == 3)).map(|s| s.shape.visual_bounding_rect()).collect();
+        let arrows: Vec<egui::Rect> = h
+            .output()
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.closed && p.points.len() == 3))
+            .map(|s| s.shape.visual_bounding_rect())
+            .collect();
         assert_eq!(arrows.len(), 1, "only the one that opens a menu: {arrows:?}");
         assert!(menu.contains_rect(arrows[0]) && arrows[0].left() > menu.center().x, "{arrows:?} in {menu:?}");
     }
