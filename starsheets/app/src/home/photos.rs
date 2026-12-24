@@ -48,6 +48,8 @@ pub(super) use map::mini_map_shown;
 #[cfg(test)]
 mod months_tests;
 mod people;
+#[cfg(test)]
+mod person_actions_tests;
 mod pick;
 pub(crate) mod scan;
 mod scrub;
