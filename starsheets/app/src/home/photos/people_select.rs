@@ -174,7 +174,7 @@ impl PhotoMode {
             SelectionAction::plain(&yes, n >= 1).short("Yes"),
             SelectionAction::plain("Not a face", n >= 1),
             SelectionAction::plain("Hide", n >= 1),
-            SelectionAction::plain("Their pictures ▾", n >= 1).short("Pictures ▾"),
+            SelectionAction::plain("Their pictures", n >= 1).short("Pictures").menu(),
             SelectionAction::plain("Select all shown", true).short("All shown"),
             SelectionAction::plain("Next 100", true),
             SelectionAction::plain("Cancel", true),
