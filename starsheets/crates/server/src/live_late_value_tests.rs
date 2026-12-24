@@ -598,27 +598,23 @@ fn late_value_when_the_filter_changed() {
     }
 }
 
-/// More moves than the room keeps: what was made before the forgotten ones is refused and named, what
-/// was made after them is not.
+/// A row put in, then more than the room keeps of what only hides rows: those refuse no typed value,
+/// but the forgotten row still does. What was made after it is not refused.
 #[test]
 fn late_value_after_more_moves_than_are_kept() {
     let (app, file, mut a, mut b) = both();
-    let mut c = Person::new(&app, &file, "cy");
-    let far = || vec![("home.insertRows", json!({ "rows": "40:40" }))];
-    b.does(&far());
-    b.settle(&app, &file);
-    c.settle(&app, &file);
-    for _ in 0..MOST_MOVERS {
-        c.does(&far());
-        c.settle(&app, &file);
+    b.does(&row_in());
+    for n in 0..MOST_MOVERS {
+        b.does(&vec![(if n % 2 == 0 { "home.hideRows" } else { "home.unhideRows" }, json!({ "rows": "12:12" }))]);
     }
+    b.settle(&app, &file);
     a.does(&vec![set("B3", "777")]);
     a.settle(&app, &file);
-    assert_eq!(holds(&app, &file, "B3"), "3");
+    assert_eq!(holds(&app, &file, "B3"), "2");
     assert!(a.said.concat().contains("Not put in: B3 on Sheet1 (\u{201c}777\u{201d})"), "{:?}", a.said);
-    c.does(&vec![set("B4", "cy")]);
-    c.settle(&app, &file);
-    assert_eq!((holds(&app, &file, "B4").as_str(), &c.said), ("cy", &vec![]), "she had them all");
+    b.does(&vec![set("B4", "ben")]);
+    b.settle(&app, &file);
+    assert_eq!((holds(&app, &file, "B4").as_str(), &b.said), ("ben", &vec![]), "he had them all");
 }
 
 /// Far more changes than the room remembers one by one: it still knows whether one moved cells.
