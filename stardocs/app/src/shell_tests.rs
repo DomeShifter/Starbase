@@ -166,17 +166,40 @@ fn search_the_menus_in_docs_finds_commands_and_shows_no_sentences() {
 }
 
 #[test]
-fn toolbar_fits_at_1400_and_moves_groups_into_the_more_menu_when_narrower() {
-    // Like Google Docs, every group shows at 1400 px; narrower windows put the last ones in ⋮.
-    let mut wide = window(1400.0);
+fn toolbar_fits_at_1440_and_moves_groups_into_the_more_menu_when_narrower() {
+    // Like Google Docs, every group shows at 1440 px (1400 before card 589, which keeps room for the longest mode word); narrower windows put the last ones in ⋮.
+    let mut wide = window(WIDE);
     let t = wide.state_mut().state()["toolbar"].clone();
     assert_eq!(t["groupsInMoreMenu"], 0, "{t}");
-    assert!(wide.query(By::new().role(Role::Button).label("More")).is_none(), "no ⋮ button at 1400 px");
+    assert!(wide.query(By::new().role(Role::Button).label("More")).is_none(), "no ⋮ button at 1440 px");
     for width in [1100.0, 900.0] {
         let mut narrow = window(width);
         let more = narrow.state_mut().state()["toolbar"]["groupsInMoreMenu"].as_u64().unwrap();
         assert!(more > 0, "at {width} px some groups are in the ⋮ menu");
         assert!(narrow.query(By::new().role(Role::Button).label("More")).is_some(), "the ⋮ button is shown");
+    }
+}
+
+/// A window wide enough for every group of tools: the toolbar keeps room for the longest mode word (card 589).
+const WIDE: f32 = 1440.0;
+
+/// Card 589: the mode box hugs its word, but the toolbar decides what fits as if the longest of
+/// Editing, Suggesting and Viewing stood there: the same tools are shown in all three modes.
+#[test]
+fn the_same_tools_are_shown_in_every_mode() {
+    use crate::shell::{Mode, set_mode};
+    // 1200, 1280 and 1920, and every width between 1200 and 1300 (where a group's edge falls depends on the font).
+    let widths = (1200..=1300).step_by(4).chain([1280, 1920]).map(|w| w as f32);
+    for width in widths {
+        let mut seen = Vec::new();
+        for mode in [Mode::Editing, Mode::Suggesting, Mode::Viewing] {
+            let mut h = window(width);
+            set_mode(&mut h.state_mut().app, mode);
+            steps(&mut h, 6);
+            let more = h.state_mut().state()["toolbar"]["groupsInMoreMenu"].as_u64().unwrap();
+            seen.push((mode as u8, more));
+        }
+        assert!(seen.iter().all(|(_, m)| *m == seen[0].1), "at {width} px the tools in the More menu change with the mode: {seen:?}");
     }
 }
 
@@ -796,7 +819,7 @@ fn checklist_from_the_menu_and_ctrl_shift_9() {
 
 #[test]
 fn checklist_toolbar_button_and_click_to_tick() {
-    let mut h = window(1400.0);
+    let mut h = window(WIDE);
     type_text(&mut h, "Milk");
     click_containing(&mut h, "Checklist (Ctrl+Shift+9)");
     assert_eq!(checklist_items(&h), 1, "the toolbar button makes a checklist item");
@@ -1080,6 +1103,29 @@ fn commenting_allows_comments_only() {
     assert_eq!(body_text(&mut h), "Shared words");
 }
 
+/// Card 589: from 1200 to about 1440 px the list buttons sit in the toolbar's "..." menu. Their style
+/// grids must open from there (a menu opened from a menu closed both) and a pick must apply.
+#[test]
+fn list_style_grids_open_from_the_more_menu_and_apply() {
+    for width in [1200.0, 1250.0, 1300.0] {
+        for (arrow, item, want) in [("Bullet styles", "\u{25CB}", "\u{25CB}"), ("Numbering styles", "i. ii. iii.", "i.")] {
+            let mut h = window(width);
+            type_text(&mut h, "a");
+            run(&mut h, "select.all", json!({}));
+            click(&mut h, "More");
+            click(&mut h, arrow);
+            steps(&mut h, 3);
+            click(&mut h, item);
+            let doc = &h.state().app.session.doc;
+            let n = doc.para(wordcraft_doc::StoryRef::Body, &doc.para_paths(wordcraft_doc::StoryRef::Body)[0]).and_then(|p| p.props.numbering);
+            let n = n.unwrap_or_else(|| panic!("{arrow} at {width} px: no list was made"));
+            let mut c = wordcraft_doc::numbering::Counters::default();
+            let label = c.next_label(&doc.numbering, n.num, n.level).map(|(l, _)| l);
+            assert_eq!(label.as_deref(), Some(want), "{arrow} at {width} px");
+        }
+    }
+}
+
 /// Every item of both list-style grids: applied on plain text it shows its own markers 1-3 and
 /// the style survives a save as .docx; picking it while the paragraphs are already a list of
 /// another kind switches the style instead of removing the list.
@@ -1112,7 +1158,7 @@ fn list_style_grid_items_apply_switch_and_round_trip_docx() {
         ("Numbering styles", "1. 1.1. 1.1.1.", ["1.", "2.", "3."]),
     ];
     for (arrow, item, want) in items {
-        let mut h = window(1400.0);
+        let mut h = window(WIDE);
         let got = catch_downloads(&mut h);
         type_text(&mut h, "a");
         keys(&mut h, Modifiers::NONE, Key::Enter);
@@ -1147,7 +1193,7 @@ fn list_style_grid_items_apply_switch_and_round_trip_docx() {
         assert_eq!((l.format, l.text.clone()), (orig.format, orig.text.clone()), "{item} survives .docx");
         let _ = NumFormat::Bullet;
     }
-    let h = window(1400.0);
+    let h = window(WIDE);
     assert!(h.query_by_label("Checklist (Ctrl+Shift+9)").is_some(), "the checklist button sits beside the list buttons");
 }
 

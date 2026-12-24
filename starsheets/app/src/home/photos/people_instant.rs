@@ -60,6 +60,11 @@ impl Instant {
         self.era
     }
 
+    /// Pictures were binned or put back (card 607): a People read still out is from before that.
+    pub fn outdate(&mut self) {
+        self.era += 1;
+    }
+
     /// Whether a People read sent at `sent` must be dropped: a change is still out, or one came
     /// after it was sent (its answer would put back the screen from before that change).
     pub fn is_stale(&mut self, sent: u32) -> bool {
