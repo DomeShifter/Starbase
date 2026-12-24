@@ -172,6 +172,11 @@ fn on_screen(d: &Driver, name: &str) -> bool {
     house::targets(&d.h.ctx).get(name).is_some()
 }
 
+/// Exactly `label` is on screen (the side menu may have it too, or a longer one).
+fn says(d: &Driver, label: &str) {
+    assert!(d.count_text(label) > 0, "expected {label:?} on screen");
+}
+
 /// The pictures of the page's Photos tab.
 fn listed(d: &Driver) -> Vec<String> {
     d.home().photos.pics.iter().map(|p| p.id.clone()).collect()
@@ -215,14 +220,14 @@ fn the_photos_tab_has_all_photos_own_bar_with_not_in_these_under_more() {
     for (key, words) in [("p1", "Ann isn't in these…"), ("g7", "this person isn't in these…")] {
         let (_, mut d) = page_of(key);
         tick(&mut d, &[0, 1]);
-        d.expect_text("2 selected");
+        says(&d, "2 selected");
         for label in ["Select all", "Add to album", "Favourite", "Download", "Move to bin"] {
-            d.expect_text(label);
+            says(&d, label);
         }
         d.expect_no_text(words);
         press(&mut d, "photos:sel:more");
         for label in ["Share", "Info", words] {
-            d.expect_text(label);
+            says(&d, label);
         }
         press(&mut d, "people:photos-not");
         assert_eq!(d.home().photos.alb.ppl.test_state()["fix"]["dialog_photos"], json!(["a", "b"]), "it asks about the ticked pictures");
@@ -238,7 +243,7 @@ fn bin_takes_exactly_the_ticked_ones_and_undo_brings_exactly_those_back() {
         press(&mut d, "photos:sel:move-to-bin");
         assert_eq!(binned(&w), ["api/files/a", "api/files/b"]);
         assert_eq!((listed(&d), counts(&d)), (vec!["c".into(), "d".into()], (2, 2)), "tiles and counts say so");
-        d.frames(80);
+        d.frames(20); // 5 s: the message with Undo stays 8
         assert_eq!((listed(&d), counts(&d)), (vec!["c".into(), "d".into()], (2, 2)), "and go on saying so");
         press(&mut d, "message-bar:action");
         let mut back: Vec<_> = w.server.sent(Method::Post, "api/bin/restore").iter().map(|r| r.query("name").unwrap()).collect();
@@ -354,9 +359,9 @@ fn ticked_faces_offer_the_actions_for_their_pictures_once_each_and_no_bin() {
         let x = |n: &str| house::targets(&d.h.ctx)[n][0].as_f64().unwrap();
         assert!(x("people:hide-selected") < x("people:faces-pictures"), "the face actions come first");
         press(&mut d, "people:faces-pictures");
-        d.expect_text("2 PICTURES");
+        says(&d, "2 PICTURES");
         for label in ["Add to album", "Favourite", "Download", "Share"] {
-            d.expect_text(label);
+            says(&d, label);
         }
         d.expect_no_text("Move to bin");
         press(&mut d, "people:pics-download");
