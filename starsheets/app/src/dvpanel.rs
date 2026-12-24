@@ -210,12 +210,9 @@ impl DvPanel {
         self.open = false;
     }
 
-    /// Another sheet came in front: an open rule belongs to the one before, so the panel closes
-    /// and what was applied stays there. The list shows the rules of the sheet in front.
-    pub fn leave_sheet(&mut self) {
-        if self.draft.is_some() {
-            self.close();
-        }
+    /// A rule is open in it.
+    pub fn writing(&self) -> bool {
+        self.draft.is_some()
     }
 
     /// Takes over GridCraft's own Data Validation dialog, and Insert › Drop-down.

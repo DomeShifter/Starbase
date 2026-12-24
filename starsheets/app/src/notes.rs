@@ -10,6 +10,7 @@ use gridcraft_engine::model::{NoteBox, NoteCorner};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
+use crate::messages::NOT_ENTERED;
 use crate::ownsheet::{At, Lost, OwnSheet, Where, say_lost};
 
 mod comments;
@@ -33,6 +34,13 @@ struct Writing {
     text: String,
     /// The note as the box opened with it.
     was: String,
+}
+
+impl Writing {
+    /// Whether closing it would lose something.
+    fn typed(&self) -> bool {
+        !self.text.trim().is_empty() && self.text != self.was
+    }
 }
 
 #[derive(Default)]
@@ -67,18 +75,13 @@ impl Notes {
         // (a note there would replace the thread; an emptied one would delete it).
         let on_thread =
             app.session.active().is_some_and(|d| d.wb.active().and_then(|sh| sh.comments.get(&d.selection.active)).is_some_and(comments::is_comment));
-        if comment || ((asked || dialog) && on_thread) {
-            // A note request refused there keeps the person's unsaved note draft on another cell
-            // (card 400): the note box shows it again once the reply box closes.
-            if comment {
-                self.save(app);
-            }
-            self.comments.start(app);
-            return;
-        }
-        if asked || dialog {
+        if comment || asked || dialog {
             // The one still open (scrolled out of view, or this is a shortcut) is saved first.
             self.save(app);
+        }
+        if comment || ((asked || dialog) && on_thread) {
+            self.comments.start(app);
+            return;
         }
         if (asked || dialog)
             && self.editing.is_none()
@@ -104,17 +107,16 @@ impl Notes {
             Where::InFront => {}
             Where::Behind => self.save(app),
             why => {
-                let typed = !w.text.trim().is_empty() && w.text != w.was;
-                if !typed || say_lost(app, ctx, &[Lost { at: &w.at, why, what: "note", text: &w.text }]) {
+                if !w.typed() || say_lost(app, ctx, &[Lost { at: &w.at, why, what: "note", text: &w.text }]) {
                     self.editing = None;
                 }
             }
         }
     }
 
-    #[cfg(test)]
+    /// Whether closing the page would lose a note or a comment.
     pub fn typed(&self) -> bool {
-        false
+        self.editing.as_ref().is_some_and(Writing::typed) || self.comments.typed()
     }
 
     /// Saves the note being written, if any, to its own sheet and cell; an emptied one is deleted.
@@ -132,20 +134,26 @@ impl Notes {
                 app.run_or_alert("review.deleteComment", p);
             }
         } else if !same {
-            p["text"] = json!(text);
-            app.run_or_alert("review.newNote", p);
+            p["text"] = json!(&text);
+            if let Err(e) = app.run("review.newNote", p) {
+                let why = crate::messages::plain_error(&gridcraft_ui_egui::clean_error(&e));
+                app.message = Some((NOT_ENTERED.into(), format!("{why}\n\nYour note on {} was not entered:\n\n{text}", at.cell.a1())));
+            }
         }
     }
 
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut egui::Ui) {
         let waiting = app.message.is_some();
         self.settle(app, ui.ctx());
-        self.comments.ui(app, ui);
+        // A note asked for while a comment is being written has the place; then the comment is back.
+        if self.editing.is_none() {
+            self.comments.ui(app, ui);
+        }
         if !waiting && app.message.is_some() {
             // Messages are drawn before this, so on the next frame.
             ui.ctx().request_repaint();
         }
-        if self.comments.writing() {
+        if self.editing.is_none() && self.comments.writing() {
             return;
         }
         let Some(own) = OwnSheet::in_front(app) else { return };

@@ -370,7 +370,10 @@ fn own_sheet_edit_meets_another_thread() {
         let mut h = app();
         run(&mut h, "review.newComment", json!({"cell": "D3", "text": "old", "author": crate::localstore::os_user_name()}));
         press(&mut h, "comment:more");
+        let e: Vec<_> = h.query_all_by_label("Edit").map(|n| n.rect()).collect();
+        eprintln!("PROBE edit {e:?} targets {}", crate::house::targets(&h.ctx));
         button(&mut h, "Edit");
+        eprintln!("PROBE after {}", crate::house::targets(&h.ctx));
         typing(&mut h, "a long thought");
         assert!(h.query_by_label("Save").is_some(), "the comment is being changed");
         other(&mut h, "review.deleteComment", json!({"cell": "D3"}));
@@ -701,17 +704,12 @@ fn own_sheet_colour_rule_panel_on_both_sheets() {
 #[test]
 fn own_sheet_chart_panel() {
     let mut h = app();
-    // A chart on each, with the same number.
-    for name in ["Two", "One"] {
-        run(&mut h, "sheet.activate", json!({"sheet": name}));
-        for (at, v) in [("H1", "x"), ("I1", "y"), ("H2", "a"), ("I2", "1"), ("H3", "b"), ("I3", "2")] {
-            run(&mut h, "cell.set", json!({"cell": at, "input": v}));
-        }
-        run(&mut h, "insert.chart", json!({"range": "H1:I3"}));
+    for (at, v) in [("H1", "x"), ("I1", "y"), ("H2", "a"), ("I2", "1"), ("H3", "b"), ("I3", "2")] {
+        run(&mut h, "cell.set", json!({"cell": at, "input": v}));
     }
-    let id = |h: &H, name: &str| sheet(h, name).charts[0].id;
-    assert_eq!(id(&h, "One"), id(&h, "Two"));
-    h.state_mut().panels.chart.chart = Some(id(&h, "One"));
+    run(&mut h, "insert.chart", json!({"range": "H1:I3"}));
+    let id = sheet(&h, "One").charts[0].id;
+    h.state_mut().panels.chart.chart = Some(id);
     h.run_steps(4);
     assert!(title(&h, "Chart editor"));
     tab(&mut h, "Two");

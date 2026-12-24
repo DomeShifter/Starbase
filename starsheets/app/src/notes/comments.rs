@@ -42,6 +42,8 @@ struct Draft {
     text: String,
     /// The text the box opened with (⋮ › Edit).
     was: String,
+    /// Who wrote that (⋮ › Edit).
+    by: String,
     /// Where its sheet is: the box shows only on that sheet.
     now: Where,
 }
@@ -112,16 +114,16 @@ impl Comments {
             return;
         }
         let Some(at) = At::in_front(app, at) else { return };
-        self.open(at, if has { Writing::Reply } else { Writing::New }, String::new());
+        self.open(at, if has { Writing::Reply } else { Writing::New }, String::new(), String::new());
     }
 
     /// Opens a box, or the one already open there for the same thing with what was typed in it.
-    fn open(&mut self, at: At, what: Writing, text: String) {
+    fn open(&mut self, at: At, what: Writing, text: String, by: String) {
         self.drafts.retain(Draft::typed);
         let same = |d: &Draft| d.now == Where::InFront && d.at.cell == at.cell && d.what == what;
         let d = match self.drafts.iter().position(same) {
             Some(i) => self.drafts.remove(i),
-            None => Draft { at, what, was: text.clone(), text, now: Where::InFront },
+            None => Draft { at, what, was: text.clone(), text, by, now: Where::InFront },
         };
         self.drafts.push(d);
         self.focus = true;
@@ -132,15 +134,32 @@ impl Comments {
         self.drafts.iter().rposition(|d| d.now == Where::InFront)
     }
 
-    /// Finds each draft's own sheet. One whose sheet is gone is shown in a box and dropped; one with
-    /// nothing typed in it goes when its sheet does.
+    /// Whether closing the page would lose something.
+    pub fn typed(&self) -> bool {
+        self.drafts.iter().any(Draft::typed)
+    }
+
+    /// Finds each draft's own sheet and comment. One whose place is gone is shown in a box and
+    /// dropped; one with nothing typed in it goes when its sheet does.
     fn settle(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         for d in &mut self.drafts {
             d.now = d.at.sheet.look(app);
+            if d.now != Where::InFront {
+                continue;
+            }
+            let thread = d.at.sheet.of(app).and_then(|sh| sh.comments.get(&d.at.cell)).filter(|c| is_comment(c));
+            match (d.what, thread) {
+                // Somebody commented there meanwhile: a new comment would be written over theirs.
+                (Writing::New, Some(_)) => d.what = Writing::Reply,
+                (Writing::Reply, None) => d.now = Where::CommentGone,
+                (Writing::Edit, c) if c.is_none_or(|c| (&c.author, &c.text) != (&d.by, &d.was)) => d.now = Where::CommentGone,
+                _ => {}
+            }
         }
         self.drafts.retain(|d| d.now == Where::InFront || d.typed());
+        let kind = |w| if w == Writing::Reply { "reply" } else { "comment" };
         let lost: Vec<Lost> =
-            self.drafts.iter().filter(|d| d.now.gone()).map(|d| Lost { at: &d.at, why: d.now, what: "comment", text: &d.text }).collect();
+            self.drafts.iter().filter(|d| d.now.gone()).map(|d| Lost { at: &d.at, why: d.now, what: kind(d.what), text: &d.text }).collect();
         if say_lost(app, ctx, &lost) {
             self.drafts.retain(|d| !d.now.gone());
         }
@@ -158,8 +177,6 @@ impl Comments {
         let uid = d.uid;
         let Some(sh) = d.wb.active() else { return };
         let has = |c: &CellRef| sh.comments.get(c).is_some_and(is_comment);
-        // An edit or a reply whose thread is gone is dropped.
-        self.drafts.retain(|d| d.now != Where::InFront || d.what == Writing::New || has(&d.at.cell));
         let shown = self.shown();
         let drafting = shown.map(|i| self.drafts[i].at.cell);
         // The box's widgets keep their ids while it is open, also when its sheet comes again as a new one.
@@ -226,7 +243,7 @@ impl Comments {
         let card = area.response.rect;
         self.last = Some((cell, card.expand(8.0)));
         if let Some((w, text)) = start {
-            self.open(own, w, text);
+            self.open(own, w, text, thread.map(|c| c.author).unwrap_or_default());
         }
         // A press outside the card drops an empty draft; one with text in it stays, as in Sheets.
         let pressed_away = ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !card.contains(p)));
@@ -280,7 +297,7 @@ impl Comments {
             match self.shown() {
                 Some(i) => self.drafts[i].text.clone_from(&text),
                 None => {
-                    self.drafts.push(Draft { at: own.clone(), what, text: text.clone(), was: String::new(), now: Where::InFront });
+                    self.drafts.push(Draft { at: own.clone(), what, text: text.clone(), was: String::new(), by: String::new(), now: Where::InFront });
                 }
             }
         }

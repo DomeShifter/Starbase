@@ -152,13 +152,9 @@ impl CfPanel {
         self.open = false;
     }
 
-    /// Another sheet came in front: an open rule belongs to the one before, so the panel closes.
-    /// The rule as it was tried stays there, where it can be seen, changed and removed.
-    pub fn leave_sheet(&mut self) {
-        if self.draft.take().is_some() {
-            (self.key, self.shown, self.original, self.error) = (None, None, None, None);
-            self.open = false;
-        }
+    /// A rule is open in it.
+    pub fn writing(&self) -> bool {
+        self.draft.is_some()
     }
 
     /// Takes over GridCraft's own conditional-formatting dialogs (they open from its commands).

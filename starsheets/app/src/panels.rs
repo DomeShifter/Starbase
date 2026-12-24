@@ -48,9 +48,6 @@ pub trait SidePanel {
     /// Whether this frame's `intercept` opened it.
     fn just_opened(&self) -> bool;
     fn close(&mut self, app: &mut SheetApp);
-    /// Another sheet came in front (card 554): what the panel has open belongs to the one before,
-    /// so it closes and what was applied there stays.
-    fn leave_sheet(&mut self) {}
     fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui);
 }
 
@@ -66,17 +63,14 @@ impl SidePanel for CfPanel {
     fn close(&mut self, app: &mut SheetApp) {
         CfPanel::close(self, app);
     }
-    fn leave_sheet(&mut self) {
-        CfPanel::leave_sheet(self);
-    }
     fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         CfPanel::ui(self, app, ui);
     }
 }
 
-/// The panels whose `close` needs nothing from the app. `$leave`: their `leave_sheet`.
+/// The panels whose `close` needs nothing from the app.
 macro_rules! side_panel {
-    ($t:ty, $intercept:expr, $leave:expr) => {
+    ($t:ty, $intercept:expr) => {
         impl SidePanel for $t {
             fn intercept(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
                 let f: fn(&mut $t, &mut SheetApp, &egui::Context) = $intercept;
@@ -88,10 +82,6 @@ macro_rules! side_panel {
             fn close(&mut self, _app: &mut SheetApp) {
                 <$t>::close(self);
             }
-            fn leave_sheet(&mut self) {
-                let f: fn(&mut $t) = $leave;
-                f(self);
-            }
             fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
                 <$t>::ui(self, app, ui);
             }
@@ -99,14 +89,16 @@ macro_rules! side_panel {
     };
 }
 
-side_panel!(DvPanel, |p, app, ctx| p.intercept(app, ctx), DvPanel::leave_sheet);
-side_panel!(ChartPanel, |p, app, ctx| p.intercept(app, ctx), ChartPanel::close);
-// These two name the sheet in the box, and write only on Done.
-side_panel!(NamesPanel, |p, app, _| p.intercept(app), |_| {});
-side_panel!(ProtectPanel, |p, app, ctx| p.intercept(app, ctx), |_| {});
-side_panel!(AltColoursPanel, |p, app, ctx| p.intercept(app, ctx), AltColoursPanel::close);
-// Shows the pivot table under the active cell, so it follows by itself.
-side_panel!(PivotPanel, |p, app, ctx| p.intercept(app, ctx), |_| {});
+side_panel!(DvPanel, |p, app, ctx| p.intercept(app, ctx));
+side_panel!(ChartPanel, |p, app, ctx| p.intercept(app, ctx));
+side_panel!(NamesPanel, |p, app, _| p.intercept(app));
+side_panel!(ProtectPanel, |p, app, ctx| p.intercept(app, ctx));
+side_panel!(AltColoursPanel, |p, app, ctx| p.intercept(app, ctx));
+side_panel!(PivotPanel, |p, app, ctx| p.intercept(app, ctx));
+
+/// The panels that write to the sheet in front (card 554): with a rule or a chart open in them they
+/// belong to one sheet. (Named and protected ranges name theirs; the pivot table's follows the cell.)
+type Own = (CfPanel, DvPanel, ChartPanel, AltColoursPanel);
 
 /// All the side panels.
 #[derive(Default)]
@@ -118,8 +110,10 @@ pub struct SidePanels {
     pub protect: ProtectPanel,
     pub alternating: AltColoursPanel,
     pub pivot: PivotPanel,
-    /// The sheet they were last drawn on: what is open in them belongs to it.
+    /// The sheet in front when they last ran.
     on: Option<OwnSheet>,
+    /// Open on sheets that are not in front: they are there again, as they were, when those are.
+    away: Vec<(OwnSheet, Own)>,
 }
 
 impl SidePanels {
@@ -147,22 +141,34 @@ impl SidePanels {
         }
     }
 
-    /// Before anything of theirs runs: closes what was open on another sheet.
-    fn own_sheet(&mut self, app: &SheetApp) {
-        let here = self.on.as_mut().map(|on| on.look(app) == Where::InFront);
-        if here == Some(true) {
-            return;
-        }
-        if here == Some(false) {
-            for p in self.all() {
-                p.leave_sheet();
-            }
+    fn own_open(&self) -> bool {
+        self.cf.writing() || self.dv.writing() || self.chart.chart.is_some() || self.alternating.open
+    }
+
+    /// Before anything of theirs runs: puts away what is open on another sheet, and takes out what
+    /// waits for the one in front, unless something is being filled in here. Deleted sheets' go.
+    fn own_sheet(&mut self, app: &mut SheetApp) {
+        use std::mem::take;
+        if let Some(mut on) = self.on.take()
+            && self.own_open()
+            && on.look(app) != Where::InFront
+        {
+            self.away.push((on, (take(&mut self.cf), take(&mut self.dv), take(&mut self.chart), take(&mut self.alternating))));
         }
         self.on = OwnSheet::in_front(app);
+        self.away.retain_mut(|(on, _)| !on.look(app).gone());
+        if self.own_open() || self.names.writing() || self.protect.writing() {
+            return;
+        }
+        if let Some(i) = self.away.iter_mut().rposition(|(on, _)| on.look(app) == Where::InFront) {
+            for p in self.all() {
+                p.close(app);
+            }
+            (self.cf, self.dv, self.chart, self.alternating) = self.away.remove(i).1;
+        }
     }
 
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
-        self.own_sheet(app);
         for p in self.all() {
             p.ui(app, ui);
         }

@@ -30,11 +30,13 @@ pub enum Where {
     SheetGone,
     /// Another file is open.
     FileGone,
+    /// The sheet is in front, but the comment was deleted or another one is in its place.
+    CommentGone,
 }
 
 impl Where {
     pub fn gone(self) -> bool {
-        matches!(self, Where::SheetGone | Where::FileGone)
+        !matches!(self, Where::InFront | Where::Behind)
     }
 }
 
@@ -98,6 +100,7 @@ impl At {
         let cell = self.cell.a1();
         let why = match why {
             Where::FileGone => "Another file was opened".to_string(),
+            Where::CommentGone => "The comment there was deleted or changed".to_string(),
             _ => format!("The sheet \"{}\" is no longer there", self.sheet.name),
         };
         format!("{why}, so your {what} on {cell} was not entered:\n\n{text}")
