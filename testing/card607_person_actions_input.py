@@ -229,12 +229,12 @@ def main():
             bin0, hers = in_bin(), ids_of(b["id"])
             go(b, "Photos")
             s.need(new in [p["id"] for p in ph()["items"]], "it is on the other person's page too")
-            rec("both: nothing is ticked on the other person's page", picked() == [] and "photos:sel:move-to-bin" not in tg(), picked())
+            clean = rec("both: nothing is ticked on the other person's page", picked() == [] and "photos:sel:move-to-bin" not in tg(), picked())
             s.shot("both-other-page")
             s.key("Delete")
             time.sleep(3)
             rec("both: Delete there bins nothing (the server's Bin)", in_bin() == bin0 and ids_of(b["id"]) == hers, len(in_bin()) - len(bin0))
-            if picked():
+            if not clean:
                 return
             tick_it()
             s.key("Delete")
