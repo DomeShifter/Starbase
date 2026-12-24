@@ -140,7 +140,7 @@ mod removed_word_tests {
     /// Card 116 (James): one word for taking a folder off a list, "Removed", in every list.
     #[test]
     fn every_folder_list_says_removed() {
-        let src = include_str!("mod.rs");
+        let src = [include_str!("mod.rs"), include_str!("paths_ui.rs")].concat();
         assert!(!src.contains(concat!("taken off", " the list.")));
         // Reads the source text of the two functions that take a folder off a list: it does not press Remove.
         // (Undo of an added folder was a third place until card 170; it says "Change undone." now.)
