@@ -1059,11 +1059,60 @@ const STAY_PUT: &[&str] = &[
 /// (sheets, rows, columns or cells added, deleted, moved or sorted). A command not known to leave
 /// everything in its place counts, and so does a finished state that doesn't say what made it.
 pub fn could_move(change: &Change) -> bool {
-    let id = match change {
+    !STAY_PUT.contains(&command(change))
+}
+
+fn command(change: &Change) -> &str {
+    match change {
         Change::Cmd { id, .. } => id,
         Change::State { patch } => &patch.by,
-    };
-    !STAY_PUT.contains(&id.as_str())
+    }
+}
+
+/// Card 529: what a change does to the cells that somebody who hasn't heard of it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moves {
+    Nothing,
+    /// Other rows are hidden now. Clearing and filling leave out what a filter hides, so they would
+    /// reach other cells; what is typed into one cell would not.
+    Hidden,
+    /// They may have another address.
+    Cells,
+}
+
+/// Commands that hide rows or show them again.
+const HIDES: &[&str] = &[
+    "data.filter",
+    "data.filterBy",
+    "data.clearFilter",
+    "data.reapply",
+    "data.createFilterView",
+    "data.updateFilterView",
+    "data.deleteFilterView",
+    "home.hideRows",
+    "home.unhideRows",
+];
+
+/// What `change`, which made `after` of `before`, does to them. A paste doesn't say whether the cells
+/// were cut: then the place they came from is empty now.
+pub fn moves(change: &Change, before: &Workbook, after: &Workbook) -> Moves {
+    let pasted = matches!(command(change), "edit.paste" | "edit.pasteSpecial");
+    if could_move(change) || (pasted && emptied(before, after)) {
+        Moves::Cells
+    } else if HIDES.contains(&command(change)) {
+        Moves::Hidden
+    } else {
+        Moves::Nothing
+    }
+}
+
+/// Whether a cell that held something is empty now, on any sheet.
+fn emptied(before: &Workbook, after: &Workbook) -> bool {
+    let filled = |c: Option<&Cell>| c.is_some_and(Cell::has_content);
+    after.sheets.iter().any(|now| {
+        let was = before.sheets.iter().find(|s| s.name == now.name).filter(|s| !Arc::ptr_eq(s, now));
+        was.is_some_and(|was| now.cells.diff(&was.cells).into_iter().any(|c| filled(was.cells.get(c)) && !filled(now.cells.get(c))))
+    })
 }
 
 /// Card 401: whether a cell still being typed in when a refusal arrives may stay open. `shown` is

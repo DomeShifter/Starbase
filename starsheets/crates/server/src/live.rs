@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use gridcraft_engine::Session;
 use gridcraft_engine::model::Workbook;
 use serde_json::json;
-use starsheets_sync::{self as sync, Change, ToClient, ToServer};
+use starsheets_sync::{self as sync, Change, Moves, ToClient, ToServer};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::Shared;
@@ -622,9 +622,10 @@ struct Client {
     /// this tab are dropped until it comes, and the tab sends them again. With the command it was.
     blocked: Option<(u64, String)>,
     /// Card 529, for a tab too old to say when a change was `made`: it sends what waited in it with
-    /// the newest revision instead, right after a Welcome and after a finished state it was asked
-    /// for, and only then says where it is (Presence). Until then such a change on a revision up to
-    /// the second counts as made on the first, the last one it surely had (0: not known).
+    /// the newest revision instead, right after a Welcome, and only then says where it is (Presence).
+    /// Until then such a change on a revision up to the second counts as made on the first, the last
+    /// one it surely had (0: not known). It stays while a finished state is awaited (NeedState), which that
+    /// tab then sends with all that waited behind it.
     waited: Option<(u64, u64)>,
 }
 
@@ -634,8 +635,8 @@ struct Step {
     by: String,
     before: Arc<Workbook>,
     after: Arc<Workbook>,
-    /// It could move cells (`sync::could_move`), so its undo and redo do too.
-    moves: bool,
+    /// Its undo and redo do the same.
+    moves: Moves,
 }
 
 /// One step of `Room::seq`.
@@ -660,9 +661,10 @@ enum Made {
     Refusal,
 }
 
-/// Card 529: a revision after which a cell may have another address.
+/// Card 529: a revision after which a cell may have another address, or other rows are hidden.
 struct Mover {
     seq: u64,
+    moves: Moves,
     conn: String,
     tab: String,
     /// An undo or redo: not on the screen of the tab that asked either, until it hears.
@@ -1267,14 +1269,16 @@ impl Room {
     /// cells it names since, or this tab's own undo did, which it had not heard of. With the
     /// connection that did it last. Its own other changes it had on screen. A revision that can't be
     /// placed (another room's that showed other contents, or none) is refused too.
-    fn strayed(&self, client: &str, made: u64) -> Option<(&'static str, String)> {
+    fn strayed(&self, client: &str, made: u64, change: &Change) -> Option<(&'static str, String)> {
         let (same, opened) = &self.same;
         let made = if same.contains(&made) { *opened } else { made };
         if made < *opened || made < self.movers_forgot || made > self.seq {
             return Some((sync::MOVED, String::new()));
         }
         let me = self.tab_key(client);
-        let since = || self.movers.iter().rev().take_while(|m| m.seq > made).filter(|m| m.undo || m.tab != me);
+        let one_cell = sync::is_typing(change);
+        let counts = |m: &&Mover| (m.undo || m.tab != me) && (m.moves == Moves::Cells || !one_cell);
+        let since = || self.movers.iter().rev().take_while(|m| m.seq > made).filter(counts);
         let last = since().next()?.conn.clone();
         let others = since().any(|m| !m.tab.is_empty() && person(&m.tab) != person(&me));
         Some((if others { sync::MOVED_OTHERS } else { sync::MOVED }, last))
@@ -1348,7 +1352,7 @@ impl Room {
         self.to(client, &ToClient::Rejected { cseq, why: why.into() });
         let tab = self.tab_key(client);
         let behind = self.seq.checked_sub(base).map_or("unknown".to_string(), |n| n.to_string());
-        self.revision(last.clone(), tab.clone(), Made::Refusal, false);
+        self.revision(last.clone(), tab.clone(), Made::Refusal, Moves::Nothing);
         self.answered(client, cseq, Some((why, self.seq)));
         let before = self.refused.get(&tab);
         let first = before.map(|r| r.first).filter(|first| base < *first).unwrap_or(self.seq);
@@ -1383,12 +1387,12 @@ impl Room {
         self.revisions.back().map(|r| r.conn.clone()).unwrap_or_default()
     }
 
-    /// The next revision, who made it, and whether cells may have another address after it: the only
-    /// place `seq` goes up.
-    fn revision(&mut self, conn: String, tab: String, made: Made, moves: bool) {
+    /// The next revision, who made it, and what it does to the cells others name: the only place
+    /// `seq` goes up.
+    fn revision(&mut self, conn: String, tab: String, made: Made, moves: Moves) {
         self.seq += 1;
-        if moves {
-            self.movers.push_back(Mover { seq: self.seq, conn: conn.clone(), tab: tab.clone(), undo: matches!(made, Made::Undo) });
+        if moves != Moves::Nothing {
+            self.movers.push_back(Mover { seq: self.seq, moves, conn: conn.clone(), tab: tab.clone(), undo: matches!(made, Made::Undo) });
             if self.movers.len() > MOST_MOVERS {
                 self.movers_forgot = self.movers.pop_front().map_or(0, |m| m.seq);
             }
@@ -1431,11 +1435,8 @@ impl Room {
         let waited = c.waited.filter(|_| matches!(change, Change::Cmd { .. }));
         let made = made.unwrap_or_else(|| waited.filter(|(_, upto)| base <= *upto).map_or(base, |(had, _)| had.min(base)));
         // From here this change is answered: only NeedState (below) makes the tab wait again.
-        if let Some(c) = self.clients.get_mut(client)
-            && c.blocked.take().is_some()
-            && let Some((_, upto)) = &mut c.waited
-        {
-            *upto = self.seq;
+        if let Some(c) = self.clients.get_mut(client) {
+            c.blocked = None;
         }
         if matches!(change, Change::State { .. })
             && let Some((why, last)) = self.late(client, base)
@@ -1443,7 +1444,7 @@ impl Room {
             self.refuse(client, cseq, base, &change, why, last);
             return;
         }
-        if let Some((why, last)) = self.unheard(client, base, &change).or_else(|| self.strayed(client, made)) {
+        if let Some((why, last)) = self.unheard(client, base, &change).or_else(|| self.strayed(client, made, &change)) {
             self.refuse(client, cseq, base, &change, why, last);
             return;
         }
@@ -1464,7 +1465,6 @@ impl Room {
             sync::restore_workbook(&mut self.session, &before);
             if let Some(c) = self.clients.get_mut(client) {
                 c.blocked = Some((cseq, id.clone()));
-                c.waited = Some((made, u64::MAX));
             }
             self.to(client, &ToClient::NeedState { cseq });
             return;
@@ -1486,13 +1486,13 @@ impl Room {
                 self.copy_fails = 0;
             }
         }
-        self.record(client, before.clone(), after.clone(), sync::could_move(&change));
+        self.record(client, before.clone(), after.clone(), sync::moves(&change, &before, &after));
         self.answered(client, cseq, None);
         self.all(&ToClient::Applied { seq: self.seq, client: client.to_string(), cseq, change });
         // Imports are the server's: a tab's finished state made before a snapshot arrived must
         // not take it away again.
         if sync::keep_imports(&mut self.session, &before) {
-            self.server_change(after, "", Made::Imports, false);
+            self.server_change(after, "", Made::Imports, Moves::Nothing);
         }
         self.look_for_imports(&before);
         if self.seq.is_multiple_of(CHECK_EVERY) {
@@ -1500,7 +1500,7 @@ impl Room {
         }
     }
 
-    fn record(&mut self, client: &str, before: Arc<Workbook>, after: Arc<Workbook>, moves: bool) {
+    fn record(&mut self, client: &str, before: Arc<Workbook>, after: Arc<Workbook>, moves: Moves) {
         self.revision(client.to_string(), self.tab_key(client), Made::Edit, moves);
         let by = self.clients.get(client).map(|c| c.undo_as.clone()).unwrap_or_default();
         self.history.push_back(Step { by, before, after, moves });
@@ -1568,7 +1568,7 @@ impl Room {
     /// A change the server made (undo, redo): everyone applies it, as the finished state of what
     /// it changed (sender "" = the server). `asked`: the connection that asked for it, or "". `moves`:
     /// as for `revision`.
-    fn server_change(&mut self, before: Arc<Workbook>, asked: &str, made: Made, moves: bool) {
+    fn server_change(&mut self, before: Arc<Workbook>, asked: &str, made: Made, moves: Moves) {
         let Some(after) = self.wb() else { return };
         let tab = if asked.is_empty() { String::new() } else { self.tab_key(asked) };
         self.revision(asked.to_string(), tab, made, moves);
@@ -1593,7 +1593,7 @@ impl Room {
         }
         let (wanted, forgot) = sync::wanted_imports(&mut self.session);
         if forgot {
-            self.server_change(after, "", Made::Imports, false);
+            self.server_change(after, "", Made::Imports, Moves::Nothing);
         }
         let fetch: Vec<(String, String)> =
             wanted.into_iter().filter(|w| !w.ready && w.cells.iter().any(|c| written.contains(c))).map(|w| (w.source, w.range)).collect();
@@ -1606,7 +1606,7 @@ impl Room {
         let Some(before) = self.wb() else { return };
         let (wanted, forgot) = sync::wanted_imports(&mut self.session);
         if forgot {
-            self.server_change(before, "", Made::Imports, false);
+            self.server_change(before, "", Made::Imports, Moves::Nothing);
         }
         let fetch: Vec<(String, String)> = wanted
             .into_iter()
@@ -1629,7 +1629,7 @@ impl Room {
         let Some(before) = self.wb() else { return };
         let (wanted, forgot) = sync::wanted_imports(&mut self.session);
         if forgot {
-            self.server_change(before, "", Made::Imports, false);
+            self.server_change(before, "", Made::Imports, Moves::Nothing);
         }
         let fetch: Vec<(String, String)> = wanted
             .into_iter()
@@ -1734,7 +1734,7 @@ impl Room {
                     self.chain_in.push(file.clone());
                 }
             }
-            self.server_change(before, "", Made::Imports, false);
+            self.server_change(before, "", Made::Imports, Moves::Nothing);
         }
     }
 
@@ -2070,7 +2070,7 @@ impl Room {
             }
         }
         sync::set_workbook_recalc(&mut self.session, wb);
-        self.server_change(before, "", Made::Server, true);
+        self.server_change(before, "", Made::Server, Moves::Cells);
         if !by.is_empty() {
             self.last_editor = Some(by.to_string());
             self.last_edit = Some((by.to_string(), crate::store::now() as i64));
@@ -2128,7 +2128,7 @@ impl Room {
             self.undone.clear();
             self.dirty_since = None;
             self.told = None;
-            self.revision(String::new(), String::new(), Made::Server, true);
+            self.revision(String::new(), String::new(), Made::Server, Moves::Cells);
             self.pristine_seq = Some(self.seq);
             self.note_opened();
             let (workbook, spills) = self.snapshot();

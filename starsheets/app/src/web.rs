@@ -356,7 +356,10 @@ impl eframe::App for WebShell {
                 doc.is_dirty()
             }
         });
-        crate::unload_guard::set(crate::unload_guard::should_guard(self.app.editor.is_some() || self.notes.typed(), dirty));
+        crate::unload_guard::set(crate::unload_guard::should_guard(
+            self.app.editor.is_some() || self.notes.typed(),
+            dirty || crate::arrived::unread_changes(),
+        ));
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
         // Settings change after input (the frame of a click or key and the one after it, as the
         // change happens in `ui`), so only then, and once a second for anything else.

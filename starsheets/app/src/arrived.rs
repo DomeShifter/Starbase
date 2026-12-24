@@ -89,6 +89,12 @@ pub fn refused(app: &SheetApp, why: &str, text: String, place: Option<String>) {
 
 const NOT_SAVED: &str = "Change not saved";
 
+/// Whether a message about changes that are not in the file still waits: what was typed is nowhere
+/// else any more, so leaving the page asks first.
+pub fn unread_changes() -> bool {
+    WAITING.with_borrow(|all| all.iter().any(|m| [NOT_SAVED, starsheets_sync::queue::CHECK_LAST].contains(&m.title.as_str())))
+}
+
 /// The open spreadsheet couldn't be saved.
 pub fn not_saved(app: &SheetApp, why: &str) {
     add(app, "Starbase Sheets", format!("Couldn't save: {why}"), None, true);

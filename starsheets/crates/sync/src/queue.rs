@@ -99,6 +99,9 @@ pub struct Heard {
     pub server: Option<(Arc<Workbook>, Arc<Workbook>)>,
 }
 
+/// The title when it can't be told what is in the file.
+pub const CHECK_LAST: &str = "Please check your last changes";
+
 impl Heard {
     /// Does someone else's change, and notes its `edits`.
     fn apply(&mut self, s: &mut Session, change: &Change) -> Result<(), String> {
@@ -116,14 +119,18 @@ impl Heard {
         let title = match (&refused, &self.unsure, closed, &self.undo) {
             (Some(_), ..) => "Change not saved",
             (None, None, None, Some(_)) => "Starbase Sheets",
-            _ => "Please check your last changes",
+            _ => CHECK_LAST,
         };
         let mut said: Vec<String> = refused.into_iter().chain(self.unsure.clone()).chain(self.undo.clone()).collect();
         if let Some((cell, text)) = closed {
-            said.push(format!("The cell you were typing in was closed, and this was not put in: {}. Please type it again.", typed_text(cell, text)));
+            said.push(closed_text(cell, text));
         }
         (!said.is_empty()).then(|| (title, said.join("\n\n")))
     }
+}
+
+fn closed_text(cell: &str, text: &str) -> String {
+    format!("The cell you were typing in was closed, and this was not put in: {}. Please type it again.", typed_text(cell, text))
 }
 
 /// A change of ours that was undone here, refused by the server or too big to send: what the
@@ -151,7 +158,8 @@ impl Refusal {
 
     /// The same with what was typed in the cell that was closed: it is nowhere else any more.
     pub fn says(&self, why: &str, closed: Option<(&str, &str)>) -> Option<String> {
-        self.text(why, closed.is_some())
+        let text = self.text(why, closed.is_some())?;
+        Some(closed.map_or(text.clone(), |(cell, typed)| format!("{text}\n\n{}", closed_text(cell, typed))))
     }
 }
 
@@ -709,17 +717,19 @@ fn pasted_at(st: &SyncStep) -> Option<String> {
     Some(on_sheet(at, &st.before, st.sheet))
 }
 
-/// The cell or cells typed into and the text: a value, a formula, a comment, a note; None for any
-/// other command. By its name when it was typed: later its address may be another cell's.
+/// The cell or cells typed into and the text: a value, a formula, a comment, a note, a link, a text
+/// box; None for any other command. By its name when it was typed: later its address may be another cell's.
 fn typed_at(st: &SyncStep) -> Option<(String, String)> {
     let text = match st.id.as_str() {
         "cell.set" | "range.fill" => "input",
-        "review.newComment" | "review.replyComment" | "review.newNote" => "text",
+        "review.newComment" | "review.replyComment" | "review.newNote" | "shape.setText" => "text",
+        "insert.link" => "target",
         _ => return None,
     };
     let text = st.params.get(text).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).unwrap_or_default();
     let named = ["cell", "range"].iter().find_map(|at| st.params.get(*at)?.as_str());
     let selected = || match st.id.as_str() {
+        "shape.setText" => "a text box".to_string(),
         "range.fill" => st.selection.ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(" and "),
         _ => st.selection.active.a1(),
     };

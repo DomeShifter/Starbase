@@ -781,20 +781,3 @@ fn late_value_over_a_restart() {
         assert_eq!(a.said.is_empty(), !moves, "{:?}", a.said);
     }
 }
-
-/// MEASURE, not kept: a long time offline, then a row by Ben.
-#[test]
-fn late_value_measure() {
-    for n in [50usize, 100, 200] {
-        let (app, file, mut a, mut b) = both();
-        a.drops(&app, &file);
-        for k in 0..n {
-            a.does(&vec![set(&format!("K{}", k + 10), &format!("v{k}"))]);
-        }
-        b.does(&row_in());
-        b.settle(&app, &file);
-        let t = Instant::now();
-        a.joins(&app, &file, "ada");
-        eprintln!("MEASURE {n} values refused in {:?}", t.elapsed());
-    }
-}

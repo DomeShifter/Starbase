@@ -966,3 +966,19 @@ fn refused_values_make_one_growing_list() {
     arrived::refused(app, "Rows moved.", "Rows moved.".into(), Some("D4".into()));
     assert_eq!(waiting(&h), 3);
 }
+
+/// Until its message is closed, a refused value is only there: leaving the page asks first.
+#[test]
+fn a_refused_value_not_read_yet_holds_the_page() {
+    let h = page();
+    let app = &h.state().app;
+    arrived::say(app, "Starbase Sheets", "Undone.".into(), None);
+    arrived::not_saved(app, "the disk is full");
+    assert!(!arrived::unread_changes());
+    arrived::say(app, starsheets_sync::queue::CHECK_LAST, "We can't tell.".into(), None);
+    assert!(arrived::unread_changes());
+    arrived::empty();
+    assert!(!arrived::unread_changes());
+    arrived::refused(app, "Rows moved.", "Rows moved.\nNot put in: B1 (\u{201c}v\u{201d})".into(), None);
+    assert!(arrived::unread_changes());
+}
