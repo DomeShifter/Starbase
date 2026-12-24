@@ -1,0 +1,89 @@
+//! The lasting check of James's pointer rule (24 Dec 2026, cards 559 and 578), for kittests: an
+//! arrow over every button, menu, chip, tab and row, a hand only over links, a text cursor only
+//! where you can type or over words meant to be copied. Test code only. Docs and Slides, which
+//! build in their own workspaces, take this same file in by path.
+
+use egui::accesskit::{Action, Role};
+use egui::{CursorIcon, Event, Pos2, Rect};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{By, NodeT, Queryable};
+
+/// The pointer's shape after it has rested at `at`.
+pub fn pointer_at<S>(h: &mut Harness<'_, S>, at: Pos2) -> CursorIcon {
+    h.event(Event::PointerMoved(at));
+    h.run_steps(2);
+    h.output().platform_output.cursor_icon
+}
+
+/// Rests the mouse on every enabled control in `area` (`Rect::EVERYTHING` for the whole window) that
+/// has a name and takes a click, and fails, naming them all, when one shows a text cursor and is not
+/// a field, or a hand and is not a link.
+/// `copyable` names the words on this screen that are meant to be copied. Gives the names of the
+/// controls it looked at, so a test can say which ones it must have seen: a control that is
+/// scrolled away or lies under something else is not looked at.
+pub fn pointer_check<S>(h: &mut Harness<'_, S>, area: Rect, copyable: &[&str]) -> Vec<String> {
+    let controls: Vec<_> = h
+        .query_all(By::new().predicate(|n| !n.is_disabled() && n.data().supports_action(Action::Click)))
+        .filter_map(|n| {
+            let n = n.accesskit_node();
+            // Plain words carry their text as a value, not as a name.
+            let name = n.label().or_else(|| if n.role() == Role::Label { n.value() } else { None });
+            Some((n.locate().0, n.role(), name.filter(|l| !l.trim().is_empty())?))
+        })
+        .collect();
+    let mut seen = Vec::new();
+    let mut wrong = Vec::new();
+    let mut covered = Vec::new();
+    for (id, role, name) in controls {
+        // Where it can be clicked now: egui's own rect, cut to what is not scrolled away.
+        let spot = |h: &Harness<'_, S>| {
+            h.ctx.viewport(|v| v.prev_pass.widgets.layers().flat_map(|(_, w)| w).find(|w| w.id.accesskit_id() == id).map(|w| (w.id, w.interact_rect)))
+        };
+        let Some((widget, rect)) = spot(h).filter(|(_, r)| r.width() >= 2.0 && r.height() >= 2.0 && area.contains(r.center())) else { continue };
+        // Off the last control first, so that its hover text is gone and hides nothing.
+        h.event(Event::PointerGone);
+        h.run_steps(1);
+        let icon = pointer_at(h, rect.center());
+        if !h.ctx.viewport(|v| v.interact_widgets.hovered.contains(&widget)) {
+            covered.push(name);
+            continue;
+        }
+        let field = matches!(role, Role::TextInput | Role::MultilineTextInput | Role::SearchInput | Role::PasswordInput | Role::Document);
+        match icon {
+            CursorIcon::Text | CursorIcon::VerticalText if !field && !copyable.contains(&name.as_str()) => {
+                wrong.push(format!("text cursor over {role:?} {name:?}"))
+            }
+            CursorIcon::PointingHand if role != Role::Link => wrong.push(format!("hand over {role:?} {name:?}")),
+            _ => {}
+        }
+        seen.push(name);
+    }
+    h.event(Event::PointerGone);
+    h.run_steps(1);
+    assert!(wrong.is_empty(), "wrong pointer: {}\nlooked at {seen:?}\nunder something else: {covered:?}", wrong.join("; "));
+    seen
+}
+
+/// Every pointer shape in `area` other than the arrow, on a grid of `step` points, leaving out what
+/// lies in `fields`: a card or a panel must be all arrow between its controls too.
+#[allow(dead_code, reason = "not every app that takes this file in has a card to look at")]
+pub fn not_arrow<S>(h: &mut Harness<'_, S>, area: Rect, fields: &[Rect], step: f32) -> Vec<(Pos2, CursorIcon)> {
+    let area = area.shrink(2.0);
+    let mut out = Vec::new();
+    let mut y = area.top();
+    while y <= area.bottom() {
+        let mut x = area.left();
+        while x <= area.right() {
+            let at = egui::pos2(x, y);
+            if !fields.iter().any(|f| f.expand(2.0).contains(at)) {
+                let icon = pointer_at(h, at);
+                if icon != CursorIcon::Default {
+                    out.push((at, icon));
+                }
+            }
+            x += step;
+        }
+        y += step;
+    }
+    out
+}

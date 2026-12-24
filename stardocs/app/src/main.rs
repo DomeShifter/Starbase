@@ -136,6 +136,12 @@ mod suggestion_card_tests;
 // Card 360 S3: the suggestions in the Comments panel.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod suggestion_panel_tests;
+// Card 559: the arrow over cards and around the page. The check is the shared one, by path (its crate's test code).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../../starsheets/crates/design/src/ui/pointer_check.rs"]
+mod pointer_check;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pointer_tests;
 // Card 360 S4: Accept all / Reject all in the Comments panel header.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod suggestion_settle_all_tests;
