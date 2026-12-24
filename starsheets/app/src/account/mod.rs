@@ -2266,7 +2266,8 @@ impl Account {
             if !owner {
                 // Card 118: a person who cannot add server folders is told who can.
                 house::gap(ui);
-                let r = ui.label(RichText::new("Need a folder that isn't listed? Ask the owner of this server.").weak());
+                let words = RichText::new("Need a folder that isn't listed? Ask the owner of this server.").weak();
+                let r = ui.add(starbase_design::ui::copyable(words));
                 house::target(ctx, "settings:folders:ask-owner", r.rect);
             }
             if owner {

@@ -127,13 +127,17 @@ fn s578_words_are_selected_after_a_drag_or_a_double_click_not_after_a_click() {
 /// What an upload, a copy or a move says about itself, and each file it left out and why.
 #[test]
 fn s578_a_jobs_words_and_what_it_refused_can_be_copied() {
-    use super::job_bar::{JobBar, JobRow, job_bar_in};
+    use super::job_bar::{JobBar, JobRow, JobState, job_bar_in};
     let bar = JobBar {
         title: "Moved 3 of 4".into(),
         detail: Some("One could not be moved".into()),
         rows: vec![JobRow { label: "Big to Games".into(), status: "Waiting to move".into(), action: Some("Cancel".into()) }],
         refused: vec![("notes.txt".into(), "It is open elsewhere".into())],
-        ..Default::default()
+        state: JobState::Done,
+        warn: true,
+        action: None,
+        progress: None,
+        sweep: false,
     };
     let mut h = show(move |ui| drop(job_bar_in(ui, 480.0, &bar)));
     for words in ["One could not be moved", "Big to Games", "Waiting to move", "notes.txt", "It is open elsewhere"] {
