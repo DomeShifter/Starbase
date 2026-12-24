@@ -91,6 +91,10 @@ pub(crate) fn next(t: &mut Tab) -> ToClient {
                 t.seen.push(m);
                 continue;
             }
+            // Its file is the new one from here on.
+            if let ToClient::Reset { seq, .. } = &m {
+                t.seq = *seq;
+            }
             return m;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -209,20 +213,28 @@ fn a_tab_on_an_older_protocol_reloads() {
 /// One person makes the sheet smaller while another types below the new end: the typing
 /// isn't lost, the grid grows to hold it (on the server and in the first person's tab).
 #[test]
-fn shrinking_while_someone_types_below_keeps_the_typing() {
+fn shrinking_while_someone_types_below_takes_no_typing_from_before() {
     let (app, file, dir) = app();
     let mut a = join(&app, &file, "a");
     let mut b = join(&app, &file, "b");
     edit(&app, &file, &mut a, "home.deleteRows", json!({"rows": "51:1048576"}));
     take_applied(&mut a);
     take_applied(&mut b);
-    // b types before it hears that a made the sheet 40 rows (b's change is on an older base);
-    // the server runs b's typing after a's delete, so the grid grows back to hold it.
+    // b types before it hears that a made the sheet 40 rows: its row 45 is gone, so that is refused
+    // (card 529). Once it heard, the grid grows back to hold what it types there.
     edit(&app, &file, &mut a, "home.deleteRows", json!({"rows": "41:50"}));
-    edit(&app, &file, &mut b, "cell.set", json!({"cell": "B45", "input": "typed"}));
-    for _ in 0..2 {
-        take_applied(&mut a);
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "B45", "input": "late"}));
+    take_applied(&mut a);
+    take_applied(&mut b);
+    match next(&mut b) {
+        ToClient::Rejected { why, .. } => assert_eq!(why, sync::MOVED_OTHERS),
+        m => panic!("{m:?}"),
     }
+    for t in [&mut a, &mut b] {
+        take_applied(t); // of the refusal: nothing changed
+    }
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "B45", "input": "typed"}));
+    take_applied(&mut a);
     let sh = a.session.active().unwrap().wb.sheets[0].clone();
     assert_eq!(sh.value(gridcraft_engine::core::CellRef::parse("B45").unwrap()), gridcraft_engine::core::Value::Text("typed".into()));
     assert!(sh.row_count() >= 45, "the grid grew to hold it: {}", sh.row_count());

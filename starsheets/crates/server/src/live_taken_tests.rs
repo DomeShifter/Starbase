@@ -66,7 +66,13 @@ fn x_at(app: &Shared, file: &str) -> usize {
 }
 
 fn saved(t: &mut Tab) {
-    while !matches!(next(t), ToClient::Saved { .. }) {}
+    loop {
+        match next(t) {
+            ToClient::Applied { seq, .. } => t.seq = seq,
+            ToClient::Saved { .. } => return,
+            _ => {}
+        }
+    }
 }
 
 /// Everything the tab was sent, up to the answer to `cseq`.

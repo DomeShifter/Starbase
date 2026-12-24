@@ -1443,7 +1443,7 @@ impl Room {
             self.refuse(client, cseq, base, &change, why, last);
             return;
         }
-        if let Some((why, last)) = self.strayed(client, made).or_else(|| self.unheard(client, base, &change)) {
+        if let Some((why, last)) = self.unheard(client, base, &change).or_else(|| self.strayed(client, made)) {
             self.refuse(client, cseq, base, &change, why, last);
             return;
         }
