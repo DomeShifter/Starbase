@@ -89,6 +89,7 @@ with session(browser=B, verify_theme=False, fresh_user=True) as s:
         subprocess.run(["xdotool", "mousemove", "640", "600"], check=True)
         time.sleep(0.2)
         subprocess.run(["xdotool", "mousemove", "700", "700"], check=True)
+        time.sleep(0.4)
         at = wait(lambda: p.evaluate("() => window.__at"), 5)
         assert at, "the page never saw the system's pointer"
         subprocess.run(["xdotool", "mousemove", str(round(x + 700 - at[0])), str(round(y + 700 - at[1]))], check=True)
