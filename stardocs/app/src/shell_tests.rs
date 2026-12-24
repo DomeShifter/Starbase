@@ -2536,6 +2536,10 @@ fn card_567_normal_text_is_12_in_new_documents_only() {
     let mut fresh = wordcraft_engine::blank_document(&Default::default());
     crate::shell::docs_defaults(&mut fresh);
     assert_eq!(default_size(&fresh), Some(12.0), "a new blank document");
+    let heads = |d: &wordcraft_doc::Document| (1..=6).map(|i| d.styles.get(&format!("Heading{i}")).and_then(|s| s.chr.size)).collect::<Vec<_>>();
+    let new_heads = vec![Some(22.0), Some(18.0), Some(16.0), Some(14.0), Some(13.0), Some(12.0)];
+    assert_eq!(heads(&fresh), new_heads, "Headings 1 to 6 in a new document");
+    assert_eq!((fresh.styles.get("Title").and_then(|s| s.chr.size), fresh.styles.get("Subtitle").and_then(|s| s.chr.size)), (Some(28.0), Some(14.0)));
     // A file saved at 11 reads back at 11.
     let mut old = wordcraft_engine::blank_document(&Default::default());
     std::sync::Arc::make_mut(&mut old.styles).default_chr.size = Some(11.0);
@@ -2564,9 +2568,17 @@ fn card_567_normal_text_is_12_in_new_documents_only() {
     let mut b = wordcraft_engine::blank_document(&Default::default());
     crate::shell::docs_defaults(&mut b);
     assert_eq!(b.styles.get("Normal").and_then(|s| s.chr.size), Some(14.0), "a chosen size stays");
+    // Saved heading sizes (here the old 20) are kept as saved.
+    let mut old_h1 = mine.clone();
+    std::sync::Arc::make_mut(&mut old_h1.styles).get_mut("Heading1").unwrap().chr.size = Some(20.0);
+    crate::shell::store::set("stardocs.myStyles", &ours(&old_h1, None));
+    let mut c = wordcraft_engine::blank_document(&Default::default());
+    crate::shell::docs_defaults(&mut c);
+    assert_eq!(heads(&c)[0], Some(20.0), "saved heading sizes stay");
     crate::shell::store::set("stardocs.myStyles", "[]");
     // Reset styles in a new document leaves Normal text at 12.
     let mut h = window(1400.0);
     menu(&mut h, &["Format", "Paragraph styles", "Options", "Reset styles"]);
     assert_eq!(font_size(&mut h), json!(12.0));
+    assert_eq!(heads(&h.state().app.session.doc), new_heads, "Reset styles gives the new heading sizes");
 }
