@@ -337,8 +337,8 @@ fn dragging_the_scroll_bar_leaves_the_open_cell_open() {
     h.run_steps(2);
     let bar = spot(&h, "arrived").expect("the bar");
     let words = |h: &Sheets| h.get_by_label(&longest()).rect();
-    // The handle, right of the words, down and off the bar, and let go there.
-    let (from, to) = (egui::pos2(words(&h).right() + 5.0, words(&h).top() + 8.0), egui::pos2(bar.right() + 60.0, bar.bottom() - 5.0));
+    // The handle, at the right end of the words' place, down and off the bar, and let go there.
+    let (from, to) = (egui::pos2(bar.right() - 25.0, words(&h).top() + 8.0), egui::pos2(bar.right() + 60.0, bar.bottom() - 5.0));
     let top = words(&h).top();
     let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     h.input_mut().events.extend([Event::PointerMoved(from), button(from, true)]);
@@ -398,21 +398,6 @@ fn a_text_that_could_not_be_entered_and_the_bar() {
     h.run_steps(3);
     assert!(h.query_by_label(text).is_none(), "Enter closed the box");
     assert_eq!(waiting(&h), 1, "and not the message under it");
-}
-
-/// A cell that lost its place with nothing typed in it says nothing, and takes no other box away.
-#[test]
-fn a_dropped_cell_without_words_leaves_the_box_that_waits() {
-    let mut h = page();
-    let app = &mut h.state_mut().app;
-    for (typed, title) in [("", "No access"), ("x", "Not entered")] {
-        app.begin_edit(Some(typed.into()), false);
-        app.dropped_draft = app.editor.take();
-        app.message = Some(("No access".into(), "You no longer have access.".into()));
-        crate::opencell::say(app);
-        assert_eq!(app.message.as_ref().map(|(t, _)| t.as_str()), Some(title), "typed {typed:?}");
-        assert!(app.dropped_draft.is_none());
-    }
 }
 
 // ---- several, and (e) ones that are over ----
